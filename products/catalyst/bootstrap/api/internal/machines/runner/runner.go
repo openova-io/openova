@@ -48,6 +48,7 @@ type Env struct {
 	Templates   string // the signed Nuclei templates of the image
 	TokenFile   string // SSH mode: the projected service-account token OpenBao logs in with
 	SSHPort     int    // SSH mode: the SSH port of the target; 0 is 22
+	WinRMPort   int    // winrm mode: the HTTPS remote-management port of the target; 0 is 5986
 	clock       clock  // the clock of the waits of a patch; nil is the wall clock
 }
 
@@ -151,6 +152,8 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 		t = hardeningSSH(ctx, cfg, env, hardenEval)
 	case cfg.Task == TaskPatch && cfg.Mode == ModeSSH:
 		t = patchSSH(ctx, cfg, env)
+	case cfg.Mode == ModeWinRM && (cfg.Task == TaskFacts || cfg.Task == TaskPatch):
+		t = winrmTask(ctx, cfg, env)
 	case cfg.Mode != ModeNode, cfg.Task == TaskTest:
 		t = refused(messageNotSupported + "mode " + cfg.Mode)
 	case cfg.Task == TaskInventory:

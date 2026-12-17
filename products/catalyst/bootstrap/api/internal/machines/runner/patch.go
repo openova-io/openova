@@ -396,6 +396,12 @@ func patchSSH(ctx context.Context, cfg Config, env Env) taskResult {
 	if len(cfg.PinnedHostKeys) == 0 {
 		return refused("no-pinned-host-key: a patch trusts only the pinned host keys of the machine")
 	}
+	return patchOver(ctx, cfg, env, nil)
+}
+
+// patchOver is the patch of patchSSH over the session connect opens; a nil connect is
+// SSH with a signed certificate (winrm.go passes HTTPS remote management).
+func patchOver(ctx context.Context, cfg Config, env Env, connect func(context.Context) (*scanSession, *taskResult)) taskResult {
 	manager, _, ok := oscapPackage(cfg.OSFamily, cfg.OSVersion)
 	if cfg.OSFamily == WindowsFamily {
 		manager, ok = WindowsFamily, true
@@ -404,7 +410,7 @@ func patchSSH(ctx context.Context, cfg Config, env Env) taskResult {
 		return refused(messageNotSupported + "os family " + cfg.OSFamily)
 	}
 	budgets := patchBudgets{scan: scanBudgetSeconds, apply: applyBudgetSeconds, reboot: rebootCommandBudgetSeconds}
-	r := &patchRun{cfg: cfg, env: env, manager: manager, cmd: patchCommandsFor(manager, budgets), clock: env.clock}
+	r := &patchRun{cfg: cfg, env: env, manager: manager, cmd: patchCommandsFor(manager, budgets), clock: env.clock, connect: connect}
 	if r.clock == nil {
 		r.clock = wallClock{}
 	}
@@ -447,6 +453,8 @@ type patchRun struct {
 	result  *runresult.Patch
 	os      *runresult.OS // Windows: the operating system the machine reported
 	winID   *winIdentity  // Windows: the identity read at the last login
+	// connect opens the session instead of the signed certificate and SSH (winrm mode).
+	connect func(context.Context) (*scanSession, *taskResult)
 }
 
 // logf appends to patch.log up to maxPatchLog.
@@ -470,7 +478,7 @@ func (r *patchRun) writeLog() error {
 
 func (r *patchRun) close() {
 	if r.s != nil {
-		_ = r.s.client.Close()
+		_ = r.s.close()
 		r.s = nil
 	}
 }
@@ -480,6 +488,14 @@ func (r *patchRun) close() {
 // When strict is false, as after a reboot, a fingerprint that could not be read gives
 // Unreachable, so that the caller tries again.
 func (r *patchRun) open(ctx context.Context, strict bool) *taskResult {
+	if r.connect != nil {
+		s, t := r.connect(ctx)
+		if t != nil {
+			return t
+		}
+		r.s = s
+		return r.identify(ctx, strict)
+	}
 	if r.signer == nil || time.Until(r.until) < certRenewBefore {
 		signer, until, err := certificate(ctx, r.cfg, r.env)
 		if err != nil {
@@ -495,6 +511,12 @@ func (r *patchRun) open(ctx context.Context, strict bool) *taskResult {
 		return t
 	}
 	r.s = &scanSession{client: client}
+	return r.identify(ctx, strict)
+}
+
+// identify checks the identity of the machine of the open session, as open says.
+func (r *patchRun) identify(ctx context.Context, strict bool) *taskResult {
+	var t *taskResult
 	fp := r.fingerprint(ctx)
 	compared, mismatch := CompareFingerprint(r.cfg.ExpectedFingerprint, fp)
 	unread := r.cfg.ExpectedFingerprint != nil && !compared

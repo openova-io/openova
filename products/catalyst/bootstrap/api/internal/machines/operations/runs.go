@@ -46,7 +46,10 @@ const (
 	MessageResultsInvalid   = "results-file-invalid"
 	MessageSSHNotConfigured = "ssh-not-configured"
 	MessageNotAnAddress     = "primary-address-not-an-ip"
-	maxMessage              = 1024
+	// MessageRemoteManagementScan: a machine reached over HTTPS remote management is
+	// served facts and patches only, so a scan refuses it.
+	MessageRemoteManagementScan = "remote-management-facts-and-patch-only"
+	maxMessage                  = 1024
 )
 
 // ReasonOSUnknown names why a scan target waits: the operating system of its machine is
@@ -295,6 +298,13 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 				wake = at
 			}
 		}
+		// A facts target waiting for the patch of its machine is looked at again after
+		// PatchBusyRetry, as a patch run looks at a busy machine.
+		if t.Outcome == "" && t.JobName == "" && strings.HasPrefix(t.Message, MessageMachineBusy) {
+			if at := now.Add(PatchBusyRetry); wake.IsZero() || at.Before(wake) {
+				wake = at
+			}
+		}
 		begun = begun || t.Outcome != "" || t.JobName != ""
 	}
 	switch {
@@ -459,6 +469,13 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 		if r.Settings.OpenBaoAddress == "" {
 			return refuse(MessageSSHNotConfigured)
 		}
+		busy, err := r.patchBusy(ctx, m)
+		if err != nil {
+			return false, err
+		}
+		if t.Message = busy; busy != "" {
+			return false, nil
+		}
 		// The run that may clear an identity quarantine carries no pinned key: the
 		// machine may offer new keys, and ApplyIdentity pins them only when a recorded
 		// identifier compares equal or the run's spec.targets names the machine.
@@ -476,6 +493,9 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 	ssh := m.Spec.Class != v1alpha1.ClassNode
 	if ssh && r.Settings.OpenBaoAddress == "" {
 		return refuse(MessageSSHNotConfigured)
+	}
+	if ssh && RemoteMode(m) == runner.ModeWinRM {
+		return refuse(MessageRemoteManagementScan)
 	}
 	if !OSKnown(m) {
 		if run.Status.StartedAt != nil && !at.Time.Before(run.Status.StartedAt.Add(OSWaitLimit)) {
@@ -547,6 +567,28 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 	return true, nil
 }
 
+// patchBusy is the message of a facts target whose machine is reached over HTTPS remote
+// management while a patch Job of the machine has not ended, otherwise "". Each run of
+// that mode ends by setting a new password on the machine, so a facts run beside the
+// patch would cut the patch's session: it waits until the patch Job has ended.
+func (r *RunReconciler) patchBusy(ctx context.Context, m *v1alpha1.Machine) (string, error) {
+	if RemoteMode(m) != runner.ModeWinRM {
+		return "", nil
+	}
+	job := &batchv1.Job{}
+	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: r.Settings.JobNamespace, Name: PatchJobName(m.Namespace + "/" + m.Name)}, job)
+	switch {
+	case apierrors.IsNotFound(err):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read the patch Job of %s/%s: %w", m.Namespace, m.Name, err)
+	}
+	if ended, _ := jobEnded(job); ended {
+		return "", nil
+	}
+	return MessageMachineBusy + ": patched by the run " + job.Annotations[AnnotationRun], nil
+}
+
 // startSSH creates the Job of the tasks on one machine reached over SSH, with its
 // service account and its egress policy, and reports whether the Job now runs.
 func (r *RunReconciler) startSSH(ctx context.Context, run *v1alpha1.MachineRun, m *v1alpha1.Machine, t *v1alpha1.RunTarget, tasks []Task, at metav1.Time) (bool, error) {
@@ -563,7 +605,7 @@ func (r *RunReconciler) startSSH(ctx context.Context, run *v1alpha1.MachineRun, 
 // that name this run made before is taken as its own; one another run made is left alone
 // and returned as the holder, with nothing started and no policy of the holder's touched.
 func (r *RunReconciler) startSSHJob(ctx context.Context, m *v1alpha1.Machine, t *v1alpha1.RunTarget, job *batchv1.Job, at metav1.Time) (bool, *batchv1.Job, error) {
-	egress, err := r.Settings.Egress(job.Name, m.Status.PrimaryAddress)
+	egress, err := r.Settings.EgressOn(job.Name, m.Status.PrimaryAddress, RemotePort(job.Labels[labelMode]))
 	if err != nil && net.ParseIP(m.Status.PrimaryAddress) == nil {
 		t.Outcome, t.Message, t.FinishedAt = string(runresult.Refused), MessageNotAnAddress, &at
 		return false, nil, nil
@@ -718,7 +760,7 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 		return false, nil
 	}
 	// Every Job of the SSH mode, facts or scan, has an egress policy of its own.
-	if run.Spec.Kind == v1alpha1.RunKindFacts || job.Labels["machines.openova.io/mode"] == runner.ModeSSH {
+	if mode := job.Labels[labelMode]; run.Spec.Kind == v1alpha1.RunKindFacts || mode == runner.ModeSSH || mode == runner.ModeWinRM {
 		if err := r.deleteEgress(ctx, t.JobName); err != nil {
 			return false, err
 		}
