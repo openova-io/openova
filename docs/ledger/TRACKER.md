@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T12:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-17T13:00:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10397](https://github.com/openova-io/openova/issues/10397) | BSS-103 The organization-controller reads the committed offer | Other |
 | [#10400](https://github.com/openova-io/openova/issues/10400) | ACC-140 Framework mapping as data; runbook | Other |
 | [#10401](https://github.com/openova-io/openova/issues/10401) | ACC-202 Rule file, matcher, findings | Other |
 | [#10402](https://github.com/openova-io/openova/issues/10402) | BSS-108 Delete plans and add-ons from the catalog service | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10843](https://github.com/openova-io/openova/issues/10843) | INF-460 Enrolment of discovered machines | Other |
 | [#10844](https://github.com/openova-io/openova/issues/10844) | INF-910 Windows Server 2022 and later over SSH: facts, pending-update report, pa | Other |
 | [#10845](https://github.com/openova-io/openova/issues/10845) | MIG-123 Migration reconciler: prepare, initial copy, synchronisation | Other |
+| [#10851](https://github.com/openova-io/openova/issues/10851) | SEC-262 External Secrets to 0.16.2 and every manifest to the v1 API | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T12:59 | [#10850](https://github.com/openova-io/openova/pull/10850) | #7087 | docs(ledger): plan update |
 | 2026-12-17T12:44 | [#10847](https://github.com/openova-io/openova/pull/10847) | #7087 | docs(ledger): plan update |
 | 2026-12-17T12:34 | [#10846](https://github.com/openova-io/openova/pull/10846) | #7087 | docs(ledger): plan update |
 | 2026-12-17T12:26 | [#10842](https://github.com/openova-io/openova/pull/10842) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-17T10:15 | [#10794](https://github.com/openova-io/openova/pull/10794) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:10 | [#10790](https://github.com/openova-io/openova/pull/10790) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:04 | [#10787](https://github.com/openova-io/openova/pull/10787) | #7087 | docs(ledger): plan update |
-| 2026-12-17T09:55 | [#10786](https://github.com/openova-io/openova/pull/10786) | #7087 | docs(ledger): plan update |
 
 ---
 
