@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T10:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T10:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10350](https://github.com/openova-io/openova/issues/10350) | NET-256 The native firewall's unit module for the reference pack, proven as a pl | Other |
-| [#10356](https://github.com/openova-io/openova/issues/10356) | PRD-305 Web connector and scheduled sync | Other |
 | [#10358](https://github.com/openova-io/openova/issues/10358) | BSS-123 Delete the recurring card subscription and the second invoice system | Other |
 | [#10363](https://github.com/openova-io/openova/issues/10363) | PRD-303 Chat front end with the user's identity | Other |
 | [#10365](https://github.com/openova-io/openova/issues/10365) | INF-320 Sources declared and cloud-account; remaining rules; check INF-G04 | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10797](https://github.com/openova-io/openova/issues/10797) | SOV-440 The offline-key restore drill | Other |
 | [#10799](https://github.com/openova-io/openova/issues/10799) | CMP-069 Engine to the 1.20 line | Other |
 | [#10802](https://github.com/openova-io/openova/issues/10802) | FND-136 The conformance pack restarts a node and judges what comes back | Other |
+| [#10807](https://github.com/openova-io/openova/issues/10807) | SOV-147 Duplicate keys leave the variables ConfigMap of first boot | Other |
+| [#10808](https://github.com/openova-io/openova/issues/10808) | SOV-740 Maintenance window on the base Workspace | Other |
 
 ---
 
@@ -307,6 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T10:43 | [#10811](https://github.com/openova-io/openova/pull/10811) | #7087 | docs(ledger): plan update |
+| 2026-12-17T10:35 | [#10806](https://github.com/openova-io/openova/pull/10806) | #7087 | docs(ledger): plan update |
+| 2026-12-17T10:32 | [#10803](https://github.com/openova-io/openova/pull/10803) | #7087 | docs(ledger): plan update |
+| 2026-12-17T10:30 | [#10801](https://github.com/openova-io/openova/pull/10801) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:26 | [#10798](https://github.com/openova-io/openova/pull/10798) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:20 | [#10796](https://github.com/openova-io/openova/pull/10796) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:15 | [#10794](https://github.com/openova-io/openova/pull/10794) | #7087 | docs(ledger): plan update |
@@ -318,6 +322,7 @@ flowchart LR
 | 2026-12-17T09:23 | [#10778](https://github.com/openova-io/openova/pull/10778) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:09 | [#10775](https://github.com/openova-io/openova/pull/10775) | #7087 | docs(ledger): plan update |
 | 2026-12-17T08:56 | [#10773](https://github.com/openova-io/openova/pull/10773) | #7087 | docs(ledger): plan update |
+| 2026-12-17T10:33 | [#10772](https://github.com/openova-io/openova/pull/10772) | #10764 | feat(machine-runner): Windows Server 2022 and later over SSH |
 | 2026-12-17T08:24 | [#10771](https://github.com/openova-io/openova/pull/10771) | #7087 | docs(ledger): publish the ticket of INF-910 again |
 | 2026-12-17T09:17 | [#10770](https://github.com/openova-io/openova/pull/10770) | #10767 | feat(fingate): funds confirmation and variable recurring pay |
 | 2026-12-17T07:36 | [#10769](https://github.com/openova-io/openova/pull/10769) | #7087 | docs(ledger): plan update |
@@ -332,11 +337,6 @@ flowchart LR
 | 2026-12-17T06:08 | [#10756](https://github.com/openova-io/openova/pull/10756) | #10755 | ci: lower the Secret census limit to the count of the newest |
 | 2026-12-17T05:02 | [#10754](https://github.com/openova-io/openova/pull/10754) | #7087 | docs(ledger): plan update |
 | 2026-12-17T04:44 | [#10753](https://github.com/openova-io/openova/pull/10753) | #7087 | docs(ledger): plan update |
-| 2026-12-17T04:22 | [#10752](https://github.com/openova-io/openova/pull/10752) | #7087 | docs(ledger): plan update |
-| 2026-12-17T03:57 | [#10750](https://github.com/openova-io/openova/pull/10750) | #7087 | docs(ledger): plan update |
-| 2026-12-17T07:12 | [#10749](https://github.com/openova-io/openova/pull/10749) | #10748 | feat(machines): adopt an unmanaged machine of a cloud accoun |
-| 2026-12-17T03:48 | [#10747](https://github.com/openova-io/openova/pull/10747) | #7087 | docs(ledger): plan update |
-| 2026-12-17T05:15 | [#10746](https://github.com/openova-io/openova/pull/10746) | #10745 | feat(machines): remediate the hardening baseline after a pat |
 
 ---
 
