@@ -28,11 +28,15 @@ type Mutation struct {
 // Application there (the tool create_application); an agent token of tier
 // developer or above proposes a change to its Organization's Applications as
 // a pull request a person merges (the tool propose_change,
-// internal/changeproposal). Any other request of an agent token changes
-// nothing. The package that needs another mutation adds its one entry.
+// internal/changeproposal), or requests a test of machines under a
+// TestScope of its Organization, a run that waits until a person approves it
+// (the tool request_machine_test, internal/machines/routes/testruns.go). The
+// approval, the cancellation and the kill of a test run are never an agent's:
+// no entry names them. Any other request of an agent token changes nothing.
+// The package that needs another mutation adds its one entry.
 var MutationsAllowed = []Mutation{
 	{Method: http.MethodPost, Path: regexp.MustCompile(`^/api/v1/org/applications$`), MinTier: "viewer", Acting: true},
-	{Method: http.MethodPost, Path: regexp.MustCompile(`^/api/v1/org/change-proposals$`), MinTier: "developer"},
+	{Method: http.MethodPost, Path: regexp.MustCompile(`^/api/v1/org/(change-proposals|machine-test-runs)$`), MinTier: "developer"},
 }
 
 // ActsForAdmin reports whether the claims carry the claim acting_person of a

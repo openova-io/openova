@@ -724,9 +724,12 @@ func TestRegisterRuns(t *testing.T) {
 		return nil
 	})
 	slices.Sort(routes)
-	if strings.Join(routes, ",") != "POST /api/v1/sovereigns/{id}/machine-runs,"+
+	if strings.Join(routes, ",") != "POST /api/v1/org/machine-test-runs,"+
+		"POST /api/v1/sovereigns/{id}/machine-runs,"+
 		"POST /api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/approvals,"+
 		"POST /api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/cancellation,"+
+		"POST /api/v1/sovereigns/{id}/test-runs/{namespace}/{name}/approvals,"+
+		"POST /api/v1/sovereigns/{id}/test-runs/{namespace}/{name}/cancellation,"+
 		"POST /api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill" {
 		t.Errorf("routes = %v", routes)
 	}

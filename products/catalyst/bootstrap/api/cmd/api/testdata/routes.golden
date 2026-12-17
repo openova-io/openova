@@ -236,6 +236,7 @@ POST /api/v1/org/change-proposals changeproposal.(*Route).HandleCreate-fm 2
 POST /api/v1/org/commerce/{kind} handler.(*Handler).HandleOrgCommerceCreate-fm 2
 POST /api/v1/org/compliance/decisions RegisterOrg.(closure) 2
 POST /api/v1/org/compliance/decisions/{name}/revocation RegisterOrg.(closure) 2
+POST /api/v1/org/machine-test-runs routes.(*Runs).RequestTest-fm 2
 POST /api/v1/org/organizations/{slug}/enter handler.(*Handler).HandleEnterOrg-fm 2
 POST /api/v1/org/users handler.(*Handler).HandleCreateOrgUser-fm 2
 POST /api/v1/organizations handler.(*Handler).HandleCreateOrganization-fm 2
@@ -284,6 +285,8 @@ POST /api/v1/sovereigns/{id}/machines/{namespace}/{name}/adopt/promote routes.(*
 POST /api/v1/sovereigns/{id}/marketplace handler.(*Handler).HandleSetMarketplace-fm 2
 POST /api/v1/sovereigns/{id}/rbac/assign handler.(*Handler).HandleRBACAssign-fm 2
 POST /api/v1/sovereigns/{id}/schedules handler.(*Handler).HandleScheduleCreate-fm 2
+POST /api/v1/sovereigns/{id}/test-runs/{namespace}/{name}/approvals routes.(*Runs).ApproveTest-fm 2
+POST /api/v1/sovereigns/{id}/test-runs/{namespace}/{name}/cancellation routes.(*Runs).CancelTest-fm 2
 POST /api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill routes.(*Runs).Kill-fm 2
 POST /api/v1/subdomains/check handler.(*Handler).CheckSubdomain-fm 1
 POST /catalyst/v1/apps/instances handler.(*Handler).HandleCreateInstance-fm 2

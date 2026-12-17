@@ -9,6 +9,7 @@
  *   /machine-operations/baselines       Hardening baselines  the benchmark a scan judges a machine by
  *   /machine-operations/runs            Runs                 every patch and scan run and how it ended
  *   /machine-operations/sources         Sources              where the machines come from
+ *   /machine-operations/test-scopes     Test scopes          what an agent may test, the runs asked for, approve and kill
  *
  * A change is a commit into the folder of every region; each region applies it
  * on its next reconcile and shows its own copy and status.
@@ -18,8 +19,12 @@ import { useNavigate } from '@tanstack/react-router'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { TABS, tabOf, type TabId } from './machineOps.api'
 import { MachineOpsListPage } from './MachineOpsListPage'
+import { TestScopesPage } from './TestScopesPage'
 
-export function MachineOpsLayout({ tab }: { tab: TabId }) {
+/** The tab of the test scopes (INF-520): its own page, not a list of TABS. */
+const TEST_SCOPES = { id: 'test-scopes', label: 'Test scopes', path: '/machine-operations/test-scopes' } as const
+
+export function MachineOpsLayout({ tab }: { tab: TabId | typeof TEST_SCOPES.id }) {
   const navigate = useNavigate()
   const { deploymentId, isLoading } = useResolvedDeploymentId()
   const id = deploymentId ?? ''
@@ -35,6 +40,8 @@ export function MachineOpsLayout({ tab }: { tab: TabId }) {
         No Sovereign is selected.
       </p>
     )
+  } else if (tab === TEST_SCOPES.id) {
+    body = <TestScopesPage key={tab} id={id} />
   } else {
     body = <MachineOpsListPage key={tab} id={id} tab={tabOf(tab)} />
   }
@@ -59,6 +66,16 @@ export function MachineOpsLayout({ tab }: { tab: TabId }) {
             {t.label}
           </button>
         ))}
+        <button
+          type="button"
+          role="tab"
+          data-testid={`machine-ops-tab-${TEST_SCOPES.id}`}
+          aria-selected={tab === TEST_SCOPES.id}
+          onClick={() => void navigate({ to: TEST_SCOPES.path })}
+          className={`px-3 py-1.5 text-sm ${tab === TEST_SCOPES.id ? 'border-b-2 border-[var(--color-accent)] font-semibold' : 'text-[var(--color-text-dim)]'}`}
+        >
+          {TEST_SCOPES.label}
+        </button>
       </nav>
       {body}
     </div>

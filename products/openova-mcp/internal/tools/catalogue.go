@@ -45,6 +45,13 @@
 // it acts only in Org context, because the Organization comes from the
 // caller's session.
 //
+// The THIRD WRITE tool — request_machine_test — asks for a test of machines
+// under a TestScope of the caller's own Organization and for nothing else. It
+// forwards the scope to POST /api/v1/org/machine-test-runs, which creates a
+// test run that waits until a person approves it; approving, cancelling and
+// killing the run are never an agent's (the catalyst-api refuses them to an
+// agent token). Tier-developer and up, Org context only.
+//
 // The remaining write/mutating + Sovereign-only tools (deployments.*,
 // vouchers.*, cutover.*, placement.*) stay DEFERRED to follow-ups per
 // #3988 §5.
@@ -179,7 +186,53 @@ func catalogue() []Tool {
 			MinTier:         identity.TierDeveloper,
 			Handler:         handleProposeChange,
 		},
+		{
+			Name:        "request_machine_test",
+			Description: "Request a test of machines under a TestScope of the caller's own Organization. The catalyst-api creates a test run that waits until a person approves it on the console's test scopes screen; nothing runs before that, and the person may refuse it or kill it. The machines, the policy and the ring come from the scope, never from the request. Refused when the scope is not in a namespace of the caller's Organization (answered as not found, exactly as a scope that does not exist), and when the scope is switched off, killed or expired. The agent can only request: approving, cancelling and killing are a person's. Organization context only. Requires tier-developer or higher.",
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"required":             []string{"scope"},
+				"properties": map[string]any{
+					"scope": map[string]any{"type": "string", "description": "The TestScope as namespace/name, e.g. acme-prod/smoke; the namespace must belong to the caller's Organization."},
+				},
+			},
+			RequiredContext: identity.ContextOrganization,
+			MinTier:         identity.TierDeveloper,
+			Handler:         handleRequestMachineTest,
+		},
 	}
+}
+
+// handleRequestMachineTest forwards a test request to
+// POST /api/v1/org/machine-test-runs with the caller's own bearer. The MCP
+// creates nothing itself: the catalyst-api checks the tier, confines the scope
+// to the caller's Org and creates a test run that waits for a person's
+// approval. A sovereign-admin session carries no Organization, so the tool
+// refuses it here rather than send a request the route refuses.
+func handleRequestMachineTest(ctx context.Context, id *identity.Identity, api *catalystapi.Client, args json.RawMessage) (any, error) {
+	if api == nil {
+		return nil, fmt.Errorf("catalyst-api client not configured")
+	}
+	if id.Context != identity.ContextOrganization {
+		return nil, fmt.Errorf("%w: request_machine_test acts on the caller's own Organization; a %s session has none", ErrForbidden, id.Context)
+	}
+	var in catalystapi.MachineTestRequest
+	if len(args) > 0 {
+		dec := json.NewDecoder(strings.NewReader(string(args)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&in); err != nil {
+			return nil, fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	if strings.TrimSpace(in.Scope) == "" {
+		return nil, fmt.Errorf("missing required argument: scope")
+	}
+	out, err := api.RequestMachineTest(ctx, in, bearerOf(id))
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // handleProposeChange forwards a change proposal to

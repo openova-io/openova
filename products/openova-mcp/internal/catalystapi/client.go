@@ -643,6 +643,32 @@ func (c *Client) ProposeChange(ctx context.Context, req ChangeProposalRequest, b
 	return out, nil
 }
 
+// MachineTestRequest mirrors the request body of
+// POST /api/v1/org/machine-test-runs in the catalyst-api
+// (internal/machines/routes/testruns.go): the TestScope as namespace/name.
+// Everything else of the run (the machines, the policy, the ring) comes from
+// the scope, never from the caller.
+type MachineTestRequest struct {
+	Scope string `json:"scope"`
+}
+
+// RequestMachineTest calls POST /api/v1/org/machine-test-runs. The catalyst-api
+// creates a MachineRun of kind test that waits until a person approves it; the
+// scope must be in a namespace of the caller's own Org. The response (the run's
+// namespace and name, its scope and its approvals) is returned as a generic map
+// so the agent surfaces exactly what the route answered.
+func (c *Client) RequestMachineTest(ctx context.Context, req MachineTestRequest, bearer string) (map[string]any, error) {
+	var out map[string]any
+	headers := map[string]string{}
+	if c.tenantHost != "" {
+		headers["X-Tenant-Host"] = c.tenantHost
+	}
+	if err := c.postWithHeaders(ctx, "/api/v1/org/machine-test-runs", bearer, headers, req, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s

@@ -1,6 +1,7 @@
 // agent_token_test.go — what an agent token (typ agent) sees at the tool
-// server (AIP-150): the six read tools, propose_change from tier developer up
-// (AIP-245), and never create_application, because its tier is capped at
+// server (AIP-150): the six read tools, propose_change (AIP-245) and
+// request_machine_test (INF-520) from tier developer up, and never
+// create_application, because its tier is capped at
 // developer and create_application needs admin; and the
 // answer it reads is fitted, redacted and inert (AIP-151).
 package tools
@@ -51,12 +52,12 @@ func resolveAgent(t *testing.T, tier string, pin identity.Context) (*identity.Id
 	return identity.NewRS256Resolver(&k.PublicKey, pin).Resolve(signed)
 }
 
-// An agent token sees the six read tools, plus propose_change from tier
-// developer up, and never create_application: whatever tier it claims, it is
-// capped at developer.
+// An agent token sees the six read tools, plus propose_change and
+// request_machine_test from tier developer up, and never create_application:
+// whatever tier it claims, it is capped at developer.
 func TestAgentTokenSeesTheReadToolsAndProposeChange(t *testing.T) {
 	reads := []string{"get_application", "list_applications", "list_blueprints", "list_environments", "list_organizations", "whoami"}
-	withPropose := []string{"get_application", "list_applications", "list_blueprints", "list_environments", "list_organizations", "propose_change", "whoami"}
+	withPropose := []string{"get_application", "list_applications", "list_blueprints", "list_environments", "list_organizations", "propose_change", "request_machine_test", "whoami"}
 	reg := NewRegistry(nil)
 	for _, tc := range []struct {
 		tier string
@@ -205,7 +206,7 @@ func TestAgentTokenActingForAnAdminCallsCreateApplication(t *testing.T) {
 		return jsonResp(201, `{"kind":"Application","name":"blog","namespace":"acme","httpStatus":"201","applied":true}`), nil
 	})
 	reg := NewRegistry(catalystapi.New("https://console.acme.omani.homes").WithTenantHost("console.acme.omani.homes").WithHTTPClient(&http.Client{Transport: rt}))
-	want := []string{"create_application", "get_application", "list_applications", "list_blueprints", "list_environments", "list_organizations", "propose_change", "whoami"}
+	want := []string{"create_application", "get_application", "list_applications", "list_blueprints", "list_environments", "list_organizations", "propose_change", "request_machine_test", "whoami"}
 	var got []string
 	for _, tl := range reg.List(id) {
 		got = append(got, tl.Name)

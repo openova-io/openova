@@ -1812,6 +1812,13 @@ const consoleMachineOpsSourcesRoute = createRoute({
   path: '/machine-operations/sources',
   component: () => <MachineOpsLayout tab="sources" />,
 })
+// INF-520 — the test scopes with Approve and Kill: a tab of the same strip, no
+// entry of its own on the left.
+const consoleMachineOpsTestScopesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/machine-operations/test-scopes',
+  component: () => <MachineOpsLayout tab="test-scopes" />,
+})
 // AIP-228 — Operations: the incidents of ops-records, one incident with its
 // timeline, its signals and the actions on it, and the judgements.
 const consoleOpsIncidentsRoute = createRoute({
@@ -2531,6 +2538,7 @@ const routeTree = rootRoute.addChildren([
     consoleMachineOpsBaselinesRoute,
     consoleMachineOpsRunsRoute,
     consoleMachineOpsSourcesRoute,
+    consoleMachineOpsTestScopesRoute,
     consoleOpsIncidentsRoute,
     consoleOpsIncidentRoute,
     consoleOpsJudgementsRoute,
