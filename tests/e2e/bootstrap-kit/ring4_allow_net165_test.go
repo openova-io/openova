@@ -224,8 +224,14 @@ var n165IngressOnly = []n164Edge{
 // on its sides in the ring: the namespace default on each listener; the
 // metrics ports, which nothing scrapes; flows the plane-isolation entries
 // name and no line dials; the plain pods of a namespace, to the peers only
-// some of its pods reach (the list pods); the world, to CoreDNS.
+// some of its pods reach (the list pods); the world, to CoreDNS; the plain
+// pods of catalyst, to the stores of OpenBao of either region, and the pods
+// of step ownership-pivot, to the cluster port of a peer's server (SOV-420:
+// the step alone, on the API port alone).
 var n165Unconfigured = []n164Edge{
+	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
+	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8201, peer: true},
 	{from: "default", to: "cnpg-system", port: 9443},
 	{from: "default", to: "crossplane-system", port: 9443},
 	{from: "default", to: "external-secrets-system", port: 10250},

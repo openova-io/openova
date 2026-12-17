@@ -106,17 +106,9 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 		return "", nil, err
 	}
 	p.red.add(secretLeaves(raw)...)
-	tree := filepath.Join(p.work, "plan")
-	if err := os.Mkdir(tree, 0o700); err != nil {
-		return "", nil, fmt.Errorf("make the plan folder: %w", err)
-	}
-	source := "git::" + p.kit.repoURL + "?ref=" + p.kit.revision
-	if _, _, err := p.tofuRun(ctx, tree, []int{0}, "init", "-input=false", "-backend=false", "-from-module="+source); err != nil {
-		return "", nil, fmt.Errorf("get the tree %s: %w", source, err)
-	}
-	dir := filepath.Join(tree, "infra", "providers", p.kit.provider)
-	if st, err := os.Stat(filepath.Join(dir, "main.tf")); err != nil || !st.Mode().IsRegular() {
-		return "", nil, fmt.Errorf("the tree %s holds no bootstrap module infra/providers/%s/main.tf", source, p.kit.provider)
+	dir, err := p.fetchTree(ctx)
+	if err != nil {
+		return "", nil, err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json"), vars, 0o600); err != nil {
 		return "", nil, fmt.Errorf("write the variables: %w", err)
@@ -140,6 +132,32 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 	}
 	return "passed: " + summary, map[string]string{keyPlanGateAt: p.d.now().UTC().Format("2006-01-02T15:04:05Z"), keyPlanSummary: summary,
 		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial]}, nil
+}
+
+// fetchTree fetches the tree of the running revision into the folder plan of
+// the run, once per run, and returns the folder of the pack's bootstrap
+// module.
+func (p *pivot) fetchTree(ctx context.Context) (string, error) {
+	tree := filepath.Join(p.work, "plan")
+	dir := filepath.Join(tree, "infra", "providers", p.kit.provider)
+	if p.treeReady {
+		return dir, nil
+	}
+	if err := p.gitLogin(ctx); err != nil {
+		return "", fmt.Errorf("log in to the Gitea of the pack's repository: %w", err)
+	}
+	if err := os.Mkdir(tree, 0o700); err != nil {
+		return "", fmt.Errorf("make the plan folder: %w", err)
+	}
+	source := "git::" + p.kit.repoURL + "?ref=" + p.kit.revision
+	if _, _, err := p.tofuRun(ctx, tree, []int{0}, "init", "-input=false", "-backend=false", "-from-module="+source); err != nil {
+		return "", fmt.Errorf("get the tree %s: %w", source, err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "main.tf")); err != nil || !st.Mode().IsRegular() {
+		return "", fmt.Errorf("the tree %s holds no bootstrap module infra/providers/%s/main.tf", source, p.kit.provider)
+	}
+	p.treeReady = true
+	return dir, nil
 }
 
 // substitute puts the own key into the bootstrap run's variables: each

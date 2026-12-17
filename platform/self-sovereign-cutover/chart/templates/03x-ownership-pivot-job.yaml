@@ -1,0 +1,88 @@
+{{- /*
+Step 03x - ownership-pivot (SOV-420).
+
+The command is ownership-pivot of the platform's sovereign-ops image
+(core/cmd/sovereign-ops/internal/pivot). It moves the custody of the Sovereign's
+own infrastructure from the provisioning engine to the Sovereign, in five
+sub-steps it records in the cutover's status ConfigMap (pivot.<name>):
+credential-install, state-push, plan-gate, base-inputs and base-commit.
+
+base-inputs writes the hand-over inputs once to the Sovereign's OpenBao at
+openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1, and the cloud values
+the provider pack names in workspaces/cloud-values.yaml to each reader path in
+the store of this region and of every peer region (a path that already holds the
+value is left as it is; a pack without the map writes nothing there).
+base-commit commits the base Workspace, its facts and its plain inputs to the
+Sovereign repository in Gitea. No value passes through an environment variable,
+an argument or a log: the step reads the bucket's key pair and the bootstrap
+cloud key from their Secrets in flux-system (the cloud key's keys are those the
+pack's module writes, read from the fetched tree) and the Gitea token, each through the
+API server into memory, and every other value from the store. It mounts no
+Secret: the Secrets are in flux-system, and a Pod mounts only those of its own
+namespace.
+
+The step runs under its own ServiceAccount, sovereign-ops (rbac.yaml), whose
+token of audience openbao is the step's OpenBao login. Its last line is the
+result line {"command","result","evidence","error"}; exit 75 means a transient
+failure, and a repeat run skips each sub-step that already holds.
+*/ -}}
+{{- $deadline := int .Values.stepTimeouts.ownershipPivotSeconds }}
+{{- if le $deadline 0 }}
+{{- fail (printf "stepTimeouts.ownershipPivotSeconds (%d) must be above 0" $deadline) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cutover-step-03x-ownership-pivot
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cutover-step
+    bp.openova.io/cutover-order: "4"
+    bp.openova.io/cutover-mode: "job"
+data:
+  stepName: ownership-pivot
+  podSpec: |
+    serviceAccountName: {{ .Values.ownershipPivot.serviceAccountName }}
+    restartPolicy: Never
+    activeDeadlineSeconds: {{ $deadline }}
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      runAsGroup: 65534
+      seccompProfile: {type: RuntimeDefault}
+    containers:
+      - name: ownership-pivot
+        image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "post" "Values" .Values) }}
+        imagePullPolicy: IfNotPresent
+        args:
+          - ownership-pivot
+          - --status-configmap={{ .Values.status.configMapName }}
+          - --workdir=/work
+          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr }}
+          - --openbao-role={{ .Values.ownershipPivot.serviceAccountName }}
+          - --openbao-jwt=/var/run/secrets/openbao/token
+          - --bucket-credentials-secret=flux-system/{{ .Values.ownershipPivot.objectStorageSecretName }}
+          - --bootstrap-credentials-secret=flux-system/{{ .Values.ownershipPivot.cloudCredentialsSecretName }}
+          - --git-url={{ .Values.sovereign.giteaInternalURL }}
+          - --repo={{ .Values.upstreamFlip.repo }}
+          - --git-token-secret={{ .Values.gitRepositorySecretRef.patSourceNamespace }}/{{ .Values.gitRepositorySecretRef.patSourceSecretName }}/{{ .Values.gitRepositorySecretRef.patSourceKey }}
+        volumeMounts:
+          - {name: work, mountPath: /work}
+          - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
+        resources:
+          requests: { cpu: 100m, memory: 256Mi }
+          limits:   { memory: 1Gi }
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+    volumes:
+      - name: work
+        emptyDir: {medium: Memory, sizeLimit: 512Mi}
+      - name: openbao-token
+        projected:
+          sources:
+            - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}

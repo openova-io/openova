@@ -15,10 +15,15 @@ of this region; guacamole of this region, which that entry does not name (the
 access controller's login and SSH roles, bp-guacamole values.yaml line 131;
 its egress rule is the controller's pods entry of allow/guacamole.yaml);
 external-secrets-system, the OpenBao pods of the peer region
-(templates/peer-trust.yaml lines 85 to 128) and the birth Jobs of chargeback,
+(templates/peer-trust.yaml lines 83 to 151) and the birth Jobs of chargeback,
 gitea, harbor and keycloak (peerTrust.birthNamespaces, slot 08 line 358),
-of either region; the Organizations by their label openova.io/tier, of
-either region (the birth roles org-birth-<tier> and org-birth-peer-<region>,
+of either region; the Pods of the cutover's step ownership-pivot in namespace
+catalyst (label cutover.openova.io/step=ownership-pivot; their egress rule is
+in allow/catalyst.yaml), which write the cloud's values into the store of
+every region (SOV-420; peer-trust.yaml lines 142 to 147 admit them from the
+peer region), of either region; the rule admits no other Pod of catalyst;
+the Organizations by their label openova.io/tier, of either region (the
+birth roles org-birth-<tier> and org-birth-peer-<region>,
 templates/_config.tpl line 915). The gateway serves bao.<sovereign FQDN>
 on 8200 and the landing page on 8080 (templates/httproute.yaml lines 78
 and 143); the kubelet probes 8200 (the server) and 8080 (the CSI provider,
@@ -27,7 +32,7 @@ line that dials OpenBao and no rule.
 Out: the API server (the kubernetes auth method's TokenReview,
 templates/auth-delegator-rbac.yaml; the reconciler and the Jobs); OpenBao of
 the peer region on 8200 (the key discovery of jwt-peer-<peer>, peer-trust.yaml
-lines 130 to 175); the database engine to the CNPG Clusters of the
+lines 152 to 185); the database engine to the CNPG Clusters of the
 Organizations on 5432 (platform/wordpress-tenant/chart/templates/
 db-credentials.yaml line 20); the server pods only, to the instance pods
 of the shared databases in namespace shared-data (label
@@ -53,6 +58,7 @@ ingress:
       {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" }}
       - {matchLabels: {io.kubernetes.pod.namespace: {{ . }}}, matchExpressions: [{{ toJson $both }}]}
       {{- end }}
+      - {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: ownership-pivot}, matchExpressions: [{{ toJson $both }}]}
       - {matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}, {{ toJson $both }}]}
     toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
   - fromEntities: [ingress, host, remote-node]

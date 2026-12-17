@@ -203,6 +203,10 @@ var n164Edges = []n164Edge{
 	{from: "catalyst", to: "entity:remote-node", port: 443},
 	{from: "catalyst", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst", to: "entity:kube-apiserver", port: 6443},
+	// The pods of step ownership-pivot write the cloud's values into the
+	// store of OpenBao of every region (SOV-420).
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
 	// catalyst-system: callers in, the control plane's dials out.
 	{from: "entity:ingress", to: "catalyst-system", port: 8080},
 	{from: "entity:host", to: "catalyst-system", port: 8080},
@@ -305,9 +309,16 @@ var n164EgressOnly = []n164Edge{
 // session pod, to the plain pods of catalyst-system on that port; the access
 // leg from a plain pod of a target's namespace, from a session pod of the peer
 // region and on another port (ACC-132: the session label of this region's
-// cluster alone reaches it from outside guacamole); and a pod
-// of the sign-on gate but the guacamole one, to the access controller.
+// cluster alone reaches it from outside guacamole); a pod
+// of the sign-on gate but the guacamole one, to the access controller; and
+// the plain pods of catalyst, to the stores of OpenBao, and the pods of step
+// ownership-pivot, to a pod of openbao that is not a server and to the
+// cluster port of a server (SOV-420: the step alone, on the API port alone).
 var n164Unconfigured = []n164Edge{
+	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
+	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao", port: 8200, peer: true},
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8201, peer: true},
 	{from: "org-services", to: "keycloak", port: 8080},
 	{from: "external-secrets-system", to: "keycloak", port: 8080},
 	{from: "cnpg-system", to: "keycloak", port: 8000},

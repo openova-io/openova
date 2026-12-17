@@ -42,7 +42,10 @@
 #   P12 one region: role secrets-birth (create + metadata read below its
 #       namespace of mounted/ and, SEC-254, of the apps prefix; audience
 #       openbao) and no peer op;
-#   P13 a namespace name that is not a DNS label fails the render.
+#   P13 a namespace name that is not a DNS label fails the render;
+#   P14 the ingress admits the cutover's ownership-pivot step (namespace
+#       catalyst AND pod label cutover.openova.io/step=ownership-pivot) from
+#       any ClusterMesh cluster on 8200, and no catalyst Pod without it.
 #
 # Vacuity: P1's assertions run against the single-region render must fail.
 set -euo pipefail
@@ -228,6 +231,26 @@ if grep -q -x "            - key: k8s:io.kubernetes.pod.namespace" "$TMP/ing-bir
    && grep -q -x "            - key: io.cilium.k8s.policy.cluster" "$TMP/ing-birth.txt"; then
   pass "P11 the ingress admits the birth Job (secrets-birth) of any namespace and any ClusterMesh cluster on 8200"
 else echo "  FAIL  P11 the ingress does not admit the birth Job"; FAIL=1; fi
+# P14 (SOV-420): one entry admits the ownership-pivot step, namespace catalyst
+# AND its pod label, from any ClusterMesh cluster, on 8200 only; no entry
+# admits a catalyst Pod that lacks the label (bare: an entry whose every
+# constraint a Pod labelled only with namespace catalyst meets). The check
+# must flag the render with the step label removed.
+entries() { awk '/^        - matchLabels:/ { if (e != "") print e; e = "m"; next } /^      toPorts:/ { if (e != "") print e; e = ""; next } e != "" { s = $0; sub(/^ +/, "", s); e = e "|" s }' "$1"; }
+bare() { entries "$1" | awk -F'|' '{ c = 0; k = 0; for (i = 2; i <= NF; i++) { s = $i
+  if (s == "matchExpressions:" || s == "k8s:io.kubernetes.pod.namespace: catalyst" || s ~ /^values: /) continue
+  if (s == "- key: io.cilium.k8s.policy.cluster" || s == "- key: k8s:io.kubernetes.pod.namespace") { k = 1; continue }
+  if (s ~ /^- key: /) { k = 0; c++; continue }
+  if (s ~ /^operator: /) { if (s != "operator: Exists" && k) c++; continue }
+  c++ }
+  if (c == 0) n++ } END { print n + 0 }'; }
+grep -v -x "            k8s:cutover.openova.io/step: ownership-pivot" "$TMP/ing.yaml" > "$TMP/ing-nolabel.yaml"
+p14=""
+[ "$(entries "$TMP/ing.yaml" | grep -c -x -F 'm|k8s:io.kubernetes.pod.namespace: catalyst|k8s:cutover.openova.io/step: ownership-pivot|matchExpressions:|- key: io.cilium.k8s.policy.cluster|operator: Exists')" = 1 ] || p14="$p14 selector"
+[ "$(grep -E '^ +- port: ' "$TMP/ing.yaml" | sed 's/^ *//')" = '- port: "8200"' ] || p14="$p14 port"
+[ "$(bare "$TMP/ing.yaml")" = 0 ] || p14="$p14 bare-catalyst-admitted"
+[ "$(bare "$TMP/ing-nolabel.yaml")" = 1 ] || p14="$p14 vacuous"
+[ -z "$p14" ] && pass "P14 the ingress admits the ownership-pivot step (namespace catalyst + cutover.openova.io/step=ownership-pivot) of any ClusterMesh cluster on 8200, and no catalyst Pod without the label" || { echo "  FAIL  P14:$p14"; FAIL=1; }
 p12=""
 man "$TMP/bs.yaml" | grep -q 'secrets-birth-peer\|openbao-peer-birth' && p12="$p12 peer-ops"
 [ "$(pl "$TMP/bs.yaml" sys/policies/acl/secrets-birth | jq -r .policy)" = "$(printf 'path "mounted/data/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["create"]\n}\npath "secret/metadata/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["read"]\n}')" ] || p12="$p12 local-policy"

@@ -23,11 +23,12 @@ import (
 const serviceAccount = "/var/run/secrets/kubernetes.io/serviceaccount"
 
 // cluster is what a run reads and writes in its own cluster: the data of a
-// ConfigMap (nil when it does not exist), and a merge of keys into it, in
-// which an empty value removes the key.
+// ConfigMap (nil when it does not exist), a merge of keys into it, in which
+// an empty value removes the key, and one value of a Secret, read into memory.
 type cluster interface {
 	configMap(ctx context.Context, ns, name string) (map[string]string, error)
 	patchConfigMap(ctx context.Context, ns, name string, data map[string]string) error
+	secret(ctx context.Context, ns, name, key string) (string, error)
 }
 
 // apiServer talks to the Kubernetes API with the Pod's service account.
@@ -101,6 +102,30 @@ func (a *apiServer) patchConfigMap(ctx context.Context, ns, name string, data ma
 		return fmt.Errorf("PATCH %s: the ConfigMap does not exist", path)
 	}
 	return status("PATCH", path, code, out)
+}
+
+// secret returns the value of key of the Secret ns/name. A missing Secret, a
+// missing key and an empty value are errors, and no error holds the value.
+func (a *apiServer) secret(ctx context.Context, ns, name, key string) (string, error) {
+	path := "/api/v1/namespaces/" + ns + "/secrets/" + name
+	code, body, err := a.do(ctx, http.MethodGet, path, "", nil)
+	if err != nil {
+		return "", err
+	}
+	if err := status("GET", path, code, body); err != nil {
+		return "", err
+	}
+	var s struct {
+		Data map[string][]byte `json:"data"`
+	}
+	if json.Unmarshal(body, &s) != nil {
+		return "", fmt.Errorf("GET %s: the answer is not a Secret", path)
+	}
+	v := strings.TrimSpace(string(s.Data[key]))
+	if v == "" {
+		return "", fmt.Errorf("the Secret %s/%s has no value %s", ns, name, key)
+	}
+	return v, nil
 }
 
 func (a *apiServer) do(ctx context.Context, method, path, contentType string, body []byte) (int, []byte, error) {

@@ -2435,12 +2435,13 @@ checks:
 - id: SOV-G04
   title: Ownership
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Ownership
+  implementation: tests/acceptance/sovereign/internal/suite/check_ownership.go
   delivered_by: SOV-420
 - id: SOV-G05
   title: Parent holds nothing

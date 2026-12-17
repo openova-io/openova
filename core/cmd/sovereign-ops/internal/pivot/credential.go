@@ -129,7 +129,12 @@ func (p *pivot) installCredential(ctx context.Context) (string, map[string]strin
 	return fmt.Sprintf("minted key %s of identity %s, stored at %s/%s", minted.KeyID, minted.Identity, kvMount, p.ownKeyPath()), facts, nil
 }
 
+// sameKey tells whether a holds the key b; an empty b, the bootstrap key of a
+// pack without a cloud key, is no key at all.
 func sameKey(a, b map[string]string) bool {
+	if len(b) == 0 {
+		return false
+	}
 	for k, v := range b {
 		if a[k] != v {
 			return false

@@ -6,9 +6,10 @@
 # Deployment without one).
 #
 # Evidence, each part able to fail:
-#   (a) both ServiceAccounts of the render (the chart's and upstream-flip's) name ghcr-pull;
+#   (a) the three ServiceAccounts of the render (the chart's, upstream-flip's and
+#       ownership-pivot's) name ghcr-pull;
 #   (b) the day-two reconciler Deployment, the step 03 and step 08 PodSpecs and the
-#       upstream-flip PodSpec run as one of them;
+#       upstream-flip and ownership-pivot PodSpecs run as one of them;
 #   (c) with imagePullSecrets unset the render names no pull secret on either ServiceAccount, so
 #       (a) reads the value and not a constant of the templates.
 #
@@ -33,9 +34,9 @@ render() { # $1=outfile, rest=extra helm args
 render "${TMP}/on.yaml"
 render "${TMP}/off.yaml" --set imagePullSecrets=null
 
-echo "[pull-secret] (a) both ServiceAccounts name ghcr-pull"
+echo "[pull-secret] (a) the three ServiceAccounts name ghcr-pull"
 sas="$(yq 'select(.kind == "ServiceAccount") | .metadata.name' "${TMP}/on.yaml" | grep -v '^---$')"
-[ "$(grep -c . <<<"${sas}")" = 2 ] || fail "the render holds $(grep -c . <<<"${sas}") ServiceAccounts, want 2: ${sas}"
+[ "$(grep -c . <<<"${sas}")" = 3 ] || fail "the render holds $(grep -c . <<<"${sas}") ServiceAccounts, want 3: ${sas}"
 for sa in ${sas}; do
   got="$(yq "select(.kind == \"ServiceAccount\" and .metadata.name == \"${sa}\") | .imagePullSecrets[].name" "${TMP}/on.yaml")"
   if [ "${got}" = "ghcr-pull" ]; then pass "ServiceAccount ${sa} names ghcr-pull"; else fail "ServiceAccount ${sa} names '${got}', want ghcr-pull"; fi
@@ -47,7 +48,7 @@ check_sa() { # $1=what, $2=service account
 }
 check_sa "the Deployment cutover-daytwo-harbor-reconciler" \
   "$(yq 'select(.kind == "Deployment" and .metadata.name == "cutover-daytwo-harbor-reconciler") | .spec.template.spec.serviceAccountName' "${TMP}/on.yaml")"
-for cm in cutover-step-03-harbor-prewarm cutover-step-05-upstream-flip cutover-step-08-egress-block-test; do
+for cm in cutover-step-03-harbor-prewarm cutover-step-05-upstream-flip cutover-step-03x-ownership-pivot cutover-step-08-egress-block-test; do
   spec="$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"${cm}\") | .data.podSpec" "${TMP}/on.yaml")"
   if [ -z "${spec}" ] || [ "${spec}" = "null" ]; then fail "no ConfigMap ${cm} with a podSpec"; continue; fi
   check_sa "the PodSpec of ${cm}" "$(yq '.serviceAccountName' <<<"${spec}")"

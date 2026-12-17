@@ -36,7 +36,12 @@ value of the kit holds that address (the provider modules derive the
 follower's subnet and do not pass it on); the node is a node of the
 ClusterMesh, which Cilium gives the identity remote-node, so the rule names
 remote-node on 6443: the nodes of the mesh on the port of their API server,
-no address outside the mesh.
+no address outside the mesh. On 8200, the OpenBao server pods of this region
+and of each peer region (openbao.openbao.svc, and openbao-<peer>.openbao.svc,
+the ClusterMesh global Service External Secrets reads): step ownership-pivot
+writes the cloud's values into the store of every region (SOV-420). The
+receiving side is the stores' own: allow/openbao.yaml admits the step of
+either region, peer-trust.yaml of bp-openbao admits it from a peer region.
 The pods of step egress-block-test are selected by no rule for an outside
 host: during the deny-egress hold they must find every host of
 egressTest.callHomeAssertion.hosts and egressTest.blockedDomains closed, and
@@ -75,6 +80,10 @@ pods:
     egress:
       - toEntities: [remote-node]
         toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+  - matchLabels: {cutover.openova.io/step: ownership-pivot}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: egress-block-test}
     egress:
       - toEntities: [remote-node]
