@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
+	landingmodule "github.com/openova-io/openova/products/vm-migration/internal/landing"
 	"github.com/openova-io/openova/products/vm-migration/internal/validate"
 )
 
@@ -46,6 +47,11 @@ type landing struct {
 	RehearsalSubnetID   string            `json:"rehearsalSubnetId"`
 	RehearsalCIDR       string            `json:"rehearsalCidr"`
 	ApplyTimeoutSeconds int               `json:"applyTimeoutSeconds"`
+	// Image is the key of MachineImages the landing module boots. The
+	// migration reconciler runs only when it is set: the module does nothing
+	// at any stage with an empty image.
+	Image         string                                `json:"image"`
+	MachineImages map[string]landingmodule.MachineImage `json:"machineImages"`
 }
 
 var byDigest = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
@@ -121,6 +127,9 @@ func (l landing) validate() error {
 	}
 	if l.RehearsalSubnetID != "" && l.RehearsalCIDR == "" {
 		errs = append(errs, errors.New("landing.rehearsalSubnetId is set without landing.rehearsalCidr"))
+	}
+	if _, ok := l.MachineImages[l.Image]; l.Image != "" && !ok {
+		errs = append(errs, fmt.Errorf("landing.image %q is not a key of landing.machineImages", l.Image))
 	}
 	return errors.Join(errs...)
 }

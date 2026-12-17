@@ -1,0 +1,435 @@
+// Package migration reconciles Migration objects from Pending up to
+// AwaitingCutover: it lands the port of each machine, makes its target claims,
+// copies its disks and keeps them in step with the source until the cutover.
+//
+// The reconciler writes only the status of the migration kinds. What it must
+// remember between passes and cannot write into a status field (the number of
+// the cycle in hand and the failures in a row) it keeps in an annotation of
+// the machine's first claim, an object it owns.
+package migration
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
+	"github.com/openova-io/openova/products/vm-migration/internal/landing"
+)
+
+const (
+	defaultIntervalMinutes    = 60
+	defaultLagAlarmFactor     = 3
+	defaultMachinesInFlight   = 4
+	defaultConnectionsPerHost = 2
+	// maxCycleFailures is the number of failed cycles in a row a machine
+	// survives: the initial copy is tried once and retried this many times,
+	// a synchronising machine fails at this many failures in a row.
+	maxCycleFailures = 3
+	// waitPoll is how soon a machine that waits on another Migration, which
+	// sends this one no event, is looked at again.
+	waitPoll = 30 * time.Second
+
+	ReasonPlanNotFound    = "PlanNotFound"
+	ReasonPlanNotReady    = "PlanNotReady"
+	ReasonProgressing     = "Progressing"
+	ReasonMachineFailed   = "MachineFailed"
+	ReasonAwaitingCutover = "AwaitingCutover"
+	ReasonCycleOverdue    = "CycleOverdue"
+	ReasonInSync          = "InSync"
+
+	// EventSnapshotLeftBehind is the alert raised when a cycle may have left
+	// its source snapshot behind and a clean-up Job is started.
+	EventSnapshotLeftBehind = "SnapshotLeftBehind"
+)
+
+// MigrationReconciler moves the machines of a Migration from Pending to
+// AwaitingCutover.
+type MigrationReconciler struct {
+	// Client is the manager's client: cached reads and every write.
+	Client client.Client
+	// Reader reads the API server directly. Workspaces, Jobs, pods, claims
+	// and volumes are read with it, so an object made in the last pass is
+	// never taken for one that is gone.
+	Reader client.Reader
+	// Recorder publishes the SnapshotLeftBehind alert.
+	Recorder record.EventRecorder
+	Config   Config
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+}
+
+// SetupWithManager registers the reconciler with mgr.
+func (r *MigrationReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.Reader == nil || r.Recorder == nil {
+		return errors.New("no API reader or event recorder")
+	}
+	if err := r.Config.validate(); err != nil {
+		return err
+	}
+	workspace := &unstructured.Unstructured{}
+	workspace.SetGroupVersionKind(landing.GVK)
+	return ctrl.NewControllerManagedBy(mgr).Named("migration").
+		For(&migrationv1alpha1.Migration{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Owns(&batchv1.Job{}).
+		Owns(&corev1.PersistentVolumeClaim{}).
+		Owns(workspace).
+		Watches(&migrationv1alpha1.MigrationPlan{}, handler.EnqueueRequestsFromMapFunc(r.migrationsOf)).
+		Complete(r)
+}
+
+// migrationsOf maps a MigrationPlan to the Migrations that run it.
+func (r *MigrationReconciler) migrationsOf(ctx context.Context, obj client.Object) []reconcile.Request {
+	list := &migrationv1alpha1.MigrationList{}
+	if err := r.Client.List(ctx, list, client.InNamespace(obj.GetNamespace())); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "listing the migrations of a plan", "plan", obj.GetName())
+		return nil
+	}
+	var requests []reconcile.Request
+	for _, m := range list.Items {
+		if m.Spec.Plan == obj.GetName() {
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: m.Namespace, Name: m.Name}})
+		}
+	}
+	return requests
+}
+
+func (r *MigrationReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// active says the reconciler still moves a Migration in this phase.
+func active(phase migrationv1alpha1.MigrationPhase) bool {
+	switch phase {
+	case "", migrationv1alpha1.MigrationPhasePending, migrationv1alpha1.MigrationPhaseRunning, migrationv1alpha1.MigrationPhaseAwaitingCutover:
+		return true
+	}
+	return false
+}
+
+// Reconcile runs one pass over a Migration and writes its status when the
+// pass changed it.
+func (r *MigrationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if req.Namespace != r.Config.Namespace {
+		return ctrl.Result{}, nil
+	}
+	mig := &migrationv1alpha1.Migration{}
+	if err := r.Client.Get(ctx, req.NamespacedName, mig); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if mig.DeletionTimestamp != nil || !active(mig.Status.Phase) {
+		return ctrl.Result{}, nil
+	}
+	before := mig.Status.DeepCopy()
+	p := &pass{r: r, mig: mig, now: metav1.NewTime(r.now())}
+	err := p.run(ctx)
+	mig.Status.ObservedGeneration = mig.Generation
+	if !equality.Semantic.DeepEqual(before, &mig.Status) {
+		if uerr := r.Client.Status().Update(ctx, mig); uerr != nil {
+			return ctrl.Result{}, errors.Join(err, uerr)
+		}
+	}
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: p.wait}, nil
+}
+
+// pass is one reconcile of one Migration.
+type pass struct {
+	r   *MigrationReconciler
+	mig *migrationv1alpha1.Migration
+	now metav1.Time
+
+	plan     *migrationv1alpha1.MigrationPlan
+	provider *migrationv1alpha1.SourceProvider
+	networks *migrationv1alpha1.NetworkMap
+	storage  *migrationv1alpha1.StorageMap
+	// ready says the plan, its provider and both maps were read, and the
+	// plan is Ready for its current generation.
+	ready bool
+
+	// wait is the soonest time the Migration must be looked at again.
+	wait time.Duration
+}
+
+// after asks for the Migration to be looked at again within d.
+func (p *pass) after(d time.Duration) {
+	if d < time.Second {
+		d = time.Second
+	}
+	if p.wait == 0 || d < p.wait {
+		p.wait = d
+	}
+}
+
+func (p *pass) run(ctx context.Context) error {
+	st := &p.mig.Status
+	if st.StartedAt == nil {
+		started := p.now
+		st.StartedAt = &started
+	}
+	if err := p.load(ctx); err != nil {
+		return err
+	}
+	if p.plan != nil {
+		p.ensureMachines()
+	}
+	var errs []error
+	for i := range st.VMs {
+		m := &st.VMs[i]
+		var err error
+		switch m.Phase {
+		case migrationv1alpha1.MachinePhasePending:
+			err = p.prepare(ctx, m)
+		case migrationv1alpha1.MachinePhaseInitialCopy, migrationv1alpha1.MachinePhaseSyncing:
+			// A plan being validated again empties its machines: a copying
+			// machine waits as it is until the plan is Ready, and fails only
+			// when the plan, Ready again, no longer lists it or is gone.
+			switch {
+			case p.plan == nil:
+				p.fail(m, "", fmt.Sprintf("the plan %q is gone", p.mig.Spec.Plan))
+			case p.ready:
+				err = p.sync(ctx, m)
+			default:
+				p.after(waitPoll)
+			}
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("machine %s: %w", m.ID, err))
+		}
+	}
+	p.conclude()
+	return errors.Join(errs...)
+}
+
+// load reads the plan and what it names. A missing object is not an error:
+// the pass then moves no machine that needs it.
+func (p *pass) load(ctx context.Context) error {
+	ns := p.mig.Namespace
+	plan := &migrationv1alpha1.MigrationPlan{}
+	if err := p.r.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: p.mig.Spec.Plan}, plan); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	p.plan = plan
+	provider := &migrationv1alpha1.SourceProvider{}
+	networks := &migrationv1alpha1.NetworkMap{}
+	storage := &migrationv1alpha1.StorageMap{}
+	for _, get := range []struct {
+		name string
+		obj  client.Object
+	}{
+		{plan.Spec.Provider, provider},
+		{plan.Spec.Map.Network, networks},
+		{plan.Spec.Map.Storage, storage},
+	} {
+		if err := p.r.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: get.name}, get.obj); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+	}
+	p.provider, p.networks, p.storage = provider, networks, storage
+	ready := meta.FindStatusCondition(plan.Status.Conditions, migrationv1alpha1.ConditionReady)
+	p.ready = plan.DeletionTimestamp == nil && ready != nil &&
+		ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == plan.Generation
+	return nil
+}
+
+// ensureMachines adds a Pending entry for every machine the Migration moves:
+// those of spec.vms in their order, or every machine of the plan. An entry is
+// never removed.
+func (p *pass) ensureMachines() {
+	ids := p.mig.Spec.VMs
+	if len(ids) == 0 {
+		for _, vm := range p.plan.Spec.VMs {
+			ids = append(ids, vm.ID)
+		}
+	}
+	st := &p.mig.Status
+	for _, id := range ids {
+		if machine(st, id) != nil {
+			continue
+		}
+		since := p.now
+		m := migrationv1alpha1.MachineStatus{ID: id, Phase: migrationv1alpha1.MachinePhasePending, PhaseSince: &since}
+		if vm := planVM(p.plan, id); vm != nil {
+			m.Name = vm.Name
+		}
+		st.VMs = append(st.VMs, m)
+	}
+}
+
+func machine(st *migrationv1alpha1.MigrationStatus, id string) *migrationv1alpha1.MachineStatus {
+	for i := range st.VMs {
+		if st.VMs[i].ID == id {
+			return &st.VMs[i]
+		}
+	}
+	return nil
+}
+
+func planVM(plan *migrationv1alpha1.MigrationPlan, id string) *migrationv1alpha1.PlanVM {
+	for i := range plan.Spec.VMs {
+		if plan.Spec.VMs[i].ID == id {
+			return &plan.Spec.VMs[i]
+		}
+	}
+	return nil
+}
+
+func (p *pass) setPhase(m *migrationv1alpha1.MachineStatus, phase migrationv1alpha1.MachinePhase) {
+	since := p.now
+	m.Phase = phase
+	m.PhaseSince = &since
+}
+
+// fail ends a machine in Failed with the error of the phase it was in.
+func (p *pass) fail(m *migrationv1alpha1.MachineStatus, reason migrationv1alpha1.MachineErrorReason, message string) {
+	m.Error = &migrationv1alpha1.MachineError{Phase: m.Phase, Reason: reason, Message: cut(message)}
+	p.setPhase(m, migrationv1alpha1.MachinePhaseFailed)
+}
+
+func early(phase migrationv1alpha1.MachinePhase) bool {
+	switch phase {
+	case migrationv1alpha1.MachinePhasePending, migrationv1alpha1.MachinePhaseInitialCopy, migrationv1alpha1.MachinePhaseSyncing:
+		return true
+	}
+	return false
+}
+
+// conclude sets the phase of the Migration and its conditions from its
+// machines.
+func (p *pass) conclude() {
+	st := &p.mig.Status
+	moving, failed, busy := false, false, false
+	for _, m := range st.VMs {
+		moving = moving || early(m.Phase)
+		failed = failed || m.Phase == migrationv1alpha1.MachinePhaseFailed
+		busy = busy || (m.Error != nil && m.Error.Reason == migrationv1alpha1.ReasonMachineBusy)
+	}
+	switch {
+	case len(st.VMs) == 0:
+		st.Phase = migrationv1alpha1.MigrationPhasePending
+	case moving:
+		st.Phase = migrationv1alpha1.MigrationPhaseRunning
+	case failed:
+		st.Phase = migrationv1alpha1.MigrationPhaseFailed
+		if st.CompletedAt == nil {
+			done := p.now
+			st.CompletedAt = &done
+		}
+	default:
+		st.Phase = migrationv1alpha1.MigrationPhaseAwaitingCutover
+	}
+
+	status, reason, message := metav1.ConditionFalse, ReasonProgressing, "the machines are being prepared and copied"
+	switch {
+	case p.plan == nil:
+		reason, message = ReasonPlanNotFound, fmt.Sprintf("the plan %q is not found", p.mig.Spec.Plan)
+	case busy:
+		reason, message = string(migrationv1alpha1.ReasonMachineBusy), "another Migration holds a machine: "+strings.Join(p.ids(func(m migrationv1alpha1.MachineStatus) bool {
+			return m.Error != nil && m.Error.Reason == migrationv1alpha1.ReasonMachineBusy
+		}), ", ")
+	case failed:
+		reason, message = ReasonMachineFailed, "failed machines: "+strings.Join(p.ids(func(m migrationv1alpha1.MachineStatus) bool {
+			return m.Phase == migrationv1alpha1.MachinePhaseFailed
+		}), ", ")
+	case st.Phase == migrationv1alpha1.MigrationPhaseAwaitingCutover:
+		status, reason, message = metav1.ConditionTrue, ReasonAwaitingCutover, "every machine awaits the cutover"
+	case !p.ready:
+		reason, message = ReasonPlanNotReady, fmt.Sprintf("the plan %q is being validated, or it, its provider or a map is not ready: the machines wait", p.mig.Spec.Plan)
+	}
+	p.set(migrationv1alpha1.ConditionReady, status, reason, message)
+
+	if p.plan != nil && p.plan.Spec.Type == migrationv1alpha1.MigrationTypeWarm {
+		p.lag()
+	}
+}
+
+// lag raises SyncLagging when the newest good cycle of a synchronising
+// machine is older than lagAlarmFactor intervals.
+func (p *pass) lag() {
+	interval, factor := p.interval(), time.Duration(defaultLagAlarmFactor)
+	if w := p.plan.Spec.Warm; w != nil && w.LagAlarmFactor > 0 {
+		factor = time.Duration(w.LagAlarmFactor)
+	}
+	limit := factor * interval
+	var late []string
+	for _, m := range p.mig.Status.VMs {
+		if m.Phase != migrationv1alpha1.MachinePhaseSyncing || m.LastSyncAt == nil {
+			continue
+		}
+		age := p.now.Sub(m.LastSyncAt.Time)
+		if age > limit {
+			late = append(late, m.ID)
+			continue
+		}
+		p.after(limit - age + time.Second)
+	}
+	if len(late) > 0 {
+		p.set(migrationv1alpha1.ConditionSyncLagging, metav1.ConditionTrue, ReasonCycleOverdue,
+			fmt.Sprintf("no good cycle for more than %s: %s", limit, strings.Join(late, ", ")))
+		return
+	}
+	p.set(migrationv1alpha1.ConditionSyncLagging, metav1.ConditionFalse, ReasonInSync, "every synchronising machine had a good cycle in time")
+}
+
+// interval is the time between the end of one cycle and the start of the next.
+func (p *pass) interval() time.Duration {
+	minutes := defaultIntervalMinutes
+	if w := p.plan.Spec.Warm; w != nil && w.PrecopyIntervalMinutes > 0 {
+		minutes = int(w.PrecopyIntervalMinutes)
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
+func (p *pass) ids(keep func(migrationv1alpha1.MachineStatus) bool) []string {
+	var ids []string
+	for _, m := range p.mig.Status.VMs {
+		if keep(m) {
+			ids = append(ids, m.ID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (p *pass) set(conditionType string, status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&p.mig.Status.Conditions, metav1.Condition{
+		Type:               conditionType,
+		Status:             status,
+		Reason:             reason,
+		Message:            cut(message),
+		ObservedGeneration: p.mig.Generation,
+		LastTransitionTime: p.now,
+	})
+}
+
+// owned says obj is controlled by the Migration.
+func (p *pass) owned(obj metav1.Object) bool {
+	ref := metav1.GetControllerOf(obj)
+	return ref != nil && ref.UID == p.mig.UID
+}
+
+func notFound(err error) bool { return apierrors.IsNotFound(err) }
