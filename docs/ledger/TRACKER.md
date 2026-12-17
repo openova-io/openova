@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T16:30:07Z` |
+| Last refreshed | `2026-12-17T16:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10409](https://github.com/openova-io/openova/issues/10409) | BSS-301 Instance identity and the usage statement intake (parent side) | Other |
 | [#10421](https://github.com/openova-io/openova/issues/10421) | ACC-221 Spike: RDP with a directory account checked out for the session | Other |
 | [#10422](https://github.com/openova-io/openova/issues/10422) | AIP-184 Delete the charts, the bridge sidecar and their builds | Other |
 | [#10426](https://github.com/openova-io/openova/issues/10426) | ACC-260 Remove the shared-secret leg of the exec proxy | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10873](https://github.com/openova-io/openova/issues/10873) | SOV-710 Node scaling by Git commit | Other |
 | [#10875](https://github.com/openova-io/openova/issues/10875) | SOV-436 No static SSH key on a Sovereign's nodes | Other |
 | [#10882](https://github.com/openova-io/openova/issues/10882) | SOV-450 Read-only adoption and the parent's post-hand-over hooks are deleted | Other |
+| [#10886](https://github.com/openova-io/openova/issues/10886) | INF-530 Rules of engagement and provider terms in the runbook | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T16:35 | [#10887](https://github.com/openova-io/openova/pull/10887) | #7087 | docs(ledger): plan update |
+| 2026-12-17T16:34 | [#10885](https://github.com/openova-io/openova/pull/10885) | #7087 | docs(ledger): plan update |
 | 2026-12-17T16:29 | [#10884](https://github.com/openova-io/openova/pull/10884) | #7087 | docs(ledger): plan update |
 | 2026-12-17T16:23 | [#10883](https://github.com/openova-io/openova/pull/10883) | #7087 | docs(ledger): plan update |
 | 2026-12-17T16:09 | [#10881](https://github.com/openova-io/openova/pull/10881) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T12:34 | [#10846](https://github.com/openova-io/openova/pull/10846) | #7087 | docs(ledger): plan update |
 | 2026-12-17T12:26 | [#10842](https://github.com/openova-io/openova/pull/10842) | #7087 | docs(ledger): plan update |
 | 2026-12-17T12:24 | [#10841](https://github.com/openova-io/openova/pull/10841) | docs(ledger): the ticket of INF-910 is restored |  |
-| 2026-12-17T11:53 | [#10840](https://github.com/openova-io/openova/pull/10840) | #7087 | docs(ledger): plan update |
-| 2026-12-17T11:49 | [#10838](https://github.com/openova-io/openova/pull/10838) | #7087 | docs(ledger): plan update |
 
 ---
 
