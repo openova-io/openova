@@ -25,6 +25,7 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§11 — Phase-by-phase provisioning plan (Catalyst-Zero waterfall)](#11--phase-by-phase-provisioning-plan-catalyst-zero-waterfall)
 - [§12 — Debugging cookbook — hard-won lessons](#12--debugging-cookbook--hard-won-lessons)
 - [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
+- [§14 — Trust-root migration of an existing cluster](#14--trust-root-migration-of-an-existing-cluster)
 
 ---
 
@@ -3334,6 +3335,52 @@ Known limits, not yet built:
 - There is no approval route and no cancellation route for a test run (INF-520): the approvals and cancellation routes of the run routes answer `run-not-found` for every MachineRun that is not a patch run.
 - Profile `web-passive` takes no request-rate cap. Only its one-minute spider and passive rules bound it.
 - There is no bandwidth cap: the platform's Cilium values do not turn on the bandwidth manager. The request rate of `network-passive` is the only cap.
+
+---
+
+## §14 — Trust-root migration of an existing cluster
+
+A cluster provisioned before the trust-root changes (the mothership, or any kept Sovereign) is moved in place, one region per run, by `tools/guards/cmd/sec-migrate-existing-sovereign`. A fresh install needs none of this.
+
+**What one run does**, each step recorded in the work directory so that a run stopped by a failure goes on from there:
+
+1. backup: an OpenBao raft snapshot and a k3s etcd snapshot, copied to the work directory and read back;
+2. the policy `openbao-config-admin`, which the new chart writes only into an empty store;
+3. etcd encryption of Secrets (secretbox) and one key rotation;
+4. new server and agent join values;
+5. the static seal key on the control-plane nodes, OpenBao 2.7 with a seal migration, a new recovery key encrypted to the sovereign-admin's OpenPGP key and proved by OpenBao's verification, the old root token revoked (and the revocation proved) before its Secret goes, and the Secrets of the old trust root deleted;
+6. the new values written into the tofu state (`tofu import` with a placeholder id, then `tofu state pull`, the value set in the pulled state, `tofu state push -` from stdin: no value is an argument; `bcrypt_hash` is set to null), then the local copies shredded;
+7. the Keycloak client-secret salt (with `-final-region`); the salt in force before it stays in `<work dir>/<region>-keycloak-salt-old` until sign-on is verified;
+8. the check of `check-live-trust-root`, and every ExternalSecret synced.
+
+**Before the first run**: k3s v1.33.10 or later on every node (SOV-721); the tofu working directory initialised with the new module; a work directory of mode 0700 on the sovereign-admin's machine; the rendered seal-config ConfigMap of the OpenBao chart as `-policy-file`; the sovereign-admin's OpenPGP public key, binary in base64, as `-recovery-pgp-key`.
+
+**The one secret in a process argument**: every value reaches the tools on stdin or in a file, except one. k3s offers no other way to set the new server join value than `k3s token rotate --new-token <value>` on the first server (step 4). A shell there reads the value from stdin and starts that command as root, so for the seconds the rotation runs every local user of the first server can read the new server join value in its process list (`/proc/<pid>/cmdline`), and root alone where `/proc` is mounted with `hidepid=2`. Run step 4 when no one but the sovereign-admin has a login on that server.
+
+**Run**, from `tools/guards`, with `-dry-run` first (it reads and writes nothing):
+
+```sh
+go run ./cmd/sec-migrate-existing-sovereign -kubeconfig <file> -context <region context> -region <region> \
+  -workdir <dir> -node-exec "ssh -l root" -node-exec-quote -tofu-dir <dir> \
+  -policy-file <file> -recovery-pgp-key <file> -dry-run
+```
+
+Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (run again after the cause is repaired; finished steps are skipped), 2 a refused command line, 3 a pause that names what the sovereign-admin does next: deliver the new OpenBao chart; decrypt the new recovery key (`jq -r '.keys_base64[0]' <region>-recovery-keys.json | base64 -d | gpg -d > <region>-recovery-key`, mode 0600) and run again, which presents it to OpenBao's verification; or sign on through every Keycloak client and run again with `-sign-on-verified`, or with `-sign-on-failed` to put the salt before the step back without an etcd restore. Run each region in turn without `-final-region`; while one region waits for its recovery key, the other regions may be migrated. `-final-region` goes only to the region that finishes last, after every other region of the cluster has finished: that region writes the salt into the tofu state and then shreds `<work dir>/keycloak-salt`, the salt file the regions share, so a run that carries `-final-region` is refused before it changes anything while another region has not finished (a region that waits for its recovery key has not finished), and the refusal names those regions. A region that never ran has no state in the work directory, so the run cannot refuse on its account: run every other region to its end first. A second run of a finished region changes nothing. A run lost at any point of the recovery-key rotation is run again: OpenBao keeps the recovery key in force until the verification, so the run either verifies the key in custody, starts the rotation again, or proves that the key in custody is the one in force. SIGINT or SIGTERM releases the lock of the work directory and ends the run with exit status 130. No secret value is printed: every value the run reads or makes is redacted from its output and errors.
+
+**Points of no return**, in step order (each one is final once its step is done):
+
+1. step 3, the etcd encryption: the way back is the etcd snapshot of step 1;
+2. step 4, the token rotation on the first server: the old server join value no longer joins a node;
+3. step 5, the seal migration: the old unseal keys no longer unseal; the way back is the raft snapshot of step 1;
+4. step 5, the recovery-key verification: the old recovery key stops at that moment, and `<region>-recovery-keys.json` holds the only copy of the new one;
+5. step 5, the revocation of the old root token: final; a new root token is made from the recovery key through OpenBao's `sys/generate-root`;
+6. step 5, the deletion of the Secrets of the old trust root, and step 6, the shred of the local copies: the values exist only in the snapshots of step 1 and in the tofu state;
+7. step 7, `-sign-on-verified`: the salt before the step is shredded; until then `-sign-on-failed` puts it back;
+8. step 7 of the region that carries `-final-region`, with `-sign-on-verified`: the shared salt file `<work dir>/keycloak-salt` is shredded, and no region can take its salt step after it; that is why the run refuses `-final-region` while another region of the cluster has not finished, one that waits for its recovery key included.
+
+**Check**, at any time, read only: `go run ./cmd/check-live-trust-root [-node-exec "ssh -l root" -node-exec-quote] <kubeconfig> [context ...]` checks the current context, or each context named, and exits 1 while one is not migrated.
+
+**Rollback**: before step 5, restore nothing (the old trust root still holds). After it, restore the OpenBao raft snapshot and the etcd snapshot of step 1 from the work directory; keep the work directory until both regions pass the check. The etcd snapshot (in the work directory and in the snapshot folder of the first server) holds the old unseal key in plain text, and `<region>-old-server-token` is the value an etcd restore needs: delete both once the cluster is accepted. `<region>-recovery-keys.json` stays in the work directory: it is the only copy of the new recovery key.
 
 ---
 
