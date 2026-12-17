@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T11:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-17T12:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T11:53 | [#10840](https://github.com/openova-io/openova/pull/10840) | #7087 | docs(ledger): plan update |
+| 2026-12-17T11:49 | [#10838](https://github.com/openova-io/openova/pull/10838) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:40 | [#10836](https://github.com/openova-io/openova/pull/10836) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:29 | [#10833](https://github.com/openova-io/openova/pull/10833) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:25 | [#10832](https://github.com/openova-io/openova/pull/10832) | #7087 | docs(ledger): plan update |
@@ -314,6 +316,7 @@ flowchart LR
 | 2026-12-17T11:23 | [#10830](https://github.com/openova-io/openova/pull/10830) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:22 | [#10826](https://github.com/openova-io/openova/pull/10826) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:16 | [#10823](https://github.com/openova-io/openova/pull/10823) | #7087 | docs(ledger): plan update |
+| 2026-12-17T11:55 | [#10822](https://github.com/openova-io/openova/pull/10822) | fix(ci-runner): four light workflows beside the bootstrap AP |  |
 | 2026-12-17T11:06 | [#10819](https://github.com/openova-io/openova/pull/10819) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:01 | [#10818](https://github.com/openova-io/openova/pull/10818) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:51 | [#10816](https://github.com/openova-io/openova/pull/10816) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-17T09:23 | [#10778](https://github.com/openova-io/openova/pull/10778) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:09 | [#10775](https://github.com/openova-io/openova/pull/10775) | #7087 | docs(ledger): plan update |
 | 2026-12-17T08:56 | [#10773](https://github.com/openova-io/openova/pull/10773) | #7087 | docs(ledger): plan update |
-| 2026-12-17T10:33 | [#10772](https://github.com/openova-io/openova/pull/10772) | #10764 | feat(machine-runner): Windows Server 2022 and later over SSH |
-| 2026-12-17T08:24 | [#10771](https://github.com/openova-io/openova/pull/10771) | #7087 | docs(ledger): publish the ticket of INF-910 again |
-| 2026-12-17T09:17 | [#10770](https://github.com/openova-io/openova/pull/10770) | #10767 | feat(fingate): funds confirmation and variable recurring pay |
 
 ---
 
