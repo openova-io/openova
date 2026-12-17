@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"encoding/base64"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -117,9 +119,10 @@ func (r *testRelay) delivered() (from, rcpt, data []string) {
 }
 
 // relaySovereign makes signinmail read a Sovereign in relay mode whose relay
-// is addr and whose relay Secret holds user and pass. The Secret of a local
-// mail server and the environment name another server and credential.
-func relaySovereign(t *testing.T, addr, user, pass string) {
+// is addr, whose variables document names the relay Secret secret, and whose
+// mounted relay credential (SEC-224) holds user and pass. The Secret of a
+// local mail server and the environment name another server and credential.
+func relaySovereign(t *testing.T, addr, secret, user, pass string) {
 	t.Helper()
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -128,19 +131,24 @@ func relaySovereign(t *testing.T, addr, user, pass string) {
 	vars := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: upstream.Namespace, Name: upstream.Name},
 		Data: map[string]string{"MAIL_MODE": "relay", "MAIL_RELAY_HOST": host, "MAIL_RELAY_PORT": port,
-			"MAIL_FROM": "noreply@t2.example.test", "MAIL_RELAY_SECRET": "sovereign-mail-relay"},
+			"MAIL_FROM": "noreply@t2.example.test", "MAIL_RELAY_SECRET": secret},
 	}
-	relay := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: signinmail.Namespace, Name: "sovereign-mail-relay"},
-		Data:       map[string][]byte{"smtp-user": []byte(user), "smtp-pass": []byte(pass)},
+	dir := t.TempDir()
+	for name, v := range map[string]string{"smtp-user": user, "smtp-pass": pass} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(v+"\n"), 0o600); err != nil {
+			t.Fatalf("relay credential file: %v", err)
+		}
 	}
+	prevDir := signinmail.RelayDir
+	signinmail.RelayDir = dir
+	t.Cleanup(func() { signinmail.RelayDir = prevDir })
 	local := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: signinmail.Namespace, Name: signinmail.ObjectName},
 		Data: map[string][]byte{"smtp-host": []byte("mail.t2.example.test"), "smtp-user": []byte("noreply"),
 			"smtp-pass": []byte("local-server")},
 	}
 	prev := signinmail.ClientFor
-	signinmail.ClientFor = func() (kubernetes.Interface, error) { return fake.NewSimpleClientset(vars, relay, local), nil }
+	signinmail.ClientFor = func() (kubernetes.Interface, error) { return fake.NewSimpleClientset(vars, local), nil }
 	t.Cleanup(func() { signinmail.ClientFor = prev })
 	t.Setenv("CATALYST_SMTP_HOST", "env.example.test")
 	t.Setenv("CATALYST_SMTP_USER", "env-user")
@@ -154,7 +162,7 @@ func relaySovereign(t *testing.T, addr, user, pass string) {
 func TestSendPinEmail_ThroughRelay(t *testing.T) {
 	relay := startTestRelay(t, "t2", "issued-for-t2")
 
-	relaySovereign(t, relay.addr, "t2", "issued-for-t2")
+	relaySovereign(t, relay.addr, "sovereign-mail-relay", "t2", "issued-for-t2")
 	if err := sendPinEmailDefault("owner@t2.example.test", "482913"); err != nil {
 		t.Fatalf("send through the relay: %v", err)
 	}
@@ -166,11 +174,32 @@ func TestSendPinEmail_ThroughRelay(t *testing.T) {
 		t.Errorf("envelope from %q to %q, want MAIL_FROM to the owner", from[0], rcpt[0])
 	}
 
-	relaySovereign(t, relay.addr, "t3", "issued-for-t3")
+	relaySovereign(t, relay.addr, "sovereign-mail-relay", "t3", "issued-for-t3")
 	if err := sendPinEmailDefault("owner@t2.example.test", "735204"); err == nil {
 		t.Fatal("a credential issued for another Sovereign was accepted")
 	}
 	if _, _, data := relay.delivered(); len(data) != 1 {
 		t.Errorf("the relay holds %d messages after the refused credential, want 1", len(data))
+	}
+}
+
+// TestSendPinEmail_RelaySecretNotMountedIsRefused (SEC-224): a variables
+// document that names a relay Secret other than the one the chart mounts is
+// refused with a message that names both, and nothing reaches the relay: no
+// code is ever sent there without the credential the document names.
+func TestSendPinEmail_RelaySecretNotMountedIsRefused(t *testing.T) {
+	relay := startTestRelay(t, "t2", "issued-for-t2")
+	relaySovereign(t, relay.addr, "another-relay", "t2", "issued-for-t2")
+	err := sendPinEmailDefault("owner@t2.example.test", "482913")
+	if err == nil {
+		t.Fatal("a relay Secret the chart does not mount was accepted")
+	}
+	for _, want := range []string{"refused", "catalyst-system/another-relay", "catalyst-system/sovereign-mail-relay"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal %q does not say %q", err, want)
+		}
+	}
+	if from, rcpt, data := relay.delivered(); len(from)+len(rcpt)+len(data) != 0 {
+		t.Errorf("the relay saw from %q, to %q, %d messages; want nothing", from, rcpt, len(data))
 	}
 }

@@ -1591,16 +1591,21 @@ func TestBootstrapSeedUpgradeDropsTheParentsDNSKey(t *testing.T) {
 // Secret holds their value, so the builder cannot add them to the seed of a
 // Sovereign installed before them, and no manifest under
 // clusters/_template/bootstrap-secrets renders them. KEYCLOAK_CLIENT_SECRET_SALT
-// is the salt of the derived Keycloak client secrets; the HelmReleases of kit
-// slots 09 and 13 read it from the seed with an optional valuesFrom, so on a
-// Sovereign whose seed lacks it both charts keep the unsalted secrets Keycloak
+// is the salt of the derived Keycloak client secrets; the HelmRelease of kit
+// slot 09 reads it from the seed with an optional valuesFrom, so on a
+// Sovereign whose seed lacks it the chart keeps the unsalted secrets Keycloak
 // already holds, and the kit keeps reconciling.
 var firstBootOnlySeedKeys = []string{"KEYCLOAK_CLIENT_SECRET_SALT"}
 
 // seedSaltReaders are the kit slots that read the salt: bp-keycloak derives the
-// realm's client secrets with it, and the Keycloak credentials host bridge of
-// bp-catalyst-platform derives two of them again, so both must read it.
-var seedSaltReaders = []string{"clusters/_template/bootstrap-kit/09-keycloak.yaml", "clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml"}
+// per-Organization broker client secrets with it.
+var seedSaltReaders = []string{"clusters/_template/bootstrap-kit/09-keycloak.yaml"}
+
+// seedSaltNonReaders are the kit slots that must not read the salt (SEC-224):
+// bp-catalyst-platform derives no Keycloak client secret, it reads the
+// catalyst-api-server and pin broker client secrets as files of values
+// bp-keycloak generates in the secret store.
+var seedSaltNonReaders = []string{"clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml"}
 
 // withoutFirstBootOnly drops the keys only first boot writes into the seed:
 // those of firstBootOnlySeedKeys and of firstBootRenderedSeedKeys.
@@ -1646,10 +1651,9 @@ func seedValuesFrom(t *testing.T, file string) map[string]map[string]any {
 // only first boot writes into the seed is in the first-boot seed file, is
 // written by no builder entry and rendered by no manifest, and every
 // HelmRelease of the kit that reads it does so with an optional valuesFrom of
-// the seed Secret, into sso.tier1ClientSecretSalt; slots 09 and 13 both read
-// it. A Sovereign installed before the key existed has a seed without it: a
-// required valuesFrom would stop both releases there, and a release that does
-// not read it would derive its secrets differently from the other.
+// the seed Secret, into sso.tier1ClientSecretSalt; slot 09 reads it and slot 13
+// does not (SEC-224). A Sovereign installed before the key existed has a seed
+// without it: a required valuesFrom would stop the release there.
 func TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling(t *testing.T) {
 	root := repoRoot(t)
 	firstBoot := firstBootSeedKeys(t, root)
@@ -1687,6 +1691,11 @@ func TestBootstrapSeedFirstBootOnlyKeysKeepTheKitReconciling(t *testing.T) {
 	}
 	for _, p := range problems(readers) {
 		t.Error(p)
+	}
+	for _, f := range seedSaltNonReaders {
+		if _, ok := seedValuesFrom(t, filepath.Join(root, f))["KEYCLOAK_CLIENT_SECRET_SALT"]; ok {
+			t.Errorf("%s: reads KEYCLOAK_CLIENT_SECRET_SALT, but it derives no Keycloak client secret (SEC-224)", f)
+		}
 	}
 
 	// The check can fail: a required valuesFrom, a missing one, a wrong target.

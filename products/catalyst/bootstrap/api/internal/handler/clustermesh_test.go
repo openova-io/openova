@@ -3359,6 +3359,15 @@ func TestReconcileSharedPGConsumerRestart(t *testing.T) {
 	})
 }
 
+// keycloakAdminSecretNamespace / keycloakAdminSecretName — the host namespace and
+// Secret of the keycloak master-realm admin credential. bp-keycloak generates it
+// once and pushes it to every region (SEC-224), so catalyst-api copies it nowhere;
+// the tests seed it only to prove the cross-region sync leaves it alone.
+const (
+	keycloakAdminSecretName      = "keycloak-admin"
+	keycloakAdminSecretNamespace = "keycloak"
+)
+
 // seedKeycloakNamedSecret creates a keycloak admin Secret with the given name +
 // data key in the host `keycloak` namespace (keycloakAdminSecretNamespace) on the
 // given clientset — mirrors what the #4325 de-vcluster host keycloak install +
@@ -3390,29 +3399,9 @@ func seedKeycloakAdminSecret(t *testing.T, cs kubernetes.Interface, adminPasswor
 	seedKeycloakNamedSecret(t, cs, keycloakAdminSecretName, "admin-password", adminPassword)
 }
 
-func getKeycloakNamedSecret(t *testing.T, cs kubernetes.Interface, name string) (*corev1.Secret, bool) {
-	t.Helper()
-	s, err := cs.CoreV1().Secrets(keycloakAdminSecretNamespace).Get(context.Background(), name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil, false
-	}
-	if err != nil {
-		t.Fatalf("get keycloak Secret %s: %v", name, err)
-	}
-	return s, true
-}
-
-func getKeycloakAdminSecret(t *testing.T, cs kubernetes.Interface) (*corev1.Secret, bool) {
-	t.Helper()
-	return getKeycloakNamedSecret(t, cs, keycloakAdminSecretName)
-}
-
-// The #4158/#4915 cases of the Keycloak admin copy (the primary's password
-// replaces the follower's own, a missing source is skipped, one region is a
-// no-op, both admin Secrets travel, the primary is never written) moved with
-// the copy to internal/crossregion (inputs_test.go, #7902). The copy through
-// the orchestrator itself is covered by
-// TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair.
+// The #4158/#4915 Keycloak admin copy is gone: bp-keycloak pushes one value to
+// every region (SEC-224). TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair
+// proves the orchestrator leaves the follower's copy alone.
 
 func seedSSOOIDCMangledSecret(t *testing.T, cs kubernetes.Interface, name, clientSecret string) {
 	t.Helper()

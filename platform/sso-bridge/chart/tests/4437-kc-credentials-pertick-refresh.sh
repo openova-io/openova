@@ -16,6 +16,10 @@
 # live Secret each tick + re-homes the stale `mgmt` egress NetworkPolicy
 # namespaces to the host namespaces.
 #
+# SEC-224: the credentials are files mounted from this namespace's own
+# Secrets (the seed Job of bp-keycloak writes them); the tick re-reads the
+# files, which the kubelet refreshes in place.
+#
 # Pure render test (helm template) — no cluster needed.
 set -euo pipefail
 
@@ -43,19 +47,36 @@ MINT_LINE="$(grep -n 'mint_kc_token || { warn "skipping tick' <<<"$RENDER" | hea
 [ "$CALL_LINE" -lt "$MINT_LINE" ] \
   || fail "refresh_kc_credentials must be called BEFORE mint_kc_token (call=$CALL_LINE mint=$MINT_LINE)"
 
-# 3. The refresh reads from the configured Secret NAME (not a hardcoded one)
-#    and resolves it in the reconciler's own namespace.
-grep -q 'get secret "${KC_CREDENTIALS_SECRET_NAME}" -n "${RECONCILER_NAMESPACE}"' <<<"$RENDER" \
-  || fail "refresh does not read \${KC_CREDENTIALS_SECRET_NAME} in \${RECONCILER_NAMESPACE}"
+# 3. SEC-224: the refresh reads the two mounted files each tick, and the
+#    script reads no Secret through the API.
+grep -qF 'csec="$(cat "${KC_SA_CREDENTIAL_FILE}"' <<<"$RENDER" \
+  || fail "refresh does not read the client secret from \${KC_SA_CREDENTIAL_FILE}"
+grep -qF 'mpass="$(cat "${KC_MASTER_CREDENTIAL_FILE}"' <<<"$RENDER" \
+  || fail "refresh does not read the master password from \${KC_MASTER_CREDENTIAL_FILE}"
+if grep -qiE 'get secrets? ' <<<"$RENDER"; then
+  fail "the reconciler still reads a Secret through the API"
+fi
 
-# 4. The Deployment passes the Secret names + namespace (downward API) so the
-#    script can read the live Secret by name.
-grep -q 'name: KC_CREDENTIALS_SECRET_NAME' <<<"$RENDER" \
-  || fail "Deployment missing KC_CREDENTIALS_SECRET_NAME env"
-grep -q 'name: RECONCILER_NAMESPACE' <<<"$RENDER" \
-  || fail "Deployment missing RECONCILER_NAMESPACE env"
-grep -q 'fieldPath: metadata.namespace' <<<"$RENDER" \
-  || fail "RECONCILER_NAMESPACE not sourced from the downward API (metadata.namespace)"
+# 4. SEC-224: the Deployment names the file paths, mounts the two Secrets of
+#    its own namespace there, and carries no secretKeyRef; the ClusterRole
+#    grants no Secret right.
+DEPLOY="$(helm template sso-bridge "$CHART_DIR" --set enabled=true --show-only templates/deployment.yaml)"
+grep -A1 'name: KC_SA_CREDENTIAL_FILE' <<<"$DEPLOY" | grep -qF 'value: /var/run/secrets/catalyst-api-server/client-secret' \
+  || fail "KC_SA_CREDENTIAL_FILE does not name the mounted catalyst-api-server file"
+grep -A1 'name: KC_MASTER_CREDENTIAL_FILE' <<<"$DEPLOY" | grep -qF 'value: /var/run/secrets/keycloak-admin/password' \
+  || fail "KC_MASTER_CREDENTIAL_FILE does not name the mounted keycloak-admin file"
+for s in catalyst-api-server keycloak-admin; do
+  # The mount path of the volume made from Secret ${s}, paired by volume name.
+  m="$(S="$s" yq '.spec.template.spec as $p | $p.volumes[] | select(.secret.secretName == strenv(S)) | .name as $v | $p.containers[].volumeMounts[] | select(.name == $v) | .mountPath' <<<"$DEPLOY")"
+  [ "$m" = "/var/run/secrets/${s}" ] || fail "the volume from the Secret ${s} is mounted at '${m}', not /var/run/secrets/${s}"
+done
+if grep -q 'secretKeyRef' <<<"$DEPLOY"; then
+  fail "the Deployment still reads a credential through a secretKeyRef env"
+fi
+RBAC="$(helm template sso-bridge "$CHART_DIR" --set enabled=true --show-only templates/rbac.yaml)"
+if grep -q '"secrets"' <<<"$RBAC"; then
+  fail "the ClusterRole still grants a Secret right"
+fi
 
 # 5. The egress NetworkPolicy targets the DE-VCLUSTERED host namespaces
 #    (keycloak / openbao), NOT the dead `mgmt` vCluster namespace — once

@@ -16,16 +16,23 @@
 // A Sovereign whose variables document (ConfigMap
 // flux-system/sovereign-variables, contract C5) says MAIL_MODE relay runs no
 // mail server of its own. Its codes go to MAIL_RELAY_HOST:MAIL_RELAY_PORT as
-// MAIL_FROM, with the keys smtp-user and smtp-pass of the Secret
-// catalyst-system/<MAIL_RELAY_SECRET>: a credential the relay issued for
-// this Sovereign alone. In relay mode neither the Secret of the local mail
-// server nor the environment is read; a relay Secret that is absent or
+// MAIL_FROM, with the credential the relay issued for this Sovereign alone:
+// the keys smtp-user and smtp-pass of the Secret
+// catalyst-system/sovereign-mail-relay (RelaySecretName), the one relay
+// Secret the chart mounts, as files under RelayDir (SEC-224). They are read
+// from those files on every send, never through the Kubernetes API and never
+// from the environment. In relay mode neither the Secret of the local mail
+// server nor the environment is read; a relay credential that is absent or
 // incomplete gives the relay's address with no credential, so the relay
-// refuses the code and no other server ever receives it.
+// refuses the code and no other server ever receives it. A document whose
+// MAIL_RELAY_SECRET names another Secret is refused with a message: the
+// catalyst-api does not start (CheckRelay), and no code is sent (Settings
+// Refused), since that Secret is never mounted.
 package signinmail
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -35,7 +42,16 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
 )
+
+// RelayDir is where the chart mounts the relay Secret's keys smtp-user and
+// smtp-pass. Tests may change it.
+var RelayDir = "/var/run/secrets/mail-relay"
+
+// RelaySecretName is the one relay Secret the chart mounts under RelayDir
+// (volume mail-relay of the catalyst-api Deployment).
+const RelaySecretName = "sovereign-mail-relay"
 
 const (
 	// Namespace and ObjectName name the Secret the mail server's setup Job
@@ -50,9 +66,11 @@ const (
 	defaultFrom = "noreply@openova.io"
 )
 
-// Settings is where and as whom a sign-in code is submitted.
+// Settings is where and as whom a sign-in code is submitted. Refused, when
+// set, says why no code may be sent at all.
 type Settings struct {
 	Host, Port, From, User, Pass string
+	Refused                      error
 }
 
 // Addr is host:port for net/smtp.
@@ -114,10 +132,37 @@ func Resolve(ctx context.Context) Settings {
 	return fromSecret(sec.Data, env)
 }
 
+// CheckRelay is the start check of the catalyst-api: it returns the refusal
+// of a variables document in relay mode whose MAIL_RELAY_SECRET names a
+// Secret other than RelaySecretName, and nil otherwise, also when there is no
+// in-cluster identity or the document cannot be read.
+func CheckRelay(ctx context.Context) error {
+	cli, err := ClientFor()
+	if err != nil || cli == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, readBudget)
+	defer cancel()
+	s, _ := relayMode(ctx, cli)
+	return s.Refused
+}
+
+// relayName refuses a relay Secret the chart does not mount: its credential
+// could never be read, and every code would go to the relay without one.
+func relayName(name string) error {
+	if name == "" || name == RelaySecretName {
+		return nil
+	}
+	return fmt.Errorf("the variables document (MAIL_RELAY_SECRET) names the relay Secret catalyst-system/%s, "+
+		"but the chart mounts only catalyst-system/%s under %s: no sign-in code is sent without the relay's credential; "+
+		"name %s in MAIL_RELAY_SECRET", name, RelaySecretName, RelayDir, RelaySecretName)
+}
+
 // relayMode reads the variables document. ok is false when the document
 // cannot be read or its MAIL_MODE is not relay; the local path answers then.
 // In relay mode host, port and sender are the document's, and the credential
-// is the relay Secret's when it holds both keys, otherwise none.
+// is the relay Secret's when it holds both keys, otherwise none. A document
+// that names a relay Secret other than RelaySecretName sets Refused.
 func relayMode(ctx context.Context, cli kubernetes.Interface) (Settings, bool) {
 	cm, err := cli.CoreV1().ConfigMaps(upstream.Namespace).Get(ctx, upstream.Name, metav1.GetOptions{})
 	if err != nil || cm == nil {
@@ -131,17 +176,16 @@ func relayMode(ctx context.Context, cli kubernetes.Interface) (Settings, bool) {
 	if s.Port == "" {
 		s.Port = defaultPort
 	}
-	name := v("MAIL_RELAY_SECRET")
-	if name == "" {
+	if s.Refused = relayName(v("MAIL_RELAY_SECRET")); s.Refused != nil {
 		return s, true
 	}
-	sec, err := cli.CoreV1().Secrets(Namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil || sec == nil {
+	if v("MAIL_RELAY_SECRET") == "" {
 		return s, true
 	}
-	user := strings.TrimSpace(string(sec.Data["smtp-user"]))
-	pass := strings.TrimSpace(string(sec.Data["smtp-pass"]))
-	if user != "" && pass != "" {
+	user, uerr := secretfile.ReadFrom(RelayDir, "smtp-user")
+	pass, perr := secretfile.ReadFrom(RelayDir, "smtp-pass")
+	user, pass = strings.TrimSpace(user), strings.TrimSpace(pass)
+	if uerr == nil && perr == nil && user != "" && pass != "" {
 		s.User, s.Pass = user, pass
 	}
 	return s, true

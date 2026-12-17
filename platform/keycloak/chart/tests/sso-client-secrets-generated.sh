@@ -18,7 +18,9 @@
 #      ExternalSecret, Password or PushSecret of it is rendered;
 #   3. the realm import Job sets substitution on and refuses an unresolved
 #      placeholder, mounts SecretProviderClass keycloak-sso-clients, whose
-#      objects read each value's path, read-only at the files;
+#      objects read each value's path (and the copies of the pin broker's and
+#      catalyst-api-server's client secrets, since SEC-224), read-only at the
+#      files;
 #      every placeholder of the import names a mounted file and every mounted
 #      file has its placeholder;
 #   4. two regions: no Job of either region logs in at the peer (reached over
@@ -107,15 +109,15 @@ jq -e '[.volumes[] | select(.name == "openova-sso-clients") | .csi | .driver + "
   || fail "3: volume openova-sso-clients is not the CSI volume of SecretProviderClass keycloak-sso-clients"
 yq -N 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-sso-clients") | .spec.parameters.objects' "$TMP/one.yaml" \
   | yq -N '.[] | .objectName + " " + .secretPath + " " + .secretKey' | sort >"$TMP/objects"
-for c in $CLIENTS; do printf 'keycloak-sso-%s mounted/data/keycloak/sa/%s/keycloak-sso-%s/e1 password\n' "$c" "$SA" "$c"; done | sort >"$TMP/objects.want"
+for n in $(for c in $CLIENTS; do printf 'keycloak-sso-%s ' "$c"; done) catalyst-pin-broker catalyst-api-server; do printf '%s mounted/data/keycloak/sa/%s/%s/e1 password\n' "$n" "$SA" "$n"; done | sort >"$TMP/objects.want"
 cmp -s "$TMP/objects" "$TMP/objects.want" || fail "3: the objects of SecretProviderClass keycloak-sso-clients are not each value's file at its path: $(diff "$TMP/objects.want" "$TMP/objects" | tr '\n' ' ')"
 grep -o '\$(file:UTF-8:[^)]*)' "$TMP/realm.json" | sed -e "s#^\\\$(file:UTF-8:$DIR/##" -e 's/)$//' | sort -u >"$TMP/placeholders"
 awk '{ print $1 }' "$TMP/objects" | sort -u >"$TMP/files"
-[ "$(lines "$TMP/placeholders")" = 7 ] || fail "3: the realm import holds $(lines "$TMP/placeholders") file placeholders below $DIR, want 7"
+[ "$(lines "$TMP/placeholders")" = 9 ] || fail "3: the realm import holds $(lines "$TMP/placeholders") file placeholders below $DIR, want 9"
 cmp -s "$TMP/placeholders" "$TMP/files" || fail "3: the placeholders of the import and the files of the Job differ: $(diff "$TMP/placeholders" "$TMP/files" | tr '\n' ' ')"
 grep -c '\$(' "$TMP/realm.json" >"$TMP/dollar"
-[ "$(cat "$TMP/dollar")" = 7 ] || fail "3: the realm import holds a \$( that is not one of the 7 placeholders"
-echo "PASS 3: the Job mounts each of the 7 values as the file its placeholder names, and refuses an unresolved one"
+[ "$(cat "$TMP/dollar")" = 9 ] || fail "3: the realm import holds a \$( that is not one of the 9 placeholders"
+echo "PASS 3: the Job mounts each of the 7 values, the pin broker's and the catalyst-api-server client's (SEC-224) as the file its placeholder names, and refuses an unresolved one"
 
 # 4. two regions: each Job writes its own region only (a peer's OpenBao is
 #    reached over the cluster mesh alone, which the parent connects after the

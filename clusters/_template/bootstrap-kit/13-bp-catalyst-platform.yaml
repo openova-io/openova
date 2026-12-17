@@ -1769,25 +1769,19 @@ spec:
       realm: sovereign
       clientId: catalyst-ui
       skipClientUpsert: true
-      # SEC-060: an install without the salt of valuesFrom below fails; an
-      # upgrade of a release installed before the salt existed does not.
-      requireSalt: true
     # ── Keycloak credentials host bridge realm override (#3813, Refs #3642) ──
     # The host bridge (templates/catalyst-keycloak-credentials-host-bridge.yaml)
-    # bakes the realm name into catalyst-kc-sa-credentials.realm. It MUST
-    # equal bp-keycloak slot-09 sovereignRealm.name, which is the
-    # tenant-short-name on a franchised Sovereign — threaded here from the
-    # SAME postBuild.substitute var (${SOVEREIGN_REALM_NAME:=sovereign}) so
-    # the catalyst-api SA token's realm matches Keycloak's. The chart's
-    # baked-in default is `sovereign`; this envsubst override on the slot HR
-    # manifest carries the real per-Sovereign value (the substitution runs on
-    # this manifest, not on the OCI-baked chart values). All other
-    # keycloakHostBridge knobs (release coords, host addr, bitnami source)
-    # keep their chart defaults — they match the slot-09 keycloak HR
-    # releaseName/targetNamespace (`keycloak`).
-    # sso.tier1ClientSecretSalt MUST equal slot 09's, or the
-    # derived SA secret diverges: both slots read it from the one key of
-    # valuesFrom below (SEC-060).
+    # bakes the realm name into catalyst-openova-kc-credentials.kc-realm, and
+    # catalyst-api reads it as CATALYST_KC_REALM. It MUST equal bp-keycloak
+    # slot-09 sovereignRealm.name, which is the Organization short name on a
+    # franchised Sovereign — threaded here from the SAME postBuild.substitute
+    # var (${SOVEREIGN_REALM_NAME:=sovereign}) so the catalyst-api SA token's
+    # realm matches Keycloak's. The chart's baked-in default is `sovereign`;
+    # this envsubst override on the slot HR manifest carries the real
+    # per-Sovereign value (the substitution runs on this manifest, not on the
+    # OCI-baked chart values). The catalyst-api-server client secret is no
+    # value of this slot: bp-keycloak generates it in the secret store and
+    # catalyst-api reads its reader copy as a file (SEC-224).
     keycloakHostBridge:
       realmName: ${SOVEREIGN_REALM_NAME:=sovereign}
     # G87 #2634: multi-region CNPG instances default (1 single-region, 2 multi).
@@ -2215,15 +2209,9 @@ spec:
     # wildcard. A Sovereign widens that list by a values commit here.
     agentTokens:
       callers: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}, {"caller": "system:serviceaccount:ops-records:ops-records", "organizations": ["operations"], "maxTier": "developer", "agents": ["correlator", "fixer"]}]'
-  # SEC-060: the salt of the derived Keycloak client secrets. First boot writes
-  # one random salt per Sovereign into the seed Secret flux-system/bootstrap-seed
-  # (key KEYCLOAK_CLIENT_SECRET_SALT, infra/providers/_shared/cloudinit-control-plane.tftpl);
-  # slots 09 (bp-keycloak) and 13 (bp-catalyst-platform, its Keycloak
-  # credentials host bridge) read the same key, so both derive the same
-  # secrets. Optional: the seed of a Sovereign installed before SEC-060 has no
-  # such key, and that Sovereign keeps the unsalted secrets Keycloak holds
-  # (sso.requireSalt refuses only an install without the salt). The salt is in
-  # a Secret object, never in values or a postBuild substitute.
+  # SEC-224: this slot derives no Keycloak client secret, so it reads no salt
+  # of the seed Secret; the catalyst-api-server and pin broker client secrets
+  # are values bp-keycloak generates in the secret store.
   # CTL-220: the console settings come after their kit defaults, so a setting
   # wins; the settings ConfigMap is optional, since a Sovereign that never
   # changed a setting has none (see the ConfigMaps above).
@@ -2234,9 +2222,4 @@ spec:
     - kind: ConfigMap
       name: catalyst-platform-settings
       valuesKey: values.yaml
-      optional: true
-    - kind: Secret
-      name: bootstrap-seed
-      valuesKey: KEYCLOAK_CLIENT_SECRET_SALT
-      targetPath: sso.tier1ClientSecretSalt
       optional: true

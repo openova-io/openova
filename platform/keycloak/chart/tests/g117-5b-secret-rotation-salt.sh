@@ -6,13 +6,14 @@
 #     Tier-2 guacamole, powerdns-admin, hubble-ui) hold generated values: one
 #     rotates by raising its generatedSecrets epoch, and the salt does not
 #     reach them;
-#   - the three derived secrets (catalyst-api-server, the catalyst-pin broker,
-#     the per-Organization broker) rotate with .Values.sso.tier1ClientSecretSalt.
+#   - since SEC-224 catalyst-api-server and the catalyst-pin broker are
+#     generated values too (one in every region); only the per-Organization
+#     broker family stays derived and rotates with .Values.sso.tier1ClientSecretSalt.
 #
 # Asserts:
 #   1. the salt leaves the seven sign-on clients' secrets their placeholders;
-#   2. the salt rotates the catalyst-api-server secret, and one salt renders it
-#      the same every time;
+#   2. the salt does not reach catalyst-api-server either: with and without it
+#      the realm reads the mounted store file;
 #   3. raising the epoch of keycloak-sso-grafana to 2 makes the birth Job
 #      write, and the realm import Job read, .../keycloak-sso-grafana/e2,
 #      and leaves every other value at e1.
@@ -53,14 +54,12 @@ for c in $CLIENTS; do
 done
 echo "PASS 1: the salt leaves the 7 sign-on clients' secrets their placeholders"
 
-# 2. the salt rotates a derived secret, render-stable
-a=$(secret_of "$TMP/none.json" catalyst-api-server)
-b=$(secret_of "$TMP/salt.json" catalyst-api-server)
-b2=$(secret_of "$TMP/salt2.json" catalyst-api-server)
-printf '%s\n%s\n' "$a" "$b" | grep -c -x -E '[0-9a-f]{64}' | grep -qx 2 || fail "2: the catalyst-api-server secret is not a derived value (64 hex) with and without the salt"
-[ "$a" != "$b" ] || fail "2: the salt did not rotate the catalyst-api-server secret"
-[ "$b" = "$b2" ] || fail "2: one salt rendered two catalyst-api-server secrets"
-echo "PASS 2: the salt rotates the derived catalyst-api-server secret, render-stable (len=${#b})"
+# 2. catalyst-api-server is a generated value (SEC-224): the salt does not reach it
+want='$(file:UTF-8:/var/run/secrets/openova/catalyst-api-server)'
+for f in none salt salt2; do
+  [ "$(secret_of "$TMP/$f.json" catalyst-api-server)" = "$want" ] || fail "2: render $f: the catalyst-api-server secret is not the mounted store file $want"
+done
+echo "PASS 2: catalyst-api-server reads the mounted store file with and without the salt"
 
 # 3. an epoch raise rotates one sign-on client's value (SEC-341: a mounted
 #    value; the birth Job writes the new path, and the realm import Job's

@@ -43,6 +43,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jtistore"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
 )
 
 // keycloakClient is the interface implemented by *keycloak.Client.
@@ -493,7 +494,7 @@ func (h *Handler) AuthHandover(w http.ResponseWriter, r *http.Request) {
 	// mothership→Sovereign handover still hard-fails on EnsureUser because
 	// that establishes the durable Sovereign owner identity.
 	var userID string
-	kc := h.keycloakClientFor()
+	kc, kcErr := h.keycloakClientFor()
 	if claims.SupportSession {
 		if kc != nil {
 			if uid, eerr := kc.EnsureUser(r.Context(), claims.Email, "sovereign-admins"); eerr != nil {
@@ -504,7 +505,7 @@ func (h *Handler) AuthHandover(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			h.log.Warn("auth_handover: support-session EnsureUser skipped — keycloak not configured",
-				"email", claims.Email)
+				"email", claims.Email, "err", kcErr)
 		}
 	} else {
 		if kc == nil {
@@ -648,11 +649,13 @@ func (h *Handler) sovereignFQDN() string {
 }
 
 // keycloakClientFor returns the wired Keycloak client or builds one lazily
-// from env. Returns nil when CATALYST_KC_SA_CLIENT_SECRET is unset (Sovereign
-// not yet configured — handler returns 503 to the caller).
-func (h *Handler) keycloakClientFor() keycloakClient {
+// from the env coordinates and the catalyst-api-server client secret, read
+// from its mounted file (SEC-224). Returns nil and the read error when that
+// file cannot be read (Sovereign not yet configured — handler returns 503 to
+// the caller, saying that error).
+func (h *Handler) keycloakClientFor() (keycloakClient, error) {
 	if h.kc != nil {
-		return h.kc
+		return h.kc, nil
 	}
 	addr := os.Getenv("CATALYST_KC_ADDR")
 	if addr == "" {
@@ -666,11 +669,11 @@ func (h *Handler) keycloakClientFor() keycloakClient {
 	if clientID == "" {
 		clientID = "catalyst-api-server"
 	}
-	secret := os.Getenv("CATALYST_KC_SA_CLIENT_SECRET")
-	if secret == "" {
-		return nil // unconfigured
+	secret, err := secretfile.ServerClientSecret()
+	if err != nil {
+		return nil, fmt.Errorf("the catalyst-api-server client secret is not readable: %w", err) // unconfigured
 	}
-	return keycloak.New(addr, realm, clientID, secret)
+	return keycloak.New(addr, realm, clientID, secret), nil
 }
 
 // ────────────────────────────────────────────────────────────────────────────

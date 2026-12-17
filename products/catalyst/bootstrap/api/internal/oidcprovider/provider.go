@@ -94,9 +94,9 @@ type Provider struct {
 	ExpectedClientID string
 
 	// ExpectedClientSecret is the static client_secret Keycloak's broker
-	// presents at /oidc/token. Sourced from the
-	// catalyst-pin-broker-credentials Secret (reflector-mirrored from
-	// keycloak ns; same pattern as catalyst-kc-sa-credentials).
+	// presents at /oidc/token. Read by main.go from the file
+	// client-secret of the Secret catalyst-pin-broker, which the chart
+	// reads from the store (SEC-224; no reflected copy, no env var).
 	ExpectedClientSecret string
 
 	// Signer is the RS256 signer used for id_token + access_token.

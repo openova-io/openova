@@ -638,12 +638,10 @@ spec:
                   name: catalyst-kc-sa-credentials
                   key: client-id
                   optional: true
-            - name: CATALYST_KC_SA_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-kc-sa-credentials
-                  key: client-secret
-                  optional: true
+            # The catalyst-api-server client secret is no environment
+            # variable: catalyst-api reads it as the file
+            # /var/run/secrets/catalyst-api-server/client-secret, the volume
+            # catalyst-api-server below (SEC-224).
             # ── Gitea client (qa-loop iter-12 Fix #53B) ──────────────────
             # CATALYST_GITEA_URL + CATALYST_GITEA_TOKEN feed
             # internal/handler/blueprints.go giteaClientFromEnv() so the
@@ -1554,6 +1552,11 @@ spec:
             - name: cloud-credentials
               mountPath: /var/run/secrets/openova
               readOnly: true
+            # SEC-224: the catalyst-api-server client secret, read as a file
+            # (internal/secretfile ServerClientSecret), never an env var.
+            - name: catalyst-api-server
+              mountPath: /var/run/secrets/catalyst-api-server
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
@@ -1597,3 +1600,12 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: catalyst-api-cloud-credentials
+        # SEC-224: the same Secret the CATALYST_KC_* variables above read;
+        # optional, as they are, because Catalyst-Zero runs no Keycloak.
+        - name: catalyst-api-server
+          secret:
+            secretName: catalyst-kc-sa-credentials
+            optional: true
+            items:
+              - key: client-secret
+                path: client-secret

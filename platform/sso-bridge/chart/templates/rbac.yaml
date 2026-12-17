@@ -5,9 +5,8 @@ ClusterRole grants:
   - HelmRelease list/watch cluster-wide (to discover apps with sso.enabled=true)
   - ExternalSecret create/get/list/patch in any namespace (to emit the
     per-app ExternalSecret that mirrors client_secret from OpenBao)
-  - Secret get cluster-wide (to read the catalyst-kc-sa-credentials Secret
-    reflected by emberstack into catalyst-system, and to read app namespaces'
-    chart-rendered Secrets when cross-checking ESO writeback)
+  - no Secret right (SEC-224): the two Keycloak credentials arrive as files
+    mounted from this namespace's own Secrets (templates/generated-secrets.yaml)
   - ConfigMap get cluster-wide (to read sovereign-fqdn CM in catalyst-system
     for orgEmail + sovereignFqdn)
   - Events create in `sso-bridge` ns (loop emits ReconcileSucceeded /
@@ -32,9 +31,6 @@ rules:
   - apiGroups: ["external-secrets.io"]
     resources: ["externalsecrets"]
     verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "watch"]

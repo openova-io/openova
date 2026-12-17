@@ -4,11 +4,12 @@
 # Verifies the chart-side glue for the master-realm admin token path
 # that closes the 403-on-POST-/admin/realms gap:
 #
-#   1. New stub Secret with reflects annotation pointing at
-#      catalyst-kc-master-admin-credentials in keycloak ns.
+#   1. SEC-224: the Secret keycloak-admin of this namespace is a reader
+#      copy the seed Job of bp-keycloak writes (templates/generated-secrets.yaml),
+#      no reflected stub; the chart renders no Secret of its own for it.
 #   2. Deployment env vars KC_MASTER_REALM / KC_MASTER_ADMIN_USER /
-#      KC_MASTER_ADMIN_PASSWORD all carry optional:true so the Pod
-#      doesn't crash on first install before reflector mirrors.
+#      KC_MASTER_CREDENTIAL_FILE, and an optional volume from keycloak-admin
+#      so the Pod starts on first install before the copy exists.
 #   3. reconciler ConfigMap exports mint_kc_master_admin_token() that
 #      uses grant_type=password against /realms/master/.../token via
 #      admin-cli client.
@@ -35,22 +36,29 @@ assert_grep() {
   fi
 }
 
-# (1) Stub Secret with the reflects annotation
-"$helm" template . --show-only templates/secret-kc-credentials-mirror.yaml > "$TMP/secret.yaml"
-assert_grep "name: catalyst-kc-master-admin-credentials" "$TMP/secret.yaml" \
-  "(1) master-admin-credentials stub Secret not rendered"
-assert_grep 'reflector.v1.k8s.emberstack.com/reflects: "keycloak/catalyst-kc-master-admin-credentials"' "$TMP/secret.yaml" \
-  "(1) reflects annotation missing or wrong target"
+# (1) SEC-224: no reflected stub; the keycloak-admin value is declared as a
+# reader copy (source external) in this chart's generatedSecrets.
+if grep -q "reflector.v1.k8s.emberstack.com" "$TMP/all.yaml"; then
+  echo "FAIL: (1) the chart still renders a reflected Secret"
+  fail=1
+fi
+if grep -q "catalyst-kc-master-admin-credentials" "$TMP/all.yaml"; then
+  echo "FAIL: (1) the chart still names catalyst-kc-master-admin-credentials"
+  fail=1
+fi
+src="$(yq '.generatedSecrets.keycloak-admin.source' values.yaml)"
+if [ "$src" != "external" ]; then
+  echo "FAIL: (1) generatedSecrets.keycloak-admin.source is '$src', want external"
+  fail=1
+fi
 
-# (2) Deployment env vars with optional:true
-"$helm" template . --show-only templates/deployment.yaml > "$TMP/deploy.yaml"
-for env in KC_MASTER_REALM KC_MASTER_ADMIN_USER KC_MASTER_ADMIN_PASSWORD; do
+# (2) Deployment env vars, and the optional volume from keycloak-admin
+"$helm" template . --set enabled=true --show-only templates/deployment.yaml > "$TMP/deploy.yaml"
+for env in KC_MASTER_REALM KC_MASTER_ADMIN_USER KC_MASTER_CREDENTIAL_FILE; do
   assert_grep "name: $env" "$TMP/deploy.yaml" "(2) env var $env missing"
 done
-# optional:true must appear at least 3 times (one per env)
-opt_count="$(grep -c "optional: true" "$TMP/deploy.yaml" || true)"
-if [ "$opt_count" -lt 3 ]; then
-  echo "FAIL: (2) expected >=3 'optional: true' entries (one per master env), got $opt_count"
+if ! grep -A3 "secretName: keycloak-admin" "$TMP/deploy.yaml" | grep -q "optional: true"; then
+  echo "FAIL: (2) the keycloak-admin volume is not optional"
   fail=1
 fi
 

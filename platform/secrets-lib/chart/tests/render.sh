@@ -98,14 +98,29 @@
 #       optional; a Job with a value to write has no deadline either and
 #       says it waits for its store to bind its ServiceAccount (R2), the copy
 #       Job of R6 says it waits for its Secrets;
-#   F1-F95 every refused input fails the render with its message; F33 is a
+#   R22 readers of a shared seeded value of pushToPeers (SEC-224), primary of
+#       two regions and the other region: the primary's seed Job writes the
+#       value and its readers with reach self and runs R18's script; the other
+#       region's seed Job has the line received:<file> for the value (its
+#       Secret, a volume that is not optional, no deadline), then each reader
+#       with length and symbols 0 (never generated), logs in as role
+#       secrets-birth-readers-<ns> and writes each reader where absent from
+#       the value received (put: check-and-set 0); the ExternalSecret of the
+#       value is as without readers but for two lines, annotation force-sync
+#       and template key epoch, both the epoch, and its volume takes every key;
+#       a raised epoch moves them all (birth-live.sh L15 runs the wait);
+#   F1-F98 every refused input fails the render with its message; F33 is a
 #       copy in another namespace, F45 the seedFrom of an external value
 #       (SEC-254), F46 to F51 the seedFrom of SEC-226, F52 to F66 the source
 #       external of SEC-228, F67 and F68 the seedFrom of a synced value, F69
 #       to F82 the readers of SEC-225, F83 to F88 the perRelease of SEC-264,
-#       F89 to F92 the pushToPeers of SEC-341, F93 to F95 the birth identity
-#       per release (a ServiceAccount or seed Role name over 63 characters
-#       or not [a-z0-9-]).
+#       F89 to F92 the pushToPeers of SEC-341 (F90 is an input that renders:
+#       readers of a pushed value are accepted, a join on it is refused by
+#       F91), F93 to F95 the birth identity per release (a ServiceAccount or
+#       seed Role name over 63 characters or not [a-z0-9-]), F96 and F97 the
+#       birthReaders of SEC-224 (the other region of a pushed value with
+#       readers needs the entry of its namespace, naming the reader's path),
+#       F98 a template key epoch there (the library writes it).
 #
 # Tools: helm, grep, awk, diff. No yq: the acceptance job runs it as is.
 set -euo pipefail
@@ -1313,6 +1328,114 @@ else
 fi
 [ -z "$r21" ] && pass "R21 pushToPeers (SEC-341): in the primary every plan line reaches this region only and no Job names a peer; PushSecret admin-e1 writes key password of Secret admin into vault-hw-b; a generated value keeps its own PushSecret; false, null and one region render as without it; the other region renders the ExternalSecrets and a copy Job with no deadline that waits for its Secret, as without it; a Job with a value to write has no deadline and waits for its store to bind its ServiceAccount" || fail "R21:$r21"
 
+# ── R22 ─────────────────────────────────────────────────────────────────
+# readers of a shared seeded value of pushToPeers (SEC-224), the primary of
+# two regions and the other region. The primary's seed Job writes the value and
+# its readers in this region only; the other region writes the readers in its
+# own store from the value it received (its Secret, read as a volume), as role
+# secrets-birth-readers-<ns>, create-only, and generates nothing for them.
+cat > "$TMP/r22.v" <<'EOV'
+self: hw-a
+peers: [hw-b]
+primary: true
+pushToPeers: true
+openova: {secrets: {birthReaders: [{namespace: acme, readers: [catalyst-system/kc-admin, sso-bridge/kc-admin]}, {namespace: other, readers: [x/y]}]}}
+generatedSecrets:
+  admin:
+    delivery: synced
+    registerId: r-admin
+    epoch: 1
+    seedFrom: {name: admin, key: admin-password}
+    template: {data: {password: "{{ .password }}", admin-password: "{{ .password }}"}}
+    mountedCopies: [{serviceAccount: app}]
+    readers:
+      - {namespace: catalyst-system, name: kc-admin, keys: [password], chart: bp-catalyst-platform}
+      - {namespace: sso-bridge, name: kc-admin, keys: [admin-password], chart: bp-sso-bridge}
+  own:
+    delivery: synced
+    registerId: r-own
+    epoch: 2
+    sharedAcrossRegions: false
+    seedFrom: {name: own-old, key: k}
+EOV
+r22=""
+if ! r "$TMP/r22.v" "$TMP/r22.yaml"; then r22=" render($(tr '\n' ' ' < "$TMP/r22.yaml.err"))"
+else
+  S22="$(seedname "$TMP/r22.yaml")"
+  [ "$(planof "$TMP/r22.yaml" "$S22")" = "$(printf '%s\n' 'openova/apps/acme/admin/e1 32 0 seed:admin/admin-password self' \
+    'openova/apps/catalyst-system/kc-admin/e1 0 0 reader:bp-catalyst-platform:password self' \
+    'openova/apps/sso-bridge/kc-admin/e1 0 0 reader:bp-sso-bridge:admin-password self' \
+    'openova/apps/acme/own/e2 32 0 seed:own-old/k self')" ] || r22="$r22 primary-plan($(planof "$TMP/r22.yaml" "$S22" | tr '\n' ';'))"
+  for l in '            - {name: BAO_ROLE, value: "secrets-birth-readers-acme"}' '            - {name: PEERS, value: ""}' '            - {name: MOUNT, value: secret}'; do
+    has "$TMP/r22.yaml" Job "$S22" "$l" || r22="$r22 primary-job-line[$l]"
+  done
+  has "$TMP/r22.yaml" PushSecret admin-e1 '      name: vault-hw-b' || r22="$r22 primary-push"
+  # The primary's script is R18's: a received line is the other region's alone.
+  scriptof "$TMP/r22.yaml" "$S22" > "$TMP/r22.sh"
+  [ -s "$TMP/r22.sh" ] && cmp -s "$TMP/r22.sh" "$TMP/r18.sh" && ! grep -q 'received' "$TMP/r22.sh" || r22="$r22 primary-script"
+  # A reader whose path is absent while its value's is present fails the run there, as before (no received line).
+  grep -qxF '              present|absent) [ "$r" = "$lst" ] || die "$at" "$MOUNT/data/$path is $r while $lpath is $lst in $HERE: raise the epoch" ;;' "$TMP/r18.sh" \
+    && ! grep -q 'lrecv' "$TMP/r18.sh" || r22="$r22 non-pushed-refusal"
+  # The other region.
+  sed 's/^self: hw-a/self: hw-b/; s/^peers: \[hw-b\]/peers: [hw-a]/; s/^primary: true/primary: false/' "$TMP/r22.v" > "$TMP/r22b.v"
+  if ! r "$TMP/r22b.v" "$TMP/r22b.yaml"; then r22="$r22 b-render($(tr '\n' ' ' < "$TMP/r22b.yaml.err"))"
+  else
+    S22B="$(seedname "$TMP/r22b.yaml")"
+    [ "$(planof "$TMP/r22b.yaml" "$S22B")" = "$(printf '%s\n' 'openova/apps/acme/admin/e1 0 0 received:/etc/secrets-birth/copy-0/password self' \
+      'openova/apps/catalyst-system/kc-admin/e1 0 0 reader:bp-catalyst-platform:password self' \
+      'openova/apps/sso-bridge/kc-admin/e1 0 0 reader:bp-sso-bridge:admin-password self' \
+      'openova/apps/acme/own/e2 32 0 seed:own-old/k self')" ] || r22="$r22 b-plan($(planof "$TMP/r22b.yaml" "$S22B" | tr '\n' ';'))"
+    # No generating line for the received value or its readers: length 0, symbols 0, never - or seed:.
+    planof "$TMP/r22b.yaml" "$S22B" | awk '$1 ~ /(acme\/admin|kc-admin)\// && ($2 != 0 || $3 != 0 || $4 == "-" || $4 ~ /^seed:/)' > "$TMP/r22b.gen"
+    [ -s "$TMP/r22b.gen" ] && r22="$r22 b-generates($(tr '\n' ';' < "$TMP/r22b.gen"))"
+    doc "$TMP/r22b.yaml" Job "$S22B" > "$TMP/r22b.job"
+    for l in '            - {name: BAO_ROLE, value: "secrets-birth-readers-acme"}' '            - {name: PEERS, value: ""}' '            - {name: MOUNT, value: secret}' \
+             '            - {name: copy-0, mountPath: /etc/secrets-birth/copy-0, readOnly: true}' '            secretName: admin' \
+             '  # No deadline: its Pod waits for the Secret of each value pushed here (a'; do
+      grep -qxF -- "$l" "$TMP/r22b.job" || r22="$r22 b-job-line[$l]"
+    done
+    grep -q '^  activeDeadlineSeconds:' "$TMP/r22b.job" && r22="$r22 b-deadline"
+    grep -q 'optional:' "$TMP/r22b.job" && r22="$r22 b-optional-volume"
+    # The script reads the received value from its file and writes each reader where absent (put: check-and-set 0), in this region only.
+    scriptof "$TMP/r22b.yaml" "$S22B" > "$TMP/r22b.sh"
+    for l in 'received:*)' 'v="$(value 0 0 "${src#received:}")"' 'r="$(put self "$path" password "$v")"' 'from the value received' \
+             '[ "$lst" = present ] || die "$HERE" "$MOUNT/data/$path is $lst: the value the primary pushes here has not arrived"' \
+             '[ "$r" = "$lst" ] || [ "$lrecv" = 1 ] || die "$at"'; do
+      grep -qF -- "$l" "$TMP/r22b.sh" || r22="$r22 b-script-line[$l]"
+    done
+    # The PushSecret is the primary's: nothing goes to a peer from here; the ExternalSecret of admin is as without readers
+    # but for the epoch of the value it holds, beside it (template key epoch) and in annotation force-sync (synced at once).
+    [ -z "$(doc "$TMP/r22b.yaml" PushSecret admin-e1)" ] || r22="$r22 b-push"
+    grep -v -e '^    readers:' -e '^      - {namespace: ' "$TMP/r22b.v" > "$TMP/r22bn.v"
+    r "$TMP/r22bn.v" "$TMP/r22bn.yaml" || r22="$r22 bn-render"
+    doc "$TMP/r22b.yaml" ExternalSecret admin > "$TMP/r22b.es"; doc "$TMP/r22bn.yaml" ExternalSecret admin > "$TMP/r22bn.es"
+    # diff and grep exit 1 on a difference and on no line: under pipefail the
+    # failure is reported as R22's, never as the script's exit.
+    es22="$(diff "$TMP/r22bn.es" "$TMP/r22b.es" | grep '^[<>]' | tr '\n' ';' || true)"
+    [ -s "$TMP/r22b.es" ] && [ "$es22" = '>     force-sync: "1";>         "epoch": "1";' ] || r22="$r22 b-externalsecret($es22)"
+    # Its volume takes every key of Secret admin: the value and its epoch.
+    awk '/^        - name: copy-0$/ { on = 1; next } on && /^        - name: / { on = 0 } on' "$TMP/r22b.job" > "$TMP/r22b.vol"
+    grep -qxF '            secretName: admin' "$TMP/r22b.vol" && ! grep -q 'items:' "$TMP/r22b.vol" || r22="$r22 b-volume($(tr '\n' ';' < "$TMP/r22b.vol"))"
+    # Without readers the other region renders as without pushToPeers (R21), and its seed Job is R17's.
+    [ "$(planof "$TMP/r22bn.yaml" "$(seedname "$TMP/r22bn.yaml")")" = 'openova/apps/acme/own/e2 32 0 seed:own-old/k self' ] || r22="$r22 bn-plan"
+    # A raised epoch: the received line and the readers follow under the new epoch.
+    sed 's/^    epoch: 1$/    epoch: 3/' "$TMP/r22b.v" > "$TMP/r22e.v"
+    r "$TMP/r22e.v" "$TMP/r22e.yaml" || r22="$r22 e-render"
+    [ "$(planof "$TMP/r22e.yaml" "$(seedname "$TMP/r22e.yaml")" | head -n 3 | awk '{ print $1 }' | tr '\n' ' ')" = 'openova/apps/acme/admin/e3 openova/apps/catalyst-system/kc-admin/e3 openova/apps/sso-bridge/kc-admin/e3 ' ] || r22="$r22 e-plan"
+    # Its mountedCopies copy is taken from that Secret only at its epoch (source epoch:<file>, every key mounted, birth.sh
+    # step 0; birth-live.sh L16 runs it); the primary's copy and a copy of a value without readers read the file as before.
+    for v in b:epoch: e:epoch: '':'' bn:''; do
+      f="$TMP/r22${v%%:*}.yaml"; j="$(jobname "$f")"; s="${v#*:}"; e=1; [ "${v%%:*}" != e ] || e=3
+      [ "$(planof "$f" "$j")" = "acme/sa/app/admin/e$e 0 0 ${s}/etc/secrets-birth/copy-0/password self" ] || r22="$r22 ${v%%:*}-copy-plan($(planof "$f" "$j" | tr '\n' ';'))"
+      doc "$f" Job "$j" | awk '/^        - name: copy-0$/ { on = 1; next } on && /^        - name: / { on = 0 } on' > "$TMP/r22c.vol"
+      scriptof "$f" "$j" > "$TMP/r22c.sh"
+      if [ -n "$s" ]; then grep -qF 'received:*|epoch:*) ;;' "$TMP/r22c.sh" && grep -qF 'src="${src#epoch:}"' "$TMP/r22c.sh" && ! grep -q 'items:' "$TMP/r22c.vol" || r22="$r22 ${v%%:*}-copy-wait"
+      else ! grep -q 'epoch:' "$TMP/r22c.sh" && grep -qxF '              - {key: password, path: password}' "$TMP/r22c.vol" || r22="$r22 ${v%%:*}-copy-file($(tr '\n' ';' < "$TMP/r22c.vol"))"; fi
+    done
+  fi
+fi
+[ -z "$r22" ] && pass "R22 readers of a pushed value (SEC-224): the primary's seed Job writes the value and its readers in this region only and runs R18's script; the other region's seed Job reads the value it received from Secret admin (a volume that is not optional, no deadline), logs in as secrets-birth-readers-acme and writes each reader in its own store where absent, from that value, never generated; a raised epoch moves them all; its birth Job copies that value only at its epoch (source epoch:), the primary's from the file" || fail "R22:$r22"
+
 # ── R19 ─────────────────────────────────────────────────────────────────
 # secret-not-in-env (SEC-256) refuses a container variable whose name matches
 # its pattern, in any case, and whose value is not empty. The pattern is read
@@ -1467,11 +1590,22 @@ REL=blog.a refused F95 'ServiceAccount <release>-secrets-birth: the per-release 
 # SEC-341: pushToPeers. A shared seeded value goes to the peers from its own Secret, key password.
 P='pushToPeers: true'
 refused F89 "openova.generatedSecrets: pushToPeers must be true or false" "$(printf 'pushToPeers: "yes"\ngeneratedSecrets: {x: {%s}}' "$D")"
-refused F90 "generatedSecrets.x: a shared seeded value of pushToPeers takes no readers" "$(printf '%s\ngeneratedSecrets: {x: {%s, readers: [{%s}]}}' "$P" "$D" "$RD")"
+# F90 (SEC-224): readers of a pushed value render; only a join on it is refused (F91).
+printf '%s\ngeneratedSecrets: {x: {%s, template: {data: {password: "{{ .password }}"}}, readers: [{%s}]}}\n' "$P" "$D" "$RD" > "$TMP/F90.v"
+if r "$TMP/F90.v" "$TMP/F90.yaml" && planof "$TMP/F90.yaml" "$(seedname "$TMP/F90.yaml")" | grep -qxF 'openova/apps/external-dns/r/e1 0 0 reader:bp-x:k self'; then pass "F90 accepted: readers of a shared seeded value of pushToPeers"
+else fail "F90 readers of a pushed value refused: $(tr '\n' ' ' < "$TMP/F90.yaml.err")"; fi
 refused F91 "generatedSecrets.w: generatedSecrets.x joins this shared seeded value of pushToPeers, which goes to the peers from a Secret of its own" \
   "$(printf '%s\ngeneratedSecrets: {x: {%s, join: [w]}, w: {delivery: synced, epoch: 1, seedFrom: {name: a, key: b}}}' "$P" "$S")"
 refused F92 "generatedSecrets.x: pushToPeers pushes key password of Secret x, so template data must hold password" \
   "$(printf "%s\ngeneratedSecrets: {x: {%s, template: {data: {token: '{{ .password }}'}}}}" "$P" "$D")"
+# SEC-224: the other region writes the readers of a pushed value as role secrets-birth-readers-<ns>.
+B='self: hw-b\npeers: [hw-a]\nprimary: false'
+refused F96 "generatedSecrets.x: readers[0]: this region writes external-dns/r from the value it received as role secrets-birth-readers-acme, so openova.secrets.birthReaders (bp-openbao birthReaders of this region) needs the entry {namespace: acme, readers: [..., external-dns/r]}" \
+  "$(printf "$B\\n%s\\nopenova: {secrets: {birthReaders: [{namespace: acme, readers: [external-dns/s]}, {namespace: other, readers: [external-dns/r]}]}}\\ngeneratedSecrets: {x: {%s, template: {data: {password: '{{ .password }}'}}, readers: [{%s}]}}" "$P" "$D" "$RD")"
+refused F97 "openova.generatedSecrets: openova.secrets.birthReaders must be the list of bp-openbao birthReaders" \
+  "$(printf "%s\\nopenova: {secrets: {birthReaders: {namespace: acme}}}\\ngeneratedSecrets: {x: {%s}}" "$P" "$D")"
+refused F98 "generatedSecrets.x: template data key epoch is the epoch this region received the value at, written beside it by the library" \
+  "$(printf "$B\\n%s\\nopenova: {secrets: {birthReaders: [{namespace: acme, readers: [external-dns/r]}]}}\\ngeneratedSecrets: {x: {%s, template: {data: {password: '{{ .password }}', epoch: '7'}}, readers: [{%s}]}}" "$P" "$D" "$RD")"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: secrets-lib render"; exit 1; fi
 echo "PASS: secrets-lib render — stores, generated secrets, birth Job, shim"

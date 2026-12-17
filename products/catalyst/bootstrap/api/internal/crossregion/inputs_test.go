@@ -34,9 +34,9 @@ func newSync(primary kubernetes.Interface, follower kubernetes.Interface, dyn dy
 // TestInputSync_CopiesEveryFollowerInput: each Secret of the table reaches
 // the follower with the primary's value, a missing source is skipped, the
 // primary is never written, and a pass that changes nothing records no
-// delivery. These are the #4158/#4915 cases of the Keycloak admin copy,
-// which moved here, plus the two Secrets #7902 adds, the Receiver token
-// of CTL-130 and the Git server's admin credential of CTL-801.
+// delivery: the Receiver token of CTL-130 and the Git server's admin
+// credential of CTL-801. The Keycloak admin Secrets are no longer copied
+// (SEC-224): the follower keeps its own, which its secret store writes.
 func TestInputSync_CopiesEveryFollowerInput(t *testing.T) {
 	ctx := context.Background()
 	primary, follower := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
@@ -57,8 +57,10 @@ func TestInputSync_CopiesEveryFollowerInput(t *testing.T) {
 	sync.Run(ctx)
 
 	for _, c := range []struct{ ns, name, key, want string }{
-		{"keycloak", "keycloak-admin", "admin-password", "primary"},
-		{"keycloak", "catalyst-kc-master-admin-credentials", "master-realm-admin-password", "primary"},
+		// SEC-224: the Keycloak admin password reaches a follower through its
+		// own secret store; this sync is never its second writer.
+		{"keycloak", "keycloak-admin", "admin-password", "follower-own"},
+		{"keycloak", "catalyst-kc-master-admin-credentials", "master-realm-admin-password", "follower-own"},
 		{"gitea", "gitea-admin-secret", "password", "primary"},
 		// CTL-801: the follower's source Secret holds the admin credential,
 		// not the primary's token (a row of the primary's database).

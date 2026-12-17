@@ -1,140 +1,31 @@
 {{- /*
-Catalyst bp-keycloak — Sovereign realm import ConfigMap + catalyst-api service-account
-credentials Secret (issue #604 / #608, Phase-8b handover).
+Catalyst bp-keycloak — the sovereign realm import ConfigMap
+{{ "{{ .Release.Name }}" }}-sovereign-realm-config (keycloak namespace), imported by
+the keycloak-config-cli Job of the upstream chart (values.yaml
+keycloak.keycloakConfigCli.existingConfigmap). It defines realm sovereign:
+catalyst-ui (PKCE), kubectl (public), the service-account client
+catalyst-api-server (realm-management impersonate, manage-users, view-users,
+query-users, manage-realm, view-realm, view-clients; see
+products/catalyst/bootstrap/api/internal/keycloak/realm_bootstrap.go), the
+sign-on clients of the platform apps and identity provider catalyst-pin.
 
-This single template owns BOTH resources so they share the same generated
-service-account client secret. Splitting them into two files would re-run
-randAlphaNum independently, producing two different secrets and a permanent
-authentication mismatch between Keycloak (realm import) and catalyst-api
-(env vars). One file → one Helm template scope → one shared variable.
+No client secret is written here (SEC-224). Each is a value of the secret store
+(templates/generated-secrets.yaml) that the import reads as a file of
+SecretProviderClass keycloak-sso-clients, "$(file:UTF-8:/var/run/secrets/openova/<name>)":
+the secret of catalyst-api-server is generatedSecrets.catalyst-api-server,
+which catalyst-api and bp-sso-bridge read through the library's reader copies.
+This template writes no Secret: the earlier catalyst-kc-sa-credentials and
+catalyst-kc-master-admin-credentials are gone; bp-sso-bridge reads the master
+admin password as its reader copy of generatedSecrets.keycloak-admin.
 
-What this file emits
-────────────────────
-1. ConfigMap  {{ "{{ .Release.Name }}" }}-sovereign-realm-config (keycloak ns)
-   - Holds the realm JSON imported by the upstream bitnami/keycloak chart's
-     keycloak-config-cli post-deploy Job (existingConfigmap reference in
-     values.yaml keycloak.keycloakConfigCli.existingConfigmap).
-   - Defines the `sovereign` realm: catalyst-ui (PKCE), kubectl (public),
-     catalyst-api-server (confidential service-account with realm-management
-     impersonate + manage-users + view-users + query-users + manage-realm +
-     view-realm + view-clients role mappings — manage-realm/view-realm let
-     the catalyst-api EPIC-3 T2 tier-role bootstrap goroutine create the
-     catalyst-{viewer,developer,operator,admin,owner} realm-roles + composite
-     chain at startup; view-clients is needed to inspect the realm during
-     reconciliation. See products/catalyst/bootstrap/api/internal/keycloak/
-     realm_bootstrap.go for the bootstrap plan).
-
-2. Secret    catalyst-kc-sa-credentials (keycloak ns)
-   - Mirrored cross-namespace into catalyst-system by emberstack/reflector
-     (bootstrap-kit slot 05a). The mirror's keys (addr, realm, client-id,
-     client-secret) are consumed by catalyst-api as env vars
-     CATALYST_KC_ADDR / CATALYST_KC_REALM / CATALYST_KC_SA_CLIENT_ID /
-     CATALYST_KC_SA_CLIENT_SECRET — see products/catalyst/chart/templates/
-     api-deployment.yaml secretKeyRef section. Without this Secret the
-     /auth/handover endpoint returns "server misconfiguration: keycloak
-     not configured" (auth_handover.go:169).
-
-Secret-value resolution order (first match wins)
-────────────────────────────────────────────────
-  1. operator-supplied .Values.catalystApiServerClientSecret (cluster overlay)
-  2. existing Secret in keycloak ns (helm `lookup` → idempotent on upgrade)
-  3. fresh `randAlphaNum 32` (zero-touch on first install)
-
-Pattern mirrors platform/powerdns/chart/templates/api-credentials-secret.yaml
-(canonical seam for self-bootstrapping per-Sovereign credentials, ADR-0001
-§11.3 anti-duplication). Both resources render in the same template pass so
-the shared `$saSecret` variable carries through.
-
-Why this is the canonical seam vs. a post-install Job
-─────────────────────────────────────────────────────
-The realm import already creates the catalyst-api-server client with role
-mappings (clientScopeMappings.realm-management). The realm import takes a
-literal client secret in the JSON — keycloak-config-cli persists it. So the
-secret value is determined at chart-render time, not by a follow-up Admin-API
-script. A Job-based approach would have to: (a) wait for Keycloak Ready, (b)
-mint an admin token, (c) PUT the client secret, (d) write the K8s Secret —
-that's four failure modes the lookup-or-generate pattern eliminates.
-
-Canonical seam: platform/keycloak/chart/templates/configmap-sovereign-realm.yaml
-
-Tenant-mode mutual exclusion (issue #915, C1)
-─────────────────────────────────────────────
-When `realmConfig.tenant.enabled=true` the chart is being installed for an
-Organization tenant (per-tenant Keycloak with a tenant realm + per-app OIDC clients
-for wordpress / openclaw / stalwart). In that mode the tenant realm
-ConfigMap (templates/configmap-tenant-realm.yaml) emits a ConfigMap with
-the SAME name expected by `keycloakConfigCli.existingConfigmap`
-(`{{"{{ .Release.Name }}"}}-sovereign-realm-config`) so the upstream
-keycloak-config-cli Job imports the tenant realm instead. To avoid two
-ConfigMaps colliding on the same name, this Sovereign template skips when
-tenant mode is on. The orchestrator (A3 / PR #911) currently sets BOTH
-`sovereignRealm.enabled=true` and `realmConfig.tenant.enabled=true` in the
-tenant emit; tenant takes precedence here.
+Mutual exclusion with the Organization realm (issue #915, C1): with
+realmConfig.tenant.enabled the Organization realm ConfigMap
+(templates/configmap-tenant-realm.yaml) takes the same name, so this template
+renders nothing.
 */}}
 {{- if and .Values.sovereignRealm.enabled (not (and .Values.realmConfig (and .Values.realmConfig.tenant .Values.realmConfig.tenant.enabled))) }}
 {{- /* ── Resolve realm name (per-Sovereign tenant short-name) ─────────── */}}
 {{- $realmName := default "sovereign" .Values.sovereignRealm.name -}}
-{{- /* ── Resolve catalyst-api-server client secret ─────────────────────── */}}
-{{- $saSecretName := "catalyst-kc-sa-credentials" -}}
-{{- $existing := lookup "v1" "Secret" .Release.Namespace $saSecretName -}}
-{{- $saSecret := "" -}}
-{{- if $existing -}}
-  {{- /* Idempotent: reuse on upgrade so the realm-import client secret
-         stays stable across Helm reconciles. */ -}}
-  {{- $saSecret = index $existing.data "client-secret" | b64dec -}}
-{{- end -}}
-{{- if .Values.catalystApiServerClientSecret -}}
-  {{- /* Operator override wins — useful for replicating an existing
-         per-Sovereign secret from a sealed-secret or external store. */ -}}
-  {{- $saSecret = .Values.catalystApiServerClientSecret -}}
-{{- end -}}
-{{- if not $saSecret -}}
-  {{- /* #3813 (Refs #3642): genuine first install. Was `randAlphaNum 32`,
-         but after #3642 keycloak runs in vc-mgmt, so this Secret + realm
-         client are stranded inside the vCluster — the host catalyst-api /
-         organization-controller / sso-bridge never see them. The durable
-         fix re-creates catalyst-kc-sa-credentials HOST-side from a bridge
-         in products/catalyst/chart; for that bridge to carry the SAME
-         value baked here it must be REPRODUCIBLE from the keycloak release
-         coordinates, which a random string is not. The
-         `bp-keycloak.catalystApiServerClientSecret` helper derives it
-         deterministically (same SHA256 seam as pinBrokerClientSecret
-         uses) so the host bridge re-derives
-         the identical secret. Still namespace+release-scoped (unique per
-         Sovereign) + honours .sso.tier1ClientSecretSalt rotation. The
-         lookup branch above still wins on upgrade so an already-installed
-         realm keeps its stored secret; this only sets the first-install
-         value. Per INVIOLABLE-PRINCIPLES #10 no plaintext credential is
-         committed — the value is computed at render time, never echoed to
-         chart source or disk. */ -}}
-  {{- $saSecret = include "bp-keycloak.catalystApiServerClientSecret" (dict "ctx" .) -}}
-{{- end -}}
-{{- /* Keycloak base URL — issue #781.
-       This URL is consumed EXCLUSIVELY by the in-cluster catalyst-api Pod
-       (via the catalyst-kc-sa-credentials Secret reflected into
-       catalyst-system) for intra-cluster OAuth client_credentials calls
-       (token mint, EnsureUser, etc.). It is NEVER exposed to browsers —
-       browsers reach Keycloak through the Cilium Gateway HTTPRoute at
-       https://<gateway.host>.
-
-       Why we use the in-cluster Service URL, not https://auth.<sov-fqdn>:
-       on a Sovereign, the cluster's CoreDNS resolves *.<sov-fqdn> via the
-       upstream resolvers — it does NOT forward to the in-cluster
-       PowerDNS that holds those records. Result: Pod-side lookups of
-       auth.<sov-fqdn> return NXDOMAIN even though public DNS is healthy.
-       Caught live on otech94 2026-05-04: handover URL returned
-       `{"error":"keycloak error: ensure user"}` from a
-       `dial tcp: lookup auth.otech94.omani.works ... no such host`
-       inside the catalyst-api Pod.
-
-       The fix: write the Service URL into the Secret. CoreDNS resolves
-       <release>.<namespace>.svc.cluster.local natively (kube-dns plugin),
-       so the lookup never leaves the cluster. The HTTPRoute hostname
-       (.Values.gateway.host) is unaffected — it remains the operator-
-       facing URL for browsers. Inviolable Principle #4 (never hardcode)
-       still holds: the URL is computed from .Release.Name + .Release.Namespace,
-       both runtime-configurable via the bp-keycloak HelmRelease. */ -}}
-{{- $kcAddr := printf "http://%s.%s.svc.cluster.local" .Release.Name .Release.Namespace -}}
 {{- /* ── Declarative user-profile config (#3150) ───────────────────────────
      Keycloak 24+ has the declarative user profile ALWAYS ON. Its default
      config marks `firstName` and `lastName` as required for the `user`
@@ -636,7 +527,7 @@ data:
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": true,
           "authorizationServicesEnabled": false,
-          "secret": {{ $saSecret | quote }},
+          "secret": "$(file:UTF-8:/var/run/secrets/openova/catalyst-api-server)",
           "redirectUris": [],
           "webOrigins": [],
           "defaultClientScopes": [
@@ -1230,13 +1121,12 @@ data:
           "config": {
             "clientId": "catalyst-pin",
             {{- /*
-            G113 Step 5: use the shared named template
-            `bp-keycloak.pinBrokerClientSecret` (defined in _helpers.tpl)
-            so this realm-config and templates/pin-broker-secret.yaml
-            ALWAYS emit the same value — including on first install where
-            no K8s Secret exists yet.
+            SEC-224: the store value generatedSecrets.catalyst-pin-broker,
+            read by the realm import Job as the file of SecretProviderClass
+            keycloak-sso-clients; catalyst-api reads the same value through
+            the library's reader copy (values.yaml says how).
             */ -}}
-            "clientSecret": {{ include "bp-keycloak.pinBrokerClientSecret" . | quote }},
+            "clientSecret": "$(file:UTF-8:/var/run/secrets/openova/catalyst-pin-broker)",
             "clientAuthMethod": "client_secret_post",
             {{- /*
             #6087 (UAT row 219) — FRONTCHANNEL PUBLIC, BACKCHANNEL INTERNAL.
@@ -1360,136 +1250,4 @@ data:
         }
       ]
     }
----
-{{- /* ── catalyst-kc-sa-credentials Secret ─────────────────────────────────
-       Mirrored to catalyst-system by reflector. Keys MUST match the
-       secretKeyRef.key values in products/catalyst/chart/templates/
-       api-deployment.yaml: addr / realm / client-id / client-secret. */}}
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ $saSecretName }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    catalyst.openova.io/blueprint: bp-keycloak
-    catalyst.openova.io/component: catalyst-api-sa-credentials
-    {{- with .Values.sovereignFQDN }}
-    catalyst.openova.io/sovereign-fqdn: {{ . | quote }}
-    {{- end }}
-  annotations:
-    catalyst.openova.io/comment: |
-      catalyst-api-server OIDC client credentials. The client itself is
-      created in the sovereign realm by the keycloak-config-cli realm
-      import (see ConfigMap above). This Secret carries the same
-      client-secret value used in the realm JSON so catalyst-api can
-      authenticate to Keycloak via OAuth2 client_credentials grant for
-      /auth/handover and impersonation calls.
-
-      First-install: Helm `lookup` returns nothing -> randAlphaNum 32 ->
-      both this Secret and the realm JSON share the value (single
-      template scope).
-      Upgrade: Helm `lookup` returns existing Secret -> re-emits same
-      bytes -> realm JSON re-emits same bytes -> no rotation, no drift.
-      Operator override: set .Values.catalystApiServerClientSecret in
-      cluster overlay to pin a known value (e.g. for sealed-secret
-      replication scenarios).
-    # Reflector cross-namespace mirror — catalyst-api lives in
-    # catalyst-system (bootstrap-kit slot 13) AND bp-sso-bridge's
-    # reconciler runs in `sso-bridge` (G117.5c Tier-3 AppRegistration
-    # watcher). Both downstream namespaces MUST be in the allow- +
-    # auto- whitelists or reflector refuses to copy the source bytes
-    # into their stub mirror Secrets. Caught live H18 walk on hw86
-    # 2026-06-03: sso-bridge stub stayed empty (DATA: 0), reconciler
-    # Pod stuck in CreateContainerConfigError. bp-sso-bridge's stub
-    # template platform/sso-bridge/chart/templates/
-    # secret-kc-credentials-mirror.yaml carries the corresponding
-    # `reflector.v1.k8s.emberstack.com/reflects:
-    # keycloak/catalyst-kc-sa-credentials` annotation — extending the
-    # source-side whitelist here is the missing other-half. Refs #2744
-    # #2856.
-    reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "catalyst-system,sso-bridge"
-    reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
-    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "catalyst-system,sso-bridge"
-type: Opaque
-stringData:
-  addr: {{ $kcAddr | quote }}
-  realm: {{ $realmName | quote }}
-  client-id: "catalyst-api-server"
-  client-secret: {{ $saSecret | quote }}
----
-{{- /* ── catalyst-kc-master-admin-credentials Secret (G117.5-followup #2914, 2026-06-03) ─
-       The sovereign-realm catalyst-api-server SA (above) cannot call
-       POST /admin/realms because `create-realm` is a master-realm role.
-       This Secret carries the bitnami-generated master `admin` user
-       credentials (looked up from the bitnami `keycloak` Secret in the
-       same ns) so bp-sso-bridge can mint a master-realm token via
-       grant_type=password against /realms/master/.../token and create
-       per-Org realms. Mirrored to sso-bridge ns via reflector.
-
-       Helm lookup pattern: on first install (Secret not yet present)
-       this template emits an empty stringData.master-realm-admin-password
-       — the bp-sso-bridge reconciler logs "KC master password unset" and
-       sleeps the tick; reflector picks up the bitnami Secret on the
-       NEXT reconcile after bp-keycloak Ready and back-fills our Secret
-       via the upgrade path. SEC-341: Secret keycloak-admin is written by
-       ExternalSecret keycloak-admin from the store (key admin-password), and
-       the override below is refused in sovereign mode
-       (templates/generated-secrets.yaml).
-*/}}
-{{- $masterAdminUser := default "admin" .Values.keycloak.auth.adminUser -}}
-{{- $masterAdminPassword := "" -}}
-{{- if .Values.keycloakAdminPasswordOverride -}}
-  {{- $masterAdminPassword = .Values.keycloakAdminPasswordOverride -}}
-{{- else -}}
-  {{- /* #4344: source the admin password from the STABLE parent-chart
-         `keycloak-admin` Secret (templates/admin-credentials.yaml) that the
-         bitnami subchart now reads via keycloak.auth.existingSecret. With
-         existingSecret set the subchart no longer creates its own `keycloak`
-         Secret, so the legacy bitnami lookup would always miss. Fall back to
-         the bitnami `keycloak` Secret for back-compat on any older topology
-         where existingSecret was unset and the subchart owned the Secret. */ -}}
-  {{- $stableAdmin := lookup "v1" "Secret" .Release.Namespace "keycloak-admin" -}}
-  {{- if and $stableAdmin $stableAdmin.data (index $stableAdmin.data "admin-password") -}}
-    {{- $masterAdminPassword = index $stableAdmin.data "admin-password" | b64dec -}}
-  {{- else -}}
-    {{- $bitnamiAdmin := lookup "v1" "Secret" .Release.Namespace "keycloak" -}}
-    {{- if and $bitnamiAdmin $bitnamiAdmin.data (index $bitnamiAdmin.data "admin-password") -}}
-      {{- $masterAdminPassword = index $bitnamiAdmin.data "admin-password" | b64dec -}}
-    {{- end -}}
-  {{- end -}}
-{{- end }}
-apiVersion: v1
-kind: Secret
-metadata:
-  name: catalyst-kc-master-admin-credentials
-  namespace: {{ .Release.Namespace }}
-  labels:
-    catalyst.openova.io/blueprint: bp-keycloak
-    catalyst.openova.io/component: catalyst-master-admin-credentials
-  annotations:
-    catalyst.openova.io/comment: |
-      Master-realm admin credentials used by bp-sso-bridge for the
-      POST /admin/realms call in provision_org_realm. Closes #2914.
-      First-install: empty until bitnami subchart's admin-password
-      Secret reconciles; reflector then back-fills the mirrored stub
-      in sso-bridge ns on the next interval.
-    # #2937 (2026-06-03): persist Secret across helm uninstall.
-    # Without this, helm uninstall + reinstall would clear the
-    # cached password, lookup returns nil, reflector copies a NEW
-    # value from bitnami's regenerated Secret, and the sovereign
-    # realm admin credentials drift. Pattern matches the equivalent
-    # defense on bp-openbao recovery-seed and bp-keycloak postgres
-    # (memory feedback_chart_credential_persistence_defense).
-    helm.sh/resource-policy: keep
-    reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "sso-bridge"
-    reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
-    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "sso-bridge"
-type: Opaque
-stringData:
-  addr: {{ $kcAddr | quote }}
-  master-realm: "master"
-  master-realm-admin-user: {{ $masterAdminUser | quote }}
-  master-realm-admin-password: {{ $masterAdminPassword | quote }}
 {{- end }}

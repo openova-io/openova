@@ -335,6 +335,23 @@ spec:
       # (pushToPeers). The kit's other mounted value
       # (org-services jwt-refresh-secret) is not shared.
       birthNamespaces: [chargeback, gitea, harbor, keycloak, powerdns]
+    # SEC-224: the reader copies a namespace's seed Job writes, create only,
+    # for a reader in another namespace (secrets-lib readers; role
+    # secrets-birth-readers-<namespace>, bp-openbao templates/_config.tpl).
+    # keycloak (slot 09): the client secrets of the pin broker and of the
+    # catalyst-api-server service account, read by catalyst-api in
+    # catalyst-system (slot 13) as files; the catalyst-api-server client
+    # secret and the admin password, read by the reconciler in sso-bridge
+    # (slot 13b) as files. In every region: the primary's seed Job writes the
+    # copy from the value it seeds, a secondary's from the value it received
+    # (pushToPeers); nobody writes a peer's store.
+    birthReaders:
+      - namespace: keycloak
+        readers:
+          - catalyst-system/catalyst-pin-broker
+          - catalyst-system/catalyst-api-server
+          - sso-bridge/catalyst-api-server
+          - sso-bridge/keycloak-admin
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # SEC-181 — the six-hourly snapshot to the bucket (SEC-180) and its
