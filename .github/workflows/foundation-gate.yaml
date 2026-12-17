@@ -205,6 +205,23 @@ on:
       - 'infra/providers/*/workspaces/**'
       # The suite's unit tests read the policy chart (TestPolicyWindowEnforcedIsTheChartsList): a change to it must meet those tests.
       - 'platform/kyverno-policies/chart/**'
+      # The suite's unit tests render or read these charts too: a change to them must meet those tests.
+      # TestSecDifferRealChart renders bp-keycloak with the secrets library.
+      - 'platform/keycloak/chart/**'
+      - 'platform/secrets-lib/chart/**'
+      # The ops-records and agent service-management charts (AIP-G10, AIP-G15).
+      - 'products/ops-records/chart/**'
+      - 'products/agents-service-management/chart/**'
+      # The transcription sample (PRD) and the conformance Job (the report test).
+      - 'platform/speech/chart/**'
+      - 'platform/conformance/chart/**'
+      # The CRDs of the platform chart (CTL intent, lock and rebuild); its other files change with every release bump.
+      - 'products/catalyst/chart/crds/**'
+      # The Flux values (CTL rebuild), the metadata deny policy, the claim XRDs (CLD-G18, WAF, INF-G03), the capability probe (CLD-G18/G19).
+      - 'platform/flux/chart/**'
+      - 'platform/network-policies/chart/**'
+      - 'platform/crossplane-claims/chart/**'
+      - 'platform/capability-probe/chart/**'
   merge_group:
   schedule:
     - cron: '0 23 * * *' # the nightly record (AIP-135), 03:00 in Muscat (UTC+4)
