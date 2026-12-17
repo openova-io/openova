@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T04:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T04:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T04:22 | [#10752](https://github.com/openova-io/openova/pull/10752) | #7087 | docs(ledger): plan update |
 | 2026-12-17T03:57 | [#10750](https://github.com/openova-io/openova/pull/10750) | #7087 | docs(ledger): plan update |
 | 2026-12-17T03:48 | [#10747](https://github.com/openova-io/openova/pull/10747) | #7087 | docs(ledger): plan update |
 | 2026-12-17T02:58 | [#10744](https://github.com/openova-io/openova/pull/10744) | #7087 | docs(ledger): plan update |
@@ -326,6 +327,7 @@ flowchart LR
 | 2026-12-16T22:43 | [#10723](https://github.com/openova-io/openova/pull/10723) | #7087 | docs(ledger): plan update |
 | 2026-12-16T23:47 | [#10722](https://github.com/openova-io/openova/pull/10722) | #10721 | feat(sovereign-ops): bundle-make and bundle-load carry a sig |
 | 2026-12-16T22:24 | [#10720](https://github.com/openova-io/openova/pull/10720) | #7087 | docs(ledger): plan update |
+| 2026-12-17T04:15 | [#10719](https://github.com/openova-io/openova/pull/10719) | #10715 | refactor(catalyst): read the Keycloak client secret, the adm |
 | 2026-12-16T21:07 | [#10718](https://github.com/openova-io/openova/pull/10718) | #7087 | docs(ledger): plan update |
 | 2026-12-16T21:00 | [#10717](https://github.com/openova-io/openova/pull/10717) | #7087 | docs(ledger): plan update |
 | 2026-12-16T20:25 | [#10716](https://github.com/openova-io/openova/pull/10716) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-16T19:28 | [#10711](https://github.com/openova-io/openova/pull/10711) | #7087 | docs(ledger): plan update |
 | 2026-12-16T18:28 | [#10710](https://github.com/openova-io/openova/pull/10710) | fix(access): the broker's reconnect test waits for the tunne |  |
 | 2026-12-16T17:32 | [#10709](https://github.com/openova-io/openova/pull/10709) | #7087 | docs(ledger): plan update |
-| 2026-12-16T17:28 | [#10708](https://github.com/openova-io/openova/pull/10708) | #7087 | docs(ledger): plan update |
-| 2026-12-16T16:54 | [#10707](https://github.com/openova-io/openova/pull/10707) | #7087 | docs(ledger): plan update |
 
 ---
 
