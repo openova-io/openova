@@ -188,6 +188,23 @@ checks:
     remediation: >-
       Remove the spec.kubeConfig block from the substrate Blueprint's
       HelmRelease.
+  - id: base-workspace-maintenance-window
+    title: The base Workspace is managed only in a maintenance window of at most 8 hours
+    source: kyverno
+    axis: delivery
+    severity: high
+    ownerSide: sovereign
+    valuesKey: baseWorkspaceMaintenanceWindow
+    description: >-
+      A base Workspace (label compose.openova.io/workspace-class=base) is
+      observed: its managementPolicies are exactly [Observe]. Any other
+      policies are admitted only while the annotation
+      catalyst.openova.io/maintenance-window-until holds an RFC 3339 time
+      after now and at most 8 hours ahead.
+    remediation: >-
+      Set the base Workspace's managementPolicies back to [Observe], or open a
+      maintenance window of at most 8 hours with POST
+      /api/v1/sovereign/infrastructure/base/window.
   # supply-chain (run)
   - id: harbor-proxy-pull
     title: Container images must pull through the Sovereign Harbor proxy

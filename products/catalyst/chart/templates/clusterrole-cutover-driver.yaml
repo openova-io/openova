@@ -447,6 +447,14 @@ rules:
   - apiGroups: ["access.openova.io"]
     resources: ["accesstargets", "accessgrants", "accesssessions"]
     verbs: ["get", "list", "watch"]
+  # SOV-740 — the base Workspace (catalyst-infra/sovereign-base). The route
+  # that closes its maintenance window reads Ready and Synced of this region's
+  # base before the close commit. Read-only, one object: the window opens and
+  # closes through Git and Flux, and the Crossplane provider applies.
+  - apiGroups: ["opentofu.m.upbound.io"]
+    resources: ["workspaces"]
+    resourceNames: ["sovereign-base"]
+    verbs: ["get"]
 
   # ───────────────────────────────────────────────────────────────
   # APPLICATION CRD — backs slice I (#1152) install-flow handler +

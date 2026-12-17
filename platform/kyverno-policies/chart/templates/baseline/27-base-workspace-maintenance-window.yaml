@@ -1,0 +1,102 @@
+{{/*
+K27 — base-workspace-maintenance-window (SOV-740).
+
+The base Workspace of a Sovereign (opentofu.m.upbound.io Workspace with the
+label compose.openova.io/workspace-class=base: the network, the nodes and the
+load balancers the Sovereign stands on) is only OBSERVED: its
+spec.managementPolicies are exactly [Observe], so the provider reads the cloud
+and never changes it. A change to the base runs in a maintenance window that a
+sovereign-admin opens and closes through the console's API
+(POST and DELETE /api/v1/sovereign/infrastructure/base/window, file
+products/catalyst/bootstrap/api/internal/lifecycle/window.go). Opening commits
+the Workspace with managed policies and the annotation
+catalyst.openova.io/maintenance-window-until, the RFC 3339 end of the window;
+closing commits [Observe] again and removes the annotation.
+
+This policy bounds the window at admission. A base Workspace whose policies are
+anything but exactly [Observe] (none set means the provider's default, which
+manages) is admitted only while it carries the annotation with an RFC 3339 time
+that is after now and at most 8 hours ahead. So a managed base without a
+window, with an ended window or with a window longer than 8 hours is refused;
+an observed base is admitted whatever it carries. scripts/
+check-base-workspace-observe.sh (guard G6) holds the other half: every base
+Workspace in the tree is [Observe] with no window.
+
+The verdict reads the clock, so it holds at admission only (background off): a
+background scan of a closed-in-time window would report a Workspace that was
+admitted lawfully. The reports controller therefore needs no read of
+workspaces (tests/apicall-rbac-correspondence.sh). Only the Workspace itself
+is matched, not its status subresource, so the provider's status writes pass.
+
+WHY THE ACTION IS A FIXED Deny (NOT the bootstrap-window helper)
+================================================================
+The base is never managed outside a window, also not while the Sovereign
+bootstraps: the bootstrap kit writes it observed (workspaces/base.yaml of each
+cloud pack under infra/providers), so nothing of the kit is refused. Its validationActions are
+hardcoded [Deny], as forbid-nodeport-service's are; the template does not read
+an action value.
+
+tests/base-workspace-maintenance-window holds its suite (the cases whose
+verdict does not depend on the clock); tests/base-workspace-window-now.sh
+judges a window ending one hour and nine hours from now.
+*/}}
+{{- if .Values.compliancePolicies.baseWorkspaceMaintenanceWindow.enabled -}}
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: base-workspace-maintenance-window
+  labels:
+    app.kubernetes.io/name: bp-kyverno
+    app.kubernetes.io/component: compliance-policy
+    catalyst.openova.io/policy-tier: compliance
+    catalyst.openova.io/policy-domain: architecture
+  annotations:
+    policies.kyverno.io/title: The base Workspace is managed only in a maintenance window of at most 8 hours
+    policies.kyverno.io/category: catalyst-architecture-invariant
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/subject: Workspace
+    policies.kyverno.io/description: >-
+      A base Workspace (label compose.openova.io/workspace-class=base) is
+      observed: its managementPolicies are exactly [Observe]. Any other
+      policies are admitted only while the annotation
+      catalyst.openova.io/maintenance-window-until holds an RFC 3339 time
+      after now and at most 8 hours ahead.
+spec:
+  # HARDCODED Deny — NOT the bootstrap-window helper. See the header comment.
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opentofu.m.upbound.io"]
+        apiVersions: ["v1beta1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["workspaces"]
+  matchConditions:
+    - name: base-class
+      expression: >-
+        object.metadata.?labels.orValue({})[?'compose.openova.io/workspace-class'].orValue('') == 'base'
+  variables:
+    - name: managed
+      expression: "object.spec.?managementPolicies.orValue([]) != ['Observe']"
+    - name: until
+      expression: >-
+        object.metadata.?annotations.orValue({})[?'catalyst.openova.io/maintenance-window-until'].orValue('')
+  validations:
+    - expression: >-
+        !variables.managed ||
+        (variables.until.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$') &&
+        timestamp(variables.until) > time.now() &&
+        timestamp(variables.until) <= time.now() + duration('8h'))
+      message: >-
+        This base Workspace is managed outside a maintenance window. A base
+        Workspace stays observed (managementPolicies exactly [Observe]); open a
+        window of at most 8 hours with POST
+        /api/v1/sovereign/infrastructure/base/window, and close it with DELETE
+        on the same path when the change is applied.
+      messageExpression: >-
+        'This base Workspace is managed outside a maintenance window: the annotation catalyst.openova.io/maintenance-window-until is `' +
+        variables.until +
+        '`, want an RFC 3339 time after now and at most 8 hours ahead. A base Workspace stays observed (managementPolicies exactly [Observe]); open a window with POST /api/v1/sovereign/infrastructure/base/window and close it with DELETE on the same path.'
+{{- end -}}

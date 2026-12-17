@@ -131,6 +131,11 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// it (SOV-720). See internal/lifecycle/kubernetes_version.go.
 	kubeVersion := newKubernetesVersionRoute(d.log, os.Getenv)
 	rg.Put("/api/v1/sovereign/kubernetes/version", kubeVersion.Put)
+	// The maintenance window of the base Workspace, opened and closed by one
+	// commit to the regions' files (SOV-740). See internal/lifecycle/window.go.
+	window := newWindowRoute(d.log, os.Getenv)
+	rg.Post("/api/v1/sovereign/infrastructure/base/window", window.Open)
+	rg.Delete("/api/v1/sovereign/infrastructure/base/window", window.Close)
 	// The image catalogue of the virtual machines (INF-250), changed by one
 	// commit to every region's file. See internal/machines/routes.
 	machineroutes.Register(rg, d.log, h.K8sCache, os.Getenv, intentGitConfig)

@@ -501,6 +501,15 @@ compliancePolicies:
       - owner
       - catalyst-owner
 
+  # SOV-740 — templates/baseline/27-base-workspace-maintenance-window.yaml
+  # admits a managed base Workspace (managementPolicies other than exactly
+  # [Observe]) only inside a maintenance window: the annotation
+  # catalyst.openova.io/maintenance-window-until holds an RFC 3339 time after
+  # now and at most 8 hours ahead. The action is a fixed Deny (the template
+  # reads no action) and no namespace is exempt.
+  baseWorkspaceMaintenanceWindow:
+    enabled: true
+
   # G98 (Refs #2644, 2026-06-01) — MUTATE policy that auto-stamps
   # `catalyst.openova.io/application` label on Pods cluster-wide.
   # Without this label, the Compliance scorecard's per-Application

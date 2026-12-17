@@ -9,8 +9,9 @@
 # and every other policy as Audit while its bootstrap window is open (bootstrapMode true and
 # SOVEREIGN_CONSUME not local); on a Sovereign the hand-over closes the window. The pack has no
 # hand-over, so this document closes the window itself and then holds every other policy whose
-# chart default is Enforce at Audit, as on a Sovereign before its hand-over. The NodePort ban is
-# the one policy that enforces here.
+# chart default is Enforce at Audit, as on a Sovereign before its hand-over. The NodePort ban and
+# base-workspace-maintenance-window (also a fixed Deny; the pack writes its base Workspace
+# observed, so it refuses nothing of the pack) are the policies that enforce here.
 #
 # forbid-local-path-storage is left out: the pack's only storage class is local-path
 # (local-path.yaml), and that policy denies every claim, class and volume of it.
