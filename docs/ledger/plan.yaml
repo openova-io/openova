@@ -15163,7 +15163,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-035, CTL-110, CTL-112, FND-032, SOV-435, CLD-175]
-  after: [FND-203, CLD-123, CLD-124, NET-071, NET-213, NET-259, NET-328, SVC-030, SVC-040, SVC-162, SVC-164, SVC-170, SVC-180, SVC-230, SVC-280, SVC-300, CTL-223, CTL-233, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CMP-052, CMP-053, CMP-072, CMP-082, CMP-085, CMP-093, CMP-101, CMP-113, CMP-123, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-155, CMP-156, BSS-108, AIP-181, AIP-184, AIP-228, INF-170, INF-260, INF-340, INF-490, ACC-101, ACC-109, ACC-122, ACC-204, ACC-230]
+  after: [FND-203, CLD-123, CLD-124, NET-071, NET-213, NET-259, NET-328, SVC-030, SVC-040, SVC-162, SVC-164, SVC-170, SVC-180, SVC-230, SVC-280, SVC-300, CTL-223, CTL-233, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CMP-052, CMP-053, CMP-072, CMP-082, CMP-085, CMP-093, CMP-101, CMP-113, CMP-123, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-155, CMP-156, BSS-108, AIP-181, AIP-184, AIP-228, INF-170, INF-260, INF-340, INF-490, INF-930, ACC-101, ACC-109, ACC-122, ACC-204, ACC-230]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/internal/lifecycle/pools.go
@@ -15616,7 +15616,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 32
+    lines: 3000
   repeatable: false
   ticket_rev: 1
   dropped: false
@@ -28914,7 +28916,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [CTL-240, SVC-040, SVC-160, SVC-190]
-  after: [FND-011, FND-096, FND-099, FND-102, FND-193, CLD-114, SOV-035, SOV-720, SEC-216, SEC-224, SEC-274, NET-032, NET-102, NET-195, NET-212, NET-226, NET-227, NET-258, NET-259, SVC-170, SVC-185, SVC-260, SVC-300, SVC-360, CTL-160, CTL-208, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, BSS-103, BSS-141, BSS-201, AIP-115, AIP-141, AIP-203, AIP-204, AIP-226, INF-110, INF-130, INF-133, INF-135, INF-140, INF-160, INF-450, INF-490, INF-510, MIG-102, ACC-103, ACC-104, ACC-121, ACC-131, ACC-132, ACC-202, ACC-211, ACC-212, ACC-213, ACC-222, ACC-240, ACC-245, ACC-250, PRD-208, PRD-504]
+  after: [FND-011, FND-096, FND-099, FND-102, FND-193, CLD-114, SOV-035, SOV-720, SEC-216, SEC-224, SEC-274, NET-032, NET-102, NET-195, NET-212, NET-226, NET-227, NET-258, NET-259, SVC-170, SVC-185, SVC-260, SVC-300, SVC-360, CTL-160, CTL-208, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, BSS-103, BSS-141, BSS-201, AIP-115, AIP-141, AIP-203, AIP-204, AIP-226, INF-110, INF-130, INF-133, INF-135, INF-140, INF-160, INF-450, INF-490, INF-510, INF-930, MIG-102, ACC-103, ACC-104, ACC-121, ACC-131, ACC-132, ACC-202, ACC-211, ACC-212, ACC-213, ACC-222, ACC-240, ACC-245, ACC-250, PRD-208, PRD-504]
   touches:
   - products/catalyst/chart/crds/blueprint.yaml
   - .github/workflows/preflight-blueprint-crd-cel.yaml
@@ -45584,7 +45586,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [INF-320, INF-455, MIG-129]
-  after: [FND-011, INF-140, INF-480, INF-510]
+  after: [FND-011, INF-140, INF-480, INF-510, INF-930]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/operations/migrationhold.go
   - products/catalyst/bootstrap/api/internal/machines/operations/migrationhold_test.go
@@ -46239,14 +46241,21 @@ packages:
   - platform/machine-operations/chart/crds/machines.yaml
   - platform/machine-operations/chart/crds/machinesources.yaml
   - platform/machine-operations/chart/templates/deployment-inventory.yaml
+  - platform/network-policies/chart/templates/allow/machine-ops.yaml
+  - platform/network-policies/chart/tests/render.sh
+  - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
   - products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1/types.go
   - products/catalyst/bootstrap/api/internal/machines/inventory/chart_hypervisor_test.go
   - products/catalyst/bootstrap/api/internal/machines/inventory/reconciler.go
   - products/catalyst/bootstrap/api/internal/machines/inventory/reconciler_hypervisor_test.go
   - products/catalyst/bootstrap/api/internal/machines/inventory/rules.go
+  - products/catalyst/bootstrap/api/internal/machines/routes/intent.go
+  - products/catalyst/bootstrap/api/internal/machines/routes/intent_test.go
   - products/catalyst/bootstrap/api/internal/machines/source/hypervisor.go
   - products/catalyst/bootstrap/api/internal/machines/source/hypervisor_test.go
   - products/catalyst/bootstrap/api/internal/machines/source/source.go
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/machine-operations/machineOps.api.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/machine-operations/machineOps.test.tsx
   - products/vm-migration/chart/templates/networkpolicy.yaml
   - products/vm-migration/cmd/controller/chart_test.go
   resources: []
