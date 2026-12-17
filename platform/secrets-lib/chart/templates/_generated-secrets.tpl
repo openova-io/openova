@@ -789,7 +789,7 @@ release. Input: dict "spec" (the value) "name" "ctx" "where". A perRelease that 
 per-release name that is not at most 63 characters of [a-z0-9-] (a DNS label,
 as a namespace; a Helm release name may hold 53 characters and dots). The
 name becomes the value's ExternalSecret and Secret, whose writer External
-Secrets 0.10.7 records as field manager
+Secrets 0.16.2 records as field manager
 externalsecrets.external-secrets.io/<name>, which the API takes up to 128
 characters.
 */ -}}
@@ -821,7 +821,7 @@ one of SEC-200, byte for byte.
 */ -}}
 {{- define "openova.secretsExternalSecret" }}
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: {{ .name }}

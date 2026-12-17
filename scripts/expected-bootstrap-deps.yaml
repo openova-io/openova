@@ -510,7 +510,7 @@ slots:
     # references it (envFromSecrets, optional=false in shared mode).
     # Harmless in the default path (empty-Ready release).
     # bp-external-secrets dep (#3374, 2026-06-14): grafana's chart guards on
-    # the ESO CRD (.Capabilities .Has "external-secrets.io/v1beta1") and gates
+    # the ESO CRD (.Capabilities .Has "external-secrets.io/v1") and gates
     # on bp-external-secrets so the ESO webhook is serving before grafana's
     # ExternalSecret applies — lockstep with the live 25-grafana.yaml edge.
     # bp-mgmt-vcluster edge RE-ADDED (#3642 integration): grafana host→mgmt

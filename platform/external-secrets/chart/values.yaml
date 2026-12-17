@@ -24,7 +24,7 @@ global:
   imageRegistry: ""
 
 catalystBlueprint:
-  upstream: { chart: external-secrets, version: "0.10.7", repo: "https://charts.external-secrets.io" }
+  upstream: { chart: external-secrets, version: "0.16.2", repo: "https://charts.external-secrets.io" }
 
 # ─── Upstream chart values (subchart key: external-secrets) ───────────────
 # `helm dependency build` resolves the upstream as a subchart; values here
@@ -56,7 +56,7 @@ external-secrets:
   # converges on EVERY Huawei prov. Also satisfies the kyverno
   # `harbor-proxy-pull` Enforce glob (`*/proxy-*/*`) for converged-env rolls.
   # The tag stays empty → subchart derives it from the chart appVersion
-  # (v0.10.7), same as upstream. Same fix class + convention as #3375
+  # (v0.16.2), same as upstream. Same fix class + convention as #3375
   # (openbao) and #3296 (harbor). The webhook + certController image overrides
   # live in their existing blocks below (one YAML key per component — no
   # duplicate keys).
@@ -64,7 +64,7 @@ external-secrets:
     repository: harbor.openova.io/proxy-ghcr/external-secrets/external-secrets
 
   # Install CRDs as part of this chart. ESO ships its own CRDs
-  # (external-secrets.io/v1beta1, generators.external-secrets.io/v1alpha1)
+  # (external-secrets.io/v1, generators.external-secrets.io/v1alpha1)
   # — they MUST be installed as part of the same Helm release so the
   # ClusterSecretStore template (templates/clustersecretstore-vault-region1.yaml)
   # in this chart's post-install hook can be applied without `no matches for

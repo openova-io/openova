@@ -499,7 +499,7 @@ data:
       # space (the YAML literal block requires consistent indent — heredocs
       # with column-0 body lines silently terminate the block).
       printf '%s\n' \
-        "apiVersion: external-secrets.io/v1beta1" \
+        "apiVersion: external-secrets.io/v1" \
         "kind: ExternalSecret" \
         "metadata:" \
         "  name: ${cid}-sso-oidc-credentials" \
@@ -1131,7 +1131,7 @@ data:
           # convention emit_external_secret uses; column-0 heredoc body
           # lines silently terminate a YAML literal block).
           if { printf '%s\n' \
-            "apiVersion: external-secrets.io/v1beta1" \
+            "apiVersion: external-secrets.io/v1" \
             "kind: ExternalSecret" \
             "metadata:" \
             "  name: ${es_name}" \

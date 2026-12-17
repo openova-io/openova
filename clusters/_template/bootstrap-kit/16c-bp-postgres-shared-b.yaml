@@ -216,7 +216,7 @@ spec:
       current: >-
         spec.secretStoreRefs.all(r, r.kind == 'ClusterSecretStore' && r.name.startsWith('vault-'))
         || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
-    - apiVersion: external-secrets.io/v1beta1
+    - apiVersion: external-secrets.io/v1
       kind: ExternalSecret
       current: >-
         '${SOVEREIGN_REGION_ROLE:-primary}' != 'primary'

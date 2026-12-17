@@ -380,7 +380,7 @@ path "ldap/library/+" {
 namespace of mounted/ (never reads one back) and keeps its own namespace of
 the apps prefix. A PushSecret to a kv v2 store writes custom_metadata
 (managed-by: external-secrets) on the key's metadata path before the value
-(External Secrets 0.10.7, pkg/provider/vault/client_push.go): create on a new
+(External Secrets 0.16.2, pkg/provider/vault/client_push.go): create on a new
 key, update on one whose metadata exists. Beyond the push, update lets it set
 max_versions, cas_required and delete_version_after of its own keys, which
 it can already delete. */ -}}

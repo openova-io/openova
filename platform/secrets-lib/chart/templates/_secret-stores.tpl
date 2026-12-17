@@ -35,7 +35,7 @@ metadata:
     secrets.openova.io/library: secrets-lib
 automountServiceAccountToken: false
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: SecretStore
 metadata:
   name: openbao

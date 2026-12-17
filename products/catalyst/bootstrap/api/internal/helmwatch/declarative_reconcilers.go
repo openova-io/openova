@@ -53,8 +53,9 @@ var (
 		Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters",
 	}
 	// ExternalSecretGVR — External-Secrets ExternalSecret. v1 is the
-	// current served version; v1beta1 is the fallback tried when the v1
-	// List errors (older ESO releases serve only v1beta1).
+	// storage version of the pinned ESO release (0.16.2); v1beta1 is the
+	// fallback tried when the v1 List errors, for a cluster still on ESO
+	// 0.10.x (which serves only v1beta1) until bp-external-secrets rolls.
 	ExternalSecretGVR = schema.GroupVersionResource{
 		Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets",
 	}

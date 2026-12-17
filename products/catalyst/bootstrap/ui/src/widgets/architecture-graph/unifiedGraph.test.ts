@@ -57,7 +57,7 @@ describe('familyForApiGroup', () => {
     ['kustomize.toolkit.fluxcd.io/v1', 'flux'],
     ['cert-manager.io/v1', 'certManager'],
     ['postgresql.cnpg.io/v1', 'cnpg'],
-    ['external-secrets.io/v1beta1', 'externalSecrets'],
+    ['external-secrets.io/v1', 'externalSecrets'],
     ['cilium.io/v2', 'cilium'],
     ['catalyst.openova.io/v1', 'catalyst'],
     ['apps', 'coreK8s'],

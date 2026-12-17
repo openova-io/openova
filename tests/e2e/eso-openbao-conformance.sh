@@ -38,7 +38,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CTX="${ESO_CONFORMANCE_CONTEXT:-kind-eso-conformance}"
-ESO_API="external-secrets.io/v1beta1"
+ESO_API="external-secrets.io/v1"
 GEN_API="generators.external-secrets.io/v1alpha1"
 PUSH_API="external-secrets.io/v1alpha1"
 BAO_NS=openbao

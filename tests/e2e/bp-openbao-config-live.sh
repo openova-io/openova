@@ -445,7 +445,7 @@ ESO="$(login_as eso-ns a eso-reader)"; E=(-H "X-Vault-Token: $ESO")
 [ "$(code "${E[@]}" -X POST -d '{"data":{"v":"again"}}' "$BAO_ADDR/v1/mounted/data/a/sa/x/t")" = 403 ] && pass "L8 eso-ns cannot rewrite a value (create only)" || fail "L8 eso-ns rewrote a value"
 [ "$(code "${E[@]}" "$BAO_ADDR/v1/mounted/data/a/sa/x/t")" = 403 ] && pass "L8 eso-ns cannot read the value it created" || fail "L8 eso-ns read a value below mounted/"
 [ "$(code "${E[@]}" -X POST -d '{"data":{"v":"x"}}' "$BAO_ADDR/v1/mounted/data/b/shared/t")" = 403 ] && pass "L8 eso-ns of a cannot write below namespace b" || fail "L8 eso-ns of a wrote below b"
-# A PushSecret through SecretStore openbao (External Secrets 0.10.7,
+# A PushSecret through SecretStore openbao (External Secrets 0.16.2,
 # pkg/provider/vault client_get.go SecretExists, client_push.go PushSecret):
 # GET data (absent), PUT metadata custom_metadata, PUT data. The store first
 # carries the eso-ns text without the metadata write, as a running Sovereign
