@@ -177,10 +177,23 @@ func TestOfflineRestore(t *testing.T) {
 }
 
 // offlineRestoreCaller makes a folder of offlineRestoreKeys the working
-// folder of the test and returns it as os.Getwd names it.
+// folder of the test and returns it as os.Getwd names it; the test's end
+// returns to the folder it started in. The module is on Go 1.23, which has
+// no testing.T.Chdir, and none of the callers runs in parallel.
 func offlineRestoreCaller(t *testing.T) string {
 	t.Helper()
-	t.Chdir(offlineRestoreKeys(t))
+	back, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(offlineRestoreKeys(t)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(back); err != nil {
+			t.Error(err)
+		}
+	})
 	wd, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
