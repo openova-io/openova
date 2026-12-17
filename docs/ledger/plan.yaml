@@ -14316,7 +14316,9 @@ packages:
   - platform/openbao/chart/templates/peer-trust.yaml
   - platform/openbao/chart/tests/peer-trust-render.sh
   - platform/network-policies/chart/templates/allow/catalyst.yaml
+  - platform/network-policies/chart/templates/allow/openbao.yaml
   - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
+  - tests/e2e/bootstrap-kit/ring4_allow_net165_test.go
   - core/cmd/sovereign-ops/Containerfile
   - .github/workflows/build-sovereign-ops.yaml
   - scripts/lifecycle-ratchets-baseline.txt
