@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -18,6 +19,10 @@ const (
 	labelPodNamespace = "k8s:io.kubernetes.pod.namespace"
 	dnsNamespace      = "kube-system"
 	dnsApp            = "kube-dns"
+	// sshPort is the port an SSH-mode Job reaches its machine on; a test never reaches it.
+	sshPort = 22
+	// openBaoPort is the port of the secrets store OpenBao; a test never reaches it.
+	openBaoPort = 8200
 )
 
 // Egress builds the network policy of one SSH-mode Job, named as the Job and selecting
@@ -28,15 +33,11 @@ const (
 // address that is not an IP, or an endpoint that is not a URL with a host, is an error:
 // the Job is not started. The policy is owned by its Job, so it goes with the Job.
 func (s Settings) Egress(job, address string) (*unstructured.Unstructured, error) {
-	ip := net.ParseIP(address)
-	if ip == nil {
-		return nil, fmt.Errorf("the address %q is not an IP address", address)
+	cidr, err := cidrOf(address)
+	if err != nil {
+		return nil, err
 	}
-	bits := "/32"
-	if ip.To4() == nil {
-		bits = "/128"
-	}
-	rules := []interface{}{map[string]interface{}{"toCIDR": []interface{}{ip.String() + bits}, "toPorts": ports("22")}}
+	rules := []interface{}{map[string]interface{}{"toCIDR": []interface{}{cidr}, "toPorts": ports("22")}}
 	for _, endpoint := range []string{s.OpenBaoAddress, s.EvidenceEndpoint} {
 		rule, err := egressTo(endpoint)
 		if err != nil {
@@ -44,14 +45,70 @@ func (s Settings) Egress(job, address string) (*unstructured.Unstructured, error
 		}
 		rules = append(rules, rule)
 	}
+	return s.jobPolicy(job, append(rules, dnsRule())), nil
+}
+
+// TestEgress builds the network policy of the Job of one test run on one machine: the
+// machine's address on the ports of its TestScope and on no other port, the evidence store
+// and the cluster DNS. It allows neither port 22 nor OpenBao: a test opens no session on
+// the machine and needs no credential. An address that is not an IP, an empty port list, a
+// port outside 1 to 65535, the port 22 or the port 8200 of OpenBao is an error and the Job
+// is not started.
+func (s Settings) TestEgress(job, address string, allowed []int32) (*unstructured.Unstructured, error) {
+	cidr, err := cidrOf(address)
+	if err != nil {
+		return nil, err
+	}
+	if len(allowed) == 0 {
+		return nil, fmt.Errorf("the test of %s names no port", address)
+	}
+	list := make([]interface{}, 0, len(allowed))
+	for _, p := range allowed {
+		if p < 1 || p > 65535 {
+			return nil, fmt.Errorf("the port %d is not 1 to 65535", p)
+		}
+		if p == sshPort {
+			return nil, fmt.Errorf("the port %d is the SSH port, which a test never reaches", p)
+		}
+		if p == openBaoPort {
+			return nil, fmt.Errorf("the port %d is the port of the secrets store OpenBao, which a test never reaches", p)
+		}
+		list = append(list, map[string]interface{}{"port": strconv.Itoa(int(p)), "protocol": "TCP"})
+	}
+	rules := []interface{}{map[string]interface{}{"toCIDR": []interface{}{cidr}, "toPorts": []interface{}{map[string]interface{}{"ports": list}}}}
+	evidence, err := egressTo(s.EvidenceEndpoint)
+	if err != nil {
+		return nil, err
+	}
+	return s.jobPolicy(job, append(rules, evidence, dnsRule())), nil
+}
+
+// cidrOf is the single-address CIDR of an IP address.
+func cidrOf(address string) (string, error) {
+	ip := net.ParseIP(address)
+	if ip == nil {
+		return "", fmt.Errorf("the address %q is not an IP address", address)
+	}
+	if ip.To4() == nil {
+		return ip.String() + "/128", nil
+	}
+	return ip.String() + "/32", nil
+}
+
+// dnsRule allows the cluster DNS on port 53.
+func dnsRule() map[string]interface{} {
 	dns := []interface{}{map[string]interface{}{
 		"ports": []interface{}{map[string]interface{}{"port": "53", "protocol": "UDP"}, map[string]interface{}{"port": "53", "protocol": "TCP"}},
 		"rules": map[string]interface{}{"dns": []interface{}{map[string]interface{}{"matchPattern": "*"}}},
 	}}
-	rules = append(rules, map[string]interface{}{
+	return map[string]interface{}{
 		"toEndpoints": []interface{}{map[string]interface{}{"matchLabels": map[string]interface{}{labelPodNamespace: dnsNamespace, "k8s-app": dnsApp}}},
 		"toPorts":     dns,
-	})
+	}
+}
+
+// jobPolicy is the policy named as the Job that selects the Job's Pods only.
+func (s Settings) jobPolicy(job string, rules []interface{}) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{Object: map[string]interface{}{"spec": map[string]interface{}{
 		"endpointSelector": map[string]interface{}{"matchLabels": map[string]interface{}{LabelJobName: job}},
 		"egress":           rules,
@@ -60,7 +117,7 @@ func (s Settings) Egress(job, address string) (*unstructured.Unstructured, error
 	u.SetNamespace(s.JobNamespace)
 	u.SetName(job)
 	u.SetLabels(map[string]string{"app.kubernetes.io/name": "machine-runner", LabelManagedBy: ManagedBy})
-	return u, nil
+	return u
 }
 
 // egressTo is the egress rule to one HTTP endpoint on its port: a Service of the cluster

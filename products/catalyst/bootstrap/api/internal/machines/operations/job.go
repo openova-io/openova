@@ -27,6 +27,7 @@ type Settings struct {
 	Retention        time.Duration // how long a finished run is kept
 	VulnerabilityDB  string        // the OCI repository of the vulnerability database; empty: Trivy's own
 	OpenBaoAddress   string        // OpenBao, which signs the SSH certificates (runner.CheckEndpoint); empty: no SSH run
+	TestingEnabled   bool          // whether test runs may start Jobs; off: every test run is refused
 }
 
 // The fixed parts of an SSH-mode runner Job.

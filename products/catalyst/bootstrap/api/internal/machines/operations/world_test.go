@@ -104,7 +104,7 @@ func newWorld(t *testing.T, funcs *interceptor.Funcs, objects ...client.Object) 
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	kinds := []schema.GroupVersionKind{v1alpha1.MachineKind, v1alpha1.ScanPolicyKind, v1alpha1.HardeningBaselineKind, v1alpha1.MachineRunKind, PolicyReportKind, v1alpha1.MachineSourceKind, CiliumNetworkPolicyKind, v1alpha1.MaintenanceWindowKind, v1alpha1.PatchPolicyKind}
+	kinds := []schema.GroupVersionKind{v1alpha1.MachineKind, v1alpha1.ScanPolicyKind, v1alpha1.HardeningBaselineKind, v1alpha1.MachineRunKind, PolicyReportKind, v1alpha1.MachineSourceKind, CiliumNetworkPolicyKind, v1alpha1.MaintenanceWindowKind, v1alpha1.PatchPolicyKind, v1alpha1.TestScopeKind}
 	for _, k := range kinds {
 		scheme.AddKnownTypeWithName(k, &unstructured.Unstructured{})
 		scheme.AddKnownTypeWithName(k.GroupVersion().WithKind(k.Kind+"List"), &unstructured.UnstructuredList{})
@@ -116,7 +116,7 @@ func newWorld(t *testing.T, funcs *interceptor.Funcs, objects ...client.Object) 
 	}})
 	b := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseline).WithObjects(objects...).
 		WithStatusSubresource(newObject(v1alpha1.MachineKind), newObject(v1alpha1.ScanPolicyKind), newObject(v1alpha1.MachineRunKind),
-			newObject(v1alpha1.MaintenanceWindowKind), newObject(v1alpha1.PatchPolicyKind))
+			newObject(v1alpha1.MaintenanceWindowKind), newObject(v1alpha1.PatchPolicyKind), newObject(v1alpha1.TestScopeKind))
 	// The fake client gives a created object no uid; the API server does, and an owner
 	// reference needs it.
 	var f interceptor.Funcs
