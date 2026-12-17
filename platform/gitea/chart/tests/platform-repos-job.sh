@@ -79,33 +79,47 @@ echo "[platform-repos] Case 4: enabled=false"
 absent "enabled=false" --set platformRepos.enabled=false
 
 echo "[platform-repos] Case 5: the values of bootstrap-kit slot 10"
-for region in same other; do
-  python3 - "$REPO" "$region" > "$TMP/5-$region-values.yaml" <<'PY'
+# Prints slot 10's platformRepos substituted with the fixture of first boot, which no longer
+# writes the writer region (SOV-147); each KEY=VALUE argument sets a key, as ConfigMap
+# sovereign-writer does after a promotion (ADR-0027 R4).
+slot10values() {
+  python3 - "$REPO" "$@" <<'PY'
 import re, sys, yaml
-repo, region = sys.argv[1:]
-values = {}
+repo, values = sys.argv[1], {}
 for line in open(repo + "/tests/fixtures/variables/today.env"):
     line = line.rstrip("\n")
     if line and not line.startswith("#"):
         k, _, v = line.partition("=")
         values[k] = v
-if region == "other":
-    values["SOVEREIGN_REGION_ID"] = values["SOVEREIGN_WRITER_REGION_ID"] + "-other"
-form = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::=([^}]*))?\}")
+values.pop("SOVEREIGN_WRITER_REGION_ID", None)
+values.update(a.split("=", 1) for a in sys.argv[2:])
+form = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::=([^${}]*))?\}")
+def one(m): return values.get(m.group(1)) or (m.group(2) or "")
 def sub(x):
     if isinstance(x, dict):
         return {k: sub(v) for k, v in x.items()}
     if isinstance(x, str):
-        return form.sub(lambda m: values.get(m.group(1)) or (m.group(2) or ""), x)
+        return form.sub(one, form.sub(one, x))  # the ${...} inside a default first
     return x
 docs = yaml.safe_load_all(open(repo + "/clusters/_template/bootstrap-kit/10-gitea.yaml"))
 (hr,) = [d for d in docs if d and d.get("kind") == "HelmRelease" and d["metadata"]["name"] == "bp-gitea"]
 print(yaml.safe_dump({"platformRepos": sub(hr["spec"]["values"]["platformRepos"])}))
 PY
-done
-render -f "$TMP/5-same-values.yaml" > "$TMP/5-same.yaml"
-[ "$(inspect "$TMP/5-same.yaml")" = "$WANT" ] || fail "slot 10 in the writer region: $(inspect "$TMP/5-same.yaml")"
-absent "slot 10 in a region that is not the writer" -f "$TMP/5-other-values.yaml"
+}
+primary="$(sed -n 's/^SOVEREIGN_PRIMARY_REGION=//p' "$REPO/tests/fixtures/variables/today.env")"
+[ -n "$primary" ] || fail "the fixture has no SOVEREIGN_PRIMARY_REGION"
+slot10values > "$TMP/5-primary-values.yaml"
+render -f "$TMP/5-primary-values.yaml" > "$TMP/5-primary.yaml"
+[ "$(inspect "$TMP/5-primary.yaml")" = "$WANT" ] || fail "slot 10 in the primary region: $(inspect "$TMP/5-primary.yaml")"
+slot10values "SOVEREIGN_REGION_CANONICAL_LABEL=$primary-other" > "$TMP/5-other-values.yaml"
+absent "slot 10 in a region that is not the primary" -f "$TMP/5-other-values.yaml"
+# Promoted: sovereign-writer names the region, so it is the writer and the primary is not.
+slot10values "SOVEREIGN_REGION_CANONICAL_LABEL=$primary-other" "SOVEREIGN_WRITER_REGION_ID=$primary-other" \
+  > "$TMP/5-promoted-values.yaml"
+render -f "$TMP/5-promoted-values.yaml" > "$TMP/5-promoted.yaml"
+[ "$(inspect "$TMP/5-promoted.yaml")" = "$WANT" ] || fail "slot 10 in a promoted region: $(inspect "$TMP/5-promoted.yaml")"
+slot10values "SOVEREIGN_WRITER_REGION_ID=$primary-other" > "$TMP/5-demoted-values.yaml"
+absent "slot 10 in the primary region after another region was promoted" -f "$TMP/5-demoted-values.yaml"
 
 echo "[platform-repos] Case 6: a follower region"
 absent "follower" --set platformRepos.follower=true
@@ -115,10 +129,12 @@ absent "follower as a string" --set-string platformRepos.follower=true
 render --set-string platformRepos.follower=false > "$TMP/6.yaml"
 [ "$(inspect "$TMP/6.yaml")" = "$WANT" ] || fail "follower=false as a string: $(inspect "$TMP/6.yaml")"
 
-echo "[platform-repos] Case 7: slot 10 on an install whose cloud-init wrote no region ids"
-# Substituted as Flux does, on the text: SECONDARY_HR_SUSPEND set, every other key unset.
+echo "[platform-repos] Case 7: slot 10 with every key but SECONDARY_HR_SUSPEND unset"
+# Substituted as Flux does, on the text: SECONDARY_HR_SUSPEND set, every other key unset;
+# a default may hold a further ${...} (SOV-147), so the inner one goes first.
 slot10() {
-  sed -e "s/\${SECONDARY_HR_SUSPEND:=[^}]*}/$1/g" -e 's/\${[A-Za-z_][A-Za-z0-9_]*:=\([^}]*\)}/\1/g' \
+  sed -e "s/\${SECONDARY_HR_SUSPEND:=[^}]*}/$1/g" -e 's/\${[A-Za-z_][A-Za-z0-9_]*:=\([^$}]*\)}/\1/g' \
+    -e 's/\${[A-Za-z_][A-Za-z0-9_]*:=\([^$}]*\)}/\1/g' \
     "$REPO/clusters/_template/bootstrap-kit/10-gitea.yaml" \
     | yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-gitea") | {"platformRepos": .spec.values.platformRepos}'
 }

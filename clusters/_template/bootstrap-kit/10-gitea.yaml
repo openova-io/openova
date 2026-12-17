@@ -206,12 +206,14 @@ spec:
     # SOV-160: the platform repositories Job runs in the writer region only.
     # CTL-801: so do the push mirrors and their backfill Job.
     # SOV-163: follower is SECONDARY_HR_SUSPEND, which cloud-init writes on
-    # every control plane; it writes the two region ids only with the region
-    # Kustomization, so an install born without them leaves both empty.
+    # every control plane. SOV-147: the region id is
+    # SOVEREIGN_REGION_CANONICAL_LABEL; the writer is the region the writer
+    # value names (flux-system/sovereign-writer, ADR-0027 R4), else the
+    # primary region, SOVEREIGN_PRIMARY_REGION.
     platformRepos:
       follower: ${SECONDARY_HR_SUSPEND:=false}
-      regionId: "${SOVEREIGN_REGION_ID:=}"
-      writerRegionId: "${SOVEREIGN_WRITER_REGION_ID:=}"
+      regionId: "${SOVEREIGN_REGION_CANONICAL_LABEL:=}"
+      writerRegionId: "${SOVEREIGN_WRITER_REGION_ID:=${SOVEREIGN_PRIMARY_REGION:=}}"
     # CTL-801 (decision record 0027 R2): the follower regions, whose Git
     # servers the writer's push mirrors fill (empty on one region).
     mirror:

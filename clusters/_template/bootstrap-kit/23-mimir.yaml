@@ -118,8 +118,7 @@ spec:
   # alert-relay/<sovereign-fqdn>/<region-id>, and takes the region as the
   # cluster of an alert whose rule sets no label cluster. The region is
   # SOVEREIGN_REGION_CANONICAL_LABEL, which cloud-init writes on every control
-  # plane of every provider. SOVEREIGN_REGION_ID holds the same value, but only
-  # where cloud-init renders the region Kustomization (never on Hetzner).
+  # plane of every provider.
   values:
     alertRelay:
       sovereignFQDN: "${SOVEREIGN_FQDN}"

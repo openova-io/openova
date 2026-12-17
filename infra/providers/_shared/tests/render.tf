@@ -368,6 +368,27 @@ locals {
   variables_env         = join("", [for k in sort(keys(local.fixture_variables)) : "${k}=${local.fixture_variables[k]}\n"])
   variables_env_entry   = "  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(local.variables_env)}\n"
   variables_env_written = strcontains(local.rendered_cloud_init, local.variables_env_entry)
+
+  # SOV-147: every file of the kit, joined. The kit reads the key that stays,
+  # never a copy that first boot no longer writes, and the writer region it
+  # reads falls back to the primary region. Per file: [reads of the writer region,
+  # reads of it in the fallback form].
+  kit_dir   = "${path.module}/../../../../clusters/_template"
+  kit_files = sort(fileset(local.kit_dir, "**/*.yaml"))
+  kit_text  = join("\n", [for f in local.kit_files : file("${local.kit_dir}/${f}")])
+  kit_writer = { for f in local.kit_files : f => [
+    length(regexall("\\$\\{SOVEREIGN_WRITER_REGION_ID\\b", file("${local.kit_dir}/${f}"))),
+    length(regexall("\\$\\{SOVEREIGN_WRITER_REGION_ID:=\\$\\{SOVEREIGN_PRIMARY_REGION:=\\}\\}", file("${local.kit_dir}/${f}"))),
+  ] }
+  kit_reads = {
+    copies                  = [for m in regexall("\\$\\{(ORG_EMAIL|SOVEREIGN_CONTROL_PLANE_IP|QA_PRIMARY_REGION|SOVEREIGN_REGION_ID|CLUSTERMESH_APISERVER_DIAL_PORT)\\b", local.kit_text) : m[0]]
+    writer_files            = [for f, n in local.kit_writer : f if n[0] > 0]
+    writer_falls_back_files = [for f, n in local.kit_writer : f if n[0] > 0 && n[0] == n[1]]
+  }
+}
+
+output "kit_reads" {
+  value = local.kit_reads
 }
 
 output "rendered_cloud_init" {

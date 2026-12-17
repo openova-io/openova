@@ -844,20 +844,20 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
     error_message = "Secondary sin-2 k3s node-label must carry openova.io/region=hz-sin-rtz-prod (digits stripped from cloud_region when the region has none preserves the bare label)."
   }
 
-  # ── QA_PRIMARY_REGION substitute on every cluster's bootstrap-kit
+  # ── SOVEREIGN_PRIMARY_REGION substitute on every cluster's bootstrap-kit
   # ── Kustomization must point at the Sovereign-wide primary region
   # ── label, not a hardcoded `hz-fsn-rtz-prod` fallback. The chart's
-  # ── default for qaFixtures.primaryRegion is `hz-fsn-rtz-prod`; the
-  # ── cloud-init substitute MUST override it with the actual primary's
-  # ── canonical label so qa-fixtures pin to the right region.
+  # ── default for qaFixtures.primaryRegion is `hz-fsn-rtz-prod`; slot 13
+  # ── reads this key (SOV-147: the copy QA_PRIMARY_REGION is gone) so
+  # ── qa-fixtures pin to the right region.
   assert {
-    condition     = strcontains(local.control_plane_flux_bootstrap, "QA_PRIMARY_REGION: \"hz-hel-rtz-prod\"")
-    error_message = "Primary cloud-init bootstrap-kit substitute must thread QA_PRIMARY_REGION=hz-hel-rtz-prod (var.region=hel1 → hz-hel-rtz-prod) so the chart's qaFixtures.primaryRegion isn't left at the hardcoded `hz-fsn-rtz-prod` default."
+    condition     = strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_PRIMARY_REGION: \"hz-hel-rtz-prod\"")
+    error_message = "Primary cloud-init bootstrap-kit substitute must thread SOVEREIGN_PRIMARY_REGION=hz-hel-rtz-prod (var.region=hel1 → hz-hel-rtz-prod) so the chart's qaFixtures.primaryRegion isn't left at the hardcoded `hz-fsn-rtz-prod` default."
   }
 
   assert {
-    condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "QA_PRIMARY_REGION: \"hz-hel-rtz-prod\"")
-    error_message = "Secondary nbg1-1 cloud-init bootstrap-kit substitute must thread QA_PRIMARY_REGION=hz-hel-rtz-prod (the SOVEREIGN's primary, NOT this secondary's own region) — qaFixtures.primaryRegion is Sovereign-wide singular."
+    condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_PRIMARY_REGION: \"hz-hel-rtz-prod\"")
+    error_message = "Secondary nbg1-1 cloud-init bootstrap-kit substitute must thread SOVEREIGN_PRIMARY_REGION=hz-hel-rtz-prod (the SOVEREIGN's primary, NOT this secondary's own region) — qaFixtures.primaryRegion is Sovereign-wide singular."
   }
 
   # ── CLD-090: SOVEREIGN_REGIONS_JSON keeps the field names the Sovereign

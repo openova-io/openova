@@ -16,14 +16,14 @@ metadata:
   namespace: flux-system
   labels:
     catalyst.openova.io/component: sovereign-region-reconciler
-    openova.io/region: ${SOVEREIGN_REGION_ID}
+    openova.io/region: ${SOVEREIGN_REGION_CANONICAL_LABEL}
 spec:
   # CTL-132: a push reaches the source at once (receiver.yaml), so the
   # interval is only the safety net; a failed apply is retried every minute.
   interval: 10m
   retryInterval: 1m
   timeout: 5m
-  path: ./clusters/${SOVEREIGN_FQDN}/regions/${SOVEREIGN_REGION_ID}
+  path: ./clusters/${SOVEREIGN_FQDN}/regions/${SOVEREIGN_REGION_CANONICAL_LABEL}
   prune: true
   wait: false
   sourceRef:
@@ -36,5 +36,4 @@ spec:
         name: sovereign-release
         optional: true
     substitute:
-      SOVEREIGN_REGION_ID: ${SOVEREIGN_REGION_ID}
       SOVEREIGN_REGION_GIT_SECRET: ${SOVEREIGN_REGION_GIT_SECRET:=openova-org-tenants-git-auth}

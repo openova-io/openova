@@ -132,6 +132,23 @@ run "hetzner_render_is_valid" {
     error_message = "SOV-130: an inline Flux Kustomization still carries a postBuild.substitute map; its values belong in ConfigMap sovereign-variables."
   }
 
+  # SOV-147 — sovereign-variables carries no key whose value always equals another key.
+  assert {
+    condition     = length(regexall("(?m)^ *(ORG_EMAIL|SOVEREIGN_CONTROL_PLANE_IP|QA_PRIMARY_REGION|SOVEREIGN_REGION_ID|SOVEREIGN_WRITER_REGION_ID|CLUSTERMESH_APISERVER_DIAL_PORT):", output.flux_bootstrap_yaml)) == 0
+    error_message = "SOV-147: sovereign-variables carries a duplicate key; the kit reads SOVEREIGN_OWNER_EMAIL, SOVEREIGN_LB_IP, SOVEREIGN_PRIMARY_REGION and SOVEREIGN_REGION_CANONICAL_LABEL."
+  }
+
+  # SOV-147 — no file of the kit reads a key first boot no longer writes; the
+  # writer region (Continuum may write it into sovereign-writer) is read by slots 10
+  # and 11 only, and every read of each falls back to the primary region.
+  assert {
+    condition = length(output.kit_reads.copies) == 0 && alltrue([
+      for files in [output.kit_reads.writer_files, output.kit_reads.writer_falls_back_files] :
+      jsonencode(files) == jsonencode(["bootstrap-kit/10-gitea.yaml", "bootstrap-kit/11-powerdns.yaml"])
+    ])
+    error_message = "SOV-147: the kit reads a key first boot no longer writes, or a file reads the writer region without the fallback: ${jsonencode(output.kit_reads)}."
+  }
+
   # SOV-311 — a Sovereign holds no key to the parent's PowerDNS and no address
   # of it: its user data names neither, in any form.
   assert {
@@ -432,6 +449,11 @@ run "huawei_render_is_valid" {
   assert {
     condition     = length(regexall("(?m)^[ ]*substitute:", output.flux_bootstrap_yaml)) == 0
     error_message = "SOV-130 (huawei branch): an inline Flux Kustomization still carries a postBuild.substitute map; its values belong in ConfigMap sovereign-variables."
+  }
+
+  assert {
+    condition     = length(regexall("(?m)^ *(ORG_EMAIL|SOVEREIGN_CONTROL_PLANE_IP|QA_PRIMARY_REGION|SOVEREIGN_REGION_ID|SOVEREIGN_WRITER_REGION_ID|CLUSTERMESH_APISERVER_DIAL_PORT):", output.flux_bootstrap_yaml)) == 0
+    error_message = "SOV-147 (huawei branch): sovereign-variables carries a duplicate key; the kit reads SOVEREIGN_OWNER_EMAIL, SOVEREIGN_LB_IP, SOVEREIGN_PRIMARY_REGION and SOVEREIGN_REGION_CANONICAL_LABEL."
   }
 
   assert {
