@@ -166,7 +166,7 @@ func TestDocumentConformance(t *testing.T) {
 		}
 	}
 	pending, _ := parseUnimplemented(unimplementedList)
-	if implemented != total-len(pending) || implemented != 50 {
+	if implemented != total-len(pending) || implemented != 63 {
 		t.Fatalf("%d operations are served, the profile serves %d and unimplemented.txt lists %d", implemented, total, len(pending))
 	}
 	t.Logf("C1: %d/%d", implemented, total)

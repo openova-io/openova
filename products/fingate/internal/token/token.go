@@ -349,15 +349,14 @@ func (c *Checker) Check(ctx context.Context, r Request) (Claims, error) {
 	}
 	switch {
 	// The consent of another client answers as one that does not exist, so the refusal does not
-	// tell a partner that another partner's consent exists.
-	case !found, con.ClientID != cl.ClientID:
+	// tell a partner that another partner's consent exists; a consent of another family answers so too,
+	// whatever its state, so that an operation does not tell which kind of consent an identifier names.
+	case !found, con.ClientID != cl.ClientID, con.Family != op.ConsentFamily:
 		return Claims{}, UnknownConsent(cl.ConsentID)
 	case con.State != "authorised":
 		return Claims{}, fail("T9", "consent %q is %q", cl.ConsentID, con.State)
 	case !con.ExpiresAt.IsZero() && !c.cfg.Now().Before(con.ExpiresAt):
 		return Claims{}, fail("T9", "consent %q has expired", cl.ConsentID)
-	case con.Family != op.ConsentFamily:
-		return Claims{}, fail("T9", "consent %q is of family %q, the operation needs %q", cl.ConsentID, con.Family, op.ConsentFamily)
 	case len(op.Permissions) > 0 && !slices.ContainsFunc(op.Permissions, func(p string) bool { return slices.Contains(con.Permissions, p) }):
 		return Claims{}, fail("T9", "consent %q grants none of the permissions %q", cl.ConsentID, op.Permissions)
 	case op.AccountID != "" && !slices.Contains(con.Accounts, op.AccountID):

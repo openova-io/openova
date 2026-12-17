@@ -2,8 +2,10 @@ package storetest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -297,6 +299,123 @@ func RunPayments(t *testing.T, open func(t *testing.T, now func() time.Time) Pay
 		if got, err := s.SetPayment(ctx, store.Payment{ID: "p1", LedgerID: "pay-000001", Status: store.PaymentSettled, StatusReason: "booked", StatusAt: later}); err != nil ||
 			got.Status != store.PaymentSettled || !got.StatusAt.Equal(later) {
 			t.Fatalf("settled again: %+v %v", got, err)
+		}
+	})
+	recurring := func(id string, at time.Time) store.Payment {
+		return store.Payment{ID: id, ConsentID: "c1", ClientID: "acme-pay.wallet", Status: store.PaymentPending, StatusAt: at, CreatedAt: at,
+			Amount: "10.50", Currency: "GBP", Request: json.RawMessage(`{"Data":{"ConsentId":"c1"},"Risk":{}}`)}
+	}
+	allowAll := func(consent.State, []store.Payment) error { return nil }
+	t.Run("AddRecurringReadsThePriorPaymentsAndKeepsTheKey", func(t *testing.T) {
+		s := setup(t, "c1")
+		var states []consent.State
+		if _, fresh, err := s.AddRecurring(ctx, record("k1", "h1", "v1", t0), recurring("v1", t0), func(st consent.State, _ []store.Payment) error {
+			states = append(states, st)
+			return nil
+		}); err != nil || !fresh {
+			t.Fatalf("first: %v %v", fresh, err)
+		}
+		if _, err := s.Authorise(ctx, "c1", "cust-1", []string{"acc-1"}); err != nil {
+			t.Fatal(err)
+		}
+		var seen []string
+		at := t0.Add(time.Minute)
+		if _, fresh, err := s.AddRecurring(ctx, record("k2", "h2", "v2", at), recurring("v2", at), func(st consent.State, prior []store.Payment) error {
+			states = append(states, st)
+			for _, p := range prior {
+				seen = append(seen, p.ID+" "+p.Amount+" "+p.Currency)
+			}
+			return nil
+		}); err != nil || !fresh {
+			t.Fatalf("second: %v %v", fresh, err)
+		}
+		if len(seen) != 1 || seen[0] != "v1 10.50 GBP" {
+			t.Fatalf("the second payment saw %v, want [v1 10.50 GBP]", seen)
+		}
+		// allow reads the state of the consent as stored at the time of the write.
+		if !slices.Equal(states, []consent.State{consent.Awaiting, consent.Authorised}) {
+			t.Fatalf("allow saw the states %v, want [awaiting authorised]", states)
+		}
+		// The same key again returns the first record and never calls allow.
+		got, fresh, err := s.AddRecurring(ctx, record("k1", "h1", "v9", at), recurring("v9", at), func(consent.State, []store.Payment) error {
+			t.Fatal("allow called for a held key")
+			return nil
+		})
+		if err != nil || fresh || got.Resource != "v1" {
+			t.Fatalf("repeat: %+v %v %v, want the record of v1", got, fresh, err)
+		}
+		p, ok := paymentOf(t, s, "v2")
+		if !ok || !p.Recurring || p.Amount != "10.50" || p.Currency != "GBP" || string(p.Request) != `{"Data":{"ConsentId":"c1"},"Risk":{}}` {
+			t.Fatalf("stored %+v %v", p, ok)
+		}
+		if _, ok := paymentOf(t, s, "v9"); ok {
+			t.Fatal("the repeat stored a payment")
+		}
+		// A recurring payment is not the one payment of the consent.
+		if _, fresh, err := s.AddPayment(ctx, record("k3", "h3", "p1", at), payment("p1", "c1")); err != nil || !fresh {
+			t.Fatalf("a single payment next to recurring ones: %v %v", fresh, err)
+		}
+		if p, _ := paymentOf(t, s, "p1"); p.Recurring {
+			t.Fatalf("the single payment reads as recurring: %+v", p)
+		}
+	})
+	t.Run("AddRecurringRefusedWritesNothing", func(t *testing.T) {
+		s := setup(t, "c1")
+		over := errors.New("over the limit")
+		if _, _, err := s.AddRecurring(ctx, record("k1", "h1", "v1", t0), recurring("v1", t0), func(consent.State, []store.Payment) error { return over }); !errors.Is(err, over) || err.Error() != over.Error() {
+			t.Fatalf("refused: %v, want the error of allow as it is", err)
+		}
+		if _, ok := paymentOf(t, s, "v1"); ok {
+			t.Fatal("a refused payment was stored")
+		}
+		if _, ok := key(t, s, "k1"); ok {
+			t.Fatal("a refused payment kept its key")
+		}
+		if _, _, err := s.AddRecurring(ctx, record("k2", "h2", "v2", t0), store.Payment{ID: "v2", ConsentID: "c9", ClientID: "acme-pay.wallet",
+			Status: store.PaymentPending, StatusAt: t0, CreatedAt: t0, Amount: "1", Currency: "GBP", Request: json.RawMessage(`{}`)}, allowAll); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("unknown consent: %v, want ErrNotFound", err)
+		}
+		bad := recurring("v3", t0)
+		bad.Amount = ""
+		if _, _, err := s.AddRecurring(ctx, record("k3", "h3", "v3", t0), bad, allowAll); err == nil {
+			t.Fatal("a recurring payment without an amount was stored")
+		}
+	})
+	t.Run("AddRecurringChecksOneAtATime", func(t *testing.T) {
+		s := setup(t, "c1")
+		const n, limit = 12, 3
+		var (
+			wg   sync.WaitGroup
+			mu   sync.Mutex
+			made int
+			errs []error
+		)
+		full := errors.New("full")
+		for i := range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				id := fmt.Sprintf("v%02d", i)
+				_, fresh, err := s.AddRecurring(ctx, record("k-"+id, "h", id, t0), recurring(id, t0), func(_ consent.State, prior []store.Payment) error {
+					if len(prior) >= limit {
+						return full
+					}
+					return nil
+				})
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case errors.Is(err, full):
+				case err != nil:
+					errs = append(errs, err)
+				case fresh:
+					made++
+				}
+			}()
+		}
+		wg.Wait()
+		if len(errs) != 0 || made != limit {
+			t.Fatalf("errors %v, %d payments made, want exactly %d", errs, made, limit)
 		}
 	})
 }

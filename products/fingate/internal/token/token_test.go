@@ -372,6 +372,29 @@ func TestRuleT9(t *testing.T) {
 	}
 }
 
+// A consent of another family answers exactly as an identifier that names no consent, whatever its state, so
+// that an operation does not tell a partner which kind of consent an identifier names.
+func TestRuleT9AnotherFamilyAnswersAsUnknown(t *testing.T) {
+	w := newWorld(t)
+	good := w.consents.m["aac-1"]
+	delete(w.consents.m, "aac-1")
+	unknown := w.check(w.header(), w.claims(), customerOp())
+	want := UnknownConsent("aac-1")
+	if unknown == nil || unknown.Error() != want.Error() {
+		t.Fatalf("a missing consent answered %v, want %v", unknown, want)
+	}
+	for _, state := range []string{"authorised", "awaiting", "revoked"} {
+		c := good
+		c.Family, c.State = "vrp", state
+		w.consents.m["aac-1"] = c
+		err := w.check(w.header(), w.claims(), customerOp())
+		var e *Error
+		if !errors.As(err, &e) || *e != *want {
+			t.Fatalf("a %s consent of another family answered %v, want %v", state, err, want)
+		}
+	}
+}
+
 func TestRuleT10(t *testing.T) {
 	w := newWorld(t)
 	client := edit(w.claims(), nil, ConsentClaim)

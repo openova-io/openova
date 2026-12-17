@@ -9,9 +9,16 @@ package store
 // moment or later takes the key over. AddPayment does the same for a payment and writes the
 // payment in the same write, so a key never points at a payment that was not stored, and a consent
 // never has two payments.
+//
+// A recurring payment is one of many on the same consent, as a variable recurring payment consent
+// makes them. AddRecurring reads the earlier payments of the consent and writes the new one in one
+// write that holds the consent, so two payments made at the same time are checked one after the
+// other against the limits of the consent and never both against the same earlier payments.
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,6 +26,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/openova-io/openova/products/fingate/internal/consent"
 )
 
 // Idempotency is one idempotency key a client sent to a creating operation.
@@ -42,6 +51,13 @@ type Payment struct {
 	StatusReason string
 	StatusAt     time.Time
 	CreatedAt    time.Time
+	// Recurring marks a payment of a consent that pays many times; AddRecurring sets it.
+	Recurring bool
+	// Amount and Currency are the instructed amount of a recurring payment, the amount as the
+	// decimal text the client sent, so the limits of the consent add it up exactly.
+	Amount, Currency string
+	// Request is the body of the call that made a recurring payment, kept byte for byte.
+	Request json.RawMessage
 }
 
 // The statuses of a payment, as the ledger names them.
@@ -84,6 +100,14 @@ type Payments interface {
 	// payment returns a *PaidError that names it and wraps ErrPaid, a consent that does not exist
 	// ErrNotFound; then nothing is written either.
 	AddPayment(ctx context.Context, rec Idempotency, p Payment) (Idempotency, bool, error)
+	// AddRecurring reserves rec and stores p as a recurring payment of its consent in the same
+	// write; rec.Resource is p.ID. When a live record holds the key, it returns that record and
+	// writes nothing. Otherwise it calls allow with the state of the consent and its earlier
+	// payments, oldest first, while neither another payment nor a transition of the consent can be
+	// written; an error of allow is returned as it is and nothing is written. A consent that does
+	// not exist returns ErrNotFound. A recurring payment never counts as the one payment
+	// AddPayment allows.
+	AddRecurring(ctx context.Context, rec Idempotency, p Payment, allow func(state consent.State, prior []Payment) error) (Idempotency, bool, error)
 	// Payment returns the payment.
 	Payment(ctx context.Context, id string) (Payment, bool, error)
 	// SetPayment writes the ledger's identifier and the status of the payment p.ID. The ledger's
@@ -114,7 +138,18 @@ func (p Payment) check(rec Idempotency) error {
 	if p.ID != rec.Resource || p.ClientID != rec.ClientID {
 		return fmt.Errorf("store: the payment %s of %s is not the resource %s of the key of %s", p.ID, p.ClientID, rec.Resource, rec.ClientID)
 	}
+	if p.Recurring && (p.Amount == "" || p.Currency == "" || len(p.Request) == 0) {
+		return fmt.Errorf("store: the recurring payment %s needs an amount, a currency and its request", p.ID)
+	}
 	return checkStatus(p)
+}
+
+// byCreation orders payments oldest first, then by identifier.
+func byCreation(a, b Payment) int {
+	if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.ID, b.ID)
 }
 
 func checkStatus(p Payment) error {
@@ -174,9 +209,47 @@ func (m *Memory) AddPayment(_ context.Context, rec Idempotency, p Payment) (Idem
 		return Idempotency{}, false, fmt.Errorf("%w: payment %s", ErrExists, p.ID)
 	}
 	for _, q := range m.payments {
-		if q.ConsentID == p.ConsentID {
+		if q.ConsentID == p.ConsentID && !q.Recurring {
 			return Idempotency{}, false, &PaidError{ConsentID: p.ConsentID, PaymentID: q.ID}
 		}
+	}
+	p.Recurring = false
+	cur, _ := m.reserve(rec)
+	m.payments[p.ID] = p
+	return cur, true, nil
+}
+
+// AddRecurring implements Payments.
+func (m *Memory) AddRecurring(_ context.Context, rec Idempotency, p Payment, allow func(state consent.State, prior []Payment) error) (Idempotency, bool, error) {
+	p.Recurring = true
+	if err := rec.check(); err != nil {
+		return Idempotency{}, false, err
+	}
+	if err := p.check(rec); err != nil {
+		return Idempotency{}, false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := keyID{rec.ClientID, rec.Operation, rec.Key}
+	if cur, ok := m.keys[id]; ok && cur.ExpiresAt.After(rec.CreatedAt) {
+		return cur, false, nil
+	}
+	row, ok := m.rows[p.ConsentID]
+	if !ok {
+		return Idempotency{}, false, fmt.Errorf("%w: %s", ErrNotFound, p.ConsentID)
+	}
+	if _, ok := m.payments[p.ID]; ok {
+		return Idempotency{}, false, fmt.Errorf("%w: payment %s", ErrExists, p.ID)
+	}
+	var prior []Payment
+	for _, q := range m.payments {
+		if q.ConsentID == p.ConsentID {
+			prior = append(prior, q)
+		}
+	}
+	slices.SortFunc(prior, byCreation)
+	if err := allow(row.State, prior); err != nil {
+		return Idempotency{}, false, err
 	}
 	cur, _ := m.reserve(rec)
 	m.payments[p.ID] = p
@@ -209,7 +282,7 @@ func (m *Memory) SetPayment(_ context.Context, p Payment) (Payment, error) {
 		return Payment{}, fmt.Errorf("%w: payment %s is %s, not %s", ErrFinal, p.ID, cur.Status, p.Status)
 	}
 	if cur.Status != p.Status {
-		m.appendEvent(cur.ClientID, cur.ID, RTYPayment, m.now())
+		m.appendEvent(cur.ClientID, cur.ID, paymentRTY(cur.Recurring), m.now())
 	}
 	cur.LedgerID, cur.Status, cur.StatusReason, cur.StatusAt = p.LedgerID, p.Status, p.StatusReason, p.StatusAt
 	m.payments[p.ID] = cur
@@ -289,10 +362,8 @@ func (p *Postgres) AddPayment(ctx context.Context, rec Idempotency, pay Payment)
 		if err != nil || !fresh {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO payment (id, consent_id, client_id, ledger_id, status, status_reason, status_at, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, pay.ID, pay.ConsentID, pay.ClientID, pay.LedgerID, pay.Status, pay.StatusReason,
-			dbTime(pay.StatusAt), dbTime(pay.CreatedAt))
-		return err
+		pay.Recurring = false
+		return insertPayment(ctx, tx, pay)
 	})
 	var pe *pgconn.PgError
 	switch {
@@ -300,7 +371,7 @@ func (p *Postgres) AddPayment(ctx context.Context, rec Idempotency, pay Payment)
 		return Idempotency{}, false, fmt.Errorf("%w: payment %s", ErrExists, pay.ID)
 	case errors.As(err, &pe) && pe.Code == "23505":
 		paid := &PaidError{ConsentID: pay.ConsentID}
-		if qerr := p.pool.QueryRow(ctx, `SELECT id FROM payment WHERE consent_id = $1`, pay.ConsentID).Scan(&paid.PaymentID); qerr != nil {
+		if qerr := p.pool.QueryRow(ctx, `SELECT id FROM payment WHERE consent_id = $1 AND NOT recurring`, pay.ConsentID).Scan(&paid.PaymentID); qerr != nil {
 			return Idempotency{}, false, errors.Join(paid, fmt.Errorf("store: read the payment of consent %s: %w", pay.ConsentID, qerr))
 		}
 		return Idempotency{}, false, paid
@@ -312,18 +383,104 @@ func (p *Postgres) AddPayment(ctx context.Context, rec Idempotency, pay Payment)
 	return out, fresh, nil
 }
 
+// insertPayment writes a new payment row.
+func insertPayment(ctx context.Context, q querier, pay Payment) error {
+	var request *string
+	if len(pay.Request) > 0 {
+		r := string(pay.Request)
+		request = &r
+	}
+	_, err := q.Exec(ctx, `INSERT INTO payment (id, consent_id, client_id, ledger_id, status, status_reason, status_at, created_at,
+		recurring, amount, currency, request)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::json)`, pay.ID, pay.ConsentID, pay.ClientID, pay.LedgerID, pay.Status,
+		pay.StatusReason, dbTime(pay.StatusAt), dbTime(pay.CreatedAt), pay.Recurring, pay.Amount, pay.Currency, request)
+	return err
+}
+
+// AddRecurring implements Payments.
+func (p *Postgres) AddRecurring(ctx context.Context, rec Idempotency, pay Payment, allow func(state consent.State, prior []Payment) error) (Idempotency, bool, error) {
+	pay.Recurring = true
+	if err := rec.check(); err != nil {
+		return Idempotency{}, false, err
+	}
+	if err := pay.check(rec); err != nil {
+		return Idempotency{}, false, err
+	}
+	var (
+		out     Idempotency
+		fresh   bool
+		refused error
+	)
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		// The lock on the consent row orders every recurring payment of the consent: the next one
+		// reads the earlier payments only after this write committed or rolled back, and a
+		// revocation of the consent waits for it or is seen by it.
+		var state string
+		if err := tx.QueryRow(ctx, `SELECT state FROM consent WHERE id = $1 FOR UPDATE`, pay.ConsentID).Scan(&state); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: %s", ErrNotFound, pay.ConsentID)
+			}
+			return err
+		}
+		var err error
+		out, fresh, err = reserve(ctx, tx, rec)
+		if err != nil || !fresh {
+			return err
+		}
+		rows, _ := tx.Query(ctx, selectPayment+` WHERE consent_id = $1 ORDER BY created_at, id`, pay.ConsentID)
+		prior, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Payment, error) { return scanPayment(row) })
+		if err != nil {
+			return fmt.Errorf("store: read the payments of consent %s: %w", pay.ConsentID, err)
+		}
+		if refused = allow(consent.State(state), prior); refused != nil {
+			return refused
+		}
+		return insertPayment(ctx, tx, pay)
+	})
+	var pe *pgconn.PgError
+	switch {
+	case refused != nil:
+		return Idempotency{}, false, refused
+	case errors.Is(err, ErrNotFound):
+		return Idempotency{}, false, err
+	case errors.As(err, &pe) && pe.Code == "23505" && pe.ConstraintName == "payment_pkey":
+		return Idempotency{}, false, fmt.Errorf("%w: payment %s", ErrExists, pay.ID)
+	case err != nil:
+		return Idempotency{}, false, fmt.Errorf("store: add the recurring payment %s: %w", pay.ID, err)
+	}
+	return out, fresh, nil
+}
+
+// selectPayment reads the columns scanPayment scans.
+const selectPayment = `SELECT id, consent_id, client_id, ledger_id, status, status_reason, status_at, created_at,
+	recurring, amount, currency, COALESCE(request::text, '') FROM payment`
+
+func scanPayment(row pgx.Row) (Payment, error) {
+	var (
+		pay     Payment
+		request string
+	)
+	err := row.Scan(&pay.ID, &pay.ConsentID, &pay.ClientID, &pay.LedgerID, &pay.Status, &pay.StatusReason, &pay.StatusAt, &pay.CreatedAt,
+		&pay.Recurring, &pay.Amount, &pay.Currency, &request)
+	if err != nil {
+		return Payment{}, err
+	}
+	if request != "" {
+		pay.Request = json.RawMessage(request)
+	}
+	pay.StatusAt, pay.CreatedAt = pay.StatusAt.UTC(), pay.CreatedAt.UTC()
+	return pay, nil
+}
+
 // Payment implements Payments.
 func (p *Postgres) Payment(ctx context.Context, id string) (Payment, bool, error) {
-	pay := Payment{ID: id}
-	err := p.pool.QueryRow(ctx, `SELECT consent_id, client_id, ledger_id, status, status_reason, status_at, created_at
-		FROM payment WHERE id = $1`, id).Scan(&pay.ConsentID, &pay.ClientID, &pay.LedgerID, &pay.Status, &pay.StatusReason, &pay.StatusAt, &pay.CreatedAt)
+	pay, err := scanPayment(p.pool.QueryRow(ctx, selectPayment+` WHERE id = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Payment{}, false, nil
 	}
 	if err != nil {
 		return Payment{}, false, fmt.Errorf("store: read the payment %s: %w", id, err)
 	}
-	pay.StatusAt, pay.CreatedAt = pay.StatusAt.UTC(), pay.CreatedAt.UTC()
 	return pay, true, nil
 }
 
@@ -338,7 +495,8 @@ func (p *Postgres) SetPayment(ctx context.Context, pay Payment) (Payment, error)
 	var changed int64
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		var prev, clientID string
-		err := tx.QueryRow(ctx, `SELECT status, client_id FROM payment WHERE id = $1 FOR UPDATE`, pay.ID).Scan(&prev, &clientID)
+		var recurring bool
+		err := tx.QueryRow(ctx, `SELECT status, client_id, recurring FROM payment WHERE id = $1 FOR UPDATE`, pay.ID).Scan(&prev, &clientID, &recurring)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -353,7 +511,7 @@ func (p *Postgres) SetPayment(ctx context.Context, pay Payment) (Payment, error)
 		}
 		changed = tag.RowsAffected()
 		if changed > 0 && prev != pay.Status {
-			return appendEvent(ctx, tx, clientID, pay.ID, RTYPayment, p.stamp())
+			return appendEvent(ctx, tx, clientID, pay.ID, paymentRTY(recurring), p.stamp())
 		}
 		return nil
 	})
