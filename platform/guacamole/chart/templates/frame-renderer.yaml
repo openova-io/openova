@@ -1,0 +1,172 @@
+{{- /*
+The frame renderer (ACC-205): a Deployment of its own beside the access
+controller, never a part of the controller's process. It draws one frame of a
+sealed screen recording for the review tool access_session_frame, and indexes
+each recording once the controller has sealed it, in headless Chromium driven
+over the DevTools protocol with the same player file the controller serves
+(core/controllers/access/cmd/frame-renderer). Rendered once CI has written
+the digest of its image (access.frameRenderer.image.digest, written by
+.github/workflows/build-access-frame-renderer.yaml after the 32 MB keyframe
+test passed in the image), in the region the controller runs in.
+
+One replica, one render at a time and a bounded queue: a full queue answers
+renderer-busy. Port 8090 serves /healthz to the kubelet, and /v1/index and
+/v1/frame to one account alone, the access controller's (--caller): the
+controller sends its projected token of audience access-frame
+(controller-deployment.yaml, volume frame-token) and the renderer has the API
+server review it, hence its one right, create a token review. The Service is
+of type ClusterIP and names no node port.
+
+It reads the recordings and writes their index under its own prefix with the
+recordings bucket's binding, mounted as files by the CSI driver
+(templates/recording-credential.yaml, OpenBao role workload): no Secret
+object. Its network rules are in bp-network-policies
+(templates/allow/guacamole.yaml, a pods entry, and templates/allow/seaweedfs.yaml).
+Chromium writes its profile under /tmp, an emptyDir, as the root file system is
+read-only; /dev/shm is an emptyDir in memory, counted in the 1Gi limit.
+*/ -}}
+{{- if include "bp-guacamole.frameRendererRendered" . }}
+{{- $f := .Values.access.frameRenderer }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: access-frame-renderer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-guacamole.frameRendererLabels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: bp-guacamole-access-frame-renderer
+  labels:
+    {{- include "bp-guacamole.frameRendererLabels" . | nindent 4 }}
+rules:
+  # The one right: learn who calls /v1/index and /v1/frame, by a token review
+  # of the caller's bearer token for the audience access-frame.
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: bp-guacamole-access-frame-renderer
+  labels:
+    {{- include "bp-guacamole.frameRendererLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: bp-guacamole-access-frame-renderer
+subjects:
+  - kind: ServiceAccount
+    name: access-frame-renderer
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: access-frame-renderer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-guacamole.frameRendererLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bp-guacamole.frameRendererSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: access-frame-renderer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-guacamole.frameRendererLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # One browser at a time: the old copy stops before the new one starts.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "bp-guacamole.frameRendererSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "bp-guacamole.frameRendererLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: access-frame-renderer
+      {{- with $f.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: renderer
+          image: {{ include "bp-guacamole.registryImage" (dict "repo" $f.image.repository "digest" $f.image.digest "what" "access.frameRenderer.image.digest" "root" $) | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - --address=:8090
+            - --recording-binding-dir=/bindings/recordings
+            - {{ printf "--caller=system:serviceaccount:%s:access-controller" .Release.Namespace | quote }}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+          ports:
+            - name: http
+              containerPort: 8090
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          resources:
+            {{- toYaml $f.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: recordings
+              mountPath: /bindings/recordings
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        # The recordings bucket's binding: files, never a Secret.
+        - name: recordings
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: access-recordings
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 128Mi
+{{- end }}

@@ -205,7 +205,8 @@ var n163OrgRules = []struct{ ns, dir, ports string }{
 // access controller (ACC-107; a pods entry, which ring 3 judges), never the namespace
 // oidc-gate as a whole, and nothing comes through the gateway to it but by that gate; the realm's
 // key document is the controller's alone (the same entry), never every pod's. Nothing of
-// guacamole or catalyst-system writes to the S3 gateway, and no pod of
+// catalyst-system writes to the S3 gateway; of guacamole only the frame renderer
+// reaches it (ACC-205, judged by its label below), and no pod of
 // seaweedfs calls the API server. catalyst-api reaches neither harbor-core nor
 // the bridge port of NewAPI, and Harbor and NewAPI sign on through
 // auth.<fqdn>, never at Keycloak's Service. No pod of namespace gitea clones
@@ -220,7 +221,6 @@ var n163Unconfigured = []n162Edge{
 	{from: "entity:ingress", to: "guacamole", port: 8080},
 	{from: "entity:remote-node", to: "guacamole", port: 8080},
 	{from: "guacamole", to: "dns:auth.t99.omani.works", port: 443},
-	{from: "guacamole", to: "seaweedfs", port: 8333},
 	{from: "catalyst-system", to: "seaweedfs", port: 8333},
 	{from: "seaweedfs", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst-system", to: "harbor", port: 8080},
@@ -591,6 +591,17 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		}
 		if n163LabelAdmits(p.Spec.Ingress, 4222, "chargeback", map[string]string{"app.kubernetes.io/name": "docrender"}) {
 			t.Error("the ingress of allow-nats-system admits the document renderer of namespace chargeback on 4222; only the engine's pods publish")
+		}
+	}
+	// ACC-205: of namespace guacamole only the frame renderer reaches the S3
+	// gateway; the ingress of allow-seaweedfs admits its pods by their label,
+	// never the namespace's other pods.
+	if p, ok := allow["seaweedfs"]; ok {
+		if !n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", map[string]string{"app.kubernetes.io/name": "access-frame-renderer"}) {
+			t.Error("the ingress of allow-seaweedfs does not admit the frame renderer's pods (app.kubernetes.io/name access-frame-renderer) of namespace guacamole on 8333")
+		}
+		if n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", map[string]string{"app.kubernetes.io/name": "access-controller"}) {
+			t.Error("the ingress of allow-seaweedfs admits the access controller of namespace guacamole on 8333; only the frame renderer reaches the S3 gateway")
 		}
 	}
 	// The edge is a flow of the tree: slot 13f turns the adapter on and sets

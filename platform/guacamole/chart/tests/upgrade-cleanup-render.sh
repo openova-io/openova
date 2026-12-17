@@ -86,11 +86,11 @@ sed -e 's/\${[A-Za-z_][A-Za-z0-9_]*:[=-]\([^}]*\)}/\1/g' "$slot" > "$TMP/slot.ya
 yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-guacamole") | .spec.values' "$TMP/slot.yaml" > "$TMP/slot-values.yaml"
 [ "$(yq '.bootstrapOwned.enabled' "$TMP/slot-values.yaml")" = "true" ] || fail "the values of slot 52 do not turn bootstrapOwned.enabled on"
 
-render() { # <out> [helm args...]
+render() { # <out> [helm args...]; the renderer's digest the build writes is pinned empty, as render.sh does
   local out="$1"
   shift
   helm template guacamole "$chart_dir" --namespace guacamole -f "$TMP/slot-values.yaml" "${APIS[@]}" \
-    --set "access.controller.image.digest=$DIGEST" "$@" > "$out"
+    --set "access.controller.image.digest=$DIGEST" --set access.frameRenderer.image.digest= "$@" > "$out"
 }
 
 # 1. An install renders no cleanup object.

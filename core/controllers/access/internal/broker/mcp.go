@@ -29,10 +29,11 @@ import (
 	"github.com/openova-io/openova/core/controllers/access/internal/review"
 )
 
-// The review tools (ACC-203): five tools of the Model Context Protocol, JSON-RPC
+// The review tools (ACC-203): six tools of the Model Context Protocol, JSON-RPC
 // 2.0 over POST /mcp on a port of their own, with which a review agent reads a
-// session and reports on it. Three read: the session, the text of a window of
-// its terminal recording, the findings of the rules. Two report: a finding of
+// session and reports on it. Four read: the session, the text of a window of
+// its terminal recording, a frame of its screen recording (ACC-205, drawn by
+// the frame renderer), the findings of the rules. Two report: a finding of
 // the model and the review's verdict and summary. No tool acts on a session.
 //
 // Only the review agent's account calls them: its bearer token is reviewed by
@@ -89,6 +90,9 @@ type Review struct {
 	// is authenticated for ReviewAudience, errUnauthenticated when it is not;
 	// nil: a TokenReview through B.Client.
 	Authenticate func(ctx context.Context, token string) (string, error)
+	// Frames draws the frames of access_session_frame; nil: the tool answers
+	// renderer-unavailable.
+	Frames FrameRenderer
 }
 
 // NewReview gives the review tools of the broker b, which redact with rules.
@@ -126,15 +130,18 @@ type rpcResponse struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
-// toolResult is the result of tools/call: one text, the JSON of the answer.
+// toolResult is the result of tools/call: one text, the JSON of the answer,
+// or one image, a frame of access_session_frame.
 type toolResult struct {
 	Content []toolText `json:"content"`
 	IsError bool       `json:"isError"`
 }
 
 type toolText struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
 }
 
 // ServeHTTP answers POST /mcp: the caller is authenticated before the body is
@@ -311,6 +318,11 @@ var reviewTools = []reviewTool{
 			"stream":      map[string]any{"type": "string", "description": "typescript-<n>, a terminal stream of the recording"},
 			"fromSeconds": map[string]any{"type": "integer", "minimum": 0}, "toSeconds": map[string]any{"type": "integer", "minimum": 0}}),
 		(*Review).text},
+	{"access_session_frame", "The screen a screen stream of the session's sealed recording showed at a second of the recording clock, counted from the stream's first frame, as one PNG; unredacted. A recording not yet indexed answers indexing: ask again in a minute.",
+		object([]string{"uid", "stream", "offsetSeconds"}, map[string]any{"uid": uidProp,
+			"stream":        map[string]any{"type": "string", "description": "screen-<n>, a screen stream of the recording"},
+			"offsetSeconds": map[string]any{"type": "integer", "minimum": 0}}),
+		(*Review).frame},
 	{"access_session_rule_matches", "The review's state and verdict and the findings the review rules made, each on the session clock: seconds from the session's start, not from the recording's first byte.",
 		object([]string{"uid"}, map[string]any{"uid": uidProp}), (*Review).ruleMatches},
 	{"access_session_add_finding", "Adds a finding of the model to the session's review, at a second of the recording as access_session_text counts it (the recording clock); one finding per second.",

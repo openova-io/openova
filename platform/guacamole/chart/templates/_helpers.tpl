@@ -135,3 +135,29 @@ lock only, and no target becomes Ready, which check ACC-G13 reports.
 true
 {{- end -}}
 {{- end }}
+
+{{/*
+The frame renderer (ACC-205) renders beside the controller, once CI has
+written the digest of its own image (build-access-frame-renderer.yaml). Until
+then the controller is given no renderer address and the review tool
+access_session_frame refuses with renderer-unavailable.
+*/}}
+{{- define "bp-guacamole.frameRendererRendered" -}}
+{{- $f := .Values.access.frameRenderer | default dict -}}
+{{- if and (include "bp-guacamole.controllerRendered" .) (($f.image | default dict).digest) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- define "bp-guacamole.frameRendererSelectorLabels" -}}
+app.kubernetes.io/name: access-frame-renderer
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{- define "bp-guacamole.frameRendererLabels" -}}
+{{ include "bp-guacamole.frameRendererSelectorLabels" . }}
+app.kubernetes.io/part-of: bp-guacamole
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+catalyst.openova.io/blueprint: bp-guacamole
+{{- end }}

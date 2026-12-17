@@ -178,7 +178,7 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	if *rf != (reviewFlags{addr: reviewAddr, alias: "review", modelNamespace: "model-gateway", agentNamespace: "agenity", agentServiceAccount: "access-review",
-		disposer: "system:serviceaccount:catalyst-system:catalyst-api-cutover-driver"}) {
+		disposer: "system:serviceaccount:catalyst-system:catalyst-api-cutover-driver", frameTokenFile: "/var/run/secrets/access-frame/token"}) {
 		t.Fatalf("the review flags: %+v", *rf)
 	}
 	keys := tok("https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs")
@@ -222,6 +222,28 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	if rv.B != b || rv.Alias != "the-alias" || rv.ModelNamespace != "the-models" || rv.AgentNamespace != "the-agents" || rv.AgentServiceAccount != "the-account" {
 		t.Fatalf("the review tools of the flags: alias %q, models %q, agent %q/%q", rv.Alias, rv.ModelNamespace, rv.AgentNamespace, rv.AgentServiceAccount)
 	}
+	// Without a frame renderer nothing is indexed and the frame tool has no
+	// renderer; with one, the tool and the reconciler call the same client
+	// with the renderer's address and the projected token (ACC-205).
+	if rv.Frames != nil || r.Frames != nil {
+		t.Fatalf("no renderer is named, the frame tool calls %#v and the reconciler %#v", rv.Frames, r.Frames)
+	}
+	const renderer = "http://access-frame-renderer.guacamole.svc.cluster.local:8090"
+	frf := &reviewFlags{addr: reviewAddr, alias: "review", modelNamespace: "model-gateway", frameURL: renderer, frameTokenFile: "/run/frame/token"}
+	if rv, err = newReview(b, r, frf); err != nil {
+		t.Fatal(err)
+	}
+	if fc, ok := rv.Frames.(*broker.FrameClient); !ok || fc.URL != renderer || fc.TokenFile != "/run/frame/token" || r.Frames != broker.FrameIndexer(fc) {
+		t.Fatalf("the frame renderer of the flags: the tool calls %#v, the reconciler %#v", rv.Frames, r.Frames)
+	}
+	for _, bad := range [][2]string{{"ftp://renderer:8090", "/run/frame/token"}, {"http://", "/run/frame/token"}, {"renderer:8090", "/run/frame/token"}, {renderer, ""}} {
+		r.Frames = nil
+		if _, err := newReview(b, r, &reviewFlags{addr: reviewAddr, alias: "review", modelNamespace: "model-gateway", frameURL: bad[0], frameTokenFile: bad[1]}); err == nil ||
+			!strings.Contains(err.Error(), "are both needed to call the frame renderer") || r.Frames != nil {
+			t.Errorf("newReview with the renderer %q and the token file %q: %v, the reconciler calls %#v", bad[0], bad[1], err, r.Frames)
+		}
+	}
+	r.Frames = nil
 	for path, want := range map[string]int{"/healthz": 200, "/readyz": 503, "/connect": 401, "/api/v1/sessions/acme/s-1/events": 401} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))

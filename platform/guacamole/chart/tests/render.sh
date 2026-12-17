@@ -112,11 +112,11 @@ sed -e 's/\${SOVEREIGN_FQDN}/t1.omani.works/g' -e 's/\${SOVEREIGN_REGION_CANONIC
   -e 's/\${[A-Za-z_][A-Za-z0-9_]*:[=-]\([^}]*\)}/\1/g' "$slot" > "$TMP/slot.yaml"
 yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-guacamole") | .spec.values' "$TMP/slot.yaml" > "$TMP/slot-values.yaml"
 same "bootstrapOwned.enabled of slot 52" "$(yq '.bootstrapOwned.enabled' "$TMP/slot-values.yaml")" "true"
-render() { # <out> [helm args...]
+render() { # <out> [helm args...]; the renderer's digest the build writes is pinned empty
   local out="$1"
   shift
   helm template guacamole "$chart_dir" --namespace guacamole -f "$TMP/slot-values.yaml" "${APIS[@]}" \
-    --set "access.controller.image.digest=$DIGEST" "${SESSION[@]}" "$@" > "$out"
+    --set "access.controller.image.digest=$DIGEST" --set access.frameRenderer.image.digest= "${SESSION[@]}" "$@" > "$out"
 }
 STUB="$(printf '%s\n' "CiliumClusterwideNetworkPolicy /access-session-base" "Service guacamole/access-controller" \
   "ValidatingAdmissionPolicy /access-kinds-writers" "ValidatingAdmissionPolicy /access-session-pods" \
@@ -524,5 +524,69 @@ same "where catalyst-api reaches the controller" "$(yq -N -o=json -I=0 "select(.
   select(.endpointSelector.matchLabels[\"app.kubernetes.io/name\"] == \"catalyst-api\") | .egress[] |
   select(.toEndpoints[0].matchLabels[\"io.kubernetes.pod.namespace\"] == \"guacamole\")" "$TMP/allow-both.yaml")" \
   '{"toEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"access-controller","io.kubernetes.pod.namespace":"guacamole"}}],"toPorts":[{"ports":[{"port":"8081","protocol":"TCP"}]}]}'
+
+# The frame renderer (ACC-205): a Deployment of its own, rendered once its image
+# has a digest, in the region of the controller; the controller is then told
+# its address and mounts a token of the renderer's audience.
+FRAME="sha256:$(printf '2468ace013579bdf%.0s' 1 2 3 4)"
+frame_objects() { objects "$1" | { grep -F 'access-frame-renderer' || true; }; }
+frame_flags() { yq -N 'select(.kind == "Deployment" and .metadata.name == "access-controller") | .spec.template.spec.containers[0].args[] | select(test("^--frame-"))' "$1"; }
+same "the renderer's objects with no digest" "$(frame_objects "$TMP/slot-render.yaml")" ""
+same "the controller's frame flags with no renderer" "$(frame_flags "$TMP/slot-render.yaml")" ""
+same "the controller's frame token with no renderer" "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "frame-token") | .name' "$TMP/slot-render.yaml")" ""
+render "$TMP/frame.yaml" --set "access.frameRenderer.image.digest=$FRAME"
+same "the renderer's objects" "$(frame_objects "$TMP/frame.yaml")" "$(printf '%s\n' "ClusterRole /bp-guacamole-access-frame-renderer" \
+  "ClusterRoleBinding /bp-guacamole-access-frame-renderer" "Deployment guacamole/access-frame-renderer" \
+  "Service guacamole/access-frame-renderer" "ServiceAccount guacamole/access-frame-renderer")"
+render "$TMP/frame-off.yaml" --set "access.frameRenderer.image.digest=$FRAME" --set access.controller.image.digest=
+same "the renderer's objects with no controller" "$(frame_objects "$TMP/frame-off.yaml")" ""
+yq 'select(.kind == "Deployment" and .metadata.name == "access-frame-renderer")' "$TMP/frame.yaml" > "$TMP/frame-deploy.yaml"
+fr() { yq -N -o=json -I=0 ".spec.template.spec$1" "$TMP/frame-deploy.yaml"; }
+same "the renderer's image" "$(fr '.containers[0].image')" "\"ghcr.io/openova-io/openova/access-frame-renderer@$FRAME\""
+same "the renderer's flags" "$(fr '.containers[0].args')" \
+  '["--address=:8090","--recording-binding-dir=/bindings/recordings","--caller=system:serviceaccount:guacamole:access-controller"]'
+same "the renderer's replicas and strategy" "$(yq -N '(.spec.replicas | tostring) + " " + .spec.strategy.type' "$TMP/frame-deploy.yaml")" "1 Recreate"
+same "the renderer's account" "$(fr '.serviceAccountName')" '"access-frame-renderer"'
+same "the renderer's memory limit" "$(fr '.containers[0].resources.limits.memory')" '"1Gi"'
+same "the renderer's container security" "$(fr '.containers[0].securityContext')" \
+  '{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}'
+same "the renderer's mounts" "$(fr '.containers[0].volumeMounts')" \
+  '[{"name":"recordings","mountPath":"/bindings/recordings","readOnly":true},{"name":"tmp","mountPath":"/tmp"},{"name":"shm","mountPath":"/dev/shm"}]'
+same "the renderer's binding of the recordings bucket" "$(fr '.volumes[] | select(.name == "recordings") | .csi.volumeAttributes.secretProviderClass')" '"access-recordings"'
+same "the renderer's Service" "$(yq -N -o=json -I=0 'select(.kind == "Service" and .metadata.name == "access-frame-renderer") | .spec' "$TMP/frame.yaml")" \
+  '{"type":"ClusterIP","selector":{"app.kubernetes.io/name":"access-frame-renderer","app.kubernetes.io/instance":"guacamole"},"ports":[{"name":"http","port":8090,"targetPort":"http","protocol":"TCP"}]}'
+same "the node ports of every Service" "$(yq -N 'select(.kind == "Service") | .spec.ports[] | select(has("nodePort")) | .nodePort' "$TMP/frame.yaml")" ""
+same "the renderer's ClusterRole" "$(yq -N 'select(.kind == "ClusterRole" and .metadata.name == "bp-guacamole-access-frame-renderer") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/frame.yaml")" \
+  "authentication.k8s.io|tokenreviews|create"
+same "the subject of the renderer's binding" "$(yq -N 'select(.kind == "ClusterRoleBinding" and .metadata.name == "bp-guacamole-access-frame-renderer") | .subjects[] | .kind + " " + .namespace + "/" + .name' "$TMP/frame.yaml")" \
+  "ServiceAccount guacamole/access-frame-renderer"
+same "the controller's frame flags" "$(frame_flags "$TMP/frame.yaml")" "$(printf '%s\n' \
+  "--frame-renderer-url=http://access-frame-renderer.guacamole.svc.cluster.local:8090" "--frame-token-file=/var/run/secrets/access-frame/token")"
+yq 'select(.kind == "Deployment" and .metadata.name == "access-controller")' "$TMP/frame.yaml" > "$TMP/frame-ctl.yaml"
+same "the controller's frame token" "$(yq -N -o=json -I=0 '.spec.template.spec.volumes[] | select(.name == "frame-token")' "$TMP/frame-ctl.yaml")" \
+  '{"name":"frame-token","projected":{"sources":[{"serviceAccountToken":{"audience":"access-frame","expirationSeconds":600,"path":"token"}}]}}'
+same "the controller's frame mount" "$(yq -N -o=json -I=0 '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "frame-token")' "$TMP/frame-ctl.yaml")" \
+  '{"name":"frame-token","mountPath":"/var/run/secrets/access-frame","readOnly":true}'
+# The audience of the token is the one both sides of the code name.
+for f in internal/frame/server.go internal/broker/frames.go; do
+  same "the audience $f names" "$(sed -n 's/^const \(Frame\)\{0,1\}Audience = "\(.*\)"$/\2/p' "$repo_root/core/controllers/access/$f")" "access-frame"
+done
+if render "$TMP/bad-frame.yaml" --set access.frameRenderer.image.digest=latest 2> "$TMP/bad-frame.err"; then
+  fail "the renderer's digest latest rendered"
+fi
+grep -qF 'access.frameRenderer.image.digest is "latest", not sha256:<64 hex digits>' "$TMP/bad-frame.err" || fail "the renderer's digest latest failed for another reason: $(cat "$TMP/bad-frame.err")"
+echo "PASS: the renderer's digest latest fails the render"
+# Its network rules (bp-network-policies): the controller and the kubelet in on
+# 8090, out to the S3 gateway alone; the S3 gateway lets in this pod of guacamole.
+helm template t "$repo_root/platform/network-policies/chart" --skip-tests --set "enforcedNamespaces={guacamole,seaweedfs}" > "$TMP/allow-frame.yaml" \
+  || fail "the network policies did not render for guacamole and seaweedfs"
+same "the renderer's network rules" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-guacamole") | .specs[] |
+  select(.endpointSelector.matchLabels["app.kubernetes.io/name"] == "access-frame-renderer") | {"ingress": .ingress, "egress": .egress}' "$TMP/allow-frame.yaml")" \
+  "$(printf '%s' '{"ingress":[{"fromEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"access-controller","io.kubernetes.pod.namespace":"guacamole"}}],"toPorts":[{"ports":[{"port":"8090","protocol":"TCP"}]}]},' \
+    '{"fromEntities":["host"],"toPorts":[{"ports":[{"port":"8090","protocol":"TCP"}]}]}],' \
+    '"egress":[{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"seaweedfs"}}],"toPorts":[{"ports":[{"port":"8333","protocol":"TCP"}]}]}]}')"
+same "who of guacamole reaches the S3 gateway" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-seaweedfs") | .spec.ingress[] |
+  select(.fromEndpoints[]?.matchLabels["io.kubernetes.pod.namespace"] == "guacamole") | .fromEndpoints' "$TMP/allow-frame.yaml")" \
+  '[{"matchLabels":{"app.kubernetes.io/name":"access-frame-renderer","io.kubernetes.pod.namespace":"guacamole"}}]'
 
 echo "All render tests passed."

@@ -15,7 +15,10 @@ each Organization's website (bp-wordpress-tenant media.s3, whose own policy
 lets it out to this gateway). The former entry admitted every namespace on
 8333 for these; the Organizations are admitted by their label and the
 platform callers by name. Left out of the former entry's callers: guacamole
-and catalyst-system, which no line of the tree points at this gateway.
+and catalyst-system, which no line of the tree points at this gateway; of
+guacamole, the one pod now admitted is the frame renderer (ACC-205, bp-guacamole
+templates/frame-renderer.yaml), which reads the recordings and writes their
+index in the recordings bucket.
 In, on the filer 8888 and 18888: Gitea (the cross-region mirror of its
 object storage, objectStorage.mirror of bp-gitea) and, under two regions,
 the filer.sync of the peer region's SeaweedFS (crossRegionPeerPorts of the
@@ -36,6 +39,8 @@ ingress:
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: machine-ops}}, {matchLabels: {io.kubernetes.pod.namespace: gitea}}, {matchLabels: {io.kubernetes.pod.namespace: harbor}}, {matchLabels: {io.kubernetes.pod.namespace: velero}}, {matchLabels: {io.kubernetes.pod.namespace: qa-omantel}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-frame-renderer}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}]
     toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]

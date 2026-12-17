@@ -203,7 +203,7 @@ func TestAccG19Check(t *testing.T) {
 		"no reply":                   "ACC-G19.3: the review port gave no HTTP reply (rc=1)",
 		"no agent":                   "ACC-G19.4: no review agent is configured",
 		"model read error":           "ACC-G19.4: read the model model-gateway/models-b: ",
-		"tool missing":               "ACC-G19.4: tools/list gave [access_session_get",
+		"tool missing":               "ACC-G19.4: tools/list gave [access_session_frame",
 		"fence open on upstream":     `ACC-G19.4: a call of access_session_rule_matches on a session that does not exist gave isError true, error "not-found"; want the refusal "model-not-in-sovereign"`,
 		"fence closed on selfhosted": `ACC-G19.4: a call of access_session_rule_matches on a session that does not exist gave isError true, error "model-not-in-sovereign"; want the refusal "not-found"`,
 	} {

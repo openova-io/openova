@@ -25,7 +25,7 @@ import (
 // default audience (401, invalid_token) and with a token of the audience
 // access-review of an account the check makes in a namespace of its own, which
 // is not the review agent's (403). Last, with a token of the audience
-// access-review of the review agent's account, the five tools must be listed,
+// access-review of the review agent's account, the six tools must be listed,
 // and a call of access_session_rule_matches on a session that does not exist
 // must be refused with model-not-in-sovereign unless the model alias of the
 // review names a model of the model gateway whose back end keeps data inside
@@ -46,8 +46,8 @@ const (
 	accG19List     = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 )
 
-// accG19Tools are the five review tools.
-var accG19Tools = []string{"access_session_add_finding", "access_session_get", "access_session_rule_matches", "access_session_set_review", "access_session_text"}
+// accG19Tools are the six review tools, the frame tool among them (ACC-G20).
+var accG19Tools = []string{"access_session_add_finding", "access_session_frame", "access_session_get", "access_session_rule_matches", "access_session_set_review", "access_session_text"}
 
 // accG19InSovereign are the back ends of a model of the model gateway that
 // keep a request inside the Sovereign; simulation and upstream send it out.
@@ -115,7 +115,7 @@ func (c accG19Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 	checkStep(rec, accG19ID, 3, "from a dial pod of namespace guacamole, POST /mcp on port 8082 is refused without a token (401), with a token of the default audience (401) and with a token of the audience access-review of another account (403)", func(ev Evidence) error {
 		return c.refusals(ctx, region, d, from, ns, ev)
 	})
-	checkStep(rec, accG19ID, 4, "with the review agent's token the five tools are listed, and a tool call is refused with model-not-in-sovereign unless the model alias names a model of an in-Sovereign back end", func(ev Evidence) error {
+	checkStep(rec, accG19ID, 4, "with the review agent's token the six tools are listed, and a tool call is refused with model-not-in-sovereign unless the model alias names a model of an in-Sovereign back end", func(ev Evidence) error {
 		return c.fence(ctx, region, d, from, cfg, run, ev)
 	})
 	return nil
@@ -368,12 +368,18 @@ func (c accG19Check) probe(ctx context.Context, d *Dialer, from DialSource, toke
 // accG19Script is the shell script that sends the request with nc and prints
 // nc's exit status and the reply; it always exits 0.
 func accG19Script(token, body string) (string, error) {
+	return accG19Request(accG19Service, accG19Port, "/mcp", token, body)
+}
+
+// accG19Request is the script of accG19Script for a POST of body to path on
+// the port of the Service svc of namespace guacamole.
+func accG19Request(svc string, p int, path, token, body string) (string, error) {
 	if strings.Contains(body, "'") {
 		return "", errors.New("the request body has a single quote")
 	}
-	host := DialTarget{Namespace: accG19NS, Service: accG19Service, Port: accG19Port}.Host()
-	port := strconv.Itoa(accG19Port)
-	lines := []string{"POST /mcp HTTP/1.0", "Host: " + host + ":" + port, "Content-Type: application/json", "Content-Length: " + strconv.Itoa(len(body))}
+	host := DialTarget{Namespace: accG19NS, Service: svc, Port: p}.Host()
+	port := strconv.Itoa(p)
+	lines := []string{"POST " + path + " HTTP/1.0", "Host: " + host + ":" + port, "Content-Type: application/json", "Content-Length: " + strconv.Itoa(len(body))}
 	if token != "" {
 		if !accG19Token.MatchString(token) {
 			return "", errors.New("the token has characters other than A-Z a-z 0-9 . _ -")

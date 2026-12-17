@@ -427,6 +427,9 @@ func (r *ready) Start(ctx context.Context) error {
 type reviewFlags struct {
 	addr, alias, modelNamespace, agentNamespace, agentServiceAccount string
 	disposer                                                         string
+	// frameURL is the frame renderer's address (ACC-205), called with the
+	// projected service-account token in frameTokenFile.
+	frameURL, frameTokenFile string
 }
 
 func (c *reviewFlags) bind(fs *flag.FlagSet) {
@@ -437,6 +440,8 @@ func (c *reviewFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&c.modelNamespace, "review-model-namespace", "model-gateway", "Namespace of the model gateway's models (access.review.modelNamespace).")
 	fs.StringVar(&c.agentNamespace, "review-agent-namespace", "", "Namespace of the review agent's service account (access.review.agent.namespace); empty: no account calls the tools.")
 	fs.StringVar(&c.agentServiceAccount, "review-agent-service-account", "", "The review agent's service account (access.review.agent.serviceAccount); empty: no account calls the tools.")
+	fs.StringVar(&c.frameURL, "frame-renderer-url", "", "The frame renderer's address, http://host:port (access.frameRenderer); empty: no recording is indexed and the frame tool answers renderer-unavailable.")
+	fs.StringVar(&c.frameTokenFile, "frame-token-file", "/var/run/secrets/access-frame/token", "The projected service-account token of audience "+broker.FrameAudience+" the controller calls the frame renderer with.")
 }
 
 // setupReview adds the review tools' port, on the broker b, with the rule file
@@ -450,7 +455,10 @@ func setupReview(mgr ctrl.Manager, b *broker.Broker, r *controller.SessionReconc
 }
 
 // newReview builds the review tools of the flags rf on the broker b, with the
-// rule file of the session reconciler's review.
+// rule file of the session reconciler's review. With a frame renderer, the
+// frame tool asks it for frames and the session reconciler asks it to index
+// each sealed recording (ACC-205); the renderer is a Deployment of its own,
+// and this binary does not link it.
 func newReview(b *broker.Broker, r *controller.SessionReconciler, rf *reviewFlags) (*broker.Review, error) {
 	if rf == nil || rf.addr == "" {
 		return nil, errors.New("--review-address is needed: the review tools have a port of their own")
@@ -459,7 +467,16 @@ func newReview(b *broker.Broker, r *controller.SessionReconciler, rf *reviewFlag
 	if r.Ingest != nil && r.Ingest.Review != nil {
 		rules = r.Ingest.Review.Rules()
 	}
-	return broker.NewReview(b, rules, rf.alias, rf.modelNamespace, rf.agentNamespace, rf.agentServiceAccount)
+	rv, err := broker.NewReview(b, rules, rf.alias, rf.modelNamespace, rf.agentNamespace, rf.agentServiceAccount)
+	if err != nil || rf.frameURL == "" {
+		return rv, err
+	}
+	if u, err := url.Parse(rf.frameURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || rf.frameTokenFile == "" {
+		return nil, fmt.Errorf("--frame-renderer-url %q (an http or https address) and --frame-token-file %q are both needed to call the frame renderer", rf.frameURL, rf.frameTokenFile)
+	}
+	fc := &broker.FrameClient{URL: rf.frameURL, TokenFile: rf.frameTokenFile}
+	rv.Frames, r.Frames = fc, fc
+	return rv, nil
 }
 
 // setupBroker builds the broker on the session reconciler's reports and

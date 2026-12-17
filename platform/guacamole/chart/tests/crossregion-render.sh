@@ -36,6 +36,7 @@ base=(
   --set bootstrapOwned.enabled=true
   --set bootstrapOwned.helmRelease.name=bp-guacamole
   --set "access.controller.image.digest=sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
+  --set access.frameRenderer.image.digest= # the renderer's digest the build writes is pinned empty, as render.sh does
 )
 CONTROLLER="$(printf '%s\n' "ClusterRole /bp-guacamole-access-controller" "ClusterRoleBinding /bp-guacamole-access-controller" \
   "Deployment guacamole/access-controller" "Role guacamole/access-controller-leader-election" \

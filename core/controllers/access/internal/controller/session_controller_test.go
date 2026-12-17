@@ -168,7 +168,7 @@ func newSessRig(t *testing.T, objs ...client.Object) *sessRig {
 	}
 	g.r = &SessionReconciler{Client: g.c, Reader: reader, Signals: broker.NewSignals(), TTL: 30 * 24 * time.Hour, Now: func() time.Time { return g.now }, ProxyCAFile: ca,
 		Events: g.ev, Source: "access-controller/t1.omani.works/region-a",
-		Store: g.st, Signer: g.signer, KeyVersion: 1, Sovereign: "t1.omani.works", Region: "region-a", Tokens: g.tok,
+		Store: g.st, Signer: g.signer, KeyVersion: 1, Sovereign: "t1.omani.works", Region: "region-a", Tokens: g.tok, indexing: &sync.WaitGroup{},
 		Env: kinds.Env{AccessNamespace: "guacamole", ProxyHost: "k8s-ws-proxy.catalyst-system.svc.cluster.local", ProxyPort: 8443, RecordingLimit: resource.MustParse("2Gi"),
 			Images: map[string]string{"guacd": "r/guacd@sha256:aa", "agent": "r/agent@sha256:bb"}, Ingest: "http://access-controller.guacamole.svc.cluster.local:8081"}}
 	// An hour between wake-ups: no wake-up timer fires within a test, as the
@@ -1402,6 +1402,103 @@ func TestSessionRecording_SealedOnClose(t *testing.T) {
 	}
 	if p := rig.r.Ingest.Get(sessUID); len(p.Streams) != 0 {
 		t.Errorf("the ingest keeps a Closed session: %+v", p)
+	}
+}
+
+// indexer is the frame renderer as the seal asks it to index (ACC-205): asked
+// records each ask as "prefix digest"; fail refuses them.
+type indexer struct {
+	mu       sync.Mutex
+	asked    []string
+	fail     error
+	hold     chan struct{} // when set, an ask answers only once it is closed
+	answered int
+}
+
+func (x *indexer) Index(ctx context.Context, prefix, digest string) (bool, error) {
+	x.mu.Lock()
+	x.asked = append(x.asked, prefix+" "+digest)
+	hold, fail := x.hold, x.fail
+	x.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			fail = ctx.Err()
+		}
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.answered++
+	return false, fail
+}
+
+func (x *indexer) answers() int {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.answered
+}
+
+// TestSessionRecording_IndexAsked: once a recording with a screen stream is
+// sealed, the renderer is asked once to index it, by its prefix and the digest
+// of its manifest; a terminal-only recording is not, nor is anything asked
+// with no renderer. A renderer that refuses the ask holds and fails nothing:
+// the session closes with its recording sealed. A renderer that has not yet
+// answered holds nothing either: the pass closes the session while the ask is
+// still open, so the ask runs apart from the pass.
+func TestSessionRecording_IndexAsked(t *testing.T) {
+	prefix := "org/acme/2026/11/20/" + sessUID + "/"
+	for _, c := range []struct {
+		name    string
+		streams []string
+		frames  bool
+		fail    error
+		asked   int
+		hold    bool
+	}{
+		{"a screen stream", []string{"screen-0"}, true, nil, 1, false},
+		{"a screen stream and a terminal", []string{"screen-0", "typescript-0"}, true, nil, 1, false},
+		{"a terminal only", []string{"typescript-0", "typescript-timing-0"}, true, nil, 0, false},
+		{"no renderer", []string{"screen-0"}, false, nil, 0, false},
+		{"the renderer refuses", []string{"screen-0"}, true, errors.New("renderer-unavailable"), 1, false},
+		{"the renderer not yet answering", []string{"screen-0"}, true, nil, 1, true},
+	} {
+		rig, x := active(t, acmeNS()), &indexer{fail: c.fail}
+		if c.hold {
+			x.hold = make(chan struct{})
+		}
+		if c.frames {
+			rig.r.Frames = x
+		}
+		for _, stream := range c.streams {
+			if code := rig.put(stream, 1, "4.sync,1.0;"); code != 204 {
+				t.Fatalf("%s: chunk of %s: %d", c.name, stream, code)
+			}
+		}
+		rig.now = t0.Add(5 * time.Minute)
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+		for range 6 {
+			if rig.session(t).Status.Phase == accessv1.PhaseClosed {
+				break
+			}
+			rig.now = rig.now.Add(time.Second)
+			rig.reconcile(t)
+		}
+		if c.hold {
+			if phase, n := rig.session(t).Status.Phase, x.answers(); phase != accessv1.PhaseClosed || n != 0 {
+				t.Errorf("%s: phase %q with %d asks answered: the pass waited for the renderer", c.name, phase, n)
+			}
+			close(x.hold)
+		}
+		rig.r.indexing.Wait()
+		s := rig.session(t)
+		want := []string{}
+		for range c.asked {
+			want = append(want, prefix+" "+rig.manifestDigest(prefix))
+		}
+		if s.Status.Phase != accessv1.PhaseClosed || s.Status.Recording.State != accessv1.RecordingSealed || !slices.Equal(append([]string{}, x.asked...), want) {
+			t.Errorf("%s: phase %q, recording %q, asked %q, want %q", c.name, s.Status.Phase, s.Status.Recording.State, x.asked, want)
+		}
 	}
 }
 

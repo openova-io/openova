@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -80,7 +81,19 @@ type SessionReconciler struct {
 		LookupAccessor(ctx context.Context, accessor string) (meta map[string]string, created time.Time, known bool, err error)
 		RevokeAccessor(ctx context.Context, accessor string) error
 	}
+
+	// Frames is the frame renderer, asked to index a recording with a screen
+	// stream once it is sealed, so that the frame tool of the review agents
+	// finds it indexed (ACC-205); nil asks nothing. The ask never holds or
+	// fails the seal: a recording it missed is indexed at its first frame.
+	Frames broker.FrameIndexer
+	// indexing, when set, holds the asks in flight; the tests wait on it.
+	indexing *sync.WaitGroup
 }
+
+// indexWait bounds one ask of the renderer to index a sealed recording; the
+// renderer answers at once and indexes in its own time.
+const indexWait = 30 * time.Second
 
 // recordingGrace is how long the store may refuse a session's chunks before
 // the session ends recording-failed; the agent gives up after the same time.
@@ -856,7 +869,31 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 	}
 	c.Status, c.Reason, c.Message = metav1.ConditionTrue, "Sealed", "the recording is sealed and its manifest signed"
 	meta.SetStatusCondition(&s.Status.Conditions, c)
+	r.index(ctx, s, rec.Prefix, digest, m.Streams)
 	return true, 0, nil
+}
+
+// index asks the renderer, apart from the pass, to index a sealed recording
+// that has a screen stream; a terminal-only recording has no frame to show.
+// An ask that fails is logged: the frame tool asks again at its first frame.
+func (r *SessionReconciler) index(ctx context.Context, s *accessv1.AccessSession, prefix, digest string, streams []recording.Stream) {
+	if r.Frames == nil || !slices.ContainsFunc(streams, func(st recording.Stream) bool { return strings.HasPrefix(st.Name, "screen-") }) {
+		return
+	}
+	logger, key := log.FromContext(ctx), client.ObjectKeyFromObject(s)
+	ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexWait)
+	if r.indexing != nil {
+		r.indexing.Add(1)
+	}
+	go func() {
+		if r.indexing != nil {
+			defer r.indexing.Done()
+		}
+		defer cancel()
+		if _, err := r.Frames.Index(ictx, prefix, digest); err != nil {
+			logger.Error(err, "the frame renderer was not asked to index the sealed recording; the frame tool asks again", "session", key, "prefix", prefix)
+		}
+	}()
 }
 
 // manifest says what the session was, as the seal writes it. The target's
