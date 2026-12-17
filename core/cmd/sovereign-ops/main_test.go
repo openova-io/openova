@@ -25,8 +25,9 @@ func TestDispatch(t *testing.T) {
 		code int
 		line string
 	}{
-		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [bundle-load bundle-make closure-copy file-place node-registries ownership-pivot probe release-build release-login release-refs release-sync seed-repo sovereign-object upstream-flip]"}`},
-		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [bundle-load bundle-make closure-copy file-place node-registries ownership-pivot probe release-build release-login release-refs release-sync seed-repo sovereign-object upstream-flip]"}`},
+		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [bundle-load bundle-make closure-copy file-place node-registries ownership-pivot probe release-build release-login release-refs release-sync restore-drill seed-repo sovereign-object upstream-flip]"}`},
+		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [bundle-load bundle-make closure-copy file-place node-registries ownership-pivot probe release-build release-login release-refs release-sync restore-drill seed-repo sovereign-object upstream-flip]"}`},
+		{[]string{"restore-drill", "--bucket", "s"}, 1, `{"command":"restore-drill","result":"failed","evidence":[],"error":"--key-backup is required; usage: restore-drill --key-backup <file> --bucket <name> --endpoint <url> --bucket-credentials <dir> --expect-resources <n> [--region <name>] [--state-key <key>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]"}`},
 		{[]string{"release-sync", "--channel", "stable"}, 1, `{"command":"release-sync","result":"failed","evidence":[],"error":"usage: release-sync"}`},
 		{[]string{"release-login", "x"}, 1, `{"command":"release-login","result":"failed","evidence":[],"error":"usage: release-login"}`},
 		{[]string{"seed-repo"}, 1, `{"command":"seed-repo","result":"failed","evidence":[],"error":"usage: seed-repo --region <id> --git-url <url> --git-token-file <file> [--repo <owner>/<name>]"}`},

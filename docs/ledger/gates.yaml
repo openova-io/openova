@@ -2487,12 +2487,13 @@ checks:
 - id: SOV-G09
   title: Offline restore
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Offline restore
+  implementation: tests/acceptance/sovereign/internal/suite/check_offline_restore.go
   delivered_by: SOV-440
 - id: SOV-G10
   title: Scale by commit
