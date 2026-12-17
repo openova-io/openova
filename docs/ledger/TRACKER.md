@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T08:15:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-17T08:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T08:24 | [#10771](https://github.com/openova-io/openova/pull/10771) | #7087 | docs(ledger): publish the ticket of INF-910 again |
 | 2026-12-17T07:36 | [#10769](https://github.com/openova-io/openova/pull/10769) | #7087 | docs(ledger): plan update |
 | 2026-12-17T07:21 | [#10768](https://github.com/openova-io/openova/pull/10768) | #7087 | docs(ledger): plan update |
 | 2026-12-17T07:16 | [#10766](https://github.com/openova-io/openova/pull/10766) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-17T00:46 | [#10732](https://github.com/openova-io/openova/pull/10732) | #10731 | refactor(kyverno-policies): the image-signature rule is an I |
 | 2026-12-16T23:46 | [#10730](https://github.com/openova-io/openova/pull/10730) | #7087 | docs(ledger): plan update |
 | 2026-12-17T02:34 | [#10729](https://github.com/openova-io/openova/pull/10729) | #10728 | feat(machine-operations): the TestScope definition, test run |
-| 2026-12-16T23:21 | [#10727](https://github.com/openova-io/openova/pull/10727) | #7087 | docs(ledger): plan update |
 
 ---
 
