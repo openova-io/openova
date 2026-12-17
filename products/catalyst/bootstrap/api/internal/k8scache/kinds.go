@@ -704,11 +704,13 @@ var DefaultKinds = []Kind{
 	// ExternalSecretGVR→ExternalSecretGVRBeta): #3987 showed that an informer
 	// on a version the cluster does not serve silently lists zero — the
 	// cloud list rendered "No externalsecret objects" on hw173 while v0.10.7
-	// served only v1beta1. So this cache reads ExternalSecrets once
-	// bp-external-secrets runs 0.16.2; on a cluster still on 0.10.x the
-	// kinds ConfigMap override (CATALYST_K8SCACHE_KINDS_CONFIGMAP) re-pins
-	// v1beta1 with no code change, per the LoadRegistry merge path.
-	{Name: "externalsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets"}, Namespaced: true},
+	// served only v1beta1, and #5352 showed that an informer on an unserved
+	// version hot-loops its watch retries until the pod is OOM-killed. So the
+	// kind is Optional: on a cluster still on 0.10.x (v1beta1 only) AddCluster
+	// skips the informer and nothing retries; the CustomResourceDefinition
+	// event of the roll to 0.16.2, which serves v1, starts it
+	// (startOptionalOnDefinition).
+	{Name: "externalsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets"}, Namespaced: true, Optional: true},
 	// CloudNativePG Cluster (CNPGClusterGVR). The registry Name is
 	// `cnpgcluster` (NOT `cluster`) deliberately: the cloud-side join
 	// already owns a "Cluster" concept, and the GVR's plural `clusters`
