@@ -18028,7 +18028,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 60
+    lines: 6800
   repeatable: false
   ticket_rev: 1
   dropped: false
@@ -45533,6 +45535,8 @@ packages:
   - platform/machine-operations/chart/crds/machineruns.yaml
   - platform/machine-operations/chart/templates/deployment-operations.yaml
   - platform/machine-operations/chart/tests/render.sh
+  - platform/network-policies/chart/templates/allow/machine-ops.yaml
+  - platform/network-policies/chart/tests/render.sh
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/config-desired-render.sh
   - products/catalyst/bootstrap/api/cmd/api/routes_sovereign.go
