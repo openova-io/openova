@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T14:45:05Z` |
+| Last refreshed | `2026-12-17T15:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,10 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10400](https://github.com/openova-io/openova/issues/10400) | ACC-140 Framework mapping as data; runbook | Other |
-| [#10401](https://github.com/openova-io/openova/issues/10401) | ACC-202 Rule file, matcher, findings | Other |
-| [#10402](https://github.com/openova-io/openova/issues/10402) | BSS-108 Delete plans and add-ons from the catalog service | Other |
-| [#10403](https://github.com/openova-io/openova/issues/10403) | BSS-142 Payment-provider keys leave the database | Other |
 | [#10404](https://github.com/openova-io/openova/issues/10404) | NET-257 The WebApplicationFirewall definition with waf-coraza and waf-native, an | Other |
 | [#10405](https://github.com/openova-io/openova/issues/10405) | PRD-510 The release train installs open banking and declares product-open-bankin | Other |
 | [#10409](https://github.com/openova-io/openova/issues/10409) | BSS-301 Instance identity and the usage statement intake (parent side) | Other |
@@ -300,6 +296,10 @@ flowchart LR
 | [#10844](https://github.com/openova-io/openova/issues/10844) | INF-910 Windows Server 2022 and later over SSH: facts, pending-update report, pa | Other |
 | [#10845](https://github.com/openova-io/openova/issues/10845) | MIG-123 Migration reconciler: prepare, initial copy, synchronisation | Other |
 | [#10851](https://github.com/openova-io/openova/issues/10851) | SEC-262 External Secrets to 0.16.2 and every manifest to the v1 API | Other |
+| [#10867](https://github.com/openova-io/openova/issues/10867) | SEC-170 Existing clusters: tokens, etcd encryption, seal migration, salt | Other |
+| [#10868](https://github.com/openova-io/openova/issues/10868) | SOV-437 The provisioner's access rule is moved and emptied at hand-over | Other |
+| [#10870](https://github.com/openova-io/openova/issues/10870) | SOV-730 Cloud credential rotation on schedule and on request | Other |
+| [#10873](https://github.com/openova-io/openova/issues/10873) | SOV-710 Node scaling by Git commit | Other |
 
 ---
 
@@ -307,6 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T14:59 | [#10872](https://github.com/openova-io/openova/pull/10872) | #7087 | docs(ledger): plan update |
+| 2026-12-17T14:51 | [#10869](https://github.com/openova-io/openova/pull/10869) | #7087 | docs(ledger): plan update |
+| 2026-12-17T14:46 | [#10866](https://github.com/openova-io/openova/pull/10866) | #7087 | docs(ledger): plan update |
+| 2026-12-17T14:58 | [#10865](https://github.com/openova-io/openova/pull/10865) | fix(gate): the bill-file test no longer judges an upload its |  |
 | 2026-12-17T14:24 | [#10864](https://github.com/openova-io/openova/pull/10864) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:15 | [#10863](https://github.com/openova-io/openova/pull/10863) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:11 | [#10862](https://github.com/openova-io/openova/pull/10862) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-17T14:36 | [#10829](https://github.com/openova-io/openova/pull/10829) | #10824 | refactor(catalyst): delete the cross-region copies of the co |
 | 2026-12-17T11:22 | [#10826](https://github.com/openova-io/openova/pull/10826) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:16 | [#10823](https://github.com/openova-io/openova/pull/10823) | #7087 | docs(ledger): plan update |
-| 2026-12-17T11:55 | [#10822](https://github.com/openova-io/openova/pull/10822) | fix(ci-runner): four light workflows beside the bootstrap AP |  |
-| 2026-12-17T11:06 | [#10819](https://github.com/openova-io/openova/pull/10819) | #7087 | docs(ledger): plan update |
-| 2026-12-17T11:01 | [#10818](https://github.com/openova-io/openova/pull/10818) | #7087 | docs(ledger): plan update |
-| 2026-12-17T10:51 | [#10816](https://github.com/openova-io/openova/pull/10816) | #7087 | docs(ledger): plan update |
 
 ---
 
