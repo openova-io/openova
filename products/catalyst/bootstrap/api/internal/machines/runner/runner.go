@@ -144,6 +144,8 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 		t = test(ctx, cfg, env)
 	case cfg.Task == TaskFacts && cfg.Mode == ModeSSH:
 		t = facts(ctx, cfg, env)
+	case cfg.Task == TaskEnrol && cfg.Mode == ModeSSH:
+		t = enrol(ctx, cfg, env)
 	case cfg.Task == TaskInventory && cfg.Mode == ModeSSH:
 		t = inventorySSH(ctx, cfg, env)
 	case cfg.Task == TaskHardening && cfg.Mode == ModeSSH:

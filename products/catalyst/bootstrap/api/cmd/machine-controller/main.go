@@ -36,6 +36,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/inventory"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/operations"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 )
 
 // known lists the controllers this binary can run.
@@ -194,6 +195,22 @@ func run(args []string) error {
 	return mgr.Start(ctrl.SetupSignalHandler())
 }
 
+// enrolRole is the OpenBao role the controller logs in with to erase the one-time
+// credential of an enrol run; its policy deletes those paths and reads none.
+const enrolRole = "machine-controller"
+
+// enrolEraser is the OpenBao client that erases the credential of an enrol run once the run
+// ends. It logs in as enrolRole with the token projected at modelkeys.TokenFile. Without an
+// OpenBao address there is none: no enrol run starts, and one that ended is kept with an error.
+func enrolEraser(addr string) operations.Eraser {
+	if addr == "" {
+		return nil
+	}
+	b := modelkeys.NewBao(addr)
+	b.Role = enrolRole
+	return b
+}
+
 // setupOperations registers the controllers of "operations" with the manager: the scan
 // schedule, the machine-created trigger, the run controllers of scans, patches and tests, the
 // TestScope, PatchPolicy and MaintenanceWindow controllers, and the rematch timer.
@@ -206,7 +223,7 @@ func setupOperations(mgr ctrl.Manager, s operations.Settings, rematch operations
 		return fmt.Errorf("set up the machine-created trigger: %w", err)
 	}
 	store := operations.BucketStore{Endpoint: s.EvidenceEndpoint, Region: s.EvidenceRegion, Bucket: s.EvidenceBucket, BindingDir: operations.EvidenceMountPath}
-	runs := &operations.RunReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Store: store, Settings: s}
+	runs := &operations.RunReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Store: store, Settings: s, Eraser: enrolEraser(s.OpenBaoAddress)}
 	if err := runs.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the machine run controller: %w", err)
 	}

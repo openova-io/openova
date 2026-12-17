@@ -4,11 +4,15 @@ probes port 8081 of both controllers. Out: the API server (the controllers and
 the function test), the S3 gateway of SeaweedFS (the evidence bucket), and,
 while .Values.registryHost is set, that registry host on 443: the match Jobs
 fetch the vulnerability database there (vulnerabilityDb.repository of slot
-64). The CSI provider on the node reads the binding from OpenBao and the node
-pulls the images; no pod here does either.
-The inventory controller alone (a pods entry, by its own labels) reaches the
-migration controller on 8080, the internal endpoint of bp-vm-migration, for a
-source of type hypervisor: it lists a SourceProvider's machines at
+64). Two pods dial the OpenBao server on 8200 themselves, each chosen by its
+own labels and no other pod of the namespace: the operations controller
+destroys the enrolment credential of an ended enrol run (INF-460), and the
+inventory controller reads the access ConfigMap's credentials. The runner Jobs
+reach OpenBao through the policy their own Job carries; the CSI provider on
+the node reads the binding from OpenBao and the node pulls the images.
+The inventory controller alone (its pods entry, by its own labels) also reaches
+the migration controller on 8080, the internal endpoint of bp-vm-migration, for
+a source of type hypervisor: it lists a SourceProvider's machines at
 vm-migration-controller.<namespace of the MachineSource>.svc:8080, and the
 console writes the machine sources in catalyst-infra, so that is the
 controller's namespace here. The migration controller's own policy (bp-vm-migration
@@ -28,8 +32,14 @@ egress:
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end }}
 pods:
+  - matchLabels: {app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: operations}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
   - matchLabels: {app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: inventory}
     egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-infra, app.kubernetes.io/name: bp-vm-migration, app.kubernetes.io/component: controller}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
 {{- end }}

@@ -3,13 +3,15 @@
 # the namespace's label (SEC-259).
 #
 # An Organization's namespaces are created at run time, so allowIngressFrom
-# cannot list them. Both paths that create one label it openova.io/tier with
-# the Organization's tier, and bp-openbao binds its roles org-birth-<tier> to
-# that label; openbao-default-deny must admit the same namespaces on 8200.
+# cannot list them. The Organization controller, the one path that creates
+# them since the catalyst API's own template went (CTL-208), labels each
+# openova.io/tier with the Organization's tier, and bp-openbao binds its roles
+# org-birth-<tier> to that label; openbao-default-deny must admit the same
+# namespaces on 8200.
 #
-#   O1  the Namespace templates of the Organization controller and of the
-#       catalyst API set key openova.io/tier, to the Organization's tier, whose
-#       values the controller states as "org | corporate";
+#   O1  the Namespace template of the Organization controller sets key
+#       openova.io/tier, to the Organization's tier, whose values the
+#       controller states as "org | corporate";
 #   O2  openbao-default-deny, rendered with the values of kit slot 26b, has
 #       exactly one ingress rule that selects namespaces by a label: key
 #       openova.io/tier, operator In, the values of O1, port 8200/TCP only;
@@ -26,7 +28,6 @@ chart_dir="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 repo="$(cd "$chart_dir/../../.." && pwd)"
 kit="$repo/clusters/_template/bootstrap-kit"
 manifests="$repo/core/controllers/organization/internal/gitops/manifests.go"
-tenant="$repo/products/catalyst/bootstrap/api/internal/handler/organization_gitops.go"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 FAIL=0
@@ -42,11 +43,9 @@ fi
 echo "[bp-plane-isolation] O1: the label the platform sets on an Organization's namespaces"
 # The Namespace documents of the two templates: from "kind: Namespace" to the closing backquote.
 awk '/^const namespaceTemplate = `/ { on = 1 } on { print } on && /^`$/ { exit }' "$manifests" > "$tmp/org-ns.tpl"
-awk '/^const orgTenantNamespace = `/ { on = 1 } on { print } on && /^`$/ { exit }' "$tenant" > "$tmp/tenant-ns.tpl"
 grep -q '^kind: Namespace$' "$tmp/org-ns.tpl" || die "no Namespace template namespaceTemplate in $manifests"
-grep -q '^kind: Namespace$' "$tmp/tenant-ns.tpl" || die "no Namespace template orgTenantNamespace in $tenant"
-grep -qxF '    openova.io/tier: {{ .Tier }}' "$tmp/org-ns.tpl" && grep -qxF '    openova.io/tier: org' "$tmp/tenant-ns.tpl" \
-  && pass "both Namespace templates set openova.io/tier (the controller to the tier, the catalyst API to org)" || fail "a Namespace template does not set openova.io/tier"
+grep -qxF '    openova.io/tier: {{ .Tier }}' "$tmp/org-ns.tpl" \
+  && pass "the controller's Namespace template sets openova.io/tier to the tier" || fail "the controller's Namespace template does not set openova.io/tier"
 tiers="$(sed -n 's|^[[:space:]]*// Tier is \(.*\)\.$|\1|p' "$manifests" | sed 's/ | /\n/g')"
 [ "$(printf '%s\n' "$tiers" | tr '\n' ' ')" = "org corporate " ] && pass "the controller states the tier as one of: org, corporate" || die "the controller's tier values are '$tiers'"
 

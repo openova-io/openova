@@ -39,7 +39,11 @@
 #       with the given image and exactly the command OPS_COMMAND below, and the
 #       CSI volume evidence-store (driver secrets-store.csi.k8s.io, class
 #       evidence-store, read-only) mounted read-only at
-#       /var/run/secrets/evidence-store.
+#       /var/run/secrets/evidence-store; with openbao.address set (the
+#       default), also the projected token openbao-token (audience openbao,
+#       600 s, path token) mounted read-only at /var/run/secrets/openova-token,
+#       which erases the credential of an enrol run (INF-460); no other
+#       volume and no other mount.
 #   R10 The operations ClusterRole and Role grant exactly the rules of
 #       OPS_CLUSTER_RULES and OPS_ROLE_RULES below: the Job and Pod verbs are
 #       in the Role of the release namespace only.
@@ -296,9 +300,9 @@ DB_FLAG = "--vulnerability-db-repository=registry.example/trivy-db:2"
 SCAN_POLICY = {"machineSelector": {"matchLabels": {"machines.openova.io/class": "node"}},
                "profiles": ["inventory", "hardening", "vulnerability"], "hardeningBaselineRef": {"name": "nodes"},
                "schedule": "0 2 * * *", "jitter": "2h"}
-EVIDENCE_CSI = {"driver": "secrets-store.csi.k8s.io", "readOnly": True,
-                "volumeAttributes": {"secretProviderClass": "evidence-store"}}
-EVIDENCE_PATH = "/var/run/secrets/evidence-store"
+VOLUMES = [("evidence-store", {"driver": "secrets-store.csi.k8s.io", "readOnly": True, "volumeAttributes": {"secretProviderClass": "evidence-store"}}, None),
+           ("openbao-token", None, {"sources": [{"serviceAccountToken": {"audience": "openbao", "expirationSeconds": 600, "path": "token"}}]})]
+MOUNTS = [("evidence-store", "/var/run/secrets/evidence-store", True), ("openbao-token", "/var/run/secrets/openova-token", True)]
 PROFILE = "xccdf_org.ssgproject.content_profile_cis_level1_server"
 BASELINE = {"content": {"source": "complianceascode", "release": "0.1.82"},
             "profiles": [{"osFamily": "ubuntu", "osVersion": v, "profileId": PROFILE} for v in ("22.04", "24.04")]}
@@ -464,12 +468,9 @@ def check(r):
             fails.append("R9: the service account is not " + OPS)
         if len(cs) != 1 or cs[0].get("image") != IMAGE or cs[0].get("command") != OPS_COMMAND or cs[0].get("args"):
             fails.append(f"R9: the container is {[(c.get('image'), c.get('command'), c.get('args')) for c in cs]}")
-        vols = [v for v in pod.get("volumes") or [] if v.get("name") == "evidence-store"]
-        if [v.get("csi") for v in vols] != [EVIDENCE_CSI]:
-            fails.append(f"R9: the volume evidence-store is {vols}, want the CSI volume {EVIDENCE_CSI}")
-        mounts = [(m.get("name"), m.get("mountPath"), m.get("readOnly")) for c in cs for m in c.get("volumeMounts") or []]
-        if mounts != [("evidence-store", EVIDENCE_PATH, True)]:
-            fails.append(f"R9: the mounts are {mounts}, want [('evidence-store', {EVIDENCE_PATH!r}, True)]")
+        got = ([(v.get("name"), v.get("csi"), v.get("projected")) for v in pod.get("volumes") or []], [(m.get("name"), m.get("mountPath"), m.get("readOnly")) for c in cs for m in c.get("volumeMounts") or []])
+        if got != (VOLUMES, MOUNTS):
+            fails.append(f"R9: the (volumes, mounts) are {got}, want {(VOLUMES, MOUNTS)}")
     # R10
     for k, want in ((("ClusterRole", None, OPS), OPS_CLUSTER_RULES), (("Role", NS, OPS), OPS_ROLE_RULES)):
         role = find(on, k)
@@ -574,6 +575,8 @@ def self_test(r):
         ("R12", "mr-node mounts a token", edit(("ServiceAccount", NS, "mr-node"), lambda d: d.pop("automountServiceAccountToken"))),
         ("R9", "the evidence volume is not read-only", edit(("Deployment", NS, OPS), lambda d: d["spec"]["template"]["spec"]["volumes"][0]["csi"].update(readOnly=False))),
         ("R9", "the evidence volume is not mounted", edit(("Deployment", NS, OPS), lambda d: container(d).pop("volumeMounts"))),
+        ("R9", "the token is for another audience", edit(("Deployment", NS, OPS), lambda d: d["spec"]["template"]["spec"]["volumes"][1]["projected"]["sources"][0]["serviceAccountToken"].update(audience="kubernetes"))),
+        ("R9", "the token is not mounted", edit(("Deployment", NS, OPS), lambda d: container(d)["volumeMounts"].pop(1))),
         ("R13", "a render without the runner image succeeds", changed(missing=dict(r["missing"], **{"runner.image": (0, "")}))),
         ("R13", "a render without the evidence endpoint succeeds", changed(missing=dict(r["missing"], **{"evidence.endpoint": (0, "")}))),
         ("R13", "the failed render without the region names another value", changed(missing=dict(r["missing"], **{"evidence.region": (1, r["missing"]["evidence.endpoint"][1])}))),

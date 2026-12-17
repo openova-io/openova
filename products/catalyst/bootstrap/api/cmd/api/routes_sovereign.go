@@ -8,6 +8,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterclass"
 	machineroutes "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/routes"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelsim"
 )
 
@@ -150,12 +151,15 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	machineroutes.Register(rg, d.log, h.K8sCache, os.Getenv, intentGitConfig)
 	// Request, approve and cancel a patch run of the machines (INF-455),
 	// each write recorded in the audit stream first. See internal/machines/routes.
-	machineroutes.RegisterRuns(rg, d.log, h.K8sCache, os.Getenv, h.AuditBus())
+	runs := machineroutes.RegisterRuns(rg, d.log, h.K8sCache, os.Getenv, h.AuditBus())
 	machineroutes.RegisterAdoption(rg, d.log, h.K8sCache, os.Getenv, h.AuditBus(), orgIntakeApps.deps)
 	// Set and remove the machine operations policies (INF-490): each a commit
 	// of the object's file to every region folder of the fleet repository,
 	// an add refused while a region cluster still holds the name.
 	machineroutes.RegisterIntent(rg, d.log, newMachineIntentDeps(h.K8sCache, os.Getenv), h.K8sCache)
+	// Enrol a discovered machine (INF-460): the one-time credential is stored
+	// in OpenBao only and erased when the run is over. See internal/machines/routes.
+	machineroutes.RegisterEnrol(rg, runs, modelkeys.NewBao(os.Getenv("CATALYST_OPENBAO_ADDR")))
 	// The simulation credential of Axon (AIP-160): stored in OpenBao only, read
 	// back as the stored version and Axon's state. See internal/modelsim.
 	simulation := modelsim.New(d.log, os.Getenv("CATALYST_OPENBAO_ADDR"))

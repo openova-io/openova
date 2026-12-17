@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -142,6 +143,22 @@ func (s Settings) FactsArgs(run *v1alpha1.MachineRun, m *v1alpha1.Machine, clear
 		"--evidence-prefix=" + m.Namespace + "/" + m.Name + "/" + run.Name + "/",
 	}
 	return identityArgs(args, m, clearing)
+}
+
+// EnrolArgs are the arguments of the runner for the task enrol: those of a clearing
+// FactsArgs, with no pinned key, since a machine not yet enrolled has none, and the
+// version of the credential the run names. The runner first logs in with that version
+// of the credential the enrol route stored for the machine in OpenBao.
+func (s Settings) EnrolArgs(run *v1alpha1.MachineRun, m *v1alpha1.Machine) ([]string, error) {
+	if run.Spec.CredentialVersion < 1 {
+		return nil, fmt.Errorf("the enrol run %s/%s names no version of its credential", run.Namespace, run.Name)
+	}
+	args, err := s.FactsArgs(run, m, true)
+	if err != nil {
+		return nil, err
+	}
+	args[0] = "--task=" + runner.TaskEnrol
+	return append(args, "--enrol-version="+strconv.FormatInt(run.Spec.CredentialVersion, 10)), nil
 }
 
 // SSHTaskArgs are the arguments of the runner for the task inventory or hardening on one

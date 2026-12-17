@@ -26,8 +26,8 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
 )
 
-// fakeBao is OpenBao for the task facts: the Kubernetes login of the role
-// machine-runner and the SSH role machine-ops, signing with a real CA key.
+// fakeBao is OpenBao for the task facts: the Kubernetes login of the roles
+// machine-runner and workload and the SSH role machine-ops, signing with a real CA key.
 type fakeBao struct {
 	srv       *httptest.Server
 	ca        ssh.Signer
@@ -39,6 +39,15 @@ type fakeBao struct {
 	lifetime  time.Duration // when set, the certificate is valid this long instead of 30 minutes
 	mu        sync.Mutex
 	asked     map[string]string // the last body of the sign request
+	enrol     map[string]string // the data of the enrolment entry of acme/ledger-db-1; none when nil
+	enrolCode int               // when set, the read of the enrolment entry answers this status
+	reads     int               // the reads of the enrolment entry
+	// enrolAt is the version that holds enrol: a read of any other version answers 404,
+	// as OpenBao does for a version destroyed or not yet written. query is the query of
+	// the last read of the enrolment entry.
+	enrolAt string
+	query   string
+	roles   []string // the roles logged in at, in order
 }
 
 func newFakeBao(t *testing.T) *fakeBao {
@@ -58,12 +67,18 @@ func (b *fakeBao) serve(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	switch r.URL.Path {
 	case "/v1/auth/kubernetes/login":
-		if b.loginCode != 0 || body["role"] != OpenBaoAuthRole || body["jwt"] != b.jwt {
+		// Each role answers its own token: the sign takes only the token of the role
+		// machine-runner, the read of the enrolment entry only that of the role workload.
+		token := map[string]string{OpenBaoAuthRole: "bao-token", "workload": "read-token"}[body["role"]]
+		if b.loginCode != 0 || token == "" || body["jwt"] != b.jwt {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
 			return
 		}
-		_, _ = w.Write([]byte(`{"auth":{"client_token":"bao-token"}}`))
+		b.mu.Lock()
+		b.roles = append(b.roles, body["role"])
+		b.mu.Unlock()
+		_, _ = w.Write([]byte(`{"auth":{"client_token":"` + token + `"}}`))
 	case "/v1/ssh/sign/" + OpenBaoSSHRole:
 		b.mu.Lock()
 		b.asked = body
@@ -99,6 +114,32 @@ func (b *fakeBao) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		out, _ := json.Marshal(map[string]any{"data": map[string]string{"signed_key": string(ssh.MarshalAuthorizedKey(cert))}})
 		_, _ = w.Write(out)
+	case "/v1/mounted/data/machine-ops/sa/mr-acme/enrol-ledger-db-1/e1":
+		b.mu.Lock()
+		b.reads++
+		b.query = r.URL.RawQuery
+		data, code := b.enrol, b.enrolCode
+		if r.URL.Query().Get("version") != b.enrolAt {
+			data = nil
+		}
+		b.mu.Unlock()
+		if r.Method != http.MethodGet || r.Header.Get("X-Vault-Token") != "read-token" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if code != 0 {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(`{"errors":["sealed"]}`))
+			return
+		}
+		if data == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		out, _ := json.Marshal(map[string]any{"data": map[string]any{"data": data}})
+		_, _ = w.Write(out)
+	case "/v1/ssh/public_key":
+		_, _ = w.Write(ssh.MarshalAuthorizedKey(b.ca.PublicKey()))
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -115,6 +156,8 @@ type fakeMachine struct {
 	mu       sync.Mutex
 	logins   int
 	exec     func(command string, stdin io.Reader, stdout io.Writer) uint32
+	accounts map[string]string // user -> password of the password logins; none when nil
+	refuse   int               // the certificate logins still to refuse, as a reloading sshd does
 }
 
 // killed is the status an exec returns for a command that the signal KILL stopped.
@@ -165,8 +208,19 @@ func (m *fakeMachine) accept() {
 			return nil, err
 		}
 		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.refuse > 0 {
+			m.refuse--
+			return nil, errors.New("refused")
+		}
 		m.logins++
-		m.mu.Unlock()
+		return &ssh.Permissions{}, nil
+	}, PasswordCallback: func(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if want, ok := m.accounts[c.User()]; !ok || want != string(password) {
+			return nil, errors.New("refused")
+		}
 		return &ssh.Permissions{}, nil
 	}}
 	cfg.AddHostKey(m.hostKey)

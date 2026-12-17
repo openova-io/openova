@@ -290,7 +290,15 @@ account reaches them, neither through this role nor through the workload
 role, whose sa/ grant is the caller's own subtree too, and shared/ holds none
 of them. Beyond the runner, only the policies over a whole namespace (eso-ns
 for the ESO reader, secrets-birth for the secret births of that namespace)
-and sovereign-admin reach that subtree; the render test C14 holds that list. */ -}}
+and sovereign-admin reach that subtree; the render test C14 holds that list.
+INF-460: the one-time enrolment credential of a machine lives in the subtree
+of the runner account of that machine's namespace,
+machine-ops/sa/mr-<namespace>/enrol-<machine>. The runner reads it through the
+workload role, whose sa/ grant is the caller's own subtree, so machine-runner
+gains nothing for it and no other runner reaches it. catalyst-api writes it
+(producer pattern machine-ops/sa/+/enrol-*: create and update, no read of the
+data), and machine-enrol-erase, of the operations controller, destroys the one
+version an enrol run named once that run has ended, and reads nothing. */ -}}
 {{- define "openbao.policy.machine-runner" -}}
 path "mounted/data/machine-ops/shared/binding-evidence/*" {
   capabilities = ["read"]
@@ -310,6 +318,11 @@ path "ssh/sign/machine-ops" {
 {{- define "openbao.policy.machine-evidence-read" -}}
 path "mounted/data/machine-ops/shared/binding-evidence/*" {
   capabilities = ["read"]
+}
+{{ end -}}
+{{- define "openbao.policy.machine-enrol-erase" -}}
+path "mounted/destroy/machine-ops/sa/+/enrol-*" {
+  capabilities = ["update"]
 }
 {{ end -}}
 {{- /* INF-320 — the inventory controller of bp-machine-operations (role
@@ -632,7 +645,10 @@ path "sys/leases/revoke/*" {
 
 {{- /* SEC-192 — a producer identity (ADR-0018 S20), one per entry of the value
 `producers`: create and update on each listed pattern below mounted/data/,
-read and delete on its metadata, never a read of a value. */ -}}
+read and delete on its metadata, never a read of a value. INF-460: update on
+mounted/destroy/ of the same pattern destroys one version of a value the
+producer wrote; it adds no reach, since the delete on the metadata already
+removes every version. */ -}}
 {{- define "openbao.policy.producer" -}}
 {{- range .paths -}}
 path "mounted/data/{{ . }}" {
@@ -640,6 +656,9 @@ path "mounted/data/{{ . }}" {
 }
 path "mounted/metadata/{{ . }}" {
   capabilities = ["read", "delete"]
+}
+path "mounted/destroy/{{ . }}" {
+  capabilities = ["update"]
 }
 {{ end -}}
 {{- end -}}
@@ -952,7 +971,7 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
-{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-cloud-credential-read" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
+{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "machine-enrol-erase" "machine-cloud-credential-read" "access-session" "access-session-platform" "access-binder" "postgres-binding") -}}
 {{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
 {{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
@@ -1003,7 +1022,7 @@ controller of bp-machine-operations, both of namespace machine-ops. INF-320:
 its inventory controller, which reads the cloud credential. */ -}}
 {{- $roles = concat $roles (list
   (dict "name" "machine-runner" "sa" "mr-*" "ns" "machine-ops" "policies" (list "machine-runner") "ttl" "15m" "max" "1h" "aud" "openbao")
-  (dict "name" "machine-controller" "sa" "machine-controller-operations" "ns" "machine-ops" "policies" (list "machine-evidence-read") "ttl" "15m" "max" "1h" "aud" "openbao")
+  (dict "name" "machine-controller" "sa" "machine-controller-operations" "ns" "machine-ops" "policies" (list "machine-evidence-read" "machine-enrol-erase") "ttl" "15m" "max" "1h" "aud" "openbao")
   (dict "name" "machine-inventory" "sa" "machine-controller-inventory" "ns" "machine-ops" "policies" (list "machine-cloud-credential-read") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
 {{- /* ACC-105: the session pods, service account access-session (in any
 namespace with policies workload and access-session, in namespace guacamole

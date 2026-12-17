@@ -160,6 +160,13 @@
       "owner": "INF",
       "path": "products/catalyst/bootstrap/api/internal/machines/routes/kill.go",
       "reason": "the kill of a test scope is the machine-run operation of contract C9: it writes the time of the kill to one annotation of a TestScope, and clusterwrite audits it before and after; the machine operations controller stops the runs, and the annotation is an operation record that no Git file owns"
+    },
+    {
+      "count": 1,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/routes/enrol.go",
+      "reason": "machine-run is an operation of contract C9: it makes the enrol run of one discovered machine a sovereign-admin requests, and clusterwrite audits it before and after; the run is an operation record the machine operations controller carries, its credential lives in OpenBao only, and no Git file owns it"
     }
   ],
   "counts": {

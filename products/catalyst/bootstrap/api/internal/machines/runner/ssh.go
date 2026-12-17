@@ -32,9 +32,12 @@ import (
 // for one principal, the name of the service account, valid for 30 minutes.
 // The private key lives only in the memory of the run. A machine trusts the
 // certificate authority of that role for the account catalyst-ops and lets it
-// in only for the principal of its own namespace.
+// in only for the principal of its own namespace. The task enrol also logs in
+// at the role workload, whose policy reads the subtree of the caller's own
+// service account, to read the enrolment credential kept there (EnrolSecret).
 const (
 	OpenBaoAuthRole = "machine-runner"
+	OpenBaoReadRole = "workload"
 	OpenBaoSSHRole  = "machine-ops"
 	SSHUser         = "catalyst-ops"
 	PrincipalPrefix = "mr-"
@@ -65,19 +68,31 @@ type factsFile struct {
 func facts(ctx context.Context, cfg Config, env Env) taskResult {
 	signer, validUntil, err := certificate(ctx, cfg, env)
 	if err != nil {
-		if ctx.Err() != nil {
-			return taskResult{outcome: runresult.Cancelled, message: "cancelled while the certificate was signed"}
-		}
-		return taskResult{outcome: runresult.AuthFailed, message: "the certificate was not signed: " + err.Error()}
+		return notSigned(ctx, err)
 	}
-	check := &hostKeyCheck{pins: cfg.PinnedHostKeys}
+	return readFactsAs(ctx, cfg, env, signer, validUntil, cfg.PinnedHostKeys, TaskFacts)
+}
+
+// notSigned is the result of a login or a signature at OpenBao that failed.
+func notSigned(ctx context.Context, err error) taskResult {
+	if ctx.Err() != nil {
+		return taskResult{outcome: runresult.Cancelled, message: "cancelled while the certificate was signed"}
+	}
+	return taskResult{outcome: runresult.AuthFailed, message: "the certificate was not signed: " + err.Error()}
+}
+
+// readFactsAs logs in as catalyst-ops with the certificate, trusting only the pinned host
+// keys, or the key offered when none is pinned, reads and stores the facts and writes the
+// completion marker of the task.
+func readFactsAs(ctx context.Context, cfg Config, env Env, signer ssh.Signer, validUntil time.Time, pins []runresult.HostKey, task string) taskResult {
+	check := &hostKeyCheck{pins: pins}
 	client, t := dial(ctx, cfg, env, signer, check)
 	if t != nil {
 		return *t
 	}
 	defer func() { _ = client.Close() }()
 	if cfg.OSFamily == WindowsFamily {
-		return windowsFacts(ctx, cfg, env, &scanSession{client: client}, check, certLead(validUntil), nil)
+		return windowsFactsAs(ctx, cfg, env, task, &scanSession{client: client}, check, certLead(validUntil), nil)
 	}
 	fp, osInfo := readFacts(ctx, sshCommander{client})
 	if ctx.Err() != nil {
@@ -87,7 +102,7 @@ func facts(ctx context.Context, cfg Config, env Env) taskResult {
 		// No os-release: a machine of no declared family may be a Windows Server.
 		id, err := readWinIdentity(ctx, envClock(env), &scanSession{client: client})
 		if err == nil && (id.Build != "" || id.InstallationType != "") {
-			return windowsFacts(ctx, cfg, env, &scanSession{client: client}, check, certLead(validUntil), &id)
+			return windowsFactsAs(ctx, cfg, env, task, &scanSession{client: client}, check, certLead(validUntil), &id)
 		}
 		if ctx.Err() != nil {
 			return taskResult{outcome: runresult.Cancelled, message: "cancelled while the facts were read"}
@@ -97,7 +112,7 @@ func facts(ctx context.Context, cfg Config, env Env) taskResult {
 		return taskResult{outcome: runresult.IdentityMismatch, message: "the machine at " + cfg.Address +
 			" reports another fingerprint than the one the inventory knows"}
 	}
-	return factsDone(env, check, certLead(validUntil), fp, osInfo, "")
+	return factsDone(env, task, check, certLead(validUntil), fp, osInfo, "")
 }
 
 // certLead is the start of the message of a task done in SSH mode: the end of the
@@ -107,8 +122,9 @@ func certLead(validUntil time.Time) string {
 }
 
 // factsDone stores the facts file, and any further file, writes the completion marker
-// of the task facts and returns its result; the message is lead, then note.
-func factsDone(env Env, check *hostKeyCheck, lead string, fp runresult.Fingerprint, osInfo runresult.OS,
+// of the task (facts, or enrol after an enrolment) and returns its result; the message
+// is lead, then note.
+func factsDone(env Env, task string, check *hostKeyCheck, lead string, fp runresult.Fingerprint, osInfo runresult.OS,
 	note string, more ...file) taskResult {
 	keys := []runresult.HostKey{*check.seen}
 	data, err := json.Marshal(factsFile{HostKeys: keys, Fingerprint: fp, OS: osInfo})
@@ -118,7 +134,7 @@ func factsDone(env Env, check *hostKeyCheck, lead string, fp runresult.Fingerpri
 	if err := os.WriteFile(filepath.Join(env.WorkDir, FileFacts), data, 0o600); err != nil {
 		return failed("the facts were not written: %v", err)
 	}
-	if err := writeMarker(env, TaskFacts); err != nil {
+	if err := writeMarker(env, task); err != nil {
 		return failed("the completion marker was not written: %v", err)
 	}
 	return taskResult{
@@ -137,6 +153,12 @@ func certificate(ctx context.Context, cfg Config, env Env) (ssh.Signer, time.Tim
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	return sign(ctx, hc, cfg, baoToken)
+}
+
+// sign has a new key pair signed at the SSH role and returns its signer and the end of the
+// certificate's validity.
+func sign(ctx context.Context, hc *http.Client, cfg Config, baoToken string) (ssh.Signer, time.Time, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -188,9 +210,15 @@ func certificate(ctx context.Context, cfg Config, env Env) (ssh.Signer, time.Tim
 	return signer, time.Unix(int64(cert.ValidBefore), 0), nil
 }
 
-// baoLogin logs in to OpenBao with the projected service-account token of the Job and
-// returns the OpenBao token of the run.
+// baoLogin logs in to OpenBao with the projected service-account token of the Job at the
+// role machine-runner and returns the OpenBao token of the run.
 func baoLogin(ctx context.Context, cfg Config, env Env, hc *http.Client) (string, error) {
+	return baoLoginAt(ctx, cfg, env, hc, OpenBaoAuthRole)
+}
+
+// baoLoginAt logs in to OpenBao with the projected service-account token of the Job at
+// one Kubernetes auth role and returns the OpenBao token.
+func baoLoginAt(ctx context.Context, cfg Config, env Env, hc *http.Client, role string) (string, error) {
 	jwt, err := fs.ReadFile(os.DirFS(filepath.Dir(env.TokenFile)), filepath.Base(env.TokenFile))
 	if err != nil {
 		return "", fmt.Errorf("the service-account token was not read: %w", err)
@@ -200,7 +228,7 @@ func baoLogin(ctx context.Context, cfg Config, env Env, hc *http.Client) (string
 			ClientToken string `json:"client_token"`
 		} `json:"auth"`
 	}
-	body := map[string]string{"role": OpenBaoAuthRole, "jwt": strings.TrimSpace(string(jwt))}
+	body := map[string]string{"role": role, "jwt": strings.TrimSpace(string(jwt))}
 	if err := openBao(ctx, hc, cfg.OpenBaoAddress, "/v1/auth/kubernetes/login", "", body, &login); err != nil {
 		return "", err
 	}
@@ -300,6 +328,12 @@ func (h *hostKeyCheck) algorithms() []string {
 // dial opens the SSH connection as catalyst-ops with the certificate. It returns the
 // result of the task when the connection did not open.
 func dial(ctx context.Context, cfg Config, env Env, signer ssh.Signer, check *hostKeyCheck) (*ssh.Client, *taskResult) {
+	return dialAs(ctx, cfg, env, SSHUser, []ssh.AuthMethod{ssh.PublicKeys(signer)}, "the certificate", check)
+}
+
+// dialAs opens the SSH connection as user with the auth methods; what names the credential
+// in the message of a machine that refuses it.
+func dialAs(ctx context.Context, cfg Config, env Env, user string, auth []ssh.AuthMethod, what string, check *hostKeyCheck) (*ssh.Client, *taskResult) {
 	port := env.SSHPort
 	if port == 0 {
 		port = 22
@@ -317,22 +351,22 @@ func dial(ctx context.Context, cfg Config, env Env, signer ssh.Signer, check *ho
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(dialTimeout))
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{
-		User:              SSHUser,
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		User:              user,
+		Auth:              auth,
 		HostKeyCallback:   check.callback,
 		HostKeyAlgorithms: check.algorithms(),
 		Timeout:           dialTimeout,
 	})
 	if err != nil {
 		_ = conn.Close()
-		return nil, dialFailed(ctx, addr, check, err)
+		return nil, dialFailed(ctx, addr, what, check, err)
 	}
 	_ = conn.SetDeadline(time.Time{})
 	return ssh.NewClient(c, chans, reqs), nil
 }
 
 // dialFailed gives the result of an SSH handshake that failed.
-func dialFailed(ctx context.Context, addr string, check *hostKeyCheck, err error) *taskResult {
+func dialFailed(ctx context.Context, addr, what string, check *hostKeyCheck, err error) *taskResult {
 	switch {
 	case ctx.Err() != nil:
 		return &taskResult{outcome: runresult.Cancelled, message: "cancelled while the SSH session to " + addr + " opened"}
@@ -344,7 +378,7 @@ func dialFailed(ctx context.Context, addr string, check *hostKeyCheck, err error
 			" offers no host key of the pinned types: " + err.Error()}
 	case strings.Contains(err.Error(), "unable to authenticate"):
 		return &taskResult{outcome: runresult.AuthFailed, message: "the machine at " + addr +
-			" refused the certificate: " + err.Error()}
+			" refused " + what + ": " + err.Error()}
 	default:
 		return &taskResult{outcome: runresult.Unreachable, message: "the SSH session to " + addr + " did not open: " + err.Error()}
 	}

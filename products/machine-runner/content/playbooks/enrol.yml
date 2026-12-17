@@ -1,0 +1,41 @@
+# The enrolment of a machine that was discovered, not provisioned, in SSH
+# mode: logged in once with the account and password a sovereign-admin gave,
+# it gives the machine the account catalyst-ops the way a provisioned machine
+# has it (no password, sudo without one, SSH logins only with a certificate
+# of the user CA of OpenBao for the principal mr-<machine namespace>). The
+# runner runs the same steps, in this order and with the same commands, over
+# its own SSH session (runner/enrol.go of the bootstrap API); a test of that
+# package holds the two in step. Every step runs as root. The sshd settings
+# apply to catalyst-ops alone; a configuration sshd does not accept is
+# removed again before sshd is reloaded.
+#
+# Variables: ca_public_key, the authorized-keys line of the user CA;
+# principal, mr-<machine namespace>.
+- name: enrol
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Create the account catalyst-ops
+      ansible.builtin.shell: |-
+        { id -u catalyst-ops >/dev/null 2>&1 || useradd --create-home --shell /bin/bash catalyst-ops; } && usermod --password '*' catalyst-ops
+      become: true
+    - name: Let catalyst-ops use sudo without a password
+      ansible.builtin.shell: |-
+        printf '%s\n' 'catalyst-ops ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/catalyst-ops.new && chmod 0440 /etc/sudoers.d/catalyst-ops.new && visudo -cqf /etc/sudoers.d/catalyst-ops.new && mv /etc/sudoers.d/catalyst-ops.new /etc/sudoers.d/catalyst-ops
+      become: true
+    - name: Install the user CA key of OpenBao
+      ansible.builtin.shell: |-
+        printf '%s\n' {{ ca_public_key | quote }} > /etc/ssh/catalyst_user_ca.pub && chmod 0644 /etc/ssh/catalyst_user_ca.pub
+      become: true
+    - name: Allow the principal of the namespace
+      ansible.builtin.shell: |-
+        mkdir -p /etc/ssh/auth_principals && printf '%s\n' {{ principal | quote }} > /etc/ssh/auth_principals/catalyst-ops && chmod 0644 /etc/ssh/auth_principals/catalyst-ops
+      become: true
+    - name: Configure and check sshd for catalyst-ops
+      ansible.builtin.shell: |-
+        mkdir -p /etc/ssh/sshd_config.d && printf '%s\n' 'Match User catalyst-ops' '  TrustedUserCAKeys /etc/ssh/catalyst_user_ca.pub' '  AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u' '  AuthenticationMethods publickey' 'Match all' > /etc/ssh/sshd_config.d/00-catalyst-ops.conf && chmod 0644 /etc/ssh/sshd_config.d/00-catalyst-ops.conf && /usr/sbin/sshd -t && /usr/sbin/sshd -T -C user=catalyst-ops,host=localhost,addr=127.0.0.1 | grep -qix 'trustedusercakeys /etc/ssh/catalyst_user_ca.pub' || { rm -f /etc/ssh/sshd_config.d/00-catalyst-ops.conf; exit 1; }
+      become: true
+    - name: Reload sshd
+      ansible.builtin.shell: |-
+        systemctl reload ssh.service 2>/dev/null || systemctl reload sshd.service 2>/dev/null || kill -HUP "$(cat /run/sshd.pid)"
+      become: true

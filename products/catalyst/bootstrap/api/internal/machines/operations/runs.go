@@ -83,6 +83,7 @@ type RunReconciler struct {
 	Store    Store
 	Settings Settings
 	Now      func() time.Time
+	Eraser   Eraser // erases the one-time credential of an enrol run once the run has ended
 }
 
 // SetupWithManager registers the controller: one reconcile when a MachineRun is created,
@@ -144,10 +145,14 @@ func SSHEligible(u *unstructured.Unstructured, m *v1alpha1.Machine, clearable bo
 }
 
 // eligible applies the eligibility of the run's kind: SSHEligible for a facts run,
-// Eligible or SSHEligible without clearing for a scan run, Eligible for every other.
+// Eligible or SSHEligible without clearing for a scan run, SSHEligible without clearing
+// and not Enrolled for an enrol run, Eligible for every other.
 func (r *RunReconciler) eligible(ctx context.Context, kind string, u *unstructured.Unstructured, m *v1alpha1.Machine) (bool, error) {
 	if kind == v1alpha1.RunKindScan {
 		return Eligible(u, m) || SSHEligible(u, m, false), nil
+	}
+	if kind == v1alpha1.RunKindEnrol {
+		return SSHEligible(u, m, false) && !Enrolled(m), nil
 	}
 	if kind != v1alpha1.RunKindFacts {
 		return Eligible(u, m), nil
@@ -206,6 +211,9 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 	now := r.now()
 	if final(run.Status.Phase) {
+		if err := r.eraseCredential(ctx, run); err != nil {
+			return ctrl.Result{}, err
+		}
 		due := now
 		if run.Status.FinishedAt != nil {
 			due = run.Status.FinishedAt.Add(r.Settings.Retention)
@@ -279,7 +287,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		nodeWork = nodeWork || (t.Outcome == "" && run.Spec.Kind != v1alpha1.RunKindRematch)
 	}
 	matching := false
-	if !final(run.Status.Phase) && outside == "" && !nodeWork && run.Spec.Kind != v1alpha1.RunKindFacts && NeedsMatch(policy) {
+	if !final(run.Status.Phase) && outside == "" && !nodeWork && run.Spec.Kind != v1alpha1.RunKindFacts && run.Spec.Kind != v1alpha1.RunKindEnrol && NeedsMatch(policy) {
 		done, err := r.match(ctx, run, stamp)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -326,6 +334,9 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			return ctrl.Result{}, fmt.Errorf("update the status of MachineRun %s/%s: %w", run.Namespace, run.Name, err)
 		}
 	}
+	if err := r.eraseCredential(ctx, run); err != nil {
+		return ctrl.Result{}, err
+	}
 	switch {
 	case final(run.Status.Phase):
 		return ctrl.Result{RequeueAfter: r.Settings.Retention}, nil
@@ -346,7 +357,7 @@ func (r *RunReconciler) now() time.Time {
 // its policy: its kind does not fit, the policy is absent, invalid or suspended, or the
 // run is a rematch run and the policy has no profile vulnerability.
 func (r *RunReconciler) policyOf(ctx context.Context, run *v1alpha1.MachineRun) (p *v1alpha1.ScanPolicy, plan PolicyPlan, outside string, err error) {
-	if !slices.Contains([]string{v1alpha1.RunKindScan, v1alpha1.RunKindRematch, v1alpha1.RunKindFacts}, run.Spec.Kind) || run.Spec.PolicyRef.Kind != v1alpha1.ScanPolicyKind.Kind {
+	if !slices.Contains([]string{v1alpha1.RunKindScan, v1alpha1.RunKindRematch, v1alpha1.RunKindFacts, v1alpha1.RunKindEnrol}, run.Spec.Kind) || run.Spec.PolicyRef.Kind != v1alpha1.ScanPolicyKind.Kind {
 		return nil, plan, "the kind of the run does not fit the kind of its policy", nil
 	}
 	u := newObject(v1alpha1.ScanPolicyKind)
@@ -488,6 +499,16 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 			return false, err
 		}
 		return r.startSSH(ctx, run, m, t, []Task{{Name: runner.TaskFacts, Args: args}}, at)
+	}
+	if run.Spec.Kind == v1alpha1.RunKindEnrol {
+		if r.Settings.OpenBaoAddress == "" {
+			return refuse(MessageSSHNotConfigured)
+		}
+		args, err := r.Settings.EnrolArgs(run, m)
+		if err != nil {
+			return false, err
+		}
+		return r.startSSH(ctx, run, m, t, []Task{{Name: runner.TaskEnrol, Args: args}}, at)
 	}
 	// A scan of a machine reached over SSH runs its tasks with the arguments of that mode.
 	ssh := m.Spec.Class != v1alpha1.ClassNode
@@ -759,7 +780,7 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 	if !gone && !ended {
 		return false, nil
 	}
-	// Every Job of the SSH mode, facts or scan, has an egress policy of its own.
+	// Every Job of the SSH mode, facts, enrol or scan, has an egress policy of its own.
 	if mode := job.Labels[labelMode]; run.Spec.Kind == v1alpha1.RunKindFacts || mode == runner.ModeSSH || mode == runner.ModeWinRM {
 		if err := r.deleteEgress(ctx, t.JobName); err != nil {
 			return false, err
@@ -816,7 +837,7 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 			err = r.writeHardening(ctx, run, m, t, &doc, at)
 		case succeeded(doc.Outcome) && c.Name == runner.TaskHarden && evidenceOf(&doc, runner.KindHardenResults) == nil:
 			doc = runresult.Document{Outcome: runresult.Failed, Message: MessageNoResultsFile}
-		case c.Name == runner.TaskFacts && (doc.Outcome == runresult.Succeeded || doc.Outcome == runresult.IdentityMismatch):
+		case (c.Name == runner.TaskFacts || c.Name == runner.TaskEnrol) && (doc.Outcome == runresult.Succeeded || doc.Outcome == runresult.IdentityMismatch):
 			started := at.Time
 			if t.StartedAt != nil {
 				started = t.StartedAt.Time

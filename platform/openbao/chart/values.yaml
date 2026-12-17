@@ -361,7 +361,9 @@ transitKeys: []
 #   catalyst-api  the service account of the catalyst-api Deployment
 #                 (products/catalyst/chart): the robot tokens it reads back
 #                 under its own subtree (policy workload), the simulation back
-#                 end's model credential, enrolment credentials, migration
+#                 end's model credential, the enrolment credential of a
+#                 machine in the subtree of the runner account of its
+#                 namespace, machine-ops/sa/mr-<namespace>/ (INF-460), migration
 #                 source credentials, the values a manager stores through
 #                 the API, and the virtual key of an Organization Application
 #                 in the Organization's namespace (AIP-270).
@@ -408,7 +410,7 @@ producers:
     paths:
       - "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"
       - "axon/sa/axon/model-credential/*"
-      - "+/shared/enrol-*"
+      - "machine-ops/sa/+/enrol-*"
       - "vm-migration-system/sa/vm-migration-worker/source-*"
       - "+/shared/user-*"
       - "+/shared/model-key-*"
