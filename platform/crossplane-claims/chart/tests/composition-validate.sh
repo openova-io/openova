@@ -26,21 +26,26 @@
 #
 # Verifies, in order:
 #   1. `helm template` renders without error (no Go-template breakage).
-#   2. The render contains exactly 6 XRDs (XCloudAdoption, NodePool,
-#      VirtualMachine, ObjectBucket, PostgresInstance,
-#      WebApplicationFirewall) — UserAccess is NO LONGER an XRD.
+#   2. The render contains exactly 7 XRDs (XCloudAdoption, NodePool,
+#      VirtualMachine, VirtualMachineSnapshot, ObjectBucket,
+#      PostgresInstance, WebApplicationFirewall) — UserAccess is NO LONGER
+#      an XRD.
 #   2e. WebApplicationFirewall's default Composition is defaults.waf
 #      (waf-coraza unless a Sovereign sets waf-native), and an empty or
 #      non-DNS value refuses the render with a sentence (NET-257).
 #   2b. NodePool's default Composition is defaults.nodepool, ObjectBucket's
-#      is defaults.objectbucket and PostgresInstance's is
-#      defaults.postgresinstance, and a value that is empty or not a DNS label
-#      refuses the render with a sentence.
+#      is defaults.objectbucket, PostgresInstance's is
+#      defaults.postgresinstance and VirtualMachineSnapshot's is
+#      defaults.virtualmachinesnapshot, and a value that is empty or not a
+#      DNS label refuses the render with a sentence.
 #   2c. The same for VirtualMachine and defaults.virtualmachine.
 #   2d. The overlay's Composition postgresinstance-native validates against
 #      the PostgresInstance definition: its kind and default, every field of
 #      spec read, every field of status written from an output of the module,
 #      and the keys of status.databases[] are those of the module's output.
+#      (The Go test TestSnapshotCompositions of
+#      products/catalyst/bootstrap/api/internal/cloudprofile does the same for
+#      each pack's Composition of VirtualMachineSnapshot.)
 #   3. The render contains the 1 expected default Composition by name,
 #      AND no useraccess Composition renders (removed Refs #4773).
 #   3e. None of the six deleted day-2 kinds renders (CLD-023).
@@ -87,19 +92,20 @@ helm template smoke-cp . --skip-tests > "$TMP/render.yaml" 2> "$TMP/render.err" 
 }
 echo "  PASS"
 
-echo "[composition-validate] Case 2: render contains 6 XRDs"
+echo "[composition-validate] Case 2: render contains 7 XRDs"
 # The cloud-agnostic XCloudAdoption (the OpenTofu→Crossplane adoption seam,
 # ADR-0011 / #4002), NodePool (contract C6, CLD-175), VirtualMachine
-# (contract C6, INF-230), ObjectBucket (contract C6, CLD-221) and
-# PostgresInstance (contract C6, SVC-330). UserAccess is NO LONGER an XRD —
+# (contract C6, INF-230), VirtualMachineSnapshot (contract C6, INF-470),
+# ObjectBucket (contract C6, CLD-221) and PostgresInstance (contract C6,
+# SVC-330). UserAccess is NO LONGER an XRD —
 # it is a plain CRD (Refs #4773) so it never spawns an XUserAccess composite.
 XRD_COUNT="$(grep -c '^kind: CompositeResourceDefinition$' "$TMP/render.yaml" || true)"
-if [ "$XRD_COUNT" -ne 6 ]; then
-  echo "FAIL: expected 6 XRDs, found $XRD_COUNT" >&2
+if [ "$XRD_COUNT" -ne 7 ]; then
+  echo "FAIL: expected 7 XRDs, found $XRD_COUNT" >&2
   grep -E '^(kind|  name): ' "$TMP/render.yaml" | head -40 >&2
   exit 1
 fi
-for name in xcloudadoptions.compose.openova.io nodepools.compose.openova.io virtualmachines.compose.openova.io objectbuckets.compose.openova.io postgresinstances.compose.openova.io webapplicationfirewalls.compose.openova.io; do
+for name in xcloudadoptions.compose.openova.io nodepools.compose.openova.io virtualmachines.compose.openova.io virtualmachinesnapshots.compose.openova.io objectbuckets.compose.openova.io postgresinstances.compose.openova.io webapplicationfirewalls.compose.openova.io; do
   if ! grep -q "^  name: $name$" "$TMP/render.yaml"; then
     echo "FAIL: XRD $name not found in render" >&2
     exit 1
@@ -139,7 +145,8 @@ default_of() {
 default_of nodepool NodePool
 default_of objectbucket ObjectBucket
 default_of postgresinstance PostgresInstance
-echo "  PASS (defaults nodepool-native, objectbucket-native and postgresinstance-native, overridable, empty and non-DNS refused)"
+default_of virtualmachinesnapshot VirtualMachineSnapshot
+echo "  PASS (defaults nodepool-native, objectbucket-native, postgresinstance-native and virtualmachinesnapshot-native, overridable, empty and non-DNS refused)"
 
 echo "[composition-validate] Case 2c: VirtualMachine's default Composition is defaults.virtualmachine"
 # Contract C6, as Case 2b: virtualmachine-native unless a Sovereign sets another.
@@ -357,8 +364,9 @@ fi
 echo "  PASS (no Kyverno policy)"
 
 echo "[composition-validate] Case 4: every expected CR kind is present"
-# CloudAdoption is the XRD claim kind; NodePool, VirtualMachine, ObjectBucket
-# and PostgresInstance are namespaced composite kinds of contract C6;
+# CloudAdoption is the XRD claim kind; NodePool, VirtualMachine,
+# VirtualMachineSnapshot, ObjectBucket and PostgresInstance are namespaced
+# composite kinds of contract C6;
 # UserAccess is a plain CRD kind (Refs #4773). The grep asserts the kind
 # string is present in the render regardless of which resource declares it.
 EXPECTED_KINDS=(
@@ -366,6 +374,7 @@ EXPECTED_KINDS=(
   CloudAdoption
   NodePool
   VirtualMachine
+  VirtualMachineSnapshot
   ObjectBucket
   PostgresInstance
   WebApplicationFirewall

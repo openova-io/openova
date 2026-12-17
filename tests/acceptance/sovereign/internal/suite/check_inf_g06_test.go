@@ -34,8 +34,9 @@ type infPatchSpec struct {
 		Name        string            `json:"name"`
 		MatchLabels map[string]string `json:"matchLabels"`
 	} `json:"rings"`
-	Reboot   string `json:"reboot"`
-	Approval struct {
+	Reboot      string `json:"reboot"`
+	PreSnapshot string `json:"preSnapshot"`
+	Approval    struct {
 		Required  bool     `json:"required"`
 		Approvers []string `json:"approvers"`
 	} `json:"approval"`
@@ -57,12 +58,15 @@ type infPatchHeld struct {
 // before it sees the policy; then each request creates the next run, run-1,
 // run-2, in the first region. The k-th list of a region's runs first shows the
 // runs appear[region][k-1], as runs that region's controller starts from the
-// policy it still holds.
+// policy it still holds. snapshots are the pre-patch VirtualMachineSnapshots of
+// the namespace web of the VirtualMachines.
 type infPatchFake struct {
 	mu         sync.Mutex
 	now        time.Time
 	pem        []byte
+	runIn      RunIn // where the suite runs, local when empty
 	machines   []obj
+	snapshots  []obj
 	appear     map[string][][]string
 	lag        int    // the readings after a commit that still show the state before it
 	noApply    string // the region where Flux applies no commit
@@ -109,6 +113,25 @@ func infPatchMachine(name, gate string, change func(m obj)) obj {
 	return m
 }
 
+// infPatchOwned makes a machine one the VirtualMachine web/web-1 owns.
+func infPatchOwned(m obj) {
+	m["status"].(obj)["ownerRef"] = obj{"apiVersion": "compose.openova.io/v1alpha1", "kind": "VirtualMachine", "namespace": "web", "name": "web-1"}
+}
+
+// infPatchSnapshot is a pre-patch VirtualMachineSnapshot of web/web-1 taken for
+// the run of catalyst-infra; change alters it.
+func infPatchSnapshot(name, run string, change func(s obj)) obj {
+	meta := kubeMeta("web", name)
+	meta["labels"] = obj{"machines.openova.io/pre-patch": "true"}
+	meta["annotations"] = obj{"machines.openova.io/run": infPatchNamespace + "/" + run, "machines.openova.io/machine": infPatchNamespace + "/vm-b"}
+	s := obj{"metadata": meta, "spec": obj{"machineRef": obj{"name": "web-1", "cloudId": "i-0b2"}},
+		"status": obj{"snapshotIds": []any{"img-7f3"}, "takenAt": "2026-12-16T09:01:00Z"}}
+	if change != nil {
+		change(s)
+	}
+	return s
+}
+
 func (f *infPatchFake) clock() time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -127,7 +150,7 @@ func (f *infPatchFake) run(region, name string) obj {
 	phase := f.runs[region][name]
 	targets := []obj{{"machine": infPatchNamespace + "/vm-b", "outcome": "Skipped"}}
 	if phase == "Succeeded" {
-		targets = []obj{{"machine": infPatchNamespace + "/vm-b", "outcome": "Succeeded", "message": "3 packages patched; the machine rebooted"}}
+		targets = []obj{{"machine": infPatchNamespace + "/vm-b", "outcome": "Succeeded", "message": "3 packages patched; the machine rebooted", "startedAt": "2026-12-16T09:02:00Z"}}
 	}
 	return obj{"metadata": kubeMeta(infPatchNamespace, name), "spec": obj{"policyRef": obj{"kind": "PatchPolicy", "name": f.name}},
 		"status": obj{"phase": phase, "targets": targets}}
@@ -157,6 +180,8 @@ func (f *infPatchFake) kubectl(r kube.Region, _ context.Context, _ io.Reader, ar
 		return []byte(kubeList(f.machines...)), nil
 	case line == "get "+infPatchMachines+" vm-b"+in+" -o json":
 		return json.Marshal(obj{"metadata": kubeMeta(infPatchNamespace, "vm-b"), "status": obj{"patch": obj{"lastRunName": "run-2", "rebootPending": false}}})
+	case line == "get virtualmachinesnapshots.compose.openova.io -n web -l machines.openova.io/pre-patch=true -o json":
+		return []byte(kubeList(f.snapshots...)), nil
 	case len(args) == 8 && singular[args[1]] != "" && line == "get "+args[1]+" "+args[2]+in+" --ignore-not-found -o name":
 		f.readings++
 		if r.ID == f.failRead {
@@ -347,7 +372,11 @@ func infPatchRun(t *testing.T, f *infPatchFake) *runner {
 	t.Cleanup(srv.Close)
 	tok := "x." + base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"https://console.test","email":"`+infPatchOwner+`"}`)) + ".y"
 	c := infPatchCheck{kubectl: f.kubectl, now: f.clock, wait: f.wait}
-	return runCheck(t, "none", c, &CheckContext{API: api.New(srv.URL, tok), Deploy: &DeploymentInfo{ID: "dep"}})
+	runIn := f.runIn
+	if runIn == "" {
+		runIn = RunInLocal
+	}
+	return runCheck(t, "none", c, &CheckContext{API: api.New(srv.URL, tok), Deploy: &DeploymentInfo{ID: "dep"}, RunIn: runIn})
 }
 
 // infPatchSteps returns the steps of the run by ID.
@@ -401,8 +430,8 @@ func TestInfPatchCheck(t *testing.T) {
 		}
 		steps := infPatchSteps(r)
 		approver := f.name + "-approver@t.test"
-		if ev := steps["INF-G06.1"].Evidence; ev["machine"] != "vm-b" || ev["approver"] != approver {
-			t.Errorf("step 1 evidence %v: not the machine vm-b and the approver %s", ev, approver)
+		if ev := steps["INF-G06.1"].Evidence; ev["machine"] != "vm-b" || ev["approver"] != approver || ev["preSnapshot"] != "Never" || ev["virtualMachine"] != nil {
+			t.Errorf("step 1 evidence %v: not the machine vm-b, the approver %s and preSnapshot Never", ev, approver)
 		}
 		if ev := steps["INF-G06.2"].Evidence; ev["policy"] != f.name || fmt.Sprint(ev["changes"]) != "[change-1 change-2]" {
 			t.Errorf("step 2 evidence %v", ev)
@@ -428,14 +457,14 @@ func TestInfPatchCheck(t *testing.T) {
 		if got := fmt.Sprint(f.bodies["maintenancewindows"]); got != window {
 			t.Errorf("the window's body is %s", got)
 		}
-		if keys := slices.Sorted(maps.Keys(f.bodies["patchpolicies"])); !slices.Equal(keys, []string{"approval", "classifications", "machineSelector", "reboot", "rings", "windowRef"}) {
+		if keys := slices.Sorted(maps.Keys(f.bodies["patchpolicies"])); !slices.Equal(keys, []string{"approval", "classifications", "machineSelector", "preSnapshot", "reboot", "rings", "windowRef"}) {
 			t.Errorf("the policy's body holds %q, not its spec", keys)
 		}
 		want := map[string]string{infPatchClassLabel: infPatchClass, infPatchGateLabel: infPatchGateValue}
 		s := f.spec
 		if !maps.Equal(s.MachineSelector.MatchLabels, want) || s.WindowRef.Name != f.name || !slices.Equal(s.Classifications, []string{"security"}) ||
 			len(s.Rings) != 1 || s.Rings[0].Name != infPatchRing || !maps.Equal(s.Rings[0].MatchLabels, want) || s.Reboot != "IfRequired" ||
-			!s.Approval.Required || !slices.Equal(s.Approval.Approvers, []string{approver}) {
+			s.PreSnapshot != "Never" || !s.Approval.Required || !slices.Equal(s.Approval.Approvers, []string{approver}) {
 			t.Errorf("the policy's spec is %+v", s)
 		}
 		deletes := []string{"[region-a] machineruns run-1 run-2 run-3", "[region-a] machineruns run-4", "[region-b] machineruns b-1"}
@@ -533,6 +562,119 @@ func TestInfPatchCheck(t *testing.T) {
 			}
 		})
 	}
+
+	owned := slices.Clone(labelled)
+	owned[4] = infPatchMachine("vm-b", "true", infPatchOwned)
+
+	t.Run("a machine a VirtualMachine owns is patched after its pre-patch snapshot", func(t *testing.T) {
+		f := &infPatchFake{pem: pem, machines: owned, runIn: RunInCloud, snapshots: []obj{
+			infPatchSnapshot("pre-patch-a", "run-1", func(s obj) { s["status"] = obj{} }), // the cancelled run's, never taken
+			infPatchSnapshot("pre-patch-b", "run-2", nil),
+		}}
+		r := infPatchRun(t, f)
+		if got := r.run.Checks[0]; got.Status != Pass || len(r.run.Steps) != 7 {
+			t.Fatalf("check %s (%s) with %d steps, failed: %q", got.Status, got.Reason, len(r.run.Steps), failedSteps(r))
+		}
+		steps := infPatchSteps(r)
+		if ev := steps["INF-G06.1"].Evidence; ev["preSnapshot"] != "Required" || ev["virtualMachine"] != "web/web-1" {
+			t.Errorf("step 1 evidence %v", ev)
+		}
+		if f.spec.PreSnapshot != "Required" {
+			t.Errorf("the policy's preSnapshot is %q, not Required", f.spec.PreSnapshot)
+		}
+		if ev := steps["INF-G06.6"].Evidence; ev["snapshot"] != "pre-patch-b" || fmt.Sprint(ev["snapshotIds"]) != "[img-7f3]" || ev["takenAt"] != "2026-12-16T09:01:00Z" {
+			t.Errorf("step 6 evidence %v", ev)
+		}
+	})
+
+	for _, c := range []struct {
+		name, want string
+		snapshots  []obj
+	}{
+		{"no pre-patch snapshot of the run fails step 6", "run run-2 has 0 VirtualMachineSnapshots of web with the label machines.openova.io/pre-patch=true, not 1",
+			[]obj{infPatchSnapshot("pre-patch-a", "run-1", nil)}},
+		{"two pre-patch snapshots of the run fail step 6", "run run-2 has 2 VirtualMachineSnapshots of web with the label machines.openova.io/pre-patch=true, not 1",
+			[]obj{infPatchSnapshot("pre-patch-b", "run-2", nil), infPatchSnapshot("pre-patch-c", "run-2", nil)}},
+		{"a snapshot of no identifier fails step 6", "VirtualMachineSnapshot web/pre-patch-b of run run-2 holds no snapshot identifier of the cloud",
+			[]obj{infPatchSnapshot("pre-patch-b", "run-2", func(s obj) { s["status"].(obj)["snapshotIds"] = []any{} })}},
+		{"a snapshot of another VirtualMachine fails step 6", `VirtualMachineSnapshot web/pre-patch-b of run run-2 is of the VirtualMachine "web-2", not "web-1"`,
+			[]obj{infPatchSnapshot("pre-patch-b", "run-2", func(s obj) { s["spec"].(obj)["machineRef"].(obj)["name"] = "web-2" })}},
+		{"a snapshot not yet taken fails step 6", `VirtualMachineSnapshot web/pre-patch-b of run run-2: status.takenAt "" is not a time`,
+			[]obj{infPatchSnapshot("pre-patch-b", "run-2", func(s obj) { delete(s["status"].(obj), "takenAt") })}},
+		{"a snapshot taken after the patch started fails step 6", "VirtualMachineSnapshot web/pre-patch-b of run run-2 was taken at 2026-12-16T09:03:00Z, after the patch started at 2026-12-16T09:02:00Z",
+			[]obj{infPatchSnapshot("pre-patch-b", "run-2", func(s obj) { s["status"].(obj)["takenAt"] = "2026-12-16T09:03:00Z" })}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &infPatchFake{pem: pem, machines: owned, runIn: RunInCloud, snapshots: c.snapshots}
+			r := infPatchRun(t, f)
+			failed := failedSteps(r)
+			if r.run.Checks[0].Status != Fail || len(failed) != 1 || !strings.Contains(failed[0], c.want) || infPatchSteps(r)["INF-G06.7"].Status != Pass {
+				t.Fatalf("check %s, failed %q, not %q", r.run.Checks[0].Status, failed, c.want)
+			}
+		})
+	}
+
+	t.Run("on the local kit a machine a VirtualMachine owns is patched without a snapshot", func(t *testing.T) {
+		f := &infPatchFake{pem: pem, machines: owned} // the local pack takes no image: no snapshot to hold
+		r := infPatchRun(t, f)
+		if got := r.run.Checks[0]; got.Status != Pass || len(r.run.Steps) != 7 {
+			t.Fatalf("check %s (%s) with %d steps, failed: %q", got.Status, got.Reason, len(r.run.Steps), failedSteps(r))
+		}
+		ev := infPatchSteps(r)["INF-G06.1"].Evidence
+		if ev["preSnapshot"] != "Never" || ev["virtualMachine"] != "web/web-1" || f.spec.PreSnapshot != "Never" {
+			t.Errorf("step 1 evidence %v, the policy's preSnapshot %q, not Never", ev, f.spec.PreSnapshot)
+		}
+		if v, _ := ev["variant"].(string); !strings.HasPrefix(v, "Never: the local kit's pack takes no image") {
+			t.Errorf("step 1 names the variant %q, not Never on the local kit", v)
+		}
+	})
+
+	t.Run("in the cloud the check takes the machine a VirtualMachine owns before an earlier one it does not", func(t *testing.T) {
+		preferred := slices.Clone(owned)
+		preferred[3] = infPatchMachine("vm-a", "true", nil) // fit, before vm-b by name, owned by none
+		f := &infPatchFake{pem: pem, machines: preferred, runIn: RunInCloud, snapshots: []obj{infPatchSnapshot("pre-patch-b", "run-2", nil)}}
+		r := infPatchRun(t, f)
+		if got := r.run.Checks[0]; got.Status != Pass {
+			t.Fatalf("check %s (%s), failed: %q", got.Status, got.Reason, failedSteps(r))
+		}
+		ev := infPatchSteps(r)["INF-G06.1"].Evidence
+		if ev["machine"] != "vm-b" || ev["preSnapshot"] != "Required" || f.spec.PreSnapshot != "Required" {
+			t.Errorf("step 1 evidence %v, the policy's preSnapshot %q: not vm-b with Required", ev, f.spec.PreSnapshot)
+		}
+		if v, _ := ev["variant"].(string); !strings.HasPrefix(v, "Required: in the cloud") {
+			t.Errorf("step 1 names the variant %q, not Required in the cloud", v)
+		}
+	})
+
+	t.Run("in the cloud no fit machine a VirtualMachine owns fails the check by that reason", func(t *testing.T) {
+		f := &infPatchFake{pem: pem, machines: labelled, runIn: RunInCloud}
+		r := infPatchRun(t, f)
+		failed := failedSteps(r)
+		want := "can be patched is owned by a VirtualMachine (" + infPatchVMVersion + "): in the cloud the check proves the pre-patch snapshot, which only such a machine has; fit but not owned: vm-b, vm-c"
+		if r.run.Checks[0].Status != Fail || len(r.run.Steps) != 1 || len(failed) != 1 || !strings.Contains(failed[0], want) {
+			t.Fatalf("check %s with %d steps, failed %q, not %q", r.run.Checks[0].Status, len(r.run.Steps), failed, want)
+		}
+		if len(f.intents) != 0 || len(f.deletes) != 0 || f.spec.PreSnapshot != "" {
+			t.Errorf("the check called %q, deleted %q and committed preSnapshot %q", f.intents, f.deletes, f.spec.PreSnapshot)
+		}
+	})
+
+	t.Run("the VirtualMachine that owns a machine", func(t *testing.T) {
+		for _, c := range []struct {
+			name, namespace, vm string
+			ref                 obj
+		}{
+			{"a ref of its own namespace", "web", "web-1", obj{"apiVersion": infPatchVMVersion, "kind": "VirtualMachine", "namespace": "web", "name": "web-1"}},
+			{"a ref without a namespace is of the machine's", infPatchNamespace, "web-1", obj{"apiVersion": infPatchVMVersion, "kind": "VirtualMachine", "name": "web-1"}},
+			{"a Node owns no VirtualMachine", "", "", obj{"apiVersion": "v1", "kind": "Node", "name": "node-1"}},
+			{"a VirtualMachine of another API owns none", "", "", obj{"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine", "namespace": "web", "name": "web-1"}},
+		} {
+			m := infPatchMachine("vm-b", "true", func(m obj) { m["status"].(obj)["ownerRef"] = c.ref })
+			if ns, vm := infPatchOwnerVM(kube.Object(m)); ns != c.namespace || vm != c.vm {
+				t.Errorf("%s: %q/%q, not %q/%q", c.name, ns, vm, c.namespace, c.vm)
+			}
+		}
+	})
 
 	t.Run("no machine of the gate's label: the check skips and touches nothing", func(t *testing.T) {
 		f := &infPatchFake{pem: pem, machines: labelled[:2]}

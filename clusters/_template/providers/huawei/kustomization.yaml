@@ -19,6 +19,7 @@ resources:
   - ../../bootstrap-kit/55c-bp-huawei-cloud-controller.yaml
   - compositions/nodepool-native.yaml
   - compositions/virtualmachine-native.yaml
+  - compositions/virtualmachinesnapshot-native.yaml
   - compositions/objectbucket-native.yaml
   - compositions/postgresinstance-native.yaml
   - compositions/waf-coraza.yaml

@@ -214,6 +214,11 @@ spec:
                   required: [name]
                   properties:
                     name: {type: string, minLength: 1, maxLength: 253}
+                preSnapshot:
+                  type: string
+                  enum: [Never, IfAvailable, Required]
+                  default: Never
+                  description: Whether the controller takes a VirtualMachineSnapshot of each target before its patch Job. Never takes none. IfAvailable takes one of a machine a VirtualMachine with a cloud identifier owns, and patches any other machine without one. Required refuses a machine whose snapshot cannot be taken or that the cloud gave without an image. The patch Job of a target waits until the cloud took its snapshot. A pre-patch snapshot is deleted at the next run of the machine once its retainDays have passed.
             status:
               type: object
               properties:

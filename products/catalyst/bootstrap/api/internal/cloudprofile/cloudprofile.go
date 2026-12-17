@@ -146,7 +146,15 @@ type Spec struct {
 	Bootstrap            Bootstrap     `json:"bootstrap"`
 	Capabilities         Capabilities  `json:"capabilities"`
 	Services             *Services     `json:"services,omitempty"`
+	Machines             *Machines     `json:"machines,omitempty"`
 	Day2                 Day2          `json:"day2"`
+}
+
+// Machines says what the pack's machine units can do.
+type Machines struct {
+	// Snapshot: day2/virtualmachinesnapshot captures a machine's disk and
+	// returns snapshot ids; false, it returns none.
+	Snapshot bool `json:"snapshot"`
 }
 
 // Services says, per composite kind in the plural and lower case, whether the

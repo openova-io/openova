@@ -34,7 +34,11 @@ import (
 //     address and not quarantined (its condition Quarantined is not True). With
 //     no Machine of the gate's label the check is skipped with that reason: it
 //     never picks another machine. With one or more but none of them fit to
-//     patch, the step fails and names each and why;
+//     patch, the step fails and names each and why. When the suite runs in the
+//     cloud it takes the first such machine a VirtualMachine
+//     (compose.openova.io/v1alpha1) owns, its status.ownerRef; with none, the
+//     step fails with that reason and names the fit machines: the check never
+//     proves a patch in the cloud without its pre-patch snapshot;
 //  2. commits through the console's intent routes, PUT
 //     /api/v1/sovereign/machine-ops/<plural>/catalyst-infra/inf-g06-<run> with
 //     the spec as its body, a MaintenanceWindow open every day of the week from
@@ -42,8 +46,11 @@ import (
 //     starts, and a PatchPolicy that selects the class label and
 //     the gate's label, has the one ring canary of the same two labels, reboots
 //     when the machine requires it and requires the approval of one approver, a
-//     second e-mail of the run's domain: each 202 and committed. Then it waits,
-//     at most 11 minutes, until Flux has applied both in the first region;
+//     second e-mail of the run's domain: each 202 and committed. Its preSnapshot
+//     is Required in the cloud, where the machine is one a VirtualMachine owns,
+//     and Never on the local kit, whose pack takes no image and so returns no
+//     snapshot identifier; the evidence of step 1 names the variant and why. Then it
+//     waits, at most 11 minutes, until Flux has applied both in the first region;
 //  3. requests through the console a run of the ring canary that names the one
 //     machine as its target, again while the console's cache has not yet seen
 //     the policy or its window, at most 2 minutes: 201, the run needs an
@@ -56,7 +63,13 @@ import (
 //     the run with it: 200, approved;
 //  6. waits, at most 15 minutes, until the run has a final phase: Succeeded, its
 //     target Succeeded, the Machine's status.patch names the run as its last and
-//     no reboot is pending; the evidence says whether the machine rebooted;
+//     no reboot is pending; the evidence says whether the machine rebooted. With
+//     preSnapshot Required the one VirtualMachineSnapshot of the label
+//     machines.openova.io/pre-patch=true whose annotation machines.openova.io/run
+//     names the run is of the owning VirtualMachine, holds one or more snapshot
+//     identifiers of the cloud and the time it was taken, not after the target's
+//     startedAt. It is kept for its
+//     retainDays, as the machine's way back: the check does not delete it;
 //  7. removes the policy, then the window, through the console's intent routes,
 //     DELETE of the same paths: 202, or 404 not-found when no region holds it,
 //     also when a commit returned an error, whatever happened before; the window
@@ -91,12 +104,16 @@ const (
 	// infPatchApplied is the most step 2 waits for Flux to apply the commits and
 	// step 7 to prune them: Gitea's push notice starts it at once, and when the
 	// notice is lost the region's GitRepository polls every 10 minutes.
-	infPatchApplied  = 11 * time.Minute
-	infPatchIntent   = "/api/v1/sovereign/machine-ops/" // the console's intent routes of the machine operations
-	infPatchRuns     = "machineruns.machines.openova.io"
-	infPatchPolicies = "patchpolicies.machines.openova.io"
-	infPatchWindows  = "maintenancewindows.machines.openova.io"
-	infPatchMachines = "machines.machines.openova.io"
+	infPatchApplied   = 11 * time.Minute
+	infPatchIntent    = "/api/v1/sovereign/machine-ops/" // the console's intent routes of the machine operations
+	infPatchRuns      = "machineruns.machines.openova.io"
+	infPatchPolicies  = "patchpolicies.machines.openova.io"
+	infPatchWindows   = "maintenancewindows.machines.openova.io"
+	infPatchMachines  = "machines.machines.openova.io"
+	infPatchSnapshots = "virtualmachinesnapshots.compose.openova.io"
+	infPatchVMVersion = "compose.openova.io/v1alpha1" // the apiVersion of a VirtualMachine that owns a Machine
+	infPatchPrePatch  = "machines.openova.io/pre-patch"
+	infPatchRunNote   = "machines.openova.io/run" // the annotation that names the run of a pre-patch snapshot
 )
 
 // infPatchBound is how long after the check starts the window it commits stays
@@ -119,10 +136,11 @@ func infPatchWindow(start time.Time) string {
 
 // infPatchPolicy is the spec of the policy the check commits, the body of its
 // PUT: its name, which is its window's, the inventory's class label and its
-// value, the gate's label and its value (selector and ring) and the approver.
+// value, the gate's label and its value (selector and ring), the approver and
+// preSnapshot.
 const infPatchPolicy = `{"machineSelector": {"matchLabels": {%[2]q: %[3]q, %[4]q: %[5]q}}, "windowRef": {"name": %[1]q},
   "classifications": ["security"], "rings": [{"name": "` + infPatchRing + `", "matchLabels": {%[2]q: %[3]q, %[4]q: %[5]q}}],
-  "reboot": "IfRequired", "approval": {"required": true, "approvers": [%[6]q]}}`
+  "reboot": "IfRequired", "preSnapshot": %[7]q, "approval": {"required": true, "approvers": [%[6]q]}}`
 
 // infPatchObject is an object the check commits: the plural of its intent
 // route, its resource for kubectl and its kind.
@@ -302,15 +320,19 @@ func (c infPatchCheck) get(ctx context.Context, region kube.Region, args ...stri
 }
 
 // machine is the one machine the check may patch: the first, by name, Machine of
-// catalyst-infra with the gate's label that infPatchUnfit admits. With no Machine
-// of the gate's label it returns no name and the reason to skip the check; with
-// one or more but none fit, an error that names each and why.
-func (c infPatchCheck) machine(ctx context.Context, region kube.Region) (name, skip string, err error) {
+// catalyst-infra with the gate's label that infPatchUnfit admits and, when owned
+// is set, that a VirtualMachine owns. With no Machine of the gate's label it
+// returns no machine and the reason to skip the check; with one or more but
+// none fit, an error that names each and why; with fit machines of which no
+// VirtualMachine owns one while owned is set, an error that says so and names
+// them.
+func (c infPatchCheck) machine(ctx context.Context, region kube.Region, owned bool) (kube.Object, string, error) {
 	list, err := c.get(ctx, region, infPatchMachines, "-n", infPatchNamespace)
 	if err != nil {
-		return "", "", err
+		return nil, "", err
 	}
-	names, unfit := []string{}, []string{}
+	var fit []kube.Object
+	unfit := []string{}
 	for _, m := range list.Objects("items") {
 		if m.Str("metadata", "labels", infPatchGateLabel) != infPatchGateValue {
 			continue // a machine the environment's owner did not give the check
@@ -319,18 +341,26 @@ func (c infPatchCheck) machine(ctx context.Context, region kube.Region) (name, s
 			unfit = append(unfit, m.Name()+" "+why)
 			continue
 		}
+		fit = append(fit, m)
+	}
+	sort.Slice(fit, func(i, j int) bool { return fit[i].Name() < fit[j].Name() })
+	names := []string{}
+	for _, m := range fit {
+		if _, vm := infPatchOwnerVM(m); vm != "" || !owned {
+			return m, "", nil
+		}
 		names = append(names, m.Name())
 	}
-	if len(names) > 0 {
-		sort.Strings(names)
-		return names[0], "", nil
+	if len(fit) > 0 {
+		return nil, "", fmt.Errorf("[%s] no Machine of %s with the label %s=%s that can be patched is owned by a VirtualMachine (%s): in the cloud the check proves the pre-patch snapshot, which only such a machine has; fit but not owned: %s",
+			region.ID, infPatchNamespace, infPatchGateLabel, infPatchGateValue, infPatchVMVersion, strings.Join(names, ", "))
 	}
 	if len(unfit) == 0 {
-		return "", fmt.Sprintf("no Machine of %s in region %s has the label %s=%s: the environment's owner sets it, through a label rule of the inventory or a tag at the machine's source, on the one machine this check may patch and reboot",
+		return nil, fmt.Sprintf("no Machine of %s in region %s has the label %s=%s: the environment's owner sets it, through a label rule of the inventory or a tag at the machine's source, on the one machine this check may patch and reboot",
 			infPatchNamespace, region.ID, infPatchGateLabel, infPatchGateValue), nil
 	}
 	sort.Strings(unfit)
-	return "", "", fmt.Errorf("[%s] no Machine of %s with the label %s=%s can be patched: %s", region.ID, infPatchNamespace, infPatchGateLabel, infPatchGateValue, strings.Join(unfit, "; "))
+	return nil, "", fmt.Errorf("[%s] no Machine of %s with the label %s=%s can be patched: %s", region.ID, infPatchNamespace, infPatchGateLabel, infPatchGateValue, strings.Join(unfit, "; "))
 }
 
 // infPatchUnfit says why a run of the policy cannot patch a machine, or "" when
@@ -350,6 +380,62 @@ func infPatchUnfit(m kube.Object) string {
 		return "is quarantined (" + reason + ")"
 	}
 	return ""
+}
+
+// infPatchOwnerVM is the namespace and name of the VirtualMachine that owns a
+// machine, its status.ownerRef, or two empty strings when none does. The
+// VirtualMachine of a ref without a namespace is in the machine's own.
+func infPatchOwnerVM(m kube.Object) (namespace, name string) {
+	if m.Str("status", "ownerRef", "kind") != "VirtualMachine" || m.Str("status", "ownerRef", "apiVersion") != infPatchVMVersion {
+		return "", ""
+	}
+	namespace = m.Str("status", "ownerRef", "namespace")
+	if namespace == "" {
+		namespace = m.Namespace()
+	}
+	return namespace, m.Str("status", "ownerRef", "name")
+}
+
+// snapshot holds that the run took the one pre-patch VirtualMachineSnapshot of
+// the VirtualMachine namespace/vm before it patched: the snapshot of the label
+// infPatchPrePatch whose annotation infPatchRunNote names the run, of that
+// VirtualMachine, with one or more snapshot identifiers and the time it was
+// taken, not after started, the time the target's patch started.
+func (c infPatchCheck) snapshot(ctx context.Context, region kube.Region, namespace, vm, run, started string, ev Evidence) error {
+	list, err := c.get(ctx, region, infPatchSnapshots, "-n", namespace, "-l", infPatchPrePatch+"=true")
+	if err != nil {
+		return err
+	}
+	var mine []kube.Object
+	for _, s := range list.Objects("items") {
+		if s.Str("metadata", "annotations", infPatchRunNote) == infPatchNamespace+"/"+run {
+			mine = append(mine, s)
+		}
+	}
+	if len(mine) != 1 {
+		return fmt.Errorf("run %s has %d VirtualMachineSnapshots of %s with the label %s=true, not 1", run, len(mine), namespace, infPatchPrePatch)
+	}
+	s := mine[0]
+	ids, _ := s.Get("status", "snapshotIds").([]any)
+	ev["snapshot"], ev["snapshotIds"], ev["takenAt"] = s.Name(), ids, s.Str("status", "takenAt")
+	if owner := s.Str("spec", "machineRef", "name"); owner != vm {
+		return fmt.Errorf("VirtualMachineSnapshot %s/%s of run %s is of the VirtualMachine %q, not %q", namespace, s.Name(), run, owner, vm)
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("VirtualMachineSnapshot %s/%s of run %s holds no snapshot identifier of the cloud", namespace, s.Name(), run)
+	}
+	taken, err := time.Parse(time.RFC3339, s.Str("status", "takenAt"))
+	if err != nil {
+		return fmt.Errorf("VirtualMachineSnapshot %s/%s of run %s: status.takenAt %q is not a time: %w", namespace, s.Name(), run, s.Str("status", "takenAt"), err)
+	}
+	start, err := time.Parse(time.RFC3339, started)
+	if err != nil {
+		return fmt.Errorf("run %s: the target's startedAt %q is not a time: %w", run, started, err)
+	}
+	if taken.After(start) {
+		return fmt.Errorf("VirtualMachineSnapshot %s/%s of run %s was taken at %s, after the patch started at %s", namespace, s.Name(), run, s.Str("status", "takenAt"), started)
+	}
+	return nil
 }
 
 // watch reads the run until done holds for its phase, at most limit, and returns it.
@@ -406,10 +492,17 @@ func (c infPatchCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 	created := false
 
 	first := "catalyst-infra has a Machine with the label " + infPatchGateLabel + "=" + infPatchGateValue + " that is an Active virtual machine with an address, not quarantined"
-	machine, skip, found := c.machine(ctx, region)
+	cloud := cc.RunIn == RunInCloud
+	chosen, skip, found := c.machine(ctx, region, cloud)
 	if found == nil && skip != "" {
 		rec.Skip(infPatchID+".1", first, skip)
 		return nil
+	}
+	machine := chosen.Name()
+	vmNamespace, vm := infPatchOwnerVM(chosen)
+	preSnapshot, variant := "Never", "Never: the local kit's pack takes no image and returns no snapshot identifier, so the run takes no pre-patch snapshot"
+	if cloud {
+		preSnapshot, variant = "Required", "Required: in the cloud the run takes a pre-patch snapshot of the VirtualMachine that owns the machine before it patches"
 	}
 	ok := checkStep(rec, infPatchID, 1, first, func(ev Evidence) error {
 		if found != nil {
@@ -422,7 +515,10 @@ func (c infPatchCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 		}
 		approver = infPatchApprover(email, name)
 		body["targets"] = []string{infPatchNamespace + "/" + machine}
-		ev["machine"], ev["approver"] = machine, approver
+		ev["machine"], ev["approver"], ev["preSnapshot"], ev["variant"] = machine, approver, preSnapshot, variant
+		if vm != "" {
+			ev["virtualMachine"] = vmNamespace + "/" + vm
+		}
 		return nil
 	})
 	ok = ok && checkStep(rec, infPatchID, 2, "a MaintenanceWindow and a PatchPolicy that requires an approval are committed through the console and applied in "+region.ID, func(ev Evidence) error {
@@ -432,7 +528,7 @@ func (c infPatchCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 			object infPatchObject
 			spec   string
 		}{{infPatchWindowObject, infPatchWindow(start)},
-			{infPatchPolicyObject, fmt.Sprintf(infPatchPolicy, name, infPatchClassLabel, infPatchClass, infPatchGateLabel, infPatchGateValue, approver)}} {
+			{infPatchPolicyObject, fmt.Sprintf(infPatchPolicy, name, infPatchClassLabel, infPatchClass, infPatchGateLabel, infPatchGateValue, approver, preSnapshot)}} {
 			id, err := infPatchCommit(ctx, cc.API, o.object, name, o.spec)
 			if err != nil {
 				return err
@@ -538,7 +634,10 @@ func (c infPatchCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 			if pending, _ := m.Get("status", "patch", "rebootPending").(bool); pending {
 				return fmt.Errorf("machine %s/%s: a reboot is still pending after run %s", infPatchNamespace, machine, patched)
 			}
-			return nil
+			if preSnapshot != "Required" {
+				return nil // preSnapshot Never: no snapshot to hold
+			}
+			return c.snapshot(ctx, region, vmNamespace, vm, patched, target.Str("startedAt"), ev)
 		})
 	}
 	if created {

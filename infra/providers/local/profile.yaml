@@ -40,4 +40,7 @@ spec:
   # A composed object cannot drive that release bucket by bucket, so the pack
   # has no unit module and no Composition objectbucket-native, and gate CLD-G18
   # runs on the cloud only.
-  day2: {contracts: [virtualmachine]}
+  # virtualmachinesnapshot (INF-470): the local machine has no disk to capture,
+  # so the unit returns no snapshot id and preSnapshot Required refuses.
+  machines: {snapshot: false}
+  day2: {contracts: [virtualmachine, virtualmachinesnapshot]}

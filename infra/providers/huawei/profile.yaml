@@ -44,5 +44,8 @@ spec:
   # objectbucket: the unit day2/objectbucket and the Composition
   # objectbucket-native of the pack's overlay (CLD-221). postgresinstance: the
   # unit day2/postgresinstance and the Composition postgresinstance-native
-  # (CLD-222).
-  day2: {contracts: [virtualmachine, objectbucket, postgresinstance]}
+  # (CLD-222). virtualmachinesnapshot: the unit day2/virtualmachinesnapshot and
+  # the Composition virtualmachinesnapshot-native (INF-470); it captures the
+  # system disk, crash-consistent.
+  machines: {snapshot: true}
+  day2: {contracts: [virtualmachine, objectbucket, postgresinstance, virtualmachinesnapshot]}

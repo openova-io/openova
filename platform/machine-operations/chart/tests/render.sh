@@ -273,10 +273,10 @@ EXPECTED = {
 M = "machines.openova.io"
 OPS_CLUSTER_RULES = {
     (M, "machines", "get", ""), (M, "machines", "list", ""), (M, "machines", "watch", ""),
-    (M, "machines/status", "patch", ""),
+    (M, "machines/status", "patch", ""), ("compose.openova.io", "virtualmachines", "get", ""),
     (M, "machineruns/status", "get", ""), (M, "machineruns/status", "update", ""),
-    (M, "machineruns/status", "patch", ""),
-} | {(M, r + "/status", v, "") for r in ("scanpolicies", "patchpolicies", "maintenancewindows", "testscopes") for v in ("update", "patch")} \
+    (M, "machineruns/status", "patch", ""), *{("compose.openova.io", "virtualmachinesnapshots", v, "") for v in ("get", "list", "create", "delete")},
+} |{(M, r + "/status", v, "") for r in ("scanpolicies", "patchpolicies", "maintenancewindows", "testscopes") for v in ("update", "patch")} \
   | {(M, r, v, "") for r in ("scanpolicies", "hardeningbaselines", "patchpolicies", "maintenancewindows", "testscopes") for v in ("get", "list", "watch")} \
   | {(g, res, v, "") for g, res in ((M, "machineruns"), ("wgpolicyk8s.io", "policyreports"))
      for v in ("get", "list", "watch", "create", "update", "patch", "delete")}

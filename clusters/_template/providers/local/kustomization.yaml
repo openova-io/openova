@@ -14,6 +14,7 @@ kind: Kustomization
 resources:
   - compositions/nodepool-native.yaml
   - compositions/virtualmachine-native.yaml
+  - compositions/virtualmachinesnapshot-native.yaml
   - compositions/waf-coraza.yaml
   - values/provider-values-bp-machine-operations.yaml
   - values/provider-values-vm-migration.yaml

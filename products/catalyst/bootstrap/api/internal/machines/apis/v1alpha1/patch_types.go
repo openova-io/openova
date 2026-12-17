@@ -36,6 +36,14 @@ const (
 	RebootNever      = "Never"
 )
 
+// The values of PatchPolicy.spec.preSnapshot. IfAvailable patches a machine whose
+// snapshot cannot be taken; Required refuses it.
+const (
+	PreSnapshotNever       = "Never"
+	PreSnapshotIfAvailable = "IfAvailable"
+	PreSnapshotRequired    = "Required"
+)
+
 // The types of a health check.
 const (
 	HealthCheckTCP  = "tcp"
@@ -114,6 +122,10 @@ type PatchPolicySpec struct {
 	// HardeningBaselineRef names a HardeningBaseline in the namespace of the policy. In
 	// the mode enforce the Job of a target applies its remediation after the patch.
 	HardeningBaselineRef *LocalRef `json:"hardeningBaselineRef,omitempty"`
+	// PreSnapshot says whether a VirtualMachineSnapshot of each target's machine is
+	// taken before its patch Job: Never (the default, also when empty), IfAvailable or
+	// Required.
+	PreSnapshot string `json:"preSnapshot,omitempty"`
 }
 
 // Ring is one step of a roll-out: the machines that carry MatchLabels, the time the

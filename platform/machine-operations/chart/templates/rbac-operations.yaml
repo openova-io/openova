@@ -68,6 +68,15 @@ rules:
   - apiGroups: [wgpolicyk8s.io]
     resources: [policyreports]
     verbs: [get, list, watch, create, update, patch, delete]
+  # A patch policy's preSnapshot: the controller reads the VirtualMachine that owns a
+  # machine, takes its pre-patch VirtualMachineSnapshot and deletes the expired ones. The
+  # manager reads these composites uncached, so it needs no watch.
+  - apiGroups: [compose.openova.io]
+    resources: [virtualmachines]
+    verbs: [get]
+  - apiGroups: [compose.openova.io]
+    resources: [virtualmachinesnapshots]
+    verbs: [get, list, create, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
