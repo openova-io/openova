@@ -1,8 +1,10 @@
 {{- /*
 The two processes of the fingate image in the Organization's namespace. fingate-api serves the
-accounts API of the definitions' profile on 8443 (mutual TLS: it terminates the TLS the Gateway
+released APIs of the definitions' profile on 8443 (mutual TLS: it terminates the TLS the Gateway
 passes through and verifies each partner's client certificate itself) and the authorisation API
-Keycloak's consent step dials on 8081. The registrar signs the partners' client certificates
+Keycloak's consent step dials on 8081. With signing set it also signs the answers of payments and
+recurring payments with a transit key of OpenBao, signing in with a projected token of audience
+openbao; without it those answer 503. The registrar signs the partners' client certificates
 through OpenBao and keeps one PartnerClient per partner application, the only object a pod of
 this chart writes. Both read the database binding and the serving certificate as files the
 Secrets Store CSI driver mounts from OpenBao: the chart creates no Secret and puts no credential
@@ -25,6 +27,7 @@ automountServiceAccountToken: true
 {{- if $bindings }}
 {{- $host := include "fingate.host" . }}
 {{- $issuer := include "fingate.issuer" . }}
+{{- $signing := include "fingate.signing" . | fromJson }}
 {{- range $b := $bindings }}
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
@@ -204,6 +207,16 @@ spec:
             - --profiles-dir=/profiles
             - --issuer={{ $issuer }}
             - --jwks-url={{ $issuer }}/protocol/openid-connect/certs
+            {{- with $signing }}
+            - --openbao-url={{ $.Values.openbao.addr }}
+            - --openbao-role={{ $.Values.openbao.role }}
+            - --openbao-token-file=/var/run/secrets/openbao/token
+            - --signing-key={{ $.Release.Namespace }}.fingate-api.{{ .key }}
+            - --signing-key-version={{ .version }}
+            - {{ printf "--signing-kid=%s" .kid | quote }}
+            - {{ printf "--signing-issuer=%s" .issuer | quote }}
+            - {{ printf "--trust-anchor=%s" .trustAnchor | quote }}
+            {{- end }}
           ports:
             - {name: tls, containerPort: 8443, protocol: TCP}
             - {name: authz, containerPort: 8081, protocol: TCP}
@@ -223,6 +236,11 @@ spec:
             - name: tls
               mountPath: /tls
               readOnly: true
+            {{- if $signing }}
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
+            {{- end }}
       volumes:
         {{- include "fingate.dbVolume" (dict "root" . "bindings" $bindings) | nindent 8 }}
         - name: tls
@@ -231,6 +249,15 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ .Release.Name }}-tls
+        {{- if $signing }}
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600
+                  path: token
+        {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

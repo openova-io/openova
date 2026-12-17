@@ -1489,7 +1489,7 @@ spec:
   visibility: listed
   card:
     title: Open banking
-    summary: The open-banking resource server of one Organization, with its partner registry, serving the accounts family to approved partners.
+    summary: The open-banking resource server of one Organization, with its partner registry, serving accounts, payments, funds confirmation and recurring payments to approved partners.
   requires:
   - capability: postgres
     contract: v1
@@ -1555,7 +1555,7 @@ spec:
             description: "The API families served; unset: every released family."
             items:
               type: string
-              enum: [accounts]
+              enum: [accounts, payments, funds-confirmation, vrp]
           partners:
             type: array
             maxItems: 1000
@@ -1626,7 +1626,7 @@ spec:
                         minItems: 1
                         items:
                           type: string
-                          enum: [accounts]
+                          enum: [accounts, payments, funds-confirmation, vrp]
       portal:
         type: object
         additionalProperties: false
@@ -1648,6 +1648,33 @@ spec:
             type: string
             pattern: ^[A-Za-z0-9-]{1,64}$
             description: The deployment id the console holds this Sovereign under.
+      signing:
+        type: object
+        required: [key, version, kid, issuer, trustAnchor]
+        additionalProperties: false
+        description: "The signature of the answers of payments and recurring payments, all of it or none: without it they answer 503. fingate-api signs with transit key <namespace>.fingate-api.<key> of OpenBao, which the platform's transitKeys list writes as <namespace>/fingate-api/<key>."
+        properties:
+          key:
+            type: string
+            pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+            description: The key's own name, the last part of the transit key's name.
+          version:
+            type: integer
+            minimum: 1
+            maximum: 999999999
+            description: The version of the key that signs.
+          kid:
+            type: string
+            pattern: ^[A-Za-z0-9._-]{1,200}$
+            description: The kid of the key in the bank's published key set.
+          issuer:
+            type: string
+            pattern: ^[^\s]{1,200}$
+            description: The iss of the signatures, the bank.
+          trustAnchor:
+            type: string
+            pattern: ^[^\s]{1,200}$
+            description: The tan of the signatures, which a partner's signature carries too.
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint

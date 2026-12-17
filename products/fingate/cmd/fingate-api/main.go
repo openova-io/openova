@@ -48,16 +48,18 @@
 // by the consent step's own token, and any other token, the resource server's included, is
 // refused with 401. The resource server's listener in turn refuses the consent step's token.
 //
-// The event operations, the subscriptions and the poll of the events document, are served from the
-// outbox of the same database and sign their answers with version --signing-key-version of the
-// transit key --signing-key of OpenBao, so the private key never leaves OpenBao; the signatures
-// carry the kid --signing-kid, the iss --signing-issuer and the tan --trust-anchor, and a partner's
-// signature must carry that tan too. The program signs in to OpenBao with the role --openbao-role
-// and the service-account token of --openbao-token-file, read on every sign-in. A partner's
-// signature is checked against the key set at the jwksUri the definitions give its application.
-// These settings are given all together or not at all: without them the event operations answer
-// 503, and with only some of them the program does not start. The relay, fingate-relay, pushes
-// the events of the subscriptions that name a callback address.
+// The payment operations, the domestic payments and the variable recurring payments, keep their
+// idempotency keys and payments in the same database; the event operations, the subscriptions
+// and the poll of the events document, are served from its outbox. Both sign their answers with
+// version --signing-key-version of the transit key --signing-key of OpenBao, so the private key
+// never leaves OpenBao; the signatures carry the kid --signing-kid, the iss --signing-issuer and
+// the tan --trust-anchor, and a partner's signature must carry that tan too. The program signs in
+// to OpenBao with the role --openbao-role and the service-account token of --openbao-token-file,
+// read on every sign-in. A partner's signature is checked against the key set at the jwksUri the
+// definitions give its application.
+// These settings are given all together or not at all: without them the payment and event
+// operations answer 503, and with only some of them the program does not start. The relay,
+// fingate-relay, pushes the events of the subscriptions that name a callback address.
 //
 // The health listener answers GET /healthz with 200 while the program runs, and GET /readyz with
 // 200 only while the resource server serves and the database answers, 503 otherwise. The ledger
@@ -67,7 +69,7 @@
 // Exit codes: 0 stopped by a signal; 1 a listener failed while it served; 2 it could not start
 // (a wrong flag, a file that cannot be read, an address that cannot be listened on, a database
 // that cannot be reached or migrated, a profile that cannot be loaded, a ledger target that
-// cannot be used, only some of the settings of the event operations).
+// cannot be used, only some of the settings of the payment and event operations).
 package main
 
 import (
@@ -117,9 +119,10 @@ const openbaoTimeout = 30 * time.Second
 // fapiSuites are the TLS 1.2 cipher suites of FAPI 1.0 Advanced, section 8.5, that Go implements.
 var fapiSuites = []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384}
 
-// database is the consent store and the outbox the program serves from.
+// database is the consent store, the payments and the outbox the program serves from.
 type database interface {
 	store.Store
+	store.Payments
 	store.Outbox
 	Ping(ctx context.Context) error
 	Close()
@@ -253,8 +256,8 @@ func httpsAddress(flagName, value string) error {
 	return nil
 }
 
-// eventFlags are the settings of the event operations: all of them are given, the last two may be
-// left to their defaults, or none is.
+// eventFlags are the settings of the payment and event operations: all of them are given, the last
+// two may be left to their defaults, or none is.
 var eventFlags = []string{"openbao-url", "openbao-token-file", "signing-key", "signing-key-version", "signing-kid",
 	"signing-issuer", "trust-anchor", "openbao-ca-file", "openbao-role"}
 
@@ -366,15 +369,15 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	jwksURL := fs.String("jwks-url", "", "the https address of the realm's key set; required")
 	issuerCAFile := fs.String("issuer-ca-file", "", "the PEM file of the authorities trusted for --jwks-url; default the system's")
 	ledgerCAFile := fs.String("ledger-ca-file", "", "the PEM file of the authorities trusted for the ledger adapter's certificate; default the system's")
-	openbaoURL := fs.String("openbao-url", "", "the address of OpenBao: https, or plain http to a Service of the cluster (.svc, .svc.cluster.local); needed by the event operations")
+	openbaoURL := fs.String("openbao-url", "", "the address of OpenBao: https, or plain http to a Service of the cluster (.svc, .svc.cluster.local); needed by the payment and event operations")
 	openbaoCA := fs.String("openbao-ca-file", "", "the PEM file of the authorities trusted for --openbao-url; default the system's")
 	openbaoRole := fs.String("openbao-role", "fingate-api", "the Kubernetes sign-in role of OpenBao")
-	tokenFile := fs.String("openbao-token-file", "", "the projected service-account token OpenBao accepts; needed by the event operations")
-	signingKey := fs.String("signing-key", "", "the transit key of OpenBao that signs the answers of the event operations; needed by them")
-	signingVersion := fs.Int("signing-key-version", 0, "the version of --signing-key that signs; needed by the event operations")
-	signingKid := fs.String("signing-kid", "", "the kid of the signing key in the bank's published key set; needed by the event operations")
-	signingIssuer := fs.String("signing-issuer", "", "the iss of the signatures, the bank; needed by the event operations")
-	trustAnchor := fs.String("trust-anchor", "", "the tan of the signatures, which a partner's signature carries too; needed by the event operations")
+	tokenFile := fs.String("openbao-token-file", "", "the projected service-account token OpenBao accepts; needed by the payment and event operations")
+	signingKey := fs.String("signing-key", "", "the transit key of OpenBao that signs the answers of the payment and event operations; needed by them")
+	signingVersion := fs.Int("signing-key-version", 0, "the version of --signing-key that signs; needed by the payment and event operations")
+	signingKid := fs.String("signing-kid", "", "the kid of the signing key in the bank's published key set; needed by the payment and event operations")
+	signingIssuer := fs.String("signing-issuer", "", "the iss of the signatures, the bank; needed by the payment and event operations")
+	trustAnchor := fs.String("trust-anchor", "", "the tan of the signatures, which a partner's signature carries too; needed by the payment and event operations")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -426,7 +429,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
-	var signer jws.Signer // nil, a nil interface, while the event operations are not configured
+	var signer jws.Signer // nil, a nil interface, while the payment and event operations are not configured
 	if signs := eventSettings(given); len(signs) > 0 {
 		version := ""
 		if *signingVersion != 0 {
@@ -441,7 +444,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 			}
 		}
 		if len(missing) > 0 {
-			return usage(fmt.Errorf("the event operations take all of their settings or none: %s given, %s missing",
+			return usage(fmt.Errorf("the payment and event operations take all of their settings or none: %s given, %s missing",
 				strings.Join(signs, ", "), strings.Join(missing, ", ")))
 		}
 		if *openbaoRole == "" {
@@ -590,7 +593,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	defer func() { _ = ledgerConn.Close() }()
 	ledger := ledgerclient.New(ledgerConn, 0)
 	srv, err := api.New(api.Config{Profile: prof, Documents: os.DirFS(dir), Definitions: holder, Checker: checker, Store: db,
-		Ledger: ledger, Outbox: db, Signer: signer, SigningIssuer: *signingIssuer, TrustAnchor: *trustAnchor,
+		Ledger: ledger, Payments: db, Outbox: db, Signer: signer, SigningIssuer: *signingIssuer, TrustAnchor: *trustAnchor,
 		PartnerKeys: func(ctx context.Context, uri string) ([]byte, error) { return token.HTTPKeySource(partners, uri)(ctx) }})
 	if err != nil {
 		return usage(err)
@@ -607,9 +610,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, d deps) int {
 	go func() { served <- apiSrv.ServeTLS(apiLis, "", "") }()
 	go func() { served <- authzHTTP.ServeTLS(authzLis, "", "") }()
 	ready.Store(true)
-	events := "the event operations are not configured and answer 503"
+	events := "the payment and event operations are not configured and answer 503"
 	if signer != nil {
-		events = fmt.Sprintf("the event operations sign with version %d of transit key %s as %s", *signingVersion, *signingKey, *signingKid)
+		events = fmt.Sprintf("the payment and event operations sign with version %d of transit key %s as %s", *signingVersion, *signingKey, *signingKid)
 	}
 	logf("serving the resource server on %s with mutual TLS, profile %s, host %s, ledger %s; the authorisation API on %s with TLS; health on %s; %s",
 		apiLis.Addr(), defs.Profile, defs.Host, ledgerText(defs.Ledger), authzLis.Addr(), healthLis.Addr(), events)

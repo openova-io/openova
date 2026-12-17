@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const pin = "pZGm1Av0IEBKARczz7exkNYsZb8LzaMrV7J32a2fFG4"
@@ -64,15 +67,28 @@ func TestServes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !d.Serves("accounts") || d.Serves("payments") {
+	if !d.Serves("accounts") || d.Serves("payments") || d.Serves("events") {
 		t.Fatal("products [accounts] must serve accounts and nothing else")
 	}
 	none, err := Parse([]byte("profile: rw-4.0.0\nhost: h.example\nledger: {target: \"dns:///l:8443\"}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !none.Serves("accounts") || none.Serves("payments") {
+	for _, family := range []string{"accounts", "payments", "funds-confirmation", "vrp"} {
+		if !none.Serves(family) {
+			t.Fatalf("without products the released family %s is not served", family)
+		}
+	}
+	if none.Serves("events") {
 		t.Fatal("without products every released family is served, and only those")
+	}
+	chosen := strings.Replace(good, "products: [accounts]\npartners", "products: [payments, funds-confirmation, vrp]\npartners", 1)
+	paying, err := Parse([]byte(chosen))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paying.Serves("accounts") || !paying.Serves("payments") || !paying.Serves("funds-confirmation") || !paying.Serves("vrp") {
+		t.Fatal("products [payments, funds-confirmation, vrp] must serve those three and nothing else")
 	}
 	empty, err := Parse([]byte("profile: rw-4.0.0\nhost: h.example\nledger: {target: \"dns:///l:8443\"}\nproducts: []\n"))
 	if err != nil {
@@ -80,6 +96,69 @@ func TestServes(t *testing.T) {
 	}
 	if empty.Serves("accounts") {
 		t.Fatal("products [] serves no family")
+	}
+}
+
+// familyEnum is the part of a configSchema array of families the release lives in.
+type familyEnum struct {
+	Items struct {
+		Enum []string `yaml:"enum"`
+	} `yaml:"items"`
+}
+
+// TestTheBlueprintOffersTheReleasedFamilies holds the two places a release is written together:
+// both products enums of the configSchema of bp-fingate, which the application controller checks
+// an Application against, and Released, which the program checks the document against. A family
+// added to one of them alone fails here.
+func TestTheBlueprintOffersTheReleasedFamilies(t *testing.T) {
+	raw, err := os.ReadFile("../../blueprint.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bp struct {
+		Spec struct {
+			ConfigSchema struct {
+				Properties struct {
+					Definitions struct {
+						Properties struct {
+							Products familyEnum `yaml:"products"`
+							Partners struct {
+								Items struct {
+									Properties struct {
+										Applications struct {
+											Items struct {
+												Properties struct {
+													Products familyEnum `yaml:"products"`
+												} `yaml:"properties"`
+											} `yaml:"items"`
+										} `yaml:"applications"`
+									} `yaml:"properties"`
+								} `yaml:"items"`
+							} `yaml:"partners"`
+						} `yaml:"properties"`
+					} `yaml:"definitions"`
+				} `yaml:"properties"`
+			} `yaml:"configSchema"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &bp); err != nil {
+		t.Fatal(err)
+	}
+	defs := bp.Spec.ConfigSchema.Properties.Definitions.Properties
+	for _, enum := range []struct {
+		where string
+		got   []string
+	}{
+		{"definitions.products", defs.Products.Items.Enum},
+		{"definitions.partners[].applications[].products", defs.Partners.Items.Properties.Applications.Items.Properties.Products.Items.Enum},
+	} {
+		if !slices.Equal(enum.got, Released) {
+			t.Errorf("blueprint.yaml %s offers %v, Released is %v", enum.where, enum.got, Released)
+		}
+	}
+	want := []string{"accounts", "payments", "funds-confirmation", "vrp"}
+	if !slices.Equal(Released, want) {
+		t.Fatalf("Released is %v, the families released are %v", Released, want)
 	}
 }
 
@@ -93,7 +172,7 @@ func TestParseRefusesEveryBrokenRule(t *testing.T) {
 		{"host not a host name", "host: api.bank.example", "host: \"api bank\"", "host"},
 		{"ledger target pattern", "dns:///ledger-adapter:8443", "https://ledger", "ledger.target"},
 		{"unknown ledger field", "ledger: {target:", "ledger: {port: 1, target:", "field port not found"},
-		{"product not released", "products: [accounts]\npartners", "products: [payments]\npartners", "products: \"payments\""},
+		{"product not released", "products: [accounts]\npartners", "products: [events]\npartners", "products: \"events\" is not a released family (accounts, payments, funds-confirmation, vrp)"},
 		{"partner id pattern", "id: acme-pay", "id: Acme", "partners[0]: id"},
 		{"partner id unique", "id: other-bank", "id: acme-pay", "not unique"},
 		{"legal name empty", "legalName: Other", "legalName: \"\"", "legalName"},
@@ -107,7 +186,7 @@ func TestParseRefusesEveryBrokenRule(t *testing.T) {
 		{"jwks not https", "jwksUri: https://", "jwksUri: http://", "jwksUri"},
 		{"pin form", pin, "short", "sha256"},
 		{"notAfter form", "2027-11-12", "12.11.2027", "notAfter"},
-		{"application product not released", "        products: []", "        products: [vrp]", "products: \"vrp\""},
+		{"application product not released", "        products: []", "        products: [events]", "products: \"events\""},
 		{"application products missing", "        products: []\n", "", "products is missing"},
 		{"unknown application field", "clientAuth: tls_client_auth", "clientAuth: tls_client_auth\n        secret: x", "field secret not found"},
 	}

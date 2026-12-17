@@ -816,7 +816,7 @@ func TestRunRefusesABadStart(t *testing.T) {
 		{"empty ConfigMap name", map[string]string{"--definitions-configmap": ""}, nil, "--definitions-configmap is empty"},
 		{"authorisation address", map[string]string{"--authz-listen": "bad-address"}, nil, "bad-address"},
 		{"argument", nil, []string{"extra"}, `unexpected argument "extra"`},
-		{"one event setting", map[string]string{"--signing-key": evTransit}, nil, "the event operations take all of their settings or none: " +
+		{"one event setting", map[string]string{"--signing-key": evTransit}, nil, "the payment and event operations take all of their settings or none: " +
 			"--signing-key given, --openbao-url, --openbao-token-file, --signing-key-version, --signing-kid, --signing-issuer, --trust-anchor missing"},
 		{"event key version zero", events(map[string]string{"--signing-key-version": "0"}), nil, "given, --signing-key-version missing"},
 		{"event key version below zero", events(map[string]string{"--signing-key-version": "-1"}), nil, "--signing-key-version -1 is not a positive version"},
@@ -942,22 +942,29 @@ func eventArgs(t *testing.T, dir string, b *baoServer) []string {
 // whose key set is at jwksURI.
 func eventsDoc(t *testing.T, thumbprint, target, jwksURI string) string {
 	t.Helper()
+	return offeredDoc(t, "events", thumbprint, target, jwksURI)
+}
+
+// offeredDoc is definitionsDoc with families, a list of family names, offered beside the accounts
+// by the installation and to the wallet, whose key set is at jwksURI.
+func offeredDoc(t *testing.T, families, thumbprint, target, jwksURI string) string {
+	t.Helper()
 	d := definitionsDoc(thumbprint, "approved", host, target)
-	for _, r := range [][2]string{{"products: [accounts]\npartners:", "products: [accounts, events]\npartners:"},
-		{"        products: [accounts]\n", "        jwksUri: " + jwksURI + "\n        products: [accounts, events]\n"}} {
+	for _, r := range [][2]string{{"products: [accounts]\npartners:", "products: [accounts, " + families + "]\npartners:"},
+		{"        products: [accounts]\n", "        jwksUri: " + jwksURI + "\n        products: [accounts, " + families + "]\n"}} {
 		if n := strings.Count(d, r[0]); n != 1 {
-			t.Fatalf("definitionsDoc holds %q %d times where eventsDoc expects it once", r[0], n)
+			t.Fatalf("definitionsDoc holds %q %d times where offeredDoc expects it once", r[0], n)
 		}
 		d = strings.Replace(d, r[0], r[1], 1)
 	}
 	return d
 }
 
-// releaseEvents releases the events family for the test.
+// releaseEvents releases the events family, beside the released ones, for the test.
 func releaseEvents(t *testing.T) {
 	t.Helper()
 	was := definitions.Released
-	definitions.Released = []string{"accounts", "events"}
+	definitions.Released = append(slices.Clone(was), "events")
 	t.Cleanup(func() { definitions.Released = was })
 }
 
@@ -983,11 +990,20 @@ func eventsToken(t *testing.T, sig *signer, thumbprint string) string {
 // signature of the body.
 func evCall(t *testing.T, c *http.Client, method, address, tok, signature, body string) (*http.Response, string) {
 	t.Helper()
+	return keyedCall(t, c, method, address, tok, "", signature, body)
+}
+
+// keyedCall is evCall with the x-idempotency-key key, when it is not empty.
+func keyedCall(t *testing.T, c *http.Client, method, address, tok, key, signature, body string) (*http.Response, string) {
+	t.Helper()
 	req, err := http.NewRequest(method, address, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
+	if key != "" {
+		req.Header.Set("x-idempotency-key", key)
+	}
 	if body != "" {
 		req.Header.Set("Content-Type", evMedia)
 	}
@@ -1054,7 +1070,7 @@ func TestRunServesTheEventOperations(t *testing.T) {
 	s := startWith(t, args, map[string]string{definitions.DataKey: eventsDoc(t, thumb, target, wallet.srv.URL+"/partner-keys")},
 		wallet.srv.Client())
 	line := s.out.waitFor(t, "fingate-api: serving the resource server on "+s.api)
-	if want := "; the event operations sign with version 3 of transit key " + evTransit + " as " + evKid; !strings.HasSuffix(line, want) {
+	if want := "; the payment and event operations sign with version 3 of transit key " + evTransit + " as " + evKid; !strings.HasSuffix(line, want) {
 		t.Fatalf("serve line %q does not end with %q", line, want)
 	}
 	partner, tok := tlsClient(ca, clientPair), eventsToken(t, sig, thumb)
@@ -1153,14 +1169,103 @@ func TestRunAnswers503WithoutTheEventSettings(t *testing.T) {
 	clientPair, _, _ := ca.issue(t, 3, x509.ExtKeyUsageClientAuth)
 	thumb := token.Thumbprint(clientPair.Certificate[0])
 	s := startWith(t, startArgs(t, t.TempDir(), ca, ledgerCA, sig),
-		map[string]string{definitions.DataKey: eventsDoc(t, thumb, target, wallet.srv.URL+"/partner-keys")}, wallet.srv.Client())
+		map[string]string{definitions.DataKey: offeredDoc(t, "events, payments", thumb, target, wallet.srv.URL+"/partner-keys")}, wallet.srv.Client())
 	line := s.out.waitFor(t, "fingate-api: serving the resource server on "+s.api)
-	if want := "; the event operations are not configured and answer 503"; !strings.HasSuffix(line, want) {
+	if want := "; the payment and event operations are not configured and answer 503"; !strings.HasSuffix(line, want) {
 		t.Fatalf("serve line %q does not end with %q", line, want)
 	}
-	resp, got := evCall(t, tlsClient(ca, clientPair), http.MethodGet, "https://"+s.api+evPath, eventsToken(t, sig, thumb), "", "")
+	partner, tok := tlsClient(ca, clientPair), eventsToken(t, sig, thumb)
+	resp, got := evCall(t, partner, http.MethodGet, "https://"+s.api+evPath, tok, "", "")
 	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(got, "the event operations are not configured on this installation") {
 		t.Fatalf("list without the settings: %d %s", resp.StatusCode, got)
+	}
+	body := `{"Data":{"Initiation":` + pisInitiation + `},"Risk":{}}`
+	resp, got = keyedCall(t, partner, http.MethodPost, "https://"+s.api+pisConsents, tok, "key-1", walletSignature(t, wallet.key, body), body)
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(got, "the payment operations are not configured on this installation") {
+		t.Fatalf("a payment consent without the settings: %d %s", resp.StatusCode, got)
+	}
+}
+
+// The domestic payments of the tests: the operations and the instruction of the wallet's consent.
+const (
+	pisConsents   = "/open-banking/v4.0/pisp/domestic-payment-consents"
+	pisPayments   = "/open-banking/v4.0/pisp/domestic-payments"
+	pisInitiation = `{"InstructionIdentification":"instr-1","EndToEndIdentification":"e2e-1",` +
+		`"InstructedAmount":{"Amount":"10.00","Currency":"GBP"},` +
+		`"CreditorAccount":{"SchemeName":"UK.OBIE.SortCodeAccountNumber","Identification":"08080021325698","Name":"ACME Inc"},` +
+		`"RemittanceInformation":{"Unstructured":["FRESCO-101"]}}`
+)
+
+// The program serves the domestic payments with the store as the keeper of their idempotency
+// keys and payments and the transit key of the settings as the bank's signer: the consent the
+// wallet signs is created once for its key, and the payment of the authorised consent reaches
+// the ledger once for its key.
+func TestRunServesThePaymentOperations(t *testing.T) {
+	ca, sig, wallet := newAuthority(t, partnerCA), newSigner(t), newSigner(t)
+	ledgerCA := newAuthority(t, "ledger authority")
+	target := newLedger(t, ledgerCA)
+	clientPair, _, _ := ca.issue(t, 3, x509.ExtKeyUsageClientAuth)
+	thumb := token.Thumbprint(clientPair.Certificate[0])
+	b, dir := newBaoServer(t), t.TempDir()
+	args := append(startArgs(t, dir, ca, ledgerCA, sig), eventArgs(t, dir, b)...)
+	s := startWith(t, args, map[string]string{definitions.DataKey: offeredDoc(t, "payments", thumb, target, wallet.srv.URL+"/partner-keys")},
+		wallet.srv.Client())
+	s.out.waitFor(t, "fingate-api: serving the resource server on "+s.api)
+	partner, base := tlsClient(ca, clientPair), "https://"+s.api
+	type answer struct {
+		Data struct {
+			ConsentID string `json:"ConsentId"`
+			PaymentID string `json:"DomesticPaymentId"`
+			Status    string
+		}
+	}
+	post := func(what, path, tok, key, body string) answer {
+		t.Helper()
+		resp, got := keyedCall(t, partner, http.MethodPost, base+path, tok, key, walletSignature(t, wallet.key, body), body)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("%s: %d %s", what, resp.StatusCode, got)
+		}
+		checkBank(t, what, resp.Header.Get(evSignature), got)
+		var a answer
+		if err := json.Unmarshal([]byte(got), &a); err != nil {
+			t.Fatalf("%s: %s", what, got)
+		}
+		return a
+	}
+
+	body := `{"Data":{"Initiation":` + pisInitiation + `},"Risk":{}}`
+	created := post("the consent", pisConsents, eventsToken(t, sig, thumb), "key-c", body).Data
+	if !strings.HasPrefix(created.ConsentID, "pdc-") || created.Status != "AWAU" {
+		t.Fatalf("the consent is %+v", created)
+	}
+	if again := post("the repeated consent", pisConsents, eventsToken(t, sig, thumb), "key-c", body).Data; again.ConsentID != created.ConsentID {
+		t.Fatalf("the repeated consent is %s, want %s", again.ConsentID, created.ConsentID)
+	}
+	if _, err := s.store.Authorise(context.Background(), created.ConsentID, "cust-alice", []string{"acc-1001"}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	customer := sig.sign(t, map[string]any{"iss": issuer, "aud": "https://" + host, "exp": now.Add(5 * time.Minute).Unix(),
+		"iat": now.Unix(), "client_id": clientID, "scope": evScope, "cnf": map[string]string{"x5t#S256": thumb},
+		token.ConsentClaim: created.ConsentID})
+	body = `{"Data":{"ConsentId":"` + created.ConsentID + `","Initiation":` + pisInitiation + `},"Risk":{}}`
+	paid := post("the payment", pisPayments, customer, "key-p", body).Data
+	if paid.ConsentID != created.ConsentID || !strings.HasPrefix(paid.PaymentID, "pdp-") {
+		t.Fatalf("the payment is %+v", paid)
+	}
+	if again := post("the repeated payment", pisPayments, customer, "key-p", body).Data; again.PaymentID != paid.PaymentID {
+		t.Fatalf("the repeated payment is %s, want %s", again.PaymentID, paid.PaymentID)
+	}
+	if p, ok, err := s.store.Payment(context.Background(), paid.PaymentID); err != nil || !ok || p.ConsentID != created.ConsentID ||
+		p.ClientID != clientID || p.LedgerID == "" {
+		t.Fatalf("the store holds the payment %+v, %t, %v", p, ok, err)
+	}
+	b.mu.Lock()
+	signs := len(b.signs)
+	b.mu.Unlock()
+	if signs < 4 {
+		t.Fatalf("OpenBao signed %d answers, want the 4 of the calls", signs)
 	}
 }
 
