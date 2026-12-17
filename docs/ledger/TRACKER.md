@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T23:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T23:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-17T21:16 | [#10912](https://github.com/openova-io/openova/pull/10912) | fix(api): wait for the policy report before reading the by-n |  |
 | 2026-12-17T20:10 | [#10911](https://github.com/openova-io/openova/pull/10911) | #7087 | docs(ledger): plan update |
 | 2026-12-17T18:41 | [#10910](https://github.com/openova-io/openova/pull/10910) | #7087 | docs(ledger): plan update |
+| 2026-12-17T23:17 | [#10907](https://github.com/openova-io/openova/pull/10907) | #10904 | feat(vm-migration): the two migration events, registered and |
 | 2026-12-17T22:38 | [#10906](https://github.com/openova-io/openova/pull/10906) | #5193 | fix(api): the handler tests answer Gitea and Hetzner inside  |
 | 2026-12-17T18:18 | [#10901](https://github.com/openova-io/openova/pull/10901) | #7087 | docs(ledger): plan update |
 | 2026-12-17T22:35 | [#10899](https://github.com/openova-io/openova/pull/10899) | #10875 | fix(sovereign): nodes get an SSH key no one holds and the ke |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-17T14:59 | [#10872](https://github.com/openova-io/openova/pull/10872) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:51 | [#10869](https://github.com/openova-io/openova/pull/10869) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:46 | [#10866](https://github.com/openova-io/openova/pull/10866) | #7087 | docs(ledger): plan update |
-| 2026-12-17T14:58 | [#10865](https://github.com/openova-io/openova/pull/10865) | fix(gate): the bill-file test no longer judges an upload its |  |
 
 ---
 
