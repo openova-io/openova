@@ -21,6 +21,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/noderegistries"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/proof"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/release"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaselogin"
@@ -35,21 +36,24 @@ import (
 // release-build alone, so it lives in that package, and bundle-make and
 // bundle-load are the two ends of one offline bundle.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
-	"bundle-load":      bundle.LoadMain,
-	"bundle-make":      bundle.MakeMain,
-	"closure-copy":     closure.Main,
-	"file-place":       fileplace.Main,
-	"node-registries":  noderegistries.Main,
-	"ownership-pivot":  pivot.Main,
-	"parent-release":   release.Main,
-	"release-build":    releasebuild.Main,
-	"release-login":    releaselogin.Main,
-	"release-refs":     releasebuild.KitRefs,
-	"release-sync":     releasesync.Main,
-	"restore-drill":    restore.Main,
-	"seed-repo":        seedrepo.Main,
-	"sovereign-object": sovereignobject.Main,
-	"upstream-flip":    flip.Main,
+	"bundle-load":        bundle.LoadMain,
+	"bundle-make":        bundle.MakeMain,
+	"closure-copy":       closure.Main,
+	"file-place":         fileplace.Main,
+	"independence-begin": proof.BeginMain,
+	"independence-proof": proof.Main,
+	"node-registries":    noderegistries.Main,
+	"origin-login-drop":  proof.DropMain,
+	"ownership-pivot":    pivot.Main,
+	"parent-release":     release.Main,
+	"release-build":      releasebuild.Main,
+	"release-login":      releaselogin.Main,
+	"release-refs":       releasebuild.KitRefs,
+	"release-sync":       releasesync.Main,
+	"restore-drill":      restore.Main,
+	"seed-repo":          seedrepo.Main,
+	"sovereign-object":   sovereignobject.Main,
+	"upstream-flip":      flip.Main,
 }
 
 func main() {

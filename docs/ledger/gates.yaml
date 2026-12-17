@@ -2471,12 +2471,13 @@ checks:
 - id: SOV-G07
   title: Independence proof
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Independence proof
+  implementation: tests/acceptance/sovereign/internal/suite/check_independence_proof.go
   delivered_by: SOV-270
 - id: SOV-G08
   title: Parent silent
