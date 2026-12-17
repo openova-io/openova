@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-16T23:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T00:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10247](https://github.com/openova-io/openova/issues/10247) | PRD-210 The release train installs the AI hub and declares product-ai-hub | Other |
 | [#10252](https://github.com/openova-io/openova/issues/10252) | ACC-132 Kind database: PostgreSQL command-line workbench | Other |
 | [#10256](https://github.com/openova-io/openova/issues/10256) | NET-171 Organization fence: two labelled exceptions for the open-banking product | Other |
 | [#10263](https://github.com/openova-io/openova/issues/10263) | PRD-308 Route that stores a user-supplied credential for an Application | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10721](https://github.com/openova-io/openova/issues/10721) | SOV-530 Offline bundle load | Other |
 | [#10725](https://github.com/openova-io/openova/issues/10725) | ACC-205 Frame tool for the review agents | Other |
 | [#10728](https://github.com/openova-io/openova/issues/10728) | INF-510 TestScope, scope rules, generated egress and kill handling | Other |
+| [#10731](https://github.com/openova-io/openova/issues/10731) | SEC-275 The image-signature rule moves to the newer policy kind | Other |
 
 ---
 
@@ -307,9 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-16T23:46 | [#10730](https://github.com/openova-io/openova/pull/10730) | #7087 | docs(ledger): plan update |
 | 2026-12-16T23:21 | [#10727](https://github.com/openova-io/openova/pull/10727) | #7087 | docs(ledger): plan update |
 | 2026-12-16T23:02 | [#10724](https://github.com/openova-io/openova/pull/10724) | #7087 | docs(ledger): plan update |
 | 2026-12-16T22:43 | [#10723](https://github.com/openova-io/openova/pull/10723) | #7087 | docs(ledger): plan update |
+| 2026-12-16T23:47 | [#10722](https://github.com/openova-io/openova/pull/10722) | #10721 | feat(sovereign-ops): bundle-make and bundle-load carry a sig |
 | 2026-12-16T22:24 | [#10720](https://github.com/openova-io/openova/pull/10720) | #7087 | docs(ledger): plan update |
 | 2026-12-16T21:07 | [#10718](https://github.com/openova-io/openova/pull/10718) | #7087 | docs(ledger): plan update |
 | 2026-12-16T21:00 | [#10717](https://github.com/openova-io/openova/pull/10717) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-16T14:21 | [#10695](https://github.com/openova-io/openova/pull/10695) | #7087 | docs(ledger): plan update |
 | 2026-12-16T14:16 | [#10694](https://github.com/openova-io/openova/pull/10694) | #7087 | docs(ledger): plan update |
 | 2026-12-16T13:49 | [#10693](https://github.com/openova-io/openova/pull/10693) | #7087 | docs(ledger): plan update |
-| 2026-12-16T13:46 | [#10692](https://github.com/openova-io/openova/pull/10692) | #7087 | docs(ledger): plan update |
-| 2026-12-16T18:13 | [#10691](https://github.com/openova-io/openova/pull/10691) | #10690 | feat(vm-migration): validate a plan against the facts of its |
 
 ---
 
