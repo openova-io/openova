@@ -94,6 +94,13 @@
     {
       "count": 1,
       "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/operations/presnapshot.go",
+      "reason": "the operations controller creates the pre-patch VirtualMachineSnapshot of one target of a patch run, owned by its VirtualMachine and deleted once its retainDays have passed; it is an operation record of the run, never intent, and never goes to Git"
+    },
+    {
+      "count": 1,
+      "metric": "K",
       "owner": "SOV",
       "path": "products/catalyst/bootstrap/api/internal/helmwatch/retry.go",
       "reason": "a retry request on a HelmRelease asks helm-controller to act once on the state it already has; it is a request, never intent, and no Git commit can carry it"

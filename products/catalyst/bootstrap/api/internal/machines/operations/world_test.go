@@ -104,7 +104,7 @@ func newWorld(t *testing.T, funcs *interceptor.Funcs, objects ...client.Object) 
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	kinds := []schema.GroupVersionKind{v1alpha1.MachineKind, v1alpha1.ScanPolicyKind, v1alpha1.HardeningBaselineKind, v1alpha1.MachineRunKind, PolicyReportKind, v1alpha1.MachineSourceKind, CiliumNetworkPolicyKind, v1alpha1.MaintenanceWindowKind, v1alpha1.PatchPolicyKind, v1alpha1.TestScopeKind}
+	kinds := []schema.GroupVersionKind{v1alpha1.MachineKind, v1alpha1.ScanPolicyKind, v1alpha1.HardeningBaselineKind, v1alpha1.MachineRunKind, PolicyReportKind, v1alpha1.MachineSourceKind, CiliumNetworkPolicyKind, v1alpha1.MaintenanceWindowKind, v1alpha1.PatchPolicyKind, v1alpha1.TestScopeKind, VirtualMachineKind, VirtualMachineSnapshotKind}
 	for _, k := range kinds {
 		scheme.AddKnownTypeWithName(k, &unstructured.Unstructured{})
 		scheme.AddKnownTypeWithName(k.GroupVersion().WithKind(k.Kind+"List"), &unstructured.UnstructuredList{})

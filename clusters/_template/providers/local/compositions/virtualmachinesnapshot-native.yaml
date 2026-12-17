@@ -1,0 +1,108 @@
+# Composition virtualmachinesnapshot-native of the local pack (contract C6,
+# sections Compositions and selection, Workspace object and Inputs; INF-470):
+# a VirtualMachineSnapshot
+# (platform/crossplane-claims/chart/templates/xrds/virtualmachinesnapshot.yaml)
+# becomes one unit Workspace of the module
+# infra/providers/local/day2/virtualmachinesnapshot, named as the snapshot in
+# the snapshot's namespace, external name <namespace>-<name>. The overlay of
+# the pack lists this file; the Flux Kustomization provider-pack substitutes
+# GITOPS_REPO_URL and GITOPS_REVISION.
+#
+# The snapshot's fields go in spec.forProvider.vars, in the module's order,
+# the same as the other packs: the module takes every field of every pack and
+# honours the ones its file UNSUPPORTED does not list. The local engine has no
+# capture of a machine, so machine_cloud_id is UNSUPPORTED: the module records
+# the time and outputs no snapshot id, and the cloud profile of the pack says
+# machines.snapshot false. The variable files are the module's, in its order:
+# the facts and the bootstrap module's inputs; the engine asks for no
+# credential. The outputs snapshot_ids (empty) and taken_at become
+# status.snapshotIds and status.takenAt.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: virtualmachinesnapshot-native
+  labels:
+    compose.openova.io/contract: virtualmachinesnapshot
+    compose.openova.io/implementation: native
+spec:
+  compositeTypeRef:
+    apiVersion: compose.openova.io/v1alpha1
+    kind: VirtualMachineSnapshot
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: workspace
+            base:
+              apiVersion: opentofu.m.upbound.io/v1beta1
+              kind: Workspace
+              metadata:
+                labels:
+                  compose.openova.io/workspace-class: unit
+              spec:
+                providerConfigRef:
+                  kind: ClusterProviderConfig
+                  name: cloud
+                forProvider:
+                  source: Remote
+                  module: git::${GITOPS_REPO_URL}//infra/providers/local/day2/virtualmachinesnapshot?ref=${GITOPS_REVISION}
+                  vars:
+                    - key: snapshot_name
+                      value: ""
+                    - key: snapshot_namespace
+                      value: ""
+                    - key: machine_cloud_id
+                      value: ""
+                    - key: retain_days
+                      value: "7"
+                  varFiles:
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: infrastructure-facts
+                        key: facts.auto.tfvars.json
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: sovereign-base-inputs
+                        key: inputs.auto.tfvars.json
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.name
+              - type: CombineFromComposite
+                combine:
+                  variables:
+                    - fromFieldPath: metadata.namespace
+                    - fromFieldPath: metadata.name
+                  strategy: string
+                  string:
+                    fmt: "%s-%s"
+                toFieldPath: metadata.annotations[crossplane.io/external-name]
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.vars[0].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.namespace
+                toFieldPath: spec.forProvider.vars[1].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.machineRef.cloudId
+                toFieldPath: spec.forProvider.vars[2].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.retainDays
+                toFieldPath: spec.forProvider.vars[3].value
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.snapshot_ids
+                toFieldPath: status.snapshotIds
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.taken_at
+                toFieldPath: status.takenAt

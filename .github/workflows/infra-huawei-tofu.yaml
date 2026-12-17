@@ -162,3 +162,13 @@ jobs:
           tofu init -backend=false -input=false -no-color
           tofu validate -no-color
           tofu test -no-color
+
+      # INF-470: the unit module day2/virtualmachinesnapshot (an image of the
+      # machine's system disk, taken before a patch); its tests mock the cloud
+      # and hold the image name, the retention tag and the time it was taken.
+      - name: tofu validate and test of day2/virtualmachinesnapshot (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/virtualmachinesnapshot
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color

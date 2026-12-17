@@ -124,6 +124,16 @@ jobs:
           tofu validate -no-color
           tofu test -no-color
 
+      # INF-470: the unit module day2/virtualmachinesnapshot. The local pack
+      # takes no image (see its UNSUPPORTED file); its tests hold the empty
+      # snapshot list and the time stamp the reader waits for.
+      - name: tofu validate and test of day2/virtualmachinesnapshot (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/local/day2/virtualmachinesnapshot
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color
+
   kit:
     name: local kit kustomize build
     runs-on: ubuntu-latest

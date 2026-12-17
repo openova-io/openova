@@ -409,6 +409,14 @@ func (r *PatchRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// The machines whose target may hold a pre-patch snapshot: one that ends here without a
+	// patch Job has its snapshot deleted (dropMovedOn).
+	held := map[string]bool{}
+	for _, t := range run.Status.Targets {
+		if t.Outcome == "" && t.JobName == "" && holdsSnapshot(t.Message) {
+			held[t.Machine] = true
+		}
+	}
 	p, w, why, err := r.policyAndWindow(ctx, run)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -431,6 +439,9 @@ func (r *PatchRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 		_, run.Status.Counts = Summary(run.Status.Targets)
 		run.Status.Phase, run.Status.Message, run.Status.FinishedAt = v1alpha1.RunFailed, why, &at
+		if err := r.dropMovedOn(ctx, run, held); err != nil {
+			return ctrl.Result{}, err
+		}
 		return r.writeStatus(ctx, run, before, nil, false, now)
 	}
 	if run.Status.Phase == "" {
@@ -498,6 +509,9 @@ func (r *PatchRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	default:
 		run.Status.Phase = v1alpha1.RunPending
 	}
+	if err := r.dropMovedOn(ctx, run, held); err != nil {
+		return ctrl.Result{}, err
+	}
 	return r.writeStatus(ctx, run, before, w, busy && len(waiting) > 0, now)
 }
 
@@ -535,7 +549,7 @@ func (r *PatchRunReconciler) writeStatus(ctx context.Context, run *v1alpha1.Mach
 // startBatch starts the targets NextBatch picks and returns those whose Job was made. The
 // machines the policy's other runs patch now count as running, so maxParallel and serialBy
 // hold across every run of the policy, read from the Jobs and not from memory. busy says
-// another run holds a slot or a machine of this one.
+// another run holds a slot or a machine of this one, or a target waits for its snapshot.
 func (r *PatchRunReconciler) startBatch(ctx context.Context, run *v1alpha1.MachineRun, p *v1alpha1.PatchPolicy, waiting, running []string, at metav1.Time) (started []string, busy bool, err error) {
 	others, err := r.policyPatching(ctx, run, p)
 	if err != nil {
@@ -574,6 +588,13 @@ func (r *PatchRunReconciler) startBatch(ctx context.Context, run *v1alpha1.Machi
 		switch {
 		case t.JobName != "" && t.Outcome == "":
 			started = append(started, t.Machine)
+			if run.Status.StartedAt == nil {
+				run.Status.StartedAt = &at
+			}
+		case t.Outcome == "" && strings.HasPrefix(t.Message, MessageSnapshotPending):
+			// The snapshot is the run's first work on the machine: the run has begun, so a
+			// window that closes before the patch ends the target WindowClosed.
+			busy = true
 			if run.Status.StartedAt == nil {
 				run.Status.StartedAt = &at
 			}
@@ -631,7 +652,8 @@ func (r *PatchRunReconciler) release(ctx context.Context, holder *batchv1.Job) e
 
 // startPatch makes the patch Job of one target, or refuses the target. A policy whose
 // hardening baseline is in the mode enforce gets the harden task in the same Job, after
-// the patch, inside the same window.
+// the patch, inside the same window. A policy with preSnapshot has the machine's snapshot
+// taken first (preSnapshot).
 func (r *PatchRunReconciler) startPatch(ctx context.Context, run *v1alpha1.MachineRun, p *v1alpha1.PatchPolicy, t *v1alpha1.RunTarget, at metav1.Time) error {
 	refuse := func(msg string) { t.Outcome, t.Message, t.FinishedAt = string(runresult.Refused), msg, &at }
 	m, u, err := r.machine(ctx, t.Machine)
@@ -677,23 +699,67 @@ func (r *PatchRunReconciler) startPatch(ctx context.Context, run *v1alpha1.Machi
 		refuse(why)
 		return nil
 	}
-	job := r.Settings.SSHJob(run, m, tasks)
-	patchFirst(job)
-	job.Name = PatchJobName(t.Machine)
-	job.Labels[LabelPatchPolicy] = string(p.UID)
-	_, holder, err := r.startSSHJob(ctx, m, t, job, at)
-	switch {
-	case err != nil:
+	// The holders first, then the snapshot: a snapshot taken while another run patches the
+	// machine is not the machine before this run's patch, and a run whose snapshot of the
+	// machine is pending holds it until its own Job is made.
+	holder, err := r.patchHolder(ctx, run, t.Machine)
+	if err != nil {
 		return err
-	case holder != nil:
-		// Another run patches the machine: the target waits, saying for whom.
+	}
+	if holder == nil {
+		other, err := r.snapshotHolder(ctx, run, m, t.Machine)
+		if err != nil {
+			return err
+		}
+		if other != "" {
+			// Of two runs whose snapshots of the machine are both pending, the one that sees
+			// the other's first gives its own up, so one of them goes on.
+			if err := r.dropSnapshot(ctx, run, m, t.Machine); err != nil {
+				return err
+			}
+			t.Message = MessageMachineBusy + ": the run " + other + " takes a pre-patch snapshot of the machine"
+			return nil
+		}
+		if ok, err := r.preSnapshot(ctx, run, p, m, t, refuse); err != nil || !ok {
+			return err
+		}
+		job := r.Settings.SSHJob(run, m, tasks)
+		patchFirst(job)
+		job.Name = PatchJobName(t.Machine)
+		job.Labels[LabelPatchPolicy] = string(p.UID)
+		if _, holder, err = r.startSSHJob(ctx, m, t, job, at); err != nil {
+			return err
+		}
+	}
+	if holder != nil {
+		// Another run patches the machine: the target waits, saying for whom, and a snapshot
+		// of its own the cloud did not take after that Job ended is taken again.
 		t.Message = MessageMachineBusy + ": patched by the run " + holder.Annotations[AnnotationRun]
+		if err := r.discardStale(ctx, run, m, t.Machine, holder); err != nil {
+			return err
+		}
 		return r.release(ctx, holder)
 	}
 	if strings.HasPrefix(t.Message, MessageMachineBusy) {
 		t.Message = ""
 	}
 	return nil
+}
+
+// patchHolder is the patch Job of the machine another run made, or nil when there is
+// none or the Job is this run's.
+func (r *PatchRunReconciler) patchHolder(ctx context.Context, run *v1alpha1.MachineRun, machine string) (*batchv1.Job, error) {
+	job := &batchv1.Job{}
+	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: r.Settings.JobNamespace, Name: PatchJobName(machine)}, job)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case job.Annotations[AnnotationRun] == run.Namespace+"/"+run.Name:
+		return nil, nil
+	}
+	return job, nil
 }
 
 // patchFinished starts, for each machine the run patched, one scan run of every ScanPolicy
