@@ -156,6 +156,11 @@ run "hetzner_render_is_valid" {
     error_message = "SOV-147: the kit reads a key first boot no longer writes, or a file reads the writer region without the fallback: ${jsonencode(output.kit_reads)}."
   }
 
+  assert {
+    condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring=") && !strcontains(output.flux_bootstrap_yaml, "/spec/patches")
+    error_message = "SOV-765: with no ring switched off, sovereign-root must carry no patch of the kit."
+  }
+
   # SOV-311 — a Sovereign holds no key to the parent's PowerDNS and no address
   # of it: its user data names neither, in any form.
   assert {
@@ -735,5 +740,43 @@ run "etcd_snapshots_http_endpoint" {
   assert {
     condition     = output.etcd_s3.root_only && output.etcd_s3.config["etcd-s3-endpoint"] == "127.0.0.1:9000" && output.etcd_s3.config["etcd-s3-insecure"] == true && output.etcd_s3.config["etcd-s3-folder"] == "etcd/primary" && length(output.etcd_s3.config) == 10
     error_message = "FND-182: an http endpoint must render as etcd-s3-endpoint 127.0.0.1:9000 with etcd-s3-insecure true; got ${jsonencode(output.etcd_s3.config)}."
+  }
+}
+
+# SOV-765: the rings switched off (C5 key RINGS_DISABLED_JSON) become one
+# delete patch per ring in the kit's Kustomization, in sorted order, added by
+# sovereign-root at first boot.
+run "rings_switched_off_patch_the_kit" {
+  command = plan
+
+  variables {
+    provider_name       = "huawei"
+    rings_disabled_json = "[\"commerce\",\"ai\"]"
+  }
+
+  assert {
+    condition     = strcontains(output.flux_bootstrap_yaml, "        name: sovereign-variables\n  patches:\n    - target: {group: kustomize.toolkit.fluxcd.io, name: bootstrap-kit}\n      patch: |\n        - op: add\n          path: /spec/patches\n          value:\n            - target:\n                kind: HelmRelease\n                labelSelector: catalyst.openova.io/ring=ai\n              patch: |\n                $patch: delete\n                apiVersion: helm.toolkit.fluxcd.io/v2\n                kind: HelmRelease\n                metadata:\n                  name: any\n            - target:\n                kind: HelmRelease\n                labelSelector: catalyst.openova.io/ring=commerce\n              patch: |\n                $patch: delete\n                apiVersion: helm.toolkit.fluxcd.io/v2\n                kind: HelmRelease\n                metadata:\n                  name: any\n---\n")
+    error_message = "SOV-765: sovereign-root must add to the kit's Kustomization one delete patch per ring switched off (ai, then commerce), in the form of spike SVC-210."
+  }
+
+  assert {
+    condition     = length(regexall("catalyst.openova.io/ring=", output.flux_bootstrap_yaml)) == 2 && length(regexall("(?m)^  patches:$", output.flux_bootstrap_yaml)) == 1
+    error_message = "SOV-765: two rings switched off must render two patches in the one patches list of sovereign-root."
+  }
+}
+
+# SOV-765: the C5 default RINGS_DISABLED_JSON = "[]" (what ToMap always writes)
+# switches no ring off: sovereign-root adds no patch to the kit.
+run "rings_none_off_patch_nothing" {
+  command = plan
+
+  variables {
+    provider_name       = "huawei"
+    rings_disabled_json = "[]"
+  }
+
+  assert {
+    condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring=") && !strcontains(output.flux_bootstrap_yaml, "path: /spec/patches") && length(regexall("(?m)^  patches:$", output.flux_bootstrap_yaml)) == 0
+    error_message = "SOV-765: RINGS_DISABLED_JSON = [] must render no ring patch and no patches list on sovereign-root."
   }
 }

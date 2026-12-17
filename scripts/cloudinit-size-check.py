@@ -154,7 +154,7 @@ def variables_doc(fqdn, parent_fqdn, api_url):
         "DNS_MODE": "delegated",  # the only mode the packs accept (SOV-311)
         "MAIL_MODE": "local",
         "K3S_VERSION": "v1.35.10+k3s1",
-        "CLOUD_CREDENTIAL_MODE": "supplied",
+        "CLOUD_CREDENTIAL_MODE": "supplied", "RINGS_DISABLED_JSON": json.dumps(sorted(["observability", "security-scanning", "access", "ai", "commerce", "operations"]), separators=(",", ":")),  # every switchable ring off: the longest list rings.Encode writes
         "SOVEREIGN_TIME_ZONE": "America/Argentina/ComodRivadavia",  # the longest name of the IANA time zone database
     }
 

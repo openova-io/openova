@@ -136,6 +136,10 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	window := newWindowRoute(d.log, os.Getenv)
 	rg.Post("/api/v1/sovereign/infrastructure/base/window", window.Open)
 	rg.Delete("/api/v1/sovereign/infrastructure/base/window", window.Close)
+	// The kit's rings switched off: the key RINGS_DISABLED_JSON and the kit's
+	// delete patches, by one commit to every region (SOV-765). See
+	// internal/lifecycle/rings.go.
+	rg.Put("/api/v1/sovereign/rings", newRingsRoute(d.log, os.Getenv).Put)
 	// The image catalogue of the virtual machines (INF-250), changed by one
 	// commit to every region's file. See internal/machines/routes.
 	machineroutes.Register(rg, d.log, h.K8sCache, os.Getenv, intentGitConfig)

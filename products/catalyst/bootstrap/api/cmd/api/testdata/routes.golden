@@ -301,6 +301,7 @@ PUT /api/v1/sovereign/kubernetes/version lifecycle.(*KubernetesVersionRoute).Put
 PUT /api/v1/sovereign/machine-images/{name} routes.(*Images).Put-fm 2
 PUT /api/v1/sovereign/machine-ops/{plural}/{namespace}/{name} routes.(*Intent).Put-fm 2
 PUT /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Request-fm 2
+PUT /api/v1/sovereign/rings lifecycle.(*RingsRoute).Put-fm 2
 PUT /api/v1/sovereign/simulation-credential modelsim.(*Route).Put-fm 2
 PUT /api/v1/sovereigns/{id}/access/targets/{namespace}/{name} accessintent.(*Routes).putTarget-fm 2
 PUT /api/v1/sovereigns/{id}/applications/{name} handler.(*Handler).HandleApplicationUpdate-fm 2

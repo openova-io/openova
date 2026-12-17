@@ -68,6 +68,7 @@ func example() map[string]string {
 		"KURED_START_TIME":                   "01:00",
 		"KURED_END_TIME":                     "05:00",
 		"KURED_TIME_ZONE":                    "",
+		"RINGS_DISABLED_JSON":                `["ai","commerce"]`,
 	}
 }
 
@@ -133,8 +134,8 @@ func TestRoundTrip(t *testing.T) {
 	if got["ORIGIN_PROXY_ENDPOINTS_JSON"] != "{}" || got["MAIL_RELAY_PORT"] != "587" {
 		t.Errorf("defaults not rendered: %q %q", got["ORIGIN_PROXY_ENDPOINTS_JSON"], got["MAIL_RELAY_PORT"])
 	}
-	if len(got) != 46 {
-		t.Errorf("ToMap renders %d keys, want the 46 contract keys", len(got))
+	if len(got) != 47 {
+		t.Errorf("ToMap renders %d keys, want the 47 contract keys", len(got))
 	}
 }
 
@@ -510,6 +511,41 @@ func TestMaintenanceWindowKeys(t *testing.T) {
 		if child[k] != w {
 			t.Errorf("Served: %s = %q, want the default %q", k, child[k], w)
 		}
+	}
+}
+
+// RINGS_DISABLED_JSON lists the rings switched off. Left out it is none, the
+// list is written sorted, a ring the kit does not switch off is refused, and a
+// child never takes its parent's list.
+func TestRingsDisabledKey(t *testing.T) {
+	short := example()
+	delete(short, "RINGS_DISABLED_JSON")
+	v := mustFromMap(t, short)
+	if v.RingsDisabled != nil || v.ToMap()["RINGS_DISABLED_JSON"] != "[]" {
+		t.Errorf("left out: RingsDisabled = %v, renders %q; want none and []", v.RingsDisabled, v.ToMap()["RINGS_DISABLED_JSON"])
+	}
+	v = mustFromMap(t, with(example(), "RINGS_DISABLED_JSON", `["operations","access"]`))
+	if !reflect.DeepEqual(v.RingsDisabled, []string{"operations", "access"}) || v.ToMap()["RINGS_DISABLED_JSON"] != `["access","operations"]` {
+		t.Errorf("RingsDisabled = %v, renders %q", v.RingsDisabled, v.ToMap()["RINGS_DISABLED_JSON"])
+	}
+	for name, raw := range map[string]string{
+		"a required ring":  `["foundation"]`,
+		"an unknown ring":  `["web"]`,
+		"not a JSON list":  `ai`,
+		"a ring named two": `["ai","ai"]`,
+	} {
+		if _, err := FromMap(with(example(), "RINGS_DISABLED_JSON", raw)); err == nil {
+			t.Errorf("%s: FromMap accepted %s", name, raw)
+		}
+	}
+	parent := mustFromMap(t, example())
+	if child := Served("parent.example.net", parent); child.RingsDisabled != nil {
+		t.Errorf("Served copied the parent's rings: %v", child.RingsDisabled)
+	}
+	flipped := parent.Flipped()
+	flipped.RingsDisabled[0] = "operations"
+	if parent.RingsDisabled[0] != "ai" {
+		t.Errorf("Flipped shares the list of rings with its source")
 	}
 }
 

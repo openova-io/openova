@@ -40,6 +40,15 @@ variable "object_storage_endpoint" {
   default     = "https://s3.example.test"
 }
 
+# SOV-765: the rings the fixtures switch off (C5 key RINGS_DISABLED_JSON). A
+# run sets a JSON list to cover the kit's delete patches; empty leaves the key
+# out of the variables, so the default render and its golden hashes hold.
+variable "rings_disabled_json" {
+  description = "RINGS_DISABLED_JSON both fixtures pass to the template; empty leaves the key out."
+  type        = string
+  default     = ""
+}
+
 # Golden files (#7893). The run "golden" also compares the SHA-256 of every
 # file cloud-init writes from each fixture (path => hash) with these maps,
 # written by scripts/update-cloudinit-golden.sh into the same file. The
@@ -141,7 +150,7 @@ locals {
     gitops_branch                     = "main"
     marketplace_enabled               = "true"
     qa_fixtures_enabled               = "true"
-    variables                         = local.fixture_variables
+    variables                         = merge(local.fixture_variables, { for k, v in { RINGS_DISABLED_JSON = var.rings_disabled_json } : k => v if v != "" })
     console_isolation_enabled         = "true"
     wildcard_cert_issuer              = "wildcard-issuer"
     bcp_topology                      = "single-region"

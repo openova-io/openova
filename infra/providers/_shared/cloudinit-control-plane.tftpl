@@ -537,6 +537,27 @@ CILIUMVALUES
           substituteFrom:
             - kind: ConfigMap
               name: sovereign-variables
+%{ if length(jsondecode(coalesce(lookup(variables, "RINGS_DISABLED_JSON", ""), "[]"))) > 0 ~}
+        # SOV-765: one delete patch on the kit per ring in RINGS_DISABLED_JSON
+        # (the group kustomize.toolkit.fluxcd.io has one kind, Kustomization).
+        patches:
+          - target: {group: kustomize.toolkit.fluxcd.io, name: bootstrap-kit}
+            patch: |
+              - op: add
+                path: /spec/patches
+                value:
+%{ for r in sort(jsondecode(lookup(variables, "RINGS_DISABLED_JSON", "[]"))) ~}
+                  - target:
+                      kind: HelmRelease
+                      labelSelector: catalyst.openova.io/ring=${r}
+                    patch: |
+                      $patch: delete
+                      apiVersion: helm.toolkit.fluxcd.io/v2
+                      kind: HelmRelease
+                      metadata:
+                        name: any
+%{ endfor ~}
+%{ endif ~}
       ---
       # SOV-130: ConfigMap sovereign-variables holds every value that the
       # root Kustomization and its children substitute (postBuild.substituteFrom).

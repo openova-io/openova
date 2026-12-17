@@ -19,6 +19,10 @@
 // FromMap refuses a zone name that the IANA database (embedded with
 // time/tzdata) does not hold.
 //
+// The optional key RINGS_DISABLED_JSON (default []) lists the kit's rings that
+// are switched off, as a JSON list; FromMap refuses an unknown ring, a
+// required ring and a ring named twice (package rings).
+//
 // The cross-field rules of the contract:
 //
 //  1. SOVEREIGN_CONSUME local requires REGISTRY_HOST == LOCAL_REGISTRY_HOST
@@ -54,6 +58,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,6 +66,7 @@ import (
 	"time"
 	_ "time/tzdata" // a reader's image may hold no zoneinfo files: FromMap checks the zone names against this copy
 
+	"github.com/openova-io/openova/core/controllers/pkg/upstream/rings"
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -139,6 +145,9 @@ type Variables struct {
 	CloudCredentialMode, CloudCredentialRotationSchedule, CloudCredentialRotationNonce         string
 	GitopsRepoURL                                                                              string
 	TimeZone, KuredStartTime, KuredEndTime, KuredTimeZone                                      string
+	// RingsDisabled are the kit's rings switched off (RINGS_DISABLED_JSON,
+	// package rings); nil is none.
+	RingsDisabled []string
 }
 
 // field binds one contract key to its field of Variables.
@@ -148,6 +157,7 @@ type field struct {
 	flag func(v *Variables) *bool
 	num  func(v *Variables) *int
 	obj  func(v *Variables) *map[string]string
+	list func(v *Variables) *[]string
 }
 
 // fields lists every contract key once, in the order of the contract.
@@ -198,6 +208,7 @@ var fields = []field{
 	{key: "KURED_START_TIME", str: func(v *Variables) *string { return &v.KuredStartTime }},
 	{key: "KURED_END_TIME", str: func(v *Variables) *string { return &v.KuredEndTime }},
 	{key: "KURED_TIME_ZONE", str: func(v *Variables) *string { return &v.KuredTimeZone }},
+	{key: rings.Key, list: func(v *Variables) *[]string { return &v.RingsDisabled }},
 }
 
 // contract is the embedded schema, compiled once.
@@ -416,6 +427,12 @@ func decode(m map[string]string) (Variables, error) {
 				}
 			}
 			*f.obj(&v) = out
+		case f.list != nil:
+			list, err := rings.Parse(raw)
+			if err != nil {
+				return Variables{}, err
+			}
+			*f.list(&v) = list
 		}
 	}
 	return v, nil
@@ -439,6 +456,8 @@ func (v Variables) ToMap() map[string]string {
 			}
 			b, _ := json.Marshal(m) // a map of strings always marshals; the keys come out sorted
 			out[f.key] = string(b)
+		case f.list != nil:
+			out[f.key] = rings.Encode(*f.list(&v))
 		}
 	}
 	return out
@@ -569,6 +588,7 @@ func (v Variables) Flipped() Variables {
 	out := v
 	out.OriginProxyEndpoints = copyMap(v.OriginProxyEndpoints)
 	out.ProxyProjects = copyMap(v.ProxyProjects)
+	out.RingsDisabled = slices.Clone(v.RingsDisabled)
 	out.Consume = "local"
 	out.RegistryHost = v.LocalRegistryHost
 	out.RegistryScheme = "https"

@@ -152,6 +152,7 @@ func goldenRequest(label, deploymentID string) provisioner.Request {
 		HandoverJWTPublicKey:   `{"kty":"RSA","n":"dGVzdA","e":"AQAB"}`,
 		ObjectStorageAccessKey: "test-object-storage-access-key", ObjectStorageSecretKey: "test-object-storage-secret-key",
 		ObjectStorageBucket: "golden-" + label + "-bucket",
+		RingsDisabled:       []string{"commerce", "ai"},
 	}
 }
 

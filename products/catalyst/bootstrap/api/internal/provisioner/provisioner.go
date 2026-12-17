@@ -64,6 +64,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/core/controllers/pkg/upstream/rings"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
@@ -429,6 +430,13 @@ type Request struct {
 	// a value that is not one line of text, and childVariables writes each
 	// pair into the variables document, so the pair reaches variables.env.
 	KitKeys map[string]string `json:"kitKeys,omitempty"`
+
+	// RingsDisabled names the kit's rings switched off at provisioning
+	// (SOV-765), such as ["ai","commerce"]. Validate refuses a name that is
+	// not a switchable ring and a name given twice; childVariables writes the
+	// list as RINGS_DISABLED_JSON of the variables document, and the first
+	// boot puts one delete patch per ring on the kit's Kustomization.
+	RingsDisabled []string `json:"ringsDisabled,omitempty"`
 
 	// ParentDomains — the canonical multi-domain payload introduced by
 	// issue #826 (sub-1 of epic #825 — Multi-domain Sovereign). The
@@ -973,6 +981,16 @@ func (r *Request) Validate() error {
 		if v := r.KitKeys[key]; !utf8.ValidString(v) || strings.ContainsFunc(v, unicode.IsControl) {
 			return &providers.FieldError{Field: "kitKeys." + key, Message: "the value must be valid UTF-8 without a control character: it is one line of variables.env"}
 		}
+	}
+	if err := rings.Validate(r.RingsDisabled); err != nil {
+		return &providers.FieldError{Field: "ringsDisabled", Message: err.Error()}
+	}
+	// The local pack writes its own patches into the spec of sovereign-root
+	// (infra/providers/local/main.tf kit_patch), so the first-boot ring patch
+	// would be a second patches key there: the local pack cannot switch a ring
+	// off until its module merges both lists.
+	if len(r.RingsDisabled) > 0 && ResolveProvider(r) == "local" {
+		return &providers.FieldError{Field: "ringsDisabled", Message: "the local pack cannot switch a ring off: its sovereign-root Kustomization already carries the pack's own patches"}
 	}
 	if len(r.Regions) > 0 {
 		// Each region must carry a provider + cloudRegion. The sizes are
@@ -3892,6 +3910,7 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 	if tz := strings.TrimSpace(req.SovereignTimeZone); tz != "" {
 		v.TimeZone = tz
 	}
+	v.RingsDisabled = slices.Clone(req.RingsDisabled) // SOV-765: RINGS_DISABLED_JSON
 	req.MailRelay.apply(&v)
 	v.CloudCredentialMode = "supplied"
 	if req.CloudCredentialMode == CredentialModeMinted {
