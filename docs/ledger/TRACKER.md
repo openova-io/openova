@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T07:30:05Z` |
+| Last refreshed | `2026-12-17T07:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T07:36 | [#10769](https://github.com/openova-io/openova/pull/10769) | #7087 | docs(ledger): plan update |
 | 2026-12-17T07:21 | [#10768](https://github.com/openova-io/openova/pull/10768) | #7087 | docs(ledger): plan update |
 | 2026-12-17T07:16 | [#10766](https://github.com/openova-io/openova/pull/10766) | #7087 | docs(ledger): plan update |
 | 2026-12-17T07:16 | [#10765](https://github.com/openova-io/openova/pull/10765) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T23:46 | [#10730](https://github.com/openova-io/openova/pull/10730) | #7087 | docs(ledger): plan update |
 | 2026-12-17T02:34 | [#10729](https://github.com/openova-io/openova/pull/10729) | #10728 | feat(machine-operations): the TestScope definition, test run |
 | 2026-12-16T23:21 | [#10727](https://github.com/openova-io/openova/pull/10727) | #7087 | docs(ledger): plan update |
-| 2026-12-17T07:16 | [#10726](https://github.com/openova-io/openova/pull/10726) | #10725 | feat(access): give the review agents one PNG of a recorded s |
 
 ---
 
