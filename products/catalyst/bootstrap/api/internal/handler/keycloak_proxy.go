@@ -43,6 +43,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -234,25 +235,26 @@ type KeycloakAdminClient interface {
 	ListClients(ctx context.Context) ([]keycloak.OIDCClient, error)
 }
 
-// kcAdminClientFor returns the wired KeycloakAdminClient or nil if
-// the catalyst-api is not yet configured for KC. The handlers return
-// 503 when nil so the UI can render a "Keycloak not configured" toast.
+// kcAdminClientFor returns the wired KeycloakAdminClient, or nil and the
+// reason when the catalyst-api is not yet configured for KC. The handlers
+// return 503 with that reason so the UI can render a "Keycloak not
+// configured" toast that says what failed.
 //
 // Production resolves to *keycloak.Client via the same env-driven
 // pathway auth_handover.go uses — DRY across the two consumers. Tests
 // inject a stub via SetKCAdminClient.
-func (h *Handler) kcAdminClientFor() KeycloakAdminClient {
+func (h *Handler) kcAdminClientFor() (KeycloakAdminClient, error) {
 	if h.kcAdminClient != nil {
-		return h.kcAdminClient
+		return h.kcAdminClient, nil
 	}
-	c := h.keycloakClientFor()
+	c, err := h.keycloakClientFor()
 	if c == nil {
-		return nil
+		return nil, err
 	}
 	if cli, ok := c.(*keycloak.Client); ok {
-		return cli
+		return cli, nil
 	}
-	return nil
+	return nil, fmt.Errorf("the wired Keycloak client (%T) has no admin surface", c)
 }
 
 // SetKCAdminClient is a test-only seam for injecting a stub
@@ -285,12 +287,9 @@ func (h *Handler) HandleKeycloakUsersSearch(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	_ = dep // dep present so the URL shape is consistent with siblings
-	kc := h.kcAdminClientFor()
+	kc, kcErr := h.kcAdminClientFor()
 	if kc == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-			"error":  "keycloak-not-configured",
-			"detail": "catalyst-api has no Keycloak admin client wired (CATALYST_KC_SA_CLIENT_SECRET unset)",
-		})
+		writeKCNotConfigured(w, kcErr)
 		return
 	}
 
@@ -347,9 +346,9 @@ func (h *Handler) HandleKeycloakGroupsList(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	_ = dep
-	kc := h.kcAdminClientFor()
+	kc, kcErr := h.kcAdminClientFor()
 	if kc == nil {
-		writeKCNotConfigured(w)
+		writeKCNotConfigured(w, kcErr)
 		return
 	}
 	groups, err := kc.ListGroups(r.Context())
@@ -383,9 +382,9 @@ func (h *Handler) HandleKeycloakGroupsCreate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	_ = dep
-	kc := h.kcAdminClientFor()
+	kc, kcErr := h.kcAdminClientFor()
 	if kc == nil {
-		writeKCNotConfigured(w)
+		writeKCNotConfigured(w, kcErr)
 		return
 	}
 	var body kcGroupCreateRequest
@@ -521,9 +520,9 @@ func (h *Handler) HandleKeycloakGroupsUpdate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	_ = dep
-	kc := h.kcAdminClientFor()
+	kc, kcErr := h.kcAdminClientFor()
 	if kc == nil {
-		writeKCNotConfigured(w)
+		writeKCNotConfigured(w, kcErr)
 		return
 	}
 	// GET first so we preserve existing fields (Name, Path) the
@@ -588,9 +587,9 @@ func (h *Handler) HandleKeycloakGroupsDelete(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	_ = dep
-	kc := h.kcAdminClientFor()
+	kc, kcErr := h.kcAdminClientFor()
 	if kc == nil {
-		writeKCNotConfigured(w)
+		writeKCNotConfigured(w, kcErr)
 		return
 	}
 	if err := kc.DeleteGroup(r.Context(), groupID); err != nil {
@@ -629,9 +628,9 @@ func (h *Handler) HandleKeycloakRolesList(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_ = dep
-	kc := h.kcAdminClientFor()
+	kc, kcErr := h.kcAdminClientFor()
 	if kc == nil {
-		writeKCNotConfigured(w)
+		writeKCNotConfigured(w, kcErr)
 		return
 	}
 	roles, err := kc.ListRealmRoles(r.Context())
@@ -673,9 +672,9 @@ func (h *Handler) HandleKeycloakRoleMembers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	_ = dep
-	kc := h.kcAdminClientFor()
+	kc, kcErr := h.kcAdminClientFor()
 	if kc == nil {
-		writeKCNotConfigured(w)
+		writeKCNotConfigured(w, kcErr)
 		return
 	}
 	users, err := kc.ListRealmRoleMembers(r.Context(), roleName)
@@ -721,9 +720,9 @@ func (h *Handler) HandleKeycloakClientRolesList(w http.ResponseWriter, r *http.R
 		return
 	}
 	_ = dep
-	kc := h.kcAdminClientFor()
+	kc, kcErr := h.kcAdminClientFor()
 	if kc == nil {
-		writeKCNotConfigured(w)
+		writeKCNotConfigured(w, kcErr)
 		return
 	}
 
@@ -921,12 +920,22 @@ func kcParseLimit(raw string) int {
 // writeKCNotConfigured emits the canonical 503 the U2/U3/U4 endpoints
 // share when h.kc is unwired (Sovereign not yet through the OIDC bring-
 // up). Distinct error code so the UI can render an actionable empty
-// state instead of a generic toast.
-func writeKCNotConfigured(w http.ResponseWriter) {
+// state instead of a generic toast; the detail says what failed.
+func writeKCNotConfigured(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 		"error":  "keycloak-not-configured",
-		"detail": "catalyst-api has no Keycloak admin client wired (CATALYST_KC_SA_CLIENT_SECRET unset)",
+		"detail": "catalyst-api has no Keycloak admin client wired: " + kcUnconfiguredDetail(err),
 	})
+}
+
+// kcUnconfiguredDetail is the detail of a 503 for a Keycloak client that was
+// not built: the read error of its client secret (not mounted, empty, or the
+// error of the read), so the answer says which.
+func kcUnconfiguredDetail(err error) string {
+	if err == nil {
+		return "no Keycloak client is wired"
+	}
+	return err.Error()
 }
 
 // ── *keycloak.Client surface extensions ──────────────────────────────
@@ -998,9 +1007,9 @@ func (h *Handler) kcAdminProxyPreflight(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return "", nil, false
 	}
-	kc := h.kcAdminClientFor()
+	kc, kcErr := h.kcAdminClientFor()
 	if kc == nil {
-		writeKCNotConfigured(w)
+		writeKCNotConfigured(w, kcErr)
 		return "", nil, false
 	}
 	return realm, kc, true

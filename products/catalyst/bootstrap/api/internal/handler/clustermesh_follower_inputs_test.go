@@ -50,11 +50,12 @@ func secretValue(t *testing.T, cs kubernetes.Interface, namespace, name, key str
 }
 
 // TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair is the
-// #7902 case for defects 3, 4 and 5 together. The follower's mesh address
+// #7902 case for defects 4 and 5 together. The follower's mesh address
 // never appears, so the mesh is not established and the database-pair switch
-// never runs: the window in which the Keycloak admin copy used to be
-// unreachable (it sat in the last stage of the switch), and in which nothing
-// at all copied the Git auth Secret or the Harbor admin Secret.
+// never runs: the window in which nothing at all copied the Git auth Secret or
+// the Harbor admin Secret. Defect 3, the Keycloak admin value, is no copy any
+// more: bp-keycloak pushes it to every region (SEC-224), and the sync leaves
+// the follower's value alone.
 func TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair(t *testing.T) {
 	fx := newTestFixture(t, []bool{true, false})
 	primaryCS := fx.clients[fx.primaryKubeconfigPath]
@@ -113,8 +114,11 @@ func TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair(t *testi
 	}
 	assertGateNotFlippedInline(t, fx.dynClients[fx.secondaryKubeconfigPath])
 
-	if got, _ := secretValue(t, followerCS, keycloakAdminSecretNamespace, keycloakAdminSecretName, "admin-password"); got != "primary-keycloak-admin" {
-		t.Errorf("follower keycloak admin password = %q, want the primary's: the follower's config-cli answers HTTP 401 against the shared database until its retries are used up (defect 3)", got)
+	// SEC-224: bp-keycloak generates the admin credential once and pushes it to
+	// every region; a copy by this sync would be a second writer of the follower's
+	// value, so the follower keeps what its own store gave it.
+	if got, _ := secretValue(t, followerCS, keycloakAdminSecretNamespace, keycloakAdminSecretName, "admin-password"); got != "follower-own-keycloak-admin" {
+		t.Errorf("follower keycloak admin password = %q, want the follower's own: the cross-region sync must not write the value bp-keycloak pushes (SEC-224)", got)
 	}
 	// CTL-801: each region's Git server has its own database, so the follower's
 	// source logs in with the admin credential, never the primary's token.

@@ -43,6 +43,8 @@ import (
 	// init() time. The wipe handler resolves the adapter of a
 	// deployment with providers.Get().
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/all"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -256,10 +258,11 @@ func main() {
 		)
 	}
 
-	// PIN-auth openova-realm Keycloak client (issue #688, replaces #614 magic-link).
-	// Wired only when CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is set.
-	// Catalyst-Zero always sets this; Sovereign clusters leave it unset.
-	if secret := os.Getenv("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET"); secret != "" {
+	// PIN-auth openova-realm Keycloak client (issue #688, replaces #614 magic-link), wired
+	// when a client secret is found: the env on Catalyst-Zero, the mounted file on a Sovereign.
+	if secret, err := handler.OpenovaKCClientSecret(); err != nil {
+		log.Warn("pin-auth: no openova KC client; the PIN endpoints answer 503", "error", err)
+	} else {
 		addr := env("CATALYST_OPENOVA_KC_ADDR", env("CATALYST_KC_ADDR", "http://keycloak-zero.keycloak-zero.svc.cluster.local"))
 		realm := env("CATALYST_OPENOVA_KC_REALM", "openova")
 		clientID := env("CATALYST_OPENOVA_KC_SA_CLIENT_ID", "catalyst-zero-server")
@@ -295,16 +298,15 @@ func main() {
 	if envBool("KC_BOOTSTRAP_TIER_ROLES", envBool("KEYCLOAK_BOOTSTRAP_TIER_ROLES", false)) {
 		// Reuse the same SA credentials wired above for /auth/handover
 		// (CATALYST_KC_ADDR + CATALYST_KC_REALM + CATALYST_KC_SA_CLIENT_ID
-		// + CATALYST_KC_SA_CLIENT_SECRET). If any are missing the
-		// goroutine logs and exits — the operator opted into the
-		// bootstrap but didn't wire credentials, that's a config bug
-		// not an infra outage and shouldn't crashloop catalyst-api.
+		// + the client secret file of SEC-224). If any is missing it logs
+		// and skips: opting into the bootstrap without credentials is a
+		// config bug, not an infra outage, and must not crashloop catalyst-api.
 		kcAddr := os.Getenv("CATALYST_KC_ADDR")
 		kcRealm := env("CATALYST_KC_REALM", "sovereign")
 		kcSAClient := os.Getenv("CATALYST_KC_SA_CLIENT_ID")
-		kcSASecret := os.Getenv("CATALYST_KC_SA_CLIENT_SECRET")
-		if kcAddr == "" || kcSAClient == "" || kcSASecret == "" {
-			log.Warn("kc-bootstrap: KEYCLOAK_BOOTSTRAP_TIER_ROLES=true but CATALYST_KC_ADDR/SA_CLIENT_ID/SA_CLIENT_SECRET incomplete; skipping tier-role bootstrap")
+		kcSASecret, kcSAErr := secretfile.ServerClientSecret()
+		if kcAddr == "" || kcSAClient == "" || kcSAErr != nil {
+			log.Warn("kc-bootstrap: KEYCLOAK_BOOTSTRAP_TIER_ROLES=true but CATALYST_KC_ADDR/SA_CLIENT_ID or the catalyst-api-server client secret file incomplete; skipping tier-role bootstrap", "kcAddrSet", kcAddr != "", "saClientIDSet", kcSAClient != "", "error", kcSAErr)
 		} else {
 			bootstrapKC := keycloak.New(kcAddr, kcRealm, kcSAClient, kcSASecret)
 			// Tied to a fresh background context — the goroutine's
@@ -575,9 +577,9 @@ func main() {
 	// succeeds silently. See internal/oidcprovider/provider.go.
 	//
 	// Wired only when CATALYST_OIDC_PROVIDER_ENABLED=true AND the
-	// handoverSigner is loaded AND the catalyst-pin client_secret env
-	// is set; otherwise routes are absent and KC's broker call would
-	// 404 (the realm-config IDP entry is gated by the same env, so
+	// handoverSigner is loaded AND the catalyst-pin client secret file is
+	// mounted (internal/secretfile); otherwise routes are absent and KC's
+	// broker call would 404 (the realm IDP entry has the same gate, so
 	// install-order isn't a problem).
 	var oidcProv *oidcprovider.Provider
 	if os.Getenv("CATALYST_OIDC_PROVIDER_ENABLED") == "true" {
@@ -594,7 +596,7 @@ func main() {
 				issuerURL = "https://api." + fqdn
 			}
 		}
-		clientSecret := os.Getenv("CATALYST_PIN_BROKER_CLIENT_SECRET")
+		clientSecret := secretfile.ReadOrWarn(secretfile.ClientSecretKey, log.Warn)
 		if signer := h.GetHandoverSigner(); signer != nil && issuerURL != "" && clientSecret != "" {
 			oidcProv = &oidcprovider.Provider{
 				IssuerURL:                issuerURL,
@@ -1054,6 +1056,10 @@ func startProcess(log *slog.Logger) {
 	configureProcess(log)
 	if err := provisioner.WireOwnVariablesFrom(jobauth.InCluster); err != nil {
 		log.Error("catalyst-api refuses to start: the reader of this parent's own variables document is not wired", "error", err)
+		os.Exit(2)
+	}
+	if err := signinmail.CheckRelay(context.Background()); err != nil {
+		log.Error("catalyst-api refuses to start: the mail relay's Secret is not the mounted one", "error", err)
 		os.Exit(2)
 	}
 }

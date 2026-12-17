@@ -121,18 +121,22 @@ metadata:
     # populates GITHUB_TOKEN only after the PAT mint (a later Flux reconcile), so the
     # Pod must restart then to pick up CATALYST_GITOPS_TOKEN, else Org-creation
     # (POST /sme/tenants) fails "gitops token unconfigured" (caught live hw104 2026-06-08).
-    # catalyst-pin-broker-credentials added (#5277): SAME race, cold-SSO edition.
-    # CATALYST_PIN_BROKER_CLIENT_SECRET reads that reflector-mirrored Secret via an
-    # optional valueFrom; when catalyst-api starts (or is rolled by the cutover
-    # catalyst-api-env-patch step) before the Secret lands, the value resolves ""
-    # and main.go silently skips the whole /oidc/* provider route set for the
-    # Pod's lifetime. Keycloak's cold catalyst-pin broker roundtrip then 404s
-    # ("Unexpected error when authenticating with identity provider"); warm SSO
-    # (an existing realm session, which skips the broker) is unaffected — the exact
-    # hw278 signature across harbor/openbao/guacamole/pdns-admin/hubble. Reloader
-    # rolls the Pod when the Secret is reflected, so the routes wire on the restart.
+    # catalyst-pin-broker added (#5277, SEC-224): SAME race, cold-SSO edition.
+    # main.go reads the broker client secret once, at start, from the optional
+    # file /var/run/secrets/pin-broker/client-secret (the Secret
+    # catalyst-pin-broker, materialised from the store by
+    # templates/catalyst-api-pin-broker.yaml); when catalyst-api starts (or is
+    # rolled by the cutover catalyst-api-env-patch step) before the Secret lands,
+    # the file is absent and main.go skips the whole /oidc/* provider route set
+    # for the Pod's lifetime. Keycloak's cold catalyst-pin broker roundtrip then
+    # 404s ("Unexpected error when authenticating with identity provider"); warm
+    # SSO (an existing realm session, which skips the broker) is unaffected — the
+    # exact hw278 signature across harbor/openbao/guacamole/pdns-admin/hubble.
+    # Reloader rolls the Pod when the Secret lands, so the routes wire on the
+    # restart. The same holds for catalyst-api-server (SEC-224), whose file
+    # the tier-role bootstrap of main.go reads once at start.
     configmap.reloader.stakater.com/reload: "sovereign-fqdn"
-    secret.reloader.stakater.com/reload: "handover-jwt-public,provisioning-github-token,catalyst-pin-broker-credentials,catalyst-gitea-token"
+    secret.reloader.stakater.com/reload: "handover-jwt-public,provisioning-github-token,catalyst-pin-broker,catalyst-gitea-token,catalyst-api-server"
 spec:
   replicas: 1
   # Recreate strategy is required because the deployments PVC is RWO
@@ -804,34 +808,20 @@ spec:
             - name: CATALYST_ORG_DNS
               value: {{ .Values.global.orgDNS | default "central" | quote }}
             # ── /auth/handover Keycloak service-account (issue #606) ──────────
-            # CATALYST_KC_ADDR — Keycloak base URL. Defaults to in-cluster
-            # service FQDN in code; override here for non-standard Sovereign
-            # Keycloak deployments.
-            # optional=true: Catalyst-Zero pods don't run Keycloak locally.
+            # The address, realm and client id are plain coordinates of the
+            # Sovereign's own Keycloak. The client secret is no env var: the
+            # store generates it (bp-keycloak generatedSecrets.catalyst-api-server)
+            # and catalyst-api reads it from the file mounted at
+            # /var/run/secrets/catalyst-api-server (SEC-224). A mothership runs
+            # no Keycloak of its own here and renders none of the three.
+            {{- if ne (.Values.global.sovereignMode | default "sovereign") "mothership" }}
             - name: CATALYST_KC_ADDR
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-kc-sa-credentials
-                  key: addr
-                  optional: true
+              value: {{ .Values.keycloakHostBridge.keycloakAddr | default "http://keycloak.keycloak.svc.cluster.local" | quote }}
             - name: CATALYST_KC_REALM
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-kc-sa-credentials
-                  key: realm
-                  optional: true
+              value: {{ .Values.keycloakHostBridge.realmName | default "sovereign" | quote }}
             - name: CATALYST_KC_SA_CLIENT_ID
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-kc-sa-credentials
-                  key: client-id
-                  optional: true
-            - name: CATALYST_KC_SA_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-kc-sa-credentials
-                  key: client-secret
-                  optional: true
+              value: "catalyst-api-server"
+            {{- end }}
             # ── G113 Option B (#2725) OIDC IDP provider wiring ──────────
             # The catalyst-api OIDC provider package (internal/oidcprovider/
             # provider.go) is wired in main.go behind the
@@ -839,15 +829,14 @@ spec:
             # SOVEREIGN_FQDN set, after HandlePinVerify mints the
             # catalyst_session cookie it ALSO returns a `kcBrokerURL`
             # pointing the browser through KC's identity-broker. The
-            # broker server-side calls /oidc/token on this Pod with the
-            # client_secret below; we match it against the value in the
-            # catalyst-pin-broker-credentials Secret (created by
-            # bp-keycloak templates/pin-broker-secret.yaml and mirrored
-            # into catalyst-system via the reflector annotation). When
-            # the Secret is absent (e.g. mothership / catalyst-zero)
-            # CATALYST_PIN_BROKER_CLIENT_SECRET is empty and the OIDC
-            # provider routes are skipped in main.go (logged as
-            # "env set but signer / issuer / secret missing").
+            # broker server-side calls /oidc/token on this Pod with its
+            # client_secret; we match it against the file
+            # /var/run/secrets/pin-broker/client-secret (the Secret
+            # catalyst-pin-broker, read from the store by
+            # templates/catalyst-api-pin-broker.yaml; SEC-224). When the
+            # file is absent (e.g. mothership / catalyst-zero) the secret
+            # is empty and the OIDC provider routes are skipped in main.go
+            # (logged as "env set but signer / issuer / secret missing").
             - name: CATALYST_OIDC_PROVIDER_ENABLED
               value: "true"
             # CATALYST_OIDC_PROVIDER_ISSUER_URL intentionally omitted:
@@ -860,12 +849,6 @@ spec:
             # short-circuit, matching the prior behaviour.
             - name: CATALYST_PIN_BROKER_CLIENT_ID
               value: "catalyst-pin"
-            - name: CATALYST_PIN_BROKER_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-pin-broker-credentials
-                  key: client-secret
-                  optional: true
             # ── Gitea client (qa-loop iter-12 Fix #53B) ──────────────────
             # CATALYST_GITEA_URL + CATALYST_GITEA_TOKEN feed
             # internal/handler/blueprints.go giteaClientFromEnv() so the
@@ -1552,12 +1535,18 @@ spec:
                   name: catalyst-openova-kc-credentials
                   key: kc-sa-client-id
                   optional: true
+            {{- if eq (.Values.global.sovereignMode | default "sovereign") "mothership" }}
+            # Only a mothership names its own client secret here. A Sovereign
+            # reads the catalyst-api-server client secret as the file
+            # /var/run/secrets/catalyst-api-server/client-secret, the reader
+            # copy the secret store writes (SEC-224).
             - name: CATALYST_OPENOVA_KC_SA_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
                   name: catalyst-openova-kc-credentials
                   key: kc-sa-client-secret
                   optional: true
+            {{- end }}
             # CATALYST_OPENOVA_KC_AUDIENCE — OIDC audience for KC token-exchange.
             # Defaults to "catalyst-zero-ui" in code. optional=true.
             - name: CATALYST_OPENOVA_KC_AUDIENCE
@@ -1901,6 +1890,21 @@ spec:
               mountPath: /var/run/secrets/org-dns
               readOnly: true
             {{- end }}
+            # SEC-224: the catalyst-pin broker's client secret, the file
+            # client-secret, read once at start by main.go (internal/secretfile).
+            - name: pin-broker
+              mountPath: /var/run/secrets/pin-broker
+              readOnly: true
+            # SEC-224: the catalyst-api-server service account's client
+            # secret, the file client-secret (internal/secretfile).
+            - name: catalyst-api-server
+              mountPath: /var/run/secrets/catalyst-api-server
+              readOnly: true
+            # SEC-224: the mail relay credential, the files smtp-user and
+            # smtp-pass, read on every send in relay mode (internal/signinmail).
+            - name: mail-relay
+              mountPath: /var/run/secrets/mail-relay
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
@@ -1969,3 +1973,34 @@ spec:
             secretName: powerdns-org-dns-api-key
             optional: true
         {{- end }}
+        # SEC-224: the Secret templates/catalyst-api-pin-broker.yaml
+        # materialises from the store (optional: the Pod may start first, and
+        # a mothership has none; Reloader rolls the Pod when it lands).
+        - name: pin-broker
+          secret:
+            secretName: catalyst-pin-broker
+            optional: true
+            items:
+              - key: client-secret
+                path: client-secret
+        # SEC-224: the reader copy of keycloak/catalyst-api-server that
+        # templates/catalyst-api-pin-broker.yaml materialises from the store
+        # (optional for the same reasons as pin-broker).
+        - name: catalyst-api-server
+          secret:
+            secretName: catalyst-api-server
+            optional: true
+            items:
+              - key: client-secret
+                path: client-secret
+        # SEC-224: the relay credential of a Sovereign in MAIL_MODE relay
+        # (optional: a Sovereign with a mail server of its own has none).
+        - name: mail-relay
+          secret:
+            secretName: sovereign-mail-relay
+            optional: true
+            items:
+              - key: smtp-user
+                path: smtp-user
+              - key: smtp-pass
+                path: smtp-pass

@@ -70,65 +70,31 @@ spec:
           readinessProbe:
             {{- toYaml .Values.probes.readiness | nindent 12 }}
           env:
+            # SEC-224: the address, realm, client id, master realm and admin
+            # user are plain values; the two secret values are FILES
+            # (volumes catalyst-api-server and keycloak-admin below), which
+            # refresh_kc_credentials() reads at the start of every tick. A
+            # mounted Secret is refreshed by the kubelet, so a changed value
+            # reaches the long-lived reconciler without a Pod roll (#4437).
             - name: KC_ADDR
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.keycloak.credentialsSecretName }}
-                  key: addr
+              value: {{ .Values.keycloak.addr | quote }}
             - name: KC_REALM
               value: {{ .Values.keycloak.realm | quote }}
-            # 0.2.23 (#4437): the Secret NAMES + this Pod's namespace so the
-            # reconcile loop's refresh_kc_credentials() can re-read the LIVE
-            # Secret each tick. A secretKeyRef env (KC_ADDR/KC_SA_* below) is
-            # snapshotted at Pod start and NEVER hot-reloads when the
-            # reflected Secret content changes — the #4325 de-vcluster
-            # keycloak-addr correction left the long-lived reconciler curling
-            # the dead `keycloak-x-keycloak-x-mgmt-vcluster.mgmt.svc` host
-            # forever, so NO `sso/<app>` bundle was seeded and grafana (et al)
-            # wedged at 503. These let the script re-read by NAME each tick.
-            - name: KC_CREDENTIALS_SECRET_NAME
-              value: {{ .Values.keycloak.credentialsSecretName | quote }}
-            - name: KC_MASTER_CREDENTIALS_SECRET_NAME
-              value: {{ .Values.keycloak.masterAdminCredentialsSecretName | quote }}
-            - name: RECONCILER_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
             - name: KC_SA_CLIENT_ID
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.keycloak.credentialsSecretName }}
-                  key: client-id
-            - name: KC_SA_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.keycloak.credentialsSecretName }}
-                  key: client-secret
-            # G117.5-followup #2914 (2026-06-03): master-realm admin
-            # credentials for POST /admin/realms in provision_org_realm.
-            # optional: true on each — chart-side stub Secret may be
-            # empty until reflector back-fills from bp-keycloak 1.4.18+.
-            # The reconciler's mint_kc_master_admin_token() returns
-            # non-zero if any are blank, logs a clear warn, and the tick
-            # skips per-Org realm provisioning gracefully.
+              value: {{ .Values.keycloak.serviceAccountClientId | quote }}
+            - name: KC_SA_CREDENTIAL_FILE
+              value: /var/run/secrets/catalyst-api-server/client-secret
+            # G117.5-followup #2914: master-realm admin credentials for
+            # POST /admin/realms in provision_org_realm. The reconciler's
+            # mint_kc_master_admin_token() returns non-zero while the file is
+            # empty, logs a clear warn, and the tick skips per-Org realm
+            # provisioning.
             - name: KC_MASTER_REALM
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.keycloak.masterAdminCredentialsSecretName }}
-                  key: master-realm
-                  optional: true
+              value: {{ .Values.keycloak.masterRealm | quote }}
             - name: KC_MASTER_ADMIN_USER
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.keycloak.masterAdminCredentialsSecretName }}
-                  key: master-realm-admin-user
-                  optional: true
-            - name: KC_MASTER_ADMIN_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.keycloak.masterAdminCredentialsSecretName }}
-                  key: master-realm-admin-password
-                  optional: true
+              value: {{ .Values.keycloak.masterAdminUser | quote }}
+            - name: KC_MASTER_CREDENTIAL_FILE
+              value: /var/run/secrets/keycloak-admin/password
             - name: OPENBAO_ADDR
               value: {{ .Values.openbao.addr | quote }}
             - name: OPENBAO_KV_MOUNT
@@ -172,7 +138,26 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openbao
               readOnly: true
+            - name: catalyst-api-server
+              mountPath: /var/run/secrets/catalyst-api-server
+              readOnly: true
+            - name: keycloak-admin
+              mountPath: /var/run/secrets/keycloak-admin
+              readOnly: true
       volumes:
+        # SEC-224: the Secrets of templates/generated-secrets.yaml. optional,
+        # so the Pod starts before the ExternalSecrets first sync; the
+        # reconciler skips a tick while a file is empty.
+        - name: catalyst-api-server
+          secret:
+            secretName: catalyst-api-server
+            optional: true
+            defaultMode: 0440
+        - name: keycloak-admin
+          secret:
+            secretName: keycloak-admin
+            optional: true
+            defaultMode: 0440
         - name: reconciler-script
           configMap:
             name: {{ .Release.Name }}-reconciler

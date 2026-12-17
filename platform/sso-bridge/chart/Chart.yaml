@@ -424,3 +424,8 @@ dependencies:
   - name: kube-access-lib
     version: "0.1.0"
     repository: "file://../../kube-access-lib/chart"
+  # SEC-224: the Secrets of the two keycloak values this reconciler reads as
+  # files (platform/secrets-lib, readers of bp-keycloak's seed Job).
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"

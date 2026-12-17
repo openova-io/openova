@@ -3,6 +3,9 @@ package signinmail
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -120,10 +123,31 @@ func variablesDocument(kv ...string) *corev1.ConfigMap {
 	return cm
 }
 
-func relaySecret(user, pass string) *corev1.Secret {
+// relayFiles makes the chart's mount of the relay Secret hold user and pass;
+// a key whose value is "" is absent from the mount.
+func relayFiles(t *testing.T, user, pass string) {
+	t.Helper()
+	d := t.TempDir()
+	for k, v := range map[string]string{"smtp-user": user, "smtp-pass": pass} {
+		if v == "" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(d, k), []byte(v+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prev := RelayDir
+	RelayDir = d
+	t.Cleanup(func() { RelayDir = prev })
+}
+
+// apiRelaySecret is the relay Secret as the Kubernetes API returns it. The
+// credential is read only from the mounted files (SEC-224), so its values
+// never reach the settings.
+func apiRelaySecret() *corev1.Secret {
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: "sovereign-mail-relay"},
-		Data:       map[string][]byte{"smtp-user": []byte(user), "smtp-pass": []byte(pass)},
+		Data:       map[string][]byte{"smtp-user": []byte("api-user"), "smtp-pass": []byte("read-through-the-api")},
 	}
 }
 
@@ -134,11 +158,13 @@ var relayVariables = []string{
 
 // TestResolve_RelayMode (SOV-323): the variables document says MAIL_MODE
 // relay. The code goes to the relay, as MAIL_FROM, with the credential the
-// relay issued for this Sovereign, even when the local Secret and the
-// environment hold another one.
+// relay issued for this Sovereign, read from the mounted files, even when the
+// local Secret, the environment and the relay Secret as the API returns it
+// hold another one.
 func TestResolve_RelayMode(t *testing.T) {
 	withEnv(t, "env.example.test", "env-user", "env-pass")
-	withClient(t, fake.NewSimpleClientset(variablesDocument(relayVariables...), mailSecret(written), relaySecret("t2", "issued-for-t2")), nil)
+	relayFiles(t, "t2", "issued-for-t2")
+	withClient(t, fake.NewSimpleClientset(variablesDocument(relayVariables...), mailSecret(written), apiRelaySecret()), nil)
 	want := Settings{Host: "smtp.relay.example.net", Port: "2525", From: "noreply@t2.example.test", User: "t2", Pass: "issued-for-t2"}
 	if got := Resolve(context.Background()); got != want {
 		t.Fatalf("Resolve = %+v, want %+v", got, want)
@@ -146,27 +172,84 @@ func TestResolve_RelayMode(t *testing.T) {
 }
 
 // TestResolve_RelayWithoutCredential (SOV-323): in relay mode a relay Secret
-// that is absent, unnamed or incomplete gives the relay's address with no
-// credential. The local Secret and the environment are never used instead.
+// that is not mounted, unnamed or incomplete gives the relay's address with no
+// credential. The local Secret, the environment and the relay Secret through
+// the API are never used instead.
 func TestResolve_RelayWithoutCredential(t *testing.T) {
 	withEnv(t, "env.example.test", "env-user", "env-pass")
 	want := Settings{Host: "smtp.relay.example.net", Port: "2525", From: "noreply@t2.example.test"}
 	unnamed := append(append([]string{}, relayVariables[:8]...), "MAIL_RELAY_SECRET", "")
-	for name, objects := range map[string][]runtime.Object{
-		"no relay Secret": {variablesDocument(relayVariables...), mailSecret(written)},
-		"no Secret named": {variablesDocument(unnamed...), mailSecret(written), relaySecret("t2", "issued-for-t2")},
-		"no smtp-pass":    {variablesDocument(relayVariables...), mailSecret(written), relaySecret("t2", "")},
-		"no smtp-user":    {variablesDocument(relayVariables...), mailSecret(written), relaySecret("", "issued-for-t2")},
+	for name, c := range map[string]struct {
+		doc        []string
+		user, pass string
+	}{
+		"no relay Secret mounted": {relayVariables, "", ""},
+		"no Secret named":         {unnamed, "t2", "issued-for-t2"},
+		"no smtp-pass":            {relayVariables, "t2", ""},
+		"no smtp-user":            {relayVariables, "", "issued-for-t2"},
 	} {
-		withClient(t, fake.NewSimpleClientset(objects...), nil)
+		relayFiles(t, c.user, c.pass)
+		withClient(t, fake.NewSimpleClientset(variablesDocument(c.doc...), mailSecret(written), apiRelaySecret()), nil)
 		if got := Resolve(context.Background()); got != want {
 			t.Errorf("%s: Resolve = %+v, want %+v", name, got, want)
 		}
 	}
 	noPort := append(append([]string{}, relayVariables...), "MAIL_RELAY_PORT", "")
-	withClient(t, fake.NewSimpleClientset(variablesDocument(noPort...), relaySecret("t2", "issued-for-t2")), nil)
+	relayFiles(t, "t2", "issued-for-t2")
+	withClient(t, fake.NewSimpleClientset(variablesDocument(noPort...)), nil)
 	if got := Resolve(context.Background()); got.Port != "587" || got.User != "t2" {
 		t.Errorf("no MAIL_RELAY_PORT: Resolve = %+v, want port 587 and the relay credential", got)
+	}
+}
+
+// TestResolve_RelaySecretNotMounted (SEC-224): a document that names a relay
+// Secret other than the one the chart mounts is refused with a message that
+// names both, and carries no credential, even when the mounted files hold one.
+func TestResolve_RelaySecretNotMounted(t *testing.T) {
+	withEnv(t, "env.example.test", "env-user", "env-pass")
+	relayFiles(t, "t2", "issued-for-t2")
+	other := append(append([]string{}, relayVariables[:8]...), "MAIL_RELAY_SECRET", "another-relay")
+	withClient(t, fake.NewSimpleClientset(variablesDocument(other...), mailSecret(written), apiRelaySecret()), nil)
+	got := Resolve(context.Background())
+	if got.Refused == nil {
+		t.Fatalf("Resolve = %+v, want a refusal", got)
+	}
+	for _, want := range []string{"catalyst-system/another-relay", "catalyst-system/" + RelaySecretName, RelayDir} {
+		if !strings.Contains(got.Refused.Error(), want) {
+			t.Errorf("the refusal %q does not say %q", got.Refused, want)
+		}
+	}
+	if got.User != "" || got.Pass != "" {
+		t.Errorf("the refused settings carry the credential %q/%q", got.User, got.Pass)
+	}
+}
+
+// TestCheckRelay (SEC-224): the start check refuses only a relay Secret the
+// chart does not mount; the mounted name, no name, local mode, an unreadable
+// document and no in-cluster identity all start.
+func TestCheckRelay(t *testing.T) {
+	relayFiles(t, "t2", "issued-for-t2")
+	other := append(append([]string{}, relayVariables[:8]...), "MAIL_RELAY_SECRET", "another-relay")
+	withClient(t, fake.NewSimpleClientset(variablesDocument(other...)), nil)
+	if err := CheckRelay(context.Background()); err == nil || !strings.Contains(err.Error(), "catalyst-system/another-relay") {
+		t.Errorf("another relay Secret: CheckRelay = %v, want the refusal", err)
+	}
+	unnamed := append(append([]string{}, relayVariables[:8]...), "MAIL_RELAY_SECRET", "")
+	localOther := append(append([]string{}, other...), "MAIL_MODE", "local")
+	for name, objs := range map[string][]runtime.Object{
+		"the mounted Secret":    {variablesDocument(relayVariables...)},
+		"no Secret named":       {variablesDocument(unnamed...)},
+		"local mode":            {variablesDocument(localOther...)},
+		"no variables document": nil,
+	} {
+		withClient(t, fake.NewSimpleClientset(objs...), nil)
+		if err := CheckRelay(context.Background()); err != nil {
+			t.Errorf("%s: CheckRelay = %v, want nil", name, err)
+		}
+	}
+	withClient(t, nil, errors.New("not in a cluster"))
+	if err := CheckRelay(context.Background()); err != nil {
+		t.Errorf("no in-cluster identity: CheckRelay = %v, want nil", err)
 	}
 }
 
@@ -174,13 +257,14 @@ func TestResolve_RelayWithoutCredential(t *testing.T) {
 // that holds no MAIL_MODE, keeps the local path: the relay Secret is not read.
 func TestResolve_LocalModeIgnoresRelay(t *testing.T) {
 	withEnv(t, "", "", "")
+	relayFiles(t, "t2", "issued-for-t2")
 	local := Settings{Host: "mail.t1.example.test", Port: "587", From: "noreply@t1.example.test", User: "noreply", Pass: "generated-in-cluster"}
 	localKeys := append(append([]string{}, relayVariables...), "MAIL_MODE", "local")
 	for name, doc := range map[string]*corev1.ConfigMap{
 		"MAIL_MODE local": variablesDocument(localKeys...),
 		"no MAIL_MODE":    variablesDocument("RELEASE_CHANNEL", "stable"),
 	} {
-		withClient(t, fake.NewSimpleClientset(doc, mailSecret(written), relaySecret("t2", "issued-for-t2")), nil)
+		withClient(t, fake.NewSimpleClientset(doc, mailSecret(written), apiRelaySecret()), nil)
 		if got := Resolve(context.Background()); got != local {
 			t.Errorf("%s: Resolve = %+v, want %+v", name, got, local)
 		}

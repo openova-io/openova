@@ -13,12 +13,12 @@
 //
 // Auth: the client authenticates as a service account (client_credentials)
 // before each Admin API call.  The service account credentials are set at
-// construction time and injected by main.go from env vars:
+// construction time and injected by main.go from env vars and one file:
 //
 //	CATALYST_KC_ADDR            — http(s)://keycloak.keycloak.svc:8080
 //	CATALYST_KC_REALM           — sovereign (or whatever the realm name is)
 //	CATALYST_KC_SA_CLIENT_ID    — e.g. "catalyst-api-server"
-//	CATALYST_KC_SA_CLIENT_SECRET
+//	the client secret           — the file read by secretfile.ServerClientSecret
 package keycloak
 
 import (

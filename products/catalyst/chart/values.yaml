@@ -278,39 +278,14 @@ giteaWait:
   intervalSeconds: 5
 
 # ─── Keycloak credentials host bridge (#3813, Refs #3642) ──────────────
-# #3642 moved bp-keycloak INTO the mgmt vCluster (vc-mgmt). The keycloak
-# chart emits three credential Secrets the HOST control plane needs —
-# catalyst-kc-sa-credentials (catalyst-api OIDC SA + the two host KC
-# lookup-templates + bp-sso-bridge), catalyst-pin-broker-credentials
-# (catalyst-api /oidc/* broker backing), catalyst-kc-master-admin-
-# credentials (bp-sso-bridge POST /admin/realms) — into its OWN namespace
-# inside vc-mgmt, relying on the emberstack reflector to mirror them to the
-# HOST catalyst-system + sso-bridge. After #3642 BOTH the Secrets AND that
-# reflector run inside vc-mgmt, so the host copies never appear → host
-# catalyst-system is missing all of them → catalyst-api CATALYST_KC_REALM
-# empty → /auth/handover 401 (zero-login dead); organization-controller
-# CrashLoops; sso-bridge-reconciler CreateContainerConfigError (root-caused
-# live hw163, 2026-06-18).
-#
-# templates/catalyst-keycloak-credentials-host-bridge.yaml re-creates the
-# three Secrets directly in the HOST `keycloak` ns (slot-09, host-side)
-# carrying the reflector annotations the keycloak chart already uses, so the
-# running HOST reflector mirrors them to catalyst-system + sso-bridge and
-# every downstream host lookup renders exactly as pre-#3642. The SA + pin-
-# broker client secrets are derived with the SAME deterministic sha256 seeds
-# bp-keycloak 1.4.33 uses (so the value byte-matches what the in-vCluster
-# realm import baked into Keycloak — no cross-cluster read); the master
-# password is read from the host-mirrored bitnami secret via lookup.
-# SEC-060: the salt of the client secrets the host bridge derives. It must equal
-# bp-keycloak's sso.tier1ClientSecretSalt (slot 09), or the derived secrets
-# differ from the ones Keycloak holds; bootstrap-kit slots 09 and 13 both read
-# key KEYCLOAK_CLIENT_SECRET_SALT of Secret flux-system/bootstrap-seed. Empty =
-# no salt (a Sovereign installed before SEC-060). requireSalt: an install of
-# this release by Flux without a salt fails; slot 13 sets it true.
-sso:
-  tier1ClientSecretSalt: ""
-  requireSalt: false
-
+# templates/catalyst-keycloak-credentials-host-bridge.yaml writes ONE Secret,
+# catalyst-openova-kc-credentials in catalyst-system: the Keycloak address,
+# realm, client id and audience catalyst-api's sign-in reads, plus the
+# Sovereign mail server settings. It carries no client secret and no admin
+# password (SEC-224): the catalyst-api-server client secret, the pin broker's
+# client secret and the Keycloak admin password are values bp-keycloak
+# generates in the secret store, and catalyst-api reads its reader copies as
+# files (catalystApi.generatedSecrets). No value here is derived from a salt.
 keycloakHostBridge:
   # Master gate. When false the bridge renders nothing — set false on
   # Catalyst-Zero (contabo, keycloak-zero host-side) or any topology where
@@ -318,44 +293,12 @@ keycloakHostBridge:
   # would otherwise collide with the chart's own output). On a franchised
   # Sovereign (keycloak in vc-mgmt) leave true.
   enabled: true
-  # #3848 — the namespace the bridge writes the organization-controller's
-  # KC service-account Secret (catalyst-organization-controller-keycloak)
-  # into. MUST equal the org-controller Deployment's namespace
-  # (.Release.Namespace = catalyst-system) so its secretKeyRef resolves.
-  # When the bridge is enabled it emits this Secret directly (deterministic
-  # SA bytes, no cluster lookup), superseding the lookup-based
-  # templates/secret-organization-controller-keycloak.yaml which now renders
-  # only when the bridge is DISABLED (contabo / host-side keycloak).
-  orgControllerSecretNamespace: catalyst-system
-  # #3906 — the namespace the bridge writes the catalyst-api PIN-LOGIN Secret
-  # (catalyst-openova-kc-credentials) into. MUST equal the catalyst-api
-  # Deployment's namespace (.Release.Namespace = catalyst-system) so its
-  # PIN-auth secretKeyRef block resolves. When the bridge is enabled it emits
-  # this Secret directly (deterministic SA bytes + SMTP from sovereign-smtp-
-  # credentials, no lookup of the same-apply keycloak/catalyst-kc-sa-
-  # credentials), superseding the lookup-based templates/catalyst-openova-kc-
-  # credentials-secret.yaml which now renders only when the bridge is DISABLED
-  # (contabo / host-side keycloak). Without this fix the PIN login 503s
-  # "CATALYST_OPENOVA_KC_SA_CLIENT_SECRET not set" on every fresh #3642 prov
-  # (root-caused live hw170, 2026-06-19).
+  # #3906 — the namespace of catalyst-openova-kc-credentials. MUST equal the
+  # catalyst-api Deployment's namespace (.Release.Namespace = catalyst-system)
+  # so its PIN sign-in secretKeyRef block resolves.
   openovaKcSecretNamespace: catalyst-system
-  # The HOST namespace the bridge writes the three Secrets into — MUST be
-  # the namespace the keycloak chart's reflector source + the host
-  # catalyst-openova-kc-credentials / catalyst-organization-controller-
-  # keycloak lookups expect (`keycloak`). Created host-side by bootstrap-kit
-  # slot 09 before this chart installs.
-  destNamespace: keycloak
-  # ── Keycloak release coordinates (deterministic-secret seed inputs) ────
-  # The SA + pin-broker secrets are sha256(<release>|<namespace>|<label>),
-  # the SAME seed bp-keycloak derives. These MUST match the keycloak HR's
-  # releaseName + targetNamespace (bootstrap-kit slot 09: both `keycloak`).
-  # If a topology renames the keycloak release/namespace, move these in
-  # lockstep with the slot-09 releaseName/targetNamespace + the bp-keycloak
-  # helper inputs, or catalyst-api's client_credentials grant fails
-  # invalid_client.
-  keycloakReleaseName: keycloak
-  keycloakReleaseNamespace: keycloak
-  # The sovereign realm name baked into catalyst-kc-sa-credentials.realm —
+  # The sovereign realm name in catalyst-openova-kc-credentials.kc-realm and
+  # catalyst-api's CATALYST_KC_REALM —
   # MUST match bp-keycloak slot-09 sovereignRealm.name (default `sovereign`;
   # a tenant-short-name Sovereign sets SOVEREIGN_REALM_NAME). The
   # bootstrap-kit slot-13 HR `values:` block overrides this with
@@ -376,16 +319,6 @@ keycloakHostBridge:
   # master-password lookup but missed THIS addr). Browsers are unaffected
   # (they use auth.<fqdn> via the host Gateway, slot-09 bridged).
   keycloakAddr: http://keycloak.keycloak.svc.cluster.local
-  # ── Source of the master admin password (the one non-derivable value) ──
-  # #4389/#4344: post-#4325 the master admin password comes from the host
-  # `keycloak/keycloak-admin` Secret (the bridge's PRIMARY source, see the
-  # template's $stable lookup). These bitnami* coords are the back-compat
-  # FALLBACK; point them at the host `keycloak/keycloak` bitnami Secret so the
-  # fallback resolves host-side too (the old `mgmt`/`keycloak-x-...` syncer
-  # name is NXDOMAIN after de-vcluster).
-  bitnamiSecretNamespace: keycloak
-  bitnamiSecretName: keycloak
-  masterAdminUser: admin
 # (No poolPowerdnsBridge: SOV-311 removed the copy of the parent's PowerDNS
 # key into a Sovereign; every Organization name is written into the
 # Sovereign's own PowerDNS, global.orgDNS: local.)
@@ -1280,6 +1213,44 @@ catalystApi:
   # manifest (api-deployment-kustomize.yaml) names the same class.
   cloudCredentials:
     secretProviderClass: ""
+  # ── Values catalyst-api reads from the store (SEC-224) ───────────────
+  # Rendered by platform/secrets-lib (templates/catalyst-api-pin-broker.yaml)
+  # in catalyst-system.
+  #
+  # catalyst-pin-broker: the client secret of Keycloak's catalyst-pin broker.
+  # bp-keycloak births it with pushToPeers and its seed Job writes this
+  # reader copy (openova/apps/catalyst-system/catalyst-pin-broker/e<epoch>)
+  # in every region; here it is only read (source external) into the Secret
+  # catalyst-pin-broker, mounted as /var/run/secrets/pin-broker/client-secret.
+  # The epoch equals the one of bp-keycloak's value catalyst-pin-broker.
+  #
+  # catalyst-api-server: the client secret of Keycloak's catalyst-api-server
+  # service account, the same way (reader copy
+  # openova/apps/catalyst-system/catalyst-api-server/e<epoch>), into the
+  # Secret catalyst-api-server, mounted as
+  # /var/run/secrets/catalyst-api-server/client-secret. The organization
+  # controller of this namespace reads the same Secret.
+  generatedSecrets:
+    catalyst-pin-broker:
+      delivery: synced
+      source: external
+      registerId: pin-broker-reader
+      writer: "the seed Job of bp-keycloak, as a reader copy of keycloak/catalyst-pin-broker"
+      epoch: 1
+      template:
+        type: Opaque
+        data:
+          client-secret: "{{ .password }}"
+    catalyst-api-server:
+      delivery: synced
+      source: external
+      registerId: catalyst-api-server-reader
+      writer: "the seed Job of bp-keycloak, as a reader copy of keycloak/catalyst-api-server"
+      epoch: 1
+      template:
+        type: Opaque
+        data:
+          client-secret: "{{ .password }}"
   # ── Janitor configuration (#4466, UAT row 228) ───────────────────────
   # The janitor reads SEVEN env vars, and until now the chart emitted NONE
   # of them: a repo-wide grep for `CATALYST_JANITOR_DESTRUCTIVE` across

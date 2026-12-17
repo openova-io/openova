@@ -129,8 +129,10 @@ delivery synced, seedFrom, shared, pushToPeers (SEC-341): the seed Job writes
   password of Secret <name> into ClusterSecretStore vault-<peer> per peer at
   openova/apps/<ns>/<name>/e<epoch> (IfNotExists, deletionPolicy None);
   External Secrets retries it until the peer answers, and the peer's
-  ExternalSecret reads that path. Such a value takes no readers and no value
-  joins it, and template data, if given, holds password: "{{ .password }}".
+  ExternalSecret reads that path. No value joins such a value, and template
+  data, if given, holds password: "{{ .password }}". Its readers (SEC-224):
+  the primary's seed Job writes them in this region only; a region that is
+  not the primary writes them in its own store from the value it received.
 delivery synced, seedFrom, readers (SEC-225): the seed Job also writes the
   value, create-only, at openova/apps/<reader ns>/<reader name>/e<epoch> (key
   password) for each reader, in the regions the value reaches, as role
@@ -139,6 +141,21 @@ delivery synced, seedFrom, readers (SEC-225): the seed Job also writes the
   external, the same epoch. The Job reads nothing there: where the value's
   path here and a reader's path disagree (one holds a value, the other none)
   the run fails before anything is written; raise the epoch.
+delivery synced, seedFrom, shared, pushToPeers, readers, in a region that is
+  not the primary (SEC-224): the seed Job generates nothing. Its plan names
+  the value's own path, source received:<file> (Secret <name>, written by the
+  ExternalSecret from the value the primary pushed, mounted as a volume that
+  is not optional), then one line per reader. That Secret holds the epoch
+  of its value beside it (key epoch, a literal of the ExternalSecret's
+  template, which carries annotation force-sync: <epoch>, so a raised epoch
+  is synced at once), and the Job waits, without a deadline and writing
+  nothing, until it is the epoch of its plan. Then it logs in as role
+  secrets-birth-readers-<ns> and creates each reader's path that is absent
+  here from that value, create-only, and writes nothing else. Each reader's
+  path must be in this region's bp-openbao birthReaders, which the chart sets
+  as openova.secrets.birthReaders (the render fails without it). Its
+  mountedCopies lines take source epoch:<file>: the birth Job waits the same
+  way before it copies.
 delivery synced, source external (SEC-228): no Password and no PushSecret in
   any region; the ExternalSecret <name> (and each copy) reads
   openova/apps/<ns>/<name>/e<epoch>, which its writer writes, with the
@@ -171,6 +188,10 @@ Settings, under .Values.openova.secrets (all optional):
   openbaoAddress   default http://openbao.openbao.svc.cluster.local:8200
   openbaoNamespace default openbao (the peers: openbao-<peer>.<ns>.svc)
   birthImage       default harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1
+  birthReaders     default [] (SEC-224): this region's bp-openbao
+                   birthReaders, [{namespace, readers: ["<ns>/<name>"]}];
+                   read only where a region writes readers of a value it
+                   received (above)
 */ -}}
 {{- define "openova.generatedSecrets" -}}
 {{- $ctx := .ctx -}}
@@ -198,6 +219,9 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $sreaders := false -}}
 {{- $readerPaths := dict -}}
 {{- $copies := list -}}
+{{- $scopies := list -}}
+{{- $bReaders := $s.birthReaders | default list -}}
+{{- if not (kindIs "slice" $bReaders) }}{{ fail "openova.generatedSecrets: openova.secrets.birthReaders must be the list of bp-openbao birthReaders" }}{{ end -}}
 {{- $all := .secrets | default dict -}}
 {{- /* SEC-219: each value that another synced value joins, and that value. */ -}}
 {{- $joined := dict -}}
@@ -337,8 +361,21 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $splan = append $splan (printf "openova/apps/%s/%s/e%d %d %d %s %s" $ns $vname $epoch $len $sym $src $reach) -}}
 {{- $sseeds = append $sseeds $spec.seedFrom.name -}}
 {{- end -}}
+{{- /* SEC-341: a shared seeded value of pushToPeers goes to the peers from its own Secret. */ -}}
+{{- $pushed := and $push $seeded $shared -}}
+{{- $recvEpoch := 0 -}}
 {{- /* SEC-225: each reader in another namespace; the seed Job writes the value there too. */ -}}
 {{- if hasKey $spec "readers" -}}
+{{- /* SEC-224: a region that waits for a pushed value writes its readers from the value it received. */ -}}
+{{- $recv := "" -}}
+{{- $bpaths := list -}}
+{{- if and $waits $pushed -}}
+{{- range $bReaders }}{{ if kindIs "map" . }}{{ if eq (toString .namespace) $ns }}{{ $bpaths = .readers | default list }}{{ end }}{{ end }}{{ end -}}
+{{- $recv = printf "copy-%d" (len $scopies) -}}
+{{- $recvEpoch = $epoch -}}
+{{- $scopies = append $scopies (dict "volume" $recv "secret" $vname "all" true) -}}
+{{- $splan = append $splan (printf "openova/apps/%s/%s/e%d 0 0 received:/etc/secrets-birth/%s/password self" $ns $vname $epoch $recv) -}}
+{{- end -}}
 {{- if not $seeded }}{{ fail (printf "%s: readers is only for a seeded value (seedFrom): its seed Job, the value's one writer, writes it through to each reader" $where) }}{{ end -}}
 {{- if ne $vname $name }}{{ fail (printf "%s: readers is not for a per-release value (perRelease): a reader's path has one value, and each release would write its own there" $where) }}{{ end -}}
 {{- $rds := $spec.readers -}}
@@ -360,13 +397,14 @@ Settings, under .Values.openova.secrets (all optional):
 {{- if not $waits -}}
 {{- $splan = append $splan (printf "openova/apps/%s/e%d 0 0 reader:%s:%s %s" $rp $epoch $rd.chart (join "," $rd.keys) $reach) -}}
 {{- $sreaders = true -}}
+{{- else if $recv -}}
+{{- if not (has $rp $bpaths) }}{{ fail (printf "%s: this region writes %s from the value it received as role secrets-birth-readers-%s, so openova.secrets.birthReaders (bp-openbao birthReaders of this region) needs the entry {namespace: %s, readers: [..., %s]}" $rw $rp $ns $ns $rp) }}{{ end -}}
+{{- $splan = append $splan (printf "openova/apps/%s/e%d 0 0 reader:%s:%s self" $rp $epoch $rd.chart (join "," $rd.keys)) -}}
+{{- $sreaders = true -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- /* SEC-341: a shared seeded value of pushToPeers goes to the peers from its own Secret. */ -}}
-{{- $pushed := and $push $seeded $shared -}}
 {{- if $pushed -}}
-{{- if hasKey $spec "readers" }}{{ fail (printf "%s: a shared seeded value of pushToPeers takes no readers: no Job of this chart writes a peer's store, and its PushSecret carries the value's own path only" $where) }}{{ end -}}
 {{- if $isJoined }}{{ fail (printf "%s: generatedSecrets.%s joins this shared seeded value of pushToPeers, which goes to the peers from a Secret of its own: no value joins it" $where (index $joined $name)) }}{{ end -}}
 {{- if kindIs "map" $tpl }}{{ if hasKey $tpl "data" }}{{ if ne (toString (index $tpl.data "password")) "{{ .password }}" }}{{ fail (printf "%s: pushToPeers pushes key password of Secret %s, so template data must hold password: \"{{ .password }}\"" $where $vname) }}{{ end }}{{ end }}{{ end -}}
 {{- end -}}
@@ -446,8 +484,17 @@ spec:
           remoteKey: {{ printf "openova/apps/%s/%s/e%d" $ns $vname $epoch }}
           property: password
 {{- end }}
+{{- if $recvEpoch -}}
+{{- /* SEC-224: the received value's Secret holds the epoch of its value, beside it. */ -}}
+{{- $tpl = deepCopy (ternary $tpl dict (kindIs "map" $tpl)) -}}
+{{- $td := deepCopy (index $tpl "data" | default dict) -}}
+{{- if hasKey $td "epoch" }}{{ fail (printf "%s: template data key epoch is the epoch this region received the value at, written beside it by the library" $where) }}{{ end -}}
+{{- $_ := set $td "password" "{{ .password }}" -}}
+{{- $_ := set $td "epoch" (toString $epoch) -}}
+{{- $_ := set $tpl "data" $td -}}
+{{- end -}}
 {{- if not $isJoined }}
-{{- include "openova.secretsExternalSecret" (dict "name" $vname "ns" $ns "reg" $reg "writer" $writer "tpl" $tpl "entries" $entries) }}
+{{- include "openova.secretsExternalSecret" (dict "name" $vname "ns" $ns "reg" $reg "writer" $writer "tpl" $tpl "entries" $entries "epoch" $recvEpoch) }}
 {{- range $cout }}
 {{- include "openova.secretsExternalSecret" (dict "name" (quote .name) "ns" $ns "reg" $reg "writer" $writer "tpl" .template "entries" $entries) }}
 {{- end }}
@@ -456,8 +503,9 @@ spec:
 {{- $csa := (. | default dict).serviceAccount | default "" -}}
 {{- if eq $csa "" }}{{ fail (printf "%s: every mountedCopies entry needs a serviceAccount" $where) }}{{ end -}}
 {{- $vol := printf "copy-%d" (len $copies) -}}
-{{- $copies = append $copies (dict "volume" $vol "secret" $vname) -}}
-{{- $plan = append $plan (printf "%s/sa/%s/%s/e%d 0 0 /etc/secrets-birth/%s/password self" $ns $csa $vname $epoch $vol) -}}
+{{- /* SEC-224: a copy of a value received here is taken only at its epoch (source epoch:<file>, birth.sh step 0). */ -}}
+{{- $copies = append $copies (dict "volume" $vol "secret" $vname "all" (gt $recvEpoch 0)) -}}
+{{- $plan = append $plan (printf "%s/sa/%s/%s/e%d 0 0 %s/etc/secrets-birth/%s/password self" $ns $csa $vname $epoch (ternary "epoch:" "" (gt $recvEpoch 0)) $vol) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -515,7 +563,7 @@ subjects:
 {{- include "openova.secretsBirthJob" (merge (dict "prefix" "secrets-birth" "mount" "mounted" "plan" $plan "readsApi" (gt (len $seeds) 0) "copies" $copies) $job) }}
 {{- end }}
 {{- if $splan }}
-{{- include "openova.secretsBirthJob" (merge (dict "prefix" "secrets-seed" "mount" "secret" "plan" $splan "readsApi" true "readers" $sreaders "copies" list) $job) }}
+{{- include "openova.secretsBirthJob" (merge (dict "prefix" "secrets-seed" "mount" "secret" "plan" $splan "readsApi" (gt (len $sseeds) 0) "readers" $sreaders "copies" $scopies) $job) }}
 {{- end }}
 {{- end -}}
 {{- end -}}
@@ -530,8 +578,11 @@ secrets-seed (mount secret/, the seeded synced values). Input: dict "prefix",
 secrets-birth-readers-<ns>), "copies" (the Secret volumes, each volume and
 secret), "ns", "image", "addr", "self", "peers", "baoNs" and "sa" (the
 release's ServiceAccount <release>-secrets-birth, which the Job runs as and
-its hash covers). A plan without a reader line renders as before SEC-225. No
-Job has an activeDeadlineSeconds: each waits for its store to bind its
+its hash covers). A plan without a reader line renders as before SEC-225, and
+one without a line of source received:<file> or epoch:<file> (SEC-224: the
+value the primary pushed to this region, or a copy of it, from its Secret
+volume) as before SEC-224. No Job has
+an activeDeadlineSeconds: each waits for its store to bind its
 ServiceAccount, and a plan of copies alone also for its Secrets (SEC-341).
 */ -}}
 {{- define "openova.secretsBirthJob" -}}
@@ -547,8 +598,11 @@ ServiceAccount, and a plan of copies alone also for its Secrets (SEC-341).
 {{- /* SEC-341: a plan that only copies Secrets (each source a file) waits for them with no deadline. */ -}}
 {{- $copyOnly := true -}}
 {{- range $plan }}{{ if not (hasPrefix "/" (index (splitList " " .) 3)) }}{{ $copyOnly = false }}{{ end }}{{ end -}}
+{{- /* SEC-224: a plan with a value the primary pushed here, or a copy of it (source received:<file> or epoch:<file>). */ -}}
+{{- $recvd := false -}}
+{{- range $plan }}{{ if regexMatch "^(received|epoch):" (index (splitList " " .) 3) }}{{ $recvd = true }}{{ end }}{{ end -}}
 {{- $planText := printf "%s\n" (join "\n" $plan) -}}
-{{- $script := include "openova.birthScript" (dict "readsApi" .readsApi "readers" .readers) -}}
+{{- $script := include "openova.birthScript" (dict "readsApi" .readsApi "readers" .readers "received" $recvd) -}}
 {{- $hash := sha256sum (printf "%s|%s|%s|%s|%s|%s" $planText $script $image (join " " $peerList) $addr $sa) | trunc 10 -}}
 {{- $jobName := printf "%s-%s" .prefix $hash }}
 ---
@@ -561,7 +615,9 @@ metadata:
     app.kubernetes.io/name: secrets-birth
     secrets.openova.io/library: secrets-lib
 data:
-{{- if .readers }}
+{{- if $recvd }}
+  # <path under {{ .mount }}/> <length> <symbols> <source: - = new random value | empty = placeholder | seed:<Secret>/<key> = that key of that Secret, a new random value only when the Secret does not exist | received:<file> = the value the primary pushed to this path, read from its Secret and never written here | epoch:<file> = that file, once the file epoch beside it holds the epoch of the path | reader:<chart>:<keys> = the value of the line before, for a reader in another namespace (after a received line written where absent, never generated) | file> <reach: all | self> [<key>, default password]
+{{- else if .readers }}
   # <path under {{ .mount }}/> <length> <symbols> <source: - = new random value | empty = placeholder | seed:<Secret>/<key> = that key of that Secret, a new random value only when the Secret does not exist | reader:<chart>:<keys> = the value of the line before, for a reader in another namespace | file> <reach: all | self> [<key>, default password]
 {{- else if $seeds }}
   # <path under {{ .mount }}/> <length> <symbols> <source: - = new random value | empty = placeholder | seed:<Secret>/<key> = that key of that Secret, a new random value only when the Secret does not exist | file> <reach: all | self> [<key>, default password]
@@ -583,7 +639,12 @@ metadata:
     secrets.openova.io/library: secrets-lib
 spec:
   backoffLimit: 6
-{{- if $copyOnly }}
+{{- if $recvd }}
+  # No deadline: its Pod waits for the Secret of each value pushed here (a
+  # volume that is not optional), for that Secret to hold the epoch of the
+  # value's path (birth.sh step 0) and for this region's store to bind its
+  # ServiceAccount (birth.sh step 1) however late, and writes nothing before.
+{{- else if $copyOnly }}
   # No deadline: this Job only copies Secrets into mounted/, and its Pod
   # waits for each (a volume that is not optional) however late it lands.
 {{- else }}
@@ -694,8 +755,12 @@ spec:
         - name: {{ .volume }}
           secret:
             secretName: {{ .secret }}
+{{- if .all }}
+            # Every key: the value received and the epoch it was read at.
+{{- else }}
             items:
               - {key: password, path: password}
+{{- end }}
 {{- end }}
 {{- end -}}
 
@@ -747,8 +812,12 @@ is written), "ns", "reg" (the register id), "writer" (SEC-228: the writer of
 a value given from outside; empty for a generated one), "tpl" (the template,
 or absent) and "entries" (secretKey and remote key per value the Secret
 carries: the value itself as password, then each joined value under its
-name). Without a template and a writer the object is the one of SEC-200,
-byte for byte.
+name) and "epoch" (SEC-224: in a region that receives the pushed value, its
+epoch, whose literal the template carries beside the value; else absent).
+The epoch is in the spec (the remote key and the template), and annotation
+force-sync carries it too, the way External Secrets documents to sync an
+object at once. Without a template, a writer and an epoch the object is the
+one of SEC-200, byte for byte.
 */ -}}
 {{- define "openova.secretsExternalSecret" }}
 ---
@@ -763,6 +832,9 @@ metadata:
     secrets.openova.io/register-id: {{ .reg | quote }}
 {{- with .writer }}
     secrets.openova.io/writer: {{ . | quote }}
+{{- end }}
+{{- with .epoch }}
+    force-sync: {{ . | quote }}
 {{- end }}
 spec:
   refreshInterval: 1h

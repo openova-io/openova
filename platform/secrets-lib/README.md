@@ -258,10 +258,20 @@ generatedSecrets:
   of each peer at `openova/apps/<ns>/<name>/e<epoch>`, `IfNotExists`,
   `deletionPolicy: None`. External Secrets retries it until the peer
   answers, and the peer's ExternalSecret reads that path; the peer's birth
-  Job of a `mountedCopies` entry starts once its Secret lands. Such a value
-  takes no `readers` (no Job writes a peer's store), no value joins it, and
-  its `template.data`, if given, holds `password: "{{ .password }}"`. The
-  namespace's peer role (`peerTrust.birthNamespaces`) is then not used.
+  Job of a `mountedCopies` entry starts once its Secret lands. No value
+  joins such a value, and its `template.data`, if given, holds
+  `password: "{{ .password }}"`. The namespace's peer role
+  (`peerTrust.birthNamespaces`) is then not used. It takes `readers`
+  (SEC-224), and no Job writes a peer's store for them: the primary's seed
+  Job writes the value and its readers' paths with reach `self`; a peer's
+  seed Job (no deadline) mounts the Secret its ExternalSecret wrote from the
+  pushed value (plan source `received:<file>`, never written there) and
+  writes each reader's path, create-only, from it, as role
+  `secrets-birth-readers-<ns>`. A reader's path there is never generated.
+  That peer's bp-openbao `birthReaders` must list the paths; the chart
+  reads the list as `openova.secrets.birthReaders` and fails the render
+  naming the missing entry. A new epoch writes new paths; nothing old is
+  deleted.
 - **A birth Job that only copies** (SEC-341) — a plan whose every line is a
   `mountedCopies` copy (a single region with no other value, or a region
   that is not the primary) has no `activeDeadlineSeconds`: its Pod waits for
@@ -420,7 +430,9 @@ A namespace whose Job writes shared values into the peers (not with
 bp-openbao `peerTrust.birthNamespaces` of every region. A namespace whose
 seed Job writes through to readers (SEC-225) is an entry of bp-openbao
 `birthReaders` of every region, `{namespace: <ns>, readers:
-[<reader namespace>/<name>, ...]}`.
+[<reader namespace>/<name>, ...]}`. A chart whose pushToPeers value has
+readers sets `openova.secrets.birthReaders` to that same list of its region
+(a list; a peer's render fails without the namespace's entry).
 
 ## Operations
 
@@ -473,7 +485,9 @@ seed Job writes through to readers (SEC-225) is an entry of bp-openbao
   (SEC-254); R18 and F69 to F82 the readers of SEC-225; R20 and F83 to F88
   the perRelease of SEC-264; R21 and F89 to F92 the pushToPeers of SEC-341
   and the birth Job that only copies; R20 and F93 to F95 the birth identity
-  per release.
+  per release; R22, F90, F96 and F97 the readers of a pushToPeers value
+  (SEC-224): the primary's plan, the peer's reader step, a peer without
+  `birthReaders`.
 - `chart/tests/db-binder.sh` — `openova.dbBinder` (SEC-290): the roles
   ConfigMap, the binder's identity and Job, every refused input (B1 to B4,
   F1 to F14), and the Job's script run under stand-ins for kubectl and

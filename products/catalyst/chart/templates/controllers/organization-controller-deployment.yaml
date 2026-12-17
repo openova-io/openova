@@ -29,8 +29,9 @@ metadata:
     # A Pod that started before the copy existed does not run
     # without it: the program exits while a follower is named and the
     # credential is empty (gitea.MustNewWithFollowers), so it restarts until
-    # the Secret is there.
-    secret.reloader.stakater.com/reload: "catalyst-gitea-token"
+    # the Secret is there. CATALYST_KC_SA_CLIENT_SECRET below is read at start
+    # too, from Secret catalyst-api-server (SEC-224).
+    secret.reloader.stakater.com/reload: "catalyst-gitea-token,catalyst-api-server"
 spec:
   replicas: {{ .Values.controllers.organization.replicas | default 1 }}
   selector:
@@ -107,16 +108,16 @@ spec:
                   name: catalyst-runtime-config
                   key: keycloak-realm
                   optional: true
+            # The catalyst-api-server client: its name is a plain value; its
+            # secret is the reader copy the secret store writes for this
+            # namespace (bp-keycloak generatedSecrets.catalyst-api-server,
+            # rendered by catalyst-api-pin-broker.yaml, SEC-224).
             - name: CATALYST_KC_SA_CLIENT_ID
-              valueFrom:
-                secretKeyRef:
-                  name: catalyst-organization-controller-keycloak
-                  key: client-id
-                  optional: true
+              value: "catalyst-api-server"
             - name: CATALYST_KC_SA_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: catalyst-organization-controller-keycloak
+                  name: catalyst-api-server
                   key: client-secret
                   optional: true
             - name: CATALYST_GITEA_URL

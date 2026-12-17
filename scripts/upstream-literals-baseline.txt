@@ -1,6 +1,6 @@
 infra=16
 kit=2
-charts=142
+charts=139
 api=9
 controllers=6
 console=15

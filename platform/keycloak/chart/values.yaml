@@ -130,19 +130,17 @@ catalystAPIInternalURL: "http://catalyst-api-backchannel.catalyst-system.svc.clu
 catalystAPIWorkloadName: catalyst-api
 catalystAPIWorkloadPort: 8080
 
-# G117.5b #2789 — the salt of the three derived client secrets.
+# G117.5b #2789 — the salt of the derived per-Organization broker secrets.
 #
-# The pin broker, the catalyst-api-server service account and the
-# per-Organization broker (Tier-3) secrets are derived via the
-# `bp-keycloak.{pinBrokerClientSecret,catalystApiServerClientSecret,tenantBrokerClientSecret}`
-# helpers in _helpers.tpl, which sha256 a seed built from
-# `Release.Name|Release.Namespace|<label>[|<id>]`, so a second chart (the
-# host bridge of bp-catalyst-platform) can derive the same string. The
-# seven pre-declared sign-on clients (Tier-1 and Tier-2) are not derived
-# since SEC-221: their secrets are generatedSecrets below, and raising a
+# The per-Organization broker (Tier-3) secrets are derived via the
+# `bp-keycloak.tenantBrokerClientSecret` helper in _helpers.tpl, which sha256s
+# a seed built from `Release.Name|Release.Namespace|<label>|<id>`. The seven
+# pre-declared sign-on clients (Tier-1 and Tier-2) are not derived since
+# SEC-221, nor the pin broker and the catalyst-api-server service account
+# since SEC-224: their secrets are generatedSecrets below, and raising a
 # value's epoch rotates it.
 #
-# `sso.tier1ClientSecretSalt` is appended to the three seeds iff non-empty;
+# `sso.tier1ClientSecretSalt` is appended to the seed iff non-empty;
 # a fresh string rotates them on the next `helm upgrade`.
 #
 # Empty default = NO salt appended (preserves render-stability for
@@ -188,14 +186,20 @@ sso:
 # keycloak-admin (SEC-341) — the master realm's `admin` password, seeded from
 # Secret keycloak-admin that earlier releases wrote (keep): an upgrade keeps the
 # password the database holds, a fresh install gets a new value. Its
-# ExternalSecret writes that Secret back (keys admin-password and password) for
-# the readers outside the Keycloak pods (register entry keycloak-admin, class
-# T); the birth Job copies it below mounted/, where the pods read it as a file.
+# ExternalSecret writes that Secret back (keys admin-password and password):
+# the PushSecret to the peers takes its value only from a Secret, and the name
+# keeps the upstream subchart from making its own (register entry
+# keycloak-admin, class K). The birth Job copies it below mounted/, where the
+# pods read it as a file; bp-sso-bridge reads its own reader copy as a file.
+# Epoch 2 (SEC-224): a Sovereign of SEC-341 holds e1 without the reader of
+# bp-sso-bridge, and the seed Job refuses a reader added to a value that is
+# present ("raise the epoch"), writing nothing; e2 is seeded from the Secret
+# that e1 wrote, so the password stays. bp-sso-bridge reads the same epoch.
 generatedSecrets:
   keycloak-admin:
     delivery: synced
     registerId: keycloak-admin
-    epoch: 1
+    epoch: 2
     seedFrom: {name: keycloak-admin, key: admin-password}
     template:
       data:
@@ -203,6 +207,69 @@ generatedSecrets:
         admin-password: "{{ .password }}"
     mountedCopies:
       - serviceAccount: keycloak
+    # SEC-224: the per-Organization reconcile of bp-sso-bridge reads the
+    # master admin password as a file of its reader copy (it creates the
+    # realm of each Organization), so no Secret is reflected to it.
+    readers:
+      - namespace: sso-bridge
+        name: keycloak-admin
+        keys: [password]
+        chart: bp-sso-bridge
+  # catalyst-api-server (SEC-224) — the client secret of the service-account
+  # client catalyst-api-server of the sovereign realm. One value in every
+  # region: the realm import sets it in Keycloak from the mounted copy
+  # (SecretProviderClass keycloak-sso-clients), catalyst-api reads it as a file
+  # of its reader copy in catalyst-system and the reconciler of bp-sso-bridge as
+  # a file of its reader copy in sso-bridge. Seeded from Secret
+  # catalyst-kc-sa-credentials that earlier releases wrote, so an upgrade keeps
+  # the secret Keycloak holds; a fresh install gets a new value.
+  catalyst-api-server:
+    delivery: synced
+    registerId: catalyst-api-server
+    epoch: 1
+    seedFrom: {name: catalyst-kc-sa-credentials, key: client-secret}
+    template:
+      data:
+        password: "{{ .password }}"
+    mountedCopies:
+      - serviceAccount: keycloak
+    readers:
+      - namespace: catalyst-system
+        name: catalyst-api-server
+        keys: [client-secret]
+        chart: bp-catalyst-platform
+      - namespace: sso-bridge
+        name: catalyst-api-server
+        keys: [client-secret]
+        chart: bp-sso-bridge
+  # catalyst-pin-broker (SEC-224) — the client secret of identity provider
+  # catalyst-pin of the sovereign realm, which catalyst-api checks at its token
+  # endpoint. One value in every region: the primary's realm import sets it in
+  # Keycloak from the mounted copy (SecretProviderClass keycloak-sso-clients),
+  # and catalyst-api of each region reads it as a file of Secret
+  # catalyst-pin-broker of namespace catalyst-system, which bp-catalyst-platform
+  # syncs from the reader copy below (input readers of platform/secrets-lib). The
+  # primary's seed Job writes the value, the copies and the reader copy in its
+  # own store, and the library's PushSecret pushes the value to each peer, whose
+  # birth Job writes the reader copy from it there (bp-openbao birthReaders of kit
+  # slot 08 and openova.secrets.birthReaders below name the reader). Seeded from Secret
+  # catalyst-pin-broker-credentials that earlier releases wrote (keep), so an
+  # upgrade keeps the secret Keycloak holds; a fresh install gets a new value.
+  catalyst-pin-broker:
+    delivery: synced
+    registerId: pin-broker
+    epoch: 1
+    seedFrom: {name: catalyst-pin-broker-credentials, key: client-secret}
+    template:
+      data:
+        password: "{{ .password }}"
+    mountedCopies:
+      - serviceAccount: keycloak
+    readers:
+      - namespace: catalyst-system
+        name: catalyst-pin-broker
+        keys: [client-secret]
+        chart: bp-catalyst-platform
   keycloak-sso-grafana:
     delivery: mounted
     epoch: 1
@@ -231,6 +298,22 @@ generatedSecrets:
     delivery: mounted
     epoch: 1
     serviceAccount: keycloak
+
+# openova.secrets.birthReaders (SEC-224) — the reader copies a peer region's
+# birth Job writes from a value it received (keycloak-admin, catalyst-api-server
+# and catalyst-pin-broker above), as role secrets-birth-readers-keycloak. It is
+# bp-openbao birthReaders of every region (kit slot 08), which makes that role
+# for exactly these paths; a peer's render fails when the list lacks a reader
+# of generatedSecrets.
+openova:
+  secrets:
+    birthReaders:
+      - namespace: keycloak
+        readers:
+          - catalyst-system/catalyst-pin-broker
+          - catalyst-system/catalyst-api-server
+          - sso-bridge/catalyst-api-server
+          - sso-bridge/keycloak-admin
 
 # secretRegions (SEC-221) — where generatedSecrets are born
 # (templates/_helpers.tpl, bp-keycloak.secretRegions). Kit slot 09 sets the
@@ -278,35 +361,10 @@ sovereignRealm:
   name: "sovereign"
   ownerEmail: ""
 
-# catalystApiServerClientSecret: the client secret for the catalyst-api-server
-# confidential client in the sovereign realm.
-#
-# Resolution order in templates/configmap-sovereign-realm.yaml:
-#   1. operator-supplied .Values.catalystApiServerClientSecret (this key)
-#   2. helm `lookup` of existing catalyst-kc-sa-credentials Secret
-#      in .Release.Namespace (idempotent across upgrades)
-#   3. fresh randAlphaNum 32 (zero-touch on first install)
-#
-# Default empty = self-bootstrap via #3 on a fresh Sovereign. The chart
-# materialises both the realm import (with this secret baked into the
-# catalyst-api-server client JSON) AND the catalyst-kc-sa-credentials
-# Secret in the keycloak namespace, mirrored to catalyst-system by
-# emberstack/reflector. catalyst-api consumes the mirror as env vars
-# CATALYST_KC_ADDR / CATALYST_KC_REALM / CATALYST_KC_SA_CLIENT_ID /
-# CATALYST_KC_SA_CLIENT_SECRET (see products/catalyst/chart/templates/
-# api-deployment.yaml).
-#
-# Set this key only when replicating a known secret from an existing
-# sealed-secret / external secret store (rare; the lookup-or-generate
-# pattern handles re-provisions automatically). NEVER commit a real
-# value here.
-catalystApiServerClientSecret: ""
-
 # keycloakAdminPasswordOverride: operator-supplied master-realm `admin`
 # password (#2914 / #4344). When set it is the highest-priority source for
-# BOTH the parent-chart `keycloak-admin` Secret (templates/admin-credentials.yaml,
-# wired into the bitnami subchart via keycloak.auth.existingSecret) AND the
-# catalyst-kc-master-admin-credentials Secret bp-sso-bridge consumes. Leave
+# the parent-chart `keycloak-admin` Secret (templates/admin-credentials.yaml,
+# wired into the bitnami subchart via keycloak.auth.existingSecret). Leave
 # empty for self-bootstrap (lookup-or-generate). Set only when replicating a
 # known admin password from a sealed-secret / external store. Per
 # INVIOLABLE-PRINCIPLES #10 NEVER commit a real value here.
@@ -353,9 +411,8 @@ smtp:
 #     imports the tenant realm idempotently.
 #
 # Per-app client secrets persist via Helm `lookup` (same pattern as
-# templates/configmap-sovereign-realm.yaml's catalystApiServerClientSecret
-# resolution and products/catalyst/chart/templates/marketplace-api/
-# secret.yaml's jwt-secret pattern) — first install generates a fresh
+# products/catalyst/chart/templates/marketplace-api/secret.yaml's
+# jwt-secret pattern) — first install generates a fresh
 # random; subsequent reconciles re-emit the existing bytes verbatim so
 # downstream apps don't see secret rotation.
 #

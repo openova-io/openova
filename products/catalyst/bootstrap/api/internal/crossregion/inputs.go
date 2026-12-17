@@ -65,15 +65,13 @@ var giteaAdmin = CopiedSecret{Namespace: "gitea", Name: "gitea-admin-secret"}
 
 // CopiedSecrets lists them. Each entry says why the follower cannot make
 // the value itself.
+//
+// The Keycloak master admin password is not here: bp-keycloak generates it
+// once in the primary's secret store and pushes it to every peer's store
+// (generatedSecrets.keycloak-admin, pushToPeers), and each reader of a region
+// reads it from its own store as a file (SEC-224). A copy by this sync would
+// be a second writer of that value.
 var CopiedSecrets = []CopiedSecret{
-	// Defect 3. Both regions' Keycloak use the primary's database, whose
-	// master admin the primary seeded. The follower's own minted
-	// `keycloak-admin` answers `invalid_user_credentials`; its config-cli
-	// hook then fails with HTTP 401 until bp-keycloak has used up its
-	// retries, and seven releases depend on it. The second Secret is the
-	// derived master-realm credential the SSO bridge logs in with.
-	{Namespace: "keycloak", Name: "keycloak-admin"},
-	{Namespace: "keycloak", Name: "catalyst-kc-master-admin-credentials"},
 	// CTL-801 (decision record 0027 R2). Each region's Git server has its own
 	// database, and each is installed with this one admin credential, so it
 	// is valid against every region's database: the writer's controllers

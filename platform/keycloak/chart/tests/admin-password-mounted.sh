@@ -26,9 +26,10 @@
 #       (no realm import Job, no keycloak-sso-clients), reads the value and
 #       copies it below mounted/ with a Job that has no deadline and waits for
 #       the Secret; its Keycloak pods mount it through the post-render too.
-#   M6  the Secret keeps the keys its readers outside the pods read, named from
-#       their files (configmap-sovereign-realm.yaml, the host bridge of
-#       bp-catalyst-platform, crossregion/inputs.go of catalyst-api).
+#   M6  the Secret keeps the key its reader outside the pods reads (the
+#       sso-bridge's reader copy, SEC-224); configmap-sovereign-realm.yaml, the
+#       host bridge of bp-catalyst-platform and crossregion/inputs.go of
+#       catalyst-api no longer read it.
 #   M7  M1 and M2 can fail: without the post-render the StatefulSet names the
 #       Secret; the chart sets no annotation itself, and a StatefulSet without
 #       it is left unchanged.
@@ -53,6 +54,10 @@
 #       annotation, the login and the password file agree with the shared
 #       database, in sovereign mode without the slot's mount annotation and
 #       outside sovereign mode.
+#   M12 SEC-224, the upgrade: no value with a reader sits at keycloak-admin/e1,
+#       which SEC-341 shipped without one (the seed Job refuses that reader on
+#       a Sovereign holding e1 and writes nothing); bp-sso-bridge's values read
+#       its reader copies at the paths bp-keycloak's seed Job writes.
 # Usage: tests/admin-password-mounted.sh [chart dir]. helm, jq and yq (CI:
 # v4.44.3; plain selections and index access only).
 set -euo pipefail
@@ -216,10 +221,10 @@ fi
 echo "[M4] the mounted path is the path the birth Job writes"
 spath="$(yq 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects' "$TMP/r.yaml" | yq '[.[].secretPath] | unique | join(",")')"
 birth="$(yq 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
-copy="$(B="$birth" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(B)) | .data.plan' "$TMP/r.yaml" | grep ' /etc/secrets-birth/copy-[0-9]*/password self$' || true)"
+copy="$(B="$birth" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(B)) | .data.plan' "$TMP/r.yaml" | grep '/keycloak-admin/e2 0 0 /etc/secrets-birth/copy-[0-9]*/password self$' || true)"
 vol="$(printf '%s' "$copy" | sed -n 's#.* /etc/secrets-birth/\(copy-[0-9]*\)/password self$#\1#p')"
 src="$(B="$birth" V="$vol" yq 'select(.kind == "Job" and .metadata.name == strenv(B)) | .spec.template.spec.volumes[] | select(.name == strenv(V)) | .secret.secretName + "#" + .secret.items[0].key' "$TMP/r.yaml")"
-if [ "$spath" = "mounted/data/${copy%% *}" ] && [ "${copy%% *}" = "keycloak/sa/$SA/keycloak-admin/e1" ] && [ "$src" = "keycloak-admin#password" ]; then
+if [ "$spath" = "mounted/data/${copy%% *}" ] && [ "${copy%% *}" = "keycloak/sa/$SA/keycloak-admin/e2" ] && [ "$src" = "keycloak-admin#password" ]; then
   pass "M4 $spath is the copy of key password of Secret keycloak-admin that $birth writes"
 else
   fail "M4 SecretProviderClass path '$spath', birth copy line '$copy', its source '$src'"
@@ -229,34 +234,45 @@ echo "[M5] one value in the store and in the Secret, on a fresh install and on a
 own="$(yq -N 'select((.kind == "Secret" and .metadata.name == "keycloak-admin") or ((.kind == "Password" or .kind == "PushSecret") and (.metadata.name | test("^keycloak-admin")))) | .kind + "/" + .metadata.name' "$TMP/r.yaml")"
 [ -z "$own" ] && pass "M5 Helm renders no Secret keycloak-admin and no Password or PushSecret of it" || fail "M5 rendered: $own"
 seed="$(yq 'select(.kind == "Job" and (.metadata.name | test("^secrets-seed-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
-plan="$(S="$seed" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(S)) | .data.plan' "$TMP/r.yaml" | grep -v '^#' | grep . || true)"
-[ -n "$seed" ] && [ "$plan" = "openova/apps/keycloak/keycloak-admin/e1 32 0 seed:keycloak-admin/admin-password self" ] \
-  && pass "M5 $seed: the store's value is key admin-password of Secret keycloak-admin, or a new value only where that Secret does not exist" \
+# Since SEC-224 the seed Job seeds the pin broker's client secret as well
+# (tests/pin-broker-secret-platform-only-5400.sh): the lines of keycloak-admin.
+plan="$(S="$seed" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(S)) | .data.plan' "$TMP/r.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
+# Since SEC-224 the sso-bridge reads the value as a file: the seed Job writes
+# its reader copy at openova/apps/sso-bridge/keycloak-admin.
+READER='openova/apps/sso-bridge/keycloak-admin/e2 0 0 reader:bp-sso-bridge:password self'
+SEEDED="openova/apps/keycloak/keycloak-admin/e2 32 0 seed:keycloak-admin/admin-password self
+$READER"
+[ -n "$seed" ] && [ "$plan" = "$SEEDED" ] \
+  && pass "M5 $seed: the store's value is key admin-password of Secret keycloak-admin, or a new value only where that Secret does not exist; the sso-bridge's reader copy is written from it" \
   || fail "M5 the seed Job '$seed' has the plan '$plan'"
 role="$(yq 'select(.kind == "Role" and .metadata.name == "keycloak-secrets-birth-seed") | .rules[] | (.verbs | join(",")) + " " + (.resourceNames | join(","))' "$TMP/r.yaml")"
-[ "$role" = "get keycloak-admin" ] && pass "M5 the seed Job may get Secret keycloak-admin and no other" || fail "M5 Role keycloak-secrets-birth-seed: '$role'"
+[ "$role" = "get catalyst-kc-sa-credentials,catalyst-pin-broker-credentials,keycloak-admin" ] && pass "M5 the seed Job may get Secret keycloak-admin and the seeds of the pin broker and catalyst-api-server, no other" || fail "M5 Role keycloak-secrets-birth-seed: '$role'"
 yq -o=json 'select(.kind == "ExternalSecret" and .metadata.name == "keycloak-admin")' "$TMP/r.yaml" >"$TMP/es.json"
 if jq -e -s 'length == 1 and (.[0] |
     .spec.target.name == "keycloak-admin" and .metadata.annotations["secrets.openova.io/register-id"] == "keycloak-admin"
-    and ([.spec.data[] | .secretKey + "=" + .remoteRef.key + "#" + .remoteRef.property] == ["password=openova/apps/keycloak/keycloak-admin/e1#password"])
+    and ([.spec.data[] | .secretKey + "=" + .remoteRef.key + "#" + .remoteRef.property] == ["password=openova/apps/keycloak/keycloak-admin/e2#password"])
     and ([.spec.target.template.data | to_entries[] | select(.value != "{{ .password }}")] | length == 0)
     and (.spec.target.template.type // "Opaque") == "Opaque")' "$TMP/es.json" >/dev/null; then
   pass "M5 ExternalSecret keycloak-admin writes every key of Secret keycloak-admin from the path the seed Job writes"
 else
-  fail "M5 ExternalSecret keycloak-admin does not write Secret keycloak-admin from openova/apps/keycloak/keycloak-admin/e1 alone"
+  fail "M5 ExternalSecret keycloak-admin does not write Secret keycloak-admin from openova/apps/keycloak/keycloak-admin/e2 alone"
 fi
 REGIONS='[{"cloudRegion":"me-east-215-a"},{"cloudRegion":"me-east-215-b"}]'
 printf "secretRegions:\n  selfRegion: me-east-215-a\n  regions: '%s'\n  regionRole: primary\n" "$REGIONS" >"$TMP/pri.yaml"
 printf "secretRegions:\n  selfRegion: me-east-215-b\n  regions: '%s'\n  regionRole: secondary\n" "$REGIONS" >"$TMP/sec.yaml"
 render "$TMP/a.yaml" "${ANN[@]}" -f "$TMP/pri.yaml" || die "the primary's render failed: $(cat "$TMP/a.yaml.err")"
 render "$TMP/b.yaml" "${ANN[@]}" -f "$TMP/sec.yaml" || die "the secondary's render failed: $(cat "$TMP/b.yaml.err")"
-pa="$(yq 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' "$TMP/a.yaml" | grep -v '^#' | grep . || true)"
-sb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .metadata.name' "$TMP/b.yaml")"
-eb="$(yq -N 'select(.kind == "ExternalSecret") | .metadata.name' "$TMP/b.yaml")"
-cb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-birth-"))) | .data.plan' "$TMP/b.yaml" | grep -v '^#' | grep . || true)"
-[ "$pa" = "openova/apps/keycloak/keycloak-admin/e1 32 0 seed:keycloak-admin/admin-password self" ] && [ -z "$sb" ] && [ "$eb" = keycloak-admin ] \
-  && [ "$cb" = "keycloak/sa/$SA/keycloak-admin/e1 0 0 /etc/secrets-birth/copy-0/password self" ] \
-  && pass "M5 two regions: the primary seeds its own region, the secondary seeds nothing, reads (ExternalSecret keycloak-admin) and copies the Secret below mounted/" \
+# The lines of keycloak-admin: the plans hold the pin broker's and
+# catalyst-api-server's too (SEC-224). The secondary's seed Job writes only the
+# sso-bridge's reader copy, in its own store, from the value it received.
+pa="$(yq 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' "$TMP/a.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
+sb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' "$TMP/b.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
+eb="$(yq -N 'select(.kind == "ExternalSecret" and .metadata.name != "catalyst-pin-broker" and .metadata.name != "catalyst-api-server") | .metadata.name' "$TMP/b.yaml")"
+cb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-birth-"))) | .data.plan' "$TMP/b.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
+[ "$pa" = "$SEEDED" ] && [ "$sb" = "openova/apps/keycloak/keycloak-admin/e2 0 0 received:/etc/secrets-birth/copy-2/password self
+$READER" ] && [ "$eb" = keycloak-admin ] \
+  && [ "$cb" = "keycloak/sa/$SA/keycloak-admin/e2 0 0 epoch:/etc/secrets-birth/copy-2/password self" ] \
+  && pass "M5 two regions: the primary seeds its own region, the secondary seeds no value, writes the sso-bridge's reader copy from the received one, reads (ExternalSecret keycloak-admin) and copies the Secret below mounted/ once it holds epoch 2" \
   || fail "M5 two regions: primary plan '$pa', secondary seed '$sb', secondary ExternalSecrets '$eb', secondary birth plan '$cb'"
 # The cause of a fresh install that never converged: the primary's Jobs logged
 # in at the peer's OpenBao before they wrote anything, and the peer is reached
@@ -267,14 +283,14 @@ yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-(birth|s
 [ "$(grep -c . "$TMP/peers" || true)" = 0 ] && [ "$(grep -c . "$TMP/reach" || true)" = 0 ] \
   && pass "M5 two regions: no Job of either region logs in at the peer, and every plan line reaches its own region alone" \
   || fail "M5 two regions: a Job logs in at the peers ($(tr '\n' ' ' <"$TMP/peers")) or a plan line reaches them ($(tr '\n' ' ' <"$TMP/reach"))"
-yq -o=json 'select(.kind == "PushSecret")' "$TMP/a.yaml" >"$TMP/push.json"
+yq -o=json 'select(.kind == "PushSecret" and .metadata.name != "catalyst-pin-broker-e1" and .metadata.name != "catalyst-api-server-e1")' "$TMP/a.yaml" >"$TMP/push.json"
 pb="$(yq -N 'select(.kind == "PushSecret") | .metadata.name' "$TMP/b.yaml")"
 if [ -z "$pb" ] && jq -e -s 'length == 1 and (.[0] |
-    .metadata.name == "keycloak-admin-e1" and .spec.updatePolicy == "IfNotExists" and .spec.deletionPolicy == "None"
+    .metadata.name == "keycloak-admin-e2" and .spec.updatePolicy == "IfNotExists" and .spec.deletionPolicy == "None"
     and .spec.selector.secret.name == "keycloak-admin"
     and ([.spec.secretStoreRefs[] | .kind + "/" + .name] == ["ClusterSecretStore/vault-me-east-215-b"])
-    and ([.spec.data[] | .match.secretKey + "=" + .match.remoteRef.remoteKey + "#" + .match.remoteRef.property] == ["password=openova/apps/keycloak/keycloak-admin/e1#password"]))' "$TMP/push.json" >/dev/null; then
-  pass "M5 two regions: PushSecret keycloak-admin-e1 of the primary writes key password of Secret keycloak-admin into the peer's store once, at the path the secondary's ExternalSecret reads"
+    and ([.spec.data[] | .match.secretKey + "=" + .match.remoteRef.remoteKey + "#" + .match.remoteRef.property] == ["password=openova/apps/keycloak/keycloak-admin/e2#password"]))' "$TMP/push.json" >/dev/null; then
+  pass "M5 two regions: PushSecret keycloak-admin-e2 of the primary writes key password of Secret keycloak-admin into the peer's store once, at the path the secondary's ExternalSecret reads"
 else
   fail "M5 two regions: the primary's PushSecret is not the one copy of Secret keycloak-admin into vault-me-east-215-b (secondary PushSecrets '$pb')"
 fi
@@ -291,8 +307,8 @@ bdl="$(printf '%s\n' "$bj" | yq '.spec.activeDeadlineSeconds')"
 bopt="$(printf '%s\n' "$bj" | yq '[.spec.template.spec.volumes[] | select(has("secret")) | .secret.secretName + "/" + (.secret.optional // false | tostring)] | join(",")')"
 if [ "$(imp "$TMP/a.yaml")" = keycloak-keycloak-config-cli ] && [ -z "$(imp "$TMP/b.yaml")" ] \
    && [ "$(spcs "$TMP/a.yaml")" = "keycloak-admin keycloak-sso-clients " ] && [ "$(spcs "$TMP/b.yaml")" = "keycloak-admin " ] \
-   && [ "$aj" = null ] && [ "$bdl" = null ] && [ "$bopt" = "keycloak-admin/false" ]; then
-  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin (a volume that is not optional) and has no deadline; the primary's has none either (it waits for its store to bind its ServiceAccount)"
+   && [ "$aj" = null ] && [ "$bdl" = null ] && [ "$bopt" = "catalyst-api-server/false,catalyst-pin-broker/false,keycloak-admin/false" ]; then
+  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin and the received values of catalyst-api-server and the pin broker (volumes that are not optional) and has no deadline; the primary's has none either (it waits for its store to bind its ServiceAccount)"
 else
   fail "M5 two regions: import Jobs '$(imp "$TMP/a.yaml")'/'$(imp "$TMP/b.yaml")', classes '$(spcs "$TMP/a.yaml")'/'$(spcs "$TMP/b.yaml")', deadlines '$aj'/'$bdl', secondary copy volumes '$bopt'"
 fi
@@ -307,17 +323,18 @@ jq -r '.spec.target.template.data | keys[]' "$TMP/es.json" | sort >"$TMP/keys"
 key_of() { # FILE LOOKUP KEYPATTERN: the key a reader takes from Secret keycloak-admin
   if grep -q -F -- "$2" "$1"; then grep -o -- "$3" "$1" | sed 's/.*"\(.*\)"/\1/' | sort -u; fi
 }
+# Since SEC-224 the sso-bridge reads its reader copy (key password) as a file;
+# the realm template, the host bridge and catalyst-api's copy to the followers
+# (crossregion/inputs.go) no longer read Secret keycloak-admin.
 realm="$(key_of "$CHART_DIR/templates/configmap-sovereign-realm.yaml" 'lookup "v1" "Secret" .Release.Namespace "keycloak-admin"' 'index \$stableAdmin\.data "[^"]*"')"
 bridge="$(key_of "$REPO/products/catalyst/chart/templates/catalyst-keycloak-credentials-host-bridge.yaml" 'lookup "v1" "Secret" $stableNs "keycloak-admin"' 'index \$stable\.data "[^"]*"')"
-copied="$(grep -c -F '{Namespace: "keycloak", Name: "keycloak-admin"},' "$REPO/products/catalyst/bootstrap/api/internal/crossregion/inputs.go" || true)"
-for r in "the realm template:$realm" "the host bridge:$bridge" "inputs.go (copied whole, $copied entry):admin-password"; do
-  k="${r#*:}"
-  if [ -n "$k" ] && [ "$(printf '%s\n' "$k" | grep -c .)" = 1 ] && grep -q -x -F -- "$k" "$TMP/keys" && [ "$copied" = 1 ]; then
-    pass "M6 ${r%%:*} reads key $k, which the ExternalSecret writes"
-  else
-    fail "M6 ${r%%:*}: key '$k' is not one key the ExternalSecret writes ($(tr '\n' ' ' <"$TMP/keys"))"
-  fi
-done
+copied="$(grep -c -F 'Name: "keycloak-admin"' "$REPO/products/catalyst/bootstrap/api/internal/crossregion/inputs.go" || true)"
+rk="$(printf '%s\n' "$READER" | awk '{print $4}' | awk -F: '{print $3}')"
+[ -z "$realm" ] && [ -z "$bridge" ] && [ "$copied" = 0 ] \
+  && pass "M6 the realm template, the host bridge and crossregion/inputs.go no longer read Secret keycloak-admin" \
+  || fail "M6 still reading Secret keycloak-admin: realm '$realm', host bridge '$bridge', inputs.go entries $copied"
+grep -q -x -F -- "$rk" "$TMP/keys" && pass "M6 the sso-bridge's reader copy takes key $rk, which the ExternalSecret writes" \
+  || fail "M6 the sso-bridge's reader copy takes key '$rk', not one the ExternalSecret writes ($(tr '\n' ' ' <"$TMP/keys"))"
 
 echo "[M7] the checks can fail"
 names_admin "$TMP/r.yaml" >"$TMP/raw.names"
@@ -476,6 +493,26 @@ sh keycloak_app|keycloak_app|1
 sv |-|0
 te |-|0
 EOF
+
+echo "[M12] an upgrade from SEC-341, and the epochs bp-sso-bridge reads (SEC-224)"
+# SEC-341 shipped openova/apps/keycloak/keycloak-admin/e1 with no reader, and
+# every Sovereign installed since holds it. The seed Job refuses a reader added
+# to a value that is present ("raise the epoch", secrets-lib step 2) and writes
+# nothing at all, so no value that has a reader may sit at that path.
+SHIPPED='openova/apps/keycloak/keycloak-admin/e1'
+S="$seed" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(S)) | .data.plan' "$TMP/r.yaml" | grep -v '^#' >"$TMP/seedplan"
+awk '$4 !~ /^reader:/ {v = $1} $4 ~ /^reader:/ {print v}' "$TMP/seedplan" | sort -u >"$TMP/withreaders"
+grep -q -x -F "$(head -n 1 <<<"$SEEDED" | cut -d' ' -f1)" "$TMP/withreaders" && ! grep -q -x -F "$SHIPPED" "$TMP/withreaders" \
+  && pass "M12 the value the sso-bridge's reader copy comes from is not $SHIPPED, which an upgraded Sovereign holds without that reader" \
+  || fail "M12 a value with a reader is at $SHIPPED, or keycloak-admin has no reader (values with readers: $(tr '\n' ' ' <"$TMP/withreaders"))"
+# bp-sso-bridge reads each of its reader copies at the epoch its values name;
+# the seed Job writes them at bp-keycloak's epochs. Another epoch on either side
+# reads a path nobody writes.
+want="$(yq '.generatedSecrets | to_entries[] | select(.value.source == "external") | "openova/apps/sso-bridge/" + .key + "/e" + (.value.epoch | tostring)' "$REPO/platform/sso-bridge/chart/values.yaml" | sort)"
+got="$(awk '$4 ~ /^reader:bp-sso-bridge:/ {print $1}' "$TMP/seedplan" | sort)"
+[ -n "$want" ] && [ "$want" = "$got" ] \
+  && pass "M12 bp-sso-bridge reads its reader copies at the paths the seed Job writes: $(printf '%s' "$got" | tr '\n' ' ')" \
+  || fail "M12 bp-sso-bridge reads '$(printf '%s' "$want" | tr '\n' ' ')', the seed Job writes '$(printf '%s' "$got" | tr '\n' ' ')'"
 
 [ "$FAIL" = 0 ] || { echo "FAIL: SEC-341 admin password mounted"; exit 1; }
 echo "PASS: SEC-341 admin password mounted"

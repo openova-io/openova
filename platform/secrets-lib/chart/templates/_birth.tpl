@@ -13,6 +13,8 @@ Input (environment of the Job):
   LOGIN_WAIT_SECONDS   optional, default 30: the pause between two logins
                        while this region's store does not bind the Job's
                        ServiceAccount (below)
+  EPOCH_WAIT_SECONDS   optional, default 60: the pause between two reads of
+                       the epoch a received value's Secret holds (below)
   SELF_REGION PEERS    this region's id and "<peer>=<address> ..." of the
                        peer regions; a peer is reached through the existing
                        peer trust: a token of identity role
@@ -41,6 +43,12 @@ Input (environment of the Job):
                        reader line: source "reader:<chart>:<keys>", a path of
                        another namespace that takes the value of the line
                        before; only then is the reader code rendered.
+                       "received" <bool> (SEC-224) is true when the plan has
+                       a line of source "received:<file>": the value the
+                       primary pushed to that path of this region, whose
+                       Secret is mounted at <file>, or of source
+                       "epoch:<file>": a copy of such a value, taken from
+                       <file>; only then is that code rendered.
 
 Per value, in order: this region first, then each peer.
   - Here the metadata is readable: version 1 or more is present and is not
@@ -74,6 +82,16 @@ check-and-set (400) where the path holds no value and refuses it (403) where
 it holds one. It must agree with the value's own path here (both absent, or
 both present), else the run fails (exit 1). Where both are absent it takes the
 value written for the line before; where both are present nothing is written.
+A received line (SEC-224) is never written: its path must hold a value here,
+and the readers after it take the content of its file, created only where a
+reader's path is absent (a reader's path that holds a value is not written,
+whatever the value's path holds: the agreement above holds for every other
+line). Its Secret holds the epoch it was read at, file epoch beside the file
+(so does that of an epoch: line, a copy of such a value: the same wait holds);
+before any login, read or write the run waits, every EPOCH_WAIT_SECONDS and
+without end, until that is the epoch of the line's path (e<epoch>), and logs
+both: a Secret of another epoch is "not yet", never a failure and never a
+value written.
 */ -}}
 {{- define "openova.birthScript" -}}
 #!/bin/sh
@@ -163,6 +181,10 @@ probe() {
 }
 # The path of the last line that is not a reader's, and its state here.
 lpath=""; lst=""
+{{- if .received }}
+# 1 while the lines are the readers of a received line (SEC-224).
+lrecv=0
+{{- end }}
 {{- end }}
 # value <length> <symbols> <source>: a new random value, the empty string of
 # a placeholder, or the file's content.
@@ -244,6 +266,18 @@ seed() {
 
 [ -r "$PLAN_FILE" ] || die "$HERE" "the plan $PLAN_FILE is not mounted"
 [ -r "$JWT_FILE" ] || die "$HERE" "the service-account token $JWT_FILE is not mounted"
+{{- if .received }}
+# 0. A received value is taken only at the epoch of its path: until its Secret
+# holds that epoch, nothing is read or written, without a deadline.
+while read -r path len sym src reach key; do
+  case "$src" in received:*|epoch:*) ;; *) continue ;; esac
+  f="${src#*:}"; f="${f%/*}/epoch"
+  until h="$(cat "$f" 2>/dev/null)" && [ "$h" = "${path##*/e}" ]; do
+    say "$path: its Secret holds epoch ${h:-none}, this run writes epoch ${path##*/e}: not yet, again in ${EPOCH_WAIT_SECONDS:-60} s"
+    sleep "${EPOCH_WAIT_SECONDS:-60}"
+  done
+done < "$PLAN_FILE"
+{{- end }}
 # 1. Log in here, and at every peer when a value reaches all regions. While the
 # store's role does not bind this ServiceAccount (an older bp-openbao), wait.
 while :; do
@@ -278,6 +312,13 @@ while read -r path len sym src reach key; do
   fi
 {{- if .readers }}
   case "$src" in
+{{- if .received }}
+    received:*)
+      # The value the primary pushed here: its path holds it, its Secret is mounted.
+      lpath="$path"; lst="$(state "$path")"; lrecv=1
+      [ "$lst" = present ] || die "$HERE" "$MOUNT/data/$path is $lst: the value the primary pushes here has not arrived"
+      continue ;;
+{{- end }}
     reader:*)
       # A reader's path holds a value exactly where the value's path here does.
       case "$lst" in present|absent) ;; *) die "$HERE" "reading $MOUNT/metadata/$lpath failed ($lst)" ;; esac
@@ -286,12 +327,21 @@ while read -r path len sym src reach key; do
         at="$id"; [ "$id" != self ] || at="$HERE"
         r="$(probe "$id" "$path")"
         case "$r" in
+{{- if .received }}
+          # After a received line a reader's path may be absent: it is created below.
+          present|absent) [ "$r" = "$lst" ] || [ "$lrecv" = 1 ] || die "$at" "$MOUNT/data/$path is $r while $lpath is $lst in $HERE: raise the epoch" ;;
+{{- else }}
           present|absent) [ "$r" = "$lst" ] || die "$at" "$MOUNT/data/$path is $r while $lpath is $lst in $HERE: raise the epoch" ;;
+{{- end }}
           *) die "$at" "probing $MOUNT/data/$path failed ($r)" ;;
         esac
       done
       continue ;;
+{{- if .received }}
+    *) lpath="$path"; lst="$(state "$path")"; lrecv=0 ;;
+{{- else }}
     *) lpath="$path"; lst="$(state "$path")" ;;
+{{- end }}
   esac
 {{- end }}
 {{- if .readsApi }}
@@ -311,6 +361,29 @@ while read -r path len sym src reach key; do
   [ -n "$path" ] || continue
 {{- if .readers }}
   case "$src" in
+{{- if .received }}
+    received:*)
+      # Never written here: the value in hand is the pushed one, from its Secret.
+      lrecv=1
+      v="$(value 0 0 "${src#received:}")" || die "$HERE" "the Secret of $path is not mounted at ${src#received:} or is empty"
+      continue ;;
+    reader:*)
+      if [ "$lrecv" = 1 ]; then
+        # Create-only from the value received: a reader's path that holds a value is not written.
+        r="$(put self "$path" password "$v")"
+        f="${src#reader:}"
+        case "$r" in
+          written) WROTE=1; say "$path: written in $HERE for ${f%%:*} (keys ${f#*:}) from the value received" ;;
+          refused) say "$path: present in $HERE" ;;
+          *) die "$HERE" "writing $MOUNT/data/$path failed ($r)" ;;
+        esac
+        continue
+      fi
+      ;;
+    *) lrecv=0 ;;
+  esac
+  case "$src" in
+{{- end }}
     reader:*)
       # The value in hand (v) of the line before, where its path was absent here (st).
       ids=self; if [ "$reach" = all ]; then ids="self $PEER_IDS"; fi
@@ -327,6 +400,9 @@ while read -r path len sym src reach key; do
       done
       continue ;;
   esac
+{{- end }}
+{{- if .received }}
+  src="${src#epoch:}"
 {{- end }}
   key="${key:-password}"
   st="$(state "$path")"

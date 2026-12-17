@@ -49,6 +49,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 )
 
@@ -190,7 +191,8 @@ func isConfiguredOperatorEmail(email string) bool {
 // elevated, never any other PIN-authenticated user.
 func (h *Handler) pinSessionAuthority(ctx context.Context, email string) (tier string, realmRoles []string) {
 	email = strings.ToLower(strings.TrimSpace(email))
-	if reader, ok := h.keycloakClientFor().(userGroupReader); ok && reader != nil {
+	kc, _ := h.keycloakClientFor()
+	if reader, ok := kc.(userGroupReader); ok && reader != nil {
 		paths, err := reader.UserGroupPaths(ctx, email)
 		if err != nil {
 			h.log.Warn("pin/verify: KC group lookup failed; using operator-email fallback",
@@ -231,10 +233,11 @@ const pinSessionTTL = 8 * time.Hour
 // Resolution order:
 //  1. h.openovaKC (injected by main.go or tests)
 //  2. Built lazily from CATALYST_OPENOVA_KC_* env vars
-//  3. nil when CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is unset (Sovereign, CI)
-func (h *Handler) openovaKCClient() keycloakClient {
+//  3. nil and the error of OpenovaKCClientSecret when it finds no client
+//     secret (CI); the 503 of the PIN endpoints says that error
+func (h *Handler) openovaKCClient() (keycloakClient, error) {
 	if h.openovaKC != nil {
-		return h.openovaKC
+		return h.openovaKC, nil
 	}
 	addr := os.Getenv("CATALYST_OPENOVA_KC_ADDR")
 	if addr == "" {
@@ -253,11 +256,28 @@ func (h *Handler) openovaKCClient() keycloakClient {
 	if clientID == "" {
 		clientID = "catalyst-zero-server"
 	}
-	secret := os.Getenv("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET")
-	if secret == "" {
-		return nil // unconfigured — endpoint returns 503
+	secret, err := OpenovaKCClientSecret()
+	if err != nil {
+		return nil, err // unconfigured — endpoint returns 503 with err
 	}
-	return keycloak.New(addr, realm, clientID, secret)
+	return keycloak.New(addr, realm, clientID, secret), nil
+}
+
+// OpenovaKCClientSecret returns the client secret of the PIN-login Keycloak
+// client. A mothership names its own client in CATALYST_OPENOVA_KC_SA_CLIENT_SECRET.
+// A Sovereign's PIN login uses the realm's catalyst-api-server client, whose
+// secret the store generates and the chart mounts as a file (SEC-224); the
+// Secret the chart renders carries no client secret any more. When neither is
+// there it returns the read error of the file, which says what failed.
+func OpenovaKCClientSecret() (string, error) {
+	if v := os.Getenv("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET"); v != "" {
+		return v, nil
+	}
+	v, err := secretfile.ServerClientSecret()
+	if err != nil {
+		return "", fmt.Errorf("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is not set and the catalyst-api-server client secret is not readable: %w", err)
+	}
+	return v, nil
 }
 
 // requestHost returns the originating host of a request, preferring the
@@ -566,14 +586,14 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 	// from env/Secret locally; it contacts nothing and creates nothing.
 	// The actual EnsureUser now runs in HandlePinVerify, after the PIN has
 	// been proven.
-	if kc := h.openovaKCClient(); kc == nil {
+	if kc, kcErr := h.openovaKCClient(); kc == nil {
 		// Rollback the reservation: this gate's failure isn't the
 		// operator's fault and a follow-up retry must not be punished by
 		// the 60s cooldown.
 		store.drop(email)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error":  "auth-unconfigured",
-			"detail": "CATALYST_OPENOVA_KC_SA_CLIENT_SECRET not set",
+			"detail": kcUnconfiguredDetail(kcErr),
 		})
 		return
 	}
@@ -732,6 +752,9 @@ func sendPinEmailDefault(to, pin string) error {
 	}
 	// The Sovereign's own mail server, read live (package signinmail).
 	mail := signinmail.Resolve(context.Background())
+	if mail.Refused != nil {
+		return fmt.Errorf("sendPinEmail: refused: %w", mail.Refused)
+	}
 	from := mail.From
 
 	subject := fmt.Sprintf("Your OpenOva sign-in code: %s", pin)
@@ -991,12 +1014,12 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 	// contract (503 auth-unconfigured / 502 user-provisioning-failed), so
 	// a KC-down Sovereign fails the same way it always did; only the step
 	// at which it fails moved.
-	kcv := h.openovaKCClient()
+	kcv, kcErr := h.openovaKCClient()
 	if kcv == nil {
-		h.log.Error("pin/verify: openova KC client unconfigured; cannot provision user")
+		h.log.Error("pin/verify: openova KC client unconfigured; cannot provision user", "err", kcErr)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error":  "auth-unconfigured",
-			"detail": "CATALYST_OPENOVA_KC_SA_CLIENT_SECRET not set",
+			"detail": kcUnconfiguredDetail(kcErr),
 		})
 		return
 	}
