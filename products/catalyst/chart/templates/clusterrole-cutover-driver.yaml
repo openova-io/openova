@@ -423,6 +423,12 @@ rules:
   - apiGroups: ["machines.openova.io"]
     resources: ["scanpolicies", "hardeningbaselines"]
     verbs: ["get", "list", "watch"]
+  # INF-515 — the test scopes (k8scache kind testscope). The kill route stops
+  # every test run of a scope by patching one annotation of it
+  # (machines.openova.io/kill-requested-at); the rest changes through Git.
+  - apiGroups: ["machines.openova.io"]
+    resources: ["testscopes"]
+    verbs: ["get", "list", "watch", "patch"]
   # INF-260 — the VirtualMachine claims of bp-crossplane-claims (k8scache kind
   # virtualmachine). The Virtual machines page reads them through the state
   # stream; without this rule the informer is refused and the page stays empty.

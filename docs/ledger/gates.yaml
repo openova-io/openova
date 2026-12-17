@@ -1658,12 +1658,13 @@ checks:
 - id: INF-G07
   title: Test stays in scope
   owner: INF
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Test stays in scope
+  implementation: tests/acceptance/sovereign/internal/suite/check_inf_g07.go
   delivered_by: INF-515
 - id: INF-G08
   title: Patch by replacement

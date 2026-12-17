@@ -91,6 +91,7 @@ func TestMachineKindsGrantedToTheCatalystAPI(t *testing.T) {
 		"maintenancewindows": read,
 		"scanpolicies":       read,
 		"hardeningbaselines": read,
+		"testscopes":         {"get", "list", "patch", "watch"},
 	}
 	if got := slices.Sorted(maps.Keys(verbs)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
 		t.Errorf("the role names %v of %s, want exactly %v", got, group, slices.Sorted(maps.Keys(want)))
