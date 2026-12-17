@@ -385,10 +385,21 @@ locals {
     writer_files            = [for f, n in local.kit_writer : f if n[0] > 0]
     writer_falls_back_files = [for f, n in local.kit_writer : f if n[0] > 0 && n[0] == n[1]]
   }
+  # The scan must find the kit: where clusters/_template holds no slot of the
+  # kit (a copy of this test that left it out), the lists above are empty, and
+  # an empty scan must not pass as a kit that reads no copy.
+  kit_scan = {
+    dir        = local.kit_dir
+    slot_files = length([for f in local.kit_files : f if startswith(f, "bootstrap-kit/")])
+  }
 }
 
 output "kit_reads" {
   value = local.kit_reads
+}
+
+output "kit_scan" {
+  value = local.kit_scan
 }
 
 output "rendered_cloud_init" {

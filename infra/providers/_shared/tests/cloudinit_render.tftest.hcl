@@ -138,6 +138,13 @@ run "hetzner_render_is_valid" {
     error_message = "SOV-147: sovereign-variables carries a duplicate key; the kit reads SOVEREIGN_OWNER_EMAIL, SOVEREIGN_LB_IP, SOVEREIGN_PRIMARY_REGION and SOVEREIGN_REGION_CANONICAL_LABEL."
   }
 
+  # SOV-147 — the scan below finds the kit; a scan that finds no slot of it
+  # fails here, so it never reads as a kit that reads no copy.
+  assert {
+    condition     = output.kit_scan.slot_files > 0
+    error_message = "SOV-147: the scan found no file of the kit (bootstrap-kit/*.yaml) in ${output.kit_scan.dir}, so it cannot tell which keys the kit reads; a copy of this test must take clusters/_template whole."
+  }
+
   # SOV-147 — no file of the kit reads a key first boot no longer writes; the
   # writer region (Continuum may write it into sovereign-writer) is read by slots 10
   # and 11 only, and every read of each falls back to the primary region.

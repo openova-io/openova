@@ -95,16 +95,17 @@ self_test() {
   tpl="$tree/infra/providers/_shared/cloudinit-control-plane.tftpl"
 
   # A fresh copy of what the render test reads: the shared template with the
-  # test folder, the folders of the committed Kustomization files, and the
-  # substitutes file of every pack, which render.tf reads (CLD-131). Every
-  # folder under clusters/ that render.tf reads is copied here, or the render
-  # in the copy fails (SEC-153: the bootstrap Secrets' manifests).
+  # test folder, the whole of clusters/_template, and the substitutes file of
+  # every pack, which render.tf reads (CLD-131). render.tf reads the committed
+  # Kustomization files, the bootstrap Secrets' manifests (SEC-153) and scans
+  # every file of the kit for the keys it reads (SOV-147), so the copy takes
+  # the folder whole, or the render or the scan in the copy differs from the
+  # checkout's.
   fresh() {
     rm -rf "$tree"
-    mkdir -p "$tree/infra/providers" "$tree/clusters/_template/infrastructure"
+    mkdir -p "$tree/infra/providers" "$tree/clusters"
     cp -R "$ROOT/infra/providers/_shared" "$tree/infra/providers/_shared"
-    cp -R "$ROOT/clusters/_template/infrastructure/providers" "$tree/clusters/_template/infrastructure/providers"
-    cp -R "$ROOT/clusters/_template/bootstrap-secrets" "$ROOT/clusters/_template/root" "$ROOT/clusters/_template/providers" "$tree/clusters/_template/"
+    cp -R "$ROOT/clusters/_template" "$tree/clusters/_template"
     local f pack
     for f in "$ROOT"/infra/providers/*/provider-substitutes.yaml.tftpl; do
       pack="$(basename "$(dirname "$f")")"
@@ -166,6 +167,12 @@ self_test() {
 
   fresh
   expect pass 'run "golden"... pass' "the committed golden file matches the render"
+
+  # SOV-147: a copy without the kit fails the scan's own assertion, never
+  # passes as a kit that reads no copy.
+  fresh
+  rm -rf "$tree/clusters/_template/bootstrap-kit"
+  expect fail 'SOV-147: the scan found no file of the kit' "a copy without the kit fails the scan of the kit"
 
   fresh
   sed -i '1a # golden self-test: a comment line' "$tpl"
@@ -246,7 +253,7 @@ self_test() {
     echo "self-test FAILED"
     return 1
   fi
-  echo "self-test passed: 13 cases"
+  echo "self-test passed: 14 cases"
 }
 
 case "${1:-}" in
