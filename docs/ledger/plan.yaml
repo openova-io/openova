@@ -13272,6 +13272,12 @@ packages:
   - tests/acceptance/sovereign/internal/suite/check_independence_proof.go
   - tests/acceptance/sovereign/internal/suite/check_independence_proof_test.go
   - docs/ledger/plan/done/SOV-270.yaml
+  - core/cmd/sovereign-ops/internal/proof/begin.go
+  - core/controllers/pkg/mailsettings/mailsettings.go
+  - core/controllers/pkg/mailsettings/mailsettings_test.go
+  - platform/self-sovereign-cutover/chart/tests/reboot-hold-release.sh
+  - platform/self-sovereign-cutover/chart/tests/step08-fails-at-once-names-what-is-stuck.sh
+  - products/catalyst/bootstrap/api/internal/signinmail/signinmail.go
   resources: []
   flips: [SOV-G07]
   implements: []
@@ -45605,7 +45611,7 @@ packages:
   due: null
   budget:
     files: 50
-    lines: 3000
+    lines: 3800
   repeatable: false
   ticket_rev: 1
   dropped: false
