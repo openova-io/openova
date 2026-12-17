@@ -1169,8 +1169,10 @@ func TestCompliance_PolicyByNameFromCache(t *testing.T) {
 		{"policy": "require-probes", "rule": "require-probes-rule", "result": "fail",
 			"resources": []any{map[string]any{"kind": "Deployment", "namespace": "ns1", "name": "web"}}},
 	}))
+	// The watch applies the three events in order on one goroutine, and the
+	// model alone already lists the name: wait for the report, the last event.
 	waitFor(t, 1*time.Second, func() bool {
-		return len(h.ComplianceHandler().policiesFor(context.Background(), "acme")) == 1
+		return len(h.ComplianceHandler().violationsFor("acme", "", "require-probes")) == 1
 	})
 	r := chi.NewRouter()
 	r.Get("/api/v1/sovereigns/{id}/compliance/policies/{name}", h.HandleCompliancePolicyByName)
