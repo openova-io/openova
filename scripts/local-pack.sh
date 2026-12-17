@@ -161,7 +161,11 @@
 #            writes restarts.txt (the container, its restart count and its last termination:
 #            exit code, reason, signal, start, end and the end of the termination message) and
 #            restarts-previous-logs.txt (the last lines of the log of its previous run), so that
-#            a restart names its container and its cause. It never fails. It copies the kit
+#            a restart names its container and its cause. Of the image-signature policy
+#            cosign-verified it writes the log of Kyverno's admission controller (every
+#            container, 400 lines each), the events and report results naming the policy, the
+#            policy itself, and the type and registry hosts of the pull Secret it names in the
+#            namespace kyverno (never the credential). It never fails. It copies the kit
 #            chart plan of up and, for the charts of the tree, the last verdicts and the
 #            HelmRelease and HelmChart they were read from (with the error of a failed read), and
 #            the catalyst-api image of up: api-image.txt, the build log and, per region, its last
@@ -2224,6 +2228,40 @@ YAML
   log "claim: bound in every region"
 }
 
+# kyverno_evidence <machine> <dir>: what the engine of the image-signature policy cosign-verified
+# (Deny on the pack, SEC-273) says of a refusal, written under <dir>: kyverno-admission.log (every
+# container of Kyverno's admission controller, the last 400 lines of each), kyverno-events.txt
+# (every event) and kyverno-cosign-events.txt (those naming the policy), kyverno-cosign-policy.yaml
+# (the policy and its status), kyverno-cosign-reports.txt (its policy-report results, of the
+# wgpolicyk8s.io and openreports.io reports) and kyverno-pull-secret.txt (of the pull Secret the
+# policy names in the namespace kyverno: type, creation, reflection source and registry hosts,
+# never a credential). A read that finds nothing says so; the errors of the reads go to
+# kyverno-errors.txt. It never fails.
+kyverno_evidence() {
+  local m=$1 d=$2 r
+  : > "$d/kyverno-errors.txt"
+  kin "$m" -n kyverno logs -l app.kubernetes.io/component=admission-controller --all-containers --prefix --tail=400 --max-log-requests=20 > "$d/kyverno-admission.log" 2>&1 || true
+  kin "$m" get events -A --sort-by=.lastTimestamp -o wide > "$d/kyverno-events.txt" 2>&1 || true
+  grep -F cosign-verified "$d/kyverno-events.txt" > "$d/kyverno-cosign-events.txt" 2> /dev/null \
+    || echo "no event names cosign-verified (every event in kyverno-events.txt)" > "$d/kyverno-cosign-events.txt"
+  kin "$m" get imagevalidatingpolicies.policies.kyverno.io cosign-verified -o yaml > "$d/kyverno-cosign-policy.yaml" 2>&1 || true
+  : > "$d/kyverno-cosign-reports.txt"
+  for r in policyreports.wgpolicyk8s.io clusterpolicyreports.wgpolicyk8s.io reports.openreports.io clusterreports.openreports.io; do
+    kin "$m" get "$r" -A -o json 2>> "$d/kyverno-errors.txt" \
+      | jq -c --arg r "$r" '.items[]? | . as $i | (.results // [])[] | select((.policy // "") | contains("cosign-verified"))
+          | {kind: $r, report: (($i.metadata.namespace // "") + "/" + $i.metadata.name), scope: $i.scope, result, rule, message, timestamp}' \
+      >> "$d/kyverno-cosign-reports.txt" 2>> "$d/kyverno-errors.txt" || true
+  done
+  [ -s "$d/kyverno-cosign-reports.txt" ] \
+    || echo "no report result names cosign-verified (the errors of the reads in kyverno-errors.txt)" > "$d/kyverno-cosign-reports.txt"
+  kin "$m" -n kyverno get secret ghcr-pull -o json 2>> "$d/kyverno-errors.txt" \
+    | jq -c '{type, created: .metadata.creationTimestamp, reflects: .metadata.annotations["reflector.v1.k8s.emberstack.com/reflects"],
+        hosts: [(.data[".dockerconfigjson"] // "") | @base64d | fromjson? | .auths // {} | keys[]]}' \
+    > "$d/kyverno-pull-secret.txt" 2>> "$d/kyverno-errors.txt" || true
+  [ -s "$d/kyverno-pull-secret.txt" ] \
+    || echo "the Secret kyverno/ghcr-pull could not be read (the error in kyverno-errors.txt)" > "$d/kyverno-pull-secret.txt"
+}
+
 cmd_collect() {
   local vars="$DIR/pack.tfvars.json" code m d f
   [ -f "$vars" ] || { log "collect: nothing was started"; return 0; }
@@ -2248,6 +2286,7 @@ cmd_collect() {
     kin "$m" describe nodes > "$d/nodes-describe.txt" 2>&1 || true
     kin "$m" -n catalyst-system get pods -o wide > "$d/console-pods.txt" 2>&1 || true
     kin "$m" -n catalyst-system logs deployment/catalyst-api --tail=400 > "$d/catalyst-api.log" 2>&1 || true
+    kyverno_evidence "$m" "$d" || true
     mesh_status "$m" > "$d/mesh.txt" 2>&1 || true
   done
   for f in "$DIR"/tofu-*.log "$DIR"/minter-build.log "$DIR"/mint.log "$DIR"/console-forward.log "$DIR"/discovery.txt "$DIR"/discovery-verdict.txt "$DIR"/mesh-*.txt \
@@ -2640,6 +2679,16 @@ case " $* " in
       shift
     done
     echo "previous run of $p/$c: the last line" ;;
+  *" -n kyverno logs -l app.kubernetes.io/component=admission-controller --all-containers --prefix --tail=400 "*)
+    echo "[pod/kyverno-admission-controller-0/kyverno] image verification failed" ;;
+  *" get events -A --sort-by=.lastTimestamp -o wide "*)
+    printf 'kyverno 1m Warning PolicyViolation imagevalidatingpolicy/cosign-verified fail (blocked)\nns 1m Normal Pulled pod/p pulled\n' ;;
+  *" get policyreports.wgpolicyk8s.io -A -o json "*)
+    echo '{"items":[{"metadata":{"namespace":"ns","name":"r"},"scope":{"kind":"Pod","name":"p"},"results":[{"policy":"cosign-verified","result":"fail","message":"m"},{"policy":"other","result":"pass"}]}]}' ;;
+  *" get reports.openreports.io "*) echo 'error: the server does not have a resource type "reports"' >&2; exit 1 ;;
+  *" -n kyverno get secret ghcr-pull -o json "*)
+    printf '{"type":"kubernetes.io/dockerconfigjson","metadata":{"creationTimestamp":"t"},"data":{".dockerconfigjson":"%s"}}\n' \
+      "$(printf '{"auths":{"ghcr.io":{"auth":"c2VjcmV0"}}}' | base64 -w0)" ;;
 esac
 exit 0
 SH
@@ -2649,6 +2698,19 @@ SH
     test "$(cat "$t/col/evidence/region-a/restarts.txt" 2> /dev/null)" = "$(restart_lines < "$t/restarts.json")"
   expect 0 "collect: the previous log of every restarted container, each under its own header" \
     test "$(cat "$t/col/evidence/region-a/restarts-previous-logs.txt" 2> /dev/null)" = "$(restart_lines < "$t/restarts.json" | while read -r p c r; do echo "---- $p $c $r"; echo "previous run of ${p#*/}/$c: the last line"; done)"
+  expect 0 "collect: the log of every container of Kyverno's admission controller, 400 lines each" \
+    test "$(cat "$t/col/evidence/region-a/kyverno-admission.log" 2> /dev/null)" = "[pod/kyverno-admission-controller-0/kyverno] image verification failed"
+  expect 0 "collect: the events that name cosign-verified, and only those" \
+    test "$(cat "$t/col/evidence/region-a/kyverno-cosign-events.txt" 2> /dev/null)" = "kyverno 1m Warning PolicyViolation imagevalidatingpolicy/cosign-verified fail (blocked)"
+  expect 0 "collect: the report results of cosign-verified, and only those" \
+    test "$(cat "$t/col/evidence/region-a/kyverno-cosign-reports.txt" 2> /dev/null)" \
+    = '{"kind":"policyreports.wgpolicyk8s.io","report":"ns/r","scope":{"kind":"Pod","name":"p"},"result":"fail","rule":null,"message":"m","timestamp":null}'
+  expect 0 "collect: a report kind the cluster lacks writes its error and fails nothing" \
+    grep -q -F 'the server does not have a resource type "reports"' "$t/col/evidence/region-a/kyverno-errors.txt"
+  expect 0 "collect: the pull Secret of cosign-verified by type and registry hosts" \
+    test "$(cat "$t/col/evidence/region-a/kyverno-pull-secret.txt" 2> /dev/null)" \
+    = '{"type":"kubernetes.io/dockerconfigjson","created":"t","reflects":null,"hosts":["ghcr.io"]}'
+  expect 1 "collect: no credential of the pull Secret in the evidence" grep -r -q -F c2VjcmV0 "$t/col/evidence"
 
   printf 'clusters:\n- cluster:\n    server: https://127.0.0.1:6443\n' > "$t/k3s.yaml"
   expect 0 "kubeconfig: the API server at the machine address" bash -c "$(declare -f rewrite_kubeconfig); rewrite_kubeconfig 172.30.1.10 < '$t/k3s.yaml' | grep -qx '    server: https://172.30.1.10:6443'"
