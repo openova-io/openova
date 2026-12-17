@@ -458,9 +458,9 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	// path empty" → the secondary never peered → fullyMeshed=0 →
 	// SOVEREIGN_ENABLE_CNPG_PAIR stayed OFF. resolvePrimaryKubeconfigPath
 	// recovers the path from the PVC at `<kubeconfigsDir>/<id>.yaml` (guarded
-	// by os.Stat) WITHOUT mutating dep.Result — State() leaks the *Result
-	// pointer to lock-free JSON marshals, so a stamp from this goroutine
-	// would race them; the resolved value is threaded into buildRegionSlots
+	// by os.Stat) WITHOUT mutating dep.Result — a stamp from this goroutine
+	// would race the other readers of the Result (it once raced the JSON of
+	// State()); the resolved value is threaded into buildRegionSlots
 	// explicitly instead. Called OUTSIDE the lock below — it takes dep.mu
 	// itself (sync.Mutex is not reentrant). The returned bool is intentionally
 	// ignored here: a genuinely-lost file leaves primaryKubeconfigPath ""
@@ -1691,10 +1691,10 @@ func countFullyMeshedRegions(statuses []ClusterMeshStatus) int {
 //
 // Returns the resolved, stat-readable path and true. READ-ONLY with respect
 // to dep.Result by design: it must NOT stamp the resolved path back onto
-// dep.Result.KubeconfigPath. Deployment.State() hands the *Result
-// pointer to writeJSON, which marshals it OUTSIDE dep.mu — a write
-// here from the mesh-reconcile goroutine (markPhase1Done →
-// runAutoEstablishClusterMesh) races that marshal (caught by -race in
+// dep.Result.KubeconfigPath. A write here from the mesh-reconcile
+// goroutine (markPhase1Done → runAutoEstablishClusterMesh) races every
+// reader of the Result; it raced the JSON of State() when State() handed
+// out the live *Result (caught by -race in
 // TestGetDeploymentEvents_ReturnsComponentEventsInBuffer). Callers that
 // need the path persisted (shouldResumePhase1's startup-only resume)
 // stamp it themselves under dep.mu; the mesh path threads the returned

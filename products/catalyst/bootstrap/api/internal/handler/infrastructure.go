@@ -323,7 +323,7 @@ func (h *Handler) loaderInputFor(dep *Deployment) infrastructure.LoaderInput {
 		WorkerCount:      dep.Request.WorkerCount,
 		WorkerSize:       dep.Request.WorkerSize,
 		CPSize:           dep.Request.ControlPlaneSize,
-		Result:           dep.Result,
+		Result:           dep.Result.Clone(),
 		HetznerProjectID: dep.Request.Credential("hcloud_project_id"),
 		DynamicClient:    h.tryDynamicClientLocked(dep),
 	}

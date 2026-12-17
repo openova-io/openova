@@ -1756,6 +1756,36 @@ type Result struct {
 	ConsoleDegradedDetail string `json:"consoleDegradedDetail,omitempty"`
 }
 
+// Clone returns a copy of r that shares no map, slice or time pointer with r,
+// so a reader may keep using it after the lock that guards r is released.
+// The handler's deployment record is such a reader: store.Save encodes the
+// record after dep.mu is released, while the Phase-1 watch (markPhase1Done)
+// goes on writing the live Result under dep.mu. A nil r gives nil.
+func (r *Result) Clone() *Result {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	c.ComponentStates = maps.Clone(r.ComponentStates)
+	c.Phase1FinishedAt = cloneTime(r.Phase1FinishedAt)
+	c.HandoverFiredAt = cloneTime(r.HandoverFiredAt)
+	c.HandoverCompletedAt = cloneTime(r.HandoverCompletedAt)
+	c.MaterializedRegions = slices.Clone(r.MaterializedRegions)
+	c.NameServers = slices.Clone(r.NameServers)
+	c.PreCreated = slices.Clone(r.PreCreated)
+	c.Regions = slices.Clone(r.Regions)
+	c.SecondaryFluxCRDAbsentRegions = slices.Clone(r.SecondaryFluxCRDAbsentRegions)
+	return &c
+}
+
+func cloneTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	return &c
+}
+
 // PartialRegionMaterialisationError is returned by Provision when
 // `tofu apply` completed without a Go-side error but the per-provider
 // per-region readback shows fewer regions came up than the wizard

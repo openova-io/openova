@@ -113,7 +113,7 @@ func (h *Handler) HandleRepublishDNS(w http.ResponseWriter, r *http.Request) {
 
 	// Read inputs under the mutex — same pattern as upsertSovereignParentZoneRecordsFromResult.
 	dep.mu.Lock()
-	result := dep.Result
+	result := dep.Result.Clone()
 	dep.mu.Unlock()
 
 	if result == nil {
