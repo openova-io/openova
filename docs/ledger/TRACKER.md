@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T14:30:08Z` |
+| Last refreshed | `2026-12-17T14:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -330,13 +330,13 @@ flowchart LR
 | 2026-12-17T11:25 | [#10832](https://github.com/openova-io/openova/pull/10832) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:24 | [#10831](https://github.com/openova-io/openova/pull/10831) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:23 | [#10830](https://github.com/openova-io/openova/pull/10830) | #7087 | docs(ledger): plan update |
+| 2026-12-17T14:36 | [#10829](https://github.com/openova-io/openova/pull/10829) | #10824 | refactor(catalyst): delete the cross-region copies of the co |
 | 2026-12-17T11:22 | [#10826](https://github.com/openova-io/openova/pull/10826) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:16 | [#10823](https://github.com/openova-io/openova/pull/10823) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:55 | [#10822](https://github.com/openova-io/openova/pull/10822) | fix(ci-runner): four light workflows beside the bootstrap AP |  |
 | 2026-12-17T11:06 | [#10819](https://github.com/openova-io/openova/pull/10819) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:01 | [#10818](https://github.com/openova-io/openova/pull/10818) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:51 | [#10816](https://github.com/openova-io/openova/pull/10816) | #7087 | docs(ledger): plan update |
-| 2026-12-17T10:48 | [#10815](https://github.com/openova-io/openova/pull/10815) | #7087 | docs(ledger): plan update |
 
 ---
 
