@@ -137,12 +137,43 @@ func renderDigest(out map[string][]byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// podSecurityLabels are the three lines the Organization namespace gained after
+// the digests below were taken (CMP-068).
+var podSecurityLabels = []string{
+	"    pod-security.kubernetes.io/enforce: baseline\n",
+	"    pod-security.kubernetes.io/enforce-version: latest\n",
+	"    pod-security.kubernetes.io/warn: restricted\n",
+}
+
+// withoutPodSecurityLabels is a copy of a render with each of the three lines
+// removed once from vcluster/namespace.yaml. It fails the test when the
+// namespace does not carry each line exactly once, so a digest of the copy
+// proves the render is the older bytes plus exactly those three lines.
+func withoutPodSecurityLabels(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	for k, v := range out {
+		cp[k] = v
+	}
+	ns := string(out["vcluster/namespace.yaml"])
+	for _, l := range podSecurityLabels {
+		if n := strings.Count(ns, l); n != 1 {
+			t.Fatalf("vcluster/namespace.yaml carries %q %d times, want once", strings.TrimSpace(l), n)
+		}
+		ns = strings.Replace(ns, l, "", 1)
+	}
+	cp["vcluster/namespace.yaml"] = []byte(ns)
+	return cp
+}
+
 // TestRender_DefaultOfferIsByteIdentical: a Sovereign with no published offer
 // (Inputs.Offer nil) and one whose committed offer is the default document
 // render the same bytes for every plan and mode, and those bytes are the ones
 // the controller rendered before the offer became an input: each digest below
 // was taken from the render at 90b8d922d7, the commit before BSS-103. So moving
-// to the committed offer changes nothing until an offer is published.
+// to the committed offer changes nothing until an offer is published. The
+// digest is taken without the namespace's three pod security labels, which came
+// later (CMP-068); withoutPodSecurityLabels requires each of them once.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
 	committed, err := offer.Parse(offer.Default().Raw)
@@ -180,7 +211,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(a); got != c.digest {
+		if got := renderDigest(withoutPodSecurityLabels(t, a)); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}
