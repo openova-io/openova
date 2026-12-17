@@ -49189,6 +49189,7 @@ packages:
   - tests/acceptance/sovereign/internal/suite/check_acc_g19_test.go
   - tests/acceptance/sovereign/internal/suite/check_acc_g20.go
   - tests/acceptance/sovereign/internal/suite/check_acc_g20_test.go
+  - tests/e2e/bootstrap-kit/ring2_allow_net163_test.go
   resources: []
   flips: [ACC-G20]
   implements: []
@@ -49209,6 +49210,8 @@ packages:
     run: "o=\"$(bash platform/guacamole/chart/tests/render.sh)\" && for p in '^PASS: the renderer.s replicas and strategy is \\[1 Recreate\\]$' '^PASS: the renderer.s memory limit is \\[\"1Gi\"\\]$' '^PASS: the renderer.s account is \\[\"access-frame-renderer\"\\]$' '^PASS: the renderer.s Service is .*\"type\":\"ClusterIP\"' '^PASS: the node ports of every Service is \\[\\]$' '^PASS: the renderer.s ClusterRole is \\[authentication.k8s.io.tokenreviews.create\\]$' '^PASS: the controller.s frame token is .*\"audience\":\"access-frame\"' '^PASS: the renderer.s network rules is ' '^PASS: who of guacamole reaches the S3 gateway is ' '^PASS: the renderer.s objects with no digest is \\[\\]$' '^PASS: the controller.s frame flags with no renderer is \\[\\]$'; do grep -q -E \"$p\" <<<\"$o\" || exit 1; done && grep -q -x -F \"All render tests passed.\" <<<\"$o\""
   - id: A6
     run: "yq -e '.checks[] | select(.id == \"ACC-G20\" and .state == \"expected-fail\" and .implementation == \"tests/acceptance/sovereign/internal/suite/check_acc_g20.go\" and .delivered_by == \"ACC-205\")' docs/ledger/gates.yaml > /dev/null && o=\"$(cd tests/acceptance/sovereign && go test -count=1 -v -run '^(TestAccG20Check|TestAccG19Check|TestAccG19Parse)$' ./internal/suite/)\" && for t in TestAccG20Check TestAccG19Check TestAccG19Parse; do grep -q -E \"^--- PASS: $t \\(\" <<<\"$o\" || exit 1; done && grep -q -F 'The keyframe test on a 32 MB recording' .github/workflows/build-access-frame-renderer.yaml && grep -q -F 'chromium=' core/controllers/access/cmd/frame-renderer/Containerfile"
+  - id: A7
+    run: "o=\"$(cd tests/e2e/bootstrap-kit && go test -count=1 -v -run '^TestNetworkPolicies_Ring2$' .)\" && grep -q -E '^--- PASS: TestNetworkPolicies_Ring2 \\(' <<<\"$o\""
   rollback: revert
   adr: null
   due: null
