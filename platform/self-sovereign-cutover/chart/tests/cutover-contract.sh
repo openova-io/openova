@@ -199,7 +199,7 @@ echo "[cutover-contract] Case 1: chart renders with default values"
 helm template smoke . > "$TMP/render.yaml"
 echo "  PASS ($(wc -l < "$TMP/render.yaml") lines)"
 
-echo "[cutover-contract] Case 2 + 4: exactly 4 step ConfigMaps render with required labels"
+echo "[cutover-contract] Case 2 + 4: exactly 6 step ConfigMaps render with required labels"
 # Use yq if present (the CI runner installs it for the blueprint-release
 # guards); fall back to grep counting on workstations without yq.
 # Steps flux-gitrepository-patch, helmrepository-patches,
@@ -218,28 +218,28 @@ else
   # — count distinct order values, which equals step count.
   step_count=$(grep -c 'bp.openova.io/cutover-order:' "$TMP/render.yaml")
 fi
-if [ "${step_count}" -ne 5 ]; then
-  echo "FAIL: expected 5 step ConfigMaps, got ${step_count}" >&2
+if [ "${step_count}" -ne 6 ]; then
+  echo "FAIL: expected 6 step ConfigMaps, got ${step_count}" >&2
   exit 1
 fi
-echo "  PASS (5 step ConfigMaps)"
+echo "  PASS (6 step ConfigMaps)"
 
 echo "[cutover-contract] Case 3: required data keys present"
-# stepName key must exist on every step ConfigMap (5 total).
-# podSpec key must exist on every job-mode step (4 of 5 — step 04 is daemonset-wait).
+# stepName key must exist on every step ConfigMap (6 total).
+# podSpec key must exist on every job-mode step (5 of 6 — step 04 is daemonset-wait).
 mode_job_count=$(grep -c 'bp.openova.io/cutover-mode: "job"' "$TMP/render.yaml")
-if [ "${mode_job_count}" -ne 4 ]; then
-  echo "FAIL: expected 4 job-mode step ConfigMaps, got ${mode_job_count}" >&2
+if [ "${mode_job_count}" -ne 5 ]; then
+  echo "FAIL: expected 5 job-mode step ConfigMaps, got ${mode_job_count}" >&2
   exit 1
 fi
 podspec_keys=$(grep -c '^  podSpec: |' "$TMP/render.yaml")
-if [ "${podspec_keys}" -lt 4 ]; then
-  echo "FAIL: expected at least 4 podSpec keys (one per job-mode step), got ${podspec_keys}" >&2
+if [ "${podspec_keys}" -lt 5 ]; then
+  echo "FAIL: expected at least 5 podSpec keys (one per job-mode step), got ${podspec_keys}" >&2
   exit 1
 fi
 stepname_keys=$(grep -c '^  stepName:' "$TMP/render.yaml")
-if [ "${stepname_keys}" -lt 5 ]; then
-  echo "FAIL: expected at least 5 stepName keys, got ${stepname_keys}" >&2
+if [ "${stepname_keys}" -lt 6 ]; then
+  echo "FAIL: expected at least 6 stepName keys, got ${stepname_keys}" >&2
   exit 1
 fi
 echo "  PASS (data keys present on every step)"
@@ -995,7 +995,7 @@ fi
 # (3) the step-08 script writes each PROVIDER_API_CIDRS entry into the CCNP —
 # the writer loop must sit INSIDE the default-deny allow-list (toCIDR) section,
 # i.e. after the ALLOW_CIDRS loop and before the toEntities block.
-step08_block="$(awk '/name: cutover-egress-block-test-script|cutover-order: "5"/{c=1} c{print}' "$TMP/render-providercidr.yaml")"
+step08_block="$(awk '/name: cutover-egress-block-test-script|cutover-order: "6"/{c=1} c{print}' "$TMP/render-providercidr.yaml")"
 if ! grep -q 'for cidr in ${PROVIDER_API_CIDRS}' <<<"$step08_block"; then
   echo "FAIL: Step-08 CCNP writer has no PROVIDER_API_CIDRS loop — provider API CIDRs never reach the deny-egress allow-list (#5017)" >&2
   exit 1
@@ -1026,7 +1026,7 @@ if ! grep -A1 'name: FRESH_PULL_DS_PER_NODE' "$TMP/render.yaml" | grep_q 'value:
   echo "FAIL: FRESH_PULL_DS_PER_NODE env missing or default != 120 (#5022)" >&2
   exit 1
 fi
-step08_all="$(awk '/cutover-order: "5"/{c=1} c{print}' "$TMP/render.yaml")"
+step08_all="$(awk '/cutover-order: "6"/{c=1} c{print}' "$TMP/render.yaml")"
 if ! grep -q 'desiredNumberScheduled' <<<"$step08_all"; then
   echo "FAIL: roll_and_check_workload does not scale the DaemonSet budget from desiredNumberScheduled (#5022)" >&2
   exit 1
@@ -1708,10 +1708,10 @@ if ! grep -q 'step.egress-block-test.region.' "$S08"; then
   echo "FAIL: step-08 leg does not record per-region verdicts on the status ConfigMap (#5359)" >&2
   c71_fail=1
 fi
-# (d) The step count MUST stay 4 — the legs live INSIDE existing steps.
+# (d) The step count MUST stay 6 — the legs live INSIDE existing steps.
 c71_steps=$(grep -c 'bp.openova.io/cutover-order:' "$TMP/render.yaml")
-if [ "${c71_steps}" -ne 5 ]; then
-  echo "FAIL: #5359 legs changed the step count to ${c71_steps} (must stay 5)" >&2
+if [ "${c71_steps}" -ne 6 ]; then
+  echo "FAIL: #5359 legs changed the step count to ${c71_steps} (must stay 6)" >&2
   c71_fail=1
 fi
 if [ "$c71_fail" -ne 0 ]; then exit 1; fi
@@ -2399,8 +2399,8 @@ yq 'select(.kind == "ConfigMap" and .metadata.labels."app.kubernetes.io/componen
     | .metadata.labels."bp.openova.io/cutover-order" + " " + .data.stepName' \
   "$TMP/render.yaml" | grep -vx -- --- | sort -n > "$TMP/c92-orders.txt"
 c92_n="$(wc -l < "$TMP/c92-orders.txt")"
-if [ "$c92_n" -ne 5 ]; then
-  echo "FAIL: expected 5 order-bearing step ConfigMaps, read $c92_n (#6235)" >&2
+if [ "$c92_n" -ne 6 ]; then
+  echo "FAIL: expected 6 order-bearing step ConfigMaps, read $c92_n (#6235)" >&2
   cat "$TMP/c92-orders.txt" >&2
   exit 1
 fi
@@ -2418,9 +2418,9 @@ if [ "$c92_got" != "$c92_want" ]; then
   exit 1
 fi
 # CONTROL — the predicate must REJECT a duplicate, or it is only counting rows.
-# Same five steps, orders 2 and 3 collapsed onto 2: a shape that renders
+# Same six steps, orders 2 and 3 collapsed onto 2: a shape that renders
 # perfectly and that Case 2 (count) and Case 91 (egress strictly last) both pass.
-printf '1\n2\n2\n4\n5\n' > "$TMP/c92-dupe.txt"
+printf '1\n2\n2\n4\n5\n6\n' > "$TMP/c92-dupe.txt"
 c92_ctl_got="$(sort -n "$TMP/c92-dupe.txt" | paste -sd, -)"
 if [ "$c92_ctl_got" = "$c92_want" ]; then
   echo "FAIL: CONTROL — a duplicated order value compared EQUAL to the contiguous 1..$c92_n sequence; Case 92's predicate cannot detect a collision (#6235)" >&2
@@ -2430,8 +2430,8 @@ fi
 # pivot, the upstream flip, the ownership pivot, and the deny-egress hold
 # strictly last.
 c92_chain="$(cut -d' ' -f2 "$TMP/c92-orders.txt" | paste -sd' ' -)"
-if [ "$c92_chain" != "harbor-prewarm registry-pivot upstream-flip ownership-pivot egress-block-test" ]; then
-  echo "FAIL: the chain is '$c92_chain', not 'harbor-prewarm registry-pivot upstream-flip ownership-pivot egress-block-test'" >&2
+if [ "$c92_chain" != "harbor-prewarm registry-pivot upstream-flip ownership-pivot parent-release egress-block-test" ]; then
+  echo "FAIL: the chain is '$c92_chain', not 'harbor-prewarm registry-pivot upstream-flip ownership-pivot parent-release egress-block-test'" >&2
   exit 1
 fi
 echo "  PASS (#6235: cutover-order is a contiguous 1..$c92_n permutation — $c92_got; chain $c92_chain; CONTROL proves a duplicate order is rejected)"

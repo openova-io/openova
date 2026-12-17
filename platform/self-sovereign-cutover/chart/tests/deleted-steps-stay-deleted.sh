@@ -9,9 +9,10 @@
 # accepts any value; a value of a deleted step must therefore be IGNORED, never rendered.
 #
 # Evidence, each part able to fail:
-#   (a) the default render has exactly 5 step ConfigMaps (those carrying
-#       bp.openova.io/cutover-order), with orders 1..5 and the chain, by order,
-#       harbor-prewarm registry-pivot upstream-flip ownership-pivot egress-block-test;
+#   (a) the default render has exactly 6 step ConfigMaps (those carrying
+#       bp.openova.io/cutover-order), with orders 1..6 and the chain, by order,
+#       harbor-prewarm registry-pivot upstream-flip ownership-pivot parent-release
+#       egress-block-test;
 #   (b) the status ConfigMap's totalSteps is that count;
 #   (c) a render with every deleted step's switch turned on renders the same objects (kind,
 #       namespace, name) as the default render, and none named for a deleted step;
@@ -67,14 +68,14 @@ objects_of() { # "kind namespace name" per object, sorted
 render "${TMP}/default.yaml"
 render "${TMP}/dead.yaml" "${DEAD[@]}"
 
-echo "[deleted-steps] (a) the chain is five steps, in order"
+echo "[deleted-steps] (a) the chain is six steps, in order"
 steps_of "${TMP}/default.yaml" >"${TMP}/steps.txt"
 n=$(wc -l <"${TMP}/steps.txt" | tr -d ' ')
 orders="$(cut -d' ' -f1 "${TMP}/steps.txt" | paste -sd' ' -)"
 chain="$(cut -d' ' -f2 "${TMP}/steps.txt" | paste -sd' ' -)"
-if [ "${n}" -eq 5 ]; then pass "5 step ConfigMaps"; else fail "${n} step ConfigMaps, not 5: ${chain}"; fi
-if [ "${orders}" = "1 2 3 4 5" ]; then pass "orders 1 2 3 4 5"; else fail "orders are '${orders}', not '1 2 3 4 5'"; fi
-if [ "${chain}" = "harbor-prewarm registry-pivot upstream-flip ownership-pivot egress-block-test" ]; then
+if [ "${n}" -eq 6 ]; then pass "6 step ConfigMaps"; else fail "${n} step ConfigMaps, not 6: ${chain}"; fi
+if [ "${orders}" = "1 2 3 4 5 6" ]; then pass "orders 1 2 3 4 5 6"; else fail "orders are '${orders}', not '1 2 3 4 5 6'"; fi
+if [ "${chain}" = "harbor-prewarm registry-pivot upstream-flip ownership-pivot parent-release egress-block-test" ]; then
   pass "chain ${chain}"
 else
   fail "the chain is '${chain}'"
@@ -107,11 +108,11 @@ fi
 echo "[deleted-steps] (d) control: an appended step ConfigMap is seen"
 cp "${TMP}/dead.yaml" "${TMP}/control.yaml"
 printf '%s\n' '---' 'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: cutover-step-09-gitea-token-mint' \
-  '  namespace: catalyst' '  labels:' '    bp.openova.io/cutover-order: "6"' 'data:' '  stepName: gitea-token-mint' >>"${TMP}/control.yaml"
+  '  namespace: catalyst' '  labels:' '    bp.openova.io/cutover-order: "7"' 'data:' '  stepName: gitea-token-mint' >>"${TMP}/control.yaml"
 objects_of "${TMP}/control.yaml" >"${TMP}/obj-control.txt"
 if ! diff -q "${TMP}/obj-default.txt" "${TMP}/obj-control.txt" >/dev/null \
   && grep -Eq "(${DELETED})" "${TMP}/obj-control.txt" \
-  && [ "$(steps_of "${TMP}/control.yaml" | wc -l | tr -d ' ')" -eq 6 ]; then
+  && [ "$(steps_of "${TMP}/control.yaml" | wc -l | tr -d ' ')" -eq 7 ]; then
   pass "the appended step ConfigMap is reported"
 else
   fail "the control's appended step ConfigMap is not reported: (c) would pass vacuously"

@@ -1,0 +1,99 @@
+{{- /*
+Step 07 - parent-release (SOV-435).
+
+The command is parent-release of the platform's sovereign-ops image
+(core/cmd/sovereign-ops/internal/release). It runs after ownership-pivot and
+before egress-block-test, and ends the parent's hold on the Sovereign in four
+sub-steps it records in the cutover's status ConfigMap (release.<name>: done):
+
+  credential-revoke  the rotation of the cloud key: the new key is verified by
+                     the plan gate of ownership-pivot first, then the bootstrap
+                     key is revoked (a key the platform minted) and a probe with
+                     it must be rejected (a key the owner supplied is only
+                     probed; an accepted probe fails the step).
+  access-revoke      the parent-bootstrap ServiceAccount, its token and its
+                     ClusterRoleBinding are deleted in every region, and the
+                     handover-peer token of each peer region is issued anew and
+                     stored in this region's OpenBao.
+  release-call       one call to the parent's finalise endpoint with the
+                     release token of the custody bundle; the parent's custody
+                     report it answers is stored in OpenBao.
+  custody-proof      the bootstrap key is rejected, the parent's ServiceAccount
+                     is absent in every region, the parent's report holds
+                     nothing and no Secret of any region carries a parent
+                     credential. Only then is custodyHolder: self written. The
+                     custody bundle is kept: the cutover's retry and its
+                     internal trigger read it until the chain is complete; its
+                     deletion is recorded as owed (custodyBundleDeletionOwed).
+
+A failure before release-call leaves the hand-over where it was, and a repeat
+run continues from the first sub-step that does not hold. The step reads the
+bootstrap cloud key through the API server into memory (the Secret is in
+flux-system) and the peer regions' kubeconfigs from the optional Secret of
+secondaryRegions.kubeconfigSecretName; every other value comes from OpenBao,
+logged in with the token of audience openbao of the sovereign-ops
+ServiceAccount (rbac.yaml). Its last line is the result line
+{"command","result","evidence","error"}; exit 75 means a transient failure.
+*/ -}}
+{{- $deadline := int .Values.stepTimeouts.parentReleaseSeconds }}
+{{- if le $deadline 0 }}
+{{- fail (printf "stepTimeouts.parentReleaseSeconds (%d) must be above 0" $deadline) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cutover-step-07-parent-release
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cutover-step
+    bp.openova.io/cutover-order: "5"
+    bp.openova.io/cutover-mode: "job"
+data:
+  stepName: parent-release
+  podSpec: |
+    serviceAccountName: {{ .Values.ownershipPivot.serviceAccountName }}
+    restartPolicy: Never
+    activeDeadlineSeconds: {{ $deadline }}
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65534
+      runAsGroup: 65534
+      seccompProfile: {type: RuntimeDefault}
+    containers:
+      - name: parent-release
+        image: {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "post" "Values" .Values) }}
+        imagePullPolicy: IfNotPresent
+        args:
+          - parent-release
+          - --status-configmap={{ .Values.status.configMapName }}
+          - --workdir=/work
+          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr }}
+          - --openbao-role={{ .Values.ownershipPivot.serviceAccountName }}
+          - --openbao-jwt=/var/run/secrets/openbao/token
+          - --bootstrap-credentials-secret=flux-system/{{ .Values.ownershipPivot.cloudCredentialsSecretName }}
+          - --kubeconfig-dir=/secondary-kubeconfigs
+        volumeMounts:
+          - {name: work, mountPath: /work}
+          - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
+          - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
+        resources:
+          requests: { cpu: 50m, memory: 64Mi }
+          limits:   { memory: 256Mi }
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+    volumes:
+      - name: work
+        emptyDir: {medium: Memory, sizeLimit: 16Mi}
+      - name: openbao-token
+        projected:
+          sources:
+            - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}
+      - name: secondary-kubeconfigs
+        secret:
+          secretName: {{ .Values.secondaryRegions.kubeconfigSecretName }}
+          optional: true

@@ -18,7 +18,8 @@ The cutover runner needs cluster-scope reach because:
     has its own, with only the rules of 05-upstream-flip-rbac.yaml (SOV-240).
   - Step 4 (ownership-pivot, file 03x-) does NOT run under this ServiceAccount
     either: it has its own, sovereign-ops, defined at the end of this file.
-  - Step 5 (egress-block-test, file 08-) creates+deletes a
+  - Step 5 (parent-release, file 07-) runs under sovereign-ops too.
+  - Step 6 (egress-block-test, file 08-) creates+deletes a
     CiliumNetworkPolicy cluster-wide, queries HelmRelease/Kustomization
     status across all namespaces. (#3647) It ALSO force-deletes ONE openova-io-imaged Pod
     under the deny-egress hold and watches its replacement reach Running
@@ -176,7 +177,7 @@ rules:
   */}}
   - apiGroups: ["cilium.io"]
     resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]
-    verbs: ["delete", "patch", "update"]   # step 5 (file 08-, cutover-order 5) applies + tears down cutover-egress-block (#6309)
+    verbs: ["delete", "patch", "update"]   # step 6 (file 08-, cutover-order 6) applies + tears down cutover-egress-block (#6309)
 
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -226,7 +227,10 @@ imagePullSecrets:
   (dict "ns" "catalyst-infra" "suffix" "facts" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "infrastructure-facts") "verbs" (list "get"))))
   (dict "ns" $.Values.gitRepositorySecretRef.patSourceNamespace "suffix" "gitea-token" "rules" (list
-    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.gitRepositorySecretRef.patSourceSecretName) "verbs" (list "get")))) }}
+    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.gitRepositorySecretRef.patSourceSecretName) "verbs" (list "get"))))
+  (dict "ns" "kube-system" "suffix" "parent-access" "rules" (list
+    (dict "apiGroups" (list "") "resources" (list "serviceaccounts") "resourceNames" (list "parent-bootstrap") "verbs" (list "get" "delete"))
+    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list "parent-bootstrap-token") "verbs" (list "get" "delete")))) }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -248,3 +252,34 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $pivot }}-{{ $r.suffix }}}
 subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ $.Release.Namespace }}}]
 {{- end }}
+{{- /*
+Step 07 (parent-release, SOV-435) runs under the same ServiceAccount. In this
+region it deletes the parent's access (the parent-bootstrap ServiceAccount and
+its token by name, above, and its ClusterRoleBinding by name, here) and lists
+the Secrets of every namespace for the custody proof's reverse inventory. In a
+peer region it acts with that region's own credential, not with these rights.
+*/}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $pivot }}-parent-release
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings"]
+    resourceNames: ["parent-bootstrap"]
+    verbs: ["get", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $pivot }}-parent-release
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $pivot }}-parent-release}
+subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ .Release.Namespace }}}]

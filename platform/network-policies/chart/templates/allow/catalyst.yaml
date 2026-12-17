@@ -28,8 +28,8 @@ console.<sovereignFQDN>, the front-door samples of egress-block-test
 (egressTest.frontDoor.hosts of the cutover's values). On 6443, the API server
 of the follower region: steps harbor-prewarm, upstream-flip (it waits until
 every Flux source and Crossplane package of the follower is Ready off the
-origin) and egress-block-test, and the release run kubectl with the
-kubeconfigs mounted at /secondary-kubeconfigs (03, 05, 08 and
+origin), parent-release and egress-block-test, and the release run kubectl
+with the kubeconfigs mounted at /secondary-kubeconfigs (03, 05, 07, 08 and
 release-base-configmap.yaml), whose server is the private address of the
 follower's control-plane node (handler/cutover_secondary_kubeconfigs.go). No
 value of the kit holds that address (the provider modules derive the
@@ -84,6 +84,10 @@ pods:
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
         toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - matchLabels: {cutover.openova.io/step: parent-release}
+    egress:
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: egress-block-test}
     egress:
       - toEntities: [remote-node]

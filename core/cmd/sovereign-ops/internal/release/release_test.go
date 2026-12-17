@@ -1,0 +1,814 @@
+package release
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
+)
+
+const (
+	saPath    = "/api/v1/namespaces/kube-system/serviceaccounts/parent-bootstrap"
+	peerSA    = "/api/v1/namespaces/kube-system/serviceaccounts/handover-peer"
+	statusKey = "catalyst/self-sovereign-cutover-status"
+	bootPath  = "flux-system/cloud-credentials"
+	// huaweiKeys is the record the ownership pivot writes for the huawei pack:
+	// credential field to key of the bootstrap Secret.
+	huaweiKeys = `{"access_key":"huawei-ak","secret_key":"huawei-sk"}`
+)
+
+type fakeCluster struct {
+	cms     map[string]map[string]string
+	data    map[string]map[string]string
+	objects map[string]bool
+	list    []secretItem
+	created []string
+}
+
+func newCluster() *fakeCluster {
+	f := &fakeCluster{cms: map[string]map[string]string{}, data: map[string]map[string]string{}, objects: map[string]bool{}}
+	for _, p := range parentObjects {
+		f.objects[p] = true
+	}
+	return f
+}
+
+func (f *fakeCluster) configMap(_ context.Context, ns, name string) (map[string]string, error) {
+	m, ok := f.cms[ns+"/"+name]
+	if !ok {
+		return nil, nil
+	}
+	out := map[string]string{}
+	for k, v := range m {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (f *fakeCluster) patchConfigMap(_ context.Context, ns, name string, data map[string]string) error {
+	m, ok := f.cms[ns+"/"+name]
+	if !ok {
+		return errors.New("no such ConfigMap")
+	}
+	for k, v := range data {
+		if v == "" {
+			delete(m, k)
+		} else {
+			m[k] = v
+		}
+	}
+	return nil
+}
+
+func (f *fakeCluster) secretData(_ context.Context, ns, name string) (map[string]string, error) {
+	return f.data[ns+"/"+name], nil
+}
+
+func (f *fakeCluster) exists(_ context.Context, path string) (bool, error) {
+	return f.objects[path], nil
+}
+
+func (f *fakeCluster) remove(_ context.Context, path string) error {
+	delete(f.objects, path)
+	return nil
+}
+
+// create stands in for the token controller too: the new token Secret is
+// filled at once.
+func (f *fakeCluster) create(_ context.Context, path string, body []byte) error {
+	var o struct {
+		Metadata struct{ Name, Namespace string }
+	}
+	if err := json.Unmarshal(body, &o); err != nil {
+		return err
+	}
+	f.created = append(f.created, path+"/"+o.Metadata.Name)
+	f.data[o.Metadata.Namespace+"/"+o.Metadata.Name] = map[string]string{"token": "peer-token-new"}
+	return nil
+}
+
+func (f *fakeCluster) secrets(context.Context) ([]secretItem, error) { return f.list, nil }
+
+// fakeStore holds OpenBao's records and refuses what the policy sovereign-ops
+// of the openbao chart (platform/openbao/chart/templates/_config.tpl) refuses
+// the Job: it reads and writes below catalyst/tofu/ and catalyst/cloud/ and
+// reads the custody bundle. It has no delete: the step deletes nothing.
+type fakeStore struct {
+	data map[string]map[string]interface{}
+}
+
+func policyAllows(path string, write bool) bool {
+	if path == custodyPath {
+		return !write
+	}
+	return strings.HasPrefix(path, "catalyst/tofu/") || strings.HasPrefix(path, "catalyst/cloud/")
+}
+
+func (s *fakeStore) get(_ context.Context, path string) (map[string]interface{}, error) {
+	if !policyAllows(path, false) {
+		return nil, fmt.Errorf("read %s: permission denied", path)
+	}
+	return s.data[path], nil
+}
+
+func (s *fakeStore) put(_ context.Context, path string, data map[string]interface{}) error {
+	if !policyAllows(path, true) {
+		return fmt.Errorf("write %s: permission denied", path)
+	}
+	s.data[path] = data
+	return nil
+}
+
+// fakeIdentity answers provider-identity: the probe accepts the key until it
+// is revoked, unless accepted says otherwise. probes keeps the key of every
+// probe.
+type fakeIdentity struct {
+	calls    []string
+	probes   []map[string]string
+	revoked  bool
+	accepted bool
+}
+
+func (f *fakeIdentity) run(_ context.Context, _ string, _ []string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
+	f.calls = append(f.calls, args[0])
+	switch args[0] {
+	case "revoke":
+		var in struct{ KeyID string }
+		if err := json.Unmarshal(stdin, &in); err != nil || in.KeyID != "boot-ak" {
+			return nil, []byte("wrong key id"), 1, nil
+		}
+		f.revoked = true
+		return []byte("{}"), nil, 0, nil
+	case "probe":
+		var in struct{ Credentials map[string]string }
+		if err := json.Unmarshal(stdin, &in); err != nil {
+			return nil, []byte("bad input"), 1, nil
+		}
+		f.probes = append(f.probes, in.Credentials)
+		if f.accepted || !f.revoked {
+			return []byte(`{"accepted":true}`), nil, 0, nil
+		}
+		return []byte(`{"accepted":false}`), nil, 3, nil
+	}
+	return nil, nil, 4, nil
+}
+
+type fixture struct {
+	own, peer *fakeCluster
+	store     *fakeStore
+	identity  *fakeIdentity
+	calls     int
+	answer    int
+	reply     string
+	cfg       config
+	d         deps
+}
+
+// released is a report of the parent's lifecycle.Report as the parent writes
+// it for a released Sovereign: every field, every place empty.
+const released = `{"deploymentId":"dep-1","sovereignFQDN":"t1.omani.works","state":"released","holds":{"tofuWorkdir":false,"stateFile":false,"variablesFile":false,"kubeconfigs":0,"peerTokens":0,"otherFiles":0,"clusterClients":0,"cacheSnapshots":0,"jobRecords":0,"cloudCredential":false,"standingLoops":0,"releaseToken":false,"deploymentRecord":"tombstone"},"cloudAccount":"owner-held","generatedAt":"2026-12-17T10:00:00Z","found":[],"notKnown":[],"nothingHeld":true}`
+
+func newFixture(t *testing.T, mode string) *fixture {
+	t.Helper()
+	f := &fixture{own: newCluster(), peer: newCluster(), identity: &fakeIdentity{}, answer: http.StatusOK, reply: released}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.calls++
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if r.URL.Path != "/api/v1/handover/finalise/dep-1" || r.Header.Get("Authorization") != "Bearer rel-tok" ||
+			body["bootstrapAccessRevoked"] != true || body["cloudCredentialRevoked"] != true || body["stateLineage"] != "lin-1" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(f.answer)
+		if f.answer == http.StatusOK || f.reply != released {
+			_, _ = w.Write([]byte(f.reply))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	f.own.cms["flux-system/sovereign-variables"] = map[string]string{"PROVIDER": "huawei", "SOVEREIGN_DEPLOYMENT_ID": "dep-1",
+		"CLOUD_CREDENTIAL_MODE": mode, "ORIGIN_PARENT_API_URL": srv.URL, "SOVEREIGN_REGION_CANONICAL_LABEL": "r1"}
+	f.own.cms["flux-system/sovereign-release"] = map[string]string{"GITOPS_REVISION": "main"}
+	f.own.cms[statusKey] = map[string]string{"pivot.stateSerial": "3", "pivot.stateLineage": "lin-1", "pivot.plan-gate": "done",
+		pivot.KeyBootstrapSecretKeys: huaweiKeys}
+	f.own.data[bootPath] = map[string]string{"huawei-ak": "boot-ak", "huawei-sk": "boot-sk", "huawei-project-id": "p-1"}
+	f.peer.objects[peerSA] = true
+	f.peer.objects["/api/v1/namespaces/kube-system/secrets/handover-peer-token"] = true
+	f.store = &fakeStore{data: map[string]map[string]interface{}{
+		"catalyst/cloud/huawei/sovereign":  {"credentials": map[string]interface{}{"access_key": "own-ak", "secret_key": "own-sk"}},
+		"catalyst/cloud/hetzner/sovereign": {"credentials": map[string]interface{}{"hcloud_token": "own-tok"}},
+		custodyPath:                        {"deploymentId": "dep-1", "releaseToken": "rel-tok"},
+	}}
+	f.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: t.TempDir(),
+		bootSecret: bootPath, keyIDField: "access_key"}
+	f.d = deps{
+		cluster: f.own,
+		peers: func(kit) ([]region, error) {
+			return []region{{name: "r2", c: f.peer, withToken: func(string) cluster { return f.peer }}}, nil
+		},
+		login:    func(context.Context) (store, string, error) { return f.store, "bao-token", nil },
+		identity: f.identity,
+		http:     srv.Client(),
+		now:      func() time.Time { return time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC) },
+		sleep:    func(context.Context, time.Duration) error { return nil },
+	}
+	return f
+}
+
+func (f *fixture) status() map[string]string { return f.own.cms[statusKey] }
+
+// releaser is the step as run builds it, for a test of one sub-step.
+func (f *fixture) releaser(t *testing.T) *releaser {
+	t.Helper()
+	k, err := readKit(context.Background(), f.own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &releaser{cfg: f.cfg, d: f.d, kit: k, bao: f.store, status: f.status(), red: &redactor{}}
+}
+
+// mutate is the released report with fn applied to its JSON.
+func mutate(t *testing.T, fn func(m map[string]interface{})) string {
+	t.Helper()
+	var m map[string]interface{}
+	if err := json.Unmarshal([]byte(released), &m); err != nil {
+		t.Fatal(err)
+	}
+	fn(m)
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func holdsOf(m map[string]interface{}) map[string]interface{} {
+	h, _ := m["holds"].(map[string]interface{})
+	return h
+}
+
+// jsonNames are the JSON names of the fields of a struct, sorted.
+func jsonNames(v interface{}) []string {
+	typ := reflect.TypeOf(v)
+	var out []string
+	for i := 0; i < typ.NumField(); i++ {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestReleaseRunsEveryStepInOrder(t *testing.T) {
+	f := newFixture(t, "minted")
+	ev, err := run(context.Background(), f.cfg, f.d)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(ev) != 4 || f.calls != 1 {
+		t.Fatalf("evidence %q, parent calls %d", ev, f.calls)
+	}
+	// revoke-old, verify-old-dead, then custody-proof's own probe, each with
+	// the bootstrap key read under the pack's keys.
+	if got := strings.Join(f.identity.calls, ","); got != "revoke,probe,probe" {
+		t.Fatalf("provider-identity calls %s", got)
+	}
+	for _, p := range f.identity.probes {
+		if !reflect.DeepEqual(p, map[string]string{"access_key": "boot-ak", "secret_key": "boot-sk"}) {
+			t.Fatalf("probe key %v", p)
+		}
+	}
+	st := f.status()
+	for _, k := range []string{"credential-revoke", "access-revoke", "release-call", "custody-proof"} {
+		if st[subKey(k)] != "done" {
+			t.Fatalf("%s not done: %v", k, st)
+		}
+	}
+	if st["custodyHolder"] != "self" || st["cloudAccount"] != "owner-held" || len(st["custodyReportDigest"]) != 64 || st[keyDeletionOwed] != custodyPath {
+		t.Fatalf("status %v", st)
+	}
+	// The custody bundle is kept: the cutover's retry and its internal trigger
+	// read it to see the handover sealed until the chain is complete.
+	rec, err := f.store.get(context.Background(), custodyPath)
+	if err != nil || rec["deploymentId"] != "dep-1" {
+		t.Fatalf("the custody bundle after a full pass: %v %v", rec, err)
+	}
+	for _, c := range []*fakeCluster{f.own, f.peer} {
+		for _, p := range parentObjects {
+			if c.objects[p] {
+				t.Fatalf("%s left", p)
+			}
+		}
+	}
+	if tok := f.store.data[peerTokenPath+"r2"]["token"]; tok != "peer-token-new" {
+		t.Fatalf("peer token %v", tok)
+	}
+	if !f.peer.objects["/api/v1/namespaces/kube-system/secrets/handover-peer-token"] {
+		t.Fatal("the old handover-peer token, which the Sovereign's own peer kubeconfigs carry, was deleted")
+	}
+	for _, e := range ev {
+		if strings.Contains(e, "rel-tok") || strings.Contains(e, "peer-token-new") || strings.Contains(e, "boot-sk") {
+			t.Fatalf("evidence carries a secret: %s", e)
+		}
+	}
+	// A later step that fails is retried: this step runs again, passes without a second call and keeps the bundle.
+	if ev, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || len(ev) != 1 {
+		t.Fatalf("second run: %q %v", ev, err)
+	}
+	if f.store.data[custodyPath] == nil {
+		t.Fatal("the custody bundle went on a second run")
+	}
+}
+
+func TestProofFailsOnStrayParentSecret(t *testing.T) {
+	f := newFixture(t, "minted")
+	f.own.list = []secretItem{{Namespace: "flux-system", Name: "pdm-basicauth", Keys: []string{"username"}},
+		{Namespace: "flux-system", Name: "ghcr-pull", Keys: []string{"ghcr_pull_token"}},
+		// The Sovereign's own PowerDNS, mail and Harbor credentials.
+		{Namespace: "powerdns", Name: "powerdns-api-credentials", Keys: []string{"api-key"}},
+		{Namespace: "catalyst-system", Name: "sovereign-smtp-credentials", Keys: []string{"password"}},
+		{Namespace: "flux-system", Name: "bootstrap-seed", Keys: []string{"HARBOR_ROBOT_TOKEN", "GHCR_PULL_DOCKERCONFIGJSON"}}}
+	f.peer.list = []secretItem{{Namespace: "dns", Name: "copied", Keys: []string{"POWERDNS_API_KEY"}},
+		{Namespace: "apps", Name: "plain", Keys: []string{"password"}}}
+	_, err := run(context.Background(), f.cfg, f.d)
+	if err == nil {
+		t.Fatal("custody-proof passed with a parent Secret in the Sovereign")
+	}
+	for _, want := range []string{"flux-system/pdm-basicauth", "dns/copied"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("the failure does not name %s: %v", want, err)
+		}
+	}
+	for _, not := range []string{"ghcr-pull", "apps/plain", "powerdns-api-credentials", "sovereign-smtp-credentials", "bootstrap-seed"} {
+		if strings.Contains(err.Error(), not) {
+			t.Fatalf("the failure names %s: %v", not, err)
+		}
+	}
+	st := f.status()
+	if f.store.data[custodyPath] == nil || st["custodyHolder"] == "self" || st[keyDeletionOwed] != "" || st[subKey("custody-proof")] == "done" {
+		t.Fatalf("the custody proof passed with a stray Secret: status %v", st)
+	}
+	if !strings.Contains(st["rotation.lastError"], "custody-proof") {
+		t.Fatalf("lastError %q", st["rotation.lastError"])
+	}
+	// The Secret removed, a later run passes without calling the parent again.
+	f.own.list, f.peer.list = nil, nil
+	if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.status()["custodyHolder"] != "self" {
+		t.Fatalf("rerun: %v, parent calls %d", err, f.calls)
+	}
+}
+
+// TestBundleDeletedOnlyAfterProof: the custody bundle is never deleted by this
+// step. The proof keeps it, and only once every condition holds records its
+// deletion as owed for the end of the chain.
+func TestBundleDeletedOnlyAfterProof(t *testing.T) {
+	f := newFixture(t, "supplied")
+	f.identity.revoked = true
+	r := f.releaser(t)
+	f.store.data[peerTokenPath+"r2"] = map[string]interface{}{"token": "t"}
+	for _, p := range parentObjects {
+		delete(f.own.objects, p)
+		delete(f.peer.objects, p)
+	}
+	stored := func(rep string) func() {
+		return func() { f.store.data[reportPath] = map[string]interface{}{"report": rep} }
+	}
+	cases := []struct {
+		name   string
+		break_ func()
+		heal   func()
+		want   string
+	}{
+		{"service account left in a peer", func() { f.peer.objects[saPath] = true }, func() { delete(f.peer.objects, saPath) }, "r2 still has " + saPath},
+		{"no stored report", func() {}, stored(released), "no custody report"},
+		{"report without cloud account", stored(strings.Replace(released, `"owner-held"`, `""`, 1)), stored(released), "names no cloud account"},
+		{"stored report holds", stored(strings.Replace(released, `"kubeconfigs":0`, `"kubeconfigs":2`, 1)), stored(released), "the parent still holds kubeconfigs"},
+		{"bootstrap key still accepted", func() { f.identity.accepted = true }, func() { f.identity.accepted = false }, "still accepts the bootstrap key"},
+		{"peer token missing", func() { delete(f.store.data, peerTokenPath+"r2") }, func() {
+			f.store.data[peerTokenPath+"r2"] = map[string]interface{}{"token": "t"}
+		}, "r2 has no re-issued handover-peer token"},
+	}
+	for _, c := range cases {
+		c.break_()
+		_, facts, err := r.custodyProof(context.Background())
+		if err == nil || !strings.Contains(err.Error(), c.want) || facts != nil {
+			t.Fatalf("%s: %v %v", c.name, err, facts)
+		}
+		if f.store.data[custodyPath] == nil {
+			t.Fatalf("%s: the custody bundle was deleted", c.name)
+		}
+		c.heal()
+	}
+	_, facts, err := r.custodyProof(context.Background())
+	if err != nil {
+		t.Fatalf("proof: %v", err)
+	}
+	if f.store.data[custodyPath] == nil || facts["custodyHolder"] != "self" || facts["cloudAccount"] != "owner-held" || facts[keyDeletionOwed] != custodyPath {
+		t.Fatalf("bundle %v facts %v", f.store.data[custodyPath], facts)
+	}
+	// The proof holds only with the deletion recorded as owed.
+	r.status["custodyHolder"] = "self"
+	if ok, _, _ := r.proofHolds(context.Background()); ok {
+		t.Fatal("the proof holds without the deletion of the custody bundle recorded as owed")
+	}
+	r.status[keyDeletionOwed] = custodyPath
+	if ok, _, _ := r.proofHolds(context.Background()); !ok {
+		t.Fatal("the proof does not hold with every fact recorded")
+	}
+}
+
+func TestNoReleaseCallBeforeRevocation(t *testing.T) {
+	// revoked: whether the bootstrap key is revoked before the failure; it is
+	// only once a plan with the own key passed.
+	for name, c := range map[string]struct {
+		prep    func(f *fixture)
+		revoked bool
+	}{
+		"old key still accepted": {func(f *fixture) { f.identity.accepted = true }, true},
+		"no plan with own key":   {func(f *fixture) { delete(f.status(), "pivot.plan-gate") }, false},
+		"own key is the bootstrap key": {func(f *fixture) {
+			f.own.data[bootPath] = map[string]string{"huawei-ak": "own-ak", "huawei-sk": "own-sk"}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "minted")
+			c.prep(f)
+			_, err := run(context.Background(), f.cfg, f.d)
+			if err == nil || f.calls != 0 || f.identity.revoked != c.revoked || f.store.data[custodyPath] == nil {
+				t.Fatalf("err %v, parent calls %d, revoked %v", err, f.calls, f.identity.revoked)
+			}
+			// A refusal before the revocation never reaches the cloud.
+			if !c.revoked && len(f.identity.calls) != 0 {
+				t.Fatalf("provider-identity called: %v", f.identity.calls)
+			}
+			if f.status()[subKey("release-call")] != "" || f.status()[subKey("credential-revoke")] != "" {
+				t.Fatalf("status %v", f.status())
+			}
+		})
+	}
+	f := newFixture(t, "minted")
+	f.identity.accepted = true
+	f.identity.revoked = true
+	if _, err := run(context.Background(), f.cfg, f.d); !errors.Is(err, rotation.ErrOldCredentialStillValid) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// The bootstrap key is read under the keys the ownership pivot recorded for
+// the pack: a key absent or empty is an error that names it, never a key with
+// nothing to revoke.
+func TestBootKeyReadThroughThePivotsMapping(t *testing.T) {
+	ctx := context.Background()
+	// A hetzner Sovereign with a supplied key: the probes carry the token.
+	f := newFixture(t, "supplied")
+	f.own.cms["flux-system/sovereign-variables"]["PROVIDER"] = "hetzner"
+	f.status()[pivot.KeyBootstrapSecretKeys] = `{"hcloud_token":"hcloud-token"}`
+	f.own.data[bootPath] = map[string]string{"hcloud-token": "boot-tok"}
+	f.identity.revoked = true
+	if _, err := run(ctx, f.cfg, f.d); err != nil {
+		t.Fatalf("hetzner: %v", err)
+	}
+	// Mode supplied revokes nothing itself: the owner did, the probe proves it.
+	if got := strings.Join(f.identity.calls, ","); got != "probe,probe" || len(f.identity.probes) != 2 {
+		t.Fatalf("hetzner provider-identity calls %q, probes %v", got, f.identity.probes)
+	}
+	for _, p := range f.identity.probes {
+		if !reflect.DeepEqual(p, map[string]string{"hcloud_token": "boot-tok"}) {
+			t.Fatalf("hetzner probe key %v", p)
+		}
+	}
+
+	for name, c := range map[string]struct {
+		prep func(f *fixture)
+		want string
+	}{
+		"secret key missing": {func(f *fixture) { delete(f.own.data[bootPath], "huawei-sk") },
+			"the Secret flux-system/cloud-credentials has no value under the key huawei-sk (credential field secret_key)"},
+		"secret key empty": {func(f *fixture) { f.own.data[bootPath]["huawei-sk"] = "  " },
+			"the Secret flux-system/cloud-credentials has no value under the key huawei-sk (credential field secret_key)"},
+		"keys under other names": {func(f *fixture) {
+			f.own.data[bootPath] = map[string]string{"access_key": "boot-ak", "secret_key": "boot-sk"}
+		}, "the Secret flux-system/cloud-credentials has no value under the key huawei-ak (credential field access_key)"},
+		"no Secret": {func(f *fixture) { delete(f.own.data, bootPath) },
+			"the Secret flux-system/cloud-credentials does not exist"},
+		"no record of the pivot": {func(f *fixture) { delete(f.status(), pivot.KeyBootstrapSecretKeys) },
+			"the status holds no pivot.bootstrapSecretKeys"},
+		"record not a mapping": {func(f *fixture) { f.status()[pivot.KeyBootstrapSecretKeys] = `["huawei-ak"]` },
+			"is not a mapping of credential field to Secret key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "minted")
+			c.prep(f)
+			_, err := run(ctx, f.cfg, f.d)
+			if err == nil || !strings.Contains(err.Error(), "credential-revoke: cannot read the bootstrap key: ") ||
+				!strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "nothing to revoke") {
+				t.Fatalf("run: %v", err)
+			}
+			if f.calls != 0 || len(f.identity.calls) != 0 || f.status()[subKey("credential-revoke")] != "" {
+				t.Fatalf("parent calls %d, provider-identity %v, status %v", f.calls, f.identity.calls, f.status())
+			}
+			r := f.releaser(t)
+			if _, _, err := r.credentialHolds(ctx); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("credentialHolds: %v", err)
+			}
+			if _, _, err := r.custodyProof(ctx); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("custodyProof: %v", err)
+			}
+			if len(f.identity.calls) != 0 {
+				t.Fatalf("provider-identity called: %v", f.identity.calls)
+			}
+		})
+	}
+
+	// A pack that declares no bootstrap key has nothing to revoke, and no
+	// bootstrap Secret to read.
+	f = newFixture(t, "minted")
+	f.status()[pivot.KeyBootstrapSecretKeys] = `{}`
+	delete(f.own.data, bootPath)
+	ev, err := run(ctx, f.cfg, f.d)
+	if err != nil || len(ev) != 4 || ev[0] != "credential-revoke: the pack declares no bootstrap key: nothing to revoke" {
+		t.Fatalf("no bootstrap key: %q %v", ev, err)
+	}
+	// A rerun that checks every step again still reaches no cloud.
+	delete(f.status(), "custodyHolder")
+	if _, err := run(ctx, f.cfg, f.d); err != nil || len(f.identity.calls) != 0 || f.calls != 1 {
+		t.Fatalf("no bootstrap key, rerun: %v, provider-identity %v, parent calls %d", err, f.identity.calls, f.calls)
+	}
+}
+
+// An address of the parent that is not https is refused before the step logs
+// in to OpenBao or sends the release token.
+func TestParentAddressMustBeHTTPS(t *testing.T) {
+	plain := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		plain++
+		_, _ = w.Write([]byte(released))
+	}))
+	t.Cleanup(srv.Close)
+	for _, addr := range []string{srv.URL, "https:///api", "parent.example"} {
+		f := newFixture(t, "supplied")
+		f.identity.revoked = true
+		logins := 0
+		login := f.d.login
+		f.d.login = func(ctx context.Context) (store, string, error) {
+			logins++
+			return login(ctx)
+		}
+		f.d.http = srv.Client()
+		f.own.cms["flux-system/sovereign-variables"]["ORIGIN_PARENT_API_URL"] = addr
+		_, err := run(context.Background(), f.cfg, f.d)
+		if err == nil || !strings.Contains(err.Error(), "ORIGIN_PARENT_API_URL is not an https address") {
+			t.Fatalf("%s: %v", addr, err)
+		}
+		if plain != 0 || logins != 0 || f.calls != 0 || len(f.identity.calls) != 0 {
+			t.Fatalf("%s: plain calls %d, logins %d, parent calls %d, provider-identity %v", addr, plain, logins, f.calls, f.identity.calls)
+		}
+	}
+}
+
+func TestReleaseCallAnswers(t *testing.T) {
+	for code, transient := range map[int]bool{http.StatusUnauthorized: false, http.StatusConflict: false,
+		http.StatusBadRequest: false, http.StatusInternalServerError: true, http.StatusTooManyRequests: true} {
+		f := newFixture(t, "supplied")
+		f.identity.revoked = true
+		f.answer = code
+		_, err := run(context.Background(), f.cfg, f.d)
+		if err == nil || errors.Is(err, ops.ErrTransient) != transient || !strings.Contains(err.Error(), "release-call") {
+			t.Fatalf("HTTP %d: %v", code, err)
+		}
+		st := f.status()
+		if st[subKey("access-revoke")] != "done" || st[subKey("release-call")] != "" || f.store.data[custodyPath] == nil {
+			t.Fatalf("HTTP %d: status %v", code, st)
+		}
+	}
+}
+
+func TestReportLeft(t *testing.T) {
+	var full report
+	if err := json.Unmarshal([]byte(released), &full); err != nil || len(full.left()) != 0 {
+		t.Fatalf("released report: %v %v", err, full.left())
+	}
+	var two report
+	if err := json.Unmarshal([]byte(mutate(t, func(m map[string]interface{}) {
+		holdsOf(m)["kubeconfigs"] = 1
+		holdsOf(m)["deploymentRecord"] = "live"
+	})), &two); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(two.left(), ","); got != "the parent still holds deploymentRecord,the parent still holds kubeconfigs" {
+		t.Fatal(got)
+	}
+	// A report of nothing says nothing released.
+	want := []string{`the report's state is "", not released`, "the report does not say nothingHeld", "the report does not list found",
+		"the report does not list notKnown", "the report lists no holds"}
+	sort.Strings(want)
+	if got := (report{}).left(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("empty report: %q", got)
+	}
+	if got := (holds{}).held(); len(got) != len(jsonNames(holds{})) {
+		t.Fatalf("empty holds: %q", got)
+	}
+}
+
+// Every field of the parent's report that does not say released holds, at
+// the answer 200 and at the answer 500 held-after-release: absent, null or
+// not empty, the release call fails for good with the report stored.
+func TestReleaseCallJudgesEveryField(t *testing.T) {
+	type tc struct {
+		name string
+		fn   func(m map[string]interface{})
+		want string
+	}
+	cases := []tc{
+		{"found not empty", func(m map[string]interface{}) { m["found"] = []string{"kubeconfigs"} }, "the parent still holds kubeconfigs"},
+		{"found absent", func(m map[string]interface{}) { delete(m, "found") }, "the report does not list found"},
+		{"found null", func(m map[string]interface{}) { m["found"] = nil }, "the report does not list found"},
+		{"notKnown not empty", func(m map[string]interface{}) { m["notKnown"] = []string{"cacheSnapshots"} }, "the parent could not read cacheSnapshots"},
+		{"notKnown absent", func(m map[string]interface{}) { delete(m, "notKnown") }, "the report does not list notKnown"},
+		{"notKnown null", func(m map[string]interface{}) { m["notKnown"] = nil }, "the report does not list notKnown"},
+		{"unreadable", func(m map[string]interface{}) { m["unreadable"] = map[string]string{"jobRecords": "permission denied"} }, "the parent could not read jobRecords"},
+		{"failed", func(m map[string]interface{}) { m["failed"] = []string{"otherFiles"} }, "the parent could not purge otherFiles"},
+		{"nothingHeld absent", func(m map[string]interface{}) { delete(m, "nothingHeld") }, "the report does not say nothingHeld"},
+		{"nothingHeld null", func(m map[string]interface{}) { m["nothingHeld"] = nil }, "the report does not say nothingHeld"},
+		{"nothingHeld false", func(m map[string]interface{}) { m["nothingHeld"] = false }, "the report says nothingHeld false"},
+		{"state", func(m map[string]interface{}) { m["state"] = "handed-over" }, `the report's state is "handed-over", not released`},
+		{"holds absent", func(m map[string]interface{}) { delete(m, "holds") }, "the report lists no holds"},
+		{"holds null", func(m map[string]interface{}) { m["holds"] = nil }, "the report lists no holds"},
+	}
+	for _, n := range jsonNames(holds{}) {
+		cases = append(cases,
+			tc{"holds." + n + " absent", func(m map[string]interface{}) { delete(holdsOf(m), n) }, "the report does not say what the parent holds at " + n},
+			tc{"holds." + n + " null", func(m map[string]interface{}) { holdsOf(m)[n] = nil }, "the report does not say what the parent holds at " + n},
+			tc{"holds." + n + " not empty", func(m map[string]interface{}) {
+				h := holdsOf(m)
+				switch h[n].(type) {
+				case bool:
+					h[n] = true
+				case float64:
+					h[n] = 2
+				case string:
+					h[n] = "live"
+				}
+			}, "the parent still holds " + n})
+	}
+	at500 := []tc{{"held-after-release alone", func(map[string]interface{}) {}, `the report carries the error "held-after-release"`}}
+	for _, code := range []int{http.StatusOK, http.StatusInternalServerError} {
+		list := cases
+		if code == http.StatusOK {
+			list = append(list, tc{"error", func(m map[string]interface{}) { m["error"] = "purge-failed" }, `the report carries the error "purge-failed"`})
+		} else {
+			list = append(list, at500...)
+		}
+		for _, c := range list {
+			t.Run(fmt.Sprintf("%d %s", code, c.name), func(t *testing.T) {
+				reply := mutate(t, func(m map[string]interface{}) {
+					c.fn(m)
+					if code != http.StatusOK {
+						m["error"] = "held-after-release"
+					}
+				})
+				f := newFixture(t, "supplied")
+				f.identity.revoked = true
+				f.answer, f.reply = code, reply
+				_, err := run(context.Background(), f.cfg, f.d)
+				if err == nil || errors.Is(err, ops.ErrTransient) ||
+					!strings.Contains(err.Error(), "release-call: the parent used the release token, its report is stored, and ") ||
+					!strings.Contains(err.Error(), c.want) {
+					t.Fatalf("err %v", err)
+				}
+				if f.calls != 1 || f.store.data[reportPath]["report"] != reply || f.status()[subKey("release-call")] != "" {
+					t.Fatalf("parent calls %d, report %v, status %v", f.calls, f.store.data[reportPath], f.status())
+				}
+			})
+		}
+	}
+}
+
+// The step reads every field of the parent's lifecycle.Report and
+// lifecycle.Holds: a field the parent gains, or loses, fails this test.
+func TestReportMatchesTheParentsType(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "..", "products", "catalyst", "bootstrap", "api", "internal", "lifecycle", "custody.go")
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := map[string][]string{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok {
+			return true
+		}
+		st, ok := ts.Type.(*ast.StructType)
+		if !ok || (ts.Name.Name != "Holds" && ts.Name.Name != "Report") {
+			return true
+		}
+		names := []string{}
+		for _, fld := range st.Fields.List {
+			for _, id := range fld.Names {
+				if !id.IsExported() {
+					continue
+				}
+				name := id.Name
+				if fld.Tag != nil {
+					tag, err := strconv.Unquote(fld.Tag.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					j, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ",")
+					if j == "-" {
+						continue
+					}
+					if j != "" {
+						name = j
+					}
+				}
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		parent[ts.Name.Name] = names
+		return false
+	})
+	for typ, mine := range map[string]interface{}{"Holds": holds{}, "Report": report{}} {
+		if len(parent[typ]) == 0 {
+			t.Fatalf("%s names no type %s", path, typ)
+		}
+		if got, want := strings.Join(jsonNames(mine), ","), strings.Join(parent[typ], ","); got != want {
+			t.Fatalf("the step's %s reads %s, the parent's lifecycle.%s has %s", typ, got, typ, want)
+		}
+	}
+}
+
+func TestReleaseCallRefusesAReportThatHolds(t *testing.T) {
+	// The parent used the token with 200 or 500 held-after-release: the report
+	// is stored, the step fails for good, and a rerun judges the stored report
+	// instead of calling the parent with a used token.
+	held := strings.Replace(released, `"kubeconfigs":0`, `"kubeconfigs":2`, 1)
+	for code, reply := range map[int]string{http.StatusOK: held,
+		http.StatusInternalServerError: strings.TrimSuffix(held, "}") + `,"error":"held-after-release"}`} {
+		f := newFixture(t, "supplied")
+		f.identity.revoked = true
+		f.answer, f.reply = code, reply
+		for i := 0; i < 2; i++ {
+			_, err := run(context.Background(), f.cfg, f.d)
+			if err == nil || errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "release-call: the parent used the release token, its report is stored, and the parent still holds kubeconfigs") {
+				t.Fatalf("HTTP %d run %d: err %v", code, i, err)
+			}
+		}
+		st := f.status()
+		if f.calls != 1 || st[subKey("release-call")] != "" || f.store.data[reportPath]["report"] != reply || f.store.data[custodyPath] == nil {
+			t.Fatalf("HTTP %d: parent calls %d status %v report %v", code, f.calls, st, f.store.data[reportPath])
+		}
+	}
+}
+
+func TestCustodyHolderAloneIsNotProof(t *testing.T) {
+	f := newFixture(t, "minted")
+	// custodyHolder without a custody proof done: the release still runs.
+	f.status()["custodyHolder"] = "self"
+	if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.status()[subKey("custody-proof")] != "done" {
+		t.Fatalf("run: %v, parent calls %d, status %v", err, f.calls, f.status())
+	}
+	// custody-proof done without custodyHolder: the proof runs again and
+	// records it, the parent is not called again.
+	delete(f.status(), "custodyHolder")
+	if _, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || f.status()["custodyHolder"] != "self" {
+		t.Fatalf("rerun: %v, parent calls %d, status %v", err, f.calls, f.status())
+	}
+}
+
+// The secondary kubeconfigs Secret is keyed by region key, which is not the
+// canonical id of the region, and holds one kubeconfig for each peer region.
+func TestLoadPeersReadsTheRegionKeyFiles(t *testing.T) {
+	dir := t.TempDir()
+	kc := "contexts: [{name: c, context: {cluster: k, user: u}}]\ncurrent-context: c\nclusters: [{name: k, cluster: {server: 'https://peer.example.test:6443'}}]\nusers: [{name: u, user: {token: t1}}]\n"
+	if err := os.WriteFile(filepath.Join(dir, "me-east-215-b-1.yaml"), []byte(kc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	k := kit{self: "r1", regions: []string{"r1", "r2"}}
+	got, err := loadPeers(dir, k)
+	if err != nil || len(got) != 1 || got[0].name != "me-east-215-b-1" {
+		t.Fatalf("peers %v: %v", got, err)
+	}
+	k.regions = append(k.regions, "r3")
+	if _, err := loadPeers(dir, k); err == nil {
+		t.Fatal("one kubeconfig was taken for two peer regions")
+	}
+}
