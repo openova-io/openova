@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T12:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T12:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T12:44 | [#10847](https://github.com/openova-io/openova/pull/10847) | #7087 | docs(ledger): plan update |
+| 2026-12-17T12:34 | [#10846](https://github.com/openova-io/openova/pull/10846) | #7087 | docs(ledger): plan update |
 | 2026-12-17T12:26 | [#10842](https://github.com/openova-io/openova/pull/10842) | #7087 | docs(ledger): plan update |
 | 2026-12-17T12:24 | [#10841](https://github.com/openova-io/openova/pull/10841) | docs(ledger): the ticket of INF-910 is restored |  |
 | 2026-12-17T11:53 | [#10840](https://github.com/openova-io/openova/pull/10840) | #7087 | docs(ledger): plan update |
@@ -325,6 +327,7 @@ flowchart LR
 | 2026-12-17T10:48 | [#10815](https://github.com/openova-io/openova/pull/10815) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:46 | [#10813](https://github.com/openova-io/openova/pull/10813) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:43 | [#10811](https://github.com/openova-io/openova/pull/10811) | #7087 | docs(ledger): plan update |
+| 2026-12-17T12:40 | [#10809](https://github.com/openova-io/openova/pull/10809) | #10799 | fix(kyverno): engine and command-line tool on v1.20.0, the n |
 | 2026-12-17T10:35 | [#10806](https://github.com/openova-io/openova/pull/10806) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:32 | [#10803](https://github.com/openova-io/openova/pull/10803) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:30 | [#10801](https://github.com/openova-io/openova/pull/10801) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-17T10:10 | [#10790](https://github.com/openova-io/openova/pull/10790) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:04 | [#10787](https://github.com/openova-io/openova/pull/10787) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:55 | [#10786](https://github.com/openova-io/openova/pull/10786) | #7087 | docs(ledger): plan update |
-| 2026-12-17T09:49 | [#10785](https://github.com/openova-io/openova/pull/10785) | #7087 | docs(ledger): plan update |
-| 2026-12-17T12:14 | [#10784](https://github.com/openova-io/openova/pull/10784) | #10783 | fix(external-secrets-stores): fence the cluster-wide store t |
-| 2026-12-17T09:43 | [#10782](https://github.com/openova-io/openova/pull/10782) | #7087 | docs(ledger): plan update |
 
 ---
 
