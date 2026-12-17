@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T10:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-17T10:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,10 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10336](https://github.com/openova-io/openova/issues/10336) | ACC-133 Organization isolation journey | Other |
-| [#10339](https://github.com/openova-io/openova/issues/10339) | ACC-123 The console pod shell opens an access session | Other |
-| [#10343](https://github.com/openova-io/openova/issues/10343) | NET-200 Entry failover by DNS | Other |
-| [#10346](https://github.com/openova-io/openova/issues/10346) | PRD-507 Publish bp-fingate and bp-fingate-sandbox | Other |
 | [#10350](https://github.com/openova-io/openova/issues/10350) | NET-256 The native firewall's unit module for the reference pack, proven as a pl | Other |
 | [#10356](https://github.com/openova-io/openova/issues/10356) | PRD-305 Web connector and scheduled sync | Other |
 | [#10358](https://github.com/openova-io/openova/issues/10358) | BSS-123 Delete the recurring card subscription and the second invoice system | Other |
@@ -300,6 +296,10 @@ flowchart LR
 | [#10788](https://github.com/openova-io/openova/issues/10788) | INF-930 Source type hypervisor | Other |
 | [#10791](https://github.com/openova-io/openova/issues/10791) | NET-328 Console: the cluster class is a choice, and features follow its capabili | Other |
 | [#10792](https://github.com/openova-io/openova/issues/10792) | SOV-440 The offline-key restore drill | Other |
+| [#10795](https://github.com/openova-io/openova/issues/10795) | SOV-765 Ring switches by commit | Other |
+| [#10797](https://github.com/openova-io/openova/issues/10797) | SOV-440 The offline-key restore drill | Other |
+| [#10799](https://github.com/openova-io/openova/issues/10799) | CMP-069 Engine to the 1.20 line | Other |
+| [#10802](https://github.com/openova-io/openova/issues/10802) | FND-136 The conformance pack restarts a node and judges what comes back | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T10:26 | [#10798](https://github.com/openova-io/openova/pull/10798) | #7087 | docs(ledger): plan update |
+| 2026-12-17T10:20 | [#10796](https://github.com/openova-io/openova/pull/10796) | #7087 | docs(ledger): plan update |
+| 2026-12-17T10:15 | [#10794](https://github.com/openova-io/openova/pull/10794) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:10 | [#10790](https://github.com/openova-io/openova/pull/10790) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:04 | [#10787](https://github.com/openova-io/openova/pull/10787) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:55 | [#10786](https://github.com/openova-io/openova/pull/10786) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-17T07:12 | [#10749](https://github.com/openova-io/openova/pull/10749) | #10748 | feat(machines): adopt an unmanaged machine of a cloud accoun |
 | 2026-12-17T03:48 | [#10747](https://github.com/openova-io/openova/pull/10747) | #7087 | docs(ledger): plan update |
 | 2026-12-17T05:15 | [#10746](https://github.com/openova-io/openova/pull/10746) | #10745 | feat(machines): remediate the hardening baseline after a pat |
-| 2026-12-17T02:58 | [#10744](https://github.com/openova-io/openova/pull/10744) | #7087 | docs(ledger): plan update |
-| 2026-12-17T02:17 | [#10743](https://github.com/openova-io/openova/pull/10743) | #7087 | docs(ledger): plan update |
-| 2026-12-17T01:31 | [#10742](https://github.com/openova-io/openova/pull/10742) | #7087 | docs(ledger): plan update |
 
 ---
 
