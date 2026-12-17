@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T07:15:04Z` |
+| Last refreshed | `2026-12-17T07:30:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10303](https://github.com/openova-io/openova/issues/10303) | PRD-302 Sandboxed fetch Job and the Git connector | Other |
 | [#10310](https://github.com/openova-io/openova/issues/10310) | AIP-182 Delete the gateway client, per-user key issuing and the administrator-to | Other |
 | [#10316](https://github.com/openova-io/openova/issues/10316) | BSS-109 The Organization console and the back office read the offer | Other |
 | [#10321](https://github.com/openova-io/openova/issues/10321) | CTL-220 Batch D1: the marketplace setting from Git | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10755](https://github.com/openova-io/openova/issues/10755) | SEC-248 Census limit lowered after the chart roll-out | Other |
 | [#10758](https://github.com/openova-io/openova/issues/10758) | SOV-720 Kubernetes upgrade by system-upgrade-controller | Other |
 | [#10764](https://github.com/openova-io/openova/issues/10764) | INF-910 Windows Server 2022 and later over SSH: facts, pending-update report, pa | Other |
+| [#10767](https://github.com/openova-io/openova/issues/10767) | PRD-603 Funds confirmation and variable recurring payments | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T07:21 | [#10768](https://github.com/openova-io/openova/pull/10768) | #7087 | docs(ledger): plan update |
+| 2026-12-17T07:16 | [#10766](https://github.com/openova-io/openova/pull/10766) | #7087 | docs(ledger): plan update |
+| 2026-12-17T07:16 | [#10765](https://github.com/openova-io/openova/pull/10765) | #7087 | docs(ledger): plan update |
 | 2026-12-17T07:08 | [#10763](https://github.com/openova-io/openova/pull/10763) | fix(ci-runner): seven light workflows run beside the bootstr |  |
 | 2026-12-17T06:05 | [#10762](https://github.com/openova-io/openova/pull/10762) | #7087 | docs(ledger): plan update |
 | 2026-12-17T05:38 | [#10760](https://github.com/openova-io/openova/pull/10760) | #7087 | docs(ledger): plan update |
@@ -333,10 +336,7 @@ flowchart LR
 | 2026-12-16T23:46 | [#10730](https://github.com/openova-io/openova/pull/10730) | #7087 | docs(ledger): plan update |
 | 2026-12-17T02:34 | [#10729](https://github.com/openova-io/openova/pull/10729) | #10728 | feat(machine-operations): the TestScope definition, test run |
 | 2026-12-16T23:21 | [#10727](https://github.com/openova-io/openova/pull/10727) | #7087 | docs(ledger): plan update |
-| 2026-12-16T23:02 | [#10724](https://github.com/openova-io/openova/pull/10724) | #7087 | docs(ledger): plan update |
-| 2026-12-16T22:43 | [#10723](https://github.com/openova-io/openova/pull/10723) | #7087 | docs(ledger): plan update |
-| 2026-12-16T23:47 | [#10722](https://github.com/openova-io/openova/pull/10722) | #10721 | feat(sovereign-ops): bundle-make and bundle-load carry a sig |
-| 2026-12-16T22:24 | [#10720](https://github.com/openova-io/openova/pull/10720) | #7087 | docs(ledger): plan update |
+| 2026-12-17T07:16 | [#10726](https://github.com/openova-io/openova/pull/10726) | #10725 | feat(access): give the review agents one PNG of a recorded s |
 
 ---
 
