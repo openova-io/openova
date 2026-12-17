@@ -8,7 +8,9 @@ package accesssessionpods
 // namespace, so this policy, which reads request.namespace, refuses a Service
 // of another namespace at the door, as the access controller's Validate does
 // after it (TestTargetWebOfAnotherNamespacesService of
-// core/controllers/access/internal/controller).
+// core/controllers/access/internal/controller). It holds as well the one
+// writer beside Git (ACC-240): helm-controller, for the targets of the nodes of
+// the cluster the chart renders in its release namespace.
 
 import (
 	"context"
@@ -32,15 +34,35 @@ const (
 	kindsName     = "access-kinds-writers"
 	kindsTemplate = "templates/admission-kinds.yaml"
 	flux          = "system:serviceaccount:flux-system:kustomize-controller"
+	// helm applies the targets of the nodes of the cluster (ACC-240), which the
+	// chart renders from its value access.nodes.
+	helm = "system:serviceaccount:flux-system:helm-controller"
 
-	sayGitOnly    = "AccessTarget may be written only by Git through the Catalyst API"
-	sayOwnService = "a target of kind web names a Service of its own namespace alone"
+	sayGitOnly      = "AccessTarget may be written only by Git through the Catalyst API"
+	sayGrantGitOnly = "AccessGrant may be written only by Git through the Catalyst API"
+	sayOwnService   = "a target of kind web names a Service of its own namespace alone"
 )
 
 var (
 	gvkTarget = schema.GroupVersionKind{Group: "access.openova.io", Version: "v1alpha1", Kind: "AccessTarget"}
 	gvrTarget = schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accesstargets"}
+	gvkGrant  = schema.GroupVersionKind{Group: "access.openova.io", Version: "v1alpha1", Kind: "AccessGrant"}
+	gvrGrant  = schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accessgrants"}
 )
+
+// nodeTarget is target cp-1 of kind ssh in namespace ns at the address of a
+// node; node sets spec.ssh.node when not nil.
+func nodeTarget(ns, host string, node any) map[string]any {
+	ssh := map[string]any{"host": host, "principals": []any{"catalyst"}}
+	if node != nil {
+		ssh["node"] = node
+	}
+	return map[string]any{
+		"apiVersion": "access.openova.io/v1alpha1", "kind": "AccessTarget",
+		"metadata": map[string]any{"name": "cp-1", "namespace": ns},
+		"spec":     map[string]any{"kind": "ssh", "maxDuration": "1h", "ssh": ssh},
+	}
+}
 
 // webTarget is target web-app of kind web in namespace ns, at the first host,
 // allowed the hosts.
@@ -78,9 +100,13 @@ func targetAttributes(r targetRequest) (*admission.VersionedAttributes, string) 
 		obj = &unstructured.Unstructured{Object: r.obj}
 	}
 	u := unstructured.Unstructured{Object: named}
-	attr := admission.NewAttributesRecord(obj, old, gvkTarget, u.GetNamespace(), u.GetName(), gvrTarget, "", r.op, opts, false,
+	gvk, gvr := gvkTarget, gvrTarget
+	if u.GetKind() == gvkGrant.Kind {
+		gvk, gvr = gvkGrant, gvrGrant
+	}
+	attr := admission.NewAttributesRecord(obj, old, gvk, u.GetNamespace(), u.GetName(), gvr, "", r.op, opts, false,
 		&user.DefaultInfo{Name: r.user})
-	return &admission.VersionedAttributes{Attributes: attr, VersionedKind: gvkTarget, VersionedObject: obj, VersionedOldObject: old}, u.GetNamespace()
+	return &admission.VersionedAttributes{Attributes: attr, VersionedKind: gvk, VersionedObject: obj, VersionedOldObject: old}, u.GetNamespace()
 }
 
 // targetRefusals evaluates the request and returns the sentences of the rules
@@ -88,7 +114,7 @@ func targetAttributes(r targetRequest) (*admission.VersionedAttributes, string) 
 func targetRefusals(c compiled, r targetRequest) ([]string, error) {
 	attr, name := targetAttributes(r)
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	res := c.validator.Validate(context.Background(), gvrTarget, attr, nil, ns, celconfig.RuntimeCELCostBudget, nil)
+	res := c.validator.Validate(context.Background(), attr.GetResource(), attr, nil, ns, celconfig.RuntimeCELCostBudget, nil)
 	var out []string
 	for _, d := range res.Decisions {
 		switch {
@@ -116,7 +142,37 @@ func targetRows() []targetRow {
 		"spec":     map[string]any{"kind": "ssh", "maxDuration": "1h", "ssh": map[string]any{"host": "shell.acme.svc"}},
 	}
 	other := webTarget("acme", "site.other.svc")
+	node, moved := nodeTarget("guacamole", "10.0.0.11", true), nodeTarget("guacamole", "10.0.0.21", true)
+	notNode, nodeFalse := nodeTarget("guacamole", "10.0.0.11", nil), nodeTarget("guacamole", "10.0.0.11", false)
+	grant := map[string]any{
+		"apiVersion": "access.openova.io/v1alpha1", "kind": "AccessGrant",
+		"metadata": map[string]any{"name": "cp-1", "namespace": "guacamole"},
+		"spec":     map[string]any{"ssh": map[string]any{"node": true}},
+	}
 	return []targetRow{
+		// The targets of the nodes of the cluster (ACC-240): helm-controller
+		// writes them in the release namespace alone.
+		{"the chart writes a target of a node", targetRequest{admission.Create, helm, node, nil}, nil},
+		{"the chart moves a target of a node to another address", targetRequest{admission.Update, helm, moved, node}, nil},
+		{"the chart deletes a target of a node", targetRequest{admission.Delete, helm, node, nil}, nil},
+		{"the chart writes a target of a node in another namespace",
+			targetRequest{admission.Create, helm, nodeTarget("acme", "10.0.0.11", true), nil}, []string{sayGitOnly}},
+		{"the chart deletes a target of a node in another namespace",
+			targetRequest{admission.Delete, helm, nodeTarget("acme", "10.0.0.11", true), nil}, []string{sayGitOnly}},
+		{"the chart writes a target of kind ssh that is not of a node", targetRequest{admission.Create, helm, notNode, nil}, []string{sayGitOnly}},
+		{"the chart writes a target whose ssh.node is false", targetRequest{admission.Create, helm, nodeFalse, nil}, []string{sayGitOnly}},
+		{"the chart writes a target of kind web", targetRequest{admission.Create, helm, webTarget("guacamole", "app.acme.example"), nil},
+			[]string{sayGitOnly}},
+		{"the chart makes a target of a node of another target", targetRequest{admission.Update, helm, node, notNode}, []string{sayGitOnly}},
+		{"the chart makes another target of a target of a node", targetRequest{admission.Update, helm, notNode, node}, []string{sayGitOnly}},
+		{"the chart makes a target of a node of a target whose ssh.node is false",
+			targetRequest{admission.Update, helm, node, nodeFalse}, []string{sayGitOnly}},
+		{"the chart deletes a target that is not of a node", targetRequest{admission.Delete, helm, notNode, nil}, []string{sayGitOnly}},
+		{"the chart writes a grant", targetRequest{admission.Create, helm, grant, nil}, []string{sayGrantGitOnly}},
+		{"another account of Flux writes a target of a node",
+			targetRequest{admission.Create, "system:serviceaccount:flux-system:source-controller", node, nil}, []string{sayGitOnly}},
+		{"a namespace admin writes a target of a node", targetRequest{admission.Create, "jane", node, nil}, []string{sayGitOnly}},
+		{"Git writes a target of a node", targetRequest{admission.Create, flux, node, nil}, nil},
 		{"Git writes a target of a public host", targetRequest{admission.Create, flux, webTarget("acme", "app.acme.example"), nil}, nil},
 		{"Git writes a target of a Service of its namespace", targetRequest{admission.Create, flux, webTarget("acme", "site.acme.svc"), nil}, nil},
 		{"Git writes a target of a Service of its namespace, in the long form, and a public host",

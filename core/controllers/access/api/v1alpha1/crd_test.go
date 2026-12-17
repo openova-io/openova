@@ -129,6 +129,8 @@ func TestTargetSSHRules(t *testing.T) {
 		"port 1 and a host of one label":   {"kind": "ssh", "ssh": machine(func(m map[string]any) { m["port"] = int64(1); m["host"] = "db" })},
 		"a Machine instead of a host":      {"kind": "ssh", "ssh": machine(func(m map[string]any) { delete(m, "host"); m["machineRef"] = map[string]any{"name": "vm-1"} })},
 		"a host and its image's accounts":  {"kind": "ssh", "ssh": machine(func(m map[string]any) { m["principals"] = []any{"ubuntu", "sshd", "root"} })},
+		"a node by its IPv4 address":       {"kind": "ssh", "ssh": machine(func(m map[string]any) { m["host"] = "10.0.1.4"; m["node"] = true; m["principals"] = []any{"catalyst"} })},
+		"no node, a name and root":         {"kind": "ssh", "ssh": machine(func(m map[string]any) { m["node"] = false; m["principals"] = []any{"root"} })},
 	}
 	for name, spec := range accepted {
 		if errs := k.check(target(spec)); len(errs) != 0 {
@@ -140,12 +142,18 @@ func TestTargetSSHRules(t *testing.T) {
 	named := func(ref map[string]any) func(m map[string]any) {
 		return func(m map[string]any) { delete(m, "host"); m["machineRef"] = ref }
 	}
-	reserved := "spec.ssh.principals of a target with machineRef name no account the machine's image or system already has"
+	reserved := "spec.ssh.principals of a target with machineRef or of a node name no account the machine's image or system already has"
 	logins := func(ps ...any) func(m map[string]any) {
 		return func(m map[string]any) {
 			delete(m, "host")
 			m["machineRef"] = map[string]any{"name": "vm-1"}
 			m["principals"] = ps
+		}
+	}
+	byAddress := "spec.ssh of a node of the cluster names the node by its host, an IPv4 address"
+	node := func(host string, ps ...any) func(m map[string]any) {
+		return func(m map[string]any) {
+			m["host"], m["node"], m["principals"] = host, true, ps
 		}
 	}
 	refused := map[string]struct {
@@ -184,6 +192,13 @@ func TestTargetSSHRules(t *testing.T) {
 		// The pattern holds no dot, so no target lists a principal of the
 		// scoped form acc.<namespace>.<account> as its own account.
 		"a Machine and a scoped login": {map[string]any{"kind": "ssh", "ssh": machine(logins("acc.acme.ops"))}, "spec.ssh.principals[0]"},
+		// ACC-240: a node of the cluster is named by its IPv4 address and lends
+		// no account its image or system already has.
+		"a node by a DNS name":        {map[string]any{"kind": "ssh", "ssh": machine(node("node-1.acme.internal", "catalyst"))}, byAddress},
+		"a node by a Machine":         {map[string]any{"kind": "ssh", "ssh": machine(func(m map[string]any) { logins("catalyst")(m); m["node"] = true })}, byAddress},
+		"a node by a short address":   {map[string]any{"kind": "ssh", "ssh": machine(node("10.0.1", "catalyst"))}, byAddress},
+		"a node and an image's login": {map[string]any{"kind": "ssh", "ssh": machine(node("10.0.1.4", "catalyst", "ubuntu"))}, reserved},
+		"a node and root":             {map[string]any{"kind": "ssh", "ssh": machine(node("10.0.1.4", "root"))}, reserved},
 	}
 	for name, c := range refused {
 		errs := k.check(target(c.spec))

@@ -1,0 +1,110 @@
+{{- /*
+The SSH trust of the nodes (ACC-240). The Plan node-ssh-trust runs
+sovereign-ops node-ssh-trust once on every Linux node, a node that joins later
+included, and again on every node when its pin moves (the Plan's version). The
+Job writes the trust of the Sovereign's SSH certificate authority into the
+node's sshd and reloads it; it needs no cordon and no drain, and no window: a
+reload of sshd keeps every open session. One node at a time, so a node whose
+sshd refuses the files stops the Plan at that node.
+
+The Job runs as its own ServiceAccount, which may read the one ConfigMap that
+holds the keys of the authority and nothing else. That ConfigMap is in
+catalyst-infra, which a later slot creates: a Role there could not be
+installed with this chart, so the grant is a ClusterRole limited to the
+ConfigMap's name.
+*/ -}}
+{{- if .Values.nodeSSHTrust.enabled }}
+{{- $t := .Values.nodeSSHTrust }}
+{{- if not (regexMatch "^[0-9a-f]{7,40}$" (toString $t.image.tag)) }}
+{{- fail (printf "nodeSSHTrust.image.tag must be the short SHA of a sovereign-ops image, not %q" (toString $t.image.tag)) }}
+{{- end }}
+{{- if not (regexMatch "^[a-z_][a-z0-9_-]{0,31}$" (toString $t.login)) }}
+{{- fail (printf "nodeSSHTrust.login must be a login name of the node, not %q" (toString $t.login)) }}
+{{- end }}
+{{- if not (regexMatch "^[A-Za-z0-9._@-]{1,253}$" (toString $t.principal)) }}
+{{- fail (printf "nodeSSHTrust.principal must be one principal of a certificate, not %q" (toString $t.principal)) }}
+{{- end }}
+{{- if not (and $t.configMap.namespace $t.configMap.name) }}
+{{- fail "nodeSSHTrust.configMap must name the namespace and the name of the ConfigMap of the authority's keys" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: node-ssh-trust
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: system-upgrade-node-ssh-trust
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $t.configMap.name | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: system-upgrade-node-ssh-trust
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system-upgrade-node-ssh-trust
+subjects:
+  - kind: ServiceAccount
+    name: node-ssh-trust
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: upgrade.cattle.io/v1
+kind: Plan
+metadata:
+  name: node-ssh-trust
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+spec:
+  concurrency: 1
+  nodeSelector:
+    matchExpressions:
+      - key: kubernetes.io/os
+        operator: In
+        values: [linux]
+  tolerations:
+    - operator: Exists
+  serviceAccountName: node-ssh-trust
+  {{- with $t.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  upgrade:
+    image: {{ $t.image.repository }}
+    {{- /* The node's useradd and sshd run in the node's root (chroot) and write
+    its account and sshd files: root with every capability, as the upgrade Jobs
+    of k3s run. The image itself runs as nobody. */}}
+    securityContext:
+      privileged: true
+      runAsNonRoot: false
+      runAsUser: 0
+      runAsGroup: 0
+      readOnlyRootFilesystem: true
+    args:
+      - node-ssh-trust
+      - --host
+      - /host
+      - --login
+      - {{ $t.login | quote }}
+      - --principal
+      - {{ $t.principal | quote }}
+      - --namespace
+      - {{ $t.configMap.namespace | quote }}
+      - --name
+      - {{ $t.configMap.name | quote }}
+  version: {{ $t.image.tag | quote }}
+{{- end }}

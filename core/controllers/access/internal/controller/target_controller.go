@@ -152,7 +152,9 @@ type TargetReconciler struct {
 	Reader           client.Reader
 	SessionNamespace string
 	// DeniedNamespaces are the namespaces a target of any kind may not be in
-	// (chart value access.session.deniedTargetNamespaces).
+	// (chart value access.session.deniedTargetNamespaces). A target of a
+	// cluster node (kind ssh, ssh.node) is the one exception: it lives in
+	// SessionNamespace alone, deny-listed or not, and in no other namespace.
 	DeniedNamespaces []string
 	// Roles writes the SSH roles of the targets of kind ssh and the library
 	// sets of those of kind rdp.
@@ -198,8 +200,14 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	var failed []error
 	sa := holds(accessv1.ConditionServiceAccountReady, reasonPresent, fmt.Sprintf("service account %s/%s exists", ns, SessionServiceAccount))
 	refused := ""
-	if slices.Contains(r.DeniedNamespaces, t.Namespace) {
+	node := t.Spec.Kind == accessv1.KindSSH && t.Spec.SSH != nil && t.Spec.SSH.Node
+	switch {
+	case node && t.Namespace != r.SessionNamespace:
+		refused = fmt.Sprintf("a target of a cluster node (ssh.node) may be in namespace %s alone, not %s", r.SessionNamespace, t.Namespace)
+	case !node && slices.Contains(r.DeniedNamespaces, t.Namespace):
 		refused = fmt.Sprintf("a target of kind %s may not be in namespace %s (access.session.deniedTargetNamespaces)", t.Spec.Kind, t.Namespace)
+	}
+	if refused != "" {
 		sa = fails(sa.typ, reasonNamespaceNotAllowed, refused)
 	} else if err := r.ensureServiceAccount(ctx, ns); err != nil {
 		failed = append(failed, err)

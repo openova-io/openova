@@ -62,11 +62,14 @@ type Object struct {
 // EgressRule is one egress rule of a session's network policy, in Cilium's
 // field names (core/controllers does not depend on Cilium's Go module).
 // A rule names its peers one way: pods by label (toEndpoints), one address
-// (toCIDR) or one DNS name (toFQDNs); the other two stay out of the JSON.
+// (toCIDR), one DNS name (toFQDNs) or the cluster's nodes (toEntities: a
+// toCIDR rule does not match a node's address); the others stay out of the
+// JSON.
 type EgressRule struct {
 	ToEndpoints []map[string]map[string]string   `json:"toEndpoints,omitempty"` // [{"matchLabels": {...}}]
 	ToCIDR      []string                         `json:"toCIDR,omitempty"`      // ["192.0.2.10/32"]
 	ToFQDNs     []map[string]string              `json:"toFQDNs,omitempty"`     // [{"matchName": "host.example"}]
+	ToEntities  []string                         `json:"toEntities,omitempty"`  // ["host", "remote-node"]
 	ToPorts     []map[string][]map[string]string `json:"toPorts"`               // [{"ports": [{"port", "protocol"}]}]
 }
 
