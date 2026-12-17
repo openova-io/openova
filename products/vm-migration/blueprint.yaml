@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-vm-migration
 spec:
-  version: 0.1.2
+  version: 0.1.3
   class: infrastructure
   lifecycle: experimental
   # unlisted keeps it out of the catalogue a User picks from while the chart holds only the five
