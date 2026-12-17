@@ -1,9 +1,7 @@
 {
   "allow": [],
   "counts": {
-    "legacy_policy_objects": {
-      "platform/kyverno-policies/chart/templates/baseline/18-cosign-verified.yaml": 1
-    }
+    "legacy_policy_objects": {}
   },
   "schema": "openova.io/guard-baseline/v1"
 }

@@ -417,9 +417,10 @@ func TestChartEnforcedPoliciesJudgesEveryTemplate(t *testing.T) {
 //     ternary's result is what the helper renders once the window is closed,
 //     and Enforce enforces;
 //   - a variable bound the same way to the image helper
-//     bp-kyverno-policies.imageAction (cosign-verified): it renders Audit
-//     under sovereignConsume local whatever the ternary gives, so it does not
-//     enforce in the posture the policy-window check measures.
+//     bp-kyverno-policies.imageActions (the ImageValidatingPolicy
+//     cosign-verified): it renders [Audit] for any sovereignConsume other
+//     than origin whatever the ternary gives, so it does not enforce in the
+//     posture the policy-window check measures.
 //
 // Anything else, a helper of another name among them, is an error that names
 // the file.
@@ -434,8 +435,8 @@ func policyTemplateEnforces(file, text string, blocks map[string]map[string]stri
 	if kind == "MutatingPolicy" {
 		return "", false, nil
 	}
-	if kind != "ValidatingPolicy" && kind != "ClusterPolicy" {
-		return "", false, fmt.Errorf("%s: kind %q: the scan judges a ValidatingPolicy or a ClusterPolicy and skips only a MutatingPolicy", file, kind)
+	if kind != "ValidatingPolicy" && kind != "ImageValidatingPolicy" && kind != "ClusterPolicy" {
+		return "", false, fmt.Errorf("%s: kind %q: the scan judges a ValidatingPolicy, an ImageValidatingPolicy or a ClusterPolicy and skips only a MutatingPolicy", file, kind)
 	}
 	name = read(`(?m)^kind: `+kind+`\nmetadata:\n  name: (\S+)`, text)
 	actions := read(`(?m)^  (?:validationActions|validationFailureAction): (.*)$`, text)
@@ -458,7 +459,7 @@ func policyTemplateEnforces(file, text string, blocks map[string]map[string]stri
 		return name, on && blocks[byBlock]["action"] == "Enforce", nil
 	case bound != "":
 		m := regexp.MustCompile(`(?m)^\{\{-? \$` + variable + ` := include "bp-kyverno-policies\.(\w+)" \(dict "ctx" \. "policy" \(ternary "(\w+)" "(\w+)" \(eq \$(\w+) "(\w+)"\)\)\) -?\}\}$`).FindStringSubmatch(text)
-		if m != nil && (m[1] == "action" || m[1] == "imageAction") && regexp.MustCompile(`(?m)^\{\{-? \$`+m[4]+` := \$`+bound+`\.action -?\}\}$`).MatchString(text) {
+		if m != nil && (m[1] == "action" || m[1] == "imageActions") && regexp.MustCompile(`(?m)^\{\{-? \$`+m[4]+` := \$`+bound+`\.action -?\}\}$`).MatchString(text) {
 			mode := m[3]
 			if blocks[gate]["action"] == m[5] {
 				mode = m[2]
@@ -466,7 +467,7 @@ func policyTemplateEnforces(file, text string, blocks map[string]map[string]stri
 			return name, on && m[1] == "action" && mode == "Enforce", nil
 		}
 	}
-	return name, false, fmt.Errorf("%s: action %q is no literal, no action of a values block and no variable bound to bp-kyverno-policies.action or bp-kyverno-policies.imageAction over the switch's own action: the scan cannot judge it", file, actions)
+	return name, false, fmt.Errorf("%s: action %q is no literal, no action of a values block and no variable bound to bp-kyverno-policies.action or bp-kyverno-policies.imageActions over the switch's own action: the scan cannot judge it", file, actions)
 }
 
 // TestPolicyTemplateEnforcesReadsEachForm judges one template of each form the
@@ -481,7 +482,8 @@ func TestPolicyTemplateEnforcesReadsEachForm(t *testing.T) {
 	const signed = "{{- $iv := .Values.imageVerification -}}\n{{- if $iv.enabled -}}\n{{- $action := $iv.action -}}\n" +
 		"{{- $mode := include \"bp-kyverno-policies.action\" (dict \"ctx\" . \"policy\" (ternary \"Enforce\" \"Audit\" (eq $action \"Deny\"))) -}}\n" +
 		"apiVersion: kyverno.io/v1\nkind: ClusterPolicy\nmetadata:\n  name: cosign-verified\nspec:\n  validationFailureAction: {{ $mode }}\n{{- end -}}\n"
-	image := strings.Replace(signed, `include "bp-kyverno-policies.action"`, `include "bp-kyverno-policies.imageAction"`, 1)
+	newKind := strings.NewReplacer("apiVersion: kyverno.io/v1\nkind: ClusterPolicy", "apiVersion: policies.kyverno.io/v1\nkind: ImageValidatingPolicy", "validationFailureAction", "validationActions")
+	image := newKind.Replace(strings.Replace(signed, `include "bp-kyverno-policies.action"`, `include "bp-kyverno-policies.imageActions"`, 1))
 	helper := func(block string) string {
 		return `{{ include "bp-kyverno-policies.actions" (dict "ctx" . "policy" .Values.compliancePolicies.` + block + `.action) }}`
 	}
@@ -506,6 +508,8 @@ func TestPolicyTemplateEnforcesReadsEachForm(t *testing.T) {
 		{"image helper in Deny does not enforce under local", "true", "Deny", image, "cosign-verified", false, false},
 		{"image helper in Audit does not enforce", "true", "Audit", image, "cosign-verified", false, false},
 		{"image helper over another switch's action", "true", "Deny", strings.Replace(image, "$action := $iv.action", "$action := $other.action", 1), "cosign-verified", false, true},
+		{"the image helper by its legacy name", "true", "Deny", strings.Replace(image, "imageActions", "imageAction", 1), "cosign-verified", false, true},
+		{"an ImageValidatingPolicy on the window helper in Deny enforces", "true", "Deny", newKind.Replace(signed), "cosign-verified", true, false},
 		{"a helper the scan does not know", "true", "Deny", strings.Replace(signed, `include "bp-kyverno-policies.action"`, `include "bp-kyverno-policies.strictAction"`, 1), "cosign-verified", false, true},
 		{"block action Enforce", "true", "Audit", policyTemplate("fluxManaged", helper("fluxManaged")), "fluxManaged", true, false},
 		{"block action Audit", "true", "Audit", policyTemplate("pdb", helper("pdb")), "pdb", false, false},
