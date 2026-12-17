@@ -21,7 +21,7 @@ global:
 catalystBlueprint:
   upstream:
     chart: kyverno
-    version: "3.9.2"
+    version: "3.10.0"
     repo: "https://kyverno.github.io/kyverno/"
 
 # ─── Upstream chart values (subchart key: kyverno) ───────────────────────
@@ -36,6 +36,18 @@ kyverno:
     # it so the migration hook never cold-pulls the slow un-proxied registry +
     # never trips the harbor-proxy-pull Enforce glob.
     migration:
+      image:
+        registry: harbor.openova.io
+        repository: proxy-ghcr/kyverno/kyverno-cli
+
+  # CMP-069: chart 3.10.0 (engine v1.20) adds a pre-install / pre-upgrade hook
+  # Job that runs `kyverno-cli check-legacy-policies` and blocks the release
+  # while kyverno.io policy objects exist. Its image defaults to
+  # `reg.kyverno.io`, so proxy it like the migration hook above; the tag is
+  # the one the upstream chart sets (v1.20.0). The acknowledgement value that
+  # switches the check off stays unset.
+  upgrade:
+    legacyPolicyCheck:
       image:
         registry: harbor.openova.io
         repository: proxy-ghcr/kyverno/kyverno-cli
@@ -76,7 +88,7 @@ kyverno:
       # for grep-friendliness; harmless if upstream ever starts reading it.
       registry: harbor.openova.io
       repository: proxy-ghcr/kyverno/kyverno
-      tag: "v1.19.2"
+      tag: "v1.20.0"
       pullPolicy: IfNotPresent
     # #3735: the kyvernopre INIT container was NEVER overridden — the chart set
     # only admissionController.image.* (itself inert), so the init image fell
@@ -89,7 +101,7 @@ kyverno:
       image:
         registry: harbor.openova.io
         repository: proxy-ghcr/kyverno/kyvernopre
-        tag: "v1.19.2"
+        tag: "v1.20.0"
         pullPolicy: IfNotPresent
     # Wave 5.90 (#2436) — main container resources bumped from upstream
     # default 100m/128Mi/384Mi → 500m/512Mi/1Gi. Surfaced live on
@@ -115,7 +127,7 @@ kyverno:
       image:
         registry: harbor.openova.io
         repository: proxy-ghcr/kyverno/kyverno
-        tag: "v1.19.2"
+        tag: "v1.20.0"
         pullPolicy: IfNotPresent
       # G67 #2616 (2026-05-31): cpu request 500m → 200m. Live use on
       # hw74 was ~50m/admission-controller — 200m is conservative
@@ -236,7 +248,7 @@ kyverno:
     image:
       registry: harbor.openova.io
       repository: proxy-ghcr/kyverno/background-controller
-      tag: "v1.19.2"
+      tag: "v1.20.0"
       pullPolicy: IfNotPresent
     resources:
       requests:
@@ -255,7 +267,7 @@ kyverno:
     image:
       registry: harbor.openova.io
       repository: proxy-ghcr/kyverno/cleanup-controller
-      tag: "v1.19.2"
+      tag: "v1.20.0"
       pullPolicy: IfNotPresent
     resources:
       requests:
@@ -273,7 +285,7 @@ kyverno:
     image:
       registry: harbor.openova.io
       repository: proxy-ghcr/kyverno/reports-controller
-      tag: "v1.19.2"
+      tag: "v1.20.0"
       pullPolicy: IfNotPresent
     resources:
       requests:
@@ -295,7 +307,7 @@ kyverno:
     image:
       registry: harbor.openova.io
       repository: proxy-ghcr/kyverno/readiness-checker
-      # tag left to upstream default (chart appVersion v1.19.2); the
+      # tag left to upstream default (chart appVersion v1.20.0); the
       # pre-delete hook only runs on uninstall so an unpinned tag never
       # races a fresh-prov pull.
   test:
@@ -304,7 +316,7 @@ kyverno:
       repository: proxy-ghcr/kyverno/readiness-checker
       # #3735: pin to the engine version (was implicit `:latest`) so even the helm-test
       # image is a deterministic proxied ref, not a floating `:latest`.
-      tag: v1.19.2
+      tag: v1.20.0
 
   # Reports server — bundled subchart, default disabled. Per-Sovereign
   # overlays enable when scaling out PolicyReport storage.

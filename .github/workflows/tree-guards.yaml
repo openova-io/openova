@@ -493,8 +493,8 @@ jobs:
       - name: 'kit-policies | Install the Kyverno CLI of the engine (pinned, checksum-verified)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |
-          version=v1.19.2
-          sum=357eaf1df8bc24ddd5a73979fadeaae6a032e8710f11af264229756e4956bf4a
+          version=v1.20.0
+          sum=06b8f3ca7b5626473be8fb4d343ad54ab84e317142766f72420e7d44b80942e2
           curl -fsSL -o "$RUNNER_TEMP/kyverno.tar.gz" "https://github.com/kyverno/kyverno/releases/download/${version}/kyverno-cli_${version}_linux_x86_64.tar.gz"
           echo "${sum}  $RUNNER_TEMP/kyverno.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/kyverno-cli"
