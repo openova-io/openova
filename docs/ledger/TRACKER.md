@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T15:00:06Z` |
+| Last refreshed | `2026-12-17T15:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10404](https://github.com/openova-io/openova/issues/10404) | NET-257 The WebApplicationFirewall definition with waf-coraza and waf-native, an | Other |
 | [#10405](https://github.com/openova-io/openova/issues/10405) | PRD-510 The release train installs open banking and declares product-open-bankin | Other |
 | [#10409](https://github.com/openova-io/openova/issues/10409) | BSS-301 Instance identity and the usage statement intake (parent side) | Other |
 | [#10421](https://github.com/openova-io/openova/issues/10421) | ACC-221 Spike: RDP with a directory account checked out for the session | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10868](https://github.com/openova-io/openova/issues/10868) | SOV-437 The provisioner's access rule is moved and emptied at hand-over | Other |
 | [#10870](https://github.com/openova-io/openova/issues/10870) | SOV-730 Cloud credential rotation on schedule and on request | Other |
 | [#10873](https://github.com/openova-io/openova/issues/10873) | SOV-710 Node scaling by Git commit | Other |
+| [#10875](https://github.com/openova-io/openova/issues/10875) | SOV-436 No static SSH key on a Sovereign's nodes | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T15:09 | [#10876](https://github.com/openova-io/openova/pull/10876) | #7087 | docs(ledger): plan update |
+| 2026-12-17T15:04 | [#10874](https://github.com/openova-io/openova/pull/10874) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:59 | [#10872](https://github.com/openova-io/openova/pull/10872) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:51 | [#10869](https://github.com/openova-io/openova/pull/10869) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:46 | [#10866](https://github.com/openova-io/openova/pull/10866) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T11:24 | [#10831](https://github.com/openova-io/openova/pull/10831) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:23 | [#10830](https://github.com/openova-io/openova/pull/10830) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:36 | [#10829](https://github.com/openova-io/openova/pull/10829) | #10824 | refactor(catalyst): delete the cross-region copies of the co |
-| 2026-12-17T11:22 | [#10826](https://github.com/openova-io/openova/pull/10826) | #7087 | docs(ledger): plan update |
-| 2026-12-17T11:16 | [#10823](https://github.com/openova-io/openova/pull/10823) | #7087 | docs(ledger): plan update |
 
 ---
 
