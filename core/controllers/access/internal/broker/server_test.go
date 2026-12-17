@@ -63,6 +63,8 @@ func (g *rig) mint(who, groups, bad string) string {
 		c["iss"] = "https://auth.evil.example/realms/sovereign"
 	case "another audience":
 		c["aud"] = "account"
+	case "the region's audience":
+		c["aud"] = []string{gateAud + "-region-a", "account"}
 	case "expired":
 		c["exp"] = now.Unix()
 	case "an unverified e-mail":

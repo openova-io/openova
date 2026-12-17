@@ -11,7 +11,11 @@ charts, not yet from a measured flow report: the 24-hour audit run is its
 proof (platform/network-policies/audit/README.md).
 In: the kubelet probes 8080. The access controller alone (a pods entry) takes
 the broker's routes on 8080 from the guacamole gate's pods (slot 13c; ACC-107)
-of either region (the cluster key), and the reports and recording chunks of
+of either region (the cluster key: on a pair of regions it dials the global
+Service whose endpoints are the writer region's controller, ACC-250), from the
+gate of this region's own host in this cluster, and from the gate of this
+region's host that runs in the other region (the label peer-gate
+guacamole-region, by the cluster key), and the reports and recording chunks of
 the session pods on 8081 (internal/agent), by the session label alone in this
 region's cluster (rule 2 of _README.tpl: the label is fenced by admission).
 On 8081 too, catalyst-api's pods of catalyst-system send the disposition of a
@@ -50,6 +54,10 @@ pods:
   - matchLabels: {app.kubernetes.io/name: access-controller}
     ingress:
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate, catalyst.openova.io/component: oidc-gate-guacamole}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate, catalyst.openova.io/component: oidc-gate-guacamole-region}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate, catalyst.openova.io/peer-gate: guacamole-region}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
       - fromEndpoints: [{matchLabels: {access.openova.io/session: "true"}}]
         toPorts: [{ports: [{port: "8081", protocol: TCP}]}]

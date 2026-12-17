@@ -182,21 +182,31 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 		t.Fatalf("the review flags: %+v", *rf)
 	}
 	keys := tok("https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs")
-	if _, err := setupBroker(mgr, r, o, g, 2, 15, tok(""), rf); err == nil || !strings.Contains(err.Error(), "--token-keys-url \"\" are each needed") {
+	if _, err := setupBroker(mgr, r, o, "", g, 2, 15, tok(""), rf); err == nil || !strings.Contains(err.Error(), "--token-keys-url \"\" are each needed") {
 		t.Errorf("setupBroker without the key document: %v", err)
 	}
 	for _, bad := range [][4]any{{o, g, 0, 15}, {o, g, 6, 15}, {o, g, 2, 4}, {o, g, 2, 61}, {o, "", 2, 15}, {"https://guacamole.", g, 2, 15}} {
-		if _, err := setupBroker(mgr, r, bad[0].(string), bad[1].(string), bad[2].(int), bad[3].(int), tok(o), rf); err == nil {
+		if _, err := setupBroker(mgr, r, bad[0].(string), "", bad[1].(string), bad[2].(int), bad[3].(int), tok(o), rf); err == nil {
 			t.Errorf("setupBroker took %v", bad)
+		}
+	}
+	// The regional hosts (ACC-250): a list that leaves out this region, or
+	// that is not <region>=<host>, is refused.
+	r.Region = "region-a"
+	const hosts = "region-a=guacamole-region-a.t1.omani.works,region-b=guacamole-region-b.t1.omani.works"
+	for want, bad := range map[string]string{"names no host of this region \"region-a\"": "region-b=guacamole-region-b.t1.omani.works",
+		"is not <region>=<host>": "region-a", "is named twice": hosts + ",region-a=x.t1.omani.works"} {
+		if _, err := setupBroker(mgr, r, o, bad, g, 2, 15, keys, rf); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("setupBroker with the regional hosts %q: %v", bad, err)
 		}
 	}
 	for want, bad := range map[string]*reviewFlags{"--review-address is needed": nil, "--review-address is needed: ": {modelNamespace: "model-gateway"},
 		"the review tools need the namespace of the model gateway": {addr: reviewAddr}} {
-		if _, err := setupBroker(mgr, r, o, g, 2, 15, keys, bad); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := setupBroker(mgr, r, o, "", g, 2, 15, keys, bad); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("setupBroker with the review flags %+v: %v", bad, err)
 		}
 	}
-	h, err := setupBroker(mgr, r, o, g, 2, 15, keys, rf)
+	h, err := setupBroker(mgr, r, o, hosts, g, 2, 15, keys, rf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,6 +225,9 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	// differ from each other, so a swap of any two is seen.
 	hb, _ := h.(*http.ServeMux).Handler(httptest.NewRequest(http.MethodGet, "/connect", nil))
 	b, _ := hb.(*broker.Broker)
+	if b.Regions.Self != "region-a" || b.Regions.Own() != "guacamole-region-a.t1.omani.works" || b.Regions.Hosts["region-b"] != "guacamole-region-b.t1.omani.works" {
+		t.Fatalf("the broker's regions: %+v", b.Regions)
+	}
 	rv, err := newReview(b, r, &reviewFlags{addr: reviewAddr, alias: "the-alias", modelNamespace: "the-models", agentNamespace: "the-agents", agentServiceAccount: "the-account"})
 	if err != nil {
 		t.Fatal(err)

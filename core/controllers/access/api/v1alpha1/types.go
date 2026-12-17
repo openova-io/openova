@@ -87,14 +87,17 @@ type AccessTarget struct {
 
 // AccessTargetSpec is the desired state of a target.
 type AccessTargetSpec struct {
-	Kind        string          `json:"kind"`
-	DisplayName string          `json:"displayName,omitempty"`
-	Pod         *PodTarget      `json:"pod,omitempty"`
-	SSH         *SSHTarget      `json:"ssh,omitempty"`
-	Database    *DatabaseTarget `json:"database,omitempty"`
-	RDP         *RDPTarget      `json:"rdp,omitempty"`
-	Web         *WebTarget      `json:"web,omitempty"`
-	Policy      TargetPolicy    `json:"policy,omitempty"`
+	Kind        string `json:"kind"`
+	DisplayName string `json:"displayName,omitempty"`
+	// Region is the region whose cluster runs what the target reaches; only
+	// that region's controller opens its sessions. Empty: every region.
+	Region   string          `json:"region,omitempty"`
+	Pod      *PodTarget      `json:"pod,omitempty"`
+	SSH      *SSHTarget      `json:"ssh,omitempty"`
+	Database *DatabaseTarget `json:"database,omitempty"`
+	RDP      *RDPTarget      `json:"rdp,omitempty"`
+	Web      *WebTarget      `json:"web,omitempty"`
+	Policy   TargetPolicy    `json:"policy,omitempty"`
 }
 
 // WebTarget names the page a session opens and the hosts its browser may

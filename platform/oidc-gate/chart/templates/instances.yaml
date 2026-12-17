@@ -31,7 +31,9 @@ shallow-merges template-wins on PUT, so the mapper reaches both freshly
 minted and pre-existing clients on the next reconcile tick — zero-touch.
 */ -}}
 {{- $root := . -}}
-{{- range $inst := .Values.instances }}
+{{- $expanded := dict -}}
+{{- $_ := include "bp-oidc-gate.expandInstances" (dict "root" $root "out" $expanded) -}}
+{{- range $inst := $expanded.list }}
 {{- if ne (toString $inst.enabled | default "true") "false" }}
 {{- $hostname := include "bp-oidc-gate.instanceHostname" (dict "root" $root "inst" $inst) }}
 {{- if $hostname }}
@@ -224,6 +226,10 @@ spec:
       labels:
         {{- include "bp-oidc-gate.labels" $root | nindent 8 }}
         catalyst.openova.io/component: {{ $gateName | quote }}
+        {{- if $inst.peerGate }}
+        {{- /* ACC-250: a gate of another region's host, which dials that region's controller through the mesh. */}}
+        catalyst.openova.io/peer-gate: {{ $inst.peerGate | quote }}
+        {{- end }}
     spec:
       securityContext:
         runAsNonRoot: true
@@ -266,7 +272,7 @@ spec:
             # (G113 #2725 / G117.5 #2744).
             - --login-url={{ $issuer }}/protocol/openid-connect/auth?kc_idp_hint=catalyst-pin
             - --cookie-secure=true
-            - --cookie-name=_oidc_gate_{{ $inst.name | replace "-" "_" }}
+            - --cookie-name={{ $inst.cookieName | default (printf "_oidc_gate_%s" ($inst.name | replace "-" "_")) }}
             - --skip-provider-button=true
             - --set-xauthrequest=true
             - --reverse-proxy=true

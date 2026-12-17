@@ -1,6 +1,6 @@
 {{- /*
-The access controller (ADR-0033), one replica, in the region that
-bp-guacamole.controllerRendered names (decision A21). Port 8080 serves /healthz and
+The access controller (ADR-0033), one replica, in every region where
+bp-guacamole.controllerRendered says (ACC-250). Port 8080 serves /healthz and
 /metrics (and /readyz and the broker's routes, ACC-107), port 8081 the internal routes of the session agents (ACC-104),
 port 8082 the review tools of the review agent (ACC-203); the
 image is pinned by digest. ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT name the
@@ -40,6 +40,11 @@ spec:
     metadata:
       labels:
         {{- include "bp-guacamole.controllerLabels" . | nindent 8 }}
+        {{- if include "bp-guacamole.meshRegions" . }}
+        # ACC-250: the region label the ClusterMesh Services of a pair select by
+        # (templates/controller-service.yaml); the selector above is unchanged.
+        access.openova.io/region: {{ $a.regionID | quote }}
+        {{- end }}
       annotations:
         checksum/review-rules: {{ .Files.Get "files/review-rules.yaml" | sha256sum | quote }}
     spec:
@@ -79,6 +84,12 @@ spec:
             - {{ printf "--token-issuer=%s" $iss | quote }}
             - {{ printf "--token-audience=%s" $a.signOn.audience | quote }}
             - {{ printf "--token-keys-url=%s" (ternary (printf "%s/protocol/openid-connect/certs" $iss) "" (ne $iss "")) | quote }}
+            {{- with include "bp-guacamole.regionalHosts" . }}
+            # Each region's broker (ACC-250): another region's target opens
+            # there, and this region's own gate signs its users in.
+            - {{ printf "--regional-hostnames=%s" . | quote }}
+            - {{ printf "--token-region-audience=%s-%s" $a.signOn.audience $a.regionID | quote }}
+            {{- end }}
             - --leader-elect=true
             # The recordings (ACC-111): the binding files, and the login that signs the manifests.
             - --recording-binding-dir=/bindings/recordings

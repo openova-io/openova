@@ -144,8 +144,15 @@ var n164Edges = []n164Edge{
 	{from: "entity:remote-node", to: "oidc-gate", port: 4180},
 	{from: "oidc-gate", to: "powerdns-admin", port: 80},
 	{from: "oidc-gate", to: "chargeback", port: 8080, peer: true},
-	// ACC-107: the guacamole gate alone, to the access controller, of either region.
+	// ACC-107: the guacamole gate alone, to the access controller, of either
+	// region: on a pair of regions (ACC-250) it dials the global Service whose
+	// endpoints are the writer region's controller, so the peer leg is used.
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-guacamole", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
+	// ACC-250: the gate of this region's host, to its own region's controller.
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-guacamole-region", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080},
+	// ACC-250: the gate of another region's host, to that region's controller
+	// through its global Service.
+	{from: "oidc-gate/catalyst.openova.io/peer-gate=guacamole-region", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
 	// sso-bridge: the reconciler.
 	{from: "sso-bridge", to: "openbao", port: 8200},
 	{from: "sso-bridge", to: "entity:kube-apiserver", port: 443},
@@ -310,7 +317,9 @@ var n164EgressOnly = []n164Edge{
 // leg from a plain pod of a target's namespace, from a session pod of the peer
 // region and on another port (ACC-132: the session label of this region's
 // cluster alone reaches it from outside guacamole); a pod
-// of the sign-on gate but the guacamole one, to the access controller; and
+// of the sign-on gate but the guacamole ones, to the access controller, the
+// gate of a region's own host from the peer region, and a peer gate of another
+// name (ACC-250: only the gate of another region's host crosses the mesh); and
 // the plain pods of catalyst, to the stores of OpenBao, and the pods of step
 // ownership-pivot, to a pod of openbao that is not a server and to the
 // cluster port of a server (SOV-420: the step alone, on the API port alone).
@@ -343,6 +352,8 @@ var n164Unconfigured = []n164Edge{
 	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443, peer: true},
 	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 22},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080},
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-guacamole-region", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
+	{from: "oidc-gate/catalyst.openova.io/peer-gate=chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
 	{from: "default", to: "keycloak", port: 8080},
 	{from: "default", to: "oidc-gate", port: 4180},
 	{from: "default", to: "cnpg", port: 5432},

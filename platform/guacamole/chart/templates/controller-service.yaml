@@ -1,12 +1,28 @@
 {{- /*
 The Service access-controller, port 8080 named http, port 8081 named
 internal (ACC-104) and port 8082 named review (ACC-203), in every region with
-access.enabled (decision A21). With access.crossRegion on it is a ClusterMesh
-global Service of which only the primary exports backends (shared "true"); the
-secondary runs no controller and reaches the primary's.
+access.enabled. Each region runs its own controller (ACC-250), so this Service
+is local: never a ClusterMesh global Service, whose backends in another region
+would open a session of a target this region does not own. The session agents
+(--ingest-address) and catalyst-api's dispositions name it, in their own region.
+
+On a pair of regions (bp-guacamole.meshRegions) the gates of slot 13c reach
+the broker through ClusterMesh global Services beside it, port 8080 only, each
+selecting the controller's pods by the label access.openova.io/region
+(templates/controller-deployment.yaml). In Cilium (platform/cilium/chart,
+templates/hubble-ui-oauth2-proxy-service.yaml lines 23-36) global "true" makes
+a region use the backends the other region exports, shared "true" exports this
+region's own, and shared "false" only stops the export: the local endpoints
+are still used, so the region label is what keeps the other region's pods out.
+A global Service has the same name and namespace in both regions.
+  - access-controller-global, the common host guacamole.<sovereignFQDN>: the
+    controller of the writer region (bp-guacamole.writerRegion), shared only
+    there, so a promotion moves it.
+  - access-controller-<region id>, the host guacamole-<region id>.<sovereignFQDN>,
+    which every region's gateway serves: the controller of that region, shared
+    only there.
 */ -}}
 {{- if .Values.access.enabled }}
-{{- $cr := .Values.access.crossRegion | default dict }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -14,12 +30,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
-  {{- if $cr.enabled }}
-  annotations:
-    # single-region backend: only the primary runs the controller (decision A21).
-    service.cilium.io/global: "true"
-    service.cilium.io/shared: {{ eq (include "bp-guacamole.crossRegionRole" .) "primary" | quote }}
-  {{- end }}
 spec:
   type: ClusterIP
   selector:
@@ -41,4 +51,39 @@ spec:
       port: 8082
       targetPort: review
       protocol: TCP
+{{- $ids := include "bp-guacamole.meshRegions" . }}
+{{- if $ids }}
+{{- $self := .Values.access.regionID }}
+{{- $writer := include "bp-guacamole.writerRegion" . }}
+{{- $services := list (dict "name" "access-controller-global" "region" $writer) }}
+{{- range $id := splitList "," $ids }}
+{{- $services = append $services (dict "name" (printf "access-controller-%s" $id) "region" $id) }}
+{{- end }}
+{{- range $svc := $services }}
+{{- if gt (len $svc.name) 63 }}
+{{- fail (printf "bp-guacamole: the Service %s of region %q is longer than 63 characters" $svc.name $svc.region) }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "bp-guacamole.controllerLabels" $ | nindent 4 }}
+  annotations:
+    service.cilium.io/global: "true" # single-region backend: the region label below selects one region's controller, so no affinity to choose
+    service.cilium.io/shared: {{ eq $svc.region $self | quote }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bp-guacamole.controllerSelectorLabels" $ | nindent 4 }}
+    access.openova.io/region: {{ $svc.region | quote }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}
 {{- end }}

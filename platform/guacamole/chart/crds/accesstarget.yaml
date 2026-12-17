@@ -75,6 +75,11 @@ spec:
                   x-kubernetes-validations:
                     - {rule: self == oldSelf, message: spec.kind is immutable}
                 displayName: {type: string, minLength: 1, maxLength: 80, description: The name the console shows. Default the object's name.}
+                region:
+                  type: string
+                  maxLength: 63
+                  pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+                  description: The region of the Sovereign whose cluster runs what the target reaches. Only that region's controller opens a session of the target, and a person who opens one in another region is sent to that region's broker. Empty, every region serves it.
                 pod:
                   type: object
                   required: [selector]

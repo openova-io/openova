@@ -387,7 +387,7 @@ same "the repositories of the session images in values.yaml" \
 yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-guacamole") | .spec.values' "$slot" > "$TMP/raw-values.yaml"
 same "the access values of slot 52" "$(yq -N -o=json -I=0 '.access' "$TMP/raw-values.yaml")" "$(printf '%s' \
   '{"sovereignFQDN":"${SOVEREIGN_FQDN}","regionID":"${SOVEREIGN_REGION_CANONICAL_LABEL:-}","crossRegion":' \
-  '{"enabled":"${SOVEREIGN_ENABLE_CNPG_PAIR:=false}","role":"${SOVEREIGN_REGION_ROLE:=primary}","peerClusters":"${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}"},' \
+  '{"enabled":"${SOVEREIGN_ENABLE_CNPG_PAIR:=false}","regions":"${SOVEREIGN_REGIONS_JSON:-}","role":"${SOVEREIGN_REGION_ROLE:=primary}","writerRegion":"${SOVEREIGN_WRITER_REGION_ID:=}","peerClusters":"${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}"},' \
   '"session":{"admissionPolicy":true,"basePolicy":true}}')"
 same "the top-level keys of the values of slot 52" "$(yq -N 'keys | sort | join(",")' "$TMP/raw-values.yaml")" "access,bootstrapOwned,global"
 
@@ -484,15 +484,34 @@ same "the session network policy" "$(yq -N -o=json -I=0 'select(.kind == "Cilium
   '"toPorts":[{"ports":[{"port":"53","protocol":"UDP"},{"port":"53","protocol":"TCP"}],"rules":{"dns":[{"matchPattern":"*"}]}}]},' \
   '{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"guacamole","app.kubernetes.io/name":"access-controller"}}],' \
   '"toPorts":[{"ports":[{"port":"8081","protocol":"TCP"}]}]}]}')"
-# 11. The gate of slot 13c, as Flux renders it.
-mkdir "$TMP/gate"
-sed -e 's/\${SOVEREIGN_FQDN}/t1.omani.works/g' -e 's/\${[A-Za-z_][A-Za-z0-9_]*:[=-]\([^}]*\)}/\1/g' "$repo_root/clusters/_template/bootstrap-kit/13c-bp-oidc-gate.yaml" |
-  yq 'select(.kind == "HelmRelease")' > "$TMP/gate/hr.yaml"
-helm template oidc-gate "$repo_root/platform/oidc-gate/chart" --namespace oidc-gate -f <(yq '.spec.values' "$TMP/gate/hr.yaml") > "$TMP/gate/all.yaml"
-yq '{"resources": ["all.yaml"], "patches": .spec.postRenderers[0].kustomize.patches}' "$TMP/gate/hr.yaml" > "$TMP/gate/kustomization.yaml"
-kubectl kustomize "$TMP/gate" > "$TMP/gate.yaml" || fail "the post-render patch of slot 13c does not apply"
-same "the gates' bearer and refresh flags" "$(yq -N 'select(.kind == "Deployment") | .metadata.name as $n | .spec.template.spec.containers[0].args[] |
-  select(test("^--(pass-authorization-header|cookie-refresh)")) | $n + " " + .' "$TMP/gate.yaml")" "$(printf '%s\n' "oidc-gate-guacamole --pass-authorization-header=true" "oidc-gate-guacamole --cookie-refresh=5m")"
+# 11. The gate of slot 13c, as Flux renders it: gate <name> [sed expression...]
+# renders it to $TMP/<name>.yaml, the expressions applied first.
+gate() {
+  local d="$TMP/$1"
+  shift
+  mkdir "$d"
+  sed "$@" -e 's/\${SOVEREIGN_FQDN}/t1.omani.works/g' -e 's/\${[A-Za-z_][A-Za-z0-9_]*:[=-]\([^}]*\)}/\1/g' "$repo_root/clusters/_template/bootstrap-kit/13c-bp-oidc-gate.yaml" |
+    yq 'select(.kind == "HelmRelease")' > "$d/hr.yaml"
+  helm template oidc-gate "$repo_root/platform/oidc-gate/chart" --namespace oidc-gate -f <(yq '.spec.values' "$d/hr.yaml") > "$d/all.yaml"
+  yq '{"resources": ["all.yaml"], "patches": .spec.postRenderers[0].kustomize.patches}' "$d/hr.yaml" > "$d/kustomization.yaml"
+  kubectl kustomize "$d" > "$d.yaml" || fail "the post-render patch of slot 13c does not apply"
+}
+flags='select(.kind == "Deployment") | .metadata.name as $n | .spec.template.spec.containers[0].args[] |
+  select(test("^--(pass-authorization-header|cookie-refresh)")) | $n + " " + .'
+gate gate
+same "the gates' bearer and refresh flags" "$(yq -N "$flags" "$TMP/gate.yaml")" "$(printf '%s\n' "oidc-gate-guacamole --pass-authorization-header=true" "oidc-gate-guacamole --cookie-refresh=5m")"
+# On a pair of regions, the regional gate of each region (ACC-250) serves
+# that region's host under that region's client, with the same flags.
+gate gate-pair -e 's/\${SOVEREIGN_ENABLE_CNPG_PAIR:=false}/true/' -e 's/\${SOVEREIGN_REGION_CANONICAL_LABEL:-}/region-a/g' \
+  -e 's/\${SOVEREIGN_REGIONS_JSON:-}/[{"cloudRegion":"region-a"},{"cloudRegion":"region-b"}]/'
+same "the gates' bearer and refresh flags on a pair of regions" "$(yq -N "$flags" "$TMP/gate-pair.yaml")" "$(printf '%s\n' \
+  "oidc-gate-guacamole --pass-authorization-header=true" "oidc-gate-guacamole --cookie-refresh=5m" \
+  "oidc-gate-guacamole-region --pass-authorization-header=true" "oidc-gate-guacamole-region --cookie-refresh=5m" \
+  "oidc-gate-guacamole-region-region-b --pass-authorization-header=true" "oidc-gate-guacamole-region-region-b --cookie-refresh=5m")"
+same "the regional gates' hosts" "$(yq -N 'select(.kind == "HTTPRoute" and (.metadata.name | test("^oidc-gate-guacamole-region"))) | .spec.hostnames[]' "$TMP/gate-pair.yaml")" \
+  "$(printf '%s\n' guacamole-region-a.t1.omani.works guacamole-region-b.t1.omani.works)"
+same "the regional gates' clients" "$(yq -N 'select(.metadata.name | test("^oidc-gate-guacamole-region.*-sso-registration$")) | .data["client.json"] | from_json | .clientId' "$TMP/gate-pair.yaml" | sort)" \
+  "$(printf '%s\n' guacamole-gate-region-a guacamole-gate-region-b)"
 refresh="$(yq -N 'select(.metadata.name == "oidc-gate-guacamole") | .spec.template.spec.containers[0].args[] | select(test("^--cookie-refresh=")) | sub("^--cookie-refresh=", "")' "$TMP/gate.yaml")"
 life="$(yq -N 'select(.metadata.name == "oidc-gate-guacamole-sso-registration") | .data["client.json"] | from_json | .attributes["access.token.lifespan"]' "$TMP/gate.yaml")"
 [ $(($(sed -e 's/h/*3600+/g; s/m/*60+/g; s/s/+/g; s/+$//' <<< "$refresh"))) -lt "$life" ] || fail "--cookie-refresh=$refresh is not below the token's life, $life seconds"
@@ -633,8 +652,10 @@ same "the labels of a node's target" "$(yq -N -o=json -I=0 'select(.kind == "Acc
   "$(yq -N -o=json -I=0 'select(.kind == "ConfigMap" and .metadata.name == "access-rdp-accounts") | .metadata.labels' "$TMP/nodes.yaml")"
 render "$TMP/nodes-no-digest.yaml" --set-json "$NODES" --set access.controller.image.digest=
 same "the targets of two nodes with no digest" "$(targets "$TMP/nodes-no-digest.yaml")" ""
+# Every region runs its own controller (ACC-250), so a mesh secondary has the
+# targets of its own nodes, opened by its own controller.
 render "$TMP/nodes-secondary.yaml" --set-json "$NODES" --set access.crossRegion.enabled=true --set access.crossRegion.role=secondary
-same "the targets of two nodes in a mesh secondary" "$(targets "$TMP/nodes-secondary.yaml")" ""
+same "the targets of two nodes in a mesh secondary" "$(targets "$TMP/nodes-secondary.yaml")" "$(printf '%s\n' "guacamole/cp-1" "guacamole/worker-2")"
 render "$TMP/nodes-off.yaml" --set-json "$NODES" --set access.enabled=false
 same "the targets of two nodes with access.enabled=false" "$(targets "$TMP/nodes-off.yaml")" ""
 # refused <case> <value of access.nodes> <the render's message>

@@ -361,6 +361,8 @@ func (r *SessionReconciler) plan(ctx context.Context, s *accessv1.AccessSession)
 		return fail(err)
 	}
 	switch {
+	case !kinds.Owns(&t, r.Region): // ACC-250: never a session here for what another region's cluster runs
+		return why("the target is in the region %s, not in this one", t.Spec.Region)
 	case s.Spec.GrantRef == nil && s.Spec.BreakGlass == nil:
 		return why("the session names no grant")
 	case s.Spec.GrantRef == nil && !t.BreakGlassAllowed():

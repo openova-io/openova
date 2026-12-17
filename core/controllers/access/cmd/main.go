@@ -1,6 +1,6 @@
 // access-controller — the controller of the access kinds AccessTarget,
-// AccessGrant and AccessSession (ADR-0033), installed by bp-guacamole in the primary region
-// only (decision A21). The flags are rendered by
+// AccessGrant and AccessSession (ADR-0033), installed by bp-guacamole in every
+// region; each opens the sessions of its own region's targets (ACC-250). The flags are rendered by
 // platform/guacamole/chart/templates/controller-deployment.yaml.
 //
 // Port 8080 serves /healthz and /metrics on every copy, and /readyz and the
@@ -117,6 +117,9 @@ func main() {
 	flag.StringVar(&tok.Issuer, "token-issuer", "", "The issuer of the gate's ID token, https://auth.<sovereign FQDN>/realms/<realm>.")
 	flag.StringVar(&tok.Audience, "token-audience", "", "The audience of the gate's ID token: the gate's client id.")
 	flag.StringVar(&tok.KeysURL, "token-keys-url", "", "The realm's key document, which signs the gate's ID token.")
+	flag.StringVar(&tok.RegionAudience, "token-region-audience", "", "The client id of this region's own gate, whose ID token is taken too; empty: none (ACC-250).")
+	var regionalHosts string
+	flag.StringVar(&regionalHosts, "regional-hostnames", "", "Comma-separated <region id>=<host> of each region's broker; one of another region's target is opened there (ACC-250).")
 	rec := &recordingFlags{}
 	rec.bind(flag.CommandLine)
 	rf := &reviewFlags{}
@@ -151,7 +154,7 @@ func main() {
 	fatal((&controller.TargetReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), SessionNamespace: sessionNS,
 		DeniedNamespaces: deniedList, Roles: rec.client()}).SetupWithManager(mgr), "set up the target reconciler", 1)
 	sessions.Events, sessions.Source, sessions.Sovereign, sessions.Region = pub, source, fqdn, region
-	handler, err := setupBroker(mgr, sessions, "https://guacamole."+fqdn, breakGlassGroup, maxPerGrant, idleMinutes, tok, rf)
+	handler, err := setupBroker(mgr, sessions, "https://guacamole."+fqdn, regionalHosts, breakGlassGroup, maxPerGrant, idleMinutes, tok, rf)
 	fatal(err, "set up the broker", 1)
 	fatal(mgr.Add(httpServer{srv: &http.Server{Addr: httpAddr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}}), "add the HTTP server", 1)
 	setupLog.Info("starting access-controller", "source", source, "sessionNamespace", sessionNS, "deniedTargetNamespaces", deniedList)
@@ -480,9 +483,24 @@ func newReview(b *broker.Broker, r *controller.SessionReconciler, rf *reviewFlag
 	return rv, nil
 }
 
+// regionsOf reads --regional-hostnames; a list that leaves out this region
+// would send its own targets away, so it is refused (ACC-250).
+func regionsOf(self, hosts string) (kinds.Regions, error) {
+	m, err := kinds.ParseHosts(hosts)
+	if err != nil {
+		return kinds.Regions{}, fmt.Errorf("--regional-hostnames: %w", err)
+	}
+	r := kinds.Regions{Self: self, Hosts: m}
+	if len(m) > 0 && r.Own() == "" {
+		return kinds.Regions{}, fmt.Errorf("--regional-hostnames names no host of this region %q", self)
+	}
+	return r, nil
+}
+
 // setupBroker builds the broker on the session reconciler's reports and
 // events, adds the review tools on it, and returns the handler of port 8080.
-func setupBroker(mgr ctrl.Manager, r *controller.SessionReconciler, origin, group string, maxPerGrant, idleMinutes int, tok *broker.Tokens, rf *reviewFlags) (http.Handler, error) {
+// hosts names each region's broker; when set, it names this region's too.
+func setupBroker(mgr ctrl.Manager, r *controller.SessionReconciler, origin, hosts, group string, maxPerGrant, idleMinutes int, tok *broker.Tokens, rf *reviewFlags) (http.Handler, error) {
 	if tok.Issuer == "" || tok.Audience == "" || tok.KeysURL == "" {
 		return nil, fmt.Errorf("--token-issuer %q, --token-audience %q and --token-keys-url %q are each needed: the broker trusts no caller whose token it cannot verify", tok.Issuer, tok.Audience, tok.KeysURL)
 	}
@@ -491,7 +509,11 @@ func setupBroker(mgr ctrl.Manager, r *controller.SessionReconciler, origin, grou
 		return nil, fmt.Errorf("--max-concurrent-per-grant %d (1 to 5), --idle-timeout-minutes %d (5 to 60), --break-glass-group %q or the origin %q is not valid",
 			maxPerGrant, idleMinutes, group, origin)
 	}
-	b := &broker.Broker{Reader: mgr.GetAPIReader(), Client: mgr.GetClient(), Events: r.Events, Source: r.Source, Signals: r.Signals, Tokens: tok, Origin: origin,
+	regions, err := regionsOf(r.Region, hosts)
+	if err != nil {
+		return nil, err
+	}
+	b := &broker.Broker{Reader: mgr.GetAPIReader(), Client: mgr.GetClient(), Events: r.Events, Source: r.Source, Signals: r.Signals, Tokens: tok, Origin: origin, Regions: regions,
 		BreakGlassGroup: group, MaxPerGrant: maxPerGrant, Idle: time.Duration(idleMinutes) * time.Minute, Now: time.Now,
 		After: func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }, DialAgent: broker.DialAgent, Page: broker.Page(web.Files),
 		Store: r.Store, Verifier: r.Signer, Live: r.Ingest}

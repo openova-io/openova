@@ -1,0 +1,20 @@
+# Fixture of check ACC-G25 (internal/suite/check_acc_g25.go): the target of
+# ACC-G13 with the region whose cluster runs its pod; the check fills in
+# ${REGION} (the run's second region) and ${NAMESPACE}.
+apiVersion: access.openova.io/v1alpha1
+kind: AccessTarget
+metadata:
+  name: g13-shell
+  namespace: ${NAMESPACE}
+spec:
+  kind: pod
+  region: ${REGION}
+  displayName: Gate check ACC-G25
+  pod:
+    selector:
+      app.kubernetes.io/name: acc-g13
+  policy:
+    approval:
+      required: true
+      count: 1
+    maxDuration: 1h
