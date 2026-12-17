@@ -134,12 +134,15 @@ webhookGate:
   image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
   imagePullPolicy: IfNotPresent
 
-# Remote-key scope (SEC-080): templates/remote-key-scope-policy.yaml. Any
-# namespace may use the cluster-wide stores, so an admission rule limits the
-# OpenBao key that an ExternalSecret or a PushSecret names. A key is admitted
-# when it starts with <appsPrefix>/<namespace>/, with <namespace>/, or with a
-# prefix that legacyKeyMap lists for the namespace. Namespaces with the label
-# openova.io/organization are not judged.
+# Remote-key scope (SEC-080, SEC-207): templates/remote-key-scope-policy.yaml.
+# An admission rule limits the OpenBao key that an ExternalSecret or a
+# PushSecret names. A key is admitted when it starts with
+# <appsPrefix>/<namespace>/, with <namespace>/, or with a prefix that
+# legacyKeyMap lists for the namespace. A second validation admits a reference
+# to the store clusterSecretStore.name only from the namespaces of legacyKeyMap
+# and of ownPrefixNamespaces; the store's spec.conditions serve the same set.
+# Namespaces with the label openova.io/organization are not judged, and the
+# store serves them.
 remoteKeyScope:
   # Name of the ValidatingAdmissionPolicy and of its binding.
   name: external-secret-remote-key-scope
@@ -166,3 +169,31 @@ legacyKeyMap:
   oidc-gate: ["sso/"]
   openbao: ["sso/"]
   powerdns-admin: ["sso/"]
+
+# The platform namespaces that use the store clusterSecretStore.name with keys
+# inside their own prefix only (SEC-207). With the namespaces of legacyKeyMap
+# they are the namespaces the store serves (its spec.conditions) and the
+# namespaces the admission rule lets name it. A namespace listed in
+# legacyKeyMap is not repeated here. Each entry names the chart file that uses
+# the store in that namespace; an entry without such a reader fails K7 of
+# tests/remote-key-scope-render.sh. A chart that calls openova.dbBinder names
+# the store only across regions, with peers, or for a static entry of another
+# namespace; a binder of one region and its own namespace (bp-chargeback,
+# bp-ops-records) uses no store here.
+ownPrefixNamespaces:
+  # platform/cnpg-pair/chart/templates/openbao-db-engine.yaml: the binder with
+  # the regions of the topology contract (cnpgPair.databaseCredentials).
+  - cnpg
+  # platform/external-secrets/chart/templates/tests/function-test.yaml: it
+  # stays for admission only. The bp-external-secrets function test runs on
+  # every release (Flux test.enable in
+  # clusters/_template/bootstrap-kit/15-external-secrets.yaml) and creates in a
+  # server-side dry run an ExternalSecret that names this store with the key
+  # openova/apps/external-secrets-system/function-test-probe; the dry run
+  # passes the admission rule, which refuses that name from a namespace not
+  # listed, and is never stored or synced.
+  - external-secrets-system
+  # platform/postgres/chart/templates/openbao-db-bind-job.yaml: the binder with
+  # the regions or peers of the instance and the static roles of other
+  # namespaces (databaseCredentials of the bootstrap-kit slots 16a, 16c, 16d).
+  - shared-data

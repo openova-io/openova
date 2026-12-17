@@ -1,5 +1,6 @@
 // Package remotekeyscope evaluates the admission rule
-// external-secret-remote-key-scope of bp-external-secrets-stores (SEC-080)
+// external-secret-remote-key-scope of bp-external-secrets-stores (SEC-080),
+// with its second validation that fences the cluster-wide store (SEC-207),
 // with the Kubernetes admission CEL evaluator, without a cluster.
 //
 // The test renders the chart platform/external-secrets-stores/chart with
@@ -138,6 +139,7 @@ func decode(t *testing.T, stream []byte) (*admissionregistrationv1.ValidatingAdm
 type compiled struct {
 	validator validating.Validator
 	errs      []string // compile errors of variables and validations
+	n         int      // the number of validations
 }
 
 func compile(pol *admissionregistrationv1.ValidatingAdmissionPolicy, strictCost bool) compiled {
@@ -177,6 +179,7 @@ func compile(pol *admissionregistrationv1.ValidatingAdmissionPolicy, strictCost 
 			pol.Spec.FailurePolicy,
 		),
 		errs: errs,
+		n:    len(pol.Spec.Validations),
 	}
 }
 
@@ -231,7 +234,26 @@ func pushSecret(ns string, keys ...string) *unstructured.Unstructured {
 	}}
 }
 
-// decide evaluates the compiled policy on a create of obj and returns its one decision.
+// ref is a store reference. Without a kind, External Secrets reads it as a SecretStore.
+func ref(kind, name string) map[string]any {
+	r := map[string]any{"name": name}
+	if kind != "" {
+		r["kind"] = kind
+	}
+	return r
+}
+
+// set writes v into obj at spec.<field> and returns obj.
+func set(obj *unstructured.Unstructured, v any, field ...string) *unstructured.Unstructured {
+	if err := unstructured.SetNestedField(obj.Object, v, append([]string{"spec"}, field...)...); err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// decide evaluates the compiled policy on a create of obj and returns the
+// decision on the request. The validator returns one decision per validation:
+// a failed evaluation wins, then the first refusal, else the admission.
 func decide(t *testing.T, c compiled, obj *unstructured.Unstructured) validating.PolicyDecision {
 	t.Helper()
 	gvk, gvr := gvkExternalSecret, gvrExternalSecret
@@ -244,8 +266,20 @@ func decide(t *testing.T, c compiled, obj *unstructured.Unstructured) validating
 	versioned := &admission.VersionedAttributes{Attributes: attr, VersionedKind: gvk, VersionedObject: obj}
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
 	res := c.validator.Validate(context.Background(), gvr, versioned, nil, namespace, celconfig.RuntimeCELCostBudget, nil)
-	if len(res.Decisions) != 1 {
-		t.Fatalf("%d decisions, want 1: %+v", len(res.Decisions), res.Decisions)
+	if len(res.Decisions) != c.n || c.n == 0 {
+		t.Fatalf("%d decisions, want one per validation (%d): %+v", len(res.Decisions), c.n, res.Decisions)
+	}
+	deny := -1
+	for i, d := range res.Decisions {
+		if d.Evaluation == validating.EvalError {
+			return d
+		}
+		if deny < 0 && d.Action == validating.ActionDeny {
+			deny = i
+		}
+	}
+	if deny >= 0 {
+		return res.Decisions[deny]
 	}
 	return res.Decisions[0]
 }
@@ -259,8 +293,8 @@ type evalCase struct {
 // defaultCases run against the render with the chart's default values.
 func defaultCases() []evalCase {
 	return []evalCase{
-		{"own apps prefix is admitted", externalSecret("catalyst", []string{"openova/apps/catalyst/db"}), true},
-		{"own namespace prefix is admitted", externalSecret("catalyst", []string{"catalyst/db"}), true},
+		{"own apps prefix is admitted", externalSecret("cnpg", []string{"openova/apps/cnpg/db"}), true},
+		{"own namespace prefix is admitted", externalSecret("cnpg", []string{"cnpg/db"}), true},
 		{"legacy prefix of the namespace is admitted (gitea, sso/)", externalSecret("gitea", []string{"sso/sec-g07-probe"}), true},
 		{"both legacy prefixes of newapi are admitted", externalSecret("newapi", []string{"catalyst/newapi-db", "sso/newapi"}), true},
 		{"another namespace's legacy prefix is refused (gitea, catalyst/)", externalSecret("gitea", []string{"catalyst/tofu-phase0-archive"}), false},
@@ -279,11 +313,44 @@ func defaultCases() []evalCase {
 			map[string]any{"extract": map[string]any{"key": "catalyst/x"}}), false},
 		{"dataFrom extract of a legacy key is admitted", externalSecret("openbao", nil,
 			map[string]any{"extract": map[string]any{"key": "sso/openbao"}}), true},
-		{"a generator dataFrom (neither extract nor find) is admitted", externalSecret("default", nil,
+		{"a generator dataFrom (neither extract nor find) is admitted", externalSecret("gitea", nil,
 			map[string]any{"sourceRef": map[string]any{"generatorRef": map[string]any{
 				"apiVersion": "generators.external-secrets.io/v1alpha1", "kind": "Password", "name": "pw"}}}), true},
 		{"PushSecret to a legacy key is admitted", pushSecret("openbao", "sso/openbao"), true},
 		{"PushSecret to a foreign key is refused", pushSecret("openbao", "catalyst/x"), false},
+	}
+}
+
+// storeCases run against the render with the chart's default values and
+// expect the message of the second validation: catalyst and default are
+// listed neither in values.legacyKeyMap nor in values.ownPrefixNamespaces,
+// shared-data is, and every key is under the namespace's own prefix.
+func storeCases() []evalCase {
+	openbao := ref("SecretStore", "openbao")
+	cluster := ref("ClusterSecretStore", "vault-region1")
+	bySelector := func(kind, name string) []any {
+		r := map[string]any{"kind": kind, "labelSelector": map[string]any{"matchLabels": map[string]any{"store": "openbao"}}}
+		if name != "" { // External Secrets lists the stores by the selector when one is set, and ignores the name
+			r["name"] = name
+		}
+		return []any{r}
+	}
+	return []evalCase{
+		{"an unlisted namespace may not use the store", externalSecret("catalyst", []string{"catalyst/db"}), false},
+		{"an unlisted namespace may not use the store without a key", externalSecret("default", nil), false},
+		{"a data sourceRef to the store is refused", set(set(externalSecret("catalyst", nil), openbao, "secretStoreRef"),
+			[]any{map[string]any{"secretKey": "ka", "remoteRef": map[string]any{"key": "catalyst/db"}, "sourceRef": map[string]any{"storeRef": cluster}}}, "data"), false},
+		{"a dataFrom sourceRef to the store is refused", set(set(externalSecret("catalyst", nil), openbao, "secretStoreRef"),
+			[]any{map[string]any{"extract": map[string]any{"key": "catalyst/db"}, "sourceRef": map[string]any{"storeRef": cluster}}}, "dataFrom"), false},
+		{"a PushSecret from an unlisted namespace to the store is refused", pushSecret("catalyst", "catalyst/db"), false},
+		{"a PushSecret to cluster stores by label selector is refused", set(pushSecret("catalyst", "catalyst/db"), bySelector("ClusterSecretStore", ""), "secretStoreRefs"), false},
+		{"a label selector beside a peer store name is refused", set(pushSecret("catalyst", "catalyst/db"), bySelector("ClusterSecretStore", "vault-region2"), "secretStoreRefs"), false},
+		{"a peer store is admitted", set(externalSecret("catalyst", []string{"catalyst/db"}), ref("ClusterSecretStore", "vault-region2"), "secretStoreRef"), true},
+		{"a SecretStore of the same name is admitted", set(externalSecret("catalyst", []string{"catalyst/db"}), ref("SecretStore", "vault-region1"), "secretStoreRef"), true},
+		{"a reference without a kind is a SecretStore and is admitted", set(externalSecret("catalyst", []string{"catalyst/db"}), ref("", "vault-region1"), "secretStoreRef"), true},
+		{"a PushSecret to namespaced stores by label selector is admitted", set(pushSecret("catalyst", "catalyst/db"), bySelector("SecretStore", ""), "secretStoreRefs"), true},
+		{"a listed namespace may use the store (shared-data)", externalSecret("shared-data", []string{"shared-data/x"}), true},
+		{"a listed namespace may use the store (gitea, sso/)", externalSecret("gitea", []string{"sso/gitea"}), true},
 	}
 }
 
@@ -321,8 +388,8 @@ func TestRemoteKeyScopeEvaluates(t *testing.T) {
 	if bind.Spec.ParamRef != nil {
 		t.Fatalf("the binding has paramRef %+v; it must read no parameter", bind.Spec.ParamRef)
 	}
-	if len(pol.Spec.Validations) != 1 {
-		t.Fatalf("%d validations, want 1", len(pol.Spec.Validations))
+	if len(pol.Spec.Validations) != 2 {
+		t.Fatalf("%d validations, want 2: the remote key and the store", len(pol.Spec.Validations))
 	}
 	for _, strict := range []bool{false, true} {
 		name := "strictCost=false"
@@ -331,6 +398,7 @@ func TestRemoteKeyScopeEvaluates(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			check(t, compile(pol, strict), defaultCases(), pol.Spec.Validations[0].Message)
+			check(t, compile(pol, strict), storeCases(), pol.Spec.Validations[1].Message)
 		})
 	}
 }
@@ -348,9 +416,12 @@ func TestRemoteKeyScopeValues(t *testing.T) {
 	pol, _ = renderEmptyMap(t)
 	check(t, compile(pol, true), []evalCase{
 		{"with an empty map a legacy key is refused", externalSecret("gitea", []string{"sso/gitea"}), false},
-		{"with an empty map the own prefix is admitted", externalSecret("gitea", []string{"gitea/x"}), true},
-		{"with an empty map the own apps prefix is admitted", externalSecret("gitea", []string{"openova/apps/gitea/x"}), true},
+		{"with an empty map the own prefix is admitted", externalSecret("cnpg", []string{"cnpg/x"}), true},
+		{"with an empty map the own apps prefix is admitted", externalSecret("cnpg", []string{"openova/apps/cnpg/x"}), true},
 	}, pol.Spec.Validations[0].Message)
+	check(t, compile(pol, true), []evalCase{
+		{"with an empty map a namespace that was a key may not use the store", externalSecret("gitea", []string{"gitea/x"}), false},
+	}, pol.Spec.Validations[1].Message)
 }
 
 // TestRemoteKeyScopeHarnessCanFail proves that the harness sees a rule that
@@ -360,7 +431,9 @@ func TestRemoteKeyScopeHarnessCanFail(t *testing.T) {
 	pol, _ := renderDefault(t)
 
 	open := pol.DeepCopy()
-	open.Spec.Validations[0].Expression = "true"
+	for i := range open.Spec.Validations {
+		open.Spec.Validations[i].Expression = "true"
+	}
 	c := compile(open, true)
 	if len(c.errs) > 0 {
 		t.Fatalf("the open rule does not compile: %v", c.errs)

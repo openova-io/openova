@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# bp-external-secrets-stores — remote-key scope render gate (SEC-080).
+# bp-external-secrets-stores — remote-key scope render gate (SEC-080, SEC-207).
 #
 # The chart renders an admission rule that limits the OpenBao key an
-# ExternalSecret or a PushSecret may name. This test asserts, on the render:
+# ExternalSecret or a PushSecret may name, and which namespace may name the
+# store vault-region1. This test asserts, on the render:
 #
 #   K1  the ValidatingAdmissionPolicy external-secret-remote-key-scope:
 #       failurePolicy Fail, no parameter kind, CREATE and UPDATE of
 #       externalsecrets and pushsecrets in group external-secrets.io, exactly
-#       the variables and the one validation below, and no expression that
-#       reads params;
+#       the variables below plus storeNamespaces and refs (K6), two
+#       validations, the first one below, and no expression that reads params;
 #   K2  its binding: validationActions exactly [Deny], no parameter
 #       reference, and namespaces with the label openova.io/organization left
 #       out;
@@ -18,11 +19,37 @@
 #   K4  an added namespace renders in the map literal, and a prefix without a
 #       trailing slash, a prefix with a comma, an empty list and a namespace
 #       name with a capital letter each fail the render;
-#   K5  nothing in the chart sets failurePolicy Ignore.
+#   K5  nothing in the chart sets failurePolicy Ignore;
+#   K6  the store vault-region1 has exactly two conditions: the namespaces of
+#       legacyKeyMap and ownPrefixNamespaces, sorted, and the selector
+#       openova.io/organization Exists; the variable storeNamespaces holds the
+#       same list, and the variable refs and the second validation are exactly
+#       as below; a bad ownPrefixNamespaces fails the render;
+#   K7  the store serves exactly its readers in the tree: every reader is
+#       served, and every entry of ownPrefixNamespaces has a reader (an entry
+#       without one fails with its name). The readers are the charts whose
+#       templates or values name vault-region1 outside a comment, the charts
+#       whose call of openova.dbBinder (secrets-lib) renders a reference to it
+#       (regions, peers or a static entry of another namespace: each such
+#       chart is rendered with its binder values of BINDER_VALUES below, which
+#       must be there and must render the binder), and the
+#       HelmReleases of clusters/_template whose values name it. Each
+#       chart's namespaces come from its HelmReleases in clusters/_template
+#       (values.instance.namespace, else the target namespace); bp-sso-bridge
+#       writes into the namespaces of the HelmReleases with sso.enabled and
+#       not skipClientUpsert, and a chart that registers an app with
+#       externalSecret.json adds the serviceRef.namespace of its values. A
+#       chart without a HelmRelease there is installed into Organization
+#       namespaces, which the selector serves. Every other namespace must be
+#       in the store's list.
 #
 # Vacuity: the checker rejects a binding that only warns, a map with one
-# namespace missing, a policy with a parameter kind and a binding with a
-# parameter reference.
+# namespace missing, a policy with a parameter kind, a binding with a
+# parameter reference, a store without the Organization selector, a store
+# list without shared-data (K6 and K7), a store list with ops-records, whose
+# binder renders no reference to the store (K7), and a second validation that
+# admits everything; K7 stops on a chart of the binder without binder values
+# or with values that render no binder.
 #
 # This test checks the render only. The rendered expressions are compiled and
 # evaluated by the Kubernetes admission CEL evaluator in the Go test
@@ -67,12 +94,12 @@ if pol:
         "keys": "(has(object.spec.data) ? object.spec.data.map(d, has(d.remoteRef) ? d.remoteRef.key : (has(d.match) && has(d.match.remoteRef) ? d.match.remoteRef.remoteKey : '')) : []) + (has(object.spec.dataFrom) ? object.spec.dataFrom.map(f, has(f.extract) ? f.extract.key : (has(f.find) ? (has(f.find.path) && f.find.path != '' ? f.find.path : '*') : '')) : [])",
     }
     order = [v["name"] for v in s.get("variables", [])]
-    ok(order == ["ns", "ownA", "ownB", "legacyMap", "legacy", "keys"], "K1 variable order %r" % order)
-    got_vars = {v["name"]: " ".join(v["expression"].split()) for v in s.get("variables", [])}
+    ok(order == ["ns", "ownA", "ownB", "legacyMap", "legacy", "keys", "storeNamespaces", "refs"], "K1 variable order %r" % order)
+    got_vars = {v["name"]: " ".join(v["expression"].split()) for v in s.get("variables", []) if v["name"] not in ("storeNamespaces", "refs")}
     lit = got_vars.pop("legacyMap", None)
     ok(got_vars == want_vars, "K1 variables differ: %r" % got_vars)
     vals = s.get("validations", [])
-    ok(len(vals) == 1, "K1 %d validations, want 1" % len(vals))
+    ok(len(vals) == 2, "K1 %d validations, want 2" % len(vals))
     if vals:
         ok(vals[0].get("expression") == "variables.keys.all(k, k == '' || k.startsWith(variables.ownA) || k.startsWith(variables.ownB) || variables.legacy.exists(p, p != '' && k.startsWith(p)))",
            "K1 validation %r" % vals[0].get("expression"))
@@ -124,6 +151,113 @@ for bad in '{"team-a":["sso"]}' '{"team-a":["sso/,catalyst/"]}' '{"team-a":[]}' 
   fi
 done
 
+# K6, K7 (SEC-207): the store's namespace condition and the second validation.
+WANT_NS='["cnpg","external-secrets-system","gitea","grafana","harbor","kube-system","newapi","oidc-gate","openbao","powerdns-admin","shared-data"]'
+ORG_SEL='{"namespaceSelector":{"matchExpressions":[{"key":"openova.io/organization","operator":"Exists"}]}}'
+REFS='(has(object.spec.secretStoreRef) ? [object.spec.secretStoreRef] : []) + (has(object.spec.secretStoreRefs) ? object.spec.secretStoreRefs : []) + (has(object.spec.data) ? object.spec.data.filter(d, has(d.sourceRef) && has(d.sourceRef.storeRef)).map(d, d.sourceRef.storeRef) : []) + (has(object.spec.dataFrom) ? object.spec.dataFrom.filter(f, has(f.sourceRef) && has(f.sourceRef.storeRef)).map(f, f.sourceRef.storeRef) : [])'
+VAL2="variables.ns in variables.storeNamespaces || variables.refs.all(r, !has(r.kind) || r.kind != 'ClusterSecretStore' || (!has(r.labelSelector) && has(r.name) && r.name != 'vault-region1'))"
+POL='select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "external-secret-remote-key-scope")'
+STORE='select(.kind == "ClusterSecretStore" and .metadata.name == "vault-region1")'
+
+# K7: the consumers, read from the tree. One line each: <namespace, or org> <source>.
+REPO="$(cd "$CHART_DIR/../../.." && pwd)"
+KIT="$REPO/clusters/_template"
+STORE_RE='(^|[^-a-z0-9])vault-region1([^-a-z0-9.]|$)'
+grep -rlE --include='*.yaml' '^kind: HelmRelease' "$KIT" | xargs yq e "select(.kind == \"HelmRelease\") | [.spec.chart.spec.chart // \"-\", .spec.values.instance.namespace // .spec.targetNamespace // .metadata.namespace, .spec.values.sso.enabled == true and .spec.values.sso.skipClientUpsert != true, (.spec.values // {} | @json | test(\"$STORE_RE\"))] | @tsv" > "$TMP/hrs.tsv"
+[ -s "$TMP/hrs.tsv" ] || { echo "FAIL: K7 no HelmRelease under $KIT"; exit 1; }
+# The binder values of each chart of the kit that calls openova.dbBinder: the
+# shape its HelmReleases or region files give it (regions, peers, static roles).
+BINDER_VALUES='{"bp-chargeback": {"cnpg": {"enabled": true}}, "bp-ops-records": {},
+ "bp-cnpg-pair": {"cnpgPair": {"enabled": true, "image": {"tag": "16.3-23"}, "primary": {"region": "hw-a-rtz-prod"}, "replica": {"region": "hw-b-rtz-prod"}, "clusterMesh": {"enabled": true},
+   "databaseCredentials": {"static": [{"serviceAccount": "app", "database": "app", "role": "app_user", "setRole": "app"}], "dynamic": [{"serviceAccount": "reports", "database": "app", "mode": "ro"}]}},
+   "openova": {"topology": {"mode": "active-hot-standby", "self": "hw-a-rtz-prod", "primary": "hw-a-rtz-prod", "peers": ["hw-b-rtz-prod"]}}},
+ "bp-postgres": {"instance": {"name": "shared-pg", "namespace": "shared-data"}, "databases": [{"name": "app", "owner": "app"}],
+   "databaseCredentials": {"static": [{"serviceAccount": "app", "database": "app", "role": "app_user", "setRole": "app"}], "dynamic": [{"serviceAccount": "reports", "database": "app", "mode": "ro"}]},
+   "topology": {"crossRegion": true, "primary": {"region": "ha"}, "replica": {"region": "hb"}}, "secretRegions": {"selfRegion": "ra", "regions": "[\"ra\",\"rb\"]"}}}'
+# binder_reads <chart dir>: true when the chart's render with its binder values
+# names the store; a chart of the binder without binder values fails.
+binder_reads() {
+  local name ns
+  name="$(yq '.name' "$1/Chart.yaml")"
+  ns="$(awk -F'\t' -v c="$name" '$1 == c {print $2; exit}' "$TMP/hrs.tsv")"
+  yq -p=json -o=json ".[\"$name\"]" <<< "$BINDER_VALUES" > "$TMP/binder.json"
+  grep -qv '^null$' "$TMP/binder.json" || { echo "FAIL: K7 $name calls openova.dbBinder and has no BINDER_VALUES" >&2; exit 1; }
+  bash "$REPO/scripts/helm-dep.sh" build "$1" > /dev/null
+  helm template k7 "$1" --namespace "$ns" --api-versions postgresql.cnpg.io/v1 -f "$TMP/binder.json" > "$TMP/binder.yaml"
+  grep -q 'openbao-db-roles' "$TMP/binder.yaml" || { echo "FAIL: K7 the binder of $name does not render with its BINDER_VALUES" >&2; exit 1; }
+  grep -qE "^[^#]*$STORE_RE" "$TMP/binder.yaml"
+}
+for cy in $(git -C "$REPO" ls-files -- 'platform/*/Chart.yaml' 'products/*/Chart.yaml'); do
+  chart="$REPO/${cy%/Chart.yaml}"
+  case "$chart" in */external-secrets-stores/chart | */secrets-lib/chart) continue ;; esac
+  if ! grep -rqsE "^[^#]*$STORE_RE" "$chart/templates" "$chart/values.yaml"; then
+    grep -rqsE 'include "openova\.db(Binder|Regions)' "$chart/templates" || continue
+    binder_reads "$chart" || continue
+  fi
+  name="$(yq '.name' "$chart/Chart.yaml")"
+  if [ "$name" = bp-sso-bridge ]; then # configmap-reconciler.yaml writes into each HelmRelease's namespace
+    awk -F'\t' '$3 == "true" {print $2, "bp-sso-bridge for " $1}' "$TMP/hrs.tsv"; continue
+  fi
+  awk -F'\t' -v c="$name" '$1 == c {print $2, c; n++} END {if (!n) print "org", c}' "$TMP/hrs.tsv"
+  if grep -rqs 'externalSecret.json' "$chart/templates"; then # the namespace declared to bp-sso-bridge
+    yq '.. | select(tag == "!!map" and has("serviceRef")) | .serviceRef.namespace' "$chart/values.yaml" | sed "s/\$/ $name app registration/"
+  fi
+done > "$TMP/consumers.txt"
+awk -F'\t' '$4 == "true" {print $2, $1 " values"}' "$TMP/hrs.tsv" >> "$TMP/consumers.txt"
+grep -qv '^org ' "$TMP/consumers.txt" || { echo "FAIL: K7 no consumer found in the tree"; exit 1; }
+echo "  K7 consumers: $(sort -u "$TMP/consumers.txt" | tr '\n' ';')"
+
+# store_check <render> <namespaces JSON>: K6 and K7 on one render.
+store_check() {
+  local f="$1" want="$2" e=0 conds list got ns from legacy
+  conds="$(yq ea -o=json -I=0 "[$STORE | .spec.conditions]" "$f")"
+  [ "$conds" = "[[{\"namespaces\":$want},$ORG_SEL]]" ] || { echo "    K6 store conditions $conds"; e=1; }
+  list="$(yq ea -o=json -I=0 "[$STORE | .spec.conditions[] | select(has(\"namespaces\")) | .namespaces[]]" "$f")"
+  got="$(yq ea "[$POL | .spec.variables[] | select(.name == \"storeNamespaces\") | .expression] | .[]" "$f")"
+  [ "$got" = "$want" ] || { echo "    K6 variable storeNamespaces $got"; e=1; }
+  got="$(yq ea "[$POL | .spec.variables[] | select(.name == \"refs\") | .expression] | .[]" "$f")"
+  [ "$got" = "$REFS" ] || { echo "    K6 variable refs $got"; e=1; }
+  got="$(yq ea "[$POL | .spec.validations[1].expression] | .[]" "$f")"
+  [ "$got" = "$VAL2" ] || { echo "    K6 second validation $got"; e=1; }
+  got="$(yq ea "[$POL | .spec.validations[1].message] | .[]" "$f")"
+  case "$got" in *values.legacyKeyMap*values.ownPrefixNamespaces*) ;; *) echo "    K6 second message $got"; e=1 ;; esac
+  while read -r ns from; do
+    case "$ns" in
+      org) case "$conds" in *"$ORG_SEL"*) ;; *) echo "    K7 $from installs into Organization namespaces, not served"; e=1 ;; esac ;;
+      *) case "$list" in *"\"$ns\""*) ;; *) echo "    K7 $from uses the store in $ns, not served"; e=1 ;; esac ;;
+    esac
+  done < "$TMP/consumers.txt"
+  legacy="$(yq ea "[$POL | .spec.variables[] | select(.name == \"legacyMap\") | .expression] | .[]" "$f" | yq -p=json -o=json -I=0 'keys')"
+  for ns in $(yq -p=json '.[]' <<< "$list"); do # every entry of ownPrefixNamespaces has a reader
+    case "$legacy" in *"\"$ns\""*) continue ;; esac
+    grep -q "^$ns " "$TMP/consumers.txt" || { echo "    K7 $ns is listed in ownPrefixNamespaces and no reader in the tree names the store there"; e=1; }
+  done
+  return "$e"
+}
+# k7rejects <case> <render> <namespaces JSON> <message>: K6 holds and K7 fails with the message.
+k7rejects() {
+  local out
+  out="$(store_check "$2" "$3" || true)"
+  case "$out" in
+    *K6*) echo "  FAIL  vacuity: the list $1 differs beyond K7: $out"; FAIL=1 ;;
+    *"$4"*) pass "vacuity: K7 rejects a store list $1" ;;
+    *) echo "  FAIL  vacuity: K7 accepts a store list $1"; FAIL=1 ;;
+  esac
+}
+smust() { if store_check "${@:2}"; then pass "$1"; else echo "  FAIL  $1"; FAIL=1; fi; }
+smustnot() { if store_check "${@:2}" >/dev/null; then echo "  FAIL  $1"; FAIL=1; else pass "$1"; fi; }
+smust "K6, K7 default render" "$TMP/default.yaml" "$WANT_NS"
+smust "K6 an added legacy namespace is served" "$TMP/override.yaml" "${WANT_NS%]},\"team-a\"]"
+for bad in '["*"]' '[""]' '["Team-A"]' '["cnpg","cnpg"]' '["gitea"]' '"cnpg"' '[1]'; do
+  if helm template external-secrets-stores "$CHART_DIR" --namespace "$NS" --set-json "ownPrefixNamespaces=$bad" > /dev/null 2> "$TMP/err.txt"; then
+    echo "  FAIL  K6 ownPrefixNamespaces $bad rendered"; FAIL=1
+  elif ! grep -q 'execution error at .*remote-key-scope-policy.yaml.*: ownPrefixNamespaces' "$TMP/err.txt"; then
+    echo "  FAIL  K6 ownPrefixNamespaces $bad fails the render, but not by its check: $(head -1 "$TMP/err.txt")"; FAIL=1
+  else
+    pass "K6 ownPrefixNamespaces $bad fails the render"
+  fi
+done
+
 # Each mutation must change the render, or its rejection proves nothing.
 mutate() {
   local name="$1" script="$2"
@@ -138,6 +272,30 @@ mutate paramkind 'import sys; s=open(sys.argv[1]).read(); open(sys.argv[2],"w").
 mustnot "vacuity: a policy with a parameter kind is rejected" "$TMP/paramkind.yaml" "$WANT"
 mutate paramref 'import sys; s=open(sys.argv[1]).read(); open(sys.argv[2],"w").write(s.replace("  validationActions: [\"Deny\"]\n", "  validationActions: [\"Deny\"]\n  paramRef:\n    name: eso-legacy-key-map\n    parameterNotFoundAction: Deny\n", 1))'
 mustnot "vacuity: a binding with a parameter reference is rejected" "$TMP/paramref.yaml" "$WANT"
+smutate() {
+  sed "$2" "$TMP/default.yaml" > "$TMP/$1.yaml"
+  if cmp -s "$TMP/default.yaml" "$TMP/$1.yaml"; then echo "  FAIL  vacuity: mutation $1 changed nothing"; FAIL=1; fi
+}
+smutate noorg 's/operator: Exists$/operator: DoesNotExist/'
+smustnot "vacuity: a store without the Organization selector is rejected" "$TMP/noorg.yaml" "$WANT_NS"
+smutate open 's/- expression: "variables\.ns in variables\.storeNamespaces .*/- expression: "true"/'
+smustnot "vacuity: a second validation that admits everything is rejected" "$TMP/open.yaml" "$WANT_NS"
+smutate noshared 's/,"shared-data"//g'
+k7rejects "without shared-data" "$TMP/noshared.yaml" "${WANT_NS%,\"shared-data\"]}]" "K7 bp-postgres uses the store in shared-data"
+helm template external-secrets-stores "$CHART_DIR" --namespace "$NS" \
+  --set-json 'ownPrefixNamespaces=["cnpg","external-secrets-system","ops-records","shared-data"]' > "$TMP/opsrecords.yaml"
+k7rejects "with ops-records" "$TMP/opsrecords.yaml" "${WANT_NS/\"openbao\",/\"openbao\",\"ops-records\",}" "K7 ops-records is listed"
+# binder_stops <case> <binder values JSON> <message>: binder_reads of bp-chargeback stops with the message.
+binder_stops() {
+  local out
+  if out="$( (BINDER_VALUES="$2" binder_reads "$REPO/products/chargeback/chart") 2>&1)"; then out="reader: $out"; fi
+  case "$out" in
+    *"$3"*) pass "vacuity: K7 stops on bp-chargeback $1" ;;
+    *) echo "  FAIL  vacuity: K7 goes on with bp-chargeback $1: $out"; FAIL=1 ;;
+  esac
+}
+binder_stops "without binder values" '{}' "bp-chargeback calls openova.dbBinder and has no BINDER_VALUES"
+binder_stops "with values its chart refuses to render" '{"bp-chargeback": {"cnpg": {"enabled": false}}}' "the binder of bp-chargeback does not render"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-external-secrets-stores remote-key scope render"; exit 1; fi
 echo "PASS: bp-external-secrets-stores remote-key scope — admission rule, binding and legacy map render as specified"
