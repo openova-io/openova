@@ -67,6 +67,16 @@ rules:
   - apiGroups: ["cilium.io"]
     resources: ["ciliumnetworkpolicies", "ciliumclusterwidenetworkpolicies"]   # step 08 creates + tears down the cluster-wide egress-block policy (#2940)
     verbs: ["create", "delete", "get"]
+  {{- /* SOV-270 independence proof: one Certificate issued and deleted, the Organization read back, parent-bootstrap looked for. */}}
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["create", "get", "patch", "delete"]
+  - apiGroups: ["orgs.openova.io"]
+    resources: ["organizations"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["events"]   # informational events posted as steps complete
     verbs: ["create"]

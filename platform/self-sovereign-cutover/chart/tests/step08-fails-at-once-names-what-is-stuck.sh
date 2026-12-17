@@ -121,7 +121,7 @@ run() {
   [ -f "${d}/stuck" ] || : >"${d}/stuck"
   printf '%s\n' "${3:-none}" >"${d}/probe"
   for f in record "$2"; do sed -e "s#/work/#${d}/work/#g" -e "s#/ops/sovereign-ops#${TMP}/ops#g" "${TMP}/${f}.sh" >"${d}/${f}.sh"; done
-  ( cd "${d}" && PATH="${TMP}/bin:${PATH}" D="${d}" sh -c '. "$1"; . "$2"; POLICY_APPLIED=yes; HARBOR_USERNAME=admin; HARBOR_PASSWORD=x; RELEASE_PUBLIC_KEY_B64="${KEY-a2V5}"; . "$3"; . "$4"; echo "STEP WENT ON"' \
+  ( cd "${d}" && PATH="${TMP}/bin:${PATH}" D="${d}" sh -c '. "$1"; . "$2"; POLICY_APPLIED=yes; RUN_ID=1765000910; HARBOR_USERNAME=admin; HARBOR_PASSWORD=x; RELEASE_PUBLIC_KEY_B64="${KEY-a2V5}"; . "$3"; . "$4"; echo "STEP WENT ON"' \
     sh "${TMP}/env.sh" "${TMP}/stubs.sh" "${d}/record.sh" "${d}/$2.sh" ) >"${d}/out" 2>&1
   echo $? >"${d}/rc"
 }

@@ -173,6 +173,10 @@ data:
             value: {{ .Values.egressTest.callHomeAssertion.timeoutSeconds | default 5 | quote }}
           - name: CALL_HOME_HOSTS
             value: {{ .Values.egressTest.callHomeAssertion.hosts | default (list "https://console.openova.io/healthz") | join " " | quote }}
+          {{- /* SOV-270 independence proof inside the hold (values.yaml egressTest.independenceProof); empty is off. */}}
+          {{- $ip := .Values.egressTest.independenceProof }}
+          - name: PROOF_ARGS
+            value: {{ ternary (printf "--variables-namespace %s --variables-name %s --pull-secret-namespace %s --cert-namespace %s --cert-timeout %s --api-url %s --plan-slug %s --org-timeout %s" $ip.variablesNamespace $ip.variablesName $ip.pullSecretNamespace $ip.certNamespace $ip.certTimeout $ip.apiURL $ip.planSlug $ip.orgTimeout) "" (eq (toString $ip.enabled) "true") | quote }}
           {{- /* #3695 host GitOps loop gate: the Kustomizations, and how long a progressing one is waited for. */}}
           - name: HOST_KS_GATE_ENABLED
             value: {{ eq (toString .Values.egressTest.hostKustomizationGate.enabled) "true" | quote }}
@@ -474,6 +478,10 @@ data:
             }
             # step-record END
             status_record step.egress-block-test.lastError ""
+            {{- /* SOV-270: one run id per attempt; independence-begin clears the step's records (begin.go owned), later ones read "<run>:<value>". */}}
+            RUN_ID=$(date +%s)
+            /ops/sovereign-ops independence-begin --run "${RUN_ID}" \
+              || step_fail "SOV-270: the records of earlier attempts could not be cleared from ${STATUS_CONFIGMAP}"
 
             {{- /*
              PRE-HOLD CLOSURE CHECK. `sovereign-ops closure-copy --verify-only`
@@ -2014,61 +2022,17 @@ data:
 
             {{- /*
              ── #3678 ACTIVE CALL-HOME ASSERTION ──────────────────────────
-             The survival poll only proves ALREADY-RUNNING HRs stay Ready —
-             it never makes an outbound call, so a catalyst-api still issuing
-             tokens with iss=console.openova.io kept every HR green and the
-             4-CIDR block left console.openova.io wide open. Here we ACTIVELY
-             curl each mothership host FROM this pod (which is under the
-             default-deny CCNP). Under a TRUE default-deny, EVERY one must
-             FAIL to connect; if ANY connects, the deny-egress is leaky and
-             the sovereignty proof FAILS. This is what makes the proof catch
-             an ARBITRARY mothership tether, not the 4 enumerated hosts.
+             The survival poll never makes an outbound call, so a leaky hold
+             stays green. Every CALL_HOME_HOSTS entry is dialled FROM this pod
+             under the default-deny CCNP; any HTTP answer is a leak and fails
+             the proof. SOV-270: done by sovereign-ops (no certificate check,
+             no redirect followed, as curl -k did); with the proof on, the
+             origin registry and the parent API of the variables document
+             join the hosts.
             */}}
-            run_call_home_assertion() {
-              echo "[egress-block-test] #3678: active call-home — asserting every mothership host is UNREACHABLE under the hold"
-              leaked=""
-              for url in ${CALL_HOME_HOSTS}; do
-                {{- /*
-                 --max-time bounds each probe; -o /dev/null -s -w "%{http_code}"
-                 yields the HTTP status (000 on connect failure/timeout, which
-                 is the EXPECTED, PASSING outcome under deny-egress). A genuine
-                 2xx/3xx/4xx/5xx means the TCP+TLS handshake SUCCEEDED → the
-                 host is reachable → LEAK.
-
-                 #4557: when curl FAILS to connect (the desired deny-egress
-                 outcome) `curl -w '%{http_code}'` ALREADY prints `000` to
-                 stdout AND exits non-zero — so the `|| echo "000"` fallback
-                 DOUBLE-appends → code="000000" (or "000" repeated per probe),
-                 and the old exact `[ "${code}" = "000" ]` test then mis-flagged
-                 a correctly-blocked host as a LEAK → the sovereignty proof
-                 failed on a PASSING egress block (live c39f0cd4455b7a46:
-                 http_code=000000 reported LEAK while every host was in fact
-                 black-holed). Drop the double-echo and treat ANY all-zeros /
-                 empty code (000, 000000, "") as unreachable; only a code with
-                 a non-zero digit is a real HTTP response = a genuine LEAK.
-                */}}
-                code=$(curl -ksS -o /dev/null -w '%{http_code}' --max-time "${CALL_HOME_TIMEOUT}" "${url}" 2>/dev/null)
-                case "${code}" in
-                  *[1-9]*)
-                    echo "  LEAK — ${url} RESPONDED http_code=${code} under deny-egress — mothership tether still reachable"
-                    leaked="${leaked} ${url}"
-                    ;;
-                  *)
-                    {{- /* "", "000", "000000" … — no successful handshake. */}}
-                    echo "  OK — ${url} unreachable (curl exit/timeout, http_code=${code:-000}) — denied as required"
-                    ;;
-                esac
-              done
-              if [ -n "${leaked}" ]; then
-                echo "  FAIL — deny-egress is leaky; reachable mothership host(s):${leaked} (#3678)"
-                return 1
-              fi
-              echo "  PASS — every mothership host black-holed by the default-deny hold (#3678)"
-              return 0
-            }
-
             if [ "${CALL_HOME_ENABLED}" = "true" ] && [ "${POLICY_APPLIED}" = "yes" ]; then
-              if ! run_call_home_assertion; then
+              # shellcheck disable=SC2086 # PROOF_ARGS is a flag list from values.yaml
+              if ! /ops/sovereign-ops independence-proof --phase call-home --hosts "${CALL_HOME_HOSTS}" --call-home-timeout "${CALL_HOME_TIMEOUT}" ${PROOF_ARGS}; then
                 kubectl delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true || true
                 echo "[egress-block-test] CALL-HOME assertion FAILED — sovereignty proof FAILED (cutoverComplete stays false)"
                 exit 1
@@ -2088,8 +2052,10 @@ data:
               if ! ${fresh_pull_fn}; then
                 {{- /* POLICY_APPLIED=yes here, so the EXIT trap set at the apply removes the hold. */}}
                 fp_why=$(tr '\n' ' ' </work/roll_failures.txt)
+                status_record step.egress-block-test.freshPull "${RUN_ID}:fail"
                 step_fail "FRESH-PULL proof FAILED: ${fp_why:-no roll record} — sovereignty proof FAILED (cutoverComplete stays false)"
               fi
+              status_record step.egress-block-test.freshPull "${RUN_ID}:pass"
             elif [ "${FRESH_PULL_PROOF}" = "true" ]; then
               echo "[egress-block-test] #3647: FRESH-PULL proof requested but egressDeny not applied (enforce off / fail-safe fallback) — skipping the fresh pull, survival-poll only"
             fi
@@ -2273,6 +2239,13 @@ data:
               [ -s "/work/baseline_ks_${sb_region}.txt" ] || printf '\n' > "/work/baseline_ks_${sb_region}.txt"
             done
 
+            {{- /* SOV-270: each region's hold is read back from its own apiserver before the window opens. */}}
+            if [ -n "${PROOF_ARGS}" ] && [ "${POLICY_APPLIED}" = "yes" ]; then
+              # shellcheck disable=SC2086 # PROOF_ARGS is a flag list from values.yaml
+              ih=$(/ops/sovereign-ops independence-proof --phase hold --run "${RUN_ID}" --regions "primary ${SECONDARY_POLICY_APPLIED}" --duration "${DURATION_SECONDS}" ${PROOF_ARGS}) \
+                || step_fail "SOV-270: a region's deny-egress hold cannot be read back from its apiserver"
+              DURATION_SECONDS=$(printf '%s' "${ih}" | jq -r '.evidence[-1]')
+            fi
             echo "[egress-block-test] entering ${DURATION_SECONDS}s survival window — only NEW NotReady regressions count as failure"
 
             start=$(date +%s)
@@ -2361,6 +2334,15 @@ data:
             done
 
             echo "[egress-block-test] window complete; new-regression-cycles=${new_failures}"
+            {{- /* SOV-270: the four probes run inside the hold (judged by SOV-G07, never failing the step); "origin login may go" lets the last sub-step drop it. */}}
+            PROOF_PASSED=""
+            if [ -n "${PROOF_ARGS}" ] && [ "${POLICY_APPLIED}" = "yes" ]; then
+              # shellcheck disable=SC2086 # PROOF_ARGS is a flag list from values.yaml
+              ip_out=$(/ops/sovereign-ops independence-proof --phase probes --run "${RUN_ID}" --regions "primary ${SECONDARY_POLICY_APPLIED}" --new-failures "${new_failures}" ${PROOF_ARGS}) \
+                || step_fail "SOV-270: the independence proof could not read its variables, record on ${STATUS_CONFIGMAP} or read a region's hold back at the end of the window"
+              printf '%s\n' "${ip_out}"
+              [ "$(printf '%s' "${ip_out}" | jq -r '.evidence[-1]')" = "origin login may go" ] && PROOF_PASSED=yes
+            fi
             {{- /* Remove the hold BEFORE the verdict, on the pass and the fail path. */}}
             if [ -n "${POLICY_APPLIED}" ]; then
               kubectl delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true || true
@@ -2451,6 +2433,11 @@ data:
             fi
             echo "[egress-block-test] no new regressions during ${DURATION_SECONDS}s window (all $((secondary_kubeconfig_count + 1)) region(s)) — sovereignty proof PASSED (${ws_tally})"
             reboot_hold_release
+            {{- /* SOV-270: the drop of the origin login runs last, so no later failure leaves the login gone and the step failed; it records proofResult "<run>:success". */}}
+            if [ "${PROOF_PASSED:-}" = "yes" ]; then
+              /ops/sovereign-ops origin-login-drop --run "${RUN_ID}" --variables-namespace {{ .Values.egressTest.independenceProof.variablesNamespace | quote }} --variables-name {{ .Values.egressTest.independenceProof.variablesName | quote }} --pull-secret-namespace {{ .Values.egressTest.independenceProof.pullSecretNamespace | quote }} \
+                || step_fail "SOV-270: the origin registry login could not be removed from every region's pull Secret"
+            fi
         resources:
           requests: { cpu: 50m, memory: 64Mi }
           limits:   { memory: 256Mi }

@@ -1106,6 +1106,27 @@ registryPivot:
 # overrides duration via overlay if 10 min isn't enough.
 egressTest:
   durationSeconds: 600
+  # SOV-270 — with each region's hold read back, sovereign-ops independence-proof
+  # issues a certificate, sends a mail the way the sign-in sender does, creates and
+  # deletes an Organization, and checks each region's inbound state (proof.* on the
+  # status ConfigMap; the gate SOV-G07 judges them, a probe that did not pass
+  # never fails the step). The hold lasts at least HANDOVER_HOLD_SECONDS of the
+  # variables ConfigMap. The mail goes where the sign-in sender sends it (the
+  # reader core/controllers/pkg/mailsettings both use). Each attempt carries a
+  # run id: independence-begin clears the records of earlier attempts, and with
+  # all four passed and no regression origin-login-drop removes the origin
+  # registry login from every region's pull Secret, after every sub-step that
+  # can still fail.
+  independenceProof:
+    enabled: true
+    variablesNamespace: flux-system
+    variablesName: sovereign-variables
+    certNamespace: cert-manager
+    certTimeout: 5m
+    apiURL: http://catalyst-api.catalyst.svc.cluster.local:8080
+    planSlug: s
+    orgTimeout: 10m
+    pullSecretNamespace: flux-system
   # SOV-344 — the cloud Workspaces through the hold (step 08, blocks
   # workspace-hold and tofu-pre-hold). provider-opentofu runs tofu init for each
   # Workspace on its own reconcile loop. A Workspace is neither a HelmRelease nor
