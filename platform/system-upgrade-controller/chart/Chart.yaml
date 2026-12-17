@@ -13,6 +13,10 @@ keywords:
   - k3s
   - system-upgrade-controller
   - catalyst
+annotations:
+  # Every template is Catalyst-authored (the controller, its RBAC, the two
+  # Plans and the CRD of the pinned release): no upstream subchart.
+  catalyst.openova.io/no-upstream: "true"
 maintainers:
   - name: OpenOva Catalyst
     email: catalyst@openova.io
