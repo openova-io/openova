@@ -948,12 +948,26 @@ func TestIntentCRDRules(t *testing.T) {
 		{"a cloud account without a provider", "machinesources", `{"type":"cloud-account"}`, "a source of type cloud-account needs spec.provider and spec.cloudRegion"},
 		{"an operating system twice", "hardeningbaselines", `{"content":{"source":"complianceascode","release":"0.1.82"},"profiles":[{"osFamily":"ubuntu","osVersion":"24.04","profileId":"xccdf_org.ssgproject.content_profile_cis"},{"osFamily":"ubuntu","osVersion":"24.04","profileId":"xccdf_org.ssgproject.content_profile_stig"}]}`, "Duplicate value"},
 		{"a source whose type changes", "machinesources", `{"type":"nodes"}`, "spec.type is immutable"},
+		{"a declared source with a hypervisor", "machinesources", `{"type":"declared","hypervisor":{"provider":"vc1"}}`, "spec.hypervisor is for a source of type hypervisor only"},
+		{"a cloud-account source with a hypervisor", "machinesources", `{"type":"cloud-account","provider":"p1","cloudRegion":"r1","hypervisor":{"provider":"vc1"}}`, "spec.hypervisor is for a source of type hypervisor only"},
+		{"a hypervisor source without its provider", "machinesources", `{"type":"hypervisor"}`, "a source of type hypervisor needs spec.hypervisor.provider"},
+		{"a hypervisor source whose provider changes", "machinesources", `{"type":"hypervisor","hypervisor":{"provider":"vc2"}}`, "spec.hypervisor.provider is immutable"},
+	}
+	// The spec of the source lab that the region folder holds before the PUT.
+	held := map[string]string{
+		"a cloud-account source with a hypervisor":   "  type: cloud-account\n  provider: p1\n  cloudRegion: r1\n",
+		"a hypervisor source without its provider":   "  type: hypervisor\n  hypervisor:\n    provider: vc1\n",
+		"a hypervisor source whose provider changes": "  type: hypervisor\n  hypervisor:\n    provider: vc1\n",
 	}
 	hit := map[string]bool{}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w := fleet(t, "")
-			w.Put(FleetRepo, mopsFile("alpha", "machinesources", "lab"), []byte("apiVersion: machines.openova.io/v1alpha1\nkind: MachineSource\nmetadata:\n  name: lab\n  namespace: catalyst-infra\nspec:\n  type: declared\n"))
+			spec := held[c.name]
+			if spec == "" {
+				spec = "  type: declared\n"
+			}
+			w.Put(FleetRepo, mopsFile("alpha", "machinesources", "lab"), []byte("apiVersion: machines.openova.io/v1alpha1\nkind: MachineSource\nmetadata:\n  name: lab\n  namespace: catalyst-infra\nspec:\n"+spec))
 			for _, region := range []string{"alpha", "beta"} {
 				w.Put(FleetRepo, mopsFile(region, "maintenancewindows", "nightly"), miWindowFile("nightly"))
 			}
@@ -978,6 +992,14 @@ func TestIntentCRDRules(t *testing.T) {
 		t.Errorf("crdRules of a reserved label = %v", errs)
 	}
 	hit["a label rule may set only machines.openova.io/ring and machines.openova.io/exposure of the group machines.openova.io/"] = true
+	// The hypervisor rules admit what they must: a hypervisor source with its
+	// provider, unchanged, and a source of another type without spec.hypervisor.
+	for _, spec := range []string{`{"type":"hypervisor","hypervisor":{"provider":"vc1"}}`, `{"type":"declared"}`} {
+		doc := miJSON(t, `{"kind":"MachineSource","spec":`+spec+`}`)
+		if errs := crdRules(doc, []map[string]any{doc}); len(errs) != 0 {
+			t.Errorf("crdRules of %s = %v, want none", spec, errs)
+		}
+	}
 	for _, c := range celRules {
 		if !hit[c.message] {
 			t.Errorf("no case refuses by the rule %q", c.message)

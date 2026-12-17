@@ -760,6 +760,9 @@ describe('the templates an add starts from', () => {
   const CEL: Record<string, (self: unknown) => boolean> = {
     "self.type != 'cloud-account' || (has(self.provider) && self.provider != '' && has(self.cloudRegion) && self.cloudRegion != '')": (s) =>
       (s as O).type !== 'cloud-account' || (!!(s as O).provider && !!(s as O).cloudRegion),
+    "self.type != 'hypervisor' || (has(self.hypervisor) && self.hypervisor.provider != '')": (s) =>
+      (s as O).type !== 'hypervisor' || !!((s as O).hypervisor as O | undefined)?.provider,
+    "self.type == 'hypervisor' || !has(self.hypervisor)": (s) => (s as O).type === 'hypervisor' || !('hypervisor' in (s as O)),
     "self.all(k, !k.startsWith('machines.openova.io/') || k == 'machines.openova.io/ring' || k == 'machines.openova.io/exposure')": (s) =>
       keysOf(s).every((k) => !k.startsWith('machines.openova.io/') || k === 'machines.openova.io/ring' || k === 'machines.openova.io/exposure'),
     // A rule of a change: an add has no old object.
@@ -833,6 +836,10 @@ describe('the templates an add starts from', () => {
     const twice = { machineSelector: { matchLabels: { a: 'b' } }, windowRef: { name: 'w1' }, rings: [{ name: 'a', matchLabels: {} }, { name: 'a', matchLabels: {} }] }
     expect(where(refused(specOf('patchpolicy'), twice))).toEqual(['spec.rings'])
     expect(refused(specOf('machinesource'), { type: 'declared', stray: 1 })).toEqual(['spec.stray: not a field of the kind'])
+    // The source type hypervisor: its provider is required, and only it carries one.
+    expect(refused(specOf('machinesource'), { type: 'hypervisor', hypervisor: { provider: 'vc1' } })).toEqual([])
+    expect(where(refused(specOf('machinesource'), { type: 'hypervisor' }))).toEqual(['spec'])
+    expect(where(refused(specOf('machinesource'), { type: 'declared', hypervisor: { provider: 'vc1' } }))).toEqual(['spec'])
   })
 
   it('is a spec each kind admits, once the window of a patch policy is named', () => {

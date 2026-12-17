@@ -52,15 +52,21 @@ spec:
               x-kubernetes-validations:
                 - rule: "self.type != 'cloud-account' || (has(self.provider) && self.provider != '' && has(self.cloudRegion) && self.cloudRegion != '')"
                   message: a source of type cloud-account needs spec.provider and spec.cloudRegion
+                - rule: "self.type != 'hypervisor' || (has(self.hypervisor) && self.hypervisor.provider != '')"
+                  message: a source of type hypervisor needs spec.hypervisor.provider
+                - rule: "self.type == 'hypervisor' || !has(self.hypervisor)"
+                  message: spec.hypervisor is for a source of type hypervisor only
               properties:
                 type:
                   type: string
-                  enum: [nodes, declared, cloud-account]
+                  enum: [nodes, declared, cloud-account, hypervisor]
                   description: |
                     What the source lists. nodes is the Kubernetes Nodes of this cluster.
                     declared is the VirtualMachines of the source's namespace.
                     cloud-account is the machines the cloud account of spec.provider lists in
                     spec.cloudRegion, in the networks of this Sovereign only.
+                    hypervisor is the virtual machines of the migration SourceProvider that
+                    spec.hypervisor.provider names, in the source's own namespace.
                   x-kubernetes-validations:
                     - rule: self == oldSelf
                       message: spec.type is immutable
@@ -71,7 +77,7 @@ spec:
                 interval:
                   type: string
                   pattern: '^([0-9]+(h|m|s))+$'
-                  description: How often the source is enumerated when nothing else asks. Empty is 6h for cloud-account and never for the other types, which follow their objects' changes.
+                  description: How often the source is enumerated when nothing else asks. Empty is 6h for cloud-account and hypervisor and never for the other types, which follow their objects' changes.
                 provider:
                   type: string
                   pattern: '^[a-z][a-z0-9-]*$'
@@ -79,6 +85,27 @@ spec:
                 cloudRegion:
                   type: string
                   description: The cloud region a cloud-account source lists.
+                hypervisor:
+                  type: object
+                  required: [provider]
+                  description: |
+                    What a hypervisor source lists. The migration controller of the source's
+                    own namespace answers the listing; a source never names another namespace.
+                    A Machine of this source that carries openova.io/migration-fenced is never
+                    retired.
+                  properties:
+                    provider:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: '^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+                      description: |
+                        The name of the SourceProvider of the source's namespace whose machines are listed.
+                        It never changes: a Machine is keyed by its source and the hypervisor's own id of
+                        the machine, which is unique within one hypervisor only.
+                      x-kubernetes-validations:
+                        - rule: self == oldSelf
+                          message: spec.hypervisor.provider is immutable
                 labelRules:
                   type: array
                   maxItems: 32

@@ -575,7 +575,8 @@ func TestChartControllerPolicy(t *testing.T) {
 				egress = append(egress, summarise(r))
 			}
 			wantIngress := []string{
-				"fromEndpoints:k8s:app.kubernetes.io/name=catalyst-api,k8s:io.kubernetes.pod.namespace=catalyst-system -> 8080/TCP",
+				"fromEndpoints:k8s:app.kubernetes.io/name=catalyst-api,k8s:io.kubernetes.pod.namespace=catalyst-system," +
+					"k8s:app.kubernetes.io/component=inventory,k8s:app.kubernetes.io/name=bp-machine-operations,k8s:io.kubernetes.pod.namespace=machine-ops -> 8080/TCP",
 				"fromEntities:host -> 8082/TCP",
 			}
 			wantEgress := []string{
@@ -602,6 +603,138 @@ func TestChartControllerPolicy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestChartControllerInternalCallers holds the callers of the internal
+// endpoint to exactly two pods: catalyst-api, and the inventory controller
+// whose source hypervisor lists a SourceProvider's machines. The endpoint's
+// TokenReview accepts any token of audience vm-migration, so this policy is
+// what keeps every other pod off it. Every rendered policy that selects the
+// controller is read, and a port reaches 8080 by number, by the container
+// port's name, by a range (endPort) or by naming no port.
+func TestChartControllerInternalCallers(t *testing.T) {
+	docs := mustRender(t, "events:\n  natsURL: nats://nats.example.test:4333\n")
+	pod := controllerDeployment(t, docs).Spec.Template
+	internal := map[string]bool{"": true, "0": true, "8080": true}
+	for _, p := range pod.Spec.Containers[0].Ports {
+		if p.ContainerPort == 8080 && p.Name != "" {
+			internal[p.Name] = true
+		}
+	}
+	reachesInternal := func(port string, endPort int) bool {
+		if internal[port] {
+			return true
+		}
+		n, err := strconv.Atoi(port)
+		return err == nil && endPort != 0 && n <= 8080 && 8080 <= endPort
+	}
+	var callers []map[string]string
+	policies := 0
+	for _, key := range docs.keys() {
+		kind, _, _ := strings.Cut(key, "/")
+		if !strings.HasSuffix(kind, "NetworkPolicy") {
+			continue
+		}
+		if kind != "CiliumNetworkPolicy" && kind != "CiliumClusterwideNetworkPolicy" {
+			t.Errorf("the render has %s, which this test cannot read", key)
+			continue
+		}
+		var cnp map[string]any
+		docs.decode(t, key, &cnp)
+		if _, ok := cnp["specs"]; ok {
+			t.Errorf("%s has specs, which this test cannot read", key)
+		}
+		spec, _ := cnp["spec"].(map[string]any)
+		var sel struct {
+			MatchLabels      map[string]string `json:"matchLabels"`
+			MatchExpressions []any             `json:"matchExpressions"`
+		}
+		b, err := json.Marshal(spec["endpointSelector"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, &sel); err != nil {
+			t.Fatalf("%s endpointSelector: %v", key, err)
+		}
+		if len(sel.MatchExpressions) > 0 {
+			t.Errorf("%s selects by expressions, which this test cannot read", key)
+		}
+		selects := true
+		for k, v := range sel.MatchLabels {
+			selects = selects && pod.Labels[strings.TrimPrefix(k, "k8s:")] == v
+		}
+		if !selects {
+			continue
+		}
+		policies++
+		for i, rule := range asList(spec["ingress"]) {
+			raw, _ := rule.(map[string]any)
+			for key := range raw {
+				if key != "fromEndpoints" && key != "fromEntities" && key != "toPorts" {
+					t.Errorf("ingress rule %d admits by %s, which this test cannot read", i, key)
+				}
+			}
+			var r struct {
+				FromEndpoints []map[string]map[string]string `json:"fromEndpoints"`
+				FromEntities  []string                       `json:"fromEntities"`
+				ToPorts       []struct {
+					Ports []struct {
+						Port    string `json:"port"`
+						EndPort int    `json:"endPort"`
+					} `json:"ports"`
+				} `json:"toPorts"`
+			}
+			b, err := json.Marshal(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(b, &r); err != nil {
+				t.Fatalf("%s ingress rule %d: %v", key, i, err)
+			}
+			reaches := len(r.ToPorts) == 0
+			for _, tp := range r.ToPorts {
+				reaches = reaches || len(tp.Ports) == 0
+				for _, p := range tp.Ports {
+					reaches = reaches || reachesInternal(p.Port, p.EndPort)
+				}
+			}
+			if !reaches {
+				continue
+			}
+			if len(r.FromEntities) > 0 {
+				t.Errorf("%s: the entities %v reach the internal endpoint", key, r.FromEntities)
+			}
+			for _, sel := range r.FromEndpoints {
+				if len(sel) != 1 || sel["matchLabels"] == nil {
+					t.Errorf("%s: a caller of the internal endpoint is selected by %v, not by labels alone", key, sel)
+				}
+				callers = append(callers, sel["matchLabels"])
+			}
+		}
+	}
+	if policies == 0 {
+		t.Fatalf("no rendered policy selects the controller; the render has %v", docs.keys())
+	}
+	for name, tc := range map[string]struct {
+		port    string
+		endPort int
+		want    bool
+	}{
+		"by number": {"8080", 0, true}, "by name": {"internal", 0, true}, "no port": {"", 0, true},
+		"a range over it": {"8000", 8100, true}, "a range below it": {"8000", 8079, false},
+		"the probe port": {"8082", 0, false}, "a range above it": {"8081", 9000, false},
+	} {
+		if got := reachesInternal(tc.port, tc.endPort); got != tc.want {
+			t.Errorf("%s: port %q endPort %d reaches 8080 = %v, want %v", name, tc.port, tc.endPort, got, tc.want)
+		}
+	}
+	want := []map[string]string{
+		{"k8s:io.kubernetes.pod.namespace": "catalyst-system", "k8s:app.kubernetes.io/name": "catalyst-api"},
+		{"k8s:io.kubernetes.pod.namespace": "machine-ops", "k8s:app.kubernetes.io/name": "bp-machine-operations", "k8s:app.kubernetes.io/component": "inventory"},
+	}
+	if !reflect.DeepEqual(callers, want) {
+		t.Errorf("the callers of 8080 are %v, want exactly %v", callers, want)
 	}
 }
 

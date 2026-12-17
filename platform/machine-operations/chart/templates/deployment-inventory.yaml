@@ -74,21 +74,34 @@ spec:
             capabilities:
               drop:
                 - ALL
-          {{- if include "bp-machine-operations.cloudAccountSource" . }}
-          # The cloud's key, one file the source cloud-account reads
-          # (templates/secretproviderclass-cloud.yaml). No Secret.
           volumeMounts:
+            # The token the source hypervisor presents to the migration
+            # controller of a source's namespace: audience vm-migration only,
+            # so it opens nothing else.
+            - name: vm-migration-token
+              mountPath: /var/run/secrets/vm-migration
+              readOnly: true
+            {{- if include "bp-machine-operations.cloudAccountSource" . }}
+            # The cloud's key, one file the source cloud-account reads
+            # (templates/secretproviderclass-cloud.yaml). No Secret.
             - name: cloud-credential
               mountPath: /var/run/secrets/openova/cloud
               readOnly: true
-          {{- end }}
-      {{- if include "bp-machine-operations.cloudAccountSource" . }}
+            {{- end }}
       volumes:
+        - name: vm-migration-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: vm-migration
+                  expirationSeconds: 3600
+                  path: token
+        {{- if include "bp-machine-operations.cloudAccountSource" . }}
         - name: cloud-credential
           csi:
             driver: secrets-store.csi.k8s.io
             readOnly: true
             volumeAttributes:
               secretProviderClass: cloud-credential
-      {{- end }}
+        {{- end }}
 {{- end }}
