@@ -26,6 +26,7 @@ const (
 	winU2     = "22222222-2222-4222-8222-222222222222"
 	winU3     = "33333333-3333-4333-8333-333333333333"
 	winU4     = "44444444-4444-4444-8444-444444444444"
+	winUpper  = "ABCDEF12-3456-4789-8ABC-DEF123456789" // an id the search gives in capitals; the history gives it in lower case
 	winTitle1 = "2026-12 Cumulative Update for Microsoft server operating system version 21H2 for x64-based Systems"
 	// hostile values the machine or the inventory could carry
 	winHostileTitle = `x'; Remove-Item C:\ -Recurse; '`
@@ -86,6 +87,7 @@ type winMachine struct {
 
 	results     map[string]int
 	undated     bool
+	unrecorded  bool // the install writes no row into the history
 	sticky      bool
 	taskResult  string
 	installCode uint32
@@ -199,8 +201,8 @@ func (w *winMachine) exec(command string, _ io.Reader, stdout io.Writer) uint32 
 }
 
 // install runs the install of the ids of the script: each id gains a history row with
-// its result; a success leaves the pending list unless sticky, asks for a reboot and
-// may bring the update next names.
+// its result unless unrecorded; a success leaves the pending list unless sticky, asks for
+// a reboot and may bring the update next names.
 func (w *winMachine) install(script string) (string, uint32) {
 	m := winIDsRE.FindStringSubmatch(script)
 	if m == nil {
@@ -209,12 +211,13 @@ func (w *winMachine) install(script string) (string, uint32) {
 	}
 	ids := strings.Split(m[1], ",")
 	w.installs = append(w.installs, ids)
-	done := 0
+	codes := map[int]bool{}
 	for _, id := range ids {
 		result, ok := w.results[id]
 		if !ok {
 			result = 2
 		}
+		codes[result] = true
 		date := ""
 		if !w.undated {
 			date = time.Date(2026, time.December, 14, 8, len(w.history), 0, 0, time.UTC).Format(time.RFC3339Nano)
@@ -223,11 +226,12 @@ func (w *winMachine) install(script string) (string, uint32) {
 		if w.uninstall {
 			operation = 2
 		}
-		w.history = append(w.history, winHistoryEntry{ID: id, Rev: 1, Operation: operation, Result: result, Date: date})
+		if !w.unrecorded {
+			w.history = append(w.history, winHistoryEntry{ID: id, Rev: 1, Operation: operation, Result: result, Date: date})
+		}
 		if result != 2 && result != 3 {
 			continue
 		}
-		done++
 		w.wu = true
 		if !w.sticky {
 			kept := w.pending[:0]
@@ -245,9 +249,17 @@ func (w *winMachine) install(script string) (string, uint32) {
 	if w.installOut != "" {
 		return w.installOut, w.installCode
 	}
+	// The task answers taskResult when set, else the code Windows Update gives the batch:
+	// the result of every update when they agree, succeeded with errors when they differ.
 	result := w.taskResult
 	if result == "" {
-		result = fmt.Sprintf("done 2 %d", done)
+		overall := 3
+		if len(codes) == 1 {
+			for c := range codes {
+				overall = c
+			}
+		}
+		result = fmt.Sprintf("done %d %d", overall, len(ids))
 	}
 	return winLine(result), w.installCode
 }
@@ -361,16 +373,19 @@ func TestWindowsFactsRefuseFailOrLeaveTheFindingsOut(t *testing.T) {
 			runresult.Failed, "the identity is larger than 64 KiB", 0},
 		{"a read of the identity cut at its budget", func(w *winMachine, _ *Config) { w.idCut = true },
 			runresult.Failed, "the identity of the machine was not read", 0},
+		// A search that failed fails the run and stores no findings file.
 		{"a search that exits 1", func(w *winMachine, _ *Config) { w.searchCode = 1 },
-			runresult.Succeeded, "; the pending updates were not read: the search exited 1", 1},
+			runresult.Failed, "the pending updates were not read: the search exited 1", 0},
 		{"a search that is not JSON", func(w *winMachine, _ *Config) { w.searchOut = "0x8024402c\r\n" },
-			runresult.Succeeded, "; the pending updates were not read: the list is not JSON", 1},
+			runresult.Failed, "the pending updates were not read: the list is not JSON", 0},
 		{"a search that ends with the result 4", func(w *winMachine, _ *Config) { w.searchResult = 4 },
-			runresult.Succeeded, "; the pending updates were not read: the search ended with the result 4", 1},
+			runresult.Failed, "the pending updates were not read: the search ended with the result 4", 0},
+		{"a search that ends with the result 3", func(w *winMachine, _ *Config) { w.searchResult = 3 },
+			runresult.Failed, "the pending updates were not read: the search ended with the result 3", 0},
 		{"a list larger than 4 MiB", func(w *winMachine, _ *Config) { w.searchOut = strings.Repeat("x", 5<<20) },
-			runresult.Succeeded, "; the pending updates were not read: the list is larger than 4 MiB", 1},
+			runresult.Failed, "the pending updates were not read: the list is larger than 4 MiB", 0},
 		{"a search cut at its budget", func(w *winMachine, _ *Config) { w.searchCut = true },
-			runresult.Succeeded, "; the pending updates were not read: ", 1},
+			runresult.Failed, "the pending updates were not read: ", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, cfg, env, _ := winFacts(t)
@@ -456,11 +471,50 @@ func TestWindowsPatchEndsAsTheMachineReports(t *testing.T) {
 		{"bugfix takes the bugfix", func(_ *winMachine, cfg *Config) { cfg.Classifications = []string{ClassBugfix} },
 			runresult.Succeeded, "1 updates installed; 1 were pending in bugfix", 1, false},
 		{"an update that fails with the result 4", func(w *winMachine, _ *Config) { w.results[winU1] = 4 },
-			runresult.Failed, "1 updates failed to install: " + winTitle1, 1, false},
+			runresult.Failed, "the install of 1 updates ended with the result 4 (failed); 1 updates failed to install: " + winTitle1, 1, false},
 		{"an update aborted with the result 5", func(w *winMachine, _ *Config) { w.results[winU1] = 5 },
-			runresult.Failed, "1 updates failed to install: " + winTitle1, 1, false},
-		{"an update still in progress is not counted", func(w *winMachine, _ *Config) { w.results[winU1] = 1 },
-			runresult.Failed, "1 updates are still pending after the patch: " + winTitle1, 1, false},
+			runresult.Failed, "the install of 1 updates ended with the result 5 (aborted); 1 updates failed to install: " + winTitle1, 1, false},
+		{"an update still in progress is not counted", func(w *winMachine, _ *Config) {
+			w.results[winU1], w.taskResult = 1, "done 2 1"
+		}, runresult.Failed, "1 updates are still pending after the patch: " + winTitle1, 1, false},
+		// The task's own result line is read: its code, against the history of the batch.
+		{"the task says done 4 though the history shows the install", func(w *winMachine, _ *Config) { w.taskResult = "done 4 1" },
+			runresult.Failed, "the install of 1 updates ended with the result 4 (failed)", 1, false},
+		{"the task says done 5 though the history shows the install", func(w *winMachine, _ *Config) { w.taskResult = "done 5 1" },
+			runresult.Failed, "the install of 1 updates ended with the result 5 (aborted)", 1, false},
+		{"done 3 with a successful history row for every update of the batch", func(w *winMachine, _ *Config) {
+			w.pending[0].ID, w.taskResult = winUpper, "done 3 1"
+		}, runresult.Succeeded, "1 updates installed; 1 were pending in security; the machine rebooted", 1, false},
+		{"done 3 with no history row", func(w *winMachine, _ *Config) { w.taskResult, w.unrecorded = "done 3 1", true },
+			runresult.Failed, "the install of 1 updates ended with the result 3 (succeeded with errors), and 1 updates of the batch have no successful install in the history: " + winTitle1, 1, false},
+		{"done 3 with a history row of an update still in progress", func(w *winMachine, _ *Config) {
+			w.results[winU1], w.taskResult = 1, "done 3 1"
+		}, runresult.Failed, "and 1 updates of the batch have no successful install in the history: " + winTitle1, 1, false},
+		{"done 0 0: the task found none of the updates", func(w *winMachine, _ *Config) { w.taskResult = "done 0 0" },
+			runresult.Failed, "the install of 0 updates ended with the result 0 (not started)", 1, false},
+		{"an unknown result code", func(w *winMachine, _ *Config) { w.taskResult = "done 7 1" },
+			runresult.Failed, "the install of 1 updates ended with the unknown result 7", 1, false},
+		{"a result line without a count", func(w *winMachine, _ *Config) { w.taskResult = "done 2" },
+			runresult.Failed, `the install of the updates gave an unexpected result: "done 2"`, 1, false},
+		{"a result code that is not a number of Go", func(w *winMachine, _ *Config) { w.taskResult = "done 99999999999999999999 1" },
+			runresult.Failed, `the install of the updates gave an unexpected result: "done 99999999999999999999 1"`, 1, false},
+		{"a negative result code", func(w *winMachine, _ *Config) { w.taskResult = "done -4 1" },
+			runresult.Failed, `the install of the updates gave an unexpected result: "done -4 1"`, 1, false},
+		{"a count that is not a number of Go", func(w *winMachine, _ *Config) { w.taskResult = "done 2 99999999999999999999" },
+			runresult.Failed, `the install of the updates gave an unexpected result: "done 2 99999999999999999999"`, 1, false},
+		{"a result line with more after the count", func(w *winMachine, _ *Config) { w.taskResult = "done 2 1 4" },
+			runresult.Failed, `the install of the updates gave an unexpected result: "done 2 1 4"`, 1, false},
+		// The policy Never excuses a pending update only when the history shows it installed.
+		{"Never excuses an update installed in this run that waits for the reboot", func(w *winMachine, cfg *Config) {
+			cfg.Reboot, w.sticky, w.pending[0].ID = RebootNever, true, winUpper
+		}, runresult.Succeeded, "1 updates installed; 1 were pending in security; a reboot is required and the policy is Never", 1, false},
+		{"Never with a reboot pending does not excuse an update that never installed", func(w *winMachine, cfg *Config) {
+			cfg.Reboot, w.cbs = RebootNever, true
+			w.results[winU1], w.taskResult = 1, "done 2 1"
+		}, runresult.Failed, "1 updates are still pending and did not install, which the held reboot does not excuse: " + strings.ToLower(winU1), 1, false},
+		{"Never does not excuse an install the history does not show", func(w *winMachine, cfg *Config) {
+			cfg.Reboot, w.sticky, w.unrecorded = RebootNever, true, true
+		}, runresult.Failed, "which the held reboot does not excuse: " + strings.ToLower(winU1) + "; 0 updates installed", 1, false},
 		{"a success without an install date is not counted", func(w *winMachine, _ *Config) { w.undated = true },
 			runresult.Succeeded, "0 updates installed; 1 were pending in security; the machine rebooted", 1, false},
 		{"an update that stays pending after its install", func(w *winMachine, _ *Config) { w.sticky = true },

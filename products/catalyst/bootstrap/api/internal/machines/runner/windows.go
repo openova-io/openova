@@ -146,8 +146,31 @@ var winInstallFill = strings.NewReplacer(
 	"@WAIT@", strconv.FormatInt(int64(applyBudget/time.Second)+30, 10),
 )
 
-// winDoneRE is the result the task writes when the install ended.
-var winDoneRE = regexp.MustCompile(`^done [0-9]+ [0-9]+$`)
+// winDoneRE is the result the task writes when the install ended: the result code of
+// Windows Update's install and the number of updates the task gave it.
+var winDoneRE = regexp.MustCompile(`^done ([0-9]+) ([0-9]+)$`)
+
+// winResultNames names the result codes of a Windows Update install.
+var winResultNames = map[int]string{0: "not started", 1: "in progress", 2: "succeeded", 3: "succeeded with errors",
+	4: "failed", 5: "aborted"}
+
+// winResult says a result code of a Windows Update install in words.
+func winResult(code int) string {
+	if name, ok := winResultNames[code]; ok {
+		return fmt.Sprintf("the result %d (%s)", code, name)
+	}
+	return fmt.Sprintf("the unknown result %d", code)
+}
+
+// winFailed names the updates that failed to install, sorted by title.
+func winFailed(failedIDs map[string]string) string {
+	titles := make([]string, 0, len(failedIDs))
+	for _, title := range failedIDs {
+		titles = append(titles, title)
+	}
+	sort.Strings(titles)
+	return fmt.Sprintf("%d updates failed to install: %s", len(titles), strings.Join(titles, "; "))
+}
 
 // psQuote quotes s as a PowerShell string that expands nothing.
 func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
@@ -459,7 +482,8 @@ func (r *patchRun) winOS() error {
 // windows patches a Windows Server through Windows Update: it searches, installs the
 // updates of the classifications and reboots while the machine asks for it, for up to
 // winMaxRounds rounds. An update that failed fails the patch; an update still pending
-// after the last round fails it too, unless the policy held a required reboot.
+// after the last round fails it too, unless the policy held a required reboot and the
+// history shows the update installed in this run.
 func (r *patchRun) windows(ctx context.Context) taskResult {
 	if r.winID == nil {
 		id, err := readWinIdentity(ctx, r.clock, r.s)
@@ -535,16 +559,21 @@ func (r *patchRun) windows(ctx context.Context) taskResult {
 	case held:
 		summary += "; a reboot is required and the policy is " + RebootNever
 	}
+	var never []winUpdate
+	for _, u := range chosen {
+		if _, ok := installed[strings.ToLower(u.ID)]; !ok {
+			never = append(never, u)
+		}
+	}
 	switch {
 	case len(failedIDs) > 0:
-		titles := make([]string, 0, len(failedIDs))
-		for _, title := range failedIDs {
-			titles = append(titles, title)
-		}
-		sort.Strings(titles)
-		return failed("%d updates failed to install: %s; %s", len(titles), strings.Join(titles, "; "), summary)
+		return failed("%s; %s", winFailed(failedIDs), summary)
 	case len(chosen) > 0 && !held:
 		return failed("%d updates are still pending after the patch: %s; %s", len(chosen), winTitles(chosen), summary)
+	case len(never) > 0:
+		// A held reboot excuses only an update that the history shows installed in this run.
+		return failed("%d updates are still pending and did not install, which the held reboot does not excuse: %s; %s",
+			len(never), strings.ReplaceAll(winIDs(never), ",", ", "), summary)
 	case pendingBefore == 0 && p.PackagesChanged == 0 && !p.Rebooted:
 		return taskResult{outcome: runresult.NoChange, message: summary}
 	}
@@ -629,12 +658,43 @@ func (r *patchRun) winInstall(ctx context.Context, batch []winUpdate, hist *winH
 	case result == "timeout":
 		return &taskResult{outcome: runresult.Timeout, message: what + " did not end within " + applyBudget.String() +
 			", and the task " + winTask + " may still run on the machine"}
-	case !winDoneRE.MatchString(result):
+	}
+	m := winDoneRE.FindStringSubmatch(result)
+	var code, n int
+	var errCode, errN error
+	if m != nil {
+		code, errCode = strconv.Atoi(m[1])
+		n, errN = strconv.Atoi(m[2])
+	}
+	if m == nil || errCode != nil || errN != nil {
 		f := failed("the install of the updates gave an unexpected result: %q", result)
 		return &f
 	}
-	r.logf("# the install ended: %s\n", result)
-	return nil
+	ended := fmt.Sprintf("the install of %d updates ended with %s", n, winResult(code))
+	r.logf("# %s\n", ended)
+	switch code {
+	case 2:
+		return nil
+	case 3:
+		// Succeeded with errors passes only when every update of the batch installed.
+		var missing []winUpdate
+		for _, u := range batch {
+			if _, ok := installed[strings.ToLower(u.ID)]; !ok {
+				missing = append(missing, u)
+			}
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		f := failed("%s, and %d updates of the batch have no successful install in the history: %s", ended,
+			len(missing), winTitles(missing))
+		return &f
+	}
+	f := failed("%s", ended)
+	if len(failedIDs) > 0 {
+		f = failed("%s; %s", ended, winFailed(failedIDs))
+	}
+	return &f
 }
 
 // winCount reads the rows of the history after the install that the history before it
@@ -699,8 +759,8 @@ func (r *patchRun) winMarker(ctx context.Context) (string, *taskResult) {
 
 // windowsFacts reads the facts of a Windows Server: its identity, from which the
 // fingerprint and the operating system come, and the updates Windows Update offers it,
-// stored as findings. A search that fails leaves the findings out and says so in the
-// message. id is the identity already read, nil when none was.
+// stored as findings. A search that fails fails the run, with no findings file. id is
+// the identity already read, nil when none was.
 func windowsFacts(ctx context.Context, cfg Config, env Env, client *ssh.Client, check *hostKeyCheck,
 	validUntil time.Time, id *winIdentity) taskResult {
 	s := &scanSession{client: client}
@@ -730,7 +790,7 @@ func windowsFacts(ctx context.Context, cfg Config, env Env, client *ssh.Client, 
 		return cancelled
 	}
 	if problem != "" {
-		return factsDone(env, check, validUntil, fp, osInfo, "; the pending updates were not read: "+problem)
+		return failed("the pending updates were not read: %s", problem)
 	}
 	findings := Findings{Schema: FindingsSchema, Machine: cfg.Machine.String(),
 		DatabaseVersion: clock.Now().UTC().Format(time.RFC3339), Vulnerabilities: make([]Finding, 0, len(search.Updates))}
