@@ -383,8 +383,8 @@ func (d *Deployment) isDone() bool {
 // toRecord serializes the deployment for the on-disk store. Caller MUST
 // hold dep.mu — every persistence path (recordEventAndPersist on append,
 // runProvisioning on terminal state, CreateDeployment on row creation,
-// retry handlers on retry-init) calls this under the lock so the
-// snapshot is internally consistent.
+// retry handlers on retry-init) calls this under the lock. The record owns
+// a copy of Result, because store.Save encodes it after dep.mu is released.
 //
 // The credential fields are dropped via store.Redact; see
 // internal/store/store.go for the redaction list. The PDM reservation
@@ -396,7 +396,7 @@ func (d *Deployment) toRecord() store.Record {
 		ID:                   d.ID,
 		Status:               d.Status,
 		Request:              store.Redact(d.Request),
-		Result:               d.Result,
+		Result:               d.Result.Clone(),
 		Error:                d.Error,
 		StartedAt:            d.StartedAt,
 		FinishedAt:           d.FinishedAt,
@@ -952,8 +952,8 @@ func (h *Handler) shouldResumePhase1(dep *Deployment, rec store.Record) bool {
 	// resolvePrimaryKubeconfigPath: this path runs once at startup
 	// (restoreFromStore, before traffic), while the helper is also called
 	// from the mesh-reconcile goroutine where a Result write would race the
-	// lock-free JSON marshal of the *Result pointer State() hands out
-	// (#3241 -race regression). #3241 lifted the resolution into the shared
+	// other readers of the Result (#3241 -race regression, from when State()
+	// handed out the live pointer). #3241 lifted the resolution into the shared
 	// helper so the startup ClusterMesh reconcile path resolves the primary
 	// kubeconfig identically.
 	path, ok := h.resolvePrimaryKubeconfigPath(dep)
@@ -1152,16 +1152,16 @@ func (d *Deployment) State() map[string]any {
 		out["lastWipeReport"] = d.lastWipeReport
 	}
 	out["retryCalls"] = d.retries.List() // null when the record never recorded them: FND-G02 then fails
-	if d.Result != nil {
-		out["result"] = d.Result
+	if r := d.Result.Clone(); r != nil {
+		out["result"] = r
 		// Lift the Phase-1 fields to the top level too — the
 		// Sovereign Admin polls /deployments/<id> and reads them
 		// without unwrapping result.
-		if len(d.Result.ComponentStates) > 0 {
-			out["componentStates"] = d.Result.ComponentStates
+		if len(r.ComponentStates) > 0 {
+			out["componentStates"] = r.ComponentStates
 		}
-		if d.Result.Phase1FinishedAt != nil {
-			out["phase1FinishedAt"] = d.Result.Phase1FinishedAt.UTC().Format(time.RFC3339)
+		if r.Phase1FinishedAt != nil {
+			out["phase1FinishedAt"] = r.Phase1FinishedAt.UTC().Format(time.RFC3339)
 		}
 		// Issue #519 — lift phase1Outcome too so the wizard's
 		// `markFailedTerminal` reducer can read it without unwrapping
@@ -1169,8 +1169,8 @@ func (d *Deployment) State() map[string]any {
 		// proof that runPhase1Watch reached its terminal classification,
 		// which in turn proves Phase 0 finished — even if the
 		// `tofu-output` event was lost in producer-channel overflow.
-		if d.Result.Phase1Outcome != "" {
-			out["phase1Outcome"] = d.Result.Phase1Outcome
+		if r.Phase1Outcome != "" {
+			out["phase1Outcome"] = r.Phase1Outcome
 		}
 		// G117 #2840 — surface the per-region materialisation breakdown
 		// at the top level so the operator-console deployments table can
@@ -1179,16 +1179,16 @@ func (d *Deployment) State() map[string]any {
 		// the slice is non-empty (i.e. for every multi-region prov, not
 		// just partial-failure rows — operator-console builds the
 		// missing-set diff against the declared Regions[]).
-		if len(d.Result.MaterializedRegions) > 0 {
-			out["materializedRegions"] = d.Result.MaterializedRegions
+		if len(r.MaterializedRegions) > 0 {
+			out["materializedRegions"] = r.MaterializedRegions
 		}
 		// Issue #923 — lift the live Phase-1 substate to the top
 		// level so the Sovereign Admin's wizard banner can render
 		// "reconnecting…" / "watching…" while Status itself stays
 		// "phase1-watching". Empty string is omitted so a UI client
 		// that pre-dates the substate field never sees a stray key.
-		if d.Result.Phase1Substate != "" {
-			out["phase1Substate"] = d.Result.Phase1Substate
+		if r.Phase1Substate != "" {
+			out["phase1Substate"] = r.Phase1Substate
 		}
 		// Issues #764 + #768 — lift the handover-fire surface to the
 		// top level so the wizard's provision-page reducer can drive
@@ -1197,11 +1197,11 @@ func (d *Deployment) State() map[string]any {
 		// post-mint redirect; handoverFiredAt is the proof-of-fire
 		// timestamp the UI uses to render the toast exactly once
 		// even on a poll-after-SSE-reconnect.
-		if d.Result.HandoverURL != "" {
-			out["handoverURL"] = d.Result.HandoverURL
+		if r.HandoverURL != "" {
+			out["handoverURL"] = r.HandoverURL
 		}
-		if d.Result.HandoverFiredAt != nil {
-			out["handoverFiredAt"] = d.Result.HandoverFiredAt.UTC().Format(time.RFC3339)
+		if r.HandoverFiredAt != nil {
+			out["handoverFiredAt"] = r.HandoverFiredAt.UTC().Format(time.RFC3339)
 		}
 		// #3611 — per-region HelmRelease health, lifted to the top level
 		// so the operator-console deployments/jobs view can badge a
@@ -1306,7 +1306,7 @@ func (d *Deployment) regionHealthForStateLocked() (regions []provisioner.RegionH
 		if d.Result.Phase1FinishedAt != nil {
 			snapAt = *d.Result.Phase1FinishedAt
 		}
-		return d.Result.Regions, d.Result.SecondaryDegraded,
+		return slices.Clone(d.Result.Regions), d.Result.SecondaryDegraded,
 			regionCensusSourcePhase1Snapshot, snapAt
 	}
 
