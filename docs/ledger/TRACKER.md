@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T09:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-17T09:30:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10321](https://github.com/openova-io/openova/issues/10321) | CTL-220 Batch D1: the marketplace setting from Git | Other |
 | [#10325](https://github.com/openova-io/openova/issues/10325) | ACC-230 Live observation | Other |
 | [#10328](https://github.com/openova-io/openova/issues/10328) | BSS-105 The storefront reads one offer | Other |
 | [#10331](https://github.com/openova-io/openova/issues/10331) | BSS-170 The storefront's application list is generated | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10767](https://github.com/openova-io/openova/issues/10767) | PRD-603 Funds confirmation and variable recurring payments | Other |
 | [#10774](https://github.com/openova-io/openova/issues/10774) | SOV-435 parent-release: key revocation, access revocation, release call, custody | Other |
 | [#10776](https://github.com/openova-io/openova/issues/10776) | INF-515 Kill route; check INF-G07 | Other |
+| [#10779](https://github.com/openova-io/openova/issues/10779) | ACC-213 Graphical database tool | Other |
 
 ---
 
@@ -307,9 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T09:23 | [#10778](https://github.com/openova-io/openova/pull/10778) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:09 | [#10775](https://github.com/openova-io/openova/pull/10775) | #7087 | docs(ledger): plan update |
 | 2026-12-17T08:56 | [#10773](https://github.com/openova-io/openova/pull/10773) | #7087 | docs(ledger): plan update |
 | 2026-12-17T08:24 | [#10771](https://github.com/openova-io/openova/pull/10771) | #7087 | docs(ledger): publish the ticket of INF-910 again |
+| 2026-12-17T09:17 | [#10770](https://github.com/openova-io/openova/pull/10770) | #10767 | feat(fingate): funds confirmation and variable recurring pay |
 | 2026-12-17T07:36 | [#10769](https://github.com/openova-io/openova/pull/10769) | #7087 | docs(ledger): plan update |
 | 2026-12-17T07:21 | [#10768](https://github.com/openova-io/openova/pull/10768) | #7087 | docs(ledger): plan update |
 | 2026-12-17T07:16 | [#10766](https://github.com/openova-io/openova/pull/10766) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T00:35 | [#10736](https://github.com/openova-io/openova/pull/10736) | #7087 | docs(ledger): plan update |
 | 2026-12-17T00:21 | [#10735](https://github.com/openova-io/openova/pull/10735) | #7087 | docs(ledger): plan update |
 | 2026-12-17T00:11 | [#10734](https://github.com/openova-io/openova/pull/10734) | #7087 | docs(ledger): plan update |
-| 2026-12-17T00:02 | [#10733](https://github.com/openova-io/openova/pull/10733) | #7087 | docs(ledger): plan update |
-| 2026-12-17T00:46 | [#10732](https://github.com/openova-io/openova/pull/10732) | #10731 | refactor(kyverno-policies): the image-signature rule is an I |
 
 ---
 
