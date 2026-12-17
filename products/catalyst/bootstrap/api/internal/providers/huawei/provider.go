@@ -77,21 +77,6 @@ func init() {
 // Name returns the canonical provider name.
 func (p *Provider) Name() string { return Name }
 
-var _ providers.AdoptionMapper = (*Provider)(nil)
-
-// AdoptionKinds implements providers.AdoptionMapper: the OpenTofu resource
-// types of infra/providers/huawei that a Sovereign adopts day-2, each with
-// its neutral CloudAdoption resourceKind.
-func (p *Provider) AdoptionKinds() map[string]string {
-	return map[string]string{
-		"huaweicloud_elb_loadbalancer": "loadbalancer",
-		"huaweicloud_compute_instance": "server",
-		"huaweicloud_vpc":              "network",
-		"huaweicloud_vpc_subnet":       "subnet",
-		"huaweicloud_vpc_eip":          "eip",
-	}
-}
-
 // Normalize applies profile to spec: the required credential fields, the
 // region capabilities, the worker minimum (spec.compute.minWorkerCount) and
 // the flavor floors (spec.compute.minimumFlavor, floors.go).

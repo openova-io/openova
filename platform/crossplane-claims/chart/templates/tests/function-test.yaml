@@ -23,7 +23,6 @@ image is the kubectl image the kit already pulls for bp-cnpg;
 functionTest.image overrides it.
 */ -}}
 {{- $files := list
-  "xrds/cloudadoption.yaml"
   "xrds/nodepool.yaml"
   "xrds/objectbucket.yaml"
   "xrds/postgresinstance.yaml"

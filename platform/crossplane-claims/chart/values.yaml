@@ -1,5 +1,5 @@
-# bp-crossplane-claims has two inputs of the core compose.openova.io/v1alpha1
-# family: cloudApi and defaults below. This file exists so `helm template` and
+# bp-crossplane-claims has one input of the core compose.openova.io/v1alpha1
+# family: defaults below. This file exists so `helm template` and
 # the CI smoke render have an explicit defaults document.
 
 catalystBlueprint:
@@ -33,20 +33,6 @@ defaults:
 # coraza-proxy-wasm 0.6.0, the filter of bp-cilium, carries 4.14.0.
 waf:
   ruleSetVersions: ["4.14.0"]
-
-# The cloud API of the installation, read by the adoption Composition
-# (templates/compositions/cloudadoption.yaml): every endpoint of its huawei
-# path is <service>.<region>.<domain>.
-#   domain  the API domain of the installation
-#   region  the cloud region of an adoption claim that names none
-# Slot 14 (clusters/_template/bootstrap-kit/14-crossplane-claims.yaml) gives
-# both from the Sovereign's variables CLOUD_API_DOMAIN and CLOUD_REGION,
-# which the cloud's substitutes write from the installation document.
-# Neither has a default here or anywhere else. A value that is not a DNS name
-# refuses the render; an empty one renders a Composition that refuses the
-# adoption of a huawei resource with a sentence that names the value. A
-# hetzner adoption reads neither. The key is cloudApi, with domain and region.
-# Not set here: there is no default, and an absent cloudApi is an empty one.
 
 # Sovereign IAM access plane (epic #320). Renders the plain
 # `useraccesses.access.openova.io` CustomResourceDefinition

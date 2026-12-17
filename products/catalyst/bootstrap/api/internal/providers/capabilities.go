@@ -152,13 +152,6 @@ type FrontDoorInput struct {
 	Progress   func(msg string)
 }
 
-// AdoptionMapper maps this provider's OpenTofu resource types to the neutral
-// adoption kinds (loadbalancer, server, network, subnet, firewall, eip,
-// peering). Transitional.
-type AdoptionMapper interface {
-	AdoptionKinds() map[string]string // OpenTofu resource type -> neutral kind
-}
-
 // ObjectStorageValidator replaces the second registry of package
 // objectstorage. Same two methods, same signatures.
 type ObjectStorageValidator interface {

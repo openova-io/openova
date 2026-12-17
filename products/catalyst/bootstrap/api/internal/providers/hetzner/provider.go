@@ -69,21 +69,6 @@ func init() {
 // Name returns the canonical provider name.
 func (p *Provider) Name() string { return Name }
 
-var _ providers.AdoptionMapper = (*Provider)(nil)
-
-// AdoptionKinds implements providers.AdoptionMapper: the OpenTofu resource
-// types of infra/providers/hetzner that a Sovereign adopts day-2, each with
-// its neutral CloudAdoption resourceKind.
-func (p *Provider) AdoptionKinds() map[string]string {
-	return map[string]string{
-		"hcloud_load_balancer": "loadbalancer",
-		"hcloud_server":        "server",
-		"hcloud_network":       "network",
-		"hcloud_firewall":      "firewall",
-		"hcloud_primary_ip":    "eip",
-	}
-}
-
 // Normalize validates spec against profile: the required credential fields,
 // the region capabilities, the Object Storage region (the pattern of the
 // profile's credential field object_storage_region) and the availability of

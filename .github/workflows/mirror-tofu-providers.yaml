@@ -26,7 +26,7 @@ name: mirror-tofu-providers
 #            moved. It prints PUSHED or PRESENT <address>@<digest> per package.
 #
 # It runs on the pull request that changes the list, a pack's list, lock file or modules, the
-# composition, the command or this file, so the origin holds a package before the change that
+# unit module the offline init runs, the command or this file, so the origin holds a package before the change that
 # lists it merges, and again on main. The path filter leaves out the command's *_test.go files:
 # the generator registry counts a file's provider lines at its sources only when each source is
 # scanned or lies in a plug-in path, and the provider-leak scanner reads no test file. Those
@@ -40,7 +40,7 @@ on:
       - 'infra/providers/*/.terraform.lock.hcl'
       - 'infra/providers/*/pack.yaml'
       - 'infra/providers/*/tofu-providers.txt'
-      - 'platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml'
+      - 'infra/providers/*/day2/objectbucket/*.tf'
       - 'clusters/_template/infrastructure/providers/base/opentofu-providers.yaml'
       - 'clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml'
       - 'scripts/check-tofu-init-from-mirror.sh'
@@ -55,7 +55,7 @@ on:
       - 'infra/providers/*/.terraform.lock.hcl'
       - 'infra/providers/*/pack.yaml'
       - 'infra/providers/*/tofu-providers.txt'
-      - 'platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml'
+      - 'infra/providers/*/day2/objectbucket/*.tf'
       - 'clusters/_template/infrastructure/providers/base/opentofu-providers.yaml'
       - 'clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml'
       - 'scripts/check-tofu-init-from-mirror.sh'

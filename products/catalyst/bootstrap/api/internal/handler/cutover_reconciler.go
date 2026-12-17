@@ -21,7 +21,7 @@ import (
 // cutover stuck at 0% for hours). That is non-deterministic.
 //
 // This reconciler closes the gap: it continuously, idempotently ensures the
-// cutover engine is running whenever the cause (the handover seal) exists
+// cutover engine is running whenever the cause (phase HandedOver) exists
 // and the effect (the durable cutover-complete seal) does not; a FAILED step
 // is repeated only within a bounded budget (SOV-242). It is the level-triggered half that makes
 // cutoverComplete a function of state, not of a one-shot event landing at
@@ -93,13 +93,13 @@ func (h *Handler) StartCutoverReconciler(ctx context.Context) {
 }
 
 // runCutoverReconcilePass performs one idempotent reconcile pass. Exposed
-// for tests. The decision (fire iff handover sealed, cutover-complete seal
+// for tests. The decision (fire iff handed over, cutover-complete seal
 // absent, and no failed step waiting or halted) lives in package
 // cutoverreconcile; this wires the engine's operations into it.
 func (h *Handler) runCutoverReconcilePass(ctx context.Context) {
 	var deps *cutoverDeps
 	cutoverreconcile.Pass(ctx, cutoverreconcile.Ops{
-		HandoverSealed: h.sovereignHandoverComplete,
+		HandoverSealed: h.sovereignHandedOver,
 		CutoverSealed:  h.sovereignCutoverComplete,
 		Read: func(ctx context.Context) (status map[string]string, err error) {
 			if deps, err = h.cutoverDepsFor(); err != nil {

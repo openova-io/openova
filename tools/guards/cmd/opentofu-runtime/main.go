@@ -20,7 +20,10 @@
 //	encryption   no single TF_ENCRYPTION env of the container as a literal
 //	          block (CLD-171, contract C6: state and plan encrypted, set once
 //	          for the whole pod), or its token is not read with file() from
-//	          the key token of a volume of the Secret tokenSecret; what that
+//	          the key token of a volume of the Secret tokenSecret, or it
+//	          declares the unencrypted method or a fallback, or its state and
+//	          plan are not each one block with enforced = true (SOV-450: an
+//	          unencrypted state is refused, never read); what that
 //	          configuration does is held by encryption_test.go, which runs
 //	          OpenTofu against a stand-in OpenBao
 //
@@ -171,6 +174,16 @@ const (
 
 // tokenFile is the file the key provider reads its token from.
 var tokenFile = regexp.MustCompile(`(?m)^\s*token\s*=.*\bfile\("([^"]+)"\)`)
+
+// The enforcement of the encryption (SOV-450): the unencrypted method, a
+// fallback block, a state or plan block (its body ends at the first line that
+// holds only a closing brace) and the line that enforces it.
+var (
+	unencryptedMethod = regexp.MustCompile(`\bmethod\s+"unencrypted"`)
+	fallbackBlock     = regexp.MustCompile(`(?m)^\s*fallback\s*\{`)
+	encryptionTarget  = regexp.MustCompile(`(?ms)^[ \t]*(state|plan)[ \t]*\{(.*?)^[ \t]*\}[ \t]*$`)
+	enforcedTrue      = regexp.MustCompile(`(?m)^\s*enforced\s*=\s*true\s*$`)
+)
 
 // elements are the entries of a block sequence, each with its lines; the
 // `- ` is taken off the first and it is indented as the lines below it.
@@ -430,7 +443,7 @@ func run(root string, stdout io.Writer) int {
 	if len(findings) > 0 {
 		return 1
 	}
-	_, _ = fmt.Fprintf(stdout, "opentofu-runtime: PASS %s: %s, limits cpu %s memory %s, the liveness probe ends a held reconcile, %s reads its token from Secret %s\n", manifest, strings.Join(s.args, " "), s.cpu, s.memory, encryptionEnv, tokenSecret)
+	_, _ = fmt.Fprintf(stdout, "opentofu-runtime: PASS %s: %s, limits cpu %s memory %s, the liveness probe ends a held reconcile, %s reads its token from Secret %s and is enforced with no fallback\n", manifest, strings.Join(s.args, " "), s.cpu, s.memory, encryptionEnv, tokenSecret)
 	return 0
 }
 
@@ -461,6 +474,31 @@ func checkEncryption(s settings) []string {
 	cut := strings.LastIndex(p, "/")
 	if cut <= 0 || p[cut+1:] != tokenKey || s.secretVolumes[s.mounts[p[:cut]]] != tokenSecret {
 		out = append(out, fmt.Sprintf("encryption: %s reads its token from %q, which is not the key %s of a volume of the Secret %s mounted at its folder", encryptionEnv, p, tokenKey, tokenSecret))
+	}
+	return append(out, checkEnforced(s.encryption)...)
+}
+
+// checkEnforced holds the encryption to enforced with no fallback (SOV-450):
+// no unencrypted method, no fallback block, and one state and one plan block,
+// each with enforced = true, so an unencrypted state or plan is refused.
+func checkEnforced(conf string) []string {
+	var out []string
+	if unencryptedMethod.MatchString(conf) {
+		out = append(out, fmt.Sprintf("encryption: %s declares the unencrypted method; an unencrypted state would be read, and none is left to read (SOV-450)", encryptionEnv))
+	}
+	if fallbackBlock.MatchString(conf) {
+		out = append(out, fmt.Sprintf("encryption: %s has a fallback block; a state that is not ciphertext of the key provider is refused, never read (SOV-450)", encryptionEnv))
+	}
+	blocks := map[string]int{}
+	enforced := map[string]bool{}
+	for _, b := range encryptionTarget.FindAllStringSubmatch(conf, -1) {
+		blocks[b[1]]++
+		enforced[b[1]] = enforcedTrue.MatchString(b[2])
+	}
+	for _, target := range []string{"state", "plan"} {
+		if blocks[target] != 1 || !enforced[target] {
+			out = append(out, fmt.Sprintf("encryption: %s has %d %s block(s), enforced %t; one, with enforced = true, is needed, or an unencrypted %s is written (SOV-450)", encryptionEnv, blocks[target], target, enforced[target], target))
+		}
 	}
 	return out
 }

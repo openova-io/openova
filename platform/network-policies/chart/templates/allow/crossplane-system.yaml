@@ -39,9 +39,9 @@ slot 19 line 434), nginx on 8080 of namespace harbor, which allow-harbor
 admits from the gateway: so the provider pod reaches it by its DNS name and
 through the gateway, the entities ingress, host and remote-node on 443, as
 ring 3 writes it for the cutover's Jobs (catalyst.yaml lines 65 to 69).
-The Workspaces of the same pod that run the cloud's OpenTofu providers (the
-CloudAdoption Workspaces, platform/crossplane-claims/chart/templates/
-compositions/cloudadoption.yaml lines 81 to 121, whose data lookups read the
+The Workspaces of the same pod that run the cloud's OpenTofu providers (once
+the CloudAdoption Workspaces, which SOV-450 deleted; now the Workspaces of the
+ClusterProviderConfig cloud, whose data lookups and resources call the
 cloud's API) reach the cloud's API by name: one rule on 443 for each entry
 of the chart value cloudApiNames, which the provider pack gives and no file
 of this chart names; never by range (only the clients model item 8 of

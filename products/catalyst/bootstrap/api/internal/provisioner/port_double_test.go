@@ -11,13 +11,15 @@ import (
 
 // The tests of this package cannot import the adapters, because the adapters
 // import this package. They run against portDouble, registered under the
-// names of the two cloud packs (once, as the CloudProvider of the adoption
-// stand-ins of adoption_kinds_test.go) so that Validate reads the real cloud
-// profiles of the repository. Its Normalize applies only the rule every
-// adapter shares, the required credentials; each adapter's own rules are
-// tested in its package.
+// names of the two cloud packs so that Validate reads the real cloud profiles
+// of the repository. Its Normalize applies only the rule every adapter
+// shares, the required credentials; each adapter's own rules are tested in
+// its package. "plain" is a registered adapter with no optional capability.
 func init() {
 	ProvidersDir = filepath.Join("..", "..", "..", "..", "..", "..", "infra", "providers")
+	for _, name := range []string{"huawei", "hetzner", "plain"} {
+		providers.RegisterProvider(name, portDouble{name: name})
+	}
 }
 
 type portDouble struct{ name string }

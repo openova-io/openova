@@ -4,10 +4,9 @@
 #
 # The provider pod of provider-opentofu runs `tofu init` for each Workspace with the CLI
 # configuration crossplane-system/opentofu-cli-config. This script shows offline what that
-# configuration does. It cuts the inline module out of the CloudAdoption composition (as the
-# chart renders it, with its required inputs cloudApi.domain and cloudApi.region given the
-# neutral values example-cloud.test and region-1), builds
-# a stub package of each version the ConfigMap opentofu-providers lists (the command
+# configuration does. It takes the unit module objectbucket of a provider pack (MODULE, the
+# first folder in path order that matches MODULE_GLOB; the module the Workspace of the
+# Composition objectbucket-native runs; its .tf files joined into one file), builds a stub package of each version the ConfigMap opentofu-providers lists (the command
 # tools/guards/cmd/tofu-providers: stub, then pack), serves them as an OCI registry over TLS
 # on 127.0.0.1 (tofu-providers serve), points the configuration at it (the origin host
 # replaced by the served address, $$ read as Flux writes it, the credential file replaced by
@@ -17,7 +16,7 @@
 # Usage:
 #   bash scripts/check-tofu-init-from-mirror.sh [--config FILE]
 #       lint FILE (default: the key .tofurc of the kit's ConfigMap opentofu-cli-config) and
-#       run init of the composition's module from the served mirror with it.
+#       run init of the module from the served mirror with it.
 #   bash scripts/check-tofu-init-from-mirror.sh --self-test
 #       four named cases with the kit's configuration, one line each, "ok - " or "not ok - ":
 #       init passes at the listed versions; init fails, naming the provider, when the mirror
@@ -27,7 +26,7 @@
 # The lint refuses a configuration without an oci_mirror block, or with a direct,
 # network_mirror, filesystem_mirror or dev_overrides block.
 #
-# Tools: go (builds tools/guards/cmd/tofu-providers), helm, yq, and a linux/amd64 host. OpenTofu
+# Tools: go (builds tools/guards/cmd/tofu-providers), yq, and a linux/amd64 host. OpenTofu
 # is TOFU when it is set (1.10 or later: the first release that reads an OCI provider
 # mirror), else release 1.10.8, the one the image of provider-opentofu v1.1.11 installs,
 # fetched once with curl into TOFU_CACHE (default: the folder check-tofu-init-from-mirror
@@ -42,8 +41,8 @@ ME=check-tofu-init-from-mirror
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KIT_CONFIG=clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml
 LIST=clusters/_template/infrastructure/providers/base/opentofu-providers.yaml
-CHART=platform/crossplane-claims/chart
-COMPOSITION=$CHART/templates/compositions/cloudadoption.yaml
+MODULE_GLOB='infra/providers/*/day2/objectbucket'
+MODULE=
 TOFU_RELEASE=1.10.8
 TOFU_SHA256=b330c2f41e416403817b34e611b8ea6622c77d918c2478de3aa060353288530e
 CLOSED=127.0.0.1:9
@@ -118,11 +117,10 @@ lint() {
   return 0
 }
 
-# setup builds the tool, reads the list, cuts out the module and packs every listed version.
+# setup builds the tool, reads the list, copies the module and packs every listed version.
 setup() {
-  local line src ver dig ns ty zip n
+  local line src ver dig ns ty zip mods
   need go
-  need helm
   need yq
   tofu_bin
   mkdir -p "$WORK/home" "$WORK/zips"
@@ -142,17 +140,12 @@ setup() {
     "$BIN" pack -out "$WORK/layout/$ns/$ty" -version "$ver" "$zip" > /dev/null || die "pack $src $ver failed"
   done < "$WORK/list"
   [ "${#SOURCES[@]}" -gt 0 ] || die "$LIST lists no package"
-  bash "$ROOT/scripts/helm-dep.sh" build "$ROOT/$CHART" > /dev/null || die "cannot build the dependencies of $CHART"
-  helm template mirror-check "$ROOT/$CHART" --show-only "${COMPOSITION#"$CHART"/}" --set cloudApi.domain=example-cloud.test \
-    --set cloudApi.region=region-1 > "$WORK/composition.yaml" 2> /dev/null || die "cannot render $COMPOSITION"
-  n="$(grep -c -E '^ *module: [|]' "$WORK/composition.yaml")" || true
-  [ "$n" = 1 ] || die "$COMPOSITION holds $n inline modules, not 1"
+  mods=("$ROOT"/$MODULE_GLOB)
+  [ -d "${mods[0]}" ] || die "no folder matches $MODULE_GLOB"
+  MODULE="${mods[0]#"$ROOT"/}"
   mkdir -p "$WORK/module"
-  awk '!f && /^ *module: [|]/ { k = match($0, /[^ ]/); f = 1; next }
-       f { if ($0 ~ /[^ ]/) { i = match($0, /[^ ]/); if (i <= k) exit; if (m == 0 || i < m) m = i }
-           l[++n] = $0 }
-       END { for (j = 1; j <= n; j++) print substr(l[j], m) }' "$WORK/composition.yaml" > "$WORK/module/main.tf"
-  grep -q -E '^ *required_providers' "$WORK/module/main.tf" || die "the inline module of $COMPOSITION has no required_providers block"
+  cat "$ROOT/$MODULE"/*.tf > "$WORK/module/main.tf" || die "cannot read the .tf files of $MODULE"
+  grep -q -E '^ *required_providers' "$WORK/module/main.tf" || die "$MODULE has no required_providers block"
 }
 
 # repo_path prints the repository path of a source under the configuration's template.
@@ -268,7 +261,7 @@ self_test() {
   setup
   kit_config
 
-  name="init of the inline module of the CloudAdoption composition installs each provider at its listed version from the served mirror, every outside host unreachable"
+  name="init of the unit module objectbucket installs each provider at its listed version from the served mirror, every outside host unreachable"
   rc=0
   WHY=""
   init_passes "$CFG" || rc=1
@@ -354,7 +347,7 @@ main() {
     echo "not ok - $WHY"
     return 1
   fi
-  echo "ok - init of the inline module of $COMPOSITION installs its providers at the listed versions from the served mirror, every outside host unreachable"
+  echo "ok - init of $MODULE installs its providers at the listed versions from the served mirror, every outside host unreachable"
 }
 
 main "$@"

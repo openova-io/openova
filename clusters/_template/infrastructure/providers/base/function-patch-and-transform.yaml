@@ -1,10 +1,9 @@
 # Crossplane Function function-patch-and-transform (CLD-064).
 #
-# The Composition opentofu-cloud-adoption.compose.openova.io
-# (platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml)
-# runs in Pipeline mode. Its one step calls this Function, which applies the
-# Composition's resources, patches and transforms as Resources mode did.
-# Without it no CloudAdoption composes.
+# The Pipeline-mode Compositions of the provider packs (providers/*/compositions)
+# call this Function, which applies a Composition's resources, patches and
+# transforms as Resources mode did. (It was first installed for the adoption
+# Composition, which SOV-450 deleted with its XRD.)
 #
 # Installed by the `infrastructure-providers` Flux Kustomization, beside
 # provider-opentofu (./provider-opentofu.yaml). The package is read from the

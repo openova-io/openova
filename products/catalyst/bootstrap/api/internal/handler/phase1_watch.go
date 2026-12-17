@@ -1148,6 +1148,31 @@ func (h *Handler) spawnPostHandoverHook(fn func()) {
 	go fn()
 }
 
+// runPostHandoverStateDelivery reads the deploy workdir's terraform.tfstate
+// and delivers, to every region, the network registry (SOV-175) and the
+// infrastructure facts (CLD-173) the Sovereign reads after the hand-over. It
+// is the only writer of both; it creates no cloud claim and never fails the
+// hand-over. The auto-handover path keeps the workdir, so the state is there.
+func (h *Handler) runPostHandoverStateDelivery(dep *Deployment) {
+	defer func() {
+		if r := recover(); r != nil {
+			h.log.Error("state-delivery: panic recovered", "id", dep.ID, "panic", r)
+		}
+	}()
+	if h.kubeconfigsDir == "" {
+		h.log.Warn("state-delivery: kubeconfigsDir unset; skipping", "id", dep.ID)
+		return
+	}
+	statePath := filepath.Join(provisioner.New().WorkDir, dep.ID, "terraform.tfstate")
+	stateRaw, err := os.ReadFile(filepath.Clean(statePath))
+	if err != nil {
+		h.log.Warn("state-delivery: read terraform.tfstate failed; skipping", "id", dep.ID, "path", statePath, "err", err)
+		return
+	}
+	h.log.Info("network-registry", "id", dep.ID, "regions", lifecycle.DeliverNetworkRegistry(context.Background(), stateRaw, dep.ID, h.k8sCache, lifecycle.ApplyConfigMap))
+	h.log.Info("infrastructure-facts", "id", dep.ID, "regions", lifecycle.DeliverInfrastructureFacts(context.Background(), stateRaw, dep.ID, h.k8sCache, lifecycle.ApplyInfrastructureFacts))
+}
+
 func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string, outcome string) {
 	now := time.Now().UTC()
 
@@ -1317,7 +1342,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 			// the EXACT architectural fault the #4486 comment below documents
 			// for the absent-secondary cause: finalStatus=="failed" makes the
 			// OutcomeReady terminal block skip fireHandover +
-			// runAutoEstablishClusterMesh + the spine/adoption/policy hooks,
+			// runAutoEstablishClusterMesh + the spine/state-delivery/policy hooks,
 			// and BOTH heal paths (clusterMeshReconcileStatusGate,
 			// shouldConvergedLateRescue) structurally excluded the
 			// failed+OutcomeReady shape — so a fully-converged primary never
@@ -1394,7 +1419,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	//       ARCHITECTURAL FAULT — `finalStatus=="failed"` makes the
 	//       OutcomeReady terminal block below skip `fireHandover`, so
 	//       `HandoverFiredAt` stays nil and the ENTIRE post-handover
-	//       producer chain (spine Applications, adoption-apply, ClusterMesh)
+	//       producer chain (spine Applications, state delivery, ClusterMesh)
 	//       is permanently inert, with NO level-triggered heal
 	//       (`runConvergedLateRescue` + `shouldStartupSpineReconcile` both
 	//       gate on `HandoverFiredAt != nil`). A single-region-up
@@ -1632,21 +1657,10 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// the watchers as soon as markPhase1Done returns.
 		h.runHandoverJobSweep(dep)
 
-		// #4212 (Path B of #4018; un-gates #4002): carry the real-id
-		// Observe-first CloudAdoption claims from the deploy workdir's
-		// terraform.tfstate onto the Sovereign cluster, so Crossplane
-		// actually OBSERVES the OpenTofu-provisioned ELB/server/network/
-		// eip by external-name (instead of sitting inert with only the
-		// `PENDING-GENERATION` placeholder). Observe-first → never
-		// re-provisions the running platform. Background goroutine +
-		// internal retry budget: the CloudAdoption CRD (bp-crossplane-
-		// claims slot 14) + provider-opentofu (infrastructure-providers Flux
-		// Kustomization, LAYER 1 of the #4521 two-layer crossplane bootstrap)
-		// may still be installing at first OutcomeReady, so
-		// this must NOT block the terminate path. Failures log + emit SSE
-		// warn but never fail the handover (adoption is a day-2
-		// observability surface). See post_handover_adoption_apply.go.
-		h.spawnPostHandoverHook(func() { h.runPostHandoverAdoptionApply(dep) })
+		// Deliver the network registry and the infrastructure facts from the
+		// deploy workdir's state. Background: it must NOT block the terminate
+		// path, and a failure logs but never fails the hand-over.
+		h.spawnPostHandoverHook(func() { h.runPostHandoverStateDelivery(dep) })
 
 		// #4212 Seam 3 (folds #3829): enroll the DR-capable bootstrap spine
 		// (openbao/keycloak/harbor/gitea) into the object model by stamping
@@ -2494,8 +2508,8 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	go h.exportDeploymentToChild(dep, fqdn)
 
 	// #3376 — ship the phase0 tofu archive to the child so its
-	// ReceiveTofuArchive seals secret/catalyst/tofu-phase0-archive, which
-	// un-gates the cutover (425→fires) → Step 09 patches
+	// ReceiveTofuArchive seals secret/catalyst/tofu-phase0-archive and
+	// records phase HandedOver, which un-gates the cutover (425→fires) → Step 09 patches
 	// secret/org-services/provisioning-github-token → the org-services/provisioning init
 	// container proceeds → the tenant-Org funnel completes. Before this,
 	// the archive push lived ONLY in the synchronous wizard finalise

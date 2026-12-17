@@ -70,13 +70,12 @@ func recordWaitFixture(t *testing.T, budget string) (*Handler, *fakek8s.Clientse
 
 	statusCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: cutoverStatusConfigMapName(), Namespace: cutoverTestNS},
-		Data:       map[string]string{"cutoverComplete": "false", "registriesYamlActive": "v2"},
+		Data:       map[string]string{"cutoverComplete": "false", "registriesYamlActive": "v2", "phase": "HandedOver"},
 	}
 	h, client := fakeHandlerWithCutover(t, statusCM)
 	installJobReactor(t, client, batchv1.JobComplete)
-	ob, kv := newFakeOpenbao(t)
+	ob, _ := newFakeOpenbao(t)
 	h.openbao = ob
-	kv.seedHandoverSeal()
 	retryCallStore(t, h)
 	if h.resolveCutoverDeployment() != nil {
 		t.Fatal("fixture already holds a deployment record")

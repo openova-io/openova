@@ -40,14 +40,14 @@
 // Idempotent + retrying: re-running on an already-enrolled Sovereign is a
 // no-op server-side-apply merge. The Application CRD ships via the catalyst
 // chart (slot 0) and is present the moment catalyst-api is up, but the apply
-// retries until it registers (bounded) for parity with the adoption applier.
+// retries until it registers (bounded).
 // Failures log + emit an SSE warn but never fail the handover (spine
 // enrollment is a day-2 object-model surface, not on the bootstrap critical
 // path).
 //
 // Run on a background goroutine from runPhase1Watch's OutcomeReady terminal
 // block (phase1_watch.go) + the converged-late path (phase1_converged_late.go),
-// alongside runPostHandoverAdoptionApply.
+// alongside runPostHandoverStateDelivery.
 package handler
 
 import (
@@ -411,6 +411,25 @@ func (h *Handler) enrollSpineApplications(
 		enrolled++
 	}
 	return enrolled
+}
+
+// isNoMatchOrCRDMissing reports whether the error means the Application CRD /
+// REST mapping is not yet registered on the cluster — the retry signal. The
+// dynamic client surfaces this as a NoMatch/NotFound on the resource type
+// itself rather than the object.
+func isNoMatchOrCRDMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	if apierrors.IsNotFound(err) {
+		// A NotFound on a server-side-apply CREATE means the resource type
+		// itself is unknown (apply creates if absent), i.e. CRD missing.
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "no matches for kind") ||
+		strings.Contains(msg, "could not find the requested resource") ||
+		strings.Contains(msg, "the server doesn't have a resource type")
 }
 
 // applySpineApplicationCR server-side-applies ONE spine Application CR. It is

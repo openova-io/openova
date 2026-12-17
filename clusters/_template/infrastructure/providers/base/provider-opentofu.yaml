@@ -15,9 +15,8 @@
 # Installed AFTER bp-crossplane lands the apiextensions CRDs (slot 04), by the
 # `infrastructure-providers` Flux Kustomization (LAYER 1 of the two-layer
 # crossplane bootstrap, #4521) — the SEPARATE Provider-install Kustomization
-# that must go Healthy BEFORE the ProviderConfig/CloudAdoption config layer
-# (`infrastructure-config`) is dry-run. Adoption claims (CloudAdoption) and the
-# ProviderConfig `default` they reference live in ../../base (LAYER 2).
+# that must go Healthy BEFORE the config layer (`infrastructure-config`) is
+# dry-run. The ClusterProviderConfig `cloud` lives in ../../base (LAYER 2).
 apiVersion: pkg.crossplane.io/v1
 kind: Provider
 metadata:
@@ -82,10 +81,7 @@ spec:
 # That envFrom read nothing: it named cloud-credentials in the pod's own
 # namespace crossplane-system, and nothing writes a Secret of that name there
 # (the packs plant it in flux-system only, with no copy), and its keys
-# (hcloud-token, huawei-ak, ...) are names no OpenTofu provider reads. The
-# adoption Workspaces get their cloud auth from the Composition's
-# spec.forProvider.env (HW_* and HCLOUD_TOKEN from flux-system/cloud-credentials,
-# platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml).
+# (hcloud-token, huawei-ak, ...) are names no OpenTofu provider reads.
 # No cloud credential joins the ClusterProviderConfig cloud: a credentials
 # entry there is read for every Workspace of it, the state canary included;
 # the first unit module that calls the cloud brings its own (CLD-174).
@@ -137,15 +133,14 @@ spec:
               args:
                 - --max-reconcile-rate=2
                 - --timeout=20m
-              # The state encryption (see the header of this document). An
-              # unencrypted state is still READ, through the fallback method
-              # adoption, and its next write is encrypted: the adoption
-              # Workspaces hold their state unencrypted in the kubernetes back
-              # end. The fallback never writes: a module that names the
-              # unencrypted method as its own state method still writes
-              # ciphertext, because this configuration's state block takes
-              # precedence. Not enforced: OpenTofu refuses an unencrypted
-              # fallback beside enforced.
+              # The state encryption (see the header of this document).
+              # Enforced, with no fallback (SOV-450): a state or plan that is not
+              # ciphertext of this key provider is refused, not read, and
+              # nothing is written over it. The last unencrypted states were
+              # those of the adoption Workspaces, deleted with the adoption path.
+              # A module that names the unencrypted method as its own state
+              # method still writes ciphertext, because this configuration's
+              # state block takes precedence.
               # The bucket's key pair of the s3 back end of the ClusterProviderConfig
               # cloud: the copy of flux-system/object-storage in this namespace,
               # written by the reflector only. Not optional: without it the pod
@@ -161,19 +156,13 @@ spec:
                     method "aes_gcm" "sovereign" {
                       keys = key_provider.openbao.sovereign
                     }
-                    # SOV-450 deletes this fallback with the adoption path and sets enforced.
-                    method "unencrypted" "adoption" {}
                     state {
-                      method = method.aes_gcm.sovereign
-                      fallback {
-                        method = method.unencrypted.adoption
-                      }
+                      method   = method.aes_gcm.sovereign
+                      enforced = true
                     }
                     plan {
-                      method = method.aes_gcm.sovereign
-                      fallback {
-                        method = method.unencrypted.adoption
-                      }
+                      method   = method.aes_gcm.sovereign
+                      enforced = true
                     }
                 - name: AWS_ACCESS_KEY_ID
                   valueFrom:
@@ -185,7 +174,7 @@ spec:
                     secretKeyRef:
                       name: object-storage
                       key: secret-key
-              # SOV-342: the OpenTofu CLI configuration (the ProviderConfig default
+              # SOV-342: the OpenTofu CLI configuration (the ClusterProviderConfig cloud
               # copies /etc/opentofu/cli/.tofurc into each Workspace's folder) and the
               # pull credential it names (/etc/opentofu/oci/config.json): providers
               # are installed only from the OCI provider mirror, never from the

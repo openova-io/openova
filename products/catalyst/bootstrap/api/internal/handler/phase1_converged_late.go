@@ -57,10 +57,10 @@ import (
 // record is frozen. `fireHandover` runs only under
 // `OutcomeReady && finalStatus=="ready"`; `MintHandoverToken` 409s for any
 // status outside {ready, adopted}; and those two are the ONLY producers of the
-// Sovereign-side handover marker `secret/catalyst/tofu-phase0-archive`.
-// Without that marker `/internal/cutover/trigger` answers 425
+// Sovereign-side handover marker (the phase HandedOver the archive receiver
+// records). Without that marker `/internal/cutover/trigger` answers 425
 // handover-incomplete forever and the level-triggered cutover reconciler
-// (#4635) returns silently on `!sealed` every 120s. The record could not leave
+// (#4635) returns silently every 120s. The record could not leave
 // "failed" because the only heal path pre-filtered on the FROZEN
 // classification and never asked the cluster — a gate testing a condition that
 // had become unreachable. The circularity is the sharp edge: the component
@@ -237,10 +237,9 @@ func (h *Handler) runConvergedLateRescue(dep *Deployment) {
 	// startup.
 	h.fireHandover(dep)
 	h.runHandoverJobSweep(dep)
-	// #4212 — apply the real-id Observe-first CloudAdoption claims on the
-	// converged-late path too (idempotent server-side-apply). See
-	// post_handover_adoption_apply.go.
-	go h.runPostHandoverAdoptionApply(dep)
+	// Deliver the network registry and the infrastructure facts on the
+	// converged-late path too (idempotent apply). See phase1_watch.go.
+	go h.runPostHandoverStateDelivery(dep)
 	// #4212 Seam 3 — enroll the DR-capable spine into the object model on the
 	// converged-late path too (idempotent server-side-apply; adopt-not-roll).
 	// See post_handover_spine_apps.go.

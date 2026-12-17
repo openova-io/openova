@@ -32,6 +32,19 @@ func change(t *testing.T, text string, pairs ...string) string {
 	return text
 }
 
+// The indentation of the blocks of TF_ENCRYPTION in the manifest and of the
+// lines in them; enforcedBlocks is its state and plan as SOV-450 writes them,
+// fallbackBlocks as main held them before, reading an unencrypted state.
+const (
+	atBlock        = "                    "
+	inBlock        = atBlock + "  "
+	enforcedBlocks = atBlock + "state {\n" + inBlock + "method   = method.aes_gcm.sovereign\n" + inBlock + "enforced = true\n" + atBlock + "}\n" +
+		atBlock + "plan {\n" + inBlock + "method   = method.aes_gcm.sovereign\n" + inBlock + "enforced = true\n" + atBlock + "}\n"
+	fallbackBlocks = atBlock + "method \"unencrypted\" \"adoption\" {}\n" +
+		atBlock + "state {\n" + inBlock + "method = method.aes_gcm.sovereign\n" + inBlock + "fallback {\n" + inBlock + "  method = method.unencrypted.adoption\n" + inBlock + "}\n" + atBlock + "}\n" +
+		atBlock + "plan {\n" + inBlock + "method = method.aes_gcm.sovereign\n" + inBlock + "fallback {\n" + inBlock + "  method = method.unencrypted.adoption\n" + inBlock + "}\n" + atBlock + "}\n"
+)
+
 // httpLiveness puts back the liveness probe of main before CLD-068.
 func httpLiveness(t *testing.T, text string) string {
 	t.Helper()
@@ -116,6 +129,15 @@ func TestEachRuleFails(t *testing.T) {
 		{"the token from another key", change(t, m, `file("/var/run/secrets/openova/tofu-state/token")`, `file("/var/run/secrets/openova/tofu-state/tok")`), "encryption"},
 		{"the token volume not mounted", change(t, m, "                - name: tofu-state-token\n                  mountPath: /var/run/secrets/openova/tofu-state\n                  readOnly: true\n", ""), "encryption"},
 		{"the token volume of another Secret", change(t, m, "secretName: tofu-state-token", "secretName: cloud-credentials"), "encryption"},
+		{"the read fallback (main before SOV-450)", change(t, m, enforcedBlocks, fallbackBlocks), "encryption"},
+		{"the state not enforced", change(t, m, "state {\n"+inBlock+"method   = method.aes_gcm.sovereign\n"+inBlock+"enforced = true\n", "state {\n"+inBlock+"method   = method.aes_gcm.sovereign\n"), "encryption"},
+		{"the plan enforced = false", change(t, m, "plan {\n"+inBlock+"method   = method.aes_gcm.sovereign\n"+inBlock+"enforced = true\n", "plan {\n"+inBlock+"method   = method.aes_gcm.sovereign\n"+inBlock+"enforced = false\n"), "encryption"},
+		{"no plan block", change(t, m, enforcedBlocks, enforcedBlocks[:strings.Index(enforcedBlocks, atBlock+"plan {")]), "encryption"},
+		{"the state block twice", change(t, m, enforcedBlocks, enforcedBlocks[:strings.Index(enforcedBlocks, atBlock+"plan {")]+enforcedBlocks), "encryption"},
+		{"the unencrypted method declared, not used", change(t, m, enforcedBlocks, atBlock+"method \"unencrypted\" \"adoption\" {}\n"+enforcedBlocks), "encryption"},
+		// After enforced = true, so the plan block still reads as enforced and
+		// only the fallback rule can refuse it.
+		{"a fallback to the same method", change(t, m, "plan {\n"+inBlock+"method   = method.aes_gcm.sovereign\n"+inBlock+"enforced = true\n", "plan {\n"+inBlock+"method   = method.aes_gcm.sovereign\n"+inBlock+"enforced = true\n"+inBlock+"fallback {\n"+inBlock+"  method = method.aes_gcm.sovereign\n"+inBlock+"}\n"), "encryption"},
 		{"no runtime config", change(t, m, "kind: DeploymentRuntimeConfig", "kind: ControllerConfig"), "read"},
 		{"no package-runtime", change(t, m, "- name: package-runtime", "- name: sidecar"), "read"},
 	}

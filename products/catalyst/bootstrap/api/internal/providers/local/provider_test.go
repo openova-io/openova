@@ -355,14 +355,13 @@ func TestRegisteredWithLivenessAndIdentityOnly(t *testing.T) {
 	_, has["ApplyErrorClassifier"] = cp.(providers.ApplyErrorClassifier)
 	_, has["OrphanSweeper"] = cp.(providers.OrphanSweeper)
 	_, has["FrontDoorReconciler"] = cp.(providers.FrontDoorReconciler)
-	_, has["AdoptionMapper"] = cp.(providers.AdoptionMapper)
 	_, has["ObjectStorageValidator"] = cp.(providers.ObjectStorageValidator)
 	_, has["ObjectStorageNamer"] = cp.(providers.ObjectStorageNamer)
 	_, has["LeftoverLister"] = cp.(providers.LeftoverLister)
 	_, has["KeyProber"] = cp.(providers.KeyProber)
 	_, has["IdentityManager"] = cp.(providers.IdentityManager)
 	want := map[string]bool{"LivenessProber": true, "Preflighter": false, "PostApplier": false, "ApplyErrorClassifier": false, "OrphanSweeper": false,
-		"FrontDoorReconciler": false, "AdoptionMapper": false, "ObjectStorageValidator": false, "ObjectStorageNamer": false, "LeftoverLister": false,
+		"FrontDoorReconciler": false, "ObjectStorageValidator": false, "ObjectStorageNamer": false, "LeftoverLister": false,
 		"KeyProber": true, "IdentityManager": true}
 	if !reflect.DeepEqual(has, want) {
 		t.Fatalf("capabilities %v, want %v", has, want)

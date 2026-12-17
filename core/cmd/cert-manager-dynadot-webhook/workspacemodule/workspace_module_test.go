@@ -807,8 +807,8 @@ func TestKit(t *testing.T) {
 
 // TestMatches: the API server's matcher sends to the policy a create or an
 // update of a namespaced Workspace; not a delete, not its status, not the
-// cluster-scoped Workspace of opentofu.upbound.io that every CloudAdoption
-// composes, not another kind of the group, namespaced or not.
+// cluster-scoped Workspace of opentofu.upbound.io (the kind the CloudAdoption
+// that SOV-450 deleted composed), not another kind of the group, namespaced or not.
 func TestMatches(t *testing.T) {
 	pol, _ := load(t, defaultURL(t))
 	m := generic.NewPolicyMatcher(matching.NewMatcher(nil, nil))

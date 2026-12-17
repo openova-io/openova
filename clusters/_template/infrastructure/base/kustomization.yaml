@@ -9,22 +9,12 @@ kind: Kustomization
 # `infrastructure-providers` Flux Kustomization); THIS layer carries the
 # CRD-CONSUMING objects, applied only AFTER the provider registers its CRDs
 # (the `infrastructure-config` Flux Kustomization `dependsOn`s
-# `infrastructure-providers`):
-#   - provider-config-opentofu — kind ProviderConfig (tf.upbound.io/v1beta1, a
-#                                CRD registered by provider-opentofu); drives
-#                                every CloudAdoption's Workspace; cloud auth
-#                                flows via the Workspace env[].
+# `infrastructure-providers`).
 #
-# No CloudAdoption ships here. The provisioner's post-handover applier
-# (handler/post_handover_adoption_apply.go) server-side-applies one
-# Observe-first CloudAdoption per real cloud resource straight onto the
-# primary region. The placeholder claim that used to ship in this layer
-# (resourceId PENDING-GENERATION) could never compose: its Workspace name
-# `adopt-PENDING-GENERATION` is not a valid object name, so it stayed
-# Ready=False for ever, and this Kustomization re-created it after the
-# applier deleted it (live 2026-11-15, gate check CLD-G06). The guard
-# scripts/check-adoption-claims-compose.py keeps any claim of this tree
-# composable.
+# Read-only adoption is gone (SOV-450): no ProviderConfig default and no
+# CloudAdoption ship here, and the parent no longer applies any after the
+# hand-over. Every Workspace keeps its state in the ClusterProviderConfig cloud
+# below.
 #
 # WHY THE SPLIT (#4521): batching the Provider CR and its `tf.upbound.io/v1beta1`
 # ProviderConfig in ONE Flux Kustomization deadlocked — Flux's atomic
@@ -56,12 +46,11 @@ kind: Kustomization
 #                              the Job of CLOUD_CREDENTIAL_ROTATION_NONCE and the
 #                              read of the base inputs in catalyst-infra; this
 #                              layer is the primary region's only.
-# These are applied together with the ProviderConfig default: a missing kind
-# (External Secrets or the namespaced kinds not yet served) or the namespace
-# catalyst-infra (kit slot 64) not yet there holds this layer until the next
-# retry, as the provider's own kinds did before.
+# These are applied together: a missing kind (External Secrets or the
+# namespaced kinds not yet served) or the namespace catalyst-infra (kit slot 64)
+# not yet there holds this layer until the next retry, as the provider's own
+# kinds did before.
 resources:
-  - provider-config-opentofu.yaml
   - provider-config-cloud.yaml
   - tofu-state-token.yaml
   - state-canary.yaml

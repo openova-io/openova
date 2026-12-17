@@ -3,14 +3,15 @@
 #
 # This is the chart-level lint+template+kubectl-dry-run pass that runs
 # against every render of bp-crossplane-claims' templates/xrds +
-# templates/compositions + templates/crds directory tree. The five XRDs are
-# the cloud-agnostic XCloudAdoption adoption seam, NodePool (contract C6,
-# CLD-175), VirtualMachine (contract C6, INF-230), ObjectBucket (contract
-# C6, CLD-221) and PostgresInstance (contract C6, SVC-330), and the default
-# render ships one Composition, opentofu-cloud-adoption: the NodePool,
-# VirtualMachine, ObjectBucket and PostgresInstance Compositions are the
-# provider overlay's
-# (clusters/_template/providers/<pack>/compositions/). CLD-023 deleted the six
+# templates/crds directory tree. The XRDs are NodePool (contract C6,
+# CLD-175), VirtualMachine (contract C6, INF-230), VirtualMachineSnapshot
+# (contract C6, INF-470), ObjectBucket (contract C6, CLD-221),
+# PostgresInstance (contract C6, SVC-330) and
+# WebApplicationFirewall, and the default render ships no Composition: every
+# Composition is the provider overlay's
+# (clusters/_template/providers/<pack>/compositions/). SOV-450 deleted the
+# read-only adoption kind XCloudAdoption and its Composition
+# opentofu-cloud-adoption; Case 3 proves that neither renders. CLD-023 deleted the six
 # Hetzner-only day-2 kinds (RegionClaim, ClusterClaim, NodePoolClaim,
 # LoadBalancerClaim, PeeringClaim, NodeActionClaim), their Compositions and
 # their fixtures; Case 3e proves that none of them renders.
@@ -26,10 +27,10 @@
 #
 # Verifies, in order:
 #   1. `helm template` renders without error (no Go-template breakage).
-#   2. The render contains exactly 7 XRDs (XCloudAdoption, NodePool,
-#      VirtualMachine, VirtualMachineSnapshot, ObjectBucket,
-#      PostgresInstance, WebApplicationFirewall) — UserAccess is NO LONGER
-#      an XRD.
+#   2. The render contains exactly 6 XRDs (NodePool, VirtualMachine,
+#      VirtualMachineSnapshot, ObjectBucket, PostgresInstance,
+#      WebApplicationFirewall) — UserAccess is NO LONGER an XRD and
+#      XCloudAdoption is deleted (SOV-450).
 #   2e. WebApplicationFirewall's default Composition is defaults.waf
 #      (waf-coraza unless a Sovereign sets waf-native), and an empty or
 #      non-DNS value refuses the render with a sentence (NET-257).
@@ -46,8 +47,9 @@
 #      (The Go test TestSnapshotCompositions of
 #      products/catalyst/bootstrap/api/internal/cloudprofile does the same for
 #      each pack's Composition of VirtualMachineSnapshot.)
-#   3. The render contains the 1 expected default Composition by name,
-#      AND no useraccess Composition renders (removed Refs #4773).
+#   3. The render contains no Composition at all: not the deleted
+#      opentofu-cloud-adoption (SOV-450), not a useraccess one (removed
+#      Refs #4773).
 #   3e. None of the six deleted day-2 kinds renders (CLD-023).
 #   3d. UserAccess ships as a plain namespaced CRD and NO XUserAccess
 #      composite type is rendered anywhere.
@@ -92,20 +94,24 @@ helm template smoke-cp . --skip-tests > "$TMP/render.yaml" 2> "$TMP/render.err" 
 }
 echo "  PASS"
 
-echo "[composition-validate] Case 2: render contains 7 XRDs"
-# The cloud-agnostic XCloudAdoption (the OpenTofu→Crossplane adoption seam,
-# ADR-0011 / #4002), NodePool (contract C6, CLD-175), VirtualMachine
-# (contract C6, INF-230), VirtualMachineSnapshot (contract C6, INF-470),
-# ObjectBucket (contract C6, CLD-221) and PostgresInstance (contract C6,
-# SVC-330). UserAccess is NO LONGER an XRD —
+echo "[composition-validate] Case 2: render contains 6 XRDs"
+# NodePool (contract C6, CLD-175), VirtualMachine (contract C6, INF-230),
+# VirtualMachineSnapshot (contract C6, INF-470), ObjectBucket (contract C6,
+# CLD-221), PostgresInstance (contract C6, SVC-330) and
+# WebApplicationFirewall. The read-only adoption kind
+# XCloudAdoption is deleted (SOV-450). UserAccess is NO LONGER an XRD —
 # it is a plain CRD (Refs #4773) so it never spawns an XUserAccess composite.
 XRD_COUNT="$(grep -c '^kind: CompositeResourceDefinition$' "$TMP/render.yaml" || true)"
-if [ "$XRD_COUNT" -ne 7 ]; then
-  echo "FAIL: expected 7 XRDs, found $XRD_COUNT" >&2
+if [ "$XRD_COUNT" -ne 6 ]; then
+  echo "FAIL: expected 6 XRDs, found $XRD_COUNT" >&2
   grep -E '^(kind|  name): ' "$TMP/render.yaml" | head -40 >&2
   exit 1
 fi
-for name in xcloudadoptions.compose.openova.io nodepools.compose.openova.io virtualmachines.compose.openova.io virtualmachinesnapshots.compose.openova.io objectbuckets.compose.openova.io postgresinstances.compose.openova.io webapplicationfirewalls.compose.openova.io; do
+if grep -q '^  name: xcloudadoptions.compose.openova.io$' "$TMP/render.yaml"; then
+  echo "FAIL: the deleted XRD xcloudadoptions.compose.openova.io renders (SOV-450)" >&2
+  exit 1
+fi
+for name in nodepools.compose.openova.io virtualmachines.compose.openova.io virtualmachinesnapshots.compose.openova.io objectbuckets.compose.openova.io postgresinstances.compose.openova.io webapplicationfirewalls.compose.openova.io; do
   if ! grep -q "^  name: $name$" "$TMP/render.yaml"; then
     echo "FAIL: XRD $name not found in render" >&2
     exit 1
@@ -254,36 +260,29 @@ for bad in '' 'Waf_Native'; do
 done
 echo "  PASS (default waf-coraza, waf-native selectable, empty and non-DNS refused)"
 
-echo "[composition-validate] Case 3: render contains the 1 expected default Composition"
-# Explicit-name check (qa-loop iter-16 Fix #89, post PR #1309).
+echo "[composition-validate] Case 3: render contains no Composition"
+# The chart's only Composition, opentofu-cloud-adoption (read-only adoption
+# into a kubernetes-backend state), is DELETED with its XCloudAdoption XRD
+# (SOV-450): every Composition is now the provider overlay's
+# (clusters/_template/providers/<pack>/compositions/).
 #
 # The legacy useraccess.compose.openova.io Composition was retired by
 # default in PR #1309 (Fix #71) and is now DELETED outright (Refs #4773) —
 # along with its XUserAccess XRD — because it fed an unbounded composite
 # leak. The canonical day-2 IaC for IAM grants is the in-cluster
 # catalyst-useraccess-controller.
-#
-# We assert the EXACT default-rendered Composition names rather than a
-# magic-number count so this gate is robust against future
-# additions/retirements (Principle 4: target-state, never hardcode the wrong
-# magic number; the names ARE the contract).
-EXPECTED_COMPOSITIONS=(
-  opentofu-cloud-adoption.compose.openova.io
-)
 COMPOSITION_COUNT="$(grep -c '^kind: Composition$' "$TMP/render.yaml" || true)"
-if [ "$COMPOSITION_COUNT" -ne ${#EXPECTED_COMPOSITIONS[@]} ]; then
-  echo "FAIL: expected exactly ${#EXPECTED_COMPOSITIONS[@]} Compositions (default render), found $COMPOSITION_COUNT" >&2
-  echo "      hint: did you add/remove a Composition in templates/compositions/? update EXPECTED_COMPOSITIONS in tests/composition-validate.sh" >&2
+if [ "$COMPOSITION_COUNT" -ne 0 ]; then
+  echo "FAIL: expected no Composition in the default render, found $COMPOSITION_COUNT" >&2
+  echo "      hint: a Composition belongs to the provider overlay (clusters/_template/providers/<pack>/compositions/), not to this chart" >&2
   grep -E '^(kind|  name): ' "$TMP/render.yaml" | grep -B1 'compose.openova.io' >&2 || true
   exit 1
 fi
-for name in "${EXPECTED_COMPOSITIONS[@]}"; do
-  if ! grep -q "^  name: $name$" "$TMP/render.yaml"; then
-    echo "FAIL: expected Composition $name not found in render" >&2
-    exit 1
-  fi
-done
-echo "  PASS ($COMPOSITION_COUNT Compositions, all expected names present)"
+if grep -q '^  name: opentofu-cloud-adoption.compose.openova.io$' "$TMP/render.yaml"; then
+  echo "FAIL: the deleted Composition opentofu-cloud-adoption renders (SOV-450)" >&2
+  exit 1
+fi
+echo "  PASS (no Composition renders)"
 
 echo "[composition-validate] Case 3a: legacy useraccess Composition is fully removed"
 # Refs #4773: useraccess.compose.openova.io is DELETED (not merely gated
@@ -364,14 +363,18 @@ fi
 echo "  PASS (no Kyverno policy)"
 
 echo "[composition-validate] Case 4: every expected CR kind is present"
-# CloudAdoption is the XRD claim kind; NodePool, VirtualMachine,
-# VirtualMachineSnapshot, ObjectBucket and PostgresInstance are namespaced
-# composite kinds of contract C6;
-# UserAccess is a plain CRD kind (Refs #4773). The grep asserts the kind
-# string is present in the render regardless of which resource declares it.
+# NodePool, VirtualMachine, VirtualMachineSnapshot, ObjectBucket and
+# PostgresInstance are namespaced composite kinds of contract C6; UserAccess
+# is a plain CRD kind (Refs #4773).
+# The grep asserts the kind string is present in the render regardless of
+# which resource declares it. CloudAdoption is deleted (SOV-450) and must not
+# be declared anywhere.
+if grep -q -E 'kind: (X)?CloudAdoption$' "$TMP/render.yaml"; then
+  echo "FAIL: the deleted kind CloudAdoption is still declared in the render (SOV-450)" >&2
+  exit 1
+fi
 EXPECTED_KINDS=(
   UserAccess
-  CloudAdoption
   NodePool
   VirtualMachine
   VirtualMachineSnapshot
