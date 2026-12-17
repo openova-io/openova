@@ -1,0 +1,137 @@
+# Base Workspaces of the suite base-workspace-maintenance-window. Each case
+# has a fixed end time, so the verdict does not depend on the day the suite
+# runs; the case of a window that is open now is in
+# tests/base-workspace-window-now.sh, which writes the end time at run time.
+#
+# observed: the shape every cloud pack ships (managementPolicies [Observe]).
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: observed
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: base
+spec:
+  managementPolicies: ["Observe"]
+---
+# observed-leftover: observed again, with the annotation of a window still
+# on it; an observed base is never refused.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: observed-leftover
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: base
+  annotations:
+    catalyst.openova.io/maintenance-window-until: "2020-01-01T00:00:00Z"
+spec:
+  managementPolicies: ["Observe"]
+---
+# managed-all: fully managed with no window.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: managed-all
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: base
+spec:
+  managementPolicies: ["*"]
+---
+# managed-no-window: the policies a window sets, without the annotation.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: managed-no-window
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: base
+spec:
+  managementPolicies: ["Observe", "Create", "Update", "LateInitialize"]
+---
+# window-ended: the window's end is in the past.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: window-ended
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: base
+  annotations:
+    catalyst.openova.io/maintenance-window-until: "2020-01-01T00:00:00Z"
+spec:
+  managementPolicies: ["Observe", "Create", "Update", "LateInitialize"]
+---
+# window-too-long: the end is years ahead, far past 8 hours.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: window-too-long
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: base
+  annotations:
+    catalyst.openova.io/maintenance-window-until: "2999-01-01T00:00:00Z"
+spec:
+  managementPolicies: ["Observe", "Create", "Update", "LateInitialize"]
+---
+# window-not-a-time: the annotation is not an RFC 3339 time.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: window-not-a-time
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: base
+  annotations:
+    catalyst.openova.io/maintenance-window-until: "tonight"
+spec:
+  managementPolicies: ["Observe", "Create", "Update", "LateInitialize"]
+---
+# window-no-zone: a date and a time with no zone (no Z and no offset), so
+# the moment it names is not known.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: window-no-zone
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: base
+  annotations:
+    catalyst.openova.io/maintenance-window-until: "2099-01-01T00:00:00"
+spec:
+  managementPolicies: ["Observe", "Create", "Update", "LateInitialize"]
+---
+# no-policies: no managementPolicies field, which the provider reads as
+# fully managed.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: no-policies
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: base
+spec:
+  forProvider:
+    source: Inline
+---
+# unit-workspace: a Workspace of another class is not the base.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: unit-workspace
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: unit
+spec:
+  managementPolicies: ["*"]
+---
+# unlabelled: no labels at all.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: unlabelled
+  namespace: catalyst-infra
+spec:
+  managementPolicies: ["*"]

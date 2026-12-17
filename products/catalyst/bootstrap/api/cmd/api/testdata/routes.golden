@@ -11,6 +11,7 @@ DELETE /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceDele
 DELETE /api/v1/org/users/{uuid} handler.(*Handler).HandleDeleteOrgUser-fm 2
 DELETE /api/v1/organizations/{id} handler.(*Handler).HandleDeleteOrganization-fm 2
 DELETE /api/v1/organizations/{id}/model-keys/{name} modelkeys.(*Route).Delete-fm 2
+DELETE /api/v1/sovereign/infrastructure/base/window lifecycle.(*WindowRoute).Close-fm 2
 DELETE /api/v1/sovereign/machine-images/{name} routes.(*Images).Delete-fm 2
 DELETE /api/v1/sovereign/machine-ops/{plural}/{namespace}/{name} routes.(*Intent).Delete-fm 2
 DELETE /api/v1/sovereign/parent-domains/{name} handler.(*Handler).DeleteParentDomain-fm 2
@@ -244,6 +245,7 @@ POST /api/v1/organizations/{id}/suspend handler.(*Handler).HandleSuspendOrganiza
 POST /api/v1/registrar/{registrar}/set-ns handler.(*Handler).SetNSRegistrar-fm 3
 POST /api/v1/registrar/{registrar}/validate handler.(*Handler).ValidateRegistrar-fm 1
 POST /api/v1/sovereign/cutover/start handler.(*Handler).HandleCutoverStart-fm 2
+POST /api/v1/sovereign/infrastructure/base/window lifecycle.(*WindowRoute).Open-fm 2
 POST /api/v1/sovereign/parent-domains handler.(*Handler).AddParentDomain-fm 2
 POST /api/v1/sovereign/rbac/assign handler.(*Handler).HandleSovereignRBACAssign-fm 2
 POST /api/v1/sovereign/secondary-kubeconfig handler.(*Handler).HandleSovereignSecondaryKubeconfig-fm 1
