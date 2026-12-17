@@ -90,7 +90,11 @@ spec:
 #   - the birth Job of any namespace (pod label app.kubernetes.io/name
 #     secrets-birth, platform/secrets-lib): the primary's Job writes a shared tier B value
 #     into EVERY region's OpenBao itself (SEC-200); the same rule admits
-#     the Job of this cluster.
+#     the Job of this cluster;
+#   - the cutover's ownership-pivot step (namespace catalyst, pod label
+#     cutover.openova.io/step=ownership-pivot): it writes the cloud's values
+#     into EVERY region's OpenBao (SOV-420). Any other catalyst Pod is not
+#     admitted.
 # enableDefaultDeny false (#7901): these two policies only ADD their allow.
 # Without the field, a policy with rules denies everything else in its
 # direction for the pods it selects. On a fresh installation
@@ -134,6 +138,12 @@ spec:
             - key: io.cilium.k8s.policy.cluster
               operator: Exists
             - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: catalyst
+            k8s:cutover.openova.io/step: ownership-pivot
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
               operator: Exists
       toPorts:
         - ports:

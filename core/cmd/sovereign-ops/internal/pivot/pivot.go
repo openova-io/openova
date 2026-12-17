@@ -1,6 +1,6 @@
 // Package pivot is the subcommand ownership-pivot of sovereign-ops, part 1 of
 // the move of a Sovereign's cloud ownership from its parent into the
-// Sovereign. Its three sub-steps, in this order:
+// Sovereign. Its five sub-steps, in this order:
 //
 //	credential-install  a cloud key the parent has never seen, at
 //	                    secret/catalyst/cloud/<provider>/sovereign
@@ -9,6 +9,14 @@
 //	plan-gate           tofu plan of the bootstrap module at the running revision
 //	                    with the new key; a plan that destroys, replaces or
 //	                    creates, or is not known, is refused; nothing is applied
+//	base-inputs         the secret inputs of the base Workspace, once, at
+//	                    openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1,
+//	                    then each value of the pack's workspaces/cloud-values.yaml
+//	                    at each of its reader paths in the store of every region;
+//	                    a path that holds the value is skipped, a pack without
+//	                    the map writes no cloud value
+//	base-commit         the facts, the plain inputs and the pack's base Workspace
+//	                    (Observe only), committed to the region's root in Git
 //
 // Each sub-step writes pivot.<sub-step>: done and its facts into the cutover's
 // status ConfigMap in one patch, and a later run skips it while its check
@@ -42,15 +50,19 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
 // The sub-steps, in their order.
@@ -82,8 +94,12 @@ type config struct {
 	jwtFile              string
 	bucketCreds          string
 	bootstrapCreds       string
+	bucketSecret         string // namespace/name of the bucket's key pair; replaces bucketCreds
+	bootstrapSecret      string // namespace/name of the bootstrap cloud key; replaces bootstrapCreds
 	cliConfig            string
-	gitCreds             string
+	gitURL               string // the in-cluster Gitea
+	repo                 string // owner/name of the regions' repository
+	gitTokenSecret       string // namespace/name/key of the Gitea token
 	backend              string // replaces the s3 back end of the bucket; tests only
 	anyDisk              bool   // lets the work folder be on a disk; tests only
 }
@@ -94,11 +110,18 @@ type deps struct {
 	login    func(ctx context.Context) (store, string, error)
 	tofu     runner
 	identity runner
-	now      func() time.Time
+	// identityBin is the binary of identity, which lookPath finds on PATH.
+	identityBin string
+	lookPath    func(file string) (string, error)
+	now         func() time.Time
+	// git makes the Git writer of the Sovereign and returns its token.
+	git func(ctx context.Context, fqdn string) (gitwrite.Writer, string, error)
+	// peer logs in to the OpenBao of the peer region id with the own one.
+	peer func(ctx context.Context, own store, self, id string) (store, string, error)
 }
 
 // usage is the error of a run with wrong flags.
-const usage = "usage: ownership-pivot [--status-configmap <name>] [--workdir <dir>] [--openbao-addr <url>] [--openbao-role <role>] [--openbao-jwt <file>] [--bucket-credentials <dir>] [--bootstrap-credentials <dir>] [--tofu-cli-config <file>] [--git-credentials <dir>] [--tofu <bin>] [--provider-identity <bin>]"
+const usage = "usage: ownership-pivot [--status-configmap <name>] [--workdir <dir>] [--openbao-addr <url>] [--openbao-role <role>] [--openbao-jwt <file>] [--bucket-credentials <dir>] [--bootstrap-credentials <dir>] [--bucket-credentials-secret <namespace/name>] [--bootstrap-credentials-secret <namespace/name>] [--tofu-cli-config <file>] [--git-url <url>] [--repo <owner/name>] [--git-token-secret <namespace/name/key>] [--tofu <bin>] [--provider-identity <bin>]"
 
 // Main parses the flags of ownership-pivot and runs it in the Pod's cluster.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -112,17 +135,47 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return nil, err
 	}
 	cfg.statusNS = ns
-	hc := &http.Client{Timeout: 30 * time.Second}
-	d := deps{
+	return run(ctx, cfg, wire(cfg, c, &http.Client{Timeout: 30 * time.Second}, *tofu, *identity))
+}
+
+// wire is what a run in the Pod's cluster talks to: the API server c, the
+// OpenBao of each region and the Gitea, over hc, and the two binaries.
+func wire(cfg config, c cluster, hc *http.Client, tofu, identity string) deps {
+	return deps{
 		cluster: c,
 		login: func(ctx context.Context) (store, string, error) {
 			return baoLogin(ctx, hc, cfg.baoAddr, cfg.baoRole, cfg.jwtFile)
 		},
-		tofu:     execRunner{bin: *tofu, cliConfig: cfg.cliConfig},
-		identity: execRunner{bin: *identity},
-		now:      time.Now,
+		tofu:        execRunner{bin: tofu, cliConfig: cfg.cliConfig},
+		identity:    execRunner{bin: identity},
+		identityBin: identity,
+		lookPath:    exec.LookPath,
+		now:         time.Now,
+		git: func(ctx context.Context, fqdn string) (gitwrite.Writer, string, error) {
+			sns, name, key, err := secretRef(cfg.gitTokenSecret)
+			if err != nil {
+				return nil, "", err
+			}
+			token, err := c.secret(ctx, sns, name, key)
+			if err != nil {
+				return nil, "", fmt.Errorf("read the Gitea token: %w", err)
+			}
+			w, err := gitwrite.New(gitwrite.Config{BaseURL: cfg.gitURL, Tokens: gitwrite.SharedTokenSource(token), RobotDomain: "robots." + fqdn})
+			return w, token, err
+		},
+		peer: func(ctx context.Context, own store, self, id string) (store, string, error) {
+			return baoPeer(ctx, hc, own, self, "http://openbao-"+id+".openbao.svc.cluster.local:8200")
+		},
 	}
-	return run(ctx, cfg, d)
+}
+
+// secretRef splits namespace/name/key.
+func secretRef(s string) (ns, name, key string, err error) {
+	parts := strings.Split(s, "/")
+	if len(parts) != 3 || !packName.MatchString(parts[0]) || !packName.MatchString(parts[1]) || !safe.MatchString(parts[2]) {
+		return "", "", "", fmt.Errorf("--git-token-secret %q is not namespace/name/key", s)
+	}
+	return parts[0], parts[1], parts[2], nil
 }
 
 // flags are the flags of ownership-pivot, into cfg; it returns the flag set
@@ -137,8 +190,12 @@ func flags(cfg *config, stderr io.Writer) (*flag.FlagSet, *string, *string) {
 	fs.StringVar(&cfg.jwtFile, "openbao-jwt", "/var/run/secrets/openbao/token", "the projected service account token of audience openbao")
 	fs.StringVar(&cfg.bucketCreds, "bucket-credentials", "/var/run/secrets/openova/object-storage", "the folder of the bucket's key pair (files access-key and secret-key)")
 	fs.StringVar(&cfg.bootstrapCreds, "bootstrap-credentials", "/var/run/secrets/openova/bootstrap-credential", "the folder of the bootstrap cloud key, one file per credential key of the pack")
+	fs.StringVar(&cfg.bucketSecret, "bucket-credentials-secret", "", "the Secret of the bucket's key pair (keys s3-access-key and s3-secret-key), namespace/name, read through the API server instead of the folder")
+	fs.StringVar(&cfg.bootstrapSecret, "bootstrap-credentials-secret", "", "the Secret of the bootstrap cloud key (the pack's keys of cloud-credentials), namespace/name, read through the API server instead of the folder")
 	fs.StringVar(&cfg.cliConfig, "tofu-cli-config", "", "the OpenTofu CLI configuration (the provider mirror)")
-	fs.StringVar(&cfg.gitCreds, "git-credentials", "", "a folder with the files username and password for GITOPS_REPO_URL")
+	fs.StringVar(&cfg.gitURL, "git-url", "http://gitea-http.gitea.svc.cluster.local:3000", "the in-cluster Gitea the base Workspace is committed to and the pack's tree is fetched from, with the login of --git-token-secret")
+	fs.StringVar(&cfg.repo, "repo", "openova/sovereign-regions", "the repository of the regions, owner/name")
+	fs.StringVar(&cfg.gitTokenSecret, "git-token-secret", "catalyst-system/catalyst-gitea-token/token", "the Gitea token, namespace/name/key of a Secret")
 	tofu := fs.String("tofu", "tofu", "the OpenTofu binary")
 	identity := fs.String("provider-identity", "provider-identity", "the provider-identity binary")
 	return fs, tofu, identity
@@ -149,6 +206,8 @@ type kit struct {
 	provider, deploymentID, fqdn, mode string
 	bucket, endpoint, region           string
 	repoURL, revision                  string
+	self                               string   // the own region; empty when the kit has none
+	regions                            []string // the regions of the Sovereign
 }
 
 // kitKeys are the keys a run reads of each ConfigMap of flux-system
@@ -168,6 +227,7 @@ var (
 
 func readKit(ctx context.Context, c cluster) (kit, error) {
 	vals := map[string]string{}
+	var self, regionsJSON string
 	for _, name := range []string{"sovereign-variables", "sovereign-release"} {
 		m, err := c.configMap(ctx, "flux-system", name)
 		if err != nil {
@@ -175,6 +235,9 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 		}
 		if m == nil {
 			return kit{}, fmt.Errorf("ConfigMap flux-system/%s does not exist", name)
+		}
+		if name == "sovereign-variables" {
+			self, regionsJSON = m["SOVEREIGN_REGION_CANONICAL_LABEL"], m["SOVEREIGN_REGIONS_JSON"]
 		}
 		if m["GITOPS_REPO_URL"] == "" {
 			m["GITOPS_REPO_URL"] = defaultRepoURL
@@ -197,6 +260,16 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 	if k.mode != "minted" && k.mode != "supplied" {
 		return kit{}, fmt.Errorf("CLOUD_CREDENTIAL_MODE is %q; it is minted or supplied", k.mode)
 	}
+	reg, err := regions.Parse(regionsJSON)
+	if err != nil {
+		return kit{}, fmt.Errorf("SOVEREIGN_REGIONS_JSON: %w", err)
+	}
+	k.self, k.regions = self, reg.IDs()
+	for _, id := range append([]string{self}, k.regions...) {
+		if id != "" && !packName.MatchString(id) {
+			return kit{}, fmt.Errorf("the region %q is not the name of a region", id)
+		}
+	}
 	return k, nil
 }
 
@@ -214,13 +287,17 @@ type pivot struct {
 	own        map[string]string // the own cloud key, once credential-install holds
 	custody    map[string][]byte // the files of the custody bundle, read once per run
 	stateReady bool              // the state folder is configured
-	gitFile    string            // the git credential file, empty without --git-credentials
+	gitFile    string            // the Gitea login's file, once written
+	treeReady  bool              // the tree of the revision is fetched
+	base       *baseVars         // the base Workspace's inputs, once computed
+	git        gitwrite.Writer   // the Git writer, once made
+	token      string            // the Git writer's token, once made
 }
 
 // env is the environment of every program a run starts, besides PATH: the
 // run's folder as HOME, a folder of it as TMPDIR, so that no program writes
-// a temporary file to a disk, and, with --git-credentials, git's credential
-// helper, which reads the login from a file. It holds paths only.
+// a temporary file to a disk, and, once gitLogin wrote it, git's credential
+// helper, which reads the Gitea's login from a file. It holds paths only.
 func (p *pivot) env() []string {
 	env := []string{"HOME=" + p.work, "TMPDIR=" + filepath.Join(p.work, "tmp")}
 	if p.gitFile != "" {
@@ -256,12 +333,15 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	if err != nil {
 		return nil, err
 	}
-	p := &pivot{cfg: cfg, d: d, kit: k, status: status, red: red}
-	if p.boot, err = readFolder(cfg.bootstrapCreds, nil); err != nil {
-		return nil, fmt.Errorf("read the bootstrap cloud key: %w", err)
+	// In mode minted credential-install runs provider-identity: a run whose
+	// image lacks it stops here, before it changes anything.
+	if k.mode == "minted" {
+		if _, err := d.lookPath(d.identityBin); err != nil {
+			return nil, fmt.Errorf("CLOUD_CREDENTIAL_MODE is minted and the binary %s (--provider-identity) is not on PATH: %w", d.identityBin, err)
+		}
 	}
-	red.add(values(p.boot)...)
-	if p.bucket, err = readFolder(cfg.bucketCreds, []string{"access-key", "secret-key"}); err != nil {
+	p := &pivot{cfg: cfg, d: d, kit: k, status: status, red: red}
+	if p.bucket, err = readCreds(ctx, d.cluster, "bucket-credentials-secret", cfg.bucketSecret, cfg.bucketCreds, bucketSecretKeys, []string{"access-key", "secret-key"}); err != nil {
 		return nil, fmt.Errorf("read the bucket's key pair: %w", err)
 	}
 	red.add(values(p.bucket)...)
@@ -269,14 +349,6 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		if strings.ContainsAny(v, " \t\r\n") {
 			return nil, errors.New("the bucket's key pair holds a space or a line break")
 		}
-	}
-	var git map[string]string
-	if cfg.gitCreds != "" {
-		if git, err = readFolder(cfg.gitCreds, []string{"username", "password"}); err != nil {
-			return nil, fmt.Errorf("read the Git login: %w", err)
-		}
-		red.add(values(git)...)
-		red.add(url.QueryEscape(git["password"]), url.UserPassword(git["username"], git["password"]).String())
 	}
 	if !safe.MatchString(cfg.baoAddr) {
 		return nil, fmt.Errorf("the OpenBao address %q holds a character a run does not write into an OpenTofu file", cfg.baoAddr)
@@ -286,20 +358,26 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		return nil, err
 	}
 	defer cleanup()
-	if git != nil {
-		u, err := url.Parse(k.repoURL)
-		if err != nil || u.Host == "" {
-			return nil, fmt.Errorf("GITOPS_REPO_URL %q is not an address", k.repoURL)
-		}
-		u.User, u.Path, u.RawQuery = url.UserPassword(git["username"], git["password"]), "", ""
-		p.gitFile = filepath.Join(p.work, "git-credentials")
-		if err := writeSecretFile(p.gitFile, []byte(u.String()+"\n")); err != nil {
-			return nil, err
-		}
-	}
 	if err := writeSecretFile(filepath.Join(p.work, "s3-credentials"), []byte("[default]\naws_access_key_id = "+p.bucket["access-key"]+"\naws_secret_access_key = "+p.bucket["secret-key"]+"\n")); err != nil {
 		return nil, err
 	}
+	// From a Secret, the keys of the bootstrap cloud key are the ones the
+	// pack's own module writes there: the run reads them from the pack of the
+	// tree it fetches, the tree the plan gate runs.
+	var bootKeys map[string]string
+	if cfg.bootstrapSecret != "" {
+		dir, err := p.fetchTree(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read the bootstrap cloud key: %w", err)
+		}
+		if bootKeys, err = packSecretKeys(dir, k.provider); err != nil {
+			return nil, fmt.Errorf("read the bootstrap cloud key: %w", err)
+		}
+	}
+	if p.boot, err = readCreds(ctx, d.cluster, "bootstrap-credentials-secret", cfg.bootstrapSecret, cfg.bootstrapCreds, bootKeys, nil); err != nil {
+		return nil, fmt.Errorf("read the bootstrap cloud key: %w", err)
+	}
+	red.add(values(p.boot)...)
 	for _, s := range p.steps() {
 		// A token per sub-step: the role's tokens live 15 minutes, and a plan
 		// may take longer than the sub-steps before it.
@@ -358,6 +436,8 @@ func (p *pivot) steps() []step {
 		{stepCredential, p.ownKeyHolds, p.installCredential},
 		{stepPush, p.pushHolds, p.pushState},
 		{stepPlan, p.planHolds, p.planGate},
+		{stepBaseInputs, p.baseInputsHolds, p.baseInputs},
+		{stepBaseCommit, p.baseCommitHolds, p.baseCommit},
 	}
 }
 
@@ -422,6 +502,137 @@ func readFolder(dir string, want []string) (map[string]string, error) {
 		out[n] = v
 	}
 	return out, nil
+}
+
+// bucketSecretKeys are the keys of the bucket's key pair in the Secret
+// flux-system/object-storage (clusters/_template/bootstrap-secrets/
+// object-storage.yaml), by the name a run gives each.
+var bucketSecretKeys = map[string]string{"access-key": "s3-access-key", "secret-key": "s3-secret-key"}
+
+// secretLine is a line of a cloud-credentials document of a pack's main.tf
+// that writes a variable to a key: `<key>: "${var.<variable>}"`.
+var secretLine = regexp.MustCompile(`^\s*([a-z0-9-]+):\s*"?\$\{var\.([a-z0-9_]+)\}"?\s*$`)
+
+var (
+	// heredocStart opens a heredoc; its name alone on a line closes it.
+	heredocStart = regexp.MustCompile(`<<-?([A-Za-z_][A-Za-z0-9_]*)\s*$`)
+	credsKind    = regexp.MustCompile(`(?m)^\s*kind:\s*Secret\s*$`)
+	credsName    = regexp.MustCompile(`(?m)^\s*name:\s*cloud-credentials\s*$`)
+)
+
+// secretDocs are the documents of a main.tf that are the Secret
+// cloud-credentials: each heredoc (from its opening line to the line of its
+// name alone) and each one-line string (its \n read as line breaks) that holds
+// both `kind: Secret` and `name: cloud-credentials`.
+func secretDocs(tf string) []string {
+	var docs []string
+	lines := strings.Split(tf, "\n")
+	for i := 0; i < len(lines); i++ {
+		doc := strings.ReplaceAll(lines[i], `\n`, "\n")
+		if m := heredocStart.FindStringSubmatch(lines[i]); m != nil {
+			end := i + 1
+			for end < len(lines) && strings.TrimSpace(lines[end]) != m[1] {
+				end++
+			}
+			doc, i = strings.Join(lines[i+1:end], "\n"), end
+		}
+		if credsKind.MatchString(doc) && credsName.MatchString(doc) {
+			docs = append(docs, doc)
+		}
+	}
+	return docs
+}
+
+// packSecretKeys reads, from the pack's bootstrap module dir of the fetched
+// tree, the key of the Secret flux-system/cloud-credentials that holds each
+// credential field of the pack's profile.yaml, as the pack's own module writes
+// it: a line of a cloud-credentials document of main.tf maps the field its
+// variable names, the field itself or the field after the pack's name and "_",
+// to the line's key. A pack whose module writes no cloud-credentials has no
+// Secret mode; one that writes a field to two keys is refused; one that writes
+// no field (a pack without a cloud key) maps none, and the run reads no key.
+func packSecretKeys(dir, provider string) (map[string]string, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "profile.yaml")) // #nosec G304 -- a file of the fetched tree
+	if err != nil {
+		return nil, fmt.Errorf("read the pack's profile.yaml: %w", err)
+	}
+	var prof struct {
+		Spec struct {
+			Credentials struct {
+				Fields []struct {
+					Key string `json:"key"`
+				} `json:"fields"`
+			} `json:"credentials"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &prof); err != nil {
+		return nil, fmt.Errorf("read the pack's profile.yaml: %w", err)
+	}
+	fields := map[string]bool{}
+	for _, f := range prof.Spec.Credentials.Fields {
+		fields[f.Key] = true
+	}
+	tf, err := os.ReadFile(filepath.Join(dir, "main.tf")) // #nosec G304 -- a file of the fetched tree
+	if err != nil {
+		return nil, fmt.Errorf("read the pack's main.tf: %w", err)
+	}
+	docs := secretDocs(string(tf))
+	if len(docs) == 0 {
+		return nil, errors.New("the pack's main.tf writes no Secret cloud-credentials: the pack has no Secret mode")
+	}
+	keys := map[string]string{}
+	for _, doc := range docs {
+		for _, l := range strings.Split(doc, "\n") {
+			m := secretLine.FindStringSubmatch(l)
+			if m == nil {
+				continue
+			}
+			for _, field := range []string{m[2], strings.TrimPrefix(m[2], provider+"_")} {
+				if !fields[field] {
+					continue
+				}
+				if key, ok := keys[field]; ok && key != m[1] {
+					return nil, fmt.Errorf("the pack's main.tf writes the credential %s to the keys %s and %s of cloud-credentials", field, key, m[1])
+				}
+				keys[field] = m[1]
+			}
+		}
+	}
+	return keys, nil
+}
+
+// readCreds reads a credential into memory: with ref (namespace/name) the
+// mapped keys of that Secret through the API server, so that the Pod mounts
+// no Secret of another namespace; without, the files of the folder dir.
+func readCreds(ctx context.Context, c cluster, flagName, ref, dir string, keys map[string]string, want []string) (map[string]string, error) {
+	if ref == "" {
+		return readFolder(dir, want)
+	}
+	ns, name, err := objectRef(flagName, ref)
+	if err != nil {
+		return nil, err
+	}
+	if keys == nil {
+		return nil, fmt.Errorf("--%s is set, but the run knows no key of the Secret %s for this provider", flagName, ref)
+	}
+	out := map[string]string{}
+	for n, key := range keys {
+		v, err := c.secret(ctx, ns, name, key)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", n, err)
+		}
+		out[n] = v
+	}
+	return out, nil
+}
+
+// objectRef splits namespace/name.
+func objectRef(flagName, s string) (ns, name string, err error) {
+	parts := strings.Split(s, "/")
+	if len(parts) != 2 || !packName.MatchString(parts[0]) || !packName.MatchString(parts[1]) {
+		return "", "", fmt.Errorf("--%s %q is not namespace/name", flagName, s)
+	}
+	return parts[0], parts[1], nil
 }
 
 func values(m map[string]string) []string {

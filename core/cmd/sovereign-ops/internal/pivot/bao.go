@@ -128,3 +128,52 @@ func (b *bao) call(ctx context.Context, method, path string, body []byte) ([]byt
 	}
 	return nil, err
 }
+
+// peerRole is the role of sovereign-ops in a peer region's OpenBao, and the
+// identity token role of its own OpenBao that signs the login there.
+const peerRole = "sovereign-ops"
+
+// baoPeer logs in to the OpenBao of a peer region at addr: the own OpenBao
+// signs an identity token of role openbao-peer-sovereign-ops, which the peer's
+// auth method jwt-peer-<self> trusts. It returns the peer's store and token.
+// No error holds a token.
+func baoPeer(ctx context.Context, hc *http.Client, own store, self, addr string) (store, string, error) {
+	b, ok := own.(*bao)
+	if !ok || b.token == "" {
+		return nil, "", errors.New("the own OpenBao is not logged in")
+	}
+	if !packName.MatchString(self) {
+		return nil, "", fmt.Errorf("the own region %q is not the name of a region", self)
+	}
+	out, err := b.call(ctx, http.MethodGet, "identity/oidc/token/openbao-peer-"+peerRole, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	var id struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(out, &id); err != nil || id.Data.Token == "" {
+		return nil, "", errors.New("the own OpenBao answered the identity token of the peer login without a token")
+	}
+	body, err := json.Marshal(map[string]string{"role": peerRole, "jwt": id.Data.Token})
+	if err != nil {
+		return nil, "", err
+	}
+	peer := &bao{addr: strings.TrimRight(addr, "/"), client: hc}
+	out, err = peer.call(ctx, http.MethodPost, "auth/jwt-peer-"+self+"/login", body)
+	if err != nil {
+		return nil, "", err
+	}
+	var login struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+		} `json:"auth"`
+	}
+	if err := json.Unmarshal(out, &login); err != nil || login.Auth.ClientToken == "" {
+		return nil, "", fmt.Errorf("the OpenBao at %s answered the peer login without a token", peer.addr)
+	}
+	peer.token = login.Auth.ClientToken
+	return peer, peer.token, nil
+}

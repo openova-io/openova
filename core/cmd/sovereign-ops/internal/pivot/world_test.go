@@ -7,13 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 )
 
 // The fixture's secret values. Every test greps what a run gives out for
@@ -27,6 +31,12 @@ var (
 const (
 	baoTokenFix = "s.fixture-openbao-token-of-role-sovereign-ops" //nolint:gosec // G101: a made-up token of the tests
 	dynadotFix  = "dynadot-fixture-secret-0004"
+	seedFix     = "admin-seed-fixture-0005" // a variable the pack marks sensitive
+	giteaFix    = "gitea/fixture+0006"      // the Gitea token, with signs an address escapes
+	peerFix     = "peer-openbao-fixture-0007"
+	selfFix     = "me-east-215-a"
+	peerID      = "me-east-215-b"
+	rootFix     = "clusters/t42.omani.works/regions/" + selfFix + "/platform/root/"
 	deployment  = "dep-0123456789abcdef"
 	lineageFix  = "7a1b2c3d-0000-4000-8000-00000000f1x0"
 )
@@ -52,9 +62,32 @@ func stateDoc(l string, s, n int) []byte {
 // pack's names, and a secret that is no cloud key.
 func custodyTfvars() []byte {
 	b, _ := json.Marshal(map[string]interface{}{"huawei_access_key": bootKey["access_key"], "huawei_secret_key": bootKey["secret_key"],
-		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "regions": []string{"me-east-215-a"}})
+		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, "regions": []string{selfFix}})
 	return b
 }
+
+// memStore is the store of a peer region.
+type memStore map[string]map[string]interface{}
+
+func (m memStore) get(_ context.Context, path string) (map[string]interface{}, error) {
+	return m[path], nil
+}
+
+func (m memStore) put(_ context.Context, path string, data map[string]interface{}) error {
+	m[path] = data
+	return nil
+}
+
+// The pack the fixture's tree holds: a sensitive variable, the base
+// Workspace and, for huawei, the map of cloud values.
+const (
+	variablesFix = "variable \"admin_seed\" {\n  type      = string\n  sensitive = true\n}\n\nvariable \"regions\" {\n  type = list(string)\n}\n"
+	baseFix      = "apiVersion: opentofu.m.upbound.io/v1beta1\nkind: Workspace\nmetadata:\n  name: sovereign-base\n  namespace: catalyst-infra\nspec:\n  managementPolicies: [\"Observe\"]\n  forProvider:\n    module: git::${GITOPS_REPO_URL}//infra/providers/huawei?ref=${GITOPS_REVISION}\n"
+	valuesFix    = "values:\n  - input: huawei_access_key\n    readers: [velero/velero-objectstorage-credentials]\n  - input: huawei_secret_key\n    readers: [velero/s3-secret-key]\n"
+	kustomFix    = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - namespace.yaml\n"
+)
+
+var repoFix = gitwrite.Repo{Owner: "openova", Name: "sovereign-regions"}
 
 // world is one Sovereign as a run sees it: its ConfigMaps, its OpenBao, its
 // bucket and the two programs, each a fake. failAt names the one point that
@@ -77,12 +110,26 @@ type world struct {
 	planVars []byte // the variables of the last tofu plan
 	planDir  string // the folder of the last tofu plan
 	logins   int
+	repo     *fake.Writer
+	peer     memStore
+	secrets  map[string]map[string]string // namespace/name: the data of a Secret
+	base     string                       // the pack's workspaces/base.yaml; "" leaves it out
+	gitFiles []string                     // the credential files the fetches of the pack's tree used
+	noBin    bool                         // provider-identity is not on PATH
+	looked   []string                     // the binaries a run looked for on PATH
+}
+
+// readFails is a Git writer whose reads fail, as a Gitea that answers 500.
+type readFails struct{ gitwrite.Writer }
+
+func (readFails) Read(context.Context, gitwrite.Scope, gitwrite.Repo, string) ([]byte, string, error) {
+	return nil, "", errors.New("GET contents: HTTP 500 internal error")
 }
 
 func newWorld(t *testing.T, provider, mode string) *world {
 	t.Helper()
 	dir := t.TempDir()
-	w := &world{t: t, kv: map[string]map[string]interface{}{}, planShow: `{"errored":false,"resource_changes":[]}`}
+	w := &world{t: t, kv: map[string]map[string]interface{}{}, planShow: `{"errored":false,"resource_changes":[]}`, base: baseFix}
 	folder := func(name string, files map[string]string) string {
 		p := filepath.Join(dir, name)
 		must(t, os.MkdirAll(p, 0o700))
@@ -93,14 +140,20 @@ func newWorld(t *testing.T, provider, mode string) *world {
 	}
 	w.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: folder("work", nil),
 		baoAddr: "http://openbao.openbao.svc.cluster.local:8200", bootstrapCreds: folder("boot", bootKey),
-		bucketCreds: folder("bucket", bucketKey), anyDisk: true}
+		bucketCreds: folder("bucket", bucketKey), anyDisk: true, repo: "openova/sovereign-regions",
+		gitURL: "http://gitea-http.gitea.svc.cluster.local:3000"}
 	w.cms = map[string]map[string]string{
 		"catalyst/self-sovereign-cutover-status": {"step.03-harbor-prewarm": "done"},
 		"flux-system/sovereign-variables": {"PROVIDER": provider, "SOVEREIGN_DEPLOYMENT_ID": deployment, "SOVEREIGN_FQDN": "t42.omani.works",
 			"CLOUD_CREDENTIAL_MODE": mode, "OBJECT_STORAGE_BUCKET": "t42-state", "OBJECT_STORAGE_ENDPOINT": "https://obs.example.test",
-			"OBJECT_STORAGE_REGION": "me-east-215"},
-		"flux-system/sovereign-release": {"GITOPS_REVISION": "v1.4.0"},
+			"OBJECT_STORAGE_REGION": "me-east-215", "SOVEREIGN_REGION_CANONICAL_LABEL": selfFix,
+			"SOVEREIGN_REGIONS_JSON": `["` + selfFix + `","` + peerID + `"]`},
+		"flux-system/sovereign-release":       {"GITOPS_REVISION": "v1.4.0"},
+		"catalyst-infra/infrastructure-facts": {"facts.auto.tfvars.json": `{"vpc_id":"vpc-fixture"}`},
 	}
+	w.repo, w.peer = fake.New(), memStore{}
+	t.Cleanup(w.repo.Close)
+	w.repo.Put(repoFix, rootFix+"kustomization.yaml", []byte(kustomFix))
 	files, _ := json.Marshal(map[string]string{"terraform.tfstate": base64.StdEncoding.EncodeToString(stateDoc(lineageFix, 9, 3)),
 		"tofu.auto.tfvars.json": base64.StdEncoding.EncodeToString(custodyTfvars())})
 	w.kv[custodyPath] = map[string]interface{}{"deploymentId": deployment, "sovereignFqdn": "t42.omani.works", "files": string(files)}
@@ -139,7 +192,36 @@ func (w *world) run() ([]string, error) {
 				return nil, "", errors.New("OpenBao POST auth/kubernetes/login: HTTP 403 permission denied")
 			}
 			return w, baoTokenFix, nil
-		}})
+		}, git: w.git, peer: w.peerLogin})
+}
+
+// lookPath is PATH of the world's image: provider-identity is on it unless
+// noBin.
+func (w *world) lookPath(file string) (string, error) {
+	w.looked = append(w.looked, file)
+	if w.noBin {
+		return "", &exec.Error{Name: file, Err: exec.ErrNotFound}
+	}
+	return "/usr/local/bin/" + file, nil
+}
+
+// git is the Gitea of the world: its repository, or a refused token.
+func (w *world) git(context.Context, string) (gitwrite.Writer, string, error) {
+	if w.hit("git") {
+		return nil, giteaFix, errors.New("read the Gitea token: HTTP 403 forbidden")
+	}
+	return w.repo, giteaFix, nil
+}
+
+// peerLogin is the login to the OpenBao of the peer region.
+func (w *world) peerLogin(_ context.Context, _ store, self, id string) (store, string, error) {
+	if self != selfFix || id != peerID {
+		w.t.Errorf("peer login of %s from %s", id, self)
+	}
+	if w.hit("peer") {
+		return nil, peerFix, errors.New("OpenBao POST auth/jwt-peer-" + self + "/login: HTTP 403 permission denied")
+	}
+	return w.peer, peerFix, nil
 }
 
 // runWith runs ownership-pivot once with d and fails the test when a secret
@@ -150,6 +232,7 @@ func (w *world) runWith(d deps) ([]string, error) {
 	w.t.Helper()
 	w.pushed = false
 	d.now = func() time.Time { return time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC) }
+	d.identityBin, d.lookPath = "provider-identity", w.lookPath
 	ev, err := run(context.Background(), w.cfg, d)
 	var line bytes.Buffer
 	termLog := filepath.Join(w.t.TempDir(), "termination-log")
@@ -169,7 +252,7 @@ func (w *world) noSecret(text, what string) {
 	w.t.Helper()
 	for _, s := range fixtureSecrets() {
 		esc, _ := json.Marshal(s)
-		for _, form := range []string{s, base64.StdEncoding.EncodeToString([]byte(s)), string(esc[1 : len(esc)-1])} {
+		for _, form := range []string{s, base64.StdEncoding.EncodeToString([]byte(s)), string(esc[1 : len(esc)-1]), url.QueryEscape(s), url.PathEscape(s)} {
 			if strings.Contains(text, form) {
 				w.t.Fatalf("%s holds the secret %q:\n%s", what, s, text)
 			}
@@ -178,7 +261,7 @@ func (w *world) noSecret(text, what string) {
 }
 
 func fixtureSecrets() []string {
-	out := []string{baoTokenFix, dynadotFix}
+	out := []string{baoTokenFix, dynadotFix, seedFix, giteaFix, peerFix}
 	for _, m := range []map[string]string{bootKey, ownKeyFix, bucketKey} {
 		for k, v := range m {
 			if k != "project_id" {
@@ -220,6 +303,20 @@ func (w *world) patchConfigMap(_ context.Context, ns, name string, data map[stri
 	return nil
 }
 
+// secret is one value of a Secret, as apiServer.secret gives it: trimmed, and
+// an error when the Secret or the value is absent or empty.
+func (w *world) secret(_ context.Context, ns, name, key string) (string, error) {
+	s, ok := w.secrets[ns+"/"+name]
+	if !ok {
+		return "", fmt.Errorf("GET /api/v1/namespaces/%s/secrets/%s: HTTP 404 not found", ns, name)
+	}
+	v := strings.TrimSpace(s[key])
+	if v == "" {
+		return "", fmt.Errorf("the Secret %s/%s has no value %s", ns, name, key)
+	}
+	return v, nil
+}
+
 // OpenBao's KV.
 
 func (w *world) get(_ context.Context, path string) (map[string]interface{}, error) {
@@ -253,12 +350,43 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 	planLeak := []byte(string(leak) + ", " + ownKeyFix["secret_key"] + " and " + dynadotFix)
 	switch {
 	case args[0] == "init" && strings.HasPrefix(args[len(args)-1], "-from-module="):
-		if w.hit("init-module") {
-			return nil, leak, 1, nil
+		// The pack's repository is private: git fetches it only with the
+		// login its credential helper reads from the file env names.
+		src := strings.TrimPrefix(args[len(args)-1], "-from-module=git::")
+		if i := strings.Index(src, "?ref="); i >= 0 {
+			src = src[:i]
 		}
-		pack := filepath.Join(dir, "infra", "providers", w.cms["flux-system/sovereign-variables"]["PROVIDER"])
-		must(w.t, os.MkdirAll(pack, 0o700))
-		return nil, nil, 0, os.WriteFile(filepath.Join(pack, "main.tf"), []byte("# the pack\n"), 0o600)
+		file, ok := w.loginFile(env, src)
+		if !ok {
+			return nil, []byte("fatal: Authentication failed for '" + src + "'"), 1, nil
+		}
+		w.gitFiles = append(w.gitFiles, file)
+		if w.hit("init-module") {
+			// git may print the address it fetched with the login it used.
+			login, _ := os.ReadFile(file) // #nosec G304 -- the credential file the run wrote
+			return nil, append(append(leak, " fetching "...), bytes.TrimSpace(login)...), 1, nil
+		}
+		provider := w.cms["flux-system/sovereign-variables"]["PROVIDER"]
+		pack := filepath.Join(dir, "infra", "providers", provider)
+		must(w.t, os.MkdirAll(filepath.Join(pack, "workspaces"), 0o700))
+		// The pack's own main.tf and profile.yaml: a run in Secret mode reads
+		// the keys of the bootstrap cloud key from them.
+		files := map[string]string{"variables.tf": variablesFix}
+		for _, name := range []string{"main.tf", "profile.yaml"} {
+			b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", provider, name)) // #nosec G304 -- a file of the repository
+			must(w.t, err)
+			files[name] = string(b)
+		}
+		if w.base != "" {
+			files["workspaces/base.yaml"] = w.base
+		}
+		if provider == "huawei" {
+			files["workspaces/cloud-values.yaml"] = valuesFix
+		}
+		for name, body := range files {
+			must(w.t, os.WriteFile(filepath.Join(pack, name), []byte(body), 0o600))
+		}
+		return nil, nil, 0, nil
 	case args[0] == "init":
 		for _, n := range []string{backendFile, encryptionFile} {
 			if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
@@ -288,6 +416,44 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 	}
 	w.t.Errorf("tofu %v must never run", args)
 	return nil, nil, 1, nil
+}
+
+// loginFile is the file of git's credential helper env names, when it holds
+// the Gitea's login for the host of src, as git's store helper matches it:
+// the same scheme and host, the Gitea token as the password.
+func (w *world) loginFile(env []string, src string) (string, bool) {
+	want, err := url.Parse(src)
+	if err != nil || want.Host == "" {
+		return "", false
+	}
+	var count, key, file string
+	for _, e := range env {
+		switch {
+		case strings.HasPrefix(e, "GIT_CONFIG_COUNT="):
+			count = strings.TrimPrefix(e, "GIT_CONFIG_COUNT=")
+		case strings.HasPrefix(e, "GIT_CONFIG_KEY_0="):
+			key = strings.TrimPrefix(e, "GIT_CONFIG_KEY_0=")
+		case strings.HasPrefix(e, "GIT_CONFIG_VALUE_0=store --file="):
+			file = strings.TrimPrefix(e, "GIT_CONFIG_VALUE_0=store --file=")
+		}
+	}
+	if count != "1" || key != "credential.helper" || file == "" {
+		return "", false
+	}
+	b, err := os.ReadFile(file) // #nosec G304 -- the credential file the run wrote
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		u, err := url.Parse(line)
+		if err != nil || u.User == nil {
+			continue
+		}
+		if pw, _ := u.User.Password(); u.Scheme == want.Scheme && u.Host == want.Host && pw == giteaFix {
+			return file, true
+		}
+	}
+	return "", false
 }
 
 // push takes the state as OpenTofu does: another lineage only with -force,

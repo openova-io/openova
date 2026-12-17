@@ -208,6 +208,11 @@ func newRealRig(t *testing.T) *realRig {
 	must(t, os.MkdirAll(filepath.Join(r.repo, "infra/providers/huawei"), 0o700))
 	must(t, os.MkdirAll(filepath.Join(r.repo, "infra/providers/_shared"), 0o700))
 	must(t, os.WriteFile(filepath.Join(r.repo, "infra/providers/_shared/marker.txt"), []byte(stateMarker+"\n"), 0o600))
+	must(t, os.MkdirAll(filepath.Join(r.repo, "infra/providers/huawei/workspaces"), 0o700))
+	for name, body := range map[string]string{"seed.tf": "variable \"admin_seed\" {\n  sensitive = true\n}\n",
+		"workspaces/base.yaml": baseFix, "workspaces/cloud-values.yaml": valuesFix} {
+		must(t, os.WriteFile(filepath.Join(r.repo, "infra/providers/huawei", name), []byte(body), 0o600))
+	}
 	// The pack repository, one commit and tag per case.
 	genv := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.test",
 		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.test"}
@@ -272,7 +277,7 @@ func (r *realRig) run(t *testing.T) ([]string, error) {
 		tofu: recorder{r, execRunner{bin: r.tofu, cliConfig: r.tofurc}},
 		login: func(ctx context.Context) (store, string, error) {
 			return baoLogin(ctx, &http.Client{Timeout: 10 * time.Second}, r.w.cfg.baoAddr, "sovereign-ops", r.jwt)
-		}})
+		}, git: r.w.git, peer: r.w.peerLogin})
 }
 
 func (r *realRig) object(t *testing.T) []byte {
@@ -338,7 +343,7 @@ func TestRealStateLeavesOnlyEncrypted(t *testing.T) {
 	if _, err := decryptObject(randomKey(t), obj); err == nil {
 		t.Fatal("the object opens with another master key")
 	}
-	if st := r.w.status(); r.bao.logins != 3 || st["pivot.plan-gate"] != "done" || st[keyStateLineage] != want.Lineage ||
+	if st := r.w.status(); r.bao.logins != 5 || st["pivot.plan-gate"] != "done" || st[keyStateLineage] != want.Lineage ||
 		!strings.HasPrefix(st[keyPlanSummary], "add=0 change=0 destroy=0 revision=v1.4.0") {
 		t.Fatalf("%d logins, not one per sub-step, or the status %v", r.bao.logins, st)
 	}

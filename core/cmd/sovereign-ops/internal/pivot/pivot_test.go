@@ -3,6 +3,7 @@ package pivot
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +14,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudvalues"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
 
 // TestPlanGateCases is the plan gate's table: no changes and changes in
@@ -114,7 +117,9 @@ func TestRunRefusesThenPassesAndAppliesNothing(t *testing.T) {
 	if want := " -from-module=git::" + defaultRepoURL + "?ref=v1.4.0]"; !strings.Contains(fmt.Sprint(w.tofuArgs), want) {
 		t.Errorf("tofu ran %v, which fetches not the whole tree %q", w.tofuArgs, want)
 	}
-	if len(ev) != 3 || !strings.HasPrefix(ev[2], "plan-gate: passed: add=0 change=1 destroy=0") {
+	if len(ev) != 5 || !strings.HasPrefix(ev[2], "plan-gate: passed: add=0 change=1 destroy=0") ||
+		!strings.HasPrefix(ev[3], "base-inputs: wrote the secret inputs; cloud values in 2 regions: 4 written, 0 in place") ||
+		!strings.HasPrefix(ev[4], "base-commit: committed infrastructure-facts.yaml, sovereign-base-inputs.yaml, workspace-sovereign-base.yaml in ") {
 		t.Errorf("evidence %q", ev)
 	}
 	for i, env := range w.envs {
@@ -124,6 +129,108 @@ func TestRunRefusesThenPassesAndAppliesNothing(t *testing.T) {
 	}
 	if left, err := os.ReadDir(w.cfg.workdir); err != nil || len(left) != 0 {
 		t.Errorf("the run left %d entries in the work folder (%v)", len(left), err)
+	}
+}
+
+// TestBaseKeepsSecretsInTheStore is what base-inputs and base-commit write:
+// every secret value in the store only, the plain ones in Git, the cloud
+// values once per reader per region, and nothing over a value in place.
+func TestBaseKeepsSecretsInTheStore(t *testing.T) {
+	first := newWorld(t, "huawei", "supplied")
+	first.setOwnKey(ownKeyFix)
+	_, err := first.run()
+	must(t, err)
+	secret, _ := first.kv[baseSecretPath][cloudvalues.Key].(string)
+	for _, s := range []string{dynadotFix, seedFix, ownKeyFix["secret_key"]} {
+		if !strings.Contains(secret, s) {
+			t.Errorf("the secret inputs at %s lack a secret value: %s", baseSecretPath, secret)
+		}
+	}
+	if strings.Contains(secret, bootKey["secret_key"]) {
+		t.Error("the secret inputs hold the bootstrap key, not the own key")
+	}
+	scope := gitwrite.RegionPlatform("t42.omani.works", []string{"root"}, []string{selfFix})
+	for _, f := range baseFiles {
+		b, _, err := first.repo.Read(context.Background(), scope, repoFix, rootFix+f)
+		must(t, err)
+		for _, s := range []string{dynadotFix, seedFix, ownKeyFix["secret_key"], ownKeyFix["access_key"], bootKey["secret_key"]} {
+			if strings.Contains(string(b), s) {
+				t.Errorf("Git file %s holds a secret value", f)
+			}
+		}
+		if f == "sovereign-base-inputs.yaml" && !strings.Contains(string(b), selfFix) {
+			t.Errorf("Git file %s lacks the plain inputs: %s", f, b)
+		}
+		if f != "workspace-sovereign-base.yaml" && !strings.Contains(string(b), substituteKey+": disabled") {
+			t.Errorf("Git file %s lacks the annotation %s: disabled: %s", f, substituteKey, b)
+		}
+	}
+	kz, _, err := first.repo.Read(context.Background(), scope, repoFix, rootFix+"kustomization.yaml")
+	must(t, err)
+	for _, f := range append([]string{"namespace.yaml"}, baseFiles...) {
+		if !strings.Contains(string(kz), "- "+f+"\n") {
+			t.Errorf("the committed kustomization.yaml does not list %s:\n%s", f, kz)
+		}
+	}
+	// Each reader path holds the own key's value, in both regions, and no more.
+	want := map[string]string{
+		cloudvalues.ReaderPath("velero/velero-objectstorage-credentials"): ownKeyFix["access_key"],
+		cloudvalues.ReaderPath("velero/s3-secret-key"):                    ownKeyFix["secret_key"],
+	}
+	if len(first.peer) != len(want) {
+		t.Errorf("the peer region holds %d values, want %d: %v", len(first.peer), len(want), first.peer)
+	}
+	for path, v := range want {
+		for name, kv := range map[string]map[string]map[string]interface{}{"own": first.kv, "peer": first.peer} {
+			if got, _ := kv[path][cloudvalues.Key].(string); got != v {
+				t.Errorf("the %s region's %s does not hold the own key's value", name, path)
+			}
+		}
+	}
+
+	// The same values already in place in both regions are not written again.
+	again := newWorld(t, "huawei", "supplied")
+	again.setOwnKey(ownKeyFix)
+	placed := map[string][2]uintptr{}
+	for path, v := range want {
+		again.peer[path] = map[string]interface{}{cloudvalues.Key: v}
+		again.kv[path] = map[string]interface{}{cloudvalues.Key: v}
+		placed[path] = [2]uintptr{reflect.ValueOf(again.kv[path]).Pointer(), reflect.ValueOf(again.peer[path]).Pointer()}
+	}
+	ev, err := again.run()
+	must(t, err)
+	if len(ev) != 5 || !strings.Contains(ev[3], "cloud values in 2 regions: 0 written, 4 in place") {
+		t.Errorf("evidence %q", ev)
+	}
+	// Each value in place is the very map put there: the run wrote none over it.
+	for path, p := range placed {
+		if reflect.ValueOf(again.kv[path]).Pointer() != p[0] || reflect.ValueOf(again.peer[path]).Pointer() != p[1] {
+			t.Errorf("the run wrote %s again over the value in place", path)
+		}
+	}
+
+	// A pack without a map writes the secret inputs and no cloud value.
+	local := newWorld(t, "local", "minted")
+	ev, err = local.run()
+	must(t, err)
+	if len(ev) != 5 || !strings.Contains(ev[3], "the pack has no map of cloud values") || len(local.peer) != 0 || local.kv[baseSecretPath] == nil {
+		t.Errorf("a pack without a map: evidence %q, %d peer values", ev, len(local.peer))
+	}
+
+	// A plain variable that holds a secret value is refused before any write.
+	leaky := newWorld(t, "huawei", "supplied")
+	leaky.setOwnKey(ownKeyFix)
+	vars, _ := json.Marshal(map[string]interface{}{"huawei_access_key": bootKey["access_key"], "huawei_secret_key": bootKey["secret_key"],
+		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "admin_seed": seedFix, "regions": []string{selfFix, dynadotFix}})
+	files, _ := json.Marshal(map[string]string{"terraform.tfstate": base64.StdEncoding.EncodeToString(stateDoc(lineageFix, 9, 3)),
+		"tofu.auto.tfvars.json": base64.StdEncoding.EncodeToString(vars)})
+	leaky.kv[custodyPath]["files"] = string(files)
+	_, err = leaky.run()
+	if err == nil || !strings.Contains(err.Error(), "a plain variable of the bootstrap run holds the value of a secret one") {
+		t.Fatalf("want the refusal of a plain variable holding a secret, got %v", err)
+	}
+	if leaky.kv[baseSecretPath] != nil || len(leaky.peer) != 0 || len(leaky.repo.Commits()) != 0 {
+		t.Error("the refused run wrote the secret inputs, a cloud value or a commit")
 	}
 }
 
@@ -285,7 +392,7 @@ func TestRefusals(t *testing.T) {
 // does nothing, and the bucket never receives a second, different state.
 func TestResumeAfterAFailureAtEachPoint(t *testing.T) {
 	points := []string{"login", "rotate", "put-own-key", "patch:credential-install", "pull", "push", "push-written",
-		"pull-after-push", "patch:state-push", "init-module", "plan", "show", "patch:plan-gate"}
+		"pull-after-push", "patch:state-push", "init-module", "plan", "show", "patch:plan-gate", "git", "patch:base-inputs", "patch:base-commit"}
 	for _, point := range points {
 		t.Run(point, func(t *testing.T) {
 			w := newWorld(t, "local", "minted")
@@ -312,8 +419,12 @@ func TestResumeAfterAFailureAtEachPoint(t *testing.T) {
 					t.Errorf("the third run did %q", e)
 				}
 			}
-			// The KV holds the custody bundle and one own key.
-			if len(w.rotates) != rotates || len(w.rotates) > 2 || len(w.pushes) != 1 || len(w.kv) != 2 {
+			// The KV holds the custody bundle, one own key and the secret
+			// inputs; a pack without a map of cloud values writes no more.
+			if st := w.status(); st["pivot.base-inputs"]+st["pivot.base-commit"] != "donedone" || len(w.peer) != 0 || len(w.repo.Commits()) != 1 {
+				t.Errorf("the base steps left the status %v, %d peer values, %d commits", st, len(w.peer), len(w.repo.Commits()))
+			}
+			if len(w.rotates) != rotates || len(w.rotates) > 2 || len(w.pushes) != 1 || len(w.kv) != 3 {
 				t.Errorf("%d rotates (%d before the third run), %d pushes, %d KV values", len(w.rotates), rotates, len(w.pushes), len(w.kv))
 			}
 		})
@@ -422,8 +533,21 @@ func TestFlags(t *testing.T) {
 	cfg := config{}
 	fs, tofu, identity := flags(&cfg, &bytes.Buffer{})
 	must(t, fs.Parse(nil))
-	if cfg.workdir != "/work" || cfg.baoRole != "sovereign-ops" || cfg.jwtFile != "/var/run/secrets/openbao/token" || *tofu != "tofu" || *identity != "provider-identity" {
-		t.Errorf("defaults %+v %s %s", cfg, *tofu, *identity)
+	want := config{statusName: "self-sovereign-cutover-status", workdir: "/work", baoAddr: "http://openbao.openbao.svc.cluster.local:8200",
+		baoRole: "sovereign-ops", jwtFile: "/var/run/secrets/openbao/token", bucketCreds: "/var/run/secrets/openova/object-storage",
+		bootstrapCreds: "/var/run/secrets/openova/bootstrap-credential", gitURL: "http://gitea-http.gitea.svc.cluster.local:3000",
+		repo: "openova/sovereign-regions", gitTokenSecret: "catalyst-system/catalyst-gitea-token/token"}
+	if cfg != want || *tofu != "tofu" || *identity != "provider-identity" {
+		t.Errorf("defaults %+v %s %s, want %+v", cfg, *tofu, *identity, want)
+	}
+	// Each flag sets its field.
+	cfg = config{}
+	fs, _, _ = flags(&cfg, &bytes.Buffer{})
+	must(t, fs.Parse([]string{"--bucket-credentials-secret", "flux-system/object-storage", "--bootstrap-credentials-secret", "flux-system/cloud-credentials",
+		"--git-url", "http://gitea.test", "--repo", "o/r", "--git-token-secret", "a/b/c"}))
+	if cfg.bucketSecret != "flux-system/object-storage" || cfg.bootstrapSecret != "flux-system/cloud-credentials" || cfg.gitURL != "http://gitea.test" ||
+		cfg.repo != "o/r" || cfg.gitTokenSecret != "a/b/c" {
+		t.Errorf("flags %+v", cfg)
 	}
 	if _, err := Main(context.Background(), []string{"extra"}, &bytes.Buffer{}); err == nil || err.Error() != usage {
 		t.Errorf("an extra argument: %v", err)

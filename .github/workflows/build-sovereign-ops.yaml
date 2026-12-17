@@ -23,6 +23,15 @@ on:
       - 'core/controllers/pkg/gitea/**'
       - 'core/controllers/pkg/gitwrite/**'
       - 'core/controllers/pkg/upstream/**'
+      # provider-identity, which the image carries (SOV-420), and the
+      # packages of its module it builds from (the module's internal tree,
+      # which holds the packages of every pack).
+      - 'core/services/shared/go.mod'
+      - 'core/services/shared/go.sum'
+      - 'products/catalyst/bootstrap/api/go.mod'
+      - 'products/catalyst/bootstrap/api/go.sum'
+      - 'products/catalyst/bootstrap/api/cmd/provider-identity/**'
+      - 'products/catalyst/bootstrap/api/internal/**'
       - '.github/workflows/build-sovereign-ops.yaml'
   pull_request:
     paths:
@@ -33,6 +42,12 @@ on:
       - 'core/controllers/pkg/gitwrite/**'
       - 'core/controllers/pkg/upstream/**'
       - 'platform/harbor/chart/templates/release-sync-login-job.yaml'
+      - 'core/services/shared/go.mod'
+      - 'core/services/shared/go.sum'
+      - 'products/catalyst/bootstrap/api/go.mod'
+      - 'products/catalyst/bootstrap/api/go.sum'
+      - 'products/catalyst/bootstrap/api/cmd/provider-identity/**'
+      - 'products/catalyst/bootstrap/api/internal/**'
       - '.github/workflows/build-sovereign-ops.yaml'
   workflow_dispatch:
 
@@ -79,6 +94,30 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
+
+      # SOV-420: credential-install of ownership-pivot runs provider-identity
+      # from PATH in mode minted. The image is loaded into the runner's Docker,
+      # and provider-identity, found on the image's PATH as its user, answers
+      # a call without arguments with its usage line and exit code 1.
+      - name: Build the image into the runner's Docker
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: core/cmd/sovereign-ops/Containerfile
+          push: false
+          load: true
+          tags: sovereign-ops:check
+          provenance: false
+          sbom: false
+
+      - name: The image carries provider-identity, and it answers its usage
+        run: |
+          set -u
+          rc=0
+          out="$(docker run --rm --entrypoint provider-identity sovereign-ops:check 2>&1)" || rc=$?
+          printf '%s\n' "${out}"
+          test "${rc}" = 1
+          test "${out}" = 'provider-identity: usage: provider-identity <mint|rotate|revoke|probe> --provider <name>'
 
       - name: Build the image, and push it on main
         id: build

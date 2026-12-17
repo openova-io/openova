@@ -25,7 +25,7 @@ Two choices of the step (SOV-240) that its header states without the reason:
 
 ## The chain of steps (SOV-260)
 
-The cutover has six steps by design. Four are built and rendered by this chart,
+The cutover has six steps by design. Five are built and rendered by this chart,
 run in the order of their `bp.openova.io/cutover-order` label:
 
 | Order | Step | Template |
@@ -33,11 +33,34 @@ run in the order of their `bp.openova.io/cutover-order` label:
 | 1 | harbor-prewarm | `03-harbor-prewarm-job.yaml` |
 | 2 | registry-pivot | `04-registry-pivot-daemonset.yaml` |
 | 3 | upstream-flip | `05-upstream-flip-job.yaml` |
-| 4 | egress-block-test | `08-egress-block-test-job.yaml` |
+| 4 | ownership-pivot | `03x-ownership-pivot-job.yaml` |
+| 5 | egress-block-test | `08-egress-block-test-job.yaml` |
 
-The other two steps of the design, ownership-pivot and parent-release, belong
-to other stories and are not built yet; nothing in this chart renders them, and
-`09-cutover-status-configmap.yaml` seeds `totalSteps: "4"`.
+The sixth step of the design, parent-release, belongs to another story and is
+not built yet; nothing in this chart renders it, and
+`09-cutover-status-configmap.yaml` seeds `totalSteps: "5"`.
+
+Step 4 runs `sovereign-ops ownership-pivot` under its own ServiceAccount
+`sovereign-ops` (end of `rbac.yaml`), which may read only the status
+ConfigMap (and patch it), the kit's two ConfigMaps in `flux-system`, the two
+Secrets of `flux-system` that hold the bucket's key pair and the bootstrap
+cloud key (Role `sovereign-ops-credentials`: get on exactly those two names,
+`ownershipPivot.objectStorageSecretName` and
+`ownershipPivot.cloudCredentialsSecretName`; the step reads them through the
+API server into memory, since a Pod cannot mount a Secret of another
+namespace), the infrastructure facts and the Gitea token. The step fetches the
+provider pack's private repository with that token as its login, written only
+to a file of its memory-backed work folder and removed at the end. The store
+of every region admits the step's Pods, namespace `catalyst` with the label
+`cutover.openova.io/step=ownership-pivot`, on 8200 only: the network
+policies' `allow/openbao.yaml` for either region, and, in a peer region,
+`openbao-allow-peer-region-ingress` (bp-openbao). Its last two sub-steps hand the base
+over: `base-inputs` writes the hand-over inputs once to the store and copies
+each cloud value named by the provider pack's `workspaces/cloud-values.yaml`
+to its reader paths in the store of every region, skipping a path that already
+holds the value; `base-commit` commits the base Workspace and its inputs to
+the Sovereign's Gitea. No value passes through an environment variable, an
+argument or a log.
 
 Step 3 copies the release's closure with `sovereign-ops closure-copy`: every
 chart and image the release names, read from the release itself. It replaces

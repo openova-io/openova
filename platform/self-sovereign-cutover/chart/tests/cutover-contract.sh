@@ -218,28 +218,28 @@ else
   # — count distinct order values, which equals step count.
   step_count=$(grep -c 'bp.openova.io/cutover-order:' "$TMP/render.yaml")
 fi
-if [ "${step_count}" -ne 4 ]; then
-  echo "FAIL: expected 4 step ConfigMaps, got ${step_count}" >&2
+if [ "${step_count}" -ne 5 ]; then
+  echo "FAIL: expected 5 step ConfigMaps, got ${step_count}" >&2
   exit 1
 fi
-echo "  PASS (4 step ConfigMaps)"
+echo "  PASS (5 step ConfigMaps)"
 
 echo "[cutover-contract] Case 3: required data keys present"
-# stepName key must exist on every step ConfigMap (4 total).
-# podSpec key must exist on every job-mode step (3 of 4 — step 04 is daemonset-wait).
+# stepName key must exist on every step ConfigMap (5 total).
+# podSpec key must exist on every job-mode step (4 of 5 — step 04 is daemonset-wait).
 mode_job_count=$(grep -c 'bp.openova.io/cutover-mode: "job"' "$TMP/render.yaml")
-if [ "${mode_job_count}" -ne 3 ]; then
-  echo "FAIL: expected 3 job-mode step ConfigMaps, got ${mode_job_count}" >&2
+if [ "${mode_job_count}" -ne 4 ]; then
+  echo "FAIL: expected 4 job-mode step ConfigMaps, got ${mode_job_count}" >&2
   exit 1
 fi
 podspec_keys=$(grep -c '^  podSpec: |' "$TMP/render.yaml")
-if [ "${podspec_keys}" -lt 3 ]; then
-  echo "FAIL: expected at least 3 podSpec keys (one per job-mode step), got ${podspec_keys}" >&2
+if [ "${podspec_keys}" -lt 4 ]; then
+  echo "FAIL: expected at least 4 podSpec keys (one per job-mode step), got ${podspec_keys}" >&2
   exit 1
 fi
 stepname_keys=$(grep -c '^  stepName:' "$TMP/render.yaml")
-if [ "${stepname_keys}" -lt 4 ]; then
-  echo "FAIL: expected at least 4 stepName keys, got ${stepname_keys}" >&2
+if [ "${stepname_keys}" -lt 5 ]; then
+  echo "FAIL: expected at least 5 stepName keys, got ${stepname_keys}" >&2
   exit 1
 fi
 echo "  PASS (data keys present on every step)"
@@ -875,8 +875,8 @@ echo "[cutover-contract] Case 41: Step-03 harbor-prewarm has a settled-roll pre-
 # pin 1.4.1088; catalyst-api/ui running :3412183 vs desired :00b6cfe). Phase A0
 # REFUSES to build the mirror while the host cluster is unsettled, naming every
 # offender (env still PRE-PIVOT / intact). Slice step-03's CM (up to step-04's
-# cutover-order:"4").
-awk '/cutover-step-03-harbor-prewarm/{c=1} c{print} c&&/cutover-order: "4"/{exit}' "$TMP/render.yaml" > "$TMP/prewarm_a0_block.txt"
+# cutover-order:"5").
+awk '/cutover-step-03-harbor-prewarm/{c=1} c{print} c&&/cutover-order: "5"/{exit}' "$TMP/render.yaml" > "$TMP/prewarm_a0_block.txt"
 [ -s "$TMP/prewarm_a0_block.txt" ] || cp "$TMP/render.yaml" "$TMP/prewarm_a0_block.txt"
 if ! grep -q 'Phase A0: settled-roll pre-flight' "$TMP/prewarm_a0_block.txt"; then
   echo "FAIL: Step-03 is missing the Phase A0 settled-roll pre-flight — harbor-prewarm would mirror running tags the cutover then rolls away from (#4982 Finding B)" >&2
@@ -995,7 +995,7 @@ fi
 # (3) the step-08 script writes each PROVIDER_API_CIDRS entry into the CCNP —
 # the writer loop must sit INSIDE the default-deny allow-list (toCIDR) section,
 # i.e. after the ALLOW_CIDRS loop and before the toEntities block.
-step08_block="$(awk '/name: cutover-egress-block-test-script|cutover-order: "4"/{c=1} c{print}' "$TMP/render-providercidr.yaml")"
+step08_block="$(awk '/name: cutover-egress-block-test-script|cutover-order: "5"/{c=1} c{print}' "$TMP/render-providercidr.yaml")"
 if ! grep -q 'for cidr in ${PROVIDER_API_CIDRS}' <<<"$step08_block"; then
   echo "FAIL: Step-08 CCNP writer has no PROVIDER_API_CIDRS loop — provider API CIDRs never reach the deny-egress allow-list (#5017)" >&2
   exit 1
@@ -1026,7 +1026,7 @@ if ! grep -A1 'name: FRESH_PULL_DS_PER_NODE' "$TMP/render.yaml" | grep_q 'value:
   echo "FAIL: FRESH_PULL_DS_PER_NODE env missing or default != 120 (#5022)" >&2
   exit 1
 fi
-step08_all="$(awk '/cutover-order: "4"/{c=1} c{print}' "$TMP/render.yaml")"
+step08_all="$(awk '/cutover-order: "5"/{c=1} c{print}' "$TMP/render.yaml")"
 if ! grep -q 'desiredNumberScheduled' <<<"$step08_all"; then
   echo "FAIL: roll_and_check_workload does not scale the DaemonSet budget from desiredNumberScheduled (#5022)" >&2
   exit 1
@@ -1710,8 +1710,8 @@ if ! grep -q 'step.egress-block-test.region.' "$S08"; then
 fi
 # (d) The step count MUST stay 4 — the legs live INSIDE existing steps.
 c71_steps=$(grep -c 'bp.openova.io/cutover-order:' "$TMP/render.yaml")
-if [ "${c71_steps}" -ne 4 ]; then
-  echo "FAIL: #5359 legs changed the step count to ${c71_steps} (must stay 4)" >&2
+if [ "${c71_steps}" -ne 5 ]; then
+  echo "FAIL: #5359 legs changed the step count to ${c71_steps} (must stay 5)" >&2
   c71_fail=1
 fi
 if [ "$c71_fail" -ne 0 ]; then exit 1; fi
@@ -2399,8 +2399,8 @@ yq 'select(.kind == "ConfigMap" and .metadata.labels."app.kubernetes.io/componen
     | .metadata.labels."bp.openova.io/cutover-order" + " " + .data.stepName' \
   "$TMP/render.yaml" | grep -vx -- --- | sort -n > "$TMP/c92-orders.txt"
 c92_n="$(wc -l < "$TMP/c92-orders.txt")"
-if [ "$c92_n" -ne 4 ]; then
-  echo "FAIL: expected 4 order-bearing step ConfigMaps, read $c92_n (#6235)" >&2
+if [ "$c92_n" -ne 5 ]; then
+  echo "FAIL: expected 5 order-bearing step ConfigMaps, read $c92_n (#6235)" >&2
   cat "$TMP/c92-orders.txt" >&2
   exit 1
 fi
@@ -2418,19 +2418,20 @@ if [ "$c92_got" != "$c92_want" ]; then
   exit 1
 fi
 # CONTROL — the predicate must REJECT a duplicate, or it is only counting rows.
-# Same four steps, orders 2 and 3 collapsed onto 2: a shape that renders
+# Same five steps, orders 2 and 3 collapsed onto 2: a shape that renders
 # perfectly and that Case 2 (count) and Case 91 (egress strictly last) both pass.
-printf '1\n2\n2\n4\n' > "$TMP/c92-dupe.txt"
+printf '1\n2\n2\n4\n5\n' > "$TMP/c92-dupe.txt"
 c92_ctl_got="$(sort -n "$TMP/c92-dupe.txt" | paste -sd, -)"
 if [ "$c92_ctl_got" = "$c92_want" ]; then
   echo "FAIL: CONTROL — a duplicated order value compared EQUAL to the contiguous 1..$c92_n sequence; Case 92's predicate cannot detect a collision (#6235)" >&2
   exit 1
 fi
 # The chain itself, by name in order: the step-3 closure copy, the node registry
-# pivot, the upstream flip, and the deny-egress hold strictly last.
+# pivot, the upstream flip, the ownership pivot, and the deny-egress hold
+# strictly last.
 c92_chain="$(cut -d' ' -f2 "$TMP/c92-orders.txt" | paste -sd' ' -)"
-if [ "$c92_chain" != "harbor-prewarm registry-pivot upstream-flip egress-block-test" ]; then
-  echo "FAIL: the chain is '$c92_chain', not 'harbor-prewarm registry-pivot upstream-flip egress-block-test'" >&2
+if [ "$c92_chain" != "harbor-prewarm registry-pivot upstream-flip ownership-pivot egress-block-test" ]; then
+  echo "FAIL: the chain is '$c92_chain', not 'harbor-prewarm registry-pivot upstream-flip ownership-pivot egress-block-test'" >&2
   exit 1
 fi
 echo "  PASS (#6235: cutover-order is a contiguous 1..$c92_n permutation — $c92_got; chain $c92_chain; CONTROL proves a duplicate order is rejected)"
@@ -2704,5 +2705,59 @@ if c95_run "$TMP/c95/hr-plt-healthy-annotated.json" "$TMP/c95/empty.json" "$TMP/
 fi
 grep -q 'names a HEALTHY HelmRelease' "$TMP/c95/out.txt" || { echo "FAIL: CONTROL — the platform stale-override rejection lost its class name (#5391/#6273)" >&2; exit 1; }
 echo "  PASS (#6273: BOTH Phase A0 passes partition by ownership — the HelmRelease pass and the override-free wl_pending pass each WARN-and-proceed on Organization namespaces with every offender named, its TERMINAL tag intact and the re-install cost stated; platform offenders stay FATAL, named and classified, are counted alone in the headline, and the VACUITY CONTROL proves that FATAL flips to a warning when the one discriminating input flips; leak controls: identical workloads in harbor still fatal, unlabelled namespaces still fatal, stale override on a platform release still rejected)"
+
+echo "[cutover-contract] Case 96: the ownership-pivot step mounts NO Secret — it reads the two flux-system credential Secrets through the API server, under a Role that names exactly them (SOV-420)"
+# The step's Pod runs in the release namespace. The bucket key pair
+# (object-storage) and the bootstrap cloud key (cloud-credentials) exist only in
+# flux-system, and a Pod cannot mount a Secret of another namespace: a secret
+# volume here leaves the Pod in FailedMount and the cutover stops at this step.
+# A mounted subset of keys also ties the step to one cloud's key names (the
+# Hetzner hcloud-token was never mounted). So: no secret volume, the two
+# namespace/name flags the program reads through the API server, and a Role in
+# flux-system that grants get on exactly those two names to the step's account.
+c96_spec="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-03x-ownership-pivot") | .data.podSpec' "$TMP/render.yaml" | grep -vx -- --- || true)"
+if [ -z "$c96_spec" ] || [ "$c96_spec" = "null" ]; then
+  echo "FAIL: no ConfigMap cutover-step-03x-ownership-pivot with a podSpec (SOV-420)" >&2
+  exit 1
+fi
+c96_secret_volumes() { # $1 = a podSpec; prints every volume that carries a Secret, mounted or projected
+  yq '.volumes[] | select(has("secret")) | .name' <<<"$1"
+  yq '.volumes[] | select(has("projected")) | .projected.sources[] | select(has("secret")) | .secret.name' <<<"$1"
+}
+c96_found="$(c96_secret_volumes "$c96_spec")"
+if [ -n "$c96_found" ]; then
+  echo "FAIL: the ownership-pivot podSpec mounts a Secret ($(printf '%s' "$c96_found" | paste -sd' ' -)); the Pod runs outside flux-system and would sit in FailedMount (SOV-420)" >&2
+  exit 1
+fi
+# CONTROL — the same podSpec with one secret volume added must be caught, or the
+# predicate above passes because it reads nothing.
+c96_ctl_spec="$(yq '.volumes += [{"name": "c96-control", "secret": {"secretName": "object-storage"}}]' <<<"$c96_spec")"
+if [ "$(c96_secret_volumes "$c96_ctl_spec")" != "c96-control" ]; then
+  echo "FAIL: CONTROL — a podSpec with a secret volume added was not caught; Case 96's predicate cannot see a mount (SOV-420)" >&2
+  exit 1
+fi
+c96_args="$(yq '.containers[0].args[]' <<<"$c96_spec")"
+for c96_want in \
+  "--bucket-credentials-secret=flux-system/object-storage" \
+  "--bootstrap-credentials-secret=flux-system/cloud-credentials"; do
+  if ! grep -qxF -- "$c96_want" <<<"$c96_args"; then
+    echo "FAIL: the ownership-pivot container does not pass '$c96_want'; the program would read a folder nothing mounts (SOV-420)" >&2
+    printf '%s\n' "$c96_args" >&2
+    exit 1
+  fi
+done
+c96_sa="$(yq '.serviceAccountName' <<<"$c96_spec")"
+c96_sa_ns="$(yq "select(.kind == \"ServiceAccount\" and .metadata.name == \"${c96_sa}\") | .metadata.namespace" "$TMP/render.yaml" | grep -vx -- --- || true)"
+c96_rules="$(yq 'select(.kind == "Role" and .metadata.name == "sovereign-ops-credentials" and .metadata.namespace == "flux-system") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.resourceNames | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- || true)"
+if [ "$c96_rules" != "|secrets|object-storage,cloud-credentials|get" ]; then
+  echo "FAIL: Role flux-system/sovereign-ops-credentials grants '$c96_rules', want exactly get on the Secrets object-storage and cloud-credentials (SOV-420)" >&2
+  exit 1
+fi
+c96_binding="$(yq 'select(.kind == "RoleBinding" and .metadata.name == "sovereign-ops-credentials" and .metadata.namespace == "flux-system") | .roleRef.name + "|" + .subjects[0].kind + "|" + .subjects[0].name + "|" + .subjects[0].namespace' "$TMP/render.yaml" | grep -vx -- --- || true)"
+if [ -z "$c96_sa_ns" ] || [ "$c96_binding" != "sovereign-ops-credentials|ServiceAccount|${c96_sa}|${c96_sa_ns}" ]; then
+  echo "FAIL: RoleBinding flux-system/sovereign-ops-credentials is '$c96_binding', want the Role bound to ServiceAccount ${c96_sa_ns:-<none>}/${c96_sa} that runs the step (SOV-420)" >&2
+  exit 1
+fi
+echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on exactly object-storage and cloud-credentials, bound to ${c96_sa_ns}/${c96_sa})"
 
 echo "[cutover-contract] All gates green."

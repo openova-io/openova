@@ -2240,6 +2240,10 @@ stepTimeouts:
   # Step 05 (upstream-flip): one commit, then the wait of upstreamFlip.waitSeconds
   # for every region's Flux sources; the deadline must exceed that wait.
   upstreamFlipSeconds: 2400
+  # Step 03x (ownership-pivot): two OpenTofu runs of the Sovereign's own
+  # infrastructure (state push and the plan gate) plus the base inputs and one
+  # Gitea commit.
+  ownershipPivotSeconds: 1800
   # 600s deny survival window + up to 300s #3526 bounded pivot-poll
   # (force-reconcile GitRepository + bootstrap-kit Kustomization and wait
   # for Step-06's durable git-push to converge BEFORE the window opens)
@@ -2269,6 +2273,17 @@ stepTimeouts:
 upstreamFlip:
   repo: "openova/sovereign-regions"
   waitSeconds: 1800
+
+# Step 03x (ownership-pivot, templates/03x-ownership-pivot-job.yaml): the
+# ServiceAccount (also the OpenBao login role), the Sovereign's OpenBao, and the
+# Secrets in flux-system the step reads through the API server (it mounts none):
+# the bucket's key pair and the bootstrap cloud key the provider's module writes.
+# The keys of each provider are in core/cmd/sovereign-ops/internal/pivot.
+ownershipPivot:
+  serviceAccountName: "sovereign-ops"
+  openbaoAddr: "http://openbao.openbao.svc.cluster.local:8200"
+  objectStorageSecretName: "object-storage"
+  cloudCredentialsSecretName: "cloud-credentials"
 
 # The Crossplane package host and the local proxy project that stands in for it.
 # Step 03's offline-mirror coverage reads them (pivotProjectMapInline): a
