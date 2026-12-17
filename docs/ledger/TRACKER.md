@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T02:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T03:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10256](https://github.com/openova-io/openova/issues/10256) | NET-171 Organization fence: two labelled exceptions for the open-banking product | Other |
 | [#10263](https://github.com/openova-io/openova/issues/10263) | PRD-308 Route that stores a user-supplied credential for an Application | Other |
 | [#10267](https://github.com/openova-io/openova/issues/10267) | AIP-204 The agent platform's cluster mode in the kit, and the writer of an Organ | Other |
 | [#10273](https://github.com/openova-io/openova/issues/10273) | PRD-301 MCP tools for agents | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10728](https://github.com/openova-io/openova/issues/10728) | INF-510 TestScope, scope rules, generated egress and kill handling | Other |
 | [#10731](https://github.com/openova-io/openova/issues/10731) | SEC-275 The image-signature rule moves to the newer policy kind | Other |
 | [#10737](https://github.com/openova-io/openova/issues/10737) | INF-490 Policy intent routes and screens | Other |
+| [#10745](https://github.com/openova-io/openova/issues/10745) | INF-480 Hardening remediation | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T02:58 | [#10744](https://github.com/openova-io/openova/pull/10744) | #7087 | docs(ledger): plan update |
 | 2026-12-17T02:17 | [#10743](https://github.com/openova-io/openova/pull/10743) | #7087 | docs(ledger): plan update |
 | 2026-12-17T01:31 | [#10742](https://github.com/openova-io/openova/pull/10742) | #7087 | docs(ledger): plan update |
 | 2026-12-17T01:30 | [#10741](https://github.com/openova-io/openova/pull/10741) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T16:54 | [#10707](https://github.com/openova-io/openova/pull/10707) | #7087 | docs(ledger): plan update |
 | 2026-12-16T16:20 | [#10706](https://github.com/openova-io/openova/pull/10706) | #7087 | docs(ledger): plan update |
 | 2026-12-16T15:39 | [#10705](https://github.com/openova-io/openova/pull/10705) | #7087 | docs(ledger): plan update |
-| 2026-12-16T15:23 | [#10704](https://github.com/openova-io/openova/pull/10704) | #7087 | docs(ledger): plan update |
 
 ---
 
