@@ -2229,7 +2229,8 @@ YAML
 }
 
 # kyverno_evidence <machine> <dir>: what the engine of the image-signature policy cosign-verified
-# (Deny on the pack, SEC-273) says of a refusal, written under <dir>: kyverno-admission.log (every
+# (Audit on the pack until release-key-resign.yaml has run, kit/policy-values.yaml) says of a
+# refusal or a failed check, written under <dir>: kyverno-admission.log (every
 # container of Kyverno's admission controller, the last 400 lines of each), kyverno-events.txt
 # (every event) and kyverno-cosign-events.txt (those naming the policy), kyverno-cosign-policy.yaml
 # (the policy and its status), kyverno-cosign-reports.txt (its policy-report results, of the
