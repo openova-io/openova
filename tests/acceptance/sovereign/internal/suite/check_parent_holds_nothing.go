@@ -13,7 +13,7 @@ import (
 )
 
 // Check SOV-G05, Parent holds nothing: after the parent release the parent
-// keeps no hold on the Sovereign and no way back in. Three kinds of step:
+// keeps no hold on the Sovereign and no way back in. Four kinds of step:
 //
 //  1. The parent's custody report (--parent-custody) is of this deployment,
 //     names the state released and the Sovereign's own cloud account, and
@@ -25,6 +25,10 @@ import (
 //     with the parent's bootstrap key, so the parent's report is never the
 //     only proof.
 //  3. No region holds the service account parent-bootstrap.
+//  4. In the first region, each bootstrap unit the ownership pivot recorded
+//     (pivot.bootstrapUnits in the cutover status) lists no address of the
+//     parent: its plain inputs, the ConfigMap catalyst-infra/<unit>-inputs,
+//     hold its address list as an empty list.
 //
 // The check changes nothing.
 const parentHoldsNothingID = "SOV-G05"
@@ -33,7 +37,16 @@ const (
 	parentBootstrapNS = "kube-system"
 	parentBootstrapSA = "parent-bootstrap"
 	cutoverStatusName = "self-sovereign-cutover-status"
+	// bootstrapUnitsKey is where the ownership pivot records the bootstrap
+	// units it moved, and unitInputsNS the namespace of their plain inputs.
+	bootstrapUnitsKey = "pivot.bootstrapUnits"
+	unitInputsNS      = "catalyst-infra"
+	unitInputsKey     = "inputs.auto.tfvars.json"
 )
+
+// unitAccessInputs names, for each bootstrap unit, the input that lists the
+// addresses the parent reaches the Sovereign's cloud from.
+var unitAccessInputs = map[string]string{"provisioner-access": "provisioner_cidrs"}
 
 // parentReleaseSteps are the sub-steps of the cutover step parent-release in
 // their order; the status records each as release.<name>=done.
@@ -60,7 +73,80 @@ func (c parentHoldsNothingCheck) Run(ctx context.Context, cc *CheckContext, rec 
 			return c.noBootstrapAccount(ctx, region, ev)
 		})
 	}
+	rec.Step(parentHoldsNothingID+"."+strconv.Itoa(len(cc.Regions)+3), "no bootstrap unit lists an address of the parent", func(ev Evidence) error {
+		if len(cc.Regions) == 0 {
+			return errors.New("the run names no region")
+		}
+		return c.noParentAddress(ctx, cc.Regions[0], ev)
+	})
 	return nil
+}
+
+// noParentAddress fails unless every bootstrap unit the cutover status of
+// region records holds its address list empty in its plain inputs.
+func (c parentHoldsNothingCheck) noParentAddress(ctx context.Context, region kube.Region, ev Evidence) error {
+	data, err := c.status(ctx, region)
+	if err != nil {
+		return err
+	}
+	raw, ok := data[bootstrapUnitsKey]
+	var units []string
+	if !ok || json.Unmarshal([]byte(raw), &units) != nil || units == nil {
+		return fmt.Errorf("the cutover status records no list of bootstrap units (%s): %q", bootstrapUnitsKey, raw)
+	}
+	ev["bootstrap_units"] = units
+	var left []string
+	for _, u := range units {
+		input, ok := unitAccessInputs[u]
+		if !ok {
+			return fmt.Errorf("the check knows no address list of the bootstrap unit %s", u)
+		}
+		out, err := c.kubectl(region, ctx, nil, "-n", unitInputsNS, "get", "configmap", u+"-inputs", "-o", "json")
+		if err != nil {
+			return fmt.Errorf("the inputs of the bootstrap unit %s cannot be read: %w", u, err)
+		}
+		var cm struct {
+			Data map[string]string `json:"data"`
+		}
+		var vars map[string]json.RawMessage
+		if json.Unmarshal(out, &cm) != nil || json.Unmarshal([]byte(cm.Data[unitInputsKey]), &vars) != nil {
+			return fmt.Errorf("%s/%s-inputs holds no JSON object %s", unitInputsNS, u, unitInputsKey)
+		}
+		got, set := vars[input]
+		shown := string(got)
+		if !set {
+			shown = "unset"
+		}
+		ev[u+"."+input] = shown
+		var list []any
+		if json.Unmarshal(got, &list) != nil || list == nil || len(list) > 0 {
+			left = append(left, fmt.Sprintf("%s of %s/%s-inputs is %s, not []", input, unitInputsNS, u, shown))
+		}
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("the parent's address is still listed: %s", strings.Join(left, "; "))
+	}
+	return nil
+}
+
+// status is the data of the cutover status in region.
+func (c parentHoldsNothingCheck) status(ctx context.Context, region kube.Region) (map[string]string, error) {
+	out, err := c.kubectl(region, ctx, nil, "get", "configmap", "-A", "--field-selector", "metadata.name="+cutoverStatusName, "-o", "json")
+	if err != nil {
+		return nil, fmt.Errorf("the cutover status cannot be read: %w", err)
+	}
+	var list struct {
+		Items []struct {
+			Data map[string]string `json:"data"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, fmt.Errorf("the cutover status cannot be read: %w", err)
+	}
+	if len(list.Items) != 1 {
+		return nil, fmt.Errorf("region %s holds %d ConfigMaps %s, not one", region.ID, len(list.Items), cutoverStatusName)
+	}
+	return list.Items[0].Data, nil
 }
 
 // parentHoldsNothingReport judges the parent's custody report.
@@ -110,24 +196,13 @@ func holdIsEmpty(name string, v any) bool {
 // released reads the cutover status in region and fails unless every
 // sub-step of the parent release is done.
 func (c parentHoldsNothingCheck) released(ctx context.Context, region kube.Region, ev Evidence) error {
-	out, err := c.kubectl(region, ctx, nil, "get", "configmap", "-A", "--field-selector", "metadata.name="+cutoverStatusName, "-o", "json")
+	data, err := c.status(ctx, region)
 	if err != nil {
-		return fmt.Errorf("the cutover status cannot be read: %w", err)
-	}
-	var list struct {
-		Items []struct {
-			Data map[string]string `json:"data"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(out, &list); err != nil {
-		return fmt.Errorf("the cutover status cannot be read: %w", err)
-	}
-	if len(list.Items) != 1 {
-		return fmt.Errorf("region %s holds %d ConfigMaps %s, not one", region.ID, len(list.Items), cutoverStatusName)
+		return err
 	}
 	var open []string
 	for _, s := range parentReleaseSteps {
-		got := list.Items[0].Data["release."+s]
+		got := data["release."+s]
 		ev["release."+s] = got
 		if got != "done" {
 			open = append(open, s)

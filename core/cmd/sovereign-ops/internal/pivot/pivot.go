@@ -113,6 +113,33 @@ func BootstrapSecretKeys(status map[string]string) (map[string]string, error) {
 	return keys, nil
 }
 
+// KeyBootstrapUnits is the status key under which state-push records, as a
+// JSON list, the bootstrap units of the pack whose states it moved beside the
+// base state. The release step parent-release reads it (BootstrapUnits) to
+// empty each unit's address list.
+const KeyBootstrapUnits = "pivot.bootstrapUnits"
+
+// BootstrapUnits reads, from the data of the status ConfigMap, the list of
+// bootstrap units state-push recorded under KeyBootstrapUnits. An empty list
+// is a pack without a unit; no record, or a record that is not a list of unit
+// names, is an error.
+func BootstrapUnits(status map[string]string) ([]string, error) {
+	raw := status[KeyBootstrapUnits]
+	if raw == "" {
+		return nil, fmt.Errorf("the status holds no %s: state-push has not recorded the bootstrap units it moved", KeyBootstrapUnits)
+	}
+	var units []string
+	if err := json.Unmarshal([]byte(raw), &units); err != nil || units == nil {
+		return nil, fmt.Errorf("the status's %s is not a list of bootstrap units: %q", KeyBootstrapUnits, raw)
+	}
+	for _, u := range units {
+		if !packName.MatchString(u) || u == baseName {
+			return nil, fmt.Errorf("the status's %s lists %q, which is no bootstrap unit: %q", KeyBootstrapUnits, u, raw)
+		}
+	}
+	return units, nil
+}
+
 // recordBootKeys records keys under KeyBootstrapSecretKeys unless the status
 // holds that record already.
 func recordBootKeys(ctx context.Context, c cluster, cfg config, status, keys map[string]string) error {
@@ -333,7 +360,7 @@ type pivot struct {
 	bucket     map[string]string
 	own        map[string]string // the own cloud key, once credential-install holds
 	custody    map[string][]byte // the files of the custody bundle, read once per run
-	stateReady bool              // the state folder is configured
+	stateReady map[string]bool   // the state folders configured, by folder
 	gitFile    string            // the Gitea login's file, once written
 	treeReady  bool              // the tree of the revision is fetched
 	base       *baseVars         // the base Workspace's inputs, once computed

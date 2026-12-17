@@ -19,9 +19,13 @@ import (
 	"testing"
 	"time"
 
+	sigyaml "sigs.k8s.io/yaml"
+
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 )
 
 const (
@@ -179,6 +183,43 @@ type fixture struct {
 	reply     string
 	cfg       config
 	d         deps
+	git       *fake.Writer // the regions repository in the Sovereign's Gitea
+	gitCalls  int
+}
+
+const (
+	// regionsRepo and inputsPath are where ownership-pivot committed the plain
+	// inputs of the bootstrap unit provisioner-access for the region r1.
+	regionsRepo = "openova/sovereign-regions"
+	inputsPath  = "clusters/t1.omani.works/regions/r1/platform/root/provisioner-access-inputs.yaml"
+	unitVars    = `{"admin_cidrs":["198.51.100.0/24"],"provisioner_cidrs":["192.0.2.10/32"]}`
+)
+
+// inputsDoc is the ConfigMap of the unit's plain inputs with vars as its JSON.
+func inputsDoc(vars string) []byte {
+	b, _ := json.Marshal(vars)
+	return []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: provisioner-access-inputs\n  namespace: catalyst-infra\ndata:\n  inputs.auto.tfvars.json: " + string(b) + "\n")
+}
+
+// committedVars is the JSON of the unit's inputs as the repository holds them.
+func (f *fixture) committedVars(t *testing.T) map[string]interface{} {
+	t.Helper()
+	g, err := pivot.RegionGit(f.git, "t1.omani.works", "r1", regionsRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := f.git.Read(context.Background(), g.Scope, g.Repo, inputsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cm struct {
+		Data map[string]string `json:"data"`
+	}
+	var vars map[string]interface{}
+	if err := sigyaml.Unmarshal(raw, &cm); err != nil || json.Unmarshal([]byte(cm.Data["inputs.auto.tfvars.json"]), &vars) != nil {
+		t.Fatalf("the committed inputs %s: %v", raw, err)
+	}
+	return vars
 }
 
 // released is a report of the parent's lifecycle.Report as the parent writes
@@ -204,10 +245,14 @@ func newFixture(t *testing.T, mode string) *fixture {
 	}))
 	t.Cleanup(srv.Close)
 	f.own.cms["flux-system/sovereign-variables"] = map[string]string{"PROVIDER": "huawei", "SOVEREIGN_DEPLOYMENT_ID": "dep-1",
-		"CLOUD_CREDENTIAL_MODE": mode, "ORIGIN_PARENT_API_URL": srv.URL, "SOVEREIGN_REGION_CANONICAL_LABEL": "r1"}
+		"CLOUD_CREDENTIAL_MODE": mode, "ORIGIN_PARENT_API_URL": srv.URL, "SOVEREIGN_REGION_CANONICAL_LABEL": "r1",
+		"SOVEREIGN_FQDN": "t1.omani.works"}
 	f.own.cms["flux-system/sovereign-release"] = map[string]string{"GITOPS_REVISION": "main"}
 	f.own.cms[statusKey] = map[string]string{"pivot.stateSerial": "3", "pivot.stateLineage": "lin-1", "pivot.plan-gate": "done",
-		pivot.KeyBootstrapSecretKeys: huaweiKeys}
+		pivot.KeyBootstrapSecretKeys: huaweiKeys, pivot.KeyBootstrapUnits: `["provisioner-access"]`}
+	f.git = fake.New()
+	t.Cleanup(f.git.Close)
+	f.git.Put(gitwrite.Repo{Owner: "openova", Name: "sovereign-regions"}, inputsPath, inputsDoc(unitVars))
 	f.own.data[bootPath] = map[string]string{"huawei-ak": "boot-ak", "huawei-sk": "boot-sk", "huawei-project-id": "p-1"}
 	f.peer.objects[peerSA] = true
 	f.peer.objects["/api/v1/namespaces/kube-system/secrets/handover-peer-token"] = true
@@ -217,8 +262,15 @@ func newFixture(t *testing.T, mode string) *fixture {
 		custodyPath:                        {"deploymentId": "dep-1", "releaseToken": "rel-tok"},
 	}}
 	f.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: t.TempDir(),
-		bootSecret: bootPath, keyIDField: "access_key"}
+		bootSecret: bootPath, keyIDField: "access_key", repo: regionsRepo}
 	f.d = deps{
+		git: func(_ context.Context, fqdn string) (gitwrite.Writer, string, error) {
+			f.gitCalls++
+			if fqdn != "t1.omani.works" {
+				return nil, "", fmt.Errorf("the Gitea of %s", fqdn)
+			}
+			return f.git, "git-tok", nil
+		},
 		cluster: f.own,
 		peers: func(kit) ([]region, error) {
 			return []region{{name: "r2", c: f.peer, withToken: func(string) cluster { return f.peer }}}, nil
@@ -324,9 +376,21 @@ func TestReleaseRunsEveryStepInOrder(t *testing.T) {
 		t.Fatal("the old handover-peer token, which the Sovereign's own peer kubeconfigs carry, was deleted")
 	}
 	for _, e := range ev {
-		if strings.Contains(e, "rel-tok") || strings.Contains(e, "peer-token-new") || strings.Contains(e, "boot-sk") {
+		if strings.Contains(e, "rel-tok") || strings.Contains(e, "peer-token-new") || strings.Contains(e, "boot-sk") || strings.Contains(e, "git-tok") {
 			t.Fatalf("evidence carries a secret: %s", e)
 		}
+	}
+	// access-revoke committed the unit's address list empty, every other input
+	// as it was, in one commit of that file alone.
+	want := map[string]interface{}{"admin_cidrs": []interface{}{"198.51.100.0/24"}, "provisioner_cidrs": []interface{}{}}
+	if got := f.committedVars(t); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the committed inputs %v", got)
+	}
+	if c := f.git.Commits(); len(c) != 1 || !reflect.DeepEqual(c[0].Paths, []string{inputsPath}) {
+		t.Fatalf("commits %+v", c)
+	}
+	if !strings.Contains(strings.Join(ev, "\n"), "emptied provisioner_cidrs of provisioner-access in ") {
+		t.Fatalf("evidence %q", ev)
 	}
 	// A later step that fails is retried: this step runs again, passes without a second call and keeps the bundle.
 	if ev, err := run(context.Background(), f.cfg, f.d); err != nil || f.calls != 1 || len(ev) != 1 {
@@ -334,6 +398,105 @@ func TestReleaseRunsEveryStepInOrder(t *testing.T) {
 	}
 	if f.store.data[custodyPath] == nil {
 		t.Fatal("the custody bundle went on a second run")
+	}
+	if c := f.git.Commits(); len(c) != 1 {
+		t.Fatalf("a second run committed again: %+v", c)
+	}
+}
+
+// TestAccessRevokeEmptiesTheUnitsAddressList: the parent's address list goes
+// with the bootstrap unit's managed Workspace. A list filled again in Git is
+// seen by access-revoke's check and emptied by its next run; custody-proof
+// fails while it is not empty.
+func TestAccessRevokeEmptiesTheUnitsAddressList(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, "minted")
+	r := f.releaser(t)
+	if ok, msg, err := r.accessHolds(ctx); err != nil || ok || !strings.Contains(msg, "provisioner_cidrs of the bootstrap unit provisioner-access is not empty in "+inputsPath) {
+		t.Fatalf("before the revoke: %v %q %v", ok, msg, err)
+	}
+	if _, _, err := r.accessRevoke(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ok, msg, err := r.accessHolds(ctx); err != nil || !ok {
+		t.Fatalf("after the revoke: %v %q %v", ok, msg, err)
+	}
+	if f.gitCalls != 1 {
+		t.Fatalf("the Gitea writer was made %d times in one run", f.gitCalls)
+	}
+	if _, err := run(ctx, f.cfg, f.d); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	// Someone commits the parent's address again.
+	f.git.Put(gitwrite.Repo{Owner: "openova", Name: "sovereign-regions"}, inputsPath, inputsDoc(unitVars))
+	r = f.releaser(t)
+	if ok, _, err := r.accessHolds(ctx); err != nil || ok {
+		t.Fatalf("a filled list holds: %v %v", ok, err)
+	}
+	if ev, _, err := r.custodyProof(ctx); err == nil || !strings.Contains(err.Error(), "provisioner_cidrs of the bootstrap unit provisioner-access") {
+		t.Fatalf("custody-proof with a filled list: %q %v", ev, err)
+	}
+	ev, _, err := r.accessRevoke(ctx)
+	if err != nil || !strings.Contains(ev, "emptied provisioner_cidrs of provisioner-access in ") {
+		t.Fatalf("second revoke: %q %v", ev, err)
+	}
+	if got := f.committedVars(t)["provisioner_cidrs"]; !reflect.DeepEqual(got, []interface{}{}) {
+		t.Fatalf("provisioner_cidrs %v", got)
+	}
+	// Emptied already: no commit.
+	n := len(f.git.Commits())
+	if ev, _, err := r.accessRevoke(ctx); err != nil || !strings.Contains(ev, "provisioner_cidrs of provisioner-access already empty") || len(f.git.Commits()) != n {
+		t.Fatalf("third revoke: %q %v, commits %d", ev, err, len(f.git.Commits())-n)
+	}
+}
+
+// TestAccessRevokeRefusesWhatItCannotEmpty: a unit the hand-over knows no
+// input of, a bad record, a file base-commit never committed and a Gitea that
+// cannot be reached each stop access-revoke before it reports done, with no
+// commit and no token in the message. With no unit the Gitea is not reached.
+func TestAccessRevokeRefusesWhatItCannotEmpty(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		set  func(f *fixture)
+		want string
+	}{
+		"unknown unit": {func(f *fixture) { f.status()[pivot.KeyBootstrapUnits] = `["dns-delegation"]` }, "knows no access input of the bootstrap unit dns-delegation"},
+		"bad record":   {func(f *fixture) { f.status()[pivot.KeyBootstrapUnits] = `provisioner-access` }, pivot.KeyBootstrapUnits},
+		"no record":    {func(f *fixture) { delete(f.status(), pivot.KeyBootstrapUnits) }, "state-push has not recorded"},
+		"no file": {func(f *fixture) {
+			f.git = fake.New()
+			t.Cleanup(f.git.Close)
+		}, inputsPath + " is not in the repository"},
+		"no gitea": {func(f *fixture) {
+			f.d.git = func(context.Context, string) (gitwrite.Writer, string, error) {
+				return nil, "git-tok", errors.New("login git-tok refused")
+			}
+		}, "login"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "minted")
+			tc.set(f)
+			r := f.releaser(t)
+			_, _, err := r.accessRevoke(ctx)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("access-revoke: %v", err)
+			}
+			if strings.Contains(r.red.clean(err.Error()), "git-tok") {
+				t.Fatalf("the token is not redacted: %v", err)
+			}
+			if len(f.git.Commits()) != 0 {
+				t.Fatalf("commits %+v", f.git.Commits())
+			}
+		})
+	}
+	f := newFixture(t, "minted")
+	f.status()[pivot.KeyBootstrapUnits] = `[]`
+	r := f.releaser(t)
+	if _, _, err := r.accessRevoke(ctx); err != nil || f.gitCalls != 0 {
+		t.Fatalf("with no unit: %v, Gitea reached %d times", err, f.gitCalls)
+	}
+	if ok, msg, err := r.accessHolds(ctx); err != nil || !ok {
+		t.Fatalf("with no unit: %v %q %v", ok, msg, err)
 	}
 }
 
@@ -390,6 +553,13 @@ func TestBundleDeletedOnlyAfterProof(t *testing.T) {
 	stored := func(rep string) func() {
 		return func() { f.store.data[reportPath] = map[string]interface{}{"report": rep} }
 	}
+	inputs := func(vars string) func() {
+		return func() {
+			f.git.Put(gitwrite.Repo{Owner: "openova", Name: "sovereign-regions"}, inputsPath, inputsDoc(vars))
+		}
+	}
+	emptied := strings.Replace(unitVars, `["192.0.2.10/32"]`, `[]`, 1)
+	inputs(emptied)()
 	cases := []struct {
 		name   string
 		break_ func()
@@ -397,6 +567,8 @@ func TestBundleDeletedOnlyAfterProof(t *testing.T) {
 		want   string
 	}{
 		{"service account left in a peer", func() { f.peer.objects[saPath] = true }, func() { delete(f.peer.objects, saPath) }, "r2 still has " + saPath},
+		{"address list of the parent", inputs(unitVars), inputs(emptied), "provisioner_cidrs of the bootstrap unit provisioner-access is not empty"},
+		{"address list unset", inputs(`{"admin_cidrs":[]}`), inputs(emptied), "provisioner_cidrs of the bootstrap unit provisioner-access is not empty"},
 		{"no stored report", func() {}, stored(released), "no custody report"},
 		{"report without cloud account", stored(strings.Replace(released, `"owner-held"`, `""`, 1)), stored(released), "names no cloud account"},
 		{"stored report holds", stored(strings.Replace(released, `"kubeconfigs":0`, `"kubeconfigs":2`, 1)), stored(released), "the parent still holds kubeconfigs"},

@@ -10,12 +10,17 @@
 //	access-revoke      the handover-peer token of every peer region is
 //	                   re-issued and stored in the own OpenBao, then the
 //	                   parent-bootstrap ServiceAccount, its token and its
-//	                   binding are deleted in every region;
+//	                   binding are deleted in every region, and the address
+//	                   list of each bootstrap unit ownership-pivot moved
+//	                   (first: provisioner-access) is committed empty in the
+//	                   repository of the regions, so the unit's managed
+//	                   Workspace removes the parent's rule;
 //	release-call       the parent is asked to release the Sovereign and purge
 //	                   what it holds; its custody report is stored;
 //	custody-proof      the Sovereign proves on its own that the parent holds
 //	                   nothing: the bootstrap key is rejected, no
-//	                   parent-bootstrap object is left, the stored report is
+//	                   parent-bootstrap object is left, every bootstrap
+//	                   unit's address list is empty, the stored report is
 //	                   empty and no Secret carries a parent credential. Only
 //	                   then is the custody holder written as self. The
 //	                   custody bundle is kept, as the cutover's retry and
@@ -48,10 +53,11 @@ import (
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
-const usage = "usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--key-id-field=<field>]"
+const usage = "usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--key-id-field=<field>] [--git-url=<url>] [--repo=<owner>/<name>] [--git-token-secret=<namespace>/<name>/<key>]"
 
 type config struct {
 	statusNS, statusName string
@@ -63,6 +69,9 @@ type config struct {
 	bootSecret           string
 	kubeconfigDir        string
 	keyIDField           string
+	gitURL               string
+	repo                 string
+	gitTokenSecret       string
 }
 
 // deps is what the step reaches outside itself; tests replace each.
@@ -74,6 +83,9 @@ type deps struct {
 	http     *http.Client
 	now      func() time.Time
 	sleep    func(ctx context.Context, d time.Duration) error
+	// git is the writer of the in-cluster Gitea of the Sovereign fqdn and the
+	// token it logs in with, which the evidence never shows.
+	git func(ctx context.Context, fqdn string) (gitwrite.Writer, string, error)
 }
 
 // Main runs the parent-release step in a Pod of the Sovereign's cluster.
@@ -90,6 +102,9 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	fs.StringVar(&cfg.bootSecret, "bootstrap-credentials-secret", "", "the Secret that holds the bootstrap cloud key, as namespace/name")
 	fs.StringVar(&cfg.kubeconfigDir, "kubeconfig-dir", "/secondary-kubeconfigs", "the folder of the peer regions' kubeconfigs, one <regionKey>.yaml each")
 	fs.StringVar(&cfg.keyIDField, "key-id-field", "access_key", "the field of the cloud key that names the key to revoke")
+	fs.StringVar(&cfg.gitURL, "git-url", "http://gitea-http.gitea.svc.cluster.local:3000", "the in-cluster Gitea ownership-pivot committed the Workspaces to, with the login of --git-token-secret")
+	fs.StringVar(&cfg.repo, "repo", "openova/sovereign-regions", "the repository of the regions, owner/name")
+	fs.StringVar(&cfg.gitTokenSecret, "git-token-secret", "catalyst-system/catalyst-gitea-token/token", "the Gitea token, namespace/name/key of a Secret")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || !strings.Contains(cfg.bootSecret, "/") {
 		return nil, errors.New(usage)
 	}
@@ -109,14 +124,30 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		http:     &http.Client{Timeout: 5 * time.Minute}, // the parent purges before it answers; a cut answer is lost
 		now:      time.Now,
 		sleep:    sleepCtx,
+		git: func(ctx context.Context, fqdn string) (gitwrite.Writer, string, error) {
+			parts := strings.Split(cfg.gitTokenSecret, "/")
+			if len(parts) != 3 || !packName.MatchString(parts[0]) || !packName.MatchString(parts[1]) || !safe.MatchString(parts[2]) {
+				return nil, "", fmt.Errorf("--git-token-secret %q is not namespace/name/key", cfg.gitTokenSecret)
+			}
+			data, err := c.secretData(ctx, parts[0], parts[1])
+			if err != nil {
+				return nil, "", fmt.Errorf("read the Gitea token: %w", err)
+			}
+			token := strings.TrimSpace(data[parts[2]])
+			if token == "" {
+				return nil, "", fmt.Errorf("the Secret %s/%s has no %s", parts[0], parts[1], parts[2])
+			}
+			w, err := gitwrite.New(gitwrite.Config{BaseURL: cfg.gitURL, Tokens: gitwrite.SharedTokenSource(token), RobotDomain: "robots." + fqdn})
+			return w, token, err
+		},
 	}
 	return run(ctx, cfg, d)
 }
 
 // kit is what the step reads from the Sovereign's own variables.
 type kit struct {
-	provider, deploymentID, mode, parentURL, self string
-	regions                                       []string
+	provider, deploymentID, mode, parentURL, self, fqdn string
+	regions                                             []string
 }
 
 var (
@@ -141,9 +172,9 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 		}
 	}
 	k := kit{provider: vals["PROVIDER"], deploymentID: vals["SOVEREIGN_DEPLOYMENT_ID"], mode: vals["CLOUD_CREDENTIAL_MODE"],
-		parentURL: vals["ORIGIN_PARENT_API_URL"], self: vals["SOVEREIGN_REGION_CANONICAL_LABEL"]}
+		parentURL: vals["ORIGIN_PARENT_API_URL"], self: vals["SOVEREIGN_REGION_CANONICAL_LABEL"], fqdn: vals["SOVEREIGN_FQDN"]}
 	for key, v := range map[string]string{"PROVIDER": k.provider, "SOVEREIGN_DEPLOYMENT_ID": k.deploymentID, "CLOUD_CREDENTIAL_MODE": k.mode,
-		"ORIGIN_PARENT_API_URL": k.parentURL, "SOVEREIGN_REGION_CANONICAL_LABEL": k.self} {
+		"ORIGIN_PARENT_API_URL": k.parentURL, "SOVEREIGN_REGION_CANONICAL_LABEL": k.self, "SOVEREIGN_FQDN": k.fqdn} {
 		if v == "" || !safe.MatchString(v) {
 			return kit{}, fmt.Errorf("the Sovereign's variable %s is empty or not a plain value", key)
 		}

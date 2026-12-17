@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +118,67 @@ type world struct {
 	gitFiles []string                     // the credential files the fetches of the pack's tree used
 	noBin    bool                         // provider-identity is not on PATH
 	looked   []string                     // the binaries a run looked for on PATH
+	units    []string                     // the bootstrap units of the pack's pack.yaml; nil: the pack has no pack.yaml
+	buckets  map[string][]byte            // the states of the bucket at a key other than the base's
+	unitPush map[string]int               // the pushes to each key other than the base's
+}
+
+// The state of the bootstrap unit provisioner-access the parent ran, and the
+// variables it ran it with: the bootstrap key, the sensitive variables of the
+// unit, and the provisioner's range the hand-over empties.
+const unitFix = "provisioner-access"
+
+var unitLineageFix = "5d1c2f00-unit-lineage"
+
+func unitTfvars() []byte {
+	b, _ := json.Marshal(map[string]interface{}{"huawei_access_key": bootKey["access_key"], "huawei_secret_key": bootKey["secret_key"],
+		"huawei_project_id": bootKey["project_id"], "regions": []map[string]interface{}{{"code": selfFix, "role": "primary"}},
+		"security_group_ids_json": `{"` + selfFix + `":"sg-fixture"}`, "admin_cidrs": []string{}, "provisioner_cidrs": []string{"192.0.2.10/32"}})
+	return b
+}
+
+// addCustody adds files to the custody bundle, or removes a file given nil.
+func (w *world) addCustody(files map[string][]byte) {
+	var enc map[string]string
+	must(w.t, json.Unmarshal([]byte(w.kv[custodyPath]["files"].(string)), &enc))
+	for k, v := range files {
+		if v == nil {
+			delete(enc, k)
+			continue
+		}
+		enc[k] = base64.StdEncoding.EncodeToString(v)
+	}
+	b, _ := json.Marshal(enc)
+	w.kv[custodyPath]["files"] = string(b)
+}
+
+// withUnit makes the pack list the bootstrap unit provisioner-access and the
+// custody bundle hold its state and variables, as the parent stores them.
+func (w *world) withUnit() {
+	w.units = []string{unitFix}
+	w.addCustody(map[string][]byte{"tofu-state/" + unitFix + "/terraform.tfstate": stateDoc(unitLineageFix, 4, 2),
+		"tofu-state/" + unitFix + "/tofu.auto.tfvars.json": unitTfvars()})
+}
+
+var backendKey = regexp.MustCompile(`(?m)^\s*key\s*=\s*"([^"]+)"`)
+
+// keyOf is the key of the state the back end in dir names.
+func (w *world) keyOf(dir string) string {
+	b, _ := os.ReadFile(filepath.Join(dir, backendFile)) // #nosec G304 -- the back end the run wrote
+	m := backendKey.FindSubmatch(b)
+	if m == nil {
+		w.t.Errorf("the back end in %s names no key", dir)
+		return stateKey
+	}
+	return string(m[1])
+}
+
+// at is the state of the bucket at key.
+func (w *world) at(key string) []byte {
+	if key == stateKey {
+		return w.bucket
+	}
+	return w.buckets[key]
 }
 
 // readFails is a Git writer whose reads fail, as a Gitea that answers 500.
@@ -383,6 +445,19 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 		if provider == "huawei" {
 			files["workspaces/cloud-values.yaml"] = valuesFix
 		}
+		if w.units != nil {
+			// The pack's pack.yaml, and each unit's folder as the repository holds it.
+			files["pack.yaml"] = "apiVersion: catalyst.openova.io/v1alpha1\nkind: ProviderPack\nspec:\n  bootstrapUnits: [" + strings.Join(w.units, ", ") + "]\n"
+			for _, u := range w.units {
+				must(w.t, os.MkdirAll(filepath.Join(pack, "day2", u), 0o700))
+				tfs, _ := filepath.Glob(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", provider, "day2", u, "*.tf"))
+				for _, tf := range tfs {
+					b, err := os.ReadFile(tf) // #nosec G304 -- a file of the repository
+					must(w.t, err)
+					files[filepath.Join("day2", u, filepath.Base(tf))] = string(b)
+				}
+			}
+		}
 		for name, body := range files {
 			must(w.t, os.WriteFile(filepath.Join(pack, name), []byte(body), 0o600))
 		}
@@ -395,12 +470,19 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 		}
 		return nil, nil, 0, nil
 	case len(args) > 1 && args[0] == "state" && args[1] == "pull":
+		key := w.keyOf(dir)
+		if key != stateKey {
+			if w.hit("pull:" + key) {
+				return nil, leak, 1, nil
+			}
+			return w.buckets[key], nil, 0, nil
+		}
 		if w.hit("pull") || (w.pushed && w.hit("pull-after-push")) {
 			return nil, leak, 1, nil
 		}
 		return w.bucket, nil, 0, nil
 	case len(args) > 1 && args[0] == "state" && args[1] == "push":
-		return f.push(args)
+		return f.push(w.keyOf(dir), args)
 	case args[0] == "plan":
 		w.planDir = dir
 		w.planVars, _ = os.ReadFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json")) // #nosec G304 -- the variables the run wrote
@@ -458,25 +540,37 @@ func (w *world) loginFile(env []string, src string) (string, bool) {
 
 // push takes the state as OpenTofu does: another lineage only with -force,
 // never a lower serial of the same lineage.
-func (f tofuFake) push(args []string) ([]byte, []byte, int, error) {
+func (f tofuFake) push(key string, args []string) ([]byte, []byte, int, error) {
 	w := f.w
-	if w.hit("push") {
+	point := "push"
+	if key != stateKey {
+		point += ":" + key
+	}
+	if w.hit(point) {
 		return nil, []byte("Error: the bucket did not answer"), 1, nil
 	}
 	b, err := os.ReadFile(args[len(args)-1])
 	must(w.t, err)
 	local, _ := parseState(b)
-	remote, _ := parseState(w.bucket)
+	remote, _ := parseState(w.at(key))
 	force := strings.Contains(strings.Join(args, " "), "-force")
 	if remote != nil && !force && (remote.Lineage != local.Lineage || remote.Serial > local.Serial) {
 		return nil, []byte("Error: Failed to write state: cannot overwrite existing state with serial or lineage"), 1, nil
 	}
-	if w.hit("push-lost") {
+	if w.hit(point + "-lost") {
 		return nil, nil, 0, nil
 	}
-	w.bucket, w.pushed = b, true
-	w.pushes = append(w.pushes, b)
-	if w.hit("push-written") {
+	if key != stateKey {
+		if w.buckets == nil {
+			w.buckets, w.unitPush = map[string][]byte{}, map[string]int{}
+		}
+		w.buckets[key] = b
+		w.unitPush[key]++
+	} else {
+		w.bucket, w.pushed = b, true
+		w.pushes = append(w.pushes, b)
+	}
+	if w.hit(point + "-written") {
 		return nil, []byte("signal: terminated"), 1, nil
 	}
 	return nil, nil, 0, nil

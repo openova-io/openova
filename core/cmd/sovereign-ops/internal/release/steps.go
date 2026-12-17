@@ -71,6 +71,30 @@ type releaser struct {
 	bao    store
 	status map[string]string
 	red    *redactor
+	git    *pivot.Git // made at the first use
+}
+
+// accessGit is the bootstrap units ownership-pivot recorded and the root of
+// the own region in the repository of the regions, where it committed their
+// inputs. The repository is not reached when there is no unit.
+func (r *releaser) accessGit(ctx context.Context) (pivot.Git, []string, error) {
+	units, err := pivot.BootstrapUnits(r.status)
+	if err != nil || len(units) == 0 {
+		return pivot.Git{}, nil, err
+	}
+	if r.git == nil {
+		w, token, err := r.d.git(ctx, r.kit.fqdn)
+		r.red.add(token)
+		if err != nil {
+			return pivot.Git{}, nil, err
+		}
+		g, err := pivot.RegionGit(w, r.kit.fqdn, r.kit.self, r.cfg.repo)
+		if err != nil {
+			return pivot.Git{}, nil, err
+		}
+		r.git = &g
+	}
+	return *r.git, units, nil
 }
 
 func (r *releaser) steps() []step {
@@ -322,6 +346,17 @@ func (r *releaser) accessRevoke(ctx context.Context) (string, map[string]string,
 		}
 	}
 	said = append(said, fmt.Sprintf("the parent-bootstrap ServiceAccount, its token and its binding are deleted in %d regions", len(all)))
+	// The parent's address list goes with the bootstrap unit's own managed
+	// Workspace, so the base Workspace is not re-applied for it.
+	g, units, err := r.accessGit(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	ev, err := pivot.EmptyAccess(ctx, g, units)
+	if err != nil {
+		return "", nil, err
+	}
+	said = append(said, ev)
 	return strings.Join(said, "; "), nil, nil
 }
 
@@ -376,14 +411,22 @@ func (r *releaser) reissue(ctx context.Context, g region) (cluster, string, erro
 	return g.withToken(tok), "region " + g.name + ": the handover-peer token is re-issued as kube-system/" + name + " and stored in OpenBao", nil
 }
 
-// parentAccessLeft names every parent-bootstrap object and every peer with
-// no stored token.
+// parentAccessLeft names every parent-bootstrap object, every peer with no
+// stored token and every bootstrap unit whose committed address list is not
+// empty.
 func (r *releaser) parentAccessLeft(ctx context.Context) ([]reached, []string, error) {
 	regs, _, missing, err := r.regions(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	var left []string
+	g, units, err := r.accessGit(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	left, err := pivot.AccessLeft(ctx, g, units)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, m := range missing {
 		left = append(left, "region "+m+" has no re-issued handover-peer token in OpenBao")
 	}
@@ -409,7 +452,7 @@ func (r *releaser) accessHolds(ctx context.Context) (bool, string, error) {
 	if len(left) > 0 {
 		return false, strings.Join(left, "; "), nil
 	}
-	return true, "no parent-bootstrap object is left in any region", nil
+	return true, "no parent-bootstrap object is left in any region and no bootstrap unit lists an address of the parent", nil
 }
 
 // report is the custody report of the parent, field for field the parent's

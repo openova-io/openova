@@ -82,10 +82,20 @@ func (p *pivot) tofuRun(ctx context.Context, dir string, ok []int, args ...strin
 	return nil, code, fmt.Errorf("tofu %s exited %d: %s", strings.Join(args[:min(2, len(args))], " "), code, lastLines(errOut))
 }
 
-// backendHCL is the s3 back end of the Workspace sovereign-base, with the
-// settings of the ClusterProviderConfig cloud, in the default workspace and
-// with the key pair read from the file credsFile.
-func backendHCL(k kit, credsFile string) string {
+// unitExternal is the external name of the Workspace of the bootstrap unit u,
+// catalyst-infra/<u>: <namespace>-<name>, as of every unit Workspace.
+func unitExternal(u string) string { return baseNS + "-" + u }
+
+// unitKey is the key of the state of the bootstrap unit u: the
+// ClusterProviderConfig cloud keeps the state of a Workspace at
+// tofu-state/<external name>/terraform.tfstate.
+func unitKey(u string) string { return "tofu-state/" + unitExternal(u) + "/terraform.tfstate" }
+
+// backendHCL is the s3 back end of the state at key (stateKey for the
+// Workspace sovereign-base), with the settings of the ClusterProviderConfig
+// cloud, in the default workspace and with the key pair read from the file
+// credsFile.
+func backendHCL(k kit, key, credsFile string) string {
 	return fmt.Sprintf(`terraform {
   backend "s3" {
     bucket                      = %q
@@ -101,7 +111,7 @@ func backendHCL(k kit, credsFile string) string {
     shared_credentials_files    = [%q]
   }
 }
-`, k.bucket, stateKey, k.region, k.endpoint, credsFile)
+`, k.bucket, key, k.region, k.endpoint, credsFile)
 }
 
 // encryptionHCL encrypts every state and plan with a data key of the transit
@@ -139,9 +149,10 @@ const (
 	encryptionFile = "ownership-pivot-encryption.tf"
 )
 
-// configure writes the back end and the encryption into dir and inits it.
-func (p *pivot) configure(ctx context.Context, dir string) error {
-	backend := backendHCL(p.kit, filepath.Join(p.work, "s3-credentials"))
+// configure writes the back end of the state at key and the encryption into
+// dir and inits it.
+func (p *pivot) configure(ctx context.Context, dir, key string) error {
+	backend := backendHCL(p.kit, key, filepath.Join(p.work, "s3-credentials"))
 	if p.cfg.backend != "" {
 		backend = "terraform {\n" + p.cfg.backend + "\n}\n"
 	}
@@ -155,17 +166,21 @@ func (p *pivot) configure(ctx context.Context, dir string) error {
 	return err
 }
 
-// stateDir is the folder of state pull and push, made once per run.
-func (p *pivot) stateDir(ctx context.Context) (string, error) {
-	dir := filepath.Join(p.work, "state")
-	if !p.stateReady {
+// stateDir is the folder of state pull and push of the target t, made once
+// per run.
+func (p *pivot) stateDir(ctx context.Context, t target) (string, error) {
+	dir := filepath.Join(p.work, t.dir)
+	if !p.stateReady[t.dir] {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return "", fmt.Errorf("make the state folder: %w", err)
 		}
-		if err := p.configure(ctx, dir); err != nil {
+		if err := p.configure(ctx, dir, t.key); err != nil {
 			return "", err
 		}
 	}
-	p.stateReady = true
+	if p.stateReady == nil {
+		p.stateReady = map[string]bool{}
+	}
+	p.stateReady[t.dir] = true
 	return dir, nil
 }
