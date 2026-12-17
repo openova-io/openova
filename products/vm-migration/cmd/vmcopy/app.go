@@ -27,6 +27,7 @@ Commands:
   describe-refs  report the VLAN of networks and whether datastores exist at the source
   describe       print the facts of VMs at the source on a RESULT line of the output
   list-machines  print the VMs at the source whose name holds a text on a RESULT line
+  remove-stale-snapshots  remove the cycle snapshots of a migration that a cycle left behind
 
 Each command writes its result as JSON to --result-file, by default the
 termination log of the container. Run "vmcopy <command> -h" for its flags.
@@ -69,13 +70,14 @@ type declare func(fs *flag.FlagSet) func() (command, error)
 
 func (a *app) commands() map[string]declare {
 	return map[string]declare{
-		"sync":          a.syncFlags,
-		"fetch":         notBuiltIn(result.ReadFailed, "the fetch command is not built into this vmcopy"),
-		"convert":       a.convertFlags,
-		"ping":          a.pingFlags,
-		"describe-refs": a.describeRefsFlags,
-		"describe":      a.describeFlags,
-		"list-machines": a.listMachinesFlags,
+		"sync":                   a.syncFlags,
+		"fetch":                  notBuiltIn(result.ReadFailed, "the fetch command is not built into this vmcopy"),
+		"convert":                a.convertFlags,
+		"ping":                   a.pingFlags,
+		"describe-refs":          a.describeRefsFlags,
+		"describe":               a.describeFlags,
+		"list-machines":          a.listMachinesFlags,
+		"remove-stale-snapshots": a.removeStaleSnapshotsFlags,
 	}
 }
 

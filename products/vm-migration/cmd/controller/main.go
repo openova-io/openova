@@ -11,7 +11,9 @@
 //	REGISTRY_HOST    the Sovereign's own registry
 //	WORKER_IMAGE     the vmcopy image, by digest
 //	WORKER_POOL      the node pool worker pods select
-//	LANDING_JSON     the chart's landing values as JSON
+//	LANDING_JSON     the chart's landing values as JSON; the Migration
+//	                 reconciler runs only when landing is enabled and
+//	                 landing.image is set
 //	OPENBAO_ADDRESS  the OpenBao service (default the in-cluster service)
 //	DATABASE_NAME_PATTERN  the regular expression of database machine names
 //	                 (default validate.DefaultDatabasePattern)
@@ -32,6 +34,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -43,6 +46,7 @@ import (
 
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/maps"
+	"github.com/openova-io/openova/products/vm-migration/internal/controller/migration"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/plan"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
 	"github.com/openova-io/openova/products/vm-migration/internal/validate"
@@ -197,7 +201,45 @@ func registerReconcilers(mgr ctrl.Manager, cfg config) error {
 	if err := planReconciler(asker).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("migration plan reconciler: %w", err)
 	}
+	// The Migration reconciler lands machines through the landing module; it
+	// runs only when landing is on and names the image the module boots.
+	if !cfg.Landing.Enabled || cfg.Landing.Image == "" {
+		return nil
+	}
+	if err := migrationReconciler(mgr, cfg).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("migration reconciler: %w", err)
+	}
 	return nil
+}
+
+// migrationReconciler moves Migrations from Pending to AwaitingCutover. It
+// reads Jobs, pods, claims, volumes and Workspaces through the API reader.
+func migrationReconciler(mgr ctrl.Manager, cfg config) *migration.MigrationReconciler {
+	return &migration.MigrationReconciler{
+		Client:   mgr.GetClient(),
+		Reader:   mgr.GetAPIReader(),
+		Recorder: mgr.GetEventRecorderFor("vm-migration-controller"),
+		Config:   migrationConfig(cfg),
+	}
+}
+
+// migrationConfig maps the controller's configuration to the Migration
+// reconciler's.
+func migrationConfig(cfg config) migration.Config {
+	return migration.Config{
+		Namespace:           cfg.Namespace,
+		WorkerImage:         cfg.WorkerImage,
+		WorkerPool:          cfg.WorkerPool,
+		ModuleSource:        cfg.Landing.ModuleSource,
+		VarFiles:            cfg.Landing.VarFiles,
+		VolumeMode:          corev1.PersistentVolumeMode(cfg.Landing.VolumeMode),
+		MaxDisksPerWorker:   cfg.Landing.MaxDisksPerWorker,
+		SecurityGroupIDs:    cfg.Landing.SecurityGroupIDs,
+		RehearsalSubnetID:   cfg.Landing.RehearsalSubnetID,
+		ApplyTimeoutSeconds: cfg.Landing.ApplyTimeoutSeconds,
+		Image:               cfg.Landing.Image,
+		MachineImages:       cfg.Landing.MachineImages,
+	}
 }
 
 // mapReconcilers check NetworkMaps and StorageMaps. They read the pods of
