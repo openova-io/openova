@@ -113,7 +113,7 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 	if err := os.WriteFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json"), vars, 0o600); err != nil {
 		return "", nil, fmt.Errorf("write the variables: %w", err)
 	}
-	if err := p.configure(ctx, dir); err != nil {
+	if err := p.configure(ctx, dir, stateKey); err != nil {
 		return "", nil, err
 	}
 	_, code, perr := p.tofuRun(ctx, dir, []int{0, 2}, "plan", "-input=false", "-lock=false", "-detailed-exitcode", "-out=plan.bin")

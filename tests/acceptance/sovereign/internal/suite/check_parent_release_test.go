@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,19 +16,27 @@ import (
 type releaseWorld struct {
 	custody  *ParentCustody
 	status   string            // the cutover status list of region-a, JSON
+	inputs   string            // the ConfigMap provisioner-access-inputs of region-a, JSON
 	accounts map[string]string // region id -> the parent-bootstrap account found
 	secrets  map[string]string // region id -> the Secret list
 	fail     error
 	asked    []string
 }
 
-const releaseDone = `{"items":[{"data":{"release.credential-revoke":"done","release.access-revoke":"done","release.release-call":"done","release.custody-proof":"done"}}]}`
+const releaseDone = `{"items":[{"data":{"release.credential-revoke":"done","release.access-revoke":"done","release.release-call":"done","release.custody-proof":"done","pivot.bootstrapUnits":"[\"provisioner-access\"]"}}]}`
+
+// unitInputs is the ConfigMap of the plain inputs of the bootstrap unit
+// provisioner-access holding vars, a JSON object.
+func unitInputs(vars string) string {
+	return `{"data":{"inputs.auto.tfvars.json":` + strconv.Quote(vars) + `}}`
+}
 
 func releaseDefault() *releaseWorld {
 	c := &ParentCustody{DeploymentID: "dep-1", State: "released", CloudAccount: "acct-sovereign",
 		AllHolds: map[string]any{"kubeconfigs": float64(0), "standingLoops": float64(0), "bootstrapKey": false, "deploymentRecord": "tombstone"}}
 	plain := "catalyst-system/catalyst-api-tls kubernetes.io/tls tls.crt tls.key\nflux-system/flux-system Opaque identity identity.pub known_hosts\n"
 	return &releaseWorld{custody: c, status: releaseDone, accounts: map[string]string{},
+		inputs:  unitInputs(`{"admin_cidrs":["198.51.100.0/24"],"provisioner_cidrs":[]}`),
 		secrets: map[string]string{"region-a": plain, "region-b": plain}}
 }
 
@@ -37,6 +46,8 @@ func (w *releaseWorld) kubectl(r kube.Region, _ context.Context, _ io.Reader, ar
 	switch {
 	case w.fail != nil:
 		return nil, w.fail
+	case strings.Contains(line, "-n catalyst-infra get configmap provisioner-access-inputs -o json"):
+		return []byte(w.inputs), nil
 	case strings.Contains(line, "configmap"):
 		return []byte(w.status), nil
 	case strings.Contains(line, "serviceaccount"):
@@ -95,13 +106,36 @@ func TestParentHoldsNothingCheck(t *testing.T) {
 		{"the release did not revoke the bootstrap key", func(w *releaseWorld) {
 			w.status = strings.Replace(releaseDone, `"release.credential-revoke":"done",`, "", 1)
 		}, []string{"the parent release did not pass credential-revoke"}},
-		{"no cutover status", func(w *releaseWorld) { w.status = `{"items":[]}` },
-			[]string{"region region-a holds 0 ConfigMaps self-sovereign-cutover-status, not one"}},
+		{"no cutover status", func(w *releaseWorld) { w.status = `{"items":[]}` }, []string{
+			"region region-a holds 0 ConfigMaps self-sovereign-cutover-status, not one",
+			"region region-a holds 0 ConfigMaps self-sovereign-cutover-status, not one"}},
 		{"the parent's account is left in a region", func(w *releaseWorld) { w.accounts["region-b"] = "serviceaccount/parent-bootstrap\n" },
 			[]string{"region region-b still holds serviceaccount/parent-bootstrap in kube-system"}},
+		{"the parent's address is still listed", func(w *releaseWorld) {
+			w.inputs = unitInputs(`{"admin_cidrs":[],"provisioner_cidrs":["192.0.2.10/32"]}`)
+		}, []string{`the parent's address is still listed: provisioner_cidrs of catalyst-infra/provisioner-access-inputs is ["192.0.2.10/32"], not []`}},
+		{"the address list is unset", func(w *releaseWorld) { w.inputs = unitInputs(`{"admin_cidrs":[]}`) },
+			[]string{"the parent's address is still listed: provisioner_cidrs of catalyst-infra/provisioner-access-inputs is unset, not []"}},
+		{"the address list is null", func(w *releaseWorld) { w.inputs = unitInputs(`{"provisioner_cidrs":null}`) },
+			[]string{"the parent's address is still listed: provisioner_cidrs of catalyst-infra/provisioner-access-inputs is null, not []"}},
+		{"the unit has no inputs", func(w *releaseWorld) { w.inputs = `{"data":{}}` },
+			[]string{"catalyst-infra/provisioner-access-inputs holds no JSON object inputs.auto.tfvars.json"}},
+		{"the status records no units", func(w *releaseWorld) {
+			w.status = strings.Replace(releaseDone, `,"pivot.bootstrapUnits":"[\"provisioner-access\"]"`, "", 1)
+		}, []string{`the cutover status records no list of bootstrap units (pivot.bootstrapUnits): ""`}},
+		{"the status records a null list of units", func(w *releaseWorld) {
+			w.status = strings.Replace(releaseDone, `[\"provisioner-access\"]`, `null`, 1)
+		}, []string{`the cutover status records no list of bootstrap units (pivot.bootstrapUnits): "null"`}},
+		{"the check knows no such unit", func(w *releaseWorld) {
+			w.status = strings.Replace(releaseDone, `provisioner-access`, `dns-delegation`, 1)
+		}, []string{"the check knows no address list of the bootstrap unit dns-delegation"}},
+		{"no bootstrap unit was moved", func(w *releaseWorld) {
+			w.status, w.inputs = strings.Replace(releaseDone, `[\"provisioner-access\"]`, `[]`, 1), "not read"
+		}, nil},
 		{"nothing can be read", func(w *releaseWorld) { w.fail = errors.New("connection refused") }, []string{
 			"the cutover status cannot be read: connection refused",
-			"the service accounts cannot be read: connection refused", "the service accounts cannot be read: connection refused"}},
+			"the service accounts cannot be read: connection refused", "the service accounts cannot be read: connection refused",
+			"the cutover status cannot be read: connection refused"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := releaseDefault()

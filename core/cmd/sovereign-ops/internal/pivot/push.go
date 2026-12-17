@@ -7,9 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+
+	"sigs.k8s.io/yaml"
 )
 
 // noClear ends the sentence of a failed read or push of the bucket's state.
@@ -74,102 +78,229 @@ func parseState(b []byte) (*tfstate, error) {
 	return &s, nil
 }
 
-// pull reads the state of the bucket, decrypted by OpenTofu; nil when the
+// target is one state state-push moves from the custody bundle to the
+// bucket: the base state, or the state of a bootstrap unit of the pack.
+type target struct {
+	key     string // the key of the state in the bucket
+	dir     string // the folder of the run that reads and writes it
+	custody string // the file of the custody bundle that holds it
+	status  string // the prefix of its keys in the status
+}
+
+// baseTarget is the state of the Workspace sovereign-base.
+func baseTarget() target {
+	return target{key: stateKey, dir: "state", custody: "terraform.tfstate", status: "pivot.state"}
+}
+
+// unitTarget is the state of the bootstrap unit u, which the parent ran in
+// the folder tofu-state/<u> of the deployment and which the Workspace
+// catalyst-infra/<u> reads.
+func unitTarget(u string) target {
+	return target{key: unitKey(u), dir: "state-" + u, custody: "tofu-state/" + u + "/terraform.tfstate", status: "pivot.unit." + u + ".state"}
+}
+
+// targets are the base state and the states of the units, in this order.
+func targets(units []string) []target {
+	ts := []target{baseTarget()}
+	for _, u := range units {
+		ts = append(ts, unitTarget(u))
+	}
+	return ts
+}
+
+// pull reads the state at t's key, decrypted by OpenTofu; nil when the
 // bucket holds none.
-func (p *pivot) pull(ctx context.Context) (*tfstate, error) {
-	dir, err := p.stateDir(ctx)
+func (p *pivot) pull(ctx context.Context, t target) (*tfstate, error) {
+	dir, err := p.stateDir(ctx, t)
 	if err != nil {
-		return nil, fmt.Errorf("read the state of %s: %w; %s", stateKey, err, noClear)
+		return nil, fmt.Errorf("read the state of %s: %w; %s", t.key, err, noClear)
 	}
 	out, _, err := p.tofuRun(ctx, dir, []int{0}, "state", "pull")
 	if err != nil {
-		return nil, fmt.Errorf("read the state of %s: %w; %s", stateKey, err, noClear)
+		return nil, fmt.Errorf("read the state of %s: %w; %s", t.key, err, noClear)
 	}
 	s, err := parseState(out)
 	if err != nil {
-		return nil, fmt.Errorf("the state of %s: %w", stateKey, err)
+		return nil, fmt.Errorf("the state of %s: %w", t.key, err)
 	}
 	return s, nil
 }
 
+// pushHolds holds when the bucket holds, for the base state and for each
+// unit state-push recorded, the lineage it pushed at its serial or higher.
 func (p *pivot) pushHolds(ctx context.Context) (bool, string, error) {
-	remote, err := p.pull(ctx)
+	units, err := BootstrapUnits(p.status)
+	if err != nil {
+		return false, err.Error(), nil
+	}
+	var proofs []string
+	for _, t := range targets(units) {
+		ok, ev, err := p.targetHolds(ctx, t)
+		if err != nil || !ok {
+			return false, ev, err
+		}
+		proofs = append(proofs, ev)
+	}
+	return true, strings.Join(proofs, "; "), nil
+}
+
+func (p *pivot) targetHolds(ctx context.Context, t target) (bool, string, error) {
+	remote, err := p.pull(ctx, t)
 	if err != nil {
 		return false, "", err
 	}
 	if remote == nil {
-		return false, stateKey + " holds no state", nil
+		return false, t.key + " holds no state", nil
 	}
-	serial, err := strconv.ParseUint(p.status[keyStateSerial], 10, 64)
+	serial, err := strconv.ParseUint(p.status[t.status+"Serial"], 10, 64)
 	if err != nil {
-		return false, "the status holds no serial " + keyStateSerial, nil
+		return false, "the status holds no serial " + t.status + "Serial", nil
 	}
-	if remote.Lineage != p.status[keyStateLineage] {
-		return false, fmt.Sprintf("%s holds lineage %s, not the pushed %s", stateKey, remote.Lineage, p.status[keyStateLineage]), nil
+	if remote.Lineage != p.status[t.status+"Lineage"] {
+		return false, fmt.Sprintf("%s holds lineage %s, not the pushed %s", t.key, remote.Lineage, p.status[t.status+"Lineage"]), nil
 	}
 	if remote.Serial < serial {
-		return false, fmt.Sprintf("%s holds serial %d, lower than the pushed %d", stateKey, remote.Serial, serial), nil
+		return false, fmt.Sprintf("%s holds serial %d, lower than the pushed %d", t.key, remote.Serial, serial), nil
 	}
-	return true, fmt.Sprintf("%s holds lineage %s at serial %d", stateKey, remote.Lineage, remote.Serial), nil
+	return true, fmt.Sprintf("%s holds lineage %s at serial %d", t.key, remote.Lineage, remote.Serial), nil
 }
 
-// pushState moves the bootstrap state of the custody bundle, whole, to the
-// bucket over no state, a lower serial of its lineage, or another lineage
-// without a resource; another lineage with resources stops the step.
+// pushState moves the bootstrap state of the custody bundle, and the state
+// of each bootstrap unit the pack at the running revision lists, to the
+// bucket, each to its own key. The units are recorded under
+// KeyBootstrapUnits; a unit whose state the custody bundle does not hold
+// stops the step before anything is pushed.
 func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error) {
-	raw, err := p.custodyFile(ctx, "terraform.tfstate")
+	raws := map[string][]byte{}
+	base := baseTarget()
+	raw, err := p.custodyFile(ctx, base.custody)
 	if err != nil {
 		return "", nil, err
 	}
+	raws[base.key] = raw
+	units, err := p.bootUnits(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, u := range units {
+		t := unitTarget(u)
+		if raws[t.key], err = p.custodyFile(ctx, t.custody); err != nil {
+			return "", nil, fmt.Errorf("the pack lists the bootstrap unit %s: %w; the parent stores the state of each unit it ran", u, err)
+		}
+	}
+	rec, err := json.Marshal(units)
+	if err != nil {
+		return "", nil, fmt.Errorf("record the bootstrap units: %w", err)
+	}
+	facts := map[string]string{KeyBootstrapUnits: string(rec)}
+	var proofs []string
+	for _, t := range targets(units) {
+		ev, err := p.pushTarget(ctx, t, raws[t.key], facts)
+		if err != nil {
+			return "", nil, err
+		}
+		proofs = append(proofs, ev)
+	}
+	return strings.Join(proofs, "; "), facts, nil
+}
+
+// pushTarget moves raw, whole, to t's key over no state, a lower serial of
+// its lineage, or another lineage without a resource; another lineage with
+// resources stops the step. It adds what the bucket then holds to facts.
+func (p *pivot) pushTarget(ctx context.Context, t target, raw []byte, facts map[string]string) (string, error) {
 	local, err := parseState(raw)
-	if err != nil {
-		return "", nil, fmt.Errorf("the terraform.tfstate of the custody bundle: %w", err)
+	if err == nil && local == nil {
+		err = errors.New("no state")
 	}
-	remote, err := p.pull(ctx)
 	if err != nil {
-		return "", nil, err
+		return "", fmt.Errorf("the %s of the custody bundle: %w", t.custody, err)
+	}
+	remote, err := p.pull(ctx, t)
+	if err != nil {
+		return "", err
 	}
 	var ev string
 	push, force := true, false
 	switch {
 	case remote == nil:
-		ev = "pushed to the empty " + stateKey
+		ev = "pushed to the empty " + t.key
 	case remote.Lineage == local.Lineage && remote.Serial >= local.Serial:
-		ev, push = fmt.Sprintf("%s holds lineage %s at serial %d, not lower than the bootstrap state's %d; nothing pushed", stateKey, remote.Lineage, remote.Serial, local.Serial), false
+		ev, push = fmt.Sprintf("%s holds lineage %s at serial %d, not lower than the bootstrap state's %d; nothing pushed", t.key, remote.Lineage, remote.Serial, local.Serial), false
 	case remote.Lineage == local.Lineage:
 		ev = fmt.Sprintf("pushed over serial %d of the same lineage", remote.Serial)
 	case len(remote.Resources) > 0:
-		return "", nil, fmt.Errorf("%s holds lineage %s with %d resources, and the bootstrap state is lineage %s: another state is there; nothing is pushed over it",
-			stateKey, remote.Lineage, len(remote.Resources), local.Lineage)
+		return "", fmt.Errorf("%s holds lineage %s with %d resources, and the bootstrap state is lineage %s: another state is there; nothing is pushed over it",
+			t.key, remote.Lineage, len(remote.Resources), local.Lineage)
 	default:
 		ev, force = fmt.Sprintf("pushed over lineage %s, which holds no resource", remote.Lineage), true
 	}
 	if push {
-		dir, err := p.stateDir(ctx)
+		dir, err := p.stateDir(ctx, t)
 		if err != nil {
-			return "", nil, err
+			return "", err
 		}
 		file := filepath.Join(dir, "bootstrap.tfstate")
 		if err := os.WriteFile(file, raw, 0o600); err != nil {
-			return "", nil, fmt.Errorf("write the bootstrap state: %w", err)
+			return "", fmt.Errorf("write the bootstrap state: %w", err)
 		}
 		args := []string{"state", "push", "-lock=false"}
 		if force {
 			args = append(args, "-force")
 		}
 		if _, _, err := p.tofuRun(ctx, dir, []int{0}, append(args, file)...); err != nil {
-			return "", nil, fmt.Errorf("push the bootstrap state to %s: %w; %s", stateKey, err, noClear)
+			return "", fmt.Errorf("push the bootstrap state to %s: %w; %s", t.key, err, noClear)
 		}
 		if err := os.Remove(file); err != nil {
-			return "", nil, fmt.Errorf("remove the bootstrap state from the work folder: %w", err)
+			return "", fmt.Errorf("remove the bootstrap state from the work folder: %w", err)
 		}
-		if remote, err = p.pull(ctx); err != nil {
-			return "", nil, err
+		if remote, err = p.pull(ctx, t); err != nil {
+			return "", err
 		}
 	}
 	if remote == nil || remote.Lineage != local.Lineage || remote.Serial < local.Serial {
-		return "", nil, fmt.Errorf("after the push %s does not hold lineage %s at serial %d or higher", stateKey, local.Lineage, local.Serial)
+		return "", fmt.Errorf("after the push %s does not hold lineage %s at serial %d or higher", t.key, local.Lineage, local.Serial)
 	}
-	return fmt.Sprintf("%s; %s holds lineage %s at serial %d with %d resources", ev, stateKey, remote.Lineage, remote.Serial, len(remote.Resources)),
-		map[string]string{keyStateSerial: strconv.FormatUint(remote.Serial, 10), keyStateLineage: remote.Lineage, keyStateResources: strconv.Itoa(len(remote.Resources))}, nil
+	facts[t.status+"Serial"] = strconv.FormatUint(remote.Serial, 10)
+	facts[t.status+"Lineage"] = remote.Lineage
+	facts[t.status+"Resources"] = strconv.Itoa(len(remote.Resources))
+	return fmt.Sprintf("%s; %s holds lineage %s at serial %d with %d resources", ev, t.key, remote.Lineage, remote.Serial, len(remote.Resources)), nil
+}
+
+// bootUnits reads the bootstrap units of the pack at the running revision,
+// as the parent reads them before it runs them: spec.bootstrapUnits of the
+// pack.yaml of the bootstrap module, each the name of a folder day2/<unit>.
+// A pack without a pack.yaml has no unit.
+func (p *pivot) bootUnits(ctx context.Context) ([]string, error) {
+	dir, err := p.fetchTree(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "pack.yaml")) // #nosec G304 -- the pack's file in the run's folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the pack.yaml of the pack: %w", err)
+	}
+	var pack struct {
+		Spec struct {
+			BootstrapUnits []string `json:"bootstrapUnits"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &pack); err != nil {
+		return nil, fmt.Errorf("the pack.yaml of the pack: %w", err)
+	}
+	units := []string{}
+	seen := map[string]bool{}
+	for _, u := range pack.Spec.BootstrapUnits {
+		if !packName.MatchString(u) || u == baseName || seen[u] {
+			return nil, fmt.Errorf("the pack.yaml of the pack lists the bootstrap unit %q twice or under a name no Workspace of a unit can take", u)
+		}
+		seen[u] = true
+		if st, err := os.Stat(filepath.Join(dir, "day2", u)); err != nil || !st.IsDir() {
+			return nil, fmt.Errorf("the pack lists the bootstrap unit %s and holds no folder day2/%s", u, u)
+		}
+		units = append(units, u)
+	}
+	return units, nil
 }

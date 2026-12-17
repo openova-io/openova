@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -32,11 +33,17 @@ const (
 	// baseSecretPath is the store path the ExternalSecret
 	// sovereign-base-secret-inputs reads.
 	baseSecretPath = "openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1" // #nosec G101 -- a store path
-	factsName      = "infrastructure-facts"
-	factsKey       = "facts.auto.tfvars.json"
-	inputsName     = "sovereign-base-inputs"
-	inputsKey      = "inputs.auto.tfvars.json"
-	changeIDKey    = "catalyst.openova.io/change-id"
+	// baseName is the name of the base Workspace, which no unit may take.
+	baseName    = "sovereign-base"
+	factsName   = "infrastructure-facts"
+	factsKey    = "facts.auto.tfvars.json"
+	inputsName  = "sovereign-base-inputs"
+	inputsKey   = "inputs.auto.tfvars.json"
+	changeIDKey = "catalyst.openova.io/change-id"
+	// classKey is the label of a Workspace's class; externalNameKey names
+	// the folder of its state in the store.
+	classKey        = "compose.openova.io/workspace-class"
+	externalNameKey = "crossplane.io/external-name"
 	// substituteKey keeps Flux from substituting ${...} in a committed
 	// ConfigMap: its values are the run's variables, taken as they are.
 	substituteKey = "kustomize.toolkit.fluxcd.io/substitute"
@@ -46,14 +53,36 @@ const (
 // this order.
 var baseFiles = []string{"infrastructure-facts.yaml", "sovereign-base-inputs.yaml", "workspace-sovereign-base.yaml"}
 
+// commitFiles are the files base-commit writes below the region's root:
+// baseFiles, then the inputs and the Workspace of each bootstrap unit.
+func commitFiles(units []string) []string {
+	files := append([]string{}, baseFiles...)
+	for _, u := range units {
+		files = append(files, unitInputsName(u)+".yaml", "workspace-"+u+".yaml")
+	}
+	return files
+}
+
+// unitInputsName is the ConfigMap of the plain inputs of the bootstrap unit u.
+func unitInputsName(u string) string { return u + "-inputs" }
+
+// subject names what base-commit commits.
+func subject(units []string) string {
+	if len(units) == 0 {
+		return "the base Workspace and its inputs"
+	}
+	return "the base Workspace, the Workspaces of the bootstrap units " + strings.Join(units, ", ") + " and their inputs"
+}
+
 // baseVars are the inputs of the base Workspace: the bootstrap run's
 // variables with the own key in place of the bootstrap key, split into the
 // secret ones (sensitive in the pack, or a secret name) and the plain ones.
 type baseVars struct {
-	secret, plain []byte            // JSON objects
-	strings       map[string]string // every string variable, for the map of cloud values
-	leaves        []string          // the strings of the secret variables
-	dir           string            // the pack's bootstrap module
+	secret, plain []byte                     // JSON objects
+	secretVars    map[string]json.RawMessage // the secret variables, by name
+	strings       map[string]string          // every string variable, for the map of cloud values
+	leaves        []string                   // the strings of the secret variables
+	dir           string                     // the pack's bootstrap module
 }
 
 // holdsSecret tells whether b holds a value of a secret variable.
@@ -144,6 +173,7 @@ func (p *pivot) inputs(ctx context.Context) (*baseVars, error) {
 		}
 	}
 	p.red.add(in.leaves...)
+	in.secretVars = secret
 	if in.secret, err = json.Marshal(secret); err != nil {
 		return nil, err
 	}
@@ -318,15 +348,7 @@ func (p *pivot) baseScope() (gitwrite.Scope, gitwrite.Repo, string, error) {
 	if err != nil {
 		return gitwrite.Scope{}, gitwrite.Repo{}, "", err
 	}
-	owner, name, _ := strings.Cut(p.cfg.repo, "/")
-	if !packName.MatchString(owner) || !packName.MatchString(name) {
-		return gitwrite.Scope{}, gitwrite.Repo{}, "", fmt.Errorf("--repo %q is not owner/name", p.cfg.repo)
-	}
-	s := gitwrite.RegionPlatform(p.kit.fqdn, []string{"root"}, []string{self})
-	if len(s.Prefixes) != 1 {
-		return gitwrite.Scope{}, gitwrite.Repo{}, "", fmt.Errorf("the Sovereign %q has no folder of the region %s", p.kit.fqdn, self)
-	}
-	return s, gitwrite.Repo{Owner: owner, Name: name}, s.Prefixes[0], nil
+	return regionRoot(p.kit.fqdn, self, p.cfg.repo)
 }
 
 func (p *pivot) baseCommitHolds(ctx context.Context) (bool, string, error) {
@@ -338,7 +360,12 @@ func (p *pivot) baseCommitHolds(ctx context.Context) (bool, string, error) {
 	if err != nil {
 		return false, "", err
 	}
-	for _, f := range append(append([]string{}, baseFiles...), "kustomization.yaml") {
+	units, err := BootstrapUnits(p.status)
+	if err != nil {
+		return false, err.Error(), nil
+	}
+	files := commitFiles(units)
+	for _, f := range append(append([]string{}, files...), "kustomization.yaml") {
 		b, _, err := w.Read(ctx, s, r, root+f)
 		if errors.Is(err, gitwrite.ErrNotFound) {
 			return false, root + f + " is not in the repository", nil
@@ -349,20 +376,25 @@ func (p *pivot) baseCommitHolds(ctx context.Context) (bool, string, error) {
 		if f != "kustomization.yaml" {
 			continue
 		}
-		if b, err = addResources(b, baseFiles); err != nil {
+		if b, err = addResources(b, files); err != nil {
 			return false, "", fmt.Errorf("%s: %w", root+f, err)
 		}
 		if b != nil {
-			return false, root + f + " does not list the base Workspace and its inputs", nil
+			return false, root + f + " does not list " + subject(units), nil
 		}
 	}
-	return true, "the base Workspace and its inputs are in the repository and in its Kustomization", nil
+	return true, subject(units) + " are in the repository and in its Kustomization", nil
 }
 
 // baseCommit commits the facts, the plain inputs and the pack's base
-// Workspace below the region's root, in one commit. A file in the repository
-// stays as it is: Git wins.
+// Workspace below the region's root, and the plain inputs and the managed
+// Workspace of each bootstrap unit state-push moved, in one commit. A file in
+// the repository stays as it is: Git wins.
 func (p *pivot) baseCommit(ctx context.Context) (string, map[string]string, error) {
+	units, err := BootstrapUnits(p.status)
+	if err != nil {
+		return "", nil, err
+	}
 	in, err := p.inputs(ctx)
 	if err != nil {
 		return "", nil, err
@@ -397,9 +429,25 @@ func (p *pivot) baseCommit(ctx context.Context) (string, map[string]string, erro
 	if err != nil {
 		return "", nil, err
 	}
+	for _, u := range units {
+		vars, err := p.unitInputs(ctx, in, u)
+		if err != nil {
+			return "", nil, err
+		}
+		doc, err := configMapDoc(unitInputsName(u), inputsKey, string(vars), id)
+		if err != nil {
+			return "", nil, err
+		}
+		uw, err := unitWorkspace(ws, u, id)
+		if err != nil {
+			return "", nil, err
+		}
+		docs = append(docs, doc, uw)
+	}
+	all := commitFiles(units)
 	var files []gitwrite.FileChange
 	var added []string
-	for i, f := range baseFiles {
+	for i, f := range all {
 		if in.holdsSecret(docs[i]) {
 			return "", nil, fmt.Errorf("the file %s would hold the value of a secret variable", f)
 		}
@@ -420,24 +468,133 @@ func (p *pivot) baseCommit(ctx context.Context) (string, map[string]string, erro
 	if err != nil {
 		return "", nil, fmt.Errorf("read %skustomization.yaml: %w", root, err)
 	}
-	if kz, err = addResources(kz, baseFiles); err != nil {
+	if kz, err = addResources(kz, all); err != nil {
 		return "", nil, fmt.Errorf("%skustomization.yaml: %w", root, err)
 	}
 	if kz != nil {
 		files = append(files, gitwrite.FileChange{Path: root + "kustomization.yaml", Op: gitwrite.OpUpsert, Content: kz, IfMatch: sha})
 	}
+	what := subject(units)
 	if len(files) == 0 {
-		return "the base Workspace and its inputs were in the repository and in its Kustomization", map[string]string{}, nil
+		return what + " were in the repository and in its Kustomization", map[string]string{}, nil
 	}
-	res, err := w.Commit(ctx, gitwrite.Change{Scope: s, Repo: r, Files: files, Summary: "ownership-pivot: the base Workspace and its inputs",
+	// The summary is one line of at most 72 characters, whatever the units.
+	summary := "ownership-pivot: " + subject(nil)
+	if len(units) > 0 {
+		summary = "ownership-pivot: the Workspaces of the base and its bootstrap units"
+	}
+	res, err := w.Commit(ctx, gitwrite.Change{Scope: s, Repo: r, Files: files, Summary: summary,
 		ChangeID: id, Via: gitwrite.ViaController})
 	if err != nil {
-		return "", nil, fmt.Errorf("commit the base Workspace and its inputs: %w", err)
+		return "", nil, fmt.Errorf("commit %s: %w", what, err)
 	}
 	if len(added) == 0 {
-		return "listed the base Workspace and its inputs in kustomization.yaml in " + res.Commit, map[string]string{}, nil
+		return "listed " + what + " in kustomization.yaml in " + res.Commit, map[string]string{}, nil
 	}
 	return "committed " + strings.Join(added, ", ") + " in " + res.Commit, map[string]string{}, nil
+}
+
+// unitInputs are the plain inputs of the bootstrap unit u: the variables the
+// parent ran it with, of the custody bundle, with the own key in place of the
+// bootstrap key. The unit reads its secret variables from the base's secret
+// inputs, so each must there hold the value the parent ran the unit with.
+func (p *pivot) unitInputs(ctx context.Context, in *baseVars, u string) ([]byte, error) {
+	raw, err := p.custodyFile(ctx, "tofu-state/"+u+"/tofu.auto.tfvars.json")
+	if err != nil {
+		return nil, fmt.Errorf("the variables of the bootstrap unit %s: %w", u, err)
+	}
+	p.red.add(secretLeaves(raw)...)
+	if raw, err = substitute(raw, p.boot, p.own); err != nil {
+		return nil, err
+	}
+	sensitive, err := sensitiveVars(filepath.Join(in.dir, "day2", u))
+	if err != nil {
+		return nil, err
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil, fmt.Errorf("the variables of the bootstrap unit %s are not a JSON object", u)
+	}
+	plain := map[string]json.RawMessage{}
+	for k, v := range doc {
+		if !sensitive[k] && !secretName.MatchString(k) {
+			plain[k] = v
+			continue
+		}
+		if !sameJSON(v, in.secretVars[k]) {
+			return nil, fmt.Errorf("the secret variable %s of the bootstrap unit %s is not the base's secret input %s: the unit reads its secrets from the Secret sovereign-base-secret-inputs", k, u, k)
+		}
+	}
+	out, err := json.Marshal(plain)
+	if err != nil {
+		return nil, err
+	}
+	if in.holdsSecret(out) {
+		return nil, fmt.Errorf("a plain variable of the bootstrap unit %s holds the value of a secret one", u)
+	}
+	return out, nil
+}
+
+// sameJSON tells whether a and b are the same JSON value; an absent value is
+// never the same.
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y interface{}
+	if len(a) == 0 || len(b) == 0 || json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+// unitWorkspace is the Workspace of the bootstrap unit u, made from the
+// pack's base Workspace ws: catalyst-infra/<u>, class unit, its state at the
+// key state-push moved it to, managed (no managementPolicies: every policy),
+// its module the folder day2/<u> of the bootstrap module at the same
+// revision, its plain inputs the ConfigMap <u>-inputs and its secret inputs
+// the base's.
+func unitWorkspace(ws []byte, u, id string) ([]byte, error) {
+	var o map[string]interface{}
+	if err := yaml.Unmarshal(ws, &o); err != nil || o == nil {
+		return nil, errors.New("the pack's workspaces/base.yaml is not one object")
+	}
+	meta, _ := o["metadata"].(map[string]interface{})
+	spec, _ := o["spec"].(map[string]interface{})
+	fp, _ := spec["forProvider"].(map[string]interface{})
+	if meta == nil || fp == nil {
+		return nil, errors.New("the pack's workspaces/base.yaml has no metadata or no spec.forProvider")
+	}
+	module, _ := fp["module"].(string)
+	src, ref, ok := strings.Cut(module, "?ref=")
+	if !ok || !strings.HasPrefix(src, "git::") || strings.Contains(src, "/day2/") {
+		return nil, fmt.Errorf("the pack's workspaces/base.yaml has module %q, not git::<repository>//<bootstrap module>?ref=<revision>", module)
+	}
+	fp["module"] = src + "/day2/" + u + "?ref=" + ref
+	n := 0
+	vf, _ := fp["varFiles"].([]interface{})
+	for _, f := range vf {
+		m, _ := f.(map[string]interface{})
+		if r, _ := m["configMapKeyRef"].(map[string]interface{}); r != nil && r["name"] == inputsName {
+			r["name"] = unitInputsName(u)
+			n++
+		}
+	}
+	if n != 1 {
+		return nil, fmt.Errorf("the pack's workspaces/base.yaml reads the ConfigMap %s %d times, not once", inputsName, n)
+	}
+	delete(spec, "managementPolicies")
+	meta["name"] = u
+	set(meta, "labels", classKey, "unit")
+	set(meta, "annotations", externalNameKey, unitExternal(u))
+	return mark(o, id)
+}
+
+// set sets key to val in the map meta[field].
+func set(meta map[string]interface{}, field, key, val string) {
+	m, _ := meta[field].(map[string]interface{})
+	if m == nil {
+		m = map[string]interface{}{}
+	}
+	m[key] = val
+	meta[field] = m
 }
 
 // configMapDoc is a ConfigMap of the base Workspace's namespace with one key.
@@ -466,18 +623,17 @@ func stamp(doc []byte, id string) ([]byte, error) {
 	if pol, _ := spec["managementPolicies"].([]interface{}); len(pol) != 1 || pol[0] != "Observe" {
 		return nil, fmt.Errorf("the pack's workspaces/base.yaml has managementPolicies %v, not [Observe]", spec["managementPolicies"])
 	}
+	return mark(o, id)
+}
+
+// mark labels the object o as Flux's and marks it with the change id.
+func mark(o map[string]interface{}, id string) ([]byte, error) {
 	meta, _ := o["metadata"].(map[string]interface{})
 	if meta == nil {
 		meta = map[string]interface{}{}
 	}
-	for key, val := range map[string][2]string{"labels": {"app.kubernetes.io/managed-by", "flux"}, "annotations": {changeIDKey, id}} {
-		m, _ := meta[key].(map[string]interface{})
-		if m == nil {
-			m = map[string]interface{}{}
-		}
-		m[val[0]] = val[1]
-		meta[key] = m
-	}
+	set(meta, "labels", "app.kubernetes.io/managed-by", "flux")
+	set(meta, "annotations", changeIDKey, id)
 	o["metadata"] = meta
 	return yaml.Marshal(o)
 }
