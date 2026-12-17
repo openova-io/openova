@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T11:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-17T11:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,10 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10365](https://github.com/openova-io/openova/issues/10365) | INF-320 Sources declared and cloud-account; remaining rules; check INF-G04 | Other |
-| [#10368](https://github.com/openova-io/openova/issues/10368) | BSS-203 Neutral meter class | Other |
-| [#10372](https://github.com/openova-io/openova/issues/10372) | CTL-222 Batch D2: console sidebar overrides from Git | Other |
-| [#10380](https://github.com/openova-io/openova/issues/10380) | MIG-101 Module skeleton and API types | Other |
 | [#10383](https://github.com/openova-io/openova/issues/10383) | AIP-183 Delete kit slot 80 and what points at it | Other |
 | [#10387](https://github.com/openova-io/openova/issues/10387) | AIP-190 Delete credential seeding and refresh outside Axon | Other |
 | [#10391](https://github.com/openova-io/openova/issues/10391) | CTL-802 Promotion: a writer lease on the witness and a one-commit writer value | Other |
@@ -300,6 +296,10 @@ flowchart LR
 | [#10808](https://github.com/openova-io/openova/issues/10808) | SOV-740 Maintenance window on the base Workspace | Other |
 | [#10814](https://github.com/openova-io/openova/issues/10814) | ACC-250 Regional brokers | Other |
 | [#10820](https://github.com/openova-io/openova/issues/10820) | INF-470 VirtualMachineSnapshot and pre-patch snapshots | Other |
+| [#10824](https://github.com/openova-io/openova/issues/10824) | SEC-238 Delete the cross-region Secret copies of the API | Other |
+| [#10825](https://github.com/openova-io/openova/issues/10825) | MIG-123 Migration reconciler: prepare, initial copy, synchronisation | Other |
+| [#10827](https://github.com/openova-io/openova/issues/10827) | ACC-240 Platform nodes as SSH targets, without the static key | Other |
+| [#10828](https://github.com/openova-io/openova/issues/10828) | SOV-270 The proof exercises certificate, mail, Organization and inbound | Other |
 
 ---
 
@@ -307,6 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T11:29 | [#10833](https://github.com/openova-io/openova/pull/10833) | #7087 | docs(ledger): plan update |
+| 2026-12-17T11:25 | [#10832](https://github.com/openova-io/openova/pull/10832) | #7087 | docs(ledger): plan update |
+| 2026-12-17T11:24 | [#10831](https://github.com/openova-io/openova/pull/10831) | #7087 | docs(ledger): plan update |
+| 2026-12-17T11:23 | [#10830](https://github.com/openova-io/openova/pull/10830) | #7087 | docs(ledger): plan update |
+| 2026-12-17T11:22 | [#10826](https://github.com/openova-io/openova/pull/10826) | #7087 | docs(ledger): plan update |
+| 2026-12-17T11:16 | [#10823](https://github.com/openova-io/openova/pull/10823) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:06 | [#10819](https://github.com/openova-io/openova/pull/10819) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:01 | [#10818](https://github.com/openova-io/openova/pull/10818) | #7087 | docs(ledger): plan update |
 | 2026-12-17T10:51 | [#10816](https://github.com/openova-io/openova/pull/10816) | #7087 | docs(ledger): plan update |
@@ -331,12 +337,6 @@ flowchart LR
 | 2026-12-17T08:24 | [#10771](https://github.com/openova-io/openova/pull/10771) | #7087 | docs(ledger): publish the ticket of INF-910 again |
 | 2026-12-17T09:17 | [#10770](https://github.com/openova-io/openova/pull/10770) | #10767 | feat(fingate): funds confirmation and variable recurring pay |
 | 2026-12-17T07:36 | [#10769](https://github.com/openova-io/openova/pull/10769) | #7087 | docs(ledger): plan update |
-| 2026-12-17T07:21 | [#10768](https://github.com/openova-io/openova/pull/10768) | #7087 | docs(ledger): plan update |
-| 2026-12-17T07:16 | [#10766](https://github.com/openova-io/openova/pull/10766) | #7087 | docs(ledger): plan update |
-| 2026-12-17T07:16 | [#10765](https://github.com/openova-io/openova/pull/10765) | #7087 | docs(ledger): plan update |
-| 2026-12-17T07:08 | [#10763](https://github.com/openova-io/openova/pull/10763) | fix(ci-runner): seven light workflows run beside the bootstr |  |
-| 2026-12-17T06:05 | [#10762](https://github.com/openova-io/openova/pull/10762) | #7087 | docs(ledger): plan update |
-| 2026-12-17T05:38 | [#10760](https://github.com/openova-io/openova/pull/10760) | #7087 | docs(ledger): plan update |
 
 ---
 
