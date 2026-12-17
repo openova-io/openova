@@ -111,6 +111,9 @@ type PatchPolicySpec struct {
 	Reboot          string               `json:"reboot,omitempty"`
 	HealthChecks    []HealthCheck        `json:"healthChecks,omitempty"`
 	Approval        *ApprovalRule        `json:"approval,omitempty"`
+	// HardeningBaselineRef names a HardeningBaseline in the namespace of the policy. In
+	// the mode enforce the Job of a target applies its remediation after the patch.
+	HardeningBaselineRef *LocalRef `json:"hardeningBaselineRef,omitempty"`
 }
 
 // Ring is one step of a roll-out: the machines that carry MatchLabels, the time the

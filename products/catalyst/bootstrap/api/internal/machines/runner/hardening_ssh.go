@@ -50,29 +50,45 @@ func installCommands(manager, pkg, budget string) []string {
 	return []string{"sudo -n timeout " + budget + " dnf install -y -q " + shellWord(pkg)}
 }
 
-// oscapArgs is the command line of the evaluation on the machine, under timeout(1) with
+// oscapArgs is the command line of the evaluation e on the machine, under timeout(1) with
 // budget seconds, of the profile of the data stream ds in the work folder dir. A tailored
-// evaluation reads the tailoring file of the folder. The playbook hardening.yml runs the
-// same command lines.
-func oscapArgs(dir, budget, ds, profile string, tailored bool) []string {
+// evaluation reads the tailoring file of the folder. The remediating evaluation adds
+// --remediate, with which oscap runs the fix the data stream holds for each selected rule
+// that failed and evaluates that rule again. The playbooks hardening.yml and harden.yml
+// run the same command lines.
+func oscapArgs(e evaluation, dir, budget, ds, profile string, tailored bool) []string {
 	args := []string{"timeout", budget, "oscap", "xccdf", "eval"}
+	if e.remediate {
+		args = append(args, "--remediate")
+	}
 	if tailored {
 		args = append(args, "--tailoring-file", dir+"/"+fileTailoring)
 	}
-	return append(args, "--profile", profile, "--results-arf", dir+"/"+FileHardeningARF, dir+"/"+ds)
+	return append(args, "--profile", profile, "--results-arf", dir+"/"+e.arf, dir+"/"+ds)
 }
 
 // fileTailoring is the name of the tailoring file of an evaluation.
 const fileTailoring = "hardening.tailoring.xml"
 
-// hardeningSSH evaluates one profile on a machine reached over SSH and writes
-// hardening.arf.xml and hardening.results.json, as the task does on a node. It makes sure
-// the OpenSCAP scanner of the distribution is installed, copies the data stream of the
-// image, and the tailoring file when rules are disabled, into the work folder on the
-// machine, runs the evaluation as root under a time budget, fetches the result document
-// and removes the folder. The completion marker is written only once the folder is gone.
-func hardeningSSH(ctx context.Context, cfg Config, env Env) taskResult {
-	p, t := planHardening(cfg, env)
+// PatchThenHardenBudget is the time a Job that runs the patch and then the harden task on
+// one machine needs at most. The patch waits for the apply of the updates and for the
+// reboot command, each for its budget and the margin, and for the machine to come back,
+// and runs the reads of the package lists and the checks around them, given one scan
+// budget together. The harden task may install the scanner with two commands and runs
+// the remediating evaluation, each for a scan budget, removes its work folder within the
+// cleanup budget, and has ten minutes for the login, the copies and the fetch.
+const PatchThenHardenBudget = applyBudget + commandMargin + rebootCommandBudget + commandMargin + rebootTimeout + scanBudget +
+	3*scanBudget + cleanupBudget + 10*time.Minute
+
+// hardeningSSH evaluates one profile on a machine reached over SSH and writes the ARF and
+// results files of the evaluation e, as the task hardening does on a node; the evaluation
+// of the task harden first applies the remediation of the data stream. It makes sure the
+// OpenSCAP scanner of the distribution is installed, copies the data stream of the image,
+// and the tailoring file when rules are disabled, into the work folder on the machine,
+// runs the evaluation as root under a time budget, fetches the result document and
+// removes the folder. The completion marker is written only once the folder is gone.
+func hardeningSSH(ctx context.Context, cfg Config, env Env, e evaluation) taskResult {
+	p, t := planHardening(cfg, env, e)
 	if t != nil {
 		return *t
 	}
@@ -100,11 +116,11 @@ func hardeningSSH(ctx context.Context, cfg Config, env Env) taskResult {
 		t = s.put(ctx, fileTailoring, bytes.NewReader(tailoring), false)
 	}
 	if t == nil {
-		command := "sudo -n " + shellLine(oscapArgs(s.dir, scanBudgetSeconds, p.results.DataStream, profile, tailored))
+		command := "sudo -n " + shellLine(oscapArgs(e, s.dir, scanBudgetSeconds, p.results.DataStream, profile, tailored))
 		t = s.step(ctx, "oscap", command, nil, nil, oscapResults...)
 	}
 	if t == nil {
-		t = s.fetch(ctx, FileHardeningARF, env)
+		t = s.fetch(ctx, e.arf, env)
 	}
 	if t = s.end(ctx, t); t != nil {
 		return *t

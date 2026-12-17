@@ -167,7 +167,7 @@ func config(task string, s3 *fakeS3) Config {
 	if s3 != nil {
 		c.Evidence.Endpoint = s3.srv.URL
 	}
-	if task == TaskHardening {
+	if task == TaskHardening || task == TaskHarden {
 		c.ProfileID = "xccdf_org.ssgproject.content_profile_cis_level1_server"
 		c.ContentRelease = "0.1.82"
 	}

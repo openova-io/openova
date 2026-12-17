@@ -15,11 +15,12 @@ import (
 )
 
 // The tasks and modes the arguments may name. This version runs the tasks inventory and
-// hardening in node mode and in SSH mode, the tasks facts and patch in SSH mode, the task
-// test in the Job shape of SSH mode, and the task match, which has no target and no mode;
-// any other valid task or mode gives outcome Refused.
+// hardening in node mode and in SSH mode, the tasks facts, patch and harden in SSH mode, the
+// task test in the Job shape of SSH mode, and the task match, which has no target and no
+// mode; any other valid task or mode gives outcome Refused. The task harden is the task
+// hardening with the remediation of the profile applied before the evaluation.
 var (
-	tasks = []string{TaskFacts, TaskInventory, TaskHardening, TaskPatch, TaskTest, TaskMatch}
+	tasks = []string{TaskFacts, TaskInventory, TaskHardening, TaskHarden, TaskPatch, TaskTest, TaskMatch}
 	modes = []string{ModeNode, ModeSSH}
 )
 
@@ -28,6 +29,7 @@ const (
 	TaskFacts     = "facts"
 	TaskInventory = "inventory"
 	TaskHardening = "hardening"
+	TaskHarden    = "harden"
 	TaskPatch     = "patch"
 	TaskTest      = "test"
 	TaskMatch     = "match"
@@ -210,7 +212,7 @@ func ParseArgs(args []string) (Config, error) {
 			bad("--sbom-keys and --db-repository belong to the task match")
 		}
 	}
-	if c.Task == TaskHardening {
+	if c.Task == TaskHardening || c.Task == TaskHarden {
 		if !profileRE.MatchString(c.ProfileID) {
 			bad("--profile-id must be an XCCDF profile identifier")
 		}
@@ -226,7 +228,7 @@ func ParseArgs(args []string) (Config, error) {
 			}
 		}
 	} else if c.ProfileID != "" || c.ContentRelease != "" || disabled != "" {
-		bad("--profile-id, --content-release and --disabled-rules belong to the task hardening")
+		bad("--profile-id, --content-release and --disabled-rules belong to the task hardening and to the task harden")
 	}
 	if c.Task == TaskTest {
 		if c.TestProfiles = splitKeys(profiles); len(c.TestProfiles) == 0 || !eachOnce(c.TestProfiles, testProfiles) {
@@ -249,10 +251,10 @@ func ParseArgs(args []string) (Config, error) {
 	} else if classes != "" || reboot != "" || checks != "" {
 		bad("--classifications, --reboot and --health-checks belong to the task patch")
 	}
-	if c.Task == TaskFacts || (c.Mode == ModeSSH && (c.Task == TaskInventory || c.Task == TaskHardening || c.Task == TaskPatch)) {
+	if c.Task == TaskFacts || (c.Mode == ModeSSH && (c.Task == TaskInventory || c.Task == TaskHardening || c.Task == TaskHarden || c.Task == TaskPatch)) {
 		parseFacts(&c, pins, fingerprint, bad)
 	} else if c.OpenBaoAddress != "" || pins != "" || fingerprint != "" {
-		bad("--openbao-address, --pinned-host-keys and --expected-fingerprint belong to the task facts and to a scan or a patch in SSH mode")
+		bad("--openbao-address, --pinned-host-keys and --expected-fingerprint belong to the task facts and to a scan, a patch or a remediation in SSH mode")
 	}
 	if _, err := CheckEndpoint(c.Evidence.Endpoint); err != nil {
 		bad("--evidence-endpoint %s", err)
