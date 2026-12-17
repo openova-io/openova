@@ -119,9 +119,15 @@ jobs:
     # a catalog read and a discovery probe of an unreachable cluster waited out
     # per test, a real retry backoff, process-bound tests that share nothing run
     # one after another): under -race on an 8-core development machine handler
-    # went from 670 s to 211 s and lifecycle from 290 s to 50 s, so the slowest
-    # package now needs about a third of the limit. internal/jobs, not touched
-    # by that repair, took 30 s to 329 s on the CI runner by machine load.
+    # went from 670 s to 211 s and lifecycle from 290 s to 50 s. internal/jobs,
+    # not touched by that repair, took 30 s to 329 s on the CI runner by machine
+    # load. By 18 December handler took 416 s again on that machine (545 s to
+    # 600 s on the CI runner): five wipe tests reached the real Hetzner API and
+    # Object Storage, and the pair test of SVC-300 (156 s, the longest path of
+    # the package) read and wrote through a loopback Gitea server per case and
+    # ran its 1,552 cases, which share nothing, one after another. Both now
+    # answer inside the process and the cases run as parallel subtests: 255 s,
+    # the pair test 30 s.
     env:
       GO_TEST_TIMEOUT: 10m
     steps:
