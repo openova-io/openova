@@ -42,15 +42,42 @@ locals {
 
   # The ingress rules as given, one per protocol, port and source.
   ingress = { for r in var.ingress : "${r.protocol}/${r.port}/${r.from}" => r... }
+
+  # An adopted machine (adopt_cloud_id set) keeps the server it found: the
+  # module imports it and makes no security group and no rule of its own,
+  # which a found server does not have.
+  adopting = var.adopt_cloud_id != ""
+}
+
+# The found server of an adopted machine; none when adopt_cloud_id is empty.
+import {
+  for_each = var.adopt_cloud_id == "" ? {} : { server = var.adopt_cloud_id }
+  to       = huaweicloud_compute_instance.vm
+  id       = each.value
+}
+
+# The image marker of an adopted machine. The server names the marker in
+# replace_triggered_by, which fails on a marker with no instance, and a new
+# marker is a change of the plan; an imported marker has no trigger, as the
+# marker of an adopted machine has, so importing it changes nothing.
+import {
+  for_each = var.adopt_cloud_id == "" ? {} : { marker = var.adopt_cloud_id }
+  to       = terraform_data.image
+  id       = each.value
 }
 
 # The server is replaced when its image reference changes (lifecycle of the
-# server); nothing else of the machine is.
+# server); nothing else of the machine is. An adopted server is never
+# replaced for its image: its marker has no trigger. The trigger is picked
+# from an object so that the one of an adopted machine is a null with no
+# type, the value an import leaves; a typed null would replace the marker.
 resource "terraform_data" "image" {
-  triggers_replace = [local.image_ref]
+  triggers_replace = { adopted = null, made = [local.image_ref] }[local.adopting ? "adopted" : "made"]
 }
 
 resource "huaweicloud_networking_secgroup" "vm" {
+  count = local.adopting ? 0 : 1
+
   name        = local.server_name
   description = "Virtual machine ${var.machine_namespace}/${var.machine_name}."
 
@@ -59,11 +86,16 @@ resource "huaweicloud_networking_secgroup" "vm" {
   delete_default_rules = true
 }
 
+moved {
+  from = huaweicloud_networking_secgroup.vm
+  to   = huaweicloud_networking_secgroup.vm[0]
+}
+
 # Out: everything, as the cloud's default rules do.
 resource "huaweicloud_networking_secgroup_rule" "egress" {
-  for_each = { IPv4 = "0.0.0.0/0", IPv6 = "::/0" }
+  for_each = local.adopting ? {} : { IPv4 = "0.0.0.0/0", IPv6 = "::/0" }
 
-  security_group_id = huaweicloud_networking_secgroup.vm.id
+  security_group_id = huaweicloud_networking_secgroup.vm[0].id
   direction         = "egress"
   ethertype         = each.key
   remote_ip_prefix  = each.value
@@ -71,9 +103,9 @@ resource "huaweicloud_networking_secgroup_rule" "egress" {
 
 # In: the ingress list as given.
 resource "huaweicloud_networking_secgroup_rule" "ingress" {
-  for_each = local.ingress
+  for_each = local.adopting ? {} : local.ingress
 
-  security_group_id = huaweicloud_networking_secgroup.vm.id
+  security_group_id = huaweicloud_networking_secgroup.vm[0].id
   direction         = "ingress"
   ethertype         = "IPv4"
   protocol          = each.value[0].protocol
@@ -85,7 +117,9 @@ resource "huaweicloud_networking_secgroup_rule" "ingress" {
 # In: TCP 22 from the group of the region's nodes, named as a group, not as
 # addresses, so a node added later is let in too.
 resource "huaweicloud_networking_secgroup_rule" "management" {
-  security_group_id = huaweicloud_networking_secgroup.vm.id
+  count = local.adopting ? 0 : 1
+
+  security_group_id = huaweicloud_networking_secgroup.vm[0].id
   direction         = "ingress"
   ethertype         = "IPv4"
   protocol          = "tcp"
@@ -95,13 +129,19 @@ resource "huaweicloud_networking_secgroup_rule" "management" {
   description       = "Management from the region's nodes."
 }
 
+moved {
+  from = huaweicloud_networking_secgroup_rule.management
+  to   = huaweicloud_networking_secgroup_rule.management[0]
+}
+
 resource "huaweicloud_compute_instance" "vm" {
   name              = local.server_name
   image_id          = local.image_ref
   flavor_id         = var.flavor
   availability_zone = local.availability_zone
 
-  security_group_ids = [huaweicloud_networking_secgroup.vm.id]
+  # An adopted server keeps the groups it has.
+  security_group_ids = local.adopting ? null : huaweicloud_networking_secgroup.vm[*].id
 
   network {
     uuid        = local.subnet
@@ -121,8 +161,15 @@ resource "huaweicloud_compute_instance" "vm" {
   lifecycle {
     replace_triggered_by = [terraform_data.image]
     # The cloud reads tags and metadata back changed; first-boot data never
-    # replaces a machine.
-    ignore_changes = [tags, metadata, user_data]
+    # replaces a machine; an adopted server keeps the name it was found with.
+    # The last five are provider defaults this module never sets and the cloud
+    # never reports, so an import leaves them empty: a found server would
+    # otherwise never plan without a change.
+    ignore_changes = [
+      name, tags, metadata, user_data,
+      delete_eip_on_termination, stop_before_destroy,
+      network[0].access_network, network[0].ipv6_enable, network[0].source_dest_check,
+    ]
 
     precondition {
       condition     = local.subnet != "" && local.group != ""

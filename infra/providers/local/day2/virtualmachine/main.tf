@@ -37,21 +37,50 @@ locals {
   # first three bytes of the same hash, so stage port and stage server
   # return the same two values.
   port_hash = sha256("${var.machine_namespace}/${var.machine_name}")
+
+  # An adopted machine (adopt_cloud_id) imports the container it names.
+  adopting = var.adopt_cloud_id != ""
+}
+
+import {
+  for_each = var.adopt_cloud_id == "" ? {} : { server = var.adopt_cloud_id }
+  to       = docker_container.vm[0]
+  id       = each.value
 }
 
 # The container is replaced when its image reference changes and when its
 # power state does (lifecycle of the container): the engine does not start or
 # stop an existing container on a changed attribute.
+#
+# A marker the plan creates, or one whose trigger changes, replaces the
+# container, an imported one included. So an adopted machine imports both
+# markers too, under the container's identifier, and keeps their trigger
+# empty, as an import leaves it: neither a new image reference nor a power
+# state replaces the found container. The trigger is an untyped null, picked
+# from an object by key: a null of the list's type would differ from the
+# imported one and plan a change of the marker.
+import {
+  for_each = var.adopt_cloud_id == "" ? {} : { marker = var.adopt_cloud_id }
+  to       = terraform_data.image[0]
+  id       = each.value
+}
+
+import {
+  for_each = var.adopt_cloud_id == "" ? {} : { marker = var.adopt_cloud_id }
+  to       = terraform_data.power[0]
+  id       = each.value
+}
+
 resource "terraform_data" "image" {
   count = local.machines
 
-  triggers_replace = [local.image_ref]
+  triggers_replace = { adopted = null, made = [local.image_ref] }[local.adopting ? "adopted" : "made"]
 }
 
 resource "terraform_data" "power" {
   count = local.machines
 
-  triggers_replace = [var.power_state]
+  triggers_replace = { adopted = null, made = [var.power_state] }[local.adopting ? "adopted" : "made"]
 }
 
 # The data disks: one volume each, kept when the container is replaced and
@@ -88,8 +117,11 @@ resource "docker_container" "vm" {
 
   # The engine takes the network's identifier (network_ids_json) as its name
   # and gives the machine an address when it starts.
+  # No alias on that network, written out: the provider's own empty list,
+  # which an adopted container's state then holds too.
   networks_advanced {
-    name = local.network
+    name    = local.network
+    aliases = []
   }
 
   dynamic "volumes" {
@@ -112,8 +144,17 @@ resource "docker_container" "vm" {
 
   lifecycle {
     replace_triggered_by = [terraform_data.image[count.index], terraform_data.power[count.index]]
-    # First-boot data never replaces a machine.
-    ignore_changes = [upload]
+    # First-boot data never replaces a machine. The others are how the
+    # provider makes or removes a container, which it cannot read back, and
+    # its defaults this module never sets: an import leaves the first empty
+    # and takes the second from the found container, so an adopted machine
+    # would otherwise never plan without a change. A replacement still makes
+    # its container from the whole configuration.
+    ignore_changes = [
+      upload, start, must_run, wait, attach, logs, remove_volumes, wait_timeout,
+      container_read_refresh_timeout_milliseconds, memory_reservation,
+      network_mode, read_only, rm, stdin_open, tty,
+    ]
 
     precondition {
       condition     = !strcontains(var.user_data, "--${local.access_boundary}")

@@ -21,7 +21,7 @@ virtualMachine.string: the string .v (nothing is ""), or the render fails naming
 {{- end }}
 
 {{- /*
-virtualMachine.machine: the checked machine as JSON {name, keep, spec}, or nothing when a first render
+virtualMachine.machine: the checked machine as JSON {name, keep, adopted, spec}, or nothing when a first render
 has neither a flavor nor an image (the default values); an upgrade without both fails. The render refuses
 what the definition VirtualMachine refuses at admission
 (platform/crossplane-claims/chart/templates/xrds/virtualmachine.yaml), so a wrong value fails at the
@@ -38,9 +38,11 @@ openova.application, openova.application.name, stateless, deletionProtection, po
 rootDiskGiB, dataDisks, dataDisks[], dataDisks[].name, dataDisks[].sizeGiB, privateAddress, ingress,
 ingress[], ingress[].protocol, ingress[].port, ingress[].from, userDataSecretRef, userDataSecretRef.name,
 userDataSecretRef.key, resolvedImage, resolvedImage.refs, resolvedImage.refs.native, resolvedImage.osFamily,
-resolvedImage.osVersion, resolvedImage.arch, resolvedImage.defaultUser (tests/render.sh F: each with 0, false
-and ""; R6: a list or a string for a map). resolvedImage is the image catalogue's entry the install and edit
-routes write beside image; the render passes it on and reads no catalogue.
+resolvedImage.osVersion, resolvedImage.arch, resolvedImage.defaultUser, adoptCloudId, adoptObserveOnly
+(tests/render.sh F: each with 0, false and ""; R6: a list or a string for a map). resolvedImage is the image
+catalogue's entry the install and edit routes write beside image; the render passes it on and reads no
+catalogue. adoptCloudId, when set, adopts that running server: the spec carries it and adoptObserveOnly
+(default true), and a machine only observed refuses deletionProtection false.
 */ -}}
 {{- define "virtualMachine.machine" -}}
 {{- $v := .Values }}
@@ -146,7 +148,20 @@ values file (.github/workflows/blueprint-release.yaml lines 651-657); this branc
 {{- if or (gt (len $rk) 253) (not (regexMatch "^[-._a-zA-Z0-9]+$" $rk)) }}{{ fail (printf "bp-virtual-machine: userDataSecretRef.key %q is not a Secret key" $rk) }}{{ end }}
 {{- $_ := set $spec "userDataSecretRef" (dict "name" $rn "key" $rk) }}
 {{- end }}
-{{- toJson (dict "name" $name "keep" $keep "spec" $spec) }}
+{{- $adopt := include "virtualMachine.string" (dict "at" "adoptCloudId" "v" $v.adoptCloudId) }}
+{{- if or (gt (len $adopt) 128) (not (regexMatch "^([A-Za-z0-9][-A-Za-z0-9_.]*)?$" $adopt)) }}{{ fail (printf "bp-virtual-machine: adoptCloudId %q is not a cloud identifier" $adopt) }}{{ end }}
+{{- $observe := true }}
+{{- if hasKey $v "adoptObserveOnly" }}
+{{- if not (kindIs "bool" $v.adoptObserveOnly) }}{{ fail (printf "bp-virtual-machine: adoptObserveOnly %v is not true or false" $v.adoptObserveOnly) }}{{ end }}
+{{- $observe = $v.adoptObserveOnly }}
+{{- end }}
+{{- /* Without adoptCloudId the spec carries neither field: a machine made new renders as before. */}}
+{{- if $adopt }}
+{{- if and $observe (not $keep) }}{{ fail (printf "bp-virtual-machine: deletionProtection false with adoptCloudId %q and adoptObserveOnly true: a server only observed is kept when the Application goes" $adopt) }}{{ end }}
+{{- $_ := set $spec "adoptCloudId" $adopt }}
+{{- $_ := set $spec "adoptObserveOnly" $observe }}
+{{- end }}
+{{- toJson (dict "name" $name "keep" $keep "adopted" (ne $adopt "") "spec" $spec) }}
 {{- end }}
 {{- end }}
 

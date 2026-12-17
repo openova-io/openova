@@ -132,6 +132,7 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// Request, approve and cancel a patch run of the machines (INF-455),
 	// each write recorded in the audit stream first. See internal/machines/routes.
 	machineroutes.RegisterRuns(rg, d.log, h.K8sCache, os.Getenv, h.AuditBus())
+	machineroutes.RegisterAdoption(rg, d.log, h.K8sCache, os.Getenv, h.AuditBus(), orgIntakeApps.deps)
 	// The simulation credential of Axon (AIP-160): stored in OpenBao only, read
 	// back as the stored version and Axon's state. See internal/modelsim.
 	simulation := modelsim.New(d.log, os.Getenv("CATALYST_OPENBAO_ADDR"))

@@ -46,6 +46,8 @@ kept:
       rootDisk: {sizeGiB: 40}
       dataDisks: []
       network: {privateAddress: "", ingress: []}
+      adoptCloudId: ""
+      adoptObserveOnly: true
   - name: full
     spec: &full
       flavor: s6.large.2
@@ -64,6 +66,8 @@ kept:
           - {protocol: tcp, port: 443, from: 10.20.0.0/16}
           - {protocol: udp, port: 53, from: 192.168.1.7/32}
       userDataSecretRef: {name: full-user-data, key: user-data}
+      adoptCloudId: 9f1c2b3a-4d5e-6f70-8192-a3b4c5d6e7f8
+      adoptObserveOnly: true
     stored: *full
   # Every bound at its limit: the longest name and strings, the most disks
   # and rules, the smallest and largest numbers.
@@ -90,6 +94,8 @@ kept:
           repeat: 64
           item: {protocol: udp, port: 65535, from: 10.0.0.%d/32}
       userDataSecretRef: {name: "{{a*253}}", key: "{{k*253}}"}
+      adoptCloudId: "Z{{i*125}}_."
+      adoptObserveOnly: false
     stored: *edges
   - name: lows
     spec: &lows
@@ -107,6 +113,8 @@ kept:
         ingress:
           - {protocol: tcp, port: 1, from: 0.0.0.0/0}
       userDataSecretRef: {name: a, key: k}
+      adoptCloudId: "0"
+      adoptObserveOnly: true
     stored: *lows
 
 refused:
@@ -187,6 +195,10 @@ refused:
   - {rule: spec.userDataSecretRef.key pattern, name: slash-user-data-key, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: a, key: a/b}}, text: "spec.userDataSecretRef.key in body should match"}
   - {rule: spec.userData unknown, name: plain-user-data, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userData: "#cloud-config\n"}, text: 'unknown field "spec.userData"'}
   - {rule: spec.userDataSecretRef.namespace unknown, name: namespaced-user-data, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, userDataSecretRef: {name: a, key: k, namespace: other}}, text: 'unknown field "spec.userDataSecretRef.namespace"'}
+  - {rule: spec.adoptCloudId maxLength 128, name: long-adopt-id, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, adoptCloudId: "{{a*129}}"}, text: "spec.adoptCloudId: Too long"}
+  - {rule: spec.adoptCloudId pattern, name: dash-adopt-id, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, adoptCloudId: -srv}, text: "spec.adoptCloudId in body should match"}
+  - {rule: spec.adoptCloudId pattern, name: space-adopt-id, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, adoptCloudId: srv 1}, text: "spec.adoptCloudId in body should match"}
+  - {rule: spec.adoptCloudId pattern, name: interp-adopt-id, spec: {flavor: s6.large.2, image: ubuntu-24.04, resolvedImage: *ri, rootDisk: {sizeGiB: 40}, adoptCloudId: "srv-${x}"}, text: "spec.adoptCloudId in body should match"}
 
 updates:
   # Rule 1 of spec: the image and its resolved data change only when
@@ -214,6 +226,12 @@ updates:
   - {of: full, patch: {network: {privateAddress: 10.20.0.11}}, rule: spec.network.privateAddress x-kubernetes-validations 1, text: "network.privateAddress is fixed at creation"}
   - {of: full, patch: {network: {privateAddress: ""}}, rule: spec.network.privateAddress x-kubernetes-validations 1, text: "network.privateAddress is fixed at creation"}
   - {of: plain, patch: {network: {privateAddress: 10.20.0.12}}, rule: spec.network.privateAddress x-kubernetes-validations 1, text: "network.privateAddress is fixed at creation"}
+  # The adopted server is fixed too, also from empty; whether the machine only
+  # observes it may change.
+  - {of: full, patch: {adoptCloudId: 0a1b2c3d-0000-0000-0000-000000000001}, rule: spec.adoptCloudId x-kubernetes-validations 1, text: "adoptCloudId is fixed at creation"}
+  - {of: full, patch: {adoptCloudId: ""}, rule: spec.adoptCloudId x-kubernetes-validations 1, text: "adoptCloudId is fixed at creation"}
+  - {of: plain, patch: {adoptCloudId: srv-0001}, rule: spec.adoptCloudId x-kubernetes-validations 1, text: "adoptCloudId is fixed at creation"}
+  - {of: full, patch: {adoptObserveOnly: false}}
   # What may change: the flavor, the power state, the ingress rules and the
   # reference to the first-boot configuration (kept, not applied).
   - {of: full, patch: {flavor: s6.xlarge.2, powerState: Stopped, network: {ingress: [{protocol: tcp, port: 22, from: 10.20.0.0/16}]}, userDataSecretRef: {name: other-user-data, key: user-data}}}

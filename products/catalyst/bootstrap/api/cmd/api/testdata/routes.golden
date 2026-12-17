@@ -275,6 +275,8 @@ POST /api/v1/sovereigns/{id}/keycloak/groups handler.(*Handler).HandleKeycloakGr
 POST /api/v1/sovereigns/{id}/machine-runs routes.(*Runs).Request-fm 2
 POST /api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/approvals routes.(*Runs).Approve-fm 2
 POST /api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/cancellation routes.(*Runs).Cancel-fm 2
+POST /api/v1/sovereigns/{id}/machines/{namespace}/{name}/adopt routes.(*Adoption).adopt-fm 2
+POST /api/v1/sovereigns/{id}/machines/{namespace}/{name}/adopt/promote routes.(*Adoption).promote-fm 2
 POST /api/v1/sovereigns/{id}/marketplace handler.(*Handler).HandleSetMarketplace-fm 2
 POST /api/v1/sovereigns/{id}/rbac/assign handler.(*Handler).HandleRBACAssign-fm 2
 POST /api/v1/sovereigns/{id}/schedules handler.(*Handler).HandleScheduleCreate-fm 2
