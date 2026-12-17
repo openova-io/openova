@@ -1,0 +1,35 @@
+schema: openova.io/plan-wrong/v1
+id: INF-465
+ticket_rev: 1
+base_commit: dc3086df8727048ed76dec0c4636d35b8f6ac058
+stage: check
+ref: regenerate and prove no diff
+command: |
+    python3 scripts/generate-catalog.py --check
+expected: |
+    the check finishes green
+actual: |
+    generate-catalog: products/catalyst/chart/templates/catalog-seed/blueprints.yaml is stale; run python3 scripts/generate-catalog.py and commit the result
+    --- products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+    +++ products/catalyst/chart/templates/catalog-seed/blueprints.yaml (generated)
+    @@ -4827,6 +4827,18 @@
+             type: boolean
+             default: true
+             description: true keeps the VirtualMachine, and so the machine, when the Application is removed.
+    +      adoptCloudId:
+    +        type: string
+    +        default: ""
+    +        maxLength: 128
+    +        pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?$
+    +        description: The cloud identifier of a running server this machine adopts instead of making one; set by the adopt route, never changed after.
+    +        x-catalyst-ui-hint: hidden
+    +      adoptObserveOnly:
+    +        type: boolean
+    +        default: true
+    +        description: While true the adopted server is only observed, never changed; the promote route sets false after a plan with no change.
+    +        x-catalyst-ui-hint: hidden
+       multiInstance:
+         enabled: true
+         maxPerOrg: 0
+    The two new configSchema properties of platform/virtual-machine/blueprint.yaml (field 14) move the generated catalogue seed products/catalyst/chart/templates/catalog-seed/blueprints.yaml, which field 14 does not allow (stop condition 2). It is the only file: the other two outputs of the catalogue generator, kit-rings, capability-index, storefront-list and every scripts/generators/*.py --check are current at head 40dfd94bc97f40a8b367e9d295b80aa38d57f410 of pull request 10749. Rule 4 at the head of the ticket names node scripts/build-catalog.mjs, which does not exist on main; the generator is python3 scripts/generate-catalog.py.
+reported_at: 2026-12-17T04:12:14Z
