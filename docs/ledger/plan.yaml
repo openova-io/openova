@@ -14504,6 +14504,9 @@ packages:
   - platform/self-sovereign-cutover/chart/tests/cutover-contract.sh
   - platform/self-sovereign-cutover/chart/tests/deleted-steps-stay-deleted.sh
   - platform/self-sovereign-cutover/chart/values.yaml
+  - platform/network-policies/chart/templates/allow/catalyst.yaml
+  - platform/network-policies/chart/tests/**
+  - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
   - tests/acceptance/sovereign/internal/suite/check_parent_holds_nothing.go
   - tests/acceptance/sovereign/internal/suite/check_child_holds_no_parent_secret.go
   - tests/acceptance/sovereign/internal/suite/check_parent_release_test.go
