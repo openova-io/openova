@@ -5008,7 +5008,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.6.13
+  version: 0.6.14
   card:
     title: WordPress (per-Organization)
     summary: Turnkey, SSO-pre-wired WordPress per Organization. Postgres + cert-manager TLS pre-wired.
@@ -5049,7 +5049,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-wordpress-tenant
-    version: 0.6.13
+    version: 0.6.14
   regionLocalVolumes:
   - name: wp-content
     template: chart/templates/pvc.yaml
