@@ -3422,7 +3422,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.2
+  version: 0.1.3
   card:
     title: Operations records
     summary: Signals, incidents and judgements of the platform's own agents — the records the console reads and the judges decide on.
@@ -3442,7 +3442,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-ops-records
-    version: 0.1.2
+    version: 0.1.3
   depends:
   - blueprint: bp-postgres
   topology:
