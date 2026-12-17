@@ -20,10 +20,12 @@
 #      ServiceAccount, its role bound in the namespaces pivot.sh calls, and its
 #      status ConfigMap, which asks for v2 (the local registry);
 #   3. a wait, up to FOLLOWER_PIVOT_WAIT_SECONDS, until every Ready node of the
-#      region has acked v2 in that ConfigMap (pivot.sh writes
+#      region has acked v2 or local-only in that ConfigMap (pivot.sh writes
 #      node.<name>.registriesYaml=v2 once the node's certs.d points at the
-#      registry and the registry answers). A node that is not Ready is named in a
-#      WARNING; the DaemonSet pivots it when it returns.
+#      registry and the registry answers, local-only once the region's variables
+#      say SOVEREIGN_CONSUME=local and its registries.yaml names only the
+#      registry, SOV-250). A node that is not Ready is named in a WARNING; the
+#      DaemonSet pivots it when it returns.
 # A follower's registry is the primary's: one database, one bucket. A region
 # that refuses the objects, or whose nodes do not ack in time, fails the step by
 # name. With no follower kubeconfig it does nothing.
@@ -57,17 +59,17 @@ for kc in "$@"; do
     kubectl --kubeconfig "${kc}" get nodes -o json >"${out}.nodes" 2>/dev/null || echo '{}' >"${out}.nodes"
     kubectl --kubeconfig "${kc}" -n "${RELEASE_NAMESPACE}" get configmap "${FOLLOWER_PIVOT_STATUS_CM}" -o json >"${out}.status" 2>/dev/null || echo '{}' >"${out}.status"
     ready=$(jq -r '.items[]? | select(any(.status.conditions[]?; .type == "Ready" and .status == "True")) | .metadata.name' "${out}.nodes")
-    missing=$(jq -r --arg n "${ready}" '(.data // {}) as $d | $n | split("\n")[] | select(. != "" and $d["node." + . + ".registriesYaml"] != "v2")' "${out}.status")
+    missing=$(jq -r --arg n "${ready}" '(.data // {}) as $d | $n | split("\n")[] | select(. != "" and ($d["node." + . + ".registriesYaml"] as $v | $v != "v2" and $v != "local-only"))' "${out}.status")
     [ -z "${ready}" ] || [ -n "${missing}" ] || break
     [ "$(date +%s)" -lt "${deadline}" ] || break
     sleep "${FOLLOWER_PIVOT_POLL_SECONDS}"
   done
   if [ -z "${ready}" ] || [ -n "${missing}" ]; then
-    say "FATAL: region ${region}: after ${FOLLOWER_PIVOT_WAIT_SECONDS}s these Ready nodes have not acked v2 in ${RELEASE_NAMESPACE}/${FOLLOWER_PIVOT_STATUS_CM}: $(printf '%s' "${missing:-<no Ready node listed>}" | tr '\n' ' ')"
+    say "FATAL: region ${region}: after ${FOLLOWER_PIVOT_WAIT_SECONDS}s these Ready nodes have not acked v2 or local-only in ${RELEASE_NAMESPACE}/${FOLLOWER_PIVOT_STATUS_CM}: $(printf '%s' "${missing:-<no Ready node listed>}" | tr '\n' ' ')"
     rc=1; continue
   fi
   notready=$(jq -r '.items[]? | select(any(.status.conditions[]?; .type == "Ready" and .status == "True") | not) | .metadata.name' "${out}.nodes" | tr '\n' ' ')
   [ -z "${notready}" ] || say "WARNING: region ${region}: node(s) not Ready, pivoted by the DaemonSet when they return: ${notready}"
-  say "region ${region}: every Ready node acks v2 ($(printf '%s\n' "${ready}" | grep -c .) node(s))"
+  say "region ${region}: every Ready node acks v2 or local-only ($(printf '%s\n' "${ready}" | grep -c .) node(s))"
 done
 exit "${rc}"

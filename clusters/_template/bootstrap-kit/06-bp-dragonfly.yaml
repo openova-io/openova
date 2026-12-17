@@ -2,9 +2,10 @@
 #
 # Per-cluster P2P container-image distribution. A per-node dfdaemon serves
 # every node's containerd registry-mirror (127.0.0.1:4001); each blob is
-# fetched from the upstream registry ONCE per cluster (ghcr.io pre-cutover)
-# and then distributed peer-to-peer over the LAN. Replaces the centralized
-# bastion proxy-cache + the per-cloud hairpin registry-pivot (#4639).
+# fetched from the upstream registry ONCE per cluster and then distributed
+# peer-to-peer over the LAN. The upstream is the region's own registry,
+# LOCAL_REGISTRY_HOST of the variables document (SOV-250), never an outside
+# registry.
 #
 # Wrapper chart: platform/dragonfly/chart/ (umbrella over the upstream
 # dragonflyoss/dragonfly chart, Catalyst-curated values under the
@@ -17,19 +18,21 @@
 # openbao 08, keycloak 09, gitea 10, harbor 19). Flux respects the dependsOn
 # edge below for actual install order; the numeric prefix only sets the
 # kustomization list position. Once dfdaemon is serving, every later HR's
-# image pull can flow node→127.0.0.1 dfdaemon→ghcr (once-per-blob)→P2P.
+# image pull can flow node→127.0.0.1 dfdaemon→local registry (once-per-blob)
+# →P2P.
 #
 # SELF-CONTAINED PER CLUSTER (operator decision (A), design §8a): this slot
 # installs on EVERY cluster (every region, every plane) and each cluster runs
-# its OWN mesh + self-seeds from ghcr. No cross-plane/cross-region image path.
+# its OWN mesh + self-seeds from its own registry. No cross-plane/cross-region
+# image path.
 #
 # CHICKEN-AND-EGG NOTE: on a fresh prov dfdaemon itself must be pulled before
 # it can serve P2P. The design pre-bakes dfdaemon + Cilium into the node image
 # (k3s airgap tar) + sets the containerd 127.0.0.1:4001 mirror at boot — that
 # cloud-init wiring is a SEPARATE change (#4639 defers it). For v1 dfdaemon
 # pulls itself from ghcr via ghcr-pull on first install; everything ELSE comes
-# up through dfdaemon. The post-handover registry-pivot (ghcr → local Harbor)
-# is ALSO a separate, later-validated cutover step — NOT wired here.
+# up through dfdaemon. The cutover's registry-pivot (step 04) writes the node
+# registry file itself; it does not change this upstream (SOV-250).
 
 ---
 # Host namespace for the Dragonfly mesh. Flux applies Namespace kinds before
@@ -88,15 +91,14 @@ spec:
     spec:
       chart: bp-dragonfly
       # 0.1.1 (#4652 Refs #4641): mount an OPTIONAL dragonfly-harbor-ca Secret
-      # at /etc/dragonfly-ca on the dfdaemon + seed so the self-sovereign
-      # cutover can set proxy.registryMirror.cert (the registry trust anchor
-      # for the LE-staging in-cluster Harbor the cutover flips the upstream to).
+      # at /etc/dragonfly-ca on the dfdaemon + seed.
       # 0.1.0 (#4639): initial bp-dragonfly. Wraps upstream dragonfly 1.7.0
       # (appVersion 2.5.0 / client v1.4.0). Manager + Scheduler + Seed Peer +
       # per-node dfdaemon DaemonSet; dfdaemon proxy = node containerd mirror at
-      # 127.0.0.1:4001; upstream registry = ghcr (ghcr-pull auth). Every
-      # workload + initContainer carries non-zero resources.requests for the
-      # host-ns Kyverno resource-requests Enforce policy.
+      # 127.0.0.1:4001; upstream registry = the region's own registry (SOV-250,
+      # set in values below). Every workload + initContainer carries non-zero
+      # resources.requests for the host-ns Kyverno resource-requests Enforce
+      # policy.
       version: 0.1.7
       sourceRef:
         kind: HelmRepository
@@ -203,15 +205,15 @@ spec:
         config:
           proxy:
             registryMirror:
-              addr: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=https://ghcr.io}
+              addr: https://${LOCAL_REGISTRY_HOST}
       client:
         config:
           proxy:
             registryMirror:
-              # Pre-cutover upstream registry. The post-handover self-sovereign
-              # cutover flips this to the cluster-LOCAL Harbor
-              # (harbor-core.harbor.svc) in a single line — a separate, later-
-              # validated step (platform/self-sovereign-cutover/), NOT here.
-              addr: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=https://ghcr.io}
+              # SOV-250: the upstream is this region's own registry
+              # (LOCAL_REGISTRY_HOST of the variables document) from the first
+              # install. Nothing flips it at the cutover, and no outside
+              # registry is ever written here.
+              addr: https://${LOCAL_REGISTRY_HOST}
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)

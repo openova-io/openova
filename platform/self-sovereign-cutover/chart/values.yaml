@@ -1014,92 +1014,52 @@ registryPivot:
   #   - The sweep reads the status ConfigMap once. A read that fails (the API
   #     away, a 5xx or 429, the --max-time) is no answer: the node keeps the
   #     state it has, logs a WARN and reads again next sweep. Only a read that
-  #     succeeds can change the state; a ConfigMap without registriesYamlActive
-  #     reads as v1 (the dormant first run). Before this rule a failed read gave
+  #     succeeds AND carries registriesYamlActive v1, v2 or rollback can change
+  #     the state; a ConfigMap without the key, or with another value, is "not
+  #     known yet" the same way (the chart renders v1 for the dormant first run,
+  #     09-cutover-status-configmap.yaml). Before this rule a failed read gave
   #     an empty value, read as v1, and a cut-over node rolled back: install-time
-  #     registry files, /etc/hosts pin removed, dfdaemon upstream back to ghcr.
+  #     registry files and the /etc/hosts pin removed.
   #   - #5007: while v2 is desired, every sweep re-writes the local-registry
   #     /etc/hosts pin (idempotent; heals a rewritten /etc/hosts and completes the
   #     pin once the gateway VIP is assigned). On v1/rollback apply_state removes it.
-  #   - #4639: apply_state fires once per state, so v2 is re-applied while the
-  #     read shows dragonflyUpstream != local (the cluster-wide dfdaemon flip
-  #     missed on the first v2 sweep, e.g. the Harbor CA anchor or a patch).
-  #   - #4637: v2 is re-applied while the read shows no v2 ack of THIS node
-  #     (its dfdaemon was not serving on the first sweep, #4649); without it the
-  #     per-node ack wait of step 04 never reaches acks == desired.
-  #   - SOV-132: v2 is re-applied when k3s rewrote the pivoted names (a restart).
-  # #4639 (Refs #4637) — Dragonfly P2P registry-pivot. THE GENERIC HAIRPIN KILL.
+  #   - SOV-250: under v2 the sweep also reads SOVEREIGN_CONSUME from the
+  #     region's variables (`variables` below); `local` makes the target
+  #     local-only, `origin` v2. A read that fails, a document without the key
+  #     or another value is "not known yet": the sweep changes no file, writes
+  #     no ack and reads again (the key is required in the document and
+  #     rendered `origin` at install, so this only waits on a real absence).
+  #   - #4637: in every state the target is re-applied while the read shows no
+  #     ack of THIS node with the target's value (v1 for rollback); without it
+  #     the per-node ack wait never reaches acks == desired.
+  #   - SOV-250: a node acks only what it checked: every node-registries
+  #     operation returned success and the node's registries.yaml is the file
+  #     the ack names (compare for local-only, own for v2, v1 and rollback). A
+  #     failed operation writes no ack and the next sweep applies it again.
+  #   - SOV-132: the target is re-applied when k3s rewrote the pivoted names (a
+  #     restart); SOV-250: or when the node's registries.yaml is not the file
+  #     of the target, in every state.
   #
-  # Every node's containerd already mirrors through the node-LOCAL dfdaemon
-  # proxy on 127.0.0.1:<proxyPort> (bp-dragonfly, slot 06). The cutover does
-  # two generic moves (no per-cloud branches):
-  #   1. write the containerd `_default/hosts.toml` catch-all → the dfdaemon
-  #      proxy (effective on the running node, containerd re-reads per pull);
-  #   2. flip the dfdaemon (+ seed-peer) `proxy.registryMirror.addr` from
-  #      https://ghcr.io → the cluster-LOCAL Harbor external host
-  #      https://registry.<fqdn> (implicit :443, via the Gateway LoadBalancer).
-  # #4682: the registry is reached over its external routable host
-  #      https://registry.<fqdn> on :443 (the Cilium Gateway `Service
-  #      type=LoadBalancer` ExternalIP), so the old hostAlias→cilium-gateway
-  #      ClusterIP hairpin (move 3), the coredns-custom registry-local.server
-  #      rewrite, and the per-cloud `/etc/hosts`/`30443`/DNAT surgery are all
-  #      gone. The node→127.0.0.1 dfdaemon path is identical on Huawei + Hetzner.
-  dragonfly:
-    # The dfdaemon proxy port every node's containerd mirrors through. Matches
-    # bp-dragonfly client.config.proxy.server.port (127.0.0.1:4001 on the 2.x
-    # client this Sovereign runs).
-    proxyPort: "4001"
-    # The bp-dragonfly mesh namespace + the per-node dfdaemon DaemonSet, the
-    # seed-peer StatefulSet, and their config ConfigMaps the cutover patches
-    # for the upstream flip + hostAlias. These are the upstream dragonfly chart
-    # resource names (releaseName `dragonfly`). Seed names empty-string-safe:
-    # a Sovereign without a seed peer leaves them blank and the cutover skips
-    # the seed patch.
-    namespace: "dragonfly"
-    clientDaemonSet: "dragonfly-client"
-    clientConfigMap: "dragonfly-client"
-    seedStatefulSet: "dragonfly-seed-client"
-    seedConfigMap: "dragonfly-seed-client"
-    # Bounce dfdaemon (+ seed) after the upstream flip so it reloads the new
-    # registryMirror.addr. DEFAULT false: the addr-only ConfigMap change is
-    # picked up by the next dfdaemon/seed roll. Operators who pin the dfdaemon
-    # config via an immutable ConfigMap (no auto-reload) can flip this true via
-    # overlay to force a restartedAt bump.
-    #
-    # #4682: the old hostAlias→cilium-gateway-ClusterIP machinery
-    # (gatewayServiceName/gatewayServiceNamespace), the :30443 gateway-HTTPS-port
-    # append (gatewayHTTPSPort), and the coredns registry-local.server rewrite
-    # are all removed. The dfdaemon dials the registry over its EXTERNAL routable
-    # host https://registry.<fqdn> on :443 (the Cilium Gateway `Service
-    # type=LoadBalancer` ExternalIP) — no in-cluster ClusterIP, no NodePort, no
-    # CoreDNS override.
-    restartOnFlip: false
-
-    # ── #4652 cert trust: dfdaemon registryMirror.cert ─────────────────────
-    # Post-flip the dfdaemon back-to-sources to the LE-staging in-cluster Harbor
-    # over TLS; the Rust resolver does real x509 verification → fail. The
-    # dragonfly-client `proxy.registryMirror.cert` PEM path is the trust anchor.
-    # The registry-pivot reads the in-cluster Harbor wildcard TLS Secret and
-    # creates a `dragonfly`-namespace Opaque Secret carrying tls.crt; bp-dragonfly
-    # (0.1.1) mounts it OPTIONALLY at certMountPath; the cutover sets
-    # registryMirror.cert = <certMountPath>/tls.crt in the same ConfigMap patch
-    # that flips registryMirror.addr.
-    harborCA:
-      enabled: true
-      # Source wildcard TLS Secret (cert-manager) — name = <prefix><fqdn-dashed>
-      # in sourceNamespace; the same Secret step 05 reads for source-controller's
-      # chain (core/cmd/sovereign-ops/internal/flip, SOV-240).
-      sourceNamespace: "kube-system"
-      sourceNamePrefix: "sovereign-wildcard-tls-"
-      # The Opaque Secret the pivot creates in the dragonfly namespace; matches
-      # the bp-dragonfly 0.1.1 optional extraVolume secretName.
-      destSecretName: "dragonfly-harbor-ca"
-      # The path bp-dragonfly mounts the cert at; registryMirror.cert is set to
-      # <certMountPath>/<certFileName>. The pivot writes the wildcard tls.crt
-      # under the `tls.crt` data key, so the mounted file is <path>/tls.crt.
-      certMountPath: "/etc/dragonfly-ca"
-      certFileName: "tls.crt"
-
+  # SOV-250 — the init container `sovereign-ops node-registries` renders the
+  # local-only registries.yaml from the region's variables ConfigMap: every name
+  # of REGISTRY_PROXY_PROJECTS_JSON, LOCAL_REGISTRY_HOST and `*` list the local
+  # registry as their one endpoint. hostedRewrites is the rewrite of the names
+  # whose images the local registry holds in a hosted project (step 03 copies
+  # ghcr.io/openova-io/openova/* to <local>/openova-io/openova/*); every other
+  # name rewrites to its proxy project. It is the same map the born node file
+  # carries on Huawei (infra/providers/huawei/main.tf, #4049): containerd
+  # applies a rewrite map in map order, so the two ghcr.io rules are mutually
+  # exclusive.
+  hostedRewrites:
+    ghcr.io:
+      "^openova-io/openova/(.*)": "openova-io/openova/$1"
+      "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)": "proxy-ghcr/$0"
+  # The region's variables ConfigMap (the one Flux substitutes from; step
+  # upstream-flip commits SOVEREIGN_CONSUME=local into it). The DaemonSet's
+  # account reads only this one ConfigMap.
+  variables:
+    namespace: flux-system
+    configMapName: sovereign-variables
   # ── #5007 (Refs #4682 #3379) — NODE /etc/hosts pin for the local registry ────
   #
   # ROOT CAUSE (hw241 live cutover, step-07 catalyst-api roll onto a fresh node):

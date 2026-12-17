@@ -18,6 +18,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/noderegistries"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
@@ -36,6 +37,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"bundle-make":      bundle.MakeMain,
 	"closure-copy":     closure.Main,
 	"file-place":       fileplace.Main,
+	"node-registries":  noderegistries.Main,
 	"ownership-pivot":  pivot.Main,
 	"release-build":    releasebuild.Main,
 	"release-login":    releaselogin.Main,

@@ -1,0 +1,278 @@
+// Package registrypivot reads the per-node acks the registry-pivot DaemonSet
+// of the self-sovereign-cutover chart writes into the cutover status
+// ConfigMap.
+//
+// The DaemonSet writes the key `node.<nodeName>.registriesYaml` AFTER it
+// swapped the registry files on its node. A Ready DaemonSet only proves its
+// pods run, NOT that each pod rewrote the files; the ack closes that gap
+// (#3671). The value is "v2" once the node's containerd hosts files name the
+// local registry, and "local-only" once, in addition, the node registry file
+// lists only the local registry, written when SOVEREIGN_CONSUME is local
+// (SOV-250).
+//
+// In the cutover absence is never an answer (SOV-250): a status ConfigMap,
+// key or DaemonSet that does not exist, a read that is refused and a node
+// that has not acked are each "not known yet" — the wait retries, and at its
+// deadline fails naming the region and what was missing. A probe returns
+// what is still missing ("" = proven), or an error for a known wrong state.
+package registrypivot
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+)
+
+const (
+	// DaemonSetName is the chart's step-04 DaemonSet.
+	DaemonSetName = "registry-pivot"
+
+	// FollowerStatusName is the status ConfigMap the copy of the DaemonSet in
+	// a follower region acks in (files/follower-registry-pivot.sh).
+	FollowerStatusName = "cutover-registry-pivot-follower-status"
+
+	// AckV2 and AckLocalOnly are the values of a node ack.
+	AckV2        = "v2"
+	AckLocalOnly = "local-only"
+
+	ackPrefix = "node."
+	ackSuffix = ".registriesYaml"
+)
+
+// Pivoted returns the acks step 04 accepts: a re-run after upstream-flip finds
+// the nodes already at local-only. A fresh slice each call, so no caller can
+// change what another one accepts.
+func Pivoted() []string { return []string{AckV2, AckLocalOnly} }
+
+// LocalOnly returns the ack upstream-flip waits for.
+func LocalOnly() []string { return []string{AckLocalOnly} }
+
+// Count counts the node ack keys in the status map whose value is exactly one
+// of accepted.
+func Count(status map[string]string, accepted []string) int {
+	n := 0
+	for k, v := range status {
+		if isAck(k) && slices.Contains(accepted, v) {
+			n++
+		}
+	}
+	return n
+}
+
+// Unacked returns the node names present as ack keys whose value is NOT one of
+// accepted (still v1, unset or not yet local-only), for the diagnostics of a
+// gate that proceeds within its tolerance.
+func Unacked(status map[string]string, accepted []string) []string {
+	var out []string
+	for k, v := range status {
+		if isAck(k) && !slices.Contains(accepted, v) {
+			out = append(out, strings.TrimSuffix(strings.TrimPrefix(k, ackPrefix), ackSuffix))
+		}
+	}
+	return out
+}
+
+func isAck(key string) bool {
+	return strings.HasPrefix(key, ackPrefix) && strings.HasSuffix(key, ackSuffix)
+}
+
+// Region is one region whose nodes the registry pivot must prove: its client
+// and namespace, its registry-pivot DaemonSet and the status ConfigMap its
+// nodes ack in.
+type Region struct {
+	Name   string
+	Client kubernetes.Interface
+	NS     string
+	DS     string
+	Status string
+}
+
+// RegionsFunc lists the regions to prove and what is still missing to know
+// them. A wait calls it on every poll, so a follower that appears late is read.
+type RegionsFunc func(context.Context) ([]Region, []string)
+
+// Topology is what the deployment declares about its followers: whether it
+// declares a region count at all, how many followers, and the Secret in the
+// primary's namespace that holds their kubeconfigs.
+type Topology struct {
+	Declared  bool
+	Followers int
+	Secret    string
+}
+
+// The clock of the waits; tests replace it, so no test waits on real time.
+var (
+	Now          = time.Now
+	PollInterval = 5 * time.Second
+	Sleep        = func(ctx context.Context, d time.Duration) error {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			return nil
+		}
+	}
+)
+
+// StatusEvidence reads registriesYamlActive in a region's status ConfigMap.
+func StatusEvidence(ctx context.Context, r Region) (map[string]string, string, error) {
+	cm, err := r.Client.CoreV1().ConfigMaps(r.NS).Get(ctx, r.Status, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, fmt.Sprintf("the status ConfigMap %s/%s does not exist", r.NS, r.Status), nil
+	}
+	if err != nil {
+		return nil, fmt.Sprintf("the status ConfigMap %s/%s cannot be read: %v", r.NS, r.Status, err), nil
+	}
+	active, ok := cm.Data["registriesYamlActive"]
+	if !ok {
+		return nil, fmt.Sprintf("the status ConfigMap %s/%s has no registriesYamlActive", r.NS, r.Status), nil
+	}
+	if active != "v2" {
+		return nil, "", fmt.Errorf("the status ConfigMap %s/%s says registriesYamlActive=%q (want v2): the nodes were never told to pivot", r.NS, r.Status, active)
+	}
+	return cm.Data, "", nil
+}
+
+// NodeEvidence proves that every node the region's DaemonSet schedules acked
+// one of the accepted values. #4674 — a bounded number of laggard nodes is
+// tolerated (tolerance 0 = every node); the level-triggered reconciler re-runs
+// the cutover so a laggard that recovers still converges. Un-acked nodes are
+// logged by name.
+func NodeEvidence(ctx context.Context, r Region, accepted []string, tolerance int) (string, error) {
+	status, missing, err := StatusEvidence(ctx, r)
+	if missing != "" || err != nil {
+		return missing, err
+	}
+	ds, err := r.Client.AppsV1().DaemonSets(r.NS).Get(ctx, r.DS, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return fmt.Sprintf("the DaemonSet %s/%s does not exist", r.NS, r.DS), nil
+	}
+	if err != nil {
+		return fmt.Sprintf("the DaemonSet %s/%s cannot be read: %v", r.NS, r.DS, err), nil
+	}
+	desired := int(ds.Status.DesiredNumberScheduled)
+	if desired == 0 {
+		return fmt.Sprintf("the DaemonSet %s/%s schedules no node yet", r.NS, r.DS), nil
+	}
+	acks := Count(status, accepted)
+	if desired-acks > tolerance {
+		unacked := Unacked(status, accepted)
+		if len(unacked) == 0 {
+			unacked = []string{"none"}
+		}
+		return fmt.Sprintf("%d of %d nodes acked %s in %s/%s (nodes with another ack: %s)",
+			acks, desired, strings.Join(accepted, " or "), r.NS, r.Status, strings.Join(unacked, ",")), nil
+	}
+	if acks < desired {
+		slog.Warn("cutover: proceeding past registry-pivot ack-gate with laggard node(s) within tolerance",
+			"region", r.Name, "acked", acks, "desired", desired,
+			"accepted", strings.Join(accepted, ","),
+			"tolerance", tolerance,
+			"unackedNodes", strings.Join(Unacked(status, accepted), ","),
+		)
+	}
+	return "", nil
+}
+
+// Await probes every region until each is proven, a probe reports a known
+// wrong state, or the timeout passes.
+func Await(ctx context.Context, timeout time.Duration, regions RegionsFunc, probe func(context.Context, Region) (string, error)) error {
+	deadline := Now().Add(timeout)
+	for {
+		rs, missing := regions(ctx)
+		for _, r := range rs {
+			m, err := probe(ctx, r)
+			if err != nil {
+				return fmt.Errorf("region %s: %w", r.Name, err)
+			}
+			if m != "" {
+				missing = append(missing, "region "+r.Name+": "+m)
+			}
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		if !Now().Before(deadline) {
+			return fmt.Errorf("not known after %s: %s", timeout, strings.Join(missing, "; "))
+		}
+		if err := Sleep(ctx, PollInterval); err != nil {
+			return fmt.Errorf("%w while %s", err, strings.Join(missing, "; "))
+		}
+	}
+}
+
+// AwaitAcks waits until every node of every region acked one of accepted.
+func AwaitAcks(ctx context.Context, timeout time.Duration, regions RegionsFunc, accepted []string, tolerance int) error {
+	return Await(ctx, timeout, regions, func(c context.Context, r Region) (string, error) {
+		return NodeEvidence(c, r, accepted, tolerance)
+	})
+}
+
+// AwaitStatus waits until the status of every region says
+// registriesYamlActive=v2. A region whose status is missing is waited for,
+// then fails — it is never read as "done".
+func AwaitStatus(ctx context.Context, timeout time.Duration, regions RegionsFunc) error {
+	return Await(ctx, timeout, regions, func(c context.Context, r Region) (string, error) {
+		_, missing, err := StatusEvidence(c, r)
+		return missing, err
+	})
+}
+
+// Regions lists the regions whose nodes the registry pivot must prove: the
+// primary, and each follower named in the kubeconfig Secret the cutover's
+// steps mount (upstream-flip commits SOVEREIGN_CONSUME=local in every region
+// it names; step 03 put a registry-pivot DaemonSet in each follower that acks
+// in FollowerStatusName). When the topology declares no region count, the
+// Secret names fewer followers than declared, or a kubeconfig gives no
+// client, that is reported as missing — never read as a single region.
+// newClient builds a follower's client from its kubeconfig; nil means
+// helmwatch.NewKubernetesClientFromKubeconfig.
+func Regions(ctx context.Context, primary Region, t Topology, newClient func(string) (kubernetes.Interface, error)) ([]Region, []string) {
+	regions := []Region{primary}
+	if !t.Declared {
+		return regions, []string{"region count: neither the deployment record nor CATALYST_CONFIGURED_REGIONS declares how many regions this Sovereign has"}
+	}
+	sec, err := primary.Client.CoreV1().Secrets(primary.NS).Get(ctx, t.Secret, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) && t.Followers == 0 {
+		return regions, nil
+	}
+	if err != nil {
+		return regions, []string{fmt.Sprintf("followers: %d declared, the kubeconfig Secret %s/%s cannot be read: %v", t.Followers, primary.NS, t.Secret, err)}
+	}
+	if newClient == nil {
+		newClient = helmwatch.NewKubernetesClientFromKubeconfig
+	}
+	keys := make([]string, 0, len(sec.Data))
+	for k := range sec.Data {
+		if strings.HasSuffix(k, ".yaml") {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var missing []string
+	if len(keys) < t.Followers {
+		missing = append(missing, fmt.Sprintf("followers: %d declared, the kubeconfig Secret %s/%s names %d", t.Followers, primary.NS, t.Secret, len(keys)))
+	}
+	for _, k := range keys {
+		name := strings.TrimSuffix(k, ".yaml")
+		cs, err := newClient(string(sec.Data[k]))
+		if err != nil {
+			missing = append(missing, fmt.Sprintf("region %s: its kubeconfig in %s/%s gives no client: %v", name, primary.NS, t.Secret, err))
+			continue
+		}
+		regions = append(regions, Region{Name: name, Client: cs, NS: primary.NS, DS: DaemonSetName, Status: FollowerStatusName})
+	}
+	return regions, missing
+}

@@ -769,11 +769,20 @@ func TestReleaseDeliveryPivotsTheRegistryOfEveryRegion(t *testing.T) {
 	if _, ok := sent["region-b.ServiceAccount."+sa]; !ok {
 		t.Errorf("the follower DaemonSet runs as %q, which verify did not send", sa)
 	}
-	for _, key := range []string{"STATUS_CONFIGMAP_NAMESPACE", "GATEWAY_LB_SVC_NAMESPACE", "HARBOR_CA_SRC_NAMESPACE", "DF_NAMESPACE"} {
+	for _, key := range []string{"STATUS_CONFIGMAP_NAMESPACE", "GATEWAY_LB_SVC_NAMESPACE"} {
 		ns := fe[key]
 		rb, ok := sent["region-b.RoleBinding.self-sovereign-cutover-registry-pivot-"+ns]
 		if ns == "" || !ok || rb["metadata"].(map[string]any)["namespace"] != ns {
 			t.Errorf("no RoleBinding of the follower's account in namespace %q (%s), which its script calls", ns, key)
+		}
+	}
+	// SOV-250: the pod reads the region's variables document (its render
+	// container and its script), through a Role on that one ConfigMap.
+	vns := fe["VARIABLES_CONFIGMAP_NAMESPACE"]
+	for _, kind := range []string{"Role", "RoleBinding"} {
+		o, ok := sent["region-b."+kind+".self-sovereign-cutover-registry-pivot-variables"]
+		if vns == "" || !ok || o["metadata"].(map[string]any)["namespace"] != vns {
+			t.Errorf("no %s of the follower's account in the variables namespace %q, which its pod reads", kind, vns)
 		}
 	}
 	st := sent["region-b.ConfigMap."+fe["STATUS_CONFIGMAP_NAME"]]

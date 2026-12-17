@@ -2423,12 +2423,13 @@ checks:
 - id: SOV-G03
   title: No outside source
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: No outside source
+  implementation: tests/acceptance/sovereign/internal/suite/check_no_outside_source.go
   delivered_by: SOV-250
 - id: SOV-G04
   title: Ownership
