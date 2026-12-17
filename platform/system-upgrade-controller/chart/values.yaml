@@ -1,0 +1,59 @@
+# bp-system-upgrade-controller values. The kit slot installs this chart into
+# the namespace kube-system: the upgrade Jobs the controller writes carry no
+# resource requests and a Plan cannot give them any, so the admission rule
+# resourceRequests would refuse them in a namespace it covers.
+
+# Every image comes through the Harbor proxy of Docker Hub, as the admission
+# rule harborProxyPull requires.
+image:
+  controller: harbor.openova.io/proxy-dockerhub/rancher/system-upgrade-controller:v0.21.0
+  # The image of the cordon and drain step of each upgrade Job.
+  kubectl: harbor.openova.io/proxy-dockerhub/rancher/kubectl:v1.30.3
+  # No tag: the controller appends the Plan's version as the tag ("+" written
+  # as "-"), for the upgrade step and for the prepare step alike.
+  k3sUpgrade: harbor.openova.io/proxy-dockerhub/rancher/k3s-upgrade
+  pullPolicy: IfNotPresent
+
+# Settings of the controller, written to its ConfigMap default-controller-env.
+# Each line names the upstream variable it sets (prefix SYSTEM_UPGRADE_).
+controller:
+  debug: false                    # DEBUG
+  threads: 2                      # THREADS
+  planPollingInterval: 15m        # PLAN_POLLING_INTERVAL: how often a Plan's version is checked again
+  jobActiveDeadlineSeconds: 900   # JOB_ACTIVE_DEADLINE_SECONDS: one upgrade Job runs at most 15 minutes
+  jobBackoffLimit: 99             # JOB_BACKOFF_LIMIT
+  jobTtlSecondsAfterFinish: 900   # JOB_TTL_SECONDS_AFTER_FINISH
+  jobImagePullPolicy: IfNotPresent  # JOB_IMAGE_PULL_POLICY
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+# The Kubernetes upgrade. The kit slot fills these from the Sovereign's
+# variables document: version from K3S_VERSION, the window's time zone from
+# SOVEREIGN_TIME_ZONE and the agent concurrency from K3S_UPGRADE_CONCURRENCY.
+k3s:
+  # The k3s version every node runs, for example v1.31.4+k3s1. Empty renders
+  # no Plan, so nothing is upgraded until a version is chosen. Every node
+  # already at it, with no Plan yet, renders no Plan either: a first Plan
+  # drains every node once, even at its own version.
+  version: ""
+  # The upgrade window, in the Sovereign's own time zone. A Plan starts a node
+  # only inside it. The default ends at 00:30, 30 minutes before kured's
+  # default reboot span opens (01:00); the check INF-G01 asserts that gap.
+  # The controller opens the window only on the days it names: a window
+  # without a day never opens.
+  window:
+    days: [monday, tuesday, wednesday, thursday, friday, saturday, sunday]
+    startTime: "23:00"
+    endTime: "00:30"
+    timeZone: UTC
+  # How many agent nodes are upgraded at once. Control-plane nodes are always
+  # upgraded one at a time.
+  agentConcurrency: 1
+  # The drain of an agent node before its upgrade.
+  drain:
+    force: true
+    skipWaitForDeleteTimeout: 60

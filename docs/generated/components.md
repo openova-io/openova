@@ -96,6 +96,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/stalwart-tenant | bp-stalwart-tenant | bp-stalwart-tenant | listed | - |
 | platform/storage-ready | bp-storage-ready | bp-storage-ready | unlisted | 15b |
 | platform/stunner | bp-stunner | bp-stunner | unlisted | - |
+| platform/system-upgrade-controller | bp-system-upgrade-controller | bp-system-upgrade-controller | unlisted | 04a |
 | platform/tempo | bp-tempo | bp-tempo | unlisted | 24 |
 | platform/temporal | bp-temporal | bp-temporal | listed | - |
 | platform/topology-lib | topology-lib | - | - | - |

@@ -73,6 +73,13 @@ slots:
     name: bp-crossplane
     depends_on: [bp-flux]
     wave: present
+  - slot: "4a"
+    name: bp-system-upgrade-controller
+    # Kubernetes upgrades (chart bp-system-upgrade-controller, SOV-720). The
+    # controller talks to the API server and its Jobs drain nodes; both need
+    # the CNI.
+    depends_on: [bp-cilium]
+    wave: present
   - slot: "4b"
     name: bp-kured
     # Coordinated node reboots (chart bp-kured, INF-050). kured drains nodes

@@ -294,6 +294,7 @@ PUT /api/v1/org/applications/{name} Confine.(closure) 2
 PUT /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceUpdate-fm 2
 PUT /api/v1/organizations/{org}/applications/{app}/credentials/{name} usercredential.(*Route).Put-fm 2
 PUT /api/v1/sovereign/kit-keys/{key} lifecycle.(*KitKeysRoute).Put-fm 2
+PUT /api/v1/sovereign/kubernetes/version lifecycle.(*KubernetesVersionRoute).Put-fm 2
 PUT /api/v1/sovereign/machine-images/{name} routes.(*Images).Put-fm 2
 PUT /api/v1/sovereign/machine-ops/{plural}/{namespace}/{name} routes.(*Intent).Put-fm 2
 PUT /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Request-fm 2

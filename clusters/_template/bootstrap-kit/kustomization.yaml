@@ -25,6 +25,10 @@ resources:
   - 02a-bp-cert-manager-issuers.yaml
   - 03-flux.yaml
   - 04-crossplane.yaml
+  # bp-system-upgrade-controller (slot 04a, SOV-720) — moves k3s on every node
+  # to the Sovereign's K3S_VERSION inside the upgrade window. dependsOn
+  # bp-cilium. MUST be registered here or Flux never creates the HelmRelease.
+  - 04a-bp-system-upgrade-controller.yaml
   # bp-kured (slot 04b, INF-050) — coordinated node reboots and the node's
   # unattended-upgrade configuration. dependsOn bp-cilium. MUST be registered
   # here or Flux never creates the HelmRelease.

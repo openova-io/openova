@@ -4128,6 +4128,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-system-upgrade-controller",
+    "slug": "system-upgrade-controller",
+    "title": "system-upgrade-controller",
+    "summary": "Upgrades k3s on every node to the Sovereign's chosen version, control plane first, one node at a time inside the upgrade window.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-tempo",
     "slug": "tempo",
     "title": "Tempo",
@@ -4816,6 +4857,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/stalwart-tenant/blueprint.yaml",
   "platform/storage-ready/blueprint.yaml",
   "platform/stunner/blueprint.yaml",
+  "platform/system-upgrade-controller/blueprint.yaml",
   "platform/tempo/blueprint.yaml",
   "platform/temporal/blueprint.yaml",
   "platform/trivy/blueprint.yaml",

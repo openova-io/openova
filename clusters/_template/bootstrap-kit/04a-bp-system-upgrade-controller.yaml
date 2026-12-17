@@ -1,0 +1,71 @@
+# bp-system-upgrade-controller — bootstrap-kit slot 04a (chart
+# platform/system-upgrade-controller, work package SOV-720).
+# The system-upgrade-controller moves k3s on every node to the version the
+# Sovereign chose: the control-plane nodes first, one at a time and cordoned,
+# then the other nodes, drained, and only inside the upgrade window.
+#
+# The chart's defaults carry every controller setting
+# (platform/system-upgrade-controller/chart/values.yaml). This slot sets only
+# keys of the Sovereign's variables document (contract C5, optional keys):
+#   - K3S_VERSION, the k3s version every node must run, a setting of the
+#     sovereign-admin (PUT /api/v1/sovereign/kubernetes/version writes it for
+#     every region). Empty, or every node already at it with no Plan yet (a
+#     new Sovereign at its install pin): the chart renders no Plan, so nothing
+#     is drained;
+#   - SOVEREIGN_TIME_ZONE, the time zone of the upgrade window (UTC when the
+#     document has none). The window, 23:00 to 00:30 on every day, ends before
+#     kured's default reboot span starts (slot 04b);
+#   - K3S_UPGRADE_CONCURRENCY, the number of agent nodes upgraded at once
+#     (default 1). The chart reads it as a number.
+#
+# dependsOn bp-cilium: the controller talks to the API server and its Jobs
+# drain nodes; both need the CNI. The chart comes through the HelmRepository
+# bp-flux of slot 03 (the same OCI registry). crds: CreateReplace makes Helm
+# create the Plan CRD of the chart's crds/ folder and replace it on upgrade.
+# The release lives in kube-system, which the admission policies exclude: the
+# upgrade Jobs are privileged, mount the host's root and carry no resource
+# requests, which a Plan cannot give them.
+#
+# The local provider pack does not install this slot: a container node has
+# no k3s binary of its own to replace.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-system-upgrade-controller
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "04a"
+    catalyst.openova.io/ring: operations
+spec:
+  interval: 15m
+  releaseName: system-upgrade-controller
+  targetNamespace: kube-system
+  dependsOn:
+    - name: bp-cilium
+  chart:
+    spec:
+      chart: bp-system-upgrade-controller
+      version: 0.1.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  values:
+    k3s:
+      version: "${K3S_VERSION:=}"
+      agentConcurrency: "${K3S_UPGRADE_CONCURRENCY:=1}"
+      window:
+        timeZone: "${SOVEREIGN_TIME_ZONE:=UTC}"
+  install:
+    timeout: 15m
+    disableWait: true
+    crds: CreateReplace
+    remediation:
+      retries: -1
+  upgrade:
+    timeout: 15m
+    disableWait: true
+    crds: CreateReplace
+    remediation:
+      retries: 3

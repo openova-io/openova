@@ -1,0 +1,38 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-system-upgrade-controller
+spec:
+  version: 0.1.0
+  card:
+    title: system-upgrade-controller
+    summary: Upgrades k3s on every node to the Sovereign's chosen version, control plane first, one node at a time inside the upgrade window.
+    documentation: ./README.md
+  visibility: unlisted              # cluster plumbing, installed by a bootstrap-kit slot
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  placementSchema:
+    modes: [single-region, active-active]
+    default: active-active           # one controller in every region's cluster
+  manifests:
+    chart: ./chart
+  depends: []                        # a Deployment with its RBAC, the Plan CRD and two Plans
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters: [A, B]
+          roles:
+            A: singleton
+            B: singleton
+  endpoints: []
+  multiInstance:
+    enabled: false
