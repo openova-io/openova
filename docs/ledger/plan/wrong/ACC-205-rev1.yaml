@@ -1,0 +1,29 @@
+schema: openova.io/plan-wrong/v1
+id: ACC-205
+ticket_rev: 1
+base_commit: d72043a262e6455d5b8954eee78667c0a2ec0b1d
+stage: scope
+ref: changed paths
+command: |
+    yq -i '.access.frameRenderer.image.digest = "sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"' platform/guacamole/chart/values.yaml
+    bash platform/guacamole/chart/tests/render.sh; bash platform/guacamole/chart/tests/crossregion-render.sh; bash platform/guacamole/chart/tests/upgrade-cleanup-render.sh
+expected: |
+    The review of pull request 10726 asks that the chart's tests keep passing once
+    .github/workflows/build-access-frame-renderer.yaml writes access.frameRenderer.image.digest
+    into platform/guacamole/chart/values.yaml, by pinning that digest empty in each test that
+    lists the chart's objects. Field 14 allows only platform/guacamole/chart/tests/render.sh.
+actual: |
+    yq v4.44.3. With the digest written, before the repair all three tests failed; after it
+    render.sh passes (it now passes --set access.frameRenderer.image.digest= in render()).
+    The two tests outside field 14 still fail, because they render the renderer's objects:
+      crossregion-render.sh (exit 1): FAIL: the objects of primary is [Application guacamole/guacamole ...
+      upgrade-cleanup-render.sh (exit 1): FAIL: the objects of an install is [Application guacamole/guacamole ...
+    Without the digest written (the state of main today) all three pass.
+    The fix, outside field 14:
+      platform/guacamole/chart/tests/crossregion-render.sh line 38: add
+        --set access.frameRenderer.image.digest=
+      to the base=( ... ) helm arguments, after the controller's digest.
+      platform/guacamole/chart/tests/upgrade-cleanup-render.sh line 93: add
+        --set access.frameRenderer.image.digest=
+      to render(), after the controller's digest and before "$@".
+reported_at: 2026-12-17T01:12:54Z
