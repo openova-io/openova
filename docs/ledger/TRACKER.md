@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T23:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-17T23:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -323,6 +323,7 @@ flowchart LR
 | 2026-12-17T17:09 | [#10892](https://github.com/openova-io/openova/pull/10892) | #7087 | docs(ledger): plan update |
 | 2026-12-17T18:18 | [#10891](https://github.com/openova-io/openova/pull/10891) | fix(api): the deployment record owns a copy of the Result, s |  |
 | 2026-12-17T16:56 | [#10889](https://github.com/openova-io/openova/pull/10889) | #7087 | docs(ledger): plan update |
+| 2026-12-17T23:40 | [#10888](https://github.com/openova-io/openova/pull/10888) | #10886 | docs(runbooks): rules of engagement and provider terms for l |
 | 2026-12-17T16:35 | [#10887](https://github.com/openova-io/openova/pull/10887) | #7087 | docs(ledger): plan update |
 | 2026-12-17T16:34 | [#10885](https://github.com/openova-io/openova/pull/10885) | #7087 | docs(ledger): plan update |
 | 2026-12-17T16:29 | [#10884](https://github.com/openova-io/openova/pull/10884) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-17T15:04 | [#10874](https://github.com/openova-io/openova/pull/10874) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:59 | [#10872](https://github.com/openova-io/openova/pull/10872) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:51 | [#10869](https://github.com/openova-io/openova/pull/10869) | #7087 | docs(ledger): plan update |
-| 2026-12-17T14:46 | [#10866](https://github.com/openova-io/openova/pull/10866) | #7087 | docs(ledger): plan update |
 
 ---
 
