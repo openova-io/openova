@@ -12,7 +12,7 @@ import (
 )
 
 // The cases that render and judge need helm, yq, kubectl, bash, Go and the
-// Kyverno CLI v1.19.2 on PATH. Without them they skip, unless
+// Kyverno CLI v1.20.0 on PATH. Without them they skip, unless
 // KIT_POLICIES_TOOLS=required (the tree-guards step sets it): then a missing
 // tool fails them.
 func needTools(t *testing.T) {
@@ -25,8 +25,8 @@ func needTools(t *testing.T) {
 	}
 	if missing == "" {
 		out, _ := exec.Command("kyverno", "version").Output()
-		if m := cliVersion.FindSubmatch(out); m == nil || string(m[1]) != "1.19.2" {
-			missing = "kyverno v1.19.2"
+		if m := cliVersion.FindSubmatch(out); m == nil || string(m[1]) != "1.20.0" {
+			missing = "kyverno v1.20.0"
 		}
 	}
 	if missing == "" {
@@ -43,7 +43,7 @@ func needTools(t *testing.T) {
 // application chart with an upstream sub-chart, a test hook and a QA fixture.
 var fixture = map[string]string{
 	"tests/fixtures/variables/today.env": "SOVEREIGN_CONSUME=origin\nQA_FIXTURES_ENABLED=true\n",
-	"platform/kyverno/chart/Chart.yaml":  "apiVersion: v2\nname: bp-kyverno\nversion: 0.1.0\nappVersion: \"v1.19.2\"\n",
+	"platform/kyverno/chart/Chart.yaml":  "apiVersion: v2\nname: bp-kyverno\nversion: 0.1.0\nappVersion: \"v1.20.0\"\n",
 	"platform/kyverno/chart/templates/engine.yaml": `{{- range $c := list "admission-controller" "reports-controller" }}
 ---
 apiVersion: apps/v1
@@ -59,7 +59,7 @@ spec:
       serviceAccountName: kyverno-{{ $c }}
       containers:
         - name: kyverno
-          image: registry.example/proxy-ghcr/kyverno/kyverno:v1.19.2
+          image: registry.example/proxy-ghcr/kyverno/kyverno:v1.20.0
           args: ["--enablePolicyException=true", "--exceptionNamespace=policy-exceptions"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -443,6 +443,36 @@ func TestKit(t *testing.T) {
 				t.Fatalf("the summary does not count the three releases of the fixture:\n%s", out)
 			}
 		})
+	}
+}
+
+// A refusal names the rule of a legacy policy (source kyverno), as the CLI
+// reports it, and no rule of a ValidatingPolicy: the CLI v1.20.0 fills the
+// rule of such a result with the fixed word "validation". Needs no tool.
+func TestRefusalLabel(t *testing.T) {
+	ps, err := readPolicies(objs(t, `[
+	 {"apiVersion": "kyverno.io/v1", "kind": "ClusterPolicy", "metadata": {"name": "legacy"},
+	  "spec": {"rules": [{"name": "enforces", "validate": {"failureAction": "Enforce", "message": "m"}}]}},
+	 {"apiVersion": "policies.kyverno.io/v1", "kind": "ValidatingPolicy", "metadata": {"name": "deny"}, "spec": {"validationActions": ["Deny"]}}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ source, policy, rule, want string }{
+		{"kyverno", "legacy", "enforces", "legacy rule enforces"},
+		{"kyverno", "legacy", "autogen-cronjob-enforces", "legacy rule autogen-cronjob-enforces"},
+		{"KyvernoValidatingPolicy", "deny", "validation", "deny"},
+		{"KyvernoValidatingPolicy", "unknown", "validation", "unknown"},
+	} {
+		r := result{Source: c.source, Policy: c.policy, Rule: c.rule, Result: "fail", Message: "m"}
+		r.Resources = append(r.Resources, struct {
+			Kind      string `json:"kind"`
+			Namespace string `json:"namespace"`
+			Name      string `json:"name"`
+		}{"Deployment", "n", "d"})
+		f, ok := ps.refusal(r)
+		if !ok || f.label() != c.want {
+			t.Errorf("%s %s rule %q: refusal %v labelled %q, want a refusal labelled %q", c.source, c.policy, c.rule, ok, f.label(), c.want)
+		}
 	}
 }
 

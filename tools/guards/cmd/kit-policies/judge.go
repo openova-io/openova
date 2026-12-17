@@ -235,8 +235,15 @@ func (ps *policySet) refusal(r result) (refusal, bool) {
 	if !enforcing {
 		return refusal{}, false
 	}
+	// Only a legacy policy has rules. From v1.20 the CLI fills the rule of a
+	// ValidatingPolicy result with the fixed word "validation", which names
+	// nothing the policy declares.
+	rule := r.Rule
+	if r.Source != "kyverno" {
+		rule = ""
+	}
 	res := r.Resources[0]
-	return refusal{Kind: res.Kind, Namespace: res.Namespace, Name: res.Name, Policy: r.Policy, Rule: r.Rule, Message: oneLine(r.Message)}, true
+	return refusal{Kind: res.Kind, Namespace: res.Namespace, Name: res.Name, Policy: r.Policy, Rule: rule, Message: oneLine(r.Message)}, true
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
