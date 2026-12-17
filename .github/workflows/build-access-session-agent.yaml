@@ -48,6 +48,13 @@ name: Build access-session-agent
 # pipe (within its 26 s), the browser still runs and its log holds neither
 # value. The step prints the launcher's page probe, one line per probe cycle
 # of the first 5 s after the policy, whatever the outcome.
+#
+# The graphical client of a database (ACC-213) runs one more image,
+# access-tool-db-desktop (pgweb under the supervisor access-db-desktop, shown
+# by the launcher's Chromium on Xvnc), from images/tool-db-desktop. The job
+# images builds it on every change; on main the job build pushes, signs and
+# attests it and writes its digest into access.session.images.toolDbDesktop
+# (ACCESS_IMAGE_TOOL_DB_DESKTOP of the controller).
 
 on:
   push:
@@ -61,6 +68,7 @@ on:
       - 'core/controllers/access/internal/kinds/kinds.go'
       - 'core/controllers/access/internal/kinds/web.go'
       - 'core/controllers/access/internal/kinds/web_test.go'
+      - 'core/controllers/access/internal/kinds/database.go'
       - '.github/workflows/build-access-session-agent.yaml'
   workflow_dispatch:
 
@@ -69,6 +77,7 @@ env:
   IMAGE_DB_PROXY: ghcr.io/openova-io/openova/access-db-proxy
   IMAGE_TOOL_PSQL: ghcr.io/openova-io/openova/access-tool-psql
   IMAGE_BROWSER: ghcr.io/openova-io/openova/access-browser
+  IMAGE_TOOL_DB_DESKTOP: ghcr.io/openova-io/openova/access-tool-db-desktop
   VALUES: platform/guacamole/chart/values.yaml
 
 jobs:
@@ -177,6 +186,18 @@ jobs:
           load: true
           push: false
           tags: access-browser:check
+          provenance: false
+      # The graphical client of a database (ACC-213): pgweb, the supervisor
+      # access-db-desktop and the launcher, built from images/tool-db-desktop;
+      # the build fails unless each binary is in the image and executable.
+      - name: Build access-tool-db-desktop
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/tool-db-desktop/Containerfile
+          load: true
+          push: false
+          tags: access-tool-db-desktop:check
           provenance: false
       # As in a session pod of kind web, with the command and the arguments the
       # controller's plan writes for https://example.com allowing example.com:
@@ -412,6 +433,28 @@ jobs:
           digest: ${{ steps.build_browser.outputs.digest }}
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Build and push access-tool-db-desktop
+        id: build_tool_db_desktop
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: core/cmd/access-session-agent/images/tool-db-desktop/Containerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_TOOL_DB_DESKTOP }}:${{ steps.vars.outputs.sha_short }}
+            ${{ env.IMAGE_TOOL_DB_DESKTOP }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/openova-io/openova
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=access-tool-db-desktop
+          provenance: false
+      - name: Sign and attest access-tool-db-desktop
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE_TOOL_DB_DESKTOP }}
+          digest: ${{ steps.build_tool_db_desktop.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
       - name: Write the digests of access.session.images into values.yaml
         if: github.ref == 'refs/heads/main'
         env:
@@ -419,11 +462,12 @@ jobs:
           DB_PROXY: ${{ steps.build_db_proxy.outputs.digest }}
           TOOL_PSQL: ${{ steps.build_tool_psql.outputs.digest }}
           BROWSER: ${{ steps.build_browser.outputs.digest }}
+          TOOL_DB_DESKTOP: ${{ steps.build_tool_db_desktop.outputs.digest }}
         run: |
           set -euo pipefail
           sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
           sudo chmod +x /usr/local/bin/yq
-          for pair in agent=AGENT dbProxy=DB_PROXY toolPsql=TOOL_PSQL browser=BROWSER; do
+          for pair in agent=AGENT dbProxy=DB_PROXY toolPsql=TOOL_PSQL browser=BROWSER toolDbDesktop=TOOL_DB_DESKTOP; do
             key="${pair%%=*}"
             var="${pair#*=}"
             digest="${!var}"

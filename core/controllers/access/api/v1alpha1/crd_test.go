@@ -232,6 +232,8 @@ func TestTargetDatabaseRules(t *testing.T) {
 			m["cluster"] = strings.Repeat("a", 50)
 			m["database"] = "_" + strings.Repeat("a", 49)
 		}), "55m"),
+		"the desktop tool (ACC-213)":         capped(store(func(m map[string]any) { m["tools"] = []any{"desktop"} }), "55m"),
+		"the psql tool named":                capped(store(func(m map[string]any) { m["tools"] = []any{"psql"} }), "55m"),
 		"kind pod keeps the default of 1h":   {"kind": "pod", "pod": map[string]any{"selector": map[string]any{"app": "api"}}, "policy": map[string]any{"maxDuration": "1h"}},
 		"kind pod with no policy":            {"kind": "pod", "pod": map[string]any{"selector": map[string]any{"app": "api"}}},
 		"kind ssh keeps a maxDuration of 4h": {"kind": "ssh", "ssh": machine(nil), "policy": map[string]any{"maxDuration": "4h"}},
@@ -268,6 +270,8 @@ func TestTargetDatabaseRules(t *testing.T) {
 		"no mode":                            {capped(store(func(m map[string]any) { m["modes"] = []any{} }), "55m"), "should have at least 1 items"},
 		"an unknown mode":                    {capped(store(func(m map[string]any) { m["modes"] = []any{"admin"} }), "55m"), "spec.database.modes[0]"},
 		"the same mode twice":                {capped(store(func(m map[string]any) { m["modes"] = []any{"ro", "ro"} }), "55m"), "Duplicate value"},
+		"an unknown tool":                    {capped(store(func(m map[string]any) { m["tools"] = []any{"pgadmin"} }), "55m"), "spec.database.tools[0]"},
+		"two tools":                          {capped(store(func(m map[string]any) { m["tools"] = []any{"psql", "desktop"} }), "55m"), "spec.database.tools"},
 	}
 	for name, c := range refused {
 		errs := k.check(target(c.spec))

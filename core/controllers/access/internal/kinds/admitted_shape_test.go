@@ -26,6 +26,9 @@ var (
 	admittedShape         = filepath.Join(admittedFolder, "session-pod.json")
 	admittedDatabaseShape = filepath.Join(admittedFolder, "session-pod-database.json")
 	admittedWebShape      = filepath.Join(admittedFolder, "session-pod-web.json")
+	// admittedDatabaseDesktopShape is the pod of kind database whose tool is
+	// the desktop (ACC-213).
+	admittedDatabaseDesktopShape = filepath.Join(admittedFolder, "session-pod-database-desktop.json")
 )
 
 var updateAdmittedShape = flag.Bool("update-admitted-shape", false, "rewrite the fixtures of the admission policy's evaluation from Pod")
@@ -64,6 +67,24 @@ func TestDatabasePodShape_IsTheAdmittedShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkAdmitted(t, admittedDatabaseShape, pod)
+}
+
+// TestDatabaseDesktopPodShape_IsTheAdmittedShape (ACC-213): the same for the
+// session pod of kind database whose tool is desktop, with the placeholder
+// tool-db-desktop-image for the tool's image.
+func TestDatabaseDesktopPodShape_IsTheAdmittedShape(t *testing.T) {
+	e := dbEnv
+	e.Images = map[string]string{"guacd": "guacd-image", "agent": "agent-image", "dbProxy": "db-proxy-image", "toolDbDesktop": "tool-db-desktop-image"}
+	s := sshSession("ro")
+	p, err := (database{}).Plan(dbTarget(accessv1.DatabaseTarget{Cluster: "orders-pg", Database: "orders", Modes: []string{"ro"}, Tools: []string{"desktop"}}, "55m"), s, HostPod{}, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, err := Pod(accessv1.KindDatabase, p, s, e, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAdmitted(t, admittedDatabaseDesktopShape, pod)
 }
 
 // TestWebPodShape_IsTheAdmittedShape: the same for the session pod of kind

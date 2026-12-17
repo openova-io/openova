@@ -240,12 +240,13 @@ checks:
 - id: ACC-G22
   title: Graphical database tool
   owner: ACC
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Graphical database tool
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/access
   delivered_by: ACC-213
 - id: ACC-G23
   title: Live observation

@@ -75,6 +75,9 @@ const (
 	dbFixture = "testdata/session-pod-database.json"
 	// webFixture is the session pod of kind web (ACC-211).
 	webFixture = "testdata/session-pod-web.json"
+	// desktopFixture is the session pod of kind database whose tool is the
+	// graphical client (ACC-213).
+	desktopFixture = "testdata/session-pod-database-desktop.json"
 
 	controller   = "system:serviceaccount:guacamole:access-controller"
 	admin        = "system:admin"
@@ -88,6 +91,8 @@ const (
 	dbProxyImage = "ghcr.io/openova-io/openova/access-db-proxy@" + dbProxySHA
 	psqlImage    = "ghcr.io/openova-io/openova/access-tool-psql@" + psqlSHA
 	browserImage = "ghcr.io/openova-io/openova/access-browser@" + browserSHA
+	desktopSHA   = "sha256:8888888888888888888888888888888888888888888888888888888888888888"
+	desktopImage = "ghcr.io/openova-io/openova/access-tool-db-desktop@" + desktopSHA
 )
 
 // The sentences of the policy, one per validation, in its order.
@@ -144,7 +149,7 @@ func renderPolicy(t *testing.T, tmpl, name string, extra ...string) (*admissionr
 	args := append([]string{"template", release, chartDir, "--namespace", releaseNS, "--show-only", tmpl,
 		"--set", "access.session.images.guacd.digest=" + guacdSHA, "--set", "access.session.images.agent.digest=" + agentSHA,
 		"--set", "access.session.images.dbProxy.digest=" + dbProxySHA, "--set", "access.session.images.toolPsql.digest=" + psqlSHA,
-		"--set", "access.session.images.browser.digest=" + browserSHA}, extra...)
+		"--set", "access.session.images.browser.digest=" + browserSHA, "--set", "access.session.images.toolDbDesktop.digest=" + desktopSHA}, extra...)
 	cmd := exec.Command("helm")
 	cmd.Args = append(cmd.Args, args...)
 	if cmd.Err != nil {
@@ -353,6 +358,15 @@ func storedDatabase(t *testing.T) *corev1.Pod {
 func storedWeb(t *testing.T) *corev1.Pod {
 	t.Helper()
 	return tolerated(loadedWeb(t))
+}
+
+// storedDesktop is the pod of kind database whose tool runs the graphical
+// client's image (ACC-213), as the API server holds it.
+func storedDesktop(t *testing.T) *corev1.Pod {
+	t.Helper()
+	p := tolerated(load(t, desktopFixture))
+	container(p, "tool").Image = desktopImage
+	return p
 }
 
 func tolerated(p *corev1.Pod) *corev1.Pod {
@@ -582,6 +596,16 @@ func rows(t *testing.T) []row {
 			container(p, "tool").Image = "ghcr.io/openova-io/openova/access-tool-psql@sha256:" + strings.Repeat("6", 64)
 		})), sayImages},
 		row{"the agent by the tool's image", create(controller, edit(db, func(p *corev1.Pod) { container(p, "agent").Image = psqlImage })), sayImages},
+		// The graphical client of a database (ACC-213): the same four containers,
+		// the tool by the desktop client's image, no credentials in the tool.
+		row{"the database shape whose tool is the desktop client, created by the access controller", create(controller, storedDesktop(t)), ""},
+		row{"db-proxy by the desktop client's image", create(controller, edit(storedDesktop(t), func(p *corev1.Pod) { container(p, "db-proxy").Image = desktopImage })), sayImages},
+		row{"the agent by the desktop client's image", create(controller, edit(storedDesktop(t), func(p *corev1.Pod) { container(p, "agent").Image = desktopImage })), sayImages},
+		row{"guacd by the desktop client's image", create(controller, edit(storedDesktop(t), func(p *corev1.Pod) { container(p, "guacd").Image = desktopImage })), sayImages},
+		row{"the desktop client mounts creds", create(controller, edit(storedDesktop(t), func(p *corev1.Pod) {
+			c := container(p, "tool")
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "creds", MountPath: "/creds", ReadOnly: true})
+		})), sayCredsMount},
 		row{"the tool mounts creds", create(controller, edit(db, func(p *corev1.Pod) {
 			c := container(p, "tool")
 			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "creds", MountPath: "/creds", ReadOnly: true})
@@ -870,9 +894,9 @@ func TestSessionPodsMatches(t *testing.T) {
 
 // TestSessionPodsImages: the images are literals of the render, the ones
 // ACCESS_IMAGE_GUACD, ACCESS_IMAGE_AGENT, ACCESS_IMAGE_DB_PROXY,
-// ACCESS_IMAGE_TOOL_PSQL and ACCESS_IMAGE_BROWSER of the controller name, moved
-// by global.imageRegistry; with a digest unset no pod of the controller that
-// runs that image passes.
+// ACCESS_IMAGE_TOOL_PSQL, ACCESS_IMAGE_BROWSER and ACCESS_IMAGE_TOOL_DB_DESKTOP
+// of the controller name, moved by global.imageRegistry; with a digest unset no
+// pod of the controller that runs that image passes.
 func TestSessionPodsImages(t *testing.T) {
 	const reg = "registry.t1.omani.works/openova-io/openova/"
 	pol, _ := render(t, "--set", "global.imageRegistry=registry.t1.omani.works")
@@ -905,6 +929,20 @@ func TestSessionPodsImages(t *testing.T) {
 		{"the database shape with the tool of ghcr.io after the registry moved", create(controller, edit(movedDB, func(p *corev1.Pod) {
 			container(p, "tool").Image = psqlImage
 		})), sayImages},
+		{"the desktop client of the Sovereign's registry", create(controller, edit(movedDB, func(p *corev1.Pod) {
+			container(p, "tool").Image = reg + "access-tool-db-desktop@" + desktopSHA
+		})), ""},
+		{"the desktop client of ghcr.io after the registry moved", create(controller, edit(movedDB, func(p *corev1.Pod) {
+			container(p, "tool").Image = desktopImage
+		})), sayImages},
+	})
+	pol, _ = render(t, "--set", "access.session.images.toolDbDesktop.digest=")
+	checkRows(t, compile(pol, true), []row{
+		{"the desktop client while its digest is unset", create(controller, storedDesktop(t)), sayImages},
+		{"the desktop client by the empty-digest reference while its digest is unset", create(controller, edit(storedDesktop(t), func(p *corev1.Pod) {
+			container(p, "tool").Image = "ghcr.io/openova-io/openova/access-tool-db-desktop@"
+		})), sayImages},
+		{"the database shape while the desktop client's digest is unset", create(controller, storedDatabase(t)), ""},
 	})
 	pol, _ = render(t, "--set", "access.session.images.agent.digest=")
 	checkRows(t, compile(pol, true), []row{{"the fixed shape while the agent's digest is unset", create(controller, stored(t)), sayImages}})

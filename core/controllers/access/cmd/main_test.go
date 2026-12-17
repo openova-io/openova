@@ -147,7 +147,7 @@ func TestSetupSessions_StartsTheReconcilerAndTheInternalPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(wantImages) != 5 || wantImages["browser"] == "" || !reflect.DeepEqual(r.Env.Images, wantImages) {
+	if len(wantImages) != 6 || wantImages["browser"] == "" || wantImages["toolDbDesktop"] == "" || !reflect.DeepEqual(r.Env.Images, wantImages) {
 		t.Fatalf("main reads the images %v, the chart sets %v", r.Env.Images, chartVars)
 	}
 	// The ingest reviews by the rule file: a cleared history is found.

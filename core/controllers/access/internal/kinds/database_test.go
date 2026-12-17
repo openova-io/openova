@@ -3,6 +3,7 @@ package kinds
 import (
 	"encoding/json"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ var dbEnv = func() Env {
 	e.Images = maps.Clone(env.Images)
 	e.Images["dbProxy"] = "r/access-db-proxy@sha256:cc"
 	e.Images["toolPsql"] = "r/access-tool-psql@sha256:dd"
+	e.Images["toolDbDesktop"] = "r/access-tool-db-desktop@sha256:ee"
 	return e
 }()
 
@@ -63,6 +65,10 @@ func TestDatabaseValidate(t *testing.T) {
 		{"a window of 56 minutes", func(*accessv1.DatabaseTarget) {}, "56m", []string{"spec.policy.maxDuration"}},
 		{"a window of 55 minutes and a second", func(*accessv1.DatabaseTarget) {}, "55m1s", []string{"spec.policy.maxDuration"}},
 		{"a window that is no duration", func(*accessv1.DatabaseTarget) {}, "soon", []string{"spec.policy.maxDuration"}},
+		{"the desktop tool (ACC-213)", func(m *accessv1.DatabaseTarget) { m.Tools = []string{"desktop"} }, "55m", nil},
+		{"the psql tool named", func(m *accessv1.DatabaseTarget) { m.Tools = []string{"psql"} }, "55m", nil},
+		{"an unknown tool", func(m *accessv1.DatabaseTarget) { m.Tools = []string{"dbeaver"} }, "55m", []string{"spec.database.tools[0]"}},
+		{"two tools", func(m *accessv1.DatabaseTarget) { m.Tools = []string{"psql", "desktop"} }, "55m", []string{"spec.database.tools"}},
 		{"everything wrong at once", func(m *accessv1.DatabaseTarget) {
 			m.Engine, m.Cluster, m.Database, m.Modes = "oracle", "", "A", []string{"sa"}
 		}, "2h", []string{"spec.database.engine", "spec.database.cluster", "spec.database.database", "spec.database.modes[0]", "spec.policy.maxDuration"}},
@@ -241,6 +247,166 @@ func TestDatabasePod(t *testing.T) {
 	_ = json.Unmarshal([]byte(pod.Annotations[AnnotationConfig]), &cfg)
 	if cfg.Kind != "database" || cfg.Protocol != "kubernetes" || cfg.Params["exec-command"] != "/usr/bin/psql" || cfg.Params["container"] != "tool" || cfg.ParamFiles["client-key"] != "exec-key" {
 		t.Fatalf("the agent configuration is %+v", cfg)
+	}
+}
+
+// TestDatabaseDesktopPlan (ACC-213): a target whose tool is desktop runs the
+// desktop image as tool, which xinit starts as Xvnc on the loopback and the
+// supervisor with pgweb on the proxy's loopback port and Chromium on pgweb's
+// page alone; guacd shows it over VNC; the pod reads the user of the mode and
+// the accessor but no exec certificate, needs no exec proxy authority and
+// sends to the cluster alone; the desktop's image must be set.
+func TestDatabaseDesktopPlan(t *testing.T) {
+	block := accessv1.DatabaseTarget{Cluster: "orders-pg", Database: "orders", Modes: []string{"ro", "rw"}, Tools: []string{"desktop"}}
+	noCA, noDesktop, noProxy := dbEnv, dbEnv, dbEnv
+	noCA.ProxyCA = ""
+	noDesktop.Images = maps.Clone(dbEnv.Images)
+	delete(noDesktop.Images, "toolDbDesktop")
+	noProxy.Images = maps.Clone(dbEnv.Images)
+	delete(noProxy.Images, "dbProxy")
+	for name, e := range map[string]Env{"no desktop image": noDesktop, "no database proxy image": noProxy} {
+		if _, err := (database{}).Plan(dbTarget(block, "55m"), sshSession("ro"), HostPod{}, e); err == nil ||
+			err.Error() != "the images of the database proxy and of the desktop client are not set (ACCESS_IMAGE_DB_PROXY, ACCESS_IMAGE_TOOL_DB_DESKTOP)" {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for _, e := range []Env{dbEnv, noCA} {
+		got, err := (database{}).Plan(dbTarget(block, "55m"), sshSession("rw"), HostPod{}, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		extra := got.Extra
+		got.Extra = nil
+		lease := "db/creds/acme.access-session.orders.rw"
+		want := Plan{PodNamespace: "acme", RoleName: "access-session-db", Protocol: "vnc",
+			Objects: []Object{{Name: "db-username", Path: lease, Method: "GET", Key: "username"}, {Name: "db-password", Path: lease, Method: "GET", Key: "password"},
+				{Name: "db-accessor", Path: "auth/token/lookup-self", Method: "GET", Key: "accessor"}},
+			Params: map[string]string{"hostname": "127.0.0.1", "port": "5900"}, ParamFiles: map[string]string{},
+			Egress: []EgressRule{Rule("acme", "cnpg.io/cluster", "orders-pg", "5432")}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("the plan is\n%+v\nwant\n%+v", got, want)
+		}
+		if len(extra) != 2 || extra[0].Name != "db-proxy" || extra[0].Image != "r/access-db-proxy@sha256:cc" {
+			t.Fatalf("the plan adds %+v, want db-proxy and tool", extra)
+		}
+		tool := extra[1]
+		wantArgs := []string{"/usr/local/bin/access-db-desktop", "-serve=127.0.0.1:6434", "/usr/local/bin/pgweb",
+			"--url=postgres://session@127.0.0.1:6432/orders?sslmode=disable&application_name=access-5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11",
+			"--bind=127.0.0.1", "--listen=6434", "--skip-open", "--lock-session", "--no-ssh", "--open-retry=50", "--open-retry-delay=1",
+			":::", "/usr/local/bin/access-browser-launcher", "-policy=/etc/access-tool-db-desktop/session.json", "-managed=/tmp/policies",
+			"/usr/lib/chromium/chromium", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--disable-quic", "--disable-background-networking",
+			"--kiosk", "--no-first-run", "--no-default-browser-check", "--window-position=0,0", "--window-size=1280,800",
+			"--user-data-dir=/tmp/browser", "--disk-cache-size=67108864", "--host-resolver-rules=MAP * ~NOTFOUND",
+			"--proxy-server=http://127.0.0.1:9", "--proxy-bypass-list=<-loopback>;127.0.0.1:6434", "http://127.0.0.1:6434/",
+			"--", "/usr/bin/Xvnc", ":0", "-rfbport", "5900", "-localhost", "-SecurityTypes", "None", "-nolisten", "tcp", "-geometry", "1280x800", "-depth", "24"}
+		checks := map[string]bool{
+			"tool is the desktop image under xinit": tool.Name == "tool" && tool.Image == "r/access-tool-db-desktop@sha256:ee" && slices.Equal(tool.Command, []string{"/usr/bin/xinit"}),
+			"tool mounts the memory tmp alone":      reflect.DeepEqual(tool.VolumeMounts, []corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}}),
+			"tool's environment names no password":  reflect.DeepEqual(tool.Env, []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}, {Name: "XDG_CACHE_HOME", Value: "/tmp/.cache"}}),
+			"tool 100m, 256Mi, at most 1Gi":         tool.Resources.Requests.Cpu().String() == "100m" && tool.Resources.Requests.Memory().String() == "256Mi" && tool.Resources.Limits.Memory().String() == "1Gi",
+		}
+		for what, fine := range checks {
+			if !fine {
+				t.Errorf("%s: %+v", what, tool)
+			}
+		}
+		if !slices.Equal(tool.Args, wantArgs) {
+			t.Errorf("the tool's arguments are\n%q\nwant\n%q", tool.Args, wantArgs)
+		}
+	}
+}
+
+// TestDatabaseDesktopPod (ACC-213): the session pod of the desktop keeps the
+// four containers and the label database, which the agent reads; only the agent
+// and db-proxy mount the credentials; the policy lets it send to the
+// controller and the cluster's pods on 5432 alone; the agent shows VNC.
+func TestDatabaseDesktopPod(t *testing.T) {
+	s := sshSession("ro")
+	p, err := (database{}).Plan(dbTarget(accessv1.DatabaseTarget{Cluster: "orders-pg", Database: "orders", Modes: []string{"ro"}, Tools: []string{"desktop"}}, "55m"), s, HostPod{}, dbEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, err := Pod(accessv1.KindDatabase, p, s, dbEnv, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range pod.Spec.Containers {
+		names = append(names, c.Name)
+		x := c.SecurityContext
+		if x == nil || *x.AllowPrivilegeEscalation || !*x.ReadOnlyRootFilesystem || !slices.Equal(x.Capabilities.Drop, []corev1.Capability{"ALL"}) || !strings.Contains(c.Image, "@sha256:") {
+			t.Errorf("container %s is not hardened or not by digest: %+v %s", c.Name, x, c.Image)
+		}
+		if creds := slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "creds" }); creds != (c.Name == "agent" || c.Name == "db-proxy") {
+			t.Errorf("container %s mounts the credentials: %v", c.Name, creds)
+		}
+	}
+	if !slices.Equal(names, []string{"db-proxy", "tool", "guacd", "agent"}) || pod.Labels[LabelKind] != "database" {
+		t.Fatalf("the session pod is %v %v", names, pod.Labels)
+	}
+	b, _ := json.Marshal(Policy(accessv1.KindDatabase, p, s, dbEnv).Object["spec"].(map[string]any)["egress"])
+	want := `[{"toEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"access-controller","io.kubernetes.pod.namespace":"guacamole"}}],"toPorts":[{"ports":[{"port":"8081","protocol":"TCP"}]}]},` +
+		`{"toEndpoints":[{"matchLabels":{"cnpg.io/cluster":"orders-pg","io.kubernetes.pod.namespace":"acme"}}],"toPorts":[{"ports":[{"port":"5432","protocol":"TCP"}]}]}]`
+	if string(b) != want {
+		t.Fatalf("the egress of the session is\n%s\nwant\n%s", b, want)
+	}
+	var cfg Config
+	_ = json.Unmarshal([]byte(pod.Annotations[AnnotationConfig]), &cfg)
+	if cfg.Kind != "database" || cfg.Protocol != "vnc" || cfg.Params["port"] != "5900" || len(cfg.ParamFiles) != 0 {
+		t.Fatalf("the agent configuration is %+v", cfg)
+	}
+}
+
+// TestDatabaseDesktopImage (ACC-213): the image puts the policy, pgweb, the
+// supervisor and Chromium where the plan names them, links Chromium's managed
+// policy folder to the folder the plan's launcher writes it to, and the policy
+// allows pgweb's page alone, with no developer tools, no download and no
+// printing.
+func TestDatabaseDesktopImage(t *testing.T) {
+	dir := "../../../../cmd/access-session-agent/images/tool-db-desktop/"
+	b, err := os.ReadFile(dir + "session.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var policy struct {
+		URLAllowlist, URLBlocklist []string
+		DeveloperToolsAvailability int
+		DownloadRestrictions       int
+		PrintingEnabled            *bool
+	}
+	if err := json.Unmarshal(b, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(policy.URLAllowlist, []string{"http://127.0.0.1:" + desktopPort}) || !slices.Equal(policy.URLBlocklist, []string{"*"}) ||
+		policy.DeveloperToolsAvailability != 2 || policy.DownloadRestrictions != 3 || policy.PrintingEnabled == nil || *policy.PrintingEnabled {
+		t.Fatalf("the desktop's policy is %+v", policy)
+	}
+	cf, err := os.ReadFile(dir + "Containerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The folder the plan's launcher writes the policy to is the one the image
+	// links Chromium's managed policy folder to, and the plan's Chromium is the
+	// one the image holds.
+	args := desktopTool("image", "app", "access-x", corev1.ResourceRequirements{}).Args
+	var managed, browser string
+	for i, a := range args {
+		if m, ok := strings.CutPrefix(a, "-managed="); ok && i+1 < len(args) {
+			managed, browser = m, args[i+1]
+		}
+	}
+	if managed == "" || !strings.HasPrefix(managed, "/tmp/") {
+		t.Fatalf("the plan's launcher writes the managed policy to %q, not under the session's /tmp", managed)
+	}
+	for _, s := range []string{"ln -s " + managed + " /etc/chromium/policies/managed ", `test "$(readlink /etc/chromium/policies/managed)" = ` + managed + "\n", "test -x " + browser + " "} {
+		if !strings.Contains(string(cf), s) {
+			t.Errorf("the desktop's image does not hold %q", s)
+		}
+	}
+	for _, path := range []string{" " + desktopPolicy + "\n", "test -x " + desktopClient + " ", "test -x " + desktopSupervise + " ", "test -x " + webLauncher + " "} {
+		if !strings.Contains(string(cf), path) {
+			t.Errorf("the desktop's image does not hold %q", path)
+		}
 	}
 }
 
