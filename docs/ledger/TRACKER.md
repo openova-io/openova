@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T05:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T05:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10273](https://github.com/openova-io/openova/issues/10273) | PRD-301 MCP tools for agents | Other |
 | [#10297](https://github.com/openova-io/openova/issues/10297) | CMP-156 Machine reports in the read model | Other |
 | [#10303](https://github.com/openova-io/openova/issues/10303) | PRD-302 Sandboxed fetch Job and the Git connector | Other |
 | [#10310](https://github.com/openova-io/openova/issues/10310) | AIP-182 Delete the gateway client, per-user key issuing and the administrator-to | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10745](https://github.com/openova-io/openova/issues/10745) | INF-480 Hardening remediation | Other |
 | [#10748](https://github.com/openova-io/openova/issues/10748) | INF-465 Adoption of discovered machines | Other |
 | [#10755](https://github.com/openova-io/openova/issues/10755) | SEC-248 Census limit lowered after the chart roll-out | Other |
+| [#10758](https://github.com/openova-io/openova/issues/10758) | SOV-720 Kubernetes upgrade by system-upgrade-controller | Other |
 
 ---
 
@@ -307,11 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T05:28 | [#10757](https://github.com/openova-io/openova/pull/10757) | #7087 | docs(ledger): plan update |
 | 2026-12-17T05:02 | [#10754](https://github.com/openova-io/openova/pull/10754) | #7087 | docs(ledger): plan update |
 | 2026-12-17T04:44 | [#10753](https://github.com/openova-io/openova/pull/10753) | #7087 | docs(ledger): plan update |
 | 2026-12-17T04:22 | [#10752](https://github.com/openova-io/openova/pull/10752) | #7087 | docs(ledger): plan update |
 | 2026-12-17T03:57 | [#10750](https://github.com/openova-io/openova/pull/10750) | #7087 | docs(ledger): plan update |
 | 2026-12-17T03:48 | [#10747](https://github.com/openova-io/openova/pull/10747) | #7087 | docs(ledger): plan update |
+| 2026-12-17T05:15 | [#10746](https://github.com/openova-io/openova/pull/10746) | #10745 | feat(machines): remediate the hardening baseline after a pat |
 | 2026-12-17T02:58 | [#10744](https://github.com/openova-io/openova/pull/10744) | #7087 | docs(ledger): plan update |
 | 2026-12-17T02:17 | [#10743](https://github.com/openova-io/openova/pull/10743) | #7087 | docs(ledger): plan update |
 | 2026-12-17T01:31 | [#10742](https://github.com/openova-io/openova/pull/10742) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-16T20:25 | [#10716](https://github.com/openova-io/openova/pull/10716) | #7087 | docs(ledger): plan update |
 | 2026-12-16T20:02 | [#10714](https://github.com/openova-io/openova/pull/10714) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:55 | [#10713](https://github.com/openova-io/openova/pull/10713) | #7087 | docs(ledger): plan update |
-| 2026-12-16T19:32 | [#10712](https://github.com/openova-io/openova/pull/10712) | #7087 | docs(ledger): plan update |
-| 2026-12-16T19:28 | [#10711](https://github.com/openova-io/openova/pull/10711) | #7087 | docs(ledger): plan update |
 
 ---
 
