@@ -5,24 +5,25 @@ Kyverno marks a policy Ready only after its admission controller has loaded
 the policy and registered it with the webhooks. The test reads, through the
 Kubernetes API, the condition Ready of every ClusterPolicy and the field
 status.conditionStatus.ready (the READY column of the engine's CRD) of every
-ValidatingPolicy and MutatingPolicy this release renders. It passes when each
-one reports ready within 180 seconds. It reads nothing else and writes nothing.
+ValidatingPolicy, MutatingPolicy and ImageValidatingPolicy this release renders.
+It passes when each one reports ready within 180 seconds. It reads nothing else
+and writes nothing.
 
 The names are taken from the policy templates themselves: each file of the
 list below is rendered with this release's values, and the name of every
-ClusterPolicy, ValidatingPolicy and MutatingPolicy it renders is kept. So a
-policy that its own switch turns off is not asked for, and the lists of names always equal
-what the release installs. The list holds every file under templates/baseline
-and templates/mutate; tests/function-test-render.sh fails when a file is added
-there and not here.
+ClusterPolicy, ValidatingPolicy, MutatingPolicy and ImageValidatingPolicy it
+renders is kept. So a policy that its own switch turns off is not asked for, and
+the lists of names always equal what the release installs. The list holds every
+file under templates/baseline and templates/mutate; tests/function-test-render.sh
+fails when a file is added there and not here.
 
-A policy of any of the three kinds has no namespace, so a ClusterRole and a
+A policy of any of the four kinds has no namespace, so a ClusterRole and a
 ClusterRoleBinding of this file (verb get on clusterpolicies of kyverno.io and
-on validatingpolicies and mutatingpolicies of policies.kyverno.io) give the
-test Pod that right. Their names carry the namespace, so two releases never
-share them.
+on validatingpolicies, mutatingpolicies and imagevalidatingpolicies of
+policies.kyverno.io) give the test Pod that right. Their names carry the
+namespace, so two releases never share them.
 
-It renders nothing when the chart renders no policy of the three kinds. The image
+It renders nothing when the chart renders no policy of the four kinds. The image
 is the kubectl image the kit already pulls for bp-cnpg and bp-kyverno;
 functionTest.image overrides it.
 */ -}}
@@ -43,18 +44,19 @@ functionTest.image overrides it.
   "baseline/14-networkpolicy-present.yaml"
   "baseline/15-otel-injected.yaml"
   "baseline/17-runasnonroot-readonlyrootfs.yaml"
-  "baseline/18-cosign-verified.yaml"
   "baseline/19-secret-not-in-env.yaml"
   "baseline/21-app-label-mutate.yaml"
   "baseline/22-substrate-on-host.yaml"
   "baseline/23-forbid-local-path.yaml"
   "baseline/24-forbid-nodeport-service.yaml"
   "baseline/25-useraccess-boundary.yaml"
+  "baseline/26-image-signature.yaml"
   "mutate/00-stamp-cilium-enforced-label.yaml"
   "mutate/01-inject-gitea-source-secretref.yaml" }}
 {{- $names := list }}
 {{- $validating := list }}
 {{- $mutating := list }}
+{{- $imageValidating := list }}
 {{- range $file := $files }}
 {{- range $doc := splitList "\n---" (include (printf "%s/%s" $.Template.BasePath $file) $) }}
 {{- $obj := fromYaml $doc }}
@@ -64,10 +66,12 @@ functionTest.image overrides it.
 {{- $validating = append $validating $obj.metadata.name }}
 {{- else if and $obj (eq ($obj.kind | default "") "MutatingPolicy") }}
 {{- $mutating = append $mutating $obj.metadata.name }}
+{{- else if and $obj (eq ($obj.kind | default "") "ImageValidatingPolicy") }}
+{{- $imageValidating = append $imageValidating $obj.metadata.name }}
 {{- end }}
 {{- end }}
 {{- end }}
-{{- if or $names $validating $mutating }}
+{{- if or $names $validating $mutating $imageValidating }}
 {{- $ft := .Values.functionTest | default dict }}
 {{- $image := $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" }}
 {{- $clusterName := printf "%s-%s-function-test" .Release.Namespace .Release.Name | trunc 63 | trimSuffix "-" }}
@@ -104,6 +108,9 @@ rules:
     verbs: ["get"]
   - apiGroups: ["policies.kyverno.io"]
     resources: ["mutatingpolicies"]
+    verbs: ["get"]
+  - apiGroups: ["policies.kyverno.io"]
+    resources: ["imagevalidatingpolicies"]
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -172,6 +179,8 @@ spec:
           value: {{ join " " $validating | quote }}
         - name: MUTATING_POLICIES
           value: {{ join " " $mutating | quote }}
+        - name: IMAGE_VALIDATING_POLICIES
+          value: {{ join " " $imageValidating | quote }}
       volumeMounts:
         - name: tmp
           mountPath: /tmp
@@ -217,6 +226,7 @@ spec:
           }
           await_ready validatingpolicies.policies.kyverno.io ValidatingPolicy ${VALIDATING_POLICIES}
           await_ready mutatingpolicies.policies.kyverno.io MutatingPolicy ${MUTATING_POLICIES}
+          await_ready imagevalidatingpolicies.policies.kyverno.io ImageValidatingPolicy ${IMAGE_VALIDATING_POLICIES}
           echo "FUNCTION-TEST pass {{ .Chart.Name }} all ${count} policies of this release are ready"
   volumes:
     - name: tmp

@@ -471,3 +471,4 @@ clusters/_template/bootstrap-kit/32-sigstore.yaml
 platform/sigstore
 platform/network-policies/chart/templates/allow/sigstore-system.yaml
 products/catalyst/bootstrap/ui/public/component-logos/sigstore.svg
+platform/kyverno-policies/chart/templates/baseline/18-cosign-verified.yaml

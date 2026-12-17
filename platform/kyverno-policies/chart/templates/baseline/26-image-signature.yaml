@@ -1,0 +1,180 @@
+{{/*
+cosign-verified: the one verifier of image signatures (SEC-272, SEC-275).
+
+An ImageValidatingPolicy since SEC-275; it replaces the legacy ClusterPolicy
+of the same name, the last legacy policy object of the chart. Every image of
+a Pod or a workload whose name matches one of the patterns must carry a
+cosign signature made with the OpenOva release key. The values are the
+top-level block imageVerification of values.yaml.
+
+- The key is files/release-cosign.pub, a byte copy of keys/release-cosign.pub
+  that the guard scripts/check-release-key-copy.sh keeps equal (G12).
+  imageVerification.publicKey, when set, replaces it.
+- ctlog.insecureIgnoreTlog and ctlog.insecureIgnoreSCT are set and no log
+  address is named: the policy reads no public transparency log and no
+  certificate log, only the registry that holds the image and its signature.
+  Whether the 1.19 engine then still fetches a trust root is not measured:
+  spike SEC-271 measured on 1.18.0 that this attestor with no TUF mirror and
+  no ctlog.url denied every image after 8.1 s on a TUF error.
+  The policy never rewrites an image in the object to its digest
+  (validationConfigurations.mutateDigest false), which the Audit action needs.
+- The patterns are imageVerification.imageReferences, plus
+  <localRegistryHost>/openova-io/openova/* when the kit sets the Sovereign's
+  own registry host (${LOCAL_REGISTRY_HOST}).
+- The own-registry rewrite: with compliancePolicies.sovereignConsume local and
+  localRegistryHost set, the image list "signed" names every image of a
+  pattern's host at the own host instead (ghcr.io/x becomes <host>/x), and
+  the patterns become own-host patterns only. The engine reads every image a
+  pattern matches and requires each to be verified, so an origin pattern
+  would make it read the origin registry a Sovereign no longer reaches after
+  its cutover.
+- The registry credential is the Secret imageVerification.registryPullSecret
+  (the kit's pull Secret ${REGISTRY_PULL_SECRET}), read in the Kyverno
+  namespace.
+- imageVerification.action is Audit or Deny. The helper
+  bp-kyverno-policies.imageActions decides validationActions: Deny gives
+  [Deny] only when the bootstrap window (compliancePolicies.bootstrapMode) is
+  closed and compliancePolicies.sovereignConsume is exactly origin; local or
+  any other value gives [Audit].
+  Outside [Deny] the policy fails open (failurePolicy Ignore): a registry
+  error is a policy error, and with the default failurePolicy Fail the
+  webhook blocks the request on an error whatever the action, so an
+  unreachable registry would deny the create the policy only reports on.
+- The resources are named one by one, as secret-not-in-env names them, and
+  the policy runs at admission only (background off).
+- Every namespace of imageVerification.excludeNamespaces needs a reason and an
+  owner in model/exemptions.yaml, the same guard compliance-model.yaml holds
+  for the exclude lists under compliancePolicies.
+*/}}
+{{- $iv := .Values.imageVerification -}}
+{{- $reasons := get (.Files.Get "model/exemptions.yaml" | fromYaml) "namespaces" | default dict -}}
+{{- range $ns := default (list) $iv.excludeNamespaces -}}
+{{- $r := get $reasons $ns -}}
+{{- if or (not (kindIs "map" $r)) (not (get $r "reason")) (not (get $r "owner")) -}}
+{{- fail (printf "imageVerification.excludeNamespaces: exemption %s has no reason in model/exemptions.yaml" $ns) -}}
+{{- end -}}
+{{- end -}}
+{{- if $iv.enabled -}}
+{{- $action := $iv.action -}}
+{{- if not (has $action (list "Audit" "Deny")) -}}
+{{- fail (printf "imageVerification.action is %q; it must be Audit or Deny" (toString $action)) -}}
+{{- end -}}
+{{- $key := trim ($iv.publicKey | default "") -}}
+{{- if and $iv.publicKey (not $key) -}}
+{{- fail "imageVerification.publicKey holds only white space; set the PEM key or leave it empty for files/release-cosign.pub" -}}
+{{- end -}}
+{{- if not $key -}}
+{{- $key = .Files.Get "files/release-cosign.pub" | trim -}}
+{{- end -}}
+{{- if not $key -}}
+{{- fail "imageVerification.publicKey is empty and files/release-cosign.pub is missing" -}}
+{{- end -}}
+{{- $mode := include "bp-kyverno-policies.imageActions" (dict "ctx" . "policy" (ternary "Enforce" "Audit" (eq $action "Deny"))) -}}
+{{- $refs := list -}}
+{{- range $ref := $iv.imageReferences }}{{ $refs = append $refs $ref }}{{ end -}}
+{{- with $iv.localRegistryHost }}{{ $refs = append $refs (printf "%s/openova-io/openova/*" .) }}{{ end -}}
+{{- if not $refs -}}
+{{- fail "imageVerification.imageReferences is empty and no localRegistryHost is set" -}}
+{{- end -}}
+{{- $own := $iv.localRegistryHost | default "" -}}
+{{- if and $own (not (regexMatch "^[A-Za-z0-9.-]+(:[0-9]+)?$" $own)) -}}
+{{- fail (printf "imageVerification.localRegistryHost %q is not a registry host (a name and an optional port)" $own) -}}
+{{- end -}}
+{{- $expr := "c.image" -}}
+{{- if and (eq (.Values.compliancePolicies.sovereignConsume | default "origin") "local") $own -}}
+{{- $hosts := list -}}
+{{- $local := list -}}
+{{- range $ref := $refs -}}
+{{- $first := index (splitList "/" $ref) 0 -}}
+{{- if and (contains "/" $ref) (regexMatch "^[A-Za-z0-9.-]+(:[0-9]+)?$" $first) (or (contains "." $first) (contains ":" $first) (eq $first "localhost")) (ne $first $own) -}}
+{{- $hosts = append $hosts $first -}}
+{{- $local = append $local (printf "%s%s" $own (trimPrefix $first $ref)) -}}
+{{- else -}}
+{{- $local = append $local $ref -}}
+{{- end -}}
+{{- end -}}
+{{- range $h := uniq $hosts -}}
+{{- $expr = printf "(c.image.startsWith('%s/') ? '%s/' + c.image.substring(%d) : %s)" $h $own (add1 (len $h)) $expr -}}
+{{- end -}}
+{{- $refs = uniq $local -}}
+{{- end -}}
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: cosign-verified
+  labels:
+    app.kubernetes.io/name: bp-kyverno
+    app.kubernetes.io/component: compliance-policy
+    catalyst.openova.io/policy-tier: compliance
+    catalyst.openova.io/policy-domain: security
+  annotations:
+    policies.kyverno.io/title: Container images must be cosign-signed
+    policies.kyverno.io/category: catalyst-compliance
+    policies.kyverno.io/severity: medium
+    policies.kyverno.io/description: >-
+      OpenOva container images must carry a cosign signature made with the
+      OpenOva release key. The signature is checked offline, with no public
+      transparency log.
+spec:
+  validationActions: {{ $mode }}
+  {{- if ne $mode "[Deny]" }}
+  failurePolicy: Ignore
+  {{- end }}
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "statefulsets", "daemonsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+  matchConditions:
+    - name: exclude-namespaces
+      expression: {{ include "bp-kyverno-policies.excludeNamespacesExpr" (default (list) $iv.excludeNamespaces) | quote }}
+  matchImageReferences:
+    {{- range $ref := $refs }}
+    - glob: {{ $ref | quote }}
+    {{- end }}
+  images:
+    - name: signed
+      expression: >-
+        (object.spec.?containers.orValue([])
+        + object.spec.?initContainers.orValue([])
+        + object.spec.?ephemeralContainers.orValue([])
+        + object.spec.?template.?spec.?containers.orValue([])
+        + object.spec.?template.?spec.?initContainers.orValue([])
+        + object.spec.?jobTemplate.?spec.?template.?spec.?containers.orValue([])
+        + object.spec.?jobTemplate.?spec.?template.?spec.?initContainers.orValue([])).map(c,
+        {{ $expr }})
+  {{- with $iv.registryPullSecret }}
+  credentials:
+    secrets:
+      - {{ . | quote }}
+  {{- end }}
+  attestors:
+    - name: release
+      cosign:
+        key:
+          data: |
+            {{- $key | nindent 12 }}
+        ctlog:
+          insecureIgnoreTlog: true
+          insecureIgnoreSCT: true
+  validationConfigurations:
+    mutateDigest: false
+    verifyDigest: false
+  validations:
+    - expression: "images.signed.map(i, verifyImageSignatures(i, [attestors.release])).all(e, e > 0)"
+      message: >-
+        an image whose name matches the OpenOva patterns has no cosign
+        signature made with the OpenOva release key
+{{- end -}}

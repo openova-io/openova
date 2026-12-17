@@ -48,10 +48,10 @@ const (
 // ones whose values block sets action Enforce, which the window holds at
 // audit, and the two whose template denies outside the window too
 // (forbid-local-path-storage, forbid-nodeport-service). cosign-verified is not
-// listed: its mode is the helper bp-kyverno-policies.imageAction, which holds
-// it at Audit under sovereignConsume local whatever its action, because the
-// verifier reads the registry named in the image and a Sovereign after its
-// cutover keeps the images' original names.
+// listed: its mode is the helper bp-kyverno-policies.imageActions, which holds
+// it at [Audit] for any sovereignConsume other than origin whatever its
+// action, because the verifier reads a registry the Sovereign may not reach
+// after its cutover.
 // TestPolicyWindowEnforcedIsTheChartsList ties the list to the chart.
 var policyWindowEnforced = []string{
 	"cilium-l7-mtls", "flux-managed", "forbid-local-path-storage", "forbid-nodeport-service", "harbor-proxy-pull",

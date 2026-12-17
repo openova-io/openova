@@ -11,24 +11,23 @@
 # This test renders the chart three times and counts the enforcing policies:
 # the documents of kind ClusterPolicy in which Enforce is the value of
 # validationFailureAction or of a failureAction, and the documents of kind
-# ValidatingPolicy whose validationActions list (one line, as the helper
-# renders it) holds Deny. CMP-062 to CMP-064 move policies from the first
-# kind to the second; the counts stay.
+# ValidatingPolicy or ImageValidatingPolicy whose validationActions list (one
+# line, as the helper renders it) holds Deny. CMP-062 to CMP-064 and SEC-275
+# move policies from the first kind to the others; the counts stay.
 #
 #   defaults                                        2 (forbid-local-path-storage and
 #                                                     forbid-nodeport-service, fixed Deny)
 #   --set compliancePolicies.sovereignConsume=local 9
 #   --set compliancePolicies.bootstrapMode=false    10
 #
-# The tenth is cosign-verified, whose imageVerification.action is Deny by
-# default since SEC-273. It enforces only with consume origin: under local
-# the helper bp-kyverno-policies.imageAction holds it at Audit, because the
-# verifier reads the registry named in the image, which a Sovereign no longer
-# reaches after its cutover.
+# The tenth is the ImageValidatingPolicy cosign-verified, whose
+# imageVerification.action is Deny by default since SEC-273. It enforces only
+# with consume exactly origin: under local, or any other value, the helper
+# bp-kyverno-policies.imageActions holds it at [Audit].
 #
 # Usage:
-#   bash bootstrap-window.sh              run the test on the chart above this file
-#   bash bootstrap-window.sh <chart>      run the test on that chart directory
+#   bash bootstrap-window.sh              run the self-test, then the test on the chart above this file
+#   bash bootstrap-window.sh <chart>      run the self-test, then the test on that chart directory
 #                                         (the workflow Chart tests (PR) passes it)
 #   bash bootstrap-window.sh --self-test  prove the test can fail
 #
@@ -45,8 +44,8 @@ TAG="[bootstrap-window]"
 # count_enforcing: reads a render on stdin. Prints the number of documents of
 # kind ClusterPolicy in which Enforce is the value of validationFailureAction
 # or of a failureAction, plus the number of documents of kind ValidatingPolicy
-# whose validationActions line holds Deny. Documents are split at the lines
-# that start with ---.
+# or ImageValidatingPolicy whose validationActions line holds Deny. Documents
+# are split at the lines that start with ---.
 count_enforcing() {
   awk '
     function close_doc() {
@@ -57,7 +56,7 @@ count_enforcing() {
     }
     /^---/ { close_doc(); next }
     /^kind:[[:space:]]*ClusterPolicy[[:space:]]*$/ { kind = "legacy" }
-    /^kind:[[:space:]]*ValidatingPolicy[[:space:]]*$/ { kind = "new" }
+    /^kind:[[:space:]]*(Image)?ValidatingPolicy[[:space:]]*$/ { kind = "new" }
     /^[[:space:]]*(validationFailureAction|failureAction):[[:space:]]*"?Enforce"?[[:space:]]*$/ { enforce = 1 }
     /^[[:space:]]*validationActions:[[:space:]]*\[[^]]*Deny[^]]*\][[:space:]]*$/ { deny = 1 }
     END { close_doc(); print n + 0 }
@@ -87,6 +86,8 @@ check() {
 }
 
 run_test() {
+  # The self-test runs first on every chart run, so CI, which passes only the chart, runs its cases too.
+  ( self_test )
   check "defaults" 2
   check "sovereignConsume=local" 9 --set compliancePolicies.sovereignConsume=local
   check "bootstrapMode=false" 10 --set compliancePolicies.bootstrapMode=false
@@ -130,6 +131,8 @@ self_test() {
   vaudit=$'---\napiVersion: policies.kyverno.io/v1\nkind: ValidatingPolicy\nmetadata:\n  name: f\nspec:\n  validationActions: [Audit]\n'
   vlegacy=$'---\napiVersion: policies.kyverno.io/v1\nkind: ValidatingPolicy\nmetadata:\n  name: g\nspec:\n  validationFailureAction: Enforce\n'
   vbinding=$'---\napiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicyBinding\nmetadata:\n  name: h\nspec:\n  validationActions: [Deny]\n'
+  ideny=$'---\napiVersion: policies.kyverno.io/v1\nkind: ImageValidatingPolicy\nmetadata:\n  name: i\nspec:\n  validationActions: [Deny]\n'
+  iaudit=$'---\napiVersion: policies.kyverno.io/v1\nkind: ImageValidatingPolicy\nmetadata:\n  name: j\nspec:\n  validationActions: [Audit]\n  failurePolicy: Ignore\n'
 
   st_count "1 a ClusterPolicy with validationFailureAction Enforce counts" 1 "$enforce"
   st_count "2 a ClusterPolicy with a rule failureAction Enforce counts" 1 "$rule"
@@ -154,8 +157,10 @@ self_test() {
   st_count "11 a ValidatingPolicy counts by validationActions, never by the legacy field" 0 "$vlegacy"
   st_count "12 another kind with validationActions [Deny] does not count" 0 "$vbinding"
   st_count "13 both kinds count in one render" 3 "$enforce$vdeny$vaudit$rule$vbinding"
+  st_count "14 an ImageValidatingPolicy with validationActions [Deny] counts" 1 "$ideny"
+  st_count "15 an ImageValidatingPolicy with validationActions [Audit] does not count" 0 "$iaudit"
 
-  echo "self-test: 13 cases passed"
+  echo "self-test: 15 cases passed"
 }
 
 if [ "$#" -eq 0 ]; then

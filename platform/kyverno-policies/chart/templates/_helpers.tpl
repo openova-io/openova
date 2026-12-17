@@ -46,25 +46,25 @@ Audit
 {{- end -}}
 
 {{- /*
-bp-kyverno-policies.imageAction — the validationFailureAction of the
-image-signature rule (cosign-verified). It enforces only where the verifier
-can reach what it verifies:
+bp-kyverno-policies.imageActions — the validationActions of the
+ImageValidatingPolicy cosign-verified. It enforces only where the verifier is
+known to reach what it verifies:
 
-  - When `.Values.compliancePolicies.sovereignConsume` is "local" (after the
-    cutover), returns "Audit" whatever the per-policy action. The verifier
-    reads the image and its signature at the registry named in the image;
-    Pods keep their ghcr.io names after the cutover, and the deny-egress hold
-    cuts that registry, so an Enforce rule would refuse every platform create.
-  - Otherwise returns bp-kyverno-policies.action: Audit while the bootstrap
-    window is open, else the per-policy action.
+  - When `.Values.compliancePolicies.sovereignConsume` is exactly "origin"
+    (unset counts as origin), returns bp-kyverno-policies.actions: [Audit]
+    while the bootstrap window is open, else [Deny] for the policy Enforce.
+  - For "local" (after the cutover) or any other value, returns [Audit]
+    whatever the per-policy action. The verifier reads the image and its
+    signature at a registry the Sovereign may not reach in that state, and a
+    value this chart does not know must never turn the rule into a deny.
 
-Usage: the same arguments as bp-kyverno-policies.action.
+Usage: the same arguments as bp-kyverno-policies.actions.
 */ -}}
-{{- define "bp-kyverno-policies.imageAction" -}}
-{{- if eq (.ctx.Values.compliancePolicies.sovereignConsume | default "origin") "local" -}}
-Audit
+{{- define "bp-kyverno-policies.imageActions" -}}
+{{- if eq (.ctx.Values.compliancePolicies.sovereignConsume | default "origin") "origin" -}}
+{{- include "bp-kyverno-policies.actions" . -}}
 {{- else -}}
-{{- include "bp-kyverno-policies.action" . -}}
+[Audit]
 {{- end -}}
 {{- end -}}
 
