@@ -45896,22 +45896,28 @@ packages:
   depends_on: [INF-455]
   after: [INF-512, INF-513]
   touches:
-  - products/machine-runner/content/playbooks/facts-windows.yml
-  - products/machine-runner/content/playbooks/patch-windows.yml
+  - docs/ledger/plan/done/INF-910.yaml
+  - products/catalyst/bootstrap/api/internal/machines/runner/patch.go
+  - products/catalyst/bootstrap/api/internal/machines/runner/patch_test.go
+  - products/catalyst/bootstrap/api/internal/machines/runner/ssh.go
   - products/catalyst/bootstrap/api/internal/machines/runner/windows.go
-  - products/machine-runner/tools.lock.yaml
+  - products/catalyst/bootstrap/api/internal/machines/runner/windows_test.go
   resources: []
   flips: [INF-G13]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c '^id: INF-455$' docs/ledger/plan/done/INF-455.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v ./internal/machines/runner)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestWindows(FactsReadTheServerAndItsPendingUpdates|FactsProbeAMachineOfNoDeclaredFamily|FactsRefuseFailOrLeaveTheFindingsOut|PatchInstallsTheSecurityUpdatesAndReboots|PatchEndsAsTheMachineReports|PatchInstallsTheServicingStackFirstAndSplitsLongBatches|SelectsTheClassesAndNeverAnUpgrade|BatchesRefuseAnIDThatIsNotAGUID|ScriptsTakeNoValueOfTheMachineOrThePolicyUnquoted|SeverityAndInstallDates|ServerMapsTheReleaseAndTheArchitecture) ')\" = 11 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- SKIP: TestWindows')\" = 0"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: Windows facts, pending-update vulnerability report and patching by certificate
 - id: INF-920
