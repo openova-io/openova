@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T18:15:03Z` |
+| Last refreshed | `2026-12-17T18:30:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10422](https://github.com/openova-io/openova/issues/10422) | AIP-184 Delete the charts, the bridge sidecar and their builds | Other |
-| [#10426](https://github.com/openova-io/openova/issues/10426) | ACC-260 Remove the shared-secret leg of the exec proxy | Other |
-| [#10429](https://github.com/openova-io/openova/issues/10429) | BSS-112 Enforcement runs on events; the HTTP doors are deleted | Other |
 | [#10430](https://github.com/openova-io/openova/issues/10430) | INF-250 Image catalogue routes | Other |
 | [#10433](https://github.com/openova-io/openova/issues/10433) | MIG-102 Definitions, chart skeleton, Blueprint file | Other |
 | [#10446](https://github.com/openova-io/openova/issues/10446) | INF-340 Console: ownership and inventory health | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#10882](https://github.com/openova-io/openova/issues/10882) | SOV-450 Read-only adoption and the parent's post-hand-over hooks are deleted | Other |
 | [#10886](https://github.com/openova-io/openova/issues/10886) | INF-530 Rules of engagement and provider terms in the runbook | Other |
 | [#10890](https://github.com/openova-io/openova/issues/10890) | INF-520 Agent tool and approval screens | Other |
+| [#10902](https://github.com/openova-io/openova/issues/10902) | INF-520 Agent tool and approval screens | Other |
+| [#10903](https://github.com/openova-io/openova/issues/10903) | INF-920 Windows before 2022 over HTTPS remote management with a rotated password | Other |
+| [#10904](https://github.com/openova-io/openova/issues/10904) | MIG-129 Hooks, events, and the helper sub-commands of cutover | Other |
 
 ---
 
@@ -307,10 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T18:18 | [#10901](https://github.com/openova-io/openova/pull/10901) | #7087 | docs(ledger): plan update |
 | 2026-12-17T17:25 | [#10896](https://github.com/openova-io/openova/pull/10896) | #7087 | docs(ledger): plan update |
 | 2026-12-17T17:21 | [#10895](https://github.com/openova-io/openova/pull/10895) | #7087 | docs(ledger): plan update |
 | 2026-12-17T17:14 | [#10893](https://github.com/openova-io/openova/pull/10893) | #7087 | docs(ledger): plan update |
 | 2026-12-17T17:09 | [#10892](https://github.com/openova-io/openova/pull/10892) | #7087 | docs(ledger): plan update |
+| 2026-12-17T18:18 | [#10891](https://github.com/openova-io/openova/pull/10891) | fix(api): the deployment record owns a copy of the Result, s |  |
 | 2026-12-17T16:56 | [#10889](https://github.com/openova-io/openova/pull/10889) | #7087 | docs(ledger): plan update |
 | 2026-12-17T16:35 | [#10887](https://github.com/openova-io/openova/pull/10887) | #7087 | docs(ledger): plan update |
 | 2026-12-17T16:34 | [#10885](https://github.com/openova-io/openova/pull/10885) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T13:29 | [#10856](https://github.com/openova-io/openova/pull/10856) | #7087 | docs(ledger): plan update |
 | 2026-12-17T13:28 | [#10855](https://github.com/openova-io/openova/pull/10855) | #7087 | docs(ledger): plan update |
 | 2026-12-17T13:23 | [#10854](https://github.com/openova-io/openova/pull/10854) | #7087 | docs(ledger): plan update |
-| 2026-12-17T13:19 | [#10853](https://github.com/openova-io/openova/pull/10853) | #7087 | docs(ledger): plan update |
-| 2026-12-17T13:03 | [#10852](https://github.com/openova-io/openova/pull/10852) | #7087 | docs(ledger): plan update |
 
 ---
 
