@@ -743,10 +743,25 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 	if t.Message != "" {
 		messages = append(messages, t.Message)
 	}
-	for _, c := range job.Spec.Template.Spec.Containers {
+	// The init containers run first, one after the other; a container after an init
+	// container that failed never starts, and only the failure is reported. An init
+	// container that exited with a code other than 0 stopped the Job there. The remediation
+	// of a harden container may have changed the machine whenever the container ran, so
+	// its scans start unless it refused, which it does before it logs in, or never started;
+	// a container without a state, its Pod gone at the deadline, may have run.
+	inits, initFailed, stopped, hardened := len(job.Spec.Template.Spec.InitContainers), false, false, false
+	for i, c := range slices.Concat(job.Spec.Template.Spec.InitContainers, job.Spec.Template.Spec.Containers) {
 		doc, collected := runresult.OrNoResult(nil), at
-		if state := terminated[c.Name]; state != nil {
+		state := terminated[c.Name]
+		if state != nil {
 			doc, collected = runresult.OrNoResult([]byte(state.Message)), state.FinishedAt
+		}
+		if c.Name == runner.TaskHarden {
+			hardened = state != nil && doc.Outcome != runresult.Refused || state == nil && !stopped
+		}
+		stopped = stopped || i < inits && state != nil && state.ExitCode != 0
+		if state == nil && initFailed {
+			continue
 		}
 		switch {
 		case deadline && !succeeded(doc.Outcome):
@@ -757,6 +772,8 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 			err = r.writeSBOM(ctx, m, &doc, collected)
 		case succeeded(doc.Outcome) && c.Name == runner.TaskHardening:
 			err = r.writeHardening(ctx, run, m, t, &doc, at)
+		case succeeded(doc.Outcome) && c.Name == runner.TaskHarden && evidenceOf(&doc, runner.KindHardenResults) == nil:
+			doc = runresult.Document{Outcome: runresult.Failed, Message: MessageNoResultsFile}
 		case c.Name == runner.TaskFacts && (doc.Outcome == runresult.Succeeded || doc.Outcome == runresult.IdentityMismatch):
 			started := at.Time
 			if t.StartedAt != nil {
@@ -782,8 +799,14 @@ func (r *RunReconciler) collect(ctx context.Context, run *v1alpha1.MachineRun, t
 		} else if succeeded(outcome) {
 			outcome = doc.Outcome
 		}
+		initFailed = initFailed || i < inits && !succeeded(doc.Outcome)
 		if doc.Message != "" {
 			messages = append(messages, c.Name+": "+doc.Message)
+		}
+	}
+	if hardened {
+		if err := r.hardeningApplied(ctx, run, m, outcome == runresult.Succeeded); err != nil {
+			return false, err
 		}
 	}
 	return finish(outcome, messages)

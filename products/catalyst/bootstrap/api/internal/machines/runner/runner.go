@@ -83,6 +83,10 @@ const (
 	KindSBOM             = "sbom"
 	KindHardeningARF     = "hardening-arf"
 	KindHardeningResults = "hardening-results"
+	FileHardenARF        = "harden.arf.xml"
+	FileHardenResults    = "harden.results.json"
+	KindHardenARF        = "harden-arf"
+	KindHardenResults    = "harden-results"
 	FileTestSARIF        = "test.sarif.json"
 	KindTestSARIF        = "test-sarif"
 	FilePatchLog         = "patch.log"
@@ -142,7 +146,9 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 	case cfg.Task == TaskInventory && cfg.Mode == ModeSSH:
 		t = inventorySSH(ctx, cfg, env)
 	case cfg.Task == TaskHardening && cfg.Mode == ModeSSH:
-		t = hardeningSSH(ctx, cfg, env)
+		t = hardeningSSH(ctx, cfg, env, scanEval)
+	case cfg.Task == TaskHarden && cfg.Mode == ModeSSH:
+		t = hardeningSSH(ctx, cfg, env, hardenEval)
 	case cfg.Task == TaskPatch && cfg.Mode == ModeSSH:
 		t = patchSSH(ctx, cfg, env)
 	case cfg.Mode != ModeNode, cfg.Task == TaskTest:
@@ -177,7 +183,7 @@ func Run(ctx context.Context, cfg Config, env Env) runresult.Document {
 	doc.Evidence = evidence
 	if t.hardening != nil {
 		for _, e := range evidence {
-			if e.Kind == KindHardeningResults {
+			if e.Kind == KindHardeningResults || e.Kind == KindHardenResults {
 				t.hardening.ResultsKey = e.Key
 			}
 		}

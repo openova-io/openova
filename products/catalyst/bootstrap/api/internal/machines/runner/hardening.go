@@ -83,7 +83,7 @@ func TailoredProfileID(profileID string) string { return profileID + "_openova_t
 // image does not hold is refused. A target whose release has no data stream succeeds with
 // no rule and the message no-profile-for-release.
 func hardening(ctx context.Context, cfg Config, env Env) taskResult {
-	p, t := planHardening(cfg, env)
+	p, t := planHardening(cfg, env, scanEval)
 	if t != nil {
 		return *t
 	}
@@ -110,9 +110,33 @@ func hardening(ctx context.Context, cfg Config, env Env) taskResult {
 // passed, 2 when a rule failed.
 var oscapResults = []int{0, 2}
 
+// evaluation names one kind of evaluation of a profile: the task whose completion marker
+// it writes, the ARF file and the results file it stores, with their evidence kinds, and
+// whether oscap applies the remediation of the data stream before it evaluates the rules.
+type evaluation struct {
+	task        string
+	arf         string
+	results     string
+	kindARF     string
+	kindResults string
+	remediate   bool
+}
+
+// scanEval is the task hardening, which only evaluates. hardenEval is the task harden: the
+// same evaluation of the same data stream after oscap ran the fixes the data stream ships
+// for every selected rule that failed; the rules disabled by the tailoring are not
+// selected, so they are neither fixed nor evaluated.
+var (
+	scanEval = evaluation{task: TaskHardening, arf: FileHardeningARF, results: FileHardeningResults,
+		kindARF: KindHardeningARF, kindResults: KindHardeningResults}
+	hardenEval = evaluation{task: TaskHarden, arf: FileHardenARF, results: FileHardenResults,
+		kindARF: KindHardenARF, kindResults: KindHardenResults, remediate: true}
+)
+
 // hardeningPlan is an evaluation the image has the content for: the path of the data
 // stream in the image, and the summary and results file the evaluation fills.
 type hardeningPlan struct {
+	eval    evaluation
 	ds      string
 	summary *runresult.Hardening
 	results HardeningResults
@@ -122,13 +146,14 @@ type hardeningPlan struct {
 // image does not hold is refused. A target whose release has no data stream gets its
 // results file with the reason no-profile-for-release and its completion marker, and
 // the result Succeeded with no rule; the task then evaluates nothing.
-func planHardening(cfg Config, env Env) (hardeningPlan, *taskResult) {
+func planHardening(cfg Config, env Env, e evaluation) (hardeningPlan, *taskResult) {
 	release := filepath.Join(env.ContentDir, cfg.ContentRelease)
 	if info, err := os.Stat(release); err != nil || !info.IsDir() {
 		t := refused("content-release-not-in-image: " + cfg.ContentRelease)
 		return hardeningPlan{}, &t
 	}
 	p := hardeningPlan{
+		eval:    e,
 		summary: &runresult.Hardening{ProfileID: cfg.ProfileID, ContentRelease: cfg.ContentRelease},
 		results: HardeningResults{Schema: HardeningResultsSchema, ProfileID: cfg.ProfileID,
 			ContentRelease: cfg.ContentRelease, Rules: []RuleResult{}},
@@ -138,10 +163,10 @@ func planHardening(cfg Config, env Env) (hardeningPlan, *taskResult) {
 	if info, err := os.Stat(p.ds); !ok || err != nil || !info.Mode().IsRegular() {
 		p.results.Reason = MessageNoProfile
 		t := taskResult{outcome: runresult.Succeeded, message: MessageNoProfile, hardening: p.summary,
-			files: []file{{KindHardeningResults, FileHardeningResults}}}
-		if err := writeJSON(filepath.Join(env.WorkDir, FileHardeningResults), p.results); err != nil {
-			t = failed("%s was not written: %v", FileHardeningResults, err)
-		} else if err := writeMarker(env, TaskHardening); err != nil {
+			files: []file{{e.kindResults, e.results}}}
+		if err := writeJSON(filepath.Join(env.WorkDir, e.results), p.results); err != nil {
+			t = failed("%s was not written: %v", e.results, err)
+		} else if err := writeMarker(env, e.task); err != nil {
 			t = failed("the completion marker was not written: %v", err)
 		}
 		return hardeningPlan{}, &t
@@ -150,28 +175,29 @@ func planHardening(cfg Config, env Env) (hardeningPlan, *taskResult) {
 	return p, nil
 }
 
-// finish reads the ARF file the evaluation wrote into the work folder, writes
-// hardening.results.json and the completion marker, and gives the task's result.
+// finish reads the ARF file the evaluation wrote into the work folder, writes the results
+// file and the completion marker, and gives the task's result.
 func (p hardeningPlan) finish(env Env) taskResult {
-	rules, err := ReadARF(filepath.Join(env.WorkDir, FileHardeningARF))
+	e := p.eval
+	rules, err := ReadARF(filepath.Join(env.WorkDir, e.arf))
 	if err != nil {
-		return failed("%s cannot be read: %v", FileHardeningARF, err)
+		return failed("%s cannot be read: %v", e.arf, err)
 	}
 	if len(rules) == 0 {
-		return failed("%s holds no rule result", FileHardeningARF)
+		return failed("%s holds no rule result", e.arf)
 	}
 	p.results.Rules = rules
 	p.results.Counts = Count(rules)
-	if err := writeJSON(filepath.Join(env.WorkDir, FileHardeningResults), p.results); err != nil {
-		return failed("%s was not written: %v", FileHardeningResults, err)
+	if err := writeJSON(filepath.Join(env.WorkDir, e.results), p.results); err != nil {
+		return failed("%s was not written: %v", e.results, err)
 	}
-	if err := writeMarker(env, TaskHardening); err != nil {
+	if err := writeMarker(env, e.task); err != nil {
 		return failed("the completion marker was not written: %v", err)
 	}
 	p.summary.Pass, p.summary.Fail = p.results.Counts.Pass, p.results.Counts.Fail
 	p.summary.NotApplicable, p.summary.Error = p.results.Counts.NotApplicable, p.results.Counts.Error
 	return taskResult{outcome: runresult.Succeeded, hardening: p.summary,
-		files: []file{{KindHardeningARF, FileHardeningARF}, {KindHardeningResults, FileHardeningResults}}}
+		files: []file{{e.kindARF, e.arf}, {e.kindResults, e.results}}}
 }
 
 // Count sorts rule results into the four counts: pass and fixed are pass; fail is fail;

@@ -125,7 +125,21 @@ type HardeningBaselineSpec struct {
 	Content   HardeningContent   `json:"content"`
 	Profiles  []HardeningProfile `json:"profiles"`
 	Tailoring *Tailoring         `json:"tailoring,omitempty"`
+	// Mode is HardeningModeAudit or HardeningModeEnforce. Empty takes the default of the
+	// definition, audit.
+	Mode string `json:"mode,omitempty"`
 }
+
+// The modes of a HardeningBaseline. audit only evaluates; enforce also applies the
+// remediation the content release ships for the profile, through a PatchPolicy that
+// names the baseline.
+const (
+	HardeningModeAudit   = "audit"
+	HardeningModeEnforce = "enforce"
+)
+
+// Enforces reports whether the baseline is in the mode enforce.
+func (s HardeningBaselineSpec) Enforces() bool { return s.Mode == HardeningModeEnforce }
 
 // HardeningContent names the content and its release.
 type HardeningContent struct {

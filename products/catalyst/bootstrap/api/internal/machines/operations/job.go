@@ -51,9 +51,12 @@ const (
 	WorkMountPath         = "/run/machine-runner"
 	HostMountPath         = "/host"
 	JobDeadlineSeconds    = 3600
-	JobTTLSeconds         = 86400
-	AnnotationRun         = "machines.openova.io/run"
-	AnnotationMachine     = "machines.openova.io/machine"
+	// PatchHardenDeadlineSeconds is the deadline of a patch Job that also applies a
+	// hardening baseline: the patch and the remediation after it both fit in it.
+	PatchHardenDeadlineSeconds = int64(runner.PatchThenHardenBudget / time.Second)
+	JobTTLSeconds              = 86400
+	AnnotationRun              = "machines.openova.io/run"
+	AnnotationMachine          = "machines.openova.io/machine"
 	// AnnotationMachineUID holds the uid of the Machine a Job was made for. collect drops
 	// the result of a Job whose uid is not the uid of the Machine it reads under that name.
 	AnnotationMachineUID = "machines.openova.io/machine-uid"
@@ -95,8 +98,8 @@ func JobName(run, machine string) string {
 }
 
 // TaskArgs are the arguments of the runner for one task on one node. profile is the
-// hardening profile and baseline its HardeningBaseline; both are used only for the task
-// hardening.
+// hardening profile and baseline its HardeningBaseline; both are used only for the tasks
+// hardening and harden.
 func (s Settings) TaskArgs(task string, run *v1alpha1.MachineRun, m *v1alpha1.Machine, profile string, baseline *v1alpha1.HardeningBaseline) []string {
 	family, version := "", ""
 	if m.Status.OS != nil {
@@ -112,7 +115,7 @@ func (s Settings) TaskArgs(task string, run *v1alpha1.MachineRun, m *v1alpha1.Ma
 	if m.Status.PrimaryAddress != "" {
 		args = append(args, "--address="+m.Status.PrimaryAddress)
 	}
-	if task == runner.TaskHardening {
+	if task == runner.TaskHardening || task == runner.TaskHarden {
 		args = append(args, "--profile-id="+profile, "--content-release="+baseline.Spec.Content.Release)
 		if baseline.Spec.Tailoring != nil && len(baseline.Spec.Tailoring.DisabledRules) > 0 {
 			args = append(args, "--disabled-rules="+strings.Join(baseline.Spec.Tailoring.DisabledRules, ","))

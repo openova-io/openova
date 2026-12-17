@@ -342,7 +342,8 @@ func jobEnded(job *batchv1.Job) (ended, deadline bool) {
 	return ended, deadline
 }
 
-// terminated gives the end state of every container of the Pods of a Job, by name.
+// terminated gives the end state of every container of the Pods of a Job, the init
+// containers included, by name.
 func (r *RunReconciler) terminated(ctx context.Context, job *batchv1.Job) (map[string]*corev1.ContainerStateTerminated, error) {
 	pods := &corev1.PodList{}
 	if err := r.Reader.List(ctx, pods, client.InNamespace(job.Namespace), client.MatchingLabels{LabelJobName: job.Name}); err != nil {
@@ -350,7 +351,7 @@ func (r *RunReconciler) terminated(ctx context.Context, job *batchv1.Job) (map[s
 	}
 	out := map[string]*corev1.ContainerStateTerminated{}
 	for i := range pods.Items {
-		for _, cs := range pods.Items[i].Status.ContainerStatuses {
+		for _, cs := range slices.Concat(pods.Items[i].Status.InitContainerStatuses, pods.Items[i].Status.ContainerStatuses) {
 			if cs.State.Terminated != nil {
 				out[cs.Name] = cs.State.Terminated
 			}

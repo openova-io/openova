@@ -629,7 +629,9 @@ func (r *PatchRunReconciler) release(ctx context.Context, holder *batchv1.Job) e
 	return r.remove(ctx, holder, client.Preconditions{UID: &uid}, client.PropagationPolicy(metav1.DeletePropagationBackground))
 }
 
-// startPatch makes the patch Job of one target, or refuses the target.
+// startPatch makes the patch Job of one target, or refuses the target. A policy whose
+// hardening baseline is in the mode enforce gets the harden task in the same Job, after
+// the patch, inside the same window.
 func (r *PatchRunReconciler) startPatch(ctx context.Context, run *v1alpha1.MachineRun, p *v1alpha1.PatchPolicy, t *v1alpha1.RunTarget, at metav1.Time) error {
 	refuse := func(msg string) { t.Outcome, t.Message, t.FinishedAt = string(runresult.Refused), msg, &at }
 	m, u, err := r.machine(ctx, t.Machine)
@@ -667,7 +669,16 @@ func (r *PatchRunReconciler) startPatch(ctx context.Context, run *v1alpha1.Machi
 		}
 		args = append(args, "--health-checks="+string(data))
 	}
-	job := r.Settings.SSHJob(run, m, []Task{{Name: runner.TaskPatch, Args: args}})
+	tasks, why, err := r.hardenAfterPatch(ctx, run, p, m, Task{Name: runner.TaskPatch, Args: args})
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		refuse(why)
+		return nil
+	}
+	job := r.Settings.SSHJob(run, m, tasks)
+	patchFirst(job)
 	job.Name = PatchJobName(t.Machine)
 	job.Labels[LabelPatchPolicy] = string(p.UID)
 	_, holder, err := r.startSSHJob(ctx, m, t, job, at)

@@ -208,6 +208,12 @@ spec:
                       x-kubernetes-list-type: set
                       description: The e-mail addresses of the sovereign-admin users who may approve a run.
                       items: {type: string, minLength: 3, maxLength: 320}
+                hardeningBaselineRef:
+                  type: object
+                  description: A HardeningBaseline in the namespace of this policy. When its mode is enforce, the Job of each target applies the remediation of the baseline's profile after a successful patch, inside the same window. A baseline in audit mode, or one without a profile for the machine's release, changes nothing. A missing baseline refuses the target.
+                  required: [name]
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 253}
             status:
               type: object
               properties:

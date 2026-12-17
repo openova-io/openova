@@ -398,7 +398,7 @@ func TestHardeningOverSSHInstallsTheScannerAndEvaluates(t *testing.T) {
 	if want := []string{apt + "update -q", apt + "install -y -q --no-install-recommends 'openscap-scanner'"}; !reflect.DeepEqual(rec.installs, want) {
 		t.Errorf("installs %q, want %q", rec.installs, want)
 	}
-	want := append([]string{"sudo", "-n"}, oscapArgs(scanDir, scanBudgetSeconds, "ssg-ubuntu2404-ds.xml", cfg.ProfileID, false)...)
+	want := append([]string{"sudo", "-n"}, oscapArgs(scanEval, scanDir, scanBudgetSeconds, "ssg-ubuntu2404-ds.xml", cfg.ProfileID, false)...)
 	if !reflect.DeepEqual(rec.oscap, want) {
 		t.Errorf("oscap ran as %q, want %q", rec.oscap, want)
 	}
@@ -430,7 +430,7 @@ func TestHardeningOverSSHInstallsTheScannerWithDnf(t *testing.T) {
 	if want := []string{"sudo -n timeout 1200 dnf install -y -q 'openscap-scanner'"}; !reflect.DeepEqual(rec.installs, want) {
 		t.Errorf("installs %q, want %q", rec.installs, want)
 	}
-	want := append([]string{"sudo", "-n"}, oscapArgs(scanDir, scanBudgetSeconds, "ssg-rhel9-ds.xml", cfg.ProfileID, false)...)
+	want := append([]string{"sudo", "-n"}, oscapArgs(scanEval, scanDir, scanBudgetSeconds, "ssg-rhel9-ds.xml", cfg.ProfileID, false)...)
 	if !reflect.DeepEqual(rec.oscap, want) {
 		t.Errorf("oscap ran as %q, want %q", rec.oscap, want)
 	}
@@ -461,7 +461,7 @@ func TestHardeningOverSSHTailorsWithTheCopiedDataStream(t *testing.T) {
 	if !strings.Contains(string(tailoring), `href="`+scanDir+`/ssg-ubuntu2404-ds.xml"`) {
 		t.Errorf("the tailoring file does not point at the copied data stream:\n%s", tailoring)
 	}
-	want := append([]string{"sudo", "-n"}, oscapArgs(scanDir, scanBudgetSeconds, "ssg-ubuntu2404-ds.xml", TailoredProfileID(cfg.ProfileID), true)...)
+	want := append([]string{"sudo", "-n"}, oscapArgs(scanEval, scanDir, scanBudgetSeconds, "ssg-ubuntu2404-ds.xml", TailoredProfileID(cfg.ProfileID), true)...)
 	if !reflect.DeepEqual(rec.oscap, want) {
 		t.Errorf("oscap ran as %q, want %q", rec.oscap, want)
 	}
@@ -650,15 +650,30 @@ func TestInventoryPlaybookRunsTheTrivyOfTheRunner(t *testing.T) {
 	checkScanPlaybook(t, &doc, data)
 }
 
+// The playbook of each OpenSCAP task: hardening evaluates, harden applies the
+// remediation of the data stream and evaluates again.
+var oscapPlaybooks = map[string]evaluation{"hardening.yml": scanEval, "harden.yml": hardenEval}
+
 func TestHardeningPlaybookRunsTheOscapOfTheRunner(t *testing.T) {
-	doc, data := playbook(t, "hardening.yml")
-	plain := oscapArgs("{{ scan_dir.path }}", "{{ scan_budget }}", "{{ data_stream | basename }}", "{{ profile_id }}", false)
+	for name, e := range oscapPlaybooks {
+		t.Run(name, func(t *testing.T) { checkOscapPlaybook(t, name, e) })
+	}
+}
+
+func checkOscapPlaybook(t *testing.T, name string, e evaluation) {
+	doc, data := playbook(t, name)
+	plain := oscapArgs(e, "{{ scan_dir.path }}", "{{ scan_budget }}", "{{ data_stream | basename }}", "{{ profile_id }}", false)
 	if got := argv(t, &doc, "Run oscap"); !reflect.DeepEqual(got, plain) {
 		t.Errorf("the playbook runs %q, the runner %q", got, plain)
 	}
-	tailored := oscapArgs("{{ scan_dir.path }}", "{{ scan_budget }}", "{{ data_stream | basename }}", "{{ tailored_profile_id }}", true)
+	tailored := oscapArgs(e, "{{ scan_dir.path }}", "{{ scan_budget }}", "{{ data_stream | basename }}", "{{ tailored_profile_id }}", true)
 	if got := argv(t, &doc, "Run oscap with the tailoring"); !reflect.DeepEqual(got, tailored) {
 		t.Errorf("the playbook runs %q, the runner %q", got, tailored)
+	}
+	for _, s := range []string{"/" + e.arf, "/" + e.results, "/" + e.task + ".completed", `"` + e.task + `\n"`} {
+		if !strings.Contains(string(data), s) {
+			t.Errorf("the playbook does not name %s of the task %s", s, e.task)
+		}
 	}
 	pattern := find(&doc, "", "rule_result_pattern")
 	if pattern == nil {
@@ -692,17 +707,77 @@ func TestHardeningPlaybookRunsTheOscapOfTheRunner(t *testing.T) {
 
 // Both evaluations of the playbook accept exactly the exit codes the runner accepts.
 func TestHardeningPlaybookAcceptsTheExitCodesOfTheRunner(t *testing.T) {
-	doc, _ := playbook(t, "hardening.yml")
 	var codes []string
 	for _, c := range oscapResults {
 		codes = append(codes, strconv.Itoa(c))
 	}
 	list := "[" + strings.Join(codes, ", ") + "]"
-	for task, register := range map[string]string{"Run oscap": "oscap_plain", "Run oscap with the tailoring": "oscap_tailored"} {
-		want := register + ".rc not in " + list
-		if got := find(&doc, task, "failed_when"); got == nil || got.Value != want {
-			t.Errorf("%s: failed_when %v, want %q", task, got, want)
+	for name := range oscapPlaybooks {
+		doc, _ := playbook(t, name)
+		for task, register := range map[string]string{"Run oscap": "oscap_plain", "Run oscap with the tailoring": "oscap_tailored"} {
+			want := register + ".rc not in " + list
+			if got := find(&doc, task, "failed_when"); got == nil || got.Value != want {
+				t.Errorf("%s %s: failed_when %v, want %q", name, task, got, want)
+			}
 		}
+	}
+}
+
+// The remediation runs oscap with --remediate under the same budget, stores its own
+// result document and results, and counts a fixed rule as passed.
+func TestHardenOverSSHRemediatesAndEvaluates(t *testing.T) {
+	cfg, env, s3, _, _, sm := scanSetup(t, TaskHarden)
+	doc := runFacts(t, cfg, env)
+	if doc.Outcome != runresult.Succeeded || !doc.Completed {
+		t.Fatalf("outcome %s %q completed %v, want Succeeded", doc.Outcome, doc.Message, doc.Completed)
+	}
+	rec := sm.record()
+	want := append([]string{"sudo", "-n"}, oscapArgs(hardenEval, scanDir, scanBudgetSeconds, "ssg-ubuntu2404-ds.xml", cfg.ProfileID, false)...)
+	if !reflect.DeepEqual(rec.oscap, want) || !slices.Contains(rec.oscap, "--remediate") || !slices.Contains(rec.oscap, scanDir+"/"+FileHardenARF) {
+		t.Errorf("oscap ran as %q, want %q", rec.oscap, want)
+	}
+	h := doc.Hardening
+	if h == nil || h.Pass != 3 || h.Fail != 1 || !strings.HasSuffix(h.ResultsKey, FileHardenResults) {
+		t.Errorf("hardening %+v, want 3 passed, 1 failed and the results of the remediation", h)
+	}
+	if k := kinds(doc); !slices.Contains(k, KindHardenARF) || !slices.Contains(k, KindHardenResults) || slices.Contains(k, KindHardeningResults) {
+		t.Errorf("evidence %+v, want the result document and the results of the remediation", doc.Evidence)
+	}
+	if len(sm.left()) != 0 || !rec.removed || len(s3.keys()) == 0 || !markerExists(env, TaskHarden) {
+		t.Errorf("the machine keeps %q (removed %v), stored %q, marker %v", sm.left(), rec.removed, s3.keys(), markerExists(env, TaskHarden))
+	}
+}
+
+// The remediation with the tailoring runs oscap with --remediate and the tailoring file,
+// of the tailored profile, as the evaluation of the scan does.
+func TestHardenOverSSHRemediatesWithTheTailoring(t *testing.T) {
+	cfg, env, _, _, _, sm := scanSetup(t, TaskHarden)
+	cfg.DisabledRules = []string{"xccdf_org.ssgproject.content_rule_a"}
+	sm.set(func(s *scanMachine) { s.hasOscap = true })
+	doc := runFacts(t, cfg, env)
+	if doc.Outcome != runresult.Succeeded || !doc.Completed {
+		t.Fatalf("outcome %s %q completed %v, want Succeeded", doc.Outcome, doc.Message, doc.Completed)
+	}
+	rec := sm.record()
+	want := append([]string{"sudo", "-n"}, oscapArgs(hardenEval, scanDir, scanBudgetSeconds, "ssg-ubuntu2404-ds.xml", TailoredProfileID(cfg.ProfileID), true)...)
+	if !reflect.DeepEqual(rec.oscap, want) || !slices.Contains(rec.oscap, "--remediate") || !slices.Contains(rec.oscap, scanDir+"/"+fileTailoring) {
+		t.Errorf("oscap ran as %q, want %q", rec.oscap, want)
+	}
+}
+
+// The remediation runs only over SSH: the runner refuses it on a node, before any change.
+func TestHardenIsRefusedOutsideSSH(t *testing.T) {
+	cfg, env, _, _, m, sm := scanSetup(t, TaskHarden)
+	cfg.Mode = ModeNode
+	doc := runFacts(t, cfg, env)
+	m.mu.Lock()
+	logins := m.logins
+	m.mu.Unlock()
+	if want := messageNotSupported + "task " + TaskHarden; doc.Outcome != runresult.Refused || doc.Message != want || doc.Hardening != nil {
+		t.Errorf("outcome %s %q hardening %+v, want Refused %q", doc.Outcome, doc.Message, doc.Hardening, want)
+	}
+	if chroot := args(t, env.OscapChroot); chroot != nil || len(sm.record().oscap) != 0 || logins != 0 {
+		t.Errorf("oscap-chroot ran with %q, oscap over SSH %q, logins %d; want no run", chroot, sm.record().oscap, logins)
 	}
 }
 
