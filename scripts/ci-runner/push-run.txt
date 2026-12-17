@@ -3,3 +3,7 @@
 blueprint-release.yaml
 catalyst-build.yaml
 services-build.yaml
+# Started only by `run-push.sh -dispatch` (its one trigger is workflow_dispatch, so no push
+# selects it): step 5 of a rotation of the release key (docs/RUNBOOKS.md 2.16) signs again,
+# with the key of the runner, every chart and image a release of main lists (FND-065).
+release-key-resign.yaml
