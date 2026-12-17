@@ -11,6 +11,7 @@
 #   bash scripts/local-pack.sh up --regions <1|2> --branch <name> --commit <sha> [--changed <file>] [--kit <folder>] [--kit-key <file>] [--variables <file>] [--mirror <file>] [--after-apply <command>]
 #   bash scripts/local-pack.sh discovery
 #   bash scripts/local-pack.sh claim
+#   bash scripts/local-pack.sh restart <gates.json>
 #   bash scripts/local-pack.sh collect
 #   bash scripts/local-pack.sh down
 #   bash scripts/local-pack.sh --self-test
@@ -154,6 +155,8 @@
 # claim      In each region, creates a claim of 1 GiB that names no storage class and a pod
 #            that mounts it, and passes when the claim is Bound within 5 minutes on the
 #            cluster's default storage class. Removes both after.
+# restart    <gates.json>: restarts the first worker of region A and then catalyst-api, and judges
+#            what comes back: the Go tool tests/acceptance/sovereign/cmd/pack-restart (its doc).
 # collect    Writes evidence of every machine under LOCAL_PACK_DIR/evidence (cloud-init status
 #            and log, k3s journal, nodes, pods, jobs, HelmReleases, Flux objects, the state
 #            report of the region, warning events, the console's pods and log, and what each
@@ -318,7 +321,7 @@ MIRROR='mirrors:
 
 log() { echo "[local-pack $(date -u +%H:%M:%S)] $*"; }
 die() { echo "local-pack: $*" >&2; exit 1; }
-usage() { sed -n '9,16p' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
+usage() { sed -n '9,17p' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
 
 # --- pure parts (covered by --self-test) -------------------------------------------------
 
@@ -2228,6 +2231,17 @@ YAML
   log "claim: bound in every region"
 }
 
+# restart: the Go tool cmd/pack-restart does the whole restart; up's port forward makes way for its own.
+cmd_restart() {
+  # shellcheck disable=SC1091
+  [ ! -f "$DIR/env" ] || . "$DIR/env"
+  ( mkdir -p "$DIR/bin" && cd "$SUITE" && go build -o "$DIR/bin/pack-restart" ./cmd/pack-restart ) || die "pack-restart does not build"
+  forward_stop
+  "$DIR/bin/pack-restart" restart --dir "$DIR" --gates "${1:-}" --region-a "${REGION_A:-}" \
+    --region-b "${REGION_B:-}" --suite "$BIN" --session-file "${SESSION_TOKEN_FILE:-}" \
+    --console "${CONSOLE_URL:-}" --deployment "${DEPLOYMENT_ID:-}"
+}
+
 # kyverno_evidence <machine> <dir>: what the engine of the image-signature policy cosign-verified
 # (Audit on the pack until release-key-resign.yaml has run, kit/policy-values.yaml) says of a
 # refusal or a failed check, written under <dir>: kyverno-admission.log (every
@@ -2292,7 +2306,7 @@ cmd_collect() {
   done
   for f in "$DIR"/tofu-*.log "$DIR"/minter-build.log "$DIR"/mint.log "$DIR"/console-forward.log "$DIR"/discovery.txt "$DIR"/discovery-verdict.txt "$DIR"/mesh-*.txt \
            "$DIR"/api-image.txt "$DIR"/api-build.log "$DIR"/api/* \
-           "$DIR"/kit-charts.txt "$DIR"/kit-plan.tsv "$DIR"/tree/*; do
+           "$DIR"/kit-charts.txt "$DIR"/kit-plan.tsv "$DIR"/tree/* "$DIR"/restart-*; do
     if [ -f "$f" ]; then cp "$f" "$DIR/evidence/" 2> /dev/null || true; fi
   done
   log "collect: evidence under $DIR/evidence"
@@ -2694,6 +2708,7 @@ esac
 exit 0
 SH
   chmod +x "$t/col/bin/docker"
+  printf 'node back\n' > "$t/col/restart-node.txt"
   env LOCAL_PACK_DIR="$t/col" FAKE_PODS="$t/restarts.json" PATH="$t/col/bin:$PATH" bash "${BASH_SOURCE[0]}" collect < /dev/null > "$t/col/out" 2>&1 || true
   expect 0 "collect: restarts.txt names every restarted container with its last termination" \
     test "$(cat "$t/col/evidence/region-a/restarts.txt" 2> /dev/null)" = "$(restart_lines < "$t/restarts.json")"
@@ -2712,6 +2727,7 @@ SH
     test "$(cat "$t/col/evidence/region-a/kyverno-pull-secret.txt" 2> /dev/null)" \
     = '{"type":"kubernetes.io/dockerconfigjson","created":"t","reflects":null,"hosts":["ghcr.io"]}'
   expect 1 "collect: no credential of the pull Secret in the evidence" grep -r -q -F c2VjcmV0 "$t/col/evidence"
+  expect 0 "collect: what restart wrote is in the evidence" test "$(cat "$t/col/evidence/restart-node.txt" 2> /dev/null)" = "node back"
 
   printf 'clusters:\n- cluster:\n    server: https://127.0.0.1:6443\n' > "$t/k3s.yaml"
   expect 0 "kubeconfig: the API server at the machine address" bash -c "$(declare -f rewrite_kubeconfig); rewrite_kubeconfig 172.30.1.10 < '$t/k3s.yaml' | grep -qx '    server: https://172.30.1.10:6443'"
@@ -3671,6 +3687,7 @@ case "${1:-}" in
   up) shift; cmd_up "$@" ;;
   discovery) cmd_discovery ;;
   claim) cmd_claim ;;
+  restart) shift; cmd_restart "$@" ;;
   collect) cmd_collect ;;
   down) cmd_down ;;
   --self-test) self_test ;;

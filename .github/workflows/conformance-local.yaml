@@ -44,6 +44,15 @@
 # producer, the digest its pod ran and the commit under test; the report carries the record's
 # run id and one result per check of the record; and the record's result is PASS. The report,
 # the record, the Job, its pod and its log are uploaded as the artifact conformance-self.
+# Then the restart (FND-136): bash scripts/local-pack.sh restart runs the Go tool cmd/pack-restart
+# of the suite, which drains the worker of the primary
+# region, restarts its machine and passes only when, within a bound, the node is Ready, every
+# release is Ready again and every workload has as many pods as before that became Ready after
+# the restart; when the pod rules of
+# check FND-G04 (no container in CrashLoopBackOff or above 3 restarts) find no more bad pods
+# than before the restart; and when, once catalyst-api has been restarted, the checks that read
+# its caches (CMP-G01 to CMP-G04, taken from the manifest of the suite step) pass again within a
+# bound.
 # On a failure the evidence of every machine is uploaded as the artifact local-pack-evidence.
 # Nothing publishes a port and nothing uses a node port.
 #
@@ -104,7 +113,9 @@ jobs:
   conformance-local:
     name: conformance-local
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 100 = about 44 minutes before the restart step + its 35 + 20 for collect, the upload of the
+    # evidence and down after a late failure of the restart (99).
+    timeout-minutes: 100
     env:
       # The suite image of the run in self. It is built here and never pushed.
       SELF_IMAGE: ghcr.io/openova-io/openova/conformance:local
@@ -661,6 +672,15 @@ jobs:
           name: conformance-self
           path: ${{ runner.temp }}/conformance-self
           if-no-files-found: warn
+
+      # FND-136: after the runs in local and in self, whose verdicts it leaves as they are, the
+      # pack restarts the worker of the primary region and catalyst-api and judges what comes back
+      # (the Go tool tests/acceptance/sovereign/cmd/pack-restart, which scripts/local-pack.sh restart
+      # builds and runs). Its limits add up to 30 minutes.
+      - name: Restart a worker and catalyst-api; judge what comes back
+        if: steps.decide.outputs.run == 'true'
+        timeout-minutes: 35
+        run: bash scripts/local-pack.sh restart "$RUNNER_TEMP/gates.json"
 
       - name: Collect evidence
         if: failure() && steps.decide.outputs.run == 'true'

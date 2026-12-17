@@ -559,6 +559,8 @@ only these three, and only when it is given them.
 
 ```
 cmd/sovereign-acceptance   run | discover | mint-session
+cmd/pack-restart           restart: drains, restarts and judges a worker of the conformance pack, then
+                           restarts catalyst-api and reruns CMP-G01..G04 (scripts/local-pack.sh restart)
 internal/api               console HTTP client (cookie auth, read-only mode)
 internal/kube              kubectl wrapper: get, exec, SELECT-only psql
 internal/retry             which failed reads are retried, and the bound (the discovery only)
