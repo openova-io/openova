@@ -85,6 +85,13 @@
       "reason": "the rematch timer creates the MachineRun of kind rematch of a daily time; a run is an operation record, never intent, and never goes to Git"
     },
     {
+      "count": 3,
+      "metric": "K",
+      "owner": "INF",
+      "path": "products/catalyst/bootstrap/api/internal/machines/operations/test.go",
+      "reason": "the operations controller writes what a test run did: the status of a test MachineRun and its deletion after the retention time, and the status of a TestScope (resolved machines, kill time, conditions); all are operation records and observations, never intent, and never go to Git"
+    },
+    {
       "count": 1,
       "metric": "K",
       "owner": "SOV",

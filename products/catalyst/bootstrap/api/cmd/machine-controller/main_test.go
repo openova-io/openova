@@ -361,11 +361,26 @@ func TestOperationsRegistersThePatchControllers(t *testing.T) {
 		t.Errorf("the patch run reconciler has the store %#v and the settings %#v, not %#v and %#v", r.Store, r.Settings, store, s)
 	}
 
+	switch r, ok := reconciler("machine-test-run").(*operations.TestRunReconciler); {
+	case !ok || r.RunReconciler == nil:
+		t.Errorf("the controller machine-test-run reconciles with %#v, not a TestRunReconciler over a run reconciler", reconciler("machine-test-run"))
+	case r.Client == nil || r.Reader == nil || r.Store != store || !reflect.DeepEqual(r.Settings, s):
+		t.Errorf("the test run reconciler has the client %v, the reader %v, the store %#v and the settings %#v", r.Client, r.Reader, r.Store, r.Settings)
+	}
+	switch r, ok := reconciler("machine-test-scope").(*operations.TestScopeReconciler); {
+	case !ok || r.RunReconciler == nil:
+		t.Errorf("the controller machine-test-scope reconciles with %#v, not a TestScopeReconciler over a run reconciler", reconciler("machine-test-scope"))
+	case r.Client == nil || !reflect.DeepEqual(r.Settings, s):
+		t.Errorf("the test scope reconciler has the client %v and the settings %#v", r.Client, r.Settings)
+	}
+
 	runs, windows, policies := v1alpha1.MachineRunKind.GroupKind().String(), v1alpha1.MaintenanceWindowKind.GroupKind().String(), v1alpha1.PatchPolicyKind.GroupKind().String()
 	for name, want := range map[string][]string{
 		"patch-policy":       {runs, windows, policies},
 		"maintenance-window": {windows},
 		"machine-patch-run":  {"Job.batch", runs, windows},
+		"machine-test-run":   {"Job.batch", runs, windows, v1alpha1.TestScopeKind.GroupKind().String()},
+		"machine-test-scope": {windows, v1alpha1.TestScopeKind.GroupKind().String()},
 	} {
 		informers.take()
 		warm, ok := controllers[name].(interface{ Warmup(context.Context) error })

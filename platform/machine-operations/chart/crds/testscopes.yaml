@@ -1,0 +1,181 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: testscopes.machines.openova.io
+  labels:
+    app.kubernetes.io/name: bp-machine-operations
+spec:
+  group: machines.openova.io
+  scope: Namespaced
+  names:
+    kind: TestScope
+    listKind: TestScopeList
+    singular: testscope
+    plural: testscopes
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Enabled
+          type: boolean
+          jsonPath: .spec.enabled
+        - name: Expires
+          type: date
+          jsonPath: .spec.expiresAt
+        - name: Killed
+          type: date
+          jsonPath: .status.killedAt
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: |
+            TestScope says which virtual machines and hosts a MachineRun of kind test may
+            reach, on which ports, with which profiles, inside which MaintenanceWindow and
+            until when. Nothing is allowed by leaving a field out: a scope is off until it
+            is enabled, it selects nothing with an empty selector, and it allows nothing
+            after expiresAt. Each target gets its own Job, whose egress policy reaches only
+            that machine's address on the listed ports. The annotation
+            machines.openova.io/kill-requested-at stops every unfinished run of the scope at
+            once. Fields that are not listed here are dropped.
+          required: [spec]
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              required: [machineSelector, profiles, windowRef, expiresAt, approvers]
+              properties:
+                enabled:
+                  type: boolean
+                  default: false
+                  description: false means every run of the scope fails with testing-disabled and nothing is started.
+                namespaces:
+                  type: array
+                  default: []
+                  maxItems: 100
+                  x-kubernetes-list-type: set
+                  description: The namespaces whose Machines the scope may select. Empty means the namespace of the scope. A list is honoured only on a scope in the namespace catalyst-infra.
+                  items: {type: string, maxLength: 63, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+                machineSelector:
+                  type: object
+                  description: A label selector over the labels of Machines, with at least one matchLabels or matchExpressions entry. It may not name the class node in matchLabels.
+                  x-kubernetes-validations:
+                    - rule: "!has(self.matchLabels) || !('machines.openova.io/class' in self.matchLabels) || self.matchLabels['machines.openova.io/class'] != 'node'"
+                      message: a TestScope cannot select machines of class node
+                    - rule: "(has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions) && size(self.matchExpressions) > 0)"
+                      message: an empty machineSelector is refused; a TestScope states what it selects
+                  properties:
+                    matchLabels:
+                      type: object
+                      maxProperties: 20
+                      additionalProperties: {type: string, maxLength: 63}
+                    matchExpressions:
+                      type: array
+                      maxItems: 20
+                      items:
+                        type: object
+                        required: [key, operator]
+                        properties:
+                          key: {type: string, maxLength: 317}
+                          operator: {type: string, enum: [In, NotIn, Exists, DoesNotExist]}
+                          values:
+                            type: array
+                            maxItems: 50
+                            items: {type: string, maxLength: 63}
+                ports:
+                  type: array
+                  default: [80, 443]
+                  minItems: 1
+                  maxItems: 20
+                  x-kubernetes-list-type: set
+                  x-kubernetes-validations:
+                    - rule: "!(22 in self)"
+                      message: a TestScope never allows the SSH port 22
+                    - rule: "!(8200 in self)"
+                      message: a TestScope never allows the port 8200 of the secrets store OpenBao
+                  description: The ports a test may reach on each selected machine, never the SSH port 22 and never the port 8200 of the secrets store OpenBao. The egress policy of a Job allows these ports to that machine's address and nothing else beyond the evidence object store and DNS.
+                  items: {type: integer, minimum: 1, maximum: 65535}
+                profiles:
+                  type: array
+                  minItems: 1
+                  maxItems: 2
+                  x-kubernetes-list-type: set
+                  description: The test profiles a run uses. web-passive reads the HTTP and TLS answers of the ports; network-passive reads which ports answer.
+                  items: {type: string, enum: [web-passive, network-passive]}
+                windowRef:
+                  type: object
+                  description: The MaintenanceWindow, in the namespace of this scope, inside whose open spans targets start.
+                  required: [name]
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 253}
+                expiresAt:
+                  type: string
+                  format: date-time
+                  description: After this time the scope starts nothing; a run that has not started a target is refused.
+                maxRunDuration:
+                  type: string
+                  default: 1h
+                  maxLength: 16
+                  pattern: '^([0-9]+(h|m|s))+$'
+                  x-kubernetes-validations:
+                    - rule: duration(self) > duration('0s') && duration(self) <= duration('4h')
+                      message: maxRunDuration is more than zero and at most 4h
+                  description: How long one Job of a run may run before it is stopped. At most 4h.
+                rateLimit:
+                  type: object
+                  default: {}
+                  description: The pace of the requests a test sends to one machine.
+                  properties:
+                    requestsPerSecond:
+                      type: integer
+                      minimum: 1
+                      maximum: 50
+                      default: 10
+                approvers:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  x-kubernetes-list-type: set
+                  description: The e-mail addresses of the sovereign-admin users who may approve a run. Every run waits AwaitingApproval until one of them other than its requester approves it.
+                  items: {type: string, minLength: 3, maxLength: 320, pattern: '^[^@\s]+@[^@\s]+$'}
+                rearmAfter:
+                  type: string
+                  format: date-time
+                  description: After a kill the scope starts nothing until this time is later than status.killedAt and has passed.
+            status:
+              type: object
+              properties:
+                killedAt:
+                  type: string
+                  format: date-time
+                  description: When the controller carried out the last kill of the scope.
+                resolvedTargets:
+                  type: integer
+                  format: int32
+                  minimum: 0
+                  description: How many machines the last run of the scope resolved when its targets were fixed.
+                conditions:
+                  type: array
+                  description: >-
+                    Ready says whether the scope can start runs. Its reason is Valid,
+                    Disabled, Expired, Killed, InvalidSpec, WindowNotFound, WindowInvalid
+                    or TestingDisabled.
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [type, status, lastTransitionTime, reason, message]
+                    properties:
+                      type: {type: string, enum: [Ready]}
+                      status: {type: string, enum: ["True", "False", Unknown]}
+                      observedGeneration: {type: integer, format: int64, minimum: 0}
+                      lastTransitionTime: {type: string, format: date-time}
+                      reason: {type: string}
+                      message: {type: string}

@@ -45,6 +45,7 @@ This file says what the tree defines. It does not say what a cluster has install
 | MaintenanceWindow | machines.openova.io | v1alpha1 | Namespaced | maintenancewindows | platform/machine-operations/chart/crds/maintenancewindows.yaml | yes |
 | PatchPolicy | machines.openova.io | v1alpha1 | Namespaced | patchpolicies | platform/machine-operations/chart/crds/patchpolicies.yaml | yes |
 | ScanPolicy | machines.openova.io | v1alpha1 | Namespaced | scanpolicies | platform/machine-operations/chart/crds/scanpolicies.yaml | yes |
+| TestScope | machines.openova.io | v1alpha1 | Namespaced | testscopes | platform/machine-operations/chart/crds/testscopes.yaml | yes |
 | Migration | migration.openova.io | v1alpha1 | Namespaced | migrations | products/vm-migration/chart/crds/migration.openova.io_migrations.yaml | yes |
 | MigrationPlan | migration.openova.io | v1alpha1 | Namespaced | migrationplans | products/vm-migration/chart/crds/migration.openova.io_migrationplans.yaml | no |
 | NetworkMap | migration.openova.io | v1alpha1 | Namespaced | networkmaps | products/vm-migration/chart/crds/migration.openova.io_networkmaps.yaml | no |

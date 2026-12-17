@@ -276,8 +276,8 @@ OPS_CLUSTER_RULES = {
     (M, "machines/status", "patch", ""),
     (M, "machineruns/status", "get", ""), (M, "machineruns/status", "update", ""),
     (M, "machineruns/status", "patch", ""),
-} | {(M, r + "/status", v, "") for r in ("scanpolicies", "patchpolicies", "maintenancewindows") for v in ("update", "patch")} \
-  | {(M, r, v, "") for r in ("scanpolicies", "hardeningbaselines", "patchpolicies", "maintenancewindows") for v in ("get", "list", "watch")} \
+} | {(M, r + "/status", v, "") for r in ("scanpolicies", "patchpolicies", "maintenancewindows", "testscopes") for v in ("update", "patch")} \
+  | {(M, r, v, "") for r in ("scanpolicies", "hardeningbaselines", "patchpolicies", "maintenancewindows", "testscopes") for v in ("get", "list", "watch")} \
   | {(g, res, v, "") for g, res in ((M, "machineruns"), ("wgpolicyk8s.io", "policyreports"))
      for v in ("get", "list", "watch", "create", "update", "patch", "delete")}
 OPS_ROLE_RULES = {("batch", "jobs", v, "") for v in ("create", "get", "list", "watch", "delete")} | {
@@ -291,7 +291,7 @@ OPS_ROLE_RULES = {("batch", "jobs", v, "") for v in ("create", "get", "list", "w
 OPS_COMMAND = ["/usr/local/bin/machine-controller", "--controllers=operations", "--job-namespace=" + NS,
                "--runner-image=" + RUNNER, "--evidence-endpoint=https://objects.example",
                "--evidence-region=example-1", "--evidence-bucket=machine-evidence", "--runs-retention=720h",
-               "--rematch-schedule=30 3 * * *"]
+               "--rematch-schedule=30 3 * * *", "--testing-enabled=false"]
 DB_FLAG = "--vulnerability-db-repository=registry.example/trivy-db:2"
 SCAN_POLICY = {"machineSelector": {"matchLabels": {"machines.openova.io/class": "node"}},
                "profiles": ["inventory", "hardening", "vulnerability"], "hardeningBaselineRef": {"name": "nodes"},

@@ -54,6 +54,7 @@ spec:
             - {{ printf "--evidence-bucket=%s" .Values.evidence.bucket | quote }}
             - {{ printf "--runs-retention=%s" .Values.runs.retention | quote }}
             - {{ printf "--rematch-schedule=%s" .Values.rematch.schedule | quote }}
+            - {{ printf "--testing-enabled=%t" (eq (toString .Values.testing.enabled) "true") | quote }}
             {{- with .Values.openbao.address }}
             - {{ printf "--openbao-address=%s" . | quote }}
             {{- end }}

@@ -117,6 +117,13 @@ rematch:
   # every machine against the database again and touches no machine.
   schedule: "30 3 * * *"
 
+testing:
+  # Whether the operations controller starts the Jobs of test runs. Off: every
+  # test run is refused with testing-disabled and no Job starts, whatever the
+  # TestScope says. A test run sends traffic only to the resolved address of
+  # each selected machine, on the ports of its TestScope.
+  enabled: false
+
 defaults:
   nodeScan:
     # Renders the ScanPolicy nodes and the HardeningBaseline nodes in

@@ -113,6 +113,7 @@ func run(args []string) error {
 	flags.StringVar(&s.VulnerabilityDB, "vulnerability-db-repository", "", "operations: the OCI repository of the vulnerability database; empty: Trivy's own repositories")
 	rematchText := flags.String("rematch-schedule", operations.DefaultRematchSchedule, "operations: when the daily rematch runs are created, five-field cron in UTC")
 	flags.StringVar(&s.OpenBaoAddress, "openbao-address", "", "inventory and operations: the address of OpenBao, for the SSH CA; empty: no first-boot trust (the ConfigMap machine-access holds no key) and no runs over SSH")
+	flags.BoolVar(&s.TestingEnabled, "testing-enabled", false, "operations: whether test runs may start Jobs; off: every test run is refused with testing-disabled")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -194,8 +195,8 @@ func run(args []string) error {
 }
 
 // setupOperations registers the controllers of "operations" with the manager: the scan
-// schedule, the machine-created trigger, the run controllers of scans and patches, the
-// PatchPolicy and MaintenanceWindow controllers, and the rematch timer.
+// schedule, the machine-created trigger, the run controllers of scans, patches and tests, the
+// TestScope, PatchPolicy and MaintenanceWindow controllers, and the rematch timer.
 func setupOperations(mgr ctrl.Manager, s operations.Settings, rematch operations.Schedule, rematchText string) error {
 	scheduler := &operations.Scheduler{Client: mgr.GetClient()}
 	if err := scheduler.SetupWithManager(mgr); err != nil {
@@ -211,6 +212,14 @@ func setupOperations(mgr ctrl.Manager, s operations.Settings, rematch operations
 	}
 	if err := (&operations.PatchRunReconciler{RunReconciler: runs}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the patch run controller: %w", err)
+	}
+	// Always, also with testing off: the test run controller is what refuses a test run then.
+	if err := (&operations.TestRunReconciler{RunReconciler: runs}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the test run controller: %w", err)
+	}
+	// The scope's own status, also when it has no run: a kill is recorded and Ready kept true.
+	if err := (&operations.TestScopeReconciler{RunReconciler: runs}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("set up the test scope controller: %w", err)
 	}
 	if err := (&operations.PatchPolicyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("set up the patch policy controller: %w", err)

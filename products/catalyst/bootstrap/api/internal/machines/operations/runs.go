@@ -198,8 +198,8 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if run.Spec.Kind == v1alpha1.RunKindPatch {
-		return ctrl.Result{}, nil // PatchRunReconciler carries patch runs
+	if run.Spec.Kind == v1alpha1.RunKindPatch || run.Spec.Kind == v1alpha1.RunKindTest {
+		return ctrl.Result{}, nil // PatchRunReconciler and TestRunReconciler carry those runs
 	}
 	now := r.now()
 	if final(run.Status.Phase) {
@@ -571,6 +571,12 @@ func (r *RunReconciler) startSSHJob(ctx context.Context, m *v1alpha1.Machine, t 
 	if err != nil {
 		return false, nil, err
 	}
+	return r.startWithEgress(ctx, m, t, job, egress, at)
+}
+
+// startWithEgress creates job with the service account of the machine's namespace and the
+// egress policy egress, as startSSHJob says.
+func (r *RunReconciler) startWithEgress(ctx context.Context, m *v1alpha1.Machine, t *v1alpha1.RunTarget, job *batchv1.Job, egress *unstructured.Unstructured, at metav1.Time) (bool, *batchv1.Job, error) {
 	// The service account takes the pull secrets of mr-node, the account of the
 	// other runner Jobs, so the runner image is pulled as theirs is.
 	sa := r.Settings.SSHServiceAccountObject(m.Namespace)
