@@ -49208,7 +49208,9 @@ packages:
   - platform/guacamole/chart/templates/_helpers.tpl
   - platform/guacamole/chart/templates/controller-deployment.yaml
   - platform/guacamole/chart/templates/frame-renderer.yaml
+  - platform/guacamole/chart/tests/crossregion-render.sh
   - platform/guacamole/chart/tests/render.sh
+  - platform/guacamole/chart/tests/upgrade-cleanup-render.sh
   - platform/guacamole/chart/values.yaml
   - platform/network-policies/chart/templates/allow/guacamole.yaml
   - platform/network-policies/chart/templates/allow/seaweedfs.yaml
@@ -49244,10 +49246,10 @@ packages:
   adr: null
   due: null
   budget:
-    files: 30
-    lines: 3800
+    files: 46
+    lines: 6000
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A review agent asks the access controller for the screen a recorded screen stream showed at a second of a sealed recording and receives one PNG. A separate renderer draws it in a headless Chromium with the vendored player, from the nearest state of an index it built once after the seal, so a late moment costs no more than an early one. The renderer admits the access controller alone and draws one frame at a time; an incomplete index, a full queue, a renderer that is down and a frame slower than 5 s are refused by name.
 - id: ACC-211
