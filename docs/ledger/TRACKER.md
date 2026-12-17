@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T05:00:06Z` |
+| Last refreshed | `2026-12-17T05:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10267](https://github.com/openova-io/openova/issues/10267) | AIP-204 The agent platform's cluster mode in the kit, and the writer of an Organ | Other |
 | [#10273](https://github.com/openova-io/openova/issues/10273) | PRD-301 MCP tools for agents | Other |
 | [#10297](https://github.com/openova-io/openova/issues/10297) | CMP-156 Machine reports in the read model | Other |
 | [#10303](https://github.com/openova-io/openova/issues/10303) | PRD-302 Sandboxed fetch Job and the Git connector | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10737](https://github.com/openova-io/openova/issues/10737) | INF-490 Policy intent routes and screens | Other |
 | [#10745](https://github.com/openova-io/openova/issues/10745) | INF-480 Hardening remediation | Other |
 | [#10748](https://github.com/openova-io/openova/issues/10748) | INF-465 Adoption of discovered machines | Other |
+| [#10755](https://github.com/openova-io/openova/issues/10755) | SEC-248 Census limit lowered after the chart roll-out | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T05:02 | [#10754](https://github.com/openova-io/openova/pull/10754) | #7087 | docs(ledger): plan update |
 | 2026-12-17T04:44 | [#10753](https://github.com/openova-io/openova/pull/10753) | #7087 | docs(ledger): plan update |
 | 2026-12-17T04:22 | [#10752](https://github.com/openova-io/openova/pull/10752) | #7087 | docs(ledger): plan update |
 | 2026-12-17T03:57 | [#10750](https://github.com/openova-io/openova/pull/10750) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-16T19:55 | [#10713](https://github.com/openova-io/openova/pull/10713) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:32 | [#10712](https://github.com/openova-io/openova/pull/10712) | #7087 | docs(ledger): plan update |
 | 2026-12-16T19:28 | [#10711](https://github.com/openova-io/openova/pull/10711) | #7087 | docs(ledger): plan update |
-| 2026-12-16T18:28 | [#10710](https://github.com/openova-io/openova/pull/10710) | fix(access): the broker's reconnect test waits for the tunne |  |
 
 ---
 
