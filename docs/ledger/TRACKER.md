@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T11:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T11:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10383](https://github.com/openova-io/openova/issues/10383) | AIP-183 Delete kit slot 80 and what points at it | Other |
 | [#10387](https://github.com/openova-io/openova/issues/10387) | AIP-190 Delete credential seeding and refresh outside Axon | Other |
 | [#10391](https://github.com/openova-io/openova/issues/10391) | CTL-802 Promotion: a writer lease on the witness and a one-commit writer value | Other |
 | [#10394](https://github.com/openova-io/openova/issues/10394) | AIP-185 Remove the old gateway from the umbrella chart's policies | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10825](https://github.com/openova-io/openova/issues/10825) | MIG-123 Migration reconciler: prepare, initial copy, synchronisation | Other |
 | [#10827](https://github.com/openova-io/openova/issues/10827) | ACC-240 Platform nodes as SSH targets, without the static key | Other |
 | [#10828](https://github.com/openova-io/openova/issues/10828) | SOV-270 The proof exercises certificate, mail, Organization and inbound | Other |
+| [#10837](https://github.com/openova-io/openova/issues/10837) | CMP-068 Pod security: enforce baseline on Organization namespaces | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T11:40 | [#10836](https://github.com/openova-io/openova/pull/10836) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:29 | [#10833](https://github.com/openova-io/openova/pull/10833) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:25 | [#10832](https://github.com/openova-io/openova/pull/10832) | #7087 | docs(ledger): plan update |
 | 2026-12-17T11:24 | [#10831](https://github.com/openova-io/openova/pull/10831) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-17T10:33 | [#10772](https://github.com/openova-io/openova/pull/10772) | #10764 | feat(machine-runner): Windows Server 2022 and later over SSH |
 | 2026-12-17T08:24 | [#10771](https://github.com/openova-io/openova/pull/10771) | #7087 | docs(ledger): publish the ticket of INF-910 again |
 | 2026-12-17T09:17 | [#10770](https://github.com/openova-io/openova/pull/10770) | #10767 | feat(fingate): funds confirmation and variable recurring pay |
-| 2026-12-17T07:36 | [#10769](https://github.com/openova-io/openova/pull/10769) | #7087 | docs(ledger): plan update |
 
 ---
 
