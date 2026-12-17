@@ -11,7 +11,7 @@ metadata:
   namespace: flux-system
   labels:
     catalyst.openova.io/component: sovereign-region-source
-    openova.io/region: ${SOVEREIGN_REGION_ID}
+    openova.io/region: ${SOVEREIGN_REGION_CANONICAL_LABEL}
 spec:
   interval: 10m
   timeout: 2m
@@ -29,6 +29,6 @@ spec:
   # applied by the Kustomization sovereign-dns-items in every region.
   ignore: |
     /*
-    !/clusters/${SOVEREIGN_FQDN}/regions/${SOVEREIGN_REGION_ID}
+    !/clusters/${SOVEREIGN_FQDN}/regions/${SOVEREIGN_REGION_CANONICAL_LABEL}
     !/clusters/${SOVEREIGN_FQDN}/intent
     !/clusters/${SOVEREIGN_FQDN}/continuum/dns-items

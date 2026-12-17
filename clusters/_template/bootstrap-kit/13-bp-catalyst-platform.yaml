@@ -2017,7 +2017,7 @@ spec:
       # ADR-0015 D3 — this region's canonical id for the controllers.
       regionId: ${SOVEREIGN_REGION_CANONICAL_LABEL:-}
       # ─── D22 (settings empty values) sovereign-side identity ──────────
-      # ORG_EMAIL / ORG_NAME / SOVEREIGN_CONTROL_PLANE_IP / GITOPS_REPO_URL
+      # SOVEREIGN_OWNER_EMAIL / ORG_NAME / SOVEREIGN_LB_IP / GITOPS_REPO_URL
       # threaded from cloud-init (provisioner.go::writeTfvars + Hetzner
       # tofu cloudinit-control-plane.tftpl). Chart's sovereign-fqdn
       # ConfigMap exposes these as keys; catalyst-api reads via env in
@@ -2026,10 +2026,11 @@ spec:
       # real ownerEmail/region/controlPlaneIP/gitopsRepoURL/consoleURL
       # instead of `—` placeholders. Empty default = same as today,
       # backwards-compatible for charts that don't have the cloud-init
-      # placeholders wired yet.
-      orgEmail: '${ORG_EMAIL:-}'
+      # placeholders wired yet. SOV-147: the owner's email and the primary
+      # LB IPv4 are read from the one key that carries each.
+      orgEmail: '${SOVEREIGN_OWNER_EMAIL:-}'
       orgName: '${ORG_NAME:-}'
-      controlPlaneIP: '${SOVEREIGN_CONTROL_PLANE_IP:-}'
+      controlPlaneIP: '${SOVEREIGN_LB_IP:-}'
       gitopsRepoURL: '${GITOPS_REPO_URL:-}'
       # ─── D31 active-hot-standby (cross-region CNPG) ──────────────────
       # Sovereign-level opt-in for the active-hot-standby Postgres shape
@@ -2129,7 +2130,7 @@ spec:
       # (Fix #38 follow-up — caught after chart 1.4.105 still failed
       # because the bootstrap-kit's release-config override beat the
       # chart values.yaml default).
-      primaryRegion: ${QA_PRIMARY_REGION:-hz-fsn-rtz-prod}
+      primaryRegion: ${SOVEREIGN_PRIMARY_REGION:-hz-fsn-rtz-prod}
       standbyRegion: ${QA_STANDBY_REGION:-hz-hel-rtz-prod}
       # CNPGPair short-form region labels — distinct seam from the
       # canonical 4-segment Application/Environment/Continuum regions

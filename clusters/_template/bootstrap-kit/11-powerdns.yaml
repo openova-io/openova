@@ -353,10 +353,11 @@ spec:
     # (slot 08 peerTrust.birthNamespaces lists powerdns). One region renders
     # as before (platform/powerdns/chart/values.yaml regions).
     # ADR-0027 R4: writer is the region the writer value names
-    # (flux-system/sovereign-writer, which overrides the first-boot
-    # constant), so a promotion moves the zone's writer with it.
+    # (flux-system/sovereign-writer), else the primary region
+    # (SOVEREIGN_PRIMARY_REGION, SOV-147), so a promotion moves the zone's
+    # writer with it.
     regions:
       role: ${SOVEREIGN_REGION_ROLE:=primary}
       json: '${SOVEREIGN_REGIONS_JSON:-}'
       self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
-      writer: "${SOVEREIGN_WRITER_REGION_ID:=}"
+      writer: "${SOVEREIGN_WRITER_REGION_ID:=${SOVEREIGN_PRIMARY_REGION:=}}"

@@ -945,7 +945,7 @@ func TestRebuildCheck_AppliesTheTemplatesIgnoreRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.NewReplacer("${SOVEREIGN_FQDN}", "t", "${SOVEREIGN_REGION_ID}", "r1").Replace(string(b))
+		return strings.NewReplacer("${SOVEREIGN_FQDN}", "t", "${SOVEREIGN_REGION_CANONICAL_LABEL}", "r1").Replace(string(b))
 	}
 	_, block, _ := strings.Cut(tpl("sovereign-region/base/gitrepository.yaml"), "  ignore: |\n")
 	var rules strings.Builder
