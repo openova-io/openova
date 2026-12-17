@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T09:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-17T09:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10325](https://github.com/openova-io/openova/issues/10325) | ACC-230 Live observation | Other |
 | [#10328](https://github.com/openova-io/openova/issues/10328) | BSS-105 The storefront reads one offer | Other |
 | [#10331](https://github.com/openova-io/openova/issues/10331) | BSS-170 The storefront's application list is generated | Other |
 | [#10333](https://github.com/openova-io/openova/issues/10333) | AIP-243 Scribe; the Blueprint file; the evaluation check | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10774](https://github.com/openova-io/openova/issues/10774) | SOV-435 parent-release: key revocation, access revocation, release call, custody | Other |
 | [#10776](https://github.com/openova-io/openova/issues/10776) | INF-515 Kill route; check INF-G07 | Other |
 | [#10779](https://github.com/openova-io/openova/issues/10779) | ACC-213 Graphical database tool | Other |
+| [#10783](https://github.com/openova-io/openova/issues/10783) | SEC-207 Fence the legacy cluster-wide store | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-17T09:43 | [#10782](https://github.com/openova-io/openova/pull/10782) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:23 | [#10778](https://github.com/openova-io/openova/pull/10778) | #7087 | docs(ledger): plan update |
 | 2026-12-17T09:09 | [#10775](https://github.com/openova-io/openova/pull/10775) | #7087 | docs(ledger): plan update |
 | 2026-12-17T08:56 | [#10773](https://github.com/openova-io/openova/pull/10773) | #7087 | docs(ledger): plan update |
@@ -334,9 +335,8 @@ flowchart LR
 | 2026-12-17T01:31 | [#10742](https://github.com/openova-io/openova/pull/10742) | #7087 | docs(ledger): plan update |
 | 2026-12-17T01:30 | [#10741](https://github.com/openova-io/openova/pull/10741) | #7087 | docs(ledger): plan update |
 | 2026-12-17T01:16 | [#10740](https://github.com/openova-io/openova/pull/10740) | #7087 | docs(ledger): plan update |
+| 2026-12-17T09:42 | [#10738](https://github.com/openova-io/openova/pull/10738) | #10737 | feat(machine-ops): intent routes commit the policy objects i |
 | 2026-12-17T00:35 | [#10736](https://github.com/openova-io/openova/pull/10736) | #7087 | docs(ledger): plan update |
-| 2026-12-17T00:21 | [#10735](https://github.com/openova-io/openova/pull/10735) | #7087 | docs(ledger): plan update |
-| 2026-12-17T00:11 | [#10734](https://github.com/openova-io/openova/pull/10734) | #7087 | docs(ledger): plan update |
 
 ---
 
