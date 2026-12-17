@@ -15735,7 +15735,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 24
+    lines: 2400
   repeatable: false
   ticket_rev: 1
   dropped: false
@@ -15964,6 +15966,7 @@ packages:
   - products/catalyst/bootstrap/api/cmd/api/rings_wire.go
   - products/catalyst/bootstrap/api/cmd/api/routes_sovereign.go
   - products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden
+  - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/main_test.go
   - products/catalyst/bootstrap/api/internal/lifecycle/rings.go
   - products/catalyst/bootstrap/api/internal/lifecycle/rings_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
@@ -15971,6 +15974,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-hetzner.golden.json
   - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-huawei.golden.json
   - products/catalyst/bootstrap/api/internal/provisioner/tfvarsgolden/golden_test.go
+  - products/catalyst/bootstrap/api/internal/store/store.go
   - scripts/cloudinit-size-check.py
   - tests/acceptance/sovereign/internal/suite/check_ring_switch.go
   - tests/acceptance/sovereign/internal/suite/check_ring_switch_test.go
