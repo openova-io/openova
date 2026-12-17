@@ -224,7 +224,11 @@ export const TABS: readonly Tab[] = [
       { head: 'Ready', value: ready },
       { head: 'Sightings', value: (o) => text(at(o, 'status', 'lastEnumeration', 'sightings')) },
     ],
-    template: { spec: { type: 'declared' }, hint: 'A declared source holds the machines you list in it.' },
+    template: {
+      spec: { type: 'declared' },
+      hint:
+        'A declared source holds the machines you list in it. A hypervisor source lists the virtual machines of a migration source provider of its namespace, named in its provider field: {"type": "hypervisor", "hypervisor": {"provider": "<name>"}}; the provider never changes.',
+    },
   },
 ]
 

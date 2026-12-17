@@ -143,8 +143,8 @@ spec:
                   description: |
                     The operating system of the machine. Its writer depends on the source.
                     For a source that reports one (nodes) the inventory's enumeration writes
-                    it. For a source that reports none (declared, cloud-account) the
-                    operations controller writes it from the os-release its facts run reads,
+                    it. For a source that reports none (declared, cloud-account, hypervisor)
+                    the operations controller writes it from the os-release its facts run reads,
                     in the same status write and under the same rules as pinnedFingerprint.
                     The inventory never overwrites or clears it when its source gives no OS.
                     A scan over SSH does not start while it is not known: the run waits with
@@ -203,6 +203,10 @@ spec:
                   type: string
                   enum: [Running, Stopped, Unknown]
                   description: The power state the source reports.
+                parent:
+                  type: string
+                  maxLength: 253
+                  description: What the machine runs on, as the source reports it. For a hypervisor source, the SourceProvider it was listed from. Empty when the source reports nothing.
                 shape:
                   type: object
                   description: The size the source reports. Absent, zero or empty when unknown.

@@ -169,6 +169,20 @@ var celRules = []celRule{
 			m := asMap(self)
 			return m["type"] != "cloud-account" || (filled(m, "provider") && filled(m, "cloudRegion"))
 		}},
+	{kind: "MachineSource", path: "spec",
+		rule:    "self.type != 'hypervisor' || (has(self.hypervisor) && self.hypervisor.provider != '')",
+		message: "a source of type hypervisor needs spec.hypervisor.provider",
+		holds: func(self, _ any) bool {
+			m := asMap(self)
+			return m["type"] != "hypervisor" || filled(asMap(m["hypervisor"]), "provider")
+		}},
+	{kind: "MachineSource", path: "spec",
+		rule:    "self.type == 'hypervisor' || !has(self.hypervisor)",
+		message: "spec.hypervisor is for a source of type hypervisor only",
+		holds: func(self, _ any) bool {
+			m := asMap(self)
+			return m["type"] == "hypervisor" || !present(m, "hypervisor")
+		}},
 	{kind: "MachineSource", path: "spec.labelRules[].labels",
 		rule:    "self.all(k, !k.startsWith('machines.openova.io/') || k == 'machines.openova.io/ring' || k == 'machines.openova.io/exposure')",
 		message: "a label rule may set only machines.openova.io/ring and machines.openova.io/exposure of the group machines.openova.io/",
@@ -183,6 +197,10 @@ var celRules = []celRule{
 	{kind: "MachineSource", path: "spec.type", transition: true,
 		rule:    "self == oldSelf",
 		message: "spec.type is immutable",
+		holds:   func(self, old any) bool { return old == nil || self == old }},
+	{kind: "MachineSource", path: "spec.hypervisor.provider", transition: true,
+		rule:    "self == oldSelf",
+		message: "spec.hypervisor.provider is immutable",
 		holds:   func(self, old any) bool { return old == nil || self == old }},
 	{kind: "MaintenanceWindow", path: "spec.freezes[]",
 		rule:    "self.to > self.from",

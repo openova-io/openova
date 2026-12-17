@@ -401,16 +401,17 @@ func RefreshRequested(previous, current string) bool {
 	return err == nil
 }
 
-// DefaultCloudAccountInterval is how often a cloud-account source is read when
-// spec.interval is empty.
+// DefaultCloudAccountInterval is how often a cloud-account or hypervisor
+// source is read when spec.interval is empty.
 const DefaultCloudAccountInterval = 6 * time.Hour
 
 // IntervalOf reads spec.interval: how often the source is enumerated when
-// nothing else asks. Zero means never. Empty is 6h for cloud-account and never
-// for the other types; a value that is not a positive duration is an error.
+// nothing else asks. Zero means never. Empty is 6h for cloud-account and
+// hypervisor, whose changes no object of this cluster follows, and never for
+// the other types; a value that is not a positive duration is an error.
 func IntervalOf(spec v1alpha1.MachineSourceSpec) (time.Duration, error) {
 	if spec.Interval == "" {
-		if spec.Type == v1alpha1.SourceTypeCloudAccount {
+		if spec.Type == v1alpha1.SourceTypeCloudAccount || spec.Type == v1alpha1.SourceTypeHypervisor {
 			return DefaultCloudAccountInterval, nil
 		}
 		return 0, nil
@@ -458,4 +459,15 @@ func Age(s Settings, st v1alpha1.MachineStatus, now time.Time) (Step, time.Time)
 		return Keep, purgeAt
 	}
 	return Keep, time.Time{}
+}
+
+// MigrationFenced reports whether a Machine of a source of type sourceType is
+// fenced by a migration: a hypervisor machine that carries the annotation
+// openova.io/migration-fenced is never retired or purged, listed or not.
+func MigrationFenced(sourceType string, annotations map[string]string) bool {
+	if sourceType != v1alpha1.SourceTypeHypervisor {
+		return false
+	}
+	_, fenced := annotations[v1alpha1.AnnotationMigrationFenced]
+	return fenced
 }

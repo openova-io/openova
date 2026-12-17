@@ -3,9 +3,13 @@ The static policy controller, which selects the controller's pod. The
 controller renders the policies of the Jobs it starts itself, one set per
 source provider and per migration; this one is the chart's.
 
-Ingress: catalyst-api of namespace catalyst-system on 8080, the internal
-endpoint; the kubelet's probes from the node on 8082. Nothing scrapes the
-metrics port yet, so it admits no one there.
+Ingress on 8080, the internal endpoint, from two callers only: catalyst-api of
+namespace catalyst-system, and the inventory controller (the pods of
+bp-machine-operations of component inventory in namespace machine-ops, the
+peer that the egress of platform/network-policies allow/machine-ops.yaml
+selects), whose source hypervisor lists a SourceProvider's machines. The
+kubelet's probes from the node on 8082.
+Nothing scrapes the metrics port yet, so it admits no one there.
 
 Egress: the Kubernetes API; cluster DNS (through Cilium's DNS proxy, which the
 name rule below needs); the event stream of namespace nats-system on the port
@@ -40,6 +44,10 @@ spec:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: catalyst-system
             k8s:app.kubernetes.io/name: catalyst-api
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: machine-ops
+            k8s:app.kubernetes.io/name: bp-machine-operations
+            k8s:app.kubernetes.io/component: inventory
       toPorts:
         - ports:
             - port: "8080"

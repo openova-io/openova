@@ -52,6 +52,8 @@ type Reconciler struct {
 	startWatch func(run func(context.Context)) error
 	// cloudHook, when set, sees every cloud-account source before it is read (tests).
 	cloudHook func(*source.CloudAccount)
+	// hypervisorHook, when set, sees every hypervisor source before it is read (tests).
+	hypervisorHook func(*source.Hypervisor)
 	// events receives one event per change a cloud account pushes.
 	events chan event.GenericEvent
 
@@ -182,6 +184,17 @@ func (r *Reconciler) SourceFor(ms *v1alpha1.MachineSource) (source.Source, error
 			r.cloudHook(ca)
 		}
 		return ca, nil
+	case source.TypeHypervisor:
+		if ms.Spec.Hypervisor == nil || ms.Spec.Hypervisor.Provider == "" {
+			return nil, errors.New("a source of type hypervisor needs spec.hypervisor.provider")
+		}
+		// The namespace is the object's own: the source may name only a
+		// SourceProvider of its own namespace.
+		hv := &source.Hypervisor{Namespace: ms.Namespace, Provider: ms.Spec.Hypervisor.Provider, Now: r.Now}
+		if r.hypervisorHook != nil {
+			r.hypervisorHook(hv)
+		}
+		return hv, nil
 	}
 	return nil, fmt.Errorf("spec.type %q is not a source type of this controller", ms.Spec.Type)
 }
@@ -284,6 +297,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var next time.Time
 	for id, m := range machines {
 		if listed[id] || purge[id] {
+			continue
+		}
+		// The fence holds the clock: a fenced machine that is not listed stays
+		// stale from now, so lifting the fence never retires or purges it at once.
+		if MigrationFenced(ms.Spec.Type, m.Annotations) {
+			if m.Status.StaleSince != nil {
+				m.Status.StaleSince = &seen
+			}
 			continue
 		}
 		step, due := Age(settings, m.Status, now)
@@ -592,7 +613,7 @@ func newMachine(ms *v1alpha1.MachineSource, sight source.Sighting, seen metav1.T
 func observe(ms *v1alpha1.MachineSource, m *machine, sight source.Sighting, enumeration string, seen metav1.Time) {
 	st := &m.Status
 	Revive(st)
-	st.DisplayName, st.ProviderID, st.PowerState = sight.DisplayName, sight.ProviderID, string(sight.PowerState)
+	st.DisplayName, st.ProviderID, st.PowerState, st.Parent = sight.DisplayName, sight.ProviderID, string(sight.PowerState), sight.Parent
 	st.Addresses, st.PrimaryAddress = nil, source.PrimaryAddress(sight.Addresses)
 	for _, a := range sight.Addresses {
 		st.Addresses = append(st.Addresses, v1alpha1.Address{Type: a.Type, IP: a.IP, MAC: a.MAC, Network: a.Network})

@@ -678,6 +678,34 @@ check_chart() {
       fi
     fi
   fi
+  # The inventory controller of machine-ops (INF-930): out, the migration
+  # controller of catalyst-infra on 8080 alone (a source of type hypervisor);
+  # the other pods of machine-ops have no rule to it.
+  local inventory='        app.kubernetes.io/component: inventory'
+  if [ -e "$chart/templates/allow/machine-ops.yaml" ]; then
+    if ! render "$chart" "$w/mops.yaml" --skip-tests --set 'enforcedNamespaces={machine-ops}'; then
+      echo "R4: the render of machine-ops failed: $(tr '\n' ' ' < "$w/mops.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/mops.yaml" allow-machine-ops "$w/mops-obj.yaml"
+      podspec "$w/mops-obj.yaml" "$inventory" "$w/mops-pod.yaml"
+      sed -n '/^    egress:$/,$p' "$w/mops-pod.yaml" > "$w/mops-out.yaml"
+      if ! grep -q -x -F '        app.kubernetes.io/name: bp-machine-operations' "$w/mops-pod.yaml" \
+        || [ "$(grep -c -x -F '      - toEndpoints:' "$w/mops-out.yaml")" != 1 ] \
+        || ! grep -q -x -F '            io.kubernetes.pod.namespace: catalyst-infra' "$w/mops-out.yaml" \
+        || ! grep -q -x -F '            app.kubernetes.io/name: bp-vm-migration' "$w/mops-out.yaml" \
+        || ! grep -q -x -F '            app.kubernetes.io/component: controller' "$w/mops-out.yaml" \
+        || [ "$(grep -c -F 'port: ' "$w/mops-out.yaml")" != 1 ] \
+        || ! grep -q -x -F '          - port: "8080"' "$w/mops-out.yaml"; then
+        echo "R4: the inventory controller of machine-ops is not let out to the migration controller of catalyst-infra on 8080 alone"
+        bad=1
+      fi
+      if [ "$(grep -c -F 'port: "8080"' "$w/mops-obj.yaml")" != 1 ]; then
+        echo "R4: another pod of machine-ops than the inventory controller is let out on 8080"
+        bad=1
+      fi
+    fi
+  fi
   rm -rf "$w/dummy"
   cp -R "$chart" "$w/dummy"
   mkdir -p "$w/dummy/templates/allow"
