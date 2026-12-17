@@ -160,9 +160,13 @@ func TestSecDifferFailsWithoutMeasurement(t *testing.T) {
 }
 
 // TestSecDifferRealChart renders the realm imports of bp-keycloak with helm,
-// as slot 09 installs it, and gives them to the check: without the salt the
-// check names the derived secrets, with a salt it passes. It proves that the
-// seed forms of the check are those of the chart.
+// as slot 09 installs it, and gives them to the check. Nine client secrets are
+// placeholders of a value the secrets library generates: the seven sign-on
+// clients (SEC-221), catalyst-api-server and the catalyst-pin broker (SEC-224).
+// The check counts them and does not judge them. The broker secret of each
+// Organization is still derived from constants: without the salt the check
+// names it, with a salt it passes. It proves that the seed forms of the check
+// are those of the chart.
 func TestSecDifferRealChart(t *testing.T) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -203,34 +207,45 @@ func TestSecDifferRealChart(t *testing.T) {
 	if err == nil {
 		t.Fatal("the check passes the realm imports of a render without the salt")
 	}
-	for _, want := range []string{"client:catalyst-api-server is the SHA-256 of keycloak|keycloak|catalyst-api-server-sa",
-		"idp:catalyst-pin is the SHA-256 of keycloak|keycloak|catalyst-pin-broker", "is the SHA-256 of keycloak|keycloak|tenant-broker|acme"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("without the salt the check does not say %q: %v", want, err)
+	// The broker of each Organization (configmap-per-org-realms.yaml) is the
+	// secret still derived from constants: the check must name it.
+	const broker = "acme/idp:sovereign-broker is the SHA-256 of keycloak|keycloak|tenant-broker|acme"
+	if !strings.Contains(err.Error(), broker) {
+		t.Errorf("without the salt the check does not say %q: %v", broker, err)
+	}
+	// The secrets the library generates render as placeholders, which the
+	// check counts and does not judge.
+	generated := []string{"client:grafana", "client:gitea", "client:harbor", "client:openbao", "client:guacamole",
+		"client:powerdns-admin", "client:hubble-ui", "client:catalyst-api-server", "idp:catalyst-pin"}
+	if ev["placeholders"] != len(generated) {
+		t.Errorf("without the salt the check counts %v placeholders, want the %d generated secrets %v", ev["placeholders"], len(generated), generated)
+	}
+	judged, _ := ev["secret_sha256_prefix"].(map[string]string)
+	if len(judged) != len(unsalted.secrets)-len(generated) {
+		t.Errorf("the check judges %d of the %d client secrets, want all but the %d placeholders", len(judged), len(unsalted.secrets), len(generated))
+	}
+	for _, g := range generated {
+		if strings.Contains(err.Error(), "/"+g+" ") {
+			t.Errorf("without the salt the check names %s, whose secret is a placeholder: %v", g, err)
+		}
+		for where := range judged {
+			if strings.HasSuffix(where, "/"+g) {
+				t.Errorf("the check judges %s, whose secret is a placeholder", where)
+			}
 		}
 	}
-	// SEC-221: the seven sign-on clients hold the placeholder of a generated
-	// value, which the check counts and does not judge.
-	const signOn = 7
-	if ev["placeholders"] != signOn {
-		t.Errorf("without the salt the check counts %v placeholders, want the %d sign-on clients", ev["placeholders"], signOn)
-	}
-	for _, c := range []string{"grafana", "guacamole"} {
-		if strings.Contains(err.Error(), "client:"+c+" ") {
-			t.Errorf("without the salt the check names sign-on client %s, whose secret is a placeholder: %v", c, err)
-		}
-	}
-	if n := strings.Count(err.Error(), " is the SHA-256 of "); n != len(unsalted.secrets)-signOn {
-		t.Errorf("without the salt %d of the %d secrets that are not placeholders are named derived", n, len(unsalted.secrets)-signOn)
+	if n := strings.Count(err.Error(), " is the SHA-256 of "); n != len(judged) {
+		t.Errorf("without the salt %d of the %d secrets that are not placeholders are named derived", n, len(judged))
 	}
 	salted := collectRealmImports(render(differSalt))
 	sev := Evidence{}
 	if err := judgeRealmSecrets(salted, sev); err != nil {
 		t.Fatalf("the check fails the realm imports of a render with a salt: %v", err)
 	}
-	if len(salted.secrets) < 10 || sev["placeholders"] != signOn {
-		t.Errorf("the render holds %d client secrets (%v placeholders), want the eight clients, the pin broker and one Organization broker, the %d sign-on clients as placeholders",
-			len(salted.secrets), sev["placeholders"], signOn)
+	if len(salted.secrets) < 10 || len(salted.secrets) != len(unsalted.secrets) || sev["placeholders"] != len(generated) {
+		t.Errorf("the render with a salt holds %d client secrets (%v placeholders), want the %d of the render without:"+
+			" the eight clients, the pin broker and one Organization broker, the %d generated ones as placeholders",
+			len(salted.secrets), sev["placeholders"], len(unsalted.secrets), len(generated))
 	}
 }
 
