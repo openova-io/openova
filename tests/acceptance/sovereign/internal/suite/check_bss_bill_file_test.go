@@ -44,8 +44,9 @@ type billWorld struct {
 	admins     string             // OPERATOR_EMAILS of the engine; "": owner@sov.test,other@sov.test
 	kubeErr    bool               // kubectl answers the addresses and an error
 	forwardErr bool               // the port forward fails
-	interrupt  bool               // the run is cancelled when the first import arrives
-	cancel     func()             // cancels the run
+	interrupt  bool               // the run is cancelled once the upload of the first import has begun
+	begun      chan struct{}      // the first import closes it when its upload has begun; the run is cancelled then
+	cancelled  <-chan struct{}    // closed when the run is cancelled
 	customer   string             // the customer created; "" none
 	deleted    int                // DELETE requests
 	imports    int                // import requests
@@ -55,6 +56,22 @@ type billWorld struct {
 	units      map[string]string
 	usageQuery string
 	badUploads []string
+}
+
+// uploadBody is a request body that keeps the error a read of it ended with,
+// other than its end: a body its client cut ends with one, a whole body never,
+// whatever it holds.
+type uploadBody struct {
+	io.ReadCloser
+	err error
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.err = err
+	}
+	return n, err
 }
 
 func (w *billWorld) write() {
@@ -115,18 +132,28 @@ func (w *billWorld) engine(rw http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(rw, `{"id":"s1","customer_id":"c1","kind":%q}`, kind)
 	case "POST /api/v1/sources/s1/usage/import":
 		w.imports++
-		if w.interrupt {
-			w.cancel()
+		if w.interrupt && w.imports == 1 {
+			close(w.begun) // the upload has begun: the run is cancelled now,
+			<-w.cancelled  // and the body is read after that, whole or cut as the cancelled client left it
 		}
 		if w.importCode != 0 {
 			rw.WriteHeader(w.importCode)
 			_, _ = io.WriteString(rw, `{"error":"no such route"}`)
 			return
 		}
+		body := &uploadBody{ReadCloser: r.Body}
+		r.Body = body
 		f, h, err := r.FormFile("file")
 		var got []byte
 		if err == nil {
 			got, err = io.ReadAll(f)
+		}
+		if body.err != nil && w.interrupt {
+			// The client the interruption cancelled cut the upload: that is
+			// what an interruption does, and a cut body is no upload to judge.
+			// A whole body is judged below, in this case too.
+			rw.WriteHeader(http.StatusBadRequest)
+			return
 		}
 		if err != nil || h.Filename != billFileName || !bytes.Equal(got, billFile) {
 			w.badUploads = append(w.badUploads, fmt.Sprintf("%v", err))
@@ -222,9 +249,17 @@ func (w *billWorld) run(t *testing.T) (CheckResult, []*Step) {
 	cc := &CheckContext{Regions: []kube.Region{{ID: "region-a"}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	begun := make(chan struct{})
 	w.mu.Lock()
-	w.cancel = cancel
+	w.begun, w.cancelled = begun, ctx.Done()
 	w.mu.Unlock()
+	go func() {
+		select {
+		case <-begun: // the run is interrupted while the upload is under way
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	r.runChecks(ctx, &Manifest{Checks: []ManifestCheck{entry(billFileID, StateExpectedFail)}}, []Check{c}, cc, true)
 	return r.run.Checks[0], r.run.Steps
 }
@@ -282,7 +317,8 @@ func TestBillFileCheck(t *testing.T) {
 		{"the import answers no JSON", &billWorld{answer: func(int) string { return "imported" }}, "/usage/import answered 200: imported", 1, 1},
 		{"kubectl fails", &billWorld{kubeErr: true}, "names no sovereign-admin (kubectl: forbidden)", 0, 0},
 		{"the port forward fails", &billWorld{forwardErr: true}, "no running pod", 0, 0},
-		// The customer is deleted also when the run is cancelled.
+		// The customer is deleted also when the run is cancelled while the
+		// upload is under way.
 		{"the run is interrupted during the import", &billWorld{interrupt: true}, "context canceled", 1, 1},
 	} {
 		if c.w.scopes == "" {
@@ -297,6 +333,9 @@ func TestBillFileCheck(t *testing.T) {
 		}
 		if len(c.w.badUploads) > 0 {
 			t.Errorf("%s: the uploads were not the bill file as the field file: %v", c.name, c.w.badUploads)
+		}
+		if c.w.interrupt && c.w.customer != "" {
+			t.Errorf("%s: the customer %s is still there after the interrupted run", c.name, c.w.customer)
 		}
 		if c.deletes > 0 && !slices.ContainsFunc(steps, func(s *Step) bool { return s.ID == billFileID+".5" }) {
 			t.Errorf("%s: no step %s.5 records the delete", c.name, billFileID)
