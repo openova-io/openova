@@ -389,12 +389,17 @@ func changedPackages(before, after map[string][]string) []string {
 // the machine and makes the checks again. A patch trusts only the pinned host keys: with
 // none pinned it is refused before any certificate is signed. Nothing is written on the
 // machine but what the package manager writes. A patch that failed after it changed the
-// machine still stores patch.log and its counts.
+// machine still stores patch.log and its counts. A Windows Server machine is patched
+// through Windows Update instead (windows.go); its document also carries the operating
+// system the machine reported, which may differ from the declared version.
 func patchSSH(ctx context.Context, cfg Config, env Env) taskResult {
 	if len(cfg.PinnedHostKeys) == 0 {
 		return refused("no-pinned-host-key: a patch trusts only the pinned host keys of the machine")
 	}
 	manager, _, ok := oscapPackage(cfg.OSFamily, cfg.OSVersion)
+	if cfg.OSFamily == WindowsFamily {
+		manager, ok = WindowsFamily, true
+	}
 	if !ok {
 		return refused(messageNotSupported + "os family " + cfg.OSFamily)
 	}
@@ -405,6 +410,9 @@ func patchSSH(ctx context.Context, cfg Config, env Env) taskResult {
 	}
 	t := r.patch(ctx)
 	r.close()
+	if r.os != nil {
+		t.facts = &runresult.Document{OS: r.os}
+	}
 	switch {
 	case t.outcome == runresult.Succeeded || t.outcome == runresult.NoChange:
 		if err := r.writeLog(); err != nil {
@@ -437,6 +445,8 @@ type patchRun struct {
 	s       *scanSession
 	log     bytes.Buffer
 	result  *runresult.Patch
+	os      *runresult.OS // Windows: the operating system the machine reported
+	winID   *winIdentity  // Windows: the identity read at the last login
 }
 
 // logf appends to patch.log up to maxPatchLog.
@@ -484,7 +494,8 @@ func (r *patchRun) open(ctx context.Context, strict bool) *taskResult {
 	if t != nil {
 		return t
 	}
-	fp, _ := readFacts(ctx, sshCommander{client})
+	r.s = &scanSession{client: client}
+	fp := r.fingerprint(ctx)
 	compared, mismatch := CompareFingerprint(r.cfg.ExpectedFingerprint, fp)
 	unread := r.cfg.ExpectedFingerprint != nil && !compared
 	switch {
@@ -497,11 +508,26 @@ func (r *patchRun) open(ctx context.Context, strict bool) *taskResult {
 		t = &taskResult{outcome: runresult.Unreachable, message: "the identity of the machine at " + r.cfg.Address + " was not read"}
 	}
 	if t != nil {
-		_ = client.Close()
+		r.close()
 		return t
 	}
-	r.s = &scanSession{client: client}
 	return nil
+}
+
+// fingerprint reads the fingerprint of the machine of the open session: on Windows from
+// its identity, which it keeps for the patch, otherwise from the files readFacts reads.
+func (r *patchRun) fingerprint(ctx context.Context) runresult.Fingerprint {
+	if r.manager != WindowsFamily {
+		fp, _ := readFacts(ctx, sshCommander{r.s.client})
+		return fp
+	}
+	id, err := readWinIdentity(ctx, r.clock, r.s)
+	if err != nil {
+		r.winID = nil
+		return runresult.Fingerprint{}
+	}
+	r.winID = &id
+	return id.fingerprint()
 }
 
 // doOpts says how a command of a patch runs: merge sends its error output into its
@@ -521,12 +547,17 @@ func (r *patchRun) do(ctx context.Context, what string, argv []string, o doOpts)
 	if o.merge {
 		command += " 2>&1"
 	}
+	return r.exec(ctx, what, command, command, o)
+}
+
+// exec runs one command line as it is and logs it as shown, under the rules of do.
+func (r *patchRun) exec(ctx context.Context, what, command, shown string, o doOpts) (string, int, *taskResult) {
 	if o.budget == 0 {
 		o.budget = scanBudget
 	}
 	out := &limitBuffer{max: maxPatchOutput}
 	code, stderr, err := r.s.run(ctx, command, nil, out)
-	r.logf("$ %s\n", command)
+	r.logf("$ %s\n", shown)
 	if !o.quiet {
 		r.logf("%s", out.b.String())
 	}
@@ -543,7 +574,7 @@ func (r *patchRun) do(ctx context.Context, what string, argv []string, o doOpts)
 		return "", code, &taskResult{outcome: runresult.Cancelled, message: "cancelled during " + what}
 	case err != nil:
 		return "", code, &taskResult{outcome: runresult.Incomplete, message: what + " did not finish: " + err.Error()}
-	case code == exitTimedOut:
+	case code == exitTimedOut && r.manager != WindowsFamily:
 		return "", code, &taskResult{outcome: runresult.Timeout, message: what + " ran out of its budget of " + o.budget.String()}
 	case out.over:
 		return "", code, &taskResult{outcome: runresult.Failed, message: fmt.Sprintf("the output of %s is larger than %d MiB", what, maxPatchOutput>>20)}
@@ -561,6 +592,9 @@ func (r *patchRun) do(ctx context.Context, what string, argv []string, o doOpts)
 func (r *patchRun) patch(ctx context.Context) taskResult {
 	if t := r.open(ctx, true); t != nil {
 		return *t
+	}
+	if r.manager == WindowsFamily {
+		return r.windows(ctx)
 	}
 	if t := r.audit(ctx); t != nil {
 		return *t
@@ -856,6 +890,9 @@ func (r *patchRun) health(ctx context.Context, p *runresult.Patch, when string) 
 
 // marker reads the boot marker of the machine: its boot id and the start time of process 1.
 func (r *patchRun) marker(ctx context.Context) (string, *taskResult) {
+	if r.manager == WindowsFamily {
+		return r.winMarker(ctx)
+	}
 	id, _, t := r.do(ctx, "the read of the boot id", r.cmd.bootID, doOpts{ok: []int{0}})
 	if t != nil {
 		return "", t
@@ -940,6 +977,9 @@ func (r *patchRun) rebootCommand(ctx context.Context) *taskResult {
 	cctx, cancel := within(ctx, r.clock, rebootCommandWait)
 	defer cancel()
 	command := "sudo -n " + shellLine(r.cmd.reboot)
+	if r.manager == WindowsFamily {
+		command = winReboot
+	}
 	code, stderr, err := r.s.run(cctx, command, nil, io.Discard)
 	r.logf("$ %s\n", command)
 	if stderr != "" {
@@ -952,7 +992,8 @@ func (r *patchRun) rebootCommand(ctx context.Context) *taskResult {
 	switch {
 	case ctx.Err() != nil:
 		return &taskResult{outcome: runresult.Cancelled, message: "cancelled during the reboot"}
-	case err == nil && code == exitTimedOut:
+	case err == nil && code == exitTimedOut && r.manager != WindowsFamily:
+		// Only timeout(1) gives 124; shutdown.exe on Windows runs without it.
 		f := failed("the reboot command ran out of its budget of %s", rebootCommandBudget)
 		return &f
 	case err == nil && code != 0:
