@@ -25,8 +25,8 @@ func TestDispatch(t *testing.T) {
 		code int
 		line string
 	}{
-		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [bundle-load bundle-make closure-copy file-place node-registries ownership-pivot probe release-build release-login release-refs release-sync restore-drill seed-repo sovereign-object upstream-flip]"}`},
-		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [bundle-load bundle-make closure-copy file-place node-registries ownership-pivot probe release-build release-login release-refs release-sync restore-drill seed-repo sovereign-object upstream-flip]"}`},
+		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [bundle-load bundle-make closure-copy file-place node-registries ownership-pivot parent-release probe release-build release-login release-refs release-sync restore-drill seed-repo sovereign-object upstream-flip]"}`},
+		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [bundle-load bundle-make closure-copy file-place node-registries ownership-pivot parent-release probe release-build release-login release-refs release-sync restore-drill seed-repo sovereign-object upstream-flip]"}`},
 		{[]string{"restore-drill", "--bucket", "s"}, 1, `{"command":"restore-drill","result":"failed","evidence":[],"error":"--key-backup is required; usage: restore-drill --key-backup <file> --bucket <name> --endpoint <url> --bucket-credentials <dir> --expect-resources <n> [--region <name>] [--state-key <key>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]"}`},
 		{[]string{"release-sync", "--channel", "stable"}, 1, `{"command":"release-sync","result":"failed","evidence":[],"error":"usage: release-sync"}`},
 		{[]string{"release-login", "x"}, 1, `{"command":"release-login","result":"failed","evidence":[],"error":"usage: release-login"}`},
@@ -39,6 +39,7 @@ func TestDispatch(t *testing.T) {
 		{[]string{"file-place", "--self"}, 1, `{"command":"file-place","result":"failed","evidence":[],"error":"usage: file-place (--from <file> --sha256 <hex> | --self) --to <file> [--every <duration>]"}`},
 		{[]string{"sovereign-object", "x"}, 1, `{"command":"sovereign-object","result":"failed","evidence":[],"error":"usage: sovereign-object"}`},
 		{[]string{"release-build", "--version", "1.0.0"}, 1, `{"command":"release-build","result":"failed","evidence":[],"error":"usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only]"}`},
+		{[]string{"parent-release"}, 1, `{"command":"parent-release","result":"failed","evidence":[],"error":"usage: sovereign-ops parent-release --bootstrap-credentials-secret=<namespace>/<name> [--status-configmap=<name>] [--workdir=<dir>] [--openbao-addr=<url>] [--openbao-role=<role>] [--openbao-jwt=<file>] [--provider-identity=<binary>] [--kubeconfig-dir=<dir>] [--key-id-field=<field>]"}`},
 		{[]string{"probe", "x"}, 0, `{"command":"probe","result":"success","evidence":["ran x"],"error":""}`},
 		{[]string{"probe", "--retry"}, 75, `{"command":"probe","result":"failed","evidence":["tried"],"error":"probe\ntransient: no answer"}`},
 	} {

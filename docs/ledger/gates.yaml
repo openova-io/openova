@@ -2448,22 +2448,24 @@ checks:
 - id: SOV-G05
   title: Parent holds nothing
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Parent holds nothing
+  implementation: tests/acceptance/sovereign/internal/suite/check_parent_holds_nothing.go
   delivered_by: SOV-435
 - id: SOV-G06
   title: Child holds no parent secret
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Child holds no parent secret
+  implementation: tests/acceptance/sovereign/internal/suite/check_child_holds_no_parent_secret.go
   delivered_by: SOV-435
 - id: SOV-G07
   title: Independence proof
@@ -2478,12 +2480,13 @@ checks:
 - id: SOV-G08
   title: Parent silent
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Parent silent
+  implementation: tests/acceptance/sovereign/internal/suite/check_parent_silent.go
   delivered_by: SOV-435
 - id: SOV-G09
   title: Offline restore

@@ -21,6 +21,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/noderegistries"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/release"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaselogin"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasesync"
@@ -40,6 +41,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"file-place":       fileplace.Main,
 	"node-registries":  noderegistries.Main,
 	"ownership-pivot":  pivot.Main,
+	"parent-release":   release.Main,
 	"release-build":    releasebuild.Main,
 	"release-login":    releaselogin.Main,
 	"release-refs":     releasebuild.KitRefs,

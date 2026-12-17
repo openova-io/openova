@@ -2244,6 +2244,9 @@ stepTimeouts:
   # infrastructure (state push and the plan gate) plus the base inputs and one
   # Gitea commit.
   ownershipPivotSeconds: 1800
+  # Step 07 (parent-release): key revocation and probes, the access revocation
+  # in every region, one call to the parent and the custody proof.
+  parentReleaseSeconds: 900
   # 600s deny survival window + up to 300s #3526 bounded pivot-poll
   # (force-reconcile GitRepository + bootstrap-kit Kustomization and wait
   # for Step-06's durable git-push to converge BEFORE the window opens)

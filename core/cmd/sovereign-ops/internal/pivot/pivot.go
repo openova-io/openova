@@ -45,6 +45,7 @@ package pivot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -82,6 +83,52 @@ const (
 	keyPlanRevision   = "pivot.planRevision"
 	keyPlanSerial     = "pivot.planSerial"
 )
+
+// KeyBootstrapSecretKeys is the status key under which a run records, as JSON,
+// the key of the bootstrap Secret that holds each credential field of the
+// pack's profile (packSecretKeys). The release step parent-release reads the
+// bootstrap key through this record (BootstrapSecretKeys): one mapping, never
+// a copy of it.
+const KeyBootstrapSecretKeys = "pivot.bootstrapSecretKeys" // #nosec G101 -- the name of a status key
+
+// BootstrapSecretKeys reads, from the data of the status ConfigMap, the mapping
+// a run recorded under KeyBootstrapSecretKeys: credential field of the pack's
+// profile to key of the bootstrap Secret. An empty mapping is a pack that
+// declares no bootstrap key; no record, or a record that is not such a
+// mapping, is an error.
+func BootstrapSecretKeys(status map[string]string) (map[string]string, error) {
+	raw := status[KeyBootstrapSecretKeys]
+	if raw == "" {
+		return nil, fmt.Errorf("the status holds no %s: the ownership pivot has not recorded the keys of the bootstrap Secret", KeyBootstrapSecretKeys)
+	}
+	var keys map[string]string
+	if err := json.Unmarshal([]byte(raw), &keys); err != nil || keys == nil {
+		return nil, fmt.Errorf("the status's %s is not a mapping of credential field to Secret key: %q", KeyBootstrapSecretKeys, raw)
+	}
+	for field, key := range keys {
+		if field == "" || key == "" {
+			return nil, fmt.Errorf("the status's %s maps an empty credential field or Secret key: %q", KeyBootstrapSecretKeys, raw)
+		}
+	}
+	return keys, nil
+}
+
+// recordBootKeys records keys under KeyBootstrapSecretKeys unless the status
+// holds that record already.
+func recordBootKeys(ctx context.Context, c cluster, cfg config, status, keys map[string]string) error {
+	raw, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	if status[KeyBootstrapSecretKeys] == string(raw) {
+		return nil
+	}
+	if err := c.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, map[string]string{KeyBootstrapSecretKeys: string(raw)}); err != nil {
+		return fmt.Errorf("record the keys of the bootstrap Secret in the status ConfigMap %s/%s: %w", cfg.statusNS, cfg.statusName, err)
+	}
+	status[KeyBootstrapSecretKeys] = string(raw)
+	return nil
+}
 
 // defaultRepoURL is the default of GITOPS_REPO_URL (contract C5).
 const defaultRepoURL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
@@ -378,6 +425,11 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		return nil, fmt.Errorf("read the bootstrap cloud key: %w", err)
 	}
 	red.add(values(p.boot)...)
+	if bootKeys != nil {
+		if err := recordBootKeys(ctx, d.cluster, cfg, status, bootKeys); err != nil {
+			return nil, err
+		}
+	}
 	for _, s := range p.steps() {
 		// A token per sub-step: the role's tokens live 15 minutes, and a plan
 		// may take longer than the sub-steps before it.

@@ -72,6 +72,12 @@ type ParentCustody struct {
 	Holds               struct {
 		StandingLoops *int `json:"standingLoops"`
 	} `json:"holds"`
+	// State and CloudAccount are read by check SOV-G05: after the parent
+	// release the state is released and the cloud account is the Sovereign's.
+	State        string `json:"state"`
+	CloudAccount string `json:"cloudAccount"`
+	// AllHolds is every hold the report lists, as JSON values (SOV-G05).
+	AllHolds map[string]any `json:"-"`
 }
 
 // parseParentCustody reads the file that --parent-custody names. It returns
@@ -88,6 +94,13 @@ func parseParentCustody(path string) (*ParentCustody, error) {
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return nil, fmt.Errorf("--parent-custody: %s is not a custody report: %w", path, err)
 	}
+	var all struct {
+		Holds map[string]any `json:"holds"`
+	}
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return nil, fmt.Errorf("--parent-custody: %s is not a custody report: %w", path, err)
+	}
+	c.AllHolds = all.Holds
 	return &c, nil
 }
 
