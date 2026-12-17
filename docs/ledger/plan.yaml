@@ -20450,7 +20450,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The External Secrets operator runs release 0.16.2, and every ExternalSecret, SecretStore and ClusterSecretStore that the platform writes or reads uses the v1 API.
 - id: SEC-263
