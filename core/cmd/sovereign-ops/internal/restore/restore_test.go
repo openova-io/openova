@@ -65,7 +65,7 @@ func fakeServer(args []string) int {
 // key with the folder's token and prints a state of two resources.
 func fakeTofu(args []string) int {
 	if cli := os.Getenv("TF_CLI_CONFIG_FILE"); cli != "" {
-		if _, err := os.ReadFile(cli); err != nil {
+		if _, err := os.ReadFile(filepath.Clean(cli)); err != nil {
 			fmt.Fprintln(os.Stderr, "the CLI configuration:", err)
 			return 6
 		}
@@ -477,7 +477,7 @@ func TestMainReadsEveryPathAgainstTheCallersFolder(t *testing.T) {
 				t.Fatalf("drill: %v (evidence %q)", err, ev)
 			}
 			want := filepath.Join(caller, "mirror.tfrc")
-			if seen, err := os.ReadFile(want + ".seen"); err != nil || string(seen) != want {
+			if seen, err := os.ReadFile(filepath.Clean(want + ".seen")); err != nil || string(seen) != want {
 				t.Errorf("OpenTofu was given the CLI configuration %q (%v), want %s", seen, err, want)
 			}
 			stopped(t, ev)
