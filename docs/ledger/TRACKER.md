@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-17T22:30:04Z` |
+| Last refreshed | `2026-12-17T22:45:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -312,7 +312,9 @@ flowchart LR
 | 2026-12-17T21:16 | [#10912](https://github.com/openova-io/openova/pull/10912) | fix(api): wait for the policy report before reading the by-n |  |
 | 2026-12-17T20:10 | [#10911](https://github.com/openova-io/openova/pull/10911) | #7087 | docs(ledger): plan update |
 | 2026-12-17T18:41 | [#10910](https://github.com/openova-io/openova/pull/10910) | #7087 | docs(ledger): plan update |
+| 2026-12-17T22:38 | [#10906](https://github.com/openova-io/openova/pull/10906) | #5193 | fix(api): the handler tests answer Gitea and Hetzner inside  |
 | 2026-12-17T18:18 | [#10901](https://github.com/openova-io/openova/pull/10901) | #7087 | docs(ledger): plan update |
+| 2026-12-17T22:35 | [#10899](https://github.com/openova-io/openova/pull/10899) | #10875 | fix(sovereign): nodes get an SSH key no one holds and the ke |
 | 2026-12-17T19:12 | [#10898](https://github.com/openova-io/openova/pull/10898) | #10868 | refactor(sovereign-ops): the pivot moves the bootstrap unit  |
 | 2026-12-17T17:25 | [#10896](https://github.com/openova-io/openova/pull/10896) | #7087 | docs(ledger): plan update |
 | 2026-12-17T17:21 | [#10895](https://github.com/openova-io/openova/pull/10895) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T14:51 | [#10869](https://github.com/openova-io/openova/pull/10869) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:46 | [#10866](https://github.com/openova-io/openova/pull/10866) | #7087 | docs(ledger): plan update |
 | 2026-12-17T14:58 | [#10865](https://github.com/openova-io/openova/pull/10865) | fix(gate): the bill-file test no longer judges an upload its |  |
-| 2026-12-17T14:24 | [#10864](https://github.com/openova-io/openova/pull/10864) | #7087 | docs(ledger): plan update |
-| 2026-12-17T14:15 | [#10863](https://github.com/openova-io/openova/pull/10863) | #7087 | docs(ledger): plan update |
 
 ---
 
