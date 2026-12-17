@@ -85,7 +85,9 @@ func (b *fakeBrowser) opened() []*fakePlayer {
 // fakePlayer keeps, as the real one does, the drawing streams it was told
 // about: an img or a video opens one, and a blob or an end of a stream it
 // was not told about is dropped. A state does not carry them, so a state cut
-// while an image is open draws its rest differently from a full replay.
+// while an image is open draws its rest differently from a full replay. And
+// as the real one's display waits for an image's stream to end before it
+// draws, it gives no PNG and no state while a stream is open.
 type fakePlayer struct {
 	mu       sync.Mutex
 	block    bool
@@ -207,19 +209,30 @@ func parseWhole(text []byte) ([]instr, error) {
 	return all, nil
 }
 
-func (p *fakePlayer) Export(context.Context) ([]byte, error) {
+// drawn is the display once every frame is drawn; with a stream open the
+// real one's flush never ends.
+func (p *fakePlayer) drawn() ([]byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if len(p.open) > 0 {
+		return nil, errors.New("the display waits for an image stream to end")
+	}
 	return bytes.Clone(p.content), nil
+}
+
+func (p *fakePlayer) Export(context.Context) ([]byte, error) {
+	return p.drawn()
 }
 
 func (p *fakePlayer) PNG(ctx context.Context) ([]byte, error) {
 	if p.block {
 		return nil, p.wait(ctx)
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return bytes.Clone(p.content), nil
+	b, err := p.drawn()
+	if err == nil && len(b) == 0 {
+		return nil, errors.New("the page gave no PNG")
+	}
+	return b, err
 }
 
 func (p *fakePlayer) Close() {
@@ -241,20 +254,37 @@ func ins(op string, args ...string) string {
 	return b.String()
 }
 
-// synth is a synthetic screen stream: its bytes, the offset after each sync
-// and the recording's clock there, from the first sync and never going back.
+// synth is a synthetic screen stream: its bytes, the offset after each sync,
+// the recording's clock there, from the first sync and never going back, and
+// whether every image and video stream is closed there.
 type synth struct {
-	text []byte
-	ends []int64
-	ms   []int64
+	text  []byte
+	ends  []int64
+	ms    []int64
+	clean []bool
 }
 
 func synthesize(frames int, draw func(i int) string) synth {
 	var s synth
 	var b strings.Builder
 	var first, top int64
+	open := map[string]bool{}
 	for i := range frames {
-		b.WriteString(draw(i))
+		d := draw(i)
+		all, err := parseWhole([]byte(d))
+		if err != nil {
+			panic(err)
+		}
+		for _, in := range all {
+			switch in.el[0] {
+			case "img", "video":
+				open[in.el[1]] = true
+			case "end":
+				delete(open, in.el[1])
+			}
+		}
+		s.clean = append(s.clean, len(open) == 0)
+		b.WriteString(d)
 		ts := int64(1700000000000 + 40*i)
 		if i == 7 { // a clock that goes back does not take the replay's back
 			ts -= 500
@@ -287,13 +317,18 @@ func fakeDraw(i int) string {
 	return d + ins("x-note", "żółć ☃ 𝄞") + ins("x-args", "a;b,c.1;") + ins("name", "sync")
 }
 
-// expect is the full replay to t: every frame whose sync is at or before t.
+// expect is what the console shows at t: the full replay to the last sync at
+// or before t with every image and video stream closed, or nil when there is
+// none.
 func (s synth) expect(t int64) []byte {
 	var end int64
 	for i, ms := range s.ms {
-		if ms <= t {
+		if ms <= t && s.clean[i] {
 			end = s.ends[i]
 		}
+	}
+	if end == 0 {
+		return nil
 	}
 	return s.text[:end]
 }
@@ -403,14 +438,18 @@ func wantCode(t *testing.T, err error, code string, status int) {
 }
 
 // TestFrame_KeyframeEqualsFullReplay: a frame drawn from the nearest state is
-// the full replay to its offset, at every offset, on a player that drops the
-// rest of an image it was not told about. A state is cut at the first sync at
-// least Every bytes after the last where no image is open, never inside the
-// image that spans a sync, and a frame replays exactly the bytes from its
-// state to its offset.
+// the full replay to the last sync at or before its offset where no image is
+// open, at every offset, on a player that drops the rest of an image it was
+// not told about and draws nothing while one is open. A state is cut at the
+// first sync at least Every bytes after the last where no image is open,
+// never inside the image that spans a sync, and a frame replays exactly the
+// bytes from its state to that sync; before the first such sync nothing is
+// drawn. Every spans several frames, so a frame replays clean and unclean
+// syncs after its state.
 func TestFrame_KeyframeEqualsFullReplay(t *testing.T) {
+	const every = 8 * tEvery
 	g := newRig(t, 120)
-	g.index(t, tEvery)
+	g.index(t, every)
 	idx := g.readIndex(t)
 	if len(idx.Streams) != 1 || idx.Streams[0].Name != "screen-1" {
 		t.Fatalf("the index holds %+v, want the screen stream alone", idx.Streams)
@@ -421,7 +460,7 @@ func TestFrame_KeyframeEqualsFullReplay(t *testing.T) {
 	}
 	var cuts []int64
 	for i, last := 0, int64(0); i < len(g.s.ends); i++ {
-		if i%5 != 0 && g.s.ends[i]-last >= tEvery { // after a fifth frame the image is open
+		if i%5 != 0 && g.s.ends[i]-last >= every { // after a fifth frame the image is open
 			cuts, last = append(cuts, g.s.ends[i]), g.s.ends[i]
 		}
 	}
@@ -442,11 +481,13 @@ func TestFrame_KeyframeEqualsFullReplay(t *testing.T) {
 	}
 	for ms := int64(0); ms <= is.DurationMs; ms += 10 {
 		got, err := g.frame("screen-1", ms)
-		if err != nil {
-			t.Fatalf("%d ms: %v", ms, err)
-		}
 		want := g.s.expect(ms)
-		if !bytes.Equal(got, want) {
+		switch {
+		case want == nil: // the first sync has an image open: nothing is drawn yet
+			wantCode(t, err, CodeOutOfRange, http.StatusRequestedRangeNotSatisfiable)
+		case err != nil:
+			t.Fatalf("%d ms: %v", ms, err)
+		case !bytes.Equal(got, want):
 			t.Fatalf("%d ms: the frame is %d bytes of the stream, the full replay %d", ms, len(got), len(want))
 		}
 		ps := g.b.opened()
@@ -474,16 +515,21 @@ func TestFrame_KeyframeEqualsFullReplay(t *testing.T) {
 }
 
 // TestFrame_WithoutStates: a recording shorter than Every has no state and
-// its frames are replayed from the start.
+// its frames are replayed from the start; before its first sync with no image
+// open nothing is drawn.
 func TestFrame_WithoutStates(t *testing.T) {
 	g := newRig(t, 30)
 	g.index(t, 1<<30)
 	if n := len(g.readIndex(t).Streams[0].States); n != 0 {
 		t.Fatalf("%d states", n)
 	}
-	for _, ms := range []int64{0, 39, 40, 300, g.s.ms[len(g.s.ms)-1]} {
+	for _, ms := range []int64{0, 39} {
+		_, err := g.frame("screen-1", ms)
+		wantCode(t, err, CodeOutOfRange, http.StatusRequestedRangeNotSatisfiable)
+	}
+	for _, ms := range []int64{40, 200, 210, 300, g.s.ms[len(g.s.ms)-1]} {
 		got, err := g.frame("screen-1", ms)
-		if err != nil || !bytes.Equal(got, g.s.expect(ms)) {
+		if want := g.s.expect(ms); err != nil || want == nil || !bytes.Equal(got, want) {
 			t.Fatalf("%d ms: %v", ms, err)
 		}
 	}
@@ -601,6 +647,7 @@ func TestFrame_Refusals(t *testing.T) {
 		{"not sealed", "org/acme/2026/11/20/6c1f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a12/", g.digest, "screen-1", 0, CodeIntegrity, 422},
 		{"no stream", tPrefix, g.digest, "screen-2", 0, CodeNoStream, 404},
 		{"after the end", tPrefix, g.digest, "screen-1", dur + 1, CodeOutOfRange, 416},
+		{"before the first whole picture", tPrefix, g.digest, "screen-1", 39, CodeOutOfRange, 416},
 	} {
 		_, err := Frame(ctx, g.st, g.b, c.prefix, c.digest, c.stream, c.ms, tNow)
 		t.Run(c.name, func(t *testing.T) { wantCode(t, err, c.code, c.status) })

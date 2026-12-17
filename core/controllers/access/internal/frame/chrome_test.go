@@ -21,7 +21,7 @@ import (
 // of real drawing instructions in headless Chromium, from the nearest state
 // of its index, each within the 5 s a frame has, and compares each PNG byte
 // for byte with the PNG of a fresh player fed the whole recording to the
-// same offset.
+// last sync at or before the same offset with every image ended.
 //
 // It runs where the renderer's image is built: ACCESS_FRAME_CHROME names the
 // browser, ACCESS_FRAME_CHROME_MB the recording's size (32 by default, with
@@ -75,15 +75,32 @@ func TestChrome_KeyframeEqualsFullReplay(t *testing.T) {
 		t.Fatalf("%d states", len(is.States))
 	}
 
-	offsets := []int64{0, is.States[0].Ms - 1, is.States[0].Ms, is.States[len(is.States)/2].Ms + 333, is.DurationMs}
-	var first []byte
 	limit := (&Server{}).frameTimeout() // the 5 s a frame has
-	for _, ms := range offsets {
+	draw := func(ms int64) ([]byte, time.Duration, error) {
 		fctx, fcancel := context.WithTimeout(ctx, limit)
+		defer fcancel()
 		began := time.Now()
 		got, err := Frame(fctx, st, c, tPrefix, g.digest, "screen-1", ms, tNow)
-		took := time.Since(began)
-		fcancel()
+		return got, time.Since(began), err
+	}
+	// At 0 ms an image is open: nothing is drawn yet, and that is answered
+	// at once, not when the display has waited out the frame's limit.
+	if _, took, err := draw(0); took > limit || errorOf(err).Code != CodeOutOfRange {
+		t.Fatalf("0 ms: answered in %s: %v", took, err)
+	}
+	// 40 ms is the first sync with every image ended; held is the first sync
+	// after the first state with an image open, drawn as the sync before it.
+	held := is.States[0].Ms
+	for i := range s.ms {
+		if s.ms[i] > held && !s.clean[i] {
+			held = s.ms[i]
+			break
+		}
+	}
+	offsets := []int64{40, is.States[0].Ms - 1, is.States[0].Ms, held, is.States[len(is.States)/2].Ms + 333, is.DurationMs}
+	var first []byte
+	for _, ms := range offsets {
+		got, took, err := draw(ms)
 		if err != nil || took > limit {
 			t.Fatalf("%d ms: drawn in %s, over the %s a frame has: %v", ms, took, limit, err)
 		}
@@ -127,7 +144,8 @@ func replayFull(ctx context.Context, t *testing.T, b Browser, text []byte) []byt
 // desktop: rectangles filled with opaque colours and 128x128 images of
 // noise, in blobs, one sync every 40 ms. Each image spans a sync, as guacd's
 // large images do: its first blob comes before the sync, its other blobs and
-// its end after it, so a state cut at that sync would lose the image.
+// its end after it, so a state cut at that sync would lose the image, and the
+// player's display draws nothing at that sync until the image ends.
 func screen(n int64) synth {
 	r := &seq{s: 205}
 	var s synth
@@ -160,7 +178,7 @@ func screen(n int64) synth {
 			rest = after.String()
 		}
 		b.WriteString(ins("sync", strconv.FormatInt(1700000000000+40*int64(i), 10), "1"))
-		s.ends, s.ms = append(s.ends, int64(b.Len())), append(s.ms, 40*int64(i))
+		s.ends, s.ms, s.clean = append(s.ends, int64(b.Len())), append(s.ms, 40*int64(i)), append(s.clean, rest == "")
 	}
 	s.text = []byte(b.String())
 	return s

@@ -39,25 +39,40 @@ func (f *feeder) flush(ctx context.Context) error {
 	return err
 }
 
-// replayTo feeds every frame whose sync is at or before t of the
-// recording's clock; the bytes after the last sync are not a frame.
-func replayTo(ctx context.Context, r *replayer, f *feeder, t int64) error {
+// replayTo feeds the frames up to the last clean sync at or before t of the
+// recording's clock, and says whether it fed one. A frame ending at a sync
+// that is not clean (scanner.clean) is not fed on its own: the vendored
+// player draws an image only once its stream ends (Display.drawStream,
+// all.min.js line 51, blocks its frame until the image is decoded) and
+// display.flush (line 48) waits for every frame, so the screen at a sync with
+// an image open is never drawn, and the console shows the picture of the last
+// clean sync until the image ends. A video stream, and a stream that cannot
+// be told, are held back the same way. The bytes after the last sync are not
+// a frame. What is held stays under maxStep: every sync of an indexed stream
+// is within maxStep bytes of the state the replay starts from.
+func replayTo(ctx context.Context, r *replayer, f *feeder, t int64) (bool, error) {
+	var held []byte
+	fed := false
 	for {
 		e, err := r.next(ctx)
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		if e.Ms > t {
 			break
 		}
-		if err := f.add(ctx, r.take()); err != nil {
-			return err
+		held = append(held, r.take()...)
+		if e.Clean {
+			if err := f.add(ctx, held); err != nil {
+				return false, err
+			}
+			held, fed = nil, true
 		}
 	}
-	return f.flush(ctx)
+	return fed, f.flush(ctx)
 }
 
 // Frame draws the screen stream of the recording under prefix, whose
@@ -134,8 +149,12 @@ func Frame(ctx context.Context, st recording.Store, b Browser, prefix, digest, s
 		r = newReplayer(st, objs, cur)
 		r.resume(is.FirstSync, from.Ms)
 	}
-	if err := replayTo(ctx, r, &feeder{p: p}, offsetMs); err != nil {
+	fed, err := replayTo(ctx, r, &feeder{p: p}, offsetMs)
+	if err != nil {
 		return nil, err
+	}
+	if from == nil && !fed {
+		return nil, named(CodeOutOfRange, http.StatusRequestedRangeNotSatisfiable, "nothing of the stream %s is drawn at %d ms: no sync at or before it has every image and video stream closed", stream, offsetMs)
 	}
 	return p.PNG(ctx)
 }

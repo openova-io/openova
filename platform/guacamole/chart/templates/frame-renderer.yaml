@@ -90,7 +90,8 @@ metadata:
 spec:
   replicas: 1
   # One browser at a time: the old copy stops before the new one starts.
-  strategy: {type: Recreate}
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "bp-guacamole.frameRendererSelectorLabels" . | nindent 6 }}
