@@ -23864,7 +23864,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [NET-165]
-  after: [NET-055, FND-011, FND-152, FND-203, FND-204, CLD-143, CLD-144, CLD-151, CLD-171, SOV-151, SOV-175, SOV-240, SOV-260, SOV-310, SOV-322, SOV-450, SOV-520, SOV-720, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-224, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-259, SEC-262, SEC-274, SEC-292, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-096, NET-135, NET-171, NET-227, NET-228, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-205, CTL-346, CTL-710, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-183, AIP-184, AIP-185, AIP-202, AIP-204, AIP-226, AIP-321, INF-050, INF-160, ACC-104, ACC-107, ACC-108, ACC-111, ACC-131, ACC-204, PRD-208, PRD-212, PRD-303, PRD-306]
+  after: [NET-055, FND-011, FND-152, FND-203, FND-204, CLD-143, CLD-144, CLD-151, CLD-171, SOV-151, SOV-175, SOV-240, SOV-260, SOV-310, SOV-322, SOV-450, SOV-520, SOV-720, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-224, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-259, SEC-262, SEC-274, SEC-292, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-096, NET-135, NET-171, NET-227, NET-228, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-205, CTL-346, CTL-710, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-183, AIP-184, AIP-185, AIP-202, AIP-204, AIP-226, AIP-321, INF-050, INF-160, INF-460, ACC-104, ACC-107, ACC-108, ACC-111, ACC-131, ACC-204, PRD-208, PRD-212, PRD-303, PRD-306]
   touches:
   - platform/plane-isolation/**
   - clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml
@@ -45623,9 +45623,12 @@ packages:
   - platform/machine-operations/chart/templates/deployment-operations.yaml
   - platform/machine-operations/chart/tests/render.sh
   - platform/network-policies/chart/templates/allow/machine-ops.yaml
+  - platform/network-policies/chart/templates/allow/openbao.yaml
   - platform/network-policies/chart/tests/render.sh
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/config-desired-render.sh
+  - platform/plane-isolation/chart/tests/**
+  - platform/plane-isolation/chart/values.yaml
   - products/catalyst/bootstrap/api/cmd/api/routes_sovereign.go
   - products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden
   - products/catalyst/bootstrap/api/cmd/machine-controller/main.go
@@ -45683,7 +45686,7 @@ packages:
     files: 50
     lines: 4300
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'A sovereign-admin enrols a machine the inventory discovered: the route stores the account and password once in OpenBao, a MachineRun of kind enrol logs in with them, gives the machine the account catalyst-ops that trusts the SSH user CA, reads its facts with a certificate and pins its host keys, and the controller erases the credential when the run ends.'
 - id: INF-465
