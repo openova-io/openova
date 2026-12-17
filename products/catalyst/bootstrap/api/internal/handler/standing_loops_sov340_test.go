@@ -176,8 +176,6 @@ func sov340Handler(t *testing.T, dir string) (*Handler, *sov340Log) {
 	h.clusterMeshRetryBudget = 2 * time.Hour
 	h.clusterMeshAttemptTimeout = 5 * time.Second
 	h.clusterMeshSteadyStateInterval = time.Hour
-	h.consumerHubSyncVerifyBackoff = 20 * time.Millisecond
-	h.consumerHubSyncVerifyAttempts = 3
 	return h, logs
 }
 

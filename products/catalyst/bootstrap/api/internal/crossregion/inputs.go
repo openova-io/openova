@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
@@ -31,7 +32,11 @@ import (
 // or are suspended in a follower. The parent's ClusterMesh orchestrator is
 // the one actor that reaches every region, so it copies them, primary to
 // every follower, at the START of each pass: before the mesh is wired and
-// before the database-pair switch, beside the database Secrets.
+// before the database-pair switch. The orchestrator copies no database
+// Secret of a consumer: each region's External Secrets operator writes
+// those from the region's own secret store, which the primary's store
+// pushes to (bp-postgres generatedSecrets, pushToPeers). It copies only the
+// database pairs' replication Secrets, at that switch.
 //
 // Why at the start. The Keycloak admin copy used to sit in the last stage
 // of the database-pair switch, behind two waits (the pair's and the shared
@@ -150,8 +155,9 @@ func deliveryKey(deploymentID, region, secret string) string {
 }
 
 // Note records a change of the region's inputs by a pass that started at
-// `at`. secret is "<namespace>/<name>", or "" for inputs this package does
-// not copy itself (the database Secrets). Only ever moves forward.
+// `at`. secret is "<namespace>/<name>": of a Secret this package copies, or
+// of a replication Secret the handler copies at the database-pair switch.
+// Only ever moves forward.
 func (d *Deliveries) Note(deploymentID, region, secret string, at time.Time) {
 	if d == nil || at.IsZero() {
 		return
@@ -423,13 +429,39 @@ func jobReadsSecret(job *batchv1.Job, name string) bool {
 //     and a release whose attempt began before a delivery and failed after
 //     it (a hook pod that still held the old value).
 //
-//  2. A release whose restart request helm-controller received while a
+//  2. A release that is stalled on an attempt that began before a Secret of
+//     its target namespace arrived from the region's External Secrets
+//     operator. The consumers' database Secrets reach a follower that way
+//     (bp-postgres generatedSecrets, pushToPeers), without this process, so
+//     no delivery of rule 1 records them: a follower's bp-harbor (5
+//     retries) that used them up before its database Secret existed was
+//     never restarted.
+//
+//     The arrival is the lastTransitionTime of the ExternalSecret's
+//     Ready=True condition. The operator keeps that time while the
+//     condition holds, so it moves on the first sync and on a recovery
+//     after a failure, not on each refresh; and it is stored in the
+//     follower's API server, so it survives a restart of this process. Its
+//     status.refreshTime moves on every refresh (hourly) and would restart
+//     a stalled release every hour; the Secret's managedFields would need
+//     the Secret, bytes included, read into this process. Only an
+//     ExternalSecret that owns its Secret (creationPolicy Owner, the
+//     default) counts, and its Secret arrives in its own namespace and in
+//     each namespace its template mirrors it into by name
+//     (reflection-auto-enabled, reflection-auto-namespaces): bp-postgres
+//     writes harbor-database-secret in the database's namespace and the
+//     reflector mirrors it into harbor. Once per arrival, by the guard of
+//     rule 1.
+//
+//  3. A release whose restart request helm-controller received while a
 //     dependency was not ready. helm-controller consumes such a request
 //     without acting (helmwatch.RetryRequestDropped). It is sent again as
 //     soon as the dependency is ready.
 //
-// Best-effort and read-mostly: one List per follower per pass, a write only
-// for a release in one of the two states.
+// Best-effort and read-mostly: one List of HelmReleases per follower per
+// pass, plus one List of ExternalSecrets when a release is stalled and rule
+// 1 does not restart it; a write only for a release in one of the three
+// states.
 func (s InputSync) HealReleases(ctx context.Context, region string, dyn dynamic.Interface) {
 	listCtx, cancelList := context.WithTimeout(ctx, s.CallTimeout)
 	list, err := dyn.Resource(helmwatch.HelmReleaseGVR).Namespace(helmwatch.FluxNamespace).List(listCtx, metav1.ListOptions{})
@@ -440,6 +472,15 @@ func (s InputSync) HealReleases(ctx context.Context, region string, dyn dynamic.
 		return
 	}
 	deliveredAt := s.Deliveries.At(s.DeploymentID, region, "")
+	var arrivals map[string]time.Time
+	listedArrivals := false
+	arrivalIn := func(namespace string) time.Time {
+		if !listedArrivals {
+			listedArrivals = true
+			arrivals = s.secretArrivals(ctx, region, dyn)
+		}
+		return arrivals[namespace]
+	}
 
 	restarted := make([]string, 0, 2)
 	for i := range list.Items {
@@ -451,6 +492,8 @@ func (s InputSync) HealReleases(ctx context.Context, region string, dyn dynamic.
 		switch {
 		case !deliveredAt.IsZero() && helmwatch.IsStalledHelmRelease(hr) && attemptPredates(hr, deliveredAt) && !restartedSince(hr, deliveredAt):
 			why = "its attempt began before the region's inputs were delivered"
+		case helmwatch.IsStalledHelmRelease(hr) && arrivedAfterAttempt(hr, arrivalIn(targetNamespace(hr))):
+			why = "its attempt began before a Secret of its namespace arrived from the External Secrets operator"
 		case helmwatch.RetryRequestDropped(hr) && !helmwatch.WaitingOnDependency(hr) && !helmwatch.AttemptInProgress(hr):
 			why = "the earlier restart request arrived while a dependency was not ready and was dropped"
 		default:
@@ -527,4 +570,90 @@ func restartedSince(hr *unstructured.Unstructured, at time.Time) bool {
 		return false
 	}
 	return !ts.Before(at)
+}
+
+// The reflector's annotations on a Secret it mirrors into other namespaces
+// (bp-postgres templates/role-secrets.yaml writes both).
+const (
+	reflectionAutoEnabled    = "reflector.v1.k8s.emberstack.com/reflection-auto-enabled"
+	reflectionAutoNamespaces = "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"
+)
+
+// secretArrivals maps each namespace of the region to the latest arrival of
+// a Secret an ExternalSecret owns there (rule 2 of HealReleases). v1 is
+// listed first and v1beta1 on its failure, as helmwatch's declarative
+// reconcilers do. When neither can be listed the result is nil: on unknown
+// no release is restarted for an arrival.
+func (s InputSync) secretArrivals(ctx context.Context, region string, dyn dynamic.Interface) map[string]time.Time {
+	var list *unstructured.UnstructuredList
+	var err error
+	for _, gvr := range []schema.GroupVersionResource{helmwatch.ExternalSecretGVR, helmwatch.ExternalSecretGVRBeta} {
+		listCtx, cancel := context.WithTimeout(ctx, s.CallTimeout)
+		list, err = dyn.Resource(gvr).Namespace(metav1.NamespaceAll).List(listCtx, metav1.ListOptions{})
+		cancel()
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		s.Log.Warn("crossregion: follower release heal: list ExternalSecrets failed — no release is restarted for a Secret arrival this pass (best-effort)",
+			"id", s.DeploymentID, "region", region, "err", err)
+		return nil
+	}
+	arrivals := map[string]time.Time{}
+	for i := range list.Items {
+		es := &list.Items[i]
+		if policy, _, _ := unstructured.NestedString(es.Object, "spec", "target", "creationPolicy"); policy != "" && policy != "Owner" {
+			continue
+		}
+		at := readySince(es) // zero when not Ready: never after an entry
+		namespaces := []string{es.GetNamespace()}
+		annotations, _, _ := unstructured.NestedStringMap(es.Object, "spec", "target", "template", "metadata", "annotations")
+		if annotations[reflectionAutoEnabled] == "true" {
+			for _, ns := range strings.Split(annotations[reflectionAutoNamespaces], ",") {
+				namespaces = append(namespaces, strings.TrimSpace(ns))
+			}
+		}
+		for _, ns := range namespaces {
+			if at.After(arrivals[ns]) {
+				arrivals[ns] = at
+			}
+		}
+	}
+	return arrivals
+}
+
+// readySince is the time the ExternalSecret's Ready condition last became
+// True, or the zero time when it is not Ready or the time is unreadable.
+func readySince(es *unstructured.Unstructured) time.Time {
+	conds, _, _ := unstructured.NestedSlice(es.Object, "status", "conditions")
+	for _, raw := range conds {
+		c, _ := raw.(map[string]any)
+		if typ, _ := c["type"].(string); typ != "Ready" {
+			continue
+		}
+		if status, _ := c["status"].(string); status != "True" {
+			return time.Time{}
+		}
+		lt, _ := c["lastTransitionTime"].(string)
+		ts, _ := time.Parse(time.RFC3339, lt) // the zero time when unreadable
+		return ts
+	}
+	return time.Time{}
+}
+
+// targetNamespace is the namespace a release installs into: its
+// spec.targetNamespace, else its own.
+func targetNamespace(hr *unstructured.Unstructured) string {
+	if ns, _, _ := unstructured.NestedString(hr.Object, "spec", "targetNamespace"); ns != "" {
+		return ns
+	}
+	return hr.GetNamespace()
+}
+
+// arrivedAfterAttempt reports whether the stalled attempt began before the
+// arrival `at` and no restart was requested since it (once per arrival).
+// No attempt began before a zero `at` (nothing arrived).
+func arrivedAfterAttempt(hr *unstructured.Unstructured, at time.Time) bool {
+	return attemptPredates(hr, at) && !restartedSince(hr, at)
 }

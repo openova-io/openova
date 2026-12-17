@@ -24,13 +24,17 @@ const testTimeout = 5 * time.Second
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// fakeRegion is a fake cluster that knows HelmReleases and Kustomizations.
-func fakeRegion(t *testing.T, objs ...*unstructured.Unstructured) dynamic.Interface {
+// fakeRegion is a fake cluster that knows HelmReleases, Kustomizations and
+// ExternalSecrets (v1 and v1beta1). An ExternalSecret is seeded into its own
+// namespace, every other object into the Flux namespace.
+func fakeRegion(t *testing.T, objs ...*unstructured.Unstructured) *dynamicfake.FakeDynamicClient {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, gvk := range []schema.GroupVersionKind{
 		{Group: kustomizationGVR.Group, Version: kustomizationGVR.Version, Kind: "Kustomization"},
 		{Group: helmwatch.HelmReleaseGVR.Group, Version: helmwatch.HelmReleaseGVR.Version, Kind: "HelmRelease"},
+		{Group: helmwatch.ExternalSecretGVR.Group, Version: helmwatch.ExternalSecretGVR.Version, Kind: "ExternalSecret"},
+		{Group: helmwatch.ExternalSecretGVRBeta.Group, Version: helmwatch.ExternalSecretGVRBeta.Version, Kind: "ExternalSecret"},
 	} {
 		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
 		list := gvk
@@ -38,15 +42,22 @@ func fakeRegion(t *testing.T, objs ...*unstructured.Unstructured) dynamic.Interf
 		scheme.AddKnownTypeWithName(list, &unstructured.UnstructuredList{})
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
-		kustomizationGVR:         "KustomizationList",
-		helmwatch.HelmReleaseGVR: "HelmReleaseList",
+		kustomizationGVR:                "KustomizationList",
+		helmwatch.HelmReleaseGVR:        "HelmReleaseList",
+		helmwatch.ExternalSecretGVR:     "ExternalSecretList",
+		helmwatch.ExternalSecretGVRBeta: "ExternalSecretList",
 	})
 	for _, o := range objs {
-		res := helmwatch.HelmReleaseGVR
-		if o.GetKind() == "Kustomization" {
+		res, ns := helmwatch.HelmReleaseGVR, helmwatch.FluxNamespace
+		switch {
+		case o.GetKind() == "Kustomization":
 			res = kustomizationGVR
+		case o.GetKind() == "ExternalSecret" && o.GetAPIVersion() == helmwatch.ExternalSecretGVRBeta.GroupVersion().String():
+			res, ns = helmwatch.ExternalSecretGVRBeta, o.GetNamespace()
+		case o.GetKind() == "ExternalSecret":
+			res, ns = helmwatch.ExternalSecretGVR, o.GetNamespace()
 		}
-		if _, err := dyn.Resource(res).Namespace(helmwatch.FluxNamespace).Create(context.Background(), o, metav1.CreateOptions{}); err != nil {
+		if _, err := dyn.Resource(res).Namespace(ns).Create(context.Background(), o, metav1.CreateOptions{}); err != nil {
 			t.Fatalf("seed %s %s: %v", o.GetKind(), o.GetName(), err)
 		}
 	}
@@ -157,4 +168,34 @@ func plainCopy(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface
 	have.Data = src.Data
 	_, err = dst.CoreV1().Secrets(namespace).Update(ctx, have, metav1.UpdateOptions{})
 	return err == nil, err
+}
+
+// externalSecret is an ExternalSecret of the v1 API (a real API server
+// serves every stored version under it; the fake keeps the versions apart)
+// in namespace, whose Ready condition has status ready since
+// readyAt. A condition of another type comes first, True and an hour after
+// readyAt: only the Ready condition may count. policy is the target's
+// creationPolicy ("" leaves it unset). mirrors, when set, is the template's
+// reflection-auto-namespaces, enabled by autoEnabled.
+func externalSecret(namespace, name, policy, ready string, readyAt time.Time, mirrors string, autoEnabled bool) *unstructured.Unstructured {
+	target := map[string]any{"name": name}
+	if policy != "" {
+		target["creationPolicy"] = policy
+	}
+	if mirrors != "" {
+		target["template"] = map[string]any{"metadata": map[string]any{"annotations": map[string]any{
+			reflectionAutoEnabled:    map[bool]string{true: "true", false: "false"}[autoEnabled],
+			reflectionAutoNamespaces: mirrors,
+		}}}
+	}
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": helmwatch.ExternalSecretGVR.GroupVersion().String(),
+		"kind":       "ExternalSecret",
+		"metadata":   map[string]any{"name": name, "namespace": namespace},
+		"spec":       map[string]any{"target": target},
+		"status": map[string]any{"conditions": []any{
+			cond("Deleted", "True", "Other", readyAt.Add(time.Hour)),
+			cond("Ready", ready, "SecretSynced", readyAt),
+		}},
+	}}
 }
