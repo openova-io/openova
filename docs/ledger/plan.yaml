@@ -15273,7 +15273,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [FND-032, FND-035, FND-141, SOV-270, SOV-340, SOV-435, SOV-440, SOV-510]
-  after: []
+  after: [FND-011]
   touches:
   - tests/acceptance/sovereign/internal/suite/check_zero_touch_handover.go
   - tests/acceptance/sovereign/internal/suite/check_zero_touch_handover_test.go
@@ -15295,7 +15295,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 20
+    lines: 1700
   repeatable: false
   ticket_rev: 1
   dropped: false
