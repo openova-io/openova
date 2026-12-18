@@ -7,7 +7,8 @@
 #
 #   1  the template renders exactly one document: apiVersion
 #      compliance.openova.io/v1alpha1, kind ComplianceModel, name default;
-#   2  spec.checks holds 39 checks, the list of model/checks.yaml verbatim and
+#   2  spec.checks holds the checks named in WANT_CHECKS (one id per line,
+#      sorted), the list of model/checks.yaml verbatim and
 #      in its order; every other field of spec but exemptions and frameworks is
 #      model/model.yaml verbatim;
 #   3  spec.exemptions names the 20 exempt namespaces of values.yaml, each with
@@ -34,7 +35,7 @@
 #      forbid-local-path-storage in the model), for the values of the local
 #      provider pack's kit (clusters/_template/providers/local/kit/
 #      policy-values.yaml, which turns forbidLocalPath off: the check is not in
-#      the model, the other 38 are those of model/checks.yaml verbatim and in
+#      the model, the others are those of model/checks.yaml verbatim and in
 #      order), and with each check's values block turned off alone (--set
 #      compliancePolicies.<valuesKey>.enabled=false: the check leaves both, and
 #      every framework);
@@ -78,6 +79,52 @@ trap 'rm -rf "$WORK"' EXIT
 WANT_NAMESPACES="catalyst,cert-manager,cilium,cilium-gateway,cnpg,crossplane-system,dragonfly,falco,flux-system,ingress,kube-system,kyverno,monitoring,openova-system,org-services,powerdns,powerdns-admin,shared-data,sso-bridge,trivy-system"
 # The 17 checks whose values block carries the shared list complianceDefaultExcludes.
 WANT_SHARED="multi-replica-drainability,pdb-permits-eviction,topology-spread,probes-present,resource-requests,resource-limits,pvc-volume-expansion,hpa-effective,flux-managed,harbor-proxy-pull,image-tag-pinned,prometheus-scrape,otel-injected,runasnonroot-readonlyrootfs,cilium-l7-mtls,networkpolicy-present,secret-not-in-env"
+# The ids of the checks of the model today, sorted, one per line. A story that
+# adds or removes a check adds or removes its line here, so two stories that
+# each add one merge into both lines; a bare count did not (SOV-740 and CMP-068
+# each moved it from 38 to 39, and main rendered 40 against a pin of 39).
+WANT_CHECKS=(
+  backup-recent
+  backup-schedule-declared
+  base-workspace-maintenance-window
+  certificate-valid
+  cilium-l7-mtls
+  config-audit-critical
+  config-audit-high
+  continuity-healthy
+  exposed-secret-none
+  flux-managed
+  forbid-local-path-storage
+  forbid-nodeport-service
+  gitops-in-sync
+  harbor-proxy-pull
+  hpa-effective
+  image-tag-pinned
+  machine-hardening-passes
+  machine-patch-current
+  machine-test-passes
+  machine-vuln-critical-within-deadline
+  machine-vuln-high-within-deadline
+  multi-replica-drainability
+  namespace-pod-security-enforced
+  networkpolicy-present
+  otel-injected
+  pdb-permits-eviction
+  probes-present
+  prometheus-scrape
+  pvc-volume-expansion
+  rbac-no-critical
+  resource-limits
+  resource-requests
+  runasnonroot-readonlyrootfs
+  secret-not-in-env
+  stable-7d
+  substrate-stays-on-host
+  topology-spread
+  useraccess-boundary
+  vuln-critical-within-deadline
+  vuln-high-within-deadline
+)
 
 FAILED=""
 
@@ -120,7 +167,13 @@ assert_model() {
   expect "1 one document" "$(grep -c '^kind:' "$out" || true)" "1"
   expect "1 apiVersion, kind and name" "$(yq '.apiVersion + " " + .kind + " " + .metadata.name' "$out")" \
     "compliance.openova.io/v1alpha1 ComplianceModel default"
-  expect "2 39 checks" "$(yq '.spec.checks | length' "$out")" "39"
+  got="$(yq '.spec.checks[].id' "$out" | sort)"
+  want="$(printf '%s\n' "${WANT_CHECKS[@]}")"
+  if [ "$got" = "$want" ]; then
+    echo "$TAG PASS 2 the ${#WANT_CHECKS[@]} checks of WANT_CHECKS by id"
+  else
+    fail "2 the checks by id: rendered, not in WANT_CHECKS [$(comm -23 <(echo "$got") <(echo "$want") | tr '\n' ' ')]; in WANT_CHECKS, not rendered [$(comm -13 <(echo "$got") <(echo "$want") | tr '\n' ' ')]"
+  fi
   got="$(yq -o=json -I=0 '.spec.checks | sort_keys(..)' "$out")"
   want="$(yq -o=json -I=0 '.checks | sort_keys(..)' "$chart/model/checks.yaml")"
   [ "$got" = "$want" ] && echo "$TAG PASS 2 the checks are model/checks.yaml verbatim" ||
