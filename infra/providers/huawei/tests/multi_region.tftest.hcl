@@ -593,8 +593,8 @@ run "edge_pool_fractional_count_refused" {
 
 # NET-183 — the old entry is closed. The region (node) security group opens no
 # web port: the edge group is the only one that admits 443/80/8443/8080 from
-# 0/0, and the only any-source rules left on the region group are the name
-# server's port 53 (NET-185). A deleted rule has no address in the plan, so the
+# 0/0, and no any-source rule is left on the region group: the name servers'
+# port 53 moved to the edge group (NET-186). A deleted rule has no address in the plan, so the
 # module text is read: every secgroup rule bound to the region group, cut at
 # the end of its block. ICMP comes from the operator ranges and the mesh ranges
 # only; an operator range equal to a mesh range gets no second rule.
@@ -629,7 +629,8 @@ run "old_entry_closed" {
         worker_count       = 2
       }
     ]
-    admin_cidrs = ["198.51.100.0/28", "10.42.0.0/16"]
+    admin_cidrs   = ["198.51.100.0/28", "10.42.0.0/16"]
+    dns_edge_only = true
   }
 
   assert {
@@ -639,12 +640,18 @@ run "old_entry_closed" {
     ]) == 0
     error_message = "NET-183: no rule of the region security group may open a web port (443, 80, 8443 or 8080); the edge group is the only entry."
   }
+  # The only region group rules open to 0.0.0.0/0 are the two on port 53, and
+  # each is held behind the switch (for_each empty when dns_edge_only is true).
   assert {
     condition = jsonencode(sort([
       for b in split("\nresource \"huaweicloud_networking_secgroup_rule\" \"", file("${path.module}/main.tf")) : split("\"", b)[0]
       if strcontains(split("\n}\n", b)[0], "huaweicloud_networking_secgroup.region[") && length(regexall("remote_ip_prefix +=\\s*\"0\\.0\\.0\\.0/0\"", split("\n}\n", b)[0])) > 0
-    ])) == jsonencode(["ingress_dns_tcp", "ingress_dns_udp"])
-    error_message = "NET-183: the only region group rules open to 0.0.0.0/0 must be the name server's port 53 (ingress_dns_udp, ingress_dns_tcp)."
+    ])) == jsonencode(["ingress_dns_tcp", "ingress_dns_udp"]) && length([for l in split("\n", file("${path.module}/main.tf")) : l if l == "  for_each          = var.dns_edge_only ? {} : { for r in var.regions : r.code => r }"]) == 2
+    error_message = "NET-183, NET-186: only ingress_dns_udp and ingress_dns_tcp of the region group may be open to 0.0.0.0/0, and both must be empty when dns_edge_only is true."
+  }
+  assert {
+    condition     = length(huaweicloud_networking_secgroup_rule.ingress_dns_udp) == 0 && length(huaweicloud_networking_secgroup_rule.ingress_dns_tcp) == 0
+    error_message = "NET-186: with dns_edge_only true, port 53 is closed on the region security group (no ingress_dns_udp or ingress_dns_tcp rule)."
   }
   assert {
     condition     = jsonencode(sort(keys(huaweicloud_networking_secgroup_rule.ingress_icmp))) == jsonencode(["me-east-215-a|198.51.100.0/28", "me-east-215-b|198.51.100.0/28"]) && alltrue([for r in values(huaweicloud_networking_secgroup_rule.ingress_icmp) : r.protocol == "icmp" && r.direction == "ingress" && r.remote_ip_prefix == "198.51.100.0/28"])
@@ -1190,11 +1197,21 @@ run "peer_ports_closed" {
   }
 }
 
-# NET-185 — the Sovereign's name servers answer on public port 53: each
-# region's security group admits 53/UDP and 53/TCP from every source, the
-# path through the control-plane EIP's 1:1 NAT to dnsdist's host port 53.
-run "dns_port_53_open_to_every_source" {
+# NET-185, NET-186 — the Sovereign's name servers answer on public port 53 on
+# the edge pool only: each region's gateway balancer has a 53/UDP and a 53/TCP
+# listener, each with a pool and a monitor of its own on port 53, and each
+# region's edge group admits 53/UDP and 53/TCP from every source (the
+# balancer's members are edge nodes, dnsdist's host port 53). The region
+# group's rules on 53 are gone (run old_entry_closed reads the module text).
+run "dns_port_53_on_the_edge_balancer" {
   command = plan
+
+  override_resource {
+    target = huaweicloud_networking_secgroup.edge
+    values = {
+      id = "sg-edge-mock"
+    }
+  }
 
   variables {
     regions = [
@@ -1220,20 +1237,48 @@ run "dns_port_53_open_to_every_source" {
   }
 
   assert {
-    condition     = join(",", sort(keys(huaweicloud_networking_secgroup_rule.ingress_dns_udp))) == "me-east-215-a,me-east-215-b" && join(",", sort(keys(huaweicloud_networking_secgroup_rule.ingress_dns_tcp))) == "me-east-215-a,me-east-215-b"
-    error_message = "Port 53 must have one UDP and one TCP rule per region."
+    condition     = join(",", sort(keys(huaweicloud_networking_secgroup_rule.edge_ingress_dns_udp))) == "me-east-215-a,me-east-215-b" && join(",", sort(keys(huaweicloud_networking_secgroup_rule.edge_ingress_dns_tcp))) == "me-east-215-a,me-east-215-b"
+    error_message = "NET-186: port 53 must have one UDP and one TCP rule on the edge group of each region."
+  }
+  # The switch is off by default: the region group keeps 53 too, so an
+  # installed Sovereign's glue still answers while the edge path opens.
+  assert {
+    condition     = join(",", sort(keys(huaweicloud_networking_secgroup_rule.ingress_dns_udp))) == "me-east-215-a,me-east-215-b" && join(",", sort(keys(huaweicloud_networking_secgroup_rule.ingress_dns_tcp))) == "me-east-215-a,me-east-215-b" && alltrue([for r in concat(values(huaweicloud_networking_secgroup_rule.ingress_dns_udp), values(huaweicloud_networking_secgroup_rule.ingress_dns_tcp)) : r.port_range_min == 53 && r.port_range_max == 53 && r.remote_ip_prefix == "0.0.0.0/0"])
+    error_message = "NET-186: with dns_edge_only false (the default), the region group must keep its 53/UDP and 53/TCP rules in each region (both paths answer)."
   }
   assert {
-    condition     = alltrue([for r in values(huaweicloud_networking_secgroup_rule.ingress_dns_udp) : r.protocol == "udp" && r.port_range_min == 53 && r.port_range_max == 53 && r.remote_ip_prefix == "0.0.0.0/0" && r.direction == "ingress" && r.ethertype == "IPv4"])
-    error_message = "Every ingress_dns_udp rule must admit UDP 53 to 53, ingress IPv4, from 0.0.0.0/0."
+    condition     = alltrue([for r in values(huaweicloud_networking_secgroup_rule.edge_ingress_dns_udp) : r.protocol == "udp" && r.port_range_min == 53 && r.port_range_max == 53 && r.remote_ip_prefix == "0.0.0.0/0" && r.direction == "ingress" && r.ethertype == "IPv4" && r.security_group_id == "sg-edge-mock"])
+    error_message = "NET-186: every edge_ingress_dns_udp rule must admit UDP 53 to 53, ingress IPv4, from 0.0.0.0/0, on the edge group."
   }
   assert {
-    condition     = alltrue([for r in values(huaweicloud_networking_secgroup_rule.ingress_dns_tcp) : r.protocol == "tcp" && r.port_range_min == 53 && r.port_range_max == 53 && r.remote_ip_prefix == "0.0.0.0/0" && r.direction == "ingress" && r.ethertype == "IPv4"])
-    error_message = "Every ingress_dns_tcp rule must admit TCP 53 to 53, ingress IPv4, from 0.0.0.0/0."
+    condition     = alltrue([for r in values(huaweicloud_networking_secgroup_rule.edge_ingress_dns_tcp) : r.protocol == "tcp" && r.port_range_min == 53 && r.port_range_max == 53 && r.remote_ip_prefix == "0.0.0.0/0" && r.direction == "ingress" && r.ethertype == "IPv4" && r.security_group_id == "sg-edge-mock"])
+    error_message = "NET-186: every edge_ingress_dns_tcp rule must admit TCP 53 to 53, ingress IPv4, from 0.0.0.0/0, on the edge group."
   }
+  # The edge group of region k holds region k's rules (the mock gives every
+  # group one id, so the module line is held as written).
   assert {
-    condition     = alltrue([for k, r in huaweicloud_networking_secgroup_rule.ingress_dns_udp : r.security_group_id == huaweicloud_networking_secgroup.region[k].id && huaweicloud_networking_secgroup_rule.ingress_dns_tcp[k].security_group_id == huaweicloud_networking_secgroup.region[k].id])
-    error_message = "The port 53 rules of a region must sit on that region's security group."
+    condition     = length([for l in split("\n", file("${path.module}/main.tf")) : l if l == "  security_group_id = huaweicloud_networking_secgroup.edge[each.key].id"]) == 6
+    error_message = "NET-186: each of the six world-open edge rules (443, 8443, 8080, 80 and the two on port 53) must sit on its own region's edge group (security_group_id = huaweicloud_networking_secgroup.edge[each.key].id)."
+  }
+  # One 53/UDP and one 53/TCP listener on every region's gateway balancer, each
+  # on its own pool of the same protocol, probed on port 53.
+  assert {
+    condition = length(huaweicloud_elb_listener.dns_udp) == 2 && length(huaweicloud_elb_listener.dns_tcp) == 2 && length(huaweicloud_elb_pool.dns_udp) == 2 && length(huaweicloud_elb_pool.dns_tcp) == 2 && length(huaweicloud_elb_monitor.dns_udp) == 2 && length(huaweicloud_elb_monitor.dns_tcp) == 2 && alltrue([for i in [0, 1] :
+      huaweicloud_elb_listener.dns_udp[i].protocol == "UDP" && huaweicloud_elb_listener.dns_udp[i].protocol_port == 53 && huaweicloud_elb_listener.dns_tcp[i].protocol == "TCP" && huaweicloud_elb_listener.dns_tcp[i].protocol_port == 53
+      && huaweicloud_elb_pool.dns_udp[i].protocol == "UDP" && huaweicloud_elb_pool.dns_tcp[i].protocol == "TCP" && huaweicloud_elb_pool.dns_udp[i].lb_method == "ROUND_ROBIN" && huaweicloud_elb_pool.dns_tcp[i].lb_method == "ROUND_ROBIN"
+      && huaweicloud_elb_monitor.dns_udp[i].protocol == "UDP_CONNECT" && huaweicloud_elb_monitor.dns_udp[i].port == 53 && huaweicloud_elb_monitor.dns_tcp[i].protocol == "TCP" && huaweicloud_elb_monitor.dns_tcp[i].port == 53
+    ])
+    error_message = "NET-186: each region's gateway balancer must have a UDP and a TCP listener on 53, each on a pool of the same protocol (round robin) with a monitor on port 53 (UDP_CONNECT and TCP)."
+  }
+  # The cloud controller finds the pools by name: <prefix>-elb-pool-dns-udp/-tcp.
+  assert {
+    condition     = huaweicloud_elb_pool.dns_udp[0].name == "catalyst-t99-omani-works-deadbeef-elb-pool-dns-udp" && huaweicloud_elb_pool.dns_tcp[1].name == "catalyst-t99-omani-works-deadbeef-me-east-215-b-elb-pool-dns-tcp" && huaweicloud_elb_listener.dns_udp[1].name == "catalyst-t99-omani-works-deadbeef-me-east-215-b-elb-listener-dns-udp"
+    error_message = "NET-186: the name server pools and listeners must carry the gateway balancer's name prefix of their region and the suffix -elb-pool-dns-udp, -elb-pool-dns-tcp (the names the cloud controller looks up)."
+  }
+  # The edge group admits exactly the ports the name server monitors probe.
+  assert {
+    condition     = toset([for m in concat(huaweicloud_elb_monitor.dns_udp, huaweicloud_elb_monitor.dns_tcp) : m.port]) == toset([for r in concat(values(huaweicloud_networking_secgroup_rule.edge_ingress_dns_udp), values(huaweicloud_networking_secgroup_rule.edge_ingress_dns_tcp)) : r.port_range_min])
+    error_message = "NET-186: the edge group must admit the port the name server monitors probe (53)."
   }
   # The worker template rendered, not only its text: in each region the stub
   # listener goes off before the k3s agent is installed.
@@ -3054,6 +3099,14 @@ run "tier_b_two_regions_balancer_wiring" {
     values = { id = "pool-http" }
   }
   override_resource {
+    target = huaweicloud_elb_pool.dns_udp
+    values = { id = "pool-dns-udp" }
+  }
+  override_resource {
+    target = huaweicloud_elb_pool.dns_tcp
+    values = { id = "pool-dns-tcp" }
+  }
+  override_resource {
     target = huaweicloud_elb_pool.console_https
     values = { id = "pool-console-https" }
   }
@@ -3078,13 +3131,15 @@ run "tier_b_two_regions_balancer_wiring" {
   }
 
   assert {
-    condition     = length(distinct([huaweicloud_elb_loadbalancer.primary[1].id, huaweicloud_elb_loadbalancer.console[1].id, huaweicloud_elb_pool.https[1].id, huaweicloud_elb_pool.http[1].id, huaweicloud_elb_pool.console_https[1].id, huaweicloud_elb_pool.console_http[1].id, huaweicloud_vpc_eip.elb_primary[1].id, huaweicloud_vpc_eip.elb_console[1].id])) == 8
+    condition     = length(distinct([huaweicloud_elb_loadbalancer.primary[1].id, huaweicloud_elb_loadbalancer.console[1].id, huaweicloud_elb_pool.https[1].id, huaweicloud_elb_pool.http[1].id, huaweicloud_elb_pool.dns_udp[1].id, huaweicloud_elb_pool.dns_tcp[1].id, huaweicloud_elb_pool.console_https[1].id, huaweicloud_elb_pool.console_http[1].id, huaweicloud_vpc_eip.elb_primary[1].id, huaweicloud_vpc_eip.elb_console[1].id])) == 10
     error_message = "The test needs an id of its own for every balancer, pool and balancer address resource, or the comparisons below prove nothing."
   }
   assert {
     condition = alltrue([for i in [0, 1] :
       huaweicloud_elb_pool.https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_pool.http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.https[i].default_pool_id == huaweicloud_elb_pool.https[i].id && huaweicloud_elb_listener.http[i].default_pool_id == huaweicloud_elb_pool.http[i].id && huaweicloud_elb_monitor.https[i].pool_id == huaweicloud_elb_pool.https[i].id && huaweicloud_elb_monitor.http[i].pool_id == huaweicloud_elb_pool.http[i].id
       && huaweicloud_elb_listener.https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id
+      && huaweicloud_elb_pool.dns_udp[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_pool.dns_tcp[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.dns_udp[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.dns_tcp[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id
+      && huaweicloud_elb_listener.dns_udp[i].default_pool_id == huaweicloud_elb_pool.dns_udp[i].id && huaweicloud_elb_listener.dns_tcp[i].default_pool_id == huaweicloud_elb_pool.dns_tcp[i].id && huaweicloud_elb_monitor.dns_udp[i].pool_id == huaweicloud_elb_pool.dns_udp[i].id && huaweicloud_elb_monitor.dns_tcp[i].pool_id == huaweicloud_elb_pool.dns_tcp[i].id
       && huaweicloud_elb_pool.console_https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.console[i].id && huaweicloud_elb_listener.console_https[i].default_pool_id == huaweicloud_elb_pool.console_https[i].id && huaweicloud_elb_monitor.console_https[i].pool_id == huaweicloud_elb_pool.console_https[i].id
       && huaweicloud_elb_pool.console_http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.console[i].id && huaweicloud_elb_listener.console_http[i].default_pool_id == huaweicloud_elb_pool.console_http[i].id && huaweicloud_elb_monitor.console_http[i].pool_id == huaweicloud_elb_pool.console_http[i].id
       && huaweicloud_elb_loadbalancer.primary[i].ipv4_eip_id == huaweicloud_vpc_eip.elb_primary[i].id && huaweicloud_elb_loadbalancer.console[i].ipv4_eip_id == huaweicloud_vpc_eip.elb_console[i].id
@@ -3101,10 +3156,14 @@ run "tier_b_two_regions_balancer_wiring" {
         "  ipv4_eip_id       = huaweicloud_vpc_eip.elb_primary[count.index].id"                                  = 1
         "  ipv4_eip_id       = huaweicloud_vpc_eip.elb_console[count.index].id"                                  = 1
         "  availability_zone = [local.region_az[local.region_keys[count.index]]]"                                = 2
-        "  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id"                               = 4
+        "  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id"                               = 8
         "  loadbalancer_id = huaweicloud_elb_loadbalancer.console[count.index].id"                               = 4
         "  default_pool_id = huaweicloud_elb_pool.https[count.index].id"                                         = 1
         "  default_pool_id = huaweicloud_elb_pool.http[count.index].id"                                          = 1
+        "  default_pool_id = huaweicloud_elb_pool.dns_udp[count.index].id"                                       = 1
+        "  default_pool_id = huaweicloud_elb_pool.dns_tcp[count.index].id"                                       = 1
+        "  pool_id     = huaweicloud_elb_pool.dns_udp[count.index].id"                                           = 1
+        "  pool_id     = huaweicloud_elb_pool.dns_tcp[count.index].id"                                           = 1
         "  default_pool_id = huaweicloud_elb_pool.console_https[count.index].id"                                 = 1
         "  default_pool_id = huaweicloud_elb_pool.console_http[count.index].id"                                  = 1
         "  pool_id     = huaweicloud_elb_pool.https[count.index].id"                                             = 1

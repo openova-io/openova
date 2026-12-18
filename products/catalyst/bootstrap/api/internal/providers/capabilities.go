@@ -148,6 +148,9 @@ type FrontDoorInput struct {
 	OwnNetwork string
 	HTTPSPort  int
 	HTTPPort   int
+	// DNSPort is the host port of the door's name-server pools (dnsdist, 53
+	// on the gateway); 0 leaves those pools alone (the console has none).
+	DNSPort    int
 	SweepStale bool
 	Progress   func(msg string)
 }

@@ -23,7 +23,6 @@ platform/cilium/blueprint.yaml	1
 platform/cilium/chart/templates/clustermesh-proxy-daemonset.yaml	12
 platform/cilium/chart/templates/gateway-api-controller-watchdog.yaml	3
 platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml	1
-platform/cilium/chart/templates/sovereign-vip-lb-ipam-pool.yaml	11
 platform/cnpg-pair/blueprint.yaml	5
 platform/cnpg-pair/chart/Chart.yaml	4
 platform/cnpg-pair/chart/templates/continuum.yaml	1

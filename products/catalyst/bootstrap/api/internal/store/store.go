@@ -60,14 +60,14 @@ const redactedMarker = provisioner.RedactedMarker
 // Field order intentionally mirrors the Deployment struct so a diff
 // between a live State() snapshot and an on-disk record is mechanical.
 type Record struct {
-	ID         string                  `json:"id"`
-	Status     string                  `json:"status"`
-	Request    RedactedRequest         `json:"request"`
-	Result     *provisioner.Result     `json:"result,omitempty"`
-	Error      string                  `json:"error,omitempty"`
-	StartedAt  time.Time               `json:"startedAt"`
-	FinishedAt time.Time               `json:"finishedAt,omitempty"`
-	Events     []provisioner.Event     `json:"events"`
+	ID         string              `json:"id"`
+	Status     string              `json:"status"`
+	Request    RedactedRequest     `json:"request"`
+	Result     *provisioner.Result `json:"result,omitempty"`
+	Error      string              `json:"error,omitempty"`
+	StartedAt  time.Time           `json:"startedAt"`
+	FinishedAt time.Time           `json:"finishedAt,omitempty"`
+	Events     []provisioner.Event `json:"events"`
 
 	// PDM reservation fields. The reservation token is a per-deployment
 	// opaque string, NOT a credential — it identifies the reservation
@@ -307,6 +307,9 @@ type RedactedRequest struct {
 	OrgNames                provisioner.OrgNames       `json:"orgNames,omitzero"`       // SOV-330: decided with the zone, kept for every retry, with the pool zones delegated
 	CloudCredentialMode     string                     `json:"cloudCredentialMode,omitempty"`
 	CloudIdentity           provisioner.CloudIdentity  `json:"cloudIdentity,omitzero"`
+	// DNSEdgeOnly (NET-186): kept so that an apply after a restart writes the
+	// switch again; a record saved without the key restores it off.
+	DNSEdgeOnly bool `json:"dnsEdgeOnly,omitempty"`
 }
 
 // Redact returns a RedactedRequest derived from req with every
@@ -365,6 +368,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		OrgNames:                req.OrgNames,
 		CloudCredentialMode:     req.CloudCredentialMode,
 		CloudIdentity:           req.CloudIdentity,
+		DNSEdgeOnly:             req.DNSEdgeOnly,
 	}
 	// Credentials: present-and-non-empty → redactedMarker; empty → empty.
 	// This is the test-load-bearing branch for TestRedact_OmitsAllSecrets.
@@ -464,6 +468,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		OrgNames:                r.OrgNames,
 		CloudCredentialMode:     r.CloudCredentialMode,
 		CloudIdentity:           r.CloudIdentity,
+		DNSEdgeOnly:             r.DNSEdgeOnly,
 	}
 }
 

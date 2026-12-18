@@ -14,17 +14,30 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
 // Check NET-G19, the name servers answer on public port 53 in every region.
 //
-// The name-server address of a region is the public address of its primary
-// control-plane node: the output control_plane_ips_per_region of every
-// provider module, which the node registers as its ExternalIP
-// (--node-external-ip). The addresses are the ExternalIP addresses of the
-// nodes with the label catalyst.openova.io/role=control-plane, as checks
-// NET-G01 and NET-G02 read them. The queries leave the gate run's machine,
-// which is outside every network of the Sovereign. For each address:
+// The addresses asked are the ones the delegation names. The deployment's
+// switch is the key POWERDNS_DNSDIST_EDGE_ONLY of the ConfigMap
+// flux-system/sovereign-variables, the key the powerdns chart reads. The
+// switch and the edge addresses are read from the flux-system ConfigMaps of
+// the first region, the source check NET-G13 reads its edge addresses from:
+//
+//   - the switch "true": the name-server address of a region is its edge
+//     address of the network registry (flux-system/sovereign-network-registry,
+//     the entry of the region in the registry's order of the regions): the
+//     region balancer's 53 listeners in front of the edge pool;
+//   - the switch "false" or absent: the addresses are the ExternalIP addresses
+//     of the region's nodes with the label catalyst.openova.io/role=control-plane,
+//     as checks NET-G01 and NET-G02 read them (the output
+//     control_plane_ips_per_region of every provider module);
+//   - any other value fails the region's step.
+//
+// The queries leave the gate run's machine, which is outside every network of
+// the Sovereign. For each address:
 //
 //   - an SOA query for the Sovereign's domain (the sovereignFQDN of step
 //     D0.1) gets a reply over UDP and over TCP, each within 5 seconds;
@@ -38,10 +51,15 @@ import (
 // question. Its rcode is recorded and not judged further: the check proves
 // that a name server answers at the address, not what the zone holds. The
 // evidence holds, per query, the address, the transport, the rcode, the
-// flags and the milliseconds. A region whose control-plane nodes have no
-// ExternalIP fails as not measured, and so does a run that did not learn the
-// Sovereign's name. The check creates nothing.
+// flags and the milliseconds, and the value of the switch. A region with no
+// address to ask (no edge address in the registry with the switch on, no
+// control-plane ExternalIP with it off) fails as not measured, and so does a
+// run that did not learn the Sovereign's name. The check creates nothing.
 const nameServersID = "NET-G19"
+
+// nameServersSwitch is the key of flux-system/sovereign-variables that puts
+// the name servers on the edge pool (the chart's edgeNodesOnly).
+const nameServersSwitch = "POWERDNS_DNSDIST_EDGE_ONLY"
 
 const (
 	nameServersPort        = 53
@@ -85,27 +103,9 @@ func (nameServersCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 	for i, region := range cc.Regions {
 		name := "the name servers of region " + region.ID + " answer on public port 53 over UDP and TCP"
 		rec.Step(nameServersID+"."+strconv.Itoa(i+1), name, func(ev Evidence) error {
-			nodes, err := region.GetList(ctx, "nodes", "")
+			addresses, err := nameServersAddresses(ctx, cc.Regions, i, ev)
 			if err != nil {
 				return err
-			}
-			seen := map[string]bool{}
-			addresses := []string{}
-			for _, node := range nodes {
-				if node.Str("metadata", "labels", peerPortsRoleLabel) != "control-plane" {
-					continue
-				}
-				for _, a := range node.Objects("status", "addresses") {
-					if ip := a.Str("address"); a.Str("type") == "ExternalIP" && ip != "" && !seen[ip] {
-						seen[ip] = true
-						addresses = append(addresses, ip)
-					}
-				}
-			}
-			sort.Strings(addresses)
-			ev["addresses"] = addresses
-			if len(addresses) == 0 {
-				return fmt.Errorf("no control-plane node of region %s has an ExternalIP address: not measured", region.ID)
 			}
 			queries := []nameServersQuery{}
 			failures := []string{}
@@ -143,6 +143,62 @@ func (nameServersCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 		})
 	}
 	return nil
+}
+
+// nameServersAddresses are the addresses the delegation names for region i of
+// regions, sorted: its edge address when the deployment's switch is on, the
+// ExternalIP addresses of its control-plane nodes when it is off. The switch
+// and the edge addresses come from the first region, as check NET-G13 reads
+// them. The evidence records the switch and the addresses.
+func nameServersAddresses(ctx context.Context, regions []kube.Region, i int, ev Evidence) ([]string, error) {
+	region := regions[i]
+	vars, err := bornLocalVariables(ctx, regions[0])
+	if err != nil {
+		return nil, err
+	}
+	value := vars[nameServersSwitch]
+	ev["edgeOnly"] = value
+	addresses := []string{}
+	switch value {
+	case "true":
+		edges, err := registryEdges(ctx, regions[0])
+		if err != nil {
+			return nil, err
+		}
+		if len(edges) > i {
+			addresses = append(addresses, edges[i])
+		}
+		ev["addresses"] = addresses
+		if len(addresses) == 0 {
+			return nil, fmt.Errorf("%s is true and the network registry lists no edge address for region %s: not measured", nameServersSwitch, region.ID)
+		}
+		return addresses, nil
+	case "", "false":
+	default:
+		return nil, fmt.Errorf("%s of flux-system/sovereign-variables is %q, neither true nor false", nameServersSwitch, value)
+	}
+	nodes, err := region.GetList(ctx, "nodes", "")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, node := range nodes {
+		if node.Str("metadata", "labels", peerPortsRoleLabel) != "control-plane" {
+			continue
+		}
+		for _, a := range node.Objects("status", "addresses") {
+			if ip := a.Str("address"); a.Str("type") == "ExternalIP" && ip != "" && !seen[ip] {
+				seen[ip] = true
+				addresses = append(addresses, ip)
+			}
+		}
+	}
+	sort.Strings(addresses)
+	ev["addresses"] = addresses
+	if len(addresses) == 0 {
+		return nil, fmt.Errorf("no control-plane node of region %s has an ExternalIP address: not measured", region.ID)
+	}
+	return addresses, nil
 }
 
 // askNameServer sends one query of class IN over transport ("udp" or "tcp")

@@ -309,23 +309,6 @@ spec:
       bgpControlPlane:
         enabled: ${BGP_ENABLED:=false}
 
-      # ── #4765 — the ONE canonical LB-IPAM pool (sovereign-vip) ─────────
-      # bp-cilium 1.4.9's templates/sovereign-vip-lb-ipam-pool.yaml renders a
-      # SINGLE CiliumLoadBalancerIPPool `sovereign-vip` (no serviceSelector)
-      # when enabled. Every type=LoadBalancer Service that must ride the
-      # shared Sovereign EIP (powerdns anycast, :53) co-locates on this one /32
-      # via the `lbipam.cilium.io/sharing-key: sovereign-vip` annotation. The
-      # mesh API server's Service is ClusterIP since NET-131 and takes no
-      # address from this pool. One pool + one CIDR = no overlap.
-      #   no-CCM Huawei cloud-init: CILIUM_LB_IPAM_ENABLED=true +
-      #     CILIUM_LB_IPAM_CIDRS=<this-region-cp-public-ipv4>/32.
-      #   Hetzner leaves both unset → pool CR not rendered → hcloud-ccm
-      #     materialises the Service LBs directly (canonical).
-      lbIpam:
-        enabled: ${CILIUM_LB_IPAM_ENABLED:=false}
-        cidrs:
-          - ${CILIUM_LB_IPAM_CIDRS:=0.0.0.0/32}
-
       # #4784 — clustermesh-proxy: hostNetwork TCP-passthrough shim so
       # cross-region peers reach the clustermesh-apiserver etcd on a DEDICATED
       # non-2379 host port. REQUIRED on no-CCM Huawei: the shared Sovereign

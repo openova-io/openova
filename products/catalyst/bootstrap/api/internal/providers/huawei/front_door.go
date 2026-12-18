@@ -3,7 +3,8 @@
 // The cloud controller that runs inside a Sovereign calls ReconcileFrontDoor
 // once per door on every change of the node set: it converges the members of
 // the door's load balancer pools to the nodes it lists, at the host ports of
-// the gateway (gateway 443/80, console 8443/8080; never a node port).
+// the gateway (gateway 443/80 and dnsdist's 53 on its two name-server pools,
+// console 8443/8080; never a node port).
 package huawei
 
 import (
@@ -50,5 +51,5 @@ func (p *Provider) ReconcileFrontDoor(ctx context.Context, in providers.FrontDoo
 		mode.ownNetwork = own
 	}
 	return p.reconcileELBMembers(ctx, creds, in.SovereignFQDN, names,
-		in.PrimaryIPs, in.PeerIPs, in.HTTPSPort, in.HTTPPort, in.SweepStale, mode, in.Progress)
+		in.PrimaryIPs, in.PeerIPs, in.HTTPSPort, in.HTTPPort, in.DNSPort, in.SweepStale, mode, in.Progress)
 }

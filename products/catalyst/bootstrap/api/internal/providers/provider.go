@@ -112,6 +112,10 @@ type ProvisionSpec struct {
 	Creds         ProviderCreds // keys from the profile's credential schema
 	StorageClass  string        // "" = profile spec.storage.defaultClass
 	ObjectStorage ObjectStorageSpec
+	// DNSEdgeOnly asks the module to serve port 53 on the edge pool only
+	// (NET-186). The handler sets it for a deployment it creates; an
+	// installed record lacks it, so its var-file never holds the switch.
+	DNSEdgeOnly bool
 }
 
 // ObjectStorageSpec is the object-storage part of a ProvisionSpec.

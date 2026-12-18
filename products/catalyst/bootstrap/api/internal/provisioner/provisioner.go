@@ -897,6 +897,14 @@ type Request struct {
 	// other value must match gitopsBranchPattern (see resolveGitopsBranch).
 	GitopsBranch string `json:"gitopsBranch,omitempty"`
 
+	// DNSEdgeOnly is the module's switch dns_edge_only (NET-186): port 53
+	// on the edge pool only. CreateDeployment sets it for a deployment it
+	// creates (ForNewDeployment); the record of an installed Sovereign lacks
+	// the key, so a later apply keeps its DNS where its glue points until
+	// the runbook entry "moving an installed Sovereign" (docs/RUNBOOKS.md)
+	// moves it.
+	DNSEdgeOnly bool `json:"dnsEdgeOnly,omitempty"`
+
 	// ReleaseVersion is the release the new Sovereign installs (SOV-510):
 	// its first boot reads the kit artifact of this release and verifies it
 	// with the release key. A release version (2.2.0) or a candidate id of
@@ -1342,6 +1350,15 @@ func (r *Request) normalize() error {
 	return nil
 }
 
+// ForNewDeployment is req as CreateDeployment records it for a deployment it
+// creates. NET-186: such a deployment serves port 53 on the edge pool only
+// (the module's dns_edge_only); the body cannot turn it off. An installed
+// record, which lacks the key, keeps the old path.
+func ForNewDeployment(req Request) Request {
+	req.DNSEdgeOnly = true
+	return req
+}
+
 // providerSpec is what the adapter of r sees of the request (section 4.1 of
 // the port): the credentials map, the Object Storage fields and one RegionSpec
 // per entry of Regions, or one built from the legacy singular fields when
@@ -1368,6 +1385,7 @@ func (r *Request) providerSpec() providers.ProvisionSpec {
 			AccessKey: r.ObjectStorageAccessKey,
 			SecretKey: r.ObjectStorageSecretKey,
 		},
+		DNSEdgeOnly: r.DNSEdgeOnly,
 	}
 	for i, rs := range regions {
 		role := "secondary"
@@ -2666,12 +2684,17 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		}
 	}
 
-	// SOV-310: the name server of the zone at the control-plane address of
-	// the one region, when the parent delegates the zone (ZoneDelegation).
+	// SOV-310: the name server of the zone in each region, when the parent
+	// delegates the zone (ZoneDelegation). NET-186: at the region's edge
+	// address when the module emits edge_addresses, else at its control-plane
+	// address (nameServerAddresses); an edge address left empty is refused.
 	var nameServers []NameServer
 	var nsErr error
 	if req.ZoneDelegation.Delegated() {
-		nameServers, nsErr = DelegationNameServers(req.SovereignFQDN, moduleRegions(req), normalisedPerRegion)
+		var perRegion map[string]string
+		if perRegion, nsErr = nameServerAddresses(out.EdgeAddresses, normalisedPerRegion); nsErr == nil {
+			nameServers, nsErr = DelegationNameServers(req.SovereignFQDN, moduleRegions(req), perRegion)
+		}
 	}
 	if nsErr != nil {
 		emit("dns-delegation", "warn", "the zone of "+req.SovereignFQDN+" cannot be delegated to its own name servers: "+nsErr.Error())
@@ -3182,6 +3205,11 @@ type tofuOutputs struct {
 	// (secondaries-only, primary excluded) is still emitted for any
 	// consumer that already reads it.
 	ControlPlaneIPsPerRegion map[string]string `json:"control_plane_ips_per_region"`
+	// EdgeAddresses — map<region-code, edge address>: the public address of
+	// each region's gateway balancer (output edge_addresses), whose listeners
+	// on 53/UDP and 53/TCP carry the zone's name server (NET-186). Nil for a
+	// module that does not emit it.
+	EdgeAddresses map[string]string `json:"edge_addresses"`
 }
 
 func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuOutputs, error) {
@@ -3198,6 +3226,14 @@ func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuO
 	if err != nil {
 		return nil, err
 	}
+	return parseOutputs(out)
+}
+
+// parseOutputs decodes the document of `tofu output -json`. The values of
+// edge_addresses are kept as given, an empty one included, so that
+// nameServerAddresses refuses a region the module gave no edge address
+// (NET-186) instead of the map looking absent.
+func parseOutputs(out []byte) (*tofuOutputs, error) {
 	// tofu output -json wraps each output in {"value": ..., "type": ..., "sensitive": ...}
 	var raw map[string]struct {
 		Value any `json:"value"`
@@ -3221,7 +3257,7 @@ func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuO
 	// surfaces the keys that DID land (which is the whole point of the
 	// G117 #2840 partial-region detection — we need to enumerate what
 	// came up before we can name what didn't).
-	asStringMap := func(key string) map[string]string {
+	asStringMap := func(key string, keepEmpty bool) map[string]string {
 		v, ok := raw[key]
 		if !ok || v.Value == nil {
 			return nil
@@ -3232,7 +3268,10 @@ func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuO
 		}
 		out := make(map[string]string, len(m))
 		for k, val := range m {
-			if s, ok := val.(string); ok && s != "" {
+			s, isString := val.(string)
+			if keepEmpty && (val == nil || isString) {
+				out[k] = s
+			} else if isString && s != "" {
 				out[k] = s
 			}
 		}
@@ -3242,7 +3281,8 @@ func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuO
 		ControlPlaneIP:           asString("control_plane_ip"),
 		LoadBalancerIP:           asString("load_balancer_ip"),
 		ConsoleLoadBalancerIP:    asString("console_load_balancer_ip"), // #4053 — "" when module pre-dates #4053
-		ControlPlaneIPsPerRegion: asStringMap("control_plane_ips_per_region"),
+		ControlPlaneIPsPerRegion: asStringMap("control_plane_ips_per_region", false),
+		EdgeAddresses:            asStringMap("edge_addresses", true),
 	}, nil
 }
 

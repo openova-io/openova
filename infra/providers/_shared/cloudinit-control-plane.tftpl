@@ -850,7 +850,7 @@ runcmd:
 %{ endif ~}
 
   # ── NET-185: the node's own resolver leaves port 53 to dnsdist ─────────
-  # dnsdist holds host port 53 on every node (POWERDNS_DNSDIST_HOSTPORT), and
+  # dnsdist may hold host port 53 here (POWERDNS_DNSDIST_HOSTPORT), and
   # Cilium's socket balancer in the host namespace (socketLB.hostNamespaceOnly)
   # sends a host process's packet for any 127.0.0.0/8 address on port 53 to
   # that Pod. Through systemd-resolved's stub (127.0.0.53) the node's own
