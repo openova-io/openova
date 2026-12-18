@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T12:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T12:30:10Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10474](https://github.com/openova-io/openova/issues/10474) | MIG-111 vmcopy: copy loop, result format, file reader, fetch | Other |
 | [#10477](https://github.com/openova-io/openova/issues/10477) | AIP-244 Coordinator and problem-manager, with their rule functions | Other |
 | [#10483](https://github.com/openova-io/openova/issues/10483) | INF-260 Console: Virtual machines | Other |
 | [#10488](https://github.com/openova-io/openova/issues/10488) | ACC-222 Kind rdp | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10943](https://github.com/openova-io/openova/issues/10943) | INF-495 Hold operations on a machine under migration | Other |
 | [#10950](https://github.com/openova-io/openova/issues/10950) | NET-186 DNS front end on the edge pool | Other |
 | [#10952](https://github.com/openova-io/openova/issues/10952) | FND-142 The upgrade leg | Other |
+| [#10966](https://github.com/openova-io/openova/issues/10966) | SOV-620 Freeze the proven lifecycle paths | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T12:27 | [#10965](https://github.com/openova-io/openova/pull/10965) | #7087 | docs(ledger): plan update |
 | 2026-12-18T12:11 | [#10964](https://github.com/openova-io/openova/pull/10964) | #7087 | docs(ledger): plan update |
 | 2026-12-18T11:25 | [#10963](https://github.com/openova-io/openova/pull/10963) | #7087 | docs(ledger): plan update |
 | 2026-12-18T10:43 | [#10962](https://github.com/openova-io/openova/pull/10962) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T07:06 | [#10930](https://github.com/openova-io/openova/pull/10930) | #7087 | docs(ledger): plan update |
 | 2026-12-18T06:59 | [#10928](https://github.com/openova-io/openova/pull/10928) | #7087 | docs(ledger): plan update |
 | 2026-12-18T10:05 | [#10927](https://github.com/openova-io/openova/pull/10927) | #10926 | test(sovereign): lifecycle journey L1, zero touch, on the tr |
-| 2026-12-18T06:54 | [#10925](https://github.com/openova-io/openova/pull/10925) | #7087 | docs(ledger): plan update |
 
 ---
 
