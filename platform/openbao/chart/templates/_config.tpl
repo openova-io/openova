@@ -279,10 +279,27 @@ path "mounted/metadata/{{ .ns }}/shared/binding-*" {
 controller, role machine-controller. Each reads that one binding path and
 nothing else of mounted/. INF-410: with the SSH authority (engines.ssh),
 machine-runner alone may also sign at role machine-ops of ssh/, which puts
-the caller's own service account name as the certificate's only principal. */ -}}
+the caller's own service account name as the certificate's only principal.
+INF-920: machine-runner also lists the epochs of the remote-management password
+of an older Windows machine (winrm-<namespace>.<machine>), reads one and
+creates the next; never update or delete, so a written epoch is never changed.
+The epochs live in the caller's own service account subtree,
+<its namespace>/sa/<its service account>/, granted with the same templated
+names as the workload policy above: no other runner or workload service
+account reaches them, neither through this role nor through the workload
+role, whose sa/ grant is the caller's own subtree too, and shared/ holds none
+of them. Beyond the runner, only the policies over a whole namespace (eso-ns
+for the ESO reader, secrets-birth for the secret births of that namespace)
+and sovereign-admin reach that subtree; the render test C14 holds that list. */ -}}
 {{- define "openbao.policy.machine-runner" -}}
 path "mounted/data/machine-ops/shared/binding-evidence/*" {
   capabilities = ["read"]
+}
+path "mounted/data/{{ .ns }}/sa/{{ .sa }}/winrm-*" {
+  capabilities = ["create", "read"]
+}
+path "mounted/metadata/{{ .ns }}/sa/{{ .sa }}/winrm-*" {
+  capabilities = ["list"]
 }
 {{- if .boot.ssh }}
 path "ssh/sign/machine-ops" {

@@ -33,11 +33,17 @@ const (
 // address that is not an IP, or an endpoint that is not a URL with a host, is an error:
 // the Job is not started. The policy is owned by its Job, so it goes with the Job.
 func (s Settings) Egress(job, address string) (*unstructured.Unstructured, error) {
+	return s.EgressOn(job, address, "22")
+}
+
+// EgressOn is Egress with the machine's port: 22 for SSH, 5986 for HTTPS remote
+// management (see RemotePort).
+func (s Settings) EgressOn(job, address, port string) (*unstructured.Unstructured, error) {
 	cidr, err := cidrOf(address)
 	if err != nil {
 		return nil, err
 	}
-	rules := []interface{}{map[string]interface{}{"toCIDR": []interface{}{cidr}, "toPorts": ports("22")}}
+	rules := []interface{}{map[string]interface{}{"toCIDR": []interface{}{cidr}, "toPorts": ports(port)}}
 	for _, endpoint := range []string{s.OpenBaoAddress, s.EvidenceEndpoint} {
 		rule, err := egressTo(endpoint)
 		if err != nil {

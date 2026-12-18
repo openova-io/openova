@@ -39,9 +39,25 @@ const scanDirCommand = `mktemp -d "$HOME/machine-runner.XXXXXXXX"`
 var scanDirRE = regexp.MustCompile(`^/[A-Za-z0-9._/-]*/machine-runner\.[A-Za-z0-9]+$`)
 
 // scanSession is the SSH session of one scan and the work folder it made on the machine.
+// A session over HTTPS remote management (winrm mode) sets remote instead of client.
 type scanSession struct {
 	client *ssh.Client
+	remote remoteShell
 	dir    string
+}
+
+// remoteShell runs one command on a machine that is not reached over SSH.
+type remoteShell interface {
+	run(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) (int, string, error)
+	close() error
+}
+
+// close ends the session.
+func (s *scanSession) close() error {
+	if s.remote != nil {
+		return s.remote.close()
+	}
+	return s.client.Close()
 }
 
 // openScan opens the SSH session of a scan. A scan trusts only the pinned host keys: with
@@ -96,6 +112,9 @@ func (s *scanSession) path(name string) string { return s.dir + "/" + name }
 // and the end of its error output. A command stopped by a signal, or that gave no exit
 // status, returns an error.
 func (s *scanSession) run(ctx context.Context, command string, stdin io.Reader, stdout io.Writer) (int, string, error) {
+	if s.remote != nil {
+		return s.remote.run(ctx, command, stdin, stdout)
+	}
 	sess, err := s.client.NewSession()
 	if err != nil {
 		return -1, "", err

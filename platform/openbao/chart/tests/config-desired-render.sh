@@ -89,7 +89,9 @@
 #       policy machine-cloud-credential-read is read of
 #       openova/apps/machine-ops/cloud-credential/* and nothing else; role
 #       machine-inventory binds machine-controller-inventory of machine-ops to
-#       it (audience openbao, 15m / 1h).
+#       it (audience openbao, 15m / 1h). INF-920: machine-runner also lists,
+#       reads and creates winrm-* of the caller's own service account subtree
+#       (<namespace>/sa/<service account>/), no update, no delete.
 #   C12 INF-410 (shell, yq and jq): role machine-ops of ssh/ (the caller's
 #       service account name the one principal, no default, 30m / 1h,
 #       permit-pty), written after the ssh/ mount; policy machine-runner, and
@@ -113,6 +115,20 @@
 #       is a default path, each input a variable of the pack's variables.tf
 #       marked sensitive, no reader path written twice; the checker refuses a
 #       fixture of each kind.
+#   C14 INF-920 (shell, yq, jq, awk and sed): who reaches the epochs of the
+#       remote-management password of machine acme/m1, kept under
+#       machine-ops/sa/mr-acme/winrm-acme.m1/: with the identity names of the
+#       caller in place, the runner of acme creates and reads an epoch and
+#       lists them through policy machine-runner; the runner of another
+#       namespace, another service account of machine-ops and the service
+#       accounts of acme reach none of it, neither through machine-runner nor
+#       through workload, nor through any other policy of the roles that bind
+#       them; whatever the roles, the policies that reach it are exactly
+#       eso-ns, secrets-birth and sovereign-admin, plus machine-runner and
+#       workload for the runner of acme; the checker reads + as one segment
+#       and a trailing * as any rest, and refuses fixtures of a workload
+#       policy widened to the whole sa/ tree, of the role of eso-ns bound to
+#       every service account and of a runner policy without its grant.
 #
 # Vacuity: C3's checker must reject a policy granting secret/* and sys/seal,
 # and the self-locked policy that has no grant on sys/mounts/secret.
@@ -507,10 +523,16 @@ check "C10 the render refuses a reader path of two writers" \
 
 # ── C11 the readers of the evidence binding of bp-machine-operations (INF-160) ──
 printf 'path "mounted/data/machine-ops/shared/binding-evidence/*" {\n  capabilities = ["read"]\n}\n' > "$TMP/want-evidence.hcl"
-{ cat "$TMP/want-evidence.hcl"; printf 'path "ssh/sign/machine-ops" {\n  capabilities = ["update"]\n}\n'; } > "$TMP/want-runner.hcl"
+# INF-920: the runner lists, reads and creates the epochs of
+# winrm-<namespace>.<machine> in its own service account subtree, named with
+# the identity template as the workload policy names it; no update, no delete.
+IDNS='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}'
+IDSA='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}'
+{ cat "$TMP/want-evidence.hcl"; printf 'path "mounted/data/%s/sa/%s/winrm-*" {\n  capabilities = ["create", "read"]\n}\npath "mounted/metadata/%s/sa/%s/winrm-*" {\n  capabilities = ["list"]\n}\n' "$IDNS" "$IDSA" "$IDNS" "$IDSA"; } > "$TMP/want-runner-nossh.hcl"
+{ cat "$TMP/want-runner-nossh.hcl"; printf 'path "ssh/sign/machine-ops" {\n  capabilities = ["update"]\n}\n'; } > "$TMP/want-runner.hcl"
 check "C11 policy machine-evidence-read: read of the evidence binding of machine-ops, nothing else" \
   same_policy "$TMP/default.yaml" machine-evidence-read "$TMP/want-evidence.hcl"
-check "C11 policy machine-runner: read of the evidence binding and, with ssh/ (INF-410), update at ssh/sign/machine-ops, nothing else" \
+check "C11 policy machine-runner: read of the evidence binding, list, read and create of winrm-* in the caller's own service account subtree (INF-920) and, with ssh/ (INF-410), update at ssh/sign/machine-ops, nothing else" \
   same_policy "$TMP/default.yaml" machine-runner "$TMP/want-runner.hcl"
 check "C11 role machine-runner binds mr-* of machine-ops, audience openbao, policy machine-runner, 15m / 1h" \
   same_role "$TMP/default.yaml" machine-runner '{"audience":"openbao","bound_service_account_names":["mr-*"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-runner"],"ttl":"15m"}'
@@ -541,8 +563,8 @@ check "C12 policy machine-runner, and no other policy, names ssh/sign/machine-op
 m="$(line_of "$TMP/default.yaml" 'secrets-mount sys/mounts/ssh')"; r="$(line_of "$TMP/default.yaml" 'write ssh/roles/machine-ops')"
 check "C12 ssh/ is mounted (op ${m:-none}) before role machine-ops is written (op ${r:-none})" test -n "$m" -a -n "$r" -a "${m:-0}" -lt "${r:-0}"
 "${R[@]}" --set engines.ssh=null > "$TMP/nossh.yaml"
-check "C12 engines.ssh off: policy machine-runner is the evidence line alone, no role machine-ops" \
-  same_policy "$TMP/nossh.yaml" machine-runner "$TMP/want-evidence.hcl"
+check "C12 engines.ssh off: policy machine-runner is the evidence and winrm-* lines alone, no role machine-ops" \
+  same_policy "$TMP/nossh.yaml" machine-runner "$TMP/want-runner-nossh.hcl"
 check "C12 engines.ssh off: no op names ssh/roles/machine-ops and no policy names ssh/sign/machine-ops" \
   test -s "$TMP/nossh.yaml" -a -z "$(ops_named "$TMP/nossh.yaml" ssh/roles/machine-ops)" -a -z "$(signers "$TMP/nossh.yaml")"
 
@@ -663,6 +685,103 @@ map_refused() { ! map_ok "$@"; }
 for f in 'outside:a reader path outside the list' 'plain:an input not marked sensitive' 'undeclared:an input the variables do not declare' 'twice:a reader path written by two entries'; do
   check "C13 vacuity: the map checker refuses a map with ${f#*:}" map_refused "$TMP/map-${f%%:*}.yaml" "$TMP/vars.tf" "$TMP/hr-default"
 done
+
+# ── C14 who reaches the epochs of a Windows machine's password (INF-920) ──
+# The epochs of machine acme/m1 live in the subtree of its runner's service
+# account, machine-ops/sa/mr-acme/winrm-acme.m1/ (OpenBao lists the metadata
+# path with a trailing /). glob_re <pattern>: an anchored ERE of an OpenBao
+# path pattern, + one segment, a trailing * any rest, every other character
+# itself. grants <blocks> <namespace> <service account> <path>: the
+# capabilities of each block of the file (blocks_of's lines) that covers the
+# path once the identity names are those of that caller, one per line.
+glob_re() {
+  printf '^%s$' "$(printf '%s' "$1" | sed -e 's/[].[^$\\|(){}?]/\\&/g' -e 's|/+/|/[^/]+/|g' -e 's|/+/|/[^/]+/|g' -e 's|^+/|[^/]+/|' -e 's|/+$|/[^/]+|' -e 's/\*$/.*/')"
+}
+grants() {
+  local p c
+  while read -r p c; do
+    p="${p//"$IDNS"/$2}"; p="${p//"$IDSA"/$3}"
+    if [[ "$4" =~ $(glob_re "$p") ]]; then echo "$c"; fi
+  done < "$1"
+}
+for p in $(desired "$TMP/default.yaml" manifest | sed -n 's|^write sys/policies/acl/\([^ ]*\).*$|\1|p'); do
+  blocks_of "$TMP/default.yaml" "$p" > "$TMP/pol-$p"
+done
+E=machine-ops/sa/mr-acme/winrm-acme.m1
+D="mounted/data/$E/e1"; M="mounted/metadata/$E/"
+reach() { echo "$(grants "$1" "$2" "$3" "$D")$(grants "$1" "$2" "$3" "$M")"; }   # $1 blocks, $2 namespace, $3 service account
+readers() {  # $1 namespace, $2 service account -> each policy that would let that caller reach the epochs, whatever its roles
+  local f
+  for f in "$TMP"/pol-*; do
+    if [ -n "$(reach "$f" "$1" "$2")" ]; then echo "${f##*/pol-}"; fi
+  done
+}
+# The roles of the kubernetes mounts, one payload a file; a role without
+# bound namespaces binds through a namespace selector and is read here as
+# binding every namespace.
+for k in $(desired "$TMP/default.yaml" manifest | sed -n 's|^write \(auth/[^ ]*/role/[^ ]*\).*$|\1|p'); do
+  desired "$TMP/default.yaml" "$(printf '%s' "$k" | tr '/' '.').json" > "$TMP/role-$(printf '%s' "$k" | tr '/' '.')"
+done
+policies_of() {  # $1 namespace, $2 service account, $3.. role files -> the policies of each role that binds that caller, one per line
+  local ns="$1" sa="$2"; shift 2
+  jq -r --arg ns "$ns" --arg sa "$sa" '
+    def m($v): . as $g | if $g == "*" then true elif ($g | endswith("*")) then ($v | startswith($g[:-1])) elif ($g | startswith("*")) then ($v | endswith($g[1:])) else $g == $v end;
+    select(.bound_service_account_names != null)
+    | select(any(.bound_service_account_names[]; m($sa)) and any((.bound_service_account_namespaces // ["*"])[]; m($ns)))
+    | (.token_policies // .policies // [])[]' "$@" | sort -u
+}
+others() {  # $1 namespace, $2 service account, $3 folder of role files -> each policy but machine-runner and workload of the caller's roles that reaches the epochs
+  local p
+  for p in $(policies_of "$1" "$2" "$3"/role-*); do
+    case "$p" in machine-runner | workload) continue ;; esac
+    if [ ! -f "$TMP/pol-$p" ] || [ -n "$(reach "$TMP/pol-$p" "$1" "$2")" ]; then echo "$p"; fi
+  done
+}
+check "C14 the runner of acme (machine-ops/mr-acme) creates and reads $D through policy machine-runner, no update, no delete" \
+  test "$(grants "$TMP/pol-machine-runner" machine-ops mr-acme "$D")" = '["create", "read"]'
+check "C14 the runner of acme lists $M through policy machine-runner, nothing more" \
+  test "$(grants "$TMP/pol-machine-runner" machine-ops mr-acme "$M")" = '["list"]'
+check "C14 the render holds policy workload ($(wc -l < "$TMP/pol-workload") blocks) and $(find "$TMP" -maxdepth 1 -name 'pol-*' | wc -l) policies in all" \
+  test -s "$TMP/pol-workload" -a "$(find "$TMP" -maxdepth 1 -name 'pol-*' | wc -l)" -gt 10
+for who in machine-ops/mr-other machine-ops/default acme/mr-acme acme/default; do
+  for p in machine-runner workload; do
+    check "C14 $who reaches neither $D nor $M through policy $p" test -z "$(reach "$TMP/pol-$p" "${who%/*}" "${who#*/}")"
+  done
+  check "C14 no other policy of the roles that bind $who lets it reach $D or $M (found: $(others "${who%/*}" "${who#*/}" "$TMP" | tr '\n' ' '))" \
+    test -z "$(others "${who%/*}" "${who#*/}" "$TMP")"
+done
+check "C14 the roles that bind machine-ops/mr-other carry machine-runner and workload alone ($(policies_of machine-ops mr-other "$TMP"/role-* | tr '\n' ' '))" \
+  test "$(policies_of machine-ops mr-other "$TMP"/role-* | tr '\n' ' ')" = 'machine-runner workload '
+check "C14 vacuity: the roles that bind machine-ops/x-secrets-birth carry secrets-birth, those of acme/mr-acme not machine-runner" \
+  test "$(policies_of machine-ops x-secrets-birth "$TMP"/role-* | grep -c -x secrets-birth)|$(policies_of acme mr-acme "$TMP"/role-* | grep -c -x machine-runner)" = '1|0'
+# Whatever the roles, the policies that would reach the epochs of a caller
+# of machine-ops are exactly these: machine-runner and workload for the
+# runner of acme alone, eso-ns and secrets-birth over the caller's whole
+# namespace (their roles bind only the ESO reader and the secret births),
+# sovereign-admin over every metadata path. A new reader fails here.
+check "C14 the policies that reach the epochs for any caller of machine-ops are eso-ns, secrets-birth and sovereign-admin ($(readers machine-ops default | tr '\n' ' '))" \
+  test "$(readers machine-ops default | tr '\n' ' ')" = 'eso-ns secrets-birth sovereign-admin '
+check "C14 the policies that reach the epochs for the runner of acme add machine-runner and workload ($(readers machine-ops mr-acme | tr '\n' ' '))" \
+  test "$(readers machine-ops mr-acme | tr '\n' ' ')" = 'eso-ns machine-runner secrets-birth sovereign-admin workload '
+printf '%s\n' 'a/+/c ["read"]' 'p/q.* ["list"]' > "$TMP/fix-glob"
+check "C14 vacuity: + is one segment, a trailing * any rest, a dot itself" \
+  test "$(grants "$TMP/fix-glob" n s a/b/c)|$(grants "$TMP/fix-glob" n s a/b/d/c)|$(grants "$TMP/fix-glob" n s p/q.r/s)|$(grants "$TMP/fix-glob" n s p/qxr)" = '["read"]||["list"]|'
+sed 's|/sa/'"$IDSA"'/\*|/sa/*|' "$TMP/pol-workload" > "$TMP/fix-wide-workload"
+check "C14 vacuity: a workload policy widened to the whole sa/ tree lets machine-ops/default read $D" \
+  test "$(grants "$TMP/fix-wide-workload" machine-ops default "$D")" = '["read"]'
+mkdir -p "$TMP/fix-roles"
+for f in "$TMP"/role-*; do
+  if jq -e '(.token_policies // .policies // []) | index("eso-ns")' "$f" >/dev/null; then
+    jq '.bound_service_account_names = ["*"]' "$f" > "$TMP/fix-roles/${f##*/}"
+  else
+    cp "$f" "$TMP/fix-roles/"
+  fi
+done
+check "C14 vacuity: the role of eso-ns bound to every service account lets machine-ops/default reach $D through eso-ns" \
+  test "$(others machine-ops default "$TMP/fix-roles" | tr '\n' ' ')" = 'eso-ns '
+grep -v -F 'winrm-*' "$TMP/pol-machine-runner" > "$TMP/fix-no-grant"
+check "C14 vacuity: a runner policy without its grant does not let the runner of acme reach $D or $M" \
+  test -s "$TMP/fix-no-grant" -a -z "$(reach "$TMP/fix-no-grant" machine-ops mr-acme)"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao declarative config render"; exit 1; fi
 echo "PASS: bp-openbao declarative config — every legacy policy/role in the desired state, the self-initialisation writes only config-admin, the producer identities, the hand-over identity sovereign-ops, the seed Jobs that write through to their readers, the SSH role of the runner Jobs"

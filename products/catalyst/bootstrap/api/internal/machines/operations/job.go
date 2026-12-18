@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -133,7 +135,7 @@ func (s Settings) TaskArgs(task string, run *v1alpha1.MachineRun, m *v1alpha1.Ma
 // enumeration, so the run still proves the machine is the one the source names.
 func (s Settings) FactsArgs(run *v1alpha1.MachineRun, m *v1alpha1.Machine, clearing bool) ([]string, error) {
 	args := []string{
-		"--task=" + runner.TaskFacts, "--mode=" + runner.ModeSSH,
+		"--task=" + runner.TaskFacts, "--mode=" + RemoteMode(m),
 		"--machine=" + m.Namespace + "/" + m.Name, "--run=" + run.Namespace + "/" + run.Name,
 		"--address=" + m.Status.PrimaryAddress, "--openbao-address=" + s.OpenBaoAddress,
 		"--evidence-endpoint=" + s.EvidenceEndpoint, "--evidence-region=" + s.EvidenceRegion, "--evidence-bucket=" + s.EvidenceBucket,
@@ -147,13 +149,57 @@ func (s Settings) FactsArgs(run *v1alpha1.MachineRun, m *v1alpha1.Machine, clear
 // keys pinned on the Machine and the fingerprint the inventory knows. The runner refuses
 // a machine without pinned keys and collects nothing from one whose identifiers differ.
 func (s Settings) SSHTaskArgs(task string, run *v1alpha1.MachineRun, m *v1alpha1.Machine, profile string, baseline *v1alpha1.HardeningBaseline) ([]string, error) {
+	mode := RemoteMode(m)
+	if mode == runner.ModeWinRM && task != runner.TaskPatch {
+		return nil, fmt.Errorf("the task %s is not supported over HTTPS remote management: the machine %s/%s is reached for facts and patches only",
+			task, m.Namespace, m.Name)
+	}
 	args := s.TaskArgs(task, run, m, profile, baseline)
 	for i, a := range args {
 		if a == "--mode="+runner.ModeNode {
-			args[i] = "--mode=" + runner.ModeSSH
+			args[i] = "--mode=" + mode
 		}
 	}
 	return identityArgs(append(args, "--openbao-address="+s.OpenBaoAddress), m, false)
+}
+
+// AnnotationRemoteManagement on a Machine names how a run reaches it. The value winrm is
+// a Windows Server before 2022 reached over HTTPS remote management, whose password is
+// enrolled in OpenBao; without the annotation a run reaches the machine over SSH. It is
+// an annotation and not a label: each enumeration of the inventory replaces the labels
+// with those of inventory.LabelsOf, which keeps no key of the group but the ring and the
+// exposure, and never writes the annotations.
+const (
+	AnnotationRemoteManagement = "machines.openova.io/remote-management"
+	RemoteManagementWinRM      = "winrm"
+	labelMode                  = "machines.openova.io/mode"
+)
+
+// RemoteMode is the runner's mode for a run that reaches the machine from the cluster.
+func RemoteMode(m *v1alpha1.Machine) string {
+	if m.Annotations[AnnotationRemoteManagement] == RemoteManagementWinRM {
+		return runner.ModeWinRM
+	}
+	return runner.ModeSSH
+}
+
+// RemotePort is the machine's port the Job of a mode reaches.
+func RemotePort(mode string) string {
+	if mode == runner.ModeWinRM {
+		return "5986"
+	}
+	return "22"
+}
+
+// jobMode is the mode of a Job's tasks: winrm when a task reaches the machine over
+// HTTPS remote management, otherwise ssh.
+func jobMode(tasks []Task) string {
+	for _, t := range tasks {
+		if slices.Contains(t.Args, "--mode="+runner.ModeWinRM) {
+			return runner.ModeWinRM
+		}
+	}
+	return runner.ModeSSH
 }
 
 // identityArgs adds the host keys pinned on the Machine, unless the run is a clearing
@@ -204,7 +250,7 @@ func (s Settings) SSHServiceAccountObject(machineNamespace string) *corev1.Servi
 func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks []Task) *batchv1.Job {
 	no, yes, user := false, true, int64(SSHRunAsUser)
 	backoff, deadline, ttl, life := int32(0), int64(JobDeadlineSeconds), int32(JobTTLSeconds), int64(TokenSeconds)
-	labels := map[string]string{"app.kubernetes.io/name": "machine-runner", "machines.openova.io/mode": runner.ModeSSH, LabelManagedBy: ManagedBy}
+	labels := map[string]string{"app.kubernetes.io/name": "machine-runner", labelMode: jobMode(tasks), LabelManagedBy: ManagedBy}
 	annotations := map[string]string{AnnotationRun: run.Namespace + "/" + run.Name, AnnotationMachine: m.Namespace + "/" + m.Name, AnnotationMachineUID: string(m.UID)}
 	pod := corev1.PodSpec{
 		ServiceAccountName:           SSHServiceAccount(m.Namespace),

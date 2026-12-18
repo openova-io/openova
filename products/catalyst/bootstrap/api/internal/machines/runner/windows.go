@@ -36,8 +36,6 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
 )
 
@@ -48,12 +46,13 @@ const (
 	// row per update Windows Update offers the machine.
 	FileWindowsFindings = "vulnerability-findings.json"
 
-	winMinSSHBuild = 20348 // Windows Server 2022, the first release served over SSH
-	winBuild2019   = 17763 // Windows Server 2019, served by the remote-management path
-	winMaxRounds   = 3     // searches and installs of one patch
-	winMaxReboots  = 3     // reboots of one patch
-	winMaxCommand  = 8191  // the longest command line cmd.exe accepts
-	winHistoryMax  = 1000  // the newest rows of the update history read
+	winMinSSHBuild   = 20348 // Windows Server 2022, the first release served over SSH
+	winBuild2019     = 17763 // Windows Server 2019, served by the remote-management path
+	winMinWinRMBuild = 14393 // Windows Server 2016, the first release served over HTTPS remote management
+	winMaxRounds     = 3     // searches and installs of one patch
+	winMaxReboots    = 3     // reboots of one patch
+	winMaxCommand    = 8191  // the longest command line cmd.exe accepts
+	winHistoryMax    = 1000  // the newest rows of the update history read
 
 	winTask        = "OpenOva-MachineRunner-Patch"
 	winKey         = `HKLM:\SOFTWARE\OpenOva\MachineRunner`
@@ -313,19 +312,56 @@ func (id winIdentity) fingerprint() runresult.Fingerprint {
 // server is the operating system of a Windows Server 2022 or later. The release is the
 // one of the highest first build at or below the build the machine reports.
 func (id winIdentity) server() (runresult.OS, error) {
-	if id.InstallationType != "Server" && id.InstallationType != "Server Core" {
-		return runresult.OS{}, fmt.Errorf("the machine is not a Windows Server: installation type %q, product %q",
-			id.InstallationType, id.Product)
-	}
-	build, err := strconv.Atoi(id.Build)
+	build, err := id.serverBuild()
 	switch {
-	case err != nil || build <= 0:
-		return runresult.OS{}, fmt.Errorf("the build number %q of the machine is not a number", id.Build)
+	case err != nil:
+		return runresult.OS{}, err
 	case build == winBuild2019:
 		return runresult.OS{}, fmt.Errorf("the machine runs Windows Server 2019 (build %d), which is served by the remote-management path, not SSH", build)
 	case build < winMinSSHBuild:
 		return runresult.OS{}, fmt.Errorf("the machine runs a Windows Server older than 2022 (build %d)", build)
 	}
+	return id.release(build), nil
+}
+
+// older is the operating system of a Windows Server 2016 or 2019, the releases served
+// over HTTPS remote management; 2022 and later are served by the SSH certificate path.
+func (id winIdentity) older() (runresult.OS, error) {
+	build, err := id.serverBuild()
+	switch {
+	case err != nil:
+		return runresult.OS{}, err
+	case build >= winMinSSHBuild:
+		return runresult.OS{}, fmt.Errorf("the machine runs Windows Server 2022 or later (build %d), which is served by the SSH certificate path, not HTTPS remote management", build)
+	case build < winMinWinRMBuild:
+		return runresult.OS{}, fmt.Errorf("the machine runs a Windows Server older than 2016 (build %d)", build)
+	}
+	return id.release(build), nil
+}
+
+// forMode is the operating system of the machine as the mode of the run serves it.
+func (id winIdentity) forMode(mode string) (runresult.OS, error) {
+	if mode == ModeWinRM {
+		return id.older()
+	}
+	return id.server()
+}
+
+// serverBuild is the build number of a Windows Server.
+func (id winIdentity) serverBuild() (int, error) {
+	if id.InstallationType != "Server" && id.InstallationType != "Server Core" {
+		return 0, fmt.Errorf("the machine is not a Windows Server: installation type %q, product %q",
+			id.InstallationType, id.Product)
+	}
+	build, err := strconv.Atoi(id.Build)
+	if err != nil || build <= 0 {
+		return 0, fmt.Errorf("the build number %q of the machine is not a number", id.Build)
+	}
+	return build, nil
+}
+
+// release is the operating system of a Windows Server of the build.
+func (id winIdentity) release(build int) runresult.OS {
 	first := 0
 	for b := range winReleases {
 		if b <= build && b > first {
@@ -345,7 +381,7 @@ func (id winIdentity) server() (runresult.OS, error) {
 			parts = append(parts, p)
 		}
 	}
-	return runresult.OS{Family: WindowsFamily, Version: winReleases[first], Arch: arch, Kernel: strings.Join(parts, ".")}, nil
+	return runresult.OS{Family: WindowsFamily, Version: winReleases[first], Arch: arch, Kernel: strings.Join(parts, ".")}
 }
 
 // winSelect keeps the updates of the classifications: security takes the security
@@ -469,7 +505,7 @@ func (r *patchRun) winJSON(ctx context.Context, what, script string, budget time
 
 // winOS takes the operating system from the identity the machine reported last.
 func (r *patchRun) winOS() error {
-	osInfo, err := r.winID.server()
+	osInfo, err := r.winID.forMode(r.cfg.Mode)
 	if err != nil {
 		return err
 	}
@@ -760,10 +796,9 @@ func (r *patchRun) winMarker(ctx context.Context) (string, *taskResult) {
 // windowsFacts reads the facts of a Windows Server: its identity, from which the
 // fingerprint and the operating system come, and the updates Windows Update offers it,
 // stored as findings. A search that fails fails the run, with no findings file. id is
-// the identity already read, nil when none was.
-func windowsFacts(ctx context.Context, cfg Config, env Env, client *ssh.Client, check *hostKeyCheck,
-	validUntil time.Time, id *winIdentity) taskResult {
-	s := &scanSession{client: client}
+// the identity already read, nil when none was; lead starts the message of the result.
+func windowsFacts(ctx context.Context, cfg Config, env Env, s *scanSession, check *hostKeyCheck,
+	lead string, id *winIdentity) taskResult {
 	clock := envClock(env)
 	cancelled := taskResult{outcome: runresult.Cancelled, message: "cancelled while the facts were read"}
 	if id == nil {
@@ -781,7 +816,7 @@ func windowsFacts(ctx context.Context, cfg Config, env Env, client *ssh.Client, 
 		return taskResult{outcome: runresult.IdentityMismatch, message: "the machine at " + cfg.Address +
 			" reports another fingerprint than the one the inventory knows"}
 	}
-	osInfo, err := id.server()
+	osInfo, err := id.forMode(cfg.Mode)
 	if err != nil {
 		return refused(messageNotSupported + err.Error())
 	}
@@ -811,7 +846,7 @@ func windowsFacts(ctx context.Context, cfg Config, env Env, client *ssh.Client, 
 	if err := os.WriteFile(filepath.Join(env.WorkDir, FileWindowsFindings), data, 0o600); err != nil {
 		return failed("%s was not written: %v", FileWindowsFindings, err)
 	}
-	return factsDone(env, check, validUntil, fp, osInfo, fmt.Sprintf("; %d updates are pending", len(search.Updates)),
+	return factsDone(env, check, lead, fp, osInfo, fmt.Sprintf("; %d updates are pending", len(search.Updates)),
 		file{kind: KindFindings, name: FileWindowsFindings})
 }
 

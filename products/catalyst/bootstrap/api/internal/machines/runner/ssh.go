@@ -77,7 +77,7 @@ func facts(ctx context.Context, cfg Config, env Env) taskResult {
 	}
 	defer func() { _ = client.Close() }()
 	if cfg.OSFamily == WindowsFamily {
-		return windowsFacts(ctx, cfg, env, client, check, validUntil, nil)
+		return windowsFacts(ctx, cfg, env, &scanSession{client: client}, check, certLead(validUntil), nil)
 	}
 	fp, osInfo := readFacts(ctx, sshCommander{client})
 	if ctx.Err() != nil {
@@ -87,7 +87,7 @@ func facts(ctx context.Context, cfg Config, env Env) taskResult {
 		// No os-release: a machine of no declared family may be a Windows Server.
 		id, err := readWinIdentity(ctx, envClock(env), &scanSession{client: client})
 		if err == nil && (id.Build != "" || id.InstallationType != "") {
-			return windowsFacts(ctx, cfg, env, client, check, validUntil, &id)
+			return windowsFacts(ctx, cfg, env, &scanSession{client: client}, check, certLead(validUntil), &id)
 		}
 		if ctx.Err() != nil {
 			return taskResult{outcome: runresult.Cancelled, message: "cancelled while the facts were read"}
@@ -97,12 +97,18 @@ func facts(ctx context.Context, cfg Config, env Env) taskResult {
 		return taskResult{outcome: runresult.IdentityMismatch, message: "the machine at " + cfg.Address +
 			" reports another fingerprint than the one the inventory knows"}
 	}
-	return factsDone(env, check, validUntil, fp, osInfo, "")
+	return factsDone(env, check, certLead(validUntil), fp, osInfo, "")
+}
+
+// certLead is the start of the message of a task done in SSH mode: the end of the
+// certificate's validity.
+func certLead(validUntil time.Time) string {
+	return "certificate valid until " + validUntil.UTC().Format(time.RFC3339) + " (" + certTTL.String() + ")"
 }
 
 // factsDone stores the facts file, and any further file, writes the completion marker
-// of the task facts and returns its result; note ends the message.
-func factsDone(env Env, check *hostKeyCheck, validUntil time.Time, fp runresult.Fingerprint, osInfo runresult.OS,
+// of the task facts and returns its result; the message is lead, then note.
+func factsDone(env Env, check *hostKeyCheck, lead string, fp runresult.Fingerprint, osInfo runresult.OS,
 	note string, more ...file) taskResult {
 	keys := []runresult.HostKey{*check.seen}
 	data, err := json.Marshal(factsFile{HostKeys: keys, Fingerprint: fp, OS: osInfo})
@@ -117,7 +123,7 @@ func factsDone(env Env, check *hostKeyCheck, validUntil time.Time, fp runresult.
 	}
 	return taskResult{
 		outcome: runresult.Succeeded,
-		message: "certificate valid until " + validUntil.UTC().Format(time.RFC3339) + " (" + certTTL.String() + ")" + note,
+		message: lead + note,
 		files:   append([]file{{kind: KindFacts, name: FileFacts}}, more...),
 		facts:   &runresult.Document{HostKeys: keys, Fingerprint: &fp, OS: &osInfo},
 	}
@@ -126,22 +132,10 @@ func factsDone(env Env, check *hostKeyCheck, validUntil time.Time, fp runresult.
 // certificate logs in to OpenBao, signs a new key pair and returns its signer and
 // the end of the certificate's validity.
 func certificate(ctx context.Context, cfg Config, env Env) (ssh.Signer, time.Time, error) {
-	jwt, err := fs.ReadFile(os.DirFS(filepath.Dir(env.TokenFile)), filepath.Base(env.TokenFile))
-	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("the service-account token was not read: %w", err)
-	}
 	hc := &http.Client{Timeout: dialTimeout}
-	var login struct {
-		Auth struct {
-			ClientToken string `json:"client_token"`
-		} `json:"auth"`
-	}
-	body := map[string]string{"role": OpenBaoAuthRole, "jwt": strings.TrimSpace(string(jwt))}
-	if err := openBao(ctx, hc, cfg.OpenBaoAddress, "/v1/auth/kubernetes/login", "", body, &login); err != nil {
+	baoToken, err := baoLogin(ctx, cfg, env, hc)
+	if err != nil {
 		return nil, time.Time{}, err
-	}
-	if login.Auth.ClientToken == "" {
-		return nil, time.Time{}, errors.New("the OpenBao login gave no token")
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -157,13 +151,13 @@ func certificate(ctx context.Context, cfg Config, env Env) (ssh.Signer, time.Tim
 			SignedKey string `json:"signed_key"`
 		} `json:"data"`
 	}
-	body = map[string]string{
+	body := map[string]string{
 		"public_key":       strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))),
 		"valid_principals": principal,
 		"ttl":              certTTL.String(),
 		"cert_type":        "user",
 	}
-	if err := openBao(ctx, hc, cfg.OpenBaoAddress, "/v1/ssh/sign/"+OpenBaoSSHRole, login.Auth.ClientToken, body, &signed); err != nil {
+	if err := openBao(ctx, hc, cfg.OpenBaoAddress, "/v1/ssh/sign/"+OpenBaoSSHRole, baoToken, body, &signed); err != nil {
 		return nil, time.Time{}, err
 	}
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(signed.Data.SignedKey))
@@ -194,15 +188,49 @@ func certificate(ctx context.Context, cfg Config, env Env) (ssh.Signer, time.Tim
 	return signer, time.Unix(int64(cert.ValidBefore), 0), nil
 }
 
+// baoLogin logs in to OpenBao with the projected service-account token of the Job and
+// returns the OpenBao token of the run.
+func baoLogin(ctx context.Context, cfg Config, env Env, hc *http.Client) (string, error) {
+	jwt, err := fs.ReadFile(os.DirFS(filepath.Dir(env.TokenFile)), filepath.Base(env.TokenFile))
+	if err != nil {
+		return "", fmt.Errorf("the service-account token was not read: %w", err)
+	}
+	var login struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+		} `json:"auth"`
+	}
+	body := map[string]string{"role": OpenBaoAuthRole, "jwt": strings.TrimSpace(string(jwt))}
+	if err := openBao(ctx, hc, cfg.OpenBaoAddress, "/v1/auth/kubernetes/login", "", body, &login); err != nil {
+		return "", err
+	}
+	if login.Auth.ClientToken == "" {
+		return "", errors.New("the OpenBao login gave no token")
+	}
+	return login.Auth.ClientToken, nil
+}
+
 // openBao posts body to one path of OpenBao and decodes the answer into out.
 func openBao(ctx context.Context, hc *http.Client, address, path, token string, body, out any) error {
-	data, err := json.Marshal(body)
-	if err != nil {
-		return err
+	_, err := baoRequest(ctx, hc, http.MethodPost, address, path, token, body, out)
+	return err
+}
+
+// baoRequest sends one request to OpenBao, body as JSON when it is not nil, and decodes
+// a 2xx answer into out. It returns the status code of the answer, 0 when none came; an
+// answer other than 2xx is an error that carries OpenBao's own words.
+func baoRequest(ctx context.Context, hc *http.Client, method, address, path, token string, body, out any) (int, error) {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return 0, err
+		}
+		reader = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(address, "/")+path, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(address, "/")+path, reader)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
@@ -210,24 +238,24 @@ func openBao(ctx context.Context, hc *http.Client, address, path, token string, 
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("OpenBao %s: %w", path, err)
+		return 0, fmt.Errorf("OpenBao %s: %w", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxOutput))
 	if err != nil {
-		return fmt.Errorf("OpenBao %s: %w", path, err)
+		return resp.StatusCode, fmt.Errorf("OpenBao %s: %w", path, err)
 	}
 	if resp.StatusCode/100 != 2 {
 		var e struct {
 			Errors []string `json:"errors"`
 		}
 		_ = json.Unmarshal(answer, &e)
-		return fmt.Errorf("OpenBao %s answered %d: %s", path, resp.StatusCode, strings.Join(e.Errors, "; "))
+		return resp.StatusCode, fmt.Errorf("OpenBao %s answered %d: %s", path, resp.StatusCode, strings.Join(e.Errors, "; "))
 	}
 	if err := json.Unmarshal(answer, out); err != nil {
-		return fmt.Errorf("OpenBao %s: the answer is not readable: %w", path, err)
+		return resp.StatusCode, fmt.Errorf("OpenBao %s: the answer is not readable: %w", path, err)
 	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 // hostKeyCheck trusts only the pinned host keys, or, at a machine's first run when
