@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T19:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-18T19:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10511](https://github.com/openova-io/openova/issues/10511) | MIG-113 vSphere control and change tracking | Other |
 | [#10512](https://github.com/openova-io/openova/issues/10512) | NET-140 Delete mesh establishment from the API | Other |
 | [#10517](https://github.com/openova-io/openova/issues/10517) | MIG-112 Worker image and conversion | Other |
 | [#10526](https://github.com/openova-io/openova/issues/10526) | BSS-302 An instance reports its usage (child side) | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10984](https://github.com/openova-io/openova/issues/10984) | SOV-970 Add a region by Git commit | Other |
 | [#10996](https://github.com/openova-io/openova/issues/10996) | SOV-540 The refresh refusal and the day-two reconcilers are deleted | Other |
 | [#10999](https://github.com/openova-io/openova/issues/10999) | FND-143 Release-writer commits batch at the cut | Other |
+| [#11001](https://github.com/openova-io/openova/issues/11001) | SOV-920 A replacement mothership is provisioned and proven | Other |
 
 ---
 
@@ -307,9 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T19:07 | [#11000](https://github.com/openova-io/openova/pull/11000) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:50 | [#10998](https://github.com/openova-io/openova/pull/10998) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:44 | [#10995](https://github.com/openova-io/openova/pull/10995) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:29 | [#10994](https://github.com/openova-io/openova/pull/10994) | #7087 | docs(ledger): plan update |
+| 2026-12-18T19:06 | [#10991](https://github.com/openova-io/openova/pull/10991) | #10954 | fix(ci-runner): the second attempt of a workflow gets its ow |
 | 2026-12-18T18:46 | [#10990](https://github.com/openova-io/openova/pull/10990) | fix(ci-runner): bring the runners' 17 December queue admissi |  |
 | 2026-12-18T18:47 | [#10989](https://github.com/openova-io/openova/pull/10989) | #10900 | fix(powerdns): each test client uses its own test server's t |
 | 2026-12-18T18:36 | [#10988](https://github.com/openova-io/openova/pull/10988) | #9648 | fix(guards): read the stand-in OpenBao counters under its lo |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-18T10:32 | [#10961](https://github.com/openova-io/openova/pull/10961) | #7087 | docs(ledger): plan update |
 | 2026-12-18T10:14 | [#10960](https://github.com/openova-io/openova/pull/10960) | #7087 | docs(ledger): plan update |
 | 2026-12-18T10:08 | [#10959](https://github.com/openova-io/openova/pull/10959) | #7087 | docs(ledger): plan update |
-| 2026-12-18T09:29 | [#10958](https://github.com/openova-io/openova/pull/10958) | #7087 | docs(ledger): plan update |
-| 2026-12-18T18:15 | [#10957](https://github.com/openova-io/openova/pull/10957) | #10950 | fix(dns): the name servers answer on the edge pool behind ea |
 
 ---
 
