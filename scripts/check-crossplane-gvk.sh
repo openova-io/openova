@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# check-crossplane-gvk.sh — CI guard that the Crossplane adoption-seam GVKs
-# stay pinned to the group the installed provider actually registers.
+# check-crossplane-gvk.sh — CI guard that the Crossplane provider-opentofu
+# GVKs stay pinned to the group the installed provider actually registers.
 #
 # History (#4788, the class this guard kills): the cluster template installs
 # upbound provider-opentofu, which registers the **opentofu.upbound.io** CRD
@@ -14,16 +14,18 @@
 #     Workspace stuck Synced=False "ProviderConfig ... default not found"
 #     (live-proven hw225, UAT rows 206/207/239).
 # Nothing structural stopped a third recurrence — this guard does.
+# (SOV-450 deleted that adoption path: the Composition, its XRD and the
+# ProviderConfig default. The consumers below are the ones left.)
 #
 # Phase 1 (dead-group scan) — fail any LIVE (non-comment) reference to an
 #   *.upbound.io API group other than the allowlisted one(s) across the
 #   static sources (platform/ products/ clusters/ infra/ core/). Comments
 #   documenting the bug history are fine; a real apiVersion/GVK is not.
 # Phase 2 (pairing assertion) — the pinned Provider package and its two
-#   consumer call-sites must AGREE:
-#     Provider spec.package  → upbound/provider-opentofu    (registers group)
-#     ProviderConfig default → apiVersion opentofu.upbound.io/v1beta1
-#     Composition Workspace  → apiVersion opentofu.upbound.io/v1beta1
+#   consumer call-sites in the cluster template must AGREE:
+#     Provider spec.package           → upbound/provider-opentofu (registers group)
+#     ClusterProviderConfig cloud     → apiVersion opentofu.m.upbound.io/v1beta1
+#     Workspace state-canary          → apiVersion opentofu.m.upbound.io/v1beta1
 #   If someone swaps the provider package, this screams until the consumers
 #   (and the allowlist below) move in lockstep.
 #
@@ -101,10 +103,10 @@ echo ""
 echo "== Phase 2: provider package ↔ consumer GVK pairing =="
 
 PROVIDER_FILE=clusters/_template/infrastructure/providers/base/provider-opentofu.yaml
-PROVIDERCONFIG_FILE=clusters/_template/infrastructure/base/provider-config-opentofu.yaml
-COMPOSITION_FILE=platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml
+PROVIDERCONFIG_FILE=clusters/_template/infrastructure/base/provider-config-cloud.yaml
+CANARY_FILE=clusters/_template/infrastructure/base/state-canary.yaml
 
-for f in "${PROVIDER_FILE}" "${PROVIDERCONFIG_FILE}" "${COMPOSITION_FILE}"; do
+for f in "${PROVIDER_FILE}" "${PROVIDERCONFIG_FILE}" "${CANARY_FILE}"; do
   if [ ! -f "${f}" ]; then
     echo "FAIL: expected file missing: ${f} (guard needs updating if it moved)" >&2
     exit 2
@@ -118,25 +120,25 @@ else
   fail "${PROVIDER_FILE} no longer pins provider-opentofu — update the consumer GVKs + this guard's allowlist in lockstep."
 fi
 
-# 2. The template ProviderConfig must sit on the group that provider serves.
-if grep -qE '^apiVersion:\s*opentofu\.upbound\.io/v1beta1\s*$' "${PROVIDERCONFIG_FILE}"; then
-  echo "OK — ${PROVIDERCONFIG_FILE} ProviderConfig is opentofu.upbound.io/v1beta1."
+# 2. The template ClusterProviderConfig must sit on the group that provider serves.
+if grep -qE '^apiVersion:\s*opentofu\.m\.upbound\.io/v1beta1\s*$' "${PROVIDERCONFIG_FILE}"; then
+  echo "OK — ${PROVIDERCONFIG_FILE} ClusterProviderConfig is opentofu.m.upbound.io/v1beta1."
 else
-  fail "${PROVIDERCONFIG_FILE} ProviderConfig is NOT opentofu.upbound.io/v1beta1 — the exact #4788 regression (adopt-* Workspaces would fail Sync: 'ProviderConfig default not found')."
+  fail "${PROVIDERCONFIG_FILE} ClusterProviderConfig is NOT opentofu.m.upbound.io/v1beta1 — the #4788 class (every Workspace of it would fail Sync: 'ProviderConfig ... cloud not found')."
 fi
 
-# 3. The cloudadoption Composition's Workspace base must match too (#4781).
-if grep -qE '^\s*apiVersion:\s*opentofu\.upbound\.io/v1beta1\s*$' "${COMPOSITION_FILE}"; then
-  echo "OK — ${COMPOSITION_FILE} Workspace base is opentofu.upbound.io/v1beta1."
+# 3. The state canary Workspace must match too (the #4781 class).
+if grep -qE '^apiVersion:\s*opentofu\.m\.upbound\.io/v1beta1\s*$' "${CANARY_FILE}"; then
+  echo "OK — ${CANARY_FILE} Workspace is opentofu.m.upbound.io/v1beta1."
 else
-  fail "${COMPOSITION_FILE} Workspace base is NOT opentofu.upbound.io/v1beta1 — the exact #4781 regression (CloudAdoption never Ready, empty 'kubectl get managed')."
+  fail "${CANARY_FILE} Workspace is NOT opentofu.m.upbound.io/v1beta1 — the #4781 class (the Workspace is never served, the state canary never runs)."
 fi
 
 echo ""
 if [ "${EXIT}" -ne 0 ]; then
   echo "───────────────────────────────────────────────────────────────" >&2
-  echo "The adoption seam installs provider-opentofu, which serves the"     >&2
-  echo "opentofu.upbound.io CRD group. tf.upbound.io (provider-terraform)"   >&2
+  echo "The cluster template installs provider-opentofu, which serves the"  >&2
+  echo "opentofu(.m).upbound.io CRD groups. tf.upbound.io (provider-terraform)" >&2
   echo "is NEVER registered on a Sovereign — a GVK on it validates in CI"    >&2
   echo "yaml lint but can never be served live (#4781, #4788, UAT rows"      >&2
   echo "206/207/239). Fix the GVK, or move provider + consumers + this"      >&2
@@ -144,5 +146,5 @@ if [ "${EXIT}" -ne 0 ]; then
   echo "───────────────────────────────────────────────────────────────" >&2
   exit 1
 fi
-echo "OK: adoption-seam GVKs consistent with the installed provider (#4788)."
+echo "OK: provider-opentofu GVKs consistent with the installed provider (#4788)."
 exit 0

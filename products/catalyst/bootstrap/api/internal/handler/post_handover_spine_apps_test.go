@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -863,6 +864,32 @@ func TestShouldStartupSpineReconcile_Guards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := h.shouldStartupSpineReconcile(tc.dep); got != tc.want {
 				t.Errorf("shouldStartupSpineReconcile = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestIsNoMatchOrCRDMissing: only an unknown resource type is the retry
+// signal of the spine enrolment; any other apply error is not.
+func TestIsNoMatchOrCRDMissing(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"not found", apierrors.NewNotFound(schema.GroupResource{Group: "apps.openova.io", Resource: "applications"}, "x"), true},
+		{"no matches for kind", errString("no matches for kind \"Application\" in version \"apps.openova.io/v1alpha1\""), true},
+		{"server doesn't have type", errString("the server doesn't have a resource type \"applications\""), true},
+		{"could not find resource", errString("could not find the requested resource"), true},
+		{"unrelated", errString("connection refused"), false},
+		{"validation", errString("admission webhook denied the request"), false},
+		{"conflict", apierrors.NewConflict(schema.GroupResource{Resource: "applications"}, "x", errString("the object has been modified")), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isNoMatchOrCRDMissing(tc.err); got != tc.want {
+				t.Errorf("isNoMatchOrCRDMissing(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
 	}

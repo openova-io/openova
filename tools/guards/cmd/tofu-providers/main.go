@@ -19,9 +19,9 @@
 //	    exit 1, with one line per finding, when
 //	    - a line of a list is not <registry.opentofu.org/namespace/type> <major.minor.patch>
 //	      <sha256:64 hex digits>, or lists a source a second time (rule L1);
-//	    - a required_providers entry of the CloudAdoption composition's inline module
-//	      has no listed version that meets its constraint, or a module of a pack has
-//	      none in the pack's list (rule L2; the operators = != > >= < <= ~> are read);
+//	    - a required_providers entry of a module of a pack has no version in the
+//	      pack's list that meets its constraint (rule L2; the operators
+//	      = != > >= < <= ~> are read);
 //	    - a lock file of a pack pins a version its pack's list does not hold (rule L3);
 //	    - a source of a pack's spec.tofuProviders is not in its pack's list (rule L4);
 //	    - two packs list one source differently, or the ConfigMap is not what

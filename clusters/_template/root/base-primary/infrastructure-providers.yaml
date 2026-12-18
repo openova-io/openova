@@ -1,8 +1,8 @@
-# PRIMARY-REGION ONLY (#4521): the Crossplane adoption seam is a
-# once-per-Sovereign primary-CP concern — the post-handover applier
-# (handler/post_handover_adoption_apply.go) server-side-applies the
-# CloudAdoption CRs ONCE against the primary cluster from the primary's
-# tofu state, observing the Sovereign's cloud resources. Secondary-region
+# PRIMARY-REGION ONLY (#4521): the Crossplane provider install is a
+# once-per-Sovereign primary-CP concern (the read-only adoption seam that
+# first needed it, the post-handover applier of CloudAdoption CRs, was
+# deleted by SOV-450; the ClusterProviderConfig cloud and the state canary
+# remain). Secondary-region
 # CPs SUSPEND their HRs (SECONDARY_HR_SUSPEND) and never need their own
 # provider install, so gating these two Kustomizations to the primary
 # keeps the secondary cloud-init under the 32256B Hetzner cap (its

@@ -1,7 +1,6 @@
 .github/workflows/build-bp-huawei-evs-csi.yaml	16
 .github/workflows/build-continuum-controller.yaml	2
 .github/workflows/catalyst-build.yaml	11
-.github/workflows/check-adoption-endpoint-region.yaml	1
 .github/workflows/check-cloudinit-primary-kubeconfig-capture.yaml	2
 .github/workflows/check-freshprov-image-registry.yaml	3
 .github/workflows/check-gateway-lb-active-standby.yaml	2
@@ -31,8 +30,6 @@ platform/cnpg-pair/chart/templates/continuum.yaml	1
 platform/cnpg-pair/chart/templates/failover-readiness.yaml	1
 platform/cnpg-pair/chart/templates/primary-cluster.yaml	1
 platform/cnpg/chart/templates/webhook-cert-bootstrap.yaml	1
-platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml	53
-platform/crossplane-claims/chart/templates/xrds/cloudadoption.yaml	10
 platform/crossplane/blueprint.yaml	1
 platform/dragonfly/chart/Chart.yaml	1
 platform/external-dns/blueprint.yaml	1
@@ -108,7 +105,6 @@ products/catalyst/bootstrap/api/internal/handler/janitor.go	53
 products/catalyst/bootstrap/api/internal/handler/k8s.go	2
 products/catalyst/bootstrap/api/internal/handler/parent_domains.go	1
 products/catalyst/bootstrap/api/internal/handler/phase1_watch.go	2
-products/catalyst/bootstrap/api/internal/handler/post_handover_adoption_apply.go	3
 products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go	2
 products/catalyst/bootstrap/api/internal/handler/rbac_audit.go	1
 products/catalyst/bootstrap/api/internal/handler/sovereign_secondary_kubeconfig.go	1
@@ -232,7 +228,6 @@ products/chargeback/ui/src/panels/estimate/fixture.ts	16
 products/chargeback/ui/src/panels/estimate/model.ts	23
 products/openova-mcp/chart/templates/cilium-egress-networkpolicy.yaml	1
 scripts/acceptance-gate.py	1
-scripts/check-adoption-endpoint-region.sh	11
 scripts/check-chart-renders-self-only.sh	2
 scripts/check-cloudinit-primary-kubeconfig-capture.sh	14
 scripts/check-freshprov-image-registry.sh	2

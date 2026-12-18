@@ -7,8 +7,9 @@ package main
 // manifest's comment:
 //
 //	(i)   a new state is ciphertext, and a plan file too;
-//	(ii)  an unencrypted state (the adoption Workspaces') is read, and its
-//	      next write is ciphertext;
+//	(ii)  the encryption is enforced, with no fallback (SOV-450): an
+//	      unencrypted state, or a plan file written without the encryption,
+//	      is refused, and nothing is written over the state;
 //	(iii) a module that names the unencrypted method as its own state and plan
 //	      method still writes ciphertext;
 //	(iv)  with the token file absent, or its token refused, every run fails
@@ -36,6 +37,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -269,23 +271,39 @@ func TestEncryptionNewStateIsCiphertext(t *testing.T) {
 	}
 }
 
-func TestEncryptionReadsAnUnencryptedStateAndWritesCiphertext(t *testing.T) {
+func TestEncryptionRefusesAnUnencryptedState(t *testing.T) {
 	r := newEncryptionRig(t)
 	r.writeToken(t, baoToken)
-	dir := r.workspace(t, "")
-	if code, out := r.apply(t, dir, false, marker+"-0"); code != 0 {
-		t.Fatalf("the plain apply exits %d:\n%s", code, out)
-	}
-	plainState(t, readState(t, dir), marker+"-0")
-	if code, out := r.run(t, dir, true, "plan", "-input=false", "-detailed-exitcode", "-var", "marker="+marker+"-0"); code != 0 {
-		t.Fatalf("plan over the unencrypted state exits %d, want 0 (the state read, nothing to change):\n%s", code, out)
-	}
-	if code, out := r.apply(t, dir, true, marker+"-1"); code != 0 {
-		t.Fatalf("the next apply exits %d:\n%s", code, out)
-	}
-	ciphertext(t, "the state after the next write", readState(t, dir), marker+"-0", marker+"-1")
-	if code, out := r.run(t, dir, true, "plan", "-input=false", "-detailed-exitcode", "-var", "marker="+marker+"-1"); code != 0 {
-		t.Errorf("plan over the rewritten state exits %d, want 0:\n%s", code, out)
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"plan over the state", []string{"plan", "-input=false", "-var", "marker=" + marker + "-0"}},
+		{"apply over the state", []string{"apply", "-input=false", "-auto-approve", "-var", "marker=" + marker + "-1"}},
+		{"apply of a plain plan file", []string{"apply", "-input=false", "plain.tfplan"}},
+		{"show of a plain plan file", []string{"show", "plain.tfplan"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := r.workspace(t, "")
+			if code, out := r.apply(t, dir, false, marker+"-0"); code != 0 {
+				t.Fatalf("the plain apply exits %d:\n%s", code, out)
+			}
+			if code, out := r.run(t, dir, false, "plan", "-input=false", "-out=plain.tfplan", "-var", "marker="+marker+"-1"); code != 0 {
+				t.Fatalf("the plain plan -out exits %d:\n%s", code, out)
+			}
+			before := readState(t, dir)
+			plainState(t, before, marker+"-0")
+			code, out := r.run(t, dir, true, c.args...)
+			if code == 0 {
+				t.Fatalf("exits 0 with the encryption, want a refusal:\n%s", out)
+			}
+			if !strings.Contains(out, "unencrypted") {
+				t.Errorf("fails, but not on the unencrypted payload:\n%s", out)
+			}
+			if s := readState(t, dir); !bytes.Equal(s, before) {
+				t.Errorf("the unencrypted state was written: %.200s", s)
+			}
+		})
 	}
 }
 
@@ -303,12 +321,14 @@ func TestEncryptionAModuleCannotOptOut(t *testing.T) {
 func TestEncryptionFailsClosedAndRecovers(t *testing.T) {
 	r := newEncryptionRig(t)
 	fresh := r.workspace(t, "")
-	adopted := r.workspace(t, "")
-	if code, out := r.apply(t, adopted, false, marker+"-0"); code != 0 {
-		t.Fatalf("the plain apply exits %d:\n%s", code, out)
+	existing := r.workspace(t, "")
+	r.writeToken(t, baoToken)
+	if code, out := r.apply(t, existing, true, marker+"-0"); code != 0 {
+		t.Fatalf("the first apply exits %d:\n%s", code, out)
 	}
-	before := readState(t, adopted)
-	plainState(t, before, marker+"-0")
+	before := readState(t, existing)
+	ciphertext(t, "the state of the existing Workspace", before, marker+"-0")
+	datakeys := r.bao.datakeys
 	for _, c := range []struct {
 		name, token string
 		absent      bool
@@ -319,7 +339,7 @@ func TestEncryptionFailsClosedAndRecovers(t *testing.T) {
 			r.writeToken(t, c.token)
 		}
 		refused := r.bao.refused
-		for _, dir := range []string{fresh, adopted} {
+		for _, dir := range []string{fresh, existing} {
 			if code, out := r.apply(t, dir, true, marker+"-1"); code == 0 {
 				t.Errorf("%s: apply exits 0:\n%s", c.name, out)
 			}
@@ -327,18 +347,18 @@ func TestEncryptionFailsClosedAndRecovers(t *testing.T) {
 		if s := readState(t, fresh); len(s) != 0 {
 			t.Errorf("%s: a new Workspace has a state: %.200s", c.name, s)
 		}
-		if s := readState(t, adopted); !bytes.Equal(s, before) {
-			t.Errorf("%s: the unencrypted state was written: %.200s", c.name, s)
+		if s := readState(t, existing); !bytes.Equal(s, before) {
+			t.Errorf("%s: the existing state was written: %.200s", c.name, s)
 		}
 		if !c.absent && r.bao.refused == refused {
 			t.Errorf("%s: OpenBao saw no refused request; the run failed for another reason", c.name)
 		}
 	}
-	if r.bao.datakeys != 0 {
-		t.Errorf("OpenBao gave %d data keys while the token was absent or refused", r.bao.datakeys)
+	if r.bao.datakeys != datakeys {
+		t.Errorf("OpenBao gave %d data keys while the token was absent or refused", r.bao.datakeys-datakeys)
 	}
 	r.writeToken(t, baoToken)
-	for _, dir := range []string{fresh, adopted} {
+	for _, dir := range []string{fresh, existing} {
 		if code, out := r.apply(t, dir, true, marker+"-1"); code != 0 {
 			t.Fatalf("once the token file holds a good token, the same apply exits %d:\n%s", code, out)
 		}

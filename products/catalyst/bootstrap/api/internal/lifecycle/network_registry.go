@@ -2,8 +2,8 @@
 //
 // The output network_registry of the provider module exists only in the
 // OpenTofu state of the deployment, on the parent. When a deployment is handed
-// over, the step that applies the adoption claims from that state (handler file
-// post_handover_adoption_apply.go) calls DeliverNetworkRegistry, which writes
+// over, the step that reads that state (runPostHandoverStateDelivery, handler file
+// phase1_watch.go) calls DeliverNetworkRegistry, which writes
 // the output into the ConfigMap flux-system/sovereign-network-registry of each
 // region of the deployment that the parent's cluster cache (k8scache) holds:
 // the cluster <deploymentID> (the primary) and every <deploymentID>-<regionKey>.

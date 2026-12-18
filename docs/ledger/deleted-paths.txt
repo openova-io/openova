@@ -472,3 +472,15 @@ platform/sigstore
 platform/network-policies/chart/templates/allow/sigstore-system.yaml
 products/catalyst/bootstrap/ui/public/component-logos/sigstore.svg
 platform/kyverno-policies/chart/templates/baseline/18-cosign-verified.yaml
+.github/workflows/check-adoption-endpoint-region.yaml
+clusters/_template/infrastructure/base/provider-config-opentofu.yaml
+platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml
+platform/crossplane-claims/chart/templates/xrds/cloudadoption.yaml
+platform/crossplane-claims/chart/tests/fixtures/cloudadoption-sample.yaml
+products/catalyst/bootstrap/api/internal/handler/post_handover_adoption_apply.go
+products/catalyst/bootstrap/api/internal/handler/post_handover_adoption_apply_test.go
+products/catalyst/bootstrap/api/internal/provisioner/adoption.go
+products/catalyst/bootstrap/api/internal/provisioner/adoption_kinds_test.go
+products/catalyst/bootstrap/api/internal/provisioner/adoption_test.go
+scripts/check-adoption-claims-compose.py
+scripts/check-adoption-endpoint-region.sh

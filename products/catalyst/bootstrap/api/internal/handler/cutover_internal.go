@@ -146,31 +146,33 @@ func (h *Handler) fireCutoverEngine(ctx context.Context, deps *cutoverDeps, sour
 	return h.spawnCutoverEngine(ctx, deps, source)
 }
 
-// sovereignHandoverComplete reports whether THIS Sovereign has received
-// the Phase-0 OpenTofu archive from the mothership — the durable,
-// Sovereign-side signal that ownership has transferred. handover.go's
-// ReceiveTofuArchive seals it at secret/catalyst/tofu-phase0-archive
-// (KV-v2) on a successful handover POST; its ABSENCE means the Sovereign
-// is still soft-tethered (pre-handover). A nil OpenBao client (e.g.
-// Catalyst-Zero, which is never itself a cutover subject) reads as
-// not-handed-over so the gate stays closed.
-func (h *Handler) sovereignHandoverComplete(ctx context.Context) (bool, error) {
-	if h.openbao == nil {
+// statusHandedOver reports whether a cutover status records the hand-over:
+// phase HandedOver (markHandedOver writes it when the custody bundle is
+// stored) or Independent (the cutover is complete). No phase is Bootstrapping.
+func statusHandedOver(status map[string]string) bool {
+	switch strings.TrimSpace(status["phase"]) {
+	case "HandedOver", cutoverphase.Independent:
+		return true
+	}
+	return false
+}
+
+// sovereignHandedOver reads the cutover status and reports statusHandedOver.
+// A Sovereign without the cutover chart reads as not handed over.
+func (h *Handler) sovereignHandedOver(ctx context.Context) (bool, error) {
+	deps, err := h.cutoverDepsFor()
+	if err != nil {
 		return false, nil
 	}
-	data, err := h.openbao.GetKVv2(ctx, "secret", "catalyst/tofu-phase0-archive")
+	status, err := readCutoverStatus(ctx, deps)
 	if err != nil {
-		if errors.Is(err, openbao.ErrSecretNotFound) {
-			return false, nil
-		}
 		return false, err
 	}
-	return len(data) > 0, nil
+	return statusHandedOver(status), nil
 }
 
 // cutoverCompleteSecretPath is the KV-v2 path of the DURABLE, revert-immune
-// sovereignty fact (#3667). It mirrors the handover marker
-// (catalyst/tofu-phase0-archive) but records the FINAL state of the
+// sovereignty fact (#3667). It records the FINAL state of the
 // cutover state machine: once the 11 steps run green AND the 600s
 // deny-egress hold holds, runCutover seals this in OpenBao in the SAME
 // transaction that flips the status ConfigMap's cutoverComplete=true.
@@ -188,9 +190,8 @@ func (h *Handler) sovereignHandoverComplete(ctx context.Context) (bool, error) {
 const cutoverCompleteSecretPath = "catalyst/cutover-complete"
 
 // sovereignCutoverComplete reports whether THIS Sovereign has sealed the
-// durable cutover-complete fact (#3667). Modeled EXACTLY on
-// sovereignHandoverComplete: reads secret/catalyst/cutover-complete via
-// KV-v2; ABSENCE (ErrSecretNotFound) ⇒ false; a nil OpenBao client
+// durable cutover-complete fact (#3667): reads
+// secret/catalyst/cutover-complete via KV-v2; ABSENCE (ErrSecretNotFound) ⇒ false; a nil OpenBao client
 // (Catalyst-Zero, the orchestrator, is never itself a cutover subject)
 // reads as not-complete so the gate stays closed and a fresh prov can
 // still run its cutover.
@@ -300,7 +301,7 @@ const (
 	// cutoverSpawnAlreadyComplete — cutoverComplete=true; idempotent no-op.
 	cutoverSpawnAlreadyComplete
 	// cutoverSpawnHandoverIncomplete — source="internal" + handover gate
-	// closed (no tofu-phase0-archive). Benign defer on a fresh prov.
+	// closed (phase HandedOver not recorded). Benign defer on a fresh prov.
 	cutoverSpawnHandoverIncomplete
 	// cutoverSpawnNoSteps — no cutover-step ConfigMaps found.
 	cutoverSpawnNoSteps
@@ -316,7 +317,7 @@ const (
 // data the HTTP layer needs to reconstruct its byte-identical responses
 // (the status map for the already-complete / started snapshots, and the
 // resolved step names + count). A non-nil err means a hard failure
-// (status-read / handover-check / step-discovery) the caller surfaces as
+// (status-read / step-discovery) the caller surfaces as
 // a 502; outcome is then meaningless.
 type cutoverSpawnResult struct {
 	outcome cutoverSpawnOutcome
@@ -346,9 +347,8 @@ type cutoverSpawnResult struct {
 // new axis is `source`: the handover gate applies ONLY to
 // source="internal" (the bootstrap-time Helm post-install hook that can
 // fire before handover). source="operator" (human CTA behind
-// RequireSession) and source="handover" (ReceiveTofuArchive, where the
-// tofu-phase0-archive is sealed BY DEFINITION at the call site) are
-// deliberate post-handover actions and skip the gate.
+// RequireSession) and source="handover" (ReceiveTofuArchive, the hand-over
+// itself) are deliberate post-handover actions and skip the gate.
 // cutoverSourceRetriesFailedStep reports whether a cutover spawned from this
 // source should RE-RUN a genuinely-failed step (the runCutover operatorRetry
 // flag). The one-shot edge triggers fail closed; the deliberate/level-triggered
@@ -427,35 +427,24 @@ func (h *Handler) spawnCutoverEngine(ctx context.Context, deps *cutoverDeps, sou
 	// docker-registry Secret 'ghcr-pull'", cutover-egress-block-test
 	// Failed, console 000.
 	//
-	// The cutover is a POST-handover operation. The durable Sovereign-side
-	// handover marker is the tofu-phase0-archive secret, sealed in OpenBao
-	// by ReceiveTofuArchive ONLY when the mothership POSTs the archive at
-	// handover. Until it exists, refuse — which the auto-trigger Job treats
+	// The cutover is a POST-handover operation. The Sovereign-side record
+	// of the hand-over is the phase of the status ConfigMap (statusHandedOver).
+	// Until it is recorded, refuse — which the auto-trigger Job treats
 	// as benign (its case-* arm exits 0, so the chart install completes and
 	// the HR goes Ready with NO engine start). Placed AFTER the
 	// cutoverComplete short-circuit so an already-done cutover keeps its
 	// idempotent 200.
 	//
 	// Only source="internal" is gated. The operator CTA path
-	// (source="operator", behind RequireSession) and the handover-seal
-	// path (source="handover", inside ReceiveTofuArchive where the archive
-	// is sealed by definition) are deliberate post-handover actions — gating
-	// them would be wrong: handover seals the archive THEN fires the engine,
-	// so re-checking the gate it just satisfied is redundant, and a
-	// read-after-write race against OpenBao could falsely defer it (issue
-	// #933 / #3052 — the bug was that NOTHING fired the engine after the
-	// seal, leaving the cutover dormant forever).
-	if source == "internal" && requireHandoverForCutover() {
-		handedOver, herr := h.sovereignHandoverComplete(ctx)
-		if herr != nil {
-			return cutoverSpawnResult{}, fmt.Errorf("handover-check-failed: %w", herr)
-		}
-		if !handedOver {
-			h.log.Info("internal cutover trigger deferred: handover not complete",
-				"detail", "tofu-phase0-archive absent in OpenBao — Sovereign not yet handed over; auto-trigger is benign pre-handover",
-			)
-			return cutoverSpawnResult{outcome: cutoverSpawnHandoverIncomplete}, nil
-		}
+	// (source="operator", behind RequireSession) and the handover path
+	// (source="handover", inside ReceiveTofuArchive) are deliberate
+	// post-handover actions (issue #933 / #3052 — the bug was that NOTHING
+	// fired the engine after the hand-over, leaving the cutover dormant forever).
+	if source == "internal" && requireHandoverForCutover() && !statusHandedOver(status) {
+		h.log.Info("internal cutover trigger deferred: handover not complete",
+			"detail", "phase HandedOver not recorded in the cutover status — Sovereign not yet handed over; auto-trigger is benign pre-handover",
+		)
+		return cutoverSpawnResult{outcome: cutoverSpawnHandoverIncomplete}, nil
 	}
 
 	steps, err := listCutoverSteps(ctx, deps)
@@ -558,14 +547,10 @@ func (h *Handler) spawnCutoverEngine(ctx context.Context, deps *cutoverDeps, sou
 func (h *Handler) runCutoverFromTrigger(w http.ResponseWriter, r *http.Request, deps *cutoverDeps, source string) {
 	res, err := h.fireCutoverEngine(r.Context(), deps, source)
 	if err != nil {
-		// Preserve the three distinct 502 error codes by inspecting the
+		// Preserve the distinct 502 error codes by inspecting the
 		// wrapped sentinel prefix spawnCutoverEngine attached.
-		msg := err.Error()
 		code := "status-read-failed"
-		switch {
-		case strings.HasPrefix(msg, "handover-check-failed:"):
-			code = "handover-check-failed"
-		case strings.HasPrefix(msg, "step-discovery-failed:"):
+		if strings.HasPrefix(err.Error(), "step-discovery-failed:") {
 			code = "step-discovery-failed"
 		}
 		writeJSON(w, http.StatusBadGateway, map[string]string{
@@ -582,7 +567,7 @@ func (h *Handler) runCutoverFromTrigger(w http.ResponseWriter, r *http.Request, 
 	case cutoverSpawnHandoverIncomplete:
 		writeJSON(w, http.StatusTooEarly, map[string]string{
 			"error":  "handover-incomplete",
-			"detail": "cutover deferred: this Sovereign has not been handed over yet (tofu-phase0-archive not present in OpenBao). The cutover auto-fires post-handover; deferring is expected and benign on a fresh prov.",
+			"detail": "cutover deferred: this Sovereign has not been handed over yet (phase HandedOver not recorded in the cutover status). The cutover auto-fires post-handover; deferring is expected and benign on a fresh prov.",
 		})
 	case cutoverSpawnNoSteps:
 		writeJSON(w, http.StatusFailedDependency, map[string]string{

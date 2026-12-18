@@ -34,7 +34,7 @@ var ErrNoChart = errors.New("cutover chart not installed")
 
 // Ops are the engine operations one pass uses.
 type Ops struct {
-	HandoverSealed func(context.Context) (bool, error)              // the Phase-0 archive is sealed
+	HandoverSealed func(context.Context) (bool, error)              // the status records phase HandedOver
 	CutoverSealed  func(context.Context) (bool, error)              // the durable cutover-complete seal exists
 	Read           func(context.Context) (map[string]string, error) // the status ConfigMap
 	Record         func(context.Context, map[string]string) error   // merge keys into it
@@ -125,7 +125,7 @@ func Decide(status map[string]string, now time.Time, p Policy) Decision {
 // cutover-complete seal does not, and no failed step is waiting or halted.
 // Any read error fails closed (logs and returns); the next tick tries again.
 func Pass(ctx context.Context, ops Ops, now time.Time, p Policy, log *slog.Logger) {
-	// Cause: the Sovereign received the Phase-0 archive (handover sealed).
+	// Cause: the Sovereign was handed over (phase HandedOver recorded).
 	sealed, err := ops.HandoverSealed(ctx)
 	if err != nil {
 		log.Info("[CUTOVER-RECONCILE] handover-seal check failed; will retry next tick", "err", err.Error())

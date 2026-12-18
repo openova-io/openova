@@ -25,16 +25,15 @@
 # and runs tofu init with TF_CLI_CONFIG_FILE=./.tofurc, which overrides the
 # pod's setting (spike CLD-050, E5). Its source is the file the provider pod
 # mounts from ConfigMap crossplane-system/opentofu-cli-config: one oci_mirror,
-# no other method, so no provider comes from the public registry. The
-# ProviderConfig default carries the same entry.
+# no other method, so no provider comes from the public registry.
 #
 # The cloud credential is not part of this object, and no story adds it: a
 # credentials entry here is read for every Workspace of it, the state canary
 # included, so the canary would fail before the hand-over, and always on a
 # pack without one. The first unit module that calls the cloud brings its
-# own credential (CLD-174). The adoption Workspaces keep their cluster-scoped
-# ProviderConfig default (./provider-config-opentofu.yaml) until SOV-450
-# removes them.
+# own credential (CLD-174). It is the only provider config of the template:
+# SOV-450 deleted the cluster-scoped ProviderConfig default with the adoption
+# Workspaces that named it.
 apiVersion: opentofu.m.upbound.io/v1beta1
 kind: ClusterProviderConfig
 metadata:

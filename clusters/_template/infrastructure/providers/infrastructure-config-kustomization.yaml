@@ -8,7 +8,7 @@
 #
 # This file is the one variant, for every cloud: it points at
 # ./clusters/_template/infrastructure (base config = the cross-cloud
-# provider-config-opentofu + the Observe-first CloudAdoption placeholder).
+# ClusterProviderConfig cloud + the state canary Workspace).
 #
 # WHY A SEPARATE KUSTOMIZATION (#4521): the Provider CR and the
 # `tf.upbound.io/v1beta1` ProviderConfig that CONSUMES the CRD the Provider

@@ -2,8 +2,8 @@
 //
 // The output day2_facts of the provider module exists only in the OpenTofu
 // state of the deployment, on the parent. When a deployment is handed over,
-// the step that applies the adoption claims from that state (handler file
-// post_handover_adoption_apply.go) calls DeliverInfrastructureFacts, which
+// the step that reads that state (runPostHandoverStateDelivery, handler file
+// phase1_watch.go) calls DeliverInfrastructureFacts, which
 // writes ConfigMap catalyst-infra/infrastructure-facts into each cluster of
 // the deployment that the parent's cluster cache holds, as the network
 // registry is delivered (network_registry.go). Its key facts.auto.tfvars.json

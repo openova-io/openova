@@ -214,18 +214,15 @@ func TestKustomizationTimeout_NoThirtyMinuteRegression(t *testing.T) {
 //     health (cert issuance, envoy restart) reconciling async, so `wait:
 //     false` is correct.
 //   - `infrastructure-config` (#4212 / Refs #4002 #4018): the cross-cloud
-//     Crossplane object-model layer (provider-opentofu + the Observe-first
-//     CloudAdoption placeholder; on Hetzner the cloud-conditional `path`
-//     also pulls in the native provider-hcloud overlay). The Crossplane
-//     PROVIDER PACKAGE image pull is a day-2 surface and MUST NOT gate
-//     Phase-1 convergence (the sacred-thin cloud-init mandate + the #4049
-//     cold-image-pull lesson: a slow ghcr/upbound pull would otherwise
-//     wedge the whole Sovereign for the 5m timeout each cycle). Nothing
-//     health-gating dependsOn it; the placeholder CloudAdoption applies
-//     immediately and the real-id claims are server-side-applied
-//     post-handover (handler/post_handover_adoption_apply.go). So `wait:
-//     false` is correct — the apply must succeed, the package health must
-//     not block.
+//     Crossplane object-model layer (provider-opentofu; on Hetzner the
+//     cloud-conditional `path` also pulls in the native provider-hcloud
+//     overlay). The Crossplane PROVIDER PACKAGE image pull is a day-2
+//     surface and MUST NOT gate Phase-1 convergence (the sacred-thin
+//     cloud-init mandate + the #4049 cold-image-pull lesson: a slow
+//     ghcr/upbound pull would otherwise wedge the whole Sovereign for the
+//     5m timeout each cycle). Nothing health-gating dependsOn it. So
+//     `wait: false` is correct — the apply must succeed, the package
+//     health must not block.
 //
 // Only bootstrap-kit remains health-gating with `wait: true` (it aggregates
 // the ~50 leaf-app HRs' Ready states), so exactly 1 `wait: true` is the

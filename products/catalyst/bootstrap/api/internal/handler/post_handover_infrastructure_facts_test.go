@@ -81,7 +81,7 @@ func TestPostHandoverDeliversTheInfrastructureFacts(t *testing.T) {
 		k8sCache:       newK8sCacheWithClusters(t, map[string]*dynamicfake.FakeDynamicClient{depID: primary, depID + "-region-b-1": secondary}),
 		kubeconfigsDir: t.TempDir(),
 	}
-	h.runPostHandoverAdoptionApply(&Deployment{ID: depID, Request: provisioner.Request{SovereignFQDN: "t99.example.test", Provider: "local"}})
+	h.runPostHandoverStateDelivery(&Deployment{ID: depID, Request: provisioner.Request{SovereignFQDN: "t99.example.test", Provider: "local"}})
 
 	gvr := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 	for c, code := range map[*dynamicfake.FakeDynamicClient]string{primary: "region-a", secondary: "region-b"} {

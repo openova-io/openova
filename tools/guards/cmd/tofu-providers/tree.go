@@ -12,12 +12,11 @@ import (
 
 // The files this command reads and writes, relative to the repository root.
 const (
-	listPath        = "clusters/_template/infrastructure/providers/base/opentofu-providers.yaml"
-	packsDir        = "infra/providers"
-	packListName    = "tofu-providers.txt"
-	compositionPath = "platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml"
-	defaultHost     = "registry.opentofu.org"
-	writerScript    = "tools/guards/cmd/tofu-providers/write-list.sh"
+	listPath     = "clusters/_template/infrastructure/providers/base/opentofu-providers.yaml"
+	packsDir     = "infra/providers"
+	packListName = "tofu-providers.txt"
+	defaultHost  = "registry.opentofu.org"
+	writerScript = "tools/guards/cmd/tofu-providers/write-list.sh"
 )
 
 // lineRE is one line of a list: source, version, index digest.
@@ -346,8 +345,7 @@ func normalize(source string) string {
 	return s
 }
 
-// requiredProviders reads every required_providers block of an OpenTofu text
-// (a module file, or a file that holds an inline module).
+// requiredProviders reads every required_providers block of an OpenTofu module file.
 func requiredProviders(file, text string) []requirement {
 	clean := stripComments(text)
 	var out []requirement
@@ -555,17 +553,6 @@ func check(root string) (result, error) {
 	if string(have) != want {
 		res.findings = append(res.findings, fmt.Sprintf("%s is not what %s writes from the packs' %s files; run: bash %s", listPath, writerScript, packListName, writerScript))
 	}
-	sharedBy := byS(shared)
-	comp, err := os.ReadFile(filepath.Clean(filepath.Join(root, compositionPath)))
-	if err != nil {
-		return res, err
-	}
-	reqs := requiredProviders(compositionPath, string(comp))
-	if len(reqs) == 0 {
-		return res, fmt.Errorf("%s holds no required_providers block", compositionPath)
-	}
-	res.requirements += len(reqs)
-	res.findings = append(res.findings, checkConstraints(reqs, sharedBy, listPath)...)
 	for _, p := range packs {
 		own := p.dir + "/" + packListName
 		ownBy := byS(lists[own])
