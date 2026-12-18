@@ -4618,6 +4618,7 @@ packages:
   - core/cmd/sovereign-ops/internal/seedrepo/peers_test.go
   - core/cmd/sovereign-ops/internal/seedrepo/render_test.go
   - core/cmd/sovereign-ops/internal/seedrepo/seedrepo.go
+  - core/cmd/sovereign-ops/main_test.go
   - docs/ledger/gates.yaml
   - docs/ledger/plan/found/FND-142.md
   - products/catalyst/bootstrap/api/internal/lifecycle/release.go
@@ -4654,7 +4655,7 @@ packages:
     files: 50
     lines: 4000
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'PUT /api/v1/sovereign/release writes in ONE commit the release document and each region''s platform/root/source-catalog.yaml at the candidate''s or release''s kit; it refuses a release that is not signed, a closed maintenance window, a release still moving and a region whose catalogue was never seeded; an identical request makes no second commit; a rollback goes only to the recorded previous release, before convergence and inside the window; GET shows each region''s state. The release train gains the input previous_release: the second fire installs an earlier candidate, and the gate''s check FND-G14 (check_upgrade.go) opens the window, requests the candidate through the route and waits until every region applied it.'
 - id: FND-143
