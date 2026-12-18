@@ -15,7 +15,7 @@ name: check — every self-test-capable guard actually runs (#6114)
 #    CI. The one that motivated the sweep is check-per-region-role-secrets.sh
 #    (#6021): it carries a full decision + coverage self-test for the
 #    per-region role-Secret split that has now recurred six times (#5394,
-#    #5406, #5414, #5416, #5487, #5499) and, on hw293, left region B's
+#    #5406, #5414, #5416, #5487, #5499) and, on a live installation, left region B's
 #    shared-data holding zero of region A's consumer hub Secrets. The detector
 #    was correct and merged. Nothing ran it.
 #
@@ -47,6 +47,21 @@ on:
       - 'platform/**/*.yaml'
       - 'products/**/*.yaml'
       - '.github/workflows/**'
+      - 'clusters/_template/bootstrap-kit/**'
+      - 'core/controllers/continuum/**'
+      - 'platform/cilium/**'
+      - 'platform/gitea/**'
+      - 'platform/keycloak/chart/templates/configmap-sovereign-realm.yaml'
+      - 'platform/kyverno-policies/chart/templates/baseline/24-forbid-nodeport-service.yaml'
+      - 'platform/kyverno-policies/chart/tests/forbid-nodeport-service/policy.yaml'
+      - 'platform/wordpress-tenant/**'
+      - 'products/agenity/**'
+      - 'products/catalyst/bootstrap/api/internal/catalog/blueprints.json'
+      - 'products/catalyst/chart/**'
+      - 'products/continuum/chart/templates/rbac.yaml'
+      - 'scripts/check-umbrella-republish-gate.py'
+      - 'scripts/generate-catalog.py'
+      - 'tools/guards/**'
   workflow_dispatch:
 
 permissions:

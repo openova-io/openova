@@ -21,6 +21,7 @@ on:
       - 'platform/kyverno/**'
       - 'scripts/run-policy-chart-tests.sh'
       - '.github/workflows/policy-chart-tests.yaml'
+      - 'scripts/helm-dep.sh'
   merge_group:
 
 env:

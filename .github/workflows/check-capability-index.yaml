@@ -27,6 +27,7 @@ on:
       - 'products/catalyst/bootstrap/api/internal/capability/**'
       - 'products/catalyst/bootstrap/api/internal/catalog/capabilities.json'
       - '.github/workflows/check-capability-index.yaml'
+      - 'products/catalyst/bootstrap/api/internal/cloudprofile/**'
   merge_group:
   push:
     branches: [main]

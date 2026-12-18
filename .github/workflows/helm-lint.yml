@@ -24,6 +24,8 @@ on:
       - 'platform/_schemas/**'
       - 'examples/blueprint-*.yaml'
       - '.github/workflows/helm-lint.yml'
+      - 'scripts/helm-dep.sh'
+      - 'tools/migrate-blueprints-topology.py'
   workflow_dispatch:
 
 jobs:

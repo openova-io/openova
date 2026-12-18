@@ -30,6 +30,8 @@ on:
       - 'clusters/_template/infrastructure/providers/**'
       - 'products/catalyst/bootstrap/api/internal/handler/clustermesh.go'
       - '.github/workflows/test-follower-region-provider-packages.yaml'
+      - '.github/workflows/blueprint-release.yaml'
+      - 'platform/self-sovereign-cutover/**'
   push:
     branches: [main]
     paths:

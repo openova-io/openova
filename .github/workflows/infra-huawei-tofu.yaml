@@ -34,6 +34,7 @@ on:
       # tests/contract.tftest.hcl.
       - 'infra/providers/_contract/**'
       - '.github/workflows/infra-huawei-tofu.yaml'
+      - 'scripts/check-tofu-flux-envsubst.sh'
       - 'scripts/check-vpc-cidr-no-pod-overlap.py'
       - 'scripts/check-network-registry.py'
       - 'scripts/tests/check-network-registry/**'
@@ -84,7 +85,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: ./scripts/check-tofu-flux-envsubst.sh
 
-      # #6786 (hw306 e68e79721ecbde62, VPC.2812): the hashed node-VPC CIDR
+      # #6786 (e68e79721ecbde62, VPC.2812): the hashed node-VPC CIDR
       # base can land on the FIXED k3s pod/service overlay (10.42+idx /
       # 10.96+idx) — a defect that only exists for specific hash bytes, so
       # validate/test/render all pass over it. The guard parses the formula

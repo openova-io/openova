@@ -36,6 +36,8 @@ on:
       # The docrender policy gate renders this chart, so a policy change runs it.
       - 'platform/kyverno-policies/chart/**'
       - '.github/workflows/build-docrender.yaml'
+      - 'products/chargeback/internal/api/**'
+      - 'scripts/helm-dep.sh'
   push:
     branches: [main]
     # A chart or document change cannot change the image, so it starts no build

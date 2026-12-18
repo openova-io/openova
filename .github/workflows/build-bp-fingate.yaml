@@ -39,6 +39,9 @@ on:
       - 'products/fingate/go.sum'
       - 'products/fingate/Containerfile'
       - '.github/workflows/build-bp-fingate.yaml'
+      - '.github/workflows/fingate-conformance.yaml'
+      - 'platform/keycloak/chart/templates/fapi-realm-profile.yaml'
+      - 'products/fingate/**'
   workflow_dispatch:
 
 env:

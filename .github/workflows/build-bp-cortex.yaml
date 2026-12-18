@@ -28,6 +28,7 @@ on:
       - 'products/cortex/go.sum'
       - 'products/cortex/Containerfile'
       - '.github/workflows/build-bp-cortex.yaml'
+      - 'products/cortex/**'
   workflow_dispatch:
 
 env:

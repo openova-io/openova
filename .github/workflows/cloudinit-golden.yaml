@@ -48,6 +48,7 @@ on:
       - 'clusters/_template/bootstrap-kit/**'
       - 'scripts/update-cloudinit-golden.sh'
       - '.github/workflows/cloudinit-golden.yaml'
+      - 'clusters/_template/**'
   workflow_dispatch:
 
 permissions:

@@ -43,6 +43,8 @@ on:
       - 'scripts/check-kyverno-proxy-images.sh'
       - 'scripts/helm-dep.sh'
       - '.github/workflows/check-kyverno-proxy-images.yaml'
+      - 'clusters/_template/**'
+      - 'platform/opentelemetry/chart/**'
   workflow_dispatch:
 
 jobs:

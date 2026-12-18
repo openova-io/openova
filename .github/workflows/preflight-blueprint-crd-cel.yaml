@@ -44,6 +44,7 @@ on:
       - 'products/catalyst/chart/templates/catalog-seed/blueprints.yaml'
       - '.github/workflows/preflight-blueprint-crd-cel.yaml'
       - 'scripts/helm-dep.sh'
+      - 'products/catalyst/chart/**'
 
 permissions:
   contents: read

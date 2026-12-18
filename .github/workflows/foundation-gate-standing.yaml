@@ -48,6 +48,7 @@ on:
       - 'scripts/standing-update.sh'
       - 'scripts/standing-update/**'
       - '.github/workflows/foundation-gate-standing.yaml'
+      - 'scripts/acceptance-gate.py'
 
 permissions:
   contents: read
