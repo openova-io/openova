@@ -17,6 +17,12 @@
 #   2. no container of the chart takes a value of Secret sovereign-mail-relay
 #      from the environment.
 #
+# Since SOV-270 the two values live in the shared package mailsettings
+# (core/controllers/pkg/mailsettings): RelayObject is the Secret name and
+# RelayMount the directory. signinmail binds RelayDir to mailsettings.RelayMount;
+# this test follows that binding, so it reads the directory the catalyst-api
+# reads whichever file holds the literal.
+#
 # Runs with helm and yq.
 set -euo pipefail
 
@@ -25,19 +31,37 @@ REPO="$(cd "$CHART_DIR/../../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL $*" >&2; exit 1; }
-# The Secret the chart mounts is the one signinmail.RelaySecretName names: the
-# provisioner writes that name, and the catalyst-api refuses any other.
-NAME="$(grep -o -E '^const RelaySecretName = "[^"]*"' "$REPO/products/catalyst/bootstrap/api/internal/signinmail/signinmail.go" | sed 's/.*"\(.*\)"/\1/' || true)"
-[ -n "$NAME" ] || fail "1: signinmail.go has no 'const RelaySecretName = \"...\"' line"
+MAILSETTINGS="$REPO/core/controllers/pkg/mailsettings/mailsettings.go"
+SIGNINMAIL="$REPO/products/catalyst/bootstrap/api/internal/signinmail/signinmail.go"
+# go_string <file> <name>: the string literal <name> is bound to in <file>
+# (`const X = "..."`, `var X = "..."` or `X = "..."` in a const block); a
+# binding to mailsettings.<Y> is followed into mailsettings.go. Prints nothing
+# when there is no such binding.
+go_string() {
+  local rhs ref
+  rhs="$(grep -m1 -E "^[[:space:]]*((const|var)[[:space:]]+)?$2[[:space:]]*=[^=]" "$1" | sed -E 's/^[^=]*=[[:space:]]*//' || true)"
+  case "$rhs" in
+    \"*) rhs="${rhs#\"}"; printf '%s' "${rhs%%\"*}" ;;
+    mailsettings.*)
+      ref="${rhs#mailsettings.}"; ref="${ref%%[!A-Za-z0-9_]*}"
+      [ "$1" = "$MAILSETTINGS" ] || go_string "$MAILSETTINGS" "$ref" ;;
+  esac
+  return 0
+}
+# The Secret the chart mounts is the one mailsettings.RelayObject names: the
+# provisioner writes that name, and the catalyst-api refuses any other
+# (mailsettings.RelayName).
+NAME="$(go_string "$MAILSETTINGS" RelayObject)"
+[ -n "$NAME" ] || fail "1: mailsettings.go binds no string to RelayObject"
 
 echo "=== SEC-224 mail relay credential read as files ==="
 bash "$REPO/scripts/helm-dep.sh" build "$CHART_DIR" >/dev/null 2>"$TMP/d.err" || fail "0: the dependency build failed: $(cat "$TMP/d.err")"
 helm template catalyst "$CHART_DIR" --namespace catalyst-system --set global.sovereignFQDN=hw00.omani.works >"$TMP/s.yaml" 2>"$TMP/s.err" \
   || fail "0: the render failed: $(cat "$TMP/s.err")"
 
-# 1. mounted at signinmail.RelayDir
-dir="$(grep -o -E '^var RelayDir = "[^"]*"' "$REPO/products/catalyst/bootstrap/api/internal/signinmail/signinmail.go" | sed 's/.*"\(.*\)"/\1/')"
-[ -n "$dir" ] || fail "1: signinmail.go has no 'var RelayDir = \"...\"' line"
+# 1. mounted at signinmail.RelayDir (bound to mailsettings.RelayMount)
+dir="$(go_string "$SIGNINMAIL" RelayDir)"
+[ -n "$dir" ] || fail "1: signinmail.RelayDir is bound neither to a string nor to a mailsettings string"
 API='select(.kind == "Deployment" and .metadata.name == "catalyst-api") | .spec.template.spec'
 vol="$(yq -r "$API | .volumes[] | select(.secret.secretName == \"$NAME\") | .name" "$TMP/s.yaml")"
 [ -n "$vol" ] || fail "1: catalyst-api has no volume of Secret $NAME"
