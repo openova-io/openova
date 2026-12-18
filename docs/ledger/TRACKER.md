@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T08:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T09:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T08:59 | [#10948](https://github.com/openova-io/openova/pull/10948) | #7087 | docs(ledger): plan update |
+| 2026-12-18T08:54 | [#10945](https://github.com/openova-io/openova/pull/10945) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:36 | [#10942](https://github.com/openova-io/openova/pull/10942) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:21 | [#10941](https://github.com/openova-io/openova/pull/10941) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:10 | [#10940](https://github.com/openova-io/openova/pull/10940) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T23:17 | [#10907](https://github.com/openova-io/openova/pull/10907) | #10904 | feat(vm-migration): the two migration events, registered and |
 | 2026-12-17T22:38 | [#10906](https://github.com/openova-io/openova/pull/10906) | #5193 | fix(api): the handler tests answer Gitea and Hetzner inside  |
 | 2026-12-18T05:35 | [#10905](https://github.com/openova-io/openova/pull/10905) | #10882 | refactor(substrate): delete the read-only adoption path and  |
-| 2026-12-17T18:18 | [#10901](https://github.com/openova-io/openova/pull/10901) | #7087 | docs(ledger): plan update |
-| 2026-12-18T04:27 | [#10900](https://github.com/openova-io/openova/pull/10900) | #10873 | feat(api): node scaling by Git commit (SOV-710) |
 
 ---
 
