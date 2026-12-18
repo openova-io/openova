@@ -32,6 +32,9 @@ on:
       - 'clusters/_template/bootstrap-secrets/**'
       - 'clusters/_template/root/**'
       - 'clusters/_template/providers/**'
+      # The render test's SOV-147 assertion reads every kit file (output
+      # kit_reads): a kit change can turn `golden` red, so it must run it.
+      - 'clusters/_template/bootstrap-kit/**'
       - 'scripts/update-cloudinit-golden.sh'
       - '.github/workflows/cloudinit-golden.yaml'
   pull_request:
@@ -42,6 +45,7 @@ on:
       - 'clusters/_template/bootstrap-secrets/**'
       - 'clusters/_template/root/**'
       - 'clusters/_template/providers/**'
+      - 'clusters/_template/bootstrap-kit/**'
       - 'scripts/update-cloudinit-golden.sh'
       - '.github/workflows/cloudinit-golden.yaml'
   workflow_dispatch:
