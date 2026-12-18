@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T08:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T08:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T08:21 | [#10941](https://github.com/openova-io/openova/pull/10941) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:10 | [#10940](https://github.com/openova-io/openova/pull/10940) | #7087 | docs(ledger): plan update |
 | 2026-12-18T07:50 | [#10938](https://github.com/openova-io/openova/pull/10938) | #7087 | docs(ledger): plan update |
 | 2026-12-18T07:21 | [#10934](https://github.com/openova-io/openova/pull/10934) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-17T18:18 | [#10901](https://github.com/openova-io/openova/pull/10901) | #7087 | docs(ledger): plan update |
 | 2026-12-18T04:27 | [#10900](https://github.com/openova-io/openova/pull/10900) | #10873 | feat(api): node scaling by Git commit (SOV-710) |
 | 2026-12-17T22:35 | [#10899](https://github.com/openova-io/openova/pull/10899) | #10875 | fix(sovereign): nodes get an SSH key no one holds and the ke |
-| 2026-12-17T19:12 | [#10898](https://github.com/openova-io/openova/pull/10898) | #10868 | refactor(sovereign-ops): the pivot moves the bootstrap unit  |
 
 ---
 
