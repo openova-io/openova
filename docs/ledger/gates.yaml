@@ -2419,12 +2419,13 @@ checks:
 - id: SOV-G02
   title: Zero-touch hand-over
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: fresh
   asserts: Zero-touch hand-over
+  implementation: tests/acceptance/sovereign/internal/suite/check_zero_touch_handover.go
   delivered_by: SOV-610
 - id: SOV-G03
   title: No outside source
