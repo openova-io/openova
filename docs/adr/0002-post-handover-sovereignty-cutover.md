@@ -6,8 +6,8 @@
 | **Authors** | hatiyildiz, Claude (Opus 4.7) |
 | **Date** | 2026-05-04 |
 | **Supersedes** | — |
-| **Superseded by** | — |
-| **Superseded in part by** | [ADR-0012](0012-dragonfly-p2p-registry-cutover.md): the registry-pivot mechanism. ADR-0017 (Sovereign lifecycle), allocated in the [index](README.md), adds its own line here when it is accepted. |
+| **Superseded by** | [ADR-0017](0017-sovereign-lifecycle.md), accepted 2026-12-18: the hand-over is six steps whose work the subcommands of `sovereign-ops` do, proven by the gate check `SOV-G02`. The body below stays unchanged as history. |
+| **Superseded in part by** | [ADR-0012](0012-dragonfly-p2p-registry-cutover.md): the registry-pivot mechanism. |
 | **Related** | [ADR-0001](0001-catalyst-control-plane-architecture.md), #790, #791, #792, #793, #794 |
 
 ---
