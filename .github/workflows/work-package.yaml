@@ -126,6 +126,10 @@ jobs:
         uses: opentofu/setup-opentofu@v1
         with:
           tofu_version: 1.11.6
+          # The plain binary, as every other workflow that runs tests which start tofu
+          # themselves: the action's wrapper script needs TOFU_CLI_PATH, and a test that
+          # starts tofu with a cleared environment (the restore drill) loses it and fails.
+          tofu_wrapper: false
       - name: OpenTofu version
         run: tofu version
       - name: Acceptance commands of the package
