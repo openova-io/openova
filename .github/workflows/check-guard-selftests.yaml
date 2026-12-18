@@ -33,6 +33,8 @@ on:
       - 'scripts/chart-tests-pr-matrix.sh'
       - 'tools/guards/cmd/chart-suites/**'
       - 'infra/providers/**'
+      - 'platform/**/*.yaml'
+      - 'products/**/*.yaml'
       - '.github/workflows/**'
   pull_request:
     paths:
@@ -42,6 +44,8 @@ on:
       - 'scripts/chart-tests-pr-matrix.sh'
       - 'tools/guards/cmd/chart-suites/**'
       - 'infra/providers/**'
+      - 'platform/**/*.yaml'
+      - 'products/**/*.yaml'
       - '.github/workflows/**'
   workflow_dispatch:
 
@@ -117,8 +121,14 @@ jobs:
       - name: per-region role Secrets (#6021)
         run: bash scripts/check-per-region-role-secrets.sh --self-test
 
-      - name: per-region secret mint
+      # #5480 (A16) — the self-test alone never read a chart, so the
+      # repository was red from the check's first commit (dd2a8b9312) with
+      # nothing reporting it. The scan reads every platform/ and products/
+      # YAML; those paths are in the triggers above for that reason.
+      - name: per-region secret mint — self-test
         run: bash scripts/check-per-region-secret-mint.sh --self-test
+      - name: per-region secret mint — scan
+        run: bash scripts/check-per-region-secret-mint.sh
 
       - name: guacamole cross-region drift
         run: bash scripts/check-guacamole-crossregion-drift.sh --self-test

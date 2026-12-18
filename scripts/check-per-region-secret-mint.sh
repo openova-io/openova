@@ -31,7 +31,9 @@
 #
 # Neither is accepted as a mitigation by this guard. A template is only
 # cleared by ALLOWLIST_SEEDED below, which requires a genuine single-authority
-# cross-region seed.
+# cross-region seed, or by ALLOWLIST_PER_REGION, which requires that no reader
+# of the minted value is ever in another region, and then only while the
+# file still carries the entry's guard text verbatim.
 #
 # EXIT CODES
 #   0  no unmitigated template found (or --self-test passed)
@@ -53,13 +55,47 @@ ALLOWLIST_SEEDED=(
   "platform/keycloak/chart/templates/configmap-tenant-realm.yaml"
 )
 
+# Templates whose minted value is never read across a region boundary, so
+# two regions holding two values is correct. Entry: "<path>|<guard>". The
+# file is cleared only while it contains <guard> verbatim (the condition that
+# keeps the mint region-local); an empty guard means the file has no such
+# condition and the reason below is the whole case. Each entry names the
+# Secret and every reader of it.
+ALLOWLIST_PER_REGION=(
+  # Secret keycloak-admin: read only by the same release's StatefulSet
+  # (KC_BOOTSTRAP_ADMIN_PASSWORD) and its config-cli Job. Rendered only for an
+  # Organization's own Keycloak, which runs in the Organization's home region
+  # alone (core/controllers/organization/internal/gitops/org_tenant.go); the
+  # Sovereign Keycloak (sovereignMode) does not render it.
+  "platform/keycloak/chart/templates/admin-credentials.yaml|if not (include \"bp-keycloak.sovereignMode\" .)"
+  # Secret keycloak-postgresql: read only by the same release's bundled
+  # postgresql (existingSecret) and by that release's Keycloak. That database
+  # is standalone in each region and nothing replicates it, so each region's
+  # database has, and needs, its own password.
+  "platform/keycloak/chart/templates/postgresql-credentials.yaml|"
+  # Secret wordpress-oidc-client-secret: read by the oidc-config hook, which
+  # writes it into the WordPress options that replicate to every region. It is
+  # minted only WITHOUT a multi-region topology (one region: per-region and
+  # shared are the same value); a multi-region release takes the client
+  # secret from bp-sso-bridge through the identity contract instead. Without
+  # the contract the template only re-renders the value a release installed
+  # before #5480 holds, and fails the render when there is none.
+  "platform/wordpress-tenant/chart/templates/sso-secret.yaml|(not (include \"bp-wordpress-tenant.multiRegion\" .))"
+)
+
 MINT_RE='randAlphaNum|randAlpha[^N]|randNumeric|derivePassword|uuidv4'
 LOOKUP_RE='lookup "v1" "Secret" \.Release\.Namespace'
 
 is_allowlisted() {
-  local rel="$1"
+  local rel="$1" file="$2" a path guard
   for a in "${ALLOWLIST_SEEDED[@]}"; do
     [ "$rel" = "$a" ] && return 0
+  done
+  for a in "${ALLOWLIST_PER_REGION[@]}"; do
+    path="${a%%|*}"; guard="${a#*|}"
+    [ "$rel" = "$path" ] || continue
+    [ -z "$guard" ] && return 0
+    grep -qF -- "$guard" "$file" && return 0
   done
   return 1
 }
@@ -73,23 +109,32 @@ scan() {
     grep -qE "$MINT_RE"   "$f" 2>/dev/null || continue
     grep -qE "$LOOKUP_RE" "$f" 2>/dev/null || continue
     rel="${f#"$root"/}"
-    is_allowlisted "$rel" && continue
+    is_allowlisted "$rel" "$f" && continue
     echo "$rel"
   done < <(find "$root/platform" "$root/products" -name '*.yaml' -type f 2>/dev/null | sort)
 }
 
 # ---------------------------------------------------------------- self-test
 # A detector that has never been shown to fire is indistinguishable from one
-# that cannot. Phase 0 builds four fixtures and pins all four verdicts,
-# including the two false-mitigation shapes.
+# that cannot. Phase 0 builds six fixtures and pins all six verdicts,
+# including the two false-mitigation shapes and a per-region entry whose
+# guard text was removed (the entry must stop clearing the file).
 self_test() {
   local tmp rc=0
+  # The self-test's own per-region entries (dynamic scope: scan sees these,
+  # not the repository's). Same guard on both; only one fixture carries it.
+  local -a ALLOWLIST_PER_REGION=(
+    "platform/guarded/chart/templates/s.yaml|(not (include \"x.multiRegion\" .))"
+    "platform/unguarded/chart/templates/s.yaml|(not (include \"x.multiRegion\" .))"
+  )
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
   mkdir -p "$tmp/platform/bad/chart/templates" \
            "$tmp/platform/reflectoronly/chart/templates" \
            "$tmp/platform/existingonly/chart/templates" \
            "$tmp/platform/good/chart/templates" \
+           "$tmp/platform/guarded/chart/templates" \
+           "$tmp/platform/unguarded/chart/templates" \
            "$tmp/products"
 
   # (1) the defect: local lookup guarding a random mint
@@ -123,6 +168,22 @@ data:
   k: {{ .Values.explicit | b64enc }}
 YAML
 
+  # (5) per-region entry, guard present: the mint cannot render in two regions
+  cat > "$tmp/platform/guarded/chart/templates/s.yaml" <<'YAML'
+{{- if and .Values.on (not (include "x.multiRegion" .)) }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace "x" -}}
+{{- $v := ternary "reuse" (randAlphaNum 64) (not (empty $existing)) -}}
+{{- end }}
+YAML
+
+  # (6) per-region entry, guard removed: the entry no longer clears the file
+  cat > "$tmp/platform/unguarded/chart/templates/s.yaml" <<'YAML'
+{{- if .Values.on }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace "x" -}}
+{{- $v := ternary "reuse" (randAlphaNum 64) (not (empty $existing)) -}}
+{{- end }}
+YAML
+
   local out; out="$(scan "$tmp")"
 
   _want()  { grep -q "^$1$" <<<"$out" || { echo "  SELF-TEST FAIL: expected to FLAG $1"; rc=1; }; }
@@ -132,9 +193,11 @@ YAML
   _want  "platform/reflectoronly/chart/templates/s.yaml"   # reflector ≠ mitigation
   _want  "platform/existingonly/chart/templates/s.yaml"    # existingSecret ≠ mitigation
   _clean "platform/good/chart/templates/s.yaml"
+  _clean "platform/guarded/chart/templates/s.yaml"         # per-region entry, guard held
+  _want  "platform/unguarded/chart/templates/s.yaml"       # per-region entry, guard gone
 
   if [ "$rc" -eq 0 ]; then
-    echo "OK — detector self-test passed (flags the mint shape incl. reflector/existingSecret decoys, ignores non-minting templates)."
+    echo "OK — detector self-test passed (flags the mint shape incl. reflector/existingSecret decoys, ignores non-minting templates, clears a per-region entry only while its guard holds)."
   fi
   return "$rc"
 }
@@ -154,6 +217,7 @@ mapfile -t OFFENDERS < <(scan "$REPO_ROOT")
 
 echo "check-per-region-secret-mint (#5480 / A16)"
 echo "  allowlisted as cross-region seeded: ${#ALLOWLIST_SEEDED[@]}"
+echo "  allowlisted as region-local:        ${#ALLOWLIST_PER_REGION[@]}"
 echo "  unmitigated templates found:        ${#OFFENDERS[@]}"
 
 if [ "${#OFFENDERS[@]}" -eq 0 ]; then

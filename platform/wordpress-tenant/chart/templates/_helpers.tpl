@@ -610,6 +610,30 @@ invents a realm nor generates a secret Keycloak never learns.
 {{- end -}}
 
 {{/*
+#5480 (A16): what a multi-region release without the identity contract lacks.
+sso-secret.yaml fails the render with it when the release holds no client
+secret yet and the cluster can be read (it never mints one per region);
+NOTES.txt prints it for a release installed before that rule, which keeps the
+Secret each region minted.
+*/}}
+{{- define "bp-wordpress-tenant.ssoIdentityMissing" -}}
+a multi-region WordPress takes its sign-on client secret from the identity contract, which this release lacks: set openova.identity.realm and openova.identity.issuerURL (the application controller sets both once the Organization's realm is Ready, and bp-sso-bridge then delivers one client secret to every region), or set oidc.enabled=false (#5480)
+{{- end -}}
+
+{{/*
+#5480: "true" when the render can read the cluster, so a `lookup` that finds
+nothing means the object is absent. An install or upgrade lists at least one
+Node; `helm template` and a client-side dry run have no cluster, `lookup`
+returns an empty map there and this is "". A Node list the release may not
+read fails the render (helm returns every lookup error but NotFound). The
+precedent is system-upgrade-controller.plansWanted (SOV-720): "Where the
+cluster cannot be read (helm template), the Plans are rendered."
+*/}}
+{{- define "bp-wordpress-tenant.clusterReadable" -}}
+{{- if dig "items" (list) (lookup "v1" "Node" "" "") -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 The kc_idp_hint the WordPress login appends: the realm's own broker when the
 application-controller names one (openova.identity.idpHint), else ssoIdpHint.
 */}}
