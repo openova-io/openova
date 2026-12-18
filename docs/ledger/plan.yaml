@@ -24346,7 +24346,9 @@ packages:
   touches:
   - clusters/_template/bootstrap-kit/01-cilium.yaml
   - clusters/_template/bootstrap-kit/11-powerdns.yaml
+  - core/controllers/pkg/upstream/contract/c5-kit-keys.txt
   - docs/RUNBOOKS.md
+  - docs/contracts/c5-kit-keys.txt
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/NET-186.yaml
   - docs/ledger/plan/found/NET-186.md
@@ -24381,6 +24383,8 @@ packages:
   - tests/acceptance/sovereign/internal/suite/check_name_servers.go
   - tests/acceptance/sovereign/internal/suite/check_name_servers_test.go
   - tests/e2e/bootstrap-kit/main_test.go
+  - tests/fixtures/variables/today.env
+  - tests/fixtures/variables/valid.yaml
   - tools/chart-upgrade/powerdns_test.go
   resources: []
   flips: [NET-G13]
@@ -24409,7 +24413,7 @@ packages:
     files: 75
     lines: 3600
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The Sovereign's name servers answer on host port 53 of the edge nodes behind each region's gateway balancer with a 53/UDP and a 53/TCP listener, the parent zone's glue names each region's edge address, and, once the module's switch is on, port 53 is closed on every other node; an installed Sovereign moves make before break.
 - id: NET-187
@@ -52634,7 +52638,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-175, FND-011, FND-032, PRD-401, PRD-404, SOV-110, SOV-760]
-  after: [FND-152, FND-203, CLD-107, CLD-143, CLD-151, SOV-151, SOV-175, SOV-310, SOV-311, SOV-322, SOV-330, SOV-510, SOV-520, SOV-720, SOV-761, SEC-104, SEC-218, SEC-221, SEC-231, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-262, SEC-274, SEC-292, SEC-341, SEC-342, SEC-343, NET-040, NET-110, NET-131, NET-140, NET-228, SVC-275, CTL-041, CTL-346, AIP-116, AIP-141, AIP-183, AIP-204, AIP-226, INF-050, INF-160, ACC-111, PRD-208, PRD-303, PRD-306, PRD-511]
+  after: [FND-152, FND-203, CLD-107, CLD-143, CLD-151, SOV-151, SOV-175, SOV-310, SOV-311, SOV-322, SOV-330, SOV-510, SOV-520, SOV-720, SOV-761, SEC-104, SEC-218, SEC-221, SEC-231, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-262, SEC-274, SEC-292, SEC-341, SEC-342, SEC-343, NET-040, NET-110, NET-131, NET-140, NET-186, NET-228, SVC-275, CTL-041, CTL-346, AIP-116, AIP-141, AIP-183, AIP-204, AIP-226, INF-050, INF-160, ACC-111, PRD-208, PRD-303, PRD-306, PRD-511]
   touches:
   - clusters/_template/bootstrap-kit/84-bp-gpu-runtime.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
