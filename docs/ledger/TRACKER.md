@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T17:00:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-18T17:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T17:05 | [#10987](https://github.com/openova-io/openova/pull/10987) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:45 | [#10983](https://github.com/openova-io/openova/pull/10983) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:27 | [#10981](https://github.com/openova-io/openova/pull/10981) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:22 | [#10980](https://github.com/openova-io/openova/pull/10980) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T09:04 | [#10949](https://github.com/openova-io/openova/pull/10949) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:59 | [#10948](https://github.com/openova-io/openova/pull/10948) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:58 | [#10947](https://github.com/openova-io/openova/pull/10947) | fix(ci): the acceptance job installs OpenTofu without the ac |  |
-| 2026-12-18T09:29 | [#10946](https://github.com/openova-io/openova/pull/10946) | #10761 | fix(ci): the release writer moves only a slot's chart pin, n |
 
 ---
 
