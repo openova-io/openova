@@ -1011,6 +1011,46 @@ sovereign-ops restore-drill --key-backup tofu-state.backup --bucket <bucket> --e
 
 `tofu init` installs the providers the state names. Without internet access, give `--tofu-cli-config` an OpenTofu CLI configuration whose `provider_installation` points at a provider mirror. The drill writes one JSON line with `result` and `evidence` on its standard output, and it exits non-zero when the backup does not open the state, when the bucket holds no state at the key, or when the number of resources differs. Gate SOV-G09 runs the same drill: it reads `pivot.stateResources` in the primary region, takes the inputs from `RESTORE_DRILL_KEY_BACKUP`, `RESTORE_DRILL_BUCKET`, `RESTORE_DRILL_ENDPOINT` and `RESTORE_DRILL_BUCKET_CREDENTIALS` (and, when set, `RESTORE_DRILL_REGION`, `RESTORE_DRILL_STATE_KEY`, `RESTORE_DRILL_TOFU_CLI_CONFIG`, `RESTORE_DRILL_BAO`, `RESTORE_DRILL_TOFU`), and runs the binary `SOVEREIGN_OPS` names or builds one from the checkout.
 
+**Decommission a released Sovereign.** After the release the parent holds no credential of the Sovereign's state, and its wipe answers 409 `released`. The owner destroys the Sovereign with `sovereign-ops decommission`, on the custody machine and outside any cluster: the command refuses to run in a Pod. It needs `bao`, `tofu`, the key backup and a network path to the state bucket and to the cloud's API.
+
+1. While the Sovereign still runs, export the var-files of its Workspaces from namespace `catalyst-infra` into one folder that only you can read. Write the key `inputs.auto.tfvars.json` of ConfigMap `sovereign-base-inputs` as `sovereign-base-inputs.json`. Write the key `secret.auto.tfvars.json` of Secret `sovereign-base-secret-inputs`, decoded, as `sovereign-base-secret-inputs.json`. For each bootstrap unit, write the key `inputs.auto.tfvars.json` of ConfigMap `<unit>-inputs` as `<unit>-inputs.json`. The secret var-file is a credential: keep it with the key backup and delete it when the decommission is done.
+2. Delete every day-2 claim of the Sovereign in its console, and wait until its resources are gone. The command destroys only the base and the bootstrap units of the pack, and it refuses a bucket that holds the state of anything else with resources.
+3. Before this step, run `sovereign-ops restore-drill` (above) and see it open the state from the offline backup: this step deletes the claim of the Sovereign's OpenBao, which holds the key the state is sealed with. While the Sovereign still runs, release what its own controllers made in the cloud: the storage driver one disk `pvc-<uuid>` per PVC, which holds the Sovereign's data, and the cloud controller one balancer with its EIP per Service of type LoadBalancer. They are in no OpenTofu state, so the command does not destroy them and they stay in the cloud, billed; the parent's wipe drains them before its destroy for the same reason. Delete the VolumeSnapshots before the scale-down and wait until no `volumesnapshotcontents` remain, as the first line does, or the cloud snapshots stay billed. Scale `flux-system` first and the other namespaces after it, as the next two lines do, because in name order Flux restores what was scaled before it. Scale to zero every workload outside `kube-system` (the cloud controller), the storage driver's namespace (`huawei-evs-csi` or `hcloud-csi`) and `kyverno` (its webhooks answer the deletes); this stops Flux and the database and other controllers, so nothing makes a Pod or a claim again. Then set every PV to be deleted with its claim, delete the Pods that still mount a claim and the PVCs, wait until no PV is left (`no matching resources found`), delete the Gateways and the Services of type LoadBalancer, and check that the last line prints `0`:
+   ```sh
+   kubectl delete volumesnapshots.snapshot.storage.k8s.io --all -A && kubectl wait --for=delete volumesnapshotcontents --all --timeout=30m
+   kubectl -n flux-system scale deployment,statefulset --all --replicas=0
+   kubectl get ns -o name | cut -d/ -f2 | grep -v -x -e kube-system -e kyverno -e huawei-evs-csi -e hcloud-csi \
+     | xargs -I{} kubectl -n {} scale deployment,statefulset --all --replicas=0
+   kubectl get pv -o name | xargs -r -I{} kubectl patch {} -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'
+   kubectl get pods -A -o json | jq -r '.items[] | select(any(.spec.volumes[]?; .persistentVolumeClaim))
+     | "-n \(.metadata.namespace) pod/\(.metadata.name)"' | xargs -r -L1 kubectl delete
+   kubectl delete pvc --all -A && kubectl wait --for=delete pv --all --timeout=30m
+   kubectl delete gateways.gateway.networking.k8s.io --all -A
+   kubectl get svc -A -o json | jq -r '.items[] | select(.spec.type == "LoadBalancer")
+     | "-n \(.metadata.namespace) svc/\(.metadata.name)"' | xargs -r -L1 kubectl delete
+   kubectl get svc -A -o json | jq '[.items[] | select(.spec.type == "LoadBalancer")] | length'
+   ```
+   A PV that stays names a disk the storage driver could not delete: delete that disk at the cloud.
+4. Pause the Workspaces, so that none of them applies again while their resources go: `kubectl -n catalyst-infra annotate workspaces.opentofu.m.upbound.io --all crossplane.io/paused=true`.
+5. The lifecycle path (`wipe` on a released Sovereign, below) comes after steps 1 to 4 as this step does, and the command destroys only what the states hold. Check out `infra/providers/<provider>` at the release the Sovereign runs, and run:
+
+```sh
+sovereign-ops decommission --key-backup tofu-state.backup --bucket <bucket> --endpoint <https://S3 endpoint> \
+  --bucket-credentials <folder with the files access-key and secret-key> --module <checkout>/infra/providers/<provider> \
+  --inputs <folder of the var-files> --confirm-fqdn <the Sovereign's FQDN> \
+  [--region <region>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]
+```
+
+The command does nothing unless `--confirm-fqdn` is the `sovereign_fqdn` of the base inputs and of the base state. It restores the backup into a scratch OpenBao, as the drill does, and lists the states under `tofu-state/` of the bucket. It refuses before the first destroy in three cases:
+
+- the bucket holds no state `sovereign-base`, or one that pulls as nothing;
+- a state with resources is neither the base nor a bootstrap unit of the pack (`catalyst-infra-<unit>`);
+- a unit with resources has no var-file.
+
+It destroys the units in the reverse order of `spec.bootstrapUnits` of the pack's `pack.yaml`, then the base, and prints each `tofu destroy` log on its standard error. It writes one JSON line with `result` and `evidence` on its standard output. It destroys only what the states hold: a disk, balancer or EIP that the Sovereign made at run time stays in the cloud unless step 3 released it. Every resource whose `bucket` is the state bucket (the bucket and its settings) is taken out of the state (`tofu state rm`) and not destroyed. The bucket holds the state of the destroy, and it stays: delete it at the cloud once nothing more is needed from it. The command exits non-zero on a refusal and on a destroy that fails. Run it again after a fix: a destroyed state holds no resources and is skipped.
+
+`scripts/sovereign-lifecycle.sh wipe <deployment id> <fqdn> <decommission flags>` does the same from the lifecycle, and only step 5: do steps 1 to 4 first. It sends the parent's wipe first. On the answer 409 `released`, it runs `sovereign-ops decommission` with the flags that follow the FQDN and `--confirm-fqdn <fqdn>` last; `SOVEREIGN_OPS` names the binary, and the default is the one on the `PATH`. It exits 5 when the decommission destroyed every state, and 6 when it refused or stopped. The parent records no wipe of a released Sovereign.
+
 ### 2.18 Restore OpenBao
 
 With `backup.enabled`, CronJob `openbao-backup` in namespace `openbao` takes a raft snapshot every six hours (UTC) and puts it at `s3://<backup.bucket>/<backup.prefix><region>/<UTC time>.snap`. It logs in as auth role `openbao-snapshot`, whose policy reads only `sys/storage/raft/snapshot`, reads the object's size back, and then deletes that region's snapshots older than `backup.retentionDays` (30). The bucket's endpoint and key come from Secret `backup.bucketSecretName` in namespace `openbao`. A failed run is a failed Job: `kubectl -n openbao get jobs -l app.kubernetes.io/name=openbao-backup`.

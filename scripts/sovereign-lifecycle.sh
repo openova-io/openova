@@ -124,11 +124,16 @@ sweep() {
 # 202 and the deployment, read as wipe-result reads it, stands as it was. 4: the API did not answer 202 (no answer, or
 # a gateway's 502 or 504 after the API took it), yet the deployment is wiping or wiped: the wipe was taken. 3: not
 # measured: no 202, and the state of the deployment cannot be read. 2: usage.
+# A released Sovereign (409 {"error":"released"}: its parent holds no credential of it) is destroyed by its owner, here
+# on the owner's machine: sovereign-ops decommission (SOVEREIGN_OPS, default on the PATH) with the flags after the fqdn
+# (the offline key backup, the bucket, the module, the inputs; docs/RUNBOOKS.md) and --confirm-fqdn <fqdn> LAST, as the
+# last value of a flag wins and a --confirm-fqdn among the flags must not name another Sovereign. 5: it destroyed
+# every state of the bucket; wipe-result does not apply, the parent records no wipe of it. 6: it refused or stopped (above).
 # A wipe without a kept variables document still goes on (a teardown by hand), with the warning that its sweep
 # and a fire after it will refuse; a flight keeps the document before the wipe (`preflight`) and stops without it.
 wipe() {
   local id="${1:-}" fqdn="${2:-}" code c st out
-  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 wipe <deployment id> [fqdn]"; return 2 ;; esac
+  case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 wipe <deployment id> [fqdn [decommission flags]]"; return 2 ;; esac
   echo "== capture-before-wipe (founder rule 2026-06-08) =="
   cloudinit_log "$id" || { echo "!! WIPE NOT SENT ${id}: its cloud-init log is neither kept nor answered as none (above): debug before wipe; nothing was wiped"; return 1; }
   keep_vars "$id" || echo "WARN: no variables document of ${id} is kept: 'sweep ${id}' and a fire with PREV_ID=${id} will refuse."
@@ -136,6 +141,11 @@ wipe() {
   code=$(http -o "${FLIGHT_DIR}/${id}-wipe.json" -X POST -H "Authorization: Bearer $(_tok)" -H "Content-Type: application/json" -H "X-Confirm-Sovereign-FQDN: ${fqdn}" -d '{}' "${API}/${id}/wipe")
   cat "${FLIGHT_DIR}/${id}-wipe.json" 2>/dev/null; echo
   if [ "$code" = 202 ]; then echo "wipe submitted: $id"; return 0; fi
+  if [ "$code" = 409 ] && [ "$(jq -r '.error // ""' "${FLIGHT_DIR}/${id}-wipe.json" 2>/dev/null)" = released ]; then
+    echo "== ${id} is released: the owner's decommission =="
+    if "${SOVEREIGN_OPS:-sovereign-ops}" decommission "${@:3}" --confirm-fqdn "$fqdn"; then echo "DECOMMISSIONED ${id}"; return 5; fi
+    echo "!! DECOMMISSION NOT DONE ${id}: sovereign-ops names where it stopped (above)"; return 6
+  fi
   # No 202 is not "nothing wiped": the API may have taken the wipe behind a gateway that answered late. Read the state.
   out="$(mktemp)"; c=$(get "/${id}" "$out"); st=""
   [ "$c" = 200 ] && st="$(jq -r '.status // ""' "$out" 2>/dev/null)"; rm -f "$out"
@@ -748,7 +758,8 @@ self_test() {
   printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$STUB_GH.args"; case "$1:${2:-}" in api:*/actions/runs/*) cat "${STUB_GH_RUN:-/no-run}" ;; api:*) cat "$STUB_GH" ;;' \
     'run:*) [ -n "${STUB_GH_DIR:-}" ] || exit 1; while [ "$1" != -D ]; do shift; done; mkdir -p "$2"; cp "$STUB_GH_DIR"/* "$2"/ ;; *) exit 1 ;; esac' > "$d/bin/gh"
   printf '%s\n' '#!/bin/sh' 'exit 1' > "$d/bin/go"
-  chmod +x "$d/bin/curl" "$d/bin/kubectl" "$d/bin/gh" "$d/bin/go"
+  printf '%s\n' '#!/bin/sh' 'echo "$*" > "$STUB_PLAN.ops"; exit "${STUB_OPS:-0}"' > "$d/bin/sovereign-ops"
+  chmod +x "$d/bin/curl" "$d/bin/kubectl" "$d/bin/gh" "$d/bin/go" "$d/bin/sovereign-ops"
   _tok() { echo stand-in; }
   for s in wiping wiped ready provisioning failed; do printf '{"status":"%s","lastWipeReport":{"tofuDestroyed":true}}\n' "$s" > "$d/$s"; done
   printf '{"deployments":[{"id":"aa11","status":"ready","sovereignFQDN":"t1.omani.works","startedAt":"2026-11-20T10:00:00Z"},{"id":"bb22","status":"wiped"},{"id":"cc33","status":"failed"}]}\n' > "$d/list"
@@ -794,6 +805,14 @@ self_test() {
   EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a 502 of the gateway while the deployment stands as it was: nothing was wiped" 1 "404 @nolog;502 @none;200 @ready" wipe aa11 t1.omani.works
   EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a cloud-init log that is not measured sends no wipe" 1 "502 @none;202 @none" wipe aa11 t1.omani.works
   if grep -q -F "${API}/aa11/wipe" "$d/plan.urls"; then echo "FAIL wipe: the POST was sent without the cloud-init log"; failed=1; else echo "ok   wipe: no POST is sent without the cloud-init log"; fi
+  printf '{"error":"released"}\n' > "$d/released"; printf '{"error":"other"}\n' > "$d/other409"
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a released Sovereign is destroyed by the owner's decommission" 5 "404 @nolog;409 @released" wipe aa11 t1.omani.works --key-backup /k
+  [ "$(cat "$d/plan.ops")" = "decommission --key-backup /k --confirm-fqdn t1.omani.works" ] && echo "ok   wipe: decommission gets the fqdn and the flags after it" || { echo "FAIL wipe: decommission got: $(cat "$d/plan.ops")"; failed=1; }
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a --confirm-fqdn among the flags runs the decommission" 5 "404 @nolog;409 @released" wipe aa11 t1.omani.works --confirm-fqdn t2.omani.works
+  [ "$(cat "$d/plan.ops")" = "decommission --confirm-fqdn t2.omani.works --confirm-fqdn t1.omani.works" ] && echo "ok   wipe: the fqdn of the wipe comes after a --confirm-fqdn among the flags" || { echo "FAIL wipe: decommission got: $(cat "$d/plan.ops")"; failed=1; }
+  SOVEREIGN_OPS="$d/bin/sovereign-ops" STUB_OPS=1 EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a decommission that stops is not done" 6 "404 @nolog;409 @released" wipe aa11 t1.omani.works
+  rm -f "$d/plan.ops"; SOVEREIGN_OPS="$d/bin/sovereign-ops" EVID_DIR="$d" FLIGHT_DIR="$d" case_ "wipe: a 409 other than released runs no decommission" 1 "404 @nolog;409 @other409;200 @ready" wipe aa11 t1.omani.works
+  [ ! -e "$d/plan.ops" ] && echo "ok   wipe: no decommission for a 409 other than released" || { echo "FAIL wipe: decommission ran for another 409"; failed=1; }
   FIRE_REQUEST='[1]' case_ "request body: a FIRE_REQUEST that is no JSON object is refused" 1 "200 @none" request_body t1 omani.works
   FIRE_REQUEST=null case_ "request body: a FIRE_REQUEST of null is refused" 1 "200 @none" request_body t1 omani.works
   local k='ssh-ed25519 AAAAstand-in t' f now old new r c1
@@ -1154,7 +1173,7 @@ case "${1:-}" in
   resume-check) shift; resume_check "$@" ;;
   unseal)       shift; unseal_file "$@" ;;
   --self-test) self_test ;;
-  *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn] | capture <id> | sweep <id>"
+  *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | capture <id> | sweep <id>"
      echo "          | standing | wipe-result <id> | wait-ready <id> | kubeconfig <id> a|b | kubeconfig-match <id> <a> <b> | --self-test"
      echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file>"
      echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"
