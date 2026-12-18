@@ -218,7 +218,7 @@ jobs:
           set -euo pipefail
           IMG="${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}"
           TOKEN="$(head -c 24 /dev/urandom | base64 | tr -d '\n')"
-          docker run -d --name dr-smoke --network host \
+          docker run -d --name "dr-smoke-${GITHUB_RUN_ID}" --network host \
             -e LISTEN_ADDR=":18081" \
             -e RENDER_TOKEN="$TOKEN" \
             "$IMG"
@@ -227,7 +227,7 @@ jobs:
             if curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1; then ok=1; break; fi
             sleep 1
           done
-          [ "$ok" = "1" ] || { echo "FAIL: /healthz never served"; docker logs dr-smoke; exit 1; }
+          [ "$ok" = "1" ] || { echo "FAIL: /healthz never served"; docker logs "dr-smoke-${GITHUB_RUN_ID}"; exit 1; }
           echo "healthz OK"
 
           curl -fsS http://127.0.0.1:18081/readyz >/dev/null
@@ -238,7 +238,7 @@ jobs:
             -H 'Content-Type: application/json' \
             --data @products/chargeback/docrender/testdata/invoice.json \
             http://127.0.0.1:18081/v1/render)
-          [ "$code" = "401" ] || { echo "FAIL: unauthenticated render returned $code, want 401"; docker logs dr-smoke; exit 1; }
+          [ "$code" = "401" ] || { echo "FAIL: unauthenticated render returned $code, want 401"; docker logs "dr-smoke-${GITHUB_RUN_ID}"; exit 1; }
           echo "token gate OK"
 
           # With it, a real PDF — for the BSS's own document, not just a fixture.
@@ -270,12 +270,12 @@ jobs:
           echo "body cap OK"
 
           # The secret must never reach the logs.
-          if docker logs dr-smoke 2>&1 | grep -q "$TOKEN"; then
+          if docker logs "dr-smoke-${GITHUB_RUN_ID}" 2>&1 | grep -q "$TOKEN"; then
             echo "FAIL: RENDER_TOKEN leaked into the logs"; exit 1
           fi
           echo "no secret in logs OK"
 
-          docker rm -f dr-smoke
+          docker rm -f "dr-smoke-${GITHUB_RUN_ID}"
           echo "smoke gate PASSED"
 
       - name: Login to GHCR
