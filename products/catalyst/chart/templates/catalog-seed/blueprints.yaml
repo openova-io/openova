@@ -1348,7 +1348,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.1.8
+  version: 1.1.9
   card:
     title: External Secrets Operator
     summary: Syncs secrets from OpenBao into Kubernetes Secrets via ExternalSecret CRs. The materialisation layer every app's SSO/DB credential flows through.
@@ -1366,7 +1366,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-external-secrets
-    version: 1.1.8
+    version: 1.1.9
   topology:
     supported: [singleton]
     defaults:
