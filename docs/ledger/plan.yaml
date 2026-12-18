@@ -4680,11 +4680,14 @@ packages:
   - .github/rulesets/rc.json
   - .github/workflows/blueprint-release.yaml
   - .github/workflows/catalyst-build.yaml
+  - .github/workflows/check-chart-version-forward.yaml
   - .github/workflows/check-release-lockstep-writer.yaml
+  - .github/workflows/check-release-owned-lines.yaml
   - .github/workflows/conformance-local.yaml
   - .github/workflows/cut-release-candidate.yaml
   - .github/workflows/release-train.yaml
   - .github/workflows/services-build.yaml
+  - .github/workflows/tree-guards.yaml
   - docs/ledger/plan/found/FND-143.md
   - scripts/check-release-lockstep-writer.py
   - scripts/check-release-owned-lines.py
@@ -4693,7 +4696,9 @@ packages:
   - scripts/local-pack.sh
   - scripts/push-chart-version-bump.sh
   - scripts/release-candidate.sh
+  - scripts/test-chart-version-forward.sh
   - scripts/test-release-candidate.sh
+  - scripts/tests/**
   - tools/guards/cmd/release-cut/**
   - tools/guards/cmd/release-push/**
   resources: []
