@@ -46102,9 +46102,9 @@ packages:
     files: 26
     lines: 1800
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: The operations controller reads catalyst.migration.vm_phase_changed.v1 from stream CATALYST_ORG, and from the change to Landed until a terminal phase the Machine whose provider identifier names the event's server gets no Job from any scan, patch or test policy, its target refused with migration-in-progress.
+  delivers: The operations controller reads catalyst.migration.vm_phase_changed.v1 from stream CATALYST_ORG, and from the change to Landed until a terminal phase the Machine whose provider identifier names the event's server gets no Job from any scan, facts, enrol, patch or test run, its target refused with migration-in-progress and left out of the count of its patch ring.
 - id: INF-510
   title: TestScope, scope rules, generated egress and kill handling
   area: INF
