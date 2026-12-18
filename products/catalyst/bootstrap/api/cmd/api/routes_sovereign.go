@@ -142,6 +142,9 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	window := newWindowRoute(d.log, os.Getenv)
 	rg.Post("/api/v1/sovereign/infrastructure/base/window", window.Open)
 	rg.Delete("/api/v1/sovereign/infrastructure/base/window", window.Close)
+	// A region added to this Sovereign by one commit to every region's files
+	// and the new region's folder (SOV-970). See internal/lifecycle/regions.go.
+	rg.Post("/api/v1/sovereign/infrastructure/regions", newRegionsRoute(d.log, os.Getenv, d.providers.SovereignProfile).Add)
 	// The kit's rings switched off: the key RINGS_DISABLED_JSON and the kit's
 	// delete patches, by one commit to every region (SOV-765). See
 	// internal/lifecycle/rings.go.
