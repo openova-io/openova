@@ -387,7 +387,7 @@ same "the repositories of the session images in values.yaml" \
 yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-guacamole") | .spec.values' "$slot" > "$TMP/raw-values.yaml"
 same "the access values of slot 52" "$(yq -N -o=json -I=0 '.access' "$TMP/raw-values.yaml")" "$(printf '%s' \
   '{"sovereignFQDN":"${SOVEREIGN_FQDN}","regionID":"${SOVEREIGN_REGION_CANONICAL_LABEL:-}","crossRegion":' \
-  '{"enabled":"${SOVEREIGN_ENABLE_CNPG_PAIR:=false}","regions":"${SOVEREIGN_REGIONS_JSON:-}","role":"${SOVEREIGN_REGION_ROLE:=primary}","writerRegion":"${SOVEREIGN_WRITER_REGION_ID:=}","peerClusters":"${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}"},' \
+  '{"enabled":"${SOVEREIGN_ENABLE_CNPG_PAIR:=false}","regions":"${SOVEREIGN_REGIONS_JSON:-}","role":"${SOVEREIGN_REGION_ROLE:=primary}","writerRegion":"${SOVEREIGN_WRITER_REGION_ID:=${SOVEREIGN_PRIMARY_REGION:=}}","peerClusters":"${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}"},' \
   '"session":{"admissionPolicy":true,"basePolicy":true}}')"
 same "the top-level keys of the values of slot 52" "$(yq -N 'keys | sort | join(",")' "$TMP/raw-values.yaml")" "access,bootstrapOwned,global"
 

@@ -146,12 +146,13 @@ run "hetzner_render_is_valid" {
   }
 
   # SOV-147 — no file of the kit reads a key first boot no longer writes; the
-  # writer region (Continuum may write it into sovereign-writer) is read by slots 10
-  # and 11 only, and every read of each falls back to the primary region.
+  # writer region (Continuum may write it into sovereign-writer) is read by slots 10,
+  # 11 and 52 only (52 since ACC-250), and every read of each falls back to the
+  # primary region.
   assert {
     condition = length(output.kit_reads.copies) == 0 && alltrue([
       for files in [output.kit_reads.writer_files, output.kit_reads.writer_falls_back_files] :
-      jsonencode(files) == jsonencode(["bootstrap-kit/10-gitea.yaml", "bootstrap-kit/11-powerdns.yaml"])
+      jsonencode(files) == jsonencode(["bootstrap-kit/10-gitea.yaml", "bootstrap-kit/11-powerdns.yaml", "bootstrap-kit/52-bp-guacamole.yaml"])
     ])
     error_message = "SOV-147: the kit reads a key first boot no longer writes, or a file reads the writer region without the fallback: ${jsonencode(output.kit_reads)}."
   }

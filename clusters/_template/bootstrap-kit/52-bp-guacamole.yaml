@@ -267,11 +267,15 @@ spec:
         # Per-region cloud-init substitute (primary on region-A + on every
         # single-region prov, secondary on region-B).
         role: ${SOVEREIGN_REGION_ROLE:=primary}
-        # The writer region's canonical id (ADR-0027 R4): first boot writes it,
-        # the ConfigMap flux-system/sovereign-writer overrides it on a
-        # promotion, as for slots 10 and 11. Its controller alone backs the
-        # Service access-controller-global of the common host. MUST stay quoted.
-        writerRegion: "${SOVEREIGN_WRITER_REGION_ID:=}"
+        # The writer region's canonical id (ADR-0027 R4), read exactly as slots
+        # 10 and 11 read it (SOV-147): first boot does NOT write
+        # SOVEREIGN_WRITER_REGION_ID, so the read falls back to
+        # SOVEREIGN_PRIMARY_REGION, which first boot writes in every region;
+        # the ConfigMap flux-system/sovereign-writer (Continuum) overrides it on
+        # a promotion. Both regions of a pair therefore name the same writer.
+        # Its controller alone backs the Service access-controller-global of
+        # the common host. MUST stay quoted.
+        writerRegion: "${SOVEREIGN_WRITER_REGION_ID:=${SOVEREIGN_PRIMARY_REGION:=}}"
         # Peer ClusterMesh cluster name(s) — the SAME source var bp-harbor (19),
         # bp-postgres (16a/16c/16d) and bp-cnpg-pair (16b) consume.
         peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}
