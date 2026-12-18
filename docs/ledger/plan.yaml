@@ -11999,25 +11999,38 @@ packages:
   depends_on: [SOV-145, SOV-147, SOV-149, SOV-152, SEC-153, SEC-154, SEC-152, SEC-040, SOV-142, INF-060, CLD-144, SOV-154]
   after: [FND-011]
   touches:
+  - clusters/_template/bootstrap-kit/50-cluster-autoscaler.yaml
   - core/cmd/sovereign-ops/internal/seedrepo/seedrepo.go
   - core/cmd/sovereign-ops/internal/seedrepo/seedrepo_test.go
   - core/controllers/pkg/upstream/rings/rings.go
   - core/controllers/pkg/upstream/rings/rings_test.go
+  - docs/ledger/plan/found/SOV-153.md
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
   - infra/providers/_shared/tests/golden.auto.tfvars.json
+  - infra/providers/hetzner/main.tf
   - infra/providers/hetzner/tests/multi_region.tftest.hcl
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/tests/multi_region.tftest.hcl
   - infra/providers/local/tests/local.tftest.hcl
+  - platform/cluster-autoscaler-hcloud/README.md
+  - platform/cluster-autoscaler-hcloud/chart/templates/_worker-cloudinit.tpl
+  - platform/cluster-autoscaler-hcloud/chart/templates/hetzner-node-config-secret.yaml
+  - platform/cluster-autoscaler-hcloud/chart/values.yaml
   - products/catalyst/bootstrap/api/internal/lifecycle/network_registry_reconcile_test.go
   - products/catalyst/bootstrap/api/internal/lifecycle/release_rbac_test.go
   - products/catalyst/bootstrap/api/internal/lifecycle/rings.go
   - products/catalyst/bootstrap/api/internal/lifecycle/rings_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - scripts/cloudinit-size-check.sh
+  - scripts/lint-cloudinit.sh
+  - scripts/secret-guard-baselines/secret-object-register.yaml
   - tests/acceptance/sovereign/internal/suite/check_ring_switch.go
   - tests/acceptance/sovereign/internal/suite/check_ring_switch_test.go
   - tests/e2e/bootstrap-kit/ring_delete_patch_sov153_test.go
+  - tests/e2e/bootstrap-kit/testdata/sov153/worker-primary.yaml
+  - tests/e2e/bootstrap-kit/testdata/sov153/worker-secondary.yaml
+  - tests/e2e/bootstrap-kit/worker_cloudinit_sov153_test.go
   resources: []
   flips: []
   implements: []
@@ -12033,7 +12046,7 @@ packages:
   - id: A3
     run: "f=infra/providers/_shared/cloudinit-control-plane.tftpl; test \"$(grep -c -x -F '    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true' \"$f\")\" = 1 && test \"$(grep -o -F 'PodCertificateRequest=true' \"$f\" | grep -c -F 'PodCertificateRequest=true')\" = 1 && test \"$(grep -c -F -- '--kube-apiserver-arg=feature-gates=$G --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G' \"$f\")\" = 1"
   - id: A4
-    run: "f=infra/providers/huawei/main.tf; test \"$(grep -c -x -F '    sed -i \"s|https://127.0.0.1:6443|https://$${MY_EIP}:6443|\" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig' \"$f\")\" = 1 && test \"$(grep -c -F '    jq -n --arg r \"$${MY_REGION}\" --arg ip \"$${MY_NODE_IP}\" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig --rawfile pk /var/lib/catalyst/handover-peer.kubeconfig' \"$f\")\" = 1 && test \"$(grep -c -F 'kubeconfig-secondary.yaml' \"$f\")\" = 0 && test \"$(grep -c -F 'secondary-kubeconfig-body.json' \"$f\")\" = 0 && test \"$(grep -c -F 'python3 -c' \"$f\")\" = 1"
+    run: "f=infra/providers/huawei/main.tf; test \"$(grep -c -x -F '    sed -i \"s|https://127.0.0.1:6443|https://$${MY_EIP}:6443|\" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig' \"$f\")\" = 1 && test \"$(grep -c -F '    jq -n --arg r \"$${MY_REGION}\" --arg ip \"$${MY_NODE_IP}\" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig --rawfile pk /var/lib/catalyst/handover-peer.kubeconfig' \"$f\")\" = 1 && test \"$(grep -c -F 'kubeconfig-secondary.yaml' \"$f\")\" = 0 && test \"$(grep -c -F 'secondary-kubeconfig-body.json' \"$f\")\" = 0 && test \"$(grep -c -F 'python3 -c' \"$f\")\" = 0"
   - id: A5
     run: "g=infra/providers/_shared/tests/golden.auto.tfvars.json; test \"$(grep -c -x -F '  \"golden_hetzner\": \"59d8bd802794765fcae5affc0001fcc64deaa935615ea68b33247a4aa46f3b71\",' \"$g\")\" = 1 && test \"$(grep -c -x -F '  \"golden_huawei\": \"043a142c626da711965146485e87c4fcb78cdbad574657add39cbb1c30e2e52e\",' \"$g\")\" = 1"
   - id: A6
@@ -12048,6 +12061,12 @@ packages:
     run: "o=\"$(cd tests/acceptance/sovereign && go test ./internal/suite/ -run '^TestRingSwitchCheck$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS: TestRingSwitchCheck ')\" = 1 && test \"$(grep -c -F '\"a kit of one patch per ring\":            {\"ring-switch-per-ring\", \"\"},' tests/acceptance/sovereign/internal/suite/check_ring_switch_test.go)\" = 1 && test \"$(grep -c -F 'strings.CutPrefix(selector, ringSwitchLabel+\" in (\")' tests/acceptance/sovereign/internal/suite/check_ring_switch.go)\" = 1"
   - id: A11
     run: "o=\"$(cd products/catalyst/bootstrap/api && go test ./internal/lifecycle/ -run '^(TestNetworkRegistryReconcileVerbsAreGranted|TestRingsCommitKeyAndKitInOneCommit|TestRingsRefusals|TestRingsRegionNotSeeded|TestRingsGitUnreachable|TestReleaseScriptCallsAreGrantedToTheirAccount)$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS')\" = 6 && test \"$(grep -c -F '\"catalyst.openova.io/ring in (ai,commerce)\"' products/catalyst/bootstrap/api/internal/lifecycle/rings_test.go)\" = 1"
+  - id: A12
+    run: "f=infra/providers/huawei/main.tf; test \"$(grep -c -F -- '--retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w' \"$f\")\" = 1 && test \"$(grep -c -F '/tmp/kubeconfig-rewritten' \"$f\")\" = 0 && test \"$(grep -c -F '/tmp/primary-kubeconfig-body.json' \"$f\")\" = 0 && test \"$(grep -c -F 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel' \"$f\")\" = 1 && test \"$(grep -c -F 'sh /var/lib/catalyst/mark kubeconfig-put-FAILED' \"$f\")\" -ge 1"
+  - id: A13
+    run: "o=\"$(cd tests/e2e/bootstrap-kit && go test . -run '^TestWorkerCloudInit_SOV153_' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS: TestWorkerCloudInit_SOV153_')\" = 4 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- (FAIL|SKIP)')\" = 0"
+  - id: A14
+    run: "test \"$(grep -c -F 'hcloud-cloud-init:' infra/providers/hetzner/main.tf)\" = 0 && test \"$(grep -c -F 'lookup \"v1\" \"Secret\" \"catalyst-infra\" \"k3s-join\"' platform/cluster-autoscaler-hcloud/chart/templates/hetzner-node-config-secret.yaml)\" = 1 && test \"$(grep -c -F 'workerCloudInit:' clusters/_template/bootstrap-kit/50-cluster-autoscaler.yaml)\" = 1"
   rollback: revert
   adr: null
   due: null
@@ -12055,9 +12074,9 @@ packages:
     files: 70
     lines: 4500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: 'The shared control-plane template writes the disabled rings as one delete patch with a set-based selector, both kubeconfig accounts in one loop and the Pod Certificate feature-gate string once, and the Huawei secondary posts its kubeconfigs back in the Hetzner form. The worst-case packed user data falls on every control-plane surface (Hetzner secondary 29682 to 28391 bytes, Huawei secondary 25973 to 24083). The gz+b64 packing stays: written plain, the four control-plane surfaces are still 37878, 38540, 32515 and 31372 bytes, above the target of 28,256, so the architect''s decision of 18 December stops before the plain move, and the found file lists what remains by size.'
+  delivers: The autoscaler chart renders the Hetzner worker user data from the cluster's own Secrets, so the control-plane user data no longer carries it; the shared template writes the ring delete patch, the kubeconfig accounts and the feature-gate string once; both Huawei post-backs rewrite the kubeconfig in place and post with curl --retry. Written plain, the four control-plane surfaces are 29866, 30528, 31925 and 31478 bytes against the bars of the architect's decision of 19 December (29,076, 28,756, 29,268 and 29,268), so the gz+b64 packing stays and the found file lists what remains by size.
 - id: SOV-154
   title: First boot applies one root Kustomization; its children come from Git
   area: SOV
@@ -48235,7 +48254,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [MIG-145, MIG-146, MIG-126, SEC-250]
-  after: [SEC-095, FND-011, FND-183, FND-184, SOV-143, SOV-310, SOV-322, SOV-323, SOV-330, SOV-450, SEC-060, SEC-096, SEC-153, SEC-154, SEC-181, SEC-197, SEC-213, SEC-221, SEC-223, SEC-224, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-247, SEC-248, SEC-249, SEC-253, SEC-290, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, AIP-321, INF-930, ACC-104]
+  after: [SEC-095, FND-011, FND-183, FND-184, SOV-143, SOV-153, SOV-310, SOV-322, SOV-323, SOV-330, SOV-450, SEC-060, SEC-096, SEC-153, SEC-154, SEC-181, SEC-197, SEC-213, SEC-221, SEC-223, SEC-224, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-247, SEC-248, SEC-249, SEC-253, SEC-290, SEC-292, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, AIP-321, INF-930, ACC-104]
   touches:
   - products/vm-migration/internal/controller/extension/**
   - products/vm-migration/internal/controller/maps/**
