@@ -66,9 +66,9 @@ name: Chart tests (PR)
 # on essentially every open PR (41 carried the umbrella bump when this was
 # written) — so the umbrella suite no longer fires on a bump that cannot change a
 # render, while every template/values edit now does fire. The predicate lives in
-# that script rather than in a `run:` block so it can be mutation-tested; its
-# `--self-test` carries 10 git-fixture cases and every one of them is proven able
-# to go red.
+# the Go command tools/guards/cmd/chart-suites (the script is its caller) rather
+# than in a `run:` block so it can be mutation-tested; `--self-test` runs its
+# table tests (23 git-fixture cases), and every rule is proven able to go red.
 #
 # The single `*` mirrors blueprint-release.yaml (one Blueprint folder per dir).
 #
@@ -96,7 +96,7 @@ name: Chart tests (PR)
 # (#10835) moved those values there and changed no file of the catalyst chart,
 # so the matrix held only platform/self-sovereign-cutover, the catalyst suite
 # never ran on the pull request, and main went red. Now
-# scripts/chart-tests-pr-matrix.sh also selects every chart whose tests/*.sh
+# tools/guards/cmd/chart-suites also selects every chart whose tests/*.sh
 # names a changed file that lies outside the chart directories, and the two Go
 # packages are in the filter so a pull request that changes only them starts
 # this workflow. Add the path here when a new test reads another such file.
@@ -137,6 +137,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # The selection is the Go command tools/guards/cmd/chart-suites; the
+      # script below builds it (go test for the self-test, go build for the run).
+      - name: Set up the Go of tools/guards (the chart suite selection)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
 
       # The matrix predicate self-tests BEFORE it is trusted. It is the thing
       # that decides whether this gate runs at all, so a silent regression in it

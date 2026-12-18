@@ -31,6 +31,7 @@ on:
       - 'products/catalyst/bootstrap/ui/src/**'
       - 'scripts/check-*.sh'
       - 'scripts/chart-tests-pr-matrix.sh'
+      - 'tools/guards/cmd/chart-suites/**'
       - 'infra/providers/**'
       - '.github/workflows/**'
   pull_request:
@@ -39,6 +40,7 @@ on:
       - 'products/catalyst/bootstrap/ui/src/**'
       - 'scripts/check-*.sh'
       - 'scripts/chart-tests-pr-matrix.sh'
+      - 'tools/guards/cmd/chart-suites/**'
       - 'infra/providers/**'
       - '.github/workflows/**'
   workflow_dispatch:
@@ -102,6 +104,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up the Go of tools/guards (the chart suite selection)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
 
       # The #6021 detector this sweep started from. Its --self-test proves it
       # distinguishes AGREE / MINT-ABSENT / DIVERGE / NOT-CONSUMED and that a
@@ -195,6 +203,8 @@ jobs:
       # at all, so a silent regression in it looks exactly like "no chart needed
       # testing". chart-tests-pr.yaml runs this same self-test, but only when a
       # chart changed — this entry runs it whenever the predicate itself does.
+      # The predicate is the Go command tools/guards/cmd/chart-suites; the
+      # self-test is its table tests (go test -count=1).
       - name: chart-tests-pr matrix predicate (#6235)
         run: bash scripts/chart-tests-pr-matrix.sh --self-test
 
