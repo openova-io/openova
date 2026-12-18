@@ -45,12 +45,18 @@ done || true)"
 # job's names only, so two runs of one workflow under the same name removed each other's
 # containers (exit code 137 on pull request 9475), and a workflow could run only once at a time
 # on a machine. The steps still read the original name: GITHUB_WORKFLOW (play below), and
-# github.workflow is read only in concurrency groups, which act does not apply.
+# github.workflow is read only in concurrency groups, which act does not apply. The name ends
+# in the time and the attempt (1, and 2 when the workflow runs once more): the second attempt
+# under the first one's name met the first one's job container whose removal had timed out,
+# "removal of container ... is already in progress" and "volume is in use", and failed in Set up
+# job (pull request 10954). The time parts two plays of one process id: the disk-full requeue
+# below runs this script again by exec, same process and run folder; a reused id is another
+# run's. act has no option that names its containers.
 WF_NAME="$(yq -r '.name // ""' "$file")"
 [ -n "$WF_NAME" ] || WF_NAME=".github/workflows/$wf"
 mkdir -p "$run/variants"
 cp "$file" "$run/variants/$wf"
-N="$WF_NAME #$PR $(printf '%.7s' "$HEAD_SHA") $$" yq -i '.name = strenv(N)' "$run/variants/$wf"
+N="$WF_NAME #$PR $(printf '%.7s' "$HEAD_SHA") $$ $(date +%s) 1" yq -i '.name = strenv(N)' "$run/variants/$wf"
 {
   if [ -n "$maps" ]; then
     printf '%s\n' "$maps" | while read -r from to; do
@@ -462,6 +468,7 @@ if [ "$rc" -eq 75 ]; then
   echo "run-workflow: a job of $wf failed in a setup step: the workflow runs once more"
   attempt=2
   rc=0
+  N="$WF_NAME #$PR $(printf '%.7s' "$HEAD_SHA") $$ $(date +%s) 2" yq -i '.name = strenv(N)' "$file"
   if [ "$uses_kind" = true ]; then
     for c in $(kind get clusters 2> /dev/null || true); do
       printf '%s\n' "$before" | grep -q -x -F -- "$c" || kind delete cluster --name "$c" > /dev/null 2>&1 || true
