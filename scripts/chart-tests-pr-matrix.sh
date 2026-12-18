@@ -26,8 +26,16 @@
 # core/controllers/pkg/mailsettings and changed no file of the catalyst chart,
 # so its pull request never ran the catalyst suite and main went red. So a
 # changed file outside every chart directory also selects each chart whose
-# tests/*.sh names that file's repo path. The match is a plain substring: a
-# false match only runs a suite more, never one less.
+# tests/*.sh names that file's repo path. The path must have two segments at
+# least and stand whole on a line that is not a comment: `"$REPO/core/x.go"`
+# names core/x.go, `core/x.go.golden` does not, and neither does a top-level
+# README.md inside platform/a/README.md. A test that builds the path in two
+# parts names it too, when its code names the folder (two segments at least)
+# and the file name whole: vars="$repo/tests/fixtures/variables" then
+# "$vars/today.env". A plain substring match let one edit of docs/RUNBOOKS.md
+# run some 39 suites through the comment line 3 of their
+# function-test-render.sh, platform/bge among them. A false match still only
+# runs a suite more, never one less.
 #
 # Living in a script rather than in a `run:` block is what makes the predicate
 # testable: `--self-test` builds real git fixtures and asserts the three cases
@@ -98,15 +106,57 @@ version_only_chart_yaml() {
 }
 
 # named_by_tests <root> <base> <head> — the charts (platform/x, products/y)
-# whose tests/*.sh name a changed file that lies outside every chart directory.
-# One grep over all suites; the tests read are those of <root>'s work tree,
-# which is <head> in the workflow and in --self-test.
+# whose tests/*.sh name a changed file that lies outside every chart directory
+# and has two path segments at least. One awk over all suites. A line that is a
+# comment (first non-blank character `#`) names nothing. A name counts only
+# whole: the character before it is none or one outside [A-Za-z0-9._-] (so `/`
+# may precede, as in "$REPO/core/x.go"), the character after it none or one
+# outside [A-Za-z0-9._/-]. A test names a file when its code names the whole
+# path, or names the file's folder (two segments at least; `/` may follow it)
+# and, on any code line, the file's name: vars="$repo/tests/fixtures/variables"
+# then "$vars/today.env" names tests/fixtures/variables/today.env. The tests
+# read are those of <root>'s work tree, which is <head> in the workflow and in
+# --self-test.
 named_by_tests() {
   local root="$1" base="$2" head="$3" pats
   pats="$(git -C "$root" diff --name-only "${base}...${head}" \
-    | grep -v -E '^(platform|products)/[^/]+/chart/' || true)"
+    | grep -v -E '^(platform|products)/[^/]+/chart/' | grep -F / || true)"
   [ -n "$pats" ] || return 0
-  ( cd "$root" && grep -l -s -F -e "$pats" -- platform/*/chart/tests/*.sh products/*/chart/tests/*.sh || true ) \
+  ( cd "$root" || exit 0
+    shopt -s nullglob
+    set -- platform/*/chart/tests/*.sh products/*/chart/tests/*.sh
+    [ "$#" -gt 0 ] || exit 0
+    PATS="$pats" awk '
+      function whole(line, t, notafter,    s, off, k, at, before, after) {
+        s = line; off = 0
+        while ((k = index(s, t)) > 0) {
+          at = off + k
+          before = at > 1 ? substr(line, at - 1, 1) : ""
+          after = substr(line, at + length(t), 1)
+          if (before !~ "[A-Za-z0-9._-]" && after !~ notafter) return 1
+          s = substr(s, k + 1); off = at
+        }
+        return 0
+      }
+      BEGIN {
+        n = split(ENVIRON["PATS"], p, "\n")
+        for (i = 1; i <= n; i++) {
+          match(p[i], "/[^/]*$")
+          dir[i] = substr(p[i], 1, RSTART - 1); name[i] = substr(p[i], RSTART + 1)
+          if (dir[i] !~ "/") dir[i] = ""
+        }
+      }
+      (FILENAME in hit) || /^[ \t]*#/ { next }
+      {
+        for (i = 1; i <= n; i++) {
+          if (p[i] == "") continue
+          if (whole($0, p[i], "[A-Za-z0-9._/-]")) { hit[FILENAME] = 1; print FILENAME; next }
+          if (dir[i] == "") continue
+          if (whole($0, dir[i], "[A-Za-z0-9._-]")) seendir[FILENAME, i] = 1
+          if (whole($0, name[i], "[A-Za-z0-9._/-]")) seenname[FILENAME, i] = 1
+          if (((FILENAME, i) in seendir) && ((FILENAME, i) in seenname)) { hit[FILENAME] = 1; print FILENAME; next }
+        }
+      }' "$@" || true ) \
     | cut -d/ -f1-2 | sort -u
 }
 
@@ -187,6 +237,14 @@ if [ "$SELF_TEST" -eq 1 ]; then
   mkdir -p "$T/core/pkg/shared"
   printf 'package shared\nconst X = "x"\n'                     > "$T/core/pkg/shared/shared.go"
   printf 'package shared\nconst Y = "y"\n'                     > "$T/core/pkg/shared/other.go"
+  printf 'package shared\nconst Z = "z"\n'                     > "$T/core/pkg/shared/table.go"
+  printf '#!/usr/bin/env bash\n# The contract is docs/RUNBOOKS.md section 4.5.\ngrep -q y "$REPO/platform/alpha/README.md"\ncmp "$REPO/core/pkg/shared/table.go.golden" "$1"\ntest -f "$REPO/etc/today.env"\n' \
+                                                               > "$T/platform/alpha/chart/tests/names.sh"
+  printf '#!/usr/bin/env bash\nvars="$REPO/tests/fixtures/variables"\n. "$vars/today.env"\n' \
+                                                               > "$T/products/umbrella/chart/tests/vars.sh"
+  mkdir -p "$T/docs" "$T/tests/fixtures/variables"
+  for f in docs/RUNBOOKS.md README.md platform/alpha/README.md \
+           tests/fixtures/variables/today.env tests/fixtures/variables/other.env; do printf 'x\n' > "$T/$f"; done
   g add -A; g commit -qm base
   BASE_SHA="$(git -C "$T" rev-parse HEAD)"
 
@@ -275,7 +333,54 @@ if [ "$SELF_TEST" -eq 1 ]; then
   chk "a file no chart test names selects nothing" \
       '{"include":[]}' "$(compute_matrix "$T" "$BASE_SHA" HEAD)"
 
-  if [ "$RC" -eq 0 ]; then echo "SELF-TEST PASS (10 cases, git fixtures only — no cluster, no network)"
+  # (i) a path a test names only in a comment selects nothing: the plain
+  #     substring rule ran the platform/bge suite for an edit of docs/RUNBOOKS.md.
+  g checkout -q main; g checkout -q -b i
+  printf 'y\n' > "$T/docs/RUNBOOKS.md"
+  g add -A; g commit -qm runbooks
+  chk "a path named only in a comment selects nothing" \
+      '{"include":[]}' "$(compute_matrix "$T" "$BASE_SHA" HEAD)"
+
+  # (j) a one-segment path selects nothing, though it ends a path a test reads.
+  g checkout -q main; g checkout -q -b j
+  printf 'y\n' > "$T/README.md"
+  g add -A; g commit -qm readme
+  chk "a top-level file selects nothing" \
+      '{"include":[]}' "$(compute_matrix "$T" "$BASE_SHA" HEAD)"
+
+  # (j2) CONTROL for (i) and (j) — the path the same test reads on a code line
+  #      selects the chart, so (i) and (j) cannot pass for a rule that never selects.
+  g checkout -q main; g checkout -q -b j2
+  printf 'y\n' > "$T/platform/alpha/README.md"
+  g add -A; g commit -qm alpha-readme
+  chk "a path a test reads on a code line selects the chart" \
+      '{"include":[{"path":"platform/alpha"}]}' "$(compute_matrix "$T" "$BASE_SHA" HEAD)"
+
+  # (k) a path that is only the start of a longer one the test names selects nothing.
+  g checkout -q main; g checkout -q -b k
+  printf 'package shared\nconst Z = "moved"\n' > "$T/core/pkg/shared/table.go"
+  g add -A; g commit -qm table
+  chk "a path inside a longer path selects nothing" \
+      '{"include":[]}' "$(compute_matrix "$T" "$BASE_SHA" HEAD)"
+
+  # (l) a test that names the folder and then the file name reads the file: the
+  #     openbao and reloader suites read today.env that way. A test that names
+  #     the same file name in another folder (alpha) is not selected.
+  g checkout -q main; g checkout -q -b l
+  printf 'y\n' > "$T/tests/fixtures/variables/today.env"
+  g add -A; g commit -qm today
+  chk "a folder and a file name on code lines select the chart" \
+      '{"include":[{"path":"products/umbrella"}]}' "$(compute_matrix "$T" "$BASE_SHA" HEAD)"
+
+  # (l2) CONTROL for (l) — another file of the same folder selects nothing, so
+  #      (l) cannot pass for a rule that selects on the folder alone.
+  g checkout -q main; g checkout -q -b l2
+  printf 'y\n' > "$T/tests/fixtures/variables/other.env"
+  g add -A; g commit -qm other-env
+  chk "a folder named without the file name selects nothing" \
+      '{"include":[]}' "$(compute_matrix "$T" "$BASE_SHA" HEAD)"
+
+  if [ "$RC" -eq 0 ]; then echo "SELF-TEST PASS (16 cases, git fixtures only — no cluster, no network)"
   else echo "SELF-TEST FAIL"; fi
   exit "$RC"
 fi
