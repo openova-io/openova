@@ -24402,6 +24402,7 @@ packages:
   - platform/powerdns/chart/values.yaml
   - products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler.go
   - products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler_test.go
+  - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/main_test.go
   - products/catalyst/bootstrap/api/internal/handler/deployments.go
   - products/catalyst/bootstrap/api/internal/handler/zone_delegation_test.go
   - products/catalyst/bootstrap/api/internal/providers/capabilities.go
@@ -24454,7 +24455,7 @@ packages:
     files: 80
     lines: 3900
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
   delivers: The Sovereign's name servers answer on host port 53 of the edge nodes behind each region's gateway balancer with a 53/UDP and a 53/TCP listener, the parent zone's glue names each region's edge address, and, once the module's switch is on, port 53 is closed on every other node; an installed Sovereign moves make before break.
 - id: NET-187
