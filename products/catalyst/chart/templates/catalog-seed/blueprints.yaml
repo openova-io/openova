@@ -1555,7 +1555,7 @@ spec:
             description: "The API families served; unset: every released family."
             items:
               type: string
-              enum: [accounts, payments, funds-confirmation, vrp]
+              enum: [accounts, payments, funds-confirmation, vrp, events]
           partners:
             type: array
             maxItems: 1000
@@ -1626,7 +1626,7 @@ spec:
                         minItems: 1
                         items:
                           type: string
-                          enum: [accounts, payments, funds-confirmation, vrp]
+                          enum: [accounts, payments, funds-confirmation, vrp, events]
       portal:
         type: object
         additionalProperties: false
@@ -1652,7 +1652,7 @@ spec:
         type: object
         required: [key, version, kid, issuer, trustAnchor]
         additionalProperties: false
-        description: "The signature of the answers of payments and recurring payments, all of it or none: without it they answer 503. fingate-api signs with transit key <namespace>.fingate-api.<key> of OpenBao, which the platform's transitKeys list writes as <namespace>/fingate-api/<key>."
+        description: "The signature of the answers of payments, recurring payments and events, and of the events fingate-relay pushes, all of it or none: without it they answer 503 and no relay runs. fingate-api and fingate-relay sign with transit key <namespace>.fingate-api.<key> of OpenBao, which the platform's transitKeys list writes as <namespace>/fingate-api/<key>."
         properties:
           key:
             type: string
@@ -1675,6 +1675,15 @@ spec:
             type: string
             pattern: ^[^\s]{1,200}$
             description: The tan of the signatures, which a partner's signature carries too.
+      events:
+        type: object
+        additionalProperties: false
+        description: The pushed event notifications of fingate-relay.
+        properties:
+          financialId:
+            type: string
+            pattern: ^[^\s]{1,200}$
+            description: "The x-fapi-financial-id header of every push, the bank's id at the partners; unset: signing.issuer."
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
