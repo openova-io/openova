@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T02:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-18T02:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -315,6 +315,7 @@ flowchart LR
 | 2026-12-17T21:16 | [#10912](https://github.com/openova-io/openova/pull/10912) | fix(api): wait for the policy report before reading the by-n |  |
 | 2026-12-17T20:10 | [#10911](https://github.com/openova-io/openova/pull/10911) | #7087 | docs(ledger): plan update |
 | 2026-12-17T18:41 | [#10910](https://github.com/openova-io/openova/pull/10910) | #7087 | docs(ledger): plan update |
+| 2026-12-18T02:11 | [#10908](https://github.com/openova-io/openova/pull/10908) | #10903 | feat(machines): patch Windows before 2022 over HTTPS remote  |
 | 2026-12-17T23:17 | [#10907](https://github.com/openova-io/openova/pull/10907) | #10904 | feat(vm-migration): the two migration events, registered and |
 | 2026-12-17T22:38 | [#10906](https://github.com/openova-io/openova/pull/10906) | #5193 | fix(api): the handler tests answer Gitea and Hetzner inside  |
 | 2026-12-17T18:18 | [#10901](https://github.com/openova-io/openova/pull/10901) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-17T19:42 | [#10879](https://github.com/openova-io/openova/pull/10879) | #10688 | fix(local-pack): hold cosign-verified at Audit until the rel |
 | 2026-12-17T15:30 | [#10878](https://github.com/openova-io/openova/pull/10878) | #7087 | docs(ledger): plan update |
 | 2026-12-17T15:22 | [#10877](https://github.com/openova-io/openova/pull/10877) | #7087 | docs(ledger): plan update |
-| 2026-12-17T15:09 | [#10876](https://github.com/openova-io/openova/pull/10876) | #7087 | docs(ledger): plan update |
 
 ---
 
