@@ -12002,12 +12002,16 @@ packages:
   - clusters/_template/bootstrap-kit/50-cluster-autoscaler.yaml
   - core/cmd/sovereign-ops/internal/seedrepo/seedrepo.go
   - core/cmd/sovereign-ops/internal/seedrepo/seedrepo_test.go
+  - core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json
   - core/controllers/pkg/upstream/rings/rings.go
   - core/controllers/pkg/upstream/rings/rings_test.go
+  - core/controllers/pkg/upstream/upstream_test.go
+  - docs/contracts/c5-upstream-variables.schema.json
   - docs/ledger/plan/found/SOV-153.md
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
   - infra/providers/_shared/tests/golden.auto.tfvars.json
+  - infra/providers/_shared/tests/render.tf
   - infra/providers/hetzner/main.tf
   - infra/providers/hetzner/tests/multi_region.tftest.hcl
   - infra/providers/huawei/main.tf
@@ -12025,6 +12029,7 @@ packages:
   - scripts/cloudinit-size-check.sh
   - scripts/lint-cloudinit.sh
   - scripts/secret-guard-baselines/secret-object-register.yaml
+  - scripts/update-cloudinit-golden.sh
   - tests/acceptance/sovereign/internal/suite/check_ring_switch.go
   - tests/acceptance/sovereign/internal/suite/check_ring_switch_test.go
   - tests/e2e/bootstrap-kit/ring_delete_patch_sov153_test.go
@@ -12048,7 +12053,7 @@ packages:
   - id: A4
     run: "f=infra/providers/huawei/main.tf; test \"$(grep -c -x -F '    sed -i \"s|https://127.0.0.1:6443|https://$${MY_EIP}:6443|\" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig' \"$f\")\" = 1 && test \"$(grep -c -F '    jq -n --arg r \"$${MY_REGION}\" --arg ip \"$${MY_NODE_IP}\" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig --rawfile pk /var/lib/catalyst/handover-peer.kubeconfig' \"$f\")\" = 1 && test \"$(grep -c -F 'kubeconfig-secondary.yaml' \"$f\")\" = 0 && test \"$(grep -c -F 'secondary-kubeconfig-body.json' \"$f\")\" = 0 && test \"$(grep -c -F 'python3 -c' \"$f\")\" = 0"
   - id: A5
-    run: "g=infra/providers/_shared/tests/golden.auto.tfvars.json; test \"$(grep -c -x -F '  \"golden_hetzner\": \"59d8bd802794765fcae5affc0001fcc64deaa935615ea68b33247a4aa46f3b71\",' \"$g\")\" = 1 && test \"$(grep -c -x -F '  \"golden_huawei\": \"043a142c626da711965146485e87c4fcb78cdbad574657add39cbb1c30e2e52e\",' \"$g\")\" = 1"
+    run: "g=infra/providers/_shared/tests/golden.auto.tfvars.json; test \"$(grep -c -x -F '  \"golden_hetzner\": \"41ef2d4a2ed692ec2febb591ecb67a6d323892955a92e9fe5e97962aa475348f\",' \"$g\")\" = 1 && test \"$(grep -c -x -F '  \"golden_huawei\": \"69d127102858e56baf9f3e9308c72ac7e29deb7cc89bf70089796c7a38d350c6\",' \"$g\")\" = 1"
   - id: A6
     run: "r=infra/providers/_shared/tests/cloudinit_render.tftest.hcl; m=infra/providers/huawei/tests/multi_region.tftest.hcl; test \"$(grep -c -F 'labelSelector: catalyst.openova.io/ring in (ai,commerce)' \"$r\")\" = 1 && test \"$(grep -c -F 'for N in parent-bootstrap; do K=/var/lib/catalyst/$N.kubeconfig T=' \"$r\")\" = 2 && test \"$(grep -c -F 'for N in parent-bootstrap handover-peer; do' \"$m\")\" = 1 && test \"$(grep -c -F 'kubeconfig-secondary.yaml' \"$m\")\" = 0"
   - id: A7
@@ -12067,6 +12072,8 @@ packages:
     run: "o=\"$(cd tests/e2e/bootstrap-kit && go test . -run '^TestWorkerCloudInit_SOV153_' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS: TestWorkerCloudInit_SOV153_')\" = 4 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- (FAIL|SKIP)')\" = 0"
   - id: A14
     run: "test \"$(grep -c -F 'hcloud-cloud-init:' infra/providers/hetzner/main.tf)\" = 0 && test \"$(grep -c -F 'lookup \"v1\" \"Secret\" \"catalyst-infra\" \"k3s-join\"' platform/cluster-autoscaler-hcloud/chart/templates/hetzner-node-config-secret.yaml)\" = 1 && test \"$(grep -c -F 'workerCloudInit:' clusters/_template/bootstrap-kit/50-cluster-autoscaler.yaml)\" = 1"
+  - id: A15
+    run: "o=\"$(cd core/controllers && go test ./pkg/upstream/ -run '^TestSparseDocumentEqualsTheFullOne$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS: TestSparseDocumentEqualsTheFullOne')\" = 1 && test \"$(jq '.required | length' docs/contracts/c5-upstream-variables.schema.json)\" = 19 && cmp -s docs/contracts/c5-upstream-variables.schema.json core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json"
   rollback: revert
   adr: null
   due: null
@@ -12074,9 +12081,9 @@ packages:
     files: 70
     lines: 4500
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
-  delivers: The autoscaler chart renders the Hetzner worker user data from the cluster's own Secrets, so the control-plane user data no longer carries it; the shared template writes the ring delete patch, the kubeconfig accounts and the feature-gate string once; both Huawei post-backs rewrite the kubeconfig in place and post with curl --retry. Written plain, the four control-plane surfaces are 29866, 30528, 31925 and 31478 bytes against the bars of the architect's decision of 19 December (29,076, 28,756, 29,268 and 29,268), so the gz+b64 packing stays and the found file lists what remains by size.
+  delivers: The autoscaler chart renders the Hetzner worker user data from the cluster's own Secrets, so the control-plane user data no longer carries it; the shared template writes the ring delete patch, the kubeconfig accounts and the feature-gate string once; both Huawei post-backs rewrite the kubeconfig in place and post with curl --retry; first boot writes no key of the variables document whose value equals its contract default, and the contract requires none of those 22 keys. Written plain, the four control-plane surfaces are 29158, 29820, 31217 and 30770 bytes against the bars of the architect's decision of 19 December (29,076, 28,756, 29,268 and 29,268), so the gz+b64 packing stays and the found file lists what remains by size.
 - id: SOV-154
   title: First boot applies one root Kustomization; its children come from Git
   area: SOV
