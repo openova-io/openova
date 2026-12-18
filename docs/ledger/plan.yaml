@@ -16166,7 +16166,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "set -o pipefail; cd core/cmd/sovereign-ops; list=\"$(go test -count=1 -list '^Test(Decommission|CopyTree|IndexOfAnInstance)' ./internal/restore/)\"; n=\"$(grep -c -E '^Test(Decommission|CopyTree|IndexOfAnInstance)' <<< \"$list\")\"; test \"$n\" = 11; go test -count=1 ./internal/restore/ > /dev/null"
+    run: "set -o pipefail; cd core/cmd/sovereign-ops; list=\"$(go test -count=1 -list '^Test(Decommission|CopyTree|IndexOfAnInstance)' ./internal/restore/ 2>&1)\" || { printf '%s\\n' \"$list\"; exit 1; }; n=\"$(grep -c -E '^Test(Decommission|CopyTree|IndexOfAnInstance)' <<< \"$list\" || true)\"; if [ \"$n\" != 11 ]; then printf 'A1: %s of the 11 tests are listed:\\n%s\\n' \"$n\" \"$list\"; exit 1; fi; go test -count=1 ./internal/restore/"
   - id: A2
     run: "set -o pipefail; cd core/cmd/sovereign-ops; rc=0; out=\"$(go run . decommission --bucket s 2> /dev/null)\" || rc=$?; n=\"$(grep -c -F '\"command\":\"decommission\",\"result\":\"failed\",\"evidence\":[],\"error\":\"--key-backup is required; usage: decommission --key-backup' <<< \"$out\")\"; test \"$rc\" != 0; test \"$n\" = 1"
   - id: A3
@@ -16178,7 +16178,7 @@ packages:
     files: 18
     lines: 2000
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'The operations tool gains the subcommand decommission, which the owner of a released Sovereign runs on their own machine with the offline backup of the state key: it refuses to run in a Pod or without the matching FQDN, refuses before the first destroy what it cannot destroy safely, destroys the bootstrap units in reverse order and then the base, and keeps the state bucket; the lifecycle wipe runs it when the parent answers that the Sovereign is released, and the runbook gives the owner the steps.'
 - id: SOV-920
