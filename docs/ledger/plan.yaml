@@ -4212,7 +4212,7 @@ packages:
   size: S
   lane: GATE
   depends_on: [FND-080, FND-077]
-  after: [FND-054, FND-091, FND-092, FND-093, FND-094, FND-095, FND-096, FND-097, FND-098, FND-099, FND-171, FND-173, SOV-035, FND-040]
+  after: [FND-054, FND-091, FND-092, FND-093, FND-094, FND-095, FND-096, FND-097, FND-098, FND-099, FND-171, FND-173, SOV-035, FND-040, SOV-620]
   touches:
   - docs/ledger/stability.yaml
   - docs/ledger/gates.yaml
@@ -15336,26 +15336,36 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [SOV-610]
-  after: [SOV-010]
+  after: []
   touches:
   - docs/adr/0017-sovereign-lifecycle.md
-  - docs/ledger/stability.yaml
   - docs/adr/0002-post-handover-sovereignty-cutover.md
   - docs/adr/0011-opentofu-crossplane-adoption-seam.md
+  - docs/ledger/stability.yaml
+  - docs/ledger/plan/found/SOV-620.md
+  - docs/ledger/plan/done/SOV-620.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "yq '[.entries[] | select(.id | test(\"^(sovereign-bootstrap-file|sovereign-upstream-variables|sovereign-cutover-status|sovereign-repository-files|sovereign-ops-surface|sovereign-custody|handover-scenario)$\"))] | length' docs/ledger/stability.yaml"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "f=docs/ledger/stability.yaml; for e in sovereign-bootstrap-file=SOV-G01,SOV-G02,SOV-G03 sovereign-upstream-variables=SOV-G01,SOV-G02,SOV-G03 sovereign-cutover-status=SOV-G02,SOV-G03,SOV-G07 sovereign-repository-files=SOV-G01,SOV-G02,SOV-G03 sovereign-ops-surface=SOV-G02,SOV-G04,SOV-G07,SOV-G09,SOV-G14 sovereign-custody=SOV-G02,SOV-G05,SOV-G06,SOV-G08 handover-scenario=SOV-G02; do id=\"${e%%=*}\"; q=\".entries[] | select(.id == \\\"$id\\\")\"; test \"$(yq \"$q | .change_policy\" \"$f\")\" = open || exit 1; test \"$(yq \"$q | .soak.checks | join(\\\",\\\")\" \"$f\")\" = \"${e#*=}\" || exit 1; test \"$(yq \"$q | .soak.records | length\" \"$f\")\" = 0 || exit 1; for c in $(yq \"$q | .soak.checks[]\" \"$f\"); do test \"$(yq \".checks[] | select(.id == \\\"$c\\\") | .id\" docs/ledger/gates.yaml)\" = \"$c\" || exit 1; done; done"
+  - id: A2
+    run: "out=\"$(python3 scripts/check-frozen-paths.py classify)\"; s='/**'; for id in sovereign-bootstrap-file sovereign-upstream-variables sovereign-cutover-status sovereign-repository-files sovereign-ops-surface sovereign-custody handover-scenario; do grep -q -E \"^$id: class (settling|thrashing), policy open;\" <<< \"$out\" || exit 1; q=\".entries[] | select(.id == \\\"$id\\\")\"; test \"$(yq \"$q | .paths | length\" docs/ledger/stability.yaml)\" -ge 1 || exit 1; yq \"$q | .paths[]\" docs/ledger/stability.yaml | while read -r p; do test -e \"${p%\"$s\"}\" || exit 1; done || exit 1; done; python3 scripts/check-frozen-paths.py --self-test > /dev/null"
+  - id: A3
+    run: "a=docs/adr/0017-sovereign-lifecycle.md; test -f \"$a\"; grep -q -x -F 'Status: Accepted' \"$a\"; grep -q -x -F 'Supersedes: ADR-0002' \"$a\"; grep -q -E '^Supersedes: ADR-0011 in part' \"$a\"; grep -q -F '| **Superseded by** | [ADR-0017](0017-sovereign-lifecycle.md), accepted' docs/adr/0002-post-handover-sovereignty-cutover.md; test \"$(grep -c -F 'ADR-0017 (Sovereign lifecycle), allocated' docs/adr/0002-post-handover-sovereignty-cutover.md)\" = 0; grep -q -F '**Amended by:** [ADR-0017](0017-sovereign-lifecycle.md), accepted' docs/adr/0011-opentofu-crossplane-adoption-seam.md"
   rollback: revert
   adr: 17
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Decision record 0017; seven frozen items requested in the stability register, each with a soak that names the lifecycle checks. The frozen scenario item is the hand-over job of the workflow conformance-local.
+  delivers: ADR-0017 records the Sovereign lifecycle as accepted, superseding ADR-0002 whole and ADR-0011 in part, and the stability register lists the seven groups of lifecycle paths that ADR-0017 asks to freeze, each open, with the gate checks that must pass in two gate records before a later change freezes it.
 - id: SOV-710
   title: Node scaling by Git commit
   area: SOV
