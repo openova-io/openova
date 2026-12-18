@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T19:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-18T19:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10512](https://github.com/openova-io/openova/issues/10512) | NET-140 Delete mesh establishment from the API | Other |
 | [#10517](https://github.com/openova-io/openova/issues/10517) | MIG-112 Worker image and conversion | Other |
 | [#10526](https://github.com/openova-io/openova/issues/10526) | BSS-302 An instance reports its usage (child side) | Other |
 | [#10529](https://github.com/openova-io/openova/issues/10529) | INF-430 Scans over SSH; flip INF-G05 | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10996](https://github.com/openova-io/openova/issues/10996) | SOV-540 The refresh refusal and the day-two reconcilers are deleted | Other |
 | [#10999](https://github.com/openova-io/openova/issues/10999) | FND-143 Release-writer commits batch at the cut | Other |
 | [#11001](https://github.com/openova-io/openova/issues/11001) | SOV-920 A replacement mothership is provisioned and proven | Other |
+| [#11007](https://github.com/openova-io/openova/issues/11007) | MIG-126 Rollback, acceptance, cancel, rehearsal | Other |
 
 ---
 
@@ -307,16 +307,20 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T19:42 | [#11008](https://github.com/openova-io/openova/pull/11008) | #7087 | docs(ledger): plan update |
+| 2026-12-18T19:33 | [#11006](https://github.com/openova-io/openova/pull/11006) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:22 | [#11004](https://github.com/openova-io/openova/pull/11004) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:07 | [#11000](https://github.com/openova-io/openova/pull/11000) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:50 | [#10998](https://github.com/openova-io/openova/pull/10998) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:44 | [#10995](https://github.com/openova-io/openova/pull/10995) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:29 | [#10994](https://github.com/openova-io/openova/pull/10994) | #7087 | docs(ledger): plan update |
+| 2026-12-18T19:37 | [#10993](https://github.com/openova-io/openova/pull/10993) | fix(ci): the containers the workflows start are named per ru |  |
 | 2026-12-18T19:06 | [#10991](https://github.com/openova-io/openova/pull/10991) | #10954 | fix(ci-runner): the second attempt of a workflow gets its ow |
 | 2026-12-18T18:46 | [#10990](https://github.com/openova-io/openova/pull/10990) | fix(ci-runner): bring the runners' 17 December queue admissi |  |
 | 2026-12-18T18:47 | [#10989](https://github.com/openova-io/openova/pull/10989) | #10900 | fix(powerdns): each test client uses its own test server's t |
 | 2026-12-18T18:36 | [#10988](https://github.com/openova-io/openova/pull/10988) | #9648 | fix(guards): read the stand-in OpenBao counters under its lo |
 | 2026-12-18T17:05 | [#10987](https://github.com/openova-io/openova/pull/10987) | #7087 | docs(ledger): plan update |
+| 2026-12-18T19:43 | [#10986](https://github.com/openova-io/openova/pull/10986) | #10987 | feat(api): add a region by Git commit (SOV-970) |
 | 2026-12-18T15:45 | [#10983](https://github.com/openova-io/openova/pull/10983) | #7087 | docs(ledger): plan update |
 | 2026-12-18T17:29 | [#10982](https://github.com/openova-io/openova/pull/10982) | #10976 | feat(vm-migration): the cutover fences, synchronises, conver |
 | 2026-12-18T15:27 | [#10981](https://github.com/openova-io/openova/pull/10981) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-18T13:13 | [#10967](https://github.com/openova-io/openova/pull/10967) | #10966 | docs(adr): freeze the proven lifecycle paths (SOV-620) |
 | 2026-12-18T12:27 | [#10965](https://github.com/openova-io/openova/pull/10965) | #7087 | docs(ledger): plan update |
 | 2026-12-18T12:11 | [#10964](https://github.com/openova-io/openova/pull/10964) | #7087 | docs(ledger): plan update |
-| 2026-12-18T11:25 | [#10963](https://github.com/openova-io/openova/pull/10963) | #7087 | docs(ledger): plan update |
-| 2026-12-18T10:43 | [#10962](https://github.com/openova-io/openova/pull/10962) | #7087 | docs(ledger): plan update |
-| 2026-12-18T10:32 | [#10961](https://github.com/openova-io/openova/pull/10961) | #7087 | docs(ledger): plan update |
-| 2026-12-18T10:14 | [#10960](https://github.com/openova-io/openova/pull/10960) | #7087 | docs(ledger): plan update |
 
 ---
 
