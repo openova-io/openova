@@ -15354,7 +15354,9 @@ packages:
   - docs/ledger/deleted-paths.txt
   - docs/ledger/plan/done/SOV-540.yaml
   - docs/ledger/plan/found/SOV-540.md
+  - platform/network-policies/chart/templates/allow/catalyst.yaml
   - platform/self-sovereign-cutover/chart/README.md
+  - platform/self-sovereign-cutover/chart/templates/_helpers.tpl
   - platform/self-sovereign-cutover/chart/templates/12-daytwo-harbor-pin-reconciler.yaml
   - platform/self-sovereign-cutover/chart/tests/daytwo-closure.sh
   - platform/self-sovereign-cutover/chart/tests/daytwo-shipped-defaults.sh
@@ -15367,6 +15369,8 @@ packages:
   - scripts/lifecycle-ratchets-baseline.txt
   - scripts/sovereign-daytwo-bootstrap.sh
   - scripts/tests/test-sovereign-daytwo-bootstrap-refuse.sh
+  - tests/e2e/bootstrap-kit/ring2_allow_net163_test.go
+  - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
   resources: []
   flips: [SOV-G12]
   implements: []
@@ -15388,7 +15392,7 @@ packages:
     files: 30
     lines: 2600
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'The cutover chart no longer carries the day-two Harbor pin reconciler: its template, its values block, the setting in bootstrap-kit slot 06a and the three chart tests of it are deleted; scripts/sovereign-daytwo-bootstrap.sh, the refusal it had been reduced to, its test and its workflow are deleted; deleted-paths.txt lists every removed path, the chart test of deleted steps fails when a day-two switch renders an object again, and the chart README and RUNBOOKS section 2.10a name release-sync as the path a release takes to a cut-over Sovereign.'
 - id: SOV-610
