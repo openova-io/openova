@@ -41,6 +41,17 @@ type Commit struct {
 type branch struct {
 	head  string
 	files map[string][]byte
+	// last is the head that last changed each path, as Gitea's
+	// last_commit_sha; nil until the branch's first change.
+	last map[string]string
+}
+
+// touch records the branch's head as the last commit of p. s.mu is held.
+func touch(b *branch, p string) {
+	if b.last == nil {
+		b.last = map[string]string{}
+	}
+	b.last[p] = b.head
 }
 
 // Server is the double. Its zero value is not usable; call New.
@@ -101,6 +112,7 @@ func (s *Server) Put(owner, repo, br, p string, content []byte) {
 	b := s.get(owner, repo, br)
 	b.files[p] = append([]byte(nil), content...)
 	move(b, "put "+p)
+	touch(b, p)
 }
 
 // Files returns a copy of the files of a branch.
@@ -243,10 +255,14 @@ func (s *Server) file(w http.ResponseWriter, owner, repo, br, p string) {
 	defer s.mu.Unlock()
 	b := s.get(owner, repo, br)
 	if content, ok := b.files[p]; ok && p != "" {
-		reply(w, http.StatusOK, map[string]any{
+		obj := map[string]any{
 			"name": path.Base(p), "path": p, "type": "file", "sha": BlobSHA(content),
 			"size": len(content), "content": base64.StdEncoding.EncodeToString(content),
-		})
+		}
+		if last := b.last[p]; last != "" {
+			obj["last_commit_sha"] = last
+		}
+		reply(w, http.StatusOK, obj)
 		return
 	}
 	prefix := ""
@@ -360,6 +376,13 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request, owner, repo, tok
 		files = append(files, map[string]any{"path": f.Path, "type": "file", "sha": BlobSHA(decoded[i])})
 	}
 	move(b, "commit "+req.Message+"\x00"+strings.Join(paths, "\x00"))
+	for _, f := range req.Files {
+		if f.Operation == "delete" {
+			delete(b.last, f.Path)
+			continue
+		}
+		touch(b, f.Path)
+	}
 	s.commits = append(s.commits, Commit{
 		Owner: owner, Repo: repo, Branch: br, SHA: b.head, Message: req.Message,
 		AuthorName: req.Author.Name, AuthorEmail: req.Author.Email,

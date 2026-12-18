@@ -1,0 +1,69 @@
+# FND-142: the seed Job reads, with the verb get only, the objects a region's
+# root is made of (the ConfigMap sovereign-variables, the OCIRepository catalog
+# and the root Kustomizations) and the Gitea token. A follower's objects are
+# read in the follower's cluster with the kubeconfig of the Secret
+# catalyst/cutover-secondary-kubeconfigs, the peer access of the last cutover
+# step; nothing here grants a read of that Secret: it is mounted.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: seed-repo
+  namespace: catalyst
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: seed-repo
+  namespace: flux-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [sovereign-variables]
+    verbs: [get]
+  - apiGroups: [source.toolkit.fluxcd.io]
+    resources: [ocirepositories]
+    resourceNames: [catalog]
+    verbs: [get]
+  - apiGroups: [kustomize.toolkit.fluxcd.io]
+    resources: [kustomizations]
+    resourceNames: [bootstrap-kit, bootstrap-kit-crs, sovereign-tls, infrastructure-providers]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: seed-repo
+  namespace: flux-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: seed-repo
+subjects:
+  - kind: ServiceAccount
+    name: seed-repo
+    namespace: catalyst
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: seed-repo
+  namespace: catalyst-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [catalyst-gitea-token]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: seed-repo
+  namespace: catalyst-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: seed-repo
+subjects:
+  - kind: ServiceAccount
+    name: seed-repo
+    namespace: catalyst

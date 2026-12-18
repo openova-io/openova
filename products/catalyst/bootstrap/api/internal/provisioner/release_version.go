@@ -75,6 +75,9 @@ type ReleaseSource struct {
 	// and an error when that cannot be read. Nil: it cannot be read.
 	Running func(ctx context.Context) (string, error)
 	Client  *http.Client
+	// User and Password, when User is set, sign in to the token realm the
+	// registry names: a region's own registry keeps the release private.
+	User, Password string
 }
 
 // Releases is the source of this process, set by cmd/api (release_wire.go).
@@ -180,6 +183,15 @@ func (s *ReleaseSource) Resolve(ctx context.Context, req *Request) error {
 		req.KitKeys[CatalogKitKey] = catalog
 	}
 	return nil
+}
+
+// VerifyKit refuses unless the kit repo:tag at scheme://host carries a cosign
+// signature that verifies with publicKey, the check Resolve makes of the kit a
+// create installs; user, when set, signs in to the token realm. The error is a
+// *ReleaseRefusal: the release route checks each region's kit with it.
+func VerifyKit(ctx context.Context, client *http.Client, scheme, host, repo, tag, user, password string, publicKey []byte) error {
+	s := &ReleaseSource{Scheme: scheme, Host: host, PublicKey: publicKey, Client: client, User: user, Password: password}
+	return s.verify(ctx, repo, tag)
 }
 
 const sigAnnotation = "dev.cosignproject.cosign/signature"
@@ -331,6 +343,9 @@ func (c *registryClient) bearer(ctx context.Context, challenge string) (string, 
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, p["realm"]+"?"+q.Encode(), nil)
 	if err != nil || p["realm"] == "" {
 		return "", fmt.Errorf("the registry names no token realm in %q", challenge)
+	}
+	if c.s.User != "" {
+		r.SetBasicAuth(c.s.User, c.s.Password)
 	}
 	resp, err := c.s.Client.Do(r)
 	if err != nil {

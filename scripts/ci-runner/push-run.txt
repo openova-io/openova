@@ -3,6 +3,11 @@
 blueprint-release.yaml
 catalyst-build.yaml
 services-build.yaml
+# The sovereign-ops image and its pin in the kit (slots 06c and 12b, the cutover chart): without
+# this run the pin stays on the image of 2 December, which lacks every subcommand added since
+# (release-sync, closure-copy, upstream-flip, parent-release), so those Jobs end "unknown
+# subcommand" (FND-142).
+build-sovereign-ops.yaml
 # Started only by `run-push.sh -dispatch` (its one trigger is workflow_dispatch, so no push
 # selects it): step 5 of a rotation of the release key (docs/RUNBOOKS.md 2.16) signs again,
 # with the key of the runner, every chart and image a release of main lists (FND-065).

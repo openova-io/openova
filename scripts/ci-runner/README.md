@@ -156,6 +156,12 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
 - **Selection.** The paths the commit changed (first parent to it) against each workflow's
   `on.push` branches and paths (`ownci select -event push`). Those named in `push-run.txt` run, in
   that order: `blueprint-release.yaml`, then the image builds with their deploy jobs.
+  `build-sovereign-ops.yaml` is one of them: it is the only writer of the sovereign-ops pin
+  (kit slots 06c and 12b, the cutover chart, the harbor chart). Before FND-142 it was not run
+  here, so the pin stayed on `f6f603d` (2 December), an image with three subcommands only
+  (`release-build`, `seed-repo`, `sovereign-object`): `sovereign-ops release-sync` and cutover
+  steps 03 `closure-copy`, 05 `upstream-flip` and 07 `parent-release` ended "unknown
+  subcommand" with exit 1.
   `release-key-resign.yaml` has no push trigger and runs only by `-dispatch` (step 5 of a
   rotation of the release key, `docs/RUNBOOKS.md` 2.16). Every other
   selected workflow is listed with its reason; a workflow that writes nothing (a check) is not

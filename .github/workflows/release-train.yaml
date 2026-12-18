@@ -29,6 +29,9 @@ name: release-train
 #   ready    the deployment is ready (else its cloud-init log is stored sealed and the next step named), and the gate's
 #            region kubeconfigs (set by hand) name it.
 #   gate     foundation-gate.yaml in parent execution.   verdict: the verdict table of main.
+#   second fire (previous_release, FND-142): the flight installs that earlier candidate instead, and the gate declares
+#            upgrade-path, so its check FND-G14 opens the maintenance window, moves the release in place to the candidate
+#            through PUT /api/v1/sovereign/release and proves every region converged on it.
 #   publish  (FND-144) the verdict passed for this candidate; it builds nothing: the recorded digests are copied from the
 #            candidates repository into the release repository at the root origin by digest with their signatures,
 #            verified there, given the version tag, and the channel moved last. Every refusal of stage, sign, the flight's
@@ -58,6 +61,9 @@ on:
         description: Continue the flight that wiped wipe_existing and installed nothing (repeats the sweep, fires the body it stored).
         type: boolean
         default: false
+      previous_release:
+        description: "The second fire (FND-142): an earlier candidate <id>, staged and still in the candidates repository, installed first; the gate's check FND-G14 then opens the maintenance window and upgrades it in place to the candidate through the release route. Empty: the candidate is installed."
+        default: ''
   schedule:
     - cron: '0 20 * * 4' # once a week, at the start of the weekend's maintenance window (Friday 00:00 Muscat time)
 
@@ -249,6 +255,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           COMMIT: ${{ steps.candidate.outputs.commit }}
+          PREVIOUS_RELEASE: ${{ inputs.previous_release }}
         run: |
           set -euo pipefail
           git worktree add --detach -q "$RUNNER_TEMP/candidate" "$COMMIT"
@@ -262,6 +269,8 @@ jobs:
           if [ "$rc" != 0 ]; then cat "$RUNNER_TEMP/size.log"; echo "::error::The cloud-init size gate refused the candidate (exit $rc): no flight."; exit 1; fi
           # The gate declares multi-region itself, and previous-wipe from previous_deployment_id: only further flags go to it.
           caps="$(tr ',' '\n' <<< "$TRAIN_CAPABILITIES" | grep -vx 'multi-region\|previous-wipe' | paste -sd, -)" || caps=""
+          # The second fire installs the previous release, and the gate's check FND-G14 (needs upgrade-path) moves it.
+          if [ -n "$PREVIOUS_RELEASE" ]; then caps="${caps:+$caps,}upgrade-path"; fi
           { echo "capabilities=$caps"; echo "fly=true"; } >> "$GITHUB_OUTPUT"
 
   # Its own job, not steps of cut: a push needs packages: write, which cut (it holds the mothership key of the environment
@@ -509,12 +518,23 @@ jobs:
             echo "STORED=$RUNNER_TEMP/stored"; echo "PREFLIGHT_PRODUCT_ROOT=$GITHUB_WORKSPACE/.candidate"; echo "FIRE_REQUEST=$(jq -c . <<< "$TRAIN_PROVISION_REQUEST")"; } >> "$GITHUB_ENV"
       - name: "Before the wipe: the complete fire body (a field the API requires is empty, an SSH key first: no flight)"
         if: ${{ !inputs.resume }}
+        env:
+          PREVIOUS_RELEASE: ${{ inputs.previous_release }}
         run: |
           set -euo pipefail
           bash scripts/sovereign-lifecycle.sh request-body "${FQDN%%.*}" "${FQDN#*.}" > "$RUNNER_TEMP/body.request"
           # SOV-510: the parent installs the candidate staged above, its kit read from the candidates repository and
           # verified there by digest and the release key; a parent that does not read that repository refuses it.
-          jq -c --arg v "$CANDIDATE_ID" '. + {releaseVersion: $v}' "$RUNNER_TEMP/body.request" > "$RUNNER_TEMP/body.json"
+          # The second fire (FND-142) installs an earlier candidate instead (a 1.x.y release has no catalogue the route
+          # can move), and the gate's check FND-G14 upgrades it in place to this candidate through the release route.
+          v="$CANDIDATE_ID"
+          if [ -n "$PREVIOUS_RELEASE" ]; then
+            if ! [[ "$PREVIOUS_RELEASE" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}$ ]] || [[ ! "$PREVIOUS_RELEASE" < "$CANDIDATE_ID" ]]; then
+              echo "::error::previous_release $PREVIOUS_RELEASE is not an earlier candidate than $CANDIDATE_ID: no flight"; exit 1
+            fi
+            v="$PREVIOUS_RELEASE"; echo "Second fire: $PREVIOUS_RELEASE installed, then upgraded to rc/$CANDIDATE_ID (FND-G14)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          jq -c --arg v "$v" '. + {releaseVersion: $v}' "$RUNNER_TEMP/body.request" > "$RUNNER_TEMP/body.json"
           echo "FIRE_BODY=$RUNNER_TEMP/body.json" >> "$GITHUB_ENV"
       - name: "Resume: the body and the variables document the flight stored before its wipe"
         if: ${{ inputs.resume }}
