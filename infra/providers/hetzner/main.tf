@@ -16,7 +16,7 @@
 
 # ── Network: ONE hcloud_network PER REGION — no shared private net ────────
 #
-# Founder ruling 2026-05-15 (see docs/SOVEREIGN-MULTI-REGION-DOD.md A2):
+# Founder decision of 2026-05-15 (see docs/SOVEREIGN-MULTI-REGION-DOD.md A2):
 #
 #   > "fuck!!! You can never use private links between regions, why are you
 #   >  wasting my time, how many times I need to explain the architecture!!!

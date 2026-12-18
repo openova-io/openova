@@ -173,7 +173,7 @@ else
   awk -F'\t' '$1 == "run"' "$run/selection-all.tsv" > "$run/selection.tsv"
 fi
 log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$run/selection.tsv" | sort -u | wc -l) workflows, $(wc -l < "$run/selection.tsv") jobs selected"
-# Ruling 275 (batch mode): the install check (host-jobs.txt, third word "install") gates no
+# The install-after-merge rule (batch mode): the install check (host-jobs.txt, third word "install") gates no
 # single pull request; it is judged on main (run-main.sh). It runs on a pull request head only
 # when /var/lib/ci/queue/install-prs lists the pull request (one number per line); elsewhere its
 # jobs are written as skipped and not run.
@@ -184,7 +184,7 @@ if ! grep -q -x -F "$pr" /var/lib/ci/queue/install-prs 2> /dev/null; then
     while read -r job; do
       [ -n "$job" ] || continue
       ownci status -repo "$REPO" -sha "$head_sha" -context "$job" -state success \
-        -description "skipped: the install is judged on main (ruling 275), not on a pull request" || true
+        -description "skipped: the install is judged on main after merges, not on a pull request" || true
     done < "$run/install-skipped.txt"
   done
 fi
@@ -266,7 +266,7 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
 ' sh "$run" "$here" || true
 
-# 5. ci-gate, from the light workflows alone (ruling 275: the install is judged on main after
+# 5. ci-gate, from the light workflows alone (the install-after-merge rule: the install is judged on main after
 # merges, it is no gate for a merge): success when every other status of the head but the
 # install checks is success; its description names the install's state. Posted when the light
 # workflows have ended, and again when the install has.

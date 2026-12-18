@@ -75,7 +75,7 @@ func gateVerdict(self string, all []commitStatus) (string, string) {
 }
 
 // gateVerdictWithout judges the statuses other than those of the contexts in exclude (the
-// install checks: ruling 275, the install is no gate for a merge), and names their state.
+// install checks: the install-after-merge rule, the install is no gate for a merge), and names their state.
 func gateVerdictWithout(self string, all []commitStatus, exclude map[string]bool) (string, string) {
 	var red, waiting, side []string
 	n := 0

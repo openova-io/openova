@@ -333,7 +333,7 @@ Every PR against a surface flips that surface back to 🔴 UNVERIFIED in
 
 This is the convergence contract. Every wipe → create → test cycle must
 validate every gate below before claiming a Sovereign is converged. Founder
-ruling 2026-05-15: silent compromise from these gates is a quality violation.
+decision of 2026-05-15: silent compromise from these gates is a quality violation.
 
 ### Architecture invariants (never compromise)
 

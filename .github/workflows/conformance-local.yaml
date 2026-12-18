@@ -124,7 +124,7 @@ jobs:
       # pull request, not its merge with main, so that the charts and the catalyst-api image read
       # from this tree are the commit Flux installs (scripts/local-pack.sh, tree_commit). On 2
       # December the image of the merge ran under the charts of an older head and crash-looped
-      # (pull requests 9459 and 9461). Decided (ruling 268): the pre-merge install tests the head of
+      # (pull requests 9459 and 9461). Decided (by the architect's decision): the pre-merge install tests the head of
       # a pull request, its image, kit and console chart from one commit, not its merge with main,
       # because the half-merged state it replaces tested no real state at all and the merge tools
       # bring a branch up to main before they merge whenever main moved in a path the change
