@@ -17,8 +17,9 @@
 #      cleanup: ServiceAccount, Role, RoleBinding and Job, all named
 #      guacamole-bp-guacamole-upgrade-cleanup in namespace guacamole, and
 #      nothing else of its own (no ClusterRole, no ClusterRoleBinding).
-#   3. An upgrade of the mesh secondary renders the same cleanup, without the
-#      controller: an earlier revision may have left the objects there too.
+#   3. An upgrade of the mesh secondary renders the same cleanup and, since
+#      ACC-250, the controller too (every region runs its own); an earlier
+#      revision may have left the objects there as well.
 #   4. The Job runs exactly `kubectl delete --namespace=guacamole
 #      --ignore-not-found --wait=false` on the four names, as its own
 #      ServiceAccount.
@@ -56,7 +57,7 @@ SEED="guacamole-bp-guacamole-jdbc-seed"
 SCRIPTS="guacamole-bp-guacamole-jdbc-seed-scripts"
 OIDC="guacamole-oidc"
 DIGEST="sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
-# The objects of the access plane in a mesh secondary, and in addition in the region that runs the controller.
+# The objects of the access plane: the policies and the Service, and the controller, which every region runs (ACC-250).
 STUB="$(printf '%s\n' "Service guacamole/access-controller" "ValidatingAdmissionPolicy /access-kinds-writers" \
   "ValidatingAdmissionPolicyBinding /access-kinds-writers" "CiliumClusterwideNetworkPolicy /access-session-base" \
   "ValidatingAdmissionPolicy /access-session-pods" "ValidatingAdmissionPolicyBinding /access-session-pods" \
@@ -105,7 +106,7 @@ same "the objects of an upgrade of the primary" "$(objects "$TMP/upgrade.yaml")"
 
 # 3. An upgrade of the mesh secondary.
 render "$TMP/secondary.yaml" --is-upgrade --set access.crossRegion.enabled=true --set access.crossRegion.role=secondary
-same "the objects of an upgrade of the mesh secondary" "$(objects "$TMP/secondary.yaml")" "$(want "$STUB" \
+same "the objects of an upgrade of the mesh secondary" "$(objects "$TMP/secondary.yaml")" "$(want "$ACCESS" \
   "Job guacamole/$NAME" "Role guacamole/$NAME" "RoleBinding guacamole/$NAME" "ServiceAccount guacamole/$NAME")"
 
 for k in ServiceAccount Role RoleBinding Job; do

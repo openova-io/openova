@@ -22,12 +22,19 @@
   function ended(reason) { if (!over) { stop(); show('ended: ' + (reason || 'no reason given')); } }
 
   // api calls a route of the broker; a refusal rejects with the broker's sentence.
+  // A target of another region (ACC-250) is opened by that region's broker: the
+  // page goes to the address the broker names, and this call never settles.
   function api(path, body) {
     return fetch(path, {method: 'POST', body: body ? JSON.stringify(body) : undefined, headers: {'Content-Type': 'application/json', 'X-Access-Notice-Accepted': 'true'}})
       .catch(function (e) { throw new Error('the broker could not be reached (' + e.message + ')'); })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (data) {
           if (r.ok) return data;
+          if (data.error === 'other-region' && /^https:\/\/[^/]+\/connect\?/.test(data.location || '')) {
+            show('opening in the region of the target');
+            location.replace(data.location);
+            return new Promise(function () {});
+          }
           throw new Error(data.message || 'the broker answered ' + r.status);
         });
       });

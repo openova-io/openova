@@ -31,6 +31,7 @@ import (
 
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
+	"github.com/openova-io/openova/core/controllers/access/internal/kinds"
 	"github.com/openova-io/openova/core/controllers/access/internal/recording"
 )
 
@@ -60,7 +61,8 @@ type Broker struct {
 	Source          string
 	Signals         *Signals
 	Tokens          *Tokens
-	Origin          string // https://guacamole.<sovereign FQDN>
+	Origin          string        // https://guacamole.<sovereign FQDN>
+	Regions         kinds.Regions // this region and each region's broker host; the own host is an origin too (ACC-250)
 	BreakGlassGroup string
 	MaxPerGrant     int
 	Idle            time.Duration
@@ -120,7 +122,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "keys-unavailable", "the sign-in could not be checked, so the request is refused: "+err.Error())
 	case err != nil:
 		fail(w, http.StatusUnauthorized, "not-signed-in", "the request did not come through the sign-on gate: "+err.Error())
-	case (origin != "" || r.Method == http.MethodPost || websocket.IsWebSocketUpgrade(r)) && origin != b.Origin:
+	case (origin != "" || r.Method == http.MethodPost || websocket.IsWebSocketUpgrade(r)) && !b.ownOrigin(origin):
 		fail(w, http.StatusForbidden, "origin-not-allowed", "the request came from a page of another site")
 	default:
 		first, _, _ := strings.Cut(r.Header.Get(HeaderFor), ",")
@@ -131,6 +133,12 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		b.mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
 	}
+}
+
+// ownOrigin is the broker's host, or this region's own broker host.
+func (b *Broker) ownOrigin(origin string) bool {
+	own := b.Regions.Own()
+	return origin == b.Origin || (own != "" && origin == "https://"+own)
 }
 
 // session reads the session the path names and passes it on when the caller
@@ -179,6 +187,7 @@ const keysFor, keysEvery, keysStale, keysMax = 10 * time.Minute, 10 * time.Secon
 // sets it). The pattern of products/catalyst/bootstrap/api/internal/auth/jwks.go.
 type Tokens struct {
 	Issuer, Audience, KeysURL string
+	RegionAudience            string // the client of this region's own gate; empty: none (ACC-250)
 	Client                    *http.Client
 	Now                       func() time.Time
 
@@ -219,7 +228,7 @@ func (k *Tokens) Verify(r *http.Request) (Identity, error) {
 	switch exp := time.Unix(c.Exp, 0); {
 	case c.Iss != k.Issuer:
 		return Identity{}, fmt.Errorf("the token was issued by %q, not %q", c.Iss, k.Issuer)
-	case !slices.Contains(c.Aud, k.Audience):
+	case !slices.Contains(c.Aud, k.Audience) && (k.RegionAudience == "" || !slices.Contains(c.Aud, k.RegionAudience)):
 		return Identity{}, fmt.Errorf("the token is not for %q", k.Audience)
 	case !k.Now().Before(exp):
 		return Identity{}, fmt.Errorf("the sign-in expired at %s", exp.UTC().Format(time.RFC3339))

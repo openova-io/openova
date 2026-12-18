@@ -122,6 +122,21 @@ crossRegion:
   # bp-harbor (19), bp-postgres (16a/16c/16d) and bp-cnpg-pair (16b) consume,
   # ${SOVEREIGN_PEER_CLUSTERMESH_NAMES}.
   peerClusters: []
+  # ACC-250 — the regions of the Sovereign, for the gates of an upstream that
+  # runs in every region and is reached through ClusterMesh global Services
+  # (bp-guacamole's access controller). The pair is on when `enabled` is
+  # true, `self` is set and `regions` with `self` name two regions or more:
+  # the terms on which bp-guacamole renders those Services. Then an instance
+  # with `upstreamMultiRegion` dials it, and an instance with `perRegion`
+  # renders one gate per region (templates/_helpers.tpl
+  # bp-oidc-gate.expandInstances). Slot 13c stamps them from the variables
+  # slot 52 reads: SOVEREIGN_ENABLE_CNPG_PAIR, SOVEREIGN_REGIONS_JSON (a JSON
+  # array of region ids or of objects with cloudRegion) and
+  # SOVEREIGN_REGION_CANONICAL_LABEL. Off by default: every instance renders
+  # as before.
+  enabled: false
+  regions: ""
+  self: ""
 
 # ── Gated app instances ──────────────────────────────────────────────
 # instances:
@@ -130,6 +145,12 @@ crossRegion:
 #     clientId: openova-flow        # KC client (sovereign realm)
 #     hostname: ""                  # default <name>.<sovereignFQDN>
 #     upstream: http://openova-flow-server.catalyst-system.svc.cluster.local:80
+#     # ACC-250, read only while crossRegion's pair is on:
+#     upstreamMultiRegion: ""       # the upstream on a pair (a global Service)
+#     perRegion: false              # true: one gate per region; {region} in
+#                                   # clientId, hostname and upstream is the
+#                                   # region's id; the copy of region X is
+#                                   # named <name>-<X> unless X is crossRegion.self
 #     skipJwtBearerTokens: true     # token-bearing machine callers pass
 #     skipAuthRoutes: []            # oauth2-proxy --skip-auth-route
 #                                   # entries (METHOD=^path-regex)

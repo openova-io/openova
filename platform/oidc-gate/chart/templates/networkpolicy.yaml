@@ -45,7 +45,9 @@ remote. Every rule below names identities.
 {{- $kcNamespace := $egressCfg.keycloakNamespace | default "keycloak" -}}
 {{- $kcPort := $egressCfg.keycloakPort | default 80 -}}
 {{- $kcInternal := trimSuffix "/" ($root.Values.keycloakInternalURL | default "") -}}
-{{- range $inst := .Values.instances }}
+{{- $expanded := dict -}}
+{{- $_ := include "bp-oidc-gate.expandInstances" (dict "root" $root "out" $expanded) -}}
+{{- range $inst := $expanded.list }}
 {{- if ne (toString $inst.enabled | default "true") "false" }}
 {{- $hostname := include "bp-oidc-gate.instanceHostname" (dict "root" $root "inst" $inst) }}
 {{- if $hostname }}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,6 +19,7 @@ import (
 
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/events"
+	"github.com/openova-io/openova/core/controllers/access/internal/kinds"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 )
 
@@ -40,6 +42,7 @@ type opening struct {
 	notAfter               time.Time
 	status                 int
 	code, sentence         string
+	location               string // the broker of the target's region, which opens it (ACC-250)
 }
 
 func refuse(status int, code, format string, a ...any) opening {
@@ -62,6 +65,11 @@ func (b *Broker) open(w http.ResponseWriter, r *http.Request) {
 		o = refuse(http.StatusBadRequest, "notice-not-accepted", "the notice that the session is recorded and reviewed was not accepted")
 	case err != nil || req.Namespace == "" || (req.Grant == "" && req.Target == "") || (req.Grant != "" && req.BreakGlassReason != ""):
 		o = refuse(http.StatusBadRequest, "bad-body", "the body names a namespace and either a grant, or a target and a break-glass reason")
+	}
+	if o.location != "" {
+		w.Header().Set("Location", o.location)
+		answer(w, o.status, map[string]string{"error": o.code, "message": o.sentence, "location": o.location})
+		return
 	}
 	if o.code != "" {
 		fail(w, o.status, o.code, o.sentence)
@@ -140,6 +148,8 @@ func (b *Broker) check(ctx context.Context, id Identity, req openRequest) openin
 		return refuse(http.StatusServiceUnavailable, "unavailable", "the target could not be read: %v", err)
 	case err != nil:
 		return refuse(http.StatusServiceUnavailable, "target-not-ready", "the target %s/%s does not exist", req.Namespace, req.Target)
+	case !kinds.Owns(&t, b.Regions.Self):
+		return b.elsewhere(&t, o.grant)
 	case o.grant == "" && !t.BreakGlassAllowed():
 		return refuse(http.StatusForbidden, "break-glass-not-allowed", "the target %s/%s allows no session without a grant", req.Namespace, req.Target)
 	case !meta.IsStatusConditionTrue(t.Status.Conditions, accessv1.ConditionReady) || derr != nil:
@@ -164,6 +174,27 @@ func (b *Broker) check(ctx context.Context, id Identity, req openRequest) openin
 		return refuse(http.StatusConflict, "session-limit", "your grant has %d open sessions, the most it may have", open)
 	}
 	o.target = &t
+	return o
+}
+
+// elsewhere refuses a target another region's cluster runs: a session object is
+// never created here for it (ACC-250). The refusal names the connect page of
+// that region's broker, which the page opens in place of this one.
+func (b *Broker) elsewhere(t *accessv1.AccessTarget, grant string) opening {
+	o := refuse(http.StatusMisdirectedRequest, "other-region", "the target %s/%s is in the region %s, whose broker opens its sessions", t.Namespace, t.Name, t.Spec.Region)
+	host, _ := b.Regions.Elsewhere(t)
+	if host == "" {
+		o.sentence += "; no address of that broker is known here"
+		return o
+	}
+	q := url.Values{"namespace": {t.Namespace}}
+	if grant != "" {
+		q.Set("grant", grant)
+	} else {
+		q.Set("target", t.Name)
+		q.Set("breakGlass", "1")
+	}
+	o.location = (&url.URL{Scheme: "https", Host: host, Path: "/connect", RawQuery: q.Encode()}).String()
 	return o
 }
 

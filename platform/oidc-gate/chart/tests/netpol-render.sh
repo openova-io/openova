@@ -29,7 +29,10 @@
 #      cleared (#3844 public-discovery mode);
 #   7. networkPolicy.enabled=false suppresses BOTH halves while the rest of the
 #      instance set still renders — the vacuity check in the other direction, so
-#      a green run cannot mean "the template produced nothing under every input".
+#      a green run cannot mean "the template produced nothing under every input";
+#   8. on a pair of regions (ACC-250) every region renders a gate for every
+#      region's host, each dialling that region's global Service, equal across
+#      the regions; pair off or one region renders as without regions.
 
 set -euo pipefail
 
@@ -253,6 +256,137 @@ assert peerrule "$work/peer.yaml" "$gegr" peer-mesh-b guacamole 8080 TCP
 # Vacuity in the other direction: with NO peers the rule must be absent, so a
 # green Case 6 cannot mean "the template always emits a peer rule".
 assert nopeer "$work/svcport-render.yaml" "$gegr"
+echo "  PASS"
+
+# ── Case 7: on a pair, every region serves every region's host (ACC-250) ────
+# One shared wildcard address sends guacamole-<id>.<fqdn> to EITHER region's
+# gateway, so a gate of that host must run in both regions, each dialling the
+# ClusterMesh global Service access-controller-<id> whose only endpoints are
+# region <id>'s controller. The two copies of one host's gate must be the same
+# gate: same client, callback, upstream and cookie, or a session minted behind
+# one region's gateway is refused behind the other's.
+echo "[netpol] Case 7: per-region gates render in every region, equal across regions (ACC-250)"
+ra="hw-a-rtz-prod"
+rb="hw-b-rtz-prod"
+pair_values() { # <self> <enabled> <regions-json>
+  cat <<YAML
+sovereignFQDN: ${fqdn}
+realm: sovereign
+crossRegion:
+  peerClusters: [peer-mesh]
+  enabled: $2
+  regions: '$3'
+  self: '$1'
+instances:
+  - name: guacamole
+    enabled: true
+    clientId: guacamole-gate
+    upstream: http://access-controller.guacamole.svc.cluster.local:8080
+    upstreamMultiRegion: http://access-controller-global.guacamole.svc.cluster.local:8080
+  - name: guacamole-region
+    enabled: $2
+    perRegion: true
+    clientId: "guacamole-gate-{region}"
+    hostname: "guacamole-{region}.${fqdn}"
+    upstream: "http://access-controller-{region}.guacamole.svc.cluster.local:8080"
+YAML
+}
+two="[{\"provider\":\"huawei\",\"cloudRegion\":\"${ra}\"},{\"provider\":\"huawei\",\"cloudRegion\":\"${rb}\"}]"
+pair_values "$ra" true "$two" >"$work/pair-a-values.yaml"
+pair_values "$rb" true "$two" >"$work/pair-b-values.yaml"
+"$helm" template oidc-gate "$chart_dir" -a cilium.io/v2 -f "$work/pair-a-values.yaml" >"$work/pair-a.yaml"
+"$helm" template oidc-gate "$chart_dir" -a cilium.io/v2 -f "$work/pair-b-values.yaml" >"$work/pair-b.yaml"
+
+dep_args() { yq -N -r "select(.kind == \"Deployment\" and .metadata.name == \"$2\") | .spec.template.spec.containers[0].args[]" "$1"; }
+route_hosts() { yq -N -r "select(.kind == \"HTTPRoute\" and .metadata.name == \"$2\") | .spec.hostnames[]" "$1"; }
+peer_label() { yq ea -N -r "[select(.kind == \"Deployment\" and .metadata.name == \"$2\")] | .[0].spec.template.metadata.labels[\"catalyst.openova.io/peer-gate\"] // \"none\"" "$1"; }
+has_arg() { # <render> <gate> <arg>
+  local args
+  args="$(dep_args "$1" "$2")"
+  grep -qxF -- "$3" <<<"$args" || { echo "FAIL: $2 in $(basename "$1") has no arg $3" >&2; echo "$args" >&2; exit 1; }
+}
+gates() { yq -N -r 'select(.kind == "Deployment") | .metadata.name' "$1" | sort | tr '\n' ' '; }
+
+# 1. each region runs the common gate and one gate per region's host: its own
+#    host's gate keeps the name, the other region's gate is named for it.
+[ "$(gates "$work/pair-a.yaml")" = "oidc-gate-guacamole oidc-gate-guacamole-region oidc-gate-guacamole-region-${rb} " ] \
+  || { echo "FAIL: region a gates are: $(gates "$work/pair-a.yaml")" >&2; exit 1; }
+[ "$(gates "$work/pair-b.yaml")" = "oidc-gate-guacamole oidc-gate-guacamole-region oidc-gate-guacamole-region-${ra} " ] \
+  || { echo "FAIL: region b gates are: $(gates "$work/pair-b.yaml")" >&2; exit 1; }
+
+# 2. the gate of each host names that host's Service, in both regions; the
+#    common gate names the global Service of the writer's controller.
+for r in a b; do
+  has_arg "$work/pair-$r.yaml" oidc-gate-guacamole "--upstream=http://access-controller-global.guacamole.svc.cluster.local:8080"
+done
+has_arg "$work/pair-a.yaml" oidc-gate-guacamole-region "--upstream=http://access-controller-${ra}.guacamole.svc.cluster.local:8080"
+has_arg "$work/pair-a.yaml" "oidc-gate-guacamole-region-${rb}" "--upstream=http://access-controller-${rb}.guacamole.svc.cluster.local:8080"
+has_arg "$work/pair-b.yaml" oidc-gate-guacamole-region "--upstream=http://access-controller-${rb}.guacamole.svc.cluster.local:8080"
+has_arg "$work/pair-b.yaml" "oidc-gate-guacamole-region-${ra}" "--upstream=http://access-controller-${ra}.guacamole.svc.cluster.local:8080"
+has_arg "$work/pair-a.yaml" "oidc-gate-guacamole-region-${rb}" "--client-id=guacamole-gate-${rb}"
+has_arg "$work/pair-a.yaml" "oidc-gate-guacamole-region-${rb}" "--cookie-name=_oidc_gate_guacamole_region_hw_b_rtz_prod"
+[ "$(route_hosts "$work/pair-a.yaml" "oidc-gate-guacamole-region-${rb}")" = "guacamole-${rb}.${fqdn}" ] \
+  || { echo "FAIL: region a's gate of ${rb} serves the wrong host" >&2; exit 1; }
+
+# 3. one host's gate is the SAME gate in both regions: every argument and the
+#    served host are equal, whichever region renders it.
+for pair in "pair-a.yaml:oidc-gate-guacamole-region-${rb}:pair-b.yaml:oidc-gate-guacamole-region" \
+            "pair-b.yaml:oidc-gate-guacamole-region-${ra}:pair-a.yaml:oidc-gate-guacamole-region" \
+            "pair-a.yaml:oidc-gate-guacamole:pair-b.yaml:oidc-gate-guacamole"; do
+  IFS=: read -r f1 g1 f2 g2 <<<"$pair"
+  [ -n "$(dep_args "$work/$f1" "$g1")" ] || { echo "FAIL: $g1 has no arguments in $f1" >&2; exit 1; }
+  [ "$(dep_args "$work/$f1" "$g1")" = "$(dep_args "$work/$f2" "$g2")" ] \
+    || { echo "FAIL: $g1 ($f1) and $g2 ($f2) differ" >&2; diff <(dep_args "$work/$f1" "$g1") <(dep_args "$work/$f2" "$g2") >&2 || true; exit 1; }
+  [ "$(route_hosts "$work/$f1" "$g1")" = "$(route_hosts "$work/$f2" "$g2")" ] \
+    || { echo "FAIL: $g1 ($f1) and $g2 ($f2) serve different hosts" >&2; exit 1; }
+done
+
+# 4. only the copy of another region's host carries the peer-gate label, which
+#    the bp-network-policies allow uses to admit its dial across the mesh.
+[ "$(peer_label "$work/pair-a.yaml" "oidc-gate-guacamole-region-${rb}")" = "guacamole-region" ] \
+  || { echo "FAIL: region a's gate of ${rb} lacks the peer-gate label" >&2; exit 1; }
+[ "$(peer_label "$work/pair-a.yaml" oidc-gate-guacamole-region)" = "none" ] \
+  || { echo "FAIL: region a's gate of its own host carries the peer-gate label" >&2; exit 1; }
+[ "$(peer_label "$work/pair-a.yaml" oidc-gate-guacamole)" = "none" ] \
+  || { echo "FAIL: the common gate carries the peer-gate label" >&2; exit 1; }
+
+# 5. the chart's own egress of the other region's gate reaches that Service's
+#    pods locally and in the peer cluster.
+assert rule "$work/pair-a.yaml" "oidc-gate-guacamole-region-${rb}-egress" guacamole 8080 TCP
+assert peerrule "$work/pair-a.yaml" "oidc-gate-guacamole-region-${rb}-egress" peer-mesh guacamole 8080 TCP
+
+# 6. before the mesh (pair flag false) and on one region the render is the one
+#    of the common gate alone, dialling the local Service: byte-equal to values
+#    that know nothing of regions (the peer list is kept: it is case 6's key).
+cat >"$work/single-values.yaml" <<YAML
+sovereignFQDN: ${fqdn}
+realm: sovereign
+crossRegion:
+  peerClusters: [peer-mesh]
+instances:
+  - name: guacamole
+    enabled: true
+    clientId: guacamole-gate
+    upstream: http://access-controller.guacamole.svc.cluster.local:8080
+YAML
+"$helm" template oidc-gate "$chart_dir" -a cilium.io/v2 -f "$work/single-values.yaml" >"$work/single.yaml"
+pair_values "$ra" false "$two" >"$work/off-values.yaml"
+pair_values "$ra" true "[{\"provider\":\"huawei\",\"cloudRegion\":\"${ra}\"}]" >"$work/one-values.yaml"
+for v in off one; do
+  "$helm" template oidc-gate "$chart_dir" -a cilium.io/v2 -f "$work/$v-values.yaml" >"$work/$v.yaml"
+  diff -q "$work/single.yaml" "$work/$v.yaml" >/dev/null \
+    || { echo "FAIL: the $v render differs from the render without regions" >&2; diff "$work/single.yaml" "$work/$v.yaml" >&2 || true; exit 1; }
+done
+has_arg "$work/single.yaml" oidc-gate-guacamole "--upstream=http://access-controller.guacamole.svc.cluster.local:8080"
+
+# 7. a region id that is no DNS label is refused, not rendered into a name.
+pair_values "$ra" true '["hw-a-rtz-prod","Bad_Region"]' >"$work/bad-values.yaml"
+if "$helm" template oidc-gate "$chart_dir" -a cilium.io/v2 -f "$work/bad-values.yaml" >"$work/bad.yaml" 2>"$work/bad.err"; then
+  echo "FAIL: a region id that is no DNS label rendered" >&2
+  exit 1
+fi
+grep -qF 'region id "Bad_Region" is not a DNS label' "$work/bad.err" \
+  || { echo "FAIL: the refusal does not name the id:" >&2; cat "$work/bad.err" >&2; exit 1; }
 echo "  PASS"
 
 echo "[netpol] ALL CASES PASS"

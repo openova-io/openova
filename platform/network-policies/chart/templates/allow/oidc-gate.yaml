@@ -15,8 +15,13 @@ upstream of each enabled instance (its `upstream` URL, the pod port after
 the Service): PowerDNS-Admin of namespace powerdns-admin on 80, and the
 billing engine of namespace chargeback on 8080, which runs in the primary
 region only and which the gate of either region reaches; and the access
-controller of namespace guacamole on 8080, from the guacamole gate alone (a
-pods entry), which runs in the primary region only (ACC-107).
+controller of namespace guacamole on 8080, from the guacamole gates alone (a
+pods entry each), which runs in every region: guacamole (ACC-107), in either
+cluster, as on a pair of regions it dials the global Service of the writer
+region's controller; guacamole-region, the host of this region, in this
+cluster; and the gates of the other regions' hosts (ACC-250: the label
+peer-gate guacamole-region), in either cluster, as each dials the global
+Service whose endpoints are that region's controller.
 Beside it the chart's own policies <gate>-gateway-ingress and <gate>-egress
 hold the same flows and the cluster DNS for each gate.
 */ -}}
@@ -33,6 +38,14 @@ egress:
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
 pods:
   - matchLabels: {catalyst.openova.io/component: oidc-gate-guacamole}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - matchLabels: {catalyst.openova.io/component: oidc-gate-guacamole-region}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - matchLabels: {catalyst.openova.io/peer-gate: guacamole-region}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]

@@ -66,16 +66,16 @@ Usage: {{ include "bp-guacamole.registryImage" (dict "repo" <repo> "digest" <dig
 {{- end }}
 
 {{/*
-Cross-region role (#5358, ADR-0033 decision A21), from access.crossRegion.
-`primary` (default) = this region runs the access controller and
-self-registers the Sovereign's one Application of the access plane;
-`secondary` = it does neither. Any other value fails the render.
+Cross-region role (#5358), from access.crossRegion. `primary` (default) =
+this region self-registers the Sovereign's one Application of the access
+plane; `secondary` = it does not. Every region runs its own access controller
+(ACC-250). Any other value fails the render.
 */}}
 {{- define "bp-guacamole.crossRegionRole" -}}
 {{- $cr := (.Values.access | default dict).crossRegion | default dict -}}
 {{- $role := $cr.role | default "primary" -}}
 {{- if not (has $role (list "primary" "secondary")) -}}
-{{- fail (printf "bp-guacamole: invalid access.crossRegion.role %q — must be \"primary\" (runs the access controller) or \"secondary\" (does not)" $role) -}}
+{{- fail (printf "bp-guacamole: invalid access.crossRegion.role %q — must be \"primary\" (self-registers the Application) or \"secondary\" (does not)" $role) -}}
 {{- end -}}
 {{- $role -}}
 {{- end }}
@@ -94,16 +94,119 @@ true
 {{- end }}
 
 {{/*
-Region rule of the access plane (decision A21). Emits "true" when
-access.enabled and this region runs the controller: access.crossRegion is off,
-or this region is the primary. The controller's Deployment, service account and
-roles render only then (bp-guacamole.controllerRendered); its Service and the
-writer lock render with access.enabled in every region.
+Region rule of the access plane (ACC-250). Emits "true" when access.enabled:
+every region runs its own controller, with a lease in its own cluster, which
+opens the sessions of its own region's targets. The controller's Deployment,
+service account and roles render then (bp-guacamole.controllerRendered), and
+its Service and the writer lock with them. The role still fails the render
+when it is invalid.
 */}}
 {{- define "bp-guacamole.accessActive" -}}
 {{- $a := .Values.access | default dict -}}
-{{- if and $a.enabled (not (include "bp-guacamole.isMeshSecondary" .)) -}}
+{{- $_ := include "bp-guacamole.crossRegionRole" . -}}
+{{- if $a.enabled -}}
 true
+{{- end -}}
+{{- end }}
+
+{{/*
+The ids of the Sovereign's regions (ACC-250), sorted and joined by commas:
+this region (access.regionID) and access.crossRegion.regions (a JSON array of
+ids or of objects with cloudRegion, as slot 52 stamps it from
+SOVEREIGN_REGIONS_JSON). Empty unless access.crossRegion is on and regionID is
+set. An id that is not a DNS label fails the render.
+*/}}
+{{- define "bp-guacamole.regionIDs" -}}
+{{- $a := .Values.access | default dict -}}
+{{- $cr := $a.crossRegion | default dict -}}
+{{- if and $cr.enabled $a.regionID -}}
+{{- $raw := $cr.regions | default list -}}
+{{- if kindIs "string" $raw -}}
+{{- if trim $raw -}}
+{{- $raw = mustFromJson $raw -}}
+{{- else -}}
+{{- $raw = list -}}
+{{- end -}}
+{{- end -}}
+{{- $ids := list $a.regionID -}}
+{{- range $r := $raw -}}
+{{- $id := "" -}}
+{{- if kindIs "map" $r -}}
+{{- $id = get $r "cloudRegion" | toString | trim -}}
+{{- else -}}
+{{- $id = toString $r | trim -}}
+{{- end -}}
+{{- if and $id (not (has $id $ids)) -}}
+{{- $ids = append $ids $id -}}
+{{- end -}}
+{{- end -}}
+{{- $ids = sortAlpha $ids -}}
+{{- range $id := $ids -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $id) -}}
+{{- fail (printf "bp-guacamole: access.crossRegion.regions: region id %q is not a DNS label" $id) -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $ids -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The broker of each region (ACC-250), as sorted `<region id>=<host>` pairs
+joined by commas, for --regional-hostnames: the regions of
+bp-guacamole.regionIDs, with sovereignFQDN set. A region's host is
+access.crossRegion.regionalHostnames.<id>, else guacamole-<id>.<sovereignFQDN>,
+the host of that region's gate.
+*/}}
+{{- define "bp-guacamole.regionalHosts" -}}
+{{- $a := .Values.access | default dict -}}
+{{- $ids := include "bp-guacamole.regionIDs" . -}}
+{{- if and $ids $a.sovereignFQDN -}}
+{{- $over := ($a.crossRegion | default dict).regionalHostnames | default dict -}}
+{{- $pairs := list -}}
+{{- range $id := splitList "," $ids -}}
+{{- $pairs = append $pairs (printf "%s=%s" $id (get $over $id | default (printf "guacamole-%s.%s" $id $a.sovereignFQDN))) -}}
+{{- end -}}
+{{- join "," $pairs -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The regions of a pair (ACC-250): the ids of bp-guacamole.regionIDs when there
+are two or more, else empty. On a pair the controller's pods carry the label
+access.openova.io/region, and the ClusterMesh Services of
+templates/controller-service.yaml render; a single region renders neither.
+*/}}
+{{- define "bp-guacamole.meshRegions" -}}
+{{- $ids := include "bp-guacamole.regionIDs" . -}}
+{{- if gt (len (splitList "," $ids)) 1 -}}
+{{- $ids -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+The writer region of a pair (ACC-250), whose controller serves the common
+host guacamole.<sovereignFQDN>: access.crossRegion.writerRegion, which slot 52
+stamps from SOVEREIGN_WRITER_REGION_ID (the ConfigMap flux-system/sovereign-writer
+overrides it, ADR-0027 R4, so a promotion is one commit); empty in the primary
+region means this region. Empty on a secondary region, or a region that is not
+one of the pair, fails the render. Empty when there is no pair.
+*/}}
+{{- define "bp-guacamole.writerRegion" -}}
+{{- $ids := include "bp-guacamole.meshRegions" . -}}
+{{- if $ids -}}
+{{- $a := .Values.access -}}
+{{- $w := toString ($a.crossRegion.writerRegion | default "") | trim -}}
+{{- if not $w -}}
+{{- if eq (include "bp-guacamole.crossRegionRole" .) "primary" -}}
+{{- $w = $a.regionID -}}
+{{- else -}}
+{{- fail (printf "bp-guacamole: access.crossRegion.writerRegion is empty in the secondary region %q of a pair: the Service of the common host cannot name the writer region" $a.regionID) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (has $w (splitList "," $ids)) -}}
+{{- fail (printf "bp-guacamole: access.crossRegion.writerRegion %q is not one of the regions %s" $w $ids) -}}
+{{- end -}}
+{{- $w -}}
 {{- end -}}
 {{- end }}
 

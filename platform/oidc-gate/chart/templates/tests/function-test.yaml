@@ -1,8 +1,9 @@
 {{- /*
 Function test of bp-oidc-gate (docs/RUNBOOKS.md section 4.5). `helm test` runs it.
 
-For every gate this release renders (an entry of instances[] that is not
-disabled and has a hostname, as templates/instances.yaml decides), it sends an
+For every gate this release renders (an entry of instances[], expanded per
+region by bp-oidc-gate.expandInstances, that is not disabled and has a
+hostname, as templates/instances.yaml decides), it sends an
 unauthenticated GET for the path /catalyst-function-test to the gate's Service
 oidc-gate-<name>.<namespace>.svc.cluster.local:80. No skip-auth route of the
 chart names that path. It passes when every gate answers HTTP 302 with a
@@ -23,7 +24,9 @@ functionTest.image overrides it.
 */ -}}
 {{- $root := . }}
 {{- $gates := list }}
-{{- range $inst := .Values.instances }}
+{{- $expanded := dict }}
+{{- $_ := include "bp-oidc-gate.expandInstances" (dict "root" $root "out" $expanded) }}
+{{- range $inst := $expanded.list }}
 {{- if ne (toString $inst.enabled | default "true") "false" }}
 {{- if include "bp-oidc-gate.instanceHostname" (dict "root" $root "inst" $inst) }}
 {{- $gates = append $gates (printf "oidc-gate-%s" $inst.name) }}

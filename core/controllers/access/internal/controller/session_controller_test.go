@@ -286,6 +286,31 @@ func TestSessionStart_EveryCombination(t *testing.T) {
 	}
 }
 
+// TestSessionStart_OnlyTheTargetsRegion (ACC-250): the controller of
+// region-a starts a session of a target of no region or of region-a; a
+// session of a target of region-b, all else held, ends start-failed with the
+// region's sentence and no object of it is made in region-a.
+func TestSessionStart_OnlyTheTargetsRegion(t *testing.T) {
+	for _, c := range []struct{ region, why string }{{"", ""}, {"region-a", ""}, {"region-b", "the target is in the region region-b, not in this one"}} {
+		tg, g, pod, s := objects(true, true)
+		tg.Spec.Region = c.region
+		rig := newSessRig(t, tg, g, pod, s)
+		logged := []string{}
+		ctx := log.IntoContext(context.Background(), funcr.New(func(_, args string) { logged = append(logged, args) }, funcr.Options{}))
+		if _, err := rig.r.Reconcile(ctx, ctrl.Request{NamespacedName: sessKey}); err != nil {
+			t.Fatalf("region %q: %v", c.region, err)
+		}
+		got, want, created := rig.session(t).Status, accessv1.PhaseStarting, all3
+		if c.why != "" {
+			want, created = accessv1.PhaseClosing, []string{}
+		}
+		refused := slices.ContainsFunc(logged, func(l string) bool { return c.why != "" && strings.Contains(l, c.why) })
+		if got.Phase != want || !slices.Equal(rig.creates, created) || refused != (c.why != "") || (c.why != "" && got.EndReason != accessv1.EndStartFailed) {
+			t.Errorf("target of region %q: phase %q, reason %q, created %v, logged %v; want %q, created %v, why %q", c.region, got.Phase, got.EndReason, rig.creates, logged, want, created, c.why)
+		}
+	}
+}
+
 // TestSessionStart_RetryEntersTheRecordedPod: the pod a session enters is
 // recorded before its first object. A start that stored the policy and the
 // mount class and failed before the pod builds the pod, on its retry, for the

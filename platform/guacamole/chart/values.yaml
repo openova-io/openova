@@ -27,19 +27,34 @@ access:
   # access-controller/<sovereignFQDN>/<regionID>; it does not start without both.
   sovereignFQDN: ""
   regionID: ""
-  # Cross-region singleton (#5358, decision A21): slot 52 installs the chart in
-  # every region; the controller runs in the primary only (role primary, or
-  # enabled false), the secondary reaches it over ClusterMesh. Any other role
-  # fails the render. peerClusters are the peer clusters; no template reads
-  # them since the allow file of bp-network-policies
-  # (templates/allow/guacamole.yaml, NET-163) admits the gate pods of either
-  # region by the cluster key. Slot 52 stamps the three from
+  # Cross-region (#5358, ACC-250): slot 52 installs the chart in every region
+  # and the controller runs in each, with a lease of its own cluster; it opens
+  # the sessions of the targets of its own region (spec.region empty or
+  # regionID) and sends the browser to the broker of a target's region
+  # otherwise. role only says which region self-registers the Application
+  # (primary); any other role fails the render. peerClusters are the peer
+  # clusters; no template reads them. Slot 52 stamps the three from
   # ${SOVEREIGN_ENABLE_CNPG_PAIR}, ${SOVEREIGN_REGION_ROLE} and
   # ${SOVEREIGN_PEER_CLUSTERMESH_NAMES}.
   crossRegion:
     enabled: false
     role: primary
     peerClusters: []
+    # The regions of the Sovereign, slot 52's ${SOVEREIGN_REGIONS_JSON}: a JSON
+    # array of region ids or of objects with cloudRegion. With crossRegion on,
+    # each region's broker is guacamole-<region id>.<sovereignFQDN>, served by
+    # the gates of every region (slot 13c, instance guacamole-region) through
+    # the global Service access-controller-<region id>, unless
+    # regionalHostnames names another host for the region.
+    regions: ""
+    regionalHostnames: {}
+    # The writer region, slot 52's ${SOVEREIGN_WRITER_REGION_ID}, which the
+    # ConfigMap flux-system/sovereign-writer overrides on a promotion (ADR-0027
+    # R4): on a pair its controller alone backs the global Service
+    # access-controller-global of the common host guacamole.<sovereignFQDN>.
+    # Empty means this region in the primary and fails the render in a
+    # secondary.
+    writerRegion: ""
   controller:
     # By digest only: .github/workflows/access-controller-build.yaml writes
     # it after each build; while it is empty the chart renders no controller.

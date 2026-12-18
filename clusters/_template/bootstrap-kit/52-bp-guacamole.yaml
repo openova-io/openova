@@ -252,16 +252,26 @@ spec:
     access:
       sovereignFQDN: ${SOVEREIGN_FQDN}
       regionID: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
-      # Cross-region singleton (#5358, decision A21). This slot installs on
-      # EVERY region's control plane; the access controller runs once per
-      # Sovereign, in the primary region, and the secondary renders its
-      # Service as a ClusterMesh stub. `enabled` follows
+      # Cross-region (#5358, ACC-250). This slot installs on EVERY region's
+      # control plane, and the access controller runs in each: it opens the
+      # sessions of its own region's targets and sends the browser to the
+      # broker of another region's target, guacamole-<region id>.<fqdn>
+      # (slot 13c's gate guacamole-region). `enabled` follows
       # SOVEREIGN_ENABLE_CNPG_PAIR — a single-region prov leaves it false.
       crossRegion:
         enabled: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
+        # The ids of the Sovereign's regions, the region registry substitute
+        # slots 08, 09 and 15a read. MUST stay quoted: SOVEREIGN_REGIONS_JSON
+        # is a JSON array string.
+        regions: '${SOVEREIGN_REGIONS_JSON:-}'
         # Per-region cloud-init substitute (primary on region-A + on every
         # single-region prov, secondary on region-B).
         role: ${SOVEREIGN_REGION_ROLE:=primary}
+        # The writer region's canonical id (ADR-0027 R4): first boot writes it,
+        # the ConfigMap flux-system/sovereign-writer overrides it on a
+        # promotion, as for slots 10 and 11. Its controller alone backs the
+        # Service access-controller-global of the common host. MUST stay quoted.
+        writerRegion: "${SOVEREIGN_WRITER_REGION_ID:=}"
         # Peer ClusterMesh cluster name(s) — the SAME source var bp-harbor (19),
         # bp-postgres (16a/16c/16d) and bp-cnpg-pair (16b) consume.
         peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}

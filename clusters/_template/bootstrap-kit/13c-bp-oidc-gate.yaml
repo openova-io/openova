@@ -143,10 +143,21 @@ spec:
     # into every selector derived from a namespaced CNP. Naming the peer
     # cluster(s) here is what keeps that hop open. EMPTY on a single-region
     # prov → no extra rule, policy byte-identical to 0.1.9. Since ACC-102 the
-    # webapp is gone and its instance is off; ACC-107 gives the hop to the
-    # access controller, which runs in the primary region only (ADR-0033 A21).
+    # webapp is gone and its instance is off; ACC-107 gave the hop to the
+    # access controller, and since ACC-250 every region runs its own.
+    #
+    # ACC-250: on a pair of regions, every region's gateway serves every
+    # region's host (one shared wildcard address sends <host>.<fqdn> to either
+    # gateway), so this region also runs a gate for the host of each OTHER
+    # region. enabled/regions/self are the same three facts that bp-guacamole
+    # (slot 52) reads: the pair flag catalyst-api turns on once the mesh is
+    # full, the regions document of first boot, and this region's id. Before
+    # the mesh (flag false) or on one region, nothing is expanded.
     crossRegion:
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}
+      enabled: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
+      regions: '${SOVEREIGN_REGIONS_JSON:-}'
+      self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
     instances:
       # powerdns-admin (#3374 §3-d row 6, Layer A). MOVED to the generic
       # gate from its bespoke root-redirect. The bespoke approach is
@@ -202,16 +213,39 @@ spec:
         rootRedirectPath: /oidc/login
         appNativeCallbackPath: /oidc/authorized
 
-      # guacamole (#5358, ADR-0033): the access controller's broker (ACC-107;
-      # the primary region's, decision A21). Every signed-in person passes: the
+      # guacamole (#5358, ADR-0033): the access controller's broker (ACC-107),
+      # this region's own (ACC-250). Every signed-in person passes: the
       # broker opens a session only under an Active grant or by break-glass.
       #
       # clientId is guacamole-gate, NOT the legacy `guacamole` client:
       # bp-keycloak's sovereign realm-import still owns `guacamole`.
+      #
+      # ACC-250: on a pair, the common host dials access-controller-global,
+      # the ClusterMesh global Service of bp-guacamole whose endpoints are the
+      # writer region's controller alone, so a request reaches the controller
+      # that holds the state whichever region's gateway took it.
       - name: guacamole
         enabled: true
         clientId: guacamole-gate
         upstream: http://access-controller.guacamole.svc.cluster.local:8080
+        upstreamMultiRegion: http://access-controller-global.guacamole.svc.cluster.local:8080
+
+      # guacamole-region (ACC-250): the same broker under the host of one
+      # region, guacamole-<region id>.<fqdn>, to which a broker sends the
+      # browser when a target is in that region. On a pair only, one gate per
+      # region, in EVERY region ({region} is each region id in turn): the gate
+      # of region X's host dials access-controller-X, the global Service whose
+      # only endpoints are region X's controller. The gate of this region's
+      # own host keeps the name oidc-gate-guacamole-region; the others are
+      # oidc-gate-guacamole-region-<id>. A client has one host, so each host
+      # has its own client, and the broker takes its token too
+      # (--token-region-audience of bp-guacamole).
+      - name: guacamole-region
+        enabled: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
+        perRegion: true
+        clientId: "guacamole-gate-{region}"
+        hostname: "guacamole-{region}.${SOVEREIGN_FQDN}"
+        upstream: "http://access-controller-{region}.guacamole.svc.cluster.local:8080"
 
       # chargeback (#6841). The billing app shipped its OWN PIN sign-in —
       # a second, parallel identity system on a Sovereign that already has
@@ -270,7 +304,11 @@ spec:
   # op refuses the patch when container 0 is not oauth2-proxy. The token lives
   # 900 s (instances.yaml); --cookie-refresh=5m renews it at a third of that:
   # the page reopens its stream each minute, so the token passed is at most
-  # about 6 minutes old, and a failed renewal has 9 more to succeed.
+  # about 6 minutes old, and a failed renewal has 9 more to succeed. The
+  # regional gates take the same flags (ACC-250): oidc-gate-guacamole-region
+  # for this region's host and oidc-gate-guacamole-region-<id> for each other
+  # region's; the name is a pattern, whose -region part matches no Deployment
+  # while those gates are off.
   postRenderers:
     - kustomize:
         patches:
@@ -278,7 +316,7 @@ spec:
               group: apps
               version: v1
               kind: Deployment
-              name: oidc-gate-guacamole
+              name: ^oidc-gate-guacamole(-region(-[a-z0-9-]+)?)?$
             patch: |
               - op: test
                 path: /spec/template/spec/containers/0/name
