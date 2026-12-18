@@ -35,11 +35,14 @@ import (
 // subcommands is the dispatcher's table. A subcommand is one entry here and
 // one package under internal/; release-refs is the kit reader of
 // release-build alone, so it lives in that package, and bundle-make and
-// bundle-load are the two ends of one offline bundle.
+// bundle-load are the two ends of one offline bundle. decommission shares
+// the scratch OpenBao of restore-drill and runs on the owner's machine,
+// never in a Pod.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
 	"bundle-load":        bundle.LoadMain,
 	"bundle-make":        bundle.MakeMain,
 	"closure-copy":       closure.Main,
+	"decommission":       restore.DecommissionMain,
 	"file-place":         fileplace.Main,
 	"independence-begin": proof.BeginMain,
 	"independence-proof": proof.Main,
