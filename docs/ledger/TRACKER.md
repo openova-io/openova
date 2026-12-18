@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T06:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T06:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T06:22 | [#10924](https://github.com/openova-io/openova/pull/10924) | #7087 | docs(ledger): plan update |
 | 2026-12-18T05:31 | [#10923](https://github.com/openova-io/openova/pull/10923) | #7087 | docs(ledger): plan update |
 | 2026-12-18T05:26 | [#10922](https://github.com/openova-io/openova/pull/10922) | #10817 | fix(kit): slot 52 reads the writer region with the fallback  |
 | 2026-12-18T03:45 | [#10921](https://github.com/openova-io/openova/pull/10921) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-17T17:09 | [#10892](https://github.com/openova-io/openova/pull/10892) | #7087 | docs(ledger): plan update |
 | 2026-12-17T18:18 | [#10891](https://github.com/openova-io/openova/pull/10891) | fix(api): the deployment record owns a copy of the Result, s |  |
 | 2026-12-17T16:56 | [#10889](https://github.com/openova-io/openova/pull/10889) | #7087 | docs(ledger): plan update |
-| 2026-12-17T23:40 | [#10888](https://github.com/openova-io/openova/pull/10888) | #10886 | docs(runbooks): rules of engagement and provider terms for l |
 
 ---
 
