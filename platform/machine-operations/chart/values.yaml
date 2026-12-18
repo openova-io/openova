@@ -124,6 +124,15 @@ testing:
   # each selected machine, on the ports of its TestScope.
   enabled: false
 
+events:
+  # The NATS server whose stream CATALYST_ORG carries the phases of migrated
+  # machines (catalyst.migration.vm_phase_changed.v1). From Landed until a
+  # terminal phase, the machine on the landed server gets no Job of any
+  # policy: its target is refused with migration-in-progress. No Job starts
+  # until the controller has read the stream, nor while it cannot reach it.
+  # Empty: no machine is held.
+  natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
+
 defaults:
   nodeScan:
     # Renders the ScanPolicy nodes and the HardeningBaseline nodes in

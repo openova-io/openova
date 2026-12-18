@@ -58,6 +58,9 @@ spec:
             {{- with .Values.openbao.address }}
             - {{ printf "--openbao-address=%s" . | quote }}
             {{- end }}
+            {{- with .Values.events.natsURL }}
+            - {{ printf "--nats-url=%s" . | quote }}
+            {{- end }}
             {{- with .Values.vulnerabilityDb.repository }}
             - {{ printf "--vulnerability-db-repository=%s" . | quote }}
             {{- end }}
