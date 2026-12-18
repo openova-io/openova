@@ -386,6 +386,10 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
   if [ -z "$last_main" ]; then
     echo "$main_head" > "$LAST_MAIN"
     log "main at $main_head: the release side runs from the next push"
+  # FND-143: a push judged again on GitHub's spent rate limit waits here, in no process and with
+  # no lock: ownci push-judge recorded the reset in its state and says whether it is still to come.
+  elif not_before="$(ownci push-judge -due -ci "$CI" -before "$last_main")" && [ -n "$not_before" ]; then
+    log "main moved $last_main -> $main_head: GitHub's rate limit is spent, so the push since $last_main is judged after $not_before"
   else
     api "repos/$REPO/compare/$last_main...$main_head?per_page=100" |
       jq -r '.commits[] | [.sha, (.commit.message | test("\\[(skip ci|ci skip|no ci|skip actions|actions skip)\\]") | tostring)] | @tsv' > "$tmp/pushes" || : > "$tmp/pushes"
@@ -397,6 +401,9 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
       [ -e "$CI/push/$c/.pushed" ] || new=1
     done < "$tmp/pushes"
     [ "$new" = 1 ] || target=""
+    # FND-143: a push that starts no workflow ([skip ci]) still has its commits judged by the
+    # check of release-owned lines: run-push.sh runs only that check for such a push.
+    if [ -z "$target" ] && [ -s "$tmp/pushes" ] && [ ! -e "$CI/push/$main_head/.pushed" ]; then target="$main_head"; fi
     if [ ! -s "$tmp/pushes" ]; then
       log "main moved $last_main -> $main_head and the comparison could not be read: the next poll tries again"
     elif [ -z "$target" ]; then
@@ -409,7 +416,9 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
         --property=StandardOutput="append:$CI/push/chain-auto.log" --property=StandardError="append:$CI/push/chain-auto.log" \
         --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
         --setenv=OWNCI_PUSH_BEFORE="$last_main" /bin/sh "$here/run-push.sh" "$target"; then
-        echo "$main_head" > "$LAST_MAIN"
+        # The chain judges the commits up to $target; the [skip ci] commits after it are
+        # judged by the next chain (FND-143), so last-main stops at $target.
+        echo "$target" > "$LAST_MAIN"
         log "main moved $last_main -> $main_head: the release chain of $target starts ($u, the paths since $last_main)"
       fi
     fi

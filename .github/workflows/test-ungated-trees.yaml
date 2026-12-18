@@ -64,7 +64,7 @@ on:
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
-      - 'scripts/ci-runner/ownci/**'
+      - 'scripts/ci-runner/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -89,7 +89,7 @@ on:
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
-      - 'scripts/ci-runner/ownci/**'
+      - 'scripts/ci-runner/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -232,6 +232,31 @@ jobs:
         env:
           UPGRADE_PROOF: required
         run: go test -count=1 -v ./...
+
+  # scripts/ci-runner/run-push.sh: the runner's loop over a push of main, run
+  # for real against a scratch "GitHub" repository with the release workflows
+  # stubbed (test-run-push.sh): five merges run each workflow once; a refused
+  # hand push withholds only the workflows its paths select and to-rerun runs
+  # them for the head; an API that cannot answer is judged again at the next
+  # poll, and on GitHub's spent rate limit not before the reset, a time the
+  # push's state keeps. The judgement itself is `ownci push-judge`, built here
+  # from source; it reads the push's commits from the range.log run-push.sh
+  # writes and runs no git.
+  runner-push-chain:
+    name: sh test — scripts/ci-runner/run-push.sh (with ownci push-judge)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: scripts/ci-runner/ownci/go.mod
+          cache-dependency-path: scripts/ci-runner/ownci/go.sum
+      - name: build ownci
+        working-directory: scripts/ci-runner/ownci
+        run: go build -o "$RUNNER_TEMP/bin/ownci" .
+      - name: test-run-push.sh
+        run: OWNCI_BIN="$RUNNER_TEMP/bin/ownci" sh scripts/ci-runner/test-run-push.sh
 
   pool-domain-manager:
     name: go test — core/pool-domain-manager (+ Postgres reservation integration)

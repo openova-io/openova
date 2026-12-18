@@ -7,6 +7,7 @@
 //	ownci gate    posts ci-gate: success only when every other status of the head is success
 //	ownci supersede  marks the statuses of an old head that have not ended as error "superseded"
 //	ownci match   tells whether a path matches a filter pattern of GitHub (for the self-test)
+//	ownci push-judge  which release workflows of a push of main run, are withheld or wait (run-push.sh)
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
 package main
@@ -19,7 +20,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match|push-judge [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -42,6 +43,8 @@ func main() {
 		err = runSupersede(os.Args[2:])
 	case "match":
 		err = runMatch(os.Args[2:])
+	case "push-judge":
+		err = runPushJudge(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
