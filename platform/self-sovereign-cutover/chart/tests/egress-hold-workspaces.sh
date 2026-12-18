@@ -38,7 +38,17 @@
 #   9 one that never becomes Synced is waited for until the bound, then counted and
 #     recorded as not measured, and the result line carries the numbers of all regions
 #  10 a condition waiting cannot change (Deleting, ReconcilePaused) does not hold the wait
+#  11 (SOV-610) the block region-verdict writes each region's result a second time, under
+#     step.egress-block-test.region.<SOVEREIGN_REGION_KEY>.result, the key read from that
+#     region's own bootstrap variables (ConfigMap flux-system/sovereign-variables when it
+#     exists, else Kustomization flux-system/bootstrap-kit), for the secondary and for the
+#     region the step runs in; the kubeconfig-named line stays. A regression of either
+#     region (a Workspace, or a HelmRelease of this region that turns Ready=False in the
+#     hold) writes failed under its key only; a region without the key is named and gets
+#     no line. Three controls remove the write, the primary's call and the secondary's call
+#     from the block: each must turn the case red.
 # On origin/main before SOV-344 the render has no block workspace-hold: the test fails.
+# Before SOV-610 the render has no block region-verdict: the test fails.
 # Case 7 fails before the NOT MEASURED repair: there the region reads "0 cloud Workspace(s) ...
 # judged in the window" and nothing is recorded. Cases 8, 9 and 10 fail before the wait:
 # there the baseline is taken at once (2 of 4 in case 8) and the result line has no numbers.
@@ -67,6 +77,8 @@ awk 'index($0, "survival window — only NEW NotReady") {f = 1} f {print} index(
 # The verdict tail: from the NOT MEASURED line before the verdict to the end of the script.
 awk 'index($0, "if [ -s /work/ws_not_measured.txt ]; then") {f = 1} f {print}' "${TMP}/s08.sh" >"${TMP}/verdict.sh"
 grep -qF 'sovereignty proof PASSED' "${TMP}/verdict.sh" || { echo "[egress-hold-workspaces] step 08 of the render has no verdict tail after its NOT MEASURED line"; exit 1; }
+block "${TMP}/s08.sh" region-verdict >"${TMP}/region.sh"
+grep -q '^region_key_record() { ' "${TMP}/region.sh" || { echo "[egress-hold-workspaces] step 08 of the render has no block region-verdict with region_key_record (SOV-610)"; exit 1; }
 for f in ws_read ws_baseline ws_regressed run_tofu_cli_config_host_lint; do
   grep -q "^${f}() {$" "${TMP}/pre.sh" || { echo "[egress-hold-workspaces] step 08 of the render has no ${f}: nothing to run"; exit 1; }
 done
@@ -103,7 +115,14 @@ kubectl() {
     *"get configmap opentofu-cli-config "*) [ ! -f "${_s}/tofurc" ] || { echo opentofu-cli-config; cat "${_s}/tofurc"; } ;;
     *"get pods -o json"*) [ -f "${_s}/tofurc" ] && cat "${D}/../pods.json" || echo '{"items": []}' ;;
     *" exec provider-opentofu-abc -c package-runtime -- cat /etc/opentofu/cli/.tofurc"*) cat "${_s}/tofurc" ;;
-    "get helmreleases."*|"get kustomizations."*) ;;
+    *" get configmap sovereign-variables -o jsonpath={.data.SOVEREIGN_REGION_KEY}")
+      [ -f "${_s}/sovereign-variables" ] || { echo 'Error from server (NotFound): configmaps "sovereign-variables" not found' >&2; return 1; }
+      cat "${_s}/sovereign-variables" ;;
+    *" get kustomizations.kustomize.toolkit.fluxcd.io bootstrap-kit -o jsonpath={.spec.postBuild.substitute.SOVEREIGN_REGION_KEY}")
+      [ -f "${_s}/bootstrap-kit" ] || { echo 'Error from server (NotFound): kustomizations.kustomize.toolkit.fluxcd.io "bootstrap-kit" not found' >&2; return 1; }
+      cat "${_s}/bootstrap-kit" ;;
+    "get helmreleases."*) [ ! -f "${_s}/hr.${_ph}" ] || cat "${_s}/hr.${_ph}" ;;
+    "get kustomizations."*) ;;
     *" patch configmap "*) printf '%s\n' "$*" >>"${D}/patches" ;;
     *) echo "unexpected kubectl $*" >&2; return 1 ;;
   esac
@@ -137,16 +156,17 @@ setup() {
     mkdir -p "${d}/state/${SEC}"; : >"${d}/skc/${SEC}.yaml"
     printf '\n' >"${d}/work/baseline_hr_${SEC}.txt"; printf '\n' >"${d}/work/baseline_ks_${SEC}.txt"
   fi
-  for f in pre window verdict; do sed "s#/work/#${d}/work/#g; s#/secondary-kubeconfigs/#${d}/skc/#g" "${TMP}/${f}.sh" >"${d}/${f}.sh"; done
+  for f in pre window region verdict; do sed "s#/work/#${d}/work/#g; s#/secondary-kubeconfigs/#${d}/skc/#g" "${TMP}/${f}.sh" >"${d}/${f}.sh"; done
 }
 ws() { printf '%s\n' "$5" >>"${TMP}/$1/state/$2/$3.$4"; }
-# run <case> [verdict]: the pre-hold block in the phase before, then the window in the
-# phase during; with "verdict" then the verdict tail, for a hold that was applied.
+# run <case> [verdict|region]: the pre-hold block in the phase before, then the window in
+# the phase during; with "verdict" then the verdict tail, for a hold that was applied;
+# with "region" then the block region-verdict, the per-region result lines.
 run() {
   local d="${TMP}/$1"
   ( cd "${d}" && D="${d}" DURATION_SECONDS=600 FRONT_DOOR_JUDGED="" POLICY_APPLIED=yes ENFORCE_CIDR_BLOCK=true secondary_kubeconfig_count=0 sh -c \
     '. "$1"; . "$2"; echo before >"${D}/phase"; . "$3"; echo during >"${D}/phase"; . "$4"; [ -z "$5" ] || . "$5"' \
-    sh "${TMP}/env.sh" "${TMP}/stubs.sh" "${d}/pre.sh" "${d}/window.sh" "${2:+${d}/verdict.sh}" ) >"${d}/out" 2>&1
+    sh "${TMP}/env.sh" "${TMP}/stubs.sh" "${d}/pre.sh" "${d}/window.sh" "${2:+${d}/$2.sh}" ) >"${d}/out" 2>&1
   echo $? >"${d}/rc"
 }
 cycles() { sed -n 's/^.*window complete; new-regression-cycles=\([0-9]*\)$/\1/p' "${TMP}/$1/out"; }
@@ -287,6 +307,70 @@ if [ "$(cat "${TMP}/10/rc")" = 0 ] && [ "$(clock 10)" = 0 ] && ! grep -q 'waitin
     && grep -qF "— sovereignty proof PASSED (cloud Workspaces: 1 of 3 judged, 2 NOT MEASURED, not covered by this proof)" "${TMP}/10/out"; then
   pass "no wait; ws-p and ws-d are named NOT MEASURED and the result line says 1 of 3"
 else fail "case 10 (clock $(clock 10))"; show 10; fi
+
+# Case 11 (SOV-610). The primary has ConfigMap sovereign-variables, and a bootstrap-kit
+# with another key that must not be read; the secondary has only the bootstrap-kit.
+KA=hw-me-east-215-a-rtz-prod
+KB=hw-me-east-215-b-rtz-prod
+setup11() {
+  setup "$1" secondary
+  cp "${TMP}/tofurc" "${TMP}/$1/state/${SEC}/tofurc"
+  printf '%s' "${KA}" >"${TMP}/$1/state/primary/sovereign-variables"
+  printf '%s' not-this-key >"${TMP}/$1/state/primary/bootstrap-kit"
+  printf '%s' "${KB}" >"${TMP}/$1/state/${SEC}/bootstrap-kit"
+  ws "$1" primary "${WS}" before "/adopt-a Ready=True Synced=True"; ws "$1" "${SEC}" "${WS}" before "/adopt-x Ready=True Synced=True"
+}
+rl() { printf '"step.egress-block-test.region.%s.result":"%s"' "$1" "$2"; }
+keys() { grep -o '"step\.egress-block-test\.region\.[^"]*\.result"' "${TMP}/$1/patches" | LC_ALL=C sort -u | tr '\n' ' '; }
+ALL3="$(rl "${KA}" x | cut -d: -f1) $(rl "${KB}" x | cut -d: -f1) $(rl "${SEC}" x | cut -d: -f1) "
+# lines11 <case> <primary result> <secondary result>: the secondary's line under its
+# kubeconfig name and under its key, and the primary's line under its key, carry the results.
+lines11() {
+  local p="${TMP}/$1/patches"
+  [ "$(cat "${TMP}/$1/rc")" = 0 ] && [ "$(keys "$1")" = "${ALL3}" ] && grep -qF "$(rl "${SEC}" "$3")" "${p}" \
+    && grep -qF "$(rl "${KB}" "$3")" "${p}" && grep -qF "$(rl "${KA}" "$2")" "${p}" \
+    && grep -qF "\"step.egress-block-test.region.${KA}.finishedAt\"" "${p}" && grep -qF "\"step.egress-block-test.region.${KB}.finishedAt\"" "${p}"
+}
+echo "── Case 11: each region's result is written under its SOVEREIGN_REGION_KEY, the secondary's and this region's ──"
+setup11 11a; ws 11a primary "${WS}" during "/adopt-a Ready=True Synced=True"; ws 11a "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
+setup11 11b; ws 11b primary "${WS}" during "/adopt-a Ready=True Synced=True"; ws 11b "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=False"
+setup11 11c; ws 11c primary "${WS}" during "/adopt-a Ready=True Synced=False"; ws 11c "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
+setup11 11d; ws 11d primary "${WS}" during "/adopt-a Ready=True Synced=True"; ws 11d "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
+setup11 11e; ws 11e primary "${WS}" during "/adopt-a Ready=True Synced=True"; ws 11e "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
+printf '%s\n' flux-system/app-a=False >"${TMP}/11e/state/primary/hr.during"
+rm -f "${TMP}/11d/state/${SEC}/bootstrap-kit"
+for c in 11a 11b 11c 11d 11e; do run "${c}" region; done
+if lines11 11a success success; then pass "no regression: ${KA}, ${KB} and ${SEC} read success; the bootstrap-kit key of the primary is not read"
+else fail "case 11a"; show 11a; sed 's/^/      patch | /' "${TMP}/11a/patches"; fi
+if lines11 11b success failed; then pass "a regression of ${SEC}: ${KB} and ${SEC} read failed, ${KA} success"
+else fail "case 11b"; show 11b; sed 's/^/      patch | /' "${TMP}/11b/patches"; fi
+if lines11 11c failed success; then pass "a regression of the primary: ${KA} reads failed, ${KB} and ${SEC} success"
+else fail "case 11c"; show 11c; sed 's/^/      patch | /' "${TMP}/11c/patches"; fi
+if [ "$(cat "${TMP}/11d/rc")" = 0 ] && [ "$(keys 11d)" = "$(rl "${KA}" x | cut -d: -f1) $(rl "${SEC}" x | cut -d: -f1) " ] \
+    && grep -qF "region ${SEC}: no SOVEREIGN_REGION_KEY in flux-system/sovereign-variables or flux-system/bootstrap-kit; step.egress-block-test.region.<SOVEREIGN_REGION_KEY>.result not written" "${TMP}/11d/out"; then
+  pass "a secondary without the key is named, gets no key line, and keeps its kubeconfig line"
+else fail "case 11d"; show 11d; sed 's/^/      patch | /' "${TMP}/11d/patches"; fi
+if lines11 11e failed success && grep -qF 'NEW HR flux-system/app-a=False' "${TMP}/11e/out"; then
+  pass "a HelmRelease of the primary turns Ready=False: ${KA} reads failed, ${KB} and ${SEC} success"
+else fail "case 11e"; show 11e; sed 's/^/      patch | /' "${TMP}/11e/patches"; fi
+
+echo "── Case 11 controls: without the write, the primary's call or the secondary's call case 11a is red ──"
+# mutate <case> <text>: the text, once in the case's block region-verdict, becomes the no-op `:`.
+mutate() {
+  local f="${TMP}/$1/region.sh"
+  [ "$(grep -cF -- "$2" "${f}")" = 1 ] || return 1
+  awk -v t="$2" '{ i = index($0, t); if (i) $0 = substr($0, 1, i - 1) ":" substr($0, i + length(t)) } 1' "${f}" >"${f}.m" && mv "${f}.m" "${f}"
+}
+i=0
+# shellcheck disable=SC2016 # the texts are literal calls of the block
+for t in 'status_record "step.egress-block-test.region.${_rk}.result"' 'region_key_record "" primary' 'region_key_record "${sv_kc}"'; do
+  i=$((i + 1)); setup11 "11m${i}"
+  ws "11m${i}" primary "${WS}" during "/adopt-a Ready=True Synced=True"; ws "11m${i}" "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
+  if ! mutate "11m${i}" "${t}"; then fail "control ${i}: the line '${t}' is not once in the block region-verdict"; continue; fi
+  run "11m${i}" region
+  if lines11 "11m${i}" success success; then fail "control ${i}: without '${t}' case 11a still passes"; show "11m${i}"
+  else pass "control ${i}: without '${t}' case 11a fails"; fi
+done
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "[egress-hold-workspaces] ${FAILURES} case(s) FAILED"; exit 1; fi
