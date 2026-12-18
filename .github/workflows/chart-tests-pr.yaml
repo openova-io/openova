@@ -67,7 +67,7 @@ name: Chart tests (PR)
 # written) — so the umbrella suite no longer fires on a bump that cannot change a
 # render, while every template/values edit now does fire. The predicate lives in
 # that script rather than in a `run:` block so it can be mutation-tested; its
-# `--self-test` carries 8 git-fixture cases and every one of them is proven able
+# `--self-test` carries 10 git-fixture cases and every one of them is proven able
 # to go red.
 #
 # The single `*` mirrors blueprint-release.yaml (one Blueprint folder per dir).
@@ -88,12 +88,26 @@ name: Chart tests (PR)
 # lets the umbrella in the same run publish a pin to a nonexistent artifact
 # (#6262). This workflow moves the sub-chart failure earlier; it does not change
 # the per-chart matrix.
+#
+# FILES A TEST READS OUTSIDE ITS CHART. A chart test may compare the chart with
+# a value held in Go source. products/catalyst/chart/tests/mail-relay-secret-file.sh
+# reads the relay Secret's name and mount directory from
+# core/controllers/pkg/mailsettings (through internal/signinmail). SOV-270
+# (#10835) moved those values there and changed no file of the catalyst chart,
+# so the matrix held only platform/self-sovereign-cutover, the catalyst suite
+# never ran on the pull request, and main went red. Now
+# scripts/chart-tests-pr-matrix.sh also selects every chart whose tests/*.sh
+# names a changed file that lies outside the chart directories, and the two Go
+# packages are in the filter so a pull request that changes only them starts
+# this workflow. Add the path here when a new test reads another such file.
 
 on:
   pull_request:
     paths:
       - 'platform/*/chart/**'
       - 'products/*/chart/**'
+      - 'core/controllers/pkg/mailsettings/**'
+      - 'products/catalyst/bootstrap/api/internal/signinmail/**'
   workflow_dispatch:
     inputs:
       blueprint:

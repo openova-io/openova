@@ -21,6 +21,14 @@
 # writes. Any other Chart.yaml edit (a dependency pin, a rename, an annotation)
 # keeps the chart in the matrix.
 #
+# A chart test can also read a file outside its chart (a Go constant the chart
+# must agree with). SOV-270 (#10835) moved such constants into
+# core/controllers/pkg/mailsettings and changed no file of the catalyst chart,
+# so its pull request never ran the catalyst suite and main went red. So a
+# changed file outside every chart directory also selects each chart whose
+# tests/*.sh names that file's repo path. The match is a plain substring: a
+# false match only runs a suite more, never one less.
+#
 # Living in a script rather than in a `run:` block is what makes the predicate
 # testable: `--self-test` builds real git fixtures and asserts the three cases
 # against THIS code, not against a re-implementation of it.
@@ -89,6 +97,19 @@ version_only_chart_yaml() {
   [ "$saw" -eq 1 ]
 }
 
+# named_by_tests <root> <base> <head> — the charts (platform/x, products/y)
+# whose tests/*.sh name a changed file that lies outside every chart directory.
+# One grep over all suites; the tests read are those of <root>'s work tree,
+# which is <head> in the workflow and in --self-test.
+named_by_tests() {
+  local root="$1" base="$2" head="$3" pats
+  pats="$(git -C "$root" diff --name-only "${base}...${head}" \
+    | grep -v -E '^(platform|products)/[^/]+/chart/' || true)"
+  [ -n "$pats" ] || return 0
+  ( cd "$root" && grep -l -s -F -e "$pats" -- platform/*/chart/tests/*.sh products/*/chart/tests/*.sh || true ) \
+    | cut -d/ -f1-2 | sort -u
+}
+
 # compute_matrix <root> <base> <head> — the whole decision, one function.
 compute_matrix() {
   local root="$1" base="$2" head="$3" f chart
@@ -117,6 +138,12 @@ compute_matrix() {
     [ -d "$root/$chart/chart/tests" ] || continue
     keep+=("$chart")
   done
+
+  # charts whose tests read a changed file outside the chart directories
+  while IFS= read -r chart; do
+    [ -n "$chart" ] || continue
+    case " ${keep[*]-} " in *" $chart "*) ;; *) keep+=("$chart") ;; esac
+  done < <(named_by_tests "$root" "$base" "$head")
 
   if [ "${#keep[@]}" -eq 0 ]; then
     printf '{"include":[]}\n'
@@ -153,9 +180,13 @@ if [ "$SELF_TEST" -eq 1 ]; then
   printf '#!/usr/bin/env bash\n'                               > "$T/platform/alpha/chart/tests/t.sh"
   printf 'version: 1.4.1400\nappVersion: 1.4.1400\nname: u\n'  > "$T/products/umbrella/chart/Chart.yaml"
   printf 'kind: Service\n'                                     > "$T/products/umbrella/chart/templates/s.yaml"
-  printf '#!/usr/bin/env bash\n'                               > "$T/products/umbrella/chart/tests/t.sh"
+  printf '#!/usr/bin/env bash\ngrep -q x "$REPO/core/pkg/shared/shared.go"\n' \
+                                                               > "$T/products/umbrella/chart/tests/t.sh"
   printf 'version: 0.1.0\nname: notests\n'                     > "$T/platform/notests/chart/Chart.yaml"
   printf 'kind: ConfigMap\n'                                   > "$T/platform/notests/chart/templates/c.yaml"
+  mkdir -p "$T/core/pkg/shared"
+  printf 'package shared\nconst X = "x"\n'                     > "$T/core/pkg/shared/shared.go"
+  printf 'package shared\nconst Y = "y"\n'                     > "$T/core/pkg/shared/other.go"
   g add -A; g commit -qm base
   BASE_SHA="$(git -C "$T" rev-parse HEAD)"
 
@@ -228,7 +259,23 @@ if [ "$SELF_TEST" -eq 1 ]; then
   chk "non-chart change selects nothing" \
       '{"include":[]}' "$(compute_matrix "$T" "$BASE_SHA" HEAD)"
 
-  if [ "$RC" -eq 0 ]; then echo "SELF-TEST PASS (8 cases, git fixtures only — no cluster, no network)"
+  # (h) THE SOV-270 CASE: a file outside every chart that a chart's test reads
+  #     changes, and no chart file does. The chart whose test names it runs.
+  g checkout -q main; g checkout -q -b h
+  printf 'package shared\nconst X = "moved"\n' > "$T/core/pkg/shared/shared.go"
+  g add -A; g commit -qm shared
+  chk "a file a chart test names selects that chart" \
+      '{"include":[{"path":"products/umbrella"}]}' "$(compute_matrix "$T" "$BASE_SHA" HEAD)"
+
+  # (h2) CONTROL for (h) — a sibling file that no test names selects nothing,
+  #      so (h) cannot pass for a rule that selects on any non-chart change.
+  g checkout -q main; g checkout -q -b h2
+  printf 'package shared\nconst Y = "moved"\n' > "$T/core/pkg/shared/other.go"
+  g add -A; g commit -qm other
+  chk "a file no chart test names selects nothing" \
+      '{"include":[]}' "$(compute_matrix "$T" "$BASE_SHA" HEAD)"
+
+  if [ "$RC" -eq 0 ]; then echo "SELF-TEST PASS (10 cases, git fixtures only — no cluster, no network)"
   else echo "SELF-TEST FAIL"; fi
   exit "$RC"
 fi
