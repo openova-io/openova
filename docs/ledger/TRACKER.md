@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T05:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-18T05:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T05:31 | [#10923](https://github.com/openova-io/openova/pull/10923) | #7087 | docs(ledger): plan update |
 | 2026-12-18T05:26 | [#10922](https://github.com/openova-io/openova/pull/10922) | #10817 | fix(kit): slot 52 reads the writer region with the fallback  |
 | 2026-12-18T03:45 | [#10921](https://github.com/openova-io/openova/pull/10921) | #7087 | docs(ledger): plan update |
 | 2026-12-18T01:46 | [#10920](https://github.com/openova-io/openova/pull/10920) | #10810 | fix(kyverno-policies): the model render test counts the chec |
@@ -323,6 +324,7 @@ flowchart LR
 | 2026-12-18T02:11 | [#10908](https://github.com/openova-io/openova/pull/10908) | #10903 | feat(machines): patch Windows before 2022 over HTTPS remote  |
 | 2026-12-17T23:17 | [#10907](https://github.com/openova-io/openova/pull/10907) | #10904 | feat(vm-migration): the two migration events, registered and |
 | 2026-12-17T22:38 | [#10906](https://github.com/openova-io/openova/pull/10906) | #5193 | fix(api): the handler tests answer Gitea and Hetzner inside  |
+| 2026-12-18T05:35 | [#10905](https://github.com/openova-io/openova/pull/10905) | #10882 | refactor(substrate): delete the read-only adoption path and  |
 | 2026-12-17T18:18 | [#10901](https://github.com/openova-io/openova/pull/10901) | #7087 | docs(ledger): plan update |
 | 2026-12-18T04:27 | [#10900](https://github.com/openova-io/openova/pull/10900) | #10873 | feat(api): node scaling by Git commit (SOV-710) |
 | 2026-12-17T22:35 | [#10899](https://github.com/openova-io/openova/pull/10899) | #10875 | fix(sovereign): nodes get an SSH key no one holds and the ke |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T18:18 | [#10891](https://github.com/openova-io/openova/pull/10891) | fix(api): the deployment record owns a copy of the Result, s |  |
 | 2026-12-17T16:56 | [#10889](https://github.com/openova-io/openova/pull/10889) | #7087 | docs(ledger): plan update |
 | 2026-12-17T23:40 | [#10888](https://github.com/openova-io/openova/pull/10888) | #10886 | docs(runbooks): rules of engagement and provider terms for l |
-| 2026-12-17T16:35 | [#10887](https://github.com/openova-io/openova/pull/10887) | #7087 | docs(ledger): plan update |
-| 2026-12-17T16:34 | [#10885](https://github.com/openova-io/openova/pull/10885) | #7087 | docs(ledger): plan update |
 
 ---
 
