@@ -150,7 +150,9 @@ func (p *pass) prepare(ctx context.Context, m *migrationv1alpha1.MachineStatus) 
 	if p.provider.Spec.Type == migrationv1alpha1.SourceProviderTypeImage {
 		return p.fetch(ctx, m, t)
 	}
-	if p.plan.Spec.Type != migrationv1alpha1.MigrationTypeWarm {
+	// A cold machine is copied in its cutover, from its fenced source; a
+	// rehearsal fences none, so it copies the running source once first.
+	if p.plan.Spec.Type != migrationv1alpha1.MigrationTypeWarm && !p.mig.Spec.Rehearsal {
 		p.setPhase(m, migrationv1alpha1.MachinePhaseAwaitingCutover)
 		return nil
 	}

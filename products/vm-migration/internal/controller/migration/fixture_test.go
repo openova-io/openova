@@ -209,9 +209,29 @@ type harness struct {
 	failStatus int
 	failCreate int
 	cutPatch   int
+	// jobDeletes is the propagation policy of each delete of a Job, by name.
+	jobDeletes map[string][]metav1.DeletionPropagation
 }
 
 var errCut = errors.New("the connection to the API server was cut")
+
+// delete records the propagation policy a Job is deleted with; the fake API
+// server has no garbage collector to honor it.
+func (h *harness) delete(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+	if _, ok := obj.(*batchv1.Job); ok {
+		o := &client.DeleteOptions{}
+		o.ApplyOptions(opts)
+		var policy metav1.DeletionPropagation
+		if o.PropagationPolicy != nil {
+			policy = *o.PropagationPolicy
+		}
+		if h.jobDeletes == nil {
+			h.jobDeletes = map[string][]metav1.DeletionPropagation{}
+		}
+		h.jobDeletes[obj.GetName()] = append(h.jobDeletes[obj.GetName()], policy)
+	}
+	return cl.Delete(ctx, obj, opts...)
+}
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
@@ -219,7 +239,7 @@ func newHarness(t *testing.T) *harness {
 	s := testScheme(t)
 	h.c = fake.NewClientBuilder().WithScheme(s).WithRESTMapper(testMapper(s)).
 		WithStatusSubresource(newWorkspace(), &migrationv1alpha1.Migration{}).
-		WithInterceptorFuncs(interceptor.Funcs{Create: h.stamp, Patch: h.patch, SubResourceUpdate: h.statusUpdate}).
+		WithInterceptorFuncs(interceptor.Funcs{Create: h.stamp, Patch: h.patch, Delete: h.delete, SubResourceUpdate: h.statusUpdate}).
 		Build()
 	return h
 }
@@ -507,22 +527,22 @@ func (h *harness) finish(mig, step string, res *result.Result, complete bool) {
 	if j == nil {
 		h.t.Fatalf("the Job of the step %s is not there; the Jobs are %q", step, h.jobNames())
 	}
+	kind, phase := batchv1.JobComplete, corev1.PodSucceeded
+	if !complete {
+		kind, phase = batchv1.JobFailed, corev1.PodFailed
+	}
 	if res != nil {
 		h.create(&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Namespace: testNS, Name: j.Name + "-pod", Labels: map[string]string{
+			ObjectMeta: metav1.ObjectMeta{Namespace: testNS, Name: j.Name + "-" + string(j.UID), Labels: map[string]string{
 				"batch.kubernetes.io/job-name":       j.Name,
 				"batch.kubernetes.io/controller-uid": string(j.UID),
 			}},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: jobs.Container, Image: workerImg}}},
-			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+			Status: corev1.PodStatus{Phase: phase, ContainerStatuses: []corev1.ContainerStatus{{
 				Name:  jobs.Container,
 				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: encoded(h.t, *res)}},
 			}}},
 		})
-	}
-	kind := batchv1.JobComplete
-	if !complete {
-		kind = batchv1.JobFailed
 	}
 	j.Status.Conditions = append(j.Status.Conditions, batchv1.JobCondition{Type: kind, Status: corev1.ConditionTrue})
 	h.status(j)

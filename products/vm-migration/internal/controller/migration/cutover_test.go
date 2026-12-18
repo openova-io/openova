@@ -67,6 +67,12 @@ func failed(command string) *result.Result {
 	return &result.Result{Command: command, VM: vmID, Error: result.Fail("SourceUnreachable", "the host did not answer")}
 }
 
+// cutOff is the result of a command that could not reach the provider: no
+// verdict on the source.
+func cutOff(command string) *result.Result {
+	return &result.Result{Command: command, VM: vmID, Error: result.Fail(result.Timeout, "the provider did not answer in time")}
+}
+
 func hookStepOf(name string) string { return "pre-" + jobs.Hash(name) }
 
 // startCutover brings the machine of a plan whose cutover has passed to

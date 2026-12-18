@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
+	"github.com/openova-io/openova/products/vm-migration/internal/jobs"
 	"github.com/openova-io/openova/products/vm-migration/internal/landing"
 )
 
@@ -65,6 +66,9 @@ const (
 	// EventSnapshotLeftBehind is the alert raised when a cycle may have left
 	// its source snapshot behind and a clean-up Job is started.
 	EventSnapshotLeftBehind = "SnapshotLeftBehind"
+	// EventResolveRefused is the warning raised when an entry of spec.resolve
+	// is not taken.
+	EventResolveRefused = "ResolveRefused"
 )
 
 // MigrationReconciler moves the machines of a Migration from Pending to
@@ -76,7 +80,8 @@ type MigrationReconciler struct {
 	// and volumes are read with it, so an object made in the last pass is
 	// never taken for one that is gone.
 	Reader client.Reader
-	// Recorder publishes the SnapshotLeftBehind alert.
+	// Recorder publishes the SnapshotLeftBehind alert and the ResolveRefused
+	// warning.
 	Recorder record.EventRecorder
 	Config   Config
 	// Now is the clock; nil is time.Now.
@@ -99,7 +104,18 @@ func (r *MigrationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(workspace).
 		Watches(&migrationv1alpha1.MigrationPlan{}, handler.EnqueueRequestsFromMapFunc(r.migrationsOf)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(migrationOfPod)).
 		Complete(r)
+}
+
+// migrationOfPod maps a pod of a Job to its Migration: a phase of a rollback
+// is left once no pod of its Job runs, and a pod that ends wakes that pass.
+func migrationOfPod(_ context.Context, obj client.Object) []reconcile.Request {
+	name := obj.GetLabels()[jobs.LabelMigration]
+	if name == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: obj.GetNamespace(), Name: name}}}
 }
 
 // migrationsOf maps a MigrationPlan to the Migrations that run it.
@@ -125,16 +141,6 @@ func (r *MigrationReconciler) now() time.Time {
 	return time.Now()
 }
 
-// active says the reconciler still moves a Migration in this phase.
-func active(phase migrationv1alpha1.MigrationPhase) bool {
-	switch phase {
-	case "", migrationv1alpha1.MigrationPhasePending, migrationv1alpha1.MigrationPhaseRunning, migrationv1alpha1.MigrationPhaseAwaitingCutover,
-		migrationv1alpha1.MigrationPhaseCuttingOver:
-		return true
-	}
-	return false
-}
-
 // Reconcile runs one pass over a Migration and writes its status when the
 // pass changed it.
 func (r *MigrationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -145,7 +151,7 @@ func (r *MigrationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Client.Get(ctx, req.NamespacedName, mig); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if mig.DeletionTimestamp != nil || !active(mig.Status.Phase) {
+	if mig.DeletionTimestamp != nil || !stillActive(mig) {
 		return ctrl.Result{}, nil
 	}
 	before := mig.Status.DeepCopy()
@@ -177,8 +183,36 @@ type pass struct {
 	// plan is Ready for its current generation.
 	ready bool
 
+	// closing: the acceptance runs in this pass; recorded: it was in the status
+	// before this pass, so it may touch what the machines landed.
+	closing, recorded bool
+
+	// checked: the stored Migration was read; fresh: this pass works on it.
+	checked, fresh bool
+
 	// wait is the soonest time the Migration must be looked at again.
 	wait time.Duration
+}
+
+// latest says the pass read the stored Migration (once, past the cache); a stale
+// pass acts on nothing and looks again soon.
+func (p *pass) latest(ctx context.Context) (bool, error) {
+	if !p.checked {
+		cur := &migrationv1alpha1.Migration{}
+		err := p.r.Reader.Get(ctx, client.ObjectKeyFromObject(p.mig), cur)
+		switch {
+		case notFound(err):
+		case err != nil:
+			return false, err
+		default:
+			p.fresh = cur.ResourceVersion == p.mig.ResourceVersion
+		}
+		p.checked = true
+	}
+	if !p.fresh {
+		p.after(time.Second)
+	}
+	return p.fresh, nil
 }
 
 // after asks for the Migration to be looked at again within d.
@@ -203,10 +237,19 @@ func (p *pass) run(ctx context.Context) error {
 	if p.plan != nil {
 		p.ensureMachines()
 	}
+	p.recorded = acceptBegun(p.mig)
+	p.requests()
+	p.closing = p.accepting()
 	var errs []error
 	for i := range st.VMs {
 		m := &st.VMs[i]
-		var err error
+		handled, err := p.handle(ctx, m, p.closing)
+		if handled {
+			if err != nil {
+				errs = append(errs, fmt.Errorf("machine %s: %w", m.ID, err))
+			}
+			continue
+		}
 		switch m.Phase {
 		case migrationv1alpha1.MachinePhasePending:
 			err = p.prepare(ctx, m)
@@ -331,20 +374,34 @@ func early(phase migrationv1alpha1.MachinePhase) bool {
 // machines.
 func (p *pass) conclude() {
 	st := &p.mig.Status
-	moving, cutting, failed, busy := false, false, false, false
-	landed := 0
+	moving, cutting, failed, busy, rolling := false, false, false, false, false
+	landed, accepted, rolledBack, canceled := 0, 0, 0, 0
 	for _, m := range st.VMs {
 		moving = moving || early(m.Phase)
 		cutting = cutting || cuttingOver(m.Phase)
 		failed = failed || m.Phase == migrationv1alpha1.MachinePhaseFailed
 		busy = busy || (m.Error != nil && m.Error.Reason == migrationv1alpha1.ReasonMachineBusy)
-		if m.Phase == migrationv1alpha1.MachinePhaseLanded {
+		switch m.Phase {
+		case migrationv1alpha1.MachinePhaseLanded:
 			landed++
+		case migrationv1alpha1.MachinePhaseAccepted:
+			accepted++
+		case migrationv1alpha1.MachinePhaseRolledBack:
+			rolledBack++
+		case migrationv1alpha1.MachinePhaseCanceled:
+			canceled++
+		case migrationv1alpha1.MachinePhaseRollingBack:
+			rolling = true
 		}
 	}
+	n := len(st.VMs)
 	switch {
-	case len(st.VMs) == 0:
+	case n == 0:
 		st.Phase = migrationv1alpha1.MigrationPhasePending
+	case rolling:
+		// A rollback ends when the last machine's rollback ends.
+		st.Phase = migrationv1alpha1.MigrationPhaseRollingBack
+		st.CompletedAt = nil
 	case cutting:
 		// A group is cut over, whatever the other machines do: its sources
 		// are being powered off.
@@ -353,11 +410,20 @@ func (p *pass) conclude() {
 		st.Phase = migrationv1alpha1.MigrationPhaseRunning
 	case failed:
 		st.Phase = migrationv1alpha1.MigrationPhaseFailed
-		if st.CompletedAt == nil {
-			done := p.now
-			st.CompletedAt = &done
+		p.complete()
+	case accepted > 0 && accepted+canceled == n:
+		st.Phase = migrationv1alpha1.MigrationPhaseAccepted
+		if st.AcceptedBy == "" {
+			st.AcceptedBy, _ = requester(p.mig, "accept")
 		}
-	case landed == len(st.VMs):
+		p.complete()
+	case rolledBack+canceled == n && (rolledBack > 0 || rollbackRequested(p.mig)):
+		st.Phase = migrationv1alpha1.MigrationPhaseRolledBack
+		p.complete()
+	case canceled == n:
+		st.Phase = migrationv1alpha1.MigrationPhaseCanceled
+		p.complete()
+	case landed > 0 && landed+accepted+canceled == n:
 		st.Phase = migrationv1alpha1.MigrationPhaseLanded
 	case landed > 0:
 		// A group landed and another waits for its turn: the cutover runs
@@ -366,10 +432,7 @@ func (p *pass) conclude() {
 	default:
 		st.Phase = migrationv1alpha1.MigrationPhaseAwaitingCutover
 	}
-	if landed > 0 {
-		p.set(migrationv1alpha1.ConditionRollbackOpen, metav1.ConditionTrue, ReasonLanded,
-			"a machine landed: its source stays fenced and the Migration can be rolled back")
-	}
+	p.window(landed, rolling)
 
 	status, reason, message := metav1.ConditionFalse, ReasonProgressing, "the machines are being prepared and copied"
 	switch {
@@ -379,10 +442,20 @@ func (p *pass) conclude() {
 		reason, message = string(migrationv1alpha1.ReasonMachineBusy), "another Migration holds a machine: "+strings.Join(p.ids(func(m migrationv1alpha1.MachineStatus) bool {
 			return m.Error != nil && m.Error.Reason == migrationv1alpha1.ReasonMachineBusy
 		}), ", ")
+	case rollbackFailed(p.mig):
+		reason, message = ReasonRollbackFailed, "a rollback failed: "+strings.Join(p.ids(func(m migrationv1alpha1.MachineStatus) bool { return failedRollback(&m) }), ", ")+" (each machine's error says what it saw and where the machine runs)"
 	case failed:
 		reason, message = ReasonMachineFailed, "failed machines: "+strings.Join(p.ids(func(m migrationv1alpha1.MachineStatus) bool {
 			return m.Phase == migrationv1alpha1.MachinePhaseFailed
 		}), ", ")
+	case st.Phase == migrationv1alpha1.MigrationPhaseRollingBack:
+		reason, message = ReasonRollingBack, "the machines are being rolled back to their sources"
+	case st.Phase == migrationv1alpha1.MigrationPhaseAccepted:
+		status, reason, message = metav1.ConditionTrue, ReasonAccepted, "every machine was accepted where it landed"
+	case st.Phase == migrationv1alpha1.MigrationPhaseRolledBack:
+		status, reason, message = metav1.ConditionTrue, ReasonRolledBack, "every machine was rolled back: the sources run again"
+	case st.Phase == migrationv1alpha1.MigrationPhaseCanceled:
+		status, reason, message = metav1.ConditionTrue, ReasonCanceled, "every machine was canceled before its cutover"+asked(p.mig, "cancel")
 	case st.Phase == migrationv1alpha1.MigrationPhaseLanded:
 		status, reason, message = metav1.ConditionTrue, ReasonLanded, "every machine landed"
 	case st.Phase == migrationv1alpha1.MigrationPhaseAwaitingCutover:
