@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T18:30:10Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-18T18:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10504](https://github.com/openova-io/openova/issues/10504) | CTL-810 Delete the legacy promoter and failback templates | Other |
 | [#10506](https://github.com/openova-io/openova/issues/10506) | PRD-702 Bank-admin screens: approvals, pins, delivery replay | Other |
 | [#10511](https://github.com/openova-io/openova/issues/10511) | MIG-113 vSphere control and change tracking | Other |
 | [#10512](https://github.com/openova-io/openova/issues/10512) | NET-140 Delete mesh establishment from the API | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10976](https://github.com/openova-io/openova/issues/10976) | MIG-125 Cutover and landing | Other |
 | [#10978](https://github.com/openova-io/openova/issues/10978) | SOV-153 The gz+b64 packing of the control-plane user data is removed | Other |
 | [#10984](https://github.com/openova-io/openova/issues/10984) | SOV-970 Add a region by Git commit | Other |
+| [#10996](https://github.com/openova-io/openova/issues/10996) | SOV-540 The refresh refusal and the day-two reconcilers are deleted | Other |
 
 ---
 
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T18:44 | [#10995](https://github.com/openova-io/openova/pull/10995) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:29 | [#10994](https://github.com/openova-io/openova/pull/10994) | #7087 | docs(ledger): plan update |
+| 2026-12-18T18:36 | [#10988](https://github.com/openova-io/openova/pull/10988) | #9648 | fix(guards): read the stand-in OpenBao counters under its lo |
 | 2026-12-18T17:05 | [#10987](https://github.com/openova-io/openova/pull/10987) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:45 | [#10983](https://github.com/openova-io/openova/pull/10983) | #7087 | docs(ledger): plan update |
 | 2026-12-18T17:29 | [#10982](https://github.com/openova-io/openova/pull/10982) | #10976 | feat(vm-migration): the cutover fences, synchronises, conver |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-18T09:18 | [#10956](https://github.com/openova-io/openova/pull/10956) | #7087 | docs(ledger): plan update |
 | 2026-12-18T10:20 | [#10955](https://github.com/openova-io/openova/pull/10955) | fix(ci): the job image of the runners holds the PostgreSQL s |  |
 | 2026-12-18T16:24 | [#10954](https://github.com/openova-io/openova/pull/10954) | #10952 | feat(release): the release route moves each region's catalog |
-| 2026-12-18T09:14 | [#10953](https://github.com/openova-io/openova/pull/10953) | #7087 | docs(ledger): plan update |
-| 2026-12-18T09:10 | [#10951](https://github.com/openova-io/openova/pull/10951) | #7087 | docs(ledger): plan update |
 
 ---
 
