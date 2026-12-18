@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T13:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T13:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10477](https://github.com/openova-io/openova/issues/10477) | AIP-244 Coordinator and problem-manager, with their rule functions | Other |
 | [#10483](https://github.com/openova-io/openova/issues/10483) | INF-260 Console: Virtual machines | Other |
 | [#10488](https://github.com/openova-io/openova/issues/10488) | ACC-222 Kind rdp | Other |
 | [#10495](https://github.com/openova-io/openova/issues/10495) | ACC-203 Tool server for the review agents | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10950](https://github.com/openova-io/openova/issues/10950) | NET-186 DNS front end on the edge pool | Other |
 | [#10952](https://github.com/openova-io/openova/issues/10952) | FND-142 The upgrade leg | Other |
 | [#10966](https://github.com/openova-io/openova/issues/10966) | SOV-620 Freeze the proven lifecycle paths | Other |
+| [#10971](https://github.com/openova-io/openova/issues/10971) | SOV-820 The child walk with company hosts blocked | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T13:25 | [#10970](https://github.com/openova-io/openova/pull/10970) | #7087 | docs(ledger): plan update |
+| 2026-12-18T13:20 | [#10969](https://github.com/openova-io/openova/pull/10969) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:12 | [#10968](https://github.com/openova-io/openova/pull/10968) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:13 | [#10967](https://github.com/openova-io/openova/pull/10967) | #10966 | docs(adr): freeze the proven lifecycle paths (SOV-620) |
 | 2026-12-18T12:27 | [#10965](https://github.com/openova-io/openova/pull/10965) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-18T10:23 | [#10937](https://github.com/openova-io/openova/pull/10937) | #10935 | feat(sovereign-ops): decommission a released Sovereign from  |
 | 2026-12-18T10:42 | [#10936](https://github.com/openova-io/openova/pull/10936) | #10929 | feat(fingate): release the events family with the relay Depl |
 | 2026-12-18T07:21 | [#10934](https://github.com/openova-io/openova/pull/10934) | #7087 | docs(ledger): plan update |
-| 2026-12-18T07:17 | [#10933](https://github.com/openova-io/openova/pull/10933) | #7087 | docs(ledger): plan update |
-| 2026-12-18T07:06 | [#10930](https://github.com/openova-io/openova/pull/10930) | #7087 | docs(ledger): plan update |
 
 ---
 
