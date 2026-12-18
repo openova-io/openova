@@ -1480,12 +1480,13 @@ checks:
 - id: FND-G14
   title: Upgrade in place
   owner: FND
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: [upgrade-path]
   proof: running
   asserts: A Sovereign installed from the previous release reaches the candidate through its own channel with no manual step, and the journeys pass after the upgrade.
+  implementation: tests/acceptance/sovereign/internal/suite/check_upgrade.go
   delivered_by: FND-142
 - id: FND-G15
   title: Self-conformance
