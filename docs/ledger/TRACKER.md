@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T17:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T17:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-18T17:05 | [#10987](https://github.com/openova-io/openova/pull/10987) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:45 | [#10983](https://github.com/openova-io/openova/pull/10983) | #7087 | docs(ledger): plan update |
+| 2026-12-18T17:29 | [#10982](https://github.com/openova-io/openova/pull/10982) | #10976 | feat(vm-migration): the cutover fences, synchronises, conver |
 | 2026-12-18T15:27 | [#10981](https://github.com/openova-io/openova/pull/10981) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:22 | [#10980](https://github.com/openova-io/openova/pull/10980) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:35 | [#10979](https://github.com/openova-io/openova/pull/10979) | #8744 | fix(bge): the model-load test builds its model image from a  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T09:10 | [#10951](https://github.com/openova-io/openova/pull/10951) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:04 | [#10949](https://github.com/openova-io/openova/pull/10949) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:59 | [#10948](https://github.com/openova-io/openova/pull/10948) | #7087 | docs(ledger): plan update |
-| 2026-12-18T09:58 | [#10947](https://github.com/openova-io/openova/pull/10947) | fix(ci): the acceptance job installs OpenTofu without the ac |  |
 
 ---
 
