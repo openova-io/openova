@@ -2562,12 +2562,13 @@ checks:
 - id: SOV-G15
   title: Child walk
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: fresh
   asserts: Child walk
+  implementation: tests/acceptance/sovereign/internal/suite/check_child_walk.go
   delivered_by: SOV-820
 - id: SOV-G16
   title: Region add
