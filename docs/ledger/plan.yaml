@@ -47962,13 +47962,13 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(RehearsalNeverFences|AcceptNeverDestroys|ARollbackGivesTheSourceBackOnlyAfterTheTargetIsGone|ACancelMidCopyLeavesTheSourceUntouched|EveryRequestIsSafeToRepeatAfterARestart|AcceptAndRollbackCannotBothWin|AFailedCutoverRollsItsGroupBack)$' ./internal/controller/migration/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 7 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(RehearsalNeverFences|AcceptNeverDestroys|ARollbackStopsTheTargetBringsTheSourceBackThenDestroysIt|ACancelMidCopyLeavesTheSourceUntouched|EveryRequestIsSafeToRepeatAfterARestart|AcceptAndRollbackCannotBothWin|AFailedCutoverRollsItsGroupBack|AFailedUnfenceStartsTheTargetAgain|ACancelAwaitingTheCutoverIsNeverFenced|TheUnfenceWaitsForARunningFence|AnAcceptOnceRecordedStaysAfterItIsWithdrawn|TheRequesterIsRecorded)$' ./internal/controller/migration/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 12 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A landed migration can be rolled back to the fenced source, accepted without destroying anything, cancelled before cutover, or rehearsed without touching the source.
 - id: MIG-127
