@@ -53610,7 +53610,7 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "set -o pipefail; cd products/fingate && out=\"$(NO_COLOR=1 FINGATE_TEST_POSTGRES=local go test -count=1 -v -run '^(TestPostgresAckCancelsDeadDeliveries|TestPostgresDeliveryKeepsAFinalState|TestMemoryAckCancelsDeadDeliveries|TestStoreReadsTheRelayStoresDeadDeliveries|TestRefusedWrappedAddresses|TestRunStartsAServerAndStopsIt|TestRunFailsWhenTheServerFails)$' ./internal/store/ ./internal/portal/ ./internal/outbox/ ./internal/pgtest/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c '^--- PASS: Test')\" && test \"$n\" = 7"
+    run: "set -o pipefail; cd products/fingate && out=\"$(NO_COLOR=1 FINGATE_TEST_POSTGRES=local go test -count=1 -v -run '^(TestPostgresAckCancelsDeadDeliveries|TestPostgresDeliveryKeepsAFinalState|TestMemoryAckCancelsDeadDeliveries|TestAckCancelsPendingDeliveries|TestStoreReadsTheRelayStoresDeadDeliveries|TestRefusedWrappedAddresses|TestRunStartsAServerAndStopsIt|TestRunFailsWhenTheServerFails|TestUnprivilegedOnlyForRoot|TestStartRunsTheServerAsTheGivenUser|TestStartFailsWhenTheFolderOrInitdbFails)$' ./internal/store/ ./internal/portal/ ./internal/outbox/ ./internal/pgtest/ 2>&1)\"; rc=$?; n=\"$(printf '%s\\n' \"$out\" | grep -c '^--- PASS: Test')\"; s=\"$(printf '%s\\n' \"$out\" | grep -c -e '--- SKIP')\"; test \"$rc\" = 0 && test \"$n\" = 11 && test \"$s\" = 0 || { printf '%s\\n' \"$out\"; exit 1; }"
   - id: A2
     run: "set -o pipefail; cd tests/acceptance/sovereign && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestPrdG13' ./internal/suite/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c '^--- PASS: TestPrdG13')\" && test \"$n\" = 2"
   - id: A3
@@ -53624,7 +53624,7 @@ packages:
     files: 34
     lines: 2100
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'The open-banking gateway offers the events family: events joins the released families and both enums of the Blueprint''s schema, the image carries fingate-relay and the chart runs it as its own Deployment once signing is set and events are served, an event the partner acknowledged by poll is never pushed or replayed again, and gate check PRD-G13 walks a signed subscription and a signed polled event at expected-fail.'
 - id: PRD-607
