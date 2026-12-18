@@ -4676,10 +4676,13 @@ packages:
   touches:
   - .github/actions/deploy-bump/**
   - .github/actions/deploy-bump/action.yaml
+  - .github/release-writer.allowed_signers
   - .github/rulesets/main.json
   - .github/rulesets/rc.json
   - .github/workflows/blueprint-release.yaml
   - .github/workflows/catalyst-build.yaml
+  - .github/workflows/chart-tests-pr.yaml
+  - .github/workflows/check-chart-annotations.yaml
   - .github/workflows/check-chart-version-forward.yaml
   - .github/workflows/check-release-lockstep-writer.yaml
   - .github/workflows/check-release-owned-lines.yaml
@@ -4689,10 +4692,12 @@ packages:
   - .github/workflows/services-build.yaml
   - .github/workflows/tree-guards.yaml
   - docs/ledger/plan/found/FND-143.md
+  - scripts/check-image-pin-writer-targets.sh
   - scripts/check-release-lockstep-writer.py
   - scripts/check-release-owned-lines.py
   - scripts/ci-runner/push-run.txt
   - scripts/ci-runner/run-push.sh
+  - scripts/ci/use-release-writer.sh
   - scripts/local-pack.sh
   - scripts/push-chart-version-bump.sh
   - scripts/release-candidate.sh
@@ -4716,9 +4721,9 @@ packages:
   - id: A3
     run: "test -f tools/guards/cmd/release-cut/batch_test.go && cd tools/guards && go test -count=1 -run '^TestCutRerun' ./cmd/release-cut/"
   - id: A4
-    run: "test -f tools/guards/cmd/release-cut/batch_test.go && cd tools/guards && go test -count=1 -run '^(TestApplyPending.*|TestPublishReuses.*)$' ./cmd/release-cut/"
+    run: "test -f tools/guards/cmd/release-cut/pins_test.go && cd tools/guards && go test -count=1 -run '^(TestHoldTwoWritersBothLand|TestCutAppliesAHeldPinToAFileAddedOnMain|TestCutReportsADeletedSite|TestHoldNeverCarriesMainsContent|TestHoldRerunLeavesPendingUnmoved|TestRunBatchRefusesWithoutWhatACutNeeds|TestCutRerunCompletesAnIncompleteRelease)$' ./cmd/release-cut/"
   - id: A5
-    run: "python3 scripts/check-release-owned-lines.py --self-test"
+    run: "test -f tools/guards/cmd/release-cut/push_test.go && cd tools/guards && go test -count=1 -run '^(TestPushCheck.*|TestDirectPinClassOnMain)$' ./cmd/release-cut/"
   - id: A6
     run: "bash scripts/test-release-candidate.sh"
   - id: A7
