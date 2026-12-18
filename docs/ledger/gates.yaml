@@ -2575,12 +2575,13 @@ checks:
 - id: SOV-G16
   title: Region add
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Region add
+  implementation: tests/acceptance/sovereign/internal/suite/check_region_add.go
   delivered_by: SOV-970
 - id: SOV-G17
   title: The Sovereign object is written
