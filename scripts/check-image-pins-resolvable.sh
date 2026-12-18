@@ -236,7 +236,7 @@ if [ -n "${MISSING}" ]; then
   echo "" >&2
   echo "  Every reference above is pinned by the Catalyst chart but absent from the registry the target cluster is permitted to use." >&2
   if [ -n "${REGISTRY}" ]; then
-    echo "  On a post-cutover Sovereign this is #5640: step-03 harbor-prewarm mirrored the catalog as of cutover and nothing mirrors what was published afterwards. The Day-2 reconciler (daytwoReconciler, mode=warm) delivers it; to side-load by hand:" >&2
+    echo "  On a post-cutover Sovereign this is #5640: step-03 harbor-prewarm mirrored the catalog as of cutover and a later release arrives only through release-sync (CronJob flux-system/release-sync); to side-load by hand:" >&2
     echo "    skopeo copy docker://<upstream-ref> docker://${REGISTRY}/<local-path>" >&2
   else
     echo "  Upstream: the publish job for that SHA did not land. Re-run the build workflow before letting the pin ship." >&2

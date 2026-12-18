@@ -1045,14 +1045,15 @@ var n164Also = map[string][]string{
 // n164CutoverDialers are the pods of namespace catalyst that dial the
 // outside source each key of the cutover's values names (the reference text
 // of the key in the pod's template in brackets): the release fetches the
-// upstream (upstream.repoURL, release-region.sh); harbor-prewarm, the day-two
-// reconciler and the release (which runs the candidate's step 03 as its
-// prewarm) copy from the origin registry with sovereign-ops closure-copy
-// (closureCopy.originHost). The test Job of egress-block-test is in no row:
+// upstream (upstream.repoURL, release-region.sh); harbor-prewarm and the
+// release (which runs the candidate's step 03 as its prewarm) copy from the
+// origin registry with sovereign-ops closure-copy (closureCopy.originHost).
+// The day-two reconciler is deleted (SOV-540): no row names it, so a rule of
+// allow-catalyst for its label admits no edge and fails step 3. The test Job of egress-block-test is in no row:
 // what it must find closed is a row of intended-denials.yaml.
 var n164CutoverDialers = map[string][]string{
 	"upstream.repoURL":       {"app.kubernetes.io/component=sovereign-release"},
-	"closureCopy.originHost": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"closureCopy.originHost": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release"},
 }
 
 // n164Reference is the text by which a template of the cutover reads each
@@ -1303,8 +1304,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Error("the cutover's values hold no egressTest.callHomeAssertion.hosts or no egressTest.blockedDomains: the hosts of the hold are not checked")
 	}
 	// The outside hosts other pods of namespace catalyst are granted (the
-	// release fetches github.com; harbor-prewarm, the day-two reconciler and
-	// the release copy from ghcr.io): the pods of egress-block-test must find
+	// release fetches github.com; harbor-prewarm and the release copy from
+	// ghcr.io): the pods of egress-block-test must find
 	// them closed too.
 	grantedElsewhere := []string{"github.com", "ghcr.io", "pkg-containers.githubusercontent.com"}
 	for _, h := range append(append([]string{}, holdHosts...), grantedElsewhere...) {
