@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T13:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T14:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T13:45 | [#10974](https://github.com/openova-io/openova/pull/10974) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:39 | [#10973](https://github.com/openova-io/openova/pull/10973) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:25 | [#10970](https://github.com/openova-io/openova/pull/10970) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:20 | [#10969](https://github.com/openova-io/openova/pull/10969) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T10:05 | [#10939](https://github.com/openova-io/openova/pull/10939) | #10835 | fix(catalyst): the chart test reads the relay Secret's name  |
 | 2026-12-18T07:50 | [#10938](https://github.com/openova-io/openova/pull/10938) | #7087 | docs(ledger): plan update |
 | 2026-12-18T10:23 | [#10937](https://github.com/openova-io/openova/pull/10937) | #10935 | feat(sovereign-ops): decommission a released Sovereign from  |
-| 2026-12-18T10:42 | [#10936](https://github.com/openova-io/openova/pull/10936) | #10929 | feat(fingate): release the events family with the relay Depl |
 
 ---
 
