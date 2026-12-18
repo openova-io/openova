@@ -6,8 +6,9 @@
 //      resolve to 185.53.179.128) cannot cause a false positive when
 //      the pool is in DYNADOT_MANAGED_DOMAINS — PDM is the single source
 //      of truth.
-//   2. BYO domains use net.LookupHost — the customer's nameserver is
-//      authoritative; PDM doesn't manage their zone.
+//   2. BYO domains use a DNS lookup (net.LookupHost in production, a stub
+//      here) — the customer's nameserver is authoritative; PDM doesn't
+//      manage their zone.
 //   3. The PDM client is consulted exactly once per managed-pool request,
 //      with the response surfaced verbatim.
 //
@@ -20,11 +21,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 )
@@ -292,14 +295,18 @@ func TestCheckSubdomain_BYOFallsBackToDNS(t *testing.T) {
 
 	fake := &fakePDM{}
 	h := NewWithPDM(slog.Default(), fake)
+	var asked []string
+	stubLookup(t, &asked, []string{"192.0.2.10"}, nil)
 
-	// Pick a domain that is guaranteed to be in DNS — example.com always
-	// resolves. The handler should call LookupHost and surface "exists".
+	// The name resolves: the handler surfaces "exists".
 	w := httptest.NewRecorder()
 	h.CheckSubdomain(w, makeRequest(`{"subdomain":"www","poolDomain":"example.com"}`))
 	got := decodeResp(t, w.Body)
-	if got.Available {
-		t.Errorf("www.example.com should resolve and be unavailable: %+v", got)
+	if got.Available || got.Reason != "exists" {
+		t.Errorf("www.example.com resolves: want unavailable with reason exists, got %+v", got)
+	}
+	if len(asked) != 1 || asked[0] != "www.example.com" {
+		t.Errorf("DNS lookups %q, want exactly [www.example.com]", asked)
 	}
 	if len(fake.checks) != 0 {
 		t.Errorf("BYO path must NOT consult PDM; got %d checks", len(fake.checks))
@@ -312,13 +319,61 @@ func TestCheckSubdomain_BYONXDomainAvailable(t *testing.T) {
 
 	fake := &fakePDM{}
 	h := NewWithPDM(slog.Default(), fake)
+	var asked []string
+	stubLookup(t, &asked, nil, &net.DNSError{
+		Err: "no such host", Name: "this-name-must-not-resolve-1234567.example.com", IsNotFound: true,
+	})
 
-	// A guaranteed-NXDOMAIN under example.com (RFC 6761).
 	w := httptest.NewRecorder()
 	h.CheckSubdomain(w, makeRequest(`{"subdomain":"this-name-must-not-resolve-1234567","poolDomain":"example.com"}`))
 	got := decodeResp(t, w.Body)
 	if !got.Available {
 		t.Errorf("BYO NXDOMAIN should be available, got %+v", got)
+	}
+	if len(asked) != 1 || asked[0] != "this-name-must-not-resolve-1234567.example.com" {
+		t.Errorf("DNS lookups %q, want exactly the one name", asked)
+	}
+}
+
+// A lookup that fails for any reason other than NXDOMAIN (here a timeout)
+// must not report the name as available.
+func TestCheckSubdomain_BYOLookupErrorIsNotAvailable(t *testing.T) {
+	t.Setenv("DYNADOT_MANAGED_DOMAINS", "omani.works")
+	pdm.ResetManagedDomains()
+
+	h := NewWithPDM(slog.Default(), &fakePDM{})
+	var asked []string
+	stubLookup(t, &asked, nil, &net.DNSError{
+		Err: "i/o timeout", Name: "www.example.com", IsTimeout: true,
+	})
+
+	w := httptest.NewRecorder()
+	h.CheckSubdomain(w, makeRequest(`{"subdomain":"www","poolDomain":"example.com"}`))
+	got := decodeResp(t, w.Body)
+	if got.Available || got.Reason != "lookup-error" {
+		t.Errorf("a failed lookup: want unavailable with reason lookup-error, got %+v", got)
+	}
+}
+
+// stubLookup puts a stub in byoLookupHost, the DNS lookup of the BYO check,
+// for the rest of the test, so these tests do not depend on the resolver of
+// the machine they run on. The stub records each name asked and checks that
+// the handler bounded the lookup with a deadline of at most two seconds.
+// The tests that call it must not run in parallel: byoLookupHost is a
+// package variable.
+func stubLookup(t *testing.T, asked *[]string, addrs []string, err error) {
+	t.Helper()
+	saved := byoLookupHost
+	t.Cleanup(func() { byoLookupHost = saved })
+	byoLookupHost = func(ctx context.Context, host string) ([]string, error) {
+		*asked = append(*asked, host)
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Errorf("lookup of %s has no deadline", host)
+		} else if left := time.Until(deadline); left > 2*time.Second {
+			t.Errorf("lookup of %s has %s left, want at most 2s", host, left)
+		}
+		return addrs, err
 	}
 }
 
