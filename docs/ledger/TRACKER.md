@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T10:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T10:30:09Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -311,6 +311,7 @@ flowchart LR
 | 2026-12-18T10:08 | [#10959](https://github.com/openova-io/openova/pull/10959) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:29 | [#10958](https://github.com/openova-io/openova/pull/10958) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:18 | [#10956](https://github.com/openova-io/openova/pull/10956) | #7087 | docs(ledger): plan update |
+| 2026-12-18T10:20 | [#10955](https://github.com/openova-io/openova/pull/10955) | fix(ci): the job image of the runners holds the PostgreSQL s |  |
 | 2026-12-18T09:14 | [#10953](https://github.com/openova-io/openova/pull/10953) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:10 | [#10951](https://github.com/openova-io/openova/pull/10951) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:04 | [#10949](https://github.com/openova-io/openova/pull/10949) | #7087 | docs(ledger): plan update |
@@ -323,6 +324,7 @@ flowchart LR
 | 2026-12-18T08:10 | [#10940](https://github.com/openova-io/openova/pull/10940) | #7087 | docs(ledger): plan update |
 | 2026-12-18T10:05 | [#10939](https://github.com/openova-io/openova/pull/10939) | #10835 | fix(catalyst): the chart test reads the relay Secret's name  |
 | 2026-12-18T07:50 | [#10938](https://github.com/openova-io/openova/pull/10938) | #7087 | docs(ledger): plan update |
+| 2026-12-18T10:23 | [#10937](https://github.com/openova-io/openova/pull/10937) | #10935 | feat(sovereign-ops): decommission a released Sovereign from  |
 | 2026-12-18T07:21 | [#10934](https://github.com/openova-io/openova/pull/10934) | #7087 | docs(ledger): plan update |
 | 2026-12-18T07:17 | [#10933](https://github.com/openova-io/openova/pull/10933) | #7087 | docs(ledger): plan update |
 | 2026-12-18T07:06 | [#10930](https://github.com/openova-io/openova/pull/10930) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-18T03:45 | [#10921](https://github.com/openova-io/openova/pull/10921) | #7087 | docs(ledger): plan update |
 | 2026-12-18T01:46 | [#10920](https://github.com/openova-io/openova/pull/10920) | #10810 | fix(kyverno-policies): the model render test counts the chec |
 | 2026-12-18T00:07 | [#10919](https://github.com/openova-io/openova/pull/10919) | #7087 | docs(ledger): plan update |
-| 2026-12-18T00:31 | [#10918](https://github.com/openova-io/openova/pull/10918) | fix(organization): the test scheme knows the kinds Reconcile |  |
-| 2026-12-18T04:03 | [#10917](https://github.com/openova-io/openova/pull/10917) | test(sovereign-ops): the dispatch test builds the list of su |  |
 
 ---
 
