@@ -1,6 +1,7 @@
 # ADR-0011 — OpenTofu→Crossplane adoption seam (provider-opentofu Workspace)
 
 **Status:** Accepted
+**Amended by:** [ADR-0017](0017-sovereign-lifecycle.md), accepted 2026-12-18: the custody of a Sovereign's base resources moves whole into one Workspace, `sovereign-base`, observe-only first and managed only in the maintenance window, with its state encrypted in the Sovereign's own object store.
 **Date:** 2026-06-21
 **Refs:** #4002 (the seam-never-implemented gap), #3687 (IaC two-way spine), #3998 (cloud-view 0-LB symptom). Builds on Inviolable Principle #3 (Crossplane = the only day-2 cloud IaC) and ADR-0002 (cutover provider rotation).
 
