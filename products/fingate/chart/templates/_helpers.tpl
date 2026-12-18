@@ -131,6 +131,45 @@ else.
 {{- toJson $out }}
 {{- end }}
 
+{{- /*
+fingate.basePaths: the base path of each API profile, the basePath of
+products/fingate/profiles/<profile>/profile.yaml; chart/tests/render.sh compares the two.
+*/ -}}
+{{- define "fingate.basePaths" -}}
+{{- toJson (dict "rw-4.0.0" "/open-banking/v4.0") }}
+{{- end }}
+
+{{- /*
+fingate.relay: the settings of fingate-relay as a JSON object (financialId, apiBase), or {} when
+no relay runs: without signing, because every push is signed, or when the definitions do not
+serve the events family (a products list without events; no list serves every released family).
+financialId is events.financialId, else the bank, signing.issuer. apiBase is https://<the public
+host><the base path of the definitions' profile>, the start of the resource link of each event,
+as the poll of fingate-api writes it. The render fails on a profile without a known base path.
+*/ -}}
+{{- define "fingate.relay" -}}
+{{- $signing := include "fingate.signing" . | fromJson }}
+{{- $defs := .Values.definitions | default dict }}
+{{- $products := index $defs "products" }}
+{{- $events := .Values.events | default dict }}
+{{- if not (kindIs "map" $events) }}{{ fail "bp-fingate: events is not a map" }}{{ end }}
+{{- range $k := keys $events | sortAlpha }}
+{{- if ne $k "financialId" }}{{ fail (printf "bp-fingate: events.%s is not a setting of events (financialId)" $k) }}{{ end }}
+{{- end }}
+{{- $out := dict }}
+{{- if and $signing (or (kindIs "invalid" $products) (has "events" $products)) }}
+{{- $id := toString ($events.financialId | default $signing.issuer) }}
+{{- if not (regexMatch "^[^\\s]{1,200}$" $id) }}{{ fail (printf "bp-fingate: events.financialId %q has a space or is longer than 200" $id) }}{{ end }}
+{{- $paths := include "fingate.basePaths" . | fromJson }}
+{{- $profile := toString (get $defs "profile") }}
+{{- if not (hasKey $paths $profile) }}
+{{- fail (printf "bp-fingate: the profile %q has no base path the chart knows (%s); fingate-relay links each event to it" $profile (keys $paths | sortAlpha | join ", ")) }}
+{{- end }}
+{{- $out = dict "financialId" $id "apiBase" (printf "https://%s%s" (include "fingate.host" .) (get $paths $profile)) }}
+{{- end }}
+{{- toJson $out }}
+{{- end }}
+
 {{- /* fingate.labels: argument root, component. */ -}}
 {{- define "fingate.labels" -}}
 app.kubernetes.io/name: bp-fingate

@@ -2198,12 +2198,13 @@ checks:
 - id: PRD-G13
   title: Event delivery
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Event delivery
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_fingate_events.go
   delivered_by: PRD-606
 - id: PRD-G14
   title: 'Onboarding: a request is a row, an approval is a commit'

@@ -74,12 +74,12 @@ func TestServes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, family := range []string{"accounts", "payments", "funds-confirmation", "vrp"} {
+	for _, family := range []string{"accounts", "payments", "funds-confirmation", "vrp", "events"} {
 		if !none.Serves(family) {
 			t.Fatalf("without products the released family %s is not served", family)
 		}
 	}
-	if none.Serves("events") {
+	if none.Serves("loans") {
 		t.Fatal("without products every released family is served, and only those")
 	}
 	chosen := strings.Replace(good, "products: [accounts]\npartners", "products: [payments, funds-confirmation, vrp]\npartners", 1)
@@ -156,7 +156,7 @@ func TestTheBlueprintOffersTheReleasedFamilies(t *testing.T) {
 			t.Errorf("blueprint.yaml %s offers %v, Released is %v", enum.where, enum.got, Released)
 		}
 	}
-	want := []string{"accounts", "payments", "funds-confirmation", "vrp"}
+	want := []string{"accounts", "payments", "funds-confirmation", "vrp", "events"}
 	if !slices.Equal(Released, want) {
 		t.Fatalf("Released is %v, the families released are %v", Released, want)
 	}
@@ -172,7 +172,7 @@ func TestParseRefusesEveryBrokenRule(t *testing.T) {
 		{"host not a host name", "host: api.bank.example", "host: \"api bank\"", "host"},
 		{"ledger target pattern", "dns:///ledger-adapter:8443", "https://ledger", "ledger.target"},
 		{"unknown ledger field", "ledger: {target:", "ledger: {port: 1, target:", "field port not found"},
-		{"product not released", "products: [accounts]\npartners", "products: [events]\npartners", "products: \"events\" is not a released family (accounts, payments, funds-confirmation, vrp)"},
+		{"product not released", "products: [accounts]\npartners", "products: [loans]\npartners", "products: \"loans\" is not a released family (accounts, payments, funds-confirmation, vrp, events)"},
 		{"partner id pattern", "id: acme-pay", "id: Acme", "partners[0]: id"},
 		{"partner id unique", "id: other-bank", "id: acme-pay", "not unique"},
 		{"legal name empty", "legalName: Other", "legalName: \"\"", "legalName"},
@@ -186,7 +186,7 @@ func TestParseRefusesEveryBrokenRule(t *testing.T) {
 		{"jwks not https", "jwksUri: https://", "jwksUri: http://", "jwksUri"},
 		{"pin form", pin, "short", "sha256"},
 		{"notAfter form", "2027-11-12", "12.11.2027", "notAfter"},
-		{"application product not released", "        products: []", "        products: [events]", "products: \"events\""},
+		{"application product not released", "        products: []", "        products: [loans]", "products: \"loans\""},
 		{"application products missing", "        products: []\n", "", "products is missing"},
 		{"unknown application field", "clientAuth: tls_client_auth", "clientAuth: tls_client_auth\n        secret: x", "field secret not found"},
 	}

@@ -1,13 +1,16 @@
 {{- /*
-The two processes of the fingate image in the Organization's namespace. fingate-api serves the
+The processes of the fingate image in the Organization's namespace. fingate-api serves the
 released APIs of the definitions' profile on 8443 (mutual TLS: it terminates the TLS the Gateway
 passes through and verifies each partner's client certificate itself) and the authorisation API
-Keycloak's consent step dials on 8081. With signing set it also signs the answers of payments and
-recurring payments with a transit key of OpenBao, signing in with a projected token of audience
-openbao; without it those answer 503. The registrar signs the partners' client certificates
+Keycloak's consent step dials on 8081. With signing set it also signs the answers of payments,
+recurring payments and events with a transit key of OpenBao, signing in with a projected token of
+audience openbao; without it those answer 503. With signing set and the events family served,
+fingate-relay pushes the events of the subscriptions that name a callback address, signed with
+the same key as the api's poll, so it runs under the api's ServiceAccount; it has no listener but
+its health port. The registrar signs the partners' client certificates
 through OpenBao and keeps one PartnerClient per partner application, the only object a pod of
-this chart writes. Both read the database binding and the serving certificate as files the
-Secrets Store CSI driver mounts from OpenBao: the chart creates no Secret and puts no credential
+this chart writes. All read the database binding, and the api the serving certificate, as files
+the Secrets Store CSI driver mounts from OpenBao: the chart creates no Secret and puts no credential
 in an environment value. The ServiceAccount, Role and ConfigMap names are fixed, because the
 OpenBao roles and the processes name them, so one release serves one namespace. Unbound, only
 the ServiceAccounts render.
@@ -28,6 +31,7 @@ automountServiceAccountToken: true
 {{- $host := include "fingate.host" . }}
 {{- $issuer := include "fingate.issuer" . }}
 {{- $signing := include "fingate.signing" . | fromJson }}
+{{- $relay := include "fingate.relay" . | fromJson }}
 {{- range $b := $bindings }}
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
@@ -323,4 +327,83 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: token
+{{- with $relay }}
+---
+# Relays claim each delivery under a lease of the database, so an old and a new pod of a rolling
+# update never push the same event twice.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Release.Name }}-relay
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "fingate.labels" (dict "root" $ "component" "relay") | nindent 4 }}
+spec:
+  replicas: 1
+  # One replica: the default 25% rounds maxUnavailable down to 0, so on a full node the new pod
+  # never gets room. maxUnavailable 1 lets the old pod go first and keeps the rolling update.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "fingate.selector" (dict "root" $ "component" "relay") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fingate.labels" (dict "root" $ "component" "relay") | nindent 8 }}
+    spec:
+      serviceAccountName: fingate-api
+      # The relay reads nothing of the Kubernetes API: it logs in to OpenBao with the projected
+      # token alone, so it mounts no API token.
+      automountServiceAccountToken: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: relay
+          image: {{ include "fingate.image" $ }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: [/fingate-relay]
+          args:
+            - --health-listen=:8080
+            - --database-dir=/bindings/db
+            - --openbao-url={{ $.Values.openbao.addr }}
+            - --openbao-role={{ $.Values.openbao.role }}
+            - --openbao-token-file=/var/run/secrets/openbao/token
+            - --signing-key={{ $.Release.Namespace }}.fingate-api.{{ $signing.key }}
+            - --signing-key-version={{ $signing.version }}
+            - {{ printf "--signing-kid=%s" $signing.kid | quote }}
+            - {{ printf "--signing-issuer=%s" $signing.issuer | quote }}
+            - {{ printf "--financial-id=%s" .financialId | quote }}
+            - --api-base={{ .apiBase }}
+          ports:
+            - {name: health, containerPort: 8080, protocol: TCP}
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 10
+          resources:
+            {{- toYaml $.Values.resources.relay | nindent 12 }}
+          securityContext:
+            {{- include "fingate.securityContext" $ | nindent 12 }}
+          volumeMounts:
+            {{- include "fingate.dbMount" (dict "bindings" $bindings) | nindent 12 }}
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
+      volumes:
+        {{- include "fingate.dbVolume" (dict "root" $ "bindings" $bindings) | nindent 8 }}
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600
+                  path: token
+{{- end }}
 {{- end }}

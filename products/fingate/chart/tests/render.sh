@@ -23,6 +23,11 @@
 #    it, the OpenBao address, the role openbao.role, the projected token of audience openbao and
 #    transit key <namespace>.fingate-api.<key> with its version, kid, issuer and trust anchor, the
 #    version read alike from --set and from a JSON or YAML number.
+#    The relay (B13): only with signing and the events family served (no products list serves
+#    every released family), fingate-relay runs as fingate-api with no API token, signs with the
+#    api's transit key, names events.financialId (else signing.issuer) as the bank, links each event
+#    under https://<public host><the basePath of the profile>, the basePath of each profile folder,
+#    and no Service selects it.
 # R  The render refuses an alias the Blueprint does not require, a wrong contract, a path or mount
 #    path elsewhere, an empty tag, an http or missing issuer, no endpoint api, an endpoint host that
 #    is not a name, a definitions.host other than the endpoint's, a host whose second label is not
@@ -31,7 +36,8 @@
 #    name, an http trial or platform address, platformURL or sovereign alone and a sovereign that is
 #    not a deployment id; and signing (R17) set in part, with a setting it has not, a key that is not
 #    a key name, a version that is not a whole number from 1, a kid that is not one and an issuer or
-#    trust anchor with a space.
+#    trust anchor with a space; and the relay (R18) a setting events has not, a financial id with a
+#    space or over 200 characters and a profile without a known base path.
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
 CAPS=$CHART/../../../platform/_capabilities
@@ -160,6 +166,42 @@ printf 'signing:\n  key: answers\n  version: 3\n  kid: acme-2026.1\n  issuer: ht
 check "B12 a version given as a YAML number signs alike" test "$(args x-api <(helm template x "$CHART" -f "$CI" -f "$TMP/sign-values.yaml"))" = "$SIGNED"
 check "B12 an issuer with a hash and a colon is one argument" \
   test "$(q 'select(.metadata.name == "x-api") | .spec.template.spec.containers[0].args[] | select(test("^--signing-issuer="))' <(helm template x "$CHART" -f "$CI" "${SIGN[@]}" --set 'signing.issuer=acme:bank#1'))" = "--signing-issuer=acme:bank#1"
+EV=(--set-json 'definitions.products=["accounts","events"]')
+helm template x "$CHART" -f "$CI" "${SIGN[@]}" "${EV[@]}" >"$TMP/relay.yaml"
+RELAY="/fingate-relay --health-listen=:8080 --database-dir=/bindings/db --openbao-url=http://openbao.openbao.svc.cluster.local:8200 --openbao-role=workload --openbao-token-file=/var/run/secrets/openbao/token --signing-key=default.fingate-api.answers --signing-key-version=3 --signing-kid=acme-2026.1 --signing-issuer=https://fingate.default.omani.homes --financial-id=https://fingate.default.omani.homes --api-base=https://fingate.default.omani.homes/open-banking/v4.0"
+check "B13 with signing and events served, the relay signs with the api's transit key, names the issuer as the bank and links under the public host and the profile's base path" \
+  test "$(args x-relay "$TMP/relay.yaml")" = "$RELAY"
+check "B13 the relay adds one Deployment and nothing else" \
+  test "$(kinds "$TMP/relay.yaml")" = "ConfigMap ConfigMap Deployment Deployment Deployment Deployment HTTPRoute Role Role RoleBinding RoleBinding SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount TLSRoute"
+check "B13 the relay runs as fingate-api, rolling, one replica, with no API token and a health port alone" \
+  test "$(q 'select(.metadata.name == "x-relay") | .spec | .template.spec.serviceAccountName + "/" + (.strategy | .type + ":" + (.rollingUpdate.maxUnavailable | tostring)) + "/" + (.replicas | tostring) + "/" + (.template.spec.automountServiceAccountToken | tostring) + "/" + (.template.spec.containers[0].ports | map(.name + ":" + (.containerPort | tostring)) | join(","))' "$TMP/relay.yaml")" = "fingate-api/RollingUpdate:1/1/false/health:8080"
+check "B13 the relay mounts the binding and its OpenBao token, a projected token of audience openbao" \
+  test "$(q 'select(.metadata.name == "x-relay") | .spec.template.spec | (.containers[0].volumeMounts | map(.name + "=" + .mountPath + "=" + (.readOnly | tostring)) | join(",")) + " " + (.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken | .audience + "/" + (.expirationSeconds | tostring) + "/" + .path)' "$TMP/relay.yaml")" = "binding-db=/bindings/db=true,openbao-token=/var/run/secrets/openbao=true openbao/600/token"
+check "B13 the relay has the probes and the security context of the other processes" \
+  test "$(q 'select(.metadata.name == "x-relay") | .spec.template.spec.containers[0] | .livenessProbe.httpGet.path + .readinessProbe.httpGet.path + .readinessProbe.httpGet.port + " " + (.securityContext | (.runAsNonRoot | tostring) + "/" + (.readOnlyRootFilesystem | tostring) + "/" + (.allowPrivilegeEscalation | tostring))' "$TMP/relay.yaml")" = "/healthz/readyzhealth true/true/false"
+misses() {  # misses <service> <deployment> <render>: the Service's selector asks a label the pods lack
+  local sel pods
+  sel=$(q "select(.kind == \"Service\" and .metadata.name == \"$1\") | .spec.selector | to_entries | .[] | .key + \"=\" + .value" "$3" | sort)
+  pods=$(q "select(.kind == \"Deployment\" and .metadata.name == \"$2\") | .spec.template.metadata.labels | to_entries | .[] | .key + \"=\" + .value" "$3" | sort)
+  [ -n "$sel" ] && [ -n "$pods" ] && [ -n "$(comm -23 <(echo "$sel") <(echo "$pods"))" ]
+}
+check "B13 the Service x does not select the relay pods" misses x x-relay "$TMP/relay.yaml"
+check "B13 the Service x-portal does not select the relay pods" misses x-portal x-relay "$TMP/relay.yaml"
+check "B13 events.financialId names the bank at the partners" \
+  test "$(args x-relay <(helm template x "$CHART" -f "$CI" "${SIGN[@]}" "${EV[@]}" --set events.financialId=0015800001041RHAAY) | tr ' ' '\n' | grep -e '^--financial-id=')" = "--financial-id=0015800001041RHAAY"
+check "B13 without a products list every released family is served, the relay with them" \
+  test "$(args x-relay <(helm template x "$CHART" -f "$CI" "${SIGN[@]}" --set definitions.products=null))" = "$RELAY"
+relays() { q 'select(.kind == "Deployment" and .metadata.name == "x-relay") | .metadata.name' "$1" | wc -l; }
+check "B13 no relay without signing, though events are served" \
+  test "$(relays <(helm template x "$CHART" -f "$CI" "${EV[@]}"))" = 0
+check "B13 no relay when the products list lacks events" test "$(relays "$TMP/sign.yaml")" = 0
+check "B13 no relay when the products list is empty" \
+  test "$(relays <(helm template x "$CHART" -f "$CI" "${SIGN[@]}" --set-json 'definitions.products=[]'))" = 0
+for profile in "$CHART"/../profiles/*/profile.yaml; do
+  name=$(basename "$(dirname "$profile")")
+  check "B13 the relay links the events of profile $name under its basePath $(yq '.basePath' "$profile")" \
+    test "$(args x-relay <(helm template x "$CHART" -f "$CI" "${SIGN[@]}" "${EV[@]}" --set definitions.profile="$name") | tr ' ' '\n' | grep -e '^--api-base=')" = "--api-base=https://fingate.default.omani.homes$(yq '.basePath' "$profile")"
+done
 
 echo "R  refusals"
 check "R1 an alias the Blueprint does not require" refused "requires no alias cache" --set bindings.cache.capability=postgres
@@ -195,6 +237,10 @@ check "R17 a version given as text" refused 'signing.version "3" is not a versio
 check "R17 a kid that is not one" refused 'signing.kid "acme/2026" is not a kid' "${SIGN[@]}" --set signing.kid=acme/2026
 check "R17 an issuer with a space" refused 'signing.issuer "acme bank" has a space' "${SIGN[@]}" --set 'signing.issuer=acme bank'
 check "R17 a trust anchor with a space" refused 'signing.trustAnchor "omani homes" has a space' "${SIGN[@]}" --set 'signing.trustAnchor=omani homes'
+check "R18 a setting events has not, even with no relay" refused "events.url is not a setting of events (financialId)" --set events.url=https://partner.example
+check "R18 a financial id with a space" refused 'events.financialId "acme bank" has a space or is longer than 200' "${SIGN[@]}" "${EV[@]}" --set 'events.financialId=acme bank'
+check "R18 a financial id over 200 characters" refused "has a space or is longer than 200" "${SIGN[@]}" "${EV[@]}" --set "events.financialId=$(printf 'a%.0s' $(seq 201))"
+check "R18 a profile without a known base path" refused 'the profile "rw-9.9.9" has no base path the chart knows (rw-4.0.0)' "${SIGN[@]}" "${EV[@]}" --set definitions.profile=rw-9.9.9
 
 [ "$FAIL" = 0 ] || { echo "render: FAILED" >&2; exit 1; }
 echo "render: all checks passed"
