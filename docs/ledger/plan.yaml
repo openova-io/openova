@@ -16193,7 +16193,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [SOV-820]
-  after: [FND-027, FND-029, CLD-076, CLD-143, SOV-530, SOV-723, SOV-724, SOV-910, SEC-126, SEC-170, SEC-180, SEC-181, SVC-137, CTL-207, CTL-610, CTL-815, AIP-184, INF-530, ACC-131, ACC-132, ACC-140]
+  after: [FND-027, FND-029, CLD-076, CLD-143, SOV-530, SOV-723, SOV-724, SOV-910, SEC-126, SEC-170, SEC-180, SEC-181, NET-186, SVC-137, CTL-207, CTL-610, CTL-815, AIP-184, INF-530, ACC-131, ACC-132, ACC-140]
   touches:
   - docs/RUNBOOKS.md
   resources: []
@@ -16219,7 +16219,7 @@ packages:
   size: S
   lane: GATE
   depends_on: [SOV-920]
-  after: [FND-027, FND-029, CLD-076, CLD-143, SOV-530, SOV-723, SOV-724, SOV-910, SEC-126, SEC-170, SEC-180, SEC-181, SVC-137, CTL-207, CTL-610, CTL-815, AIP-184, INF-530, ACC-131, ACC-132, ACC-140]
+  after: [FND-027, FND-029, CLD-076, CLD-143, SOV-530, SOV-723, SOV-724, SOV-910, SEC-126, SEC-170, SEC-180, SEC-181, NET-186, SVC-137, CTL-207, CTL-610, CTL-815, AIP-184, INF-530, ACC-131, ACC-132, ACC-140]
   touches:
   - docs/RUNBOOKS.md
   resources: []
@@ -24346,6 +24346,7 @@ packages:
   touches:
   - clusters/_template/bootstrap-kit/01-cilium.yaml
   - clusters/_template/bootstrap-kit/11-powerdns.yaml
+  - docs/RUNBOOKS.md
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/NET-186.yaml
   - docs/ledger/plan/found/NET-186.md
@@ -24353,17 +24354,23 @@ packages:
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/provider-substitutes.yaml.tftpl
   - infra/providers/huawei/tests/multi_region.tftest.hcl
+  - infra/providers/huawei/variables.tf
   - platform/cilium/chart/templates/sovereign-vip-lb-ipam-pool.yaml
   - platform/powerdns/chart/templates/dnsdist.yaml
   - platform/powerdns/chart/tests/hetzner-frontdoor-render.sh
   - platform/powerdns/chart/values.yaml
   - products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler.go
   - products/catalyst/bootstrap/api/cmd/cloud-controller/reconciler_test.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments.go
+  - products/catalyst/bootstrap/api/internal/handler/zone_delegation_test.go
   - products/catalyst/bootstrap/api/internal/providers/capabilities.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/front_door.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/front_door_dns_test.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/front_door_names_test.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/gateway_elb.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/provider.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/tfvars_test.go
+  - products/catalyst/bootstrap/api/internal/providers/provider.go
   - products/catalyst/bootstrap/api/internal/provisioner/delegation.go
   - products/catalyst/bootstrap/api/internal/provisioner/delegation_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
@@ -24371,7 +24378,10 @@ packages:
   - scripts/provider-leak-baseline.tsv
   - tests/acceptance/sovereign/internal/suite/check_edge_listeners.go
   - tests/acceptance/sovereign/internal/suite/check_edge_listeners_test.go
+  - tests/acceptance/sovereign/internal/suite/check_name_servers.go
+  - tests/acceptance/sovereign/internal/suite/check_name_servers_test.go
   - tests/e2e/bootstrap-kit/main_test.go
+  - tools/chart-upgrade/powerdns_test.go
   resources: []
   flips: [NET-G13]
   implements: []
@@ -24389,7 +24399,7 @@ packages:
   - id: A4
     run: "tofu -chdir=infra/providers/huawei init -backend=false -input=false > /dev/null && o=\"$(tofu -chdir=infra/providers/huawei test -no-color -filter=tests/multi_region.tftest.hcl)\" && test \"$(grep -c -x -E '  run \"(dns_port_53_on_the_edge_balancer|old_entry_closed|tier_b_two_regions_balancer_wiring)\"\\.\\.\\. pass' <<<\"$o\")\" = 3 && test \"$(grep -c -E '\\.\\.\\. fail$' <<<\"$o\")\" = 0"
   - id: A5
-    run: "bash scripts/helm-dep.sh build platform/powerdns/chart > /dev/null && o=\"$(bash platform/powerdns/chart/tests/hetzner-frontdoor-render.sh)\" && test \"$(grep -c -x -F '[bp-powerdns] Case 6: PASS' <<<\"$o\")\" = 1 && test ! -e platform/cilium/chart/templates/sovereign-vip-lb-ipam-pool.yaml"
+    run: "bash scripts/helm-dep.sh build platform/powerdns/chart > /dev/null && o=\"$(bash platform/powerdns/chart/tests/hetzner-frontdoor-render.sh)\" && test \"$(grep -c -x -F -e '[bp-powerdns] Case 6: PASS' -e '[bp-powerdns] Case 7: PASS' <<<\"$o\")\" = 2 && test ! -e platform/cilium/chart/templates/sovereign-vip-lb-ipam-pool.yaml && bash platform/powerdns/chart/tests/upgrade-over-deployed.sh > /dev/null"
   - id: A6
     run: "cd tests/e2e/bootstrap-kit && o=\"$(go test -count=1 -v -run '^TestBootstrapKit_(NoLbIpamPoolRiders|PowerdnsFrontDoorOnTheEdgePool)$' .)\" && test \"$(grep -c -E '^--- PASS: TestBootstrapKit_(NoLbIpamPoolRiders|PowerdnsFrontDoorOnTheEdgePool) ' <<<\"$o\")\" = 2"
   rollback: revert
@@ -24399,9 +24409,9 @@ packages:
     files: 75
     lines: 3600
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: The Sovereign's name servers answer on host port 53 of the edge nodes only, behind each region's gateway balancer with a 53/UDP and a 53/TCP listener, the parent zone's glue names each region's edge address, and port 53 is closed on every other node.
+  delivers: The Sovereign's name servers answer on host port 53 of the edge nodes behind each region's gateway balancer with a 53/UDP and a 53/TCP listener, the parent zone's glue names each region's edge address, and, once the module's switch is on, port 53 is closed on every other node; an installed Sovereign moves make before break.
 - id: NET-187
   title: The Sovereign's DNS addresses answer on port 53 (NET-G19)
   area: NET
@@ -48433,7 +48443,7 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [MIG-133, MIG-144]
-  after: [CLD-076, CLD-143, SOV-010, SOV-311, SOV-440, SOV-530, SOV-723, SOV-724, SOV-910, SEC-110, SEC-126, SEC-170, SEC-180, SEC-181, NET-184, SVC-137, SVC-162, CTL-207, CTL-610, CTL-620, CTL-815, BSS-020, AIP-184, INF-530, ACC-131, ACC-132, ACC-140]
+  after: [CLD-076, CLD-143, SOV-010, SOV-311, SOV-440, SOV-530, SOV-723, SOV-724, SOV-910, SEC-110, SEC-126, SEC-170, SEC-180, SEC-181, NET-184, NET-186, SVC-137, SVC-162, CTL-207, CTL-610, CTL-620, CTL-815, BSS-020, AIP-184, INF-530, ACC-131, ACC-132, ACC-140]
   touches:
   - docs/RUNBOOKS.md
   - docs/STATUS.md
