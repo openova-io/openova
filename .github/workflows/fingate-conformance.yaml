@@ -124,7 +124,9 @@ jobs:
 
       - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0, the commit of v1
         with:
-          cluster_name: fingate-conformance
+          cluster_name: fingate-conformance-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           version: v0.33.0
           node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
 

@@ -12,8 +12,8 @@ import (
 
 // The watcher's evidence rules are tested on output the pinned act (versions.env) printed:
 // testdata/act/<case>.jsonl, recorded by testdata/act/record.sh from the workflow of the same
-// name with the runner's flags (--json --verbose), and cleanup-error.jsonl, act's own lines of a
-// run on ci-runner-1. No act line here is written by hand.
+// name with the runner's flags (--json --verbose), and cleanup-error.jsonl and fetch-error.jsonl,
+// act's own lines of runs on the runners. No act line here is written by hand.
 
 // stateOf is the status the watcher wrote for a context: its state and description.
 func stateOf(t *testing.T, dir, ctx string) (string, string) {
@@ -151,5 +151,28 @@ func TestAJobActNeverStartedRunsOnceMoreThenIsAnError(t *testing.T) {
 		if strings.Contains(d, "stop job container") {
 			t.Errorf("%s quotes the error of another job: %q", c, d)
 		}
+	}
+}
+
+// fetch-error.jsonl is one matrix combination of pull request 11003 on a runner: act's fetch of
+// actions/setup-go@v5 got a 503 from github.com, and act printed an error line of the step in
+// stage "Pre" but no "❌  Failure - " line. The workflow runs once more; a second time is a
+// failure that names the fetch.
+func TestAFailedFetchOfAnActionRunsOnceMore(t *testing.T) {
+	job := &selJob{ID: "go-modules", Name: "go test — ${{ matrix.module }}", MatrixKeys: []string{"module"}}
+	const ctx = "go test — products/fingate/tools"
+	w, dir := newFixtureWatcher(t, 1, job)
+	if err := w.finish(feed(t, w, "fetch-error"), ""); !errors.Is(err, errRunAgain) {
+		t.Errorf("first attempt: %v, want the run again", err)
+	}
+	if s, _ := stateOf(t, dir, ctx); s == "failure" {
+		t.Errorf("first attempt wrote a failure")
+	}
+	w, dir = newFixtureWatcher(t, 2, job)
+	if err := w.finish(feed(t, w, "fetch-error"), ""); errors.Is(err, errRunAgain) {
+		t.Errorf("second attempt: %v, want no third run", err)
+	}
+	if s, d := stateOf(t, dir, ctx); s != "failure" || !strings.Contains(d, "failed twice in fetch actions/setup-go@v5") {
+		t.Errorf("second attempt: %s %q, want a failure that names the fetch", s, d)
 	}
 }

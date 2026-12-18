@@ -62,7 +62,9 @@ jobs:
         # The minor of the kit's k3s (k3s_version, infra/providers/*/variables.tf): 1.35.
         # kind v0.33.0 lists kindest/node:v1.35.8 with this digest in its release notes.
         with:
-          cluster_name: preflight-bootstrap-kit
+          cluster_name: preflight-bootstrap-kit-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           version: v0.33.0
           node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
 
@@ -182,7 +184,7 @@ jobs:
           {
             echo '## Phase-8a preflight A — bootstrap-kit reconcile dry-run'
             echo ''
-            echo "Cluster: kind \`preflight-bootstrap-kit\`"
+            echo "Cluster: kind \`preflight-bootstrap-kit-${{ github.run_id }}\`"
             echo "Substitution: \`SOVEREIGN_FQDN=test-sov.example.com\`"
             echo "Mock creds: \`flux-system/object-storage\`, \`flux-system/cloud-credentials\`, \`flux-system/ghcr-pull\`"
             echo ''
