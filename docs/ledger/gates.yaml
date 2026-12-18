@@ -1986,12 +1986,13 @@ checks:
 - id: NET-G13
   title: Public listeners on edge nodes only
   owner: NET
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Public listeners on edge nodes only
+  implementation: tests/acceptance/sovereign/internal/suite/check_edge_listeners.go
   delivered_by: NET-186
 - id: NET-G14
   title: Entry follows edge health

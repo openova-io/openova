@@ -161,6 +161,13 @@ func (p *Provider) TfVars(spec providers.ProvisionSpec, profile *cloudprofile.Pr
 	vars["default_control_plane_flavor"] = compute.Defaults.ControlPlaneFlavor
 	vars["default_worker_flavor"] = compute.Defaults.WorkerFlavor
 	vars["registry_mirror_endpoint"] = mirror
+	// NET-186: the module's switch dns_edge_only, written only for a
+	// deployment created with it; an installed Sovereign's var-file never
+	// holds it, so the module's default (false) keeps its DNS where its
+	// glue points.
+	if spec.DNSEdgeOnly {
+		vars["dns_edge_only"] = true
+	}
 	return vars, nil
 }
 

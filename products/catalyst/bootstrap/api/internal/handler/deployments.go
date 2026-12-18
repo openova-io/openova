@@ -594,7 +594,7 @@ func deliverRetryCalls(h *Handler, dep *Deployment) {
 func startDelegation(h *Handler, dep *Deployment, result *provisioner.Result) {
 	provisioner.StartDelegation(provisioner.DelegationZonesOf(h.powerdnsZoneClient), dep.Request.ZoneDelegation, result, func(ev provisioner.Event) { h.emitWatchEvent(dep, ev) }, func(zone string) {
 		dep.mu.Lock()
-		dep.Request.ZoneDelegation.WrittenInto = zone
+		dep.Request.ZoneDelegation.MarkWritten(zone, result.NameServers)
 		dep.mu.Unlock()
 		h.persistDeployment(dep)
 	})
@@ -1651,7 +1651,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	dep := &Deployment{
 		ID:                   id,
 		Status:               "provisioning",
-		Request:              req,
+		Request:              provisioner.ForNewDeployment(req),
 		StartedAt:            time.Now(),
 		eventsCh:             make(chan provisioner.Event, 256),
 		done:                 make(chan struct{}),

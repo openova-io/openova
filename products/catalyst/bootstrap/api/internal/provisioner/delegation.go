@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,9 +41,11 @@ import (
 // delegation for it. Without a delegation no referral comes and that issuer
 // never gets a certificate, so StartDelegation reports every decision that is
 // not to delegate as an error. The decision also keeps the zone the
-// delegation was written into (WrittenInto): at its start the parent takes up
-// every delegation decided and not completed (DelegationOwed), and the wipe
-// deletes what was written (RemoveDelegation).
+// delegation was written into (WrittenInto) and the glue it carried
+// (WrittenAddresses): at its start the parent takes up every delegation
+// decided and not completed, and every completed one whose name servers now
+// stand at other addresses (DelegationOwed, NET-186), and the wipe deletes
+// what was written (RemoveDelegation).
 //
 // The zone's name servers are ns<i>.<fqdn>, one per region in the order of the
 // regions, each at the public address of the region's primary control-plane
@@ -74,6 +77,29 @@ type ZoneDelegation struct {
 	// WrittenInto is the zone of the parent's PowerDNS that holds the NS set
 	// and the glue the parent wrote; empty until the delegation is completed.
 	WrittenInto string `json:"writtenInto,omitempty"`
+	// WrittenAddresses is the glue the last write carried (GlueOf). A
+	// delegation completed before NET-186 has none and is owed once: the same
+	// glue written again.
+	WrittenAddresses string `json:"writtenAddresses,omitempty"`
+}
+
+// GlueOf is the glue of servers as WrittenAddresses keeps it: name=address of
+// each name server, sorted, joined by commas.
+func GlueOf(servers []NameServer) string {
+	glue := make([]string, 0, len(servers))
+	for _, s := range servers {
+		glue = append(glue, s.Name+"="+s.Address)
+	}
+	sort.Strings(glue)
+	return strings.Join(glue, ",")
+}
+
+// MarkWritten keeps the zone a completed write went into and the glue it
+// carried (NET-186: a later result naming other addresses owes the
+// delegation again, DelegationOwed).
+func (z *ZoneDelegation) MarkWritten(zone string, servers []NameServer) {
+	z.WrittenInto = zone
+	z.WrittenAddresses = GlueOf(servers)
 }
 
 // ZoneDelegated is the decision to delegate the zone to its own name servers.
@@ -120,11 +146,15 @@ func zoneDelegationOf(dnsMode string, regions int) string {
 	return ZoneDelegated
 }
 
-// DelegationOwed reports a delegation that was decided and is not completed
-// while the result names its name servers: the one the parent takes up again
-// at its start (handler restoreFromStore), with the same idempotent write.
+// DelegationOwed reports a delegation the parent takes up again at its start
+// (handler restoreFromStore), with the same idempotent write, while the
+// result names its name servers: one decided and not completed, and one
+// completed whose glue differs from the name servers' addresses now (NET-186:
+// the glue follows the name servers from the control-plane nodes to the edge
+// balancer).
 func DelegationOwed(decision ZoneDelegation, result *Result) bool {
-	return decision.Delegated() && !decision.Completed() && result != nil && len(result.NameServers) > 0
+	return decision.Delegated() && result != nil && len(result.NameServers) > 0 &&
+		(!decision.Completed() || decision.WrittenAddresses != GlueOf(result.NameServers))
 }
 
 // moduleRegions is the regions of req as the provider module gets them
@@ -143,8 +173,36 @@ const DelegationTTL = 300
 // NameServer is one name server of the Sovereign's zone.
 type NameServer struct {
 	Name    string `json:"name"`    // ns<i>.<fqdn>., i counting the regions from 1
-	Address string `json:"address"` // public IPv4 address of the region's primary control-plane node
+	Address string `json:"address"` // public IPv4 address of the region's name server (nameServerAddresses)
 	Region  string `json:"region"`  // region code (regionCode)
+}
+
+// nameServerAddresses is the public address, per region code, at which the
+// name server of each region answers. A module that emits edge_addresses has
+// a balancer per region whose listeners on 53/UDP and 53/TCP lead to dnsdist
+// on the edge nodes: the glue is the edge address, and port 53 of the
+// control-plane nodes closes once the module's dns_edge_only is set (the old
+// path keeps answering until then). A module without that output serves port 53 on the
+// region's primary control-plane node (control_plane_ips_per_region). The two
+// are never mixed: the output decides (edge != nil), an edge address left
+// empty is an error, and a region the edge addresses leave out fails the
+// delegation (DelegationNameServers) rather than taking a control-plane
+// address.
+func nameServerAddresses(edge, controlPlane map[string]string) (map[string]string, error) {
+	if edge == nil {
+		return controlPlane, nil
+	}
+	regions := make([]string, 0, len(edge))
+	for region, address := range edge {
+		if address == "" {
+			regions = append(regions, region)
+		}
+	}
+	if len(regions) > 0 {
+		sort.Strings(regions)
+		return nil, fmt.Errorf("name servers: the module's edge_addresses has no address for region %q: the glue never falls back to a control-plane address", strings.Join(regions, `", "`))
+	}
+	return edge, nil
 }
 
 // DelegationNameServers returns one name server per region of regions, in
@@ -164,7 +222,7 @@ func DelegationNameServers(zone string, regions []RegionSpec, perRegion map[stri
 		code := strings.TrimSpace(regionCode(r))
 		address := strings.TrimSpace(perRegion[code])
 		if ip := net.ParseIP(address); ip == nil || ip.To4() == nil {
-			return nil, fmt.Errorf("name servers: region %q has no IPv4 address in control_plane_ips_per_region (got %q)", code, address)
+			return nil, fmt.Errorf("name servers: region %q has no public IPv4 address for its name server (got %q)", code, address)
 		}
 		out = append(out, NameServer{Name: "ns" + strconv.Itoa(i+1) + "." + zone, Address: address, Region: code})
 	}

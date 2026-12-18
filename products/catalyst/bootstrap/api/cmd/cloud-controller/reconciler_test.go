@@ -204,7 +204,7 @@ func TestReconcileConvergesBothDoorsToTheMemberNodes(t *testing.T) {
 	want := []providers.FrontDoorInput{
 		{Creds: providers.ProviderCreds{Raw: wantCreds}, CloudRegion: "region-b", SovereignFQDN: "t1.example.test",
 			DeploymentID: testDeploymentID, RegionKey: testRegionKey, PrimaryRegionKey: testPrimaryRegionKey,
-			Door: "gateway", PrimaryIPs: []string{"10.0.0.2", "10.0.0.3"}, PeerIPs: []string{}, HTTPSPort: 443, HTTPPort: 80, SweepStale: true},
+			Door: "gateway", PrimaryIPs: []string{"10.0.0.2", "10.0.0.3"}, PeerIPs: []string{}, HTTPSPort: 443, HTTPPort: 80, DNSPort: 53, SweepStale: true},
 		{Creds: providers.ProviderCreds{Raw: wantCreds}, CloudRegion: "region-b", SovereignFQDN: "t1.example.test",
 			DeploymentID: testDeploymentID, RegionKey: testRegionKey, PrimaryRegionKey: testPrimaryRegionKey,
 			Door: "console", PrimaryIPs: []string{"10.0.0.2", "10.0.0.3"}, PeerIPs: []string{}, HTTPSPort: 8443, HTTPPort: 8080, SweepStale: true},

@@ -461,7 +461,6 @@ resource "huaweicloud_vpc_subnet" "region" {
 # ── Security group per region ─────────────────────────────────────────────
 #
 # Default-deny ingress with explicit allow rules for:
-#   - TCP and UDP 53 — the Sovereign's name servers, from 0/0 (NET-185)
 #   - TCP 6443 — k3s apiserver, only from var.admin_cidrs, the Sovereign's
 #                own public addresses and every region's node subnet and pod
 #                range (NET-011); the provisioner's ranges are opened by the
@@ -472,6 +471,8 @@ resource "huaweicloud_vpc_subnet" "region" {
 #                the CP-node k3s-etcd :2379 host collision. Sources: the
 #                Sovereign's own public addresses and node/pod ranges only.
 #   - UDP 51871 — Cilium WireGuard, from the node/pod ranges only.
+#   - TCP and UDP 53 — the Sovereign's name servers, from 0/0 (NET-185), only
+#                while var.dns_edge_only is false (NET-186)
 #   No rule for TCP 2379, UDP 51820, UDP 8472 or UDP 6081.
 #   §854 (NodePorts absolutely forbidden): NO 30000-32767 rule is opened
 #                anywhere. The Sovereign Gateway uses cilium 1.19.3 gateway-api
@@ -500,14 +501,19 @@ resource "huaweicloud_networking_secgroup" "region" {
 }
 
 # NET-185 — the Sovereign's name servers answer on public port 53, over UDP
-# and TCP, in every region. The name-server address of a region is the public
-# address of its primary control-plane node (output
-# control_plane_ips_per_region); its EIP is a 1:1 NAT onto the node's private
-# address, where dnsdist holds host port 53 on every node
-# (POWERDNS_DNSDIST_HOSTPORT in provider-substitutes.yaml.tftpl). No load
-# balancer listener and no node port: the packet reaches node:53 directly.
+# and TCP, in every region, at the public address of the primary control-plane
+# node (output control_plane_ips_per_region); its EIP is a 1:1 NAT onto the
+# node's private address, where dnsdist holds host port 53. No node port.
+#
+# NET-186 — make before break. The name servers move to the edge node pool,
+# behind each region's gateway balancer (its 53/UDP and 53/TCP listeners,
+# below; the edge group opens 53 in edge_ingress_dns_*). While
+# var.dns_edge_only is false these two rules stay, so both paths answer: an
+# installed Sovereign keeps its DNS where its glue points through every apply.
+# Only with the switch on (a deployment created with it, or one moved by the
+# runbook) is 53 closed on this group.
 resource "huaweicloud_networking_secgroup_rule" "ingress_dns_udp" {
-  for_each          = { for r in var.regions : r.code => r }
+  for_each          = var.dns_edge_only ? {} : { for r in var.regions : r.code => r }
   security_group_id = huaweicloud_networking_secgroup.region[each.key].id
   direction         = "ingress"
   ethertype         = "IPv4"
@@ -519,7 +525,7 @@ resource "huaweicloud_networking_secgroup_rule" "ingress_dns_udp" {
 }
 
 resource "huaweicloud_networking_secgroup_rule" "ingress_dns_tcp" {
-  for_each          = { for r in var.regions : r.code => r }
+  for_each          = var.dns_edge_only ? {} : { for r in var.regions : r.code => r }
   security_group_id = huaweicloud_networking_secgroup.region[each.key].id
   direction         = "ingress"
   ethertype         = "IPv4"
@@ -744,13 +750,17 @@ resource "huaweicloud_networking_secgroup_rule" "ingress_ssh" {
 #     gateway and console balancers forward to (cilium-envoy binds them on the
 #     node; no NodePort is opened). Since NET-183 these are the only web rules
 #     open to 0/0 in the module: the region group opens none.
+#   - UDP and TCP 53 from 0/0 — the name servers (NET-186): dnsdist holds host
+#     port 53 on the edge nodes, behind the gateway balancer's 53 listeners.
+#     The region group opens 53 too while var.dns_edge_only is false (the
+#     move, both paths answer) and none once it is true.
 #   - TCP, UDP and ICMP from local.mesh_ingress_cidrs (every region's node
 #     subnet and pod range): the control plane, the other nodes and the
 #     cluster mesh
 # and nothing else: no 6443, no 22, no other port from outside the mesh. The
 # region group above already admits these nodes, whose addresses are in the
 # region's node subnet. Egress stays open (default Huawei behavior), as on the
-# region group. The four world-open rules name their port as a literal, one
+# region group. The six world-open rules name their port as a literal, one
 # resource per port, so that network guard G1 can read and count every rule
 # open to 0.0.0.0/0.
 resource "huaweicloud_networking_secgroup" "edge" {
@@ -806,6 +816,30 @@ resource "huaweicloud_networking_secgroup_rule" "edge_ingress_80" {
   port_range_max    = 80
   remote_ip_prefix  = "0.0.0.0/0"
   description       = "Edge node pool: gateway host port 80"
+}
+
+resource "huaweicloud_networking_secgroup_rule" "edge_ingress_dns_udp" {
+  for_each          = { for r in var.regions : r.code => r }
+  security_group_id = huaweicloud_networking_secgroup.edge[each.key].id
+  direction         = "ingress"
+  ethertype         = "IPv4"
+  protocol          = "udp"
+  port_range_min    = 53
+  port_range_max    = 53
+  remote_ip_prefix  = "0.0.0.0/0"
+  description       = "Edge node pool: name server host port 53 over UDP"
+}
+
+resource "huaweicloud_networking_secgroup_rule" "edge_ingress_dns_tcp" {
+  for_each          = { for r in var.regions : r.code => r }
+  security_group_id = huaweicloud_networking_secgroup.edge[each.key].id
+  direction         = "ingress"
+  ethertype         = "IPv4"
+  protocol          = "tcp"
+  port_range_min    = 53
+  port_range_max    = 53
+  remote_ip_prefix  = "0.0.0.0/0"
+  description       = "Edge node pool: name server host port 53 over TCP"
 }
 
 resource "huaweicloud_networking_secgroup_rule" "edge_mesh" {
@@ -1422,7 +1456,10 @@ locals {
 
       # CLD-131 — the Flux substitutes of this pack, from its own file.
       # clustermesh_proxy_port (#4784) drives CILIUM_CLUSTERMESH_PROXY_PORT.
-      provider_substitutes_yaml = templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
+      # NET-186 — POWERDNS_DNSDIST_EDGE_ONLY follows var.dns_edge_only; it is
+      # appended here, not templated, so the fixtures that render the file
+      # with a fixed set of variables stay valid.
+      provider_substitutes_yaml = format("%s\nPOWERDNS_DNSDIST_EDGE_ONLY: \"%t\"\n", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
         region                 = r.code
         default_storage_class  = var.default_storage_class
         node_external_ip_value = huaweicloud_vpc_eip.cp[r.code].publicip.0.ip_address
@@ -1434,7 +1471,7 @@ locals {
         cloud_api_insecure_tls   = var.cloud_api_insecure_tls
         cloud_installation       = var.cloud_installation
         registry_mirror_endpoint = var.registry_mirror_endpoint
-      })
+      })), var.dns_edge_only)
       # NET-131 — this region's mesh peers for the mesh layer, from the
       # network registry; "" with one region (no mesh key is set).
       mesh_peers_json = local.mesh_peers_json_by_region[r.code]
@@ -1996,7 +2033,8 @@ moved {
 # true, which the kit's slot never sets (docs/RUNBOOKS.md §2.21, the ordered
 # hand-over of an existing Sovereign). Ports are the durable
 # gateway host ports (443/80 gateway, 8443/8080 console) — hostNetwork
-# cilium-envoy host ports, never a nodePort (§854). A fresh install's pools
+# cilium-envoy host ports, never a nodePort (§854) — and 53 for the gateway
+# balancer's two name-server pools (dnsdist's host port, NET-186). A fresh install's pools
 # are therefore empty until slot 55c runs; nothing in the provisioner or the
 # hand-over waits for a healthy member before the kit is applied.
 #
@@ -2100,6 +2138,75 @@ resource "huaweicloud_elb_monitor" "http" {
 moved {
   from = huaweicloud_elb_monitor.http
   to   = huaweicloud_elb_monitor.http[0]
+}
+
+# ── NET-186: the name servers behind each region's gateway balancer ──────────
+#
+# The balancer's address is the region's edge address (output edge_addresses),
+# which the parent zone's glue names. Two more listeners, 53/UDP and 53/TCP,
+# forward to node:53 of the region's edge nodes, where dnsdist holds host port
+# 53 (a host port, never a node port; with var.dns_edge_only the kit's slot 11
+# keeps it on the edge pool only). The cloud controller adds the edge nodes to
+# these pools as to the web pools above, on port 53. The edge group opens 53
+# (edge_ingress_dns_*); the region group keeps its 53 rules (ingress_dns_*)
+# while var.dns_edge_only is false and drops them once it is true.
+resource "huaweicloud_elb_pool" "dns_udp" {
+  count           = length(local.region_keys)
+  name            = "${local.elb_name_prefix[count.index]}-elb-pool-dns-udp"
+  protocol        = "UDP"
+  lb_method       = "ROUND_ROBIN"
+  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id
+  description     = "Name server: members target node:53 of the edge nodes, the dnsdist host port, never a node port"
+}
+
+resource "huaweicloud_elb_pool" "dns_tcp" {
+  count           = length(local.region_keys)
+  name            = "${local.elb_name_prefix[count.index]}-elb-pool-dns-tcp"
+  protocol        = "TCP"
+  lb_method       = "ROUND_ROBIN"
+  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id
+  description     = "Name server: members target node:53 of the edge nodes, the dnsdist host port, never a node port"
+}
+
+resource "huaweicloud_elb_listener" "dns_udp" {
+  count           = length(local.region_keys)
+  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id
+  name            = "${local.elb_name_prefix[count.index]}-elb-listener-dns-udp"
+  protocol        = "UDP"
+  protocol_port   = 53
+  default_pool_id = huaweicloud_elb_pool.dns_udp[count.index].id
+  description     = "DNS over UDP to dnsdist on node:53 of the edge nodes"
+}
+
+resource "huaweicloud_elb_listener" "dns_tcp" {
+  count           = length(local.region_keys)
+  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id
+  name            = "${local.elb_name_prefix[count.index]}-elb-listener-dns-tcp"
+  protocol        = "TCP"
+  protocol_port   = 53
+  default_pool_id = huaweicloud_elb_pool.dns_tcp[count.index].id
+  idle_timeout    = 60
+  description     = "DNS over TCP to dnsdist on node:53 of the edge nodes"
+}
+
+resource "huaweicloud_elb_monitor" "dns_udp" {
+  count       = length(local.region_keys)
+  pool_id     = huaweicloud_elb_pool.dns_udp[count.index].id
+  protocol    = "UDP_CONNECT"
+  port        = 53
+  interval    = 10
+  timeout     = 5
+  max_retries = 3
+}
+
+resource "huaweicloud_elb_monitor" "dns_tcp" {
+  count       = length(local.region_keys)
+  pool_id     = huaweicloud_elb_pool.dns_tcp[count.index].id
+  protocol    = "TCP"
+  port        = 53
+  interval    = 10
+  timeout     = 5
+  max_retries = 3
 }
 
 # ── #4053 — Dedicated CONSOLE ELB (poison-proof gateway isolation) ───────────

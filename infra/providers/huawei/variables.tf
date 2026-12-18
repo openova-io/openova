@@ -851,3 +851,17 @@ variable "seal_key_generation" {
   type        = number
   default     = 1
 }
+
+# NET-186 — make before break for the name servers. False (the default, and
+# the value of every var-file written before this variable existed): the
+# region group keeps 53 open and dnsdist runs on every node, so the
+# control-plane addresses the glue names keep answering while the edge
+# balancer's 53 listeners answer too. True: dnsdist runs on the edge nodes
+# only (POWERDNS_DNSDIST_EDGE_ONLY) and the region group's 53 rules are
+# removed. The provisioner writes true for a deployment it creates; an
+# installed Sovereign is moved by docs/RUNBOOKS.md §2.25.
+variable "dns_edge_only" {
+  description = "Serve the Sovereign's name servers on the edge node pool only (behind each region's gateway balancer) and close port 53 on the region group. Leave false on an installed Sovereign until its glue names the edge addresses (docs/RUNBOOKS.md §2.25)."
+  type        = bool
+  default     = false
+}

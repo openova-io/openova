@@ -1262,6 +1262,18 @@ Gate check SOV-G14 (`tests/acceptance/sovereign/internal/suite/check_offline_bun
 
 Limits: `bundle-make` and `bundle-load` of the check keep their `TMPDIR` on a 32Gi volume of its own and the bundle file on a 16Gi volume, so the whole closure must fit once in 16Gi; the CronJob keeps the 8Gi `/tmp` of its job template. Before the hand-over `SOVEREIGN_CONSUME` is origin, so release-sync reads no loaded release, and the local pack runs the `sovereign-ops` image main pins: the check fails there until that pin carries these subcommands (`tests/acceptance/sovereign/local-pack-expected-fail.txt`).
 
+### 2.25 Moving the name servers of an installed Sovereign to the edge balancer (NET-186)
+
+On a Huawei Sovereign each region's gateway balancer carries 53/UDP and 53/TCP listeners onto node:53 of the region's edge nodes, and the delegation names the balancer's address (module output `edge_addresses`). The module variable `dns_edge_only` is the switch. The module writes it into the kit as `POWERDNS_DNSDIST_EDGE_ONLY`, which drives `dnsdist.edgeNodesOnly` of slot 11. The parent sets it in the record of a deployment it creates (`dnsEdgeOnly`), and every apply writes the var-file from the record. The record of an installed Sovereign does not hold it, so it stays `false`: the region security group keeps 53 open and dnsdist runs on every node. Never a node port.
+
+Make before break. An installed Sovereign the parent still holds moves in this order:
+
+1. Apply the module and write the delegation again, in one call: `POST /api/v1/deployments/{id}/phases/tofu-apply/retry`. The apply keeps the switch off: the edge listeners, pools and monitors open, the region group keeps its 53 rules, and both paths answer. After the apply the parent writes the delegation again, because a completed delegation is owed again when the name-server addresses differ from the glue of its last write. The glue at the registry then shows the edge addresses.
+2. Wait the glue's TTL (300 s).
+3. Setting the switch on has no route yet. No route of the API changes a deployment's variables, and a `dns_edge_only` set by hand in the var-file is reverted by the next apply, which writes the var-file from the record. The Sovereign stays on both paths, and both answer.
+
+A handed-over Sovereign refuses the retry, so the move is not available by these steps yet; it is owed in the validation phase, with the proof of the move itself.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
