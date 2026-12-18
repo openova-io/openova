@@ -98,4 +98,10 @@ describe('NodePoolsPage', () => {
     fireEvent.click(screen.getByTestId('cloud-node-pools-row-pool-hel-cp'))
     expect(providerOf('cloud-node-pools-detail-provider')).toBe(named)
   })
+
+  it('shows the pools added by commit above the list on a Sovereign console (SOV-710)', async () => {
+    renderPage()
+    await screen.findByTestId('cloud-node-pools-row-pool-eu-cp')
+    expect(screen.getByTestId('cloud-node-pools-added')).toBeTruthy()
+  })
 })

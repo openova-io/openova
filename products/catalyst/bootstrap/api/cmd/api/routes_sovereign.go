@@ -145,6 +145,12 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// delete patches, by one commit to every region (SOV-765). See
 	// internal/lifecycle/rings.go.
 	rg.Put("/api/v1/sovereign/rings", newRingsRoute(d.log, os.Getenv).Put)
+	// An additional node pool of the primary region, added, scaled and
+	// removed by one commit to its file (SOV-710). See internal/lifecycle/pools.go.
+	pools := newPoolsRoute(d.log, os.Getenv)
+	rg.Get("/api/v1/sovereign/pools", pools.List)
+	rg.Put("/api/v1/sovereign/pools/{region}/{name}", pools.Put)
+	rg.Delete("/api/v1/sovereign/pools/{region}/{name}", pools.Delete)
 	// The image catalogue of the virtual machines (INF-250), changed by one
 	// commit to every region's file. See internal/machines/routes.
 	machineroutes.Register(rg, d.log, h.K8sCache, os.Getenv, intentGitConfig)

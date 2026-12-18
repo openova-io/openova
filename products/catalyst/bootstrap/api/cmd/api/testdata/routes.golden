@@ -15,6 +15,7 @@ DELETE /api/v1/sovereign/infrastructure/base/window lifecycle.(*WindowRoute).Clo
 DELETE /api/v1/sovereign/machine-images/{name} routes.(*Images).Delete-fm 2
 DELETE /api/v1/sovereign/machine-ops/{plural}/{namespace}/{name} routes.(*Intent).Delete-fm 2
 DELETE /api/v1/sovereign/parent-domains/{name} handler.(*Handler).DeleteParentDomain-fm 2
+DELETE /api/v1/sovereign/pools/{region}/{name} lifecycle.(*PoolsRoute).Delete-fm 2
 DELETE /api/v1/sovereigns/{id}/access/grants/{namespace}/{name} accessintent.(*Routes).remove-fm 2
 DELETE /api/v1/sovereigns/{id}/access/targets/{namespace}/{name} accessintent.(*Routes).deleteTarget-fm 2
 DELETE /api/v1/sovereigns/{id}/applications/{name} handler.(*Handler).HandleApplicationDelete-fm 2
@@ -109,6 +110,7 @@ GET /api/v1/sovereign/jobs handler.(*Handler).HandleSovereignJobs-fm 2
 GET /api/v1/sovereign/machine-images routes.(*Images).Get-fm 2
 GET /api/v1/sovereign/parent-domains handler.(*Handler).ListParentDomains-fm 2
 GET /api/v1/sovereign/parent-domains/{name}/propagation handler.(*Handler).GetPropagation-fm 2
+GET /api/v1/sovereign/pools lifecycle.(*PoolsRoute).List-fm 2
 GET /api/v1/sovereign/rbac/matrix handler.(*Handler).HandleSovereignRBACMatrix-fm 2
 GET /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Status-fm 2
 GET /api/v1/sovereign/self sovself.(*Route).Serve-fm 1
@@ -303,6 +305,7 @@ PUT /api/v1/sovereign/kit-keys/{key} lifecycle.(*KitKeysRoute).Put-fm 2
 PUT /api/v1/sovereign/kubernetes/version lifecycle.(*KubernetesVersionRoute).Put-fm 2
 PUT /api/v1/sovereign/machine-images/{name} routes.(*Images).Put-fm 2
 PUT /api/v1/sovereign/machine-ops/{plural}/{namespace}/{name} routes.(*Intent).Put-fm 2
+PUT /api/v1/sovereign/pools/{region}/{name} lifecycle.(*PoolsRoute).Put-fm 2
 PUT /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Request-fm 2
 PUT /api/v1/sovereign/rings lifecycle.(*RingsRoute).Put-fm 2
 PUT /api/v1/sovereign/simulation-credential modelsim.(*Route).Put-fm 2

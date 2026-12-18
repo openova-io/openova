@@ -2506,12 +2506,13 @@ checks:
 - id: SOV-G10
   title: Scale by commit
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Scale by commit
+  implementation: tests/acceptance/sovereign/internal/suite/check_scale_by_commit.go
   delivered_by: SOV-710
 - id: SOV-G11
   title: Kubernetes upgrade
