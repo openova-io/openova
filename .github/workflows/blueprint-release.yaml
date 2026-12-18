@@ -1161,7 +1161,7 @@ jobs:
             # is at exactly 6 spaces of indent in every slot (audited
             # 2026-05-18 across all 51 files). If the shape ever changes
             # we fail loudly rather than write the wrong line.
-            current=$(awk '/^      version:/{print $2; exit}' "$f" | tr -d '"')
+            current=$(awk '/^  chart:$/{c=1; next} c && /^ ? ?[^ #]/{c=0} c && /^      version:/{print $2; exit}' "$f" | tr -d '"')
             if [ -z "$current" ]; then
               echo "::error title=Unparseable bootstrap-kit pin::No '      version:' line at 6-space indent in $f. The HelmRelease.spec.chart.spec.version shape changed under TBD-A6's auto-bump hook; refusing to write."
               exit 1
@@ -1180,16 +1180,18 @@ jobs:
             fi
 
             echo "Bumping ${f}: ${CHART_NAME} ${current} → ${CHART_VERSION}"
-            # sed targets the single 6-space `      version:` line at the
-            # chart-pin scope. There is exactly one such line per slot
-            # (audited 2026-05-18); the regex is anchored to start-of-line
-            # so a deeper-indented `version:` (e.g. inside .values.xxx)
-            # cannot accidentally match.
-            sed -i -E "s|^      version: .*\$|      version: ${CHART_VERSION}|" "$f"
+            # sed moves the `      version:` line of each `  chart:` block
+            # only (from `  chart:` to the next line of indent 2 or less).
+            # A values key named version can sit at the same 6-space indent
+            # (spec.values.k3s.version of 04a-bp-system-upgrade-controller.yaml):
+            # a sed over the whole file wrote the chart version there in
+            # 44d4a4dea0. A file of several HelmReleases of the chart
+            # (86-bp-kagent.yaml) has one block per release, each moved.
+            sed -i -E "/^  chart:\$/,/^ {0,2}[^ #]/ s|^      version: .*\$|      version: ${CHART_VERSION}|" "$f"
 
             # Verify the sed actually flipped the line — defence against
             # a future indent change shipping silently.
-            new=$(awk '/^      version:/{print $2; exit}' "$f" | tr -d '"')
+            new=$(awk '/^  chart:$/{c=1; next} c && /^ ? ?[^ #]/{c=0} c && /^      version:/{print $2; exit}' "$f" | tr -d '"')
             if [ "$new" != "$CHART_VERSION" ]; then
               echo "::error title=sed failed::After rewrite, ${f} still pins '${new}', expected '${CHART_VERSION}'."
               exit 1
@@ -1503,14 +1505,16 @@ jobs:
           rewrite_pin() {
             local pf="$1"
             local cur
-            cur=$(awk '/^      version:/{print $2; exit}' "$pf" | tr -d '"')
+            cur=$(awk '/^  chart:$/{c=1; next} c && /^ ? ?[^ #]/{c=0} c && /^      version:/{print $2; exit}' "$pf" | tr -d '"')
             if [ "$cur" = "${CHART_VERSION}" ]; then
               return 1  # already there
             fi
             if newer_there "$cur" "${pf} version"; then
               return 1
             fi
-            sed -i -E "s|^      version: .*\$|      version: ${CHART_VERSION}|" "$pf"
+            # The pin of each `  chart:` block only, never a values key
+            # named version at the same indent (step bump_pin).
+            sed -i -E "/^  chart:\$/,/^ {0,2}[^ #]/ s|^      version: .*\$|      version: ${CHART_VERSION}|" "$pf"
             return 0
           }
           rewrite_blueprint() {

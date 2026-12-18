@@ -53,7 +53,7 @@ spec:
         namespace: flux-system
   values:
     k3s:
-      version: 0.1.1
+      version: "${K3S_VERSION:=}"
       agentConcurrency: "${K3S_UPGRADE_CONCURRENCY:=1}"
       window:
         timeZone: "${SOVEREIGN_TIME_ZONE:=UTC}"
