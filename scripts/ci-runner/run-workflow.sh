@@ -162,9 +162,19 @@ yq -r '.jobs | to_entries[] | .key + " " + ((.value."timeout-minutes" // "") | t
 
 # act's artifact server listens on 127.0.0.1:<port>; a port another run holds (run-main.sh and a
 # run of a pull request picked 34901 both, 3 December: "bind: address already in use") moves on
-# to the next free one.
+# to the next free one. Seeing only listeners missed the rest: the ports lie in the kernel's
+# ephemeral range (32768-60999 on the runners), where another act's cache server (port 0) and
+# any outgoing connection take a port too, and two runs could see one port free at once (pull
+# request 11003, 19 December: 36902 taken). So any TCP socket on the port counts, and the port
+# is claimed by a lock on fd 9 that act inherits and that ends with it.
 free_port() {
-  while ss -ltnH "( sport = :$port )" 2> /dev/null | grep -q .; do port=$((port + 1)); done
+  exec 9>&-
+  mkdir -p /var/lib/ci/ports
+  while :; do
+    exec 9> "/var/lib/ci/ports/$port.lock"
+    if flock -n 9 && ! ss -tanH "( sport = :$port )" 2> /dev/null | grep -q .; then return 0; fi
+    port=$((port + 1))
+  done
 }
 
 play() {

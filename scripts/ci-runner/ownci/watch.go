@@ -135,12 +135,13 @@ func freeGB(path string) float64 {
 	return float64(st.Bavail) * float64(st.Bsize) / (1 << 30)
 }
 
-var setupStepRe = regexp.MustCompile(`(?i)^([^|]*\| )?(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download )`)
+var setupStepRe = regexp.MustCompile(`(?i)^([^|]*\| )?(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download |fetch )`)
 
 // setupStep is true for a step of the runner's making rather than the check itself: a
 // checkout, a setup-* action, a "Set up ..." or "Install ..." step, a "Post ..." step, an image
-// pull or a download. Under load these fail on the machine, not on the code (pull request
-// 9482: actions/checkout@v4 twice; 9474: Post Set up kind).
+// pull, a download or act's fetch of an action. Under load these fail on the machine, not on
+// the code (pull request 9482: actions/checkout@v4 twice; 9474: Post Set up kind; 11003:
+// github.com answered 503 to the fetch of actions/setup-go@v5).
 func setupStep(step string) bool {
 	return step != "" && setupStepRe.MatchString(step)
 }
@@ -558,6 +559,12 @@ func (w *watcher) handle(b []byte) {
 			s = s[:i]
 		}
 		e.failedStep = strings.TrimPrefix(s, "Main ")
+	}
+	// act fetches an action before its step runs (stage "Pre"); a failed fetch prints an error
+	// line of that step and no "❌  Failure - " line (pull request 11003: "failed to fetch
+	// \"https://github.com/actions/setup-go\" version \"v5\": ... status code: 503").
+	if !l.Raw && l.Level == "error" && l.Stage == "Pre" && strings.HasPrefix(l.Msg, "failed to fetch ") && e.failedStep == "" {
+		e.failedStep = "fetch " + l.Step
 	}
 	if l.JobResult != "" && e.result == "" {
 		res := l.JobResult

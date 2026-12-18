@@ -58,7 +58,7 @@ jobs:
             sudo install /tmp/kind /usr/local/bin/kind
           fi
           kind version
-          kind create cluster --name org-platform-scope --image kindest/node:v1.30.6 --wait 180s
+          kind create cluster --name "org-platform-scope-${{ github.run_id }}" --image kindest/node:v1.30.6 --wait 180s
           kubectl get nodes
 
       - name: Install Kyverno (the chart bp-kyverno wraps — platform/kyverno/chart/Chart.yaml)

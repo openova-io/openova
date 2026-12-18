@@ -205,7 +205,7 @@ func TestOutcomeOfSkippedNeeds(t *testing.T) {
 }
 
 func TestSetupStep(t *testing.T) {
-	for _, st := range []string{"actions/checkout@v4", "Post Set up kind", "Set up Node", "Install OpenTofu", "azure/setup-helm@v4", "variables-documents | set up Go"} {
+	for _, st := range []string{"actions/checkout@v4", "Post Set up kind", "Set up Node", "Install OpenTofu", "azure/setup-helm@v4", "variables-documents | set up Go", "fetch helm/kind-action@v1"} {
 		if !setupStep(st) {
 			t.Errorf("%q is a setup step", st)
 		}

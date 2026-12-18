@@ -71,8 +71,8 @@ jobs:
     env:
       KIND_VERSION: v0.29.0
       KIND_NODE_IMAGE: kindest/node:v1.33.1
-      CLUSTER: openbao-fresh
-      NODE: openbao-fresh-control-plane
+      CLUSTER: openbao-fresh-${{ github.run_id }}
+      NODE: openbao-fresh-${{ github.run_id }}-control-plane
       NS: openbao
       PF_PORT: "18200"
     steps:

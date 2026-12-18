@@ -92,7 +92,9 @@ jobs:
         with:
           version: v0.33.0
           node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
-          cluster_name: preflight-c
+          cluster_name: preflight-c-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           # Disable default CNI + kube-proxy so Cilium can take over both
           # roles (matches the Sovereign k3s shape: --flannel-backend=none
           # + --disable-kube-proxy in cloud-init).
@@ -118,7 +120,7 @@ jobs:
             --version 1.20.4 \
             --namespace kube-system \
             --set kubeProxyReplacement=true \
-            --set k8sServiceHost=preflight-c-control-plane \
+            --set k8sServiceHost=preflight-c-${{ github.run_id }}-control-plane \
             --set k8sServicePort=6443 \
             --set gatewayAPI.enabled=true \
             --set envoy.enabled=true \
