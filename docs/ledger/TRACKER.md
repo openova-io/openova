@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T07:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T07:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10454](https://github.com/openova-io/openova/issues/10454) | BSS-160 The platform collector meters a virtual machine Application | Other |
 | [#10455](https://github.com/openova-io/openova/issues/10455) | SEC-252 A secondary region's issuers are signed by the primary | Other |
 | [#10462](https://github.com/openova-io/openova/issues/10462) | INF-420 Runner SSH mode, trust on declared machines, identity rules; check INF-G | Other |
 | [#10468](https://github.com/openova-io/openova/issues/10468) | PRD-701 Portal: catalogue from the documents, application form, status, sandbox  | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10926](https://github.com/openova-io/openova/issues/10926) | SOV-610 Lifecycle journey L1, zero touch, on the train | Other |
 | [#10929](https://github.com/openova-io/openova/issues/10929) | PRD-606 Release events | Other |
 | [#10931](https://github.com/openova-io/openova/issues/10931) | SEC-263 External Secrets to the current 2.x minor | Other |
+| [#10935](https://github.com/openova-io/openova/issues/10935) | SOV-910 Decommission by the owner, outside the cluster | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T07:21 | [#10934](https://github.com/openova-io/openova/pull/10934) | #7087 | docs(ledger): plan update |
+| 2026-12-18T07:17 | [#10933](https://github.com/openova-io/openova/pull/10933) | #7087 | docs(ledger): plan update |
 | 2026-12-18T07:06 | [#10930](https://github.com/openova-io/openova/pull/10930) | #7087 | docs(ledger): plan update |
 | 2026-12-18T06:59 | [#10928](https://github.com/openova-io/openova/pull/10928) | #7087 | docs(ledger): plan update |
 | 2026-12-18T06:54 | [#10925](https://github.com/openova-io/openova/pull/10925) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-17T19:12 | [#10898](https://github.com/openova-io/openova/pull/10898) | #10868 | refactor(sovereign-ops): the pivot moves the bootstrap unit  |
 | 2026-12-18T03:20 | [#10897](https://github.com/openova-io/openova/pull/10897) | #10890 | feat(machines): agent tool and approval screens for test run |
 | 2026-12-17T17:25 | [#10896](https://github.com/openova-io/openova/pull/10896) | #7087 | docs(ledger): plan update |
-| 2026-12-17T17:21 | [#10895](https://github.com/openova-io/openova/pull/10895) | #7087 | docs(ledger): plan update |
-| 2026-12-17T17:14 | [#10893](https://github.com/openova-io/openova/pull/10893) | #7087 | docs(ledger): plan update |
 
 ---
 
