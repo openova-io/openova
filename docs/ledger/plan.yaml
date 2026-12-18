@@ -50682,6 +50682,7 @@ packages:
   - core/controllers/access/internal/kinds/region.go
   - core/controllers/access/internal/kinds/region_test.go
   - core/controllers/access/web/client.js
+  - docs/generated/bootstrap-slots.md
   - docs/ledger/gates.yaml
   - docs/ledger/plan/done/ACC-250.yaml
   - docs/ledger/plan/found/ACC-250.md
