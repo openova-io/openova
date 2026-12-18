@@ -57,3 +57,35 @@ k3s:
   drain:
     force: true
     skipWaitForDeleteTimeout: 60
+
+# The SSH trust of the nodes (ACC-240). The Plan node-ssh-trust runs
+# sovereign-ops node-ssh-trust once on every node, a node that joins later
+# included: it reads the keys of the Sovereign's SSH certificate authority from
+# the ConfigMap below and lets sshd accept a certificate of that authority for
+# the login, with the principal of the access sessions, so a session to a node
+# opens with a certificate and no static key. A new pin runs it again on every
+# node. Until the ConfigMap carries a key, the Job fails and the controller
+# starts it again.
+nodeSSHTrust:
+  enabled: true
+  # The one image outside the Harbor proxy of Docker Hub: sovereign-ops is our
+  # own image, in the private project openova-io of the Sovereign's registry
+  # after the cutover. The Job pulls it with ghcr-pull, which the reflector
+  # mirrors into kube-system, as the Coraza filter placer of bp-cilium does.
+  # The Plan's version is the tag: the controller appends it to the repository.
+  image:
+    repository: ghcr.io/openova-io/openova/sovereign-ops
+    tag: "f6f603d"  # sovereign-ops pin
+  imagePullSecrets:
+    - name: ghcr-pull
+  # The account a session logs in as, and the one principal its certificate
+  # must carry: acc.<namespace>.<account> of the access sessions of the
+  # namespace guacamole.
+  login: catalyst
+  principal: acc.guacamole.catalyst
+  # Where the keys of the authority are: the key access.auto.tfvars.json of
+  # this ConfigMap. The chart lets the Plan's ServiceAccount read this one
+  # ConfigMap and nothing else.
+  configMap:
+    namespace: catalyst-infra
+    name: machine-access

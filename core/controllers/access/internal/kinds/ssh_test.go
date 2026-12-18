@@ -78,6 +78,18 @@ func TestSSHValidate(t *testing.T) {
 		},
 			[]string{"spec.ssh.principals[0]"}},
 		{"a host and an image's account", func(m *accessv1.SSHTarget) { m.Principals = []string{"ops", "ubuntu"} }, nil},
+		{"a node named by its IPv4 address", func(m *accessv1.SSHTarget) { m.Node = true }, nil},
+		{"a node named by a DNS name", func(m *accessv1.SSHTarget) { m.Node, m.Host = true, "node-1.acme.example" }, []string{"spec.ssh.node"}},
+		{"a node named by a Machine", func(m *accessv1.SSHTarget) {
+			m.Node, m.Host, m.MachineRef = true, "", &accessv1.LocalRef{Name: "vm-1"}
+		},
+			[]string{"spec.ssh.node"}},
+		{"a node with no host", func(m *accessv1.SSHTarget) { m.Node, m.Host = true, "" }, []string{"spec.ssh.host"}},
+		{"a node and an image's account", func(m *accessv1.SSHTarget) { m.Node, m.Principals = true, []string{"ops", "ubuntu"} }, []string{"spec.ssh.principals[1]"}},
+		{"a node by a DNS name and a system account", func(m *accessv1.SSHTarget) {
+			m.Node, m.Host, m.Principals = true, "node-1.acme.example", []string{"sshd"}
+		},
+			[]string{"spec.ssh.node", "spec.ssh.principals[0]"}},
 		{"an account twice", func(m *accessv1.SSHTarget) { m.Principals = []string{"ops", "deploy", "ops"} }, []string{"spec.ssh.principals[2]"}},
 		{"a host key of two lines", func(m *accessv1.SSHTarget) { m.HostKey = knownHostLine + "\n" + knownHostLine }, []string{"spec.ssh.hostKey"}},
 		{"a host key with a carriage return", func(m *accessv1.SSHTarget) { m.HostKey = knownHostLine + "\r" }, []string{"spec.ssh.hostKey"}},
@@ -217,6 +229,55 @@ func TestSSHPlanFromMachine(t *testing.T) {
 	}
 }
 
+// TestSSHPlanNode: a target of a cluster node lives in the access namespace,
+// where its pod runs; the certificate names the account scoped to that
+// namespace, the session signs in as the account, and the pod reaches the node
+// as a cluster entity on the SSH port alone. The same target in any other
+// namespace has no plan.
+func TestSSHPlanNode(t *testing.T) {
+	k, _ := Get(accessv1.KindSSH)
+	node := accessv1.SSHTarget{Host: "10.0.1.4", Node: true, Principals: []string{"catalyst"}}
+	tg := sshTarget(node)
+	tg.Name, tg.Namespace = "node-cp-1", env.AccessNamespace
+	got, err := k.Plan(tg, sshSession("catalyst"), HostPod{}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]string{"valid_principals": "acc.guacamole.catalyst", "cert_type": "user", "key_type": "ed25519", "key_id": string(session.UID), "ttl": "5m"}
+	want := Plan{PodNamespace: "guacamole", RoleName: "access-session", Protocol: "ssh", Terminal: true,
+		Objects: []Object{{Name: "ssh-key", Path: "ssh/issue/acc.guacamole.node-cp-1", Method: "PUT", Key: "private_key", Args: args},
+			{Name: "ssh-cert", Path: "ssh/issue/acc.guacamole.node-cp-1", Method: "PUT", Key: "signed_key", Args: args}},
+		ParamFiles: map[string]string{"private-key": "ssh-key", "public-key": "ssh-cert"},
+		Params:     map[string]string{"hostname": "10.0.1.4", "port": "22", "username": "catalyst"},
+		Egress:     []EgressRule{{ToEntities: []string{"host", "remote-node"}, ToPorts: []map[string][]map[string]string{{"ports": {{"port": "22", "protocol": "TCP"}}}}}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the plan of a node is\n%+v\nwant\n%+v", got, want)
+	}
+	pol := Policy(accessv1.KindSSH, got, sshSession("catalyst"), env)
+	b, _ := json.Marshal(pol.Object["spec"].(map[string]any)["egress"].([]any)[1])
+	if w := `{"toEntities":["host","remote-node"],"toPorts":[{"ports":[{"port":"22","protocol":"TCP"}]}]}`; string(b) != w || pol.GetNamespace() != "guacamole" {
+		t.Fatalf("the egress to a node is %s in %s, want %s in guacamole", b, pol.GetNamespace(), w)
+	}
+	if p := SSHRolePayload(tg); p["allowed_users"] != "acc.guacamole.catalyst" || p["default_user"] != "acc.guacamole.catalyst" {
+		t.Fatalf("the role of a node signs for %v (default %v), want acc.guacamole.catalyst", p["allowed_users"], p["default_user"])
+	}
+	for _, ns := range []string{"acme", "kube-system"} {
+		other := sshTarget(node)
+		other.Namespace = ns
+		if _, err := k.Plan(other, sshSession("catalyst"), HostPod{}, env); err == nil || err.Error() != "target "+ns+"/db1: a target of a cluster node is in namespace guacamole alone" {
+			t.Errorf("a node target in %s: %v, want it refused", ns, err)
+		}
+	}
+	// Without the marker the same address in the access namespace is a host
+	// like any other: the bare account and a toCIDR rule.
+	plain := sshTarget(accessv1.SSHTarget{Host: "10.0.1.4", Principals: []string{"catalyst"}})
+	plain.Namespace = env.AccessNamespace
+	p, err := k.Plan(plain, sshSession("catalyst"), HostPod{}, env)
+	if err != nil || p.Objects[0].Args["valid_principals"] != "catalyst" || !reflect.DeepEqual(p.Egress[0].ToCIDR, []string{"10.0.1.4/32"}) || p.Egress[0].ToEntities != nil {
+		t.Fatalf("a host target in the access namespace: %+v %v", p, err)
+	}
+}
+
 // The files of the repository these tests compare with, from this package.
 const (
 	huaweiModule      = "../../../../../infra/providers/huawei/day2/virtualmachine/"
@@ -353,6 +414,10 @@ func TestSSHReservedLoginsAreOneList(t *testing.T) {
 		named := sshTarget(accessv1.SSHTarget{MachineRef: &accessv1.LocalRef{Name: "vm-1"}, Principals: []string{"ops", l}})
 		if errs := (ssh{}).Validate(named); len(errs) != 1 || errs[0].Field != "spec.ssh.principals[1]" || errs[0].Type != field.ErrorTypeForbidden {
 			t.Errorf("a target naming a Machine with the login %s: %v, want it forbidden", l, errs)
+		}
+		node := sshTarget(accessv1.SSHTarget{Host: "10.0.1.4", Node: true, Principals: []string{"ops", l}})
+		if errs := (ssh{}).Validate(node); len(errs) != 1 || errs[0].Field != "spec.ssh.principals[1]" || errs[0].Type != field.ErrorTypeForbidden {
+			t.Errorf("a target of a cluster node with the login %s: %v, want it forbidden", l, errs)
 		}
 		if errs := (ssh{}).Validate(sshTarget(accessv1.SSHTarget{Host: "198.51.100.7", Principals: []string{l}})); len(errs) != 0 {
 			t.Errorf("a target naming a host with the account %s: %v, want none", l, errs)

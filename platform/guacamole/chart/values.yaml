@@ -117,8 +117,9 @@ access:
       toolDbDesktop:
         repository: ghcr.io/openova-io/openova/access-tool-db-desktop
         digest: ""
-    # A target of kind pod in one of these namespaces is not Ready
-    # (reason NamespaceNotAllowed).
+    # A target in one of these namespaces is not Ready (reason
+    # NamespaceNotAllowed). The one exception is a target of a cluster node
+    # (ssh.node, access.nodes below): it lives in the release namespace alone.
     deniedTargetNamespaces:
       - openbao
       - kube-system
@@ -201,6 +202,16 @@ access:
   # namespace lends an account. One listed for two namespaces fails the render.
   rdp:
     accounts: {}
+  # The nodes of the cluster a session may enter over SSH (ACC-240), each
+  # {name, host}: a DNS label and the node's IPv4 address. The chart renders
+  # one AccessTarget <name> of kind ssh per node in the release namespace,
+  # with ssh.node true and the one principal catalyst: a session's
+  # certificate names acc.<release namespace>.catalyst, the principal the
+  # node-ssh-trust Plan of bp-system-upgrade-controller lets the node's
+  # login catalyst hold. No static key is involved. A name or host listed
+  # twice, or a host that is not an IPv4 address, fails the render. Empty:
+  # no node is a target.
+  nodes: []
 # ── Bootstrap self-registration (#3687, extends #3370) ───────────────────
 # When a bootstrap-kit slot installs this chart, it flips
 # bootstrapOwned.enabled=true so templates/application-cr.yaml renders the

@@ -37,7 +37,9 @@
 #      and creates token reviews (the callers of the review tools, ACC-203);
 #      the namespaced Role holds the lease, the events and, by name alone, the
 #      ConfigMap of the accounts (get, list and watch);
-#   6. the writer lock names Flux and the controller, and its binding denies;
+#   6. the writer lock names Flux, the controller and helm-controller (for a
+#      target of a node in the release namespace, ACC-240), and its binding
+#      denies;
 #   7. access.enabled=false renders only the Application;
 #   8. the top-level keys of values.yaml, and the access values of slot 52;
 #   9. crds/ holds exactly the definitions of AccessGrant, AccessSession and
@@ -65,6 +67,15 @@
 #      session pods and catalyst-api alone (catalyst-api's own egress is rule
 #      3e of bp-catalyst-platform's baseline-default-deny and the catalyst-api
 #      pods rule of allow-catalyst-system).
+#  14. the nodes of the cluster (ACC-240): access.nodes is empty in values.yaml
+#      and slot 52 sets none, so no AccessTarget renders; a list renders one
+#      target of kind ssh per node in the release namespace, with ssh.node
+#      true, the node's IPv4 host and the one principal catalyst, with no
+#      static key, and only where the controller renders; a name or host
+#      listed twice, a host that is not an IPv4 address, a name that is not a
+#      DNS label, or a value that is not a list fails the render. The writer
+#      lock's evaluation is
+#      core/cmd/cert-manager-dynadot-webhook/accesssessionpods.
 # Usage: bash tests/render.sh. Needs helm, yq and kubectl (CI: the versions of
 # .github/workflows/blueprint-release.yaml).
 
@@ -346,9 +357,13 @@ same "the rules of the Role" "$(yq -N 'select(.kind == "Role") | .rules[] | (.ap
 yq 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "access-kinds-writers")' "$TMP/slot-render.yaml" > "$TMP/vap.yaml"
 same "the resources the lock matches" "$(yq -N -o=json -I=0 '.spec.matchConstraints.resourceRules' "$TMP/vap.yaml")" \
   '[{"apiGroups":["access.openova.io"],"apiVersions":["*"],"operations":["CREATE","UPDATE","DELETE"],"resources":["accesstargets","accessgrants","accesssessions"]}]'
-same "the writers the lock names" "$(yq -N '.spec.variables[] | select(.name == "isFlux" or .name == "isController") | .expression' "$TMP/vap.yaml")" \
+same "the writers the lock names" "$(yq -N '.spec.variables[] | select(.name == "isFlux" or .name == "isController" or .name == "isHelm") | .expression' "$TMP/vap.yaml")" \
   "$(printf '%s\n' "variables.user == 'system:serviceaccount:flux-system:kustomize-controller'" \
-    "variables.user == 'system:serviceaccount:guacamole:access-controller'")"
+    "variables.user == 'system:serviceaccount:guacamole:access-controller'" \
+    "variables.user == 'system:serviceaccount:flux-system:helm-controller'")"
+same "the namespace of the node targets helm-controller writes" \
+  "$(yq -N '.spec.variables[] | select(.name == "isNodeTarget") | .expression | test("request.namespace == .guacamole. &&")' "$TMP/vap.yaml")" "true"
+same "the clause that admits helm-controller" "$(yq -N '.spec.validations[0].expression | test("[|][|] [(]variables.isHelm && variables.isNodeTarget[)]$")' "$TMP/vap.yaml")" "true"
 same "the failure policy of the lock" "$(yq '.spec.failurePolicy' "$TMP/vap.yaml")" "Fail"
 # A web target names a Service of its own namespace alone (ACC-211); the
 # package accesssessionpods evaluates the rule (access_kinds_test.go).
@@ -602,5 +617,39 @@ same "the renderer's network rules" "$(yq -N -o=json -I=0 'select(.metadata.name
 same "who of guacamole reaches the S3 gateway" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-seaweedfs") | .spec.ingress[] |
   select(.fromEndpoints[]?.matchLabels["io.kubernetes.pod.namespace"] == "guacamole") | .fromEndpoints' "$TMP/allow-frame.yaml")" \
   '[{"matchLabels":{"app.kubernetes.io/name":"access-frame-renderer","io.kubernetes.pod.namespace":"guacamole"}}]'
+
+# 14. The nodes of the cluster (ACC-240).
+targets() { yq -N 'select(.kind == "AccessTarget") | .metadata.namespace + "/" + .metadata.name' "$1"; }
+same "access.nodes of values.yaml" "$(yq -N -o=json -I=0 '.access.nodes' "$chart_dir/values.yaml")" "[]"
+same "the targets of the values of slot 52" "$(targets "$TMP/slot-render.yaml")" ""
+NODES='access.nodes=[{"name":"cp-1","host":"10.0.0.11"},{"name":"worker-2","host":"192.168.40.2"}]'
+render "$TMP/nodes.yaml" --set-json "$NODES"
+same "the targets of two nodes" "$(targets "$TMP/nodes.yaml")" "$(printf '%s\n' "guacamole/cp-1" "guacamole/worker-2")"
+same "the objects of two nodes beside the access plane" "$(objects "$TMP/nodes.yaml" | grep -v '^AccessTarget ')" "$(objects "$TMP/slot-render.yaml")"
+same "the spec of a node's target" "$(yq -N -o=json -I=0 'select(.kind == "AccessTarget") | .spec' "$TMP/nodes.yaml")" \
+  "$(printf '%s\n' '{"kind":"ssh","displayName":"Node cp-1","ssh":{"host":"10.0.0.11","node":true,"principals":["catalyst"]}}' \
+    '{"kind":"ssh","displayName":"Node worker-2","ssh":{"host":"192.168.40.2","node":true,"principals":["catalyst"]}}')"
+same "the labels of a node's target" "$(yq -N -o=json -I=0 'select(.kind == "AccessTarget" and .metadata.name == "cp-1") | .metadata.labels' "$TMP/nodes.yaml")" \
+  "$(yq -N -o=json -I=0 'select(.kind == "ConfigMap" and .metadata.name == "access-rdp-accounts") | .metadata.labels' "$TMP/nodes.yaml")"
+render "$TMP/nodes-no-digest.yaml" --set-json "$NODES" --set access.controller.image.digest=
+same "the targets of two nodes with no digest" "$(targets "$TMP/nodes-no-digest.yaml")" ""
+render "$TMP/nodes-secondary.yaml" --set-json "$NODES" --set access.crossRegion.enabled=true --set access.crossRegion.role=secondary
+same "the targets of two nodes in a mesh secondary" "$(targets "$TMP/nodes-secondary.yaml")" ""
+render "$TMP/nodes-off.yaml" --set-json "$NODES" --set access.enabled=false
+same "the targets of two nodes with access.enabled=false" "$(targets "$TMP/nodes-off.yaml")" ""
+# refused <case> <value of access.nodes> <the render's message>
+refused() {
+  ! render "$TMP/refused.yaml" --set-json "access.nodes=$2" 2> "$TMP/refused.err" || fail "$1 rendered"
+  grep -qF "$3" "$TMP/refused.err" || fail "$1 failed for another reason: $(cat "$TMP/refused.err")"
+  echo "PASS: $1 fails the render"
+}
+refused "a name listed twice" '[{"name":"cp-1","host":"10.0.0.11"},{"name":"cp-1","host":"10.0.0.12"}]' 'access.nodes: the name cp-1 is listed twice'
+refused "a host listed twice" '[{"name":"cp-1","host":"10.0.0.11"},{"name":"cp-2","host":"10.0.0.11"}]' 'access.nodes: the host 10.0.0.11 is listed twice'
+refused "a host that is a DNS name" '[{"name":"cp-1","host":"cp-1.example"}]' 'access.nodes[0].host "cp-1.example": an IPv4 address'
+refused "a host with an octet above 255" '[{"name":"cp-1","host":"10.0.0.256"}]' 'access.nodes[0].host "10.0.0.256": an IPv4 address'
+refused "a node with no host" '[{"name":"cp-1"}]' 'access.nodes[0].host "": an IPv4 address'
+refused "a name that is not a DNS label" '[{"name":"CP_1","host":"10.0.0.11"}]' 'access.nodes[0].name "CP_1": a DNS label'
+refused "a node that is not a map" '["cp-1"]' 'access.nodes[0]: a map {name, host}'
+refused "a value that is not a list" '{"cp-1":"10.0.0.11"}' 'access.nodes: a list of {name, host}'
 
 echo "All render tests passed."

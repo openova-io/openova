@@ -282,6 +282,61 @@ func TestTargetInADeniedNamespace(t *testing.T) {
 	}
 }
 
+// TestTargetOfAClusterNode: a target of a cluster node (ssh.node) is in the
+// session namespace alone, which the deny-list otherwise holds. There it is
+// Ready and its role signs the scoped principal acc.guacamole.catalyst, the
+// account the node trusts; in any other namespace it is refused and writes
+// nothing; a target of the same kind that is no node stays refused there.
+func TestTargetOfAClusterNode(t *testing.T) {
+	node := func(ns string, isNode bool) *accessv1.AccessTarget {
+		tg := sshTarget()
+		tg.Name, tg.Namespace = "node-cp-1", ns
+		tg.Spec.SSH = &accessv1.SSHTarget{Host: "10.0.1.4", Node: isNode, Principals: []string{"catalyst"}}
+		return tg
+	}
+	cases := []struct {
+		name          string
+		tg            *accessv1.AccessTarget
+		ready, reason string
+		message       string
+		calls         []string
+		creates       int
+	}{
+		{"a node in the session namespace", node("guacamole", true), "True", "Present", "", []string{"write ssh/roles/acc.guacamole.node-cp-1"}, 1},
+		{"a node in another namespace", node("acme", true), "False", "NamespaceNotAllowed",
+			"a target of a cluster node (ssh.node) may be in namespace guacamole alone, not acme", nil, 0},
+		{"a node in a denied namespace", node("kube-system", true), "False", "NamespaceNotAllowed",
+			"a target of a cluster node (ssh.node) may be in namespace guacamole alone, not kube-system", nil, 0},
+		{"no node in the session namespace", node("guacamole", false), "False", "NamespaceNotAllowed",
+			"a target of kind ssh may not be in namespace guacamole (access.session.deniedTargetNamespaces)", nil, 0},
+		{"a target of kind rdp that says ssh.node", func() *accessv1.AccessTarget {
+			tg := rdpTarget()
+			tg.Namespace, tg.Spec.SSH = "guacamole", &accessv1.SSHTarget{Host: "10.0.1.4", Node: true}
+			return tg
+		}(), "False", "NamespaceNotAllowed", "a target of kind rdp may not be in namespace guacamole (access.session.deniedTargetNamespaces)", nil, 0},
+	}
+	for _, c := range cases {
+		rig := newTargetRig(t, c.tg)
+		got, err := rig.reconcile(t, client.ObjectKeyFromObject(c.tg))
+		if got == nil {
+			t.Fatalf("%s: the target is gone after one pass", c.name)
+		}
+		if err != nil || !slices.Equal(rig.roles.calls, c.calls) || rig.creates != c.creates {
+			t.Errorf("%s: error %v, calls %v, creates %d; want nil, %v, %d", c.name, err, rig.roles.calls, rig.creates, c.calls, c.creates)
+		}
+		sa := condition(t, *got, accessv1.ConditionServiceAccountReady)
+		if string(sa.Status) != c.ready || sa.Reason != c.reason || (c.message != "" && sa.Message != c.message) {
+			t.Errorf("%s: service account condition %s %s %q; want %s %s %q", c.name, sa.Status, sa.Reason, sa.Message, c.ready, c.reason, c.message)
+		}
+		if ready := condition(t, *got, accessv1.ConditionReady); string(ready.Status) != c.ready {
+			t.Errorf("%s: Ready %s %s %q; want %s", c.name, ready.Status, ready.Reason, ready.Message, c.ready)
+		}
+		if len(c.calls) == 1 && (rig.roles.payload.(map[string]any)["allowed_users"] != "acc.guacamole.catalyst" || got.Status.OpenbaoRole != "acc.guacamole.node-cp-1") {
+			t.Errorf("%s: role %q signs %v; want acc.guacamole.node-cp-1 for acc.guacamole.catalyst", c.name, got.Status.OpenbaoRole, rig.roles.payload)
+		}
+	}
+}
+
 func TestTargetWhoseServiceAccountCannotBeCreated(t *testing.T) {
 	got, creates, _, err := targetCase(t, target(true, 1, "1h"), errors.New("forbidden"))
 	if cond := condition(t, got, accessv1.ConditionReady); err == nil || creates != 1 || cond.Status != metav1.ConditionFalse || cond.Reason != "ServiceAccountWriteFailed" {

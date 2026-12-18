@@ -8,8 +8,11 @@ controller only. No rule names /status, so the controller's status writes are
 not matched. A target of kind web that names a host of the cluster's domain
 names a Service of its own namespace (the architect's decision of 14
 December): the definition cannot see the namespace, so this policy and the
-controller's Validate refuse a Service of another namespace. Rendered in every
-region with access.enabled.
+controller's Validate refuse a Service of another namespace. A target of a
+cluster node (ssh.node, ACC-240) is born from this chart's value access.nodes,
+so helm-controller may also write one, in the release namespace alone, and may
+neither make a node target of another target nor make another target of a node
+target. Rendered in every region with access.enabled.
 */ -}}
 {{- if .Values.access.enabled }}
 apiVersion: admissionregistration.k8s.io/v1
@@ -45,11 +48,21 @@ spec:
         (!has(object.spec) || object.spec == oldObject.spec)
     - name: isSession
       expression: "request.resource.resource == 'accesssessions'"
+    - name: isHelm
+      expression: "variables.user == 'system:serviceaccount:flux-system:helm-controller'"
+    - name: isNodeTarget
+      expression: >-
+        request.resource.resource == 'accesstargets' && request.namespace == '{{ .Release.Namespace }}' &&
+        (request.operation == 'CREATE' || (has(oldObject.spec) && has(oldObject.spec.ssh) &&
+          has(oldObject.spec.ssh.node) && oldObject.spec.ssh.node)) &&
+        (request.operation == 'DELETE' || (has(object.spec) && has(object.spec.ssh) &&
+          has(object.spec.ssh.node) && object.spec.ssh.node))
   validations:
     - expression: >-
         variables.isCollector ||
         (variables.isSession && variables.isController) ||
-        (!variables.isSession && (variables.isFlux || variables.specUnchanged))
+        (!variables.isSession && (variables.isFlux || variables.specUnchanged)) ||
+        (variables.isHelm && variables.isNodeTarget)
       messageExpression: >-
         request.kind.kind + ' may be written only by ' + (variables.isSession ? 'the access controller' : 'Git through the Catalyst API')
       reason: Forbidden

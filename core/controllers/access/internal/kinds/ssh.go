@@ -30,7 +30,8 @@ var principal = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 // ReservedLogins are the accounts a machine the platform builds already has:
 // root, the machine runner's catalyst-ops, the well-known accounts of the
 // images and the system accounts the images ship. A target that names its
-// Machine by reference names none of them as a principal; the virtual machine
+// Machine by reference, or a node of the cluster, names none of them as a
+// principal; the virtual machine
 // modules' variable access_logins and the definition's rule refuse the same
 // list (infra/providers/{huawei,local}/day2/virtualmachine/variables.tf,
 // platform/guacamole/chart/crds/accesstarget.yaml).
@@ -60,8 +61,9 @@ func ValidHost(host string) bool { return len(validation.IsDNS1123Subdomain(host
 // Validate wants the ssh block: exactly one of a host that is an IPv4 address
 // or a DNS name and a machineRef that names a Machine, a port of 1 to 65535 or
 // none (22), one to MaxPrincipals distinct account names, and a host key of
-// one line when one is set. A target that names a Machine names none of the
-// ReservedLogins.
+// one line when one is set. A node of the cluster (ssh.node) is named by its
+// host, an IPv4 address. A target that names a Machine or a node names none of
+// the ReservedLogins.
 func (ssh) Validate(t *accessv1.AccessTarget) field.ErrorList {
 	at := field.NewPath("spec", "ssh")
 	s := t.Spec.SSH
@@ -81,6 +83,9 @@ func (ssh) Validate(t *accessv1.AccessTarget) field.ErrorList {
 	case !ValidHost(s.Host):
 		errs = append(errs, field.Invalid(at.Child("host"), s.Host, "the host is an IPv4 address or a DNS name"))
 	}
+	if s.Node && (s.MachineRef != nil || (ValidHost(s.Host) && !ipv4(s.Host))) {
+		errs = append(errs, field.Invalid(at.Child("node"), s.Node, "a node of the cluster is named by its host, an IPv4 address"))
+	}
 	if s.Port < 0 || s.Port > 65535 {
 		errs = append(errs, field.Invalid(at.Child("port"), s.Port, "the port is 1 to 65535"))
 	}
@@ -96,8 +101,8 @@ func (ssh) Validate(t *accessv1.AccessTarget) field.ErrorList {
 			errs = append(errs, field.Invalid(at.Child("principals").Index(i), p, "an account is a lower-case name of at most 32 characters"))
 		case slices.Contains(s.Principals[:i], p):
 			errs = append(errs, field.Duplicate(at.Child("principals").Index(i), p))
-		case s.MachineRef != nil && slices.Contains(ReservedLogins, p):
-			errs = append(errs, field.Forbidden(at.Child("principals").Index(i), "a Machine's image or system already has the account "+p+"; an access login is another"))
+		case (s.MachineRef != nil || s.Node) && slices.Contains(ReservedLogins, p):
+			errs = append(errs, field.Forbidden(at.Child("principals").Index(i), "a platform machine's image or system already has the account "+p+"; an access login is another"))
 		}
 	}
 	if len(s.HostKey) > maxHostKey || strings.ContainsAny(s.HostKey, "\r\n") {
@@ -140,9 +145,14 @@ func SSHRole(t *accessv1.AccessTarget) string { return "acc." + t.Namespace + ".
 // access.tf), so only a target of the machine's own namespace obtains a
 // principal the machine accepts. A target that names a host keeps the bare
 // account, as that host's own admin set its trust up; no principals file of a
-// platform machine holds a bare name.
+// platform machine holds a bare name. A node of the cluster (ssh.node) is a
+// platform machine too: its principals file holds acc.<the access namespace>.
+// <login> (sovereign-ops node-ssh-trust, run on each node by the Plan of
+// platform/system-upgrade-controller), and a node target lives in that
+// namespace alone, so the node accepts the certificates of its own targets and
+// of no other namespace's.
 func SSHPrincipal(t *accessv1.AccessTarget, account string) string {
-	if t.Spec.SSH.MachineRef == nil {
+	if t.Spec.SSH.MachineRef == nil && !t.Spec.SSH.Node {
 		return account
 	}
 	return "acc." + t.Namespace + "." + account
@@ -204,12 +214,18 @@ func SSHRolePayload(t *accessv1.AccessTarget) map[string]any {
 // session's UID; the session signs in as the account. guacd takes the
 // certificate line as its public key and checks the machine's host key when
 // the target names one. The pod may send to the machine on its SSH port. The
-// machine is the target's host, or the address read from its Machine.
-func (k ssh) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ HostPod, _ Env) (Plan, error) {
+// machine is the target's host, or the address read from its Machine. A node
+// of the cluster (ssh.node) is planned only in the access namespace, and its
+// pod reaches it as a cluster entity, host or remote-node: Cilium matches a
+// node's address by entity, never by a toCIDR rule.
+func (k ssh) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ HostPod, env Env) (Plan, error) {
 	if errs := k.Validate(t); len(errs) > 0 {
 		return Plan{}, fmt.Errorf("target %s/%s: %w", t.Namespace, t.Name, errs.ToAggregate())
 	}
 	m := t.Spec.SSH
+	if m.Node && t.Namespace != env.AccessNamespace {
+		return Plan{}, fmt.Errorf("target %s/%s: a target of a cluster node is in namespace %s alone", t.Namespace, t.Name, env.AccessNamespace)
+	}
 	if !m.Allows(s.Spec.Account) {
 		return Plan{}, fmt.Errorf("target %s/%s: account %q is not one of its principals %s", t.Namespace, t.Name, s.Spec.Account, strings.Join(m.Principals, ", "))
 	}
@@ -228,9 +244,12 @@ func (k ssh) Plan(t *accessv1.AccessTarget, s *accessv1.AccessSession, _ HostPod
 		params["host-key"] = m.HostKey
 	}
 	rule := EgressRule{ToPorts: []map[string][]map[string]string{{"ports": {{"port": port, "protocol": "TCP"}}}}}
-	if ipv4(host) {
+	switch {
+	case m.Node:
+		rule.ToEntities = []string{"host", "remote-node"}
+	case ipv4(host):
 		rule.ToCIDR = []string{host + "/32"}
-	} else {
+	default:
 		rule.ToFQDNs = []map[string]string{{"matchName": host}}
 	}
 	return Plan{

@@ -19,6 +19,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/noderegistries"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodesshtrust"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/proof"
@@ -43,6 +44,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"independence-begin": proof.BeginMain,
 	"independence-proof": proof.Main,
 	"node-registries":    noderegistries.Main,
+	"node-ssh-trust":     nodesshtrust.Main,
 	"origin-login-drop":  proof.DropMain,
 	"ownership-pivot":    pivot.Main,
 	"parent-release":     release.Main,

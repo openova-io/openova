@@ -93,14 +93,18 @@ spec:
                     A machine that trusts the OpenBao SSH engine's certificate authority for user
                     certificates. A session's certificate names one of the principals, lives five
                     minutes, carries the session's UID as its key identifier and allows no forwarding.
-                    The machine is named by exactly one of host and machineRef.
+                    The machine is named by exactly one of host and machineRef; a node of the cluster
+                    (node true) by its host, an IPv4 address.
                   # ACC-245: a machine the platform built is named by its Machine, whose address the controller reads.
+                  # ACC-240: a node of the cluster trusts the authority through the node-ssh-trust Plan.
                   x-kubernetes-validations:
                     - rule: "has(self.host) != has(self.machineRef)"
                       message: spec.ssh names its machine by exactly one of host and machineRef
+                    - rule: "!has(self.node) || !self.node || (has(self.host) && self.host.matches('^[0-9]{1,3}([.][0-9]{1,3}){3}$'))"
+                      message: spec.ssh of a node of the cluster names the node by its host, an IPv4 address
                     # The accounts a platform machine's image or system already has (kinds.ReservedLogins, access_logins of the modules).
-                    - rule: "!has(self.machineRef) || self.principals.all(p, !(p in ['root', 'catalyst-ops', 'ubuntu', 'debian', 'admin', 'ec2-user', 'centos', 'rocky', 'almalinux', 'fedora', 'cloud-user', 'opc', 'core', 'default', 'daemon', 'bin', 'sys', 'sync', 'games', 'man', 'lp', 'mail', 'news', 'uucp', 'proxy', 'www-data', 'backup', 'list', 'irc', 'nobody', 'systemd-network', 'systemd-resolve', 'messagebus', 'sshd', 'syslog', '_apt', 'tss', 'uuidd', 'tcpdump', 'landscape', 'pollinate', 'lxd', 'usbmux']))"
-                      message: spec.ssh.principals of a target with machineRef name no account the machine's image or system already has
+                    - rule: "(!has(self.machineRef) && !(has(self.node) && self.node)) || self.principals.all(p, !(p in ['root', 'catalyst-ops', 'ubuntu', 'debian', 'admin', 'ec2-user', 'centos', 'rocky', 'almalinux', 'fedora', 'cloud-user', 'opc', 'core', 'default', 'daemon', 'bin', 'sys', 'sync', 'games', 'man', 'lp', 'mail', 'news', 'uucp', 'proxy', 'www-data', 'backup', 'list', 'irc', 'nobody', 'systemd-network', 'systemd-resolve', 'messagebus', 'sshd', 'syslog', '_apt', 'tss', 'uuidd', 'tcpdump', 'landscape', 'pollinate', 'lxd', 'usbmux']))"
+                      message: spec.ssh.principals of a target with machineRef or of a node name no account the machine's image or system already has
                   properties:
                     host:
                       type: string
@@ -119,6 +123,9 @@ spec:
                           maxLength: 253
                           pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
                           description: The Machine's name.
+                    node:
+                      type: boolean
+                      description: The machine is a node of the cluster, whose trust of the authority the platform sets. Such a target is in the access controller's namespace alone, its certificate names acc.<that namespace>.<account>, and its session reaches port 22 of the cluster's hosts.
                     port: {type: integer, format: int32, minimum: 1, maximum: 65535, default: 22, description: The machine's SSH port.}
                     principals:
                       type: array
@@ -126,7 +133,7 @@ spec:
                       maxItems: 16
                       x-kubernetes-list-type: set
                       items: {type: string, maxLength: 32, pattern: '^[a-z_][a-z0-9_-]{0,31}$'}
-                      description: The accounts on the machine a grant may name; a session signs in as one of them. For a target with machineRef its certificate names acc.<the target's namespace>.<account>, the principal the Machine's login holds.
+                      description: The accounts on the machine a grant may name; a session signs in as one of them. For a target with machineRef or of a node its certificate names acc.<the target's namespace>.<account>, the principal the Machine's or node's login holds.
                     hostKey:
                       type: string
                       maxLength: 8192

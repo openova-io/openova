@@ -9,9 +9,10 @@ name: Build sovereign-ops
 # the images entry of the Kustomization sovereign-object in
 # clusters/_template/bootstrap-kit/12b-sovereign-object.yaml (SOV-175) and of
 # the Kustomization release-sync in 06c-release-sync.yaml (SOV-520), and
-# pushes the pin to main with the release-writer key. The pin of the harbor
-# chart (its Job release-sync-login) is released by a dispatch of
-# blueprint-release.yaml.
+# pushes the pin to main with the release-writer key. The pins of the harbor
+# chart (its Job release-sync-login) and of the system-upgrade-controller
+# chart (its Plan node-ssh-trust) are released by a dispatch of
+# blueprint-release.yaml each.
 
 on:
   push:
@@ -48,6 +49,7 @@ on:
       - 'products/catalyst/bootstrap/api/go.sum'
       - 'products/catalyst/bootstrap/api/cmd/provider-identity/**'
       - 'products/catalyst/bootstrap/api/internal/**'
+      - 'platform/system-upgrade-controller/chart/templates/node-ssh-trust.yaml'
       - '.github/workflows/build-sovereign-ops.yaml'
   workflow_dispatch:
 
@@ -159,6 +161,9 @@ jobs:
       # its slot holds exactly one newTag line, like slot 12b. The Job
       # release-sync-login of bp-harbor runs it too; its pin in the harbor
       # chart values moves with it, one line marked sovereign-ops pin.
+      # ACC-240: the Plan node-ssh-trust of bp-system-upgrade-controller runs
+      # it on every node; its pin in the chart values moves with it, one line
+      # marked sovereign-ops pin.
       - name: Pin the image in the slot of the Sovereign object writer
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
@@ -185,14 +190,18 @@ jobs:
           test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$h")" = 1
           sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$h"
           grep -x "    tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$h"
+          s=platform/system-upgrade-controller/chart/values.yaml
+          test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$s")" = 1
+          sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$s"
+          grep -x "    tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$s"
 
       - name: Push the pin
         id: deploy_commit
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
-          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml clusters/_template/bootstrap-kit/06c-release-sync.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml platform/harbor/chart/values.yaml
-          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, release-sync and its login, cutover step 05 and the Coraza filter placer (Refs SOV-175 SOV-520 SOV-240 NET-254)"
+          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml clusters/_template/bootstrap-kit/06c-release-sync.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml platform/harbor/chart/values.yaml platform/system-upgrade-controller/chart/values.yaml
+          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, release-sync and its login, cutover step 05, the Coraza filter placer and the node SSH trust Plan (Refs SOV-175 SOV-520 SOV-240 NET-254 ACC-240)"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
       # The pin commit is pushed with a key that starts no workflow, so the
@@ -207,4 +216,18 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --ref main \
             -f blueprint=harbor \
+            -f tree=platform
+
+      # The same holds for the moved pin of the system-upgrade-controller chart:
+      # its Plan node-ssh-trust runs the subcommand node-ssh-trust on every node
+      # (ACC-240), and reaches a Sovereign only through this release.
+      - name: Dispatch blueprint-release for the system-upgrade-controller chart
+        if: steps.deploy_commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run blueprint-release.yaml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref main \
+            -f blueprint=system-upgrade-controller \
             -f tree=platform

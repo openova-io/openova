@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # bp-system-upgrade-controller chart test: bash platform/system-upgrade-controller/chart/tests/render.sh <chart dir>
 #
-# C1 The defaults (no k3s version chosen) render the controller and no Plan.
+# C1 The defaults (no k3s version chosen) render the controller, the Plan
+#    node-ssh-trust and no Plan of k3s.
 # C2 A chosen version renders the two Plans of k3s: control plane first, one node
 #    at a time and cordoned; the agents after them, drained. Only while a node
 #    runs another version or a Plan exists: a first Plan drains every node once,
@@ -11,13 +12,20 @@
 # C4 The agent concurrency the kit slot passes as text is a number in the Plan.
 # C5 The chart refuses a version that is not a k3s release, a concurrency below
 #    one and a window without a day.
-# C6 Every image comes through the Harbor proxy; the controller's images are
-#    pinned, the upgrade image takes the Plan's version as its tag.
+# C6 Every image of the controller and of the Plans of k3s comes through the
+#    Harbor proxy; the controller's images are pinned, the upgrade image takes
+#    the Plan's version as its tag.
 # C7 The controller: one replica, resource requests, the label of cilium's
 #    mutual TLS, and the selector label the controller reads its name from.
 # C8 The Plan CRD is the upstream one and every rendered Plan has its required
 #    upgrade image; no Service and no NodePort; every object in the release
 #    namespace.
+# C9 The Plan node-ssh-trust: every Linux node, one at a time, whatever its
+#    taints, with no window, cordon or drain; it runs the subcommand
+#    node-ssh-trust of the sovereign-ops image at its pin, with no shell, as root
+#    in the node's root; its own ServiceAccount may only read the ConfigMap of
+#    the authority's keys; switched off it renders nothing; the chart refuses a
+#    tag, a login or a principal that is not one.
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
 TMP=$(mktemp -d)
@@ -28,7 +36,7 @@ pass() { echo "  PASS  $1"; }
 check() { if "${@:2}"; then pass "$1"; else echo "  FAIL  $1"; FAIL=1; fi; }
 q() { yq ea "[$1] | .[]" "$2"; }   # q <expression> <render>: every result, one document read as one list
 count() { yq ea "[select(.kind == \"$2\")] | length" "$1"; }
-plans() { q "select(.kind == \"Plan\") | $1" "$2" | tr '\n' ' '; }   # plans <expression> <render>: one line, server first
+plans() { q "select(.kind == \"Plan\" and (.metadata.name | test(\"^k3s-\"))) | $1" "$2" | tr '\n' ' '; }   # plans <expression> <render>: the Plans of k3s, one line, server first
 render() {  # render <out> [helm flags]
   local out=$1
   shift
@@ -44,8 +52,9 @@ refused() {  # refused <message> [helm flags]
 
 echo "C  render"
 render "$TMP/none.yaml"
-check "C1 the defaults render the controller and no Plan" \
-  test "$(count "$TMP/none.yaml" Deployment) $(count "$TMP/none.yaml" ConfigMap) $(count "$TMP/none.yaml" Plan)" = "1 1 0"
+check "C1 the defaults render the controller, the Plan node-ssh-trust and no Plan of k3s" \
+  test "$(count "$TMP/none.yaml" Deployment) $(count "$TMP/none.yaml" ConfigMap) $(q 'select(.kind == "Plan") | .metadata.name' "$TMP/none.yaml" | tr '\n' ' ')" = \
+  "1 1 node-ssh-trust "
 
 render "$TMP/one.yaml" --set "k3s.version=$V"
 check "C2 a chosen version renders the Plans k3s-server and k3s-agent, both at that version" \
@@ -56,9 +65,10 @@ check "C2 k3s-server: the control-plane nodes, one at a time, cordoned" \
 check "C2 k3s-agent: the other nodes, after the control plane (prepare k3s-server), drained" \
   test "$(q 'select(.metadata.name == "k3s-agent") | .spec | (.nodeSelector.matchExpressions[0] | .key + " " + .operator) + " " + (.prepare.args | join(" ")) + " " + (.drain.force | tostring) + " " + (.drain.skipWaitForDeleteTimeout | tostring)' "$TMP/one.yaml")" = \
   "node-role.kubernetes.io/control-plane DoesNotExist prepare k3s-server true 60"
-check "C2 both Plans run as the chart's ServiceAccount, on every node whatever its taints" \
-  test "$(plans '.spec.serviceAccountName + "/" + .spec.tolerations[0].operator' "$TMP/one.yaml")" = \
-  "$(q 'select(.kind == "ServiceAccount") | .metadata.name' "$TMP/one.yaml")/Exists $(q 'select(.kind == "ServiceAccount") | .metadata.name' "$TMP/one.yaml")/Exists "
+CSA=$(q 'select(.kind == "Deployment") | .spec.template.spec.serviceAccountName' "$TMP/one.yaml")
+check "C2 both Plans run as the controller's ServiceAccount, on every node whatever its taints" \
+  test "$(plans '.spec.serviceAccountName + "/" + .spec.tolerations[0].operator' "$TMP/one.yaml")" = "$CSA/Exists $CSA/Exists " \
+  -a "$(q "select(.kind == \"ServiceAccount\" and .metadata.name == \"$CSA\") | .metadata.name" "$TMP/one.yaml")" = system-upgrade
 
 # The cluster reads of the gate, in a copy of the chart, read a fixture instead.
 G="$TMP/gate"
@@ -66,10 +76,10 @@ cp -r "$CHART" "$G"
 sed -i -e 's|lookup "v1" "Node" "" ""|dict "items" .Values.fixture.nodes|' \
   -e 's|lookup "upgrade.cattle.io/v1" "Plan" $.Release.Namespace .|index $.Values.fixture.plans .|' "$G/templates/_helpers.tpl"
 nodes() { local s="" v; for v in "$@"; do s="$s${s:+,}{\"status\":{\"nodeInfo\":{\"kubeletVersion\":\"$v\"}}}"; done; echo "[$s]"; }
-gate() {  # gate <nodes JSON> <existing Plans JSON>: how many Plans render, or the render's error
+gate() {  # gate <nodes JSON> <existing Plans JSON>: how many Plans of k3s render, or the render's error
   if helm template system-upgrade-controller "$G" --namespace kube-system --set "k3s.version=$V" \
     --api-versions upgrade.cattle.io/v1/Plan --set-json "fixture.nodes=$1" --set-json "fixture.plans=$2" \
-    >"$TMP/gate.yaml" 2>"$TMP/err"; then count "$TMP/gate.yaml" Plan; else cat "$TMP/err"; fi
+    >"$TMP/gate.yaml" 2>"$TMP/err"; then yq ea '[select(.kind == "Plan" and (.metadata.name | test("^k3s-")))] | length' "$TMP/gate.yaml"; else cat "$TMP/err"; fi
 }
 check "C2 the fixture stands in for both cluster reads" test "$(grep -c 'lookup "' "$G/templates/_helpers.tpl" || true)" = 0
 check "C2 every node already at the version and no Plan yet: no Plan, so no node is drained" \
@@ -123,12 +133,56 @@ check "C8 the chart's CRD is plans.upgrade.cattle.io, served at v1, with spec.up
   test "$(yq '.metadata.name + " " + (.spec.versions[0].name) + " " + (.spec.versions[0].served | tostring) + " " + (.spec.versions[0].schema.openAPIV3Schema.properties.spec.required | join(","))' "$CHART/crds/plan.yaml")" = \
   "plans.upgrade.cattle.io v1 true upgrade"
 check "C8 every rendered Plan has the required upgrade image" \
-  test "$(q 'select(.kind == "Plan" and .spec.upgrade.image != null)' "$TMP/one.yaml" | grep -c '^apiVersion:' || true)" = 2
+  test "$(q 'select(.kind == "Plan" and .spec.upgrade.image != null)' "$TMP/one.yaml" | grep -c '^apiVersion:' || true)" = 3 \
+  -a "$(count "$TMP/one.yaml" Plan)" = 3
 check "C8 no Service and no NodePort" \
   test "$(count "$TMP/one.yaml" Service) $(grep -c -i -E 'type: *NodePort|nodePort:' "$TMP/one.yaml" || true)" = "0 0"
 check "C8 every namespaced object is in the release namespace" \
   test "$(yq ea '[select(.metadata.namespace != null and .metadata.namespace != "kube-system")] | length' "$TMP/one.yaml")" = 0 \
   -a "$(yq ea '[select(.kind == "Plan" or .kind == "Deployment" or .kind == "ConfigMap" or .kind == "ServiceAccount" or .kind == "Role" or .kind == "RoleBinding") | select(.metadata.namespace == null)] | length' "$TMP/one.yaml")" = 0
+
+N='select(.kind == "Plan" and .metadata.name == "node-ssh-trust") | .spec'
+check "C9 node-ssh-trust: every Linux node, one at a time, whatever its taints" \
+  test "$(q "$N"' | (.concurrency | tostring) + " " + (.nodeSelector.matchExpressions | length | tostring) + " " + (.nodeSelector.matchExpressions[0] | .key + " " + .operator + " " + (.values | join(","))) + " " + (.tolerations | length | tostring) + " " + .tolerations[0].operator' "$TMP/one.yaml")" = \
+  "1 1 kubernetes.io/os In linux 1 Exists"
+check "C9 node-ssh-trust: no window, no cordon, no drain and no prepare step" \
+  test "$(q "$N"' | (has("window") | tostring) + " " + (has("cordon") | tostring) + " " + (has("drain") | tostring) + " " + (has("prepare") | tostring)' "$TMP/one.yaml")" = \
+  "false false false false"
+check "C9 node-ssh-trust runs the subcommand with its flags, through the image's entrypoint: no command, no shell" \
+  test "$(q "$N"' | .upgrade | ((has("command") | tostring) + " " + (.args | join(" ")))' "$TMP/one.yaml")" = \
+  "false node-ssh-trust --host /host --login catalyst --principal acc.guacamole.catalyst --namespace catalyst-infra --name machine-access"
+check "C9 node-ssh-trust runs the sovereign-ops image untagged, its version the one pinned line the build moves" \
+  test "$(q "$N"'.upgrade.image' "$TMP/one.yaml")" = ghcr.io/openova-io/openova/sovereign-ops \
+  -a "$(q "$N"'.version' "$TMP/one.yaml")" = "$(yq '.nodeSSHTrust.image.tag' "$CHART/values.yaml")" \
+  -a "$(q "$N"'.version | tag' "$TMP/one.yaml")" = '!!str' \
+  -a "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$CHART/values.yaml" || true)" = 1
+check "C9 node-ssh-trust pulls with the ghcr-pull Secret the reflector mirrors into the namespace" \
+  test "$(q "$N"'.imagePullSecrets[].name' "$TMP/one.yaml")" = ghcr-pull
+check "C9 node-ssh-trust runs as root with every capability, on a read-only image" \
+  test "$(q "$N"'.upgrade.securityContext | (.privileged | tostring) + " " + (.runAsNonRoot | tostring) + " " + (.runAsUser | tostring) + " " + (.runAsGroup | tostring) + " " + (.readOnlyRootFilesystem | tostring)' "$TMP/one.yaml")" = \
+  "true false 0 0 true"
+check "C9 node-ssh-trust runs as its own ServiceAccount, not the controller's" \
+  test "$(q "$N"'.serviceAccountName' "$TMP/one.yaml")" = node-ssh-trust \
+  -a "$(q 'select(.kind == "ServiceAccount" and .metadata.name == "node-ssh-trust") | .metadata.namespace' "$TMP/one.yaml")" = kube-system
+check "C9 its ServiceAccount may only get the ConfigMap machine-access, and only it holds that grant" \
+  test "$(q 'select(.kind == "ClusterRole" and .metadata.name == "system-upgrade-node-ssh-trust") | .rules | (length | tostring) + " " + (.[0] | (.apiGroups | join(",")) + "/" + (.resources | join(",")) + "/" + (.resourceNames | join(",")) + "/" + (.verbs | join(",")))' "$TMP/one.yaml")" = \
+  "1 /configmaps/machine-access/get" \
+  -a "$(q 'select(.kind == "ClusterRoleBinding" and .roleRef.name == "system-upgrade-node-ssh-trust") | .roleRef.kind + " " + (.subjects | length | tostring) + " " + (.subjects[0] | .kind + "/" + .name + "/" + .namespace)' "$TMP/one.yaml")" = \
+  "ClusterRole 1 ServiceAccount/node-ssh-trust/kube-system" \
+  -a "$(q 'select((.kind == "ClusterRoleBinding" or .kind == "RoleBinding") and .metadata.name != "system-upgrade-node-ssh-trust") | .subjects[] | select(.name == "node-ssh-trust") | .name' "$TMP/one.yaml")" = ""
+
+render "$TMP/off.yaml" --set "k3s.version=$V" --set nodeSSHTrust.enabled=false
+check "C9 switched off, the chart renders no node-ssh-trust Plan, ServiceAccount or grant" \
+  test "$(grep -c 'node-ssh-trust' "$TMP/off.yaml" || true) $(plans '.metadata.name' "$TMP/off.yaml")" = "0 k3s-server k3s-agent "
+
+check "C9 refuses a tag that is not a short SHA" refused 'nodeSSHTrust.image.tag must be the short SHA of a sovereign-ops image, not "latest"' \
+  --set nodeSSHTrust.image.tag=latest
+check "C9 refuses a login that is not a login name" refused 'nodeSSHTrust.login must be a login name of the node, not "../root"' \
+  --set nodeSSHTrust.login=../root
+check "C9 refuses a principal that is not one" refused 'nodeSSHTrust.principal must be one principal of a certificate, not "a,b"' \
+  --set-string 'nodeSSHTrust.principal=a\,b'
+check "C9 refuses a ConfigMap without a name" refused "nodeSSHTrust.configMap must name the namespace and the name of the ConfigMap of the authority's keys" \
+  --set nodeSSHTrust.configMap.name=
 
 if [ "$FAIL" -ne 0 ]; then
   echo "bp-system-upgrade-controller chart test: FAIL"

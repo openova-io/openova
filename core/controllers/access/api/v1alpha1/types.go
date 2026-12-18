@@ -197,8 +197,14 @@ type SSHTarget struct {
 	// namespace; the session connects to the address the target reconciler
 	// reads from it into status.machine, and nothing is written to it.
 	MachineRef *LocalRef `json:"machineRef,omitempty"`
-	Port       int32     `json:"port,omitempty"`
-	Principals []string  `json:"principals"`
+	// Node marks the host as a node of the cluster itself. Such a target lives
+	// in the access controller's own namespace alone and names its node by
+	// host; the session reaches it as a cluster entity (Cilium's host and
+	// remote-node), and its certificate names the scoped principal
+	// (kinds.SSHPrincipal), the one a node's principals file holds.
+	Node       bool     `json:"node,omitempty"`
+	Port       int32    `json:"port,omitempty"`
+	Principals []string `json:"principals"`
 	// HostKey is the machine's key as a known_hosts line; empty, guacd
 	// accepts the key the machine presents.
 	HostKey string `json:"hostKey,omitempty"`
