@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T16:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T16:30:09Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -330,13 +330,13 @@ flowchart LR
 | 2026-12-18T09:29 | [#10958](https://github.com/openova-io/openova/pull/10958) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:18 | [#10956](https://github.com/openova-io/openova/pull/10956) | #7087 | docs(ledger): plan update |
 | 2026-12-18T10:20 | [#10955](https://github.com/openova-io/openova/pull/10955) | fix(ci): the job image of the runners holds the PostgreSQL s |  |
+| 2026-12-18T16:24 | [#10954](https://github.com/openova-io/openova/pull/10954) | #10952 | feat(release): the release route moves each region's catalog |
 | 2026-12-18T09:14 | [#10953](https://github.com/openova-io/openova/pull/10953) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:10 | [#10951](https://github.com/openova-io/openova/pull/10951) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:04 | [#10949](https://github.com/openova-io/openova/pull/10949) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:59 | [#10948](https://github.com/openova-io/openova/pull/10948) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:58 | [#10947](https://github.com/openova-io/openova/pull/10947) | fix(ci): the acceptance job installs OpenTofu without the ac |  |
 | 2026-12-18T09:29 | [#10946](https://github.com/openova-io/openova/pull/10946) | #10761 | fix(ci): the release writer moves only a slot's chart pin, n |
-| 2026-12-18T08:54 | [#10945](https://github.com/openova-io/openova/pull/10945) | #7087 | docs(ledger): plan update |
 
 ---
 
