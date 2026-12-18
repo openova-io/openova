@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T01:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T02:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T01:46 | [#10920](https://github.com/openova-io/openova/pull/10920) | #10810 | fix(kyverno-policies): the model render test counts the chec |
 | 2026-12-18T00:07 | [#10919](https://github.com/openova-io/openova/pull/10919) | #7087 | docs(ledger): plan update |
 | 2026-12-18T00:31 | [#10918](https://github.com/openova-io/openova/pull/10918) | fix(organization): the test scheme knows the kinds Reconcile |  |
 | 2026-12-17T21:25 | [#10916](https://github.com/openova-io/openova/pull/10916) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-17T15:30 | [#10878](https://github.com/openova-io/openova/pull/10878) | #7087 | docs(ledger): plan update |
 | 2026-12-17T15:22 | [#10877](https://github.com/openova-io/openova/pull/10877) | #7087 | docs(ledger): plan update |
 | 2026-12-17T15:09 | [#10876](https://github.com/openova-io/openova/pull/10876) | #7087 | docs(ledger): plan update |
-| 2026-12-17T15:04 | [#10874](https://github.com/openova-io/openova/pull/10874) | #7087 | docs(ledger): plan update |
 
 ---
 
