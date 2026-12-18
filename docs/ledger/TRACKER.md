@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T20:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-18T20:15:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T20:06 | [#11012](https://github.com/openova-io/openova/pull/11012) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:46 | [#11010](https://github.com/openova-io/openova/pull/11010) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:42 | [#11008](https://github.com/openova-io/openova/pull/11008) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:33 | [#11006](https://github.com/openova-io/openova/pull/11006) | #7087 | docs(ledger): plan update |
@@ -316,6 +317,7 @@ flowchart LR
 | 2026-12-18T18:44 | [#10995](https://github.com/openova-io/openova/pull/10995) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:29 | [#10994](https://github.com/openova-io/openova/pull/10994) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:37 | [#10993](https://github.com/openova-io/openova/pull/10993) | fix(ci): the containers the workflows start are named per ru |  |
+| 2026-12-18T20:10 | [#10992](https://github.com/openova-io/openova/pull/10992) | #10600 | fix(catalyst-api): the BYO subdomain check takes an injected |
 | 2026-12-18T19:06 | [#10991](https://github.com/openova-io/openova/pull/10991) | #10954 | fix(ci-runner): the second attempt of a workflow gets its ow |
 | 2026-12-18T18:46 | [#10990](https://github.com/openova-io/openova/pull/10990) | fix(ci-runner): bring the runners' 17 December queue admissi |  |
 | 2026-12-18T18:47 | [#10989](https://github.com/openova-io/openova/pull/10989) | #10900 | fix(powerdns): each test client uses its own test server's t |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-18T13:25 | [#10970](https://github.com/openova-io/openova/pull/10970) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:20 | [#10969](https://github.com/openova-io/openova/pull/10969) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:12 | [#10968](https://github.com/openova-io/openova/pull/10968) | #7087 | docs(ledger): plan update |
-| 2026-12-18T13:13 | [#10967](https://github.com/openova-io/openova/pull/10967) | #10966 | docs(adr): freeze the proven lifecycle paths (SOV-620) |
-| 2026-12-18T12:27 | [#10965](https://github.com/openova-io/openova/pull/10965) | #7087 | docs(ledger): plan update |
 
 ---
 
