@@ -4737,7 +4737,7 @@ packages:
     files: 60
     lines: 7600
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The release writer pushes to main once per candidate, at the cut. Between two candidates the image-tag moves of every build go to the branch release/pending; the cut applies them to main's head, releases every chart that changed since its version was set (leaves first, the umbrella last), writes every lockstep site, runs the release guards on the result and pushes ONE commit carrying the trailer Candidate-Cut. A cut that fails half way is run again and ends in the same one commit, with no chart published twice under a new version. The local pack of a pull request takes every chart changed since the newest candidate from the tree.
 - id: FND-144
@@ -9456,23 +9456,31 @@ packages:
   epic: CLD-160
   type: guard
   wave: W1d
-  size: S
+  size: M
   lane: RAILS
   depends_on: [CLD-151, CLD-163, CLD-165, FND-031, SOV-540]
-  after: [FND-028, FND-042, FND-043, FND-044, FND-143, FND-208, CLD-010, CLD-068, CLD-171, CLD-211, SOV-450, SOV-740, SEC-095, SEC-153, SEC-154, SEC-216, SEC-218, SEC-237, SEC-264, NET-184, SVC-230, CMP-041, CMP-069, CMP-084, CMP-086, CMP-125, BSS-101, BSS-170, AIP-204, AIP-241, PRD-209]
+  after: []
   touches:
-  - scripts/check-installation-literals.sh
-  - scripts/installation-literal-baseline.tsv
-  - .github/workflows/check-provider-leaks.yaml
-  - tools/guards/cmd/installation-literals/**
-  - tools/guards/README.md
+  - tools/guards/cmd/installation-literals/main.go
+  - tools/guards/cmd/installation-literals/main_test.go
+  - tools/guards/cmd/installation-literals/register.yaml
+  - tools/guards/cmd/installation-literals/baseline.yaml
   - .github/workflows/tree-guards.yaml
+  - tools/guards/README.md
   resources: []
   flips: [CLD-G13]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test -e tools/guards/cmd/installation-literals/main.go; echo $?"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "cd tools/guards && go test -count=1 ./cmd/installation-literals"
+  - id: A2
+    run: "cd tools/guards && go run ./cmd/installation-literals --base origin/main"
+  - id: A3
+    run: "python3 scripts/check-provider-leaks.py --check"
   rollback: revert
   adr: null
   due: null
@@ -9480,9 +9488,9 @@ packages:
     files: 14
     lines: 2400
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'Two-tier check: zero in code, falling baseline in documents and tests. It starts from the list SOV-540 reports and does not edit the cutover chart.'
+  delivers: A Go guard in the module tools/guards that fails on a literal of one of our own installations in code that its register does not list, on a stale register entry, on a change to a file whose literal stands only in comments, and on a document or test that holds more such lines than its baseline. The check tree-guards runs it and its tests.
 - id: CLD-165
   title: 'Billing engine: the cloud endpoint is a required setting'
   area: CLD
