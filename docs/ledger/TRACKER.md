@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T22:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T23:00:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T22:52 | [#11021](https://github.com/openova-io/openova/pull/11021) | #7087 | docs(ledger): plan update |
 | 2026-12-18T22:35 | [#11019](https://github.com/openova-io/openova/pull/11019) | #7087 | docs(ledger): plan update |
 | 2026-12-18T21:36 | [#11018](https://github.com/openova-io/openova/pull/11018) | #7087 | docs(ledger): plan update |
 | 2026-12-18T21:32 | [#11016](https://github.com/openova-io/openova/pull/11016) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T17:29 | [#10982](https://github.com/openova-io/openova/pull/10982) | #10976 | feat(vm-migration): the cutover fences, synchronises, conver |
 | 2026-12-18T15:27 | [#10981](https://github.com/openova-io/openova/pull/10981) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:22 | [#10980](https://github.com/openova-io/openova/pull/10980) | #7087 | docs(ledger): plan update |
-| 2026-12-18T15:35 | [#10979](https://github.com/openova-io/openova/pull/10979) | #8744 | fix(bge): the model-load test builds its model image from a  |
 
 ---
 
