@@ -1036,8 +1036,8 @@ spec:
       # offlinemirror_local_paths resolver step-03/step-08 use, HEADs the local
       # Harbor manifest, and — in warm mode only — copies with step-03's exact
       # skopeo invocation plus the #5095/#5525 secondary-source fallbacks. It
-      # now ships ENABLED in zero-egress detect mode (see the daytwoReconciler
-      # overlay below): the severance-safe property is "no upstream egress by
+      # shipped ENABLED in zero-egress detect mode (the overlay is deleted with
+      # the reconciler since, SOV-540): the severance-safe property is "no upstream egress by
       # default", which detect holds literally, and shipping it off left the
       # gap as silent as the issue describes. Step count stays 11; no RBAC
       # change. New chart test tests/daytwo-image-leg.sh + contract Case 75.
@@ -1289,27 +1289,7 @@ spec:
       # in-region so step upstream-flip can move region-B off ghcr. Same 2-region gate
       # (SOVEREIGN_ENABLE_CNPG_PAIR) as the gitea mirror above; single-region no-op.
       prewarmSecondaryHarbor: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
-    # #5640 (Refs #5265) — POST-CUTOVER artifact delivery. Made explicit here
-    # rather than left to the chart default so the posture of every fresh prov
-    # is readable in the slot the operator actually reviews.
-    #
-    # `enabled: true` + `mode: detect` is a ZERO-EGRESS posture: the loop
-    # reaches only the local Gitea mirror and the local Harbor, never downloads
-    # skopeo and never dials an upstream registry, so the step-08 deny-egress
-    # proof and the "no automatic upstream tether" contract are untouched. What
-    # it adds is the SIGNAL that hw292 lacked — each cycle publishes the exact
-    # set of chart pins and declared images the local Harbor cannot serve to
-    # the durable `self-sovereign-cutover-daytwo-missing` ConfigMap (and to the
-    # Pod log), which is simultaneously the air-gapped Sovereign's
-    # offline-media side-load list.
-    #
-    # An operator on a managed-update posture flips DAYTWO_RECONCILE_MODE=warm
-    # (cloud-init substitution, same seam as FIRE_CUTOVER_ON_HANDOVER above) to
-    # turn the signal into delivery: missing charts are helm-pulled/pushed and
-    # missing images are skopeo-copied into local Harbor on the operator's own
-    # schedule — the exact companion of the Git mirror reaching github.com on
-    # that schedule. Private openova-io artifacts additionally need
-    # daytwoReconciler.warm.credentialSecret.
-    daytwoReconciler:
-      enabled: true
-      mode: ${DAYTWO_RECONCILE_MODE:-detect}
+    # SOV-540: the day-two reconciler (daytwoReconciler) is deleted. A release
+    # reaches a cut-over Sovereign through release-sync (slot 06c, the CronJob
+    # flux-system/release-sync), which copies the release before it moves the
+    # local channel tag; an air-gapped Sovereign loads an offline bundle.

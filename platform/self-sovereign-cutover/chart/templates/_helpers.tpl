@@ -38,8 +38,8 @@ catalyst.openova.io/sovereign-fqdn: {{ .Values.sovereign.fqdn | quote }}
 
 {{/*
 Image reference helper. Routes through .Values.global.imageRegistry IF
-set AND the caller passes `cutoverPhase: post`. Step 1 (harbor-prewarm),
-the registry-pivot DaemonSet and the Day-2 reconciler MUST use
+set AND the caller passes `cutoverPhase: post`. Step 1 (harbor-prewarm)
+and the registry-pivot DaemonSet MUST use
 upstream-public images (cutoverPhase: pre) because they run BEFORE
 registries.yaml v2 takes effect on the node containerd. The post-pivot
 steps (upstream-flip, egress-block-test) declare cutoverPhase: post so

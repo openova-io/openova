@@ -162,7 +162,8 @@ var n163Edges = []n162Edge{
 	// upstream-flip and the Jobs of a release write the local Gitea from
 	// namespace catalyst.
 	{from: "catalyst", to: "gitea", port: 3000},
-	// The day-two reconciler of namespace catalyst calls harbor-core; in a
+	// harbor-prewarm and egress-block-test call harbor-core from namespace
+	// catalyst (00-mgmt-isolation-carveout.yaml of the cutover chart); in a
 	// follower region the prewarm Job of harbor-prewarm runs in namespace
 	// harbor, copies from closureCopy.originHost (ghcr.io, whose blobs come
 	// from pkg-containers) and pushes to registry.<fqdn> through the region's
@@ -980,7 +981,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	if p, ok := podPort[harborPort]; ok {
 		harborPort = p
 	}
-	admits("daytwo-harbor-reconciler", cut.ReleaseNS, harborNS, harborPort)
+	admits("harbor-prewarm and egress-block-test (00-mgmt-isolation-carveout.yaml)", cut.ReleaseNS, harborNS, harborPort)
 	if len(cut.ProxyUpstreams) == 0 {
 		t.Error("the cutover's values hold no harbor.proxyProjects with an upstreamURL: the upstreams of the pull-through projects are not checked")
 	}

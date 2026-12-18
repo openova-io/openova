@@ -2,14 +2,14 @@
 # Every Pod of this chart that runs the private first-party image sovereign-ops names the pull
 # secret ghcr-pull, through the ServiceAccount it runs as (values imagePullSecrets): without it
 # the Pod pulls anonymously and stays in ImagePullBackOff once the nodes pull from the
-# Sovereign's own registry (tools/guards/cmd/pull-credentials found the day-two reconciler
-# Deployment without one).
+# Sovereign's own registry (tools/guards/cmd/pull-credentials found a Deployment of this chart,
+# deleted since, without one).
 #
 # Evidence, each part able to fail:
 #   (a) the three ServiceAccounts of the render (the chart's, upstream-flip's and
 #       ownership-pivot's) name ghcr-pull;
-#   (b) the day-two reconciler Deployment, the step 03 and step 08 PodSpecs and the
-#       upstream-flip and ownership-pivot PodSpecs run as one of them;
+#   (b) the step 03 and step 08 PodSpecs and the upstream-flip and ownership-pivot PodSpecs
+#       run as one of them;
 #   (c) with imagePullSecrets unset the render names no pull secret on either ServiceAccount, so
 #       (a) reads the value and not a constant of the templates.
 #
@@ -46,8 +46,6 @@ echo "[pull-secret] (b) the Pods that run sovereign-ops run as one of them"
 check_sa() { # $1=what, $2=service account
   if grep -qxF -- "$2" <<<"${sas}"; then pass "$1 runs as ${2}"; else fail "$1 runs as '${2}', which is not a ServiceAccount of the render"; fi
 }
-check_sa "the Deployment cutover-daytwo-harbor-reconciler" \
-  "$(yq 'select(.kind == "Deployment" and .metadata.name == "cutover-daytwo-harbor-reconciler") | .spec.template.spec.serviceAccountName' "${TMP}/on.yaml")"
 for cm in cutover-step-03-harbor-prewarm cutover-step-05-upstream-flip cutover-step-03x-ownership-pivot cutover-step-08-egress-block-test; do
   spec="$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"${cm}\") | .data.podSpec" "${TMP}/on.yaml")"
   if [ -z "${spec}" ] || [ "${spec}" = "null" ]; then fail "no ConfigMap ${cm} with a podSpec"; continue; fi
