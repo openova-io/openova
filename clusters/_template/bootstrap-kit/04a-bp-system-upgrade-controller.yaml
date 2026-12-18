@@ -46,14 +46,14 @@ spec:
   chart:
     spec:
       chart: bp-system-upgrade-controller
-      version: 0.1.0
+      version: 0.1.1
       sourceRef:
         kind: HelmRepository
         name: bp-flux
         namespace: flux-system
   values:
     k3s:
-      version: "${K3S_VERSION:=}"
+      version: 0.1.1
       agentConcurrency: "${K3S_UPGRADE_CONCURRENCY:=1}"
       window:
         timeZone: "${SOVEREIGN_TIME_ZONE:=UTC}"
