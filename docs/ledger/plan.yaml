@@ -24405,6 +24405,8 @@ packages:
   - products/catalyst/bootstrap/api/internal/provisioner/delegation.go
   - products/catalyst/bootstrap/api/internal/provisioner/delegation_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - products/catalyst/bootstrap/api/internal/store/dns_edge_only_test.go
+  - products/catalyst/bootstrap/api/internal/store/store.go
   - scripts/network-guards-baseline.tsv
   - scripts/provider-leak-baseline.tsv
   - tests/acceptance/sovereign/internal/suite/check_edge_listeners.go
@@ -24442,7 +24444,7 @@ packages:
     files: 80
     lines: 3900
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: The Sovereign's name servers answer on host port 53 of the edge nodes behind each region's gateway balancer with a 53/UDP and a 53/TCP listener, the parent zone's glue names each region's edge address, and, once the module's switch is on, port 53 is closed on every other node; an installed Sovereign moves make before break.
 - id: NET-187
