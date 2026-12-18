@@ -1,6 +1,9 @@
-// Package migration reconciles Migration objects from Pending up to
-// AwaitingCutover: it lands the port of each machine, makes its target claims,
-// copies its disks and keeps them in step with the source until the cutover.
+// Package migration reconciles Migration objects from Pending up to Landed: it
+// lands the port of each machine, makes its target claims, copies its disks
+// and keeps them in step with the source until the cutover. At the cutover
+// time each group of machines is fenced, synchronised a last time with the
+// source powered off, converted, landed through its landing Workspace and
+// probed, in that order.
 //
 // The reconciler writes only the status of the migration kinds. What it must
 // remember between passes and cannot write into a status field (the number of
@@ -56,6 +59,8 @@ const (
 	ReasonAwaitingCutover = "AwaitingCutover"
 	ReasonCycleOverdue    = "CycleOverdue"
 	ReasonInSync          = "InSync"
+	ReasonCuttingOver     = "CuttingOver"
+	ReasonLanded          = "Landed"
 
 	// EventSnapshotLeftBehind is the alert raised when a cycle may have left
 	// its source snapshot behind and a clean-up Job is started.
@@ -63,7 +68,7 @@ const (
 )
 
 // MigrationReconciler moves the machines of a Migration from Pending to
-// AwaitingCutover.
+// Landed.
 type MigrationReconciler struct {
 	// Client is the manager's client: cached reads and every write.
 	Client client.Client
@@ -123,7 +128,8 @@ func (r *MigrationReconciler) now() time.Time {
 // active says the reconciler still moves a Migration in this phase.
 func active(phase migrationv1alpha1.MigrationPhase) bool {
 	switch phase {
-	case "", migrationv1alpha1.MigrationPhasePending, migrationv1alpha1.MigrationPhaseRunning, migrationv1alpha1.MigrationPhaseAwaitingCutover:
+	case "", migrationv1alpha1.MigrationPhasePending, migrationv1alpha1.MigrationPhaseRunning, migrationv1alpha1.MigrationPhaseAwaitingCutover,
+		migrationv1alpha1.MigrationPhaseCuttingOver:
 		return true
 	}
 	return false
@@ -204,15 +210,17 @@ func (p *pass) run(ctx context.Context) error {
 		switch m.Phase {
 		case migrationv1alpha1.MachinePhasePending:
 			err = p.prepare(ctx, m)
-		case migrationv1alpha1.MachinePhaseInitialCopy, migrationv1alpha1.MachinePhaseSyncing:
-			// A plan being validated again empties its machines: a copying
+		case migrationv1alpha1.MachinePhaseInitialCopy, migrationv1alpha1.MachinePhaseSyncing, migrationv1alpha1.MachinePhaseFinalSync,
+			migrationv1alpha1.MachinePhaseFencing, migrationv1alpha1.MachinePhaseConverting,
+			migrationv1alpha1.MachinePhaseLanding, migrationv1alpha1.MachinePhaseValidating:
+			// A plan being validated again empties its machines: a moving
 			// machine waits as it is until the plan is Ready, and fails only
 			// when the plan, Ready again, no longer lists it or is gone.
 			switch {
 			case p.plan == nil:
 				p.fail(m, "", fmt.Sprintf("the plan %q is gone", p.mig.Spec.Plan))
 			case p.ready:
-				err = p.sync(ctx, m)
+				err = p.move(ctx, m)
 			default:
 				p.after(waitPoll)
 			}
@@ -221,6 +229,7 @@ func (p *pass) run(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("machine %s: %w", m.ID, err))
 		}
 	}
+	p.gather()
 	p.conclude()
 	return errors.Join(errs...)
 }
@@ -322,15 +331,24 @@ func early(phase migrationv1alpha1.MachinePhase) bool {
 // machines.
 func (p *pass) conclude() {
 	st := &p.mig.Status
-	moving, failed, busy := false, false, false
+	moving, cutting, failed, busy := false, false, false, false
+	landed := 0
 	for _, m := range st.VMs {
 		moving = moving || early(m.Phase)
+		cutting = cutting || cuttingOver(m.Phase)
 		failed = failed || m.Phase == migrationv1alpha1.MachinePhaseFailed
 		busy = busy || (m.Error != nil && m.Error.Reason == migrationv1alpha1.ReasonMachineBusy)
+		if m.Phase == migrationv1alpha1.MachinePhaseLanded {
+			landed++
+		}
 	}
 	switch {
 	case len(st.VMs) == 0:
 		st.Phase = migrationv1alpha1.MigrationPhasePending
+	case cutting:
+		// A group is cut over, whatever the other machines do: its sources
+		// are being powered off.
+		st.Phase = migrationv1alpha1.MigrationPhaseCuttingOver
 	case moving:
 		st.Phase = migrationv1alpha1.MigrationPhaseRunning
 	case failed:
@@ -339,8 +357,18 @@ func (p *pass) conclude() {
 			done := p.now
 			st.CompletedAt = &done
 		}
+	case landed == len(st.VMs):
+		st.Phase = migrationv1alpha1.MigrationPhaseLanded
+	case landed > 0:
+		// A group landed and another waits for its turn: the cutover runs
+		// from the first fence to the last probe.
+		st.Phase = migrationv1alpha1.MigrationPhaseCuttingOver
 	default:
 		st.Phase = migrationv1alpha1.MigrationPhaseAwaitingCutover
+	}
+	if landed > 0 {
+		p.set(migrationv1alpha1.ConditionRollbackOpen, metav1.ConditionTrue, ReasonLanded,
+			"a machine landed: its source stays fenced and the Migration can be rolled back")
 	}
 
 	status, reason, message := metav1.ConditionFalse, ReasonProgressing, "the machines are being prepared and copied"
@@ -355,8 +383,12 @@ func (p *pass) conclude() {
 		reason, message = ReasonMachineFailed, "failed machines: "+strings.Join(p.ids(func(m migrationv1alpha1.MachineStatus) bool {
 			return m.Phase == migrationv1alpha1.MachinePhaseFailed
 		}), ", ")
+	case st.Phase == migrationv1alpha1.MigrationPhaseLanded:
+		status, reason, message = metav1.ConditionTrue, ReasonLanded, "every machine landed"
 	case st.Phase == migrationv1alpha1.MigrationPhaseAwaitingCutover:
 		status, reason, message = metav1.ConditionTrue, ReasonAwaitingCutover, "every machine awaits the cutover"
+	case st.Phase == migrationv1alpha1.MigrationPhaseCuttingOver:
+		reason, message = ReasonCuttingOver, "the machines are being cut over"
 	case !p.ready:
 		reason, message = ReasonPlanNotReady, fmt.Sprintf("the plan %q is being validated, or it, its provider or a map is not ready: the machines wait", p.mig.Spec.Plan)
 	}

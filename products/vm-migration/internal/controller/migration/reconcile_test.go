@@ -277,7 +277,7 @@ func TestOnlyAnActiveMigrationOfTheNamespaceIsMoved(t *testing.T) {
 		}},
 	}
 	for _, p := range []migrationv1alpha1.MigrationPhase{
-		migrationv1alpha1.MigrationPhaseCuttingOver, migrationv1alpha1.MigrationPhaseLanded, migrationv1alpha1.MigrationPhaseAccepted,
+		migrationv1alpha1.MigrationPhaseLanded, migrationv1alpha1.MigrationPhaseAccepted,
 		migrationv1alpha1.MigrationPhaseRollingBack, migrationv1alpha1.MigrationPhaseRolledBack, migrationv1alpha1.MigrationPhaseFailed,
 		migrationv1alpha1.MigrationPhaseCanceled,
 	} {

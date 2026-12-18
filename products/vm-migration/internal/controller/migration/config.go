@@ -46,7 +46,8 @@ type Config struct {
 	SecurityGroupIDs []string
 	// RehearsalSubnetID is the subnet a rehearsal's port is made in.
 	RehearsalSubnetID string
-	// ApplyTimeoutSeconds bounds the wait for a Workspace's port (0: 1800).
+	// ApplyTimeoutSeconds bounds the wait for a Workspace's port, and for its
+	// server at the cutover (0: 1800).
 	ApplyTimeoutSeconds int
 	// StaleAfterMinutes is the age past which the clean-up Job removes a
 	// cycle snapshot (0: 120).
