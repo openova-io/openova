@@ -16202,7 +16202,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The acceptance suite gains the check SOV-G15 of journey L2, in which an Independent parent in mothership mode, with every company host denied to its Pods, creates a child through its own API, the child becomes Independent within four hours, names its parent, signs its owner in, passes the born-local, parent-holds-nothing and parent-silent checks, installs an Application while the parent's API is stopped and grows a node pool, and every change on the parent is put back; the check stays expected-fail until a Sovereign runs it.
 - id: SOV-910
