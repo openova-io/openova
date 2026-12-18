@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T15:45:03Z` |
+| Last refreshed | `2026-12-18T16:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10495](https://github.com/openova-io/openova/issues/10495) | ACC-203 Tool server for the review agents | Other |
 | [#10504](https://github.com/openova-io/openova/issues/10504) | CTL-810 Delete the legacy promoter and failback templates | Other |
 | [#10506](https://github.com/openova-io/openova/issues/10506) | PRD-702 Bank-admin screens: approvals, pins, delivery replay | Other |
 | [#10511](https://github.com/openova-io/openova/issues/10511) | MIG-113 vSphere control and change tracking | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10971](https://github.com/openova-io/openova/issues/10971) | SOV-820 The child walk with company hosts blocked | Other |
 | [#10976](https://github.com/openova-io/openova/issues/10976) | MIG-125 Cutover and landing | Other |
 | [#10978](https://github.com/openova-io/openova/issues/10978) | SOV-153 The gz+b64 packing of the control-plane user data is removed | Other |
+| [#10984](https://github.com/openova-io/openova/issues/10984) | SOV-970 Add a region by Git commit | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T15:45 | [#10983](https://github.com/openova-io/openova/pull/10983) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:27 | [#10981](https://github.com/openova-io/openova/pull/10981) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:22 | [#10980](https://github.com/openova-io/openova/pull/10980) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:35 | [#10979](https://github.com/openova-io/openova/pull/10979) | #8744 | fix(bge): the model-load test builds its model image from a  |
@@ -314,6 +315,7 @@ flowchart LR
 | 2026-12-18T14:40 | [#10975](https://github.com/openova-io/openova/pull/10975) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:45 | [#10974](https://github.com/openova-io/openova/pull/10974) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:39 | [#10973](https://github.com/openova-io/openova/pull/10973) | #7087 | docs(ledger): plan update |
+| 2026-12-18T15:55 | [#10972](https://github.com/openova-io/openova/pull/10972) | #10971 | test(sovereign): the child walk with company hosts blocked ( |
 | 2026-12-18T13:25 | [#10970](https://github.com/openova-io/openova/pull/10970) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:20 | [#10969](https://github.com/openova-io/openova/pull/10969) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:12 | [#10968](https://github.com/openova-io/openova/pull/10968) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-18T09:58 | [#10947](https://github.com/openova-io/openova/pull/10947) | fix(ci): the acceptance job installs OpenTofu without the ac |  |
 | 2026-12-18T09:29 | [#10946](https://github.com/openova-io/openova/pull/10946) | #10761 | fix(ci): the release writer moves only a slot's chart pin, n |
 | 2026-12-18T08:54 | [#10945](https://github.com/openova-io/openova/pull/10945) | #7087 | docs(ledger): plan update |
-| 2026-12-18T11:06 | [#10944](https://github.com/openova-io/openova/pull/10944) | #10943 | feat(machines): hold the operations of a machine under migra |
-| 2026-12-18T08:36 | [#10942](https://github.com/openova-io/openova/pull/10942) | #7087 | docs(ledger): plan update |
 
 ---
 
