@@ -51,6 +51,11 @@ kind: Kustomization
 #                              fill Secret catalyst-infra/sovereign-base-secret-
 #                              inputs from the value the hand-over writes; not
 #                              ready, and no Secret, until then.
+# SOV-730 adds the rotation of the Sovereign's own cloud key:
+#   - credential-rotation    — the CronJob on CLOUD_CREDENTIAL_ROTATION_SCHEDULE,
+#                              the Job of CLOUD_CREDENTIAL_ROTATION_NONCE and the
+#                              read of the base inputs in catalyst-infra; this
+#                              layer is the primary region's only.
 # These are applied together with the ProviderConfig default: a missing kind
 # (External Secrets or the namespaced kinds not yet served) or the namespace
 # catalyst-infra (kit slot 64) not yet there holds this layer until the next
@@ -61,3 +66,4 @@ resources:
   - tofu-state-token.yaml
   - state-canary.yaml
   - sovereign-base-secret-inputs.yaml
+  - credential-rotation.yaml

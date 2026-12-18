@@ -164,6 +164,9 @@ jobs:
       # ACC-240: the Plan node-ssh-trust of bp-system-upgrade-controller runs
       # it on every node; its pin in the chart values moves with it, one line
       # marked sovereign-ops pin.
+      # SOV-730: the credential rotation's CronJob and Job run it in the primary
+      # region; the Kustomization infrastructure-config holds exactly one
+      # newTag line.
       - name: Pin the image in the slot of the Sovereign object writer
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
@@ -194,14 +197,18 @@ jobs:
           test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$s")" = 1
           sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$s"
           grep -x "    tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$s"
+          k=clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml
+          test "$(grep -c '^      newTag: [0-9a-f]\{7,40\}$' "$k")" = 1
+          sed -i "s/^      newTag: [0-9a-f]\{7,40\}\$/      newTag: ${SHA_SHORT}/" "$k"
+          grep -x "      newTag: ${SHA_SHORT}" "$k"
 
       - name: Push the pin
         id: deploy_commit
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
-          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml clusters/_template/bootstrap-kit/06c-release-sync.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml platform/harbor/chart/values.yaml platform/system-upgrade-controller/chart/values.yaml
-          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, release-sync and its login, cutover step 05, the Coraza filter placer and the node SSH trust Plan (Refs SOV-175 SOV-520 SOV-240 NET-254 ACC-240)"
+          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml clusters/_template/bootstrap-kit/06c-release-sync.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml platform/harbor/chart/values.yaml platform/system-upgrade-controller/chart/values.yaml clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml
+          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, release-sync and its login, cutover step 05, the Coraza filter placer, the node SSH trust Plan and the credential rotation (Refs SOV-175 SOV-520 SOV-240 NET-254 ACC-240 SOV-730)"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
       # The pin commit is pushed with a key that starts no workflow, so the

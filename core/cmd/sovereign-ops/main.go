@@ -53,6 +53,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"release-refs":       releasebuild.KitRefs,
 	"release-sync":       releasesync.Main,
 	"restore-drill":      restore.Main,
+	"rotate-credential":  pivot.RotateMain,
 	"seed-repo":          seedrepo.Main,
 	"sovereign-object":   sovereignobject.Main,
 	"upstream-flip":      flip.Main,
