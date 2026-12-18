@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T15:30:09Z` |
+| Last refreshed | `2026-12-18T15:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-18T15:27 | [#10981](https://github.com/openova-io/openova/pull/10981) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:22 | [#10980](https://github.com/openova-io/openova/pull/10980) | #7087 | docs(ledger): plan update |
+| 2026-12-18T15:35 | [#10979](https://github.com/openova-io/openova/pull/10979) | #8744 | fix(bge): the model-load test builds its model image from a  |
 | 2026-12-18T14:58 | [#10977](https://github.com/openova-io/openova/pull/10977) | #7087 | docs(ledger): plan update |
 | 2026-12-18T14:40 | [#10975](https://github.com/openova-io/openova/pull/10975) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:45 | [#10974](https://github.com/openova-io/openova/pull/10974) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T08:54 | [#10945](https://github.com/openova-io/openova/pull/10945) | #7087 | docs(ledger): plan update |
 | 2026-12-18T11:06 | [#10944](https://github.com/openova-io/openova/pull/10944) | #10943 | feat(machines): hold the operations of a machine under migra |
 | 2026-12-18T08:36 | [#10942](https://github.com/openova-io/openova/pull/10942) | #7087 | docs(ledger): plan update |
-| 2026-12-18T08:21 | [#10941](https://github.com/openova-io/openova/pull/10941) | #7087 | docs(ledger): plan update |
 
 ---
 
