@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T09:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T09:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,10 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T09:29 | [#10958](https://github.com/openova-io/openova/pull/10958) | #7087 | docs(ledger): plan update |
+| 2026-12-18T09:18 | [#10956](https://github.com/openova-io/openova/pull/10956) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:14 | [#10953](https://github.com/openova-io/openova/pull/10953) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:10 | [#10951](https://github.com/openova-io/openova/pull/10951) | #7087 | docs(ledger): plan update |
 | 2026-12-18T09:04 | [#10949](https://github.com/openova-io/openova/pull/10949) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:59 | [#10948](https://github.com/openova-io/openova/pull/10948) | #7087 | docs(ledger): plan update |
+| 2026-12-18T09:29 | [#10946](https://github.com/openova-io/openova/pull/10946) | #10761 | fix(ci): the release writer moves only a slot's chart pin, n |
 | 2026-12-18T08:54 | [#10945](https://github.com/openova-io/openova/pull/10945) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:36 | [#10942](https://github.com/openova-io/openova/pull/10942) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:21 | [#10941](https://github.com/openova-io/openova/pull/10941) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-17T20:58 | [#10913](https://github.com/openova-io/openova/pull/10913) | #7087 | docs(ledger): plan update |
 | 2026-12-17T21:16 | [#10912](https://github.com/openova-io/openova/pull/10912) | fix(api): wait for the policy report before reading the by-n |  |
 | 2026-12-17T20:10 | [#10911](https://github.com/openova-io/openova/pull/10911) | #7087 | docs(ledger): plan update |
-| 2026-12-17T18:41 | [#10910](https://github.com/openova-io/openova/pull/10910) | #7087 | docs(ledger): plan update |
-| 2026-12-18T03:23 | [#10909](https://github.com/openova-io/openova/pull/10909) | #10870 | feat(sovereign-ops): rotate the cloud credential on schedule |
-| 2026-12-18T02:11 | [#10908](https://github.com/openova-io/openova/pull/10908) | #10903 | feat(machines): patch Windows before 2022 over HTTPS remote  |
 
 ---
 
