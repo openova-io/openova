@@ -3,16 +3,33 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"slices"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 )
 
+// longStanding are subcommands the tool has carried since November or early
+// December, named by literal: the two list lines of TestDispatch are built
+// from the table itself, so an emptied or wrongly built table fails here.
+var longStanding = []string{"release-build", "release-refs", "seed-repo", "sovereign-object"}
+
+// minSubcommands is the size of the table on 18 December 2026. A new
+// subcommand needs no edit here; a removal lowers it on purpose.
+const minSubcommands = 20
+
 // TestDispatch: a missing or unknown subcommand fails with exit code 1 and
-// a result line; a known one ends with its own evidence, error and code.
+// a result line that lists every subcommand; a known one ends with its own
+// evidence, error and code.
 func TestDispatch(t *testing.T) {
+	if n := len(subcommands); n < minSubcommands {
+		t.Errorf("the table holds %d subcommands, want at least %d", n, minSubcommands)
+	}
 	subcommands["probe"] = func(_ context.Context, args []string, _ io.Writer) ([]string, error) {
 		if len(args) == 1 && args[0] == "--retry" {
 			return []string{"tried"}, errors.Join(errors.New("probe"), ops.Transient(errors.New("no answer")))
@@ -20,13 +37,24 @@ func TestDispatch(t *testing.T) {
 		return []string{"ran " + args[0]}, nil
 	}
 	defer delete(subcommands, "probe")
+	// list is the keys of the table, sorted and joined as run prints them,
+	// so a new subcommand edits no line of this test.
+	names := make([]string, 0, len(subcommands))
+	for n := range subcommands {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	list := strings.Join(names, " ")
+	for _, args := range [][]string{nil, {"no-such"}} {
+		checkList(t, args)
+	}
 	for _, c := range []struct {
 		args []string
 		code int
 		line string
 	}{
-		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [bundle-load bundle-make closure-copy file-place independence-begin independence-proof node-registries node-ssh-trust origin-login-drop ownership-pivot parent-release probe release-build release-login release-refs release-sync restore-drill rotate-credential seed-repo sovereign-object upstream-flip]"}`},
-		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [bundle-load bundle-make closure-copy file-place independence-begin independence-proof node-registries node-ssh-trust origin-login-drop ownership-pivot parent-release probe release-build release-login release-refs release-sync restore-drill rotate-credential seed-repo sovereign-object upstream-flip]"}`},
+		{nil, 1, `{"command":"","result":"failed","evidence":[],"error":"usage: sovereign-ops <subcommand> [flags]; subcommands: [` + list + `]"}`},
+		{[]string{"no-such"}, 1, `{"command":"no-such","result":"failed","evidence":[],"error":"unknown subcommand \"no-such\"; subcommands: [` + list + `]"}`},
 		{[]string{"restore-drill", "--bucket", "s"}, 1, `{"command":"restore-drill","result":"failed","evidence":[],"error":"--key-backup is required; usage: restore-drill --key-backup <file> --bucket <name> --endpoint <url> --bucket-credentials <dir> --expect-resources <n> [--region <name>] [--state-key <key>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]"}`},
 		{[]string{"independence-proof", "--phase", "nope"}, 1, `{"command":"independence-proof","result":"failed","evidence":[],"error":"usage: independence-proof [--phase call-home|hold|probes] [--hosts <urls>] [--call-home-timeout <s>] [--regions <names>] [--duration <s>] [--new-failures <n>] [--fqdn <fqdn>] [--run <id>] [--status-namespace <ns>] [--status-configmap <name>] [--variables-namespace <ns>] [--variables-name <configmap>] [--secondary-kubeconfigs <dir>] [--pull-secret-namespace <ns>] [--cert-namespace <ns>] [--cert-timeout <d>] [--mail-timeout <d>] [--api-url <url>] [--token-file <file>] [--plan-slug <plan>] [--org-timeout <d>] [--interval <d>] [--cleanup-timeout <d>]"}`},
 		{[]string{"independence-begin"}, 1, `{"command":"independence-begin","result":"failed","evidence":[],"error":"usage: independence-begin --run <id> [--status-namespace <ns>] [--status-configmap <name>]"}`},
@@ -52,6 +80,44 @@ func TestDispatch(t *testing.T) {
 		var out bytes.Buffer
 		if code := run(context.Background(), c.args, &out, io.Discard, ""); code != c.code || out.String() != c.line+"\n" {
 			t.Fatalf("%q: exit code %d, line %s; want %d, %s", c.args, code, out.String(), c.code, c.line)
+		}
+	}
+}
+
+// checkList runs args and holds the list in the error of the result line to
+// the table on its own terms: strictly sorted, so no name twice; every name
+// a key of the table and as many names as keys; every long-standing
+// subcommand among them.
+func checkList(t *testing.T, args []string) {
+	t.Helper()
+	var out bytes.Buffer
+	run(context.Background(), args, &out, io.Discard, "")
+	var l ops.Line
+	if err := json.Unmarshal(out.Bytes(), &l); err != nil {
+		t.Fatalf("%q: line %s: %v", args, out.String(), err)
+	}
+	_, rest, ok := strings.Cut(l.Error, "; subcommands: [")
+	if !ok || !strings.HasSuffix(rest, "]") {
+		t.Fatalf("%q: no list of subcommands in the error %q", args, l.Error)
+	}
+	printed := strings.Fields(strings.TrimSuffix(rest, "]"))
+	for i := 1; i < len(printed); i++ {
+		if printed[i-1] >= printed[i] {
+			t.Errorf("%q: the list is not sorted at %q, %q: %v", args, printed[i-1], printed[i], printed)
+			break
+		}
+	}
+	if len(printed) != len(subcommands) {
+		t.Errorf("%q: the list holds %d names, the table %d keys: %v", args, len(printed), len(subcommands), printed)
+	}
+	for _, n := range printed {
+		if _, ok := subcommands[n]; !ok {
+			t.Errorf("%q: %q is listed but is no key of the table", args, n)
+		}
+	}
+	for _, n := range longStanding {
+		if !slices.Contains(printed, n) {
+			t.Errorf("%q: the long-standing subcommand %q is missing from %v", args, n, printed)
 		}
 	}
 }
