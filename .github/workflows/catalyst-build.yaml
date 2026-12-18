@@ -183,12 +183,14 @@ jobs:
 
       - name: Smoke test UI
         run: |
-          docker run -d --name smoke-ui -p 8080:8080 ${{ env.UI_IMAGE }}:test
+          docker run -d --name "smoke-ui-${GITHUB_RUN_ID}" -p 127.0.0.1::8080 ${{ env.UI_IMAGE }}:test
+          # A free host port docker chose: two runs on one machine never share it.
+          port="$(docker port "smoke-ui-${GITHUB_RUN_ID}" 8080/tcp | head -1)"; port="${port##*:}"
           sleep 3
-          STATUS=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/)
+          STATUS=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/")
           if [ "$STATUS" != "200" ]; then
             echo "Smoke test failed: expected 200 from /, got $STATUS"
-            docker stop smoke-ui
+            docker rm -f "smoke-ui-${GITHUB_RUN_ID}"
             exit 1
           fi
           echo "Smoke test (root) passed: HTTP $STATUS"
@@ -225,10 +227,10 @@ jobs:
               component-logos/strongswan.png \
               component-logos/trivy.png ; do
             CODE=$(curl -s -o /dev/null -w '%{http_code}' \
-              "http://localhost:8080/${path}")
+              "http://127.0.0.1:${port}/${path}")
             if [ "$CODE" != "200" ]; then
               echo "Logo smoke FAILED: /${path} returned $CODE"
-              docker stop smoke-ui
+              docker rm -f "smoke-ui-${GITHUB_RUN_ID}"
               exit 1
             fi
             echo "Logo smoke OK: /${path} HTTP $CODE"
@@ -257,15 +259,15 @@ jobs:
           # produced false negatives. Local grep on the copied files
           # removes that whole class of escaping bugs.
           BUNDLE_DIR=$(mktemp -d)
-          docker cp smoke-ui:/usr/share/nginx/html/assets "$BUNDLE_DIR/assets"
+          docker cp "smoke-ui-${GITHUB_RUN_ID}":/usr/share/nginx/html/assets "$BUNDLE_DIR/assets"
           if ! bash scripts/check-console-bundle.sh "$BUNDLE_DIR/assets" ; then
             echo "Bootstrap-kit smoke FAILED"
-            docker stop smoke-ui
+            docker rm -f "smoke-ui-${GITHUB_RUN_ID}"
             exit 1
           fi
           rm -rf "$BUNDLE_DIR"
 
-          docker stop smoke-ui
+          docker rm -f "smoke-ui-${GITHUB_RUN_ID}"
           echo "All smoke tests passed."
 
       - name: Push UI image

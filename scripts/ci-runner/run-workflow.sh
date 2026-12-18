@@ -395,7 +395,12 @@ sweep_leftovers() {
       docker rm -f "$id" > /dev/null 2>&1 && echo "run-workflow: removed the leftover container $name (created $created, before every job that runs here)"
     done
   for c in $cnames; do
-    docker rm -f "$c" > /dev/null 2>&1 && echo "run-workflow: removed the leftover container $c (a fixed name of $wf)"
+    # A name of the run (lock-k3s-$GITHUB_RUN_ID) gives the prefix lock-k3s-: its leftovers end in digits.
+    re="$(printf '%s' "$c" | sed 's/[.]/[.]/g')"
+    case "$c" in *-) re="${re}[0-9]+" ;; esac
+    docker ps -a --format '{{.Names}}' | awk -v re="^$re\$" '$0 ~ re' | while read -r n; do
+      docker rm -f "$n" > /dev/null 2>&1 && echo "run-workflow: removed the leftover container $n (a name of $wf)"
+    done
   done
   return 0
 }
@@ -434,7 +439,8 @@ fi
 # intent-lock-apiserver.yaml) runs alone among the workflows that use that name on this
 # machine, and a container of that name found before an attempt is a leftover: a stopped run
 # left lock-k3s on ci-runner-1 for 7 hours and every later run failed "container name already
-# in use" (9517, 3 December).
+# in use" (9517, 3 December). Since the workflows name their containers per run
+# (--name "lock-k3s-${GITHUB_RUN_ID}"), the name here is the prefix lock-k3s-.
 cnames="$(grep -E 'docker( container)? (run|create)[^#]*--name[ =]' "$file" |
   sed -n -E 's/.*--name[ =]"?([A-Za-z0-9][A-Za-z0-9_.-]*).*/\1/p' | sort -u)"
 for c in $cnames; do take_lock "name-$c" "the container name $c"; done

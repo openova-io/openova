@@ -114,6 +114,10 @@ RECOVER=420 REBOOT_DOWN=60 GAP_MAX=10 PROBE_EVERY=2 PULL_LIMIT=9
 NET=rd-net SUBNET=172.29.139.0/24 IP_SERVER=172.29.139.10
 REG_HOST=registry.test SVC_IP=10.43.139.139 NS=registry-drain
 NODES="rd-server rd-agent-1 rd-agent-2"
+# The seed registry: one container name per run and case (each case is its own run of this
+# script), so a seed whose removal did not complete never holds the name of the next case's
+# seed (pull request 10957: "The container name /rd-seed is already in use").
+SEED="rd-seed-${GITHUB_RUN_ID:-local}-$$"
 REG_IMAGE=docker.io/library/registry:2.8.3 TEST_IMAGE=docker.io/library/busybox:1.36.1
 PROBE_IMAGE="$REG_HOST/probe/drain:1" OUTSIDE_IMAGE=docker.io/library/alpine:3.20.3
 CERTS_D=/var/lib/rancher/k3s/agent/etc/containerd/certs.d
@@ -363,7 +367,7 @@ cleanup() {
   [ -z "$PROBE_STOP" ] || touch "$PROBE_STOP"
   [ -z "$PROBE_PID" ] || kill "$PROBE_PID" 2>/dev/null || true
   # shellcheck disable=SC2086
-  docker rm -f -v $NODES rd-seed > /dev/null 2>&1 || true
+  docker rm -f -v $NODES "$SEED" > /dev/null 2>&1 || true
   docker network rm "$NET" > /dev/null 2>&1 || true
   for i in 1 2 3 4 5; do sudo -n iptables -D DOCKER-USER "${RULE[@]}" 2>/dev/null || break; done
 }
@@ -418,7 +422,7 @@ images() {
 seed() {
   local t
   mkdir -p "$CASE_DIR/registry-data" "$CASE_DIR/probe"
-  bounded 60 "the seed registry" docker run -d --name rd-seed --network host -e REGISTRY_HTTP_ADDR=127.0.0.1:5139 \
+  bounded 60 "the seed registry" docker run -d --name "$SEED" --network host -e REGISTRY_HTTP_ADDR=127.0.0.1:5139 \
     -v "$CASE_DIR/registry-data:/var/lib/registry" "$REG_IMAGE" > /dev/null
   t=$(($(now) + 30))
   until curl -fsS -o /dev/null --max-time 2 http://127.0.0.1:5139/v2/; do
@@ -429,7 +433,7 @@ seed() {
   tar -C "$CASE_DIR/probe" -cf "$CASE_DIR/probe.tar" probe.txt
   bounded 60 "docker import of the probe image" docker import "$CASE_DIR/probe.tar" 127.0.0.1:5139/probe/drain:1 > /dev/null
   bounded 120 "docker push of the probe image" docker push -q 127.0.0.1:5139/probe/drain:1 > /dev/null
-  docker rm -f rd-seed > /dev/null
+  docker rm -f "$SEED" > /dev/null
 }
 
 # start <node> <ip> <k3s arguments...>
