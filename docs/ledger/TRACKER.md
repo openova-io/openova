@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T09:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-18T09:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10462](https://github.com/openova-io/openova/issues/10462) | INF-420 Runner SSH mode, trust on declared machines, identity rules; check INF-G | Other |
-| [#10468](https://github.com/openova-io/openova/issues/10468) | PRD-701 Portal: catalogue from the documents, application form, status, sandbox  | Other |
 | [#10474](https://github.com/openova-io/openova/issues/10474) | MIG-111 vmcopy: copy loop, result format, file reader, fetch | Other |
 | [#10477](https://github.com/openova-io/openova/issues/10477) | AIP-244 Coordinator and problem-manager, with their rule functions | Other |
 | [#10483](https://github.com/openova-io/openova/issues/10483) | INF-260 Console: Virtual machines | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#10931](https://github.com/openova-io/openova/issues/10931) | SEC-263 External Secrets to the current 2.x minor | Other |
 | [#10935](https://github.com/openova-io/openova/issues/10935) | SOV-910 Decommission by the owner, outside the cluster | Other |
 | [#10943](https://github.com/openova-io/openova/issues/10943) | INF-495 Hold operations on a machine under migration | Other |
+| [#10950](https://github.com/openova-io/openova/issues/10950) | NET-186 DNS front end on the edge pool | Other |
+| [#10952](https://github.com/openova-io/openova/issues/10952) | FND-142 The upgrade leg | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T09:14 | [#10953](https://github.com/openova-io/openova/pull/10953) | #7087 | docs(ledger): plan update |
+| 2026-12-18T09:10 | [#10951](https://github.com/openova-io/openova/pull/10951) | #7087 | docs(ledger): plan update |
+| 2026-12-18T09:04 | [#10949](https://github.com/openova-io/openova/pull/10949) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:59 | [#10948](https://github.com/openova-io/openova/pull/10948) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:54 | [#10945](https://github.com/openova-io/openova/pull/10945) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:36 | [#10942](https://github.com/openova-io/openova/pull/10942) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-17T18:41 | [#10910](https://github.com/openova-io/openova/pull/10910) | #7087 | docs(ledger): plan update |
 | 2026-12-18T03:23 | [#10909](https://github.com/openova-io/openova/pull/10909) | #10870 | feat(sovereign-ops): rotate the cloud credential on schedule |
 | 2026-12-18T02:11 | [#10908](https://github.com/openova-io/openova/pull/10908) | #10903 | feat(machines): patch Windows before 2022 over HTTPS remote  |
-| 2026-12-17T23:17 | [#10907](https://github.com/openova-io/openova/pull/10907) | #10904 | feat(vm-migration): the two migration events, registered and |
-| 2026-12-17T22:38 | [#10906](https://github.com/openova-io/openova/pull/10906) | #5193 | fix(api): the handler tests answer Gitea and Hetzner inside  |
-| 2026-12-18T05:35 | [#10905](https://github.com/openova-io/openova/pull/10905) | #10882 | refactor(substrate): delete the read-only adoption path and  |
 
 ---
 
