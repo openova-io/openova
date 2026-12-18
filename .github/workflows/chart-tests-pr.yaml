@@ -218,6 +218,7 @@ on:
       - 'tools/guards/cmd/agent-eval/problem_manager.go'
       - 'tools/guards/cmd/agent-eval/scribe.go'
       - 'tools/guards/cmd/chart-suites/**'
+      - 'tools/guards/cmd/release-cut/**'
       - 'tools/guards/internal/pathscan/**'
       - 'tools/guards/go.mod'
   workflow_dispatch:
@@ -304,6 +305,21 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # FND-143 (C1, C4): between two cuts main's image pins name images older than main's
+      # code; the newer pins wait on release/pending and the cut releases with them. The gate
+      # below is the loop the release runs, so the charts are tested with the pending pins
+      # (release-cut pending-pins writes them onto this tree; no release/pending: main's pins).
+      - name: Go for release-cut (pending image pins)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Pending image pins (FND-143 C4)
+        run: |
+          set -euo pipefail
+          (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"
 
       # A chart test that runs tools/chart-upgrade (the upgrade patch Helm 3
       # builds, a Go module) reads the charts of earlier releases from the

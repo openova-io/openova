@@ -24,15 +24,10 @@ func tree(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// verdict runs Check with no deferred chart and returns "<rule> <where>" of each finding.
+// verdict runs Check and returns "<rule> <where>" of each finding.
 func verdict(t *testing.T, files map[string]string) []string {
 	t.Helper()
-	return verdictDeferred(t, files, nil)
-}
-
-func verdictDeferred(t *testing.T, files, deferred map[string]string) []string {
-	t.Helper()
-	_, findings, err := Check(tree(t, files), deferred)
+	_, findings, err := Check(tree(t, files))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,27 +70,35 @@ const build = `jobs:
           commit-message: "deploy"
       - name: After
         run: echo done
-` + release
+`
 
-// release is the shape of the dispatch at the end of catalyst-build.yaml.
-const release = `      - name: Trigger blueprint-release for the chart bump
-        if: steps.bump_chart_version.outputs.pushed == 'true'
-        run: |
-          gh workflow run blueprint-release.yaml \
-            --repo "${{ github.repository }}" \
-            --ref main \
-            -f blueprint=catalyst \
-            -f tree=products
-          gh workflow run blueprint-release.yaml \
-            --repo "${{ github.repository }}" \
-            --ref main \
-            -f blueprint=cc \
-            -f tree=platform
+// action is the shape of the hold of .github/actions/deploy-bump/action.yaml: the
+// paths input in the env, the array, the hold given the array, and the exit on a failure.
+const action = `runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        DEPLOY_BUMP_PATHS: ${{ inputs.paths }}
+      run: |
+        set -euo pipefail
+        paths=(${DEPLOY_BUMP_PATHS})
+        # FND-143: release-cut hold appends the held pins to release/pending
+        rc=0
+        "${RUNNER_TEMP}/release-cut" hold -repo . -message "${message}" \
+          -attempts 5 -- "${paths[@]}" > "${out}" || rc=$?
+        cat "${out}"
+        if [ "${rc}" -ne 0 ]; then
+          echo "deploy-bump: release-cut hold exited ${rc}" >&2
+          exit 1
+        fi
 `
 
 func files(wf, vals string) map[string]string {
 	return map[string]string{
 		".github/workflows/build.yaml":        wf,
+		HoldAction:                            action,
 		"platform/cc/chart/values.yaml":       vals,
 		"products/catalyst/chart/values.yaml": "image:\n  tag: \"abc\"\n",
 		"docs/notes.yaml":                     "x: 1  # catalyst-api pin\n",
@@ -160,7 +163,7 @@ func TestP3MarkedLineWithoutSed(t *testing.T) {
 		".github/workflows/other.yaml":  "      - uses: ./.github/actions/deploy-bump\n        with:\n          paths: a.yaml\nrun: |\n  sed -i \"s/^x: [0-9]\\$/x: 1/\" a.yaml\n",
 		"a.yaml":                        "x: 0\n",
 		"platform/cc/chart/values.yaml": values,
-	}), nil)
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +191,6 @@ jobs:
         with:
           paths: |
             ${{ env.POSTGRES_VALUES }}
-      - run: gh workflow run blueprint-release.yaml --ref main -f blueprint=pg
   c:
     steps:
       - run: |
@@ -200,6 +202,7 @@ jobs:
 `
 	got := verdict(t, map[string]string{
 		".github/workflows/b.yaml":      wf,
+		HoldAction:                      action,
 		"platform/pg/chart/values.yaml": "x:\n    tag: \"\"  # probe pin\n",
 		"kit/12b.yaml":                  "images:\n  - name: x\n      newTag: abc1234\n",
 	})
@@ -225,19 +228,7 @@ const globBuild = `jobs:
             products/catalyst/chart/values.yaml
             platform/*/chart/values.yaml
           commit-message: "deploy"
-` + release
-
-// ccDispatch is the release of the chart globBuild moves the pin of.
-const ccDispatch = `          gh workflow run blueprint-release.yaml \
-            --repo "${{ github.repository }}" \
-            --ref main \
-            -f blueprint=cc \
-            -f tree=platform
 `
-
-// pinnedDispatch releases the chart a `grep -l` of the glob reads, as catalyst-build does.
-var pinnedDispatch = "          pinned=\"$(grep -l '  # catalyst-api pin$' platform/*/chart/values.yaml | cut -d/ -f2)\"\n" +
-	strings.Replace(ccDispatch, "-f blueprint=cc ", `-f blueprint="${pinned}" `, 1)
 
 // TestGlob: each case edits globBuild (from -> to) or adds files, and names the findings.
 func TestGlob(t *testing.T) {
@@ -245,19 +236,10 @@ func TestGlob(t *testing.T) {
 	for _, c := range []struct {
 		name, from, to, want string
 		extra                map[string]string
-		above                bool // the release of cc moves to a step above the sed
 	}{
 		{name: "the shape of the build"},
-		{name: "P1 a second marked line in another chart", want: atSed + ",P5 platform/dd/chart/values.yaml:4", extra: map[string]string{"platform/dd/chart/values.yaml": values}},
+		{name: "P1 a second marked line in another chart", want: atSed, extra: map[string]string{"platform/dd/chart/values.yaml": values}},
 		{name: "P1 two lines of one file", want: atSed, extra: map[string]string{"platform/cc/chart/values.yaml": values + "    tag: \"7654321\"  # catalyst-api pin\n"}},
-		{name: "P5 the dispatch removed", from: ccDispatch, want: "P5 platform/cc/chart/values.yaml:4"},
-		{name: "P5 the dispatch names another chart", from: "-f blueprint=cc ", to: "-f blueprint=cd ", want: "P5 platform/cc/chart/values.yaml:4"},
-		{name: "P5 the dispatch names another tree", from: "-f blueprint=cc \\\n            -f tree=platform", to: "-f blueprint=cc \\\n            -f tree=products", want: "P5 platform/cc/chart/values.yaml:4"},
-		{name: "a blueprint read from the marked files of the glob", from: ccDispatch, to: pinnedDispatch},
-		{name: "P5 the blueprint read from another glob", from: ccDispatch, to: strings.Replace(pinnedDispatch, "platform/*/chart", "products/*/chart", 1), want: "P5 platform/cc/chart/values.yaml:4"},
-		{name: "P5 the blueprint variable never assigned", from: ccDispatch, to: strings.Replace(pinnedDispatch, "pinned=", "other=", 1), want: "P5 platform/cc/chart/values.yaml:4"},
-		{name: "a dispatch without a tree is platform", from: "-f blueprint=cc \\\n            -f tree=platform", to: "-f blueprint=cc"},
-		{name: "P5 the dispatch above the sed", from: ccDispatch, to: "", want: "P5 platform/cc/chart/values.yaml:4", above: true},
 		{name: "P1 no line in all", want: atSed, extra: map[string]string{"platform/cc/chart/values.yaml": strings.Replace(values, `  # catalyst-api pin`, ``, 1)}},
 		{name: "P1 reaches no file", from: sed, to: `pin/" platform/*/kit/values.yaml`, want: atSed + ",P3 platform/cc/chart/values.yaml:4"},
 		{name: "a quoted glob is not expanded", from: sed, to: `pin/" "platform/*/chart/values.yaml"`, want: atSed + ",P3 platform/cc/chart/values.yaml:4"},
@@ -270,12 +252,9 @@ func TestGlob(t *testing.T) {
 			t.Fatalf("%s: %q is not in globBuild", c.name, c.from)
 		}
 		wf = strings.Replace(wf, c.from, c.to, 1)
-		if c.above {
-			step := "      - name: Update SHA tags\n"
-			wf = strings.Replace(wf, step, "      - name: Early release\n        run: |\n"+ccDispatch+step, 1)
-		}
 		m := map[string]string{
 			".github/workflows/build.yaml":         wf,
+			HoldAction:                             action,
 			"platform/cc/chart/values.yaml":        values,
 			"platform/other/chart/values.yaml":     "image:\n  tag: \"1234567\"\n",
 			"platform/cc/chart/sub/values.yaml":    "x: 1\n",
@@ -290,36 +269,123 @@ func TestGlob(t *testing.T) {
 	}
 }
 
-// TestP5Deferred: a chart of the deferred list is left only while the workflow it names
-// moves it; an entry no workflow moves is a finding, so the list only shrinks.
-func TestP5Deferred(t *testing.T) {
-	const cc, wf = "platform/cc/chart/values.yaml", ".github/workflows/build.yaml"
-	undispatched := strings.Replace(build, "            -f blueprint=cc \\\n", "            -f blueprint=zz \\\n", 1)
-	if undispatched == build {
-		t.Fatal("the fixture did not remove the release of cc")
-	}
-	for _, c := range []struct {
-		name, wf string
-		deferred map[string]string
-		want     string
-	}{
-		{name: "a deferred chart is left", wf: undispatched, deferred: map[string]string{cc: wf}},
-		{name: "P5 the same chart not deferred", wf: undispatched, want: "P5 " + cc + ":4"},
-		{name: "P5 deferred for another workflow", wf: undispatched, deferred: map[string]string{cc: ".github/workflows/other.yaml"}, want: "P5 " + cc + ":4,P5 .github/workflows/other.yaml"},
-		{name: "P5 a stale entry", wf: build, deferred: map[string]string{"platform/zz/chart/values.yaml": wf}, want: "P5 " + wf},
+// TestP5Hold: a built image always gets an entry in the pending file (or, for the kit,
+// its pin on main) only while the action every deploy-bump step uses runs the hold over
+// its paths input and fails the step when the hold fails. Each case edits the action.
+func TestP5Hold(t *testing.T) {
+	const at = "P5 " + HoldAction
+	hold := `"${RUNNER_TEMP}/release-cut" hold -repo . -message "${message}" \` + "\n"
+	for _, c := range []struct{ name, from, to, want string }{
+		{name: "the shape of the action"},
+		{name: "a hold without || fails the step by set -e", from: " || rc=$?", to: ""},
+		{name: "P5 the hold removed, its comment left", from: hold, to: `git push origin HEAD:main \` + "\n", want: at},
+		{name: "P5 the hold commented out", from: hold, to: "# " + hold, want: at},
+		{name: "P5 the hold not given the paths", from: ` -- "${paths[@]}"`, to: ` -- products/catalyst/chart/values.yaml`, want: at},
+		{name: "P5 the array not made from the input", from: "paths=(${DEPLOY_BUMP_PATHS})", to: "paths=(products/catalyst/chart/values.yaml)", want: at},
+		{name: "P5 the input not handed to the step", from: "DEPLOY_BUMP_PATHS: ${{ inputs.paths }}", to: "DEPLOY_BUMP_PATHS: ${{ inputs.commit-message }}", want: at},
+		{name: "P5 a failure ignored", from: "|| rc=$?", to: "|| true", want: at},
+		{name: "P5 rc kept and never failed on", from: "          exit 1\n", to: "          echo failed\n", want: at},
+		{name: "P5 rc kept and exit 0", from: "exit 1", to: "exit 0", want: at},
+		{name: "P5 the exit after the fi", from: "          exit 1\n        fi\n", to: "        fi\n        exit 1\n", want: at},
 	} {
-		if got := strings.Join(verdictDeferred(t, files(c.wf, values), c.deferred), ","); got != c.want {
+		if c.from != "" && !strings.Contains(action, c.from) {
+			t.Fatalf("%s: %q is not in the action", c.name, c.from)
+		}
+		m := files(build, values)
+		m[HoldAction] = strings.Replace(action, c.from, c.to, 1)
+		if got := strings.Join(verdict(t, m), ","); got != c.want {
 			t.Errorf("%s: findings %q, want %q", c.name, got, c.want)
 		}
 	}
+	m := files(build, values)
+	delete(m, HoldAction)
+	if got := strings.Join(verdict(t, m), ","); got != at {
+		t.Errorf("the action missing: findings %q, want %q", got, at)
+	}
 }
 
-// TestP5NotAChart: a marked line a build moves outside the values.yaml of a chart has no
-// release to publish it.
+// TestP5ContinueOnError: a pin-writing step (the sed that moves a marked line, the
+// deploy-bump step, the hold of the action) or its job never carries a
+// continue-on-error other than false: the failure would pass the run while the pin is
+// never written. Each case edits the build or the action.
+func TestP5ContinueOnError(t *testing.T) {
+	const marked, bump = "P5 platform/cc/chart/values.yaml:4", "P5 .github/workflows/build.yaml:"
+	sedStep, bumpStep := "        env:\n          SHA_SHORT", "        uses: ./.github/actions/deploy-bump\n"
+	for _, c := range []struct{ name, from, to, act, want string }{
+		{name: "the shape of the build"},
+		{name: "P5 the sed's step", from: sedStep, to: "        continue-on-error: true\n" + sedStep, want: marked},
+		{name: "P5 the sed's step by an expression", from: sedStep, to: "        continue-on-error: ${{ github.event_name == 'push' }}\n" + sedStep, want: marked},
+		{name: "false is no tolerance", from: sedStep, to: "        continue-on-error: false\n" + sedStep},
+		{name: "a comment is no key", from: sedStep, to: "        # continue-on-error: true\n" + sedStep},
+		{name: "P5 the deploy-bump step", from: bumpStep, to: bumpStep + "        continue-on-error: true # build on\n", want: bump + "13"},
+		{name: "P5 the deploy-bump step, the key first", from: "      - name: Commit\n", to: "      - continue-on-error: true\n        name: Commit\n", want: bump + "14"},
+		{name: "P5 the job", from: "  deploy:\n    steps:\n", to: "  deploy:\n    continue-on-error: true\n    steps:\n", want: bump + "14," + marked},
+		{name: "another step may", from: "        run: echo done\n", to: "        continue-on-error: true\n        run: echo done\n"},
+		{name: "P5 the hold's step in the action", act: "      continue-on-error: true\n", want: "P5 " + HoldAction},
+	} {
+		if c.from != "" && !strings.Contains(build, c.from) {
+			t.Fatalf("%s: %q is not in the build", c.name, c.from)
+		}
+		m := files(strings.Replace(build, c.from, c.to, 1), values)
+		m[HoldAction] = strings.Replace(action, "      shell: bash\n", "      shell: bash\n"+c.act, 1)
+		if got := strings.Join(verdict(t, m), ","); got != c.want {
+			t.Errorf("%s: findings %q, want %q", c.name, got, c.want)
+		}
+	}
+	// A list written flush with its key: the job's key is still read.
+	compact := "jobs:\n  k:\n    continue-on-error: true\n    steps:\n    - run: |\n        f=clusters/_template/bootstrap-kit/99-x.yaml\n" +
+		"        sed -i \"s/^    tag: \\\"[0-9a-f]\\{7,40\\}\\\"  # x pin\\$/    tag: \\\"${SHA_SHORT}\\\"  # x pin/\" \"$f\"\n" +
+		"    - uses: ./.github/actions/deploy-bump\n      with:\n        paths: clusters/_template/bootstrap-kit/99-x.yaml\n"
+	m := map[string]string{
+		".github/workflows/k.yaml": compact,
+		HoldAction:                 action,
+		"clusters/_template/bootstrap-kit/99-x.yaml": "spec:\n  values:\n    tag: \"1234567\"  # x pin\n",
+	}
+	if got, want := strings.Join(verdict(t, m), ","), "P5 .github/workflows/k.yaml:8,P5 clusters/_template/bootstrap-kit/99-x.yaml:3"; got != want {
+		t.Errorf("a flush list: findings %q, want %q", got, want)
+	}
+	m[".github/workflows/k.yaml"] = strings.Replace(compact, "    continue-on-error: true\n", "", 1)
+	if got := verdict(t, m); len(got) != 0 {
+		t.Errorf("a flush list without the key: findings %v, want none", got)
+	}
+}
+
+// kitBuild moves a marked pin line of a manifest of the kit, which main carries directly.
+const kitBuild = `jobs:
+  k:
+    steps:
+      - run: |
+          f=clusters/_template/bootstrap-kit/99-x.yaml
+          sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # x pin\$/    tag: \"${SHA_SHORT}\"  # x pin/" "$f"
+      - uses: ./.github/actions/deploy-bump
+        with:
+          paths: clusters/_template/bootstrap-kit/99-x.yaml
+`
+
+// TestP5Kit: a marked line of the kit is held like a chart's (the hold writes it to main),
+// so it needs the hold of the action and nothing else.
+func TestP5Kit(t *testing.T) {
+	m := map[string]string{
+		".github/workflows/k.yaml": kitBuild,
+		HoldAction:                 action,
+		"clusters/_template/bootstrap-kit/99-x.yaml": "spec:\n  values:\n    tag: \"1234567\"  # x pin\n",
+	}
+	if got := verdict(t, m); len(got) != 0 {
+		t.Fatalf("findings %v, want none", got)
+	}
+	delete(m, HoldAction)
+	if got := strings.Join(verdict(t, m), ","); got != "P5 "+HoldAction {
+		t.Fatalf("findings %q, want P5 at the action", got)
+	}
+}
+
+// TestP5NotAChart: a marked line a build moves outside the values.yaml of a chart and
+// outside the kit has no cut to release it and is not on main.
 func TestP5NotAChart(t *testing.T) {
 	wf := strings.ReplaceAll(build, "platform/cc/chart/values.yaml", "platform/cc/values.yaml")
 	got := strings.Join(verdict(t, map[string]string{
 		".github/workflows/build.yaml": wf,
+		HoldAction:                     action,
 		"platform/cc/values.yaml":      values,
 	}), ",")
 	if got != "P5 platform/cc/values.yaml:4" {
@@ -339,9 +405,6 @@ func TestP4NoSedIsExitTwo(t *testing.T) {
 }
 
 func TestRunExitCodes(t *testing.T) {
-	// The repository's deferred charts are not in the fixture tree.
-	defer func(d map[string]string) { Deferred = d }(Deferred)
-	Deferred = nil
 	var out, errb bytes.Buffer
 	if code := run([]string{"--root", tree(t, files(build, values))}, &out, &errb); code != 0 {
 		t.Fatalf("exit %d, want 0: %s%s", code, out.String(), errb.String())

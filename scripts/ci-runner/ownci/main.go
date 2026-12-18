@@ -9,6 +9,7 @@
 //	ownci match   tells whether a path matches a filter pattern of GitHub (for the self-test)
 //	ownci claim   one run of a head at a time across the machines (exit 3: another run holds it)
 //	ownci fetch-logs  copies logs of another machine here, never over a newer file
+//	ownci push-judge  which release workflows of a push of main run, are withheld or wait (run-push.sh)
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
 package main
@@ -21,7 +22,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match|claim|fetch-logs [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match|claim|fetch-logs|push-judge [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -48,6 +49,8 @@ func main() {
 		err = runClaim(os.Args[2:])
 	case "fetch-logs":
 		err = runFetchLogs(os.Args[2:])
+	case "push-judge":
+		err = runPushJudge(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

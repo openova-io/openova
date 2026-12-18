@@ -19,12 +19,9 @@
 #                                                                     -> RED
 #   T4  the bump this fix WOULD have produced from the a23de78d9 baseline
 #       (1.4.1325/1.4.1325 -> 1.4.1326/1.4.1326)                     -> GREEN
-#   T5  end-to-end: two concurrent bots (mirroring catalyst-build.yaml and
-#       services-build.yaml) both call bump-chart-version.sh +
-#       push-chart-version-bump.sh against ONE shared bare origin at the
-#       same starting point, racing for real via backgrounded pushes ->
-#       origin's FINAL state must be forward, version==appVersion, and
-#       strictly higher than the pre-race baseline (no clobber either way)
+#   T5  retired by FND-143: the two deploy bots no longer push a chart
+#       version to main (scripts/push-chart-version-bump.sh is gone); the
+#       cut of a release candidate bumps the chart in its one commit
 #
 # Usage: bash scripts/tests/test-chart-version-forward.sh
 
@@ -33,9 +30,8 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../.." && pwd)"
 GUARD="${REPO_ROOT}/scripts/check-chart-version-forward.sh"
 BUMP="${REPO_ROOT}/scripts/bump-chart-version.sh"
-PUSH="${REPO_ROOT}/scripts/push-chart-version-bump.sh"
 
-for f in "${GUARD}" "${BUMP}" "${PUSH}"; do
+for f in "${GUARD}" "${BUMP}"; do
   [ -x "${f}" ] || chmod +x "${f}"
 done
 
@@ -158,104 +154,13 @@ fi
 echo
 
 echo "=========================================================="
-echo "T5 — end-to-end: two concurrent bots racing bump-chart-version.sh"
-echo "     + push-chart-version-bump.sh against one shared bare origin"
-echo "=========================================================="
-
-UPSTREAM="${WORK}/upstream.git"
-git init -b main --bare "${UPSTREAM}" >/dev/null
-
-SEED="${WORK}/seed"
-git clone "${UPSTREAM}" "${SEED}" >/dev/null 2>&1
-mkdir -p "${SEED}/products/catalyst/chart"
-cat > "${SEED}/products/catalyst/chart/Chart.yaml" <<'YAML'
-apiVersion: v2
-name: bp-catalyst-platform
-version: 1.4.1325
-appVersion: 1.4.1325
-YAML
-( cd "${SEED}"
-  git config user.name  "seed"
-  git config user.email "seed@test.local"
-  git add products/catalyst/chart/Chart.yaml
-  git commit -m "seed: 1.4.1325/1.4.1325" >/dev/null
-  git push -u origin main >/dev/null 2>&1
-)
-
-# Two bots, each their own clone (mirrors two separate GitHub Actions runners
-# checking out the same repo independently) — bot A stands in for
-# catalyst-build.yaml, bot B for services-build.yaml. Both call the EXACT
-# same shared scripts this PR wires into both workflows.
-BOT_A="${WORK}/bot-a"
-BOT_B="${WORK}/bot-b"
-git clone "${UPSTREAM}" "${BOT_A}" >/dev/null 2>&1
-git clone "${UPSTREAM}" "${BOT_B}" >/dev/null 2>&1
-for d in "${BOT_A}" "${BOT_B}"; do
-  ( cd "${d}" && git config user.name "bot" && git config user.email "bot@test.local" )
-done
-
-run_bot() {
-  local dir="$1" label="$2" outfile="$3"
-  ( cd "${dir}" && SLEEP_SCALE=0 "${PUSH}" products/catalyst/chart/Chart.yaml "deploy(${label})" 10 ) \
-    > "${outfile}.stdout" 2> "${outfile}.stderr"
-  echo "$?" > "${outfile}.rc"
-}
-
-# Fire both concurrently — real backgrounded processes, real filesystem-level
-# git push races against the SAME bare "origin", not a simulated/serial
-# stand-in.
-run_bot "${BOT_A}" "catalyst-build" "${WORK}/bot-a-result" &
-PID_A=$!
-run_bot "${BOT_B}" "services-build" "${WORK}/bot-b-result" &
-PID_B=$!
-wait "${PID_A}"
-wait "${PID_B}"
-
-RC_A="$(cat "${WORK}/bot-a-result.rc")"
-RC_B="$(cat "${WORK}/bot-b-result.rc")"
-echo "--- bot A (catalyst-build stand-in) stderr ---"
-cat "${WORK}/bot-a-result.stderr"
-echo "--- bot B (services-build stand-in) stderr ---"
-cat "${WORK}/bot-b-result.stderr"
-echo "--- exit codes: A=${RC_A} B=${RC_B} ---"
-
-if [ "${RC_A}" -ne 0 ] || [ "${RC_B}" -ne 0 ]; then
-  fail "T5 — one of the two racing bots exhausted its retries and failed to push (RC_A=${RC_A} RC_B=${RC_B}); both must converge."
-fi
-
-CHECK="${WORK}/check"
-git clone "${UPSTREAM}" "${CHECK}" >/dev/null 2>&1
-FINAL_V="$(awk '/^version:/{print $2; exit}' "${CHECK}/products/catalyst/chart/Chart.yaml")"
-FINAL_A="$(awk '/^appVersion:/{print $2; exit}' "${CHECK}/products/catalyst/chart/Chart.yaml")"
-echo "final origin/main state: version=${FINAL_V} appVersion=${FINAL_A}"
-
-if [ "${FINAL_V}" != "${FINAL_A}" ]; then
-  fail "T5 — after the race, origin/main's version (${FINAL_V}) and appVersion (${FINAL_A}) diverged. The exact #5743 shape, reproduced end-to-end."
-else
-  pass "T5a — version/appVersion stayed in lockstep through the race."
-fi
-
-# The pre-race baseline was 1.4.1325. Two successful bumps (one per bot) must
-# land strictly above it — 1.4.1327 at minimum, never back down at 1.4.1325
-# or 1.4.1326-then-clobbered-to-1.4.1325 the way b76f3ca7b clobbered
-# a23de78d9's 1.4.1325 down to 1.4.1324.
-if ! "${GUARD}" 1.4.1325 1.4.1325 "${FINAL_V}" "${FINAL_A}" "post-race final state" >/dev/null 2>&1; then
-  fail "T5 — final origin/main state (${FINAL_V}/${FINAL_A}) did not move strictly forward from the pre-race baseline 1.4.1325/1.4.1325."
-else
-  pass "T5b — final origin/main state moved strictly forward from the pre-race baseline — no backward clobber, either bot's turn."
-fi
-
-git -C "${CHECK}" log --oneline -5
-echo
-
-echo "=========================================================="
 echo "T6 — bump-chart-version.sh against a PRODUCTION-SIZED Chart.yaml"
 echo "     (>64 KiB of content after the 'version:' line)"
 echo "=========================================================="
 #
 # WHY THIS CASE EXISTS
 # --------------------
-# T5 above already drives bump-chart-version.sh end-to-end — and it passed
+# T5 (retired by FND-143) drove bump-chart-version.sh end-to-end — and it passed
 # green on every run while the real `Build & Deploy Catalyst` workflow failed
 # 53 consecutive times on main (2026-08-06 → 2026-08-10) at that exact
 # script. T5 could not see it, because T5's fixture Chart.yaml is four lines
@@ -350,7 +255,6 @@ fi
 
 echo "=========================================================="
 echo "OVERALL: PASS — guard rejects the real incident (T1-T3), accepts a"
-echo "correct bump (T4), the fixed atomic mechanism converges under a"
-echo "real concurrent race instead of repeating it (T5), and the bump"
+echo "correct bump (T4), and the bump"
 echo "survives a production-sized Chart.yaml (T6 — the 53-red-run SIGPIPE)."
 echo "=========================================================="

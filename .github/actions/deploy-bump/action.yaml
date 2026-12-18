@@ -1,102 +1,91 @@
 # Composite action: deploy-bump
 #
-# Stages a set of file paths, commits them on `main` with a supplied
-# commit message, and pushes to `origin/main` through a pull --rebase
-# retry loop so concurrent build-workflow deploy jobs do not silently
-# lose the push race.
+# Writes the image pins an image workflow moved in its checkout. It runs
+# `release-cut hold` (tools/guards/cmd/release-cut/pins.go), which
+# reads the moved lines of the given paths (HEAD against the working
+# tree; only a value of a line may move) and splits them in two:
 #
-# Background (TBD-V32 / openova-io/openova#2062):
-# Build workflows that ended their deploy step with a bare `git push`
-# (catalyst-build, marketplace-api-build, marketplace-build, ...) or
-# with a single pre-push `git pull --rebase --autostash` (the
-# *-controller family) lost the deploy commit silently whenever two
-# build workflows committed within ~2 min of each other. The remote
-# rejected the second push with:
+# - A held pin (FND-143, the architect's decision of 19 December) never
+#   goes to main between candidates. It is appended as one entry
+#   {site, key, from, value, source, time} to the one data file
+#   pins.jsonl of `release/pending`, with a compare-and-swap push: read
+#   the branch, append, push without force; a refused push reads and
+#   appends again. No cherry-pick and no merge of main, ever: the
+#   branch never holds a file of main, so nothing of main can ride
+#   along. The cut of a release candidate (release-cut batch) applies
+#   the newest entry of each line to main's CURRENT tree in its one
+#   commit; a file main added since the last cut gets its pin, a file
+#   main deleted is reported and skipped.
+# - A direct pin, the image pin of a manifest of the kit
+#   (clusters/_template) that names an image of ours with no chart
+#   version between it and a Sovereign that follows main, is NOT held:
+#   it is written to main at once, as before, in a commit signed by the
+#   release writer. release-cut push-check (rule P4) lets exactly this
+#   class through, by the signature, and refuses every other commit.
 #
-#   ! [rejected]  main -> main (fetch first)
+# The race this loop once handled with a cherry-pick (TBD-V32 #2062,
+# G29 #2584, #4464: two image workflows writing the same file within
+# minutes) cannot clobber now: each writer appends only its own lines,
+# and a line's newest entry wins at the cut, so a concurrent writer's
+# line is never reverted. test-race.sh and test-clobber.sh hold that.
 #
-# and the workflow exited red with the auto-bump commit never landing.
-# Concrete damage: PR #2050 (V16 admin-token wiring) shipped image
-# `829474a` to GHCR but the chart values.yaml stayed pinned at
-# `5ed4995` — operators installed an old image while the source on
-# `main` already had the new wiring.
-#
-# This composite action concentrates the race-recovery logic in ONE
-# place so every workflow uses the same battle-tested loop and any
-# future improvement only needs to ship here.
-#
-# Loop shape (5 attempts, capped sleeps):
-#
-#   for i in 1 2 3 4 5; do
-#     git push origin HEAD:main && break
-#     git fetch origin main
-#     git pull --rebase --autostash origin main
-#     sleep $((i * 2))
-#   done
-#
-# `fetch` before `pull --rebase` ensures we always see the latest
-# remote tip even if the previous attempt's `pull --rebase` left the
-# local main pointer stale. `--autostash` survives modified working
-# tree between push attempts (rare, but harmless). The capped sleep
-# (2/4/6/8/10s) keeps the loop bounded at ~30s of backoff total.
-#
-# Inputs are deliberately minimal — every caller passes a comma- or
-# whitespace-separated list of paths to stage and a commit message.
-# Outputs let callers gate the follow-up steps (blueprint-release
-# workflow_dispatch, ledger update, etc.) on whether the push
-# actually shipped.
+# Inputs are deliberately minimal: every caller passes a whitespace-
+# or newline-separated list of paths and a commit message. Outputs let
+# callers gate the follow-up steps on whether a pin was written.
 
 name: deploy-bump
 description: |
-  Stage, commit, and race-safe push a chart-pin / image-tag bump to
-  origin/main with a pull --rebase retry loop.
+  Write the image pins an image workflow moved: held pins are appended to
+  release/pending:pins.jsonl for the next cut (never main); the direct pins
+  of the kit go to main at once, signed by the release writer.
 
 inputs:
   paths:
     description: |
-      Whitespace- (or newline-) separated list of file paths to
-      `git add` before committing. Required.
+      Whitespace- (or newline-) separated list of the file paths whose
+      moved pin lines are written. Required.
     required: true
   commit-message:
     description: |
-      Commit message to use when there are staged changes.
+      Message of the commits written (the first line gets [skip ci]).
       Required.
     required: true
   max-attempts:
     description: |
-      Number of push attempts before giving up. Default 5.
+      Number of refused pushes read and written again before giving up.
+      Default 5.
     required: false
     default: "5"
   user-name:
     description: |
-      Git author name for the deploy commit. Default
-      `github-actions[bot]`.
+      Git author name of the commits. Default `github-actions[bot]`.
     required: false
     default: "github-actions[bot]"
   user-email:
     description: |
-      Git author email for the deploy commit. Default
+      Git author email of the commits. Default
       `github-actions[bot]@users.noreply.github.com`.
     required: false
     default: "github-actions[bot]@users.noreply.github.com"
   release-writer-key:
     description: |
       The private half of the release-writer deploy key,
-      secrets.RELEASE_WRITER_KEY. The push to main uses it, and the
-      commit's first line ends with [skip ci], so that the push starts
-      no workflow. Required.
+      secrets.RELEASE_WRITER_KEY. The pushes use it, a commit to main is
+      signed with it, and each first line ends with [skip ci], so that a
+      push starts no workflow. Required.
     required: true
 
 outputs:
   pushed:
     description: |
-      `true` if a commit was created AND pushed successfully,
-      `false` if there were no staged changes (no-op) OR every push
-      attempt failed.
+      `true` if every moved pin is written (held on release/pending, or on
+      main for a direct pin), also when a re-run finds them written
+      already; `false` if no pin line moved.
     value: ${{ steps.run.outputs.pushed }}
   commit-sha:
     description: |
-      Full SHA of the deploy commit (empty when `pushed=false`).
+      The commit that holds the pins (the last one written when both
+      kinds moved); empty when `pushed=false`.
     value: ${{ steps.run.outputs.commit_sha }}
 
 runs:
@@ -108,6 +97,15 @@ runs:
       uses: ./.github/actions/use-release-writer
       with:
         key: ${{ inputs.release-writer-key }}
+    - name: Set up the Go of tools/guards
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      with:
+        go-version-file: tools/guards/go.mod
+        cache: false
+    - name: Build release-cut (the writer)
+      shell: bash
+      working-directory: tools/guards
+      run: go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut
     - id: run
       shell: bash
       env:
@@ -122,190 +120,35 @@ runs:
         git config user.name  "${DEPLOY_BUMP_USER_NAME}"
         git config user.email "${DEPLOY_BUMP_USER_EMAIL}"
 
-        # G29 #2584 (2026-06-01): snapshot the intended file contents
-        # BEFORE we commit. On a push race, the prior `pull --rebase
-        # --autostash || true` had a silent failure mode where:
-        #
-        #   1. Push attempt 1 rejected because a concurrent build's
-        #      deploy-bump landed first.
-        #   2. `git pull --rebase --autostash` hit a conflict on the
-        #      same line (both build workflows touched values.yaml's
-        #      catalystApi/catalystUi `tag:` line).
-        #   3. The rebase exited non-zero, leaving HEAD at origin/main
-        #      and our deploy commit unapplied.
-        #   4. The `|| true` swallowed the failure.
-        #   5. Push attempt 2 sent HEAD:main where HEAD = origin/main.
-        #      Git reports "Everything up-to-date" and reports SUCCESS.
-        #   6. `pushed=true` returned by the action; workflow proceeded
-        #      to dispatch blueprint-release. Operators saw a green CI
-        #      run and assumed the bump shipped.
-        #   7. But values.yaml on main carried the OTHER concurrent
-        #      build's SHA, not ours. Operators downstream installed
-        #      the wrong image.
-        #
-        # Live damage: G28 #2584 incident — e39a9bc8 (cloudinit fix-
-        # forward, the critical tofu-template escape) appeared to
-        # deploy successfully but values.yaml stayed at 9b07b9a; the
-        # next prov FAILED with the very error e39a9bc8 was meant to
-        # fix. Lead had to manually `workflow_dispatch` Build & Deploy
-        # to recover.
-        #
-        # Fix v1 (#2584, 2026-06-01): instead of trying to rebase our
-        # commit across a race, we snapshot the intended file contents
-        # up-front, then on every push retry hard-reset to the latest
-        # origin/main AND re-apply the snapshot. State-machine-shaped:
-        # "make origin/main have these file contents."
-        #
-        # Fix v2 (#4464, 2026-06-26) — the v1 WHOLE-FILE snapshot was
-        # itself a clobber. It re-applied the ENTIRE file content this
-        # job rendered, so any OTHER line a concurrent deploy job
-        # changed in the same file got reverted to THIS job's stale
-        # snapshot. Concrete damage: build-organization-controller
-        # bumped controllers.organization.image.tag b23af68 -> 89993b2
-        # (committed 69d5d3af4), then catalyst-build's deploy-bump
-        # re-applied its whole values.yaml snapshot (which still carried
-        # b23af68 because its checkout predated the per-controller bump)
-        # and clobbered org-ctrl back to b23af68 in 04bff9030 — a
-        # fast-forward CHILD of 69d5d3af4 that STILL reverted the line.
-        # Result: every fresh prov shipped org-controller WITHOUT #4455
-        # tenant-dns + #4462 delete-cascade. Same delivery-gap class as
-        # #4409/#4411/#4415.
-        #
-        # v2 fix: commit this job's change as a normal commit, then on
-        # each push retry reset to fresh origin/main and CHERRY-PICK that
-        # commit back on. cherry-pick is a per-hunk three-way merge, so
-        # it re-applies ONLY this job's hunks onto whatever a concurrent
-        # job already pushed: lines another job changed are PRESERVED,
-        # only lines THIS job intended to change are touched. When two
-        # jobs changed the EXACT same field (e.g. both bumped
-        # catalystApi.tag — a legitimate last-writer-wins case), `-X
-        # theirs` favours our deploy commit so the newer build still
-        # wins (matches the v1 behaviour for that field). A structural
-        # conflict git cannot auto-resolve fails loudly rather than
-        # pushing a half-merged tree.
-        #
-        # Initial check — if nothing actually changed vs HEAD, exit
-        # early with pushed=false (idempotent re-runs).
-        # shellcheck disable=SC2086
-        echo "${DEPLOY_BUMP_PATHS}" | xargs git add --
-        if git diff --staged --quiet; then
-          echo "deploy-bump: no staged changes — skipping commit/push."
-          echo "pushed=false"   >> "$GITHUB_OUTPUT"
-          echo "commit_sha="   >> "$GITHUB_OUTPUT"
+        # FND-024: [skip ci] ends the first line, so a push starts no workflow.
+        subject="${DEPLOY_BUMP_MESSAGE%%$'\n'*}"
+        message="${subject} [skip ci]${DEPLOY_BUMP_MESSAGE#"$subject"}"
+        set -f
+        # shellcheck disable=SC2206 # the paths are whitespace-separated, never globbed
+        paths=(${DEPLOY_BUMP_PATHS})
+        set +f
+
+        # FND-143: release-cut hold appends the held pins to
+        # release/pending:pins.jsonl (compare-and-swap) and writes the
+        # direct pins of the kit to main, signed. Each line of its
+        # output is "<commit> <ref>"; no output means no pin line moved.
+        out="${RUNNER_TEMP}/deploy-bump.out"
+        rc=0
+        "${RUNNER_TEMP}/release-cut" hold -repo . -message "${message}" \
+          -attempts "${DEPLOY_BUMP_MAX_ATTEMPTS:-5}" -- "${paths[@]}" > "${out}" || rc=$?
+        cat "${out}"
+        if [ "${rc}" -ne 0 ]; then
+          echo "deploy-bump: release-cut hold exited ${rc}; no pin is reported as written." >&2
+          echo "pushed=false" >> "$GITHUB_OUTPUT"
+          echo "commit_sha="  >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+        if [ ! -s "${out}" ]; then
+          echo "deploy-bump: no pin line moved; nothing written."
+          echo "pushed=false" >> "$GITHUB_OUTPUT"
+          echo "commit_sha="  >> "$GITHUB_OUTPUT"
           exit 0
         fi
-
-        # FND-024: [skip ci] ends the first line, so this push starts no workflow.
-        subject="${DEPLOY_BUMP_MESSAGE%%$'\n'*}"
-        git commit -m "${subject} [skip ci]${DEPLOY_BUMP_MESSAGE#"$subject"}"
-        COMMIT_SHA="$(git rev-parse HEAD)"
-        echo "deploy-bump: committed ${COMMIT_SHA}"
-
-        MAX="${DEPLOY_BUMP_MAX_ATTEMPTS:-5}"
-        pushed=false
-        for i in $(seq 1 "${MAX}"); do
-          if git push origin HEAD:main; then
-            pushed=true
-            break
-          fi
-          echo "deploy-bump: push attempt ${i}/${MAX} failed — refetching + re-applying intent commit (per-line cherry-pick)."
-
-          # Recover from any prior iteration that may have left a
-          # rebase / cherry-pick / merge in progress. Best-effort: if
-          # there's nothing to abort, the command returns non-zero
-          # and we ignore it.
-          git rebase --abort 2>/dev/null || true
-          git cherry-pick --abort 2>/dev/null || true
-          git merge --abort 2>/dev/null || true
-
-          # Fetch latest origin/main and hard-reset HEAD onto it. This
-          # discards our local deploy commit; we RE-CREATE it by
-          # cherry-picking our intent commit (#4464), which is a
-          # per-hunk three-way merge — a concurrent job's edits to
-          # OTHER lines of the same file survive (unlike the v1
-          # whole-file snapshot re-apply that reverted them).
-          git fetch origin main
-          git reset --hard origin/main
-
-          # cherry-pick replays ONLY our hunks onto fresh origin/main.
-          # Conflict-resolution policy (#4464): when a concurrent deploy
-          # changed the SAME field this job owns (e.g. both bumped
-          # catalystApi.tag), take OURS — last-writer-wins for the field
-          # this job is the authoritative builder of, while still
-          # PRESERVING every line neither job's hunk touched. Lines only
-          # the OTHER job changed never conflict (different hunk) and are
-          # carried through untouched — that's the v1 clobber this fixes.
-          if git cherry-pick --keep-redundant-commits -X theirs "${COMMIT_SHA}" 2>/tmp/deploy-bump-cp-err; then
-            # Clean replay (possibly redundant if origin/main already
-            # has our change — --keep-redundant-commits makes that an
-            # empty commit whose TREE equals origin/main). Detect that
-            # and accept as no-op success, resetting HEAD back to the
-            # remote tip so the post-push verification (FINAL_SHA must
-            # be an ancestor of origin/main) holds.
-            #
-            # NOTE: `-X theirs` here means "favour the side being
-            # PICKED" (our deploy commit) on conflict — cherry-pick
-            # inverts the ours/theirs sense vs merge, so `theirs` ==
-            # our intent. See the -X-theirs test in test-clobber.sh.
-            if git diff --quiet "origin/main" HEAD; then
-              echo "deploy-bump: intent already present on origin/main after refetch on attempt ${i} — accepting as no-op success."
-              git reset --hard origin/main
-              pushed=true
-              break
-            fi
-          else
-            # cherry-pick stopped. With -X theirs the only way here is an
-            # add/add or delete/modify edge git can't auto-resolve, or an
-            # empty pick. If nothing is staged/changed, the intent was
-            # already on main — no-op success. Otherwise fail loudly
-            # rather than push a half-merged tree.
-            if git diff --quiet && git diff --staged --quiet; then
-              echo "deploy-bump: cherry-pick empty (intent already on origin/main) on attempt ${i} — accepting as no-op success."
-              git cherry-pick --abort 2>/dev/null || true
-              git reset --hard origin/main
-              pushed=true
-              break
-            fi
-            echo "deploy-bump: ERROR — intent commit ${COMMIT_SHA} could not be cherry-picked onto fresh origin/main even with -X theirs (structural conflict). Failing loudly rather than pushing a half-merged tree (#4464)." >&2
-            cat /tmp/deploy-bump-cp-err >&2 || true
-            git status --porcelain || true
-            git cherry-pick --abort 2>/dev/null || true
-            echo "pushed=false" >> "$GITHUB_OUTPUT"
-            echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-
-          # The cherry-pick recreated the commit; refresh COMMIT_SHA so
-          # the post-push verification checks the SHA we actually pushed.
-          COMMIT_SHA="$(git rev-parse HEAD)"
-          sleep "$((i * 2))"
-        done
-
-        if [ "${pushed}" != "true" ]; then
-          echo "deploy-bump: all ${MAX} push attempts failed." >&2
-          echo "pushed=false" >> "$GITHUB_OUTPUT"
-          echo "commit_sha=${COMMIT_SHA}" >> "$GITHUB_OUTPUT"
-          exit 1
-        fi
-
-        # Re-resolve HEAD: each retry recreates the commit, so the
-        # SHA we landed may differ from the one we first committed.
-        FINAL_SHA="$(git rev-parse HEAD)"
-
-        # G29 #2584 post-push verification: confirm the SHA we report
-        # in `commit-sha` is actually on origin/main. Catches the
-        # narrow case where the loop break fired on a `Everything
-        # up-to-date` push (which would have meant HEAD == origin/main
-        # pre-push and our deploy commit is still local-only).
-        git fetch origin main
-        REMOTE_SHA="$(git rev-parse origin/main)"
-        if ! git merge-base --is-ancestor "${FINAL_SHA}" "${REMOTE_SHA}"; then
-          echo "deploy-bump: ERROR — FINAL_SHA ${FINAL_SHA} is not an ancestor of origin/main ${REMOTE_SHA}; the silent-no-op race fired." >&2
-          echo "pushed=false" >> "$GITHUB_OUTPUT"
-          echo "commit_sha=${FINAL_SHA}" >> "$GITHUB_OUTPUT"
-          exit 1
-        fi
-
-        echo "deploy-bump: pushed ${FINAL_SHA} to origin/main (verified)."
+        sha="$(tail -n 1 "${out}")"
         echo "pushed=true" >> "$GITHUB_OUTPUT"
-        echo "commit_sha=${FINAL_SHA}" >> "$GITHUB_OUTPUT"
+        echo "commit_sha=${sha%% *}" >> "$GITHUB_OUTPUT"

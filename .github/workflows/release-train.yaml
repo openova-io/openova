@@ -98,10 +98,14 @@ jobs:
     runs-on: ubuntu-latest
     environment: gate
     timeout-minutes: 90
+    # A flight without a candidate given cuts one, and the cut is the release writer: it publishes and
+    # signs the charts of its commit (packages: write, and id-token: write for the keyless signature),
+    # as cut-release-candidate.yaml does.
     permissions:
       actions: read
       contents: read
-      packages: read
+      id-token: write
+      packages: write
       pull-requests: read
     outputs:
       fly: ${{ steps.size.outputs.fly }}
@@ -221,6 +225,29 @@ jobs:
         with:
           go-version-file: tools/guards/go.mod
           cache: false
+      # A cut refuses to start without all it publishes with (the registry, the signing key, the programs
+      # and the release writer's signing key), so a new cut gets all of it here.
+      - name: "Flight: cosign for a new cut (the signatures of the charts it releases)"
+        if: github.event_name == 'workflow_dispatch' && steps.target.outputs.given == ''
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: v2.4.1
+      - name: "Flight: Syft for a new cut (the SBOM attested on each chart)"
+        id: syft
+        if: github.event_name == 'workflow_dispatch' && steps.target.outputs.given == ''
+        uses: anchore/sbom-action/download-syft@v0
+        with:
+          syft-version: v1.43.0
+      - name: "Flight: log in to the chart registry for a new cut"
+        if: github.event_name == 'workflow_dispatch' && steps.target.outputs.given == ''
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          dirname "$SYFT" >> "$GITHUB_PATH"
+          echo "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
       - name: "Flight: the candidate (cut, or the one given), verified"
         id: candidate
         if: github.event_name == 'workflow_dispatch'
@@ -228,6 +255,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ORIGIN_USER: 'robot$openova-warmup'
           ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+          # A new cut releases the charts of its commit here (release-candidate.sh cut).
+          RC_REGISTRY: oci://ghcr.io/${{ github.repository_owner }}
+          RC_SIGN_KEY: env://RELEASE_KEY
+          RELEASE_KEY: ${{ secrets.RELEASE_COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
           GIVEN: ${{ steps.target.outputs.given }}
           STARTED: ${{ steps.target.outputs.started }}
           BIRTH_COMMIT: ${{ steps.records.outputs.commit }}
@@ -274,9 +306,9 @@ jobs:
           if [ -n "$PREVIOUS_RELEASE" ]; then caps="${caps:+$caps,}upgrade-path"; fi
           { echo "capabilities=$caps"; echo "fly=true"; } >> "$GITHUB_OUTPUT"
 
-  # Its own job, not steps of cut: a push needs packages: write, which cut (it holds the mothership key of the environment
-  # gate and runs on the schedule) does not get; and the signing action takes one artifact per call while the number of
-  # provider packs is the tree's, so the job sign is a matrix, as in release-key-resign.yaml.
+  # Its own job, not steps of cut: the candidate is built once whatever cut it came from, and the signing action takes
+  # one artifact per call while the number of provider packs is the tree's, so the job sign is a matrix, as in
+  # release-key-resign.yaml.
   stage:
     name: build the candidate once and push it under its own tag to the candidates repository
     needs: cut

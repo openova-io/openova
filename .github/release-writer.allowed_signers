@@ -1,0 +1,7 @@
+# The public halves of the release-writer deploy keys (repository settings, Deploy keys:
+# "release-writer" and "release-writer (ci-runner-1)"), in the allowed-signers format of ssh-keygen.
+# release-cut push-check (rule P4 of FND-143) reads this file from main BEFORE a push and accepts the
+# cut's commit and a direct-pin move of the kit only when the commit is signed by one of these keys.
+# A key is rotated by a pull request that changes this file and the deploy key together.
+release-writer ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0rBgUKzJKQLqn34ZMiMI+k384UD5fnPXagFwU1NBmR
+release-writer ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGf5UF5/srAqFSws3QjCSlmLJXwZ3I/walkij2jtTeki

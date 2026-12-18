@@ -769,8 +769,9 @@ jobs:
           # NET-184: a provider pack's cloud controller chart runs this image; its
           # values.yaml pins the tag on the one line marked `# catalyst-api pin`.
           # The sed moves exactly that line (a second one fails the step); the
-          # glob names no provider. The release step dispatches that chart, whose
-          # writer bumps its version. tools/guards/cmd/build-pins holds all three.
+          # glob names no provider. The deploy-bump step holds the moved line in
+          # the pending file and the next cut releases that chart (FND-143).
+          # tools/guards/cmd/build-pins holds all three.
           n="$(grep -h '^    tag: "[0-9a-f]\{7,40\}"  # catalyst-api pin$' platform/*/chart/values.yaml | grep -c '')"
           test "$n" = 1
           sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # catalyst-api pin\$/    tag: \"${SHA_SHORT}\"  # catalyst-api pin/" platform/*/chart/values.yaml
@@ -925,12 +926,11 @@ jobs:
 
       # values.yaml + the literal-image Kustomize-sibling templates
       # (api-deployment-kustomize, ui-deployment-kustomize) are bumped
-      # together so:
-      #   - Sovereigns get the new SHA via the next OCI chart publish
-      #     (blueprint-release fires below).
-      #   - contabo's Kustomize-path Flux reconciles the bumped literal
-      #     within 10 min.
-      # Both surfaces converge on the same SHA on every push.
+      # together. FND-143: deploy-bump holds them on release/pending, never
+      # on main: the next cut of a release candidate applies them to main,
+      # bumps and releases bp-catalyst-platform and the chart whose
+      # `# catalyst-api pin` line moved, and Sovereigns get the new SHA from
+      # that release. Nothing here bumps a chart version or starts a release.
       #
       # TBD-V32 / openova-io/openova#2062: the previous bare `git push`
       # silently lost the deploy commit when a parallel build workflow
@@ -954,97 +954,3 @@ jobs:
           commit-message: "deploy: update catalyst images to ${{ needs.build-ui.outputs.sha_short }} (+ #2851 controller sweep)"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
-      # FND-017: the chart bump below pushes with the release-writer key; the deploy-bump step sets up its own.
-      - name: "Release writer: push with the release-writer key"
-        uses: ./.github/actions/use-release-writer
-        with:
-          key: ${{ secrets.RELEASE_WRITER_KEY }}
-
-      # ──────────────────────────────────────────────────────────────
-      # ATOMIC CHART VERSION BUMP (Refs #5743)
-      # ──────────────────────────────────────────────────────────────
-      # Runs as its OWN commit, deliberately decoupled from the image/
-      # template bump above: that field is legitimately last-writer-wins
-      # (whichever build's image tag lands last is correct) and stays on
-      # the generic `deploy-bump` composite action. Chart.yaml's
-      # `version:`/`appVersion:` pair is a MONOTONIC COUNTER shared with
-      # services-build.yaml's own bump of the same file — a different
-      # conflict-resolution policy is required, so it gets its own retry
-      # loop via the shared, independently-tested scripts:
-      #
-      #   scripts/bump-chart-version.sh        — read-modify-write: always
-      #     re-reads origin/main's CURRENT version+appVersion (never a
-      #     value snapshotted earlier in this job) and derives
-      #     next = max(version, appVersion) + 1, so it can never regress
-      #     either field and self-heals any pre-existing drift.
-      #   scripts/check-chart-version-forward.sh — the hard guard, called
-      #     internally by bump-chart-version.sh before it writes anything:
-      #     fails loudly unless the new version strictly exceeds BOTH old
-      #     fields and new version == new appVersion.
-      #   scripts/push-chart-version-bump.sh   — commits + pushes with a
-      #     5-attempt retry that resets to fresh origin/main and re-calls
-      #     bump-chart-version.sh on every attempt, so a losing race just
-      #     means "compute a still-higher number and try again" — there is
-      #     no stale intent commit anywhere for a conflict policy to fall
-      #     back on. Proven under a real concurrent race in
-      #     scripts/tests/test-chart-version-forward.sh (T5).
-      - name: "Atomically bump products/catalyst/chart/Chart.yaml version"
-        id: bump_chart_version
-        env:
-          # #5583 — bump-chart-version.sh calls `gh pr list` (via
-          # scripts/check-chart-version-not-claimed-by-open-pr.py) to skip any
-          # version an open PR head already claims. `gh` reads GH_TOKEN; with
-          # no token the step fails loudly instead of computing the colliding
-          # main-only number. A shallow single-branch checkout is fine — the
-          # enumerator fetches PR heads by explicit refspec.
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git config user.name  "hatiyildiz"
-          git config user.email "269457768+hatiyildiz@users.noreply.github.com"
-          NEXT="$(scripts/push-chart-version-bump.sh \
-            products/catalyst/chart/Chart.yaml \
-            "deploy(bp-catalyst-platform): bump chart version")"
-          if [ -n "${NEXT}" ]; then
-            echo "pushed=true" >> "$GITHUB_OUTPUT"
-            echo "next_version=${NEXT}" >> "$GITHUB_OUTPUT"
-          else
-            echo "pushed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # Closes #712. The push above is made by GITHUB_TOKEN; per GitHub
-      # Actions design, commits authored by GITHUB_TOKEN do NOT re-trigger
-      # workflows. Without this dispatch step, blueprint-release.yaml
-      # never fires for deploy commits and the bp-catalyst-platform OCI
-      # artifact stays stuck on whatever catalyst-api SHA was current at
-      # the last manual chart-touching PR (e.g. otech62-66, 2026-05-03,
-      # were stuck installing catalyst-api:74d08eb six PRs after that
-      # SHA was superseded). Explicit workflow_dispatch reliably re-runs
-      # blueprint-release on every deploy commit, picking up the new
-      # values.yaml SHA tags.
-      #
-      # #5743: gated on the CHART VERSION bump's own push outcome, not the
-      # image/template commit's — publishing only makes sense once
-      # Chart.yaml's version actually moved (it is what blueprint-release
-      # reads to name the OCI artifact).
-      #
-      # NET-184: it also releases the chart whose `# catalyst-api pin` line the
-      # deploy commit moved, read from the files (build-pins rule P5).
-      - name: Trigger blueprint-release for the chart bump
-        if: steps.bump_chart_version.outputs.pushed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run blueprint-release.yaml \
-            --repo "${{ github.repository }}" \
-            --ref main \
-            -f blueprint=catalyst \
-            -f tree=products
-          echo "blueprint-release dispatched for products/catalyst @ main"
-          pinned="$(grep -l '  # catalyst-api pin$' platform/*/chart/values.yaml | cut -d/ -f2)"
-          gh workflow run blueprint-release.yaml \
-            --repo "${{ github.repository }}" \
-            --ref main \
-            -f blueprint="${pinned}" \
-            -f tree=platform
-          echo "blueprint-release dispatched for platform/${pinned} @ main"
