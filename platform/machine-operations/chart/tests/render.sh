@@ -43,7 +43,9 @@
 #       default), also the projected token openbao-token (audience openbao,
 #       600 s, path token) mounted read-only at /var/run/secrets/openova-token,
 #       which erases the credential of an enrol run (INF-460); no other
-#       volume and no other mount.
+#       volume and no other mount. The command passes the NATS server of the
+#       stream CATALYST_ORG last, whose migration phases hold a machine under
+#       migration from every Job (INF-495).
 #   R10 The operations ClusterRole and Role grant exactly the rules of
 #       OPS_CLUSTER_RULES and OPS_ROLE_RULES below: the Job and Pod verbs are
 #       in the Role of the release namespace only.
@@ -56,10 +58,12 @@
 #   R14 The ScanPolicy and the HardeningBaseline catalyst-infra/nodes have the
 #       specs SCAN_POLICY and BASELINE below, and with
 #       defaults.nodeScan.enabled=false neither is rendered.
-#   R15 Switched on with vulnerabilityDb.repository set, the command of the
-#       operations controller is OPS_COMMAND with that repository passed last
-#       as --vulnerability-db-repository; switched on without it, the flag is
-#       absent (R9).
+#   R15 Switched on with vulnerabilityDb.repository set and events.natsURL
+#       empty, the command of the operations controller is OPS_COMMAND without
+#       its last flag --nats-url, with that repository passed last as
+#       --vulnerability-db-repository; switched on without it, the flag is
+#       absent (R9). Without --nats-url no machine is held for a migration
+#       (INF-495).
 #   R16 Every file of crds/ parses as YAML. helm template leaves crds/ out, so
 #       a description holding an unquoted ': ' passed R1 to R15 and still made
 #       the chart impossible to install.
@@ -137,7 +141,7 @@ helm template mo "$chart" --namespace "$ns" "${on[@]}" \
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
   --set defaults.vmScan.enabled=false > "$tmp/novm.yaml"
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \
-  --set vulnerabilityDb.repository=registry.example/trivy-db:2 > "$tmp/db.yaml"
+  --set vulnerabilityDb.repository=registry.example/trivy-db:2 --set events.natsURL= > "$tmp/db.yaml"
 
 # R17
 export acc=machine-controller-inventory-access ops=machine-controller-operations
@@ -295,7 +299,7 @@ OPS_ROLE_RULES = {("batch", "jobs", v, "") for v in ("create", "get", "list", "w
 OPS_COMMAND = ["/usr/local/bin/machine-controller", "--controllers=operations", "--job-namespace=" + NS,
                "--runner-image=" + RUNNER, "--evidence-endpoint=https://objects.example",
                "--evidence-region=example-1", "--evidence-bucket=machine-evidence", "--runs-retention=720h",
-               "--rematch-schedule=30 3 * * *", "--testing-enabled=false"]
+               "--rematch-schedule=30 3 * * *", "--testing-enabled=false", "--nats-url=nats://nats-jetstream.nats-system.svc.cluster.local:4222"]
 DB_FLAG = "--vulnerability-db-repository=registry.example/trivy-db:2"
 SCAN_POLICY = {"machineSelector": {"matchLabels": {"machines.openova.io/class": "node"}},
                "profiles": ["inventory", "hardening", "vulnerability"], "hardeningBaselineRef": {"name": "nodes"},
@@ -513,8 +517,8 @@ def check(r):
     # R15
     dep = find(r["db"], ("Deployment", NS, OPS))
     cs = ((((dep or {}).get("spec") or {}).get("template") or {}).get("spec") or {}).get("containers") or [{}]
-    if cs[0].get("command") != OPS_COMMAND + [DB_FLAG]:
-        fails.append(f"R15: with vulnerabilityDb.repository set the command is {cs[0].get('command')}, want OPS_COMMAND and {DB_FLAG}")
+    if cs[0].get("command") != OPS_COMMAND[:-1] + [DB_FLAG]:
+        fails.append(f"R15: with vulnerabilityDb.repository set and events.natsURL empty the command is {cs[0].get('command')}, want OPS_COMMAND without --nats-url and with {DB_FLAG}")
     return fails
 
 
@@ -567,7 +571,7 @@ def self_test(r):
         ("R8", "the switched-off source still renders", changed(nosource=copy.deepcopy(r["on"]))),
         ("R3", "the operations Deployment is missing", changed(on=[d for d in r["on"] if key(d) != ("Deployment", NS, OPS)])),
         ("R9", "the operations controller runs the inventory", edit(("Deployment", NS, OPS), lambda d: container(d)["command"].__setitem__(1, "--controllers=inventory"))),
-        ("R9", "the evidence bucket is not passed", edit(("Deployment", NS, OPS), lambda d: container(d)["command"].pop())),
+        ("R9", "the evidence bucket is not passed", edit(("Deployment", NS, OPS), lambda d: container(d)["command"].remove("--evidence-bucket=machine-evidence"))),
         ("R5", "the operations ClusterRole reads Secrets", edit(("ClusterRole", None, OPS), lambda d: d["rules"].append({"apiGroups": [""], "resources": ["secrets"], "verbs": ["list"]}))),
         ("R10", "the Job verbs are in the ClusterRole", edit(("ClusterRole", None, OPS), lambda d: d["rules"].append({"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["create"]}))),
         ("R10", "the Role may not delete a Job", edit(("Role", NS, OPS), lambda d: d["rules"][0]["verbs"].remove("delete"))),

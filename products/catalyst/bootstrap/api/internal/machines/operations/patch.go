@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -39,6 +40,7 @@ const (
 	ReasonRunCancelled        = "RunCancelled"
 	ReasonRingPassed          = "RingPassed"
 	ReasonRunRefused          = "RunRefused"
+	ReasonRingHeld            = "RingHeld"
 
 	MessageNoRing               = "no-ring"
 	MessagePatchResultMissing   = "patch-result-missing"
@@ -103,20 +105,39 @@ func Approved(run *v1alpha1.MachineRun, rule *v1alpha1.ApprovalRule) bool {
 	return false
 }
 
-// RingPassed reports whether at least percent of a ring's targets succeeded. A target
-// that never started, WindowClosed or Cancelled, counts against it; a ring without
-// targets passes.
+// RingPassed reports whether at least percent of a ring's counted targets succeeded. A target
+// that never started, WindowClosed or Cancelled, counts against it; a target refused because
+// its machine is under migration is not counted, neither for nor against; a ring without
+// counted targets passes (step holds a ring whose every target is under migration).
 func RingPassed(targets []v1alpha1.RunTarget, percent int32) bool {
-	if len(targets) == 0 {
-		return true
-	}
-	good := 0
+	good, counted := 0, 0
 	for _, t := range targets {
-		if succeeded(runresult.Outcome(t.Outcome)) {
+		switch {
+		case underMigration(t):
+		case succeeded(runresult.Outcome(t.Outcome)):
 			good++
+			counted++
+		default:
+			counted++
 		}
 	}
-	return good*100 >= int(percent)*len(targets)
+	return good*100 >= int(percent)*counted
+}
+
+// underMigration reports a target refused because its machine is under migration.
+func underMigration(t v1alpha1.RunTarget) bool {
+	return t.Outcome == string(runresult.Refused) && t.Message == MessageMigrationInProgress
+}
+
+// heldTargets counts the targets refused because their machine is under migration.
+func heldTargets(targets []v1alpha1.RunTarget) int {
+	n := 0
+	for _, t := range targets {
+		if underMigration(t) {
+			n++
+		}
+	}
+	return n
 }
 
 // NextBatch picks the waiting targets to start now: no more than maxParallel run at once
@@ -477,12 +498,16 @@ func (r *PatchRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 	busy := false
+	// holdErr: the machines under migration are not known, so nothing more starts; what the
+	// pass collected is still written, and the reconcile then fails on it.
+	var holdErr error
 	if approved && open && len(waiting) > 0 {
 		var started []string
 		started, busy, err = r.startBatch(ctx, run, p, waiting, running, at)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrMigrationHoldNotSynced) {
 			return ctrl.Result{}, err
 		}
+		holdErr = err
 		running = append(running, started...)
 		waiting = waiting[:0]
 		for _, t := range run.Status.Targets {
@@ -512,7 +537,11 @@ func (r *PatchRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := r.dropMovedOn(ctx, run, held); err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.writeStatus(ctx, run, before, w, busy && len(waiting) > 0, now)
+	res, err := r.writeStatus(ctx, run, before, w, busy && len(waiting) > 0, now)
+	if err != nil || holdErr == nil {
+		return res, err
+	}
+	return ctrl.Result{}, holdErr
 }
 
 // writeStatus writes the run's status when it differs from before and says when to look
@@ -573,36 +602,62 @@ func (r *PatchRunReconciler) startBatch(ctx context.Context, run *v1alpha1.Machi
 	if p.Spec.MaxParallel != nil {
 		maxParallel = int(*p.Spec.MaxParallel)
 	}
-	pick := map[string]bool{}
-	for _, k := range NextBatch(waiting, running, p.Spec.SerialBy, labelsOf, maxParallel) {
-		pick[k] = true
-	}
-	for i := range run.Status.Targets {
-		t := &run.Status.Targets[i]
-		if !pick[t.Machine] || t.Outcome != "" || t.JobName != "" {
-			continue
-		}
-		if err := r.startPatch(ctx, run, p, t, at); err != nil {
-			return nil, false, err
-		}
-		switch {
-		case t.JobName != "" && t.Outcome == "":
-			started = append(started, t.Machine)
-			if run.Status.StartedAt == nil {
-				run.Status.StartedAt = &at
+	// A picked target that ends without a Job, as one refused because its machine is under
+	// migration, holds no slot: the batch is picked again in the same pass, until it is full
+	// or nothing is left to pick. A target that waits, for its snapshot or a busy machine,
+	// keeps its slot as one with a Job does.
+	picked := map[string]bool{}
+	var holding []string
+	for {
+		var left []string
+		for _, k := range waiting {
+			if !picked[k] {
+				left = append(left, k)
 			}
-		case t.Outcome == "" && strings.HasPrefix(t.Message, MessageSnapshotPending):
-			// The snapshot is the run's first work on the machine: the run has begun, so a
-			// window that closes before the patch ends the target WindowClosed.
-			busy = true
-			if run.Status.StartedAt == nil {
-				run.Status.StartedAt = &at
+		}
+		pick := map[string]bool{}
+		for _, k := range NextBatch(left, append(append([]string(nil), running...), holding...), p.Spec.SerialBy, labelsOf, maxParallel) {
+			pick[k], picked[k] = true, true
+		}
+		ended := false
+		for i := range run.Status.Targets {
+			t := &run.Status.Targets[i]
+			if !pick[t.Machine] {
+				continue
 			}
-		case t.Outcome == "" && strings.HasPrefix(t.Message, MessageMachineBusy):
-			busy = true
+			if t.Outcome == "" && t.JobName == "" {
+				if err := r.startPatch(ctx, run, p, t, at); err != nil {
+					// What started before the error stays counted: the caller still writes the
+					// status when the error is ErrMigrationHoldNotSynced.
+					return started, busy, err
+				}
+				switch {
+				case t.JobName != "" && t.Outcome == "":
+					started = append(started, t.Machine)
+					if run.Status.StartedAt == nil {
+						run.Status.StartedAt = &at
+					}
+				case t.Outcome == "" && strings.HasPrefix(t.Message, MessageSnapshotPending):
+					// The snapshot is the run's first work on the machine: the run has begun, so a
+					// window that closes before the patch ends the target WindowClosed.
+					busy = true
+					if run.Status.StartedAt == nil {
+						run.Status.StartedAt = &at
+					}
+				case t.Outcome == "" && strings.HasPrefix(t.Message, MessageMachineBusy):
+					busy = true
+				}
+			}
+			if t.Outcome != "" {
+				ended = true
+			} else {
+				holding = append(holding, t.Machine)
+			}
+		}
+		if !ended {
+			return started, busy, nil
 		}
 	}
-	return started, busy, nil
 }
 
 // policyPatching are the machines whose patch Job another run of the policy made and that
@@ -669,6 +724,9 @@ func (r *PatchRunReconciler) startPatch(ctx context.Context, run *v1alpha1.Machi
 	case !OSKnown(m):
 		refuse(MessagePatchOSUnknown)
 		return nil
+	}
+	if stop, err := r.migrating(m, t, at); stop {
+		return err
 	}
 	args, err := r.Settings.SSHTaskArgs(runner.TaskPatch, run, m, "", nil)
 	if err != nil {
@@ -1018,16 +1076,34 @@ func (r *PatchPolicyReconciler) step(ctx context.Context, p *v1alpha1.PatchPolic
 			}
 			return r.startRing(ctx, p, p.Status.CurrentRing, run.Name, opened, wait)
 		}
+		held := 0
+		if run != nil {
+			held = heldTargets(run.Status.Targets)
+		}
+		if held > 0 && held == len(run.Status.Targets) && run.Status.Phase != v1alpha1.RunCancelled {
+			// Every machine of the ring is under migration: the ring neither passes nor
+			// fails, no soak starts and the next ring waits; the same ring runs again at the
+			// window's next opening. A cancelled run still ends the cycle.
+			set(ConditionStalled, metav1.ConditionTrue, ReasonRingHeld, fmt.Sprintf("every machine of ring %s is under migration (%s): the ring runs again at the window's next opening", p.Status.CurrentRing, MessageMigrationInProgress))
+			if opened.IsZero() || (run.Status.FinishedAt != nil && !run.Status.FinishedAt.Time.Before(opened)) {
+				return wait, nil
+			}
+			return r.startRing(ctx, p, p.Status.CurrentRing, run.Name, opened, wait)
+		}
+		uncounted := ""
+		if held > 0 {
+			uncounted = fmt.Sprintf("; %d held under migration (%s), not counted", held, MessageMigrationInProgress)
+		}
 		p.Status.RingFinishedAt = &at
 		switch {
 		case run == nil || run.Status.Phase == v1alpha1.RunCancelled:
 			set(ConditionStalled, metav1.ConditionTrue, ReasonRunCancelled, "the run of ring "+p.Status.CurrentRing+" was cancelled or removed")
 			p.Status.CurrentRing = ""
 		case !RingPassed(run.Status.Targets, percentOf(p.Spec.Rings[index])):
-			set(ConditionStalled, metav1.ConditionTrue, ReasonBelowSuccessPercent, fmt.Sprintf("ring %s fell below %d%% succeeded", p.Status.CurrentRing, percentOf(p.Spec.Rings[index])))
+			set(ConditionStalled, metav1.ConditionTrue, ReasonBelowSuccessPercent, fmt.Sprintf("ring %s fell below %d%% succeeded%s", p.Status.CurrentRing, percentOf(p.Spec.Rings[index]), uncounted))
 			p.Status.CurrentRing = ""
 		default:
-			set(ConditionStalled, metav1.ConditionFalse, ReasonRingPassed, "ring "+p.Status.CurrentRing+" passed")
+			set(ConditionStalled, metav1.ConditionFalse, ReasonRingPassed, "ring "+p.Status.CurrentRing+" passed"+uncounted)
 			empty = len(run.Status.Targets) == 0
 			if index == len(p.Spec.Rings)-1 {
 				p.Status.CurrentRing = ""

@@ -183,6 +183,9 @@ type kitSlotValues struct {
 	Rematch struct {
 		Schedule string `yaml:"schedule"`
 	} `yaml:"rematch"`
+	Events struct {
+		NatsURL string `yaml:"natsURL"`
+	} `yaml:"events"`
 }
 
 // TestKitSlotSettingsAreAccepted reads the HelmRelease of the kit slot that installs
@@ -226,6 +229,13 @@ func TestKitSlotSettingsAreAccepted(t *testing.T) {
 		}
 		if _, err := parseRematch(rematch, time.Now()); err != nil {
 			t.Errorf("with %s the operations controller refuses the rematch schedule: %v", name, err)
+		}
+		natsURL := v.Events.NatsURL
+		if natsURL == "" {
+			natsURL = chart.Events.NatsURL
+		}
+		if hold, err := migrationHold(natsURL); err != nil || hold == nil {
+			t.Errorf("with %s the operations controller holds no machine under migration with events.natsURL %q: %v", name, natsURL, err)
 		}
 		if name == "contract C5" && s.VulnerabilityDB != "registry.sov.example.test/proxy-vulndb/aquasecurity/trivy-db" {
 			t.Errorf("with %s vulnerabilityDb.repository is %q, not the repository of contract C5", name, s.VulnerabilityDB)
@@ -450,4 +460,86 @@ func TestOperationsErasesEnrolCredentialsThroughOpenBao(t *testing.T) {
 			t.Errorf("with OpenBao at %s the run reconciler erases through %#v, not OpenBao as role machine-controller with the token at %s", addr, runs.Eraser, modelkeys.TokenFile)
 		}
 	}
+}
+
+// TestOperationsHoldsMachinesUnderMigration sets up "operations" as main does: with --nats-url
+// the hold of machines under migration runs with the manager and is the one the run
+// reconciler asks; without it there is no hold; a URL that is not of NATS stops the start.
+func TestOperationsHoldsMachinesUnderMigration(t *testing.T) {
+	for _, bad := range []string{"http://nats.example:4222", "nats://", "nats-jetstream:4222"} {
+		if _, err := migrationHold(bad); err == nil {
+			t.Errorf("--nats-url %q is accepted", bad)
+		}
+	}
+	err := run([]string{"--controllers=operations", "--job-namespace=machine-ops", "--runner-image=registry.example/machine-runner@sha256:0",
+		"--evidence-endpoint=https://s3.example", "--evidence-region=region-1", "--evidence-bucket=machine-evidence", "--nats-url=http://nats.example:4222"})
+	if err == nil || !strings.Contains(err.Error(), "--nats-url") {
+		t.Errorf("run started the controller operations with a --nats-url that is not of NATS: %v", err)
+	}
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	for _, natsURL := range []string{"nats://nats-jetstream.nats-system.svc.cluster.local:4222", "tls://nats.example:4222", ""} {
+		hold, err := migrationHold(natsURL)
+		if err != nil || (hold == nil) != (natsURL == "") || (hold != nil && hold.URL != natsURL) {
+			t.Fatalf("--nats-url %q gives the hold %#v and %v", natsURL, hold, err)
+		}
+		skipNameValidation := true
+		mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
+			Scheme: scheme, Logger: logr.Discard(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+			Controller: ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+			NewCache: func(*rest.Config, cache.Options) (cache.Cache, error) {
+				return &informertest.FakeInformers{Scheme: scheme}, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := &recordingManager{Manager: mgr}
+		s := operations.Settings{JobNamespace: "machine-ops", RunnerImage: "registry.example/machine-runner@sha256:0", Retention: 720 * time.Hour, Migration: hold}
+		rematch, err := operations.ParseSchedule(operations.DefaultRematchSchedule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := setupOperations(rec, s, rematch, operations.DefaultRematchSchedule); err != nil {
+			t.Fatalf("setupOperations: %v", err)
+		}
+		var added []*operations.MigrationHold
+		var runs *operations.RunReconciler
+		for _, r := range rec.added {
+			if h, ok := r.(*operations.MigrationHold); ok {
+				added = append(added, h)
+			}
+			if c, ok := r.(controller.Controller); ok && reflect.ValueOf(c).Elem().FieldByName("Name").String() == "machine-patch-run" {
+				if p, ok := reflect.ValueOf(c).Elem().FieldByName("Do").Interface().(*operations.PatchRunReconciler); ok {
+					runs = p.RunReconciler
+				}
+			}
+		}
+		switch {
+		case runs == nil:
+			t.Fatal("no run reconciler is registered")
+		case runs.Settings.Migration != hold:
+			t.Errorf("with --nats-url %q the run reconciler asks the hold %p, not %p", natsURL, runs.Settings.Migration, hold)
+		case hold == nil && len(added) != 0:
+			t.Errorf("without --nats-url the manager runs the holds %v", added)
+		case hold != nil && (len(added) != 1 || added[0] != hold):
+			t.Errorf("with --nats-url %q the manager runs the holds %v, not the one hold %p", natsURL, added, hold)
+		}
+	}
+
+	t.Run("the arguments give the settings their hold", func(t *testing.T) {
+		args := []string{"--controllers=operations", "--job-namespace=machine-ops", "--runner-image=registry.example/machine-runner@sha256:0",
+			"--evidence-endpoint=https://s3.example", "--evidence-region=region-1", "--evidence-bucket=machine-evidence"}
+		const natsURL = "nats://nats-jetstream.nats-system.svc.cluster.local:4222"
+		now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		f, err := parseFlags(append(args, "--nats-url="+natsURL), now)
+		if err != nil || f.ops.Migration == nil || f.ops.Migration.URL != natsURL {
+			t.Fatalf("with --nats-url %q the settings hold %#v, %v", natsURL, f.ops.Migration, err)
+		}
+		if f, err = parseFlags(args, now); err != nil || f.ops.Migration != nil {
+			t.Fatalf("without --nats-url the settings hold %#v, %v", f.ops.Migration, err)
+		}
+	})
 }
