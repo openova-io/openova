@@ -232,6 +232,15 @@ func (l *callLog) first(s string) int {
 	return -1
 }
 
+// all is a copy of the log taken under its lock: a manager may still be
+// reconciling, and the PowerDNS and the Keycloak still adding, while a test
+// reports the log.
+func (l *callLog) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.calls...)
+}
+
 // orderedKeycloak records each registration in the call log; for gamma the
 // realm holds no client catalyst-ui. The group of acme fails, after the step.
 type orderedKeycloak struct {
@@ -355,11 +364,11 @@ func TestIdentityStep_TheManagerRunsTheStepAfterTheDNSStep(t *testing.T) {
 	for slug, zone := range map[string]string{"acme": "omani.homes.", "beta": "omani.trade.", "gamma": "omani.rest."} {
 		dns, id := calls.first("PATCH /api/v1/servers/localhost/zones/"+zone), calls.first("register "+slug)
 		if dns < 0 || id < 0 || id < dns {
-			t.Errorf("%s: the DNS write at %d, the registration at %d of %v; want the registration after the DNS write", slug, dns, id, calls.calls)
+			t.Errorf("%s: the DNS write at %d, the registration at %d of %v; want the registration after the DNS write", slug, dns, id, calls.all())
 		}
 	}
 	if calls.first("register stopped") >= 0 || calls.first("register stopped-mismatch") >= 0 {
-		t.Errorf("a pass that stopped before the step registered a callback: %v", calls.calls)
+		t.Errorf("a pass that stopped before the step registered a callback: %v", calls.all())
 	}
 }
 

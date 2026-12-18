@@ -558,6 +558,17 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 	// (environment_ensure_test.go).
 	scheme.AddKnownTypeWithName(environmentGVK, &unstructured.Unstructured{})
 	scheme.AddKnownTypeWithName(environmentGVK.GroupVersion().WithKind(environmentGVK.Kind+"List"), &unstructured.UnstructuredList{})
+	// Register the kinds Reconcile lists as unstructured: the Certificates of
+	// the console (the TLS step) and the HTTPRoutes of a teardown. On each List
+	// of an unstructured kind its scheme does not know, the fake client of
+	// controller-runtime v0.19 adds the list kind to that scheme, under a lock
+	// its Get does not take; a test that reads the fake while a manager
+	// reconciles then races on the scheme's map. Known here, before Build, the
+	// scheme is never written again.
+	for _, gvk := range []schema.GroupVersionKind{certificateGVK, httpRouteGVK} {
+		scheme.AddKnownTypeWithName(gvk, &unstructured.Unstructured{})
+		scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind(gvk.Kind+"List"), &unstructured.UnstructuredList{})
+	}
 
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).

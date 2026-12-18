@@ -931,11 +931,11 @@ func TestTLSStep_TheManagerRunsTheStepAfterTheIdentityStep(t *testing.T) {
 	for _, slug := range []string{"beta"} {
 		id, cert := calls.first("register "+slug), calls.first("certificate "+slug)
 		if id < 0 || cert < 0 || cert < id {
-			t.Errorf("%s: the registration at %d, the Certificate at %d of %v; want the Certificate after the registration", slug, id, cert, calls.calls)
+			t.Errorf("%s: the registration at %d, the Certificate at %d of %v; want the Certificate after the registration", slug, id, cert, calls.all())
 		}
 	}
 	if calls.first("certificate stopped") >= 0 {
-		t.Errorf("a pass that stopped before the step wrote a Certificate: %v", calls.calls)
+		t.Errorf("a pass that stopped before the step wrote a Certificate: %v", calls.all())
 	}
 
 	// cert-manager issues beta's certificate; only the Certificate watch can
