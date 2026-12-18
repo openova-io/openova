@@ -4672,7 +4672,7 @@ packages:
   size: M
   lane: RAILS
   depends_on: [FND-141, FND-017]
-  after: [FND-062, FND-027, FND-029, FND-018, FND-019, FND-024, FND-025, FND-046, FND-130, NET-310, SVC-150, SVC-160, SVC-161, CTL-207, AIP-184, AIP-321]
+  after: [FND-062, FND-027, FND-029, FND-018, FND-019, FND-020, FND-024, FND-025, FND-045, FND-046, FND-130, FND-132, FND-133, FND-134, FND-136, FND-142, FND-144, FND-155, FND-204, FND-209, CLD-089, CLD-090, CLD-091, CLD-093, CLD-134, CLD-144, SOV-210, SOV-212, SOV-240, SOV-260, SOV-510, SEC-154, NET-040, NET-184, NET-310, NET-328, SVC-150, SVC-160, SVC-161, SVC-164, SVC-166, SVC-190, CTL-207, CMP-079, BSS-040, AIP-111, AIP-113, AIP-184, AIP-321, PRD-210, PRD-307, PRD-510]
   touches:
   - .github/actions/deploy-bump/action.yaml
   - .github/workflows/chart-auto-bump.yaml
@@ -4681,6 +4681,19 @@ packages:
   - scripts/test-release-candidate.sh
   - scripts/check-release-owned-lines.py
   - .github/rulesets/main.json
+  - .github/workflows/catalyst-build.yaml
+  - .github/workflows/services-build.yaml
+  - .github/workflows/release-train.yaml
+  - .github/workflows/conformance-local.yaml
+  - .github/workflows/cut-release-candidate.yaml
+  - .github/workflows/check-release-lockstep-writer.yaml
+  - .github/actions/deploy-bump/**
+  - scripts/push-chart-version-bump.sh
+  - scripts/local-pack.sh
+  - scripts/check-release-lockstep-writer.py
+  - scripts/ci-runner/run-push.sh
+  - scripts/ci-runner/push-run.txt
+  - tools/guards/cmd/release-push/**
   resources: []
   flips: []
   implements: []
@@ -4690,7 +4703,9 @@ packages:
   rollback: forward-fix
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 45
+    lines: 3500
   repeatable: false
   ticket_rev: 0
   dropped: false
