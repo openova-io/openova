@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T14:45:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T15:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10488](https://github.com/openova-io/openova/issues/10488) | ACC-222 Kind rdp | Other |
 | [#10495](https://github.com/openova-io/openova/issues/10495) | ACC-203 Tool server for the review agents | Other |
 | [#10504](https://github.com/openova-io/openova/issues/10504) | CTL-810 Delete the legacy promoter and failback templates | Other |
 | [#10506](https://github.com/openova-io/openova/issues/10506) | PRD-702 Bank-admin screens: approvals, pins, delivery replay | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#10966](https://github.com/openova-io/openova/issues/10966) | SOV-620 Freeze the proven lifecycle paths | Other |
 | [#10971](https://github.com/openova-io/openova/issues/10971) | SOV-820 The child walk with company hosts blocked | Other |
 | [#10976](https://github.com/openova-io/openova/issues/10976) | MIG-125 Cutover and landing | Other |
+| [#10978](https://github.com/openova-io/openova/issues/10978) | SOV-153 The gz+b64 packing of the control-plane user data is removed | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T14:58 | [#10977](https://github.com/openova-io/openova/pull/10977) | #7087 | docs(ledger): plan update |
 | 2026-12-18T14:40 | [#10975](https://github.com/openova-io/openova/pull/10975) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:45 | [#10974](https://github.com/openova-io/openova/pull/10974) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:39 | [#10973](https://github.com/openova-io/openova/pull/10973) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T08:21 | [#10941](https://github.com/openova-io/openova/pull/10941) | #7087 | docs(ledger): plan update |
 | 2026-12-18T08:10 | [#10940](https://github.com/openova-io/openova/pull/10940) | #7087 | docs(ledger): plan update |
 | 2026-12-18T10:05 | [#10939](https://github.com/openova-io/openova/pull/10939) | #10835 | fix(catalyst): the chart test reads the relay Secret's name  |
-| 2026-12-18T07:50 | [#10938](https://github.com/openova-io/openova/pull/10938) | #7087 | docs(ledger): plan update |
 
 ---
 
