@@ -244,11 +244,10 @@ func (h *Handler) orgNamespaceForRequest(r *http.Request) string {
 //   - /api/v1/org/applications  — alias of the above
 //   - /api/v1/org/self          — the Org's identity card
 //   - /api/v1/org/compliance    — the Org's OWN posture (scope forced to it)
-//   - /api/v1/org/change-proposals — a PR on the Org's OWN repository (Org from the claim)
+//   - /api/v1/org/change-proposals, /machine-test-runs — a PR on the Org's OWN repository; a test run under a TestScope of the Org's OWN namespace (Org from the claim)
 //   - /api/v1/catalog           — the read-only blueprint catalog (browse)
 //   - /api/v1/sovereign/self    — self-discovery (deployment id + FQDN) the
-//     SovereignConsoleLayout + Apps page bootstrap
-//     read; carries no per-org secrets.
+//     SovereignConsoleLayout + Apps page bootstrap read; carries no per-org secrets.
 //   - /api/v1/sovereign/apps    — the Apps grid feed. This is the blueprint
 //     CATALOG + per-app install status + launch URL (NOT another Org's
 //     secrets/resources); the Org console needs it to render its Apps page
@@ -286,6 +285,7 @@ var orgSafePathPrefixes = []string{
 	"/api/v1/org/self",
 	"/api/v1/org/compliance",
 	"/api/v1/org/change-proposals",
+	"/api/v1/org/machine-test-runs",
 	"/api/v1/catalog",
 	"/api/v1/sovereign/self",
 	"/api/v1/sovereign/apps",

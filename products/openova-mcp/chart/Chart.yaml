@@ -134,7 +134,9 @@ version: 0.1.16
 # "committed; not yet applied" when the catalyst-api answers 202.
 # 0.2.14 (AIP-245): the propose_change tool (tier developer and up, Org
 # context) sends a change as a pull request a person merges.
-appVersion: "0.2.14"
+# 0.2.15 (INF-520): the request_machine_test tool (tier developer and up, Org
+# context) requests a test run of machines that waits for a person's approval.
+appVersion: "0.2.15"
 keywords:
   - mcp
   - agent

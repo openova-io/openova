@@ -87,6 +87,11 @@ const classCatalog = `{"items":[{"name":"bp-postgres","version":"1.0.0"}]}`
 const classProposal = `{"changeId":"01JHQX00000000000000000001","branch":"change/01JHQX00000000000000000001",
  "pullRequestURL":"https://gitea.example/org-hw293walkone/hw293walkone/pulls/7","state":"awaiting-approval"}`
 
+// classTestRun — POST /api/v1/org/machine-test-runs, which confines the scope
+// to a namespace of the caller's Organization; the run waits for a person.
+const classTestRun = `{"namespace":"hw293walkone-prod","name":"test-0123456789abcdef","scope":"hw293walkone-prod/smoke",
+ "approvers":["ops@hw293walkone"],"approved":false,"cancelRequested":false}`
+
 // classAPI returns a client over the poisoned backend plus the recorder of
 // every path the tool under test actually reached.
 func classAPI(t *testing.T) (*catalystapi.Client, *[]string) {
@@ -105,6 +110,8 @@ func classAPI(t *testing.T) (*catalystapi.Client, *[]string) {
 				return jsonResp(200, classCatalog), nil
 			case r.URL.Path == "/api/v1/org/change-proposals":
 				return jsonResp(202, classProposal), nil
+			case r.URL.Path == "/api/v1/org/machine-test-runs":
+				return jsonResp(201, classTestRun), nil
 			case strings.HasPrefix(r.URL.Path, "/api/v1/sovereigns/"):
 				return jsonResp(200, classSovereignWide), nil
 			default:
@@ -144,6 +151,10 @@ func orgReadCases() []orgReadCase {
 		// takes it from the session, so it must reach only the own-org seam.
 		{tool: "propose_change", handler: handleProposeChange,
 			args: `{"title":"t","files":[{"path":"intent/applications/a.yaml","content":"x"}]}`},
+		// request_machine_test names a scope, never an Organization: the
+		// route confines the scope to the session's Org, so the tool must
+		// reach only the own-org seam.
+		{tool: "request_machine_test", handler: handleRequestMachineTest, args: `{"scope":"hw293walkone-prod/smoke"}`},
 	}
 }
 

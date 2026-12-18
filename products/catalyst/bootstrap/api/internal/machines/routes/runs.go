@@ -92,18 +92,24 @@ func (rt *Runs) begin(w http.ResponseWriter, r *http.Request, kinds ...string) (
 		refuse(w, http.StatusForbidden, "forbidden", "a machine run is requested, approved and cancelled by a sovereign-admin of tier admin or owner")
 		return nil, false
 	}
+	return rt.gather(w, strings.TrimSpace(claims.Email), func(clusters []string) string { return rt.cluster(chi.URLParam(r, "id"), clusters) }, kinds...)
+}
+
+// gather resolves the cluster pick chooses, checks that each kind the route
+// reads is served and synced, and opens the cluster for the actor's call.
+func (rt *Runs) gather(w http.ResponseWriter, actor string, pick func([]string) string, kinds ...string) (*call, bool) {
 	clusters := rt.Clusters()
 	if len(clusters) == 0 {
 		w.Header().Set("Retry-After", "5")
 		refuse(w, http.StatusServiceUnavailable, "cache-unavailable", "the informer cache holds no cluster")
 		return nil, false
 	}
-	cluster := rt.cluster(chi.URLParam(r, "id"), clusters)
+	cluster := pick(clusters)
 	if !slices.Contains(clusters, cluster) {
 		refuse(w, http.StatusNotFound, "cluster-not-found", fmt.Sprintf("no cluster %s is registered", cluster))
 		return nil, false
 	}
-	c := &call{actor: strings.TrimSpace(claims.Email), cluster: cluster, items: map[string][]*unstructured.Unstructured{}}
+	c := &call{actor: actor, cluster: cluster, items: map[string][]*unstructured.Unstructured{}}
 	for _, k := range kinds {
 		items, err := rt.List(cluster, k)
 		if err != nil {
@@ -133,12 +139,7 @@ func (rt *Runs) cluster(id string, clusters []string) string {
 	if slices.Contains(clusters, id) || rt.FQDN == "" {
 		return id
 	}
-	for _, c := range clusters {
-		if strings.HasPrefix(c, "sovereign-") {
-			return c
-		}
-	}
-	return clusters[0]
+	return home(clusters)
 }
 
 // find is the object of the list with the namespace and name, nil when absent.
@@ -446,6 +447,12 @@ func (rt *Runs) Request(w http.ResponseWriter, r *http.Request) {
 			Ring:        in.Ring,
 		},
 	}
+	rt.create(w, r, c, run, rt.answer(run, p, win))
+}
+
+// create writes a new MachineRun of any kind under the audit of the operation
+// machine-run and answers 201 with the body; it is the one place a run is made.
+func (rt *Runs) create(w http.ResponseWriter, r *http.Request, c *call, run *v1alpha1.MachineRun, body any) {
 	u, err := v1alpha1.MachineRunToUnstructured(run)
 	if err != nil {
 		refuse(w, http.StatusInternalServerError, "encode-failed", err.Error())
@@ -463,15 +470,21 @@ func (rt *Runs) Request(w http.ResponseWriter, r *http.Request) {
 		rt.clusterRefuse(w, "the MachineRun "+run.Namespace+"/"+run.Name, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, rt.answer(run, p, win))
+	writeJSON(w, http.StatusCreated, body)
 }
 
 // live reads the patch run of the path from the cluster; it answers 404 when
 // there is none.
 func (rt *Runs) live(w http.ResponseWriter, r *http.Request, c *call) (*unstructured.Unstructured, *v1alpha1.MachineRun, bool) {
+	return rt.liveOf(w, r, c, v1alpha1.RunKindPatch)
+}
+
+// liveOf reads the run of the kind the path names from the cluster; a run of
+// another kind is answered 404 like one that does not exist.
+func (rt *Runs) liveOf(w http.ResponseWriter, r *http.Request, c *call, kind string) (*unstructured.Unstructured, *v1alpha1.MachineRun, bool) {
 	namespace, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
 	notFound := func() {
-		refuse(w, http.StatusNotFound, "run-not-found", fmt.Sprintf("no patch run %s/%s", namespace, name))
+		refuse(w, http.StatusNotFound, "run-not-found", fmt.Sprintf("no %s run %s/%s", kind, namespace, name))
 	}
 	if len(validation.IsDNS1123Label(namespace)) > 0 || len(validation.IsDNS1123Subdomain(name)) > 0 {
 		notFound()
@@ -487,7 +500,7 @@ func (rt *Runs) live(w http.ResponseWriter, r *http.Request, c *call) (*unstruct
 		return nil, nil, false
 	}
 	run, err := v1alpha1.MachineRunFromUnstructured(u)
-	if err != nil || run.Spec.Kind != v1alpha1.RunKindPatch {
+	if err != nil || run.Spec.Kind != kind {
 		notFound()
 		return nil, nil, false
 	}

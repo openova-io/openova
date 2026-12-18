@@ -67,16 +67,20 @@ func Register(r chi.Router, log *slog.Logger, factory func() *k8scache.Factory, 
 }
 
 // RegisterRuns mounts the routes that request, approve and cancel a patch run
-// (INF-455), and the route that kills the test runs of a TestScope (INF-515),
-// on r, a group behind the session middleware. factory returns the
-// informer cache of the clusters; bus is the audit stream every write of the
-// routes is recorded in first (a nil bus records nothing).
+// (INF-455), the route that kills the test runs of a TestScope (INF-515), and
+// the routes that request, approve and cancel a test run (INF-520), on r, a
+// group behind the session middleware. factory returns the informer cache of
+// the clusters; bus is the audit stream every write of the routes is recorded
+// in first (a nil bus records nothing).
 func RegisterRuns(r chi.Router, log *slog.Logger, factory func() *k8scache.Factory, getenv func(string) string, bus *audit.Bus) *Runs {
 	rt := newRuns(log, factory, getenv, bus)
 	r.Post("/api/v1/sovereigns/{id}/machine-runs", rt.Request)
 	r.Post("/api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/approvals", rt.Approve)
 	r.Post("/api/v1/sovereigns/{id}/machine-runs/{namespace}/{name}/cancellation", rt.Cancel)
 	r.Post("/api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill", rt.Kill)
+	r.Post("/api/v1/org/machine-test-runs", rt.RequestTest)
+	r.Post("/api/v1/sovereigns/{id}/test-runs/{namespace}/{name}/approvals", rt.ApproveTest)
+	r.Post("/api/v1/sovereigns/{id}/test-runs/{namespace}/{name}/cancellation", rt.CancelTest)
 	return rt
 }
 

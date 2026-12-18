@@ -376,7 +376,8 @@ version: 0.5.43
 # 0.9.12 (AIP-157): the embedded openova-mcp reads no bearer from the environment.
 # 0.9.13 (CTL-162): the embedded openova-mcp reports a create committed to Git
 # and not yet applied with its change identifier.
-appVersion: "0.9.14"
+# 0.9.15 (INF-520): the embedded openova-mcp has the request_machine_test tool.
+appVersion: "0.9.15"
 keywords:
   - agenity
   - agent-runtime
