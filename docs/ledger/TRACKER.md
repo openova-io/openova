@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T22:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-18T22:30:11Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -320,6 +320,7 @@ flowchart LR
 | 2026-12-18T20:36 | [#11002](https://github.com/openova-io/openova/pull/11002) | #11001 | docs(runbooks): a replacement mothership is provisioned and  |
 | 2026-12-18T19:07 | [#11000](https://github.com/openova-io/openova/pull/11000) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:50 | [#10998](https://github.com/openova-io/openova/pull/10998) | #7087 | docs(ledger): plan update |
+| 2026-12-18T22:26 | [#10997](https://github.com/openova-io/openova/pull/10997) | #10996 | refactor(cutover): the refresh refusal and the day-two recon |
 | 2026-12-18T18:44 | [#10995](https://github.com/openova-io/openova/pull/10995) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:29 | [#10994](https://github.com/openova-io/openova/pull/10994) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:37 | [#10993](https://github.com/openova-io/openova/pull/10993) | fix(ci): the containers the workflows start are named per ru |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T15:22 | [#10980](https://github.com/openova-io/openova/pull/10980) | #7087 | docs(ledger): plan update |
 | 2026-12-18T15:35 | [#10979](https://github.com/openova-io/openova/pull/10979) | #8744 | fix(bge): the model-load test builds its model image from a  |
 | 2026-12-18T14:58 | [#10977](https://github.com/openova-io/openova/pull/10977) | #7087 | docs(ledger): plan update |
-| 2026-12-18T14:40 | [#10975](https://github.com/openova-io/openova/pull/10975) | #7087 | docs(ledger): plan update |
 
 ---
 
