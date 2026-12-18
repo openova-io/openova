@@ -45627,6 +45627,7 @@ packages:
   - platform/network-policies/chart/tests/render.sh
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/config-desired-render.sh
+  - platform/openbao/chart/values.yaml
   - platform/plane-isolation/chart/tests/**
   - platform/plane-isolation/chart/values.yaml
   - products/catalyst/bootstrap/api/cmd/api/routes_sovereign.go
@@ -45664,7 +45665,7 @@ packages:
     expect: "3"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^Test(EnrolGate|EnrolStoresTheCredentialInOpenBaoOnly|EnrolRefusals|EnrolLeavesNoCredentialBehind|EnrolNamesEachRequestApart|RegisterEnrol)$' ./internal/machines/routes)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(EnrolGate|EnrolStoresTheCredentialInOpenBaoOnly|EnrolRefusals|EnrolLeavesNoCredentialBehind|EnrolNamesEachRequestApart|RegisterEnrol) ')\" = 6 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0"
+    run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^Test(EnrolGate|EnrolStoresTheCredentialInOpenBaoOnly|EnrolRefusals|EnrolLeavesNoCredentialBehind|EnrolNamesEachRequestApart|RegisterEnrol|EnrolRouteRunnerAndControllerShareOnePath)$' ./internal/machines/routes)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(EnrolGate|EnrolStoresTheCredentialInOpenBaoOnly|EnrolRefusals|EnrolLeavesNoCredentialBehind|EnrolNamesEachRequestApart|RegisterEnrol|EnrolRouteRunnerAndControllerShareOnePath) ')\" = 7 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0"
   - id: A2
     run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^TestEnrol(RunPinsTheMachineAndErasesItsCredential|RunErasesTheCredentialOnEveryEnd|RunTriesTheEraseAgainUntilItSucceeds|RunWithoutAnEraserIsAnError|Eligibility)$' ./internal/machines/operations)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestEnrol(RunPinsTheMachineAndErasesItsCredential|RunErasesTheCredentialOnEveryEnd|RunTriesTheEraseAgainUntilItSucceeds|RunWithoutAnEraserIsAnError|Eligibility) ')\" = 5 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0"
   - id: A3
@@ -45674,7 +45675,7 @@ packages:
   - id: A5
     run: "out=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run '^TestPerRunCertificateCheck$' ./internal/suite)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- PASS: TestPerRunCertificateCheck/(an_enrolled_machine_is_enrolled_again|the_enrol_run_never_ends|the_enrol_target_is_refused_for_another_reason|the_enrol_run_names_another_machine) ')\" = 4 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestPerRunCertificateCheck ')\" = 1 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0"
   - id: A6
-    run: "bash scripts/helm-dep.sh build platform/openbao/chart >/dev/null && out=\"$(bash platform/openbao/chart/tests/config-desired-render.sh)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -F -e 'PASS  C11 policy machine-runner: read of the evidence binding and of the enrolment credentials (INF-460)' -e 'PASS  C11 policy machine-enrol-erase: delete of the enrolment credentials' -e 'PASS  C11 role machine-controller binds machine-controller-operations of machine-ops, audience openbao, policies machine-evidence-read and machine-enrol-erase, 15m / 1h' -e 'PASS  C12 engines.ssh off: policy machine-runner is the evidence and enrolment lines alone, no role machine-ops')\" = 4"
+    run: "bash scripts/helm-dep.sh build platform/openbao/chart >/dev/null && out=\"$(bash platform/openbao/chart/tests/config-desired-render.sh)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  C15 ')\" = 18 && test \"$(printf '%s\\n' \"$out\" | grep -c -F -e 'PASS  C11 policy machine-enrol-erase: delete of the enrolment credentials' -e 'PASS  C11 role machine-controller binds machine-controller-operations of machine-ops, audience openbao, policies machine-evidence-read and machine-enrol-erase, 15m / 1h')\" = 2"
   - id: A7
     run: "out=\"$(bash platform/machine-operations/chart/tests/render.sh --self-test)\" && bash platform/machine-operations/chart/tests/render.sh >/dev/null && test \"$(printf '%s\\n' \"$out\" | grep -c -x -F -e 'ok   R9: fails when the token is for another audience' -e 'ok   R9: fails when the token is not mounted')\" = 2"
   - id: A8
@@ -45686,7 +45687,7 @@ packages:
     files: 50
     lines: 4300
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: 'A sovereign-admin enrols a machine the inventory discovered: the route stores the account and password once in OpenBao, a MachineRun of kind enrol logs in with them, gives the machine the account catalyst-ops that trusts the SSH user CA, reads its facts with a certificate and pins its host keys, and the controller erases the credential when the run ends.'
 - id: INF-465
