@@ -9454,11 +9454,14 @@ packages:
   size: S
   lane: RAILS
   depends_on: [CLD-151, CLD-163, CLD-165, FND-031, SOV-540]
-  after: [CLD-010]
+  after: [FND-028, FND-042, FND-043, FND-044, FND-143, FND-208, CLD-010, CLD-068, CLD-171, CLD-211, SOV-450, SOV-740, SEC-095, SEC-153, SEC-154, SEC-216, SEC-218, SEC-237, SEC-264, NET-184, SVC-230, CMP-041, CMP-069, CMP-084, CMP-086, CMP-125, BSS-101, BSS-170, AIP-204, AIP-241, PRD-209]
   touches:
   - scripts/check-installation-literals.sh
   - scripts/installation-literal-baseline.tsv
   - .github/workflows/check-provider-leaks.yaml
+  - tools/guards/cmd/installation-literals/**
+  - tools/guards/README.md
+  - .github/workflows/tree-guards.yaml
   resources: []
   flips: [CLD-G13]
   implements: []
@@ -9468,7 +9471,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 14
+    lines: 2400
   repeatable: false
   ticket_rev: 0
   dropped: false
