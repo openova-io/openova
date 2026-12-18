@@ -47787,6 +47787,7 @@ packages:
   - products/vm-migration/internal/controller/migration/machine.go
   - products/vm-migration/internal/controller/migration/migration.go
   - products/vm-migration/internal/controller/migration/migration_test.go
+  - products/vm-migration/internal/controller/migration/reconcile_test.go
   resources: []
   flips: []
   implements: []
