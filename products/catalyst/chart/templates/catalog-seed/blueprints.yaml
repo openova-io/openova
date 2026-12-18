@@ -2540,7 +2540,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.1.0
+  version: 1.1.1
   visibility: listed
   class: ai-service
   lifecycle: experimental
@@ -2608,7 +2608,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-langfuse
-    version: 1.1.0
+    version: 1.1.1
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint

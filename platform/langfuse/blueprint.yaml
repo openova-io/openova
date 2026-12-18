@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-langfuse
 spec:
-  version: 1.1.0
+  version: 1.1.1
   visibility: listed
   class: ai-service
   lifecycle: experimental
