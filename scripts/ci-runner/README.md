@@ -39,8 +39,15 @@ on the machine itself, one at a time.
 
 **Priority, light first (ruling 275).** While `/var/lib/ci/queue/priority` names pull requests,
 only they run: a run of any other is stopped and its head waits behind them. On a machine an
-install starts only when no light workflow waits there; up to 14 light workflows run on a
-machine without an install, 6 beside one. `ci-gate` judges the light jobs alone and names the
+install starts only when no light workflow waits there, or when its own ticket has waited
+`OWNCI_HOST_MAX_WAIT` (1200) seconds (on 17 December the light queue was never empty and the
+host workflows the merge gate needs waited for hours); up to 14 light workflows run on a
+machine without an install, 6 beside one. A heavy workflow (`heavy-workflows.txt`:
+`<workflow> <others>`; `test-bootstrap-api-integration.yaml` with 6) starts only when at most
+`<others>` light workflows run, and while it runs the machine takes no more than that; a light
+workflow does not wait behind the ticket of a heavy workflow that cannot start because another
+heavy one runs (that ticket is first again as soon as the running one ends). `test-queue.sh`
+checks the gap between starts and both of these rules. `ci-gate` judges the light jobs alone and names the
 install's state in its description (`ownci gate -exclude`); it is posted when the light
 workflows have ended, and again when the install has. Every run plays its own copy of a
 workflow, named `<name> #<pr> <head> <pid>` (act names its containers after that name), so one
