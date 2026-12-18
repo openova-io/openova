@@ -547,6 +547,11 @@ type bao struct {
 	requests []string
 	values   map[string]string
 	code     int // when not 0, every call below mounted/ answers it
+	// metaCode and metaBody answer a GET of metadata/ (a metaCode of 0 is a 200).
+	metaCode int
+	metaBody string
+	// destroyCode answers a POST of destroy/ (0 is a 204 that drops the value).
+	destroyCode int
 }
 
 func (b *bao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -576,6 +581,19 @@ func (b *bao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"version":1}}`)
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "metadata/"):
 		delete(b.values, p[9:])
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "metadata/"):
+		if b.metaCode != 0 {
+			w.WriteHeader(b.metaCode)
+		}
+		_, _ = io.WriteString(w, b.metaBody)
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "destroy/"):
+		if b.destroyCode != 0 {
+			w.WriteHeader(b.destroyCode)
+			_, _ = io.WriteString(w, `{"errors":["destroy answer"]}`)
+			return
+		}
+		delete(b.values, p[8:])
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, "unexpected", http.StatusTeapot)
@@ -632,6 +650,130 @@ func TestBao(t *testing.T) {
 	}
 	if err := NewBao("").Store(ctx, "p", nil); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("no address: %v", err)
+	}
+}
+
+// TestBaoRole: a Bao with a Role logs in with that role, not the producer's.
+func TestBaoRole(t *testing.T) {
+	b := &bao{values: map[string]string{"machine-ops/sa/mr-acme/enrol-vm-1/e1": "x"}}
+	srv := httptest.NewServer(b)
+	t.Cleanup(srv.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("sa-jwt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := &Bao{Addr: srv.URL, Role: "machine-controller", TokenFile: token, HTTP: srv.Client()}
+	if err := v.Destroy(context.Background(), "machine-ops/sa/mr-acme/enrol-vm-1/e1", 1); err != nil {
+		t.Fatal(err)
+	}
+	want := "POST /v1/auth/kubernetes/login {\"jwt\":\"sa-jwt\",\"role\":\"machine-controller\"}\nPOST /v1/mounted/destroy/machine-ops/sa/mr-acme/enrol-vm-1/e1 {\"versions\":[1]}"
+	if got := strings.Join(b.requests, "\n"); got != want || len(b.values) != 0 {
+		t.Fatalf("requests\n%s\nwant\n%s\nleft %v", got, want, b.values)
+	}
+}
+
+// TestBaoVersions: Current reads the metadata of a path, and only a 404 with an
+// empty errors list is an absent path; Write sends its check-and-set version, and
+// only a 400 that names the check-and-set is ErrExists;
+// Destroy names the one version it destroys, and only a 200 or a 204 is done.
+func TestBaoVersions(t *testing.T) {
+	b := &bao{values: map[string]string{}}
+	srv := httptest.NewServer(b)
+	t.Cleanup(srv.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("sa-jwt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := &Bao{Addr: srv.URL, Role: "machine-controller", TokenFile: token, HTTP: srv.Client()}
+	ctx := context.Background()
+	const path = "machine-ops/sa/mr-acme/enrol-vm-1/e1"
+	held := func(cur int, deleted string, destroyed bool) string {
+		return fmt.Sprintf(`{"data":{"current_version":%d,"versions":{"1":{"deletion_time":"","destroyed":true},"2":{"deletion_time":%q,"destroyed":%t}}}}`, cur, deleted, destroyed)
+	}
+	for _, c := range []struct {
+		name    string
+		code    int
+		body    string
+		version int64
+		holds   bool
+		fails   string
+	}{
+		{name: "absent", code: http.StatusNotFound, body: `{"errors":[]}`},
+		{name: "a missing mount", code: http.StatusNotFound, body: `{"errors":["no handler for route \"mounted/metadata/x\""]}`, fails: "status 404"},
+		{name: "a 404 without errors", code: http.StatusNotFound, body: `{}`, fails: "status 404"},
+		{name: "a 404 of another shape", code: http.StatusNotFound, body: `not found`, fails: "status 404"},
+		{name: "held", body: held(2, "", false), version: 2, holds: true},
+		{name: "deleted", body: held(2, "2026-12-17T00:00:00Z", false), version: 2},
+		{name: "destroyed", body: held(2, "", true), version: 2},
+		{name: "no version", body: `{"data":{"current_version":0,"versions":{}}}`},
+		{name: "the current version not listed", body: held(3, "", false), fails: "the current version 3 is not among its versions"},
+		{name: "an answer that does not decode", body: `{"data":`, fails: "does not decode"},
+		{name: "a 500", code: http.StatusInternalServerError, body: `{"errors":["internal error"]}`, fails: "status 500"},
+		{name: "a 403", code: http.StatusForbidden, body: `{"errors":[]}`, fails: "status 403"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b.mu.Lock()
+			b.metaCode, b.metaBody = c.code, c.body
+			b.mu.Unlock()
+			version, holds, err := v.Current(ctx, path)
+			if c.fails != "" {
+				if err == nil || !strings.Contains(err.Error(), c.fails) {
+					t.Fatalf("error %v, want %q", err, c.fails)
+				}
+				if version != 0 || holds {
+					t.Fatalf("an error answered version %d, holds %t", version, holds)
+				}
+				return
+			}
+			if err != nil || version != c.version || holds != c.holds {
+				t.Fatalf("version %d, holds %t, error %v; want %d, %t", version, holds, err, c.version, c.holds)
+			}
+		})
+	}
+	b.requests = nil
+	if err := v.Write(ctx, path, 3, map[string]string{"password": "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Write(ctx, path, 4, map[string]string{"password": "q"}); !errors.Is(err, ErrExists) {
+		t.Fatalf("a check-and-set refusal: %v", err)
+	}
+	if err := v.Destroy(ctx, path, 4); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		`POST /v1/auth/kubernetes/login {"jwt":"sa-jwt","role":"machine-controller"}`,
+		`POST /v1/mounted/data/` + path + ` {"data":{"password":"p"},"options":{"cas":3}}`,
+		`POST /v1/auth/kubernetes/login {"jwt":"sa-jwt","role":"machine-controller"}`,
+		`POST /v1/mounted/data/` + path + ` {"data":{"password":"q"},"options":{"cas":4}}`,
+		`POST /v1/auth/kubernetes/login {"jwt":"sa-jwt","role":"machine-controller"}`,
+		`POST /v1/mounted/destroy/` + path + ` {"versions":[4]}`,
+	}, "\n")
+	if got := strings.Join(b.requests, "\n"); got != want || len(b.values) != 0 {
+		t.Fatalf("requests\n%s\nwant\n%s\nleft %v", got, want, b.values)
+	}
+	for code, fails := range map[int]bool{http.StatusOK: false, http.StatusNotFound: true, http.StatusInternalServerError: true} {
+		b.mu.Lock()
+		b.destroyCode = code
+		b.mu.Unlock()
+		err := v.Destroy(ctx, path, 5)
+		if fails != (err != nil) || fails && !strings.Contains(err.Error(), fmt.Sprintf("destroy version 5 of mounted/%s: status %d", path, code)) {
+			t.Fatalf("a destroy answered %d: %v", code, err)
+		}
+	}
+	for name, call := range map[string]func(*Bao) error{
+		"Current": func(n *Bao) error { _, _, err := n.Current(ctx, path); return err },
+		"Write":   func(n *Bao) error { return n.Write(ctx, path, 1, nil) },
+		"Destroy": func(n *Bao) error { return n.Destroy(ctx, path, 1) },
+	} {
+		if err := call(NewBao("")); !errors.Is(err, ErrNotConfigured) {
+			t.Fatalf("%s with no address: %v", name, err)
+		}
+	}
+	b.mu.Lock()
+	b.code = http.StatusBadRequest
+	b.mu.Unlock()
+	if err := v.Write(ctx, path, 4, nil); err == nil || errors.Is(err, ErrExists) {
+		t.Fatalf("a 400 that is not a check-and-set refusal: %v", err)
 	}
 }
 

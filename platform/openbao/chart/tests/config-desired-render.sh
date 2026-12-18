@@ -85,7 +85,11 @@
 #       one path of two writers, each with its own message.
 #   C11 INF-160 (shell, yq and jq): policies machine-runner and
 #       machine-evidence-read read the evidence binding of machine-ops; roles
-#       machine-runner (mr-*) and machine-controller of machine-ops. INF-320:
+#       machine-runner (mr-*) and machine-controller of machine-ops. INF-460:
+#       policy machine-enrol-erase, of role machine-controller, destroys one
+#       version of machine-ops/sa/+/enrol-* (update at mounted/destroy/) and
+#       nothing else; every producer may destroy a version of what it
+#       writes. INF-320:
 #       policy machine-cloud-credential-read is read of
 #       openova/apps/machine-ops/cloud-credential/* and nothing else; role
 #       machine-inventory binds machine-controller-inventory of machine-ops to
@@ -129,6 +133,17 @@
 #       and a trailing * as any rest, and refuses fixtures of a workload
 #       policy widened to the whole sa/ tree, of the role of eso-ns bound to
 #       every service account and of a runner policy without its grant.
+#   C15 INF-460 (shell, jq and sed): who reads, writes and destroys the
+#       enrolment credential of machine m1 of acme, kept under the subtree of
+#       the runner account of acme, machine-ops/sa/mr-acme/enrol-m1/: through
+#       the roles that bind each caller, the runner of acme reads it through
+#       workload's own-subtree grant alone; the runner of another
+#       Organization, another account of machine-ops and the accounts of acme
+#       have no grant on it; the catalyst API creates and updates it, never
+#       reads it, and keeps the producer form on its metadata and destroy/;
+#       the controller destroys a version and nothing else; whatever the
+#       roles, workload is the one policy that reads it. Fixtures of each
+#       grant removed or widened flip the line that names it.
 #
 # Vacuity: C3's checker must reject a policy granting secret/* and sys/seal,
 # and the self-locked policy that has no grant on sys/mounts/secret.
@@ -323,7 +338,7 @@ desired() {  # $1 render, $2 key of openbao-config-desired -> the value, or noth
 producer_text() {  # $@ patterns -> the text a producer policy must have
   local p
   for p in "$@"; do
-    printf 'path "mounted/data/%s" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s" {\n  capabilities = ["read", "delete"]\n}\n' "$p" "$p"
+    printf 'path "mounted/data/%s" {\n  capabilities = ["create", "update"]\n}\npath "mounted/metadata/%s" {\n  capabilities = ["read", "delete"]\n}\npath "mounted/destroy/%s" {\n  capabilities = ["update"]\n}\n' "$p" "$p" "$p"
   done
 }
 same_policy() {  # $1 render, $2 policy, $3 file with the exact text it must have
@@ -339,7 +354,7 @@ refused() {  # $1 the message the render must fail with, rest: helm flags
   ! "${R[@]}" "$@" > /dev/null 2> "$TMP/err" && grep -q -F -- "$msg" "$TMP/err"
 }
 producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'axon/sa/axon/model-credential/*' \
-  '+/shared/enrol-*' 'vm-migration-system/sa/vm-migration-worker/source-*' '+/shared/user-*' '+/shared/model-key-*' > "$TMP/want-capi.hcl"
+  'machine-ops/sa/+/enrol-*' 'vm-migration-system/sa/vm-migration-worker/source-*' '+/shared/user-*' '+/shared/model-key-*' > "$TMP/want-capi.hcl"
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"
 producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
 producer_text '+/shared/binding-*' > "$TMP/want-object-bucket.hcl"
@@ -356,7 +371,7 @@ path "mounted/metadata/axon/sa/axon/model-credential/*" {
 EOF
 "${R[@]}" --set-json 'producers=[{"name":"binding","serviceAccount":"binding-producer","namespace":"pack-x","paths":["+/shared/binding-*","pack-x/sa/probe/binding-x/e1"]}]' > "$TMP/binding.yaml"
 "${R[@]}" --set-json 'producers=[]' > "$TMP/noproducer.yaml"
-check "C8 producer-catalyst-api: create + update on its six patterns, read + delete on their metadata, no read" \
+check "C8 producer-catalyst-api: create + update on its six patterns, read + delete on their metadata, update on their destroy/ (INF-460), no read" \
   same_policy "$TMP/default.yaml" producer-catalyst-api "$TMP/want-capi.hcl"
 check "C8 role producer-catalyst-api binds catalyst-api-cutover-driver of catalyst-system, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-catalyst-api '{"audience":"openbao","bound_service_account_names":["catalyst-api-cutover-driver"],"bound_service_account_namespaces":["catalyst-system"],"max_ttl":"1h","policies":["producer-catalyst-api"],"ttl":"15m"}'
@@ -368,23 +383,23 @@ check "C8 the default renders seven producer identities, catalyst-api, sso-bridg
   test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite sys/policies/acl/producer-organization-controller\nwrite sys/policies/acl/producer-model-upstream-key\nwrite sys/policies/acl/producer-provider-opentofu\nwrite sys/policies/acl/producer-release-sync-login\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding\nwrite auth/kubernetes/role/producer-organization-controller\nwrite auth/kubernetes/role/producer-model-upstream-key\nwrite auth/kubernetes/role/producer-provider-opentofu\nwrite auth/kubernetes/role/producer-release-sync-login')" \
   -a "$(same_policy "$TMP/default.yaml" producer-sso-bridge "$TMP/want-sso.hcl" && echo y)" = y \
   -a "$(same_role "$TMP/default.yaml" producer-sso-bridge '{"audience":"openbao","bound_service_account_names":["sso-bridge-reconciler"],"bound_service_account_namespaces":["sso-bridge"],"max_ttl":"1h","policies":["producer-sso-bridge"],"ttl":"15m"}' && echo y)" = y
-check "C8 default producer-binding (SVC-270): create + update on +/shared/binding-*, read + delete on its metadata, no read" \
+check "C8 default producer-binding (SVC-270): create + update on +/shared/binding-*, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-binding "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-binding binds object-bucket of seaweedfs, the Jobs of bp-object-bucket, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-binding '{"audience":"openbao","bound_service_account_names":["object-bucket"],"bound_service_account_namespaces":["seaweedfs"],"max_ttl":"1h","policies":["producer-binding"],"ttl":"15m"}'
-check "C8 default producer-organization-controller (CTL-126): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree and nothing else, read + delete on their metadata, no read" \
+check "C8 default producer-organization-controller (CTL-126): create + update on the robot tokens gitea-robot-* below catalyst-api's subtree and nothing else, read + delete on their metadata, update on their destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-organization-controller "$TMP/want-org.hcl"
 check "C8 default role producer-organization-controller binds catalyst-organization-controller of catalyst-system, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-organization-controller '{"audience":"openbao","bound_service_account_names":["catalyst-organization-controller"],"bound_service_account_namespaces":["catalyst-system"],"max_ttl":"1h","policies":["producer-organization-controller"],"ttl":"15m"}'
-check "C8 default producer-model-upstream-key (AIP-321): create + update on the meter's upstream key model-gateway/sa/model-meter/upstream-key/e1 and nothing else, read + delete on its metadata, no read" \
+check "C8 default producer-model-upstream-key (AIP-321): create + update on the meter's upstream key model-gateway/sa/model-meter/upstream-key/e1 and nothing else, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-model-upstream-key "$TMP/want-model-upstream.hcl"
 check "C8 default role producer-model-upstream-key binds model-meter-upstream-key of model-gateway, the Job of bp-model-gateway, and not the meter, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-model-upstream-key '{"audience":"openbao","bound_service_account_names":["model-meter-upstream-key"],"bound_service_account_namespaces":["model-gateway"],"max_ttl":"1h","policies":["producer-model-upstream-key"],"ttl":"15m"}'
-check "C8 default producer-provider-opentofu (CLD-221): create + update on +/shared/binding-* and nothing else, read + delete on its metadata, no read" \
+check "C8 default producer-provider-opentofu (CLD-221): create + update on +/shared/binding-* and nothing else, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-provider-opentofu "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-provider-opentofu binds provider-opentofu of crossplane-system, the engine pod of every Workspace, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-provider-opentofu '{"audience":"openbao","bound_service_account_names":["provider-opentofu"],"bound_service_account_namespaces":["crossplane-system"],"max_ttl":"1h","policies":["producer-provider-opentofu"],"ttl":"15m"}'
-check "C8 default producer-release-sync-login (SOV-520): create + update on the one pattern flux-system/sa/release-sync/registry-login/e1 the SecretProviderClass of release-sync reads and nothing else, read + delete on its metadata, no read" \
+check "C8 default producer-release-sync-login (SOV-520): create + update on the one pattern flux-system/sa/release-sync/registry-login/e1 the SecretProviderClass of release-sync reads and nothing else, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-release-sync-login "$TMP/want-release-sync-login.hcl"
 check "C8 default role producer-release-sync-login binds harbor-release-sync-login of harbor, the Job of bp-harbor and not the pull robot's, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-release-sync-login '{"audience":"openbao","bound_service_account_names":["harbor-release-sync-login"],"bound_service_account_namespaces":["harbor"],"max_ttl":"1h","policies":["producer-release-sync-login"],"ttl":"15m"}'
@@ -526,18 +541,23 @@ printf 'path "mounted/data/machine-ops/shared/binding-evidence/*" {\n  capabilit
 # INF-920: the runner lists, reads and creates the epochs of
 # winrm-<namespace>.<machine> in its own service account subtree, named with
 # the identity template as the workload policy names it; no update, no delete.
+# INF-460: the controller destroys the one version of the enrolment credential
+# its run named, after the run; C15 proves who reaches that credential.
 IDNS='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}'
 IDSA='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}'
 { cat "$TMP/want-evidence.hcl"; printf 'path "mounted/data/%s/sa/%s/winrm-*" {\n  capabilities = ["create", "read"]\n}\npath "mounted/metadata/%s/sa/%s/winrm-*" {\n  capabilities = ["list"]\n}\n' "$IDNS" "$IDSA" "$IDNS" "$IDSA"; } > "$TMP/want-runner-nossh.hcl"
 { cat "$TMP/want-runner-nossh.hcl"; printf 'path "ssh/sign/machine-ops" {\n  capabilities = ["update"]\n}\n'; } > "$TMP/want-runner.hcl"
+printf 'path "mounted/destroy/machine-ops/sa/+/enrol-*" {\n  capabilities = ["update"]\n}\n' > "$TMP/want-enrol-erase.hcl"
 check "C11 policy machine-evidence-read: read of the evidence binding of machine-ops, nothing else" \
   same_policy "$TMP/default.yaml" machine-evidence-read "$TMP/want-evidence.hcl"
 check "C11 policy machine-runner: read of the evidence binding, list, read and create of winrm-* in the caller's own service account subtree (INF-920) and, with ssh/ (INF-410), update at ssh/sign/machine-ops, nothing else" \
   same_policy "$TMP/default.yaml" machine-runner "$TMP/want-runner.hcl"
+check "C11 policy machine-enrol-erase: delete of the enrolment credentials one version at a time (update at mounted/destroy/), no read, no other path (INF-460)" \
+  same_policy "$TMP/default.yaml" machine-enrol-erase "$TMP/want-enrol-erase.hcl"
 check "C11 role machine-runner binds mr-* of machine-ops, audience openbao, policy machine-runner, 15m / 1h" \
   same_role "$TMP/default.yaml" machine-runner '{"audience":"openbao","bound_service_account_names":["mr-*"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-runner"],"ttl":"15m"}'
-check "C11 role machine-controller binds machine-controller-operations of machine-ops, audience openbao, policy machine-evidence-read, 15m / 1h" \
-  same_role "$TMP/default.yaml" machine-controller '{"audience":"openbao","bound_service_account_names":["machine-controller-operations"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-evidence-read"],"ttl":"15m"}'
+check "C11 role machine-controller binds machine-controller-operations of machine-ops, audience openbao, policies machine-evidence-read and machine-enrol-erase, 15m / 1h" \
+  same_role "$TMP/default.yaml" machine-controller '{"audience":"openbao","bound_service_account_names":["machine-controller-operations"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-evidence-read","machine-enrol-erase"],"ttl":"15m"}'
 # INF-320: the inventory controller reads the one path the hand-over writes for
 # reader machine-ops/cloud-credential (C13), read alone; a wider text (list,
 # metadata, a sibling or parent path) is not this file and fails the check.
@@ -546,8 +566,8 @@ check "C11 policy machine-cloud-credential-read: read of openova/apps/machine-op
   same_policy "$TMP/default.yaml" machine-cloud-credential-read "$TMP/want-cloud-credential.hcl"
 check "C11 role machine-inventory binds machine-controller-inventory of machine-ops, audience openbao, policy machine-cloud-credential-read, 15m / 1h (INF-320)" \
   same_role "$TMP/default.yaml" machine-inventory '{"audience":"openbao","bound_service_account_names":["machine-controller-inventory"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-cloud-credential-read"],"ttl":"15m"}'
-check "C11 the three policies, the SSH role machine-ops and the three auth roles, once each, in that order" \
-  test "$(ops_named "$TMP/default.yaml" /machine-)" = "$(printf 'write sys/policies/acl/machine-runner\nwrite sys/policies/acl/machine-evidence-read\nwrite sys/policies/acl/machine-cloud-credential-read\nwrite ssh/roles/machine-ops\nwrite auth/kubernetes/role/machine-runner\nwrite auth/kubernetes/role/machine-controller\nwrite auth/kubernetes/role/machine-inventory')"
+check "C11 the four policies, the SSH role machine-ops and the three auth roles, once each, in that order" \
+  test "$(ops_named "$TMP/default.yaml" /machine-)" = "$(printf 'write sys/policies/acl/machine-runner\nwrite sys/policies/acl/machine-evidence-read\nwrite sys/policies/acl/machine-enrol-erase\nwrite sys/policies/acl/machine-cloud-credential-read\nwrite ssh/roles/machine-ops\nwrite auth/kubernetes/role/machine-runner\nwrite auth/kubernetes/role/machine-controller\nwrite auth/kubernetes/role/machine-inventory')"
 
 # ── C12 the SSH role machine-ops and the sign line of machine-runner (INF-410) ──
 signers() {  # $1 render -> every policy whose text names ssh/sign/machine-ops, one per line
@@ -782,6 +802,80 @@ check "C14 vacuity: the role of eso-ns bound to every service account lets machi
 grep -v -F 'winrm-*' "$TMP/pol-machine-runner" > "$TMP/fix-no-grant"
 check "C14 vacuity: a runner policy without its grant does not let the runner of acme reach $D or $M" \
   test -s "$TMP/fix-no-grant" -a -z "$(reach "$TMP/fix-no-grant" machine-ops mr-acme)"
+
+# ── C15 who reads, writes and destroys a machine's enrolment credential (INF-460) ──
+# The credential of machine m1 of acme lives in the subtree of the runner
+# account of acme, machine-ops/sa/mr-acme/enrol-m1/, version 1 at e1. on
+# <namespace> <service account> <path> [policy folder]: "<policy>
+# <capabilities>" for each policy of the roles that bind that caller and grant
+# anything on the path, joined by ";"; a policy the folder does not hold is
+# "<policy> missing". holders <namespace> <service account> <path>
+# <capability>: whatever the roles, each policy of the render whose grant on
+# the path holds the capability.
+ED=mounted/data/machine-ops/sa/mr-acme/enrol-m1/e1
+EM=mounted/metadata/machine-ops/sa/mr-acme/enrol-m1
+EX=mounted/destroy/machine-ops/sa/mr-acme/enrol-m1/e1
+on() {
+  local p g
+  for p in $(policies_of "$1" "$2" "$TMP"/role-*); do
+    if [ ! -f "${4:-$TMP}/pol-$p" ]; then echo "$p missing"; continue; fi
+    g="$(grants "${4:-$TMP}/pol-$p" "$1" "$2" "$3" | paste -sd ' ' -)"
+    if [ -n "$g" ]; then echo "$p $g"; fi
+  done | paste -sd ';' -
+}
+holders() {
+  local f
+  for f in "$TMP"/pol-*; do
+    case "$(grants "$f" "$1" "$2" "$3")" in *"\"$4\""*) echo "${f##*/pol-}" ;; esac
+  done | paste -sd ' ' -
+}
+API=(catalyst-system catalyst-api-cutover-driver)
+CTL=(machine-ops machine-controller-operations)
+check "C15 the runner of acme (machine-ops/mr-acme) reads $ED through policy workload alone, read and nothing more" \
+  test "$(on machine-ops mr-acme "$ED")" = 'workload ["read"]'
+check "C15 the runner of acme has no grant on $EM or $EX" \
+  test -z "$(on machine-ops mr-acme "$EM")$(on machine-ops mr-acme "$EX")"
+for who in machine-ops/mr-other machine-ops/default acme/mr-acme acme/default; do
+  check "C15 no policy of the roles that bind $who grants anything on $ED, $EM or $EX" \
+    test -z "$(on "${who%/*}" "${who#*/}" "$ED")$(on "${who%/*}" "${who#*/}" "$EM")$(on "${who%/*}" "${who#*/}" "$EX")"
+done
+check "C15 the catalyst API (${API[0]}/${API[1]}) creates and updates $ED, no read" \
+  test "$(on "${API[@]}" "$ED")" = 'producer-catalyst-api ["create", "update"]'
+check "C15 the catalyst API reads and deletes $EM and updates $EX, the producer form, to erase what it wrote" \
+  test "$(on "${API[@]}" "$EM")|$(on "${API[@]}" "$EX")" = 'producer-catalyst-api ["read", "delete"]|producer-catalyst-api ["update"]'
+check "C15 the controller (${CTL[0]}/${CTL[1]}) destroys $EX through policy machine-enrol-erase and has no grant on $ED or $EM" \
+  test "$(on "${CTL[@]}" "$EX")|$(on "${CTL[@]}" "$ED")$(on "${CTL[@]}" "$EM")" = 'machine-enrol-erase ["update"]|'
+check "C15 whatever the roles, workload is the one policy that reads $ED for the runner of acme ($(holders machine-ops mr-acme "$ED" read)) and none does for machine-ops/default ($(holders machine-ops default "$ED" read))" \
+  test "$(holders machine-ops mr-acme "$ED" read)|$(holders machine-ops default "$ED" read)" = 'workload|'
+check "C15 whatever the roles, the policies that may destroy $EX are machine-enrol-erase and producer-catalyst-api ($(holders machine-ops mr-acme "$EX" update))" \
+  test "$(holders machine-ops mr-acme "$EX" update)" = 'machine-enrol-erase producer-catalyst-api'
+fixture15() {  # $1 name, $2 policy, $3.. command that turns the policy's blocks (stdin) into the fixture's -> a policy folder
+  local d="$TMP/fix15-$1" p="$2"; shift 2
+  mkdir -p "$d"; cp "$TMP"/pol-* "$d/"
+  "$@" < "$TMP/pol-$p" > "$d/pol-$p"
+  if cmp -s "$TMP/pol-$p" "$d/pol-$p"; then echo "fixture $d left pol-$p as it was" >&2; return 1; fi
+}
+fixture15 nosa workload grep -v -F "/sa/$IDSA/"
+fixture15 widesa workload sed 's|/sa/'"$IDSA"'/\*|/sa/*|'
+fixture15 runner5 machine-runner sed '$a mounted/data/machine-ops/sa/+/enrol-* ["read"]'
+fixture15 apiread producer-catalyst-api sed 's|^\(mounted/data/machine-ops/sa/+/enrol-\*\) \["create", "update"\]$|\1 ["create", "update", "read"]|'
+fixture15 apinone producer-catalyst-api grep -v -F 'machine-ops/sa/+/enrol-*'
+fixture15 eraseread machine-enrol-erase sed '$a mounted/data/machine-ops/sa/+/enrol-* ["read"]'
+fixture15 erasenone machine-enrol-erase sed '/enrol-\*/d'
+check "C15 vacuity: a workload policy without its sa/ grant leaves the runner of acme nothing on $ED" \
+  test -z "$(on machine-ops mr-acme "$ED" "$TMP/fix15-nosa")"
+check "C15 vacuity: a workload policy widened to the whole sa/ tree lets machine-ops/mr-other read $ED" \
+  test "$(on machine-ops mr-other "$ED" "$TMP/fix15-widesa")" = 'workload ["read"]'
+check "C15 vacuity: a runner policy with a read of every enrol-* of every runner account lets machine-ops/mr-other read $ED" \
+  test "$(on machine-ops mr-other "$ED" "$TMP/fix15-runner5")" = 'machine-runner ["read"]'
+check "C15 vacuity: a producer policy with read on enrol-* lets the catalyst API read $ED" \
+  test "$(on "${API[@]}" "$ED" "$TMP/fix15-apiread")" = 'producer-catalyst-api ["create", "update", "read"]'
+check "C15 vacuity: a producer policy without its enrol-* grant leaves the catalyst API nothing on $ED" \
+  test -z "$(on "${API[@]}" "$ED" "$TMP/fix15-apinone")"
+check "C15 vacuity: an erase policy widened to a data read lets the controller read $ED" \
+  test "$(on "${CTL[@]}" "$ED" "$TMP/fix15-eraseread")" = 'machine-enrol-erase ["read"]'
+check "C15 vacuity: an erase policy without its grant leaves the controller nothing on $EX" \
+  test -z "$(on "${CTL[@]}" "$EX" "$TMP/fix15-erasenone")"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao declarative config render"; exit 1; fi
 echo "PASS: bp-openbao declarative config — every legacy policy/role in the desired state, the self-initialisation writes only config-admin, the producer identities, the hand-over identity sovereign-ops, the seed Jobs that write through to their readers, the SSH role of the runner Jobs"

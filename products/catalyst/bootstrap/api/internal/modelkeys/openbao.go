@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,9 +37,11 @@ type Vault interface {
 	Erase(ctx context.Context, path string) error
 }
 
-// Bao is the Vault of a Sovereign: every call logs in with Role and the token at TokenFile.
+// Bao is the Vault of a Sovereign: every call logs in with its Role (Role when empty)
+// and the token at TokenFile.
 type Bao struct {
 	Addr      string
+	Role      string
 	TokenFile string
 	HTTP      *http.Client
 }
@@ -50,11 +53,18 @@ func NewBao(addr string) *Bao {
 
 // Store handles a POST of mounted/data/<path> with options.cas 0.
 func (b *Bao) Store(ctx context.Context, path string, data map[string]string) error {
+	return b.Write(ctx, path, 0, data)
+}
+
+// Write handles a POST of mounted/data/<path> with options.cas cas: the write
+// lands as version cas+1, and ErrExists answers when the current version of path
+// is not cas (0 is a path that holds no version).
+func (b *Bao) Write(ctx context.Context, path string, cas int64, data map[string]string) error {
 	c, err := b.login(ctx)
 	if err != nil {
 		return err
 	}
-	code, text, err := b.call(ctx, c, http.MethodPost, "data/"+path, map[string]any{"options": map[string]int{"cas": 0}, "data": data})
+	code, text, err := b.call(ctx, c, http.MethodPost, "data/"+path, map[string]any{"options": map[string]int64{"cas": cas}, "data": data}, nil)
 	switch {
 	case err != nil:
 		return err
@@ -66,13 +76,79 @@ func (b *Bao) Store(ctx context.Context, path string, data map[string]string) er
 	return nil
 }
 
+// Current handles a GET of mounted/metadata/<path>: the current version of path
+// (0 when OpenBao answers that the path holds none) and whether that version
+// still holds its value, neither deleted nor destroyed. Only a 404 whose errors
+// are empty is an absent path: any other answer is an error, never absence.
+func (b *Bao) Current(ctx context.Context, path string) (int64, bool, error) {
+	c, err := b.login(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	var meta struct {
+		Data struct {
+			CurrentVersion int64 `json:"current_version"`
+			Versions       map[string]struct {
+				DeletionTime string `json:"deletion_time"`
+				Destroyed    bool   `json:"destroyed"`
+			} `json:"versions"`
+		} `json:"data"`
+	}
+	code, text, err := b.call(ctx, c, http.MethodGet, "metadata/"+path, nil, &meta)
+	switch {
+	case err != nil:
+		return 0, false, err
+	case code == http.StatusNotFound && absent(text):
+		return 0, false, nil
+	case code != http.StatusOK:
+		return 0, false, fmt.Errorf("openbao: read mounted/metadata/%s: status %d: %s", path, code, text)
+	}
+	cur := meta.Data.CurrentVersion
+	if cur == 0 {
+		return 0, false, nil
+	}
+	v, ok := meta.Data.Versions[strconv.FormatInt(cur, 10)]
+	if !ok {
+		return 0, false, fmt.Errorf("openbao: read mounted/metadata/%s: the current version %d is not among its versions", path, cur)
+	}
+	return cur, v.DeletionTime == "" && !v.Destroyed, nil
+}
+
+// Destroy handles a POST of mounted/destroy/<path> for version: its value is gone
+// for good while every other version stays, and a version or a path that is not
+// there is not an error.
+func (b *Bao) Destroy(ctx context.Context, path string, version int64) error {
+	c, err := b.login(ctx)
+	if err != nil {
+		return err
+	}
+	code, text, err := b.call(ctx, c, http.MethodPost, "destroy/"+path, map[string][]int64{"versions": {version}}, nil)
+	switch {
+	case err != nil:
+		return err
+	case code != http.StatusOK && code != http.StatusNoContent:
+		return fmt.Errorf("openbao: destroy version %d of mounted/%s: status %d: %s", version, path, code, text)
+	}
+	return nil
+}
+
+// absent is the body of OpenBao's 404 for a path that holds nothing: an empty
+// errors list. A 404 that names an error (a mount or a route that is not there)
+// is not an absent path.
+func absent(text string) bool {
+	var body struct {
+		Errors *[]string `json:"errors"`
+	}
+	return json.Unmarshal([]byte(text), &body) == nil && body.Errors != nil && len(*body.Errors) == 0
+}
+
 // Erase handles a DELETE of mounted/metadata/<path>.
 func (b *Bao) Erase(ctx context.Context, path string) error {
 	c, err := b.login(ctx)
 	if err != nil {
 		return err
 	}
-	code, text, err := b.call(ctx, c, http.MethodDelete, "metadata/"+path, nil)
+	code, text, err := b.call(ctx, c, http.MethodDelete, "metadata/"+path, nil, nil)
 	switch {
 	case err != nil:
 		return err
@@ -88,16 +164,22 @@ func (b *Bao) login(ctx context.Context) (*openbao.Client, error) {
 	}
 	c := openbao.New(b.Addr, "")
 	c.HTTP = b.HTTP
-	if _, err := c.LoginKubernetes(ctx, "kubernetes", Role, b.TokenFile); err != nil {
+	role := b.Role
+	if role == "" {
+		role = Role
+	}
+	if _, err := c.LoginKubernetes(ctx, "kubernetes", role, b.TokenFile); err != nil {
 		return nil, err
 	}
 	return c, nil
 }
 
 // call sends one request below mounted/ with the OpenBao token; it returns the
-// status and, for any answer but 200 and 204, the start of the body. No body
-// of an answer holds a value: the producer role cannot read one.
-func (b *Bao) call(ctx context.Context, c *openbao.Client, method, path string, in any) (int, string, error) {
+// status and, for any answer but 200 and 204, the start of the body. A 200 is
+// decoded into out when out is not nil, and a body that does not decode is an
+// error. No body of an answer holds a value: the producer role cannot read one
+// (a metadata read answers versions, never data).
+func (b *Bao) call(ctx context.Context, c *openbao.Client, method, path string, in, out any) (int, string, error) {
 	var rd io.Reader
 	if in != nil {
 		body, err := json.Marshal(in)
@@ -119,6 +201,12 @@ func (b *Bao) call(ctx context.Context, c *openbao.Client, method, path string, 
 		return 0, "", fmt.Errorf("openbao: %s mounted/%s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusOK && out != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<14)).Decode(out); err != nil {
+			return 0, "", fmt.Errorf("openbao: %s mounted/%s: the answer does not decode: %w", method, path, err)
+		}
+		return resp.StatusCode, "", nil
+	}
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<14))
 		return resp.StatusCode, "", nil

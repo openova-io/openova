@@ -35,6 +35,12 @@
 #       server (label k8s-app=clustermesh-apiserver) no egress of its own
 #       with meshPeers empty, and for one peer exactly the egress written
 #       out below: the peer's address and the entity remote-node on its port.
+#       The file machine-ops.yaml lets each of the two controllers (labels
+#       app.kubernetes.io/component operations and inventory), and no other
+#       pod of machine-ops, out to the OpenBao server on 8200, and the
+#       inventory controller alone besides to the migration controller of
+#       catalyst-infra on 8080; each rule is judged with its own port. The
+#       file openbao.yaml admits machine-ops on 8200 alone, in one rule.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
@@ -497,6 +503,22 @@ podspec() {
   ' "$1" > "$3"
 }
 
+# peerports <entry>: one pair per rule of an entry of specs, the namespaces
+# its peers name ("-" for none) and its ports ("-" for none), the pairs
+# sorted and joined by spaces, so that a port moved to another rule shows.
+peerports() {
+  awk '
+    function flush() {
+      if (seen) print (ns == "" ? "-" : ns), (port == "" ? "-" : port)
+      seen = 0; ns = ""; port = ""
+    }
+    /^      - / { flush(); seen = 1 }
+    /^            io\.kubernetes\.pod\.namespace: / { ns = ns $2 }
+    /^          - port: / { port = port $3 }
+    END { flush() }
+  ' "$1" | sort | tr '\n' ' '
+}
+
 # check_chart <chart> <workdir>: prints one line per broken rule and
 # returns 1 when a rule is broken.
 check_chart() {
@@ -678,30 +700,72 @@ check_chart() {
       fi
     fi
   fi
-  # The inventory controller of machine-ops (INF-930): out, the migration
-  # controller of catalyst-infra on 8080 alone (a source of type hypervisor);
-  # the other pods of machine-ops have no rule to it.
-  local inventory='        app.kubernetes.io/component: inventory'
+  # The two controllers of machine-ops: each, chosen by its own labels, is let
+  # out to the OpenBao server on 8200 (INF-460), and the inventory controller
+  # alone besides to the migration controller of catalyst-infra on 8080, for a
+  # source of type hypervisor (INF-930); the namespace's own rules, which every
+  # pod of it holds, name neither. Each rule is judged as a pair: its peer's
+  # namespace with its ports.
   if [ -e "$chart/templates/allow/machine-ops.yaml" ]; then
     if ! render "$chart" "$w/mops.yaml" --skip-tests --set 'enforcedNamespaces={machine-ops}'; then
       echo "R4: the render of machine-ops failed: $(tr '\n' ' ' < "$w/mops.yaml.err" | cut -c1-200)"
       bad=1
     else
       object "$w/mops.yaml" allow-machine-ops "$w/mops-obj.yaml"
-      podspec "$w/mops-obj.yaml" "$inventory" "$w/mops-pod.yaml"
-      sed -n '/^    egress:$/,$p' "$w/mops-pod.yaml" > "$w/mops-out.yaml"
-      if ! grep -q -x -F '        app.kubernetes.io/name: bp-machine-operations' "$w/mops-pod.yaml" \
-        || [ "$(grep -c -x -F '      - toEndpoints:' "$w/mops-out.yaml")" != 1 ] \
-        || ! grep -q -x -F '            io.kubernetes.pod.namespace: catalyst-infra' "$w/mops-out.yaml" \
-        || ! grep -q -x -F '            app.kubernetes.io/name: bp-vm-migration' "$w/mops-out.yaml" \
-        || ! grep -q -x -F '            app.kubernetes.io/component: controller' "$w/mops-out.yaml" \
-        || [ "$(grep -c -F 'port: ' "$w/mops-out.yaml")" != 1 ] \
-        || ! grep -q -x -F '          - port: "8080"' "$w/mops-out.yaml"; then
-        echo "R4: the inventory controller of machine-ops is not let out to the migration controller of catalyst-infra on 8080 alone"
+      for flag in operations inventory; do
+        podspec "$w/mops-obj.yaml" "        app.kubernetes.io/component: $flag" "$w/mops-$flag.yaml"
+        want='openbao "8200" '
+        [ "$flag" = inventory ] && want='catalyst-infra "8080" openbao "8200" '
+        if ! grep -q -x -F '        app.kubernetes.io/name: bp-machine-operations' "$w/mops-$flag.yaml" \
+          || [ "$(peerports "$w/mops-$flag.yaml")" != "$want" ] \
+          || ! grep -q -x -F '            app.kubernetes.io/name: openbao' "$w/mops-$flag.yaml" \
+          || ! grep -q -x -F '            component: server' "$w/mops-$flag.yaml"; then
+          echo "R4: the $flag controller of machine-ops is not let out to exactly: $want(namespace and port of each rule)"
+          bad=1
+        fi
+      done
+      if ! grep -q -x -F '            app.kubernetes.io/name: bp-vm-migration' "$w/mops-inventory.yaml" \
+        || ! grep -q -x -F '            app.kubernetes.io/component: controller' "$w/mops-inventory.yaml"; then
+        echo "R4: the inventory controller of machine-ops is not let out to the migration controller of catalyst-infra"
         bad=1
       fi
-      if [ "$(grep -c -F 'port: "8080"' "$w/mops-obj.yaml")" != 1 ]; then
-        echo "R4: another pod of machine-ops than the inventory controller is let out on 8080"
+      sed -n '/^spec:$/,/^specs:$/p' "$w/mops-obj.yaml" > "$w/mops-ns.yaml"
+      if [ "$(grep -c -x -F '  - endpointSelector:' "$w/mops-obj.yaml")" != 2 ] \
+        || [ ! -s "$w/mops-ns.yaml" ] || grep -q -F -e 'openbao' -e 'catalyst-infra' "$w/mops-ns.yaml" \
+        || [ "$(grep -c -F 'io.kubernetes.pod.namespace: openbao' "$w/mops-obj.yaml")" != 2 ] \
+        || [ "$(grep -c -F 'port: "8080"' "$w/mops-obj.yaml")" != 1 ]; then
+        echo "R4: machine-ops lets another pod than its two controllers out to OpenBao, or another than the inventory controller out on 8080"
+        bad=1
+      fi
+    fi
+  fi
+  # OpenBao's own rules, once openbao is under default deny, admit machine-ops
+  # on 8200 alone (INF-460): one ingress rule names the namespace, and that
+  # rule's only port is 8200.
+  if [ -e "$chart/templates/allow/openbao.yaml" ]; then
+    if ! render "$chart" "$w/bao.yaml" --skip-tests --set 'enforcedNamespaces={openbao}'; then
+      echo "R4: the render of openbao failed: $(tr '\n' ' ' < "$w/bao.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/bao.yaml" allow-openbao "$w/bao-obj.yaml"
+      # One line per ingress rule of the namespace's own rules: its ports,
+      # then the namespaces its peers name.
+      awk '
+        function flush() {
+          if (seen) print (port == "" ? "-" : port) ns " "
+          seen = 0; ns = ""; port = ""
+        }
+        /^spec:$/ { inspec = 1; next }
+        /^[a-z]/ { flush(); inspec = 0; ining = 0 }
+        inspec && /^  [a-z]/ { flush(); ining = ($0 == "  ingress:"); next }
+        ining && /^    - / { flush(); seen = 1 }
+        ining && /io\.kubernetes\.pod\.namespace: / { ns = ns " " $2 }
+        ining && /^ *- port: / { port = port $3 }
+        END { flush() }
+      ' "$w/bao-obj.yaml" > "$w/bao-in.txt"
+      if [ "$(grep -c -F ' machine-ops ' "$w/bao-in.txt")" != 1 ] \
+        || ! grep -F ' machine-ops ' "$w/bao-in.txt" | grep -q '^"8200" '; then
+        echo "R4: openbao does not admit machine-ops on 8200 alone, in exactly one rule: $(tr '\n' '|' < "$w/bao-in.txt" | cut -c1-300)"
         bad=1
       fi
     fi

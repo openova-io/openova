@@ -93,6 +93,14 @@ spec:
             - name: evidence-store
               mountPath: /var/run/secrets/evidence-store
               readOnly: true
+            {{- if .Values.openbao.address }}
+            # The token the controller logs in to OpenBao with (role
+            # machine-controller) to erase the one-time credential of an
+            # enrol run once the run ends.
+            - name: openbao-token
+              mountPath: /var/run/secrets/openova-token
+              readOnly: true
+            {{- end }}
       volumes:
         - name: evidence-store
           csi:
@@ -100,4 +108,13 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: evidence-store
+        {{- if .Values.openbao.address }}
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600
+                  path: token
+        {{- end }}
 {{- end }}

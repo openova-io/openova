@@ -206,6 +206,14 @@ components:
                                    # of the program's user. Without this carve-out the role
                                    # is never written, the CSI mount fails and the pod never
                                    # starts, on one region too.
+      - machine-ops                # INF-460: the controllers of kit slot 64
+                                   # (bp-machine-operations) log in at openbao.openbao.svc:8200;
+                                   # the operations controller destroys the version of an
+                                   # enrolment credential (an admin's password; auth role
+                                   # machine-controller) and the runner Jobs read that version
+                                   # (role machine-runner). Without this carve-out the read is
+                                   # dropped and the enrolment fails, and the erase is dropped
+                                   # and the password stays held, on one region too.
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
       # openbao.openbao.svc:8200 as auth role org-birth-<tier> (bp-openbao values

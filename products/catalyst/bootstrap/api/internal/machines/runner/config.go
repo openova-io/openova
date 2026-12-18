@@ -9,25 +9,27 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
 )
 
 // The tasks and modes the arguments may name. This version runs the tasks inventory and
-// hardening in node mode and in SSH mode, the tasks facts, patch and harden in SSH mode, the
+// hardening in node mode and in SSH mode, the tasks facts, enrol, patch and harden in SSH mode, the
 // task test in the Job shape of SSH mode, the tasks facts and patch of a Windows Server
 // before 2022 in winrm mode (HTTPS remote management), and the task match, which has no
 // target and no mode; any other valid task or mode gives outcome Refused. The task harden
 // is the task hardening with the remediation of the profile applied before the evaluation.
 var (
-	tasks = []string{TaskFacts, TaskInventory, TaskHardening, TaskHarden, TaskPatch, TaskTest, TaskMatch}
+	tasks = []string{TaskFacts, TaskEnrol, TaskInventory, TaskHardening, TaskHarden, TaskPatch, TaskTest, TaskMatch}
 	modes = []string{ModeNode, ModeSSH, ModeWinRM}
 )
 
 // Task and mode names.
 const (
 	TaskFacts     = "facts"
+	TaskEnrol     = "enrol"
 	TaskInventory = "inventory"
 	TaskHardening = "hardening"
 	TaskHarden    = "harden"
@@ -89,7 +91,10 @@ type Config struct {
 	OpenBaoAddress      string
 	PinnedHostKeys      []runresult.HostKey
 	ExpectedFingerprint *runresult.Fingerprint
-	Evidence            Evidence
+	// enrol: the version of the one-time credential the run reads, the one its
+	// MachineRun names; the controller destroys that version when the run ends.
+	EnrolVersion int64
+	Evidence     Evidence
 }
 
 // hostKeyRE is the SHA256 fingerprint of a host key, as ssh-keygen prints it.
@@ -128,14 +133,16 @@ var (
 // required flag and on a value that does not have the form of its flag. The flags
 // --profile-id and --content-release are required, and --disabled-rules is allowed,
 // only for the task hardening. The task match takes --run, --sbom-keys, the evidence
-// flags and, optionally, --db-repository, and none of the flags of a target.
+// flags and, optionally, --db-repository, and none of the flags of a target. The
+// task enrol, and no other, takes --enrol-version.
 func ParseArgs(args []string) (Config, error) {
 	fs := flag.NewFlagSet("machine-runner", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var c Config
 	var machine, run, disabled, sboms, profiles, ports, rate, pins, fingerprint string
-	var classes, reboot, checks string
+	var classes, reboot, checks, enrolVersion string
 	fs.StringVar(&c.Task, "task", "", "the task: facts, inventory, hardening, patch or test")
+	fs.StringVar(&enrolVersion, "enrol-version", "", "enrol: the version of the one-time credential the run reads, 1 or more")
 	fs.StringVar(&classes, "classifications", "", "patch: comma-separated classifications, security, bugfix or all; default security")
 	fs.StringVar(&reboot, "reboot", "", "patch: the reboot policy, IfRequired or Never; default IfRequired")
 	fs.StringVar(&checks, "health-checks", "", `patch: the health checks, JSON [{"type":"tcp","port":22}, {"type":"http","port":80,"path":"/","expectStatus":200,"timeout":"5m"}]`)
@@ -203,8 +210,8 @@ func ParseArgs(args []string) (Config, error) {
 		if c.Address != "" && net.ParseIP(c.Address) == nil {
 			bad("--address must be an IP address")
 		}
-		// The task facts reads the operating system, so it may run without one.
-		unknownOS := c.Task == TaskFacts && c.OSFamily == "" && c.OSVersion == ""
+		// The tasks facts and enrol read the operating system, so they may run without one.
+		unknownOS := (c.Task == TaskFacts || c.Task == TaskEnrol) && c.OSFamily == "" && c.OSVersion == ""
 		if !unknownOS && !familyRE.MatchString(c.OSFamily) {
 			bad("--os-family must be a lower-case word")
 		}
@@ -254,7 +261,15 @@ func ParseArgs(args []string) (Config, error) {
 	} else if classes != "" || reboot != "" || checks != "" {
 		bad("--classifications, --reboot and --health-checks belong to the task patch")
 	}
-	if c.Task == TaskFacts || (c.Mode == ModeSSH && (c.Task == TaskInventory || c.Task == TaskHardening || c.Task == TaskHarden || c.Task == TaskPatch)) ||
+	if c.Task == TaskEnrol {
+		var err error
+		if c.EnrolVersion, err = strconv.ParseInt(enrolVersion, 10, 64); err != nil || c.EnrolVersion < 1 {
+			bad("--enrol-version must be a whole number of 1 or more")
+		}
+	} else if enrolVersion != "" {
+		bad("--enrol-version belongs to the task enrol")
+	}
+	if c.Task == TaskFacts || c.Task == TaskEnrol || (c.Mode == ModeSSH && (c.Task == TaskInventory || c.Task == TaskHardening || c.Task == TaskHarden || c.Task == TaskPatch)) ||
 		(c.Mode == ModeWinRM && c.Task == TaskPatch) {
 		parseFacts(&c, pins, fingerprint, bad)
 	} else if c.OpenBaoAddress != "" || pins != "" || fingerprint != "" {

@@ -799,6 +799,13 @@ func (r *patchRun) winMarker(ctx context.Context) (string, *taskResult) {
 // the identity already read, nil when none was; lead starts the message of the result.
 func windowsFacts(ctx context.Context, cfg Config, env Env, s *scanSession, check *hostKeyCheck,
 	lead string, id *winIdentity) taskResult {
+	return windowsFactsAs(ctx, cfg, env, TaskFacts, s, check, lead, id)
+}
+
+// windowsFactsAs is windowsFacts for the task named, facts or enrol: task names the
+// completion marker.
+func windowsFactsAs(ctx context.Context, cfg Config, env Env, task string, s *scanSession, check *hostKeyCheck,
+	lead string, id *winIdentity) taskResult {
 	clock := envClock(env)
 	cancelled := taskResult{outcome: runresult.Cancelled, message: "cancelled while the facts were read"}
 	if id == nil {
@@ -846,7 +853,7 @@ func windowsFacts(ctx context.Context, cfg Config, env Env, s *scanSession, chec
 	if err := os.WriteFile(filepath.Join(env.WorkDir, FileWindowsFindings), data, 0o600); err != nil {
 		return failed("%s was not written: %v", FileWindowsFindings, err)
 	}
-	return factsDone(env, check, lead, fp, osInfo, fmt.Sprintf("; %d updates are pending", len(search.Updates)),
+	return factsDone(env, task, check, lead, fp, osInfo, fmt.Sprintf("; %d updates are pending", len(search.Updates)),
 		file{kind: KindFindings, name: FileWindowsFindings})
 }
 

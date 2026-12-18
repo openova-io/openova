@@ -1,0 +1,95 @@
+---
+# Test of playbooks/enrol.yml: runs the enrolment against a container with an SSH
+# server, signed in as an administrator of the machine (not catalyst-ops), then
+# asserts that a certificate of the test CA for the principal mr-acme signs in as
+# catalyst-ops and may use sudo, that a certificate for another principal and a
+# certificate of another CA are refused, and that nothing is left on the target.
+# Run without an inventory, from the content folder:
+#   ansible-playbook tests/enrol.yml
+# A RHEL-family target is given with -e target_image=<image>@sha256:<digest>.
+- name: Start the target
+  ansible.builtin.import_playbook: start-target.yml
+  vars:
+    test_name: machine-runner-test-enrol
+    target_user: enrol-admin
+
+- name: Make the keys of the test
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Make the two CA keys and the three user keys
+      ansible.builtin.command:
+        argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "{{ item }}", -f, "{{ hostvars['target'].test_dir }}/{{ item }}"]
+        creates: "{{ hostvars['target'].test_dir }}/{{ item }}"
+      loop: [ca, other-ca, runner, stranger, outsider]
+
+    - name: Sign the keys
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -q
+          - -s
+          - "{{ hostvars['target'].test_dir }}/{{ item.ca }}"
+          - -I
+          - "{{ item.key }}"
+          - -n
+          - "{{ item.principal }}"
+          - -V
+          - +10m
+          - "{{ hostvars['target'].test_dir }}/{{ item.key }}.pub"
+        creates: "{{ hostvars['target'].test_dir }}/{{ item.key }}-cert.pub"
+      loop:
+        - {ca: ca, key: runner, principal: mr-acme}
+        - {ca: ca, key: stranger, principal: mr-other}
+        - {ca: other-ca, key: outsider, principal: mr-acme}
+
+- name: Run the enrolment
+  ansible.builtin.import_playbook: ../playbooks/enrol.yml
+  vars:
+    ca_public_key: "{{ lookup('file', hostvars['target'].test_dir + '/ca.pub') }}"
+    principal: mr-acme
+
+- name: Check the sign-in as catalyst-ops
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Sign in with each certificate and use sudo
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -o
+          - BatchMode=yes
+          - -o
+          - IdentitiesOnly=yes
+          - -o
+          - StrictHostKeyChecking=yes
+          - -o
+          - "UserKnownHostsFile={{ hostvars['target'].test_dir }}/known_hosts"
+          - -o
+          - "CertificateFile={{ hostvars['target'].test_dir }}/{{ item }}-cert.pub"
+          - -i
+          - "{{ hostvars['target'].test_dir }}/{{ item }}"
+          - -p
+          - "{{ hostvars['target'].ansible_port }}"
+          - catalyst-ops@127.0.0.1
+          - sudo -n id -u
+      loop: [runner, stranger, outsider]
+      register: signin
+      failed_when: false
+      changed_when: false
+
+    - name: Verify only the certificate of the CA for the principal signs in
+      ansible.builtin.assert:
+        that:
+          - signin.results[0].rc == 0
+          - signin.results[0].stdout == "0"
+          - signin.results[1].rc != 0
+          - signin.results[2].rc != 0
+        fail_msg: >-
+          runner {{ signin.results[0].rc }} {{ signin.results[0].stderr }};
+          stranger {{ signin.results[1].rc }}; outsider {{ signin.results[2].rc }}
+
+- name: Check the target and remove it
+  ansible.builtin.import_playbook: check-target.yml
+  vars:
+    test_name: machine-runner-test-enrol

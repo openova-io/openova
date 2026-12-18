@@ -66,11 +66,17 @@ spec:
                   message: a run of kind patch needs a PatchPolicy, and a PatchPolicy allows only runs of kind patch
                 - rule: (self.kind == 'test') == (self.policyRef.kind == 'TestScope')
                   message: a run of kind test needs a TestScope, and a TestScope allows only runs of kind test
+                - rule: self.kind != 'enrol' || (has(self.targets) && size(self.targets) == 1)
+                  message: a run of kind enrol names exactly one machine
+                - rule: (self.kind == 'enrol') == has(self.credentialVersion)
+                  message: a run of kind enrol names the version of its credential, and only a run of kind enrol has one
+                - rule: has(self.credentialVersion) == has(oldSelf.credentialVersion) && (!has(self.credentialVersion) || self.credentialVersion == oldSelf.credentialVersion)
+                  message: spec is immutable except approvals and cancelRequested
               properties:
                 kind:
                   type: string
-                  enum: [scan, rematch, facts, patch, test]
-                  description: scan starts one runner Job per machine. rematch starts none and matches the newest stored bill of materials of each machine again. facts starts one runner Job per virtual machine or host, over SSH, that reads its identity and pins its host keys. patch starts one runner Job per virtual machine or host, over SSH, that installs the updates its PatchPolicy allows, inside the open spans of the policy's MaintenanceWindow. test starts one runner Job per virtual machine or host its TestScope selects, after an approver other than requestedBy approved it, inside the open spans of the scope's MaintenanceWindow; the Job's egress reaches that machine's address on the scope's ports only.
+                  enum: [scan, rematch, facts, enrol, patch, test]
+                  description: scan starts one runner Job per machine. rematch starts none and matches the newest stored bill of materials of each machine again. facts starts one runner Job per virtual machine or host, over SSH, that reads its identity and pins its host keys. enrol starts one runner Job for the one virtual machine or host it names, not yet enrolled, that logs in once with the credential the enrol route stored for it in OpenBao, sets up the account catalyst-ops for the certificates of the SSH CA, then reads as facts does; the version of the credential the run names in credentialVersion is destroyed when the run ends. patch starts one runner Job per virtual machine or host, over SSH, that installs the updates its PatchPolicy allows, inside the open spans of the policy's MaintenanceWindow. test starts one runner Job per virtual machine or host its TestScope selects, after an approver other than requestedBy approved it, inside the open spans of the scope's MaintenanceWindow; the Job's egress reaches that machine's address on the scope's ports only.
                 policyRef:
                   type: object
                   description: The policy, in the namespace of this run, that allows the run.
@@ -109,6 +115,11 @@ spec:
                   maxLength: 320
                   description: An e-mail address, or controller for a run the operations controller created.
                 reason: {type: string, maxLength: 1024}
+                credentialVersion:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: Set by the enrol route on a run of kind enrol only. The version of the machine's enrolment credential in OpenBao that the run reads; the operations controller destroys that version, and no other, when the run ends.
             status:
               type: object
               properties:

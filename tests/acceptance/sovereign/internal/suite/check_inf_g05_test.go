@@ -58,6 +58,7 @@ func (w *certWorld) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 				Profiles             []string
 				HardeningBaselineRef struct{ Name string }
 				Triggers             []string
+				Targets              []string
 			}
 		}
 		body, _ := io.ReadAll(stdin)
@@ -67,7 +68,9 @@ func (w *certWorld) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 		}
 		if err != nil || m.Metadata.Namespace != "catalyst-infra" || !strings.HasPrefix(m.Metadata.Name, "inf-g05-") ||
 			(m.Kind == "MachineRun" && (m.Spec.PolicyRef != (struct{ Kind, Name string }{"ScanPolicy", w.name}) ||
-				(m.Spec.Kind != "facts" || m.Metadata.Name != w.name) && (m.Spec.Kind != "scan" || m.Metadata.Name != w.name+"-scan"))) ||
+				(m.Spec.Kind != "facts" || m.Metadata.Name != w.name || m.Spec.Targets != nil) &&
+					(m.Spec.Kind != "scan" || m.Metadata.Name != w.name+"-scan" || m.Spec.Targets != nil) &&
+					(m.Spec.Kind != "enrol" || m.Metadata.Name != w.name+"-enrol" || strings.Join(m.Spec.Targets, ",") != "catalyst-infra/vm-1"))) ||
 			(m.Kind == "ScanPolicy" && (m.Metadata.Name != w.name || m.Spec.MachineSelector.MatchLabels["machines.openova.io/class"] != "virtual-machine" ||
 				strings.Join(m.Spec.Profiles, ",") != "inventory,hardening,vulnerability" || m.Spec.HardeningBaselineRef.Name != "virtual-machines" ||
 				m.Spec.Triggers == nil || len(m.Spec.Triggers) != 0)) {
@@ -85,7 +88,7 @@ func (w *certWorld) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 		w.calls = append(w.calls, "delete "+args[1]+" "+r.ID)
 		names := w.name
 		if args[1] == "machineruns.machines.openova.io" {
-			names += " " + w.name + "-scan"
+			names += " " + w.name + "-scan " + w.name + "-enrol"
 		}
 		if joined != "delete "+args[1]+" "+names+" -n catalyst-infra --wait=false --ignore-not-found" {
 			w.t.Errorf("the check ran kubectl %s", joined)
@@ -201,6 +204,21 @@ func (w *certWorld) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 			}
 		}
 		return json.Marshal(obj{"metadata": obj{"name": w.name + "-scan"}, "status": status})
+	case w.name != "" && joined == "get machineruns.machines.openova.io "+w.name+"-enrol -n catalyst-infra -o json":
+		// vm-1 has pinned host keys: the controller refuses to enrol it again
+		t := obj{"machine": "catalyst-infra/vm-1", "outcome": "Refused", "message": "not-eligible"}
+		status := obj{"phase": "Failed", "targets": []any{t}}
+		switch w.fault {
+		case "enrol accepted":
+			t["outcome"], t["message"], status["phase"] = "Succeeded", "enrolled", "Succeeded"
+		case "enrol never ends":
+			status = obj{"phase": "Running"}
+		case "enrol not started":
+			t["message"] = "not-started"
+		case "enrol of another machine":
+			t["machine"] = "catalyst-infra/cp-1"
+		}
+		return json.Marshal(obj{"metadata": obj{"name": w.name + "-enrol"}, "status": status})
 	case strings.HasPrefix(joined, "get policyreports.wgpolicyk8s.io machine-vm-1-"):
 		report := strings.Fields(joined)[2]
 		if joined != "get policyreports.wgpolicyk8s.io "+report+" -n catalyst-infra -o json" ||
@@ -255,38 +273,43 @@ func TestPerRunCertificateCheck(t *testing.T) {
 		fails   string // a part of the reason; "" when the check passes
 		created int    // the regions the check sends a create to, and must send the deletes to
 		scans   int    // the regions the check creates the scan run in
+		enrols  int    // the regions the check creates the enrol run in
 	}{
-		"every virtual machine is reached with a certificate of the run": {created: 2, scans: 2},
-		"the scan run never ends":                            {fault: "scan never ends", created: 2, scans: 2, fails: "after 15m0s 0 of 2 runs have a final phase"},
-		"the scan run fails":                                 {fault: "scan failed", created: 2, scans: 2, fails: "-scan ended Failed"},
-		"the scan does not reach the machine":                {fault: "scan target failed", created: 2, scans: 2, fails: "[region-a] vm-1: the scan target did not succeed"},
-		"the hardening report is missing":                    {fault: "no hardening report", created: 2, scans: 2, fails: "vm-1: PolicyReport catalyst-infra/machine-vm-1-hardening: Error from server (NotFound)"},
-		"the vulnerability report is of another run":         {fault: "report of another run", created: 2, scans: 2, fails: "PolicyReport catalyst-infra/machine-vm-1-vulnerability has no result of the run inf-g05-"},
-		"the access ConfigMap is missing":                    {fault: "no access", fails: "[region-a] ConfigMap catalyst-infra/machine-access"},
-		"the access gives no key":                            {fault: "no keys", fails: "gives no public key of the SSH certificate authority"},
-		"the access holds a key of two lines":                {fault: "two lines", fails: "not one SSH public key on one line"},
-		"no virtual machine has an address":                  {fault: "no address", fails: "has no Active Machine of class virtual-machine with a primary address"},
-		"the virtual machine is not Active":                  {fault: "stale", fails: "has no Active Machine of class virtual-machine"},
-		"the answer to a create is lost":                     {fault: "lost", created: 2, fails: "[region-b] create MachineRun catalyst-infra/inf-g05-"},
-		"the run never ends":                                 {fault: "never ends", created: 2, fails: "after 15m0s 0 of 2 runs have a final phase"},
-		"the machine refuses the certificate":                {fault: "refused", created: 2, fails: "ended Failed"},
-		"the certificate lives longer than the run":          {fault: "long certificate", created: 2, fails: "vm-1: the certificate is valid until"},
-		"the certificate is of an earlier run":               {fault: "old certificate", created: 2, fails: "vm-1: the certificate is valid until"},
-		"the certificate lives an hour":                      {fault: "hour certificate", created: 2, fails: "vm-1: the certificate is valid until"},
-		"the certificate lives ten minutes":                  {fault: "short certificate", created: 2, fails: "vm-1: the certificate is valid until"},
-		"the run succeeded but the machine's target did not": {fault: "target failed", created: 2, fails: `vm-1: the target ended "IdentityMismatch"`},
-		"the condition Enrolled is False":                    {fault: "enrolled false", created: 2, fails: "vm-1: the Machine has no condition Enrolled that is True"},
-		"the certificate has another lifetime":               {fault: "other ttl", created: 2, fails: "vm-1: the target names no certificate valid for 30m0s"},
-		"the run has no target for the machine":              {fault: "no target", created: 2, fails: "[region-a] vm-1: the run has no target catalyst-infra/vm-1"},
-		"no host key is pinned":                              {fault: "no host keys", created: 2, fails: "vm-1: Machine.status.hostKeys is empty"},
-		"the machine is not Enrolled":                        {fault: "not enrolled", created: 2, fails: "vm-1: the Machine has no condition Enrolled that is True"},
-		"a delete fails in one region":                       {fault: "delete refused", created: 2, scans: 2, fails: "[region-a] delete machineruns.machines.openova.io catalyst-infra/inf-g05-"},
-		"the baseline virtual-machines is missing":           {fault: "no baseline", fails: "[region-a] HardeningBaseline catalyst-infra/virtual-machines, which the check's policy names: Error from server (NotFound)"},
-		"the run of the trigger never ends":                  {fault: "trigger never ends", created: 2, fails: "after 15m0s another scan of the virtual machines, which writes the same reports, is still awaited: [region-a] MachineRun catalyst-infra/virtual-machines-7f3a9c of ScanPolicy virtual-machines scans vm-1"},
-		"the trigger starts no run":                          {fault: "no trigger run", created: 2, fails: "[region-a] the trigger machine-created of ScanPolicy catalyst-infra/virtual-machines has started no run for vm-1"},
-		"a policy without a list of triggers starts no run":  {fault: "no trigger run by default", created: 2, fails: "[region-a] the trigger machine-created of ScanPolicy catalyst-infra/virtual-machines has started no run for vm-1"},
-		"a run whose targets are not resolved is awaited":    {fault: "unresolved run", created: 2, scans: 2},
-		"a machine enrolled before the check awaits no run":  {fault: "enrolled before", created: 2, scans: 2},
+		"every virtual machine is reached with a certificate of the run": {created: 2, scans: 2, enrols: 2},
+		"an enrolled machine is enrolled again":                          {fault: "enrol accepted", created: 2, scans: 2, enrols: 2, fails: "-enrol ended Succeeded"},
+		"the enrol run never ends":                                       {fault: "enrol never ends", created: 2, scans: 2, enrols: 2, fails: "after 15m0s 0 of 2 runs have a final phase"},
+		"the enrol target is refused for another reason":                 {fault: "enrol not started", created: 2, scans: 2, enrols: 2, fails: "want only catalyst-infra/vm-1 Refused not-eligible"},
+		"the enrol run names another machine":                            {fault: "enrol of another machine", created: 2, scans: 2, enrols: 2, fails: "want only catalyst-infra/vm-1 Refused not-eligible"},
+		"the scan run never ends":                                        {fault: "scan never ends", created: 2, scans: 2, fails: "after 15m0s 0 of 2 runs have a final phase"},
+		"the scan run fails":                                             {fault: "scan failed", created: 2, scans: 2, fails: "-scan ended Failed"},
+		"the scan does not reach the machine":                            {fault: "scan target failed", created: 2, scans: 2, fails: "[region-a] vm-1: the scan target did not succeed"},
+		"the hardening report is missing":                                {fault: "no hardening report", created: 2, scans: 2, fails: "vm-1: PolicyReport catalyst-infra/machine-vm-1-hardening: Error from server (NotFound)"},
+		"the vulnerability report is of another run":                     {fault: "report of another run", created: 2, scans: 2, fails: "PolicyReport catalyst-infra/machine-vm-1-vulnerability has no result of the run inf-g05-"},
+		"the access ConfigMap is missing":                                {fault: "no access", fails: "[region-a] ConfigMap catalyst-infra/machine-access"},
+		"the access gives no key":                                        {fault: "no keys", fails: "gives no public key of the SSH certificate authority"},
+		"the access holds a key of two lines":                            {fault: "two lines", fails: "not one SSH public key on one line"},
+		"no virtual machine has an address":                              {fault: "no address", fails: "has no Active Machine of class virtual-machine with a primary address"},
+		"the virtual machine is not Active":                              {fault: "stale", fails: "has no Active Machine of class virtual-machine"},
+		"the answer to a create is lost":                                 {fault: "lost", created: 2, fails: "[region-b] create MachineRun catalyst-infra/inf-g05-"},
+		"the run never ends":                                             {fault: "never ends", created: 2, fails: "after 15m0s 0 of 2 runs have a final phase"},
+		"the machine refuses the certificate":                            {fault: "refused", created: 2, fails: "ended Failed"},
+		"the certificate lives longer than the run":                      {fault: "long certificate", created: 2, fails: "vm-1: the certificate is valid until"},
+		"the certificate is of an earlier run":                           {fault: "old certificate", created: 2, fails: "vm-1: the certificate is valid until"},
+		"the certificate lives an hour":                                  {fault: "hour certificate", created: 2, fails: "vm-1: the certificate is valid until"},
+		"the certificate lives ten minutes":                              {fault: "short certificate", created: 2, fails: "vm-1: the certificate is valid until"},
+		"the run succeeded but the machine's target did not":             {fault: "target failed", created: 2, fails: `vm-1: the target ended "IdentityMismatch"`},
+		"the condition Enrolled is False":                                {fault: "enrolled false", created: 2, fails: "vm-1: the Machine has no condition Enrolled that is True"},
+		"the certificate has another lifetime":                           {fault: "other ttl", created: 2, fails: "vm-1: the target names no certificate valid for 30m0s"},
+		"the run has no target for the machine":                          {fault: "no target", created: 2, fails: "[region-a] vm-1: the run has no target catalyst-infra/vm-1"},
+		"no host key is pinned":                                          {fault: "no host keys", created: 2, fails: "vm-1: Machine.status.hostKeys is empty"},
+		"the machine is not Enrolled":                                    {fault: "not enrolled", created: 2, fails: "vm-1: the Machine has no condition Enrolled that is True"},
+		"a delete fails in one region":                                   {fault: "delete refused", created: 2, scans: 2, enrols: 2, fails: "[region-a] delete machineruns.machines.openova.io catalyst-infra/inf-g05-"},
+		"the baseline virtual-machines is missing":                       {fault: "no baseline", fails: "[region-a] HardeningBaseline catalyst-infra/virtual-machines, which the check's policy names: Error from server (NotFound)"},
+		"the run of the trigger never ends":                              {fault: "trigger never ends", created: 2, fails: "after 15m0s another scan of the virtual machines, which writes the same reports, is still awaited: [region-a] MachineRun catalyst-infra/virtual-machines-7f3a9c of ScanPolicy virtual-machines scans vm-1"},
+		"the trigger starts no run":                                      {fault: "no trigger run", created: 2, fails: "[region-a] the trigger machine-created of ScanPolicy catalyst-infra/virtual-machines has started no run for vm-1"},
+		"a policy without a list of triggers starts no run":              {fault: "no trigger run by default", created: 2, fails: "[region-a] the trigger machine-created of ScanPolicy catalyst-infra/virtual-machines has started no run for vm-1"},
+		"a run whose targets are not resolved is awaited":                {fault: "unresolved run", created: 2, scans: 2, enrols: 2},
+		"a machine enrolled before the check awaits no run":              {fault: "enrolled before", created: 2, scans: 2, enrols: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := &certWorld{t: t, clock: time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC), fault: tc.fault, reads: 3,
@@ -305,6 +328,9 @@ func TestPerRunCertificateCheck(t *testing.T) {
 				want = append(want, "create ScanPolicy "+region, "create MachineRun "+region)
 			}
 			for _, region := range []string{"region-a", "region-b"}[:tc.scans] {
+				want = append(want, "create MachineRun "+region)
+			}
+			for _, region := range []string{"region-a", "region-b"}[:tc.enrols] {
 				want = append(want, "create MachineRun "+region)
 			}
 			for _, region := range []string{"region-a", "region-b"}[:tc.created] {

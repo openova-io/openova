@@ -34,6 +34,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/operations"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 )
 
 func TestParseControllers(t *testing.T) {
@@ -395,6 +396,58 @@ func TestOperationsRegistersThePatchControllers(t *testing.T) {
 		}
 		if got := informers.take(); !reflect.DeepEqual(got, want) {
 			t.Errorf("the controller %q watches %v, not %v", name, got, want)
+		}
+	}
+}
+
+// TestOperationsErasesEnrolCredentialsThroughOpenBao sets up "operations" as main does: with an
+// OpenBao address the run reconciler erases the one-time credential of an enrol run through
+// OpenBao, logged in as role machine-controller with the projected token; without one it has
+// no eraser.
+func TestOperationsErasesEnrolCredentialsThroughOpenBao(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{"http://openbao.openbao.svc.cluster.local:8200", ""} {
+		skipNameValidation := true
+		mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
+			Scheme: scheme, Logger: logr.Discard(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+			Controller: ctrlconfig.Controller{SkipNameValidation: &skipNameValidation},
+			NewCache: func(*rest.Config, cache.Options) (cache.Cache, error) {
+				return &informertest.FakeInformers{Scheme: scheme}, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := &recordingManager{Manager: mgr}
+		s := operations.Settings{JobNamespace: "machine-ops", RunnerImage: "registry.example/machine-runner@sha256:0", OpenBaoAddress: addr, Retention: 720 * time.Hour}
+		rematch, err := operations.ParseSchedule(operations.DefaultRematchSchedule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := setupOperations(rec, s, rematch, operations.DefaultRematchSchedule); err != nil {
+			t.Fatalf("setupOperations: %v", err)
+		}
+		var runs *operations.RunReconciler
+		for _, r := range rec.added {
+			if c, ok := r.(controller.Controller); ok && reflect.ValueOf(c).Elem().FieldByName("Name").String() == "machine-patch-run" {
+				if p, ok := reflect.ValueOf(c).Elem().FieldByName("Do").Interface().(*operations.PatchRunReconciler); ok {
+					runs = p.RunReconciler
+				}
+			}
+		}
+		if runs == nil {
+			t.Fatal("no run reconciler is registered")
+		}
+		bao, _ := runs.Eraser.(*modelkeys.Bao)
+		switch {
+		case addr == "" && runs.Eraser != nil:
+			t.Errorf("without an OpenBao address the run reconciler erases through %#v, not nothing", runs.Eraser)
+		case addr == "":
+		case bao == nil || bao.Addr != addr || bao.Role != "machine-controller" || bao.TokenFile != modelkeys.TokenFile || bao.HTTP == nil:
+			t.Errorf("with OpenBao at %s the run reconciler erases through %#v, not OpenBao as role machine-controller with the token at %s", addr, runs.Eraser, modelkeys.TokenFile)
 		}
 	}
 }

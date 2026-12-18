@@ -42,7 +42,11 @@ import (
 //  7. judges every such machine: its target is Succeeded and the PolicyReports
 //     machine-<name>-hardening and machine-<name>-vulnerability carry a result
 //     of the scan run;
-//  8. deletes the runs and the policy in every region it sent a create to, also
+//  8. creates in every region a MachineRun inf-g05-<run>-enrol of kind enrol for
+//     the policy whose one target is the first such machine, and waits for it as
+//     in step 3: a machine with pinned host keys is never enrolled again with a
+//     password, so each run must end Failed and its target Refused not-eligible;
+//  9. deletes the runs and the policy in every region it sent a create to, also
 //     when the create returned an error, whatever happened before.
 const (
 	infCertID        = "INF-G05"
@@ -73,6 +77,13 @@ const infCertPolicy = `{"apiVersion": "machines.openova.io/v1alpha1", "kind": "S
 const infCertRun = `{"apiVersion": "machines.openova.io/v1alpha1", "kind": "MachineRun",
   "metadata": {"namespace": %q, "name": %q, "labels": {"app.kubernetes.io/managed-by": "acceptance-suite"}},
   "spec": {"kind": %q, "policyRef": {"kind": "ScanPolicy", "name": %q},
+    "requestedBy": "acceptance-suite", "reason": "gate check INF-G05"}}`
+
+// infCertEnrolRun is the run of kind enrol: namespace, name, the policy's name and
+// its one target.
+const infCertEnrolRun = `{"apiVersion": "machines.openova.io/v1alpha1", "kind": "MachineRun",
+  "metadata": {"namespace": %q, "name": %q, "labels": {"app.kubernetes.io/managed-by": "acceptance-suite"}},
+  "spec": {"kind": "enrol", "policyRef": {"kind": "ScanPolicy", "name": %q}, "targets": [%q],
     "requestedBy": "acceptance-suite", "reason": "gate check INF-G05"}}`
 
 var (
@@ -199,8 +210,8 @@ func infCertUntil(message string) (time.Time, bool) {
 
 // settle waits until the run name of every region has a final phase, at most
 // infCertLimit, keeps each run in runs and returns the moment it saw the last one
-// final; a run that is not Succeeded is an error.
-func (c infCertCheck) settle(ctx context.Context, cc *CheckContext, name string, runs map[string]kube.Object, ev Evidence) (time.Time, error) {
+// final; a run that did not end in phase want is an error.
+func (c infCertCheck) settle(ctx context.Context, cc *CheckContext, name, want string, runs map[string]kube.Object, ev Evidence) (time.Time, error) {
 	deadline, phases := c.now().Add(infCertLimit), map[string]string{}
 	var last error
 	for {
@@ -228,7 +239,7 @@ func (c infCertCheck) settle(ctx context.Context, cc *CheckContext, name string,
 		}
 	}
 	for _, region := range cc.Regions {
-		if p := phases[region.ID]; p != "Succeeded" {
+		if p := phases[region.ID]; p != want {
 			return time.Time{}, fmt.Errorf("[%s] MachineRun %s/%s ended %s, counts %v", region.ID, infCertNamespace, name, p, runs[region.ID].Get("status", "counts"))
 		}
 	}
@@ -434,7 +445,7 @@ func (c infCertCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 	ok = ok && checkStep(rec, infCertID, 2, "a ScanPolicy of class "+infCertClass+" and a MachineRun of kind facts are created in every region", func(ev Evidence) error {
 		ev["run"], from = name, c.now()
 		for _, region := range cc.Regions {
-			// a create whose answer is lost may still have stored the object: step 8
+			// a create whose answer is lost may still have stored the object: step 9
 			// deletes in every region a create was sent to (--ignore-not-found)
 			created = append(created, region)
 			// the policy first: the run names it
@@ -449,7 +460,7 @@ func (c infCertCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 	})
 	ok = ok && checkStep(rec, infCertID, 3, "the run of every region is Succeeded within "+infCertLimit.String(), func(ev Evidence) error {
 		var err error
-		to, err = c.settle(ctx, cc, name, runs, ev)
+		to, err = c.settle(ctx, cc, name, "Succeeded", runs, ev)
 		return err
 	})
 	ok = ok && checkStep(rec, infCertID, 4, "every virtual machine was reached with a certificate of the run and has pinned host keys", func(ev Evidence) error {
@@ -482,34 +493,54 @@ func (c infCertCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 		return nil
 	})
 	ok = ok && checkStep(rec, infCertID, 6, "the scan run of every region is Succeeded within "+infCertLimit.String(), func(ev Evidence) error {
-		_, err := c.settle(ctx, cc, scan, runs, ev)
+		_, err := c.settle(ctx, cc, scan, "Succeeded", runs, ev)
 		return err
 	})
+	ok = ok && checkStep(rec, infCertID, 7, "every virtual machine has a hardening and a vulnerability report of the scan run", func(ev Evidence) error {
+		wrong := []string{}
+		for _, region := range cc.Regions {
+			w, err := c.reports(ctx, region, runs[region.ID], machines[region.ID], scan, ev)
+			if err != nil {
+				return err
+			}
+			for _, line := range w {
+				wrong = append(wrong, "["+region.ID+"] "+line)
+			}
+		}
+		if len(wrong) > 0 {
+			return fmt.Errorf("%d reports of the scan run are missing: %s", len(wrong), strings.Join(wrong, "; "))
+		}
+		return nil
+	})
+	enrol := name + "-enrol"
 	if ok {
-		checkStep(rec, infCertID, 7, "every virtual machine has a hardening and a vulnerability report of the scan run", func(ev Evidence) error {
-			wrong := []string{}
+		checkStep(rec, infCertID, 8, "a MachineRun of kind enrol of an enrolled virtual machine ends Failed and its target Refused not-eligible", func(ev Evidence) error {
+			ev["run"] = enrol
 			for _, region := range cc.Regions {
-				w, err := c.reports(ctx, region, runs[region.ID], machines[region.ID], scan, ev)
-				if err != nil {
-					return err
-				}
-				for _, line := range w {
-					wrong = append(wrong, "["+region.ID+"] "+line)
+				target := infCertNamespace + "/" + machines[region.ID][0]
+				if _, err := c.kubectl(region, ctx, strings.NewReader(fmt.Sprintf(infCertEnrolRun, infCertNamespace, enrol, name, target)), "create", "-f", "-"); err != nil {
+					return fmt.Errorf("[%s] create MachineRun %s/%s: %w", region.ID, infCertNamespace, enrol, err)
 				}
 			}
-			if len(wrong) > 0 {
-				return fmt.Errorf("%d reports of the scan run are missing: %s", len(wrong), strings.Join(wrong, "; "))
+			if _, err := c.settle(ctx, cc, enrol, "Failed", runs, ev); err != nil {
+				return err
+			}
+			for _, region := range cc.Regions {
+				target, targets := infCertNamespace+"/"+machines[region.ID][0], runs[region.ID].Objects("status", "targets")
+				if len(targets) != 1 || targets[0].Str("machine") != target || targets[0].Str("outcome") != "Refused" || targets[0].Str("message") != "not-eligible" {
+					return fmt.Errorf("[%s] MachineRun %s/%s has the targets %v, want only %s Refused not-eligible", region.ID, infCertNamespace, enrol, runs[region.ID].Get("status", "targets"), target)
+				}
 			}
 			return nil
 		})
 	}
 	if len(created) > 0 {
-		checkStep(rec, infCertID, 8, "the runs and the policy the check created are deleted", func(ev Evidence) error {
+		checkStep(rec, infCertID, 9, "the runs and the policy the check created are deleted", func(ev Evidence) error {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
 			deleted, failed := []string{}, []string{}
 			for _, region := range created {
-				for _, kind := range [][]string{{infCertRuns, name, scan}, {infCertPolicies, name}} {
+				for _, kind := range [][]string{{infCertRuns, name, scan, enrol}, {infCertPolicies, name}} {
 					if _, err := c.kubectl(region, cleanup, nil, append(append([]string{"delete"}, kind...), "-n", infCertNamespace,
 						"--wait=false", "--ignore-not-found")...); err != nil {
 						failed = append(failed, fmt.Sprintf("[%s] delete %s %s/%s: %v", region.ID, kind[0], infCertNamespace, strings.Join(kind[1:], ","), err))

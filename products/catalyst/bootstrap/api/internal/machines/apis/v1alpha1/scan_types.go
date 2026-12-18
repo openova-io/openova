@@ -23,12 +23,15 @@ const (
 // The kinds of a MachineRun. A scan run starts one Job per machine; a rematch run starts
 // none and matches the newest stored bill of materials of each machine again. A facts
 // run starts one Job per virtual machine or host that reaches it over SSH, reads its
-// identity and pins its host keys.
+// identity and pins its host keys. An enrol run starts one Job per machine not yet
+// enrolled, which logs in once with the credential stored for it in OpenBao, sets up the
+// account catalyst-ops for the certificates of the SSH CA and then reads as a facts run.
 // RequestedByController is spec.requestedBy of a run the operations controller created.
 const (
 	RunKindScan           = "scan"
 	RunKindRematch        = "rematch"
 	RunKindFacts          = "facts"
+	RunKindEnrol          = "enrol"
 	RequestedByController = "controller"
 )
 
@@ -169,16 +172,19 @@ type MachineRun struct {
 
 // MachineRunSpec says what runs. Every field but two is immutable: Approvals of a patch
 // run only grows, and CancelRequested, once true, stays true. Ring and Approvals are for
-// a run of kind patch only.
+// a run of kind patch only. CredentialVersion is for a run of kind enrol only, and it
+// must have one: the version of the machine's enrolment credential in OpenBao that the
+// run reads and that is destroyed when the run ends.
 type MachineRunSpec struct {
-	Kind            string     `json:"kind"`
-	PolicyRef       PolicyRef  `json:"policyRef"`
-	Targets         []string   `json:"targets,omitempty"`
-	RequestedBy     string     `json:"requestedBy"`
-	Reason          string     `json:"reason,omitempty"`
-	Ring            string     `json:"ring,omitempty"`
-	Approvals       []Approval `json:"approvals,omitempty"`
-	CancelRequested bool       `json:"cancelRequested,omitempty"`
+	Kind              string     `json:"kind"`
+	PolicyRef         PolicyRef  `json:"policyRef"`
+	Targets           []string   `json:"targets,omitempty"`
+	RequestedBy       string     `json:"requestedBy"`
+	Reason            string     `json:"reason,omitempty"`
+	Ring              string     `json:"ring,omitempty"`
+	Approvals         []Approval `json:"approvals,omitempty"`
+	CancelRequested   bool       `json:"cancelRequested,omitempty"`
+	CredentialVersion int64      `json:"credentialVersion,omitempty"`
 }
 
 // PolicyRef names the policy of a run, in the namespace of the run.
