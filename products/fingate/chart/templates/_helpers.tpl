@@ -93,6 +93,44 @@ public host.
 {{- if $host }}{{ printf "fingate-portal.%s" (trimPrefix "fingate." $host) }}{{ end -}}
 {{- end }}
 
+{{- /*
+fingate.signing: the checked signing of the answers of payments and recurring payments as a JSON
+object (key, version, kid, issuer, trustAnchor), or {} when signing is empty: then those answer
+503. The five go together; the key is the last label of the transit key
+<namespace>.fingate-api.<key>, the version a whole number from 1. The render fails on anything
+else.
+*/ -}}
+{{- define "fingate.signing" -}}
+{{- $s := .Values.signing | default dict }}
+{{- if not (kindIs "map" $s) }}{{ fail "bp-fingate: signing is not a map" }}{{ end }}
+{{- $out := dict }}
+{{- if $s }}
+{{- $names := list "key" "version" "kid" "issuer" "trustAnchor" }}
+{{- range $k := keys $s | sortAlpha }}
+{{- if not (has $k $names) }}{{ fail (printf "bp-fingate: signing.%s is not a setting of signing (key, version, kid, issuer, trustAnchor)" $k) }}{{ end }}
+{{- end }}
+{{- range $k := $names }}
+{{- if or (not (hasKey $s $k)) (eq (toString (get $s $k)) "") }}
+{{- fail (printf "bp-fingate: signing.%s is missing: key, version, kid, issuer and trustAnchor go together" $k) }}
+{{- end }}
+{{- end }}
+{{- $key := toString $s.key }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $key) }}{{ fail (printf "bp-fingate: signing.key %q is not the name of a transit key" $key) }}{{ end }}
+{{- $version := toString $s.version }}
+{{- if or (kindIs "string" $s.version) (not (regexMatch "^[1-9][0-9]{0,8}$" $version)) }}
+{{- fail (printf "bp-fingate: signing.version %q is not a version, a whole number from 1" $version) }}
+{{- end }}
+{{- $kid := toString $s.kid }}
+{{- if not (regexMatch "^[A-Za-z0-9._-]{1,200}$" $kid) }}{{ fail (printf "bp-fingate: signing.kid %q is not a kid" $kid) }}{{ end }}
+{{- range $k := list "issuer" "trustAnchor" }}
+{{- $v := toString (get $s $k) }}
+{{- if not (regexMatch "^[^\\s]{1,200}$" $v) }}{{ fail (printf "bp-fingate: signing.%s %q has a space or is longer than 200" $k $v) }}{{ end }}
+{{- end }}
+{{- $out = dict "key" $key "version" $version "kid" $kid "issuer" (toString $s.issuer) "trustAnchor" (toString $s.trustAnchor) }}
+{{- end }}
+{{- toJson $out }}
+{{- end }}
+
 {{- /* fingate.labels: argument root, component. */ -}}
 {{- define "fingate.labels" -}}
 app.kubernetes.io/name: bp-fingate

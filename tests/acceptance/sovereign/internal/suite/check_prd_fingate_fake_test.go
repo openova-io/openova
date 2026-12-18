@@ -141,7 +141,7 @@ func fgfServing(ca *x509.Certificate, caKey *ecdsa.PrivateKey) (tls.Certificate,
 	tpl := &x509.Certificate{
 		SerialNumber: sn, Subject: pkix.Name{CommonName: "auth.sov.test"},
 		DNSNames: []string{"auth.sov.test", "fingate.gate-prd-g05.org.test", "fingate.gate-prd-g06.org.test",
-			"fingate.sub-gate-prd-g05.org.test"},
+			"fingate.sub-gate-prd-g05.org.test", "fingate.gate-prd-g12.org.test"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
@@ -190,6 +190,10 @@ type fgfWorld struct {
 	published                        map[string]*rsa.PublicKey
 	pars, sessions, codes            map[string]*fgfGrant
 	consents                         map[string]string
+	// scope is the one scope a client-credentials token carries; pis answers the payment
+	// paths before the account paths, under mu.
+	scope string
+	pis   func(rw http.ResponseWriter, r *http.Request, peer *x509.Certificate) bool
 }
 
 func newFgfWorld(t *testing.T, org string, modes ...string) *fgfWorld {
@@ -201,7 +205,7 @@ func newFgfWorld(t *testing.T, org string, modes ...string) *fgfWorld {
 	w := &fgfWorld{
 		keys: keys, org: org, realm: "org-" + org, host: "fingate." + org + ".org.test", modes: map[string]bool{},
 		published: map[string]*rsa.PublicKey{}, pars: map[string]*fgfGrant{}, sessions: map[string]*fgfGrant{},
-		codes: map[string]*fgfGrant{}, consents: map[string]string{},
+		codes: map[string]*fgfGrant{}, consents: map[string]string{}, scope: "accounts",
 	}
 	w.issuer = "https://auth.sov.test/realms/" + w.realm
 	for _, m := range modes {
@@ -748,6 +752,9 @@ func (w *fgfWorld) keycloak(rw http.ResponseWriter, r *http.Request, peer *x509.
 		if w.modes["disc-http"] {
 			jwks = "http://auth.sov.test/realms/org-gate-prd-g05/protocol/openid-connect/certs"
 		}
+		if w.modes["disc-jwks"] {
+			jwks = w.issuer + "/protocol/openid-connect/certs-other"
+		}
 		doc := map[string]any{
 			"issuer":                                iss,
 			"authorization_endpoint":                w.issuer + "/protocol/openid-connect/auth",
@@ -823,11 +830,11 @@ func (w *fgfWorld) tokenEndpoint(rw http.ResponseWriter, r *http.Request, peer *
 			fgfKC(rw, http.StatusBadRequest, "unauthorized_client", "the client is disabled")
 			return
 		}
-		if !slices.Contains(strings.Fields(f.Get("scope")), "accounts") {
-			fgfKC(rw, http.StatusBadRequest, "invalid_scope", "the scope accounts is missing")
+		if !slices.Contains(strings.Fields(f.Get("scope")), w.scope) {
+			fgfKC(rw, http.StatusBadRequest, "invalid_scope", "the scope "+w.scope+" is missing")
 			return
 		}
-		at["scope"] = "accounts"
+		at["scope"] = w.scope
 		if w.modes["cc-nocnf"] {
 			delete(at, "cnf")
 		}
@@ -1192,8 +1199,8 @@ func (w *fgfWorld) verify(r *http.Request, peer *x509.Certificate) (map[string]a
 	if cid != w.cn() && !w.modes["lax-client"] {
 		return nil, http.StatusForbidden, "T7", fmt.Sprintf("client %q is no partner application", cid)
 	}
-	if sc, _ := c["scope"].(string); !slices.Contains(strings.Fields(sc), "accounts") && !w.modes["lax-scope"] {
-		return nil, http.StatusForbidden, "T8", `scope "accounts" is missing`
+	if sc, _ := c["scope"].(string); !slices.Contains(strings.Fields(sc), w.scope) && !w.modes["lax-scope"] {
+		return nil, http.StatusForbidden, "T8", fmt.Sprintf("scope %q is missing", w.scope)
 	}
 	return c, 0, "", ""
 }
@@ -1216,6 +1223,9 @@ func (w *fgfWorld) fingate(rw http.ResponseWriter, r *http.Request, peer *x509.C
 		return
 	}
 	rw.Header().Set("x-fapi-interaction-id", r.Header.Get("x-fapi-interaction-id"))
+	if w.pis != nil && w.pis(rw, r, peer) {
+		return
+	}
 	p, ok := strings.CutPrefix(r.URL.Path, fgfAIS)
 	if !ok {
 		http.NotFound(rw, r)

@@ -1170,7 +1170,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-fingate",
     "slug": "fingate",
     "title": "Open banking",
-    "summary": "The open-banking resource server of one Organization, with its partner registry, serving the accounts family to approved partners.",
+    "summary": "The open-banking resource server of one Organization, with its partner registry, serving accounts, payments, funds confirmation and recurring payments to approved partners.",
     "icon": null,
     "tagline": null,
     "tags": [],

@@ -85,7 +85,7 @@ func TestCatalogueShowsWhatTheDocumentsHold(t *testing.T) {
 	}
 
 	pisp := apiOf(t, c, "payment-initiation")
-	if pisp.Server != "/open-banking/v4.0/pisp" || pisp.Family != "payments" || pisp.Released {
+	if pisp.Server != "/open-banking/v4.0/pisp" || pisp.Family != "payments" || !pisp.Released {
 		t.Fatalf("payment-initiation = server %q family %q released %v", pisp.Server, pisp.Family, pisp.Released)
 	}
 	op := opOf(t, pisp, "CreateDomesticPaymentConsents")
@@ -378,7 +378,7 @@ func TestCheckNamesEveryBrokenRule(t *testing.T) {
 			s.Application.ID, s.Application.ClientAuth = "pay roll", "basic"
 			s.Application.RedirectURIs = []string{"http://acme.example/cb"}
 			s.Application.Webhook = "ftp://acme.example/hook"
-			s.Application.Products = []string{"payments"}
+			s.Application.Products = []string{"events"}
 		}, []string{
 			`partner: id "Acme!" does not match `,
 			"partner: legalName must have 1 to 200 characters",
@@ -387,7 +387,7 @@ func TestCheckNamesEveryBrokenRule(t *testing.T) {
 			`application: clientAuth "basic" is not one of tls_client_auth, private_key_jwt`,
 			`application: redirect address "http://acme.example/cb" does not start with https://`,
 			`application: webhook "ftp://acme.example/hook" does not start with https://`,
-			`application.products: "payments" is not a released family (accounts)`,
+			`application.products: "events" is not a released family (accounts, payments, funds-confirmation, vrp)`,
 		}},
 		"no redirect address": {func(s *Submission) { s.Application.RedirectURIs = nil },
 			[]string{"application: redirectUris is empty"}},
@@ -581,7 +581,7 @@ func TestSubmitStoresOneRequest(t *testing.T) {
 
 	bad := good(t)
 	bad.Contacts = nil
-	bad.Application.Products = []string{"payments"}
+	bad.Application.Products = []string{"events"}
 	code, _, body = p.call("POST", "/portal/v1/requests", auth, form(t, bad))
 	var refused struct {
 		Error  string

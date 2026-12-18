@@ -19,13 +19,19 @@
 #    arguments only with platformURL and sovereign, the HTTP route of fingate-portal.<namespace>.<domain>
 #    by host name to the console Gateway, and the sign-in client bp-sso-bridge registers in the
 #    issuer's realm: public, PKCE, one redirect, PS256 access tokens naming the client as audience.
+#    Signing (B12): without it fingate-api gets no OpenBao argument and no OpenBao token (B6); with
+#    it, the OpenBao address, the role openbao.role, the projected token of audience openbao and
+#    transit key <namespace>.fingate-api.<key> with its version, kid, issuer and trust anchor, the
+#    version read alike from --set and from a JSON or YAML number.
 # R  The render refuses an alias the Blueprint does not require, a wrong contract, a path or mount
 #    path elsewhere, an empty tag, an http or missing issuer, no endpoint api, an endpoint host that
 #    is not a name, a definitions.host other than the endpoint's, a host whose second label is not
 #    the namespace (the PKI role fingate-server issues for fingate.<namespace>.* only), and for the
 #    portal a client id that is not one, an issuer naming no realm, a profile that is not a folder
 #    name, an http trial or platform address, platformURL or sovereign alone and a sovereign that is
-#    not a deployment id.
+#    not a deployment id; and signing (R17) set in part, with a setting it has not, a key that is not
+#    a key name, a version that is not a whole number from 1, a kid that is not one and an issuer or
+#    trust anchor with a space.
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
 CAPS=$CHART/../../../platform/_capabilities
@@ -79,8 +85,8 @@ check "B5 the Service x-portal selects the portal pods" selects x-portal x-porta
 check "B5 the Service x-portal does not select the API pods" skips x-portal x-api
 check "B5 the Service x-portal does not select the registrar pods" skips x-portal x-registrar
 args() { q "select(.kind == \"Deployment\" and .metadata.name == \"$1\") | .spec.template.spec.containers[0] | .command[0] + \" \" + (.args | join(\" \"))" "${2:-$TMP/on.yaml}"; }
-check "B6 fingate-api's arguments" \
-  test "$(args x-api)" = "/fingate-api --listen=:8443 --authz-listen=:8081 --health-listen=:8080 --cert-file=/tls/tls.crt --key-file=/tls/tls.key --client-ca-file=/tls/ca.crt --ledger-ca-file=/tls/ca.crt --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --issuer=https://auth.t01.omani.works/realms/acme --jwks-url=https://auth.t01.omani.works/realms/acme/protocol/openid-connect/certs"
+API="/fingate-api --listen=:8443 --authz-listen=:8081 --health-listen=:8080 --cert-file=/tls/tls.crt --key-file=/tls/tls.key --client-ca-file=/tls/ca.crt --ledger-ca-file=/tls/ca.crt --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --issuer=https://auth.t01.omani.works/realms/acme --jwks-url=https://auth.t01.omani.works/realms/acme/protocol/openid-connect/certs"
+check "B6 fingate-api's arguments, no OpenBao argument without signing" test "$(args x-api)" = "$API"
 check "B6 the registrar's arguments" \
   test "$(args x-registrar)" = "/fingate-registrar --health-listen=:8080 --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --openbao-url=http://openbao.openbao.svc.cluster.local:8200 --openbao-role=fingate-registrar --openbao-token-file=/var/run/secrets/openbao/token"
 check "B6 each Deployment runs as its own ServiceAccount, Recreate, one replica" \
@@ -141,6 +147,19 @@ check "B11 with the endpoint host fingate.default.omani.rest, the portal's route
 helm template x "$CHART" -f "$CI" --set portal.clientId=acme-devs --set openova.identity.issuerURL=https://auth.t01.omani.works/realms/bank-two >"$TMP/cid.yaml"
 check "B11 portal.clientId and the issuer's realm name the client, its audience, its realm and the portal's arguments" \
   test "$(q "$reg" "$TMP/cid.yaml") $(q 'select(.metadata.name == "x-portal-sso-registration") | .data."client.json"' "$TMP/cid.yaml" | yq -p=json -oy '.clientId + ":" + .protocolMappers[0].config."included.client.audience"') $(args x-portal "$TMP/cid.yaml" | tr ' ' '\n' | grep -E '^--(client-id|issuer)=' | tr '\n' ' ')" = "acme-devs/bank-two/bank-two acme-devs:acme-devs --issuer=https://auth.t01.omani.works/realms/bank-two --client-id=acme-devs "
+SIGN=(--set signing.key=answers --set signing.version=3 --set signing.kid=acme-2026.1 --set signing.issuer=https://fingate.default.omani.homes --set signing.trustAnchor=omani.homes)
+SIGNED="$API --openbao-url=http://openbao.openbao.svc.cluster.local:8200 --openbao-role=workload --openbao-token-file=/var/run/secrets/openbao/token --signing-key=default.fingate-api.answers --signing-key-version=3 --signing-kid=acme-2026.1 --signing-issuer=https://fingate.default.omani.homes --trust-anchor=omani.homes"
+helm template x "$CHART" -f "$CI" "${SIGN[@]}" >"$TMP/sign.yaml"
+check "B12 signing gives fingate-api OpenBao, the role openbao.role and transit key <namespace>.fingate-api.<key> with its version, kid, issuer and trust anchor" \
+  test "$(args x-api "$TMP/sign.yaml")" = "$SIGNED"
+check "B12 signing mounts the OpenBao token in fingate-api, a projected token of audience openbao" \
+  test "$(q 'select(.metadata.name == "x-api") | .spec.template.spec | (.containers[0].volumeMounts | map(.name + "=" + .mountPath + "=" + (.readOnly | tostring)) | join(",")) + " " + (.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken | .audience + "/" + (.expirationSeconds | tostring) + "/" + .path)' "$TMP/sign.yaml")" = "binding-db=/bindings/db=true,tls=/tls=true,openbao-token=/var/run/secrets/openbao=true openbao/600/token"
+check "B12 a version given as a JSON number signs alike" \
+  test "$(args x-api <(helm template x "$CHART" -f "$CI" --set-json 'signing={"key":"answers","version":3,"kid":"acme-2026.1","issuer":"https://fingate.default.omani.homes","trustAnchor":"omani.homes"}'))" = "$SIGNED"
+printf 'signing:\n  key: answers\n  version: 3\n  kid: acme-2026.1\n  issuer: https://fingate.default.omani.homes\n  trustAnchor: omani.homes\n' >"$TMP/sign-values.yaml"
+check "B12 a version given as a YAML number signs alike" test "$(args x-api <(helm template x "$CHART" -f "$CI" -f "$TMP/sign-values.yaml"))" = "$SIGNED"
+check "B12 an issuer with a hash and a colon is one argument" \
+  test "$(q 'select(.metadata.name == "x-api") | .spec.template.spec.containers[0].args[] | select(test("^--signing-issuer="))' <(helm template x "$CHART" -f "$CI" "${SIGN[@]}" --set 'signing.issuer=acme:bank#1'))" = "--signing-issuer=acme:bank#1"
 
 echo "R  refusals"
 check "R1 an alias the Blueprint does not require" refused "requires no alias cache" --set bindings.cache.capability=postgres
@@ -165,6 +184,17 @@ check "R14 platformURL alone" refused "portal.platformURL and portal.sovereign g
 check "R14 sovereign alone" refused "portal.platformURL and portal.sovereign go together" --set portal.sovereign=d3adb33f
 check "R15 an http platform address" refused 'portal.platformURL "http://console.t01.omani.works" is not an https address' --set portal.platformURL=http://console.t01.omani.works --set portal.sovereign=d3adb33f
 check "R16 a sovereign that is not a deployment id" refused 'portal.sovereign "d3/adb" is not a deployment id' --set portal.platformURL=https://console.t01.omani.works --set portal.sovereign=d3/adb
+check "R17 signing in part" refused "signing.version is missing: key, version, kid, issuer and trustAnchor go together" --set signing.key=answers
+check "R17 signing without a trust anchor" refused "signing.trustAnchor is missing" "${SIGN[@]}" --set signing.trustAnchor=
+check "R17 a setting signing has not" refused "signing.role is not a setting of signing" "${SIGN[@]}" --set signing.role=workload
+check "R17 a key that is not a key name" refused 'signing.key "Answers" is not the name of a transit key' "${SIGN[@]}" --set signing.key=Answers
+check "R17 a key that names another service account's key" refused 'signing.key "fingate-ledger.answers" is not the name of a transit key' "${SIGN[@]}" --set signing.key=fingate-ledger.answers
+check "R17 version 0" refused 'signing.version "0" is not a version' "${SIGN[@]}" --set signing.version=0
+check "R17 a version that is not whole" refused 'signing.version "1.5" is not a version' "${SIGN[@]}" --set signing.version=1.5
+check "R17 a version given as text" refused 'signing.version "3" is not a version' "${SIGN[@]}" --set-string signing.version=3
+check "R17 a kid that is not one" refused 'signing.kid "acme/2026" is not a kid' "${SIGN[@]}" --set signing.kid=acme/2026
+check "R17 an issuer with a space" refused 'signing.issuer "acme bank" has a space' "${SIGN[@]}" --set 'signing.issuer=acme bank'
+check "R17 a trust anchor with a space" refused 'signing.trustAnchor "omani homes" has a space' "${SIGN[@]}" --set 'signing.trustAnchor=omani homes'
 
 [ "$FAIL" = 0 ] || { echo "render: FAILED" >&2; exit 1; }
 echo "render: all checks passed"

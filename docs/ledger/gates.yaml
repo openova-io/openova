@@ -2187,12 +2187,13 @@ checks:
 - id: PRD-G12
   title: Payment journey
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Payment journey
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_fingate_payments.go
   delivered_by: PRD-604
 - id: PRD-G13
   title: Event delivery

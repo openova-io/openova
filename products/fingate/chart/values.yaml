@@ -32,6 +32,14 @@ openbao:
   # The registrar's own sign-in role at OpenBao; it signs partner certificates through it.
   registrarRole: fingate-registrar
 
+# The signature of the answers of payments and recurring payments (the configSchema's signing): key,
+# version, kid, issuer and trustAnchor, all of them or none. fingate-api signs with version `version`
+# of transit key <namespace>.fingate-api.<key> of OpenBao, signing in at openbao.role with its
+# projected service-account token; the policy of that role signs with the keys of its own namespace
+# and service account only, and the platform's transitKeys list (<namespace>/fingate-api/<key>)
+# writes the key. Empty: payments and recurring payments answer 503.
+signing: {}
+
 identity:
   # The issuer of the partners' access tokens; empty takes openova.identity.issuerURL.
   issuerURL: ""
