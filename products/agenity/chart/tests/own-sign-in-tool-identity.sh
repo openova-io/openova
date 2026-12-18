@@ -42,7 +42,7 @@ render() {
     --set "httpRoute.hostnames[0]=agenity.acme.omani.homes" \
     --set oidcGate.issuerHost=t99.omani.works \
     --api-versions cilium.io/v2 \
-    --api-versions external-secrets.io/v1beta1 \
+    --api-versions external-secrets.io/v1 \
     --api-versions gateway.networking.k8s.io/v1 \
     "$@" 2>/dev/null
 }

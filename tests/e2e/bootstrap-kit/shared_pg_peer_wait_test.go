@@ -20,7 +20,7 @@ package bootstrapkit
 // Each slot gives spec.healthCheckExprs for those two kinds. The tests judge
 // objects with the slot's expressions as the helm-controller does
 // (fluxcd/pkg runtime/cel, StatusEvaluator), under the status External
-// Secrets 0.10.7 gives them before the mesh:
+// Secrets 0.16.2 gives them before the mesh:
 //
 //	P1  the slot keeps Helm's wait: no install or upgrade disableWait, and the
 //	    wait strategy is the poller (unset, or poller).
@@ -266,13 +266,14 @@ func pgwReady(status, reason, message string) map[string]any {
 	return map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": status, "reason": reason, "message": message}}}
 }
 
-// The statuses External Secrets 0.10.7 writes before the mesh, as the
-// install measured them, and once synced.
+// The statuses External Secrets writes before the mesh, as the install
+// measured them under 0.10.7 (0.16.2 keeps those reasons and messages), and
+// once synced (0.16.2's message).
 var (
 	pgwPushRefused = pgwReady("False", "Errored", "set secret failed: could not get secrets client for store "+pgwPeerStore+
 		": Put \"http://openbao-local-region-b-rtz-prod.openbao.svc.cluster.local:8200/v1/auth/jwt-peer-local-region-a-rtz-prod/login\": dial tcp 10.96.82.192:8200: connect: connection refused")
 	pgwExternalAbsent = pgwReady("False", "SecretSyncedError", "could not get secret data from provider")
-	pgwSynced         = pgwReady("True", "SecretSynced", "Secret was synced")
+	pgwSynced         = pgwReady("True", "SecretSynced", "secret synced")
 )
 
 // pgwWithStatus is a copy of obj with status st (none when st is nil).
@@ -304,7 +305,7 @@ func pgwPush(refs ...[2]string) map[string]any {
 
 // pgwExternal is an ExternalSecret of the library's shape.
 var pgwExternal = map[string]any{
-	"apiVersion": "external-secrets.io/v1beta1", "kind": "ExternalSecret",
+	"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret",
 	"metadata": map[string]any{"name": "shared-pg-harbor", "namespace": "shared-data"},
 	"spec":     map[string]any{"secretStoreRef": map[string]any{"kind": "SecretStore", "name": "openbao"}},
 }

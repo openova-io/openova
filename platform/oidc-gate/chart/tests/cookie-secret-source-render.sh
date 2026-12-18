@@ -23,7 +23,7 @@ instances:
     upstream: http://beta.default.svc.cluster.local:80
 YAML
 "${HELM_BIN:-helm}" template oidc-gate "$chart_dir" --namespace oidc-gate \
-  -a external-secrets.io/v1beta1 -f "$tmp/values.yaml" >"$tmp/render.yaml"
+  -a external-secrets.io/v1 -f "$tmp/values.yaml" >"$tmp/render.yaml"
 
 # doc <kind> <name>: that document of the render.
 doc() {

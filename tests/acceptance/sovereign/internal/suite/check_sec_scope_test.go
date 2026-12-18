@@ -159,7 +159,7 @@ func externalSecret(ns, name string, keys ...string) obj {
 	for _, k := range keys {
 		data = append(data, obj{"secretKey": "k", "remoteRef": obj{"key": k}})
 	}
-	return obj{"apiVersion": "external-secrets.io/v1beta1", "kind": "ExternalSecret", "metadata": kubeMeta(ns, name),
+	return obj{"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret", "metadata": kubeMeta(ns, name),
 		"spec": obj{"secretStoreRef": obj{"kind": "ClusterSecretStore", "name": "vault-region1"}, "data": data}}
 }
 

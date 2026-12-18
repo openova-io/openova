@@ -88,7 +88,7 @@ spec:
 {{- if $store.name }}
 {{- $prefix := include "bp-wordpress-tenant.sharedSecretsPrefix" . }}
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: {{ include "bp-wordpress-tenant.replicationCASecret" . | quote }}

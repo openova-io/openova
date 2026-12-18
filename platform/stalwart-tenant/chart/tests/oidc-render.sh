@@ -51,7 +51,7 @@ trap "rm -f '${values}' '${render}'" EXIT
 
 helm template oidc-smoke "${chart_dir}" \
     --namespace oidc-smoke \
-    --api-versions external-secrets.io/v1beta1 \
+    --api-versions external-secrets.io/v1 \
     -f "${values}" \
     > "${render}"
 

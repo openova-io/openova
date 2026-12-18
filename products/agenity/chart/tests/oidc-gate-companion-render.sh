@@ -38,7 +38,7 @@ render_gated() {
     --set "sovereignFqdn=$FQDN" \
     --set "httpRoute.hostnames[0]=$HOST" \
     --api-versions "cilium.io/v2" \
-    --api-versions "external-secrets.io/v1beta1" \
+    --api-versions "external-secrets.io/v1" \
     "$@" 2>/dev/null
 }
 

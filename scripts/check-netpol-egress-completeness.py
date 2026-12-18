@@ -107,7 +107,7 @@ DEFAULT_RENDER_VALUES = ["networkPolicy.enabled=true"]
 # the same vacuity the blind-spot ratchet below refuses.
 API_VERSIONS = [
     "cilium.io/v2",
-    "external-secrets.io/v1beta1",
+    "external-secrets.io/v1",
     "postgresql.cnpg.io/v1",
     "gateway.networking.k8s.io/v1",
     "monitoring.coreos.com/v1",

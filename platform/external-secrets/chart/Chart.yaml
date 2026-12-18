@@ -40,7 +40,7 @@ maintainers:
 
 # Upstream chart pulled in as a Helm subchart so `helm dependency build`
 # bundles it into the OCI artifact. Pinned to external-secrets/external-secrets
-# 0.10.7 (matches platform/external-secrets/blueprint.yaml + values.yaml
+# 0.16.2 (matches platform/external-secrets/blueprint.yaml + values.yaml
 # `catalystBlueprint.upstream.version`). Per
 # docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the version is
 # operator-bumpable via PR + Blueprint release.
@@ -51,7 +51,7 @@ dependencies:
     version: "0.1.0"
     repository: "file://../../kube-access-lib/chart"
   - name: external-secrets
-    version: "0.10.7"
+    version: "0.16.2"
     repository: "https://charts.external-secrets.io"
 
 annotations:

@@ -48,7 +48,7 @@ COMMON=(
   --api-versions postgresql.cnpg.io/v1
   --api-versions cilium.io/v2
   --api-versions external-secrets.io/v1alpha1
-  --api-versions external-secrets.io/v1beta1
+  --api-versions external-secrets.io/v1
   --api-versions cert-manager.io/v1
   --set openova.topology.mode=active-hot-standby
   --set "openova.topology.self=$A"

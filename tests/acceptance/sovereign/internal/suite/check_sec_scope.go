@@ -110,7 +110,7 @@ func (c secScopeCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 
 // probeExternalSecret is an ExternalSecret named secScopeProbe in ns that reads key through the store.
 func probeExternalSecret(ns, key string) string {
-	return fmt.Sprintf(`{"apiVersion": "external-secrets.io/v1beta1", "kind": "ExternalSecret",
+	return fmt.Sprintf(`{"apiVersion": "external-secrets.io/v1", "kind": "ExternalSecret",
   "metadata": {"name": %q, "namespace": %q},
   "spec": {"secretStoreRef": {"kind": "ClusterSecretStore", "name": %q}, "target": {"name": %q},
     "data": [{"secretKey": "probe", "remoteRef": {"key": %q}}]}}`, secScopeProbe, ns, secScopeStore, secScopeProbe, key)

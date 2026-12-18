@@ -100,7 +100,7 @@ func wantESOReader(slug string) esoServiceAccount {
 
 func wantOpenBaoStore(slug string) esoSecretStore {
 	return esoSecretStore{
-		APIVersion: "external-secrets.io/v1beta1",
+		APIVersion: "external-secrets.io/v1",
 		Kind:       "SecretStore",
 		Metadata: esoMeta{Name: "openbao", Namespace: slug, Labels: map[string]string{
 			"openova.io/organization": slug,

@@ -125,14 +125,15 @@ func EffectiveData(s *corev1.Secret) map[string][]byte {
 // controller reference); owned on a replica only, its operator writes it and
 // the primary's chart writes the primary's. Nothing deletes a Secret.
 //
-// Ownership at the pinned external-secrets v0.10.7: for creationPolicy Owner
+// Ownership at the pinned external-secrets v0.16.2: for creationPolicy Owner
 // (platform/secrets-lib's) its reconciler calls SetControllerReference — an
-// ownerReference of kind ExternalSecret, apiVersion external-secrets.io/v1beta1
-// — and sets the label reconcile.external-secrets.io/created-by; it sets no
-// reconcile.external-secrets.io/managed label (later releases do). The
-// ownerReference is read, not a label: the copy carries labels to a replica
-// but never ownerReferences, so only that region's operator can put one there.
-// The group is matched without its version (a later v1 owner reads the same).
+// ownerReference of kind ExternalSecret, apiVersion external-secrets.io/v1
+// — and sets the labels reconcile.external-secrets.io/created-by and
+// reconcile.external-secrets.io/managed. The ownerReference is read, not a
+// label: the copy carries labels to a replica but never ownerReferences, so
+// only that region's operator can put one there. The group is matched without
+// its version, so an external-secrets.io/v1beta1 owner that v0.10.7 wrote
+// before the roll-out still counts.
 func OwnedByExternalSecret(s *corev1.Secret) bool {
 	if s == nil {
 		return false

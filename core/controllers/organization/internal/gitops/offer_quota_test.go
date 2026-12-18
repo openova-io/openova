@@ -170,8 +170,10 @@ func withoutPodSecurityLabels(t *testing.T, out map[string][]byte) map[string][]
 // (Inputs.Offer nil) and one whose committed offer is the default document
 // render the same bytes for every plan and mode, and those bytes are the ones
 // the controller rendered before the offer became an input: each digest below
-// was taken from the render at 90b8d922d7, the commit before BSS-103. So moving
-// to the committed offer changes nothing until an offer is published. The
+// was taken from the render at 90b8d922d7, the commit before BSS-103, with the
+// one later change to those bytes applied: the Organization's SecretStore on
+// external-secrets.io/v1 instead of v1beta1 (SEC-262). So moving to the
+// committed offer changes nothing until an offer is published. The
 // digest is taken without the namespace's three pod security labels, which came
 // later (CMP-068); withoutPodSecurityLabels requires each of them once.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
@@ -184,27 +186,27 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		t.Fatal("vacuity: the committed copy is the default pointer itself")
 	}
 	for _, c := range []struct{ plan, mode, cpu, mem, disk, digest string }{
-		{"s", OverageModeCapped, "", "", "", "3b21c9c5b2c2ad90299a5b1ad5297ca4376ab610cacf1a8eda766c50df9ea429"},
-		{"s", OverageModeGrow, "", "", "", "87f230d82fcf55aebe2db5921025c0d89bf292519c83b423508969e8dde20d10"},
-		{"s", OverageModeGrow, "3", "6Gi", "40Gi", "0e42d334cd0c4892c9170e38ebb8577bb8ad9d9899e3ec95934fcfdd32945242"},
-		{"m", OverageModeCapped, "", "", "", "9bef2545c8d25d2c40329425f07d11989a4d28bfcf23e5e05b1a24eb39e58b79"},
-		{"m", OverageModeGrow, "", "", "", "875e96a07e574c22ad44855493f519fce8ae2600ce70042ed0d77f03b9738f34"},
-		{"m", OverageModeGrow, "3", "6Gi", "40Gi", "d1609a56554cfc686ecd554493805e9cf2e71e9f1ce697593d5a9b80127db3b2"},
-		{"l", OverageModeCapped, "", "", "", "19f8ec4e60ed9557ed63c0e4c92e09a45cb67e5a13a157d97fe17fb3989f96b1"},
-		{"l", OverageModeGrow, "", "", "", "212fa4190d32312f7acbac1217ec6f865b027390aef2d617901ef7ef5fcde8f8"},
-		{"l", OverageModeGrow, "3", "6Gi", "40Gi", "52e10dade7312f18065fd5bda63b5e21e3b600527004abae36e1406737a0ddf0"},
-		{"xl", OverageModeCapped, "", "", "", "666812a8bd9646ce3c2a9dd8e1acc0f7e3bc0ecbec6d8069576c849781a3548e"},
-		{"xl", OverageModeGrow, "", "", "", "9e6c3c9c5ebeab471bf3eecf0585e43e29ad75879e76b0f1c98bac5ddeb05879"},
-		{"xl", OverageModeGrow, "3", "6Gi", "40Gi", "17c8f5318817c78ea2ec1fd2fb6cb25f872c779dc0020aea5e8fa13866e725bd"},
-		{"", OverageModeCapped, "", "", "", "c59e3c0473b19327e92a7dcc6cee03e9ce4cb7c97e73d0ab70ed2ac2316ed3d1"},
-		{"", OverageModeGrow, "", "", "", "2e390f57467bd7fccd113b40700ea7650fe16521c3557a4700a483499c99838e"},
-		{"", OverageModeGrow, "3", "6Gi", "40Gi", "9e84b573172903a35d0abef66591876c5478541f1238526b011ede039da2b039"},
-		{"flexi", OverageModeCapped, "", "", "", "61aecb3dc71e36de7c0897a5aa2b32e5da0839a58f114be5db8417954ead3abd"},
-		{"flexi", OverageModeGrow, "", "", "", "61aecb3dc71e36de7c0897a5aa2b32e5da0839a58f114be5db8417954ead3abd"},
-		{"flexi", OverageModeGrow, "3", "6Gi", "40Gi", "32db99a91882b824d90c7580f39685aa3582857df1b5afcea86b33bffb4d8d79"},
-		{"zz", OverageModeCapped, "", "", "", "0fa44bab108cc6fd8e0c4bb031baf31d37847f1e7a3e37d9fdc2102dcf324367"},
-		{"zz", OverageModeGrow, "", "", "", "888a016bb97724b27533ac11884e9aa37d6a4c8869fabd7e8950b4a35dd0707b"},
-		{"zz", OverageModeGrow, "3", "6Gi", "40Gi", "5d020c44c69bd9de4e9461b8726c5226bc77d9f1d8bd858eaefb242618cc8d45"},
+		{"s", OverageModeCapped, "", "", "", "3bf65c5f52bd51bf2cc39428d54bd58e8ad6b439b27158d1b87c91712bcad2e9"},
+		{"s", OverageModeGrow, "", "", "", "d8c8347f285acf337dc7a51a1f0871a4cba8358e54b15b93a88c5ffe2f3bc094"},
+		{"s", OverageModeGrow, "3", "6Gi", "40Gi", "05894793cddd3aac88a6996dff25b4ad40ea7505320f9f0efa452789404c6c37"},
+		{"m", OverageModeCapped, "", "", "", "de60b85e24785dfcf9cbd411cfe5e041d19d33fa6976f372d83b87c1c64b5c71"},
+		{"m", OverageModeGrow, "", "", "", "fe61f0fea8847fca1c8cbe9bccc5e8fe7959d693780c3f3cee3498a205255039"},
+		{"m", OverageModeGrow, "3", "6Gi", "40Gi", "55cee989e211e64857b2d6790e859ea9051dba87c71873cfff927d7b91670b42"},
+		{"l", OverageModeCapped, "", "", "", "a80f82c30380a9ce8f93ef4fefc3815fa42ec170e1da6cd7cd3a7ea810e8db14"},
+		{"l", OverageModeGrow, "", "", "", "3c0e125ab91183a14a28666d9cd3f40eed63563112f531241923f1492a925ee6"},
+		{"l", OverageModeGrow, "3", "6Gi", "40Gi", "1aff679cb657182eb3832426770665c466e54578cb70880fd507ec10cf4b0e45"},
+		{"xl", OverageModeCapped, "", "", "", "a87e9c558583ec009edc0eb51c0f9da4fe7b74505eb5a57c17936daeaf14f85f"},
+		{"xl", OverageModeGrow, "", "", "", "d979f0c3ed16890727da879a86f0bca86032cf5e6b8a43693b4ef47d9957d5f3"},
+		{"xl", OverageModeGrow, "3", "6Gi", "40Gi", "82e2da950380f72f42c8a226ccc402735b13c827b878d5db221477c884bf37a1"},
+		{"", OverageModeCapped, "", "", "", "d960b137be0e0778ab8700b1c0c2d95e92992a299ce146095cf50cf64ad649c8"},
+		{"", OverageModeGrow, "", "", "", "e4309d9403f8e7bd10a86f870c00d0679a97476521a4aa7e6d53b544a90fcf9e"},
+		{"", OverageModeGrow, "3", "6Gi", "40Gi", "66a7a9ad713feb33b54fa5529e9b52168e3a9736c5a773cc886752397c6be53f"},
+		{"flexi", OverageModeCapped, "", "", "", "09d6b3e37f16ff5fa191d47e1442a5b47dfc27ddd95b02bf6edcb241e47de5ea"},
+		{"flexi", OverageModeGrow, "", "", "", "09d6b3e37f16ff5fa191d47e1442a5b47dfc27ddd95b02bf6edcb241e47de5ea"},
+		{"flexi", OverageModeGrow, "3", "6Gi", "40Gi", "7473f43611fba3ac9082d5b8666e9dca805e1f2ac5adbac0652739717a61d89f"},
+		{"zz", OverageModeCapped, "", "", "", "5a43a77c4f9b04fe5412e18a4cb7fed91fcc4a02c8b6f372f5b1dc3878ea0511"},
+		{"zz", OverageModeGrow, "", "", "", "4d57e4bc42a0351de3effeb480fea251b29dce3c302a3099e51783d9c8988b8a"},
+		{"zz", OverageModeGrow, "3", "6Gi", "40Gi", "8f35315bf9ff6f2e424630e720eae0b9cabdf5787f225176234042bb86eab568"},
 	} {
 		a := renderOffer(t, nil, c.plan, c.mode, c.cpu, c.mem, c.disk)
 		b := renderOffer(t, committed, c.plan, c.mode, c.cpu, c.mem, c.disk)

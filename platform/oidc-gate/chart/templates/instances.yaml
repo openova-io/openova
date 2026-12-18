@@ -123,7 +123,7 @@ data:
         "access.token.lifespan": "900"
       }
     }
-{{- if $root.Capabilities.APIVersions.Has "external-secrets.io/v1beta1" }}
+{{- if $root.Capabilities.APIVersions.Has "external-secrets.io/v1" }}
 ---
 {{- /*
 #5416 — client secret AND cookie secret, both from the SAME OpenBao bundle.
@@ -172,7 +172,7 @@ old `-cookie` Secret could not take it over (it carries
 `helm.sh/resource-policy: keep`, so Helm leaves it behind un-owned).
 */ -}}
 # ── client + cookie secret — LIVE KC values via bp-sso-bridge + OpenBao ─
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: {{ printf "%s-oidc" $gateName | quote }}

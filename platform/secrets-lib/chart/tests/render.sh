@@ -201,7 +201,7 @@ metadata:
     app.kubernetes.io/component: eso-reader
     secrets.openova.io/library: secrets-lib
 automountServiceAccountToken: false
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: SecretStore
 metadata:
   name: openbao
@@ -339,7 +339,7 @@ spec:
         remoteRef:
           remoteKey: openova/apps/acme/api-key/e3
           property: password
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: api-key
@@ -550,7 +550,7 @@ generatedSecrets:
         password: "{{ .password }}"
 EOF
 cat > "$TMP/r11.want" <<'EOF'
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: shared-pg-harbor
@@ -615,7 +615,7 @@ generatedSecrets:
         namespace: acme
 EOF
 cat > "$TMP/r12.want" <<'EOF'
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: "app-db"
@@ -648,7 +648,7 @@ spec:
       remoteRef:
         key: openova/apps/acme/app-owner/e2
         property: password
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: "app-db-x-mgmt-x-mgmt-vcluster"
@@ -708,7 +708,7 @@ generatedSecrets:
     length: 24
 EOF
 cat > "$TMP/r13.want" <<'EOF'
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: powerdns-api-credentials
@@ -877,7 +877,7 @@ generatedSecrets:
     epoch: 3
 EOF
 cat > "$TMP/r15.want" <<'EOF'
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: velero-objectstorage-credentials
@@ -908,7 +908,7 @@ spec:
       remoteRef:
         key: openova/apps/velero/s3-secret-key/e2
         property: password
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: "velero-cloud"

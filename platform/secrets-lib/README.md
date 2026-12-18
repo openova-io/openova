@@ -451,18 +451,20 @@ readers sets `openova.secrets.birthReaders` to that same list of its region
   fails with exit 1 and names the Secret it could not read.
 - **A Secret that Helm kept** (SEC-228, fact X3 of the spike SEC-227). A
   roll-out that stops rendering a Secret with `helm.sh/resource-policy: keep`
-  and renders a synced value of the same name: what External Secrets 0.10.7
+  and renders a synced value of the same name: what External Secrets 0.16.2
   (the version `platform/external-secrets/chart` pins) then does, tested by
   `chart/tests/eso-takeover/` in its own envtest suite:
   - it **takes the object over**: the same object (uid), its controller owner
-    the ExternalSecret; the data is the store's keys only (a key only Helm
-    wrote is dropped), or with `template.data` the template's keys over the
-    old data (a key only Helm wrote stays); Helm's labels and annotations,
-    `keep` too, stay (T1, T2);
-  - with a `template` its `type` is set on the object, and a Secret's type
-    cannot change: a template without the kept Secret's own type (say
-    `kubernetes.io/basic-auth`) is refused, the ExternalSecret is not ready
-    and the Secret stays Helm's (T3, T4);
+    the ExternalSecret; the data is the store's keys only, or with
+    `template.data` the template's keys only: a key only Helm wrote is
+    dropped either way (0.10.7 kept it under `template.data`); Helm's labels
+    and annotations, `keep` too, stay (T1, T2);
+  - a template's `type` is set on the object, and a Secret's type cannot
+    change: a template with another type than the kept Secret's own (say
+    `Opaque` over `kubernetes.io/basic-auth`) is refused, the ExternalSecret
+    is not ready and the Secret stays Helm's (T3); a template with the kept
+    Secret's type, or with no type (the object keeps its own; 0.10.7 refused
+    it), takes it over (T4, T7);
   - while the store's path is absent the ExternalSecret is not ready and
     writes nothing: a kept Secret keeps Helm's value, and none is created
     (T5, T6). This holds because the library sets no `deletionPolicy`
@@ -506,7 +508,7 @@ readers sets `openova.secrets.birthReaders` to that same list of its region
   and name twice, and each Job runs as its release's own ServiceAccount,
   bound by its own Role and RoleBinding.
 - `chart/tests/eso-takeover/run.sh <work directory>` — fact X3 (above):
-  `x3_test.go` (T1 to T6) in the envtest suite of the pinned External
+  `x3_test.go` (T1 to T7) in the envtest suite of the pinned External
   Secrets. It builds External Secrets, so no workflow runs it: run it again
   when the pin moves.
 - `chart/tests/birth-live.sh` — the birth script against two real OpenBao
