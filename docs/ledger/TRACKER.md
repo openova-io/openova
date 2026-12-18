@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T20:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-18T20:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-18T19:42 | [#11008](https://github.com/openova-io/openova/pull/11008) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:33 | [#11006](https://github.com/openova-io/openova/pull/11006) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:22 | [#11004](https://github.com/openova-io/openova/pull/11004) | #7087 | docs(ledger): plan update |
+| 2026-12-18T20:36 | [#11002](https://github.com/openova-io/openova/pull/11002) | #11001 | docs(runbooks): a replacement mothership is provisioned and  |
 | 2026-12-18T19:07 | [#11000](https://github.com/openova-io/openova/pull/11000) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:50 | [#10998](https://github.com/openova-io/openova/pull/10998) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:44 | [#10995](https://github.com/openova-io/openova/pull/10995) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T15:55 | [#10972](https://github.com/openova-io/openova/pull/10972) | #10971 | test(sovereign): the child walk with company hosts blocked ( |
 | 2026-12-18T13:25 | [#10970](https://github.com/openova-io/openova/pull/10970) | #7087 | docs(ledger): plan update |
 | 2026-12-18T13:20 | [#10969](https://github.com/openova-io/openova/pull/10969) | #7087 | docs(ledger): plan update |
-| 2026-12-18T13:12 | [#10968](https://github.com/openova-io/openova/pull/10968) | #7087 | docs(ledger): plan update |
 
 ---
 
