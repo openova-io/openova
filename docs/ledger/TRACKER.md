@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T07:00:03Z` |
+| Last refreshed | `2026-12-19T07:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -313,6 +313,7 @@ flowchart LR
 | 2026-12-19T03:57 | [#11047](https://github.com/openova-io/openova/pull/11047) | #7087 | docs(ledger): plan update |
 | 2026-12-19T03:28 | [#11046](https://github.com/openova-io/openova/pull/11046) | #7087 | docs(ledger): plan update |
 | 2026-12-19T02:26 | [#11045](https://github.com/openova-io/openova/pull/11045) | #7087 | docs(ledger): plan update |
+| 2026-12-19T07:08 | [#11044](https://github.com/openova-io/openova/pull/11044) | fix(ci): no actions/setup-go step archives the Go caches of  |  |
 | 2026-12-19T02:03 | [#11043](https://github.com/openova-io/openova/pull/11043) | #7087 | docs(ledger): plan update |
 | 2026-12-19T01:50 | [#11042](https://github.com/openova-io/openova/pull/11042) | #7087 | docs(ledger): plan update |
 | 2026-12-19T03:01 | [#11041](https://github.com/openova-io/openova/pull/11041) | #10993 | fix(ci): registry-drain waits on events with bounds a busy r |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T22:35 | [#11019](https://github.com/openova-io/openova/pull/11019) | #7087 | docs(ledger): plan update |
 | 2026-12-18T21:36 | [#11018](https://github.com/openova-io/openova/pull/11018) | #7087 | docs(ledger): plan update |
 | 2026-12-18T23:52 | [#11017](https://github.com/openova-io/openova/pull/11017) | #5480 | fix: scan the charts for per-region secret mints in CI and m |
-| 2026-12-18T21:32 | [#11016](https://github.com/openova-io/openova/pull/11016) | #7087 | docs(ledger): plan update |
 
 ---
 
