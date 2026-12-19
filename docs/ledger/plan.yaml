@@ -43672,8 +43672,8 @@ packages:
   wave: W4
   size: M
   lane: SUBSTRATE
-  depends_on: [AIP-140, CLD-175, PRD-405]
-  after: [FND-011]
+  depends_on: [AIP-140, CLD-175]
+  after: [PRD-405, FND-011]
   touches:
   - .github/workflows/chart-tests-pr.yaml
   - clusters/_template/bootstrap-kit/39-bp-vllm.yaml
