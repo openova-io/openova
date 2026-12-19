@@ -79,6 +79,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     # The cases keep their files in $RUNNER_TEMP/registry-drain (the script's default).
+    # The runners run about twenty jobs at once (load 15 to 25): every wait for something to come
+    # up gets twice its quiet-machine bound and still ends on the event; the checks that something
+    # does NOT happen and the roll's limits (a gap of 10 s, a pull of 9 s) keep their times
+    # (scripts/check-registry-drain.sh, REGISTRY_DRAIN_SLOW).
+    env:
+      REGISTRY_DRAIN_SLOW: "2"
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
