@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T23:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-19T00:00:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10526](https://github.com/openova-io/openova/issues/10526) | BSS-302 An instance reports its usage (child side) | Other |
-| [#10529](https://github.com/openova-io/openova/issues/10529) | INF-430 Scans over SSH; flip INF-G05 | Other |
 | [#10533](https://github.com/openova-io/openova/issues/10533) | AIP-245 Fixer; tool propose_change; change-proposal route; change_links | Other |
 | [#10550](https://github.com/openova-io/openova/issues/10550) | ACC-204 End and hold; dispositions; review screen | Other |
 | [#10552](https://github.com/openova-io/openova/issues/10552) | NET-259 The console shows each Gateway's firewall state and commits the sovereig | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#11001](https://github.com/openova-io/openova/issues/11001) | SOV-920 A replacement mothership is provisioned and proven | Other |
 | [#11007](https://github.com/openova-io/openova/issues/11007) | MIG-126 Rollback, acceptance, cancel, rehearsal | Other |
 | [#11025](https://github.com/openova-io/openova/issues/11025) | CLD-164 Installation-literal check | Other |
+| [#11030](https://github.com/openova-io/openova/issues/11030) | SOV-265 Lock stage flux to deny | Other |
+| [#11031](https://github.com/openova-io/openova/issues/11031) | SOV-930 Child records and public names move to the replacement | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-18T23:50 | [#11029](https://github.com/openova-io/openova/pull/11029) | #7087 | docs(ledger): plan update |
 | 2026-12-18T23:28 | [#11026](https://github.com/openova-io/openova/pull/11026) | #7087 | docs(ledger): plan update |
 | 2026-12-18T23:18 | [#11024](https://github.com/openova-io/openova/pull/11024) | #7087 | docs(ledger): plan update |
 | 2026-12-18T23:13 | [#11023](https://github.com/openova-io/openova/pull/11023) | #7087 | docs(ledger): plan update |
@@ -314,6 +315,7 @@ flowchart LR
 | 2026-12-18T22:52 | [#11021](https://github.com/openova-io/openova/pull/11021) | #7087 | docs(ledger): plan update |
 | 2026-12-18T22:35 | [#11019](https://github.com/openova-io/openova/pull/11019) | #7087 | docs(ledger): plan update |
 | 2026-12-18T21:36 | [#11018](https://github.com/openova-io/openova/pull/11018) | #7087 | docs(ledger): plan update |
+| 2026-12-18T23:52 | [#11017](https://github.com/openova-io/openova/pull/11017) | #5480 | fix: scan the charts for per-region secret mints in CI and m |
 | 2026-12-18T21:32 | [#11016](https://github.com/openova-io/openova/pull/11016) | #7087 | docs(ledger): plan update |
 | 2026-12-18T21:02 | [#11015](https://github.com/openova-io/openova/pull/11015) | #7087 | docs(ledger): plan update |
 | 2026-12-18T20:55 | [#11014](https://github.com/openova-io/openova/pull/11014) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-18T19:06 | [#10991](https://github.com/openova-io/openova/pull/10991) | #10954 | fix(ci-runner): the second attempt of a workflow gets its ow |
 | 2026-12-18T18:46 | [#10990](https://github.com/openova-io/openova/pull/10990) | fix(ci-runner): bring the runners' 17 December queue admissi |  |
 | 2026-12-18T18:47 | [#10989](https://github.com/openova-io/openova/pull/10989) | #10900 | fix(powerdns): each test client uses its own test server's t |
-| 2026-12-18T18:36 | [#10988](https://github.com/openova-io/openova/pull/10988) | #9648 | fix(guards): read the stand-in OpenBao counters under its lo |
-| 2026-12-18T17:05 | [#10987](https://github.com/openova-io/openova/pull/10987) | #7087 | docs(ledger): plan update |
 
 ---
 
