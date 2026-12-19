@@ -31844,24 +31844,37 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [CTL-207]
-  after: [CTL-182, FND-011, CLD-030, CLD-106, CLD-175, SOV-311, SOV-322, SOV-810, SEC-060, SEC-212, SEC-224, NET-080, NET-131, NET-140, SVC-190, SVC-205, CTL-132, CTL-150, CTL-208, CTL-333, CMP-074, BSS-040, AIP-120, AIP-153, AIP-185, AIP-190, AIP-204, INF-135, INF-230, ACC-204]
+  after: [CTL-182, FND-011]
   touches:
   - products/catalyst/chart/values.yaml
   - scripts/baselines/lock-stages.json
+  - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+  - products/catalyst/chart/tests/cutover-driver-organization-delete-rbac.sh
+  - products/catalyst/chart/templates/org-services/provisioning.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -x -F '    organizations: audit' products/catalyst/chart/values.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "grep -q -x -F '    organizations: deny' products/catalyst/chart/values.yaml && bash products/catalyst/chart/tests/intent-lock.sh products/catalyst/chart"
+  - id: A2
+    run: "grep -q -x -F '    \"organizations\": \"deny\",' scripts/baselines/lock-stages.json && python3 scripts/check-lock-stages.py"
+  - id: A3
+    run: "d=\"$(mktemp -d)\" && bash scripts/helm-dep.sh build products/catalyst/chart > /dev/null && helm template t products/catalyst/chart --show-only templates/clusterrole-cutover-driver.yaml > \"$d/role.yaml\" && n=\"$(grep -c -x -F '    resources: [\"organizations\"]' \"$d/role.yaml\")\" && test \"$n\" = 1 && grep -A1 -x -F '    resources: [\"organizations\"]' \"$d/role.yaml\" | grep -q -x -F '    verbs: [\"get\", \"list\", \"watch\"]' && bash products/catalyst/chart/tests/cutover-driver-organization-delete-rbac.sh products/catalyst/chart"
+  - id: A4
+    run: "d=\"$(mktemp -d)\" && bash scripts/helm-dep.sh build products/catalyst/chart > /dev/null && helm template t products/catalyst/chart --set ingress.marketplace.enabled=true --show-only templates/org-services/provisioning.yaml > \"$d/prov.yaml\" && n=\"$(grep -c -x -F '    resources: [\"organizations\"]' \"$d/prov.yaml\")\" && test \"$n\" = 1 && grep -A1 -x -F '    resources: [\"organizations\"]' \"$d/prov.yaml\" | grep -q -x -F '    verbs: [\"get\", \"list\", \"watch\"]'"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Stage organizations denied
+  delivers: Stage organizations of the intent lock renders at deny with its baseline line at deny, and no role of the platform chart may create, change or delete an Organization outside Git; the API and the provisioning service only read Organizations.
 - id: CTL-210
   title: 'Batch C: access grants from Git'
   area: CTL
