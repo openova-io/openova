@@ -87,6 +87,7 @@ on:
       - 'tests/acceptance/sovereign/policy-dials.yaml'
       - 'tests/e2e/bootstrap-kit/**'
       - 'tests/fixtures/variables/today.env'
+      - 'platform/cluster-autoscaler-*/chart/**'
   workflow_dispatch:
 
 permissions:

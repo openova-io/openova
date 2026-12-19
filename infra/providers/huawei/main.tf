@@ -1537,37 +1537,16 @@ locals {
   HOSTNAME=$(hostname)
   PRIMARY_HOST='${local.name_prefix}-${local.region_keys[0]}-cp1-${substr(sha256("${var.deployment_id}-${local.region_keys[0]}-cp0-${var.retry_attempt}"), 0, 6)}'
   if [ -n "${var.deployment_id}" ] && [ -n "${var.kubeconfig_bearer_token}" ] && [ "$${HOSTNAME}" = "$${PRIMARY_HOST}" ]; then
-    sed "s|server: https://127.0.0.1:6443|server: https://${huaweicloud_vpc_eip.cp[local.region_keys[0]].publicip.0.ip_address}:6443|" /var/lib/catalyst/parent-bootstrap.kubeconfig > /tmp/kubeconfig-rewritten.yaml
-    LAST_CODE=000
-    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-      LAST_CODE=$(curl -sk -o /dev/null -w '%%{http_code}' -X PUT \
-        -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" \
-        -H "Content-Type: application/x-yaml" \
-        --data-binary @/tmp/kubeconfig-rewritten.yaml \
-        --max-time 15 \
-        "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig" || echo "000")
-      echo "primary kubeconfig PUT-back attempt $${attempt} -> HTTP $${LAST_CODE}"
-      case "$${LAST_CODE}" in 2*) break;; esac
-      sleep 30
-    done
-    case "$${LAST_CODE}" in
-      2*) ;;
-      *)
-        echo "PRIMARY-KUBECONFIG-CAPTURE-FAILED region=${local.region_keys[0]} lastHTTP=$${LAST_CODE} after 12 attempts; GET /api/v1/deployments/${var.deployment_id}/kubeconfig stays 409 until this is repaired"
-        export MY_NODE_IP=$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)
-        python3 -c "import json,os; print(json.dumps({'deploymentId':'${var.deployment_id}','regionKey':'${local.region_keys[0]}','kubeconfigYaml':open('/tmp/kubeconfig-rewritten.yaml').read(),'nodeInternalIp':os.environ.get('MY_NODE_IP','')}))" > /tmp/primary-kubeconfig-body.json
-        FALLBACK_CODE=$(curl -sk -o /dev/null -w '%%{http_code}' -X POST \
-          -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" \
-          -H "Content-Type: application/json" \
-          --data-binary @/tmp/primary-kubeconfig-body.json \
-          --max-time 15 \
-          "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig" || echo "000")
-        echo "PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=${local.region_keys[0]} -> HTTP $${FALLBACK_CODE}"
-        rm -f /tmp/primary-kubeconfig-body.json
-        sh /var/lib/catalyst/mark kubeconfig-put-FAILED || true
-        ;;
+    # SOV-153 (D5): the Hetzner form, rewritten in place (the shared template
+    # removes the file later); curl retries 12 x 30 s, any non-2xx retried.
+    sed -i "s|https://127.0.0.1:6443|https://${huaweicloud_vpc_eip.cp[local.region_keys[0]].publicip.0.ip_address}:6443|" /var/lib/catalyst/parent-bootstrap.kubeconfig
+    LAST_CODE=$(curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w '%%{http_code}' -X PUT -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" -H "Content-Type: application/x-yaml" --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig")
+    echo "primary kubeconfig PUT-back -> HTTP $${LAST_CODE}"
+    case "$${LAST_CODE}" in 2*) ;; *)
+      echo "PRIMARY-KUBECONFIG-CAPTURE-FAILED region=${local.region_keys[0]} lastHTTP=$${LAST_CODE} after 12 retries; GET /api/v1/deployments/${var.deployment_id}/kubeconfig stays 409 until this is repaired"
+      jq -n --arg ip "$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig '{deploymentId:"${var.deployment_id}",regionKey:"${local.region_keys[0]}",kubeconfigYaml:$kc,nodeInternalIp:$ip}' | curl -sSk --max-time 15 -o /dev/null -w 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=${local.region_keys[0]} -> HTTP %%{http_code}\n' -X POST -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" -H "Content-Type: application/json" --data-binary @- "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
+      sh /var/lib/catalyst/mark kubeconfig-put-FAILED || true;;
     esac
-    rm -f /tmp/kubeconfig-rewritten.yaml
   fi
 %{~else~}
 - |
@@ -1583,27 +1562,12 @@ locals {
   # this VPC-peered private IP it CAN reach (over the cross-VPC peering
   # routes provisioned above). The k3s apiserver lists NODE_IP as a TLS
   # SAN, so the pinned-CA handshake still validates after the swap.
-  export MY_NODE_IP=$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)
+  MY_NODE_IP=$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)
+  # SOV-153: the Hetzner form — jq builds the body from the files, curl
+  # retries (12 x 30 s, any non-2xx retried, #5012 201 Created accepted).
   if [ -n "${var.deployment_id}" ] && [ -n "${var.kubeconfig_bearer_token}" ] && [ "$${HOSTNAME}" != "$${PRIMARY_HOST}" ] && [ -n "$${MY_REGION}" ] && [ -n "$${MY_EIP}" ]; then
-    sed "s|server: https://127.0.0.1:6443|server: https://$${MY_EIP}:6443|" /var/lib/catalyst/parent-bootstrap.kubeconfig > /tmp/kubeconfig-secondary.yaml
-    sed -i "s|server: https://127.0.0.1:6443|server: https://$${MY_EIP}:6443|" /var/lib/catalyst/handover-peer.kubeconfig
-    python3 -c "import json,os; print(json.dumps({'deploymentId':'${var.deployment_id}','regionKey':'$${MY_REGION}','kubeconfigYaml':open('/tmp/kubeconfig-secondary.yaml').read(),'peerKubeconfig':open('/var/lib/catalyst/handover-peer.kubeconfig').read(),'nodeInternalIp':os.environ.get('MY_NODE_IP','')}))" > /tmp/secondary-kubeconfig-body.json
-    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-      HTTP_CODE=$(curl -sk -o /dev/null -w '%%{http_code}' -X POST \
-        -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" \
-        -H "Content-Type: application/json" \
-        --data-binary @/tmp/secondary-kubeconfig-body.json \
-        --max-time 15 \
-        "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig" || echo "000")
-      echo "secondary kubeconfig PUT-back attempt $${attempt} -> HTTP $${HTTP_CODE}"
-      # #5012 hw255: the secondary endpoint answers 201 Created — the old
-      # 204|200-only check never broke, so every healthy secondary burned
-      # 12 attempts x sleep 30 (~6 min) HERE, pushing flux-install past the
-      # mothership's flux-CRD probe budget. Accept ANY 2xx.
-      case "$${HTTP_CODE}" in 2*) break;; esac
-      sleep 30
-    done
-    rm -f /tmp/secondary-kubeconfig-body.json /tmp/kubeconfig-secondary.yaml
+    sed -i "s|https://127.0.0.1:6443|https://$${MY_EIP}:6443|" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig
+    jq -n --arg r "$${MY_REGION}" --arg ip "$${MY_NODE_IP}" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig --rawfile pk /var/lib/catalyst/handover-peer.kubeconfig '{deploymentId:"${var.deployment_id}",regionKey:$r,kubeconfigYaml:$kc,peerKubeconfig:$pk,nodeInternalIp:$ip}' | curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -w 'secondary kubeconfig PUT-back -> HTTP %%{http_code}\n' -X POST -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" -H "Content-Type: application/json" --data-binary @- "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
   fi
 %{~endif~}
       PUT
@@ -1611,14 +1575,14 @@ locals {
   }
 
   # #7893 — the Flux bootstrap document of each region's control-plane
-  # render, decoded as cloud-init decodes it on the node. The render carries
-  # it packed (`encoding: gz+b64`), so its text is not in the render;
+  # render, as cloud-init writes it on the node. The render carries it plain
+  # (SOV-153), as a literal block six spaces deeper than the file;
   # tests/multi_region.tftest.hcl reads it here. Nothing else uses it, and
   # null (never an error) when the entry is missing, so a plan cannot fail on it.
   cp_flux_bootstrap_by_region = {
-    for code, ud in local.cp_cloud_init_by_region : code => try(base64gunzip(regex(
-      "\n  - path: /var/lib/catalyst/flux-bootstrap\\.yaml\n    permissions: '0600'\n    encoding: gz\\+b64\n    content: ([A-Za-z0-9+/=]+)\n", ud
-    )[0]), null)
+    for code, ud in local.cp_cloud_init_by_region : code => try(one([
+      for f in yamldecode(ud).write_files : f.content if f.path == "/var/lib/catalyst/flux-bootstrap.yaml"
+    ]), null)
   }
 }
 

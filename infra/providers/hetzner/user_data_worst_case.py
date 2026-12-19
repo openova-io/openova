@@ -21,14 +21,13 @@ FQDN_LENGTH = 45
 LIMIT_CP_PRIMARY = 32576
 LIMIT_CP_SECONDARY = 32256
 LIMIT_WORKER = 30720
+# At most six regions: region i takes the pod CIDR 10.(42+i).0.0/16 of the supernet 10.40.0.0/13 (main.tf); the measured secondary is the last, a four-letter location.
+MOST_REGIONS, LOCATIONS = 6, ("fsn1", "nbg1", "ash", "hil", "sin", "hel1")
 
 
-def worst_case(c, limit):
+def worst_case(c, limit, n=2):
     fqdn = c.fqdn(FQDN_LENGTH)
-    regions = [
-        {"code": "fsn1", "cloud_region": "fsn1", "role": "primary", "control_plane_size": "ccx63", "worker_size": "ccx63", "worker_count": 50},
-        {"code": "nbg1", "cloud_region": "nbg1", "role": "secondary", "control_plane_size": "ccx63", "worker_size": "ccx63", "worker_count": 50},
-    ]
+    regions = [{"code": loc, "cloud_region": loc, "role": "secondary" if i else "primary", "control_plane_size": "ccx63", "worker_size": "ccx63", "worker_count": 50} for i, loc in enumerate(LOCATIONS[:n])]
     slug = fqdn.replace(".", "-")
     variables = {
         "sovereign_fqdn": fqdn,
@@ -76,31 +75,32 @@ def worst_case(c, limit):
         "handover_jwt_public_key": c.HANDOVER_JWK,
         "provider_api_cidrs": c.PROVIDER_API_CIDRS,
     }
-    secondary_key = "nbg1-1"
+    keys = ["primary"] + [f"{r['cloud_region']}-{i}" for i, r in enumerate(regions) if i]  # main.tf secondary_regions
     res = {
         "hcloud_load_balancer": {
             "main": {"ipv4": c.ipv4("lb-main")},
             "console": [{"ipv4": c.ipv4("lb-console")}],
-            "secondary": {secondary_key: {"ipv4": c.ipv4("lb-secondary")}},
+            "secondary": {k: {"ipv4": c.ipv4("lb-secondary-" + k)} for k in keys[1:]},
         },
         # The names the module gives these resources (hcloud_network.region,
         # hcloud_firewall.main, hcloud_ssh_key.main).
-        "hcloud_network": {"region": {k: {"name": f"catalyst-{slug}-{k}-net"} for k in ["primary", secondary_key]}},
+        "hcloud_network": {"region": {k: {"name": f"catalyst-{slug}-{k}-net"} for k in keys}},
         "hcloud_firewall": {"main": {"name": f"catalyst-{slug}-fw"}},
         "hcloud_ssh_key": {"main": {"name": f"catalyst-{slug}"}},
         "random_password": {
-            "k3s_server_token": {k: {"result": c.filler("k3s-server-" + k, c.TOKENS["k3s"], c.ALNUM)} for k in ["primary", secondary_key]},
-            "k3s_agent_token": {k: {"result": c.filler("k3s-agent-" + k, c.TOKENS["k3s"], c.ALNUM)} for k in ["primary", secondary_key]}, "keycloak_client_secret_salt": {"result": c.filler("keycloak-salt", 48, c.ALNUM)},
+            "k3s_server_token": {k: {"result": c.filler("k3s-server-" + k, c.TOKENS["k3s"], c.ALNUM)} for k in keys},
+            "k3s_agent_token": {k: {"result": c.filler("k3s-agent-" + k, c.TOKENS["k3s"], c.ALNUM)} for k in keys}, "keycloak_client_secret_salt": {"result": c.filler("keycloak-salt", 48, c.ALNUM)},
         },
     }
     standins = {}
     roots = ["control_plane_cloud_init", "secondary_region_cloud_init", "worker_cloud_init", "secondary_region_worker_cloud_init"]
 
     def surfaces(out):
+        at = "" if n == 2 else f", {n} regions"
         return [
-            ("control-plane, primary region (worst case)", out["control_plane_cloud_init"], LIMIT_CP_PRIMARY),
-            ("control-plane, secondary region (worst case)", out["secondary_region_cloud_init"][secondary_key], LIMIT_CP_SECONDARY),
-            ("worker, primary region (worst case)", out["worker_cloud_init"], LIMIT_WORKER),
-            ("worker, secondary region (worst case)", out["secondary_region_worker_cloud_init"][secondary_key], LIMIT_WORKER),
+            (f"control-plane, primary region{at} (worst case)", out["control_plane_cloud_init"], LIMIT_CP_PRIMARY),
+            (f"control-plane, secondary region{at} (worst case)", out["secondary_region_cloud_init"][keys[-1]], LIMIT_CP_SECONDARY),
+            (f"worker, primary region{at} (worst case)", out["worker_cloud_init"], LIMIT_WORKER),
+            (f"worker, secondary region{at} (worst case)", out["secondary_region_worker_cloud_init"][keys[-1]], LIMIT_WORKER),
         ]
     return variables, res, standins, roots, surfaces

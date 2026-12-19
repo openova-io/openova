@@ -46,6 +46,10 @@
 # The reference render with the short values is still printed, for
 # comparison, and is not gated.
 #
+# First boot is written plain and only shrinks (SOV-153): every worst-case
+# render, of two regions and of six, goes to tools/guards/cmd/first-boot-size,
+# which holds it to its ceiling in that guard's table and fails a packed entry.
+#
 # Every surface is rendered from the REAL templates (the ONE shared
 # cloud-agnostic control-plane template + each provider's worker template),
 # with the SAME comment-strip the provider applies before handing user_data to
@@ -72,7 +76,7 @@
 #       1 = at least one surface EXCEEDS its limit (or a render failed).
 #       2 = bad invocation / missing tool.
 #
-# REQUIREMENTS: tofu (templatefile rendering — no providers needed), python3.
+# REQUIREMENTS: tofu (templatefile rendering — no providers needed), python3, go.
 set -u
 
 # A worst-case surface within this many bytes of its limit gets a warning.
@@ -109,7 +113,7 @@ die()  { printf '%s[cloudinit-size] FATAL%s %s\n' "${C_RED}" "${C_RST}" "$*" >&2
 # inside GitHub Actions (so local runs stay clean).
 gha() { [ -n "${GITHUB_ACTIONS:-}" ] && printf '%s\n' "$*"; return 0; }
 
-for t in "${TOFU_BIN}" "${PY_BIN}"; do
+for t in "${TOFU_BIN}" "${PY_BIN}" go; do
   command -v "${t}" >/dev/null 2>&1 || die "required tool not found on PATH: ${t}"
 done
 
@@ -287,7 +291,6 @@ fixture_cp_hetzner() {
       type: Opaque
       stringData:
         hcloud-token: hcloudTESTtoken0001
-        hcloud-cloud-init: IyEvYmluL3NoCmVjaG8gd29ya2Vy
         hcloud-network-name: t99-omani-works-primary
     CREDS
     crossplane_provider_yaml = <<-XP
@@ -408,35 +411,13 @@ fixture_cp_huawei() {
         HOSTNAME=$(hostname)
         PRIMARY_HOST='catalyst-t99-omani-works-testdep0-test-region-a-cp1-abc123'
         if [ -n "test-dep-0001" ] && [ -n "kubeconfigTESTbearer0001" ] && [ "$${HOSTNAME}" = "$${PRIMARY_HOST}" ]; then
-          sed "s|server: https://127.0.0.1:6443|server: https://203.0.113.10:6443|" /etc/rancher/k3s/k3s.yaml > /tmp/kubeconfig-rewritten.yaml
-          LAST_CODE=000
-          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            LAST_CODE=$(curl -sk -o /dev/null -w '%%{http_code}' -X PUT \
-              -H "Authorization: Bearer kubeconfigTESTbearer0001" \
-              -H "Content-Type: application/x-yaml" \
-              --data-binary @/tmp/kubeconfig-rewritten.yaml \
-              --max-time 15 \
-              "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/kubeconfig" || echo "000")
-            echo "primary kubeconfig PUT-back attempt $${attempt} -> HTTP $${LAST_CODE}"
-            case "$${LAST_CODE}" in 2*) break;; esac
-            sleep 30
-          done
-          case "$${LAST_CODE}" in
-            2*) ;;
-            *)
-              echo "PRIMARY-KUBECONFIG-CAPTURE-FAILED region=test-region-a lastHTTP=$${LAST_CODE} after 12 attempts; GET /api/v1/deployments/test-dep-0001/kubeconfig stays 409 until this is repaired"
-              export MY_NODE_IP=$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)
-              python3 -c "import json,os; print(json.dumps({'deploymentId':'test-dep-0001','regionKey':'test-region-a','kubeconfigYaml':open('/tmp/kubeconfig-rewritten.yaml').read(),'nodeInternalIp':os.environ.get('MY_NODE_IP','')}))" > /tmp/primary-kubeconfig-body.json
-              FALLBACK_CODE=$(curl -sk -o /dev/null -w '%%{http_code}' -X POST \
-                -H "Authorization: Bearer kubeconfigTESTbearer0001" \
-                -H "Content-Type: application/json" \
-                --data-binary @/tmp/primary-kubeconfig-body.json \
-                --max-time 15 \
-                "https://console.openova.io/sovereign/api/v1/sovereign/secondary-kubeconfig" || echo "000")
-              echo "PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=test-region-a -> HTTP $${FALLBACK_CODE}"
-              rm -f /tmp/primary-kubeconfig-body.json
-              sh /var/lib/catalyst/mark kubeconfig-put-FAILED || true
-              ;;
+          sed -i "s|https://127.0.0.1:6443|https://203.0.113.10:6443|" /var/lib/catalyst/parent-bootstrap.kubeconfig
+          LAST_CODE=$(curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w '%%{http_code}' -X PUT -H "Authorization: Bearer kubeconfigTESTbearer0001" -H "Content-Type: application/x-yaml" --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/kubeconfig")
+          echo "primary kubeconfig PUT-back -> HTTP $${LAST_CODE}"
+          case "$${LAST_CODE}" in 2*) ;; *)
+            echo "PRIMARY-KUBECONFIG-CAPTURE-FAILED region=test-region-a lastHTTP=$${LAST_CODE} after 12 retries; GET /api/v1/deployments/test-dep-0001/kubeconfig stays 409 until this is repaired"
+            jq -n --arg ip "$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig '{deploymentId:"test-dep-0001",regionKey:"test-region-a",kubeconfigYaml:$kc,nodeInternalIp:$ip}' | curl -sSk --max-time 15 -o /dev/null -w 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=test-region-a -> HTTP %%{http_code}\n' -X POST -H "Authorization: Bearer kubeconfigTESTbearer0001" -H "Content-Type: application/json" --data-binary @- "https://console.openova.io/sovereign/api/v1/sovereign/secondary-kubeconfig"
+            sh /var/lib/catalyst/mark kubeconfig-put-FAILED || true;;
           esac
         fi
     PUT
@@ -534,7 +515,7 @@ judge() {
   pct="$(awk -v s="${size}" -v c="${limit}" 'BEGIN{printf "%.1f", (s*100.0)/c}')"
   if [ "${size}" -gt "${limit}" ]; then
     err "${provider} ${label}: ${size} bytes EXCEEDS the limit ${limit} by $((-margin)) B (${pct}% of the limit)"
-    gha "::error title=cloud-init-size ${provider} ${label} OVER LIMIT::${provider} ${label} rendered ${size} bytes, $((-margin)) B over the ${limit}-byte limit a real installation meets (${pct}%). Pack or move bytes out of the template. See #7893."
+    gha "::error title=cloud-init-size ${provider} ${label} OVER LIMIT::${provider} ${label} rendered ${size} bytes, $((-margin)) B over the ${limit}-byte limit a real installation meets (${pct}%). Move bytes out of the template (to Git, to the secret store, to a chart); never pack them. See #7893."
     return 1
   fi
   if [ "${margin}" -lt "${WARN_MARGIN_BYTES}" ]; then
@@ -573,6 +554,7 @@ check_provider() {
        f == 1 && $0 == "    content: |" {f = 2; next}
        f == 2 && /^      / {print substr($0, 7); next}
        f == 2 {exit}' "${dump}/${provider}_worker_primary_region_worst_case.yaml" > "${WORKER_REGISTRY_FILE}"
+  (dir="$(cd "${dump}" && pwd)" && cd "${REPO_ROOT}/tools/guards" && go run ./cmd/first-boot-size renders -provider "${provider}" -dir "${dir}") < "${out}" || rc=1
   [ -n "${DUMP_DIR:-}" ] || rm -rf "${dump}"
   if [ ! -s "${WORKER_REGISTRY_FILE}" ]; then
     err "${provider}: the worst-case worker render writes no /etc/rancher/k3s/registries.yaml"
@@ -598,10 +580,11 @@ check_provider() {
     judge "${provider}" "${label}" "${size}" "${limit}" || rc=1
   done < "${out}"
   rm -f "${out}"
-  # Four surfaces per provider: the control plane and the worker of the
-  # primary and of the secondary region. Fewer means something was not measured.
-  if [ "${surfaces}" -ne 4 ]; then
-    err "${provider}: the worst-case render gave ${surfaces} surfaces, not 4"
+  # Eight surfaces per provider: the control plane and the worker of the
+  # primary and of the secondary region, with two regions and with six.
+  # Fewer means something was not measured.
+  if [ "${surfaces}" -ne 8 ]; then
+    err "${provider}: the worst-case render gave ${surfaces} surfaces, not 8"
     rc=1
   fi
   return "${rc}"

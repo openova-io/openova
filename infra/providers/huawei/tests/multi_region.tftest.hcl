@@ -1020,8 +1020,8 @@ run "pod_certificate_gates_from_k3s_1_35" {
   }
 
   assert {
-    condition     = strcontains(local.cp_cloud_init_by_region["me-east-215-a"], " --kube-apiserver-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-scheduler-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --write-kubeconfig-mode=0600")
-    error_message = "AIP-201: on k3s 1.35 the control-plane cloud-init must start k3s with the five gate flags after k3s_extra_args."
+    condition     = strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n    for i in 1 2 3 4 5; do\n") && strcontains(local.cp_cloud_init_by_region["me-east-215-a"], " --kube-apiserver-arg=feature-gates=$G --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600")
+    error_message = "AIP-201: on k3s 1.35 the control-plane cloud-init must start k3s with the five gate flags after k3s_extra_args (SOV-153: the gate string written once, as G, before the install loop)."
   }
 
   assert {
@@ -1065,13 +1065,13 @@ run "post_back_sends_parent_bootstrap_kubeconfig" {
   }
 
   assert {
-    condition     = length(regexall("(?s)config set-credentials default --token=.*/var/lib/catalyst/parent-bootstrap\\.kubeconfig > /tmp/kubeconfig-rewritten\\.yaml\n.*\n      rm -f /tmp/kubeconfig-rewritten\\.yaml\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-a"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "/etc/rancher/k3s/k3s.yaml > /tmp/")
-    error_message = "SOV-140: the primary region's post-back must read /var/lib/catalyst/parent-bootstrap.kubeconfig, between the step that writes it and the step that deletes it, delete its /tmp copy, and never read /etc/rancher/k3s/k3s.yaml."
+    condition     = length(regexall("(?s)config set-credentials default --token=.*\n *sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|[^\n]*\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n *LAST_CODE=\\$\\(curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors [^\n]*--data-binary @/var/lib/catalyst/parent-bootstrap\\.kubeconfig [^\n]*\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-a"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "/etc/rancher/k3s/k3s.yaml > /tmp/") && !strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "/tmp/kubeconfig-rewritten")
+    error_message = "SOV-140: the primary region's post-back must read /var/lib/catalyst/parent-bootstrap.kubeconfig, between the step that writes it and the step that deletes it, and never read /etc/rancher/k3s/k3s.yaml (SOV-153: the address is rewritten in place and one curl retries 12 times, no /tmp copy)."
   }
 
   assert {
-    condition     = length(regexall("(?s)config set-credentials default --token=.*/var/lib/catalyst/parent-bootstrap\\.kubeconfig > /tmp/kubeconfig-secondary\\.yaml\n.*\n      rm -f /tmp/secondary-kubeconfig-body\\.json /tmp/kubeconfig-secondary\\.yaml\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/etc/rancher/k3s/k3s.yaml > /tmp/")
-    error_message = "SOV-140: the secondary region's post-back must read /var/lib/catalyst/parent-bootstrap.kubeconfig, between the step that writes it and the step that deletes it, delete its /tmp copy, and never read /etc/rancher/k3s/k3s.yaml."
+    condition     = length(regexall("(?s)config set-credentials default --token=.*\n      jq -n --arg r \"\\$\\{MY_REGION\\}\" --arg ip \"\\$\\{MY_NODE_IP\\}\" --rawfile kc /var/lib/catalyst/parent-bootstrap\\.kubeconfig [^\n]*,nodeInternalIp:\\$ip\\}' \\| curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -w 'secondary kubeconfig PUT-back -> HTTP [^']*' -X POST [^\n]*/api/v1/sovereign/secondary-kubeconfig\"\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/etc/rancher/k3s/k3s.yaml > /tmp/") && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/tmp/kubeconfig-secondary") && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/tmp/secondary-kubeconfig-body")
+    error_message = "SOV-140: the secondary region's post-back must read /var/lib/catalyst/parent-bootstrap.kubeconfig, between the step that writes it and the step that deletes it, and never read /etc/rancher/k3s/k3s.yaml (SOV-153: the Hetzner form, jq builds the body with nodeInternalIp, curl retries 12 times, no /tmp copy)."
   }
 }
 
@@ -1109,8 +1109,8 @@ run "post_back_sends_handover_peer_kubeconfig" {
   }
 
   assert {
-    condition     = length(regexall("(?s)\n    export KUBECONFIG=/etc/rancher/k3s/k3s\\.yaml N=handover-peer S=kube-system K=/var/lib/catalyst/handover-peer\\.kubeconfig\n.*exit 97; }\n.*sed -i \"s\\|server: https://127\\.0\\.0\\.1:6443\\|server: https://\\$\\{MY_EIP\\}:6443\\|\" /var/lib/catalyst/handover-peer\\.kubeconfig\n.*'peerKubeconfig':open\\('/var/lib/catalyst/handover-peer\\.kubeconfig'\\)\\.read\\(\\).*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n  - rm -f /var/lib/catalyst/handover-peer\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1 && length(regexall("    type: kubernetes\\.io/service-account-token\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 2
-    error_message = "SOV-141: the secondary region must create the handover-peer account and its token Secret, write /var/lib/catalyst/handover-peer.kubeconfig before the post-back, send it under peerKubeconfig with its server set to the region's address, and delete it after the post-back."
+    condition     = length(regexall("(?s)\n    export KUBECONFIG=/etc/rancher/k3s/k3s\\.yaml S=kube-system\n    for N in parent-bootstrap handover-peer; do K=/var/lib/catalyst/\\$N\\.kubeconfig T=\n.*\\{ sh /var/lib/catalyst/mark \\$N-FAILED \\|\\| touch /var/lib/catalyst/\\$N-FAILED; \\[ \\$N = handover-peer \\] && exit 97; exit 98; }\n    done\n.*sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{MY_EIP\\}:6443\\|\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig /var/lib/catalyst/handover-peer\\.kubeconfig\n.*--rawfile pk /var/lib/catalyst/handover-peer\\.kubeconfig '[^']*,peerKubeconfig:\\$pk,[^']*'.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n  - rm -f /var/lib/catalyst/handover-peer\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1 && length(regexall("    type: kubernetes\\.io/service-account-token\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1
+    error_message = "SOV-141: the secondary region must create the handover-peer account and its token Secret, write /var/lib/catalyst/handover-peer.kubeconfig before the post-back, send it under peerKubeconfig with its server set to the region's address, and delete it after the post-back (SOV-153: one loop writes both accounts, exit 97 only for handover-peer)."
   }
 
   assert {
@@ -1526,8 +1526,7 @@ run "network_registry_seven_regions_refused" {
 # The Elastic IP addresses are the mock's (shorter than the 15 characters of
 # the longest IPv4 form); scripts/cloudinit-size-check.py measures with the
 # longest. On main before #7893 this render was about 35300 bytes in both
-# regions; with the Flux bootstrap document and the Cilium values packed it
-# fits.
+# regions; it fits plain since SOV-153, and no entry is packed.
 run "worst_case_user_data_fits_the_api_limit" {
   command = plan
 
@@ -1684,7 +1683,7 @@ run "worst_case_user_data_fits_the_api_limit" {
 
   assert {
     condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "SOVEREIGN_FQDN: ${var.sovereign_fqdn}\n") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-b"], "SOVEREIGN_REGION_ROLE: \"secondary\"\n")
-    error_message = "#7893: the packed Flux bootstrap document of each region must decode to that region's document."
+    error_message = "#7893, SOV-153: the Flux bootstrap document each region's render writes plain must be that region's document."
   }
 
   # SOV-132: this document has no origin per name and its origin host is not a
@@ -1755,7 +1754,7 @@ run "node_registry_file_follows_the_variables_document" {
   }
 
   assert {
-    condition     = strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "\n  - path: /etc/rancher/k3s/registries.yaml\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(format("%s\n", local.registry_mirror_yaml_huawei))}\n") && strcontains(local.cp_cloud_init_by_region["me-east-215-a"], " --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=")
+    condition     = strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "\n  - path: /etc/rancher/k3s/registries.yaml\n    permissions: '0600'\n    content: |\n      ${indent(6, chomp(local.registry_mirror_yaml_huawei))}\n") && strcontains(local.cp_cloud_init_by_region["me-east-215-a"], " --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=")
     error_message = "SOV-132: the control plane must write the registry file and start k3s with --disable-default-registry-endpoint."
   }
 
@@ -1929,8 +1928,8 @@ run "variables_kit_key_reaches_variables_env" {
   }
 
   assert {
-    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(join("", [for k in sort(keys(var.variables)) : "${k}=${var.variables[k]}\n"]))}\n")
-    error_message = "SOV-761: the kit key SOVEREIGN_CNPG_INSTANCES of variables must reach /var/lib/catalyst/variables.env of the control-plane cloud-init as the line SOVEREIGN_CNPG_INSTANCES=3."
+    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    content: |\n${join("", [for k in sort(keys(var.variables)) : "      ${k}=${var.variables[k]}\n" if !contains(["SOVEREIGN_MODE", "HANDOVER_HOLD_SECONDS", "ORIGIN_REGISTRY_CA_B64", "REGISTRY_PULL_SECRET", "REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "RELEASE_VERSION", "RELEASE_SYNC_SCHEDULE", "DNS_MODE", "DNS_UPSTREAM_API_URL", "MAIL_RELAY_HOST", "MAIL_RELAY_PORT", "MAIL_FROM", "MAIL_RELAY_SECRET", "K3S_UPGRADE_CONCURRENCY", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE", "CLOUD_CREDENTIAL_ROTATION_NONCE", "KURED_START_TIME", "KURED_END_TIME", "KURED_TIME_ZONE"], k)])}\n  - path: /var/lib/catalyst/oci_fetch\n")
+    error_message = "SOV-761, SOV-153 (E3): the kit key SOVEREIGN_CNPG_INSTANCES of variables must reach /var/lib/catalyst/variables.env of the control-plane cloud-init as the line SOVEREIGN_CNPG_INSTANCES=3, beside every key whose value is not its contract default (HANDOVER_AUTO=false), and the 21 keys of this document equal to their default must not be written."
   }
 }
 

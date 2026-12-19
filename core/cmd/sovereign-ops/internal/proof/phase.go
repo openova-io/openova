@@ -108,19 +108,29 @@ func (p *Prober) CallHome(ctx context.Context, hosts []string) ([]string, error)
 	return evidence, nil
 }
 
+// holdDefault is the default of HANDOVER_HOLD_SECONDS in contract C5
+// (docs/contracts/c5-upstream-variables.schema.json). The first boot writes
+// no key whose value is its default (SOV-153), so an absent or empty key
+// holds this default.
+const holdDefault = 600
+
 // Hold reads each region's deny-egress hold back from that region's own
 // apiserver and records policyReadBack and holdStart, stamped with the
 // attempt's run id. The last evidence is the window in seconds: the longer of
-// duration and HANDOVER_HOLD_SECONDS.
+// duration and HANDOVER_HOLD_SECONDS, which is the contract's default when
+// the key is absent or empty and fails the phase when it is not a number.
 func (p *Prober) Hold(ctx context.Context, regions []Region, duration int) ([]string, error) {
 	vars, err := p.variables(ctx, "")
 	if err != nil {
 		return nil, err
 	}
-	window := duration
-	if h, err := strconv.Atoi(strings.TrimSpace(vars["HANDOVER_HOLD_SECONDS"])); err == nil && h > window {
-		window = h
+	hold := holdDefault
+	if s := strings.TrimSpace(vars["HANDOVER_HOLD_SECONDS"]); s != "" {
+		if hold, err = strconv.Atoi(s); err != nil || hold < 0 {
+			return nil, fmt.Errorf("HANDOVER_HOLD_SECONDS of %s/%s is %q, not a number of seconds", p.Cfg.VarsNamespace, p.Cfg.VarsName, s)
+		}
 	}
+	window := max(duration, hold)
 	start := p.stamp(strconv.FormatInt(p.now().Unix(), 10))
 	data := map[string]any{}
 	var evidence []string

@@ -5,12 +5,12 @@
 # cloud-init template with two fixtures (hetzner and huawei), strips the comment
 # lines as the provider modules do, and gives the SHA-256 of each render as an
 # output (sha256_hetzner, sha256_huawei). It also gives the SHA-256 of every
-# file cloud-init writes from each render, a packed (gz+b64) entry decoded
+# file cloud-init writes from each render, a seal key (b64) entry decoded
 # (#7893), and the whole golden file as the output golden_json. Its run "golden"
 # compares these outputs with the values stored in golden.auto.tfvars.json. So
 # a change to the rendered cloud-init fails that run until the stored values
 # are updated, and a change that only alters how the render carries a file
-# (packing it, say) keeps the file values.
+# (its indent in the block, say) keeps the file values.
 #
 # This script computes the values and writes that file. Run it when a
 # change to the rendered cloud-init is intended, commit the file with the
@@ -112,6 +112,10 @@ self_test() {
       mkdir -p "$tree/infra/providers/$pack"
       cp "$f" "$tree/infra/providers/$pack/provider-substitutes.yaml.tftpl"
     done
+    # render.tf reads the contract C5 schema for the keys that first boot
+    # leaves out at their default (SOV-153).
+    mkdir -p "$tree/docs/contracts"
+    cp "$ROOT/docs/contracts/c5-upstream-variables.schema.json" "$tree/docs/contracts/"
   }
   # expect <pass|fail> <text the output must hold> <name of the case>
   expect() {
@@ -195,7 +199,7 @@ self_test() {
   rm -f "$dir/$GOLDEN_NAME"
   expect fail 'run "golden"... fail' "a missing golden file fails the run"
 
-  # #7893: the file hashes. A changed line inside the packed Flux bootstrap
+  # #7893: the file hashes. A changed line inside the Flux bootstrap
   # document fails the hash of that file, and a wrong stored file hash fails
   # the run even when the render hash is right.
   # The line the case changes is the cosign check of the catalogue: SOV-510
@@ -208,9 +212,9 @@ self_test() {
   fresh
   local why
   if why=$(change_flux_line '    provider: cosign' '    provider: notation'); then
-    expect fail ':/var/lib/catalyst/flux-bootstrap.yaml' "a changed line of the packed Flux bootstrap document fails its file hash"
+    expect fail ':/var/lib/catalyst/flux-bootstrap.yaml' "a changed line of the Flux bootstrap document fails its file hash"
   else
-    echo "FAIL  a changed line of the packed Flux bootstrap document fails its file hash: $why"
+    echo "FAIL  a changed line of the Flux bootstrap document fails its file hash: $why"
     failed=1
   fi
 
@@ -222,7 +226,7 @@ self_test() {
   fresh
   guard_refuses '  interval: 1m' '0 times' "the case's guard refuses a line the rendered Flux bootstrap document does not hold"
   fresh
-  awk 'index($0, "<<FLUXBOOTSTRAP") { print; print "      golden-self-test: twice"; print "      golden-self-test: twice"; next } { print }' "$tpl" > "$tpl.new" && mv "$tpl.new" "$tpl"
+  awk '$0 == "  - path: /var/lib/catalyst/flux-bootstrap.yaml" { f = 1 } f && $0 == "    content: |" { print; print "      golden-self-test: twice"; print "      golden-self-test: twice"; f = 0; next } { print }' "$tpl" > "$tpl.new" && mv "$tpl.new" "$tpl"
   guard_refuses 'golden-self-test: twice' '2 times' "the case's guard refuses a line the rendered Flux bootstrap document holds more than once"
 
   fresh

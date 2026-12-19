@@ -15,9 +15,9 @@
 # Two values of the shared render are set here after the render, each at a
 # text of its Flux bootstrap document that must occur exactly once (the
 # precondition on the control-plane machine stops the plan otherwise). The
-# render carries that document packed (gz+b64, #7893): the module decodes it,
-# sets the two values in the decoded text, which is the file the machine gets,
-# and packs it again:
+# render carries that document plain, as a literal block (SOV-153): the module
+# sets the two values in the block, each line six spaces deeper than in the
+# file the machine gets:
 #   - the root Kustomization gains a patch: its child bootstrap-kit applies the reduced kit
 #     clusters/_template/providers/local/kit (scripts/generators/local-kit.py); with two
 #     regions or more, a second patch gives its child sovereign-tls the mesh layer of this
@@ -150,9 +150,8 @@ locals {
     for k in sort(keys(subs)) : "\n      ${k}: ${jsonencode(subs[k])}"
   ]) }
 
-  # The packed write_files entry of the Flux bootstrap document in the shared
-  # render; its one group is the base64 text.
-  flux_bootstrap_entry_re = "\n  - path: /var/lib/catalyst/flux-bootstrap\\.yaml\n    permissions: '0600'\n    encoding: gz\\+b64\n    content: ([A-Za-z0-9+/=]+)\n"
+  # The write_files entry of the Flux bootstrap document in the shared render.
+  flux_bootstrap_path = "/var/lib/catalyst/flux-bootstrap.yaml"
 }
 
 resource "random_password" "k3s_server_token" {
@@ -293,10 +292,11 @@ locals {
     mesh_peers_json = ""
   }) }
 
-  # The Flux bootstrap document of each render, decoded ("" when the render
-  # has no such entry; the precondition then stops the plan).
-  flux_bootstrap_packed = { for code, raw in local.control_plane_render_raw : code => regexall(local.flux_bootstrap_entry_re, raw) }
-  flux_bootstrap_shared = { for code, m in local.flux_bootstrap_packed : code => length(m) == 1 ? base64gunzip(m[0][0]) : "" }
+  # Each render after the comment strip that the other modules apply, and its
+  # Flux bootstrap document as the machine gets it ("" when the render has no
+  # such entry; the precondition then stops the plan).
+  control_plane_render  = { for code, raw in local.control_plane_render_raw : code => replace(raw, "/(?m)^[ ]*#( |$).*\n/", "") }
+  flux_bootstrap_shared = { for code, ud in local.control_plane_render : code => try(one([for f in yamldecode(ud).write_files : f.content if f.path == local.flux_bootstrap_path]), "") }
 
   # The document this module boots: the kit patch and the pack substitutes set.
   control_plane_flux_bootstrap = { for code, doc in local.flux_bootstrap_shared : code => replace(
@@ -304,17 +304,19 @@ locals {
     local.substitute_anchor, "${local.substitute_lines[code]}${local.substitute_anchor}",
   ) }
 
-  # The render with that document packed in place of the shared one, then the
-  # comment strip that the other modules apply.
-  control_plane_user_data = { for code, raw in local.control_plane_render_raw : code => replace(
-    length(local.flux_bootstrap_packed[code]) == 1 ? replace(raw, local.flux_bootstrap_packed[code][0][0], base64gzip(local.control_plane_flux_bootstrap[code])) : raw,
-    "/(?m)^[ ]*#( |$).*\n/", "",
+  # The same two changes made in the render, where the document is a literal
+  # block: every inserted line six spaces deeper.
+  block_root_path_anchor  = replace(local.root_path_anchor, "\n", "\n      ")
+  block_substitute_anchor = replace(local.substitute_anchor, "\n", "\n      ")
+  control_plane_user_data = { for code, ud in local.control_plane_render : code => replace(
+    replace(ud, local.block_root_path_anchor, "${replace(local.kit_patch, "\n", "\n      ")}${local.block_root_path_anchor}"),
+    local.block_substitute_anchor, "${replace(local.substitute_lines[code], "\n", "\n      ")}${local.block_substitute_anchor}",
   ) }
 
-  # The packed entry occurs exactly once in each render, and each changed text
-  # exactly once in its decoded document.
+  # Each render holds the document, each changed text occurs exactly once in
+  # it, and exactly once in the render as a line of its block.
   render_texts_found = alltrue([for code, doc in local.flux_bootstrap_shared :
-    length(local.flux_bootstrap_packed[code]) == 1 && length(split(local.root_path_anchor, doc)) == 2 && length(split(local.substitute_anchor, doc)) == 2
+    doc != "" && length(split(local.root_path_anchor, doc)) == 2 && length(split(local.substitute_anchor, doc)) == 2 && length(split(local.block_root_path_anchor, local.control_plane_render[code])) == 2 && length(split(local.block_substitute_anchor, local.control_plane_render[code])) == 2
   ])
 
   worker_user_data = { for name, m in local.workers : name => templatefile("${path.module}/cloudinit-worker.tftpl", {
@@ -433,7 +435,7 @@ resource "docker_container" "control_plane" {
 
     precondition {
       condition     = local.render_texts_found
-      error_message = "The shared template no longer holds exactly one packed (gz+b64) write_files entry /var/lib/catalyst/flux-bootstrap.yaml whose decoded document holds exactly one line starting '  path: ./clusters/_template/root/' and exactly one line starting '      WILDCARD_CERT_ISSUER: '. The local module sets its kit patch and its substitutes at these two texts."
+      error_message = "The shared template no longer holds exactly one write_files entry /var/lib/catalyst/flux-bootstrap.yaml, written plain, whose document holds exactly one line starting '  path: ./clusters/_template/root/' and exactly one line starting '      WILDCARD_CERT_ISSUER: '. The local module sets its kit patch and its substitutes at these two texts."
     }
   }
 }

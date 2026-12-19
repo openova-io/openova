@@ -3,8 +3,8 @@
 //
 // A ring is switched off by a commit: the contract key RINGS_DISABLED_JSON of
 // C5 lists the disabled rings, and the Kustomization that applies the kit
-// carries one delete patch per disabled ring. The patch selects the ring's
-// HelmReleases by the label every kit file carries
+// carries one delete patch for all of them (SOV-153). The patch selects the
+// rings' HelmReleases by the label every kit file carries
 // (catalyst.openova.io/ring) and deletes them; a selector that matches nothing
 // is no error, the Namespace and the HelmRepository of a ring stay, and
 // switching a ring back on is a fresh install of its HelmReleases.
@@ -91,29 +91,51 @@ func Encode(list []string) string {
 	return string(b)
 }
 
-// Patches returns the delete patch of each disabled ring, sorted by ring, in
-// the form of the entries of a Flux Kustomization's spec.patches.
+// Patches returns the one delete patch of the disabled rings, in the form of
+// the entries of a Flux Kustomization's spec.patches, and no entry when no
+// ring is disabled. The patch selects the rings by a set-based label selector,
+// the rings sorted and joined by commas: catalyst.openova.io/ring in (ai,commerce).
+// The first-boot template writes the same text (SOV-153).
 func Patches(disabled []string) []interface{} {
+	if len(disabled) == 0 {
+		return []interface{}{}
+	}
 	sorted := slices.Clone(disabled)
 	sort.Strings(sorted)
-	out := make([]interface{}, 0, len(sorted))
-	for _, r := range sorted {
-		out = append(out, map[string]interface{}{
-			"target": map[string]interface{}{
-				"kind":          "HelmRelease",
-				"labelSelector": Label + "=" + r,
-			},
-			"patch": deletePatch,
-		})
-	}
-	return out
+	return []interface{}{map[string]interface{}{
+		"target": map[string]interface{}{
+			"kind":          "HelmRelease",
+			"labelSelector": Label + " in (" + strings.Join(sorted, ",") + ")",
+		},
+		"patch": deletePatch,
+	}}
 }
 
-// isRingPatch reports whether a spec.patches entry is the delete patch of a
-// ring in the one form Patches writes: a target of exactly the kind
-// HelmRelease and the label selector of one switchable ring, and the delete
-// patch. Apply replaces those and leaves every other patch as it is, a patch
-// someone else wrote on the ring label among them.
+// selectedRings returns the rings a label selector of a ring patch names: the
+// set-based form Patches writes, or the form of one ring per patch
+// (catalyst.openova.io/ring=ai) a Kustomization written before SOV-153 holds.
+// It reports false for any other selector and for a list Validate refuses.
+func selectedRings(selector string) ([]string, bool) {
+	if ring, ok := strings.CutPrefix(selector, Label+"="); ok {
+		return []string{ring}, slices.Contains(Switchable, ring)
+	}
+	inner, ok := strings.CutPrefix(selector, Label+" in (")
+	if !ok {
+		return nil, false
+	}
+	inner, ok = strings.CutSuffix(inner, ")")
+	if !ok || inner == "" {
+		return nil, false
+	}
+	list := strings.Split(inner, ",")
+	return list, Validate(list) == nil
+}
+
+// isRingPatch reports whether a spec.patches entry is a delete patch of rings
+// in a form Patches writes or wrote: a target of exactly the kind HelmRelease
+// and a label selector selectedRings reads, and the delete patch. Apply
+// replaces those and leaves every other patch as it is, a patch someone else
+// wrote on the ring label among them.
 func isRingPatch(entry interface{}) bool {
 	m, ok := entry.(map[string]interface{})
 	if !ok || len(m) != 2 {
@@ -124,9 +146,9 @@ func isRingPatch(entry interface{}) bool {
 		return false
 	}
 	selector, _ := target["labelSelector"].(string)
-	ring, ok := strings.CutPrefix(selector, Label+"=")
+	_, ok = selectedRings(selector)
 	patch, _ := m["patch"].(string)
-	return ok && slices.Contains(Switchable, ring) && strings.TrimSpace(patch) == strings.TrimSpace(deletePatch)
+	return ok && strings.TrimSpace(patch) == strings.TrimSpace(deletePatch)
 }
 
 // Apply sets the ring patches of a Flux Kustomization to the disabled list:

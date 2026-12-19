@@ -158,7 +158,7 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring=") && !strcontains(output.flux_bootstrap_yaml, "/spec/patches")
+    condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring") && !strcontains(output.flux_bootstrap_yaml, "/spec/patches")
     error_message = "SOV-765: with no ring switched off, sovereign-root must carry no patch of the kit."
   }
 
@@ -177,7 +177,7 @@ run "hetzner_render_is_valid" {
   # values first boot wrote before. The reflector annotations of ghcr-pull hold
   # the per-Org pattern that guard G6 counts once, in that manifest; test (c) of
   # tests/e2e/bootstrap-kit compares them with the Secret first boot wrote.
-  # cloud-credentials stays the packed file of first boot, as before, and none
+  # cloud-credentials stays a file of first boot (plain, SOV-153), and none
   # of its keys enters the seed. The kit waits for the Kustomization that does it.
   # AIP-321 adds a fifth, model-upstream-key: the virtual key the parent issued
   # for this Sovereign on its model gateway, which first boot alone writes.
@@ -199,8 +199,8 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    encoding: gz+b64\n") && strcontains(output.boot_text, "\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ndata: {}\n") && length(regexall("(?m)^ *CLOUD_CREDENTIALS_", output.boot_text)) == 0
-    error_message = "SEC-154: first boot must write cloud-credentials as before, the packed file /var/lib/catalyst/cloud-credentials-secret.yaml (mode 0600, gz+b64) that decodes to the module's body, and put none of its keys into the seed file."
+    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    content: |\n") && strcontains(output.boot_text, "\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ndata: {}\n") && length(regexall("(?m)^ *CLOUD_CREDENTIALS_", output.boot_text)) == 0
+    error_message = "SEC-154: first boot must write cloud-credentials as before, the file /var/lib/catalyst/cloud-credentials-secret.yaml (mode 0600, written plain, SOV-153) that holds the module's body, and put none of its keys into the seed file."
   }
 
   assert {
@@ -259,14 +259,15 @@ run "hetzner_render_is_valid" {
   # SOV-140 — before the post-back, cloud-init creates
   # ServiceAccount kube-system/parent-bootstrap, its cluster-admin binding and
   # its token Secret, and writes the kubeconfig the post-back sends; right
-  # after the post-back it deletes that file.
+  # after the post-back it deletes that file. SOV-153: one loop over the
+  # accounts; a primary loops over parent-bootstrap alone.
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml N=parent-bootstrap S=kube-system K=/var/lib/catalyst/parent-bootstrap.kubeconfig\n") && strcontains(output.rendered_cloud_init, "    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}\n    subjects: [{kind: ServiceAccount, name: $N, namespace: $S}]\n") && strcontains(output.rendered_cloud_init, "    type: kubernetes.io/service-account-token\n    metadata: {name: $N-token, namespace: $S, annotations: {kubernetes.io/service-account.name: $N}}\n")
+    condition     = strcontains(output.rendered_cloud_init, "    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml S=kube-system\n    for N in parent-bootstrap; do K=/var/lib/catalyst/$N.kubeconfig T=\n") && strcontains(output.rendered_cloud_init, "    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}\n    subjects: [{kind: ServiceAccount, name: $N, namespace: $S}]\n") && strcontains(output.rendered_cloud_init, "    type: kubernetes.io/service-account-token\n    metadata: {name: $N-token, namespace: $S, annotations: {kubernetes.io/service-account.name: $N}}\n")
     error_message = "SOV-140: the ServiceAccount kube-system/parent-bootstrap, its cluster-admin binding or its token Secret parent-bootstrap-token is missing."
   }
 
   assert {
-    condition     = length(regexall("(?s)K=/var/lib/catalyst/parent-bootstrap\\.kubeconfig\n.*config set-credentials default --token=.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("(?s)for N in parent-bootstrap; do K=/var/lib/catalyst/\\$N\\.kubeconfig T=\n.*config set-credentials default --token=.*exit 98; }\n    done\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", output.rendered_cloud_init)) == 1
     error_message = "SOV-140: the parent-bootstrap kubeconfig must be written before the post-back and deleted right after it."
   }
 
@@ -282,18 +283,18 @@ run "hetzner_render_is_valid" {
   }
 
   # SOV-134 — the variables document (the template input `variables`)
-  # is written packed to /var/lib/catalyst/variables.env, one KEY=value line
+  # is written plain to /var/lib/catalyst/variables.env, one KEY=value line
   # per key in key order, and ConfigMap flux-system/sovereign-variables is
   # created from it right before flux-bootstrap.yaml is applied, so the
   # ConfigMap holds the contract keys besides the kit keys.
   assert {
     condition     = output.variables_env_written == true
-    error_message = "SOV-134: the write_files entry /var/lib/catalyst/variables.env (mode 0600, encoding gz+b64) must hold every key of the template input variables as KEY=value lines in key order."
+    error_message = "SOV-134: the write_files entry /var/lib/catalyst/variables.env (mode 0600, written plain) must hold every key of the template input variables, but those equal to their contract default (SOV-153), as KEY=value lines in key order."
   }
 
   assert {
-    condition     = length(regexall("(?m)^[A-Z][A-Z0-9_]*=", output.variables_env)) == 39 && strcontains(output.variables_env, "\nHANDOVER_AUTO=false\n") && strcontains(output.variables_env, "\nLOCAL_REGISTRY_HOST=registry.render-test.example.test\n") && strcontains(output.variables_env, "\nSOVEREIGN_CONSUME=origin\n") && !strcontains(output.variables_env, "POWERDNS_API_KEY")
-    error_message = "SOV-134: variables.env must carry the 39 keys of the variables document, among them HANDOVER_AUTO, LOCAL_REGISTRY_HOST and SOVEREIGN_CONSUME, and never POWERDNS_API_KEY."
+    condition     = length(regexall("(?m)^[A-Z][A-Z0-9_]*=", output.variables_env)) == 21 && length(output.variables_env_dropped) == 18 && strcontains(output.variables_env, "\nHANDOVER_AUTO=false\n") && strcontains(output.variables_env, "\nLOCAL_REGISTRY_HOST=registry.render-test.example.test\n") && strcontains(output.variables_env, "\nSOVEREIGN_CONSUME=origin\n") && strcontains(output.variables_env, "\nORIGIN_PROXY_ENDPOINTS_JSON={}\n") && strcontains(output.variables_env, "\nRELEASE_PUBLIC_KEY_B64=\n") && !strcontains(output.variables_env, "SOVEREIGN_MODE=") && !strcontains(output.variables_env, "MAIL_RELAY_PORT=") && !strcontains(output.variables_env, "POWERDNS_API_KEY")
+    error_message = "SOV-134, SOV-153 (E3): variables.env must carry the 21 keys of the variables document whose value is not their contract default or that the contract requires (HANDOVER_AUTO=false, ORIGIN_PROXY_ENDPOINTS_JSON={}, RELEASE_PUBLIC_KEY_B64= among them), leave out the 18 keys equal to their default (SOVEREIGN_MODE, MAIL_RELAY_PORT among them), and never carry POWERDNS_API_KEY."
   }
 
   assert {
@@ -301,7 +302,7 @@ run "hetzner_render_is_valid" {
     error_message = "SOV-134, SOV-510: ConfigMap sovereign-variables, then the Secret release-signing-key from RELEASE_PUBLIC_KEY_B64 of variables.env, must be created right before the one apply of flux-bootstrap.yaml, under the same exit 92."
   }
 
-  # SOV-142 — node artifacts come from the origin registry. The packed
+  # SOV-142 — node artifacts come from the origin registry. The plain
   # helper /var/lib/catalyst/oci_fetch is written before runcmd and sets
   # NODE_ARTIFACT_FALLBACK=true once (SOV-510 changes it to false). The k3s
   # installer (tag: k3s_version with + as -), the Gateway API manifest and
@@ -309,8 +310,8 @@ run "hetzner_render_is_valid" {
   # address of each as its fallback, and none of the three is downloaded
   # directly any more.
   assert {
-    condition     = length(regexall("(?s)\n  - path: /var/lib/catalyst/oci_fetch\n    permissions: '0700'\n    encoding: gz\\+b64\n    content: [A-Za-z0-9+/]+=*\n.*\nruncmd:\n", output.rendered_cloud_init)) == 1 && strcontains(output.boot_text, "\n#!/bin/sh\nNODE_ARTIFACT_FALLBACK=true\n") && length(regexall("NODE_ARTIFACT_FALLBACK=", output.boot_text)) == 1
-    error_message = "SOV-142: the write_files entry /var/lib/catalyst/oci_fetch (mode 0700, encoding gz+b64) must be written once, before runcmd, and must set NODE_ARTIFACT_FALLBACK=true, once."
+    condition     = length(regexall("(?s)\n  - path: /var/lib/catalyst/oci_fetch\n    permissions: '0700'\n    content: \\|\n.*\nruncmd:\n", output.rendered_cloud_init)) == 1 && strcontains(output.boot_text, "\n#!/bin/sh\nNODE_ARTIFACT_FALLBACK=true\n") && length(regexall("NODE_ARTIFACT_FALLBACK=", output.rendered_cloud_init)) == 1
+    error_message = "SOV-142: the write_files entry /var/lib/catalyst/oci_fetch (mode 0700, written plain) must be written once, before runcmd, and must set NODE_ARTIFACT_FALLBACK=true, once."
   }
 
   assert {
@@ -482,7 +483,7 @@ run "huawei_render_is_valid" {
   # values first boot wrote before. The reflector annotations of ghcr-pull hold
   # the per-Org pattern that guard G6 counts once, in that manifest; test (c) of
   # tests/e2e/bootstrap-kit compares them with the Secret first boot wrote.
-  # cloud-credentials stays the packed file of first boot, as before, and none
+  # cloud-credentials stays a file of first boot (plain, SOV-153), and none
   # of its keys enters the seed. The kit waits for the Kustomization that does it.
   # AIP-321 adds a fifth, model-upstream-key: the virtual key the parent issued
   # for this Sovereign on its model gateway, which first boot alone writes.
@@ -504,8 +505,8 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    encoding: gz+b64\n") && strcontains(output.boot_text, "\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ndata: {}\n") && length(regexall("(?m)^ *CLOUD_CREDENTIALS_", output.boot_text)) == 0
-    error_message = "SEC-154 (huawei branch): first boot must write cloud-credentials as before, the packed file /var/lib/catalyst/cloud-credentials-secret.yaml (mode 0600, gz+b64) that decodes to the module's body, and put none of its keys into the seed file."
+    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    content: |\n") && strcontains(output.boot_text, "\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ndata: {}\n") && length(regexall("(?m)^ *CLOUD_CREDENTIALS_", output.boot_text)) == 0
+    error_message = "SEC-154 (huawei branch): first boot must write cloud-credentials as before, the file /var/lib/catalyst/cloud-credentials-secret.yaml (mode 0600, written plain, SOV-153) that holds the module's body, and put none of its keys into the seed file."
   }
 
   assert {
@@ -566,12 +567,12 @@ run "huawei_render_is_valid" {
   # its token Secret, and writes the kubeconfig the post-back sends; right
   # after the post-back it deletes that file.
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml N=parent-bootstrap S=kube-system K=/var/lib/catalyst/parent-bootstrap.kubeconfig\n") && strcontains(output.rendered_cloud_init, "    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}\n    subjects: [{kind: ServiceAccount, name: $N, namespace: $S}]\n") && strcontains(output.rendered_cloud_init, "    type: kubernetes.io/service-account-token\n    metadata: {name: $N-token, namespace: $S, annotations: {kubernetes.io/service-account.name: $N}}\n")
+    condition     = strcontains(output.rendered_cloud_init, "    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml S=kube-system\n    for N in parent-bootstrap; do K=/var/lib/catalyst/$N.kubeconfig T=\n") && strcontains(output.rendered_cloud_init, "    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}\n    subjects: [{kind: ServiceAccount, name: $N, namespace: $S}]\n") && strcontains(output.rendered_cloud_init, "    type: kubernetes.io/service-account-token\n    metadata: {name: $N-token, namespace: $S, annotations: {kubernetes.io/service-account.name: $N}}\n")
     error_message = "SOV-140 (huawei branch): the ServiceAccount kube-system/parent-bootstrap, its cluster-admin binding or its token Secret parent-bootstrap-token is missing."
   }
 
   assert {
-    condition     = length(regexall("(?s)K=/var/lib/catalyst/parent-bootstrap\\.kubeconfig\n.*config set-credentials default --token=.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("(?s)for N in parent-bootstrap; do K=/var/lib/catalyst/\\$N\\.kubeconfig T=\n.*config set-credentials default --token=.*exit 98; }\n    done\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", output.rendered_cloud_init)) == 1
     error_message = "SOV-140 (huawei branch): the parent-bootstrap kubeconfig must be written before the post-back and deleted right after it."
   }
 
@@ -587,18 +588,18 @@ run "huawei_render_is_valid" {
   }
 
   # SOV-134 (huawei branch) — the variables document (the template input `variables`)
-  # is written packed to /var/lib/catalyst/variables.env, one KEY=value line
+  # is written plain to /var/lib/catalyst/variables.env, one KEY=value line
   # per key in key order, and ConfigMap flux-system/sovereign-variables is
   # created from it right before flux-bootstrap.yaml is applied, so the
   # ConfigMap holds the contract keys besides the kit keys.
   assert {
     condition     = output.variables_env_written == true
-    error_message = "SOV-134 (huawei branch): the write_files entry /var/lib/catalyst/variables.env (mode 0600, encoding gz+b64) must hold every key of the template input variables as KEY=value lines in key order."
+    error_message = "SOV-134 (huawei branch): the write_files entry /var/lib/catalyst/variables.env (mode 0600, written plain) must hold every key of the template input variables, but those equal to their contract default (SOV-153), as KEY=value lines in key order."
   }
 
   assert {
-    condition     = length(regexall("(?m)^[A-Z][A-Z0-9_]*=", output.variables_env)) == 39 && strcontains(output.variables_env, "\nHANDOVER_AUTO=false\n") && strcontains(output.variables_env, "\nLOCAL_REGISTRY_HOST=registry.render-test.example.test\n") && strcontains(output.variables_env, "\nSOVEREIGN_CONSUME=origin\n") && !strcontains(output.variables_env, "POWERDNS_API_KEY")
-    error_message = "SOV-134 (huawei branch): variables.env must carry the 39 keys of the variables document, among them HANDOVER_AUTO, LOCAL_REGISTRY_HOST and SOVEREIGN_CONSUME, and never POWERDNS_API_KEY."
+    condition     = length(regexall("(?m)^[A-Z][A-Z0-9_]*=", output.variables_env)) == 21 && length(output.variables_env_dropped) == 18 && strcontains(output.variables_env, "\nHANDOVER_AUTO=false\n") && strcontains(output.variables_env, "\nLOCAL_REGISTRY_HOST=registry.render-test.example.test\n") && strcontains(output.variables_env, "\nSOVEREIGN_CONSUME=origin\n") && strcontains(output.variables_env, "\nORIGIN_PROXY_ENDPOINTS_JSON={}\n") && strcontains(output.variables_env, "\nRELEASE_PUBLIC_KEY_B64=\n") && !strcontains(output.variables_env, "SOVEREIGN_MODE=") && !strcontains(output.variables_env, "MAIL_RELAY_PORT=") && !strcontains(output.variables_env, "POWERDNS_API_KEY")
+    error_message = "SOV-134, SOV-153 (E3) (huawei branch): variables.env must carry the 21 keys of the variables document whose value is not their contract default or that the contract requires (HANDOVER_AUTO=false, ORIGIN_PROXY_ENDPOINTS_JSON={}, RELEASE_PUBLIC_KEY_B64= among them), leave out the 18 keys equal to their default (SOVEREIGN_MODE, MAIL_RELAY_PORT among them), and never carry POWERDNS_API_KEY."
   }
 
   assert {
@@ -606,7 +607,7 @@ run "huawei_render_is_valid" {
     error_message = "SOV-134 (huawei branch): ConfigMap sovereign-variables must be created from variables.env right before the one apply of flux-bootstrap.yaml, under the same exit 92."
   }
 
-  # SOV-142 (huawei branch) — node artifacts come from the origin registry. The packed
+  # SOV-142 (huawei branch) — node artifacts come from the origin registry. The plain
   # helper /var/lib/catalyst/oci_fetch is written before runcmd and sets
   # NODE_ARTIFACT_FALLBACK=true once (SOV-510 changes it to false). The k3s
   # installer (tag: k3s_version with + as -), the Gateway API manifest and
@@ -614,8 +615,8 @@ run "huawei_render_is_valid" {
   # address of each as its fallback, and none of the three is downloaded
   # directly any more.
   assert {
-    condition     = length(regexall("(?s)\n  - path: /var/lib/catalyst/oci_fetch\n    permissions: '0700'\n    encoding: gz\\+b64\n    content: [A-Za-z0-9+/]+=*\n.*\nruncmd:\n", output.rendered_cloud_init)) == 1 && strcontains(output.boot_text, "\n#!/bin/sh\nNODE_ARTIFACT_FALLBACK=true\n") && length(regexall("NODE_ARTIFACT_FALLBACK=", output.boot_text)) == 1
-    error_message = "SOV-142 (huawei branch): the write_files entry /var/lib/catalyst/oci_fetch (mode 0700, encoding gz+b64) must be written once, before runcmd, and must set NODE_ARTIFACT_FALLBACK=true, once."
+    condition     = length(regexall("(?s)\n  - path: /var/lib/catalyst/oci_fetch\n    permissions: '0700'\n    content: \\|\n.*\nruncmd:\n", output.rendered_cloud_init)) == 1 && strcontains(output.boot_text, "\n#!/bin/sh\nNODE_ARTIFACT_FALLBACK=true\n") && length(regexall("NODE_ARTIFACT_FALLBACK=", output.rendered_cloud_init)) == 1
+    error_message = "SOV-142 (huawei branch): the write_files entry /var/lib/catalyst/oci_fetch (mode 0700, written plain) must be written once, before runcmd, and must set NODE_ARTIFACT_FALLBACK=true, once."
   }
 
   assert {
@@ -693,9 +694,9 @@ run "golden" {
   }
 
   # #7893 — golden files. Every file cloud-init writes from each fixture,
-  # a packed (gz+b64) entry decoded as cloud-init decodes it, must have the
+  # as cloud-init writes it (every entry plain since SOV-153), must have the
   # SHA-256 stored in golden.auto.tfvars.json. A change that only alters how
-  # the render carries a file (packing it) leaves these values as they are;
+  # the render carries a file (its indent in the block) leaves these values;
   # a change to what a node finds on its disk fails here.
   assert {
     condition     = jsonencode(output.files_sha256_hetzner) == jsonencode(var.golden_files_hetzner)
@@ -744,9 +745,10 @@ run "etcd_snapshots_http_endpoint" {
   }
 }
 
-# SOV-765: the rings switched off (C5 key RINGS_DISABLED_JSON) become one
-# delete patch per ring in the kit's Kustomization, in sorted order, added by
-# sovereign-root at first boot.
+# SOV-765: the rings switched off (C5 key RINGS_DISABLED_JSON) become a
+# delete patch in the kit's Kustomization, added by sovereign-root at first
+# boot. SOV-153: ONE patch for every ring, by a set-based selector with the
+# rings sorted, the text rings.Patches writes (TestTemplateRingPatch).
 run "rings_switched_off_patch_the_kit" {
   command = plan
 
@@ -756,13 +758,13 @@ run "rings_switched_off_patch_the_kit" {
   }
 
   assert {
-    condition     = strcontains(output.flux_bootstrap_yaml, "        name: sovereign-variables\n  patches:\n    - target: {group: kustomize.toolkit.fluxcd.io, name: bootstrap-kit}\n      patch: |\n        - op: add\n          path: /spec/patches\n          value:\n            - target:\n                kind: HelmRelease\n                labelSelector: catalyst.openova.io/ring=ai\n              patch: |\n                $patch: delete\n                apiVersion: helm.toolkit.fluxcd.io/v2\n                kind: HelmRelease\n                metadata:\n                  name: any\n            - target:\n                kind: HelmRelease\n                labelSelector: catalyst.openova.io/ring=commerce\n              patch: |\n                $patch: delete\n                apiVersion: helm.toolkit.fluxcd.io/v2\n                kind: HelmRelease\n                metadata:\n                  name: any\n---\n")
-    error_message = "SOV-765: sovereign-root must add to the kit's Kustomization one delete patch per ring switched off (ai, then commerce), in the form of spike SVC-210."
+    condition     = strcontains(output.flux_bootstrap_yaml, "        name: sovereign-variables\n  patches:\n    - target: {group: kustomize.toolkit.fluxcd.io, name: bootstrap-kit}\n      patch: |\n        - op: add\n          path: /spec/patches\n          value:\n            - target:\n                kind: HelmRelease\n                labelSelector: catalyst.openova.io/ring in (ai,commerce)\n              patch: |\n                $patch: delete\n                apiVersion: helm.toolkit.fluxcd.io/v2\n                kind: HelmRelease\n                metadata:\n                  name: any\n---\n")
+    error_message = "SOV-153: sovereign-root must add to the kit's Kustomization one delete patch for the rings switched off, selected by catalyst.openova.io/ring in (ai,commerce)."
   }
 
   assert {
-    condition     = length(regexall("catalyst.openova.io/ring=", output.flux_bootstrap_yaml)) == 2 && length(regexall("(?m)^  patches:$", output.flux_bootstrap_yaml)) == 1
-    error_message = "SOV-765: two rings switched off must render two patches in the one patches list of sovereign-root."
+    condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring=") && length(regexall("\\$patch: delete", output.flux_bootstrap_yaml)) == 1 && length(regexall("(?m)^  patches:$", output.flux_bootstrap_yaml)) == 1
+    error_message = "SOV-153: two rings switched off must render one delete patch in the one patches list of sovereign-root, never one patch per ring."
   }
 }
 
@@ -777,7 +779,7 @@ run "rings_none_off_patch_nothing" {
   }
 
   assert {
-    condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring=") && !strcontains(output.flux_bootstrap_yaml, "path: /spec/patches") && length(regexall("(?m)^  patches:$", output.flux_bootstrap_yaml)) == 0
+    condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring=") && !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring in") && !strcontains(output.flux_bootstrap_yaml, "path: /spec/patches") && length(regexall("(?m)^  patches:$", output.flux_bootstrap_yaml)) == 0
     error_message = "SOV-765: RINGS_DISABLED_JSON = [] must render no ring patch and no patches list on sovereign-root."
   }
 }

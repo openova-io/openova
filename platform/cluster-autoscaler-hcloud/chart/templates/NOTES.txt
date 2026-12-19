@@ -1,0 +1,3 @@
+{{- if include "bp-cluster-autoscaler-hcloud.workerCloudInitOffline" . }}
+Worker cloud-init: not rendered, because this render cannot read the cluster (helm template or a client-side dry run lists no Node). The key cloud-init of Secret hetzner-node-config is left empty and no join token is read or written. An install or upgrade reads Secret catalyst-infra/k3s-join (key token), and flux-system/harbor-robot-token while the registries carry the robot login, and fails if one is absent, empty or only whitespace (SOV-153).
+{{- end }}

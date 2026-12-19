@@ -290,10 +290,11 @@ func clean(obj map[string]interface{}, changeID string) map[string]interface{} {
 	return out
 }
 
-// applyRings sets on the committed Kustomization bootstrap-kit one delete
-// patch per ring that the key RINGS_DISABLED_JSON of the ConfigMap lists
-// (SOV-765), and drops the ring patches the key no longer lists, so the
-// committed kit switches off what the first boot switched off. A value that
+// applyRings sets on the committed Kustomization bootstrap-kit the one delete
+// patch for the rings that the key RINGS_DISABLED_JSON of the ConfigMap lists
+// (SOV-765, one patch since SOV-153), and drops the ring patches the key no
+// longer lists, so the committed kit switches off what the first boot
+// switched off. A value that
 // is not a list of switchable rings fails and nothing is committed. The spec
 // is copied first: the object read from the cluster is never changed.
 func applyRings(kit map[string]interface{}, data map[string]interface{}) error {

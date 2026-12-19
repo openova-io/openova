@@ -243,14 +243,13 @@ locals {
 
   # #7893: the files cloud-init writes, as it writes them. Each write_files
   # entry of each fixture's render (comment lines stripped), keyed by path:
-  # a packed entry (`encoding: gz+b64`) is decoded with base64gunzip, the
-  # same decoding cloud-init applies, a seal key file (`encoding: b64`,
-  # SEC-152) with base64decode, and a plain entry is the YAML string.
-  # An entry with any other encoding fails the render on purpose.
+  # a seal key file (`encoding: b64`, SEC-152) is decoded with base64decode,
+  # the decoding cloud-init applies, and a plain entry is the YAML string.
+  # SOV-153: first boot is plain, so a packed entry (gzipped, any encoding
+  # with gz) fails the render on purpose, as does any other encoding.
   files_by_fixture = { for fixture, raw in local.rendered_raw_by_fixture : fixture => {
     for f in yamldecode(replace(raw, "/(?m)^[ ]*#( |$).*\n/", "")).write_files :
     f.path => (
-      try(f.encoding, "") == "gz+b64" ? base64gunzip(f.content) :
       try(f.encoding, "") == "b64" ? base64decode(f.content) :
       try(f.encoding, "") == "" ? f.content :
       file("unsupported write_files encoding ${f.encoding} of ${f.path}")
@@ -259,7 +258,7 @@ locals {
 
   # The golden file hashes: the SHA-256 of each such file. They pin what a
   # node finds on its disk, independent of how the render carries it, so a
-  # change of the carriage (for example packing a file) that keeps every file
+  # change of the carriage (for example a file inlined as a block) that keeps every file
   # byte for byte keeps these values.
   file_sha256_by_fixture = { for fixture, files in local.files_by_fixture : fixture => { for p, c in files : p => sha256(c) } }
 
@@ -275,8 +274,9 @@ locals {
 
   files = local.files_by_fixture[var.provider_name]
 
-  # The Flux bootstrap document as the node has it. It travels packed, so
-  # every check of its content reads it here, not in the render.
+  # The Flux bootstrap document as the node has it: the YAML string of its
+  # plain entry, each line without the six spaces of the block indent. Every
+  # check of its content reads it here, not in the render.
   flux_bootstrap_yaml = local.files["/var/lib/catalyst/flux-bootstrap.yaml"]
 
   # SEC-152 — the seal key file as cloud-init writes it under /run, and the
@@ -372,11 +372,18 @@ locals {
 
   # SOV-134: the variables document as the file variables.env must hold it,
   # one KEY=value line per key of fixture_variables in key order, and the
-  # write_files entry that carries it packed (gz+b64). The runcmd creates
+  # write_files entry that carries it plain (SOV-153): a literal block, each
+  # line indented six spaces; the file it writes is that text and no more
+  # (no key after the last one). The runcmd creates
   # ConfigMap flux-system/sovereign-variables from that file.
-  variables_env         = join("", [for k in sort(keys(local.fixture_variables)) : "${k}=${local.fixture_variables[k]}\n"])
-  variables_env_entry   = "  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(local.variables_env)}\n"
-  variables_env_written = strcontains(local.rendered_cloud_init, local.variables_env_entry)
+  # SOV-153 (E3): a key the contract does not require and whose value equals
+  # its contract default is not written; ORIGIN_PROXY_ENDPOINTS_JSON stays,
+  # as the kit reads it with another default ('${ORIGIN_PROXY_ENDPOINTS_JSON:=}').
+  c5_schema             = jsondecode(file("${path.module}/../../../../docs/contracts/c5-upstream-variables.schema.json"))
+  variables_env_dropped = [for k in sort(keys(local.fixture_variables)) : k if !contains(local.c5_schema.required, k) && k != "ORIGIN_PROXY_ENDPOINTS_JSON" && try(local.c5_schema.properties[k].default, null) == local.fixture_variables[k]]
+  variables_env         = join("", [for k in sort(keys(local.fixture_variables)) : "${k}=${local.fixture_variables[k]}\n" if !contains(local.variables_env_dropped, k)])
+  variables_env_entry   = "  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    content: |\n${join("", [for l in compact(split("\n", local.variables_env)) : "      ${l}\n"])}"
+  variables_env_written = strcontains(local.rendered_cloud_init, local.variables_env_entry) && lookup(local.files, "/var/lib/catalyst/variables.env", "") == local.variables_env
 
   # SOV-147: every file of the kit, joined. The kit reads the key that stays,
   # never a copy that first boot no longer writes, and the writer region it
@@ -462,6 +469,10 @@ output "variables_env" {
 
 output "variables_env_written" {
   value = local.variables_env_written
+}
+
+output "variables_env_dropped" {
+  value = local.variables_env_dropped
 }
 
 output "flux_bootstrap_yaml" {

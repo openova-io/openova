@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -136,6 +137,63 @@ func TestRoundTrip(t *testing.T) {
 	}
 	if len(got) != 47 {
 		t.Errorf("ToMap renders %d keys, want the 47 contract keys", len(got))
+	}
+}
+
+// SOV-153: first boot writes no key of the drop map of the control-plane
+// template whose value equals that map's value. Each value is the key's
+// contract default, no such key is required, and the document without
+// them reads as the full one.
+func TestSparseDocumentEqualsTheFullOne(t *testing.T) {
+	tpl, err := os.ReadFile(filepath.Clean("../../../../infra/providers/_shared/cloudinit-control-plane.tftpl"))
+	if err != nil {
+		t.Fatalf("read the control-plane template: %v", err)
+	}
+	start := bytes.Index(tpl, []byte("if lookup({"))
+	end := bytes.Index(tpl, []byte("}, k, null) != v"))
+	if start < 0 || end < start {
+		t.Fatalf("the drop map of /var/lib/catalyst/variables.env is not in the template")
+	}
+	pairs := regexp.MustCompile(`([A-Z0-9_]+) = "([^"]*)"`).FindAllStringSubmatch(string(tpl[start:end]), -1)
+	if len(pairs) != 22 {
+		t.Fatalf("the drop map holds %d keys, want 22", len(pairs))
+	}
+	raw, err := os.ReadFile(filepath.Clean("contract/c5-upstream-variables.schema.json"))
+	if err != nil {
+		t.Fatalf("read the contract: %v", err)
+	}
+	var schema struct {
+		Required   []string `json:"required"`
+		Properties map[string]struct {
+			Default *string `json:"default"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatalf("parse the contract: %v", err)
+	}
+	required := map[string]bool{}
+	for _, k := range schema.Required {
+		required[k] = true
+	}
+	full, sparse := example(), example()
+	for _, p := range pairs {
+		k, v := p[1], p[2]
+		if d := schema.Properties[k].Default; d == nil || *d != v {
+			t.Errorf("%s: the template leaves out the value %q, which is not the contract default", k, v)
+		}
+		if required[k] {
+			t.Errorf("%s: the contract requires the key, so a document without it fails", k)
+		}
+		if full[k] != v {
+			t.Fatalf("%s: the example holds %q, not the default %q", k, full[k], v)
+		}
+		delete(sparse, k)
+	}
+	if got, want := mustFromMap(t, sparse), mustFromMap(t, full); !reflect.DeepEqual(got, want) {
+		t.Errorf("the sparse document reads differently from the full one:\n got %+v\nwant %+v", got, want)
+	}
+	if got := mustFromMap(t, sparse).ToMap(); !reflect.DeepEqual(got, full) {
+		t.Errorf("ToMap of the sparse document is not the full document:\n got %v\nwant %v", got, full)
 	}
 }
 

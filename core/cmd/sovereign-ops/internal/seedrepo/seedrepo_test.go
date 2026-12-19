@@ -157,10 +157,10 @@ func TestSeedRepoRefusals(t *testing.T) {
 	}
 }
 
-// TestSeedRepoRingPatches (SOV-765): the committed bootstrap-kit carries one
-// delete patch per ring the ConfigMap's RINGS_DISABLED_JSON lists, keeps a
-// patch that is not a ring's, drops a ring patch the key no longer lists, and
-// leaves the object read from the cluster unchanged.
+// TestSeedRepoRingPatches (SOV-765, SOV-153): the committed bootstrap-kit
+// carries one delete patch for the rings the ConfigMap's RINGS_DISABLED_JSON
+// lists, keeps a patch that is not a ring's, drops a ring patch of the old form
+// one patch per ring, and leaves the object read from the cluster unchanged.
 func TestSeedRepoRingPatches(t *testing.T) {
 	w := fake.New()
 	defer w.Close()
@@ -176,9 +176,8 @@ func TestSeedRepoRingPatches(t *testing.T) {
 	k := read(t, w, "bootstrap-kit.yaml")
 	del := "      $patch: delete\n      apiVersion: helm.toolkit.fluxcd.io/v2\n      kind: HelmRelease\n      metadata:\n        name: any\n"
 	want := "  patches:\n  - patch: keep-me\n    target:\n      kind: HelmRelease\n      name: bp-x\n" +
-		"  - patch: |\n" + del + "    target:\n      kind: HelmRelease\n      labelSelector: catalyst.openova.io/ring=ai\n" +
-		"  - patch: |\n" + del + "    target:\n      kind: HelmRelease\n      labelSelector: catalyst.openova.io/ring=commerce\n"
-	if !strings.Contains(k, want) || strings.Contains(k, "ring=access") {
+		"  - patch: |\n" + del + "    target:\n      kind: HelmRelease\n      labelSelector: catalyst.openova.io/ring in (ai,commerce)\n"
+	if !strings.Contains(k, want) || strings.Contains(k, "ring=") || strings.Count(k, "$patch: delete") != 1 {
 		t.Fatalf("bootstrap-kit.yaml:\n%s\nwant it to hold:\n%s", k, want)
 	}
 	if got := c.objects["Kustomization/bootstrap-kit"]["spec"].(map[string]interface{})["patches"].([]interface{}); len(got) != 2 {

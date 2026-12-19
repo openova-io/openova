@@ -48,6 +48,7 @@ on:
       - 'products/agenity/blueprint.yaml'
       - 'products/catalyst/chart/crds/partnerclient.yaml'
       - 'products/chargeback/internal/offerpub/testdata/published-default-offer.json'
+      - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
   workflow_dispatch:
 
 env:
