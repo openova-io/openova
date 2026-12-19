@@ -70,8 +70,6 @@ metadata:
   labels:
     catalyst.openova.io/slot: "55a"
     catalyst.openova.io/ring: provider
-  annotations:
-    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   # No shared slot depends on this release: the stateful slots wait for the
   # neutral gate storage-ready (slot 15b), which waits for the default

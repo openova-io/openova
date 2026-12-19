@@ -99,8 +99,6 @@ metadata:
   labels:
     catalyst.openova.io/slot: "55b"
     catalyst.openova.io/ring: provider
-  annotations:
-    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   # #4038-followup — gate on bp-reflector so the `ghcr-pull` imagePullSecret has
   # been mirrored into `huawei-evs-csi` BEFORE the private-image CSI pods are

@@ -58,8 +58,6 @@ metadata:
   labels:
     catalyst.openova.io/slot: "50"
     catalyst.openova.io/ring: provider
-  annotations:
-    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   interval: 15m
   releaseName: cluster-autoscaler

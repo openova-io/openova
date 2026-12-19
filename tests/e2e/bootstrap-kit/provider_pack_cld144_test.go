@@ -471,20 +471,10 @@ func ppValues(fsys fs.FS, pack, file, stem string) []string {
 	return problems
 }
 
-// ppKitBefore is the release parts the shared kit listed before the provider
-// packs. A Sovereign born before PROVIDER_OVERLAY_PATH applies no overlay, so
-// each keeps the annotation kustomize.toolkit.fluxcd.io/prune: disabled and
-// stays as it is with its source (clusters/_template/root/base-primary/
-// provider-pack.yaml). A release part the kit never listed carries no such
-// annotation: Flux removes it when its overlay stops listing it.
-var ppKitBefore = map[string]bool{
-	"50-cluster-autoscaler.yaml": true,
-	"55-bp-hcloud-ccm.yaml":      true,
-	"55a-bp-hcloud-csi.yaml":     true,
-	"55b-bp-huawei-evs-csi.yaml": true,
-}
-
-// ppReleasePart holds the rules of one release part of the overlay pack.
+// ppReleasePart holds the rules of one release part of the overlay pack. No
+// release part carries the annotation kustomize.toolkit.fluxcd.io/prune
+// (CLD-147): every region applies its overlay since the migration of CLD-145,
+// so Flux removes a release when its overlay stops listing it.
 func ppReleasePart(fsys fs.FS, pack, file string, inKit map[string]bool) []string {
 	var problems []string
 	bad := func(format string, a ...any) {
@@ -504,12 +494,8 @@ func ppReleasePart(fsys fs.FS, pack, file string, inKit map[string]bool) []strin
 		bad("the labels slot %q and ring provider are not kept", slot)
 	}
 	annotations, _ := ppGet(hr, "metadata", "annotations").(map[string]any)
-	prune, pruneSet := annotations["kustomize.toolkit.fluxcd.io/prune"]
-	switch {
-	case ppKitBefore[file] && prune != "disabled":
-		bad("the annotation kustomize.toolkit.fluxcd.io/prune: disabled is not kept")
-	case !ppKitBefore[file] && pruneSet:
-		bad("the annotation kustomize.toolkit.fluxcd.io/prune is %v: a release the kit never listed has no Sovereign that keeps it without its overlay", prune)
+	if prune, set := annotations["kustomize.toolkit.fluxcd.io/prune"]; set {
+		bad("the annotation kustomize.toolkit.fluxcd.io/prune is %v: Flux removes a release of an overlay when its overlay stops listing it", prune)
 	}
 	if spec, _ := hr["spec"].(map[string]any); spec != nil {
 		if s, ok := spec["suspend"]; ok {
@@ -580,7 +566,8 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 		"a release the kit lists too":             {edit(ppKit+"/kustomization.yaml", "  - 55a-bp-hcloud-csi-source.yaml\n", "  - 55a-bp-hcloud-csi-source.yaml\n  - 55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml: the kit lists it too"},
 		"a suspended release":                     {edit(ppKit+"/55-bp-hcloud-ccm.yaml", "  interval: 15m\n", "  suspend: ${HCLOUD_HR_SUSPEND:=false}\n  interval: 15m\n"), "spec.suspend is ${HCLOUD_HR_SUSPEND:=false}"},
 		"a driver turned off":                     {edit(ppKit+"/55a-bp-hcloud-csi.yaml", "    enabled: true\n", "    enabled: false\n"), "spec.values.enabled is false"},
-		"the prune annotation lost":               {edit(ppKit+"/50-cluster-autoscaler.yaml", "    kustomize.toolkit.fluxcd.io/prune: disabled\n", ""), "prune: disabled is not kept"},
+		"a prune annotation on a moved release":   {edit(ppKit+"/50-cluster-autoscaler.yaml", "  labels:\n", "  annotations:\n    kustomize.toolkit.fluxcd.io/prune: disabled\n  labels:\n"), "50-cluster-autoscaler.yaml: the annotation kustomize.toolkit.fluxcd.io/prune is disabled: Flux removes a release of an overlay when its overlay stops listing it"},
+		"a prune annotation of another value":     {edit(ppKit+"/55-bp-hcloud-ccm.yaml", "  labels:\n", "  annotations:\n    kustomize.toolkit.fluxcd.io/prune: enabled\n  labels:\n"), "55-bp-hcloud-ccm.yaml: the annotation kustomize.toolkit.fluxcd.io/prune is enabled"},
 		"a prune annotation the kit never needed": {edit(ppKit+"/55c-bp-huawei-cloud-controller.yaml", "  labels:\n", "  annotations:\n    kustomize.toolkit.fluxcd.io/prune: disabled\n  labels:\n"), "55c-bp-huawei-cloud-controller.yaml: the annotation kustomize.toolkit.fluxcd.io/prune is disabled"},
 		"the ring label lost":                     {edit(ppKit+"/55b-bp-huawei-evs-csi.yaml", "    catalyst.openova.io/ring: provider\n", ""), "ring provider are not kept"},
 		"a source part not listed":                {edit(ppKit+"/kustomization.yaml", "  - 55-bp-hcloud-ccm-source.yaml\n", ""), "the kit does not list its source part 55-bp-hcloud-ccm-source.yaml"},
