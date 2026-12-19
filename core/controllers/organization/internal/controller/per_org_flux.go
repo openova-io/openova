@@ -500,8 +500,11 @@ func (r *Reconciler) reconcilePerOrgFlux(ctx context.Context, org *orgapi.Organi
 
 // teardownPerOrgFlux removes the Organization's region files (each region's
 // Flux then prunes the Org's Flux objects and, through prune:true, the Org's
-// trees), then retires any pre-ADR-0015 API-created copies in this region.
-// Absent-as-success throughout.
+// trees). It deletes no Flux object: Flux is the one writer of the Flux kinds
+// (ADR-0021 C6) and since CTL-264 this controller's role holds no delete on
+// them. A pre-ADR-0015 API-created copy carries the name the region file
+// applies, so Flux adopted it and prunes it with the rest. Absent-as-success
+// throughout.
 //
 // The Organization's Keycloak release and own-domain Certificate are
 // prune-disabled (no Kustomization deletes them). Both live in the
@@ -509,7 +512,7 @@ func (r *Reconciler) reconcilePerOrgFlux(ctx context.Context, org *orgapi.Organi
 // guard, so the vcluster Kustomization (prune: true) deletes the namespace once
 // the region file is gone, and the namespace controller deletes both. The
 // Certificate is also deleted here by name, FIRST, before the commit lets the
-// Kustomizations go, and again after them for a copy re-applied in between;
+// Kustomizations go, and again after the commit for a copy re-applied in between;
 // any other error returns, and the caller keeps the finalizer. The Keycloak
 // release is NOT deleted here: Flux is the one writer of the Flux kinds
 // (ADR-0021 C6) and the controller's role grants only get, list and watch on
@@ -551,32 +554,6 @@ func (r *Reconciler) teardownPerOrgFlux(ctx context.Context, org *orgapi.Organiz
 		}
 	}
 
-	ns := r.FluxNamespace
-	if ns == "" {
-		ns = "flux-system"
-	}
-	gitRepoName, kustomizationName := perOrgFluxNames(slug)
-	for _, target := range []struct {
-		gvk  schema.GroupVersionKind
-		name string
-	}{
-		{fluxKustomizationGVK, perOrgRegionAppsKustomizationName(slug)},
-		{fluxKustomizationGVK, perOrgHostAppsKustomizationName(slug)},
-		{fluxKustomizationGVK, perOrgAppsKustomizationName(slug)},
-		{fluxKustomizationGVK, kustomizationName},
-		{fluxGitRepositoryGVK, gitRepoName},
-	} {
-		obj := &unstructured.Unstructured{}
-		obj.SetGroupVersionKind(target.gvk)
-		obj.SetNamespace(ns)
-		obj.SetName(target.name)
-		if r.Client == nil {
-			break
-		}
-		if err := r.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) && !isNoKindMatch(err) {
-			return fmt.Errorf("delete per-Org %s %s/%s: %w", target.gvk.Kind, ns, target.name, err)
-		}
-	}
 	if err := r.deleteOrgCertificate(ctx, slug); err != nil {
 		return err
 	}

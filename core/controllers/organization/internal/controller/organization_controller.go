@@ -509,7 +509,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 		// Per-Org vCluster Flux teardown (PR #3700 §4.3). The Flux CR pair
 		// carries NO ownerRef (cross-namespace GC trap), so the GC won't
-		// reap it — delete explicitly. Best-effort + absent-as-success +
+		// reap it: the teardown removes it from Git and the region's Flux
+		// prunes it (CTL-264). Best-effort + absent-as-success +
 		// no-op when GiteaInClusterURL is unset. Run first so Flux stops
 		// reconciling (and prune:true GCs the vCluster) before the other
 		// teardowns remove the Gitea Org / Keycloak realm.

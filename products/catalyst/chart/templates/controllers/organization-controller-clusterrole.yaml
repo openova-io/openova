@@ -169,23 +169,21 @@ rules:
   - apiGroups: ["catalyst.openova.io"]
     resources: ["environments"]
     verbs: ["get", "list", "watch", "create"]
-  # PR #3700 §4.3 (deferred half of #3687): the controller now
-  # find-or-creates the host-cluster Flux GitRepository + Kustomization
-  # that reconcile the per-Org `catalyst-tenant` repo's ./vcluster tree
-  # onto the host cluster — so the vCluster HelmRelease it authored in
-  # Gitea actually gets APPLIED (previously assumed a manual one-off
-  # Kustomization that never ran on a fresh prov, leaving the manifest as
-  # orphaned bytes / phase=Pending forever). These CRs live in
-  # flux-system; the controller create/update/delete-s them (delete on Org
-  # teardown — they carry no cross-namespace ownerRef per the Fix #42
-  # GC-trap idiom). source-controller + kustomize-controller own the
-  # spec.*.status writes.
+  # The per-Org host-cluster GitRepository + Kustomizations that reconcile
+  # the Org's `catalyst-tenant` repo live in flux-system; the controller
+  # commits them to Git and reads the objects Flux applies. CTL-264: it
+  # creates and deletes none (its teardown removes the region file and
+  # Flux prunes them), so this role holds no create or delete on them.
+  # update and patch stay for writes that leave spec unchanged (labels,
+  # annotations, finalizers), the only ones the intent lock admits when
+  # stage flux is deny. source-controller + kustomize-controller own the
+  # status writes.
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "update", "patch"]
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "update", "patch"]
   # CTL-130: the gitea-system-hook reconciler watches the Flux Receiver
   # flux-system/sovereign-gitea and keeps the Gitea system webhook at its
   # status.webhookPath (core/controllers/organization/internal/hooks). It

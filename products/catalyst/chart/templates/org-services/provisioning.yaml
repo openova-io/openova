@@ -92,17 +92,17 @@ subjects:
     name: provisioning
     namespace: org-services
 ---
-# flux-system-scoped Role: patch/delete the per-tenant Kustomization CRs that
-# live here (see #97 for why they live here and not in the tenant NS), and
-# read the kubeconfig Secrets those CRs reference. The service writes no
+# flux-system-scoped Role: read and patch the per-tenant Kustomization CRs
+# that live here (see #97 for why they live here and not in the tenant NS),
+# and read the kubeconfig Secrets those CRs reference. The service writes no
 # Secret here: bp-reflector copies each Organization's kubeconfig into
 # flux-system (core/controllers/organization/internal/gitops/region_local.go).
 #
-# Previously these rights were cluster-wide — a bug that resolved the wrong
-# CR name could have deleted flux-system/flux-system itself and taken all
-# reconciliation with it. Confining them to this one namespace means the
-# absolute worst a teardown bug can do is break one tenant's sync, not the
-# cluster.
+# CTL-264: stage flux of the intent lock is deny, so only Flux deletes a
+# Kustomization (pruned when its source leaves Git); this Role holds no
+# delete. Before that the rights were cluster-wide, then confined to this
+# namespace, so a teardown bug that resolved the wrong CR name could not
+# delete flux-system/flux-system.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -111,7 +111,7 @@ metadata:
 rules:
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
-    verbs: ["get", "list", "watch", "patch", "delete"]
+    verbs: ["get", "list", "watch", "patch"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list", "watch"]
