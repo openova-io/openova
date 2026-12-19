@@ -31955,24 +31955,36 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [CTL-210]
-  after: [FND-011, CLD-030, CLD-106, CLD-113, CLD-175, SOV-035, SOV-311, SOV-322, SOV-330, SOV-810, SEC-060, SEC-212, SEC-224, NET-011, NET-080, NET-131, NET-140, SVC-040, SVC-190, SVC-205, CTL-132, CTL-150, CTL-207, CTL-208, CTL-333, CMP-074, BSS-040, AIP-120, AIP-153, AIP-185, AIP-190, AIP-204, INF-135, INF-230, ACC-204]
+  after: [FND-011]
   touches:
   - products/catalyst/chart/values.yaml
   - scripts/baselines/lock-stages.json
+  - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+  - products/catalyst/bootstrap/api/internal/clusterwrite/clusterwrite_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -x -F '    access: audit' products/catalyst/chart/values.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "grep -q -x -F '    access: deny' products/catalyst/chart/values.yaml && bash products/catalyst/chart/tests/intent-lock.sh products/catalyst/chart"
+  - id: A2
+    run: "grep -q -x -F '    \"access\": \"deny\",' scripts/baselines/lock-stages.json && python3 scripts/check-lock-stages.py"
+  - id: A3
+    run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^TestCatalystAPIHasNoWriteVerbOnAKindAtDeny$' ./internal/clusterwrite/)\" && grep -q -E '^--- PASS: TestCatalystAPIHasNoWriteVerbOnAKindAtDeny ' <<<\"$out\""
+  - id: A4
+    run: "f=products/catalyst/chart/templates/clusterrole-cutover-driver.yaml && want=$'    resources: [\"useraccesses\"]\\n    verbs: [\"get\", \"list\", \"watch\"]' && got=\"$(grep -A1 -x -F '    resources: [\"useraccesses\"]' \"$f\")\" && test \"$got\" = \"$want\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Stage access denied
+  delivers: Stage access of the intent lock renders at deny with its baseline line at deny, and the ClusterRole of catalyst-api grants only reads on UserAccess.
 - id: CTL-213
   title: Lock stage environments to deny
   area: CTL
