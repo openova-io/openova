@@ -48006,6 +48006,10 @@ packages:
   after: []
   touches:
   - docs/ledger/plan/found/MIG-126.md
+  - products/vm-migration/api/v1alpha1/migration_types.go
+  - products/vm-migration/api/v1alpha1/readers.go
+  - products/vm-migration/api/v1alpha1/zz_generated.deepcopy.go
+  - products/vm-migration/chart/crds/migration.openova.io_migrations.yaml
   - products/vm-migration/internal/controller/migration/config.go
   - products/vm-migration/internal/controller/migration/cutover.go
   - products/vm-migration/internal/controller/migration/cutover_test.go
@@ -48019,6 +48023,7 @@ packages:
   - products/vm-migration/internal/controller/migration/prepare_test.go
   - products/vm-migration/internal/controller/migration/reconcile_test.go
   - products/vm-migration/internal/controller/migration/rollback.go
+  - products/vm-migration/internal/controller/migration/rollback_model_test.go
   - products/vm-migration/internal/controller/migration/rollback_test.go
   resources: []
   flips: []
@@ -48029,13 +48034,13 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(RehearsalNeverFences|AcceptNeverDestroys|ARollbackStopsTheTargetBringsTheSourceBackThenDestroysIt|ACancelMidCopyLeavesTheSourceUntouched|EveryRequestIsSafeToRepeatAfterARestart|AcceptAndRollbackCannotBothWin|AFailedCutoverRollsItsGroupBack|AFailedUnfenceStartsTheTargetAgain|ACancelAwaitingTheCutoverIsNeverFenced|TheUnfenceWaitsForARunningFence|AnAcceptOnceRecordedStaysAfterItIsWithdrawn|TheRequesterIsRecorded|ADestroyBegunNeverFencesTheSourceAgain|ARestartBetweenTheRecordAndTheDestroy|TheTargetStaysStoppedUntilTheSourceIsFencedAgain|AFailedRefenceKeepsTheTargetStopped|AnUndoSaysTheTargetRunsOnlyWhenItIsSeen|ADestroyThatCannotCompleteSaysTheSourceRuns)$' ./internal/controller/migration/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 18 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(RehearsalNeverFences|AcceptNeverDestroys|ARollbackStopsTheTargetBringsTheSourceBackThenDestroysIt|ACancelMidCopyLeavesTheSourceUntouched|EveryRequestIsSafeToRepeatAfterARestart|AcceptAndRollbackCannotBothWin|AFailedCutoverRollsItsGroupBack|AFailedUnfenceStartsTheTargetAgain|ACancelAwaitingTheCutoverIsNeverFenced|TheUnfenceWaitsForARunningFence|AnAcceptOnceRecordedStaysAfterItIsWithdrawn|TheRequesterIsRecorded|ADestroyBegunNeverFencesTheSourceAgain|ARestartBetweenTheRecordAndTheDestroy|TheTargetStaysStoppedUntilTheSourceIsFencedAgain|AFailedRefenceKeepsTheTargetStopped|AnUndoSaysTheTargetRunsOnlyWhenItIsSeen|ADestroyThatCannotCompleteSaysTheSourceRuns|ALostFailedUnfenceNeverResumesTheForwardPath|ADestroyTheProviderKeepsFailingShowsItsLastErrorAndCount|TheRollbackModelEveryPhaseAndEvent|TheRollbackModelRandomSequences)$' ./internal/controller/migration/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 22 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: A landed migration can be rolled back to the fenced source, accepted without destroying anything, cancelled before cutover, or rehearsed without touching the source.
 - id: MIG-127
