@@ -237,6 +237,8 @@ func migrationConfig(cfg config) migration.Config {
 		Namespace:           cfg.Namespace,
 		WorkerImage:         cfg.WorkerImage,
 		WorkerPool:          cfg.WorkerPool,
+		DeadlineSeconds:     cfg.DeadlineSeconds,
+		StaleAfterMinutes:   cfg.StaleAfterMinutes,
 		ModuleSource:        cfg.Landing.ModuleSource,
 		VarFiles:            cfg.Landing.VarFiles,
 		VolumeMode:          corev1.PersistentVolumeMode(cfg.Landing.VolumeMode),

@@ -73,6 +73,17 @@ func (p *pass) group(id string) string {
 	return "m:" + id
 }
 
+// wakeAtCutover asks for the Migration to be looked at again at its cutover
+// while that lies ahead: a cold machine awaits the cutover from its first
+// pass, and nothing else wakes the Migration at that time.
+func (p *pass) wakeAtCutover() {
+	c := p.mig.Spec.Cutover
+	if c == nil || p.mig.Spec.Rehearsal || p.plan == nil || !p.ready || !p.now.Before(c) {
+		return
+	}
+	p.after(c.Sub(p.now.Time))
+}
+
 // gather starts the cutover of every group whose time has come and whose
 // machines all await it: a group is fenced together or not at all, so a
 // machine of it that still copies, or failed, holds the others.
@@ -537,6 +548,12 @@ func (p *pass) server(ctx context.Context, m *migrationv1alpha1.MachineStatus) e
 		}
 		return err
 	}
+	since := p.now.Time
+	if m.PhaseSince != nil {
+		since = m.PhaseSince.Time
+	}
+	deadline := since.Add(p.r.Config.applyTimeout())
+	late := !p.now.Before(&metav1.Time{Time: deadline})
 	if landing.Stage(ws) != landing.StageServer {
 		var boot string
 		var data []string
@@ -548,22 +565,24 @@ func (p *pass) server(ctx context.Context, m *migrationv1alpha1.MachineStatus) e
 				data = append(data, id)
 			}
 		}
-		patch, err := landing.ToServer(ws, boot, data, string(t.facts.GuestFamily), string(t.facts.Firmware))
+		// A cutover's server is kept when its Workspace is deleted; a
+		// rehearsal's is not, as its source runs on.
+		patch, err := landing.ToServer(ws, boot, data, string(t.facts.GuestFamily), string(t.facts.Firmware), !p.mig.Spec.Rehearsal)
 		if err != nil {
 			p.fail(m, migrationv1alpha1.ReasonLandingFailed, err.Error())
 			return nil
 		}
 		p.after(waitPoll)
-		return p.r.Client.Patch(ctx, ws, patch)
+		err = p.r.Client.Patch(ctx, ws, patch)
+		if err != nil && late {
+			p.fail(m, migrationv1alpha1.ReasonLandingFailed, fmt.Sprintf("the Workspace %s was not moved to its server in %s: %v", name, p.r.Config.applyTimeout(), err))
+			return nil
+		}
+		return err
 	}
 	ready, outputs, message := landing.Observe(ws)
 	if !ready {
-		since := p.now.Time
-		if m.PhaseSince != nil {
-			since = m.PhaseSince.Time
-		}
-		deadline := since.Add(p.r.Config.applyTimeout())
-		if !p.now.Before(&metav1.Time{Time: deadline}) {
+		if late {
 			if message == "" {
 				message = "the server is not ready"
 			}

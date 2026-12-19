@@ -299,7 +299,8 @@ func TestChartDeploymentIsWhatTheControllerReads(t *testing.T) {
 		t.Fatalf("the rendered environment is refused: %v", err)
 	}
 	want := config{Namespace: chartNamespace, WriterRegion: "region-a", RegistryHost: "registry.example.test", WorkerImage: ciImage,
-		WorkerPool: "migration", OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200", Database: chartDatabase}
+		WorkerPool: "migration", OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200", Database: chartDatabase,
+		DeadlineSeconds: 86400, StaleAfterMinutes: 120}
 	got := cfg
 	got.Landing = landing{}
 	if !reflect.DeepEqual(got, want) {
@@ -375,6 +376,37 @@ func TestChartCarriesTheDatabaseNamePattern(t *testing.T) {
 			}
 			if cfg.Database != tc.want {
 				t.Fatalf("Database = %q, want %q", cfg.Database, tc.want)
+			}
+		})
+	}
+}
+
+// TestChartCarriesTheWorkerLimits renders a worker deadline and a snapshot age
+// that are not the defaults, one past the size YAML numbers print in
+// exponent form, so the values can only reach the Migration reconciler
+// through the Deployment's environment.
+func TestChartCarriesTheWorkerLimits(t *testing.T) {
+	for _, tc := range []struct {
+		deadline, stale int64
+	}{{172800, 45}, {1000000, 1440}} {
+		t.Run(strconv.FormatInt(tc.deadline, 10), func(t *testing.T) {
+			values := "worker:\n  deadlineSeconds: " + strconv.FormatInt(tc.deadline, 10) +
+				"\nsnapshots:\n  staleAfterMinutes: " + strconv.FormatInt(tc.stale, 10) + "\n"
+			d := controllerDeployment(t, mustRender(t, values))
+			env := map[string]string{"POD_NAMESPACE": chartNamespace}
+			for _, e := range d.Spec.Template.Spec.Containers[0].Env {
+				if e.ValueFrom == nil {
+					env[e.Name] = e.Value
+				}
+			}
+			cfg, err := loadConfig(getenv(env))
+			if err != nil {
+				t.Fatalf("the rendered environment %v is refused: %v", env, err)
+			}
+			mc := migrationConfig(cfg)
+			if mc.DeadlineSeconds != tc.deadline || int64(mc.StaleAfterMinutes) != tc.stale {
+				t.Fatalf("the Migration reconciler gets a deadline of %d s and a snapshot age of %d min, want %d and %d (environment %v)",
+					mc.DeadlineSeconds, mc.StaleAfterMinutes, tc.deadline, tc.stale, env)
 			}
 		})
 	}
@@ -880,6 +912,11 @@ func TestChartLandingRule(t *testing.T) {
 		return forProvider(map[string]any{"source": "Remote", "module": module})
 	}
 	other := "git::https://git.example.test/other.git"
+	// earlier is the landing module address of the release before a roll.
+	earlier := landingModule + "?ref=v1.0.0"
+	at := func(source, module, stage string) map[string]any {
+		return forProvider(map[string]any{"source": source, "module": module, "vars": []any{map[string]any{"key": "landing_stage", "value": stage}}})
+	}
 	note := map[string]any{"crossplane.io/external-name": "landing-1"}
 	type request struct {
 		name       string
@@ -901,6 +938,10 @@ func TestChartLandingRule(t *testing.T) {
 		{"update to another module", "UPDATE", workspace(remote(other), nil), workspace(remote(landingModule), nil), false},
 		{"update to the landing module", "UPDATE", workspace(remote(landingModule), nil), workspace(remote(other), nil), true},
 		{"update that removes spec", "UPDATE", workspace(nil, nil), workspace(remote(landingModule), nil), false},
+		{"update that keeps the module of an earlier release", "UPDATE", workspace(at("Remote", earlier, "server"), nil), workspace(at("Remote", earlier, "port"), nil), true},
+		{"update from the module of an earlier release to another", "UPDATE", workspace(at("Remote", other, "server"), nil), workspace(at("Remote", earlier, "port"), nil), false},
+		{"update that keeps a module inline", "UPDATE", workspace(at("Inline", earlier, "server"), nil), workspace(at("Inline", earlier, "port"), nil), false},
+		{"update that makes a kept module inline", "UPDATE", workspace(at("Inline", earlier, "server"), nil), workspace(at("Remote", earlier, "port"), nil), false},
 	}
 	disabled := []request{
 		{"create naming the empty module", "CREATE", workspace(remote(""), nil), nil, false},
@@ -908,6 +949,7 @@ func TestChartLandingRule(t *testing.T) {
 		{"update that leaves spec as it was", "UPDATE", workspace(remote(landingModule), note), workspace(remote(landingModule), nil), true},
 		{"update of spec", "UPDATE", workspace(remote(other), nil), workspace(remote(landingModule), nil), false},
 		{"update that removes spec", "UPDATE", workspace(nil, nil), workspace(remote(landingModule), nil), false},
+		{"update that keeps the module", "UPDATE", workspace(at("Remote", landingModule, "server"), nil), workspace(at("Remote", landingModule, "port"), nil), false},
 	}
 	for _, set := range []struct {
 		name     string
