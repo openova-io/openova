@@ -4737,10 +4737,10 @@ packages:
   adr: null
   due: null
   budget:
-    files: 60
-    lines: 7600
+    files: 70
+    lines: 10500
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
   delivers: The release writer pushes to main once per candidate, at the cut. Between two candidates the image-tag moves of every build go to the branch release/pending; the cut applies them to main's head, releases every chart that changed since its version was set (leaves first, the umbrella last), writes every lockstep site, runs the release guards on the result and pushes ONE commit carrying the trailer Candidate-Cut. A cut that fails half way is run again and ends in the same one commit, with no chart published twice under a new version. The local pack of a pull request takes every chart changed since the newest candidate from the tree.
 - id: FND-144
