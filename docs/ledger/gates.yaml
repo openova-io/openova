@@ -1835,12 +1835,13 @@ checks:
 - id: MIG-G09
   title: Intent round trip
   owner: MIG
-  state: not-built
+  state: expected-fail
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: A provider, two maps, a plan and a migration created through the routes are files in Git, are applied by Flux and become `Ready`, an unknown flavor is refused, and a cutover set through the route reaches the object.
+  implementation: tests/acceptance/sovereign/internal/suite/check_migration_intent.go
   delivered_by: MIG-156
 - id: MIG-G10
   title: Wave order

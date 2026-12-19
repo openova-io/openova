@@ -47,10 +47,10 @@ This file says what the tree defines. It does not say what a cluster has install
 | ScanPolicy | machines.openova.io | v1alpha1 | Namespaced | scanpolicies | platform/machine-operations/chart/crds/scanpolicies.yaml | yes |
 | TestScope | machines.openova.io | v1alpha1 | Namespaced | testscopes | platform/machine-operations/chart/crds/testscopes.yaml | yes |
 | Migration | migration.openova.io | v1alpha1 | Namespaced | migrations | products/vm-migration/chart/crds/migration.openova.io_migrations.yaml | yes |
-| MigrationPlan | migration.openova.io | v1alpha1 | Namespaced | migrationplans | products/vm-migration/chart/crds/migration.openova.io_migrationplans.yaml | no |
-| NetworkMap | migration.openova.io | v1alpha1 | Namespaced | networkmaps | products/vm-migration/chart/crds/migration.openova.io_networkmaps.yaml | no |
-| SourceProvider | migration.openova.io | v1alpha1 | Namespaced | sourceproviders | products/vm-migration/chart/crds/migration.openova.io_sourceproviders.yaml | no |
-| StorageMap | migration.openova.io | v1alpha1 | Namespaced | storagemaps | products/vm-migration/chart/crds/migration.openova.io_storagemaps.yaml | no |
+| MigrationPlan | migration.openova.io | v1alpha1 | Namespaced | migrationplans | products/vm-migration/chart/crds/migration.openova.io_migrationplans.yaml | yes |
+| NetworkMap | migration.openova.io | v1alpha1 | Namespaced | networkmaps | products/vm-migration/chart/crds/migration.openova.io_networkmaps.yaml | yes |
+| SourceProvider | migration.openova.io | v1alpha1 | Namespaced | sourceproviders | products/vm-migration/chart/crds/migration.openova.io_sourceproviders.yaml | yes |
+| StorageMap | migration.openova.io | v1alpha1 | Namespaced | storagemaps | products/vm-migration/chart/crds/migration.openova.io_storagemaps.yaml | yes |
 | Instrumentation | opentelemetry.io | v1alpha1 | Namespaced | instrumentations | platform/opentelemetry-operator/chart/crds/instrumentation-crd.yaml | no |
 | Organization | orgs.openova.io | v1 | Cluster | organizations | products/catalyst/chart/crds/organization.yaml | yes |
 | PartnerClient | orgs.openova.io | v1alpha1 | Namespaced | partnerclients | products/catalyst/chart/crds/partnerclient.yaml | yes |
