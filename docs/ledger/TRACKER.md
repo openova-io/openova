@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T17:15:03Z` |
+| Last refreshed | `2026-12-19T17:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10556](https://github.com/openova-io/openova/issues/10556) | PRD-607 OpenBao: transit signing lines for an Application | Other |
 | [#10560](https://github.com/openova-io/openova/issues/10560) | ACC-245 Machines as SSH targets | Other |
 | [#10561](https://github.com/openova-io/openova/issues/10561) | INF-440 Runner patch task | Other |
 | [#10567](https://github.com/openova-io/openova/issues/10567) | SOV-311 The central DNS provider's key and endpoint are deleted from the kit, th | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11065](https://github.com/openova-io/openova/issues/11065) | AIP-291 bp-vllm with tool-call parser, API key file and model cache on a GPU poo | Other |
 | [#11066](https://github.com/openova-io/openova/issues/11066) | MIG-127 Hermetic journeys on the local pack; function test | Other |
 | [#11067](https://github.com/openova-io/openova/issues/11067) | MIG-152 Console: Sources and Plans pages | Other |
+| [#11071](https://github.com/openova-io/openova/issues/11071) | INF-540 Lock stage machine-ops to deny | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T17:23 | [#11070](https://github.com/openova-io/openova/pull/11070) | #7087 | docs(ledger): plan update |
+| 2026-12-19T17:15 | [#11064](https://github.com/openova-io/openova/pull/11064) | #7087 | docs(ledger): plan update |
 | 2026-12-19T14:36 | [#11060](https://github.com/openova-io/openova/pull/11060) | #7087 | docs(ledger): plan update |
 | 2026-12-19T14:50 | [#11057](https://github.com/openova-io/openova/pull/11057) | fix(chart-suites): select a chart suite when a file of anoth |  |
 | 2026-12-19T14:49 | [#11056](https://github.com/openova-io/openova/pull/11056) | #10520 | fix(vm-migration): the worker image build tries every downlo |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-19T01:07 | [#11032](https://github.com/openova-io/openova/pull/11032) | #11031 | docs(runbooks): child records and public names move to the r |
 | 2026-12-18T23:50 | [#11029](https://github.com/openova-io/openova/pull/11029) | #7087 | docs(ledger): plan update |
 | 2026-12-19T03:05 | [#11028](https://github.com/openova-io/openova/pull/11028) | #11032 | feat(guards): the installation-literal check: a register for |
-| 2026-12-19T00:09 | [#11027](https://github.com/openova-io/openova/pull/11027) | #8941 | fix: the stability register names the architect's decisions  |
-| 2026-12-18T23:28 | [#11026](https://github.com/openova-io/openova/pull/11026) | #7087 | docs(ledger): plan update |
 
 ---
 
