@@ -10,7 +10,7 @@
 // carries an empty namespace; using it (rather than dropping the field)
 // keeps the reconciler correct even if a Request ever arrives carrying a
 // namespace (the historical namespaced-CR / cluster-scoped-Get mismatch
-// that produced 0 RoleBindings on hw224).
+// that produced 0 RoleBindings on an installation).
 //
 // Steady-state algorithm:
 //
@@ -146,35 +146,19 @@ func (r *UserAccessReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, nil
 	}
 
-	// ── Slice T3: tier-driven scope auto-injection (annotation-driven,
+	// ── Slice T3: the tier's enforced scopes (annotation-driven,
 	//    generic across tiers per docs/EPICS-1-6-unified-design.md §6.2).
-	autoInject, err := r.reconcileTierAutoInject(ctx, ua, spec)
+	autoInject, err := r.reconcileTierAutoInject(ctx, spec)
 	if err != nil {
 		// Errors here surface as condition + status; we still attempt
 		// the binding emission step so a transient annotation read
 		// failure doesn't block grant materialization.
-		logger.Info("tier auto-inject failed (continuing)", "err", err)
+		logger.Info("tier enforced scopes not resolved (continuing)", "err", err)
 	}
-	// If auto-inject patched the CR, refresh the parsed spec so the
-	// emission path sees the merged scope set on the same pass. Without
-	// this, the post-patch ResourceVersion and the auto-injected scope
-	// would only be visible on the NEXT reconcile. A grant from Git is not
-	// patched: its enforced scopes are bound from memory.
-	if autoInject.FromGit {
-		spec.Scopes = autoInject.CombinedScopes
-	} else if len(autoInject.Added) > 0 {
-		// The Patch returned, rewriting spec.scopes to the combined
-		// list. Re-fetch + re-parse so subsequent steps see the merged
-		// view.
-		fresh := &unstructured.Unstructured{}
-		fresh.SetGroupVersionKind(UserAccessGVK())
-		if getErr := r.Client.Get(ctx, req.NamespacedName, fresh); getErr == nil {
-			ua = fresh
-			if reparsed, vmsg2 := ParseSpec(ua); vmsg2 == "" {
-				spec = reparsed
-			}
-		}
-	}
+	// Bind the grant's own scopes plus the tier's enforced ones, for every
+	// grant, from Git or not. The controller writes no spec (its role has
+	// no write verb on useraccesses).
+	spec.Scopes = autoInject.CombinedScopes
 
 	// ── C5-followup: tier-aware emission (when spec.tierRoleRef set).
 	tierRBs, tierCRBs, tierRes, tierErr := r.computeTierBindings(ctx, ua, spec)
