@@ -43732,8 +43732,11 @@ packages:
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/baselines/products.json
+  - scripts/netpol-render-inputs.json
   - scripts/secret-guard-baselines/check-secret-object-register.txt
   - scripts/service-model-baseline.yaml
+  - tools/guards/cmd/installation-literals/baseline.yaml
+  - tools/guards/cmd/installation-literals/register.yaml
   resources: []
   flips: [AIP-G21]
   implements: []
