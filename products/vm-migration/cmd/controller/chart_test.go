@@ -160,6 +160,71 @@ func TestChartRendersNothingWithoutTheControllerImage(t *testing.T) {
 	}
 }
 
+// TestChartRendersTheControllerWithoutARelayImage: no template runs a relay,
+// so a release that names only the controller and worker images (the CI
+// values name no relay) renders the controller, and an empty relay changes
+// nothing.
+func TestChartRendersTheControllerWithoutARelayImage(t *testing.T) {
+	for _, extra := range []string{"", "images:\n  relay: \"\"\n"} {
+		controllerDeployment(t, mustRender(t, extra))
+	}
+}
+
+// packLanding is the block landing of the local pack's document
+// provider-values-vm-migration, as YAML under the key landing.
+func packLanding(t *testing.T) (map[string]any, string) {
+	t.Helper()
+	raw, err := os.ReadFile("../../../../clusters/_template/providers/local/values/provider-values-vm-migration.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cm struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := yaml.Unmarshal(raw, &cm); err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Landing map[string]any `json:"landing"`
+	}
+	if err := yaml.Unmarshal([]byte(cm.Data["values.yaml"]), &values); err != nil || values.Landing == nil {
+		t.Fatalf("the pack document's values have no block landing: %v", err)
+	}
+	return values.Landing, cm.Data["values.yaml"]
+}
+
+// TestPackLandingNeverStartsAHalfConfiguredController: landing switched on
+// by the local pack's document either names the image a landed machine
+// boots, so the Migration reconciler runs, or is refused, by the chart at
+// render and by the controller at start, with a message naming
+// landing.image. It is never a controller that validates plans for the
+// cloud-server route and moves no Migration.
+func TestPackLandingNeverStartsAHalfConfiguredController(t *testing.T) {
+	landingValues, doc := packLanding(t)
+	landingJSON, err := json.Marshal(landingValues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := fullEnv()
+	env["LANDING_JSON"] = string(landingJSON)
+	cfg, err := loadConfig(getenv(env))
+	switch {
+	case err != nil:
+		if !strings.Contains(err.Error(), "landing.image is empty while landing.enabled is true") {
+			t.Errorf("the controller refuses the pack's landing for another reason: %v", err)
+		}
+	case cfg.Landing.Enabled && cfg.Landing.Image == "":
+		t.Errorf("the controller starts on the pack's landing with landing on and no image: plans are offered the cloud-server route and no Migration reconciler runs")
+	}
+	_, renderErr := renderChart(t, doc)
+	if (err == nil) != (renderErr == nil) {
+		t.Errorf("the controller's verdict on the pack's landing (%v) is not the chart's (%v)", err, renderErr)
+	}
+	if renderErr != nil && !strings.Contains(renderErr.Error(), "landing.image is required when landing.enabled is true") {
+		t.Errorf("the chart refuses the pack's landing for another reason: %v", renderErr)
+	}
+}
+
 func TestChartObjects(t *testing.T) {
 	docs := mustRender(t, "")
 	want := []string{
@@ -740,14 +805,14 @@ func TestChartControllerInternalCallers(t *testing.T) {
 
 func TestChartRefuses(t *testing.T) {
 	for name, tc := range map[string]struct{ values, want string }{
-		"landing without a module":  {"landing:\n  enabled: true\n  moduleSource: \" \"\n", "landing.moduleSource is required when landing.enabled is true"},
+		"landing without a module":  {"landing:\n  enabled: true\n  moduleSource: \" \"\n  image: img\n", "landing.moduleSource is required when landing.enabled is true"},
+		"landing without an image":  {"landing:\n  enabled: true\n  moduleSource: git::m\n  image: \" \"\n", "landing.image is required when landing.enabled is true"},
 		"event stream without host": {"events:\n  natsURL: nats:///stream\n", `events.natsURL "nats:///stream" names no host`},
 		"no registry host":          {"registryHost: \"\"\n", "registryHost is required"},
 		"no writer region":          {"writerRegion: \"\"\n", "writerRegion is required"},
 		"no sovereign name":         {"sovereignFQDN: \"\"\n", "sovereignFQDN is required"},
 		"no event stream":           {"events:\n  natsURL: \"\"\n", "events.natsURL is required"},
 		"no worker image":           {"images:\n  worker: \"\"\n", "images.worker is required"},
-		"no relay image":            {"images:\n  relay: \"\"\n", "images.relay is required"},
 		"worker image by tag":       {"images:\n  worker: registry.example.test/vmcopy:1.0\n", "images.worker must name its image by digest"},
 		"controller image by tag":   {"images:\n  controller: registry.example.test/controller:1.0\n", "images.controller must name its image by digest"},
 	} {
@@ -859,7 +924,8 @@ func TestChartLandingRule(t *testing.T) {
 		values   string
 		requests []request
 	}{
-		{"enabled", "landing:\n  enabled: true\n  moduleSource: \"" + landingModule + "\"\n", enabled},
+		{"enabled", "landing:\n  enabled: true\n  moduleSource: \"" + landingModule + "\"\n  image: img\n" +
+			"  machineImages:\n    img:\n      refs:\n        native: r\n", enabled},
 		{"disabled", "", disabled},
 		{"disabled with a module", "landing:\n  enabled: false\n  moduleSource: \"" + landingModule + "\"\n", disabled[1:2]},
 	} {
