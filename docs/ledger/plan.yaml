@@ -12057,9 +12057,12 @@ packages:
   - infra/providers/local/main.tf
   - infra/providers/local/tests/local.tftest.hcl
   - platform/cluster-autoscaler-hcloud/README.md
+  - platform/cluster-autoscaler-hcloud/chart/templates/NOTES.txt
+  - platform/cluster-autoscaler-hcloud/chart/templates/_helpers.tpl
   - platform/cluster-autoscaler-hcloud/chart/templates/_worker-cloudinit.tpl
   - platform/cluster-autoscaler-hcloud/chart/templates/hetzner-node-config-secret.yaml
   - platform/cluster-autoscaler-hcloud/chart/values.yaml
+  - platform/self-sovereign-cutover/chart/tests/flux-source-host-lint.sh
   - products/catalyst/bootstrap/api/internal/lifecycle/network_registry_reconcile_test.go
   - products/catalyst/bootstrap/api/internal/lifecycle/release_rbac_test.go
   - products/catalyst/bootstrap/api/internal/lifecycle/rings.go
@@ -12072,6 +12075,7 @@ packages:
   - scripts/update-cloudinit-golden.sh
   - tests/acceptance/sovereign/internal/suite/check_ring_switch.go
   - tests/acceptance/sovereign/internal/suite/check_ring_switch_test.go
+  - tests/e2e/bootstrap-kit/kit_sparse_variables_sov153_test.go
   - tests/e2e/bootstrap-kit/ring_delete_patch_sov153_test.go
   - tests/e2e/bootstrap-kit/testdata/sov153/worker-primary.yaml
   - tests/e2e/bootstrap-kit/testdata/sov153/worker-secondary.yaml
@@ -12079,6 +12083,7 @@ packages:
   - tools/guards/cmd/first-boot-size/ceilings.txt
   - tools/guards/cmd/first-boot-size/main.go
   - tools/guards/cmd/first-boot-size/main_test.go
+  - tools/guards/cmd/installation-literals/register.yaml
   resources: []
   flips: []
   implements: []
@@ -12132,7 +12137,7 @@ packages:
     files: 70
     lines: 4500
   repeatable: false
-  ticket_rev: 5
+  ticket_rev: 6
   dropped: false
   delivers: 'The autoscaler chart renders the Hetzner worker user data from the cluster''s own Secrets, so the control-plane user data no longer carries it; the shared template writes the ring delete patch, the kubeconfig accounts and the feature-gate string once; both Huawei post-backs rewrite the kubeconfig in place and post with curl --retry; first boot writes no key of the variables document whose value equals its contract default, and the contract requires none of those 22 keys. No write_files entry is packed any more: the four control-plane surfaces are 29158, 29820, 31217 and 30770 bytes plain with two regions and 29710, 30372, 32221 and 31775 with six, the most the product accepts, each under its hard limit. The Go guard tools/guards/cmd/first-boot-size holds every surface plain and under a ceiling that may only fall, and the found file lists what remains by size.'
 - id: SOV-154
