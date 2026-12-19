@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T20:45:04Z` |
+| Last refreshed | `2026-12-19T21:00:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10608](https://github.com/openova-io/openova/issues/10608) | BSS-125 A credited wallet settles open invoices at once | Other |
-| [#10617](https://github.com/openova-io/openova/issues/10617) | ACC-211 Kind web: a recorded browser per session | Other |
 | [#10624](https://github.com/openova-io/openova/issues/10624) | NET-228 Cutover branches, generator branch and stale comments | Other |
 | [#10630](https://github.com/openova-io/openova/issues/10630) | PRD-703 Release the portal | Other |
 | [#10633](https://github.com/openova-io/openova/issues/10633) | SOV-810 Mothership mode complete | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#11099](https://github.com/openova-io/openova/issues/11099) | CLD-182 Re-prove Hetzner, single region | Other |
 | [#11106](https://github.com/openova-io/openova/issues/11106) | SEC-198 Remove the transitional cloud-credential Secrets | Other |
 | [#11111](https://github.com/openova-io/openova/issues/11111) | CTL-264 Lock stage flux to deny | Other |
+| [#11114](https://github.com/openova-io/openova/issues/11114) | CLD-212 Hard-zero directories; retire the old guard | Other |
+| [#11115](https://github.com/openova-io/openova/issues/11115) | SEC-330 TLS on the OpenBao listener | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T20:55 | [#11117](https://github.com/openova-io/openova/pull/11117) | #7087 | docs(ledger): plan update |
+| 2026-12-19T20:50 | [#11113](https://github.com/openova-io/openova/pull/11113) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:33 | [#11110](https://github.com/openova-io/openova/pull/11110) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:27 | [#11109](https://github.com/openova-io/openova/pull/11109) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:19 | [#11108](https://github.com/openova-io/openova/pull/11108) | #7087 | docs(ledger): plan update |
@@ -315,6 +317,7 @@ flowchart LR
 | 2026-12-19T19:50 | [#11102](https://github.com/openova-io/openova/pull/11102) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:44 | [#11101](https://github.com/openova-io/openova/pull/11101) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:36 | [#11098](https://github.com/openova-io/openova/pull/11098) | #7087 | docs(ledger): plan update |
+| 2026-12-19T20:45 | [#11097](https://github.com/openova-io/openova/pull/11097) | #1145 | fix(useraccess): a tier's enforced scopes are bound for ever |
 | 2026-12-19T19:31 | [#11096](https://github.com/openova-io/openova/pull/11096) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:16 | [#11095](https://github.com/openova-io/openova/pull/11095) | #7087 | docs(ledger): plan update |
 | 2026-12-19T18:34 | [#11094](https://github.com/openova-io/openova/pull/11094) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-19T14:49 | [#11056](https://github.com/openova-io/openova/pull/11056) | #10520 | fix(vm-migration): the worker image build tries every downlo |
 | 2026-12-19T12:43 | [#11055](https://github.com/openova-io/openova/pull/11055) | #7087 | docs(ledger): plan update |
 | 2026-12-19T11:06 | [#11054](https://github.com/openova-io/openova/pull/11054) | #7087 | docs(ledger): plan update |
-| 2026-12-19T10:11 | [#11053](https://github.com/openova-io/openova/pull/11053) | #7087 | docs(ledger): plan update |
-| 2026-12-19T09:09 | [#11052](https://github.com/openova-io/openova/pull/11052) | #7087 | docs(ledger): plan update |
-| 2026-12-19T08:56 | [#11051](https://github.com/openova-io/openova/pull/11051) | #7087 | docs(ledger): plan update |
 
 ---
 
