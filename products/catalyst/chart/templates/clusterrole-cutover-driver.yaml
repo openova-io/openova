@@ -256,25 +256,21 @@ rules:
 
   # ───────────────────────────────────────────────────────────────
   # USER ACCESS CRD — backs /users on the chroot Sovereign Console.
-  # The mother-side handlers (ListUserAccess, CreateUserAccess,
-  # UpdateUserAccess, DeleteUserAccess) read/write the
-  # access.openova.io/v1alpha1 UserAccess CR via the in-cluster
-  # dynamic client (issue #322). On the Sovereign chroot the
-  # catalyst-api SA needs full CRUD on this CRD to render and edit
-  # the User Access list. Caught live on omantel.biz 2026-05-06:
-  # GET /api/v1/deployments/{depId}/admin/user-access returned 500
-  # "useraccesses.access.openova.io is forbidden" because the SA
-  # had no rule covering this GVR.
+  # The handlers and the k8scache informer read the
+  # access.openova.io/v1alpha1 UserAccess CR through the in-cluster
+  # dynamic client; without a rule for this GVR the list answers 500
+  # "useraccesses.access.openova.io is forbidden" (seen live,
+  # 2026-05-06).
   #
-  # `create` MUST be in its own rule WITHOUT resourceNames per
-  # feedback_rbac_create_no_resourcenames.md.
+  # No write verb on useraccesses (CTL-212): stage access of the
+  # intent lock is deny, and catalyst-api writes no UserAccess in the
+  # cluster. A grant is a commit of clusters/<fqdn>/intent/access/
+  # <name>.yaml (internal/intent/access.go, CTL-210), never a write of
+  # this kind. Read only.
   # ───────────────────────────────────────────────────────────────
   - apiGroups: ["access.openova.io"]
     resources: ["useraccesses"]
-    verbs: ["create"]
-  - apiGroups: ["access.openova.io"]
-    resources: ["useraccesses"]
-    verbs: ["get", "list", "watch", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch"]
 
   # ───────────────────────────────────────────────────────────────
   # K8SCACHE DATA PLANE — chroot Sovereign-side k8scache.Factory
