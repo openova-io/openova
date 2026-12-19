@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T21:45:05Z` |
+| Last refreshed | `2026-12-19T22:00:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -317,6 +317,7 @@ flowchart LR
 | 2026-12-19T20:05 | [#11104](https://github.com/openova-io/openova/pull/11104) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:50 | [#11102](https://github.com/openova-io/openova/pull/11102) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:44 | [#11101](https://github.com/openova-io/openova/pull/11101) | #7087 | docs(ledger): plan update |
+| 2026-12-19T21:49 | [#11100](https://github.com/openova-io/openova/pull/11100) | #11099 | test(acceptance): a gate check judges the single-region life |
 | 2026-12-19T19:36 | [#11098](https://github.com/openova-io/openova/pull/11098) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:45 | [#11097](https://github.com/openova-io/openova/pull/11097) | #1145 | fix(useraccess): a tier's enforced scopes are bound for ever |
 | 2026-12-19T19:31 | [#11096](https://github.com/openova-io/openova/pull/11096) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-19T17:15 | [#11064](https://github.com/openova-io/openova/pull/11064) | #7087 | docs(ledger): plan update |
 | 2026-12-19T14:36 | [#11060](https://github.com/openova-io/openova/pull/11060) | #7087 | docs(ledger): plan update |
 | 2026-12-19T14:50 | [#11057](https://github.com/openova-io/openova/pull/11057) | fix(chart-suites): select a chart suite when a file of anoth |  |
-| 2026-12-19T14:49 | [#11056](https://github.com/openova-io/openova/pull/11056) | #10520 | fix(vm-migration): the worker image build tries every downlo |
 
 ---
 
