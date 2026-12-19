@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T19:30:08Z` |
+| Last refreshed | `2026-12-19T19:45:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10591](https://github.com/openova-io/openova/issues/10591) | PRD-601 Domestic payments with detached signatures and idempotency | Other |
 | [#10597](https://github.com/openova-io/openova/issues/10597) | CMP-155 Access signals on the posture hub | Other |
 | [#10599](https://github.com/openova-io/openova/issues/10599) | INF-450 MaintenanceWindow, PatchPolicy and the roll-out logic | Other |
 | [#10608](https://github.com/openova-io/openova/issues/10608) | BSS-125 A credited wallet settles open invoices at once | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11083](https://github.com/openova-io/openova/issues/11083) | MIG-151 Intent routes, credentials route, route-table entries | Other |
 | [#11088](https://github.com/openova-io/openova/issues/11088) | CTL-212 Lock stage access to deny | Other |
 | [#11091](https://github.com/openova-io/openova/issues/11091) | CLD-147 Remove the prune protection | Other |
+| [#11099](https://github.com/openova-io/openova/issues/11099) | CLD-182 Re-prove Hetzner, single region | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T19:44 | [#11101](https://github.com/openova-io/openova/pull/11101) | #7087 | docs(ledger): plan update |
+| 2026-12-19T19:36 | [#11098](https://github.com/openova-io/openova/pull/11098) | #7087 | docs(ledger): plan update |
+| 2026-12-19T19:31 | [#11096](https://github.com/openova-io/openova/pull/11096) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:16 | [#11095](https://github.com/openova-io/openova/pull/11095) | #7087 | docs(ledger): plan update |
 | 2026-12-19T18:34 | [#11094](https://github.com/openova-io/openova/pull/11094) | #7087 | docs(ledger): plan update |
 | 2026-12-19T18:15 | [#11093](https://github.com/openova-io/openova/pull/11093) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-19T03:28 | [#11046](https://github.com/openova-io/openova/pull/11046) | #7087 | docs(ledger): plan update |
 | 2026-12-19T02:26 | [#11045](https://github.com/openova-io/openova/pull/11045) | #7087 | docs(ledger): plan update |
 | 2026-12-19T07:08 | [#11044](https://github.com/openova-io/openova/pull/11044) | fix(ci): no actions/setup-go step archives the Go caches of  |  |
-| 2026-12-19T02:03 | [#11043](https://github.com/openova-io/openova/pull/11043) | #7087 | docs(ledger): plan update |
-| 2026-12-19T01:50 | [#11042](https://github.com/openova-io/openova/pull/11042) | #7087 | docs(ledger): plan update |
-| 2026-12-19T03:01 | [#11041](https://github.com/openova-io/openova/pull/11041) | #10993 | fix(ci): registry-drain waits on events with bounds a busy r |
 
 ---
 
