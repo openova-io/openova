@@ -1,0 +1,13 @@
+{
+  "orgName": "Child walk",
+  "provider": "huawei",
+  "sovereignDomainMode": "pool",
+  "sovereignPoolDomain": "omani.works",
+  "sovereignSubdomain": "t60",
+  "sovereignFQDN": "t60.omani.works",
+  "fireCutoverOnHandover": true,
+  "regions": [
+    {"provider": "huawei", "controlPlaneSize": "m7n.large.8", "workerSize": "m7n.xlarge.8", "workerCount": 3},
+    {"provider": "huawei", "controlPlaneSize": "m7n.large.8", "workerSize": "m7n.xlarge.8", "workerCount": 3}
+  ]
+}
