@@ -34,7 +34,9 @@
 # A run that is lost (its machine was rebooted, or is unreachable for OWNCI_LOST_POLLS (3)
 # polls) is queued again: its head starts again on a reachable machine. A head counts as
 # having a run once /var/lib/ci/<pr>/<sha>/.started exists here; .machine names its machine;
-# run-pr.sh writes .done there when it ends.
+# run-pr.sh writes .done there when it ends. run-pr.sh also claims the head across the machines
+# (ownci claim, OWNCI_STARTED_BY=poll): a run of the head that is alive anywhere (one started by
+# hand) keeps it, and this start does not run; a lost machine's claim is dropped here.
 # OWNCI_POLL_DRY=1 prints what it would stop and start and does nothing.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -265,6 +267,7 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     echo "$n" > "$h/.unanswered"
     if [ "$n" -ge "$LOST_POLLS" ] && [ "$DRY" != 1 ]; then
       log "pull request $pr: $m did not answer $n polls: its run of $sha is queued again"
+      ownci claim -pr "$pr" -sha "$sha" -machine "$m" -mode drop < /dev/null || log "pull request $pr: the claim of $sha by $m could not be dropped"
       rm -f "$h/.started" "$h/.machine" "$h/.unanswered"
     fi
     continue
@@ -274,7 +277,9 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
   if on "$a" "test -f '$h/.done'" < /dev/null; then
     [ "$DRY" != 1 ] || continue
     if [ "$a" != local ]; then
-      rsync -a --exclude 'run-*/src' --exclude 'run-*/variants' -e "$SSH" "root@$a:$h/" "$h/" < /dev/null || log "pull request $pr: the logs of $sha could not be copied from $m"
+      # Never over a newer file here (rsync --update): a whole-folder rsync -a put a stale copy over
+      # a log a job still wrote (19 December).
+      ownci fetch-logs -ssh "$SSH" -from "root@$a" -logdir "$h" < /dev/null || log "pull request $pr: the logs of $sha could not be copied from $m"
     fi
     : > "$h/.done"
     log "pull request $pr: the run of $sha on $m ended; its logs are here"
@@ -358,7 +363,7 @@ EOF
     --property=TimeoutStopSec=180 --property=KillMode=control-group \
     --property=StandardOutput='append:$CI/$pr/$sha/run-pr.out' --property=StandardError='append:$CI/$pr/$sha/run-pr.out' \
     --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
-    --setenv=OWNCI_PRIORITY='$prio' --setenv=OWNCI_EXPECT_SHA='$sha' \
+    --setenv=OWNCI_PRIORITY='$prio' --setenv=OWNCI_EXPECT_SHA='$sha' --setenv=OWNCI_STARTED_BY=poll \
     /bin/sh /opt/ownci/src/run-pr.sh '$pr'" < /dev/null; then
     echo "$m" > "$CI/$pr/$sha/.machine"
     : > "$CI/$pr/$sha/.started"
