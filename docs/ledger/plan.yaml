@@ -31890,6 +31890,8 @@ packages:
   - core/controllers/organization/internal/controller/organization_controller.go
   - core/controllers/organization/internal/controller/finalizer_patch_test.go
   - products/catalyst/chart/tests/intent-lock.sh
+  - tools/guards/cmd/installation-literals/register.yaml
+  - tools/guards/cmd/installation-literals/baseline.yaml
   resources: []
   flips: []
   implements: []
@@ -31915,7 +31917,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: Stage organizations of the intent lock renders at deny with its baseline line at deny, no role of the platform chart may create, change or delete an Organization outside Git, and the organization-controller writes its finalizers by a patch of metadata alone, which the lock admits at deny.
 - id: CTL-210
