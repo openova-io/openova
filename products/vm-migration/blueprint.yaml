@@ -15,6 +15,15 @@ spec:
     summary: Moves virtual machines from VMware into the Sovereign's cloud with their addresses.
   manifests:
     chart: bp-vm-migration
+  # The console pages of the migration area (sources with their logins, plans
+  # with each machine's concerns) as ONE menu candidate, off by default; the
+  # sovereign-admin switches it on in Settings, Menu.
+  consoleUI:
+    sidebarEntry: false
+    sidebarLabel: "Migration"
+    sidebarRoute: "/migration/sources"
+    sidebarOrder: 51
+    sidebarIcon: "M3 6h7v5H3zM14 13h7v5h-7zM10 8.5h4l-2-2M14 15.5h-4l2 2"
   topology:
     supported: [singleton]
     defaults: {single-region: singleton, multi-region: singleton}
