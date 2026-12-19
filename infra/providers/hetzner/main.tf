@@ -795,8 +795,9 @@ locals {
   EOT
 
   # cloud-credentials Secret — Hetzner. hcloud-token + the autoscaler keys
-  # (hcloud-cloud-init / network / firewall / ssh-key names) the bp-cluster-
-  # autoscaler-hcloud HelmRelease lifts via valuesFrom (#921 / #1778).
+  # (network / firewall / ssh-key names) the bp-cluster-autoscaler-hcloud
+  # HelmRelease lifts via valuesFrom (#921 / #1778). SOV-153: the worker
+  # cloud-init is no longer written here; the chart renders it.
   cloud_credentials_secret_yaml_hetzner_primary = <<-EOT
     apiVersion: v1
     kind: Secret
@@ -806,7 +807,6 @@ locals {
     type: Opaque
     stringData:
       hcloud-token: ${var.hcloud_token}
-      hcloud-cloud-init: ${base64encode(local.worker_cloud_init)}
       hcloud-network-name: ${hcloud_network.region["primary"].name}
       hcloud-firewall-name: ${hcloud_firewall.main.name}
       hcloud-ssh-key-name: ${hcloud_ssh_key.main.name}
@@ -823,18 +823,12 @@ locals {
       huawei-region: ""
   EOT
 
-  # ── Worker cloud-init computed BEFORE the control-plane cloud-init so it
-  # can be threaded into the CP template as `worker_cloud_init_b64`
-  # (issue #921). The CP cloud-init writes the base64-encoded value
-  # under the `hcloud-cloud-init` key of the canonical
-  # `flux-system/cloud-credentials` Secret, which the bp-cluster-autoscaler-
-  # hcloud HelmRelease lifts via Flux `valuesFrom` into
-  # `clusterAutoscalerHcloud.cloudInit`. cluster-autoscaler 1.32.x's
-  # Hetzner provider FATALs at startup ("`HCLOUD_CLUSTER_CONFIG` or
-  # `HCLOUD_CLOUD_INIT` is not specified") without it. The autoscaler-
-  # spawned worker uses the IDENTICAL bootstrap as Phase-0 workers so
-  # k3s join token, control-plane address, hardening drop-ins are all
-  # already aligned.
+  # ── Worker cloud-init of the Phase-0 workers. SOV-153: the autoscaler-
+  # spawned worker's copy no longer travels in the control plane's user
+  # data (it was 8 KB of it); bp-cluster-autoscaler-hcloud renders the
+  # same bytes from the variables document and the k3s-join Secret
+  # (templates/_worker-cloudinit.tpl), proven byte for byte by
+  # tests/e2e/bootstrap-kit/worker_cloudinit_sov153_test.go.
   worker_cloud_init = replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
     sovereign_fqdn             = var.sovereign_fqdn
     k3s_version                = var.k3s_version
@@ -1595,7 +1589,6 @@ locals {
         type: Opaque
         stringData:
           hcloud-token: ${var.hcloud_token}
-          hcloud-cloud-init: ${base64encode(local.secondary_region_worker_cloud_init[k])}
           hcloud-network-name: ${hcloud_network.region[k].name}
           hcloud-firewall-name: ${hcloud_firewall.main.name}
           hcloud-ssh-key-name: ${hcloud_ssh_key.main.name}
@@ -1627,11 +1620,10 @@ locals {
   }
 
   # Per-secondary-region worker cloud-init — joins the secondary region's
-  # own k3s CP via the secondary subnet's first usable IP (cidrhost(.../24, 2)).
-  # Phase-0 workers use this; cluster-autoscaler-spawned workers in the
-  # secondary region use the b64 form threaded into the secondary CP's
-  # cloudinit (HCLOUD_CLOUD_INIT env var on bp-cluster-autoscaler-hcloud,
-  # per issue #921).
+  # own k3s CP at local.secondary_region_cp_ips[k]. Phase-0 workers use
+  # this; since SOV-153 bp-cluster-autoscaler-hcloud renders the
+  # autoscaler-spawned worker's copy in the region (no longer threaded
+  # through the secondary CP's user data).
   secondary_region_worker_cloud_init = {
     for k, r in local.secondary_regions :
     k => replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
@@ -1646,15 +1638,15 @@ locals {
   }
 
   # #7893 — the Flux bootstrap document of the primary and of each secondary
-  # control-plane render, decoded as cloud-init decodes it on the node. The
-  # render carries it packed (`encoding: gz+b64`), so its text is not in the
-  # render; tests/multi_region.tftest.hcl reads it here. Nothing else uses
+  # control-plane render, as cloud-init writes it on the node. The render
+  # carries it plain (SOV-153), as a literal block six spaces deeper than the
+  # file; tests/multi_region.tftest.hcl reads it here. Nothing else uses
   # it, and null (never an error) when the entry is missing, so a plan cannot
   # fail on it.
-  flux_bootstrap_entry_re      = "\n  - path: /var/lib/catalyst/flux-bootstrap\\.yaml\n    permissions: '0600'\n    encoding: gz\\+b64\n    content: ([A-Za-z0-9+/=]+)\n"
-  control_plane_flux_bootstrap = try(base64gunzip(regex(local.flux_bootstrap_entry_re, local.control_plane_cloud_init)[0]), null)
+  flux_bootstrap_path          = "/var/lib/catalyst/flux-bootstrap.yaml"
+  control_plane_flux_bootstrap = try(one([for f in yamldecode(local.control_plane_cloud_init).write_files : f.content if f.path == local.flux_bootstrap_path]), null)
   secondary_region_flux_bootstrap = {
-    for k, ud in local.secondary_region_cloud_init : k => try(base64gunzip(regex(local.flux_bootstrap_entry_re, ud)[0]), null)
+    for k, ud in local.secondary_region_cloud_init : k => try(one([for f in yamldecode(ud).write_files : f.content if f.path == local.flux_bootstrap_path]), null)
   }
 }
 

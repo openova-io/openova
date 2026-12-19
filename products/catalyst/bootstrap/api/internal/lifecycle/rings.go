@@ -127,8 +127,8 @@ func (k *RingsRoute) Put(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"commit": res.Commit, "paths": paths, "disabled": json.RawMessage(rings.Encode(disabled))})
 }
 
-// setRingPatches returns the Kustomization bootstrap-kit with one delete patch
-// per ring of disabled, its other patches kept, and the annotation
+// setRingPatches returns the Kustomization bootstrap-kit with the one delete
+// patch for the rings of disabled, its other patches kept, and the annotation
 // catalyst.openova.io/change-id set to changeID. When the patches are already
 // those, it returns the document unchanged, so the commit library makes no
 // commit.

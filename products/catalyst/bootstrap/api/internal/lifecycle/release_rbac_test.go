@@ -487,7 +487,8 @@ func peerIsClusterAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(b)
-	i := strings.Index(s, "N=handover-peer")
+	// SOV-153: one loop writes parent-bootstrap and, in a follower, handover-peer.
+	i := strings.Index(s, `for N in parent-bootstrap%{ if sovereign_region_role != "primary" } handover-peer%{ endif }; do`)
 	if i < 0 || !strings.Contains(s[i:min(len(s), i+1200)], "kind: ClusterRoleBinding") ||
 		!strings.Contains(s[i:min(len(s), i+1200)], "kind: ClusterRole, name: cluster-admin}") {
 		t.Fatal("the peer account of a follower region (kube-system/handover-peer) is no longer bound to cluster-admin: model its role here")

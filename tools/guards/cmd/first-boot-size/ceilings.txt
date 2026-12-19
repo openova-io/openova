@@ -1,0 +1,44 @@
+# The ceilings of the first-boot user data (SOV-153, the architect's decision of
+# 19 December). Read by tools/guards/cmd/first-boot-size; one row per line,
+# fields separated by ONE tab, a line starting with # is a comment.
+#
+#   ceiling         <provider> <surface label> <ceiling bytes> <hard limit bytes>
+#   allow-encoding  <encoding> <path prefix> <reason>
+#   allow-decoder   <exact command fragment> <reason>
+#
+# A surface label is the label scripts/cloudinit-size-check.py prints for the
+# worst-case render: today's two regions, and the most regions the product
+# accepts (six: infra/providers/huawei/variables.tf, "At most six regions").
+# A ceiling is the size measured when the last packed entry left, rounded up to
+# the next 100 bytes. It is LOWERED by whoever makes the surface smaller and
+# raised only by decision: a change that raises a ceiling, raises a hard limit, removes
+# a row or adds an allow row fails unless its pull request body carries a line
+# "Decision: ADR-NNNN" naming an accepted decision record that holds the line
+# "Unfreezes: first-boot-size". A new surface enters at most 1,000 bytes under
+# its hard limit.
+#
+# hetzner: the hard limits are what the module accepts at plan time (its
+# preconditions; infra/providers/hetzner/user_data_worst_case.py).
+ceiling	hetzner	control-plane, primary region (worst case)	29200	32576
+ceiling	hetzner	control-plane, secondary region (worst case)	29900	32256
+ceiling	hetzner	worker, primary region (worst case)	6000	30720
+ceiling	hetzner	worker, secondary region (worst case)	6000	30720
+ceiling	hetzner	control-plane, primary region, 6 regions (worst case)	29800	32576
+ceiling	hetzner	control-plane, secondary region, 6 regions (worst case)	30400	32256
+ceiling	hetzner	worker, primary region, 6 regions (worst case)	6000	30720
+ceiling	hetzner	worker, secondary region, 6 regions (worst case)	6000	30720
+# huawei: the cloud's limit of profile.yaml (userDataLimitBytes).
+ceiling	huawei	control-plane, primary region (worst case)	31300	32768
+ceiling	huawei	control-plane, secondary region (worst case)	30800	32768
+ceiling	huawei	worker, primary region (worst case)	8100	32768
+ceiling	huawei	worker, secondary region (worst case)	8100	32768
+ceiling	huawei	control-plane, primary region, 6 regions (worst case)	32300	32768
+ceiling	huawei	control-plane, secondary region, 6 regions (worst case)	31800	32768
+ceiling	huawei	worker, primary region, 6 regions (worst case)	8100	32768
+ceiling	huawei	worker, secondary region, 6 regions (worst case)	8100	32768
+#
+# Plain: every write_files entry has no encoding or text/plain, and no command
+# decodes inline data. The exceptions, each with its reason:
+allow-encoding	b64	/run/catalyst-seal-stage/	the seal key may be binary bytes; written b64 by contract C8 (SEC-152), 44 bytes, not packing
+allow-decoder	--token="$(echo $T|base64 -d)"	decodes a ServiceAccount token read at run time from the Kubernetes API, not data carried in the user data
+allow-decoder	--from-literal=cosign.pub="$(sed -n s/^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables.env|base64 -d)"	decodes inline data: the release public key, a multi-line PEM carried as the contract key RELEASE_PUBLIC_KEY_B64 of the one-line-per-key variables document (SOV-510), about 240 bytes, not packing; written plain only by a change of the contract

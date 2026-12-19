@@ -245,11 +245,12 @@ clusterAutoscalerHcloud:
   # already writes for the initial worker fleet. At least one MUST be
   # non-empty when the autoscaler is enabled.
   #
-  # Per-Sovereign overlays populate one of these via Flux `valuesFrom`
-  # against the canonical `flux-system/cloud-credentials` Secret cloud-
-  # init writes at Phase 0 (the worker cloud-init is base64-encoded
-  # under the `hcloud-cloud-init` key of the same Secret that already
-  # carries `hcloud-token`).
+  # `cloudInit` is filled by Flux `valuesFrom` from the key
+  # `hcloud-cloud-init` of `flux-system/cloud-credentials` only on a
+  # Sovereign installed before SOV-153; a stored non-empty value wins and
+  # is written verbatim (upgrade in place). Since SOV-153 the first-boot
+  # user data no longer writes that key: the chart renders the worker
+  # cloud-init itself from `workerCloudInit` below.
   #
   # When BOTH are empty the chart still renders the Secret with both
   # keys empty so the upstream Deployment's secretKeyRef references
@@ -265,15 +266,39 @@ clusterAutoscalerHcloud:
   #   HCLOUD_CLOUD_INIT     — base64(cloud-init.yaml) shared bootstrap
   # The values supplied here MUST already be the BASE64-ENCODED form
   # per the upstream contract; the chart writes them verbatim into the
-  # Secret. Phase 0 cloud-init is responsible for the base64 encoding
-  # before stamping the `flux-system/cloud-credentials` key.
+  # Secret.
   clusterConfig: ""
   cloudInit: ""
 
+  # ─── Chart-rendered worker cloud-init (SOV-153) ────────────────────
+  # When `cloudInit` above is empty and `enabled` is true, the chart
+  # renders the worker user data of the Hetzner module
+  # (infra/providers/hetzner/cloudinit-worker.tftpl) in
+  # templates/_worker-cloudinit.tpl and base64-encodes it into
+  # HCLOUD_CLOUD_INIT. The tokens are never values: the join token is
+  # looked up in Secret catalyst-infra/k3s-join (key token) and, while a
+  # proxy name has a project path and `sovereignConsume` is origin, the
+  # parent registry's robot secret in flux-system/harbor-robot-token (key
+  # token). An absent Secret or key fails the render. Slot 50 enables it
+  # and substitutes the inputs below from sovereign-variables; the
+  # defaults equal the module's (fail2ban and unattended upgrades on, the
+  # control plane at 10.0.1.2).
+  workerCloudInit:
+    enabled: false
+    k3sVersion: ""
+    cpPrivateIP: "10.0.1.2"
+    enableFail2ban: true
+    enableUnattendedUpgrades: true
+    localRegistryHost: ""
+    sovereignConsume: "origin"
+    registryProxyProjectsJson: ""
+    originRegistryScheme: "https"
+    originRegistryHost: ""
+    originProxyEndpointsJson: ""
+
   # ─── Chart-derived HCLOUD_CLUSTER_CONFIG fallback (qa-loop Wave 5 #79) ──
-  # When `clusterConfig:` above is empty AND the per-Sovereign cloud-init
-  # has not yet stamped the `hcloud-cloud-init` key into
-  # `flux-system/cloud-credentials`, the chart's
+  # When `clusterConfig:` above is empty and no worker cloud-init reached
+  # the chart, the chart's
   # `templates/hetzner-node-config-secret.yaml` synthesises a minimal
   # HCLOUD_CLUSTER_CONFIG JSON from the existing
   # `cluster-autoscaler.autoscalingGroups[]` array (already mandatory for

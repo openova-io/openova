@@ -437,7 +437,7 @@ type Request struct {
 	// (SOV-765), such as ["ai","commerce"]. Validate refuses a name that is
 	// not a switchable ring and a name given twice; childVariables writes the
 	// list as RINGS_DISABLED_JSON of the variables document, and the first
-	// boot puts one delete patch per ring on the kit's Kustomization.
+	// boot puts one delete patch for those rings on the kit's Kustomization.
 	RingsDisabled []string `json:"ringsDisabled,omitempty"`
 
 	// ParentDomains — the canonical multi-domain payload introduced by
