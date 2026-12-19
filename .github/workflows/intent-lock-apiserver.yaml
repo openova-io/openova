@@ -111,7 +111,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: tests/e2e/bootstrap-kit/go.mod
-          cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
+          cache: false
 
       - name: Install yq
         run: |

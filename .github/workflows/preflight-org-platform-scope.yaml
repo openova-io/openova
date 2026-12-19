@@ -43,7 +43,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: core/controllers/go.mod
-          cache-dependency-path: core/controllers/go.sum
+          cache: false
 
       # kind and helm come preinstalled on the ubuntu runner image; the
       # helm/kind-action downloads kind from github.com releases, which made

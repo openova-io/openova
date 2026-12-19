@@ -46,7 +46,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.23'
-          cache-dependency-path: core/controllers/go.sum
+          cache: false
       - name: go vet
         working-directory: core/controllers
         run: go vet ./access/... ./pkg/natsbus/...

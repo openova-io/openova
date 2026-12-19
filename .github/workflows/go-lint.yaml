@@ -177,7 +177,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: products/catalyst/bootstrap/api/go.mod
-          cache-dependency-path: products/catalyst/bootstrap/api/go.sum
+          cache: false
       - name: 'provider-contract self-test | bash scripts/check-provider-contract.sh --self-test'
         if: ${{ !cancelled() }}
         run: bash scripts/check-provider-contract.sh --self-test
@@ -189,7 +189,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: core/controllers/go.mod
-          cache-dependency-path: core/controllers/go.sum
+          cache: false
       - name: 'variables-documents | Tests of the package upstream'
         if: ${{ !cancelled() && github.event_name != 'push' }}
         working-directory: core/controllers

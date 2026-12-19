@@ -99,7 +99,7 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: core/controllers/go.mod
-          cache-dependency-path: core/controllers/go.sum
+          cache: false
 
       - name: Install yq v4.44.3 (the pin of blueprint-release.yaml)
         run: |

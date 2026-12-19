@@ -67,8 +67,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: |
-            core/cmd/cert-manager-dynadot-webhook/go.sum
+          cache: false
 
       - name: Run unit tests — webhook
         working-directory: core/cmd/cert-manager-dynadot-webhook

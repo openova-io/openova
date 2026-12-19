@@ -43,7 +43,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: core/pool-domain-manager/go.sum
+          cache: false
 
       - name: Run unit tests
         working-directory: core/pool-domain-manager
