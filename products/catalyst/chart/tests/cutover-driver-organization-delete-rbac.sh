@@ -31,11 +31,10 @@
 # leave the source string present and the live SA still denied.
 #
 # Least privilege is asserted too — see the NOT-GRANTED section: the
-# cascade's own Flux teardown (per_org_flux.go teardownPerOrgFlux) runs
-# under the organization-controller SA, which already carries delete on
-# kustomizations + gitrepositories
-# (templates/controllers/organization-controller-clusterrole.yaml). The
-# catalyst-api SA must NOT be widened to those.
+# cascade's own Flux teardown (per_org_flux.go teardownPerOrgFlux) removes
+# the per-Org Flux objects from Git and Flux prunes them (CTL-264): even
+# the organization-controller SA holds no delete on a Kustomization or a
+# GitRepository. The catalyst-api SA must NOT be widened to those.
 #
 # Usage: bash tests/cutover-driver-organization-delete-rbac.sh [CHART_DIR]
 
@@ -130,9 +129,9 @@ echo "── NOT GRANTED — least privilege, the control on this gate ──"
 # A "fix" that widened the SA to '*' or bolted delete onto the Flux kinds
 # would pass every assertion above. These make the gate discriminate.
 assert_not_granted kustomize.toolkit.fluxcd.io kustomizations delete \
-  "the per-Org Flux teardown runs under the organization-controller SA, which already carries this verb; catalyst-api never deletes a Kustomization."
+  "the per-Org Flux teardown leaves the delete to Flux's prune (CTL-264); catalyst-api never deletes a Kustomization."
 assert_not_granted source.toolkit.fluxcd.io gitrepositories delete \
-  "same — organization-controller-clusterrole.yaml already grants it; catalyst-api never deletes a GitRepository."
+  "same: Flux prunes the per-Org GitRepository (CTL-264); catalyst-api never deletes one."
 assert_not_granted orgs.openova.io organizations '*' \
   "wildcard verbs on the tenancy root are never least privilege."
 

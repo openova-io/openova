@@ -12,8 +12,10 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
@@ -29,14 +31,18 @@ const (
 var testRegions = regions.New(testRegionA, testRegionB)
 
 // fakeRegionGit is an in-memory RegionGit: owner/repo/path → bytes;
-// commits counts the commits that changed a file.
+// commits counts the commits that changed a file; applied is the fake Flux's
+// inventory, the objects fluxApplyRegionFile applied from a file.
 type fakeRegionGit struct {
 	mu      sync.Mutex
 	files   map[string][]byte
 	commits int
+	applied map[string][]*unstructured.Unstructured
 }
 
-func newFakeRegionGit() *fakeRegionGit { return &fakeRegionGit{files: map[string][]byte{}} }
+func newFakeRegionGit() *fakeRegionGit {
+	return &fakeRegionGit{files: map[string][]byte{}, applied: map[string][]*unstructured.Unstructured{}}
+}
 
 func (f *fakeRegionGit) EnsureOrg(_ context.Context, slug, _, _, _ string) (gitea.Org, error) {
 	return gitea.Org{Username: slug}, nil
@@ -135,9 +141,19 @@ func decodeDocs(t *testing.T, data []byte) []*unstructured.Unstructured {
 func fluxApplyRegionFile(t *testing.T, r *Reconciler, fg *fakeRegionGit, org *orgapi.Organization, region string) {
 	t.Helper()
 	owner, repo := r.sovereignRegionRepo()
-	data, ok := fg.get(owner + "/" + repo + "/" + perOrgRegionFilePath(r.regionFQDN(org), region, org.Spec.Slug))
-	if !ok {
-		return // teardownPerOrgFlux already deleted this region's objects
+	key := owner + "/" + repo + "/" + perOrgRegionFilePath(r.regionFQDN(org), region, org.Spec.Slug)
+	data, ok := fg.get(key)
+	if !ok { // the file is gone: Flux prunes what it applied from it
+		fg.mu.Lock()
+		inventory := fg.applied[key]
+		delete(fg.applied, key)
+		fg.mu.Unlock()
+		for _, o := range inventory {
+			if err := r.Delete(asFlux(context.Background()), o); err != nil && !apierrors.IsNotFound(err) {
+				t.Fatalf("flux prune %s: %v", o.GetName(), err)
+			}
+		}
+		return
 	}
 	// postBuild default substitution: ${VAR:=default} → default.
 	s := string(data)
@@ -155,7 +171,11 @@ func fluxApplyRegionFile(t *testing.T, r *Reconciler, fg *fakeRegionGit, org *or
 		s = s[:i] + val + s[i+j+1:]
 	}
 	ctx := context.Background()
-	for _, o := range decodeDocs(t, []byte(s)) {
+	objs := decodeDocs(t, []byte(s))
+	fg.mu.Lock()
+	fg.applied[key] = objs
+	fg.mu.Unlock()
+	for _, o := range objs {
 		cur := &unstructured.Unstructured{}
 		cur.SetGroupVersionKind(o.GroupVersionKind())
 		err := r.Get(ctx, client.ObjectKey{Namespace: o.GetNamespace(), Name: o.GetName()}, cur)
@@ -203,8 +223,44 @@ func reconcilePerOrgFluxApplied(t *testing.T, r *Reconciler, ctx context.Context
 	return nil
 }
 
+// teardownPerOrgFluxApplied runs teardownPerOrgFlux on a client that refuses
+// every delete of a Flux kind (fluxDeletesOnly), then region A's Flux, which
+// prunes the Org's objects once the file is gone.
 func teardownPerOrgFluxApplied(t *testing.T, r *Reconciler, ctx context.Context, org *orgapi.Organization) error {
 	t.Helper()
-	ensureTestRegionWiring(r)
-	return r.teardownPerOrgFlux(ctx, org)
+	fg := ensureTestRegionWiring(r)
+	if r.Client != nil {
+		c, ok := r.Client.(client.WithWatch)
+		if !ok {
+			t.Fatalf("the client %T cannot be gated", r.Client)
+		}
+		r.Client = fluxDeletesOnly(c)
+		defer func() { r.Client = c }()
+	}
+	err := r.teardownPerOrgFlux(ctx, org)
+	if r.Client != nil && strings.TrimSpace(r.GiteaInClusterURL) != "" {
+		fluxApplyRegionFile(t, r, fg, org, testRegionA)
+	}
+	return err
+}
+
+// fluxActor marks a context as the fake Flux's.
+type fluxActor struct{}
+
+func asFlux(ctx context.Context) context.Context { return context.WithValue(ctx, fluxActor{}, true) }
+
+// fluxDeletesOnly answers as the API server does since CTL-264: only Flux
+// deletes a Flux kind (ADR-0021 C6), so a delete of one from any other caller
+// is Forbidden. The fake Flux's prune (asFlux) passes.
+func fluxDeletesOnly(c client.WithWatch) client.Client {
+	return interceptor.NewClient(c, interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			gvk := obj.GetObjectKind().GroupVersionKind()
+			if ctx.Value(fluxActor{}) == nil && strings.HasSuffix(gvk.Group, ".toolkit.fluxcd.io") {
+				return apierrors.NewForbidden(schema.GroupResource{Group: gvk.Group, Resource: strings.ToLower(gvk.Kind) + "s"},
+					obj.GetName(), errors.New("no delete on the Flux kinds"))
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+	})
 }

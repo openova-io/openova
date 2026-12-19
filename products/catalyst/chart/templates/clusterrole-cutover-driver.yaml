@@ -680,51 +680,32 @@ rules:
   # ───────────────────────────────────────────────────────────────
   # Issue #3996 / #3999 — RECONCILER-MANAGEMENT ACTIONS (reconcile /
   # suspend / resume) on the Cloud view's Reconciliation lens. The
-  # handler (internal/handler/reconcilers.go ReconcilerAction) drives
-  # the FULL Flux reconciler set via the in-cluster dynamic client:
-  #   reconcile → MergePatch metadata.annotations
-  #               reconcile.fluxcd.io/requestedAt=<RFC3339>
-  #   suspend   → MergePatch spec.suspend=true
-  #   resume    → MergePatch spec.suspend=false
-  # All three are a single apiserver Patch (types.MergePatchType), so
-  # the ONLY mutating verb the surface needs is `patch` (no `update`,
-  # no `create`, no `delete` — those actions never run here).
-  #
-  # The six manageable kinds are the source of truth in
-  # internal/helmwatch/manage.go managedGVRByKind:
+  # handler (internal/handler/reconcilers.go ReconcilerAction) lists
+  # the six kinds of internal/helmwatch/manage.go managedGVRByKind:
   #   helm.toolkit.fluxcd.io/helmreleases
   #   kustomize.toolkit.fluxcd.io/kustomizations
   #   source.toolkit.fluxcd.io/{gitrepositories,ocirepositories,
   #                             helmrepositories,helmcharts}
+  # and "reconcile now" is one MergePatch of metadata.annotations
+  # reconcile.fluxcd.io/requestedAt=<RFC3339>.
   #
-  # Caught live on hw174 (UAT rows 196/197): every action 502'd with
-  #   helmreleases.helm.toolkit.fluxcd.io is forbidden: ServiceAccount
-  #   "catalyst-api-cutover-driver" cannot patch resource "helmreleases"
-  # because the SA had only get/list/watch on the Flux kinds above and
-  # NO patch anywhere — the requestedAt annotation + spec.suspend never
-  # landed. This rule adds the missing patch verb (least-privilege:
-  # only `patch`, only the six kinds the recon surface manages).
+  # CTL-264: stage flux of the intent lock is deny, so this SA holds NO
+  # write verb on its five kinds (helmreleases, kustomizations,
+  # gitrepositories, ocirepositories, helmrepositories): RBAC is the
+  # second control behind the lock (ADR-0021 C6), and gate check CTL-G04
+  # fails while `kubectl auth can-i patch` answers yes for this SA.
+  # Suspend and resume already answer 409 managed-by-git; "reconcile now"
+  # on those five kinds is now refused by the API server (403, surfaced
+  # as 502 action-failed). Only helmcharts, which the lock does not list,
+  # keeps `patch`.
   #
-  # The three source kinds ocirepositories/helmrepositories/helmcharts
-  # also had NO read rule at all, so the management LIST (GET
-  # /reconcilers, helmwatch.ListManagedReconcilers) never surfaced them
-  # — granted get/list/watch here too so they render and are drivable.
-  # helmreleases/kustomizations/gitrepositories already carry
-  # get/list/watch above; RBAC rules merge additively so only the
-  # missing verbs/kinds are added here.
+  # The source kinds ocirepositories/helmrepositories/helmcharts had no
+  # read rule, so the management LIST (GET /reconcilers,
+  # helmwatch.ListManagedReconcilers) never surfaced them: they get
+  # get/list/watch here.
   # ───────────────────────────────────────────────────────────────
-  - apiGroups: ["helm.toolkit.fluxcd.io"]
-    resources: ["helmreleases"]
-    verbs: ["patch"]
-  - apiGroups: ["kustomize.toolkit.fluxcd.io"]
-    resources: ["kustomizations"]
-    verbs: ["patch"]
   - apiGroups: ["source.toolkit.fluxcd.io"]
-    resources:
-      - gitrepositories
-      - ocirepositories
-      - helmrepositories
-      - helmcharts
+    resources: ["helmcharts"]
     verbs: ["patch"]
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources:
@@ -792,14 +773,11 @@ rules:
   # sources / gateway listeners.
   #
   # SCOPE — `delete` on organizations and NOTHING else. The cascade's own
-  # Flux teardown (per_org_flux.go teardownPerOrgFlux) deletes the per-Org
-  # Kustomizations + GitRepository under the ORGANIZATION-CONTROLLER's SA,
-  # which already carries delete on both kinds
-  # (templates/controllers/organization-controller-clusterrole.yaml
-  # rules for kustomize.toolkit.fluxcd.io/kustomizations +
-  # source.toolkit.fluxcd.io/gitrepositories). catalyst-api never deletes
-  # a Flux object, so widening it to those kinds would be an unearned
-  # grant. tests/cutover-driver-organization-delete-rbac.sh asserts BOTH
+  # Flux teardown (per_org_flux.go teardownPerOrgFlux) removes the per-Org
+  # Kustomizations + GitRepository from Git; since CTL-264 (stage flux at
+  # deny) no non-Flux role may delete either kind, the ORGANIZATION-
+  # CONTROLLER's included. catalyst-api never deletes a Flux object.
+  # tests/cutover-driver-organization-delete-rbac.sh asserts BOTH
   # halves — the verb that must be present and the ones that must not.
   #
   # `delete` needs no resourceNames (the DELETE addresses one named CR,

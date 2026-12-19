@@ -50,43 +50,23 @@ rules:
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]
-  # qa-loop iter-8 Fix #42 bug 3: the controller upserts host-cluster
-  # Flux v1 GitRepository + Kustomization CRs in flux-system so Flux
-  # picks up the per-Application manifests we commit to Gitea. Without
-  # these grants, ensureHostFluxBootstrap() returns 403 and the
-  # Application reaches Ready=True from the controller's POV but no
-  # Pod is ever scheduled.
+  # The controller commits each Application's HelmReleases, Kustomizations
+  # and GitRepositories to Git and reads the objects Flux applies
+  # (status.conditions[Ready] rolls up into Application.status.phase).
+  # CTL-264: stage flux of the intent lock is deny, so only Flux creates,
+  # changes the spec of, or deletes these kinds, and this role holds no
+  # create or delete on them. update and patch stay for the writes the
+  # lock admits, which leave spec unchanged (labels, annotations,
+  # finalizers).
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "update", "patch"]
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # qa-loop iter-11 Fix #45 Cluster-B: the controller observes the
-  # downstream HelmRelease's status.conditions[Ready] to roll up the
-  # Application.status.phase. Read-only — controller never writes
-  # HelmRelease objects (Flux owns the writes; the controller only
-  # commits the YAML to Gitea). Without this grant the read fails
-  # with `helmreleases.helm.toolkit.fluxcd.io is forbidden` and the
-  # phase stays at Provisioning forever (the live live failure on
-  # omantel iter-11 — TC-066 / TC-100 / TC-104 / TC-113 stayed FAIL).
-  #
-  # G117.6 #2745 (2026-06-03): G117.6's topology fan-out flips the
-  # controller from Gitea-only writer to direct K8s writer of HRs.
-  # render/fanout.go builds per-cluster HelmRelease objects via
-  # FanoutHRs() and PR #2800's perClusterFanout wiring calls
-  # upsertHostResource(FluxHelmReleaseGVR, ...) — that's a K8s API
-  # write. With read-only verbs the upsert silently 403s and zero HRs
-  # land on the host k3s → Application.phase stays Pending forever
-  # (caught live on hw86 walk2742-app 2026-06-03 — controller reconciled
-  # every 30s for 5+ hours with no error logs but zero HRs created;
-  # `kubectl auth can-i create helmreleases.helm.toolkit.fluxcd.io
-  # --as=system:serviceaccount:catalyst-system:catalyst-application-controller`
-  # → "no"). Add create/update/patch/delete so the fan-out actually
-  # lands the rendered HRs.
+    verbs: ["get", "list", "watch", "update", "patch"]
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "watch", "update", "patch"]
   # #3375 DoD-3 / #4082 — the per-app Continuum DR contract the controller
   # mints for every DR-capable Application (one dr-<app> CR per app, so
   # `kubectl get continuums.dr.openova.io -A` shows a per-app roster). The
