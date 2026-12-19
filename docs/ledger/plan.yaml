@@ -12028,7 +12028,10 @@ packages:
   depends_on: [SOV-145, SOV-147, SOV-149, SOV-152, SEC-153, SEC-154, SEC-152, SEC-040, SOV-142, INF-060, CLD-144, SOV-154]
   after: [FND-011]
   touches:
+  - .github/workflows/build-application-controller.yaml
   - .github/workflows/cloud-init-size.yaml
+  - .github/workflows/cloudinit-golden.yaml
+  - .github/workflows/intent-lock-apiserver.yaml
   - .github/workflows/release-train.yaml
   - .github/workflows/tree-guards.yaml
   - .github/workflows/work-package.yaml
@@ -12137,7 +12140,7 @@ packages:
     files: 70
     lines: 4500
   repeatable: false
-  ticket_rev: 7
+  ticket_rev: 8
   dropped: false
   delivers: 'The autoscaler chart renders the Hetzner worker user data from the cluster''s own Secrets, so the control-plane user data no longer carries it; the shared template writes the ring delete patch, the kubeconfig accounts and the feature-gate string once; both Huawei post-backs rewrite the kubeconfig in place and post with curl --retry; first boot writes no key of the variables document whose value equals its contract default, and the contract requires none of those 22 keys. No write_files entry is packed any more: the four control-plane surfaces are 29158, 29820, 31217 and 30770 bytes plain with two regions and 29710, 30372, 32221 and 31775 with six, the most the product accepts, each under its hard limit. The Go guard tools/guards/cmd/first-boot-size holds every surface plain and under a ceiling that may only fall, and the found file lists what remains by size.'
 - id: SOV-154
