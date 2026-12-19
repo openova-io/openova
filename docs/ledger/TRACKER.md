@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T21:30:06Z` |
+| Last refreshed | `2026-12-19T21:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T21:43 | [#11118](https://github.com/openova-io/openova/pull/11118) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:55 | [#11117](https://github.com/openova-io/openova/pull/11117) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:50 | [#11113](https://github.com/openova-io/openova/pull/11113) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:33 | [#11110](https://github.com/openova-io/openova/pull/11110) | #7087 | docs(ledger): plan update |
@@ -330,13 +331,12 @@ flowchart LR
 | 2026-12-19T17:41 | [#11080](https://github.com/openova-io/openova/pull/11080) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:36 | [#11077](https://github.com/openova-io/openova/pull/11077) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:30 | [#11074](https://github.com/openova-io/openova/pull/11074) | #7087 | docs(ledger): plan update |
+| 2026-12-19T21:42 | [#11073](https://github.com/openova-io/openova/pull/11073) | #11065 | feat(vllm): bp-vllm serves one model with tool calls, API ke |
 | 2026-12-19T17:23 | [#11070](https://github.com/openova-io/openova/pull/11070) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:15 | [#11064](https://github.com/openova-io/openova/pull/11064) | #7087 | docs(ledger): plan update |
 | 2026-12-19T14:36 | [#11060](https://github.com/openova-io/openova/pull/11060) | #7087 | docs(ledger): plan update |
 | 2026-12-19T14:50 | [#11057](https://github.com/openova-io/openova/pull/11057) | fix(chart-suites): select a chart suite when a file of anoth |  |
 | 2026-12-19T14:49 | [#11056](https://github.com/openova-io/openova/pull/11056) | #10520 | fix(vm-migration): the worker image build tries every downlo |
-| 2026-12-19T12:43 | [#11055](https://github.com/openova-io/openova/pull/11055) | #7087 | docs(ledger): plan update |
-| 2026-12-19T11:06 | [#11054](https://github.com/openova-io/openova/pull/11054) | #7087 | docs(ledger): plan update |
 
 ---
 
