@@ -10097,7 +10097,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "set -o pipefail && cd tests/acceptance/sovereign && go vet ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestCLDG14' ./internal/suite/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c '^--- PASS: TestCLDG14')\" && test \"$n\" = 4"
+    run: "set -o pipefail && cd tests/acceptance/sovereign && go vet ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestCLDG14|TestNodesCheck|TestWipeCheck)' ./internal/suite/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(CLDG14|NodesCheck|WipeCheck)')\" && test \"$n\" = 6"
   - id: A2
     run: "set -o pipefail && n=\"$(sed -n '/^- id: CLD-G14$/,/^  delivered_by: /p' docs/ledger/gates.yaml | grep -c -x -F '  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g14.go')\" && test \"$n\" = 1 && f=\"$(mktemp)\" && printf 'Work-Package: CLD-182\\n' > \"$f\" && python3 scripts/acceptance-gate.py validate --base origin/main --body-file \"$f\""
   - id: A3
