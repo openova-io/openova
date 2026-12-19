@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T01:45:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-19T02:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T01:50 | [#11042](https://github.com/openova-io/openova/pull/11042) | #7087 | docs(ledger): plan update |
 | 2026-12-19T01:28 | [#11040](https://github.com/openova-io/openova/pull/11040) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:58 | [#11039](https://github.com/openova-io/openova/pull/11039) | #7087 | docs(ledger): plan update |
 | 2026-12-19T01:25 | [#11038](https://github.com/openova-io/openova/pull/11038) | #11005 | fix(helmwatch): Watch joins its informer and log tailer befo |
@@ -321,6 +322,7 @@ flowchart LR
 | 2026-12-18T23:13 | [#11023](https://github.com/openova-io/openova/pull/11023) | #7087 | docs(ledger): plan update |
 | 2026-12-18T23:08 | [#11022](https://github.com/openova-io/openova/pull/11022) | #7087 | docs(ledger): plan update |
 | 2026-12-18T22:52 | [#11021](https://github.com/openova-io/openova/pull/11021) | #7087 | docs(ledger): plan update |
+| 2026-12-19T01:59 | [#11020](https://github.com/openova-io/openova/pull/11020) | #11027 | fix: no file of the tree cites a decision of the architect b |
 | 2026-12-18T22:35 | [#11019](https://github.com/openova-io/openova/pull/11019) | #7087 | docs(ledger): plan update |
 | 2026-12-18T21:36 | [#11018](https://github.com/openova-io/openova/pull/11018) | #7087 | docs(ledger): plan update |
 | 2026-12-18T23:52 | [#11017](https://github.com/openova-io/openova/pull/11017) | #5480 | fix: scan the charts for per-region secret mints in CI and m |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-18T19:22 | [#11004](https://github.com/openova-io/openova/pull/11004) | #7087 | docs(ledger): plan update |
 | 2026-12-18T20:51 | [#11003](https://github.com/openova-io/openova/pull/11003) | #10939 | fix(ci): the chart suite selection of chart-tests-pr moves i |
 | 2026-12-18T20:36 | [#11002](https://github.com/openova-io/openova/pull/11002) | #11001 | docs(runbooks): a replacement mothership is provisioned and  |
-| 2026-12-18T19:07 | [#11000](https://github.com/openova-io/openova/pull/11000) | #7087 | docs(ledger): plan update |
-| 2026-12-18T18:50 | [#10998](https://github.com/openova-io/openova/pull/10998) | #7087 | docs(ledger): plan update |
 
 ---
 
