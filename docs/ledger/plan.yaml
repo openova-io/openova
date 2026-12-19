@@ -436,7 +436,7 @@ epics:
 - id: MIG-100
   title: Hermetic engine
   wave: W3
-  packages: [MIG-101, MIG-102, MIG-111, MIG-112, MIG-113, MIG-124, MIG-114, MIG-121, MIG-120, MIG-128, MIG-122, MIG-123, MIG-129, MIG-125, MIG-126, MIG-127]
+  packages: [MIG-101, MIG-102, MIG-111, MIG-112, MIG-113, MIG-124, MIG-121, MIG-120, MIG-128, MIG-122, MIG-123, MIG-129, MIG-125, MIG-126, MIG-114, MIG-127]
 - id: MIG-130
   title: Landing on the reference cloud
   wave: W3
@@ -47667,7 +47667,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [MIG-112, MIG-113, MIG-020]
-  after: [SVC-040]
+  after: [SVC-040, MIG-126]
   touches:
   - products/vm-migration/internal/reader/vddk/**
   - products/vm-migration/cmd/vmcopy/sync.go
@@ -48014,6 +48014,7 @@ packages:
   after: []
   touches:
   - docs/ledger/plan/found/MIG-126.md
+  - products/vm-migration/README.md
   - products/vm-migration/api/v1alpha1/migration_types.go
   - products/vm-migration/api/v1alpha1/readers.go
   - products/vm-migration/api/v1alpha1/zz_generated.deepcopy.go
@@ -48042,13 +48043,13 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(RehearsalNeverFences|AcceptNeverDestroys|ARollbackStopsTheTargetBringsTheSourceBackThenDestroysIt|ACancelMidCopyLeavesTheSourceUntouched|EveryRequestIsSafeToRepeatAfterARestart|AcceptAndRollbackCannotBothWin|AFailedCutoverRollsItsGroupBack|AFailedUnfenceStartsTheTargetAgain|ACancelAwaitingTheCutoverIsNeverFenced|TheUnfenceWaitsForARunningFence|AnAcceptOnceRecordedStaysAfterItIsWithdrawn|TheRequesterIsRecorded|ADestroyBegunNeverFencesTheSourceAgain|ARestartBetweenTheRecordAndTheDestroy|TheTargetStaysStoppedUntilTheSourceIsFencedAgain|AFailedRefenceKeepsTheTargetStopped|AnUndoSaysTheTargetRunsOnlyWhenItIsSeen|ADestroyThatCannotCompleteSaysTheSourceRuns|ALostFailedUnfenceNeverResumesTheForwardPath|ADestroyTheProviderKeepsFailingShowsItsLastErrorAndCount|TheRollbackModelEveryPhaseAndEvent|TheRollbackModelRandomSequences)$' ./internal/controller/migration/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 22 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(RehearsalNeverFences|AcceptNeverDestroys|ARollbackStopsTheTargetBringsTheSourceBackThenDestroysIt|ACancelMidCopyLeavesTheSourceUntouched|EveryRequestIsSafeToRepeatAfterARestart|AcceptAndRollbackCannotBothWin|AFailedCutoverRollsItsGroupBack|AFailedUnfenceStartsTheTargetAgain|ACancelAwaitingTheCutoverIsNeverFenced|TheUnfenceWaitsForARunningFence|AnAcceptOnceRecordedStaysAfterItIsWithdrawn|TheRequesterIsRecorded|ADestroyBegunNeverFencesTheSourceAgain|ARestartBetweenTheRecordAndTheDestroy|TheTargetStaysStoppedUntilTheSourceIsFencedAgain|AFailedRefenceKeepsTheTargetStopped|AnUndoSaysTheTargetRunsOnlyWhenItIsSeen|ADestroyThatCannotCompleteSaysTheSourceRuns|ALostFailedUnfenceNeverResumesTheForwardPath|ADestroyTheProviderKeepsFailingShowsItsLastErrorAndCount|AnUnreachableProviderIsTriedAgainNeverAVerdict|ARefenceThatSucceedsAfterAPersonWasAskedGoesOn|APersonDecidesForAMachineThatNeedsOne|APhaseIsLeftOnlyOnceNoPodOfItsJobExists|TheRollbackModelEveryPhaseAndEvent|TheRollbackModelRandomSequences)$' ./internal/controller/migration/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 26 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
   delivers: A landed migration can be rolled back to the fenced source, accepted without destroying anything, cancelled before cutover, or rehearsed without touching the source.
 - id: MIG-127
