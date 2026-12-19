@@ -1,0 +1,11 @@
+# Values for scripts/check-no-nodeports.sh: the chart renders nothing by default
+# (home and enabled are false), so the NodePort scan renders the serving shape
+# with every optional object on, to see each Service the chart can make.
+home: true
+enabled: true
+apiKey:
+  secretProviderClass: vllm-api-key
+hubToken:
+  secretProviderClass: vllm-hub-token
+networkPolicy:
+  hubEgress: true

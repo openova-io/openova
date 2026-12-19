@@ -1,0 +1,23 @@
+{{- /*
+The weights claim: an hf:// model is downloaded here once (models/hf), an
+oci:// model image is copied here by the init container. A restart reads the
+weights from the claim instead of the network. The name carries the model
+(bp-vllm.claim): a new model is a new claim and Helm deletes the old one.
+*/ -}}
+{{- if include "bp-vllm.serving" . }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "bp-vllm.claim" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-vllm.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.cache.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ printf "%dGi" (int .Values.cache.sizeGi) }}
+{{- end }}

@@ -1,0 +1,145 @@
+{{- /*
+Function test of bp-vllm (docs/RUNBOOKS.md section 4.5). `helm test` runs it.
+
+It sends ONE chat request with ONE tool definition (get_weather, which takes a
+city) and tool_choice auto to POST /v1/chat/completions of the release's
+Service, for the model model.servedName, and passes when the answer is 200 and
+its first choice calls get_weather with a city given as text: the server
+parsed the model's tool call with model.toolCallParser. It writes nothing.
+It renders only when the chart renders its workloads (home and enabled both
+true).
+
+With an API key (apiKey.secretProviderClass) the test mounts the same
+SecretProviderClass, reads the key from config.yaml with yq into a header file
+in its own memory-backed /tmp and sends it as a bearer token; the key is never
+an argument or an environment value. Without a key it sends no credential.
+
+The release's network policy (templates/networkpolicy.yaml) selects this Pod
+too: it lets the Pod reach cluster DNS and the server's port, and lets the
+server admit it. The Pod's name label differs from the server's, so the
+Service never selects it.
+
+The image is the kubectl image the kit already pulls, which carries curl, jq
+and yq; functionTest.image overrides it. The server loads its model before
+GET /health answers 200, so the test asks it every 5 seconds until 120 seconds
+before its bound T, and fails naming the health route when the server has not
+answered 200 by then; the chat request then has up to 110 seconds. T is
+functionTest.timeoutSeconds, the Pod's activeDeadlineSeconds, 300 by default,
+equal to the install timeout of the kit slot (docs/RUNBOOKS.md section 4.5).
+The script never writes two dollar signs in a row: Kubernetes turns them into
+one in a container's args before the shell reads them.
+*/ -}}
+{{- if include "bp-vllm.serving" . }}
+{{- $ft := .Values.functionTest | default dict }}
+{{- $bound := int ($ft.timeoutSeconds | default 300) }}
+{{- $wait := sub $bound 120 }}
+{{- $key := (.Values.apiKey | default dict).secretProviderClass | default "" }}
+{{- $root := printf "http://%s.%s.svc.cluster.local:%v" (include "bp-vllm.fullname" .) .Release.Namespace .Values.port }}
+{{- $city := dict "type" "string" "description" "The city name, for example Muscat." }}
+{{- $parameters := dict "type" "object" "properties" (dict "city" $city) "required" (list "city") }}
+{{- $tool := dict "type" "function" "function" (dict "name" "get_weather" "description" "Get the current weather in a city." "parameters" $parameters) }}
+{{- $message := dict "role" "user" "content" "What is the weather in Muscat now? Use the tool." }}
+{{- $request := dict "model" (toString .Values.model.servedName) "messages" (list $message) "tools" (list $tool) "tool_choice" "auto" "max_tokens" 256 "temperature" 0 }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}-function-test
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    catalyst.openova.io/function-test: "true"
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: {{ $bound }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  containers:
+    - name: function-test
+      image: {{ required "bp-vllm: functionTest.image is required" $ft.image | quote }}
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+        seccompProfile:
+          type: RuntimeDefault
+      env:
+        - name: HOME
+          value: /tmp
+        - name: BASE_URL
+          value: {{ printf "%s/v1" $root | quote }}
+        - name: HEALTH_URL
+          value: {{ printf "%s/health" $root | quote }}
+        - name: MODEL
+          value: {{ .Values.model.servedName | quote }}
+        - name: REQUEST
+          value: {{ toJson $request | quote }}
+        {{- if $key }}
+        - name: KEY_FILE
+          value: /var/run/secrets/openova/api/config.yaml
+        {{- end }}
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        {{- if $key }}
+        - name: api-key
+          mountPath: /var/run/secrets/openova/api
+          readOnly: true
+        {{- end }}
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          set -u
+          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          step="the wait for GET ${HEALTH_URL}"
+          trap 'fail "the bound of {{ $bound }} seconds ended during ${step}"' TERM
+          : > /tmp/auth
+          if [ -n "${KEY_FILE:-}" ]; then
+            key="$(yq -r '."api-key"' "${KEY_FILE}" 2>/dev/null)" || key=""
+            [ -n "${key}" ] && [ "${key}" != "null" ] || fail "the API key file ${KEY_FILE} holds no api-key"
+            printf 'Authorization: Bearer %s\n' "${key}" > /tmp/auth
+            unset key
+          fi
+          code=""
+          while [ "${SECONDS}" -lt {{ $wait }} ]; do
+            code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "${HEALTH_URL}" 2>/tmp/error)" && [ "${code}" = "200" ] && break
+            sleep 5
+          done
+          [ "${code}" = "200" ] || fail "the server did not answer GET ${HEALTH_URL} with 200 within {{ $wait }} seconds (last: ${code:-none} $(head -c 200 /tmp/error 2>/dev/null))"
+          step="POST ${BASE_URL}/chat/completions"
+          code="$(curl -sS --max-time 110 -o /tmp/answer -w '%{http_code}' -H 'Content-Type: application/json' -H @/tmp/auth --data "${REQUEST}" "${BASE_URL}/chat/completions" 2>/tmp/error)" || fail "POST ${BASE_URL}/chat/completions failed: $(head -c 200 /tmp/error)"
+          [ "${code}" = "200" ] || fail "POST ${BASE_URL}/chat/completions answered ${code}: $(head -c 300 /tmp/answer)"
+          name="$(jq -r '.choices[0].message.tool_calls[0].function.name // ""' /tmp/answer 2>/dev/null)" || name=""
+          [ "${name}" = "get_weather" ] || fail "${MODEL} answered without a call of the tool get_weather: $(head -c 300 /tmp/answer)"
+          city="$(jq -r '.choices[0].message.tool_calls[0].function.arguments | fromjson | .city | if type == "string" then . else "" end' /tmp/answer 2>/dev/null)" || city=""
+          [ -n "${city}" ] || fail "${MODEL} called get_weather without a city: $(head -c 300 /tmp/answer)"
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} ${MODEL} called get_weather for the city ${city}"
+  volumes:
+    - name: tmp
+      emptyDir:
+        medium: Memory
+        sizeLimit: 16Mi
+    {{- if $key }}
+    - name: api-key
+      csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: {{ $key | quote }}
+    {{- end }}
+{{- end }}
