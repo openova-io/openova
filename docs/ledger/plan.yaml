@@ -21768,8 +21768,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 200
-    lines: 3800
+    files: 240
+    lines: 7000
   repeatable: false
   ticket_rev: 0
   dropped: false
