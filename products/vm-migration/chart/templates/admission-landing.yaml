@@ -14,6 +14,12 @@ chart's namespace; Workspaces elsewhere are not matched.
 {{- if and .Values.landing.enabled (not (trim (toString .Values.landing.moduleSource))) }}
 {{- fail "landing.moduleSource is required when landing.enabled is true" }}
 {{- end }}
+{{- if and .Values.landing.enabled (not (trim (toString .Values.landing.image))) }}
+{{- fail "landing.image is required when landing.enabled is true: it is the key of landing.machineImages a landed machine boots, and without it the controller runs no Migration reconciler" }}
+{{- end }}
+{{- if and (toString .Values.landing.image) (not (hasKey (.Values.landing.machineImages | default dict) (toString .Values.landing.image))) }}
+{{- fail (printf "landing.image %q is not a key of landing.machineImages: the controller refuses it at start" (toString .Values.landing.image)) }}
+{{- end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

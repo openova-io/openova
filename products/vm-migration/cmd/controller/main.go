@@ -12,8 +12,9 @@
 //	WORKER_IMAGE     the vmcopy image, by digest
 //	WORKER_POOL      the node pool worker pods select
 //	LANDING_JSON     the chart's landing values as JSON; the Migration
-//	                 reconciler runs only when landing is enabled and
-//	                 landing.image is set
+//	                 reconciler runs only when landing is enabled, and
+//	                 landing enabled without landing.image is refused at
+//	                 start
 //	OPENBAO_ADDRESS  the OpenBao service (default the in-cluster service)
 //	DATABASE_NAME_PATTERN  the regular expression of database machine names
 //	                 (default validate.DefaultDatabasePattern)
@@ -149,6 +150,7 @@ func planAsker(mgr ctrl.Manager, cfg config) (plan.Asker, error) {
 			RegistryHost: cfg.RegistryHost,
 			Landing: validate.Landing{
 				Enabled:           cfg.Landing.Enabled,
+				Image:             cfg.Landing.Image,
 				MaxDisksPerWorker: cfg.Landing.MaxDisksPerWorker,
 				Firmware:          cfg.Landing.Firmware,
 			},

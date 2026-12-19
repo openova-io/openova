@@ -38,6 +38,7 @@ import (
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/maps"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/plan"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
+	landingmodule "github.com/openova-io/openova/products/vm-migration/internal/landing"
 	"github.com/openova-io/openova/products/vm-migration/internal/validate"
 )
 
@@ -46,7 +47,7 @@ const (
 	// chartLanding is what the chart renders into LANDING_JSON from its
 	// default landing values (helm's toJson sorts the keys).
 	chartLanding = `{"applyTimeoutSeconds":1800,"enabled":false,"firmware":["bios"],"fixedAddress":true,` +
-		`"maxDisksPerWorker":0,"moduleSource":"","rehearsalCidr":"","rehearsalSubnetId":"",` +
+		`"image":"","machineImages":{},"maxDisksPerWorker":0,"moduleSource":"","rehearsalCidr":"","rehearsalSubnetId":"",` +
 		`"securityGroupIds":[],"varFiles":[],"volumeMode":"Block"}`
 )
 
@@ -89,6 +90,7 @@ func TestLoadConfigReadsTheChartEnvironment(t *testing.T) {
 			FixedAddress:        true,
 			SecurityGroupIDs:    []string{},
 			ApplyTimeoutSeconds: 1800,
+			MachineImages:       map[string]landingmodule.MachineImage{},
 		},
 		Database: validate.DefaultDatabasePattern,
 	}
@@ -105,7 +107,8 @@ func TestLoadConfigTrimsAndTakesTheOpenBaoOverride(t *testing.T) {
 	env["LANDING_JSON"] = `{"enabled":true,"moduleSource":"git::https://git.example.test/landing.git?ref=v1",` +
 		`"varFiles":[{"source":"Inline","format":"HCL","inline":"x = 1"}],"volumeMode":"Filesystem",` +
 		`"maxDisksPerWorker":2,"firmware":["bios","efi"],"fixedAddress":false,"securityGroupIds":["sg-1"],` +
-		`"rehearsalSubnetId":"subnet-9","rehearsalCidr":"10.9.0.0/24","applyTimeoutSeconds":600}`
+		`"rehearsalSubnetId":"subnet-9","rehearsalCidr":"10.9.0.0/24","applyTimeoutSeconds":600,` +
+		`"image":"img","machineImages":{"img":{"refs":{"native":"r"}}}}`
 	cfg, err := loadConfig(getenv(env))
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +157,8 @@ func TestLoadConfigRefuses(t *testing.T) {
 			"landing.maxDisksPerWorker is 0 while landing.enabled is true"},
 		{"enabled without module", map[string]string{"LANDING_JSON": `{"enabled":true,"moduleSource":" ","volumeMode":"Block","maxDisksPerWorker":1}`},
 			"landing.moduleSource is empty while landing.enabled is true"},
+		{"enabled without image", map[string]string{"LANDING_JSON": `{"enabled":true,"moduleSource":"git::m","volumeMode":"Block","maxDisksPerWorker":1,"image":" "}`},
+			"landing.image is empty while landing.enabled is true"},
 		{"negative disks", map[string]string{"LANDING_JSON": `{"volumeMode":"Block","maxDisksPerWorker":-1}`},
 			"landing.maxDisksPerWorker is -1, below 0"},
 		{"volume mode", map[string]string{"LANDING_JSON": `{"volumeMode":"block"}`},
@@ -193,6 +198,7 @@ func TestLandingRulesReportEveryBreach(t *testing.T) {
 		`landing.firmware names "uefi"`,
 		"landing.maxDisksPerWorker is 0 while landing.enabled is true",
 		"landing.moduleSource is empty while landing.enabled is true",
+		"landing.image is empty while landing.enabled is true",
 		"landing.rehearsalSubnetId is set without landing.rehearsalCidr",
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -203,7 +209,8 @@ func TestLandingRulesReportEveryBreach(t *testing.T) {
 
 func TestLandingRulesAccept(t *testing.T) {
 	for name, l := range map[string]landing{
-		"enabled with disks":     {Enabled: true, ModuleSource: "git::m", VolumeMode: "Block", MaxDisksPerWorker: 2, Firmware: []string{"bios", "efi"}},
+		"enabled with disks": {Enabled: true, ModuleSource: "git::m", VolumeMode: "Block", MaxDisksPerWorker: 2, Firmware: []string{"bios", "efi"},
+			Image: "ubuntu-22", MachineImages: ubuntu()},
 		"disabled with no disks": {VolumeMode: "Filesystem"},
 		"subnet with range":      {VolumeMode: "Block", RehearsalSubnetID: "subnet-9", RehearsalCIDR: "10.9.0.0/24"},
 	} {
@@ -537,7 +544,8 @@ func TestPlanReconcilerAndMachinesTakeTheConfiguration(t *testing.T) {
 	cfg := config{
 		Namespace: "vm-migration-system", WriterRegion: "region-a", RegistryHost: "registry.example.test",
 		WorkerImage: testWorker, WorkerPool: "migration", OpenBaoAddress: "https://openbao.example.test:8200",
-		Landing:  landing{Enabled: true, ModuleSource: "git::m", VolumeMode: "Block", MaxDisksPerWorker: 3, Firmware: []string{"bios", "efi"}},
+		Landing: landing{Enabled: true, ModuleSource: "git::m", VolumeMode: "Block", MaxDisksPerWorker: 3, Firmware: []string{"bios", "efi"},
+			Image: "ubuntu-22", MachineImages: ubuntu()},
 		Database: "^db-",
 	}
 	asker, err := planAsker(mgr, cfg)
@@ -549,7 +557,7 @@ func TestPlanReconcilerAndMachinesTakeTheConfiguration(t *testing.T) {
 	want := plan.Config{
 		Namespace: "vm-migration-system", WorkerImage: testWorker, WorkerPool: "migration", WriterRegion: "region-a",
 		RegistryHost: "registry.example.test",
-		Landing:      validate.Landing{Enabled: true, MaxDisksPerWorker: 3, Firmware: []string{"bios", "efi"}},
+		Landing:      validate.Landing{Enabled: true, Image: "ubuntu-22", MaxDisksPerWorker: 3, Firmware: []string{"bios", "efi"}},
 		Database:     "^db-",
 	}
 	for _, got := range []struct {
