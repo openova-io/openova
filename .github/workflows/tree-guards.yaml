@@ -661,6 +661,21 @@ jobs:
       - name: 'no-decision-numbers | No text file of the tree cites a decision of the architect by its number (the word ruling with a number after it): it names the rule and where it is written'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/no-decision-numbers
+      - name: 'installation-literals | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/installation-literals
+      - name: 'installation-literals | the code holds only registered literals, the register only shrinks, documents and tests stay at their baseline'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/body.txt"
+            cd tools/guards && go run ./cmd/installation-literals --base HEAD^1 -body-file "$RUNNER_TEMP/body.txt"
+          else
+            cd tools/guards && go run ./cmd/installation-literals --base HEAD^1
+          fi
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |
