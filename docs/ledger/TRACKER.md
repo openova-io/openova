@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T19:45:06Z` |
+| Last refreshed | `2026-12-19T20:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T19:50 | [#11102](https://github.com/openova-io/openova/pull/11102) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:44 | [#11101](https://github.com/openova-io/openova/pull/11101) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:36 | [#11098](https://github.com/openova-io/openova/pull/11098) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:31 | [#11096](https://github.com/openova-io/openova/pull/11096) | #7087 | docs(ledger): plan update |
@@ -315,6 +316,7 @@ flowchart LR
 | 2026-12-19T18:15 | [#11093](https://github.com/openova-io/openova/pull/11093) | #7087 | docs(ledger): plan update |
 | 2026-12-19T18:09 | [#11090](https://github.com/openova-io/openova/pull/11090) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:58 | [#11087](https://github.com/openova-io/openova/pull/11087) | #7087 | docs(ledger): plan update |
+| 2026-12-19T19:58 | [#11086](https://github.com/openova-io/openova/pull/11086) | #11083 | feat(catalyst-api): migration objects and actions are valida |
 | 2026-12-19T17:49 | [#11085](https://github.com/openova-io/openova/pull/11085) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:45 | [#11082](https://github.com/openova-io/openova/pull/11082) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:41 | [#11080](https://github.com/openova-io/openova/pull/11080) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-19T04:34 | [#11048](https://github.com/openova-io/openova/pull/11048) | #7087 | docs(ledger): plan update |
 | 2026-12-19T03:57 | [#11047](https://github.com/openova-io/openova/pull/11047) | #7087 | docs(ledger): plan update |
 | 2026-12-19T03:28 | [#11046](https://github.com/openova-io/openova/pull/11046) | #7087 | docs(ledger): plan update |
-| 2026-12-19T02:26 | [#11045](https://github.com/openova-io/openova/pull/11045) | #7087 | docs(ledger): plan update |
-| 2026-12-19T07:08 | [#11044](https://github.com/openova-io/openova/pull/11044) | fix(ci): no actions/setup-go step archives the Go caches of  |  |
 
 ---
 
