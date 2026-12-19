@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T18:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-19T18:45:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T18:34 | [#11094](https://github.com/openova-io/openova/pull/11094) | #7087 | docs(ledger): plan update |
 | 2026-12-19T18:15 | [#11093](https://github.com/openova-io/openova/pull/11093) | #7087 | docs(ledger): plan update |
 | 2026-12-19T18:09 | [#11090](https://github.com/openova-io/openova/pull/11090) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:58 | [#11087](https://github.com/openova-io/openova/pull/11087) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-19T01:50 | [#11042](https://github.com/openova-io/openova/pull/11042) | #7087 | docs(ledger): plan update |
 | 2026-12-19T03:01 | [#11041](https://github.com/openova-io/openova/pull/11041) | #10993 | fix(ci): registry-drain waits on events with bounds a busy r |
 | 2026-12-19T01:28 | [#11040](https://github.com/openova-io/openova/pull/11040) | #7087 | docs(ledger): plan update |
-| 2026-12-19T00:58 | [#11039](https://github.com/openova-io/openova/pull/11039) | #7087 | docs(ledger): plan update |
 
 ---
 
