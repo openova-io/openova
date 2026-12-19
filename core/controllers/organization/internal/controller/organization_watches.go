@@ -44,6 +44,11 @@ package controller
 //     Organization's deletion, which waits for it with no timer but its
 //     deadline (awaitKeycloakReleaseGone).
 //
+//   - UserAccess: the grant of an owner, which catalyst-api commits to Git and
+//     Flux applies, carries openova.io/organization=<slug>; its create and its
+//     delete enqueue the Organization <slug>, so OwnerGrantsReady follows the
+//     grant without a timer.
+//
 // The first two watches pass an update only when the object's readiness
 // changed: the status or the observedGeneration of its Ready or Programmed
 // condition, or its status.observedGeneration. A create or a delete always
@@ -90,8 +95,8 @@ var helmReleaseGVK = schema.GroupVersionKind{
 // predicate: Ready on a HelmRelease, Programmed on a Gateway.
 var watchedConditionTypes = []string{"Ready", "Programmed"}
 
-// withDependencyWatches adds the HelmRelease, Gateway, Certificate and retired
-// source watches to the builder of the Organization controller.
+// withDependencyWatches adds the HelmRelease, Gateway, Certificate, retired
+// source and owner grant watches to the builder of the Organization controller.
 // SetupWithManager calls it.
 func (r *Reconciler) withDependencyWatches(b *builder.Builder) *builder.Builder {
 	return b.
@@ -106,7 +111,25 @@ func (r *Reconciler) withDependencyWatches(b *builder.Builder) *builder.Builder 
 			builder.WithPredicates(certificateChanged())).
 		Watches(watchObject(sourcehandover.GVK),
 			handler.EnqueueRequestsFromMapFunc(r.organizationsForRetiredSource),
-			builder.WithPredicates(retiredSourceChanged()))
+			builder.WithPredicates(retiredSourceChanged())).
+		Watches(watchObject(userAccessGVK),
+			handler.EnqueueRequestsFromMapFunc(organizationForLabelledObject),
+			builder.WithPredicates(ownerGrantChanged()))
+}
+
+// ownerGrantChanged passes the create and the delete of the grant of an owner
+// (a UserAccess labelled openova.io/managed-by=organization-controller): the
+// only changes step 4 reads. Every other event is dropped.
+func ownerGrantChanged() predicate.Funcs {
+	isOwnerGrant := func(obj client.Object) bool {
+		return obj != nil && obj.GetLabels()["openova.io/managed-by"] == "organization-controller"
+	}
+	return predicate.Funcs{
+		CreateFunc:  func(e event.CreateEvent) bool { return isOwnerGrant(e.Object) },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return isOwnerGrant(e.Object) },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 }
 
 // isRetiredSource reports whether obj is the Kustomization flux-system/org-tenants.

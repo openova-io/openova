@@ -21,7 +21,13 @@ import (
 // live Environment that has no file (intent.AdoptEnvironments), once; then,
 // on that start and after every change of an Organization the cache shows,
 // it commits the Environment of every Organization whose vCluster is ready
-// and that has none (intent.CommitOrganizationEnvironment). A pass that fails
+// and that has none (intent.CommitOrganizationEnvironment), and the grant of
+// every owner of every Organization that has none or whose role changed
+// (intent.CommitOwnerGrants; the organization-controller only reads them). It
+// starts once the informer of UserAccess has synced as well: that informer
+// syncs only when the cluster that applies the intent serves the kind, so no
+// grant file reaches the folder of the Kustomization sovereign-intent before
+// its CustomResourceDefinition, which would fail the whole folder. A pass that fails
 // for a reason another try can change is tried again after a wait that
 // doubles from retryFirst up to retryMax.
 type environmentIntent struct {
@@ -83,11 +89,12 @@ func (e *environmentIntent) start(ctx context.Context) {
 }
 
 // cacheSynced reports whether the dependencies are there and the informers
-// of Organizations and Environments have synced: an unsynced one would list
-// nothing.
+// of Organizations, Environments and UserAccess have synced: an unsynced one
+// would list nothing, and an unsynced UserAccess informer means the kind may
+// not be served yet.
 func (e *environmentIntent) cacheSynced() bool {
 	d, err := e.deps()
-	return err == nil && e.synced(d.ClusterID, "organization") && e.synced(d.ClusterID, "environment")
+	return err == nil && e.synced(d.ClusterID, "organization") && e.synced(d.ClusterID, "environment") && e.synced(d.ClusterID, "useraccess")
 }
 
 // run runs a pass at once and after each event of events, until ctx ends or
@@ -136,9 +143,10 @@ func (e *environmentIntent) run(ctx context.Context, events <-chan intent.CacheE
 }
 
 // pass commits the control plane and adopts the Environments once, then
-// commits the Environment of every ready Organization that has none. It
-// returns the first error another try can change; an error no try can
-// change (permanent) is logged and leaves that part done.
+// commits the Environment of every ready Organization that has none and the
+// owner grants of every Organization that lack a file or differ from its
+// owner list. It returns the first error another try can change; an error no
+// try can change (permanent) is logged and leaves that part done.
 func (e *environmentIntent) pass(ctx context.Context) error {
 	d, err := e.deps()
 	if err != nil {
@@ -163,6 +171,16 @@ func (e *environmentIntent) pass(ctx context.Context) error {
 		case err == nil:
 		case permanent(err):
 			e.log.Error("environment intent: the Environment of an Organization cannot be committed", "organization", o.GetName(), "err", err)
+		case first == nil:
+			first = err
+		}
+		grants, err := intent.CommitOwnerGrants(ctx, d, o)
+		switch {
+		case err == nil && len(grants) > 0:
+			e.log.Info("environment intent: the owner grants of an Organization are committed", "organization", o.GetName(), "grants", grants, "path", intent.AccessDir(d.FQDN))
+		case err == nil:
+		case permanent(err):
+			e.log.Error("environment intent: the owner grants of an Organization cannot be committed", "organization", o.GetName(), "err", err)
 		case first == nil:
 			first = err
 		}
