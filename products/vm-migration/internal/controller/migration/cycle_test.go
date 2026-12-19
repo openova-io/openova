@@ -479,7 +479,7 @@ func TestTheCutover(t *testing.T) {
 		{"a cutover that has passed", 0, false, migrationv1alpha1.MachinePhaseFencing, 0},
 		{"a cutover at this very moment", time.Minute, false, migrationv1alpha1.MachinePhaseFencing, 0},
 		{"a cutover to come", 6 * time.Minute, false, migrationv1alpha1.MachinePhaseSyncing, 5 * time.Minute},
-		{"a rehearsal does not await the cutover", 0, true, migrationv1alpha1.MachinePhaseSyncing, interval},
+		{"a rehearsal converts its first copy and awaits no cutover", 0, true, migrationv1alpha1.MachinePhaseConverting, time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -505,7 +505,7 @@ func TestTheCutover(t *testing.T) {
 			case tc.rehearsal:
 				h.now = h.now.Add(interval)
 				h.reconcile(migName)
-				h.wantJobs(migName, "c0", "c1")
+				h.wantJobs(migName, "c0", "convert")
 				return
 			case tc.phase == migrationv1alpha1.MachinePhaseSyncing:
 				h.now = t0.Add(tc.cutover)

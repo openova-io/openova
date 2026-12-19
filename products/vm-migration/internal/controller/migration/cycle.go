@@ -253,6 +253,12 @@ func (p *pass) record(l *ledger, res *jobResult) {
 // newest cycle succeeded: after a failed cycle it synchronises again first,
 // until a good cycle or the limit of failed cycles in a row.
 func (p *pass) schedule(ctx context.Context, m *migrationv1alpha1.MachineStatus, t *target, l *ledger, in jobs.Inputs, root *corev1.PersistentVolumeClaim) error {
+	if m.Phase == migrationv1alpha1.MachinePhaseSyncing && p.mig.Spec.Rehearsal && l.Failures == 0 {
+		// A rehearsal converts its first good copy at once: it awaits no
+		// cutover, as it fences no source.
+		p.rehearse(m)
+		return nil
+	}
 	if c := p.mig.Spec.Cutover; m.Phase == migrationv1alpha1.MachinePhaseSyncing && c != nil && !p.mig.Spec.Rehearsal {
 		switch {
 		case p.now.Before(c):

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -93,15 +92,26 @@ func (p *pass) gather() {
 		members[k] = append(members[k], i)
 	}
 	for _, k := range order {
-		waiting := true
+		// A canceled member, or one whose cancel is asked or still runs, is
+		// out of its group: it is never fenced and the others go without it.
+		waiting, left := true, 0
 		for _, i := range members[k] {
-			waiting = waiting && st.VMs[i].Phase == migrationv1alpha1.MachinePhaseAwaitingCutover
+			m := &st.VMs[i]
+			switch {
+			case m.Phase == migrationv1alpha1.MachinePhaseCanceled, toCancel(p.mig, m):
+			case m.Phase == migrationv1alpha1.MachinePhaseAwaitingCutover:
+				left++
+			default:
+				waiting = false
+			}
 		}
-		if !waiting {
+		if !waiting || left == 0 {
 			continue
 		}
 		for _, i := range members[k] {
-			p.setPhase(&st.VMs[i], migrationv1alpha1.MachinePhaseFencing)
+			if m := &st.VMs[i]; m.Phase == migrationv1alpha1.MachinePhaseAwaitingCutover && !toCancel(p.mig, m) {
+				p.setPhase(m, migrationv1alpha1.MachinePhaseFencing)
+			}
 		}
 		p.after(time.Second)
 	}
@@ -410,7 +420,7 @@ func (p *pass) convert(ctx context.Context, m *migrationv1alpha1.MachineStatus) 
 		p.after(waitPoll)
 		return nil
 	case !res.read || !res.OK:
-		p.fail(m, "", describe(res)+"; the source stays fenced")
+		p.fail(m, "", describe(res)+p.sourceNote())
 		return nil
 	}
 	// The claims are let go in the next pass: a pass cut here converts no
@@ -420,6 +430,15 @@ func (p *pass) convert(ctx context.Context, m *migrationv1alpha1.MachineStatus) 
 	}
 	p.after(time.Second)
 	return nil
+}
+
+// sourceNote says what became of the source when a cutover step failed: a
+// rehearsal never fenced it.
+func (p *pass) sourceNote() string {
+	if p.mig.Spec.Rehearsal {
+		return "; the source was never fenced and keeps running"
+	}
+	return "; the source stays fenced"
 }
 
 // detached says the conversion is done and the claims are let go.
@@ -462,20 +481,8 @@ func (p *pass) startConvert(ctx context.Context, m *migrationv1alpha1.MachineSta
 // the volumes are retained. The machine lands once no node holds one of them.
 func (p *pass) detach(ctx context.Context, m *migrationv1alpha1.MachineStatus) error {
 	hashKey := p.hashKey(m.ID)
-	prefix := "mig-" + jobs.Hash(hashKey) + "-"
-	list := &batchv1.JobList{}
-	if err := p.r.Reader.List(ctx, list, client.InNamespace(p.r.Config.Namespace), client.HasLabels{jobs.LabelMigration}); err != nil {
+	if err := p.dropJobs(ctx, hashKey, jobs.RoleCopy, jobs.RoleConvert); err != nil {
 		return err
-	}
-	for i := range list.Items {
-		job := &list.Items[i]
-		role := job.Spec.Template.Labels[jobs.LabelRole]
-		if !strings.HasPrefix(job.Name, prefix) || role != jobs.RoleCopy && role != jobs.RoleConvert || !p.owned(job) {
-			continue
-		}
-		if err := p.r.Client.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
-			return err
-		}
 	}
 	for _, d := range m.Disks {
 		pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: p.r.Config.Namespace, Name: jobs.ClaimName(hashKey, d.Key)}}
@@ -595,8 +602,8 @@ func (p *pass) validate(ctx context.Context, m *migrationv1alpha1.MachineStatus)
 		p.fail(m, "", problem)
 		return nil
 	}
-	if m.Port == nil {
-		p.fail(m, "", "the machine has no landed port")
+	if m.Port == nil || m.Port.IP == "" {
+		p.fail(m, "", "the machine has no landed port with an address to probe"+p.sourceNote())
 		return nil
 	}
 	in := jobs.Inputs{HashKey: p.hashKey(m.ID), VM: m.ID, Args: []string{"probe", "--address", m.Port.IP}}
@@ -615,7 +622,7 @@ func (p *pass) validate(ctx context.Context, m *migrationv1alpha1.MachineStatus)
 		p.after(waitPoll)
 		return nil
 	case !res.read || !res.OK:
-		p.fail(m, "", describe(res)+"; the source stays fenced")
+		p.fail(m, "", describe(res)+p.sourceNote())
 		return nil
 	}
 	if d := m.Downtime; d != nil && d.StartedAt != nil && d.EndedAt == nil {
