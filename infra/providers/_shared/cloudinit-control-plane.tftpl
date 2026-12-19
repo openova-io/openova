@@ -240,7 +240,7 @@ write_files:
   # Vendor-agnostic name (#425). Body composed per-provider in main.tf:
   #   Hetzner → hcloud-token (+ autoscaler hcloud-* keys).
   #   Huawei  → huawei-ak / huawei-sk / huawei-project-id / huawei-region.
-  # Crossplane Provider + any Day-2 controller reads these keys.
+  # Bring-up kit slots 50, 55, 55a-c read them; class K.
   - path: /var/lib/catalyst/cloud-credentials-secret.yaml
     permissions: '0600'
     content: |
@@ -250,7 +250,7 @@ write_files:
   # CLD-173: Secret catalyst-infra/k3s-join, key token, holds this region's
   # agent token (SEC-020), the token its node pools join with. A unit
   # Workspace takes a sensitive variable only from a Secret key: register
-  # entry k3s-join (class T, removal SEC-198). The token never leaves this
+  # entry k3s-join (class K, kept). The token never leaves this
   # region. The file also declares Namespace catalyst-infra, which kit slot 64
   # declares again: first boot runs before Flux. Applied server-side with the
   # bootstrap Secrets below, so no value lands in an annotation, and shredded

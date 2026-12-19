@@ -38,17 +38,16 @@
 # (key token) from the store value openova/apps/cluster-autoscaler/
 # cloud-credential/e1 that the ownership step of the hand-over writes; the
 # upstream chart's `extraEnvSecrets.HCLOUD_TOKEN` binds it as the
-# deployment's HCLOUD_TOKEN env var. Up to chart 1.3.0 the chart rendered
-# Secret `hcloud-token` from `clusterAutoscalerHcloud.hcloudToken`, which
-# the first valuesFrom entry below still lifts from the `hcloud-token` key
-# of `flux-system/cloud-credentials` (written by cloud-init) until the
-# chart pin moves past 1.3.0; the newer chart reads nothing from it.
+# deployment's HCLOUD_TOKEN env var. The pinned chart (past 1.3.0) reads
+# no token from values (`clusterAutoscalerHcloud.hcloudToken` defaults to
+# ""), so this release lifts no `hcloud-token` from
+# `flux-system/cloud-credentials` (SEC-198).
 #
 # dependsOn: bp-external-secrets-stores (SEC-247) — the chart renders
 # SecretStore openbao and ExternalSecret cloud-credential, kinds of
-# bp-external-secrets, read from bp-openbao. The node bootstrap keys still
-# come from the cloud-credentials Secret cloud-init writes BEFORE Flux
-# installs anything.
+# bp-external-secrets, read from bp-openbao. The not-secret node names
+# still come from the cloud-credentials Secret cloud-init writes BEFORE
+# Flux installs anything (register entry cloud-credentials, class K).
 
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -111,14 +110,12 @@ spec:
     disableWait: true
     remediation:
       retries: 3
-  # ── Hetzner-token + node-bootstrap wiring (issue #921) ─────────────
+  # ── Node-bootstrap wiring (issue #921) ─────────────────────────────
   # Pulls keys from the canonical `flux-system/cloud-credentials`
   # Secret cloud-init writes at Phase 0
   # (infra/hetzner/cloudinit-control-plane.tftpl §"cloud-credentials-
-  # secret"):
-  #   - hcloud-token       → API token, read by chart 1.3.0 and before
-  #                          only; later charts take it from the store
-  #                          (ExternalSecret cloud-credential, SEC-247)
+  # secret"); the API token comes from the store (ExternalSecret
+  # cloud-credential, SEC-247), never from this Secret (SEC-198):
   #   - hcloud-cloud-init  → base64(cloud-init.yaml) of the autoscaler-
   #                          spawned worker, present only on a Sovereign
   #                          installed before SOV-153; a stored value wins
@@ -136,10 +133,6 @@ spec:
   # Secret which the upstream chart's `extraEnvSecrets.HCLOUD_CLOUD_INIT`
   # binding lifts onto the deployment's env.
   valuesFrom:
-    - kind: Secret
-      name: cloud-credentials
-      valuesKey: hcloud-token
-      targetPath: clusterAutoscalerHcloud.hcloudToken
     - kind: Secret
       name: cloud-credentials
       valuesKey: hcloud-cloud-init
