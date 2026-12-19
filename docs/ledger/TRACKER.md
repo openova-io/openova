@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T08:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-19T09:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T08:56 | [#11051](https://github.com/openova-io/openova/pull/11051) | #7087 | docs(ledger): plan update |
 | 2026-12-19T05:48 | [#11050](https://github.com/openova-io/openova/pull/11050) | #7087 | docs(ledger): plan update |
 | 2026-12-19T04:42 | [#11049](https://github.com/openova-io/openova/pull/11049) | #7087 | docs(ledger): plan update |
 | 2026-12-19T04:34 | [#11048](https://github.com/openova-io/openova/pull/11048) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-19T01:59 | [#11020](https://github.com/openova-io/openova/pull/11020) | #11027 | fix: no file of the tree cites a decision of the architect b |
 | 2026-12-18T22:35 | [#11019](https://github.com/openova-io/openova/pull/11019) | #7087 | docs(ledger): plan update |
 | 2026-12-18T21:36 | [#11018](https://github.com/openova-io/openova/pull/11018) | #7087 | docs(ledger): plan update |
-| 2026-12-18T23:52 | [#11017](https://github.com/openova-io/openova/pull/11017) | #5480 | fix: scan the charts for per-region secret mints in CI and m |
 
 ---
 
