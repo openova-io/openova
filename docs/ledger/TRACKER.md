@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T03:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-19T03:30:13Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T03:28 | [#11046](https://github.com/openova-io/openova/pull/11046) | #7087 | docs(ledger): plan update |
 | 2026-12-19T02:26 | [#11045](https://github.com/openova-io/openova/pull/11045) | #7087 | docs(ledger): plan update |
 | 2026-12-19T02:03 | [#11043](https://github.com/openova-io/openova/pull/11043) | #7087 | docs(ledger): plan update |
 | 2026-12-19T01:50 | [#11042](https://github.com/openova-io/openova/pull/11042) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T20:55 | [#11014](https://github.com/openova-io/openova/pull/11014) | #7087 | docs(ledger): plan update |
 | 2026-12-18T23:22 | [#11013](https://github.com/openova-io/openova/pull/11013) | fix(ci-runner): unique kind cluster names, a locked artifact |  |
 | 2026-12-18T20:06 | [#11012](https://github.com/openova-io/openova/pull/11012) | #7087 | docs(ledger): plan update |
-| 2026-12-18T19:46 | [#11010](https://github.com/openova-io/openova/pull/11010) | #7087 | docs(ledger): plan update |
 
 ---
 
