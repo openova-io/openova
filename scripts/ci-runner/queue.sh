@@ -19,7 +19,7 @@ room() {
     if [ -f "$QD/host.hold" ] && ! grep -q -x -F "$PR" "$QD/host.hold"; then
       return 1
     fi
-    # The light workflows go first (ruling 275: the install is no gate for a merge): an install
+    # The light workflows go first (the install-after-merge rule: the install is no gate for a merge): an install
     # starts only when no light workflow waits on this machine.
     if [ -n "$(ls "$QD/light" 2> /dev/null)" ]; then
       # ... unless this one has waited long: on 17 December the light queue was never empty and

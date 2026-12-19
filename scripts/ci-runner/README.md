@@ -37,7 +37,7 @@ on, so that it holds no place while it waits. The jobs of `host-jobs.txt` (the i
 `conformance-local` and `test-mesh-hermetic`, which bring two regions of the local pack up) run
 on the machine itself, one at a time.
 
-**Priority, light first (ruling 275).** While `/var/lib/ci/queue/priority` names pull requests,
+**Priority, light first (the install-after-merge rule: the install is judged on main after merges and gates no merge).** While `/var/lib/ci/queue/priority` names pull requests,
 only they run: a run of any other is stopped and its head waits behind them. On a machine an
 install starts only when no light workflow waits there, or when its own ticket has waited
 `OWNCI_HOST_MAX_WAIT` (1200) seconds (on 17 December the light queue was never empty and the

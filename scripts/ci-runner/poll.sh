@@ -313,7 +313,7 @@ awk -F'\t' -v OFS='\t' '$5 == "ok" {
 # The load of each machine that answers: its installs (host workflows queued or running,
 # run-workflow.sh ... host) and its runs. A head goes to the machine with the fewest runs, then
 # the fewest installs: its light workflows (up to 14 at once on a machine) are what a merge
-# waits for (ruling 275: the install runs after them, it is no gate). A head started in this
+# waits for (the install-after-merge rule: the install runs after them, it is no gate). A head started in this
 # poll counts as one install and one run.
 : > "$tmp/load"
 while read -r m a role; do

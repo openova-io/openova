@@ -17,7 +17,7 @@
 #                neither ".test." nor ".spec."
 #   blueprints   platform/*/blueprint.yaml and products/*/blueprint.yaml
 #
-# Generated files (ruling 147): a file is judged at its source, not as a copy. A file that
+# Generated files (the generated-files rule of scripts/generator_registry.py): a file is judged at its source, not as a copy. A file that
 # scripts/generator_registry.py lists (a generator of the job "regenerate and prove no diff"
 # writes it) is not counted when it has sources and each lies inside a scope above; its lines
 # are counted in those sources. A listed file with a source outside every scope is counted.
@@ -104,7 +104,7 @@ in_scope() {
 }
 
 # judged_at_source - fills GENERATED[<file>]=<generator> with the files of the generator
-# registry whose sources all lie inside a scope (ruling 147); hits leaves them out.
+# registry whose sources all lie inside a scope (the generated-files rule); hits leaves them out.
 declare -A GENERATED=()
 judged_at_source() {
   local out file gen srcs s ok
@@ -177,7 +177,7 @@ judge() {
   local s fails f
   for s in "${SCOPES[@]}"; do echo "$s=${NOW[$s]}"; done
   for f in $(printf '%s\n' "${!GENERATED[@]}" | sort); do
-    echo "$ME: $f is not counted: ${GENERATED[$f]} writes it and its sources are counted (ruling 147)"
+    echo "$ME: $f is not counted: ${GENERATED[$f]} writes it and its sources are counted (the generated-files rule of scripts/generator_registry.py)"
   done
   fails="$(rises)"
   for s in "${SCOPES[@]}"; do

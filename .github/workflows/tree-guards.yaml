@@ -655,6 +655,12 @@ jobs:
       - name: 'base-workspace-observe | Guard G6 of the base Workspace: every base Workspace of the tree observes only (managementPolicies exactly [Observe], no maintenance-window annotation); the window opens only on the Sovereign'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/check-base-workspace-observe
+      - name: 'no-decision-numbers | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/no-decision-numbers
+      - name: 'no-decision-numbers | No text file of the tree cites a decision of the architect by its number (the word ruling with a number after it): it names the rule and where it is written'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/no-decision-numbers
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

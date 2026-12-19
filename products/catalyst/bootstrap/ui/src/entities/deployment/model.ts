@@ -405,7 +405,7 @@ export const INITIAL_WIZARD_STATE: WizardState = {
   storageClass: '',
   haEnabled: false, selectedComponents: [...KIT_COMPONENT_IDS],
   // Marketplace mode (issue #710 wave 3a) — DEFAULT ON for D27 zero-touch.
-  // Founder ruling 2026-05-16: a Sovereign is provisioned ready to host
+  // Founder decision of 2026-05-16: a Sovereign is provisioned ready to host
   // hosted Organizations (D27-D31). Operator can still flip the toggle
   // off on StepMarketplace if they explicitly want a private Sovereign.
   marketplaceEnabled: true,

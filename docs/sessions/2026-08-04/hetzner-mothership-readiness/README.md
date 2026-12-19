@@ -48,7 +48,7 @@ is the day-2 list above.
   `products/catalyst/bootstrap/api/internal/handler/deployments.go:1377-1383`:
   admission rejects with **HTTP 400 before `Validate()`, `writeTfvars()` or tofu
   ever run** when `BcpTopology` is empty AND `len(Regions) < 2`. This is founder
-  ruling #4706 ("the fundamental requirement of 2 region mimicking agreement") —
+  order #4706 ("the fundamental requirement of 2 region mimicking agreement") —
   multi-region is the BCP default and a single-region prov must be a *deliberate,
   declared* act. Nothing pre-defaults the field: `deployments.go:1132` constructs
   the Request without it and no console/UI path sets it (zero `bcpTopology` hits
@@ -57,7 +57,7 @@ is the day-2 list above.
   **This is a policy checkpoint, not just a field**: the mothership being
   single-region is exactly the deliberate exception #4706 contemplates, but it is
   the founder's own 2-region ruling being consciously set aside for this box.
-- **FQDN**: **`openova.io`** — the ENTIRE domain (founder RULING 2026-08-04:
+- **FQDN**: **`openova.io`** — the ENTIRE domain (founder ORDER 2026-08-04:
   "we are talking about giving the entire openova domain for this environment";
   the earlier `hfmp.openova.io` subdomain proposal is DEAD, as is `omantel.biz`).
   Fire in **`sovereignDomainMode: "byo"`**: byo never calls Dynadot at apply
@@ -99,7 +99,7 @@ is the day-2 list above.
   live demonstration. The mothership stays on GitHub+ghcr by design until #5640
   lands.
 - **Fire route**: the mothership wizard UI at `console.openova.io` on the
-  LATEST build (founder ruling 2026-08-04; the earlier curl/template path is
+  LATEST build (founder order 2026-08-04; the earlier curl/template path is
   deleted). Two deliverables gate the click: (1) PR #5662 — the wizard never
   sent `bcpTopology`, so a Single-region fire 400'd at the #4706 admission
   floor; (2) roll the mothership `catalyst-ui` to the image carrying it
@@ -161,7 +161,7 @@ apply to the real POST body):
 
 ## 5. Elevation runbook (G-C)
 
-### 5.0 Domain strategy — the new box IS `openova.io` from birth (founder ruling 2026-08-04)
+### 5.0 Domain strategy — the new box IS `openova.io` from birth (founder order 2026-08-04)
 
 - New mothership sovereign FQDN: **`openova.io`** — the entire domain as its
   identity (§3), taken over **name-by-name at Dynadot** (NS stays at Dynadot;
