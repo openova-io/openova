@@ -48,7 +48,7 @@ egress:
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services}}]
     toPorts: [{ports: [{port: "8085", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
     toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
   - toEntities: [kube-apiserver]

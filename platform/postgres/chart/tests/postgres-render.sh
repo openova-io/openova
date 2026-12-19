@@ -147,7 +147,9 @@ done
 # killed it live on hw130 — no retry for late sources; mirrors can't be
 # push sources). The hub now renders its data DIRECTLY; assert the
 # password is present and matches the role Secret's contract instead.
-grep -q 'reflector.v1.k8s.emberstack.com/reflects:' "$TMP/shared.yaml" \
+# A ConfigMap is left out: the OpenBao listener CA reaches a namespace as a
+# mirrored ConfigMap (SEC-330), never a Secret.
+yq 'select(.kind != "ConfigMap")' "$TMP/shared.yaml" | grep -q 'reflector.v1.k8s.emberstack.com/reflects:' \
   && fail "#3285 REGRESSION: a reflects: pull annotation re-appeared — that pattern is dead (see role-secrets.yaml header)"
 # SEC-231: the password is the owner's value from the store, the same in every
 # copy: each Secret's template writes it, and each hub reads its owner's key.

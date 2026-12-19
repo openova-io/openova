@@ -46,7 +46,7 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: {{ $wb.openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" | quote }}
+    openbaoAddress: {{ $wb.openbaoAddress | default (include "continuum.openbao.address" $) | quote }}
     roleName: workload
     audience: openbao
     objects: |

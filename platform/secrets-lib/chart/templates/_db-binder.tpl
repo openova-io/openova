@@ -119,7 +119,7 @@ never calls rotate-root. The Cluster's namespace must admit the OpenBao
 server pods on port 5432 (the calling chart renders that policy).
 
 Settings, under .Values.openova.secrets (all optional):
-  openbaoAddress   default http://openbao.openbao.svc.cluster.local:8200
+  openbaoAddress   default the listener of the stage, openova.openbao.address (SEC-330)
   dbBinderImage    default harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
                    (kubectl, curl and jq)
 */ -}}
@@ -127,7 +127,7 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $ctx := .ctx -}}
 {{- $ns := include "openova.secretsNamespace" (dict "in" . "ctx" $ctx) -}}
 {{- $s := ($ctx.Values.openova | default dict).secrets | default dict -}}
-{{- $addr := $s.openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" -}}
+{{- $addr := $s.openbaoAddress | default (include "openova.openbao.address" $ctx) -}}
 {{- $image := $s.dbBinderImage | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" -}}
 {{- $cluster := toString (.cluster | default "") -}}
 {{- if or (gt (len $cluster) 50) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $cluster)) }}{{ fail (printf "openova.dbBinder: cluster %q is not a CloudNativePG Cluster name ([a-z0-9-], at most 50 characters)" $cluster) }}{{ end -}}
@@ -204,6 +204,7 @@ Settings, under .Values.openova.secrets (all optional):
 {{- range $names }}{{ $lines = append $lines (printf "%s=%s" . (index $roles .)) }}{{ end -}}
 {{- $hash := sha256sum (printf "%s|%s|%s|%s|%s|%s|%s" $ns $cluster (join "\n" $lines) $script $image $addr $sa) | trunc 10 -}}
 {{- $job := printf "openbao-db-bind-%s" $hash }}
+{{- include "openova.openbao.listenerTrust" (dict "name" (printf "%s-openbao-db-ca" $cluster) "namespace" $ns) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -298,9 +299,9 @@ automountServiceAccountToken: false
 {{- $e := index $roles $n | fromJson }}
 {{- if hasKey $e "namespace" }}
 {{- $copy := include "openova.dbCopyName" (dict "cluster" $cluster "n" $n) }}
-{{- include "openova.dbCopyObjects" (dict "name" $copy "ns" $ns "n" $n "e" $e "addr" $addr "labels" $copyLabels "stores" (list "vault-region1")) }}
+{{- include "openova.dbCopyObjects" (dict "name" $copy "ns" $ns "n" $n "e" $e "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster) "labels" $copyLabels "stores" (list "vault-region1")) }}
 {{- range $peer := $peers }}
-{{- include "openova.dbCopyObjects" (dict "name" (printf "%s-%s" $copy $peer) "ns" $ns "n" $n "e" $e "addr" $addr "labels" $copyLabels "stores" (list (printf "vault-%s" $peer))) }}
+{{- include "openova.dbCopyObjects" (dict "name" (printf "%s-%s" $copy $peer) "ns" $ns "n" $n "e" $e "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster) "labels" $copyLabels "stores" (list (printf "vault-%s" $peer))) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -354,6 +355,7 @@ spec:
           args: ["/etc/openbao-db-bind/script/bind.sh"]
           env:
             - {name: BAO_ADDR, value: {{ $addr | quote }}}
+            - {name: BAO_CACERT, value: /etc/openbao-listener/ca.crt}
             - {name: BAO_K8S_AUTH_PATH, value: kubernetes}
             - {name: BAO_ROLE, value: db-binder}
             - {name: JWT_FILE, value: /var/run/secrets/openova-db-bind/jwt}
@@ -385,6 +387,7 @@ spec:
             - {name: kube, mountPath: /var/run/secrets/openova-db-bind-kube, readOnly: true}
             - {name: work, mountPath: /work}
             - {name: cache, mountPath: /cache}
+            - {name: openbao-ca, mountPath: /etc/openbao-listener, readOnly: true}
       volumes:
         - name: script
           configMap:
@@ -416,9 +419,13 @@ spec:
         - name: cache
           emptyDir:
             sizeLimit: 64Mi
+        - name: openbao-ca
+          configMap:
+            name: {{ printf "%s-openbao-db-ca" $cluster }}
+            items: [{key: ca.crt, path: ca.crt}]
 {{- end }}
 {{- if $rg.multi }}
-{{- include "openova.dbRegionsObjects" (dict "ctx" $ctx "ns" $ns "cluster" $cluster "rg" $rg "sa" $sa "roles" $roles "image" $image "addr" $addr) }}
+{{- include "openova.dbRegionsObjects" (dict "ctx" $ctx "ns" $ns "cluster" $cluster "rg" $rg "sa" $sa "roles" $roles "image" $image "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster)) }}
 {{- end }}
 {{- end -}}
 {{- end -}}
@@ -453,7 +460,7 @@ errors() { printf '%s\n' "$1" | grep -E '(ERROR|FATAL):' | grep -v -E '^ *LINE [
 # req <method> <url> [curl args]: the body, then the status.
 req() {
   _m="$1"; _u="$2"; shift 2
-  curl -sS --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+  curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
 }
 # bao <method> <path> [file]: one call of this region's OpenBao with the token.
 bao() {
@@ -462,7 +469,7 @@ bao() {
 }
 cleanup() {
   if [ -f "$WORK_DIR/bao-auth" ]; then
-    curl -sS --max-time 10 -H "@$WORK_DIR/bao-auth" -X POST "$BAO_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+    curl -sS --cacert "$BAO_CACERT" --max-time 10 -H "@$WORK_DIR/bao-auth" -X POST "$BAO_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
   fi
   rm -f "$WORK_DIR/bao-auth" "$WORK_DIR/mgmt" "$WORK_DIR/setup.sql" "$WORK_DIR/config.json"
 }

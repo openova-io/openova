@@ -31,7 +31,7 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: {{ required "sso.openbaoAddress is required" .Values.sso.openbaoAddress | quote }}
+    openbaoAddress: {{ .Values.sso.openbaoAddress | default (include "openova.openbao.address" $) | quote }}
     roleName: workload
     audience: openbao
     objects: |

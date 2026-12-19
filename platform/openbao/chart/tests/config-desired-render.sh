@@ -21,8 +21,9 @@
 #       sys/mounts read-only, sys/mounts/secret, mounted and transit create +
 #       update (SEC-190), ssh (SEC-310) and no other sys/mounts/ path, of ssh/
 #       only the roles; it can rewrite its own policy, not its own role;
-#   C4  no Job renders but the bootstrap Job of the SSH authority (SEC-310),
-#       and the self-initialisation block is rendered;
+#   C4  no Job renders but the bootstrap Job of the SSH authority (SEC-310)
+#       and the writer of the listener CA (SEC-330, a CronJob that reads the
+#       public ca.crt only), and the self-initialisation block is rendered;
 #   C5  policies are written before any role (ordering, #5829);
 #   C6  the reconciler logs in on the mount the role is bound on;
 #   C7  the first op writes sys/policies/acl/openbao-config-admin with the
@@ -264,7 +265,7 @@ if mode == "render":
     if m: errs.extend(check_scope(json.loads(m.group(1))))
     ok(re.search(r'bound_service_account_names\s*=\s*\["openbao-config"\]\n\s*bound_service_account_namespaces\s*=\s*\["openbao"\]', init) is not None, "C3 config-admin role must bind ONLY the openbao-config SA")
     # C4
-    ok(not [d for d in docs if d["kind"] in ("Job", "CronJob") and not re.fullmatch(r"openbao-pki-bootstrap-[0-9a-f]{10}", d["metadata"]["name"])], "C4 a Job other than the SSH authority's bootstrap Job renders; the store initialises itself and nothing else may")
+    ok(not [d for d in docs if d["kind"] in ("Job", "CronJob") and not re.fullmatch(r"openbao-pki-bootstrap-[0-9a-f]{10}|openbao-listener-ca", d["metadata"]["name"])], "C4 a Job other than the SSH authority's bootstrap Job renders; the store initialises itself and nothing else may")
     ok('initialize "platform"' in init, "C4 the self-initialisation block is missing from ConfigMap openbao-seal-config")
     # C5
     kinds = [("policy" if o[1].startswith("sys/policies/") else "other") for o in man if o[0] != "secrets-mount"]

@@ -93,7 +93,8 @@ else fail "B2 identity: '$sa' rules '$rules' binding '$bind'"; fi
 JOBSEL='select(.kind == "Job") | .spec.template.spec'
 job="$(one "$TMP/r.yaml" 'select(.kind == "Job") | .metadata.name')"
 env="$(one "$TMP/r.yaml" "$JOBSEL"' | .containers[0].env[] | .name + "=" + .value')"
-want_env='BAO_ADDR=http://openbao.openbao.svc.cluster.local:8200
+want_env='BAO_ADDR=https://openbao.openbao.svc.cluster.local:8202
+BAO_CACERT=/etc/openbao-listener/ca.crt
 BAO_K8S_AUTH_PATH=kubernetes
 BAO_ROLE=db-binder
 JWT_FILE=/var/run/secrets/openova-db-bind/jwt
@@ -106,12 +107,12 @@ WORK_DIR=/work
 HOME=/work
 KUBECACHEDIR=/cache'
 spec="$(one "$TMP/r.yaml" "$JOBSEL"' | .serviceAccountName + " " + (.automountServiceAccountToken | tostring) + " " + .containers[0].image')"
-vols="$(one "$TMP/r.yaml" "$JOBSEL"' | [.volumes[] | .name + ":" + (.emptyDir.medium // .emptyDir.sizeLimit // .configMap.name // ([.projected.sources[] | (.serviceAccountToken.audience // "api") + "/" + (.serviceAccountToken.path // .configMap.name)] | join(",")))] | join(" ")')"
+vols="$(one "$TMP/r.yaml" "$JOBSEL"' | [.volumes[] | .name + ":" + (.emptyDir.medium // .emptyDir.sizeLimit // .configMap.name // .secret.secretName // ([.projected.sources[] | (.serviceAccountToken.audience // "api") + "/" + (.serviceAccountToken.path // .configMap.name)] | join(",")))] | join(" ")')"
 scm="$(one "$TMP/r.yaml" 'select(.kind == "ConfigMap" and .metadata.name == "'"$job"'") | .data | keys | join(",")')"
 bad_env="$(printf '%s\n' "$env" | cut -d= -f1 | grep -E 'PASSWORD|TOKEN|KEY|SECRET' || true)"
 if grep -q -x -E 'openbao-db-bind-[0-9a-f]{10}' <<<"$job" && [ "$env" = "$want_env" ] && [ -z "$bad_env" ] \
   && [ "$spec" = "fx-openbao-db-binder false harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" ] \
-  && [ "$vols" = "script:$job roles:wordpress-db-openbao-db-roles jwt:openbao/jwt kube:api/token,api/kube-root-ca.crt work:Memory cache:64Mi" ] \
+  && [ "$vols" = "script:$job roles:wordpress-db-openbao-db-roles jwt:openbao/jwt kube:api/token,api/kube-root-ca.crt work:Memory cache:64Mi openbao-ca:wordpress-db-openbao-db-ca" ] \
   && [ "$scm" = "bind.sh" ]; then
   pass "B3 Job $job: its identity, image, environment, tokens, roles and script"
 else fail "B3 Job '$job': spec '$spec' volumes '$vols' script keys '$scm' env names refused '$bad_env' env: $(printf '%s ' $env)"; fi
@@ -181,18 +182,20 @@ cat > "$TMP/bin/curl" <<'EOF'
 # curl stand-in: OpenBao. Logs the arguments, the method and path of every
 # call, and keeps the body of each path.
 printf 'curl %s\n' "$*" >> "$FAKE/args"
-m=GET; url=""; data=""; w=""; hdr=""
+m=GET; url=""; data=""; w=""; hdr=""; ca=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) m="$2"; shift 2 ;;
     -H) hdr="$2"; shift 2 ;;
     --data-binary) data="$2"; shift 2 ;;
     -w) w="$2"; shift 2 ;;
+    --cacert) ca="$2"; shift 2 ;;
     --max-time|--retry) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
+[ -n "$ca" ] && [ "$ca" = "${BAO_CACERT:-}" ] || url="no-cacert"
 path="${url#http://bao.test:8200/v1/}"
 body=""
 case "$data" in @-|@/dev/stdin) body="$(cat)" ;; @*) body="$(cat "${data#@}")" ;; esac
@@ -219,7 +222,7 @@ run() {  # $1 case directory, rest: VAR=value of the case; the exit code, the lo
   rm -rf "$d"; mkdir -p "$d/work" "$d/kube"
   printf 'jwt-of-the-binder' > "$d/jwt"; printf 'api-of-the-binder' > "$d/kube/token"; printf 'ca' > "$d/kube/ca.crt"
   local rc=0
-  env -i PATH="$TMP/bin:$PATH" FAKE="$d" BAO_ADDR=http://bao.test:8200 BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder \
+  env -i PATH="$TMP/bin:$PATH" FAKE="$d" BAO_ADDR=http://bao.test:8200 BAO_CACERT=/etc/openbao-listener/ca.crt BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder \
     JWT_FILE="$d/jwt" KUBE_API=https://kubernetes.default.svc KUBE_DIR="$d/kube" DB_NAMESPACE=acme DB_CLUSTER=wordpress-db \
     ROLES_DIR="$TMP/roles" WORK_DIR="$d/work" HOME="$d/work" "$@" sh "$TMP/bind.sh" > "$d/log" 2>&1 || rc=$?
   echo "$rc"

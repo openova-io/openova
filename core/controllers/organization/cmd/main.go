@@ -42,6 +42,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
+	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 var scheme = runtime.NewScheme()
@@ -265,10 +266,21 @@ func main() {
 	// OpenBao, where catalyst-api reads them at run time. The store logs in
 	// with Kubernetes auth (role iacbootstrap.Role, the projected token of
 	// audience openbao); no OpenBao token is read from the environment.
+	// The address and the listener CA come from the chart (SEC-330): the
+	// address follows the store's listener stage, the CA is ca.crt of the
+	// ConfigMap openbao-listener-ca. Neither the stage nor the address given
+	// refuses the start: there is no default (storetls.Listener).
+	openbaoStage, openbaoAddr, err := storetls.Listener(
+		strings.TrimSpace(os.Getenv("OPENBAO_LISTENER_STAGE")), strings.TrimSpace(os.Getenv("OPENBAO_ADDR")))
+	if err != nil {
+		log.Error(err, "the store's listener")
+		os.Exit(1)
+	}
 	iacTokens := iacbootstrap.NewOpenBaoStore(iacbootstrap.OpenBaoConfig{
-		Addr:      iacbootstrap.DefaultOpenBaoAddr,
+		Addr:      openbaoAddr,
 		Role:      iacbootstrap.Role,
 		TokenFile: iacbootstrap.TokenFile,
+		CAFile:    envOr("OPENBAO_CA_FILE", storetls.DefaultCAFile),
 	})
 	// The administrator's token creates the robots; each robot mints its
 	// own token by Basic auth (Gitea refuses a token on that route).
@@ -325,6 +337,8 @@ func main() {
 		VClusterHelmRepoNamespace: helmRepoNs,
 		VClusterImageRegistry:     vclusterImageRegistry,
 		OrgFenceAllowNamespaces:   fenceNamespaces,
+		OpenBaoAddr:               openbaoAddr,
+		OpenBaoListenerStage:      openbaoStage,
 		OrgKeycloakChartVersion:   strings.TrimSpace(os.Getenv("CATALYST_ORG_BP_KEYCLOAK_VER")),
 		Branch:                    branch,
 		GiteaInClusterURL:         giteaInClusterURL,

@@ -11,7 +11,7 @@ the value's OpenBao path, so raising the epoch rolls it onto the new value. */ -
 {{- if ne (toString ($refresh.scope | default "sa")) "sa" }}{{ fail "orgServices.generatedSecrets.jwt-refresh-secret must have scope sa: only the auth Pod reads it" }}{{ end -}}
 {{- if ne (toString $refresh.serviceAccount) "auth" }}{{ fail "orgServices.generatedSecrets.jwt-refresh-secret.serviceAccount must be auth, the service account of the auth Pod" }}{{ end -}}
 {{- $refreshPath := printf "mounted/data/org-services/sa/auth/jwt-refresh-secret/e%d" (int $refresh.epoch) -}}
-{{- $baoAddr := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" -}}
+{{- $baoAddr := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

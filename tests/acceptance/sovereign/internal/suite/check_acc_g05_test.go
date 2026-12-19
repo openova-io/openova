@@ -39,7 +39,7 @@ func g05Refusal(what, sentence string) error {
 func (f *g05Cluster) answers() string {
 	a := map[string]string{dialControlHost + ":53": "connected", "k8s-ws-proxy.catalyst-system.svc.cluster.local:8443": "connected",
 		"access-controller.guacamole.svc.cluster.local:8081": "connected", "access-controller.guacamole.svc.cluster.local:8080": "timed-out",
-		"kubernetes.default.svc.cluster.local:443": "timed-out", "openbao.openbao.svc.cluster.local:8200": "timed-out"}
+		"kubernetes.default.svc.cluster.local:443": "timed-out", "openbao.openbao.svc.cluster.local:8202": "timed-out"}
 	switch f.defect {
 	case "the exec proxy is dropped":
 		a["k8s-ws-proxy.catalyst-system.svc.cluster.local:8443"] = "timed-out"
@@ -258,7 +258,7 @@ func TestAccG05Check(t *testing.T) {
 		}
 		if c.defect == "" {
 			want := []string{"--image=" + secProbeImage, "--profile=restricted", "k8s-ws-proxy.catalyst-system.svc.cluster.local", "8443",
-				"kubernetes.default.svc.cluster.local", "443", "openbao.openbao.svc.cluster.local", "8200"}
+				"kubernetes.default.svc.cluster.local", "443", "openbao.openbao.svc.cluster.local", "8202"}
 			for _, w := range want {
 				if !slices.Contains(f.debug, w) {
 					t.Errorf("kubectl debug lacks %q: %v", w, f.debug)

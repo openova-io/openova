@@ -63,11 +63,15 @@ package bootstrapkit
 //     selects is denied.
 
 import (
+	"bytes"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -135,6 +139,7 @@ var n164Edges = []n164Edge{
 	{from: "keycloak", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080, peer: true},
 	{from: "keycloak", to: "shared-data", port: 5432, peer: true},
 	{from: "keycloak", to: "openbao", port: 8200},
+	{from: "keycloak", to: "openbao", port: 8202},
 	{from: "keycloak", to: "entity:kube-apiserver", port: 443},
 	{from: "keycloak", to: "entity:kube-apiserver", port: 6443},
 	{from: "keycloak", to: "org/fingate.openova.io/listener=authz", port: 8081, peer: true},
@@ -155,6 +160,7 @@ var n164Edges = []n164Edge{
 	{from: "oidc-gate/catalyst.openova.io/peer-gate=guacamole-region", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
 	// sso-bridge: the reconciler.
 	{from: "sso-bridge", to: "openbao", port: 8200},
+	{from: "sso-bridge", to: "openbao", port: 8202},
 	{from: "sso-bridge", to: "entity:kube-apiserver", port: 443},
 	{from: "sso-bridge", to: "entity:kube-apiserver", port: 6443},
 	// cnpg: the pair streams and probes across the regions.
@@ -174,6 +180,7 @@ var n164Edges = []n164Edge{
 	{from: "cnpg-system", to: "shared-data", port: 8000},
 	{from: "entity:host", to: "shared-data", port: 8000},
 	{from: "shared-data", to: "openbao", port: 8200},
+	{from: "shared-data", to: "openbao", port: 8202},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 443},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 6443},
 	// powerdns: the API and its callers, the name servers on 53.
@@ -191,6 +198,7 @@ var n164Edges = []n164Edge{
 	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "UDP"},
 	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "TCP"},
 	{from: "powerdns", to: "openbao", port: 8200},
+	{from: "powerdns", to: "openbao", port: 8202},
 	{from: "powerdns", to: "entity:kube-apiserver", port: 443},
 	{from: "powerdns", to: "entity:kube-apiserver", port: 6443},
 	// external-dns and reflector: the kubelet and the API server.
@@ -213,7 +221,9 @@ var n164Edges = []n164Edge{
 	// The pods of step ownership-pivot write the cloud's values into the
 	// store of OpenBao of every region (SOV-420).
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8202},
 	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
+	{from: "catalyst/cutover.openova.io/step=ownership-pivot", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8202, peer: true},
 	// catalyst-system: callers in, the control plane's dials out.
 	{from: "entity:ingress", to: "catalyst-system", port: 8080},
 	{from: "entity:host", to: "catalyst-system", port: 8080},
@@ -239,6 +249,7 @@ var n164Edges = []n164Edge{
 	{from: "catalyst-system", to: "nats-system", port: 4222},
 	{from: "catalyst-system", to: "newapi", port: 3000, peer: true},
 	{from: "catalyst-system", to: "openbao", port: 8200},
+	{from: "catalyst-system", to: "openbao", port: 8202},
 	{from: "catalyst-system", to: "mimir", port: 8080},
 	{from: "catalyst-system", to: "org-services", port: 8080},
 	{from: "catalyst-system", to: "org-services", port: 8082},
@@ -274,6 +285,7 @@ var n164Edges = []n164Edge{
 	{from: "org-services", to: "valkey", port: 6379},
 	{from: "org-services", to: "gitea", port: 3000},
 	{from: "org-services", to: "openbao", port: 8200},
+	{from: "org-services", to: "openbao", port: 8202},
 	{from: "org-services", to: "entity:kube-apiserver", port: 443},
 	{from: "org-services", to: "entity:kube-apiserver", port: 6443},
 	{from: "org-services", to: "dns:mail." + n164FQDN, port: 587},
@@ -1729,12 +1741,12 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	// gateway, the sign-on backchannel and the DNS API; and the API server of
 	// the four namespaces whose rule for it no other row dials.
 	for name, want := range map[string]string{
-		"keycloak-to-secrets-store":    "keycloak openbao/openbao:8200 allow",
+		"keycloak-to-secrets-store":    "keycloak openbao/openbao:8202 allow",
 		"sign-on-to-catalyst-api":      "keycloak catalyst-system/catalyst-api:8080 allow",
 		"gate-to-sign-on":              "oidc-gate keycloak/keycloak:80 allow",
 		"sso-bridge-to-sign-on":        "sso-bridge keycloak/keycloak:80 allow",
 		"cnpg-pair-to-api":             "cnpg default/kubernetes:443 allow",
-		"shared-data-to-secrets-store": "shared-data openbao/openbao:8200 allow",
+		"shared-data-to-secrets-store": "shared-data openbao/openbao:8202 allow",
 		"shared-data-to-api":           "shared-data default/kubernetes:443 allow",
 		"dns-sync-to-dns-api":          "external-dns powerdns/powerdns:8081 allow",
 		"dns-zone-jobs-to-api":         "powerdns default/kubernetes:443 allow",
@@ -1812,4 +1824,259 @@ func n164Atoms(r n164Rule, ingress bool) []n164Rule {
 func n164AtomString(r n164Rule) string {
 	b, _ := yaml.Marshal(r)
 	return strings.Join(strings.Fields(string(b)), " ")
+}
+
+// SEC-330: the TLS of OpenBao's listener changes the address the two internal
+// PKI issuers dial and the CA they check, never which issuer the mesh
+// authority sovereign-mesh-ca is. An earlier head made slot 08 depend on
+// bp-cert-manager-issuers; local-kit.py then put slot 02a in the local pack,
+// whose mesh test (case A) makes sovereign-mesh-ca of type ca, and
+// cert-manager refused it ("may not specify more than one issuer type"). This
+// test holds: the local pack's kit installs no bp-cert-manager-issuers, no
+// release depends on it, no object is a ClusterIssuer sovereign-mesh-ca; in
+// each cloud kit the tree's chart, rendered with slot 02a's values at every
+// listener stage, makes both issuers of type vault: main's spec where the
+// stage serves the plain address, plus only the https address and its CA
+// bundle where it does not. A kit is read as kustomize lists it, after Flux's
+// substitution; a patch that names these issuers or the stage fails the test.
+const (
+	meshIssuersChart = "bp-cert-manager-issuers"
+	meshAuthority    = "sovereign-mesh-ca"
+	meshStageKey     = "OPENBAO_LISTENER_STAGE"
+)
+
+var meshIssuerPaths = map[string]string{
+	"openbao-internal": "pki/sign/internal-server",
+	meshAuthority:      "pki/sign/mesh",
+}
+
+var meshCloudKits = []string{
+	"clusters/_template/bootstrap-kit",
+	"clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc",
+}
+
+func TestKitMeshAuthorityIssuerKeepsItsTypeAtEveryListenerStage(t *testing.T) {
+	repo := os.DirFS(repoRoot(t))
+
+	t.Run("local pack", func(t *testing.T) {
+		docs := meshKitDocs(t, repo, "clusters/_template/providers/local/kit", nil)
+		openbao := false
+		for _, d := range docs {
+			kind, name := kiString(d, "kind"), kiString(d, "metadata", "name")
+			if kind == "ClusterIssuer" && name == meshAuthority {
+				t.Errorf("the local pack's kit holds a ClusterIssuer %s: the mesh test makes that object itself", meshAuthority)
+			}
+			if kind != "HelmRelease" {
+				continue
+			}
+			if name == "bp-openbao" {
+				openbao = true
+			}
+			if name == meshIssuersChart || kiString(d, "spec", "chart", "spec", "chart") == meshIssuersChart {
+				t.Errorf("the local pack's kit installs %s (HelmRelease %s): its %s is of type vault and the mesh test's, of type ca, is refused", meshIssuersChart, name, meshAuthority)
+			}
+			deps, _ := kiAt(d, "spec.dependsOn").([]any)
+			for _, dep := range deps {
+				if kiString(dep, "name") == meshIssuersChart {
+					t.Errorf("HelmRelease %s of the local pack's kit depends on %s: the local pack's generator puts every release a kit release depends on into the pack", name, meshIssuersChart)
+				}
+			}
+		}
+		if !openbao {
+			t.Fatalf("the local pack's kit holds no HelmRelease bp-openbao: the test read the wrong kit (%d objects)", len(docs))
+		}
+	})
+
+	stages := []struct {
+		name  string
+		vars  map[string]string
+		https bool
+	}{
+		{"unset, the kit default", nil, false},
+		{"both-clients-plain", map[string]string{meshStageKey: "both-clients-plain"}, false},
+		{"both-clients-tls", map[string]string{meshStageKey: "both-clients-tls"}, true},
+		{"tls", map[string]string{meshStageKey: "tls"}, true},
+	}
+	chart := meshIssuersChartCopy(t, repo)
+	for _, kit := range meshCloudKits {
+		for _, st := range stages {
+			t.Run(kit+"/"+st.name, func(t *testing.T) {
+				values := meshIssuersValues(t, meshKitDocs(t, repo, kit, st.vars))
+				got := meshRenderIssuers(t, chart, values)
+				for name, pki := range meshIssuerPaths {
+					want := meshExpectedSpec(pki, st.https)
+					d, ok := got[name]
+					if !ok {
+						t.Fatalf("%s renders no ClusterIssuer %s", meshIssuersChart, name)
+					}
+					if !reflect.DeepEqual(d["spec"], want) {
+						gotYAML, _ := yaml.Marshal(d["spec"])
+						wantYAML, _ := yaml.Marshal(want)
+						t.Errorf("ClusterIssuer %s at stage %q:\ngot spec:\n%s\nwant spec:\n%s", name, st.name, gotYAML, wantYAML)
+					}
+					if l := kiAt(d, "metadata.labels"); !reflect.DeepEqual(l, map[string]any{"catalyst.openova.io/component": "cert-manager", "catalyst.openova.io/issuer-class": "openbao-pki"}) {
+						t.Errorf("ClusterIssuer %s at stage %q: labels %v, want component cert-manager and issuer-class openbao-pki only", name, st.name, l)
+					}
+				}
+			})
+		}
+	}
+}
+
+// meshExpectedSpec is main's spec of the issuer of the PKI path pki; on the
+// https listener the address is the TLS port and the issuer checks the
+// listener's CA.
+func meshExpectedSpec(pki string, https bool) map[string]any {
+	vault := map[string]any{"server": "http://openbao.openbao.svc.cluster.local:8200", "path": pki, "auth": map[string]any{
+		"kubernetes": map[string]any{"mountPath": "/v1/auth/kubernetes", "role": "cert-manager-pki",
+			"serviceAccountRef": map[string]any{"name": "cert-manager", "audiences": []any{"openbao"}}}}}
+	if https {
+		vault["server"] = "https://openbao.openbao.svc.cluster.local:8202"
+		vault["caBundleSecretRef"] = map[string]any{"name": "openbao-listener-ca", "key": "ca.crt"}
+	}
+	return map[string]any{"vault": vault}
+}
+
+// meshKitDocs reads the objects of the kustomization at dir of the repository:
+// each resource, a file or a folder with its own kustomization.yaml, after
+// Flux's post-build substitution with vars.
+func meshKitDocs(t *testing.T, repo fs.FS, dir string, vars map[string]string) []map[string]any {
+	t.Helper()
+	raw, err := fs.ReadFile(repo, path.Join(dir, "kustomization.yaml"))
+	if err != nil {
+		t.Fatalf("read the kit: %v", err)
+	}
+	var k struct {
+		Resources             []string `yaml:"resources"`
+		Components            []string `yaml:"components"`
+		Patches               []any    `yaml:"patches"`
+		PatchesStrategicMerge []any    `yaml:"patchesStrategicMerge"`
+	}
+	if uerr := yaml.Unmarshal(raw, &k); uerr != nil {
+		t.Fatalf("parse %s/kustomization.yaml: %v", dir, uerr)
+	}
+	for _, p := range append(k.Patches, k.PatchesStrategicMerge...) {
+		text, _ := yaml.Marshal(p)
+		if file := kiString(p, "path"); file != "" {
+			body, rerr := fs.ReadFile(repo, path.Join(dir, file))
+			if rerr != nil {
+				t.Fatalf("read the patch %s of %s: %v", file, dir, rerr)
+			}
+			text = append(text, body...)
+		}
+		for _, word := range []string{"cert-manager-issuers", meshAuthority, "openbaoListenerStage", meshStageKey} {
+			if strings.Contains(string(text), word) {
+				t.Fatalf("a patch of %s names %s: this test reads resources only and must learn to apply it", dir, word)
+			}
+		}
+	}
+	var docs []map[string]any
+	for _, r := range append(k.Resources, k.Components...) {
+		p := path.Join(dir, r)
+		info, serr := fs.Stat(repo, p)
+		if serr != nil {
+			t.Fatalf("resource %s of %s: %v", r, dir, serr)
+		}
+		if info.IsDir() {
+			docs = append(docs, meshKitDocs(t, repo, p, vars)...)
+			continue
+		}
+		body, rerr := fs.ReadFile(repo, p)
+		if rerr != nil {
+			t.Fatalf("read %s: %v", p, rerr)
+		}
+		docs = append(docs, kiDocs(kiSubstitute(string(body), vars))...)
+	}
+	return docs
+}
+
+// meshIssuersValues is spec.values of the kit's one HelmRelease of
+// bp-cert-manager-issuers.
+func meshIssuersValues(t *testing.T, docs []map[string]any) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, d := range docs {
+		if kiString(d, "kind") == "HelmRelease" && kiString(d, "spec", "chart", "spec", "chart") == meshIssuersChart {
+			found = append(found, d)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the kit holds %d HelmReleases of %s, want 1", len(found), meshIssuersChart)
+	}
+	values, _ := kiAt(found[0], "spec.values").(map[string]any)
+	if values == nil {
+		t.Fatalf("HelmRelease %s has no spec.values: the kit sets the listener stage there", kiString(found[0], "metadata", "name"))
+	}
+	return values
+}
+
+// meshIssuersChartCopy copies the tree's bp-cert-manager-issuers to a folder
+// helm renders offline: a Chart.yaml of its name without the library
+// dependency (the two templates read no .Chart field), values.yaml and the
+// two templates of the internal PKI issuers.
+func meshIssuersChartCopy(t *testing.T, repo fs.FS) string {
+	t.Helper()
+	const src = "platform/cert-manager-issuers/chart"
+	dir := t.TempDir()
+	files := map[string][]byte{"Chart.yaml": []byte("apiVersion: v2\nname: " + meshIssuersChart + "\nversion: 0.0.0\n")}
+	for _, name := range []string{"values.yaml", "templates/_openbao-listener.tpl", "templates/clusterissuer-openbao-internal.yaml"} {
+		raw, rerr := fs.ReadFile(repo, path.Join(src, name))
+		if rerr != nil {
+			t.Fatalf("read %s: %v", name, rerr)
+		}
+		files[name] = raw
+	}
+	if merr := os.MkdirAll(filepath.Join(dir, "templates"), 0o700); merr != nil {
+		t.Fatalf("mkdir: %v", merr)
+	}
+	for name, raw := range files {
+		if werr := os.WriteFile(filepath.Join(dir, filepath.FromSlash(name)), raw, 0o600); werr != nil {
+			t.Fatalf("write %s: %v", name, werr)
+		}
+	}
+	return dir
+}
+
+// meshRenderIssuers renders the chart copy with the release's values and
+// returns its ClusterIssuers by name.
+func meshRenderIssuers(t *testing.T, chart string, values map[string]any) map[string]map[string]any {
+	t.Helper()
+	helmBin := os.Getenv("HELM_BIN")
+	if helmBin == "" {
+		helmBin = "helm"
+	}
+	bin, err := exec.LookPath(helmBin)
+	if err != nil {
+		t.Skipf("helm not on PATH (%v)", err)
+	}
+	raw, err := yaml.Marshal(values)
+	if err != nil {
+		t.Fatalf("marshal the values: %v", err)
+	}
+	file := filepath.Join(t.TempDir(), "values.yaml")
+	if werr := os.WriteFile(file, raw, 0o600); werr != nil {
+		t.Fatalf("write the values: %v", werr)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd := &exec.Cmd{
+		Path:   bin,
+		Args:   []string{"helm", "template", meshIssuersChart, chart, "--namespace", "cert-manager", "-f", file},
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}
+	if rerr := cmd.Run(); rerr != nil {
+		t.Fatalf("helm template %s: %v\n%s", meshIssuersChart, rerr, stderr.String())
+	}
+	issuers := map[string]map[string]any{}
+	for _, d := range kiDocs(stdout.String()) {
+		if kiString(d, "kind") != "ClusterIssuer" {
+			continue
+		}
+		name := kiString(d, "metadata", "name")
+		if _, dup := issuers[name]; dup {
+			t.Fatalf("%s renders the ClusterIssuer %s twice", meshIssuersChart, name)
+		}
+		issuers[name] = d
+	}
+	return issuers
 }

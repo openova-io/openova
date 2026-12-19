@@ -203,6 +203,13 @@ func TestPolicyAndMountClass(t *testing.T) {
 	if _, has := spec["secretObjects"]; has || mc.GetKind() != "SecretProviderClass" || mc.GetName() != objName || params["roleName"] != "access-session-platform" || len(objects) != 2 {
 		t.Fatalf("the mount class is %v", mc.Object)
 	}
+	// SEC-330: the class names no address, so the provider dials the TLS
+	// listener it is configured with and trusts the listener CA.
+	for _, key := range []string{"vaultAddress", "openbaoAddress", "vaultSkipTLSVerify", "vaultCACertPath"} {
+		if _, has := params[key]; has {
+			t.Fatalf("the mount class sets %s: %v", key, params)
+		}
+	}
 	args, _ := objects[1]["secretArgs"].(map[string]any)
 	if objects[0]["objectName"] != "exec-cert" || objects[1]["objectName"] != "exec-key" || objects[1]["secretKey"] != "private_key" ||
 		objects[0]["secretPath"] != "pki/issue/access-exec" || objects[0]["method"] != "PUT" ||

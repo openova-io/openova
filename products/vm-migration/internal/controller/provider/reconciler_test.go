@@ -833,8 +833,9 @@ func TestLoginClassMountsTheWorkersOwnPathAndMakesNoSecret(t *testing.T) {
 		want    string
 	}{
 		// The class carries the address the caller gives; the controller's
-		// configuration defaults it (cmd/controller config.go).
-		{DefaultOpenBaoAddress, "http://openbao.openbao.svc.cluster.local:8200"},
+		// default is empty and the class then names none, so the CSI provider
+		// dials the listener of the stage (SEC-330, cmd/controller config.go).
+		{DefaultOpenBaoAddress, ""},
 		{"https://openbao.example.test:8200", "https://openbao.example.test:8200"},
 	} {
 		e := newEnv(t, vsphereProvider())
@@ -864,7 +865,11 @@ func TestLoginClassMountsTheWorkersOwnPathAndMakesNoSecret(t *testing.T) {
 			t.Errorf("objects %v; want %v", got, want)
 		}
 		delete(params, "objects")
-		wantJSON(t, "spec", spec, `{"provider":"openbao","parameters":{"openbaoAddress":"`+c.want+`","roleName":"workload","audience":"openbao"}}`)
+		address := ""
+		if c.want != "" {
+			address = `"openbaoAddress":"` + c.want + `",`
+		}
+		wantJSON(t, "spec", spec, `{"provider":"openbao","parameters":{`+address+`"roleName":"workload","audience":"openbao"}}`)
 	}
 }
 

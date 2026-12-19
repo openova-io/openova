@@ -435,8 +435,9 @@ metadata:
     catalyst.openova.io/slot: "86"
 spec:
   provider: openbao
+  # No openbaoAddress (SEC-330): the CSI provider of slot 08 dials its own
+  # address, the listener of the stage.
   parameters:
-    openbaoAddress: "http://openbao.openbao.svc.cluster.local:8200"
     roleName: workload
     audience: openbao
     objects: |

@@ -143,7 +143,7 @@ spec:
           property: primary
 {{- if $rg.owner }}
 {{- range $static }}
-{{- include "openova.dbCopyObjects" (dict "name" (include "openova.dbCopyName" (dict "cluster" $rg.name "n" .n)) "ns" $ns "n" .n "e" .e "addr" $.addr "labels" $labels "stores" $stores) }}
+{{- include "openova.dbCopyObjects" (dict "name" (include "openova.dbCopyName" (dict "cluster" $rg.name "n" .n)) "ns" $ns "n" .n "e" .e "addr" $.addr "trust" $.trust "labels" $labels "stores" $stores) }}
 {{- end }}
 {{- end }}
 {{- $script := include "openova.dbRotatorScript" . }}
@@ -183,6 +183,7 @@ spec:
       template:
         {{- include "openova.dbCronPod" (dict "in" . "run" "rotate" "script" (printf "openbao-db-rotate-%s" $base) "env" (list
             (dict "name" "BAO_ADDR" "value" .addr)
+            (dict "name" "BAO_CACERT" "value" "/etc/openbao-listener/ca.crt")
             (dict "name" "BAO_K8S_AUTH_PATH" "value" "kubernetes")
             (dict "name" "BAO_ROLE" "value" "db-binder")
             (dict "name" "JWT_FILE" "value" "/var/run/secrets/openova-db-bind/jwt")
@@ -284,6 +285,11 @@ spec:
   resultType: Data
   provider:
     server: {{ .addr | quote }}
+    caProvider:
+      type: ConfigMap
+      name: {{ .trust }}
+      key: ca.crt
+      namespace: {{ .ns | quote }}
     auth:
       kubernetes:
         mountPath: kubernetes
@@ -382,6 +388,9 @@ spec:
         - {name: kube, mountPath: /var/run/secrets/openova-db-bind-kube, readOnly: true}
         - {name: work, mountPath: /work}
         - {name: cache, mountPath: /cache}
+        {{- if .jwt }}
+        - {name: openbao-ca, mountPath: /etc/openbao-listener, readOnly: true}
+        {{- end }}
   volumes:
     - name: script
       configMap:
@@ -415,6 +424,12 @@ spec:
     - name: cache
       emptyDir:
         sizeLimit: 64Mi
+    {{- if .jwt }}
+    - name: openbao-ca
+      configMap:
+        name: {{ .in.trust }}
+        items: [{key: ca.crt, path: ca.crt}]
+    {{- end }}
 {{- end -}}
 
 {{- /*
@@ -458,7 +473,7 @@ last() { printf '%s\n' "$1" | tail -n 1; }
 body() { printf '%s\n' "$1" | sed '$d'; }
 req() {
   _m="$1"; _u="$2"; shift 2
-  curl -sS --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+  curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
 }
 bao() {
   if [ $# -ge 3 ]; then req "$1" "$BAO_ADDR/v1/$2" -H "@$WORK_DIR/bao-auth" --data-binary "@$3"
@@ -466,7 +481,7 @@ bao() {
 }
 cleanup() {
   if [ -f "$WORK_DIR/bao-auth" ]; then
-    curl -sS --max-time 10 -H "@$WORK_DIR/bao-auth" -X POST "$BAO_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+    curl -sS --cacert "$BAO_CACERT" --max-time 10 -H "@$WORK_DIR/bao-auth" -X POST "$BAO_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
   fi
   rm -f "$WORK_DIR/bao-auth"
 }
@@ -754,7 +769,7 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: {{ $s.openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" | quote }}
+    openbaoAddress: {{ $s.openbaoAddress | default (include "openova.openbao.address" $.ctx) | quote }}
     roleName: workload
     audience: openbao
     objects: |

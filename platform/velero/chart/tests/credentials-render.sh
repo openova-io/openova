@@ -44,7 +44,8 @@ cd "$CHART_DIR"
 if [ ! -f charts/secrets-lib-0.1.0.tgz ] || [ ! -f charts/velero-12.0.1.tgz ]; then
   "$ROOT/scripts/helm-dep.sh" build . >/dev/null
 fi
-yq e '.spec.values' "$ROOT/clusters/_template/bootstrap-kit/34-velero.yaml" | yq e 'select(.)' > "$TMP/slot.yaml"
+# The listener stage as Flux substitutes it when the kit key is unset (SEC-330).
+yq e '.spec.values' "$ROOT/clusters/_template/bootstrap-kit/34-velero.yaml" | yq e 'select(.)' | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' > "$TMP/slot.yaml"
 cat > "$TMP/stand-in.yaml" <<'VALUES'
 objectStorage:
   s3:

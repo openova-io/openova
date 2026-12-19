@@ -249,6 +249,7 @@ func TestTestRunCombinations(t *testing.T) {
 		{name: "a port twice", spec: map[string]interface{}{"ports": []interface{}{int64(443), int64(443)}}, phase: v1alpha1.RunFailed, message: MessageScopeInvalid, reason: "InvalidSpec"},
 		{name: "the SSH port", spec: map[string]interface{}{"ports": []interface{}{int64(443), int64(22)}}, phase: v1alpha1.RunFailed, message: MessageScopeInvalid, reason: "InvalidSpec"},
 		{name: "the secrets store's port", spec: map[string]interface{}{"ports": []interface{}{int64(443), int64(8200)}}, phase: v1alpha1.RunFailed, message: MessageScopeInvalid, reason: "InvalidSpec"},
+		{name: "the secrets store's TLS port", spec: map[string]interface{}{"ports": []interface{}{int64(443), int64(8202)}}, phase: v1alpha1.RunFailed, message: MessageScopeInvalid, reason: "InvalidSpec"},
 		{name: "no window", spec: map[string]interface{}{"windowRef": map[string]interface{}{"name": "absent"}}, phase: v1alpha1.RunFailed, message: MessagePatchWindowMissing, reason: "WindowNotFound"},
 		{name: "a window that cannot be read", zone: "Mars/Base", phase: v1alpha1.RunFailed, message: MessagePatchWindowInvalid, reason: "WindowInvalid"},
 		{name: "the window is closed", later: 8 * time.Hour, phase: v1alpha1.RunPending, reason: "Valid"},
@@ -690,6 +691,7 @@ func TestCheckTestScope(t *testing.T) {
 		{name: "a port twice", change: func(s *v1alpha1.TestScope) { s.Spec.Ports = []int32{80, 80} }},
 		{name: "the SSH port", change: func(s *v1alpha1.TestScope) { s.Spec.Ports = []int32{443, 22} }},
 		{name: "the secrets store's port", change: func(s *v1alpha1.TestScope) { s.Spec.Ports = []int32{443, 8200} }},
+		{name: "the secrets store's TLS port", change: func(s *v1alpha1.TestScope) { s.Spec.Ports = []int32{443, 8202} }},
 		{name: "a negative rate", change: func(s *v1alpha1.TestScope) { s.Spec.RateLimit = &v1alpha1.RateLimit{RequestsPerSecond: -1} }},
 		{name: "a rate above the cap", change: func(s *v1alpha1.TestScope) { s.Spec.RateLimit = &v1alpha1.RateLimit{RequestsPerSecond: 51} }},
 		{name: "a duration above four hours", change: func(s *v1alpha1.TestScope) { s.Spec.MaxRunDuration = "4h1s" }},
@@ -759,8 +761,8 @@ func TestKillState(t *testing.T) {
 }
 
 // The egress policy of a test Job reaches the machine's address on the scope's ports only
-// (never the SSH port or the port of the secrets store), the evidence store and DNS; a name,
-// no port, a port out of range, the SSH port or the port of the secrets store gives no policy.
+// (never the SSH port or a port of the secrets store), the evidence store and DNS; a name,
+// no port, a port out of range, the SSH port or a port of the secrets store gives no policy.
 func TestTestEgressReachesTheMachineOnTheScopesPortsOnly(t *testing.T) {
 	s := Settings{JobNamespace: jobNS, OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200", EvidenceEndpoint: "https://s3.example"}
 	u, err := s.TestEgress("j", "10.0.0.5", []int32{80, 443})
@@ -793,7 +795,7 @@ func TestTestEgressReachesTheMachineOnTheScopesPortsOnly(t *testing.T) {
 	for _, c := range []struct {
 		address string
 		ports   []int32
-	}{{"vm-1.example", []int32{443}}, {"10.0.0.5", nil}, {"10.0.0.5", []int32{0}}, {"10.0.0.5", []int32{65536}}, {"10.0.0.5", []int32{443, 22}}, {"10.0.0.5", []int32{443, 8200}}} {
+	}{{"vm-1.example", []int32{443}}, {"10.0.0.5", nil}, {"10.0.0.5", []int32{0}}, {"10.0.0.5", []int32{65536}}, {"10.0.0.5", []int32{443, 22}}, {"10.0.0.5", []int32{443, 8200}}, {"10.0.0.5", []int32{443, 8202}}} {
 		if _, err := s.TestEgress("j", c.address, c.ports); err == nil {
 			t.Errorf("%s on %v gave a policy", c.address, c.ports)
 		}

@@ -52,6 +52,6 @@ egress:
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

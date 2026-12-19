@@ -1845,7 +1845,8 @@ upstreamFlip:
 # The keys of each provider are in core/cmd/sovereign-ops/internal/pivot.
 ownershipPivot:
   serviceAccountName: "sovereign-ops"
-  openbaoAddr: "http://openbao.openbao.svc.cluster.local:8200"
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  openbaoAddr: ""
   objectStorageSecretName: "object-storage"
   cloudCredentialsSecretName: "cloud-credentials"
 

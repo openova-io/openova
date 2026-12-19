@@ -424,6 +424,8 @@ spec:
   # - harbor.persistence.imageChartStorage.s3.existingSecret matches the
   #   credentials Secret name templated by the umbrella chart.
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # ── Cross-region session/queue/cache store (#5406) ──────────────────
     # Harbor's OIDC session lives in Redis db 0 (`_REDIS_URL_CORE`), its job
     # queue in db 1, its registry blob-descriptor cache in db 2. On a 2-region

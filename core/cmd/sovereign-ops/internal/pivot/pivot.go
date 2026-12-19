@@ -51,6 +51,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,6 +64,7 @@ import (
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storetls"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
@@ -251,6 +253,7 @@ type config struct {
 	statusNS, statusName string
 	workdir              string
 	baoAddr, baoRole     string
+	caFile, peerCAFile   string // the listener CA of the own region, and the one of each peer
 	jwtFile              string
 	bucketCreds          string
 	bootstrapCreds       string
@@ -287,7 +290,7 @@ type deps struct {
 }
 
 // usage is the error of a run with wrong flags.
-const usage = "usage: ownership-pivot [--status-configmap <name>] [--workdir <dir>] [--openbao-addr <url>] [--openbao-role <role>] [--openbao-jwt <file>] [--bucket-credentials <dir>] [--bootstrap-credentials <dir>] [--bucket-credentials-secret <namespace/name>] [--bootstrap-credentials-secret <namespace/name>] [--tofu-cli-config <file>] [--git-url <url>] [--repo <owner/name>] [--git-token-secret <namespace/name/key>] [--tofu <bin>] [--provider-identity <bin>]"
+const usage = "usage: ownership-pivot [--status-configmap <name>] [--workdir <dir>] [--openbao-addr <url>] [--openbao-ca-file <file>] [--openbao-peer-ca-file <file>] [--openbao-role <role>] [--openbao-jwt <file>] [--bucket-credentials <dir>] [--bootstrap-credentials <dir>] [--bucket-credentials-secret <namespace/name>] [--bootstrap-credentials-secret <namespace/name>] [--tofu-cli-config <file>] [--git-url <url>] [--repo <owner/name>] [--git-token-secret <namespace/name/key>] [--tofu <bin>] [--provider-identity <bin>]"
 
 // Main parses the flags of ownership-pivot and runs it in the Pod's cluster.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -301,7 +304,32 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return nil, err
 	}
 	cfg.statusNS = ns
-	return run(ctx, cfg, wire(cfg, c, &http.Client{Timeout: 30 * time.Second}, *tofu, *identity))
+	return run(ctx, cfg, wire(cfg, c, storetls.New(30*time.Second, cfg.caFile, cfg.peerCAFile), *tofu, *identity))
+}
+
+// peerAddr is the address of the OpenBao Service of the peer region id, with
+// the scheme and the port of own, the address of the own region's OpenBao:
+// every region runs the same listener stage.
+func peerAddr(own, id string) string {
+	scheme, port := "https", "8202"
+	if u, err := url.Parse(own); err == nil {
+		if u.Scheme == "http" {
+			scheme, port = "http", "8200"
+		}
+		if u.Port() != "" {
+			port = u.Port()
+		}
+	}
+	return scheme + "://openbao-" + id + ".openbao.svc.cluster.local:" + port
+}
+
+// tofuCA is the CA OpenTofu's openbao key provider trusts (BAO_CACERT): the
+// listener CA when the store is dialled over https, else none.
+func tofuCA(cfg config) string {
+	if strings.HasPrefix(cfg.baoAddr, "https://") {
+		return cfg.caFile
+	}
+	return ""
 }
 
 // wire is what a run in the Pod's cluster talks to: the API server c, the
@@ -312,7 +340,7 @@ func wire(cfg config, c cluster, hc *http.Client, tofu, identity string) deps {
 		login: func(ctx context.Context) (store, string, error) {
 			return baoLogin(ctx, hc, cfg.baoAddr, cfg.baoRole, cfg.jwtFile)
 		},
-		tofu:        execRunner{bin: tofu, cliConfig: cfg.cliConfig},
+		tofu:        execRunner{bin: tofu, cliConfig: cfg.cliConfig, baoCA: tofuCA(cfg)},
 		identity:    execRunner{bin: identity},
 		identityBin: identity,
 		lookPath:    exec.LookPath,
@@ -330,7 +358,7 @@ func wire(cfg config, c cluster, hc *http.Client, tofu, identity string) deps {
 			return w, token, err
 		},
 		peer: func(ctx context.Context, own store, self, id string) (store, string, error) {
-			return baoPeer(ctx, hc, own, self, "http://openbao-"+id+".openbao.svc.cluster.local:8200")
+			return baoPeer(ctx, hc, own, self, peerAddr(cfg.baoAddr, id))
 		},
 	}
 }
@@ -351,7 +379,9 @@ func flags(cfg *config, stderr io.Writer) (*flag.FlagSet, *string, *string) {
 	fs.SetOutput(stderr)
 	fs.StringVar(&cfg.statusName, "status-configmap", "self-sovereign-cutover-status", "the cutover's status ConfigMap, in the Pod's namespace")
 	fs.StringVar(&cfg.workdir, "workdir", "/work", "the work folder, an emptyDir of medium Memory")
-	fs.StringVar(&cfg.baoAddr, "openbao-addr", "http://openbao.openbao.svc.cluster.local:8200", "the address of the Sovereign's OpenBao")
+	fs.StringVar(&cfg.baoAddr, "openbao-addr", "https://openbao.openbao.svc.cluster.local:8202", "the address of the Sovereign's OpenBao")
+	fs.StringVar(&cfg.caFile, "openbao-ca-file", storetls.DefaultCAFile, "the listener CA of the Sovereign's OpenBao (ConfigMap openbao-listener-ca), trusted over https")
+	fs.StringVar(&cfg.peerCAFile, "openbao-peer-ca-file", storetls.DefaultPeerCAFile, "the listener CA of each peer region (ConfigMap openbao-listener-peer-ca), trusted when present")
 	fs.StringVar(&cfg.baoRole, "openbao-role", "sovereign-ops", "the Kubernetes auth role")
 	fs.StringVar(&cfg.jwtFile, "openbao-jwt", "/var/run/secrets/openbao/token", "the projected service account token of audience openbao")
 	fs.StringVar(&cfg.bucketCreds, "bucket-credentials", "/var/run/secrets/openova/object-storage", "the folder of the bucket's key pair (files access-key and secret-key)")

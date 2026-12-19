@@ -350,7 +350,7 @@ func TestWire(t *testing.T) {
 	if _, _, err := d.peer(ctx, own, selfFix, "me-east-215-c"); err == nil || !strings.Contains(err.Error(), "openbao-me-east-215-c.openbao.svc.cluster.local:8200") {
 		t.Errorf("the peer login of another region: %v", err)
 	}
-	if r, ok := d.tofu.(execRunner); !ok || r.bin != "tofu" {
+	if r, ok := d.tofu.(execRunner); !ok || r.bin != "tofu" || r.baoCA != "" {
 		t.Errorf("tofu is %#v", d.tofu)
 	}
 	if r, ok := d.identity.(execRunner); !ok || r.bin != "provider-identity" {

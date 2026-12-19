@@ -38,13 +38,13 @@ pods:
   - matchLabels: {app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: operations}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
-        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
         toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
   - matchLabels: {app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: inventory}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
-        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-infra, app.kubernetes.io/name: bp-vm-migration, app.kubernetes.io/component: controller}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
 {{- end }}

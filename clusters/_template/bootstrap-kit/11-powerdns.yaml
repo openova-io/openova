@@ -143,13 +143,13 @@ spec:
       # 1.2.12 (#3225): RequestRedirect carries explicit port 443 — the
       # Gateway-API default copied the cilium listener port (30443) into
       # the Location header, landing browsers on a port nothing serves
-      # externally (proven live hw129).
+      # externally (proven live on a test Sovereign).
       # 1.2.13 (#3380-D): REST-API Ingress gated off on the Gateway path so
       # no orphaned powerdns-api-tls Certificate (Ready=False) is spawned;
       # dnsdist + pdns-auth images routed through Harbor proxy-docker.
       # 1.2.14 (2026-06-13): REVERT the #3380-D image reroute — dnsdist +
       # pdns-auth go BACK to raw docker.io. proxy-docker is not
-      # bootstrap-pullable on a fresh prov, so #3380-D wedged hw131 + hw132
+      # bootstrap-pullable on a fresh prov, so #3380-D wedged two test Sovereigns
       # (powerdns pods never started → no DNS → no wildcard TLS → console
       # down). The kyverno-Enforce concern is handled by excluding the
       # `powerdns` ns from harbor-proxy-pull (bp-kyverno-policies 1.0.33).
@@ -228,6 +228,8 @@ spec:
       valuesKey: values.yaml
       optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for powerdns (the
     # canonical instance representation every console surface reads),

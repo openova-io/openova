@@ -50,27 +50,32 @@ app.kubernetes.io/name=openbao, component=server) read the discovery
 document of the realm at auth.<sovereign FQDN> through the gateway (the
 issuer the sign-on bridge writes, platform/sso-bridge/chart/templates/
 configmap-reconciler.yaml line 384, set by templates/
-sso-configure-deployment.yaml line 219).
+sso-configure-deployment.yaml line 219). The pods of the CronJob
+openbao-listener-ca (label app.kubernetes.io/name=openbao-listener-ca,
+templates/listener-ca.yaml, SEC-330) read each peer region's listener CA at
+https://bao-<peer>.<sovereign FQDN>/v1/pki/issuer/openbao-listener/pem
+through the peer's gateway on 443 (templates/httproute.yaml); the API server
+rule above covers their write of the two ConfigMaps.
 */ -}}
 {{- define "allow.openbao.rules" }}
 {{- $both := dict "key" "io.cilium.k8s.policy.cluster" "operator" "Exists" }}
 ingress:
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - fromEndpoints:
       {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" }}
       - {matchLabels: {io.kubernetes.pod.namespace: {{ . }}}, matchExpressions: [{{ toJson $both }}]}
       {{- end }}
       - {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: ownership-pivot}, matchExpressions: [{{ toJson $both }}]}
       - {matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}, {{ toJson $both }}]}
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - fromEntities: [ingress, host, remote-node]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8080", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}, {port: "8080", protocol: TCP}]}]
 egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}, matchExpressions: [{{ toJson $both }}]}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - toEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
     toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
   {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
@@ -85,5 +90,13 @@ pods:
       {{- end }}
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}}]
         toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/name: openbao-listener-ca}
+    egress:
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- with .Values.sovereignFQDN }}
+      - toFQDNs: [{matchPattern: {{ printf "*.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
 {{- end }}
 {{- include "network-policies.allow" . }}

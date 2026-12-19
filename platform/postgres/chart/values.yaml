@@ -362,7 +362,8 @@ capabilityBinding:
   imagePullSecrets:
     - name: ghcr-pull
   openbao:
-    addr: http://openbao.openbao.svc.cluster.local:8200
+    # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+    addr: ""
     kubernetesAuthPath: kubernetes
     # The OpenBao role of platform/openbao (_config.tpl): it may write only the
     # shared bindings of the caller's namespace.

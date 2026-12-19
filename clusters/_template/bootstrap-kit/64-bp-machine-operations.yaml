@@ -101,6 +101,8 @@ spec:
       valuesKey: values.yaml
       optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     enabled: true
     image: ghcr.io/openova-io/openova/catalyst-api:8ec7d5a
     runner:

@@ -22,7 +22,7 @@
 # deny, and the check stays expected-fail until then.
 {"schema": "openova.io/policy-dials/v1",
  "dials": [
-  {"name": "default-to-openbao", "from": {"namespace": "default"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "deny"},
+  {"name": "default-to-openbao", "from": {"namespace": "default"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "deny"},
   {"name": "default-to-git", "from": {"namespace": "default"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "deny"},
   {"name": "default-to-shared-postgres", "from": {"namespace": "default"}, "to": {"namespace": "shared-data", "service": "shared-pg-rw", "port": 5432}, "expect": "deny"},
   {"name": "machine-ops-to-evidence-store", "from": {"namespace": "machine-ops"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-s3", "port": 8333}, "expect": "allow"},
@@ -176,12 +176,12 @@
 # proves the allow file. The four rows to the API server dial the rule of
 # powerdns, shared-data, catalyst-system and org-services that no other row
 # dials.
-  {"name": "keycloak-to-secrets-store", "from": {"namespace": "keycloak"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "keycloak-to-secrets-store", "from": {"namespace": "keycloak"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "allow"},
   {"name": "sign-on-to-catalyst-api", "from": {"namespace": "keycloak"}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
   {"name": "gate-to-sign-on", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "keycloak", "service": "keycloak", "port": 80}, "expect": "allow"},
   {"name": "sso-bridge-to-sign-on", "from": {"namespace": "sso-bridge"}, "to": {"namespace": "keycloak", "service": "keycloak", "port": 80}, "expect": "allow"},
   {"name": "cnpg-pair-to-api", "from": {"namespace": "cnpg"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
-  {"name": "shared-data-to-secrets-store", "from": {"namespace": "shared-data"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "shared-data-to-secrets-store", "from": {"namespace": "shared-data"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "allow"},
   {"name": "dns-sync-to-dns-api", "from": {"namespace": "external-dns"}, "to": {"namespace": "powerdns", "service": "powerdns", "port": 8081}, "expect": "allow"},
   {"name": "catalyst-api-to-dns-api", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "powerdns", "service": "powerdns", "port": 8081}, "expect": "allow"},
   {"name": "cutover-to-git", "from": {"namespace": "catalyst"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "allow"},
@@ -256,11 +256,11 @@
 # 10250, kyverno-svc 443 is 9443, cert-manager-webhook 443 is 10250,
 # webhook-receiver 80 is 9292.
   {"name": "cnpg-operator-to-api", "from": {"namespace": "cnpg-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
-  {"name": "crossplane-to-secrets-store", "from": {"namespace": "crossplane-system"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
-  {"name": "eso-to-secrets-store", "from": {"namespace": "external-secrets-system"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "crossplane-to-secrets-store", "from": {"namespace": "crossplane-system"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "allow"},
+  {"name": "eso-to-secrets-store", "from": {"namespace": "external-secrets-system"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "allow"},
   {"name": "kyverno-to-api", "from": {"namespace": "kyverno"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "autoscaler-to-api", "from": {"namespace": "cluster-autoscaler"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
-  {"name": "cert-manager-to-secrets-store", "from": {"namespace": "cert-manager"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "cert-manager-to-secrets-store", "from": {"namespace": "cert-manager"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "allow"},
   {"name": "kube-system-to-api", "from": {"namespace": "kube-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "default-to-cnpg-webhook", "from": {"namespace": "default"}, "to": {"namespace": "cnpg-system", "service": "cnpg-webhook-service", "port": 443}, "expect": "deny"},
   {"name": "crossplane-to-gateway", "from": {"namespace": "crossplane-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
@@ -288,6 +288,6 @@
   {"name": "session-to-access-controller-internal", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8081}, "expect": "allow"},
   {"name": "session-to-access-controller", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8080}, "expect": "deny"},
   {"name": "session-to-api", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "deny"},
-  {"name": "session-to-openbao", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "deny"}
+  {"name": "session-to-openbao", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "openbao", "service": "openbao", "port": 8202}, "expect": "deny"}
 
  ]}

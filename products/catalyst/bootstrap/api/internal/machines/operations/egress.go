@@ -21,9 +21,17 @@ const (
 	dnsApp            = "kube-dns"
 	// sshPort is the port an SSH-mode Job reaches its machine on; a test never reaches it.
 	sshPort = 22
-	// openBaoPort is the port of the secrets store OpenBao; a test never reaches it.
-	openBaoPort = 8200
+	// openBaoPlainPort and openBaoTLSPort are the ports of the secrets store OpenBao:
+	// the plain listener, up until the listener stage is tls, and the TLS listener
+	// (SEC-330). A test never reaches either.
+	openBaoPlainPort = 8200
+	openBaoTLSPort   = 8202
 )
+
+// isOpenBaoPort reports whether p is a port of the secrets store OpenBao.
+func isOpenBaoPort(p int32) bool {
+	return p == openBaoPlainPort || p == openBaoTLSPort
+}
 
 // Egress builds the network policy of one SSH-mode Job, named as the Job and selecting
 // its Pods only. Once a policy selects a Pod, Cilium drops every egress that no policy
@@ -58,8 +66,8 @@ func (s Settings) EgressOn(job, address, port string) (*unstructured.Unstructure
 // machine's address on the ports of its TestScope and on no other port, the evidence store
 // and the cluster DNS. It allows neither port 22 nor OpenBao: a test opens no session on
 // the machine and needs no credential. An address that is not an IP, an empty port list, a
-// port outside 1 to 65535, the port 22 or the port 8200 of OpenBao is an error and the Job
-// is not started.
+// port outside 1 to 65535, the port 22 or a port of OpenBao (8200, 8202) is an error and
+// the Job is not started.
 func (s Settings) TestEgress(job, address string, allowed []int32) (*unstructured.Unstructured, error) {
 	cidr, err := cidrOf(address)
 	if err != nil {
@@ -76,8 +84,8 @@ func (s Settings) TestEgress(job, address string, allowed []int32) (*unstructure
 		if p == sshPort {
 			return nil, fmt.Errorf("the port %d is the SSH port, which a test never reaches", p)
 		}
-		if p == openBaoPort {
-			return nil, fmt.Errorf("the port %d is the port of the secrets store OpenBao, which a test never reaches", p)
+		if isOpenBaoPort(p) {
+			return nil, fmt.Errorf("the port %d is a port of the secrets store OpenBao, which a test never reaches", p)
 		}
 		list = append(list, map[string]interface{}{"port": strconv.Itoa(int(p)), "protocol": "TCP"})
 	}

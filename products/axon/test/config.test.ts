@@ -17,7 +17,7 @@ test("the defaults serve sim-default and sim-fast and need no caller key", () =>
       file: "/var/run/secrets/openova/model-credential",
       kvPath: "mounted/data/axon/sa/axon/model-credential/e1",
       role: "axon-credential",
-      openbaoAddr: "http://openbao.openbao.svc.cluster.local:8200",
+      openbaoAddr: "https://openbao.openbao.svc.cluster.local:8202",
       refreshMarginMs: 600000,
     },
   });

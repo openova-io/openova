@@ -28,8 +28,10 @@ type runner interface {
 
 // execRunner runs bin with an environment of its own: no variable of the
 // Pod passes, so no AWS_ variable reaches OpenTofu's s3 back end and the
-// bucket's key pair is read from the file the back end names.
-type execRunner struct{ bin, cliConfig string }
+// bucket's key pair is read from the file the back end names. baoCA is the
+// listener CA the openbao key provider trusts, set when the store is dialled
+// over https.
+type execRunner struct{ bin, cliConfig, baoCA string }
 
 func (e execRunner) run(ctx context.Context, dir string, env []string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
 	cmd := exec.CommandContext(ctx, e.bin, args...) // #nosec G204 -- tofu or provider-identity with arguments of this package, no credential among them
@@ -37,6 +39,9 @@ func (e execRunner) run(ctx context.Context, dir string, env []string, stdin []b
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "TF_IN_AUTOMATION=1", "CHECKPOINT_DISABLE=1", "GIT_TERMINAL_PROMPT=0"}, env...)
 	if e.cliConfig != "" {
 		cmd.Env = append(cmd.Env, "TF_CLI_CONFIG_FILE="+e.cliConfig)
+	}
+	if e.baoCA != "" {
+		cmd.Env = append(cmd.Env, "BAO_CACERT="+e.baoCA)
 	}
 	cmd.Stdin = bytes.NewReader(stdin)
 	var out, errOut bytes.Buffer

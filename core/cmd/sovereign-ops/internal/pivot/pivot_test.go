@@ -533,8 +533,8 @@ func TestFlags(t *testing.T) {
 	cfg := config{}
 	fs, tofu, identity := flags(&cfg, &bytes.Buffer{})
 	must(t, fs.Parse(nil))
-	want := config{statusName: "self-sovereign-cutover-status", workdir: "/work", baoAddr: "http://openbao.openbao.svc.cluster.local:8200",
-		baoRole: "sovereign-ops", jwtFile: "/var/run/secrets/openbao/token", bucketCreds: "/var/run/secrets/openova/object-storage",
+	want := config{statusName: "self-sovereign-cutover-status", workdir: "/work", baoAddr: "https://openbao.openbao.svc.cluster.local:8202",
+		caFile: "/etc/openbao-listener-ca/ca.crt", peerCAFile: "/etc/openbao-listener-peer-ca/ca.crt", baoRole: "sovereign-ops", jwtFile: "/var/run/secrets/openbao/token", bucketCreds: "/var/run/secrets/openova/object-storage",
 		bootstrapCreds: "/var/run/secrets/openova/bootstrap-credential", gitURL: "http://gitea-http.gitea.svc.cluster.local:3000",
 		repo: "openova/sovereign-regions", gitTokenSecret: "catalyst-system/catalyst-gitea-token/token"}
 	if cfg != want || *tofu != "tofu" || *identity != "provider-identity" {

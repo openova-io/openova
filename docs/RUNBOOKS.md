@@ -1303,6 +1303,45 @@ Then run the hand-over again: the step goes on from where it stopped and sets `r
 
 A later run with the same own key stops at once. Replace the own key at `secret/catalyst/cloud/<provider>/sovereign` with one the drivers accept, and run again. rotate-credential does the same with its old key: it records the refusal at `secret/catalyst/cloud/<provider>/sovereign-refused`. In mode supplied it refuses that key at `-next`. In mode minted it mints nothing until a person deletes the record.
 
+### 2.29 Moving OpenBao's listener to TLS (SEC-330)
+
+OpenBao listens with TLS on 8202 (`listener-tls.hcl` in the seal-config ConfigMap); the certificate is `openbao/openbao-listener-tls`, issued by ClusterIssuer `openbao-listener-ca`. The leaf names the Service, the per-pod names under `openbao-internal` (the HA api address `https://$(HOSTNAME).openbao-internal:8202`) and `127.0.0.1`. A client finds the CA in its own namespace in one of two places:
+
+- a store client of the libraries (SecretStore, VaultDynamicSecret) trusts `ca.crt` of the ConfigMap `openbao-listener-trust` the library renders in that namespace, a reflector mirror of `openbao/openbao-listener-ca` (the source allows mirrors in any namespace, so the namespace needs no entry in `listenerTLS.reflectTo`). No client namespace holds a certificate of the listener CA: the admission policy `openbao-listener-issuer-scope` of bp-openbao refuses a Certificate or CertificateRequest of ClusterIssuer `openbao-listener-ca` outside namespace `openbao`;
+- every other client (the kit's raw manifests, the OpenTofu provider through `VAULT_CACERT`/`BAO_CACERT`, and the Go clients through `--openbao-addr` and `--openbao-ca-file`, default `/etc/openbao-listener-ca/ca.crt`) mounts the ConfigMap `openbao-listener-ca`, key `ca.crt`. The CronJob `openbao-listener-ca` of bp-openbao (`sovereign-ops listener-ca`) writes it from `ca.crt` of `openbao/openbao-listener-tls`, and the reflector copies it to the namespaces listed in `listenerTLS.reflectTo`. With peer regions (`peerTrust`), the same Job writes `openbao-listener-peer-ca` from each peer's issuer at `https://bao-<peer>.<pki.domain>/v1/pki/issuer/openbao-listener/pem`, fetched with the system roots.
+
+The chart issues this certificate itself, in this order (`templates/listener-tls.yaml`): the self-signed Issuer `openbao-listener-selfsigned` in namespace `cert-manager` signs the CA Certificate `openbao-listener-ca` there, the ClusterIssuer `openbao-listener-ca` signs from that CA, and it signs the leaf `openbao/openbao-listener-tls`. So the store needs only cert-manager before it, its CRDs and its controller, which slot 08 takes from `bp-cert-manager` through `dependsOn`; no issuer of `bp-cert-manager-issuers` takes part. The leaf is needed in every stage, the kit's default `both-clients-plain` included, because 8202 always serves TLS: the server pods, the Deployments `openbao-config` and `openbao-sso-configure`, the PKI bootstrap Job and the CronJob `openbao-listener-ca` mount it, not optional, and wait in ContainerCreating until cert-manager has issued it. A cluster without cert-manager refuses the release (no kind `Certificate` in `cert-manager.io/v1`).
+
+One kit variable, `OPENBAO_LISTENER_STAGE`, chooses what the server serves and what the clients dial:
+
+| Value | Server listens | Clients dial |
+|---|---|---|
+| `both-clients-plain` (the kit's default) | 8202 and plain 8200 | `http://<service>:8200` |
+| `both-clients-tls` | 8202 and plain 8200 | `https://<service>:8202` |
+| `tls` (a chart's default when its value is unset) | 8202 only | `https://<service>:8202` |
+
+Any other value fails the render. The StatefulSet rolls `OnDelete`: a new listener stanza takes effect only after its pod is deleted. The chart's function test (`helm test bp-openbao`) checks that every server pod serves what the stage's clients dial and names each pod not yet deleted since the stage moved.
+
+The kit installs the chart versions it pins, and those pins are release-owned. Slot 08 pins bp-openbao 1.2.126, published before this listener: it serves plain only, reads `baoAddress`, publishes no `openbao-listener-ca`, and its CSI provider dials plain. So the kit keeps, beside the stage, every plain value a pinned chart needs, and each one is an entry of the register in `tools/guards/cmd/openbao-plain-address/register.go` (slot, value, pinned version, reason, end). The guard fails an entry whose slot pins a version past the entry's, an entry that matches nothing, and a default stage past `both-clients-plain` while an entry lives. The release moves the walk in this order:
+
+1. publish the charts;
+2. the pins move — bp-openbao first or with the others, because a store of a chart of the tree trusts `openbao-listener-ca` through `caProvider`, which only bp-openbao of the tree publishes; the register empties here, and the raw manifests it names (the store and credential-rotation manifests of `infrastructure/base`, the provider block of the opentofu Kustomizations, the day-2 provider versions files) start to follow the stage, a change measured at 302 files;
+3. default to the second stage (`both-clients-tls`);
+4. every client verified (the function test, and the guard's `-render` of the kit at that stage);
+5. default to `tls`;
+6. the plain values and the plain port leave the kit: the roll stages, their branches in the listener helpers, and the 8200 listener.
+
+A Sovereign installed before SEC-330 walks:
+
+1. Keep `OPENBAO_LISTENER_STAGE` unset or `both-clients-plain`; wait until the kit's releases are Ready. The releases that carry the stage dial 8200. The CSI provider of bp-openbao dials 8202 at every stage, so on a Sovereign whose server still serves 8200 alone (the server rolls `OnDelete`), delete the server Pods first and let them come back with both listeners before any client rolls.
+2. Delete the server pods one at a time: `kubectl -n openbao delete pod openbao-0`; wait for Ready before the next. Run the function test.
+3. Set `both-clients-tls`; wait until the releases are Ready and the client Jobs and pods have rolled. Run the function test.
+4. Set `tls`, wait for Ready, then delete the server pods again as in step 2 and run the function test.
+
+Do not leave `both-clients-plain` while a client remains that cannot load the CA: before step 3 check that `openbao-listener-ca` exists in every namespace of `listenerTLS.reflectTo` (`kubectl get configmap -A --field-selector metadata.name=openbao-listener-ca`). The guard `openbao-plain-address` holds the charts, the Go clients and the render of the kit at zero plain addresses outside the register and zero skip-verify settings. The in-pod CLI keeps the subchart's `BAO_ADDR=https://127.0.0.1:8200` and `BAO_CACERT=/openbao/userconfig/openbao-listener-tls/ca.crt`: in stage `tls` a loopback TLS listener serves that address, so `bao <command>` works as given; in the two roll stages 8200 is the plain listener and a shell in the pod passes `-address=https://127.0.0.1:8202`.
+
+With one replica each pod delete is an outage of the store. Its length was not measured; the configured bounds are a 5 s preStop sleep inside a 10 s termination grace, then the pod's start, auto-unseal, and readiness (first probe after 5 s, every 5 s). Do the deletes in the maintenance window.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

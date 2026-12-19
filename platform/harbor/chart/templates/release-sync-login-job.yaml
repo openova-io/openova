@@ -35,7 +35,7 @@ the producer's and the SecretProviderClass's.
 {{- $image := printf "%s:%s" $rl.image.repository $rl.image.tag }}
 {{- $sa := printf "%s-release-sync-login" .Release.Name }}
 {{- $hash := printf "%s|%s|%s|%s|%s|%s" $host $robot $perms $rl.openbaoPath $image .Chart.Version | sha256sum | trunc 8 }}
-{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" }}
+{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -105,6 +105,9 @@ spec:
               value: /var/run/secrets/openbao/token
             - name: OPENBAO_PATH
               value: {{ $rl.openbaoPath | quote }}
+            # The listener CA the store client trusts over https.
+            - name: OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
           resources:
             requests:
               cpu: 10m
@@ -119,8 +122,15 @@ spec:
             - name: harbor-admin
               mountPath: /etc/harbor-admin
               readOnly: true
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
       volumes:
         {{- include "bp-harbor.adminPasswordVolume" $sa | nindent 8 }}
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         - name: openbao-token
           projected:
             sources:

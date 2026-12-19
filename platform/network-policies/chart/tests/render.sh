@@ -37,11 +37,11 @@
 #       out below: the peer's address and the entity remote-node on its port.
 #       The file machine-ops.yaml lets each of the two controllers (labels
 #       app.kubernetes.io/component operations and inventory), and no other
-#       pod of machine-ops, out to the OpenBao server on 8200, and the
+#       pod of machine-ops, out to the OpenBao server on 8200 and 8202, and the
 #       inventory controller alone besides to the migration controller of
 #       catalyst-infra on 8080, and the operations controller alone besides to
 #       the bus of nats-system on 4222; each rule is judged with its own port. The
-#       file openbao.yaml admits machine-ops on 8200 alone, in one rule, and
+#       file openbao.yaml admits machine-ops on 8200 and 8202 alone, in one rule, and
 #       the file nats-system.yaml the operations controller of machine-ops
 #       alone, by its labels, on 4222 alone.
 #   R5  The allow helper stops the render, with its message, on each broken
@@ -704,7 +704,7 @@ check_chart() {
     fi
   fi
   # The two controllers of machine-ops: each, chosen by its own labels, is let
-  # out to the OpenBao server on 8200 (INF-460), and the inventory controller
+  # out to the OpenBao server on 8200 and 8202 (INF-460, SEC-330), and the inventory controller
   # alone besides to the migration controller of catalyst-infra on 8080, for a
   # source of type hypervisor (INF-930), and the operations controller alone
   # besides to the bus of nats-system on 4222, for the phases of the migrated
@@ -719,8 +719,8 @@ check_chart() {
       object "$w/mops.yaml" allow-machine-ops "$w/mops-obj.yaml"
       for flag in operations inventory; do
         podspec "$w/mops-obj.yaml" "        app.kubernetes.io/component: $flag" "$w/mops-$flag.yaml"
-        want='nats-system "4222" openbao "8200" '
-        [ "$flag" = inventory ] && want='catalyst-infra "8080" openbao "8200" '
+        want='nats-system "4222" openbao "8200""8202" '
+        [ "$flag" = inventory ] && want='catalyst-infra "8080" openbao "8200""8202" '
         if ! grep -q -x -F '        app.kubernetes.io/name: bp-machine-operations' "$w/mops-$flag.yaml" \
           || [ "$(peerports "$w/mops-$flag.yaml")" != "$want" ] \
           || ! grep -q -x -F '            app.kubernetes.io/name: openbao' "$w/mops-$flag.yaml" \
@@ -746,8 +746,8 @@ check_chart() {
     fi
   fi
   # OpenBao's own rules, once openbao is under default deny, admit machine-ops
-  # on 8200 alone (INF-460): one ingress rule names the namespace, and that
-  # rule's only port is 8200.
+  # on 8200 and 8202 alone (INF-460, SEC-330): one ingress rule names the
+  # namespace, and that rule's only ports are 8200 and 8202.
   if [ -e "$chart/templates/allow/openbao.yaml" ]; then
     if ! render "$chart" "$w/bao.yaml" --skip-tests --set 'enforcedNamespaces={openbao}'; then
       echo "R4: the render of openbao failed: $(tr '\n' ' ' < "$w/bao.yaml.err" | cut -c1-200)"
@@ -770,8 +770,8 @@ check_chart() {
         END { flush() }
       ' "$w/bao-obj.yaml" > "$w/bao-in.txt"
       if [ "$(grep -c -F ' machine-ops ' "$w/bao-in.txt")" != 1 ] \
-        || ! grep -F ' machine-ops ' "$w/bao-in.txt" | grep -q '^"8200" '; then
-        echo "R4: openbao does not admit machine-ops on 8200 alone, in exactly one rule: $(tr '\n' '|' < "$w/bao-in.txt" | cut -c1-300)"
+        || ! grep -F ' machine-ops ' "$w/bao-in.txt" | grep -q '^"8200""8202" '; then
+        echo "R4: openbao does not admit machine-ops on 8200 and 8202 alone, in exactly one rule: $(tr '\n' '|' < "$w/bao-in.txt" | cut -c1-300)"
         bad=1
       fi
     fi

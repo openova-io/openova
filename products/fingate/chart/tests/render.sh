@@ -94,7 +94,7 @@ args() { q "select(.kind == \"Deployment\" and .metadata.name == \"$1\") | .spec
 API="/fingate-api --listen=:8443 --authz-listen=:8081 --health-listen=:8080 --cert-file=/tls/tls.crt --key-file=/tls/tls.key --client-ca-file=/tls/ca.crt --ledger-ca-file=/tls/ca.crt --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --issuer=https://auth.t01.omani.works/realms/acme --jwks-url=https://auth.t01.omani.works/realms/acme/protocol/openid-connect/certs"
 check "B6 fingate-api's arguments, no OpenBao argument without signing" test "$(args x-api)" = "$API"
 check "B6 the registrar's arguments" \
-  test "$(args x-registrar)" = "/fingate-registrar --health-listen=:8080 --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --openbao-url=http://openbao.openbao.svc.cluster.local:8200 --openbao-role=fingate-registrar --openbao-token-file=/var/run/secrets/openbao/token"
+  test "$(args x-registrar)" = "/fingate-registrar --health-listen=:8080 --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --openbao-url=https://openbao.openbao.svc.cluster.local:8202 --openbao-role=fingate-registrar --openbao-token-file=/var/run/secrets/openbao/token"
 check "B6 each Deployment runs as its own ServiceAccount, Recreate, one replica" \
   test "$(q 'select(.kind == "Deployment") | .metadata.name + ":" + .spec.template.spec.serviceAccountName + "/" + .spec.strategy.type + "/" + (.spec.replicas | tostring)' "$TMP/on.yaml" | sort | tr '\n' ' ')" = "x-api:fingate-api/Recreate/1 x-portal:fingate-portal/Recreate/1 x-registrar:fingate-registrar/Recreate/1 "
 check "B6 the mounts: the API the binding and the certificate, the registrar the binding and its OpenBao token, the portal the binding alone" \
@@ -154,7 +154,7 @@ helm template x "$CHART" -f "$CI" --set portal.clientId=acme-devs --set openova.
 check "B11 portal.clientId and the issuer's realm name the client, its audience, its realm and the portal's arguments" \
   test "$(q "$reg" "$TMP/cid.yaml") $(q 'select(.metadata.name == "x-portal-sso-registration") | .data."client.json"' "$TMP/cid.yaml" | yq -p=json -oy '.clientId + ":" + .protocolMappers[0].config."included.client.audience"') $(args x-portal "$TMP/cid.yaml" | tr ' ' '\n' | grep -E '^--(client-id|issuer)=' | tr '\n' ' ')" = "acme-devs/bank-two/bank-two acme-devs:acme-devs --issuer=https://auth.t01.omani.works/realms/bank-two --client-id=acme-devs "
 SIGN=(--set signing.key=answers --set signing.version=3 --set signing.kid=acme-2026.1 --set signing.issuer=https://fingate.default.omani.homes --set signing.trustAnchor=omani.homes)
-SIGNED="$API --openbao-url=http://openbao.openbao.svc.cluster.local:8200 --openbao-role=workload --openbao-token-file=/var/run/secrets/openbao/token --signing-key=default.fingate-api.answers --signing-key-version=3 --signing-kid=acme-2026.1 --signing-issuer=https://fingate.default.omani.homes --trust-anchor=omani.homes"
+SIGNED="$API --openbao-url=https://openbao.openbao.svc.cluster.local:8202 --openbao-role=workload --openbao-token-file=/var/run/secrets/openbao/token --signing-key=default.fingate-api.answers --signing-key-version=3 --signing-kid=acme-2026.1 --signing-issuer=https://fingate.default.omani.homes --trust-anchor=omani.homes"
 helm template x "$CHART" -f "$CI" "${SIGN[@]}" >"$TMP/sign.yaml"
 check "B12 signing gives fingate-api OpenBao, the role openbao.role and transit key <namespace>.fingate-api.<key> with its version, kid, issuer and trust anchor" \
   test "$(args x-api "$TMP/sign.yaml")" = "$SIGNED"
@@ -168,7 +168,7 @@ check "B12 an issuer with a hash and a colon is one argument" \
   test "$(q 'select(.metadata.name == "x-api") | .spec.template.spec.containers[0].args[] | select(test("^--signing-issuer="))' <(helm template x "$CHART" -f "$CI" "${SIGN[@]}" --set 'signing.issuer=acme:bank#1'))" = "--signing-issuer=acme:bank#1"
 EV=(--set-json 'definitions.products=["accounts","events"]')
 helm template x "$CHART" -f "$CI" "${SIGN[@]}" "${EV[@]}" >"$TMP/relay.yaml"
-RELAY="/fingate-relay --health-listen=:8080 --database-dir=/bindings/db --openbao-url=http://openbao.openbao.svc.cluster.local:8200 --openbao-role=workload --openbao-token-file=/var/run/secrets/openbao/token --signing-key=default.fingate-api.answers --signing-key-version=3 --signing-kid=acme-2026.1 --signing-issuer=https://fingate.default.omani.homes --financial-id=https://fingate.default.omani.homes --api-base=https://fingate.default.omani.homes/open-banking/v4.0"
+RELAY="/fingate-relay --health-listen=:8080 --database-dir=/bindings/db --openbao-url=https://openbao.openbao.svc.cluster.local:8202 --openbao-role=workload --openbao-token-file=/var/run/secrets/openbao/token --signing-key=default.fingate-api.answers --signing-key-version=3 --signing-kid=acme-2026.1 --signing-issuer=https://fingate.default.omani.homes --financial-id=https://fingate.default.omani.homes --api-base=https://fingate.default.omani.homes/open-banking/v4.0"
 check "B13 with signing and events served, the relay signs with the api's transit key, names the issuer as the bank and links under the public host and the profile's base path" \
   test "$(args x-relay "$TMP/relay.yaml")" = "$RELAY"
 check "B13 the relay adds one Deployment and nothing else" \

@@ -214,6 +214,11 @@ var variableClasses = map[string]varClass{
 	"SOVEREIGN_PDA_PG_SECRET": classCopied, "SOVEREIGN_SME_PG_HOST": classCopied,
 	"SOVEREIGN_SME_PG_OWN_CLUSTER": classCopied, "SOVEREIGN_SME_PG_SECRET": classCopied,
 	"TENANT_PARENT_DOMAIN": classCopied, "WILDCARD_CERT_ISSUER": classCopied,
+	// The store's listener stage (SEC-330): no module line writes it and no
+	// region computes it; the sovereign-admin sets one stage for the Sovereign
+	// (docs/RUNBOOKS.md, the OpenBao listener walk). A region that left it out
+	// would come up at the kit's both-clients-plain while its Sovereign runs tls.
+	"OPENBAO_LISTENER_STAGE": classCopied,
 	// Another region's name, the same in every region and in no module line
 	// that counts or indexes the regions (crossRegionKeys).
 	"SOVEREIGN_WRITER_REGION_ID": classCopied, "QA_PRIMARY_REGION": classCopied,

@@ -34,7 +34,7 @@ func TestPlatformScope_WriteRenderForAdmissionPreflight(t *testing.T) {
 	}{{"scoped", nil}, {"retiring", all}} {
 		out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: "m",
 			SovereignFQDN: "x.example", HostCluster: "kind", VClusterChartVersion: "0.33.*",
-			RetiringReleases: c.retiring})
+			RetiringReleases: c.retiring, OpenBaoListenerStage: "tls"})
 		if err != nil {
 			t.Fatal(err)
 		}

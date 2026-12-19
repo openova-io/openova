@@ -227,6 +227,7 @@ spec:
     # next Flux Kustomization reconcile. 6-space indent on `imageRegistry:` is
     # REQUIRED — step-07's sed matches `^      imageRegistry:`.
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       imageRegistry: ''
     continuum:
       enabled: ${CONTINUUM_ENABLED:-false}

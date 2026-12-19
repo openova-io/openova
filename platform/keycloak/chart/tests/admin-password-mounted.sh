@@ -308,7 +308,7 @@ bopt="$(printf '%s\n' "$bj" | yq '[.spec.template.spec.volumes[] | select(has("s
 if [ "$(imp "$TMP/a.yaml")" = keycloak-keycloak-config-cli ] && [ -z "$(imp "$TMP/b.yaml")" ] \
    && [ "$(spcs "$TMP/a.yaml")" = "keycloak-admin keycloak-sso-clients " ] && [ "$(spcs "$TMP/b.yaml")" = "keycloak-admin " ] \
    && [ "$aj" = null ] && [ "$bdl" = null ] && [ "$bopt" = "catalyst-api-server/false,catalyst-pin-broker/false,keycloak-admin/false" ]; then
-  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin and the received values of catalyst-api-server and the pin broker (volumes that are not optional) and has no deadline; the primary's has none either (it waits for its store to bind its ServiceAccount)"
+  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin and the received values of catalyst-api-server and the pin broker (volumes that are not optional; the OpenBao listener CA is a ConfigMap volume) and has no deadline; the primary's has none either (it waits for its store to bind its ServiceAccount)"
 else
   fail "M5 two regions: import Jobs '$(imp "$TMP/a.yaml")'/'$(imp "$TMP/b.yaml")', classes '$(spcs "$TMP/a.yaml")'/'$(spcs "$TMP/b.yaml")', deadlines '$aj'/'$bdl', secondary copy volumes '$bopt'"
 fi

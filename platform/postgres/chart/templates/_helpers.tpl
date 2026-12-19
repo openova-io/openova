@@ -948,7 +948,7 @@ spec:
             - --sslmode=require
             - --provider=bp-postgres
             {{- end }}
-            - --openbao-addr={{ $b.openbao.addr | trimSuffix "/" }}
+            - --openbao-addr={{ $b.openbao.addr | default (include "openova.openbao.address" $root) | trimSuffix "/" }}
             - --openbao-auth-path={{ $b.openbao.kubernetesAuthPath }}
             - --openbao-role={{ $b.openbao.role }}
             - --wait={{ $b.wait }}

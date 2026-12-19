@@ -78,7 +78,7 @@ import (
 //	      B in r and on a DNS Pod of B in p (the selector of the fence across
 //	      the mesh). Before that the Pod of B in r connects to the DNS Service
 //	      and the DNS Pod of B in r, so these targets answer.
-//	ISO-3 it times out on the ClusterIP of openbao/openbao:8200,
+//	ISO-3 it times out on the ClusterIP of openbao/openbao:8202,
 //	      gitea/gitea-http:3000 and catalyst-system/catalyst-api:8080, each a
 //	      Service that is shown to listen in r (or the row fails): it has a
 //	      ready endpoint in r, or it has none there and is a Cilium global and
@@ -155,7 +155,7 @@ const (
 
 // isoPlatform are the Services of ISO-3: OpenBao, the Git service and catalyst-system.
 var isoPlatform = []DialTarget{
-	{Namespace: "openbao", Service: "openbao", Port: 8200},
+	{Namespace: "openbao", Service: "openbao", Port: 8202},
 	{Namespace: "gitea", Service: "gitea-http", Port: 3000},
 	{Namespace: "catalyst-system", Service: "catalyst-api", Port: 8080},
 }

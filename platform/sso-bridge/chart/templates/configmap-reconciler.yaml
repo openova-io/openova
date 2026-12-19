@@ -240,6 +240,7 @@ data:
       local sa_token
       sa_token="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"
       OPENBAO_TOKEN="$(curl --max-time 20 --connect-timeout 7 -fsS \
+        --cacert /etc/openbao-listener-ca/ca.crt \
         -X POST "${OPENBAO_ADDR%/}/v1/auth/${OPENBAO_K8S_AUTH_PATH}/login" \
         -H "Content-Type: application/json" \
         -d "$(jq -nc --arg role "${OPENBAO_K8S_AUTH_ROLE}" --arg jwt "${sa_token}" '{role:$role, jwt:$jwt}')" \
@@ -257,7 +258,8 @@ data:
       local body
       body="$(jq -nc --argjson d "${data}" '{data:$d}')"
       local resp
-      resp="$(curl --max-time 20 --connect-timeout 7 -fsS -w '\n%{http_code}' -X POST "${url}" \
+      resp="$(curl --max-time 20 --connect-timeout 7 -fsS -w '\n%{http_code}' \
+        --cacert /etc/openbao-listener-ca/ca.crt -X POST "${url}" \
         -H "X-Vault-Token: ${OPENBAO_TOKEN}" \
         -H "Content-Type: application/json" \
         -d "${body}")"
@@ -282,6 +284,7 @@ data:
       fi
       jwt="$(cat "${OPENBAO_PRODUCER_JWT_FILE}")"
       token="$(curl --max-time 20 --connect-timeout 7 -fsS \
+        --cacert /etc/openbao-listener-ca/ca.crt \
         -X POST "${OPENBAO_ADDR%/}/v1/auth/${OPENBAO_K8S_AUTH_PATH}/login" \
         -H "Content-Type: application/json" \
         -d "$(jq -nc --arg role "${OPENBAO_PRODUCER_ROLE}" --arg jwt "${jwt}" '{role:$role, jwt:$jwt}')" \
@@ -292,6 +295,7 @@ data:
       fi
       body="$(jq -nc --argjson d "${data}" '{data:$d}')"
       code="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' -X POST \
+        --cacert /etc/openbao-listener-ca/ca.crt \
         "${OPENBAO_ADDR%/}/v1/${path}" \
         -H "X-Vault-Token: ${token}" \
         -H "Content-Type: application/json" \

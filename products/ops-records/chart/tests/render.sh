@@ -106,8 +106,9 @@ out base
 F="$TMP/base.yaml"
 
 echo "R1 what the release renders"
+# The fourth ConfigMap is the mirror of the OpenBao listener CA the binder Job trusts (SEC-330).
 is "the release renders exactly its objects" "$(kinds "$F")" \
-  "CiliumNetworkPolicy Cluster ConfigMap ConfigMap ConfigMap Deployment Job Role RoleBinding SecretProviderClass Service ServiceAccount ServiceAccount "
+  "CiliumNetworkPolicy Cluster ConfigMap ConfigMap ConfigMap ConfigMap Deployment Job Role RoleBinding SecretProviderClass Service ServiceAccount ServiceAccount "
 is "every object is in the release's namespace" "$(yq -N '.metadata.namespace' "$F" | sort -u | tr '\n' ' ')" "$NS "
 if grep -q -x -E 'kind: (Secret|ExternalSecret|Ingress|HTTPRoute|GRPCRoute|TCPRoute|TLSRoute|Gateway|Namespace)' "$F"; then fail "the release renders a Secret, an Ingress, a route, a Gateway or a Namespace"; else pass "the release renders no Secret, Ingress, route, Gateway or Namespace"; fi
 if grep -q -E '^ *nodePort:' "$F"; then fail "the release sets a node port"; else pass "the release sets no node port"; fi
@@ -240,8 +241,9 @@ if ! ls "$PI"/charts/*.tgz >/dev/null 2>&1; then
   bash "$REPO/scripts/helm-dep.sh" build "$PI" >/dev/null
   [ "$had_lock" = 1 ] || rm -f "$PI/Chart.lock"
 fi
+# The listener stage as Flux substitutes it when the kit key is unset (SEC-330).
 yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' \
-  "$REPO/clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml" > "$TMP/pi-values.yaml"
+  "$REPO/clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' > "$TMP/pi-values.yaml"
 helm template plane-isolation "$PI" --api-versions cilium.io/v2 --skip-tests -f "$TMP/pi-values.yaml" > "$TMP/pi.yaml" 2> "$TMP/err" \
   || die "the plane-isolation render fails: $(cat "$TMP/err")"
 is "openbao-default-deny of the kit's plane-isolation admits the release's namespace" \

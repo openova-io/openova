@@ -382,7 +382,7 @@ func TestChartDeploymentIsWhatTheControllerReads(t *testing.T) {
 		t.Fatalf("the rendered environment is refused: %v", err)
 	}
 	want := config{Namespace: chartNamespace, WriterRegion: "region-a", RegistryHost: "registry.example.test", WorkerImage: ciImage,
-		WorkerPool: "migration", OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200", Database: chartDatabase,
+		WorkerPool: "migration", OpenBaoAddress: "", Database: chartDatabase,
 		DeadlineSeconds: 86400, StaleAfterMinutes: 120}
 	got := cfg
 	got.Landing = landing{}

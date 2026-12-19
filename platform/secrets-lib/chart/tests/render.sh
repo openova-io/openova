@@ -211,7 +211,11 @@ metadata:
 spec:
   provider:
     vault:
-      server: "http://openbao.openbao.svc.cluster.local:8200"
+      server: "https://openbao.openbao.svc.cluster.local:8202"
+      caProvider:
+        type: ConfigMap
+        name: openbao-listener-trust
+        key: ca.crt
       path: secret
       version: v2
       auth:
@@ -222,7 +226,7 @@ spec:
             name: eso-reader
 EOF
 { doc "$TMP/r1.yaml" ServiceAccount eso-reader; doc "$TMP/r1.yaml" SecretStore openbao; } > "$TMP/r1.got"
-if diff -u "$TMP/r1.want" "$TMP/r1.got" && [ "$(kinds "$TMP/r1.yaml")" = "SecretStore=1 ServiceAccount=1 " ]; then
+if diff -u "$TMP/r1.want" "$TMP/r1.got" && [ "$(kinds "$TMP/r1.yaml")" = "ConfigMap=1 SecretStore=1 ServiceAccount=1 " ]; then
   pass "R1 secretStores: eso-reader and SecretStore openbao exactly, nothing for mounted/"
 else fail "R1 secretStores ($(kinds "$TMP/r1.yaml"))"; fi
 
@@ -238,7 +242,7 @@ r "$TMP/r2.v" "$TMP/r2.yaml"
 J2="$(jobname "$TMP/r2.yaml")"
 doc "$TMP/r2.yaml" Job "$J2" > "$TMP/r2.job"
 r2=""
-[ "$(kinds "$TMP/r2.yaml")" = "ConfigMap=1 Job=1 ServiceAccount=1 " ] || r2="$r2 kinds($(kinds "$TMP/r2.yaml"))"
+[ "$(kinds "$TMP/r2.yaml")" = "ConfigMap=2 Job=1 ServiceAccount=1 " ] || r2="$r2 kinds($(kinds "$TMP/r2.yaml"))"
 [ "$(plan "$TMP/r2.yaml")" = "acme/sa/wordpress/db-password/e1 32 0 - self" ] || r2="$r2 plan($(plan "$TMP/r2.yaml"))"
 for l in '      serviceAccountName: fx-secrets-birth' '      automountServiceAccountToken: false' \
          '            - {name: BAO_ROLE, value: secrets-birth}' '            - {name: PEERS, value: ""}' \
@@ -273,7 +277,7 @@ r "$TMP/r4.v" "$TMP/r4.yaml"
 J3="$(jobname "$TMP/r3.yaml")"
 r3=""
 [ "$(plan "$TMP/r3.yaml")" = "$(printf 'acme/shared/local-key/e1 32 0 - self\nacme/shared/token/e2 40 4 - all')" ] || r3="$r3 plan($(plan "$TMP/r3.yaml" | tr '\n' ';'))"
-has "$TMP/r3.yaml" Job "$J3" '            - {name: PEERS, value: "hw-b=http://openbao-hw-b.openbao.svc.cluster.local:8200"}' || r3="$r3 peers-env"
+has "$TMP/r3.yaml" Job "$J3" '            - {name: PEERS, value: "hw-b=https://openbao-hw-b.openbao.svc.cluster.local:8202"}' || r3="$r3 peers-env"
 has "$TMP/r3.yaml" Job "$J3" '            - {name: SELF_REGION, value: "hw-a"}' || r3="$r3 self-env"
 has "$TMP/r3.yaml" Job "$J3" '            - {name: PEER_ROLE, value: "secrets-birth-acme"}' || r3="$r3 peer-role"
 has "$TMP/r3.yaml" Job "$J3" '            - {name: PEER_OIDC_ROLE, value: "openbao-peer-birth-acme"}' || r3="$r3 peer-oidc-role"
@@ -452,12 +456,12 @@ EOF
 plan "$TMP/r9.yaml" > "$TMP/r9.got"
 r9=""
 diff -u "$TMP/r9.want" "$TMP/r9.got" || r9="$r9 plan"
-[ "$(kinds "$TMP/r9.yaml")" = "ConfigMap=1 Job=1 ServiceAccount=1 " ] || r9="$r9 kinds($(kinds "$TMP/r9.yaml"))"
+[ "$(kinds "$TMP/r9.yaml")" = "ConfigMap=2 Job=1 ServiceAccount=1 " ] || r9="$r9 kinds($(kinds "$TMP/r9.yaml"))"
 printf 'self: hw-a\npeers: [hw-b]\nprimary: true\ngeneratedSecrets:\n  seed: {delivery: mounted, epoch: 1, scope: shared, key: document, placeholder: true}\n' > "$TMP/r9b.v"
 r "$TMP/r9b.v" "$TMP/r9b.yaml"
 J9="$(jobname "$TMP/r9b.yaml")"
 [ "$(plan "$TMP/r9b.yaml")" = "acme/shared/seed/e1 0 0 empty all document" ] || r9="$r9 shared-plan($(plan "$TMP/r9b.yaml"))"
-has "$TMP/r9b.yaml" Job "$J9" '            - {name: PEERS, value: "hw-b=http://openbao-hw-b.openbao.svc.cluster.local:8200"}' || r9="$r9 shared-peers-env"
+has "$TMP/r9b.yaml" Job "$J9" '            - {name: PEERS, value: "hw-b=https://openbao-hw-b.openbao.svc.cluster.local:8202"}' || r9="$r9 shared-peers-env"
 [ -z "$r9" ] && pass "R9 named key and placeholder: key as sixth field, placeholder as 'empty' 0 0, key password as before, a shared placeholder reaches the peers" || fail "R9:$r9"
 
 # ── R10 ─────────────────────────────────────────────────────────────────
@@ -498,8 +502,8 @@ NA="$(nslines "$TMP/r10a.yaml" || true)"; NB="$(nslines "$TMP/r10b.yaml" || true
 JA="$(jobname "$TMP/r10a.yaml" || true)"; JB="$(jobname "$TMP/r10b.yaml" || true)"
 JNA="$(jobns "$TMP/r10a.yaml" "$JA" || true)"; JNB="$(jobns "$TMP/r10b.yaml" "$JB" || true)"
 HA="$(heads "$TMP/r10a.yaml" || true)"; HB="$(heads "$TMP/r10b.yaml" || true)"
-[ "$KA" = "ConfigMap=1 ExternalSecret=1 Job=1 Password=1 PushSecret=1 SecretStore=1 ServiceAccount=2 " ] || r10="$r10 a-kinds($KA)"
-[ "$NA" = '8 "acme";' ] || r10="$r10 a-namespaces($NA)"
+[ "$KA" = "ConfigMap=3 ExternalSecret=1 Job=1 Password=1 PushSecret=1 SecretStore=1 ServiceAccount=2 " ] || r10="$r10 a-kinds($KA)"
+[ "$NA" = '10 "acme";' ] || r10="$r10 a-namespaces($NA)"
 cat > "$TMP/r10a.want" <<'EOF'
 acme/sa/auth/api-key/e1 0 0 /etc/secrets-birth/copy-0/password self
 acme/sa/auth/auth-signing/e1 32 0 - all
@@ -509,8 +513,8 @@ plan "$TMP/r10a.yaml" > "$TMP/r10a.got"
 diff -u "$TMP/r10a.want" "$TMP/r10a.got" || r10="$r10 a-plan"
 [ "$JNA" = '"acme"' ] && [ "$HA" = 'acme ' ] || r10="$r10 a-job-writes-another($JNA / $HA)"
 has "$TMP/r10a.yaml" Job "$JA" '            - {name: PEER_ROLE, value: "secrets-birth-acme"}' || r10="$r10 a-peer-role"
-[ "$KB" = "ConfigMap=1 ExternalSecret=1 Job=1 Password=1 PushSecret=1 SecretStore=1 ServiceAccount=2 " ] || r10="$r10 b-kinds($KB)"
-[ "$NB" = '8 "org-services";' ] || r10="$r10 b-namespaces($NB)"
+[ "$KB" = "ConfigMap=3 ExternalSecret=1 Job=1 Password=1 PushSecret=1 SecretStore=1 ServiceAccount=2 " ] || r10="$r10 b-kinds($KB)"
+[ "$NB" = '10 "org-services";' ] || r10="$r10 b-namespaces($NB)"
 cat > "$TMP/r10b.want" <<'EOF'
 org-services/sa/auth/api-key/e1 0 0 /etc/secrets-birth/copy-0/password self
 org-services/sa/auth/auth-signing/e1 32 0 - all
@@ -530,8 +534,8 @@ has "$TMP/r10b.yaml" ExternalSecret api-key '        key: openova/apps/org-servi
 r "$TMP/r10c.v" "$TMP/r10c.yaml" || r10="$r10 c-render($(tr '\n' ' ' < "$TMP/r10c.yaml.err"))"
 plan "$TMP/r10c.yaml" > "$TMP/r10c.got"
 NC="$(nslines "$TMP/r10c.yaml" || true)"
-diff -u "$TMP/r10a.want" "$TMP/r10c.got" && [ "$NC" = '8 "acme";' ] || r10="$r10 c-null-not-default($NC)"
-[ -z "$r10" ] && pass "R10 namespace input: absent or null, all 8 objects and every plan path in acme; org-services, all 8 objects, paths, keys and peer roles in org-services, nothing names acme; the Job writes only below its own namespace" || fail "R10:$r10"
+diff -u "$TMP/r10a.want" "$TMP/r10c.got" && [ "$NC" = '10 "acme";' ] || r10="$r10 c-null-not-default($NC)"
+[ -z "$r10" ] && pass "R10 namespace input: absent or null, all 10 objects and every plan path in acme; org-services, all 10 objects, paths, keys and peer roles in org-services, nothing names acme; the Job writes only below its own namespace" || fail "R10:$r10"
 
 # ── R11 ─────────────────────────────────────────────────────────────────
 cat > "$TMP/r11.v" <<'EOF'
@@ -829,7 +833,7 @@ J14="$(jobname "$TMP/r14.yaml")"
   || r14="$r14 plan($(plan "$TMP/r14.yaml" | tr '\n' ';'))"
 { doc "$TMP/r14.yaml" Role fx-secrets-birth-seed; doc "$TMP/r14.yaml" RoleBinding fx-secrets-birth-seed; } > "$TMP/r14.got"
 diff -u "$TMP/r14.want" "$TMP/r14.got" || r14="$r14 role"
-[ "$(kinds "$TMP/r14.yaml")" = "ConfigMap=1 Job=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r14="$r14 kinds($(kinds "$TMP/r14.yaml"))"
+[ "$(kinds "$TMP/r14.yaml")" = "ConfigMap=2 Job=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r14="$r14 kinds($(kinds "$TMP/r14.yaml"))"
 doc "$TMP/r14.yaml" Job "$J14" > "$TMP/r14.job"
 for l in '            - {name: KUBE_API, value: "https://kubernetes.default.svc"}' '            - {name: KUBE_NAMESPACE, value: "acme"}' \
          '            - {name: KUBE_DIR, value: /var/run/secrets/openova-birth-kube}' \
@@ -1019,7 +1023,7 @@ if ! r "$TMP/r17.v" "$TMP/r17.yaml"; then r17=" render($(tr '\n' ' ' < "$TMP/r17
 else
   S17="$(seedname "$TMP/r17.yaml")"; J17="$(jobname "$TMP/r17.yaml" || true)"
   [ -n "$S17" ] && [ -n "$J17" ] || r17="$r17 jobs(seed=$S17 birth=$J17)"
-  [ "$(kinds "$TMP/r17.yaml")" = "ConfigMap=2 ExternalSecret=3 Job=2 Password=1 PushSecret=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r17="$r17 kinds($(kinds "$TMP/r17.yaml"))"
+  [ "$(kinds "$TMP/r17.yaml")" = "ConfigMap=3 ExternalSecret=3 Job=2 Password=1 PushSecret=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r17="$r17 kinds($(kinds "$TMP/r17.yaml"))"
   has "$TMP/r17.yaml" Password fresh-e1 '  name: fresh-e1' && has "$TMP/r17.yaml" PushSecret fresh-e1 '  name: fresh-e1' || r17="$r17 generated-push"
   [ "$(planof "$TMP/r17.yaml" "$S17")" = "$(printf '%s\n' 'openova/apps/acme/api-key/e2 32 0 seed:pdns-old/api-key self' \
     'openova/apps/acme/db-owner/e1 24 0 seed:app-db/password all' 'openova/apps/acme/web-pw/e1 32 0 seed:pdns-old/webserver-password all')" ] \
@@ -1028,7 +1032,7 @@ else
     'acme/sa/app/master/e1 32 0 seed:old-master/master-key self')" ] || r17="$r17 birth-plan($(planof "$TMP/r17.yaml" "$J17" | tr '\n' ';'))"
   doc "$TMP/r17.yaml" Job "$S17" > "$TMP/r17.seed"
   for l in '            - {name: MOUNT, value: secret}' '            - {name: BAO_ROLE, value: secrets-birth}' \
-           '            - {name: PEERS, value: "hw-b=http://openbao-hw-b.openbao.svc.cluster.local:8200"}' \
+           '            - {name: PEERS, value: "hw-b=https://openbao-hw-b.openbao.svc.cluster.local:8202"}' \
            '            - {name: KUBE_API, value: "https://kubernetes.default.svc"}' '            - {name: KUBE_NAMESPACE, value: "acme"}' \
            '            - {name: kube, mountPath: /var/run/secrets/openova-birth-kube, readOnly: true}' '      serviceAccountName: fx-secrets-birth' \
            '        app.kubernetes.io/name: secrets-birth' "            name: $S17"; do
@@ -1059,14 +1063,14 @@ else
   sed 's/^self: hw-a/self: hw-b/; s/^peers: \[hw-b\]/peers: [hw-a]/; s/^primary: true/primary: false/' "$TMP/r17.v" > "$TMP/r17b.v"
   r "$TMP/r17b.v" "$TMP/r17b.yaml" || r17="$r17 b-render"
   S17B="$(seedname "$TMP/r17b.yaml")"
-  [ "$(kinds "$TMP/r17b.yaml")" = "ConfigMap=2 ExternalSecret=3 Job=2 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r17="$r17 b-kinds($(kinds "$TMP/r17b.yaml"))"
+  [ "$(kinds "$TMP/r17b.yaml")" = "ConfigMap=3 ExternalSecret=3 Job=2 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r17="$r17 b-kinds($(kinds "$TMP/r17b.yaml"))"
   [ "$(planof "$TMP/r17b.yaml" "$S17B")" = 'openova/apps/acme/api-key/e2 32 0 seed:pdns-old/api-key self' ] || r17="$r17 b-seed-plan($(planof "$TMP/r17b.yaml" "$S17B" | tr '\n' ';'))"
   has "$TMP/r17b.yaml" Job "$S17B" '            - {name: PEERS, value: ""}' || r17="$r17 b-peers"
   has "$TMP/r17b.yaml" Role fx-secrets-birth-seed '    resourceNames: ["old-master","pdns-old"]' || r17="$r17 b-role"
   # Alone: a single seeded synced value renders the seed Job and no birth Job.
   printf 'generatedSecrets: {x: {delivery: synced, registerId: r, epoch: 1, seedFrom: {name: s, key: k}}}\n' > "$TMP/r17s.v"
   r "$TMP/r17s.v" "$TMP/r17s.yaml" || r17="$r17 s-render"
-  [ "$(kinds "$TMP/r17s.yaml")" = "ConfigMap=1 ExternalSecret=1 Job=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] && [ -z "$(jobname "$TMP/r17s.yaml")" ] \
+  [ "$(kinds "$TMP/r17s.yaml")" = "ConfigMap=2 ExternalSecret=1 Job=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] && [ -z "$(jobname "$TMP/r17s.yaml")" ] \
     && [ "$(planof "$TMP/r17s.yaml" "$(seedname "$TMP/r17s.yaml")")" = 'openova/apps/acme/x/e1 32 0 seed:s/k self' ] || r17="$r17 alone($(kinds "$TMP/r17s.yaml"))"
 fi
 [ -z "$r17" ] && pass "R17 seedFrom on a synced value (SEC-254): no Password or PushSecret for it; Job secrets-seed-<hash> (mount secret, the API token, no Secret volume, the birth script of R14) writes openova/apps/acme/<name>/e<epoch> from seed:<Secret>/<key>, a shared value also to the peer; the birth Job keeps the mounted seed and the mounted copy; Role fx-secrets-birth-seed names every seed; the ExternalSecrets are those of the unseeded values; the other region seeds only its own value; alone, only the seed Job" || fail "R17:$r17"
@@ -1115,7 +1119,7 @@ else
     'openova/apps/acme/plain/e1 32 0 seed:old-plain/password all')" ] || r18="$r18 seed-plan($(planof "$TMP/r18.yaml" "$S18" | tr '\n' ';'))"
   doc "$TMP/r18.yaml" Job "$S18" > "$TMP/r18.seed"
   for l in '            - {name: BAO_ROLE, value: "secrets-birth-readers-acme"}' '            - {name: PEER_ROLE, value: "secrets-birth-acme"}' \
-           '            - {name: MOUNT, value: secret}' '            - {name: PEERS, value: "hw-b=http://openbao-hw-b.openbao.svc.cluster.local:8200"}'; do
+           '            - {name: MOUNT, value: secret}' '            - {name: PEERS, value: "hw-b=https://openbao-hw-b.openbao.svc.cluster.local:8202"}'; do
     grep -qxF -- "$l" "$TMP/r18.seed" || r18="$r18 seed-job-line[$l]"
   done
   has "$TMP/r18.yaml" ConfigMap "$S18" '  # <path under secret/> <length> <symbols> <source: - = new random value | empty = placeholder | seed:<Secret>/<key> = that key of that Secret, a new random value only when the Secret does not exist | reader:<chart>:<keys> = the value of the line before, for a reader in another namespace | file> <reach: all | self> [<key>, default password]' \
@@ -1135,7 +1139,7 @@ else
     doc "$TMP/r18.yaml" $k > "$TMP/r18.o"; doc "$TMP/r18n.yaml" $k > "$TMP/r18n.o"
     [ -s "$TMP/r18.o" ] && cmp -s "$TMP/r18.o" "$TMP/r18n.o" || r18="$r18 same[$k]"
   done
-  [ "$(kinds "$TMP/r18.yaml")" = "$(kinds "$TMP/r18n.yaml")" ] && [ "$(kinds "$TMP/r18.yaml")" = "ConfigMap=1 ExternalSecret=3 Job=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r18="$r18 kinds($(kinds "$TMP/r18.yaml"))"
+  [ "$(kinds "$TMP/r18.yaml")" = "$(kinds "$TMP/r18n.yaml")" ] && [ "$(kinds "$TMP/r18.yaml")" = "ConfigMap=2 ExternalSecret=3 Job=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r18="$r18 kinds($(kinds "$TMP/r18.yaml"))"
   has "$TMP/r18n.yaml" Job "$S18N" '            - {name: BAO_ROLE, value: secrets-birth}' || r18="$r18 readerless-role"
   scriptof "$TMP/r18n.yaml" "$S18N" > "$TMP/r18n.sh"
   [ -s "$TMP/r18n.sh" ] && cmp -s "$TMP/r18n.sh" "$TMP/r17.sh" || r18="$r18 readerless-script"
@@ -1175,7 +1179,7 @@ names() { awk '/^---/ { m = 0; k = "" } /^kind: / { k = $2 } /^metadata:/ { m = 
 r20=""
 for rel in blog-a blog-b; do
   f="$TMP/r20${rel#blog-}.yaml"
-  want="$(printf '%s\n' 'ConfigMap secrets-birth-H' 'ConfigMap secrets-seed-H' "ExternalSecret \"$rel-db-uri\"" "ExternalSecret $rel-db-owner" "ExternalSecret $rel-seeded" \
+  want="$(printf '%s\n' "ConfigMap $rel-secrets-birth-openbao-ca" 'ConfigMap secrets-birth-H' 'ConfigMap secrets-seed-H' "ExternalSecret \"$rel-db-uri\"" "ExternalSecret $rel-db-owner" "ExternalSecret $rel-seeded" \
     'Job secrets-birth-H' 'Job secrets-seed-H' "Password $rel-db-owner-e2" "Password $rel-salt-e1" "PushSecret $rel-db-owner-e2" "PushSecret $rel-salt-e1" \
     "Role $rel-secrets-birth-seed" "RoleBinding $rel-secrets-birth-seed" "ServiceAccount $rel-secrets-birth" | LC_ALL=C sort)"
   [ "$(names "$f")" = "$want" ] || r20="$r20 $rel-names($(names "$f" | tr '\n' ';'))"
@@ -1199,7 +1203,7 @@ diff -q "$TMP/r20f.yaml" "$TMP/r20n.yaml" >/dev/null || r20="$r20 false-differs"
 # Without perRelease only the birth identity carries the release: ServiceAccount
 # blog-a-secrets-birth (the Jobs' account and the binding's subject), Role and
 # RoleBinding blog-a-secrets-birth-seed.
-names "$TMP/r20n.yaml" | grep -qxF 'ExternalSecret db-owner' && [ "$(grep -v -E '^ *(name|serviceAccountName): blog-a-secrets-birth(-seed)?$' "$TMP/r20n.yaml" | grep -c blog-a)" = 0 ] \
+names "$TMP/r20n.yaml" | grep -qxF 'ExternalSecret db-owner' && [ "$(grep -v -E '^ *(name|serviceAccountName|secretName): blog-a-secrets-birth(-seed|-openbao-ca)?$' "$TMP/r20n.yaml" | grep -c blog-a)" = 0 ] \
   && [ "$(grep -c -E '^ *(name|serviceAccountName): blog-a-secrets-birth(-seed)?$' "$TMP/r20n.yaml")" = 7 ] || r20="$r20 unprefixed($(names "$TMP/r20n.yaml" | tr '\n' ';'))"
 # The two releases share no kind and name (two releases install into one
 # namespace); the names as rendered, each hash in full.
@@ -1283,7 +1287,7 @@ r21=""
 if ! r "$TMP/r21.v" "$TMP/r21.yaml"; then r21=" render($(tr '\n' ' ' < "$TMP/r21.yaml.err"))"
 else
   S21="$(seedname "$TMP/r21.yaml")"; J21="$(jobname "$TMP/r21.yaml" || true)"
-  [ "$(kinds "$TMP/r21.yaml")" = "ConfigMap=2 ExternalSecret=3 Job=2 Password=1 PushSecret=2 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r21="$r21 kinds($(kinds "$TMP/r21.yaml"))"
+  [ "$(kinds "$TMP/r21.yaml")" = "ConfigMap=3 ExternalSecret=3 Job=2 Password=1 PushSecret=2 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r21="$r21 kinds($(kinds "$TMP/r21.yaml"))"
   # The shared seeded value goes to the peer from its Secret, never by a Job.
   doc "$TMP/r21.yaml" PushSecret admin-e1 > "$TMP/r21.got"
   diff -u "$TMP/r21.want" "$TMP/r21.got" > "$TMP/r21.diff" || r21="$r21 push($(tr '\n' ' ' < "$TMP/r21.diff"))"
@@ -1313,7 +1317,7 @@ else
   sed 's/^self: hw-a/self: hw-b/; s/^peers: \[hw-b\]/peers: [hw-a]/; s/^primary: true/primary: false/' "$TMP/r21.v" > "$TMP/r21b.v"
   r "$TMP/r21b.v" "$TMP/r21b.yaml" || r21="$r21 b-render"
   J21B="$(jobname "$TMP/r21b.yaml" || true)"; S21B="$(seedname "$TMP/r21b.yaml")"
-  [ "$(kinds "$TMP/r21b.yaml")" = "ConfigMap=2 ExternalSecret=3 Job=2 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r21="$r21 b-kinds($(kinds "$TMP/r21b.yaml"))"
+  [ "$(kinds "$TMP/r21b.yaml")" = "ConfigMap=3 ExternalSecret=3 Job=2 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r21="$r21 b-kinds($(kinds "$TMP/r21b.yaml"))"
   [ "$(planof "$TMP/r21b.yaml" "$J21B")" = 'acme/sa/app/admin/e1 0 0 /etc/secrets-birth/copy-0/password self' ] || r21="$r21 b-birth-plan($(planof "$TMP/r21b.yaml" "$J21B" | tr '\n' ';'))"
   [ "$(planof "$TMP/r21b.yaml" "$S21B")" = 'openova/apps/acme/own/e2 32 0 seed:own-old/k self' ] || r21="$r21 b-seed-plan"
   nodeadline "$TMP/r21b.yaml" "$J21B" || r21="$r21 b-copy-job-deadline"
@@ -1464,7 +1468,7 @@ r19=""
 for f in "$TMP"/r*.yaml; do envs "$f" >> "$TMP/r19.env"; done
 grep -q '^? ' "$TMP/r19.env" && r19="$r19 not-plain($(grep '^? ' "$TMP/r19.env" | tr '\n' ';'))"
 names="$(awk '{ print $1 }' "$TMP/r19.env" | LC_ALL=C sort -u | tr '\n' ' ')"
-[ "$names" = "BAO_ADDR BAO_K8S_AUTH_PATH BAO_ROLE JWT_FILE KUBE_API KUBE_DIR KUBE_NAMESPACE MOUNT PEERS PEER_OIDC_ROLE PEER_ROLE PLAN_FILE SELF_REGION WORK_DIR " ] || r19="$r19 names($names)"
+[ "$names" = "BAO_ADDR BAO_CACERT BAO_K8S_AUTH_PATH BAO_ROLE JWT_FILE KUBE_API KUBE_DIR KUBE_NAMESPACE MOUNT PEERS PEER_OIDC_ROLE PEER_ROLE PLAN_FILE SELF_REGION WORK_DIR " ] || r19="$r19 names($names)"
 bad="$(refusedenv < "$TMP/r19.env")"
 [ -z "$bad" ] || r19="$r19 refused($(printf '%s' "$bad" | tr '\n' ' '))"
 # The rule can fail: the name used before and a lower-case name are refused, an empty value is not.

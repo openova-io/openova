@@ -60,7 +60,7 @@ slots:
     # cert-manager subchart that registers their CRD (the cached RESTMapper,
     # built before the CRD exists, never refreshes → `no matches for kind
     # "ClusterIssuer"` on the in-release hook → InstallFailed loop, live
-    # hw157). A separate HR gets a fresh reconcile after bp-cert-manager is
+    # on a test Sovereign). A separate HR gets a fresh reconcile after bp-cert-manager is
     # Ready whose RESTMapper maps the kind. Mirrors bp-external-secrets ↔
     # bp-external-secrets-stores and bp-crossplane ↔ bp-crossplane-claims.
     depends_on: [bp-cert-manager]
@@ -117,7 +117,7 @@ slots:
     # kubeconfig Secret doesn't exist and helm-controller errors).
     # storage-ready (slot 15b): every server keeps its JetStream store on a
     # volume of the default StorageClass; installed before it the servers stay
-    # Pending and the function test finds none (hw307, 21 Nov 2026).
+    # Pending and the function test finds none (a test Sovereign, 21 Nov 2026).
     depends_on: [storage-ready]
     wave: present
   - slot: 8
@@ -137,7 +137,12 @@ slots:
     # the runtime edge is back (the vc-mgmt Secret must be Ready first). The
     # route + SSO ExternalSecret are HOST-rendered by the host-bridge, so no
     # loft.sh license is needed.
-    depends_on: [bp-gateway-api, bp-cnpg]
+    # SEC-330: the listener certificate is a cert-manager Certificate, so the
+    # CRDs and controller (bp-cert-manager) are Ready first. Its authority is
+    # the chart's own (templates/listener-tls.yaml): no edge to
+    # bp-cert-manager-issuers, which would pull that release into the local
+    # pack's kit. No cycle: bp-cert-manager does not reach bp-openbao.
+    depends_on: [bp-gateway-api, bp-cnpg, bp-cert-manager]
     wave: present
   - slot: 9
     name: bp-keycloak
@@ -392,7 +397,7 @@ slots:
     # (the vc-rtz Secret doesn't exist until that HR is Ready). Same pattern as
     # loki/mimir/tempo declaring bp-mgmt-vcluster.
     # storage-ready (slot 15b): valkey-primary keeps its data on a volume of
-    # the default StorageClass (hw307, 20 Nov 2026: test failed in both regions).
+    # the default StorageClass (a test Sovereign, 20 Nov 2026: test failed in both regions).
     depends_on: [bp-flux, storage-ready]
     wave: W2.K1
   - slot: 18
@@ -487,7 +492,7 @@ slots:
   # a FALSE coupling that gated the LGTM stack — and grafana (which
   # dependsOn loki/mimir/tempo) — on the rtz-vCluster seaweedfs HR reaching
   # Ready, needlessly wedging convergence in the SECONDARY region when
-  # seaweedfs is slow/not-Ready there (hw159 region-b 41/55). A future
+  # seaweedfs is slow/not-Ready there (a test Sovereign's region-b 41/55). A future
   # overlay that flips any of them to SeaweedFS S3 MUST re-add the edge.
   - slot: 22
     name: bp-loki
@@ -763,7 +768,7 @@ slots:
     wave: present
 
   # ---- Slot 55b — bp-huawei-evs-csi (Huawei EVS CSI driver, #3971 follow-up).
-  # The Huawei (HCS / kom4dc) STORAGE sibling of slot 55a. Installs the
+  # The Huawei (HCS / the second cloud) STORAGE sibling of slot 55a. Installs the
   # open-source huaweicloud-csi-driver EVS plugin (evs.csi.huaweicloud.com) +
   # the durable evs-ssd default StorageClass so Huawei PVCs land on real EVS
   # block volumes (local-path FORBIDDEN by --disable=local-storage).
@@ -772,7 +777,7 @@ slots:
   # pod spec carries imagePullSecrets:[ghcr-pull]; that secret is MIRRORED into
   # huawei-evs-csi by the emberstack reflector (slot 5a), so the reflector must
   # be Ready before the CSI pods are created — otherwise they pull anonymously,
-  # 401, ImagePullBackOff, and never self-heal once the secret lands (live hw179
+  # 401, ImagePullBackOff, and never self-heal once the secret lands (live on a test Sovereign
   # 2026-06-21). Same rationale as bp-external-dns above. cloud-credentials for
   # AK/SK is still seeded by cloud-init pre-Flux (no Flux dep there).
   # Default-suspended on Hetzner (HUAWEI_HR_SUSPEND); the Huawei cloud-init flips
@@ -845,7 +850,7 @@ slots:
     # it only needs the gateway.networking.k8s.io CRDs (bp-gateway-api).
     # bp-cert-manager + bp-sovereign-tls-vars: what the sovereign-tls
     # Kustomization needs before it applies the console Gateway, the parent of
-    # every route here (hw307, 21 Nov 2026: routes unaccepted for 14 minutes).
+    # every route here (a test Sovereign, 21 Nov 2026: routes unaccepted for 14 minutes).
     depends_on: [bp-gateway-api, bp-cert-manager, bp-sovereign-tls-vars]
     wave: present
 

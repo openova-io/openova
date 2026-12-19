@@ -19,6 +19,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudvalues"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storetls"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
@@ -89,7 +90,7 @@ func RotateMain(ctx context.Context, args []string, stderr io.Writer) ([]string,
 		return nil, fmt.Errorf("the name of the run's Pod: %w", err)
 	}
 	cfg.statusNS = ns
-	return rotate(ctx, cfg, rotateDeps(cfg, c, &http.Client{Timeout: 30 * time.Second}, *tofu, *identity, o.kubeconfigDir), o)
+	return rotate(ctx, cfg, rotateDeps(cfg, c, storetls.New(30*time.Second, cfg.caFile, cfg.peerCAFile), *tofu, *identity, o.kubeconfigDir), o)
 }
 
 // rotateDeps are the deps of a run in the Pod's cluster, whose API server

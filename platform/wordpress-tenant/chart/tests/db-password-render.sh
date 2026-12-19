@@ -210,7 +210,9 @@ names() {  # $1 file: kind/name, sorted
 na="$(names "$TMP/pa.yaml")"; nb="$(names "$TMP/pb.yaml")"
 shared="$(LC_ALL=C comm -12 <(printf '%s\n' "$na") <(printf '%s\n' "$nb"))"
 want_na='ConfigMap/blog-a-bp-wordpress-tenant-db-password-file
+ConfigMap/blog-a-db-openbao-db-ca
 ConfigMap/blog-a-db-openbao-db-roles
+ConfigMap/blog-a-secrets-birth-openbao-ca
 ConfigMap/openbao-db-bind-<hash>
 ConfigMap/secrets-seed-<hash>
 ExternalSecret/blog-a-db-app-credentials
@@ -226,8 +228,8 @@ ServiceAccount/blog-a-openbao-db-binder
 ServiceAccount/blog-a-secrets-birth'
 got_na="$(printf '%s\n' "$na" | sed 's/-[0-9a-f]\{10\}$/-<hash>/' | LC_ALL=C sort)"
 if [ "$got_na" = "$want_na" ] && grep -qx 'ExternalSecret/blog-b-db-app-credentials' <<<"$nb" \
-  && [ "$(printf '%s\n' "$nb" | grep -c .)" = 15 ] && [ -z "$shared" ]; then
-  pass "D8 blog-a and blog-b share no value, class, birth identity or database binder (15 objects each)"
+  && [ "$(printf '%s\n' "$nb" | grep -c .)" = 17 ] && [ -z "$shared" ]; then
+  pass "D8 blog-a and blog-b share no value, class, birth identity or database binder (17 objects each)"
 else
   fail "D8 shared: '$shared'; blog-a: $(printf '%s ' $got_na)"
 fi

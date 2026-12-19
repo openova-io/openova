@@ -96,7 +96,9 @@ echo "[oidc-broker-reloader] Case 5: ${PIN_SECRET} is only READ from the store, 
 helm template smoke . \
   --set global.sovereignFQDN=omantel.biz \
   --show-only templates/catalyst-api-pin-broker.yaml > "$TMP/pin.yaml"
-KINDS="$(yq -r '.kind' "$TMP/pin.yaml" | grep -v -E '^(---|null)?$' | sort -u | tr '\n' ' ')"
+# The store's trust of the OpenBao listener (SEC-330) is a Certificate whose
+# Secret holds only ca.crt; it carries no value of the broker, so it is left out.
+KINDS="$(yq -r 'select(.metadata.labels."app.kubernetes.io/component" != "openbao-listener-trust") | .kind' "$TMP/pin.yaml" | grep -v -E '^(---|null)?$' | sort -u | tr '\n' ' ')"
 if [ "${KINDS}" != "ExternalSecret SecretStore ServiceAccount " ]; then
   echo "FAIL: the reader template renders [${KINDS}] — it must only read (ExternalSecret + its store), never generate or push the value" >&2
   exit 1

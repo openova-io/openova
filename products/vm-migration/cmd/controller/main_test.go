@@ -79,7 +79,7 @@ func TestLoadConfigReadsTheChartEnvironment(t *testing.T) {
 		RegistryHost:   "registry.example.test",
 		WorkerImage:    testWorker,
 		WorkerPool:     "migration",
-		OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200",
+		OpenBaoAddress: "",
 		Landing: landing{
 			Enabled:             false,
 			ModuleSource:        "",

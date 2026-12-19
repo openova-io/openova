@@ -289,10 +289,6 @@ accepted:
     path: core/services/domain/handlers/whois.go
     reason: not changed in 30 days; owed (read by
       tests/e2e/bootstrap-kit/ring3_allow_net164_test.go:1340)
-  - workflow: .github/workflows/intent-lock-apiserver.yaml
-    path: platform/cert-manager-issuers/chart/values.yaml
-    reason: not changed in 30 days; owed (read by
-      tests/e2e/bootstrap-kit/ring4_allow_net165_test.go:590)
   - workflow: .github/workflows/org-demo-e2e.yaml
     path: scripts/playwright-chromium-install.sh
     reason: not changed in 30 days; owed (read by

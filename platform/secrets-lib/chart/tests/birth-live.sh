@@ -147,7 +147,8 @@ for _ in $(seq 40); do
 done
 A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
 AURL="http://127.0.0.1:$PA"; BURL="http://127.0.0.1:$PB"
-host() { printf 'http://openbao-%s.openbao.svc.cluster.local:8200' "$1"; }
+# A peer is named by its TLS listener: a fresh install renders stage tls.
+host() { printf 'https://openbao-%s.openbao.svc.cluster.local:8202' "$1"; }
 
 # ── bp-openbao's desired state for each region ────────────────────────────
 (cd "$OB" && { ls charts/*.tgz >/dev/null 2>&1 || helm dependency build >/dev/null; }) || die "helm dependency build of bp-openbao failed"
@@ -363,10 +364,13 @@ setup() {  # $1 address $2 desired dir: what the self-initialisation leaves behi
 reconcile() {  # $1 address $2 desired dir
   mint openbao openbao-config > "$TMP/sa-config.jwt"
   BAO_ADDR="$1" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE=openbao-config-admin INTERVAL_SECONDS=0 MAX_TICKS=1 \
-    CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config.jwt" HEARTBEAT_FILE="$TMP/hb" \
+    BAO_CACERT="$TMP/listener-ca.crt" CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config.jwt" HEARTBEAT_FILE="$TMP/hb" \
     timeout 120 sh "$OB/files/openbao-config-reconcile.sh" >> "$TMP/reconcile.log" 2>&1 || true
 }
 mkdir -p "$TMP/home-a" "$TMP/home-b"
+# The dev servers listen plain on loopback, so the CA file the reconciler
+# requires is never read; the TLS path is the chart render's (pki-render).
+: > "$TMP/listener-ca.crt"
 HOME="$TMP/home-a" bao server -dev -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PA" > "$TMP/devA.log" 2>&1 & PIDS+=($!)
 HOME="$TMP/home-b" bao server -dev -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PB" > "$TMP/devB.log" 2>&1 & PIDS+=($!)
 for u in "$AURL" "$BURL"; do
@@ -390,7 +394,7 @@ run() {
   mkdir -p "$TMP/work"; mint "$1" "$(jobsa "$fxy")" > "$TMP/job.jwt"
   BAO_ADDR="$AURL" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE="$(envof BAO_ROLE "$fxy")" JWT_FILE="$TMP/job.jwt" \
     SELF_REGION="$(envof SELF_REGION "$fxy")" PEERS="$peers" PEER_ROLE="secrets-birth-$1" PEER_OIDC_ROLE="openbao-peer-birth-$1" \
-    PLAN_FILE="${PLAN:-$TMP/plan}" WORK_DIR="$TMP/work" MOUNT="$(envof MOUNT "$fxy")" timeout 120 sh "${BIRTH:-$TMP/birth.sh}" > "$2" 2>&1 || rc=$?
+    PLAN_FILE="${PLAN:-$TMP/plan}" WORK_DIR="$TMP/work" MOUNT="$(envof MOUNT "$fxy")" BAO_CACERT="$TMP/listener-ca.crt" timeout 120 sh "${BIRTH:-$TMP/birth.sh}" > "$2" 2>&1 || rc=$?
   return "$rc"
 }
 rd() { curl -s "${RT[@]}" "$1/v1/mounted/data/$2" | jq -r '.data.data.password // empty'; }
@@ -482,7 +486,8 @@ else fail "L8 rc=$rc $(docof "$AURL" $MC) v$(ver "$AURL" $MC): $(tr '\n' ' ' < "
 NS9=org-services/sa/auth/auth-signing/e1
 l9=""
 [ "$(cat "$TMP/plan9")" = "$NS9 32 0 - self" ] || l9="$l9 plan($(tr '\n' ';' < "$TMP/plan9"))"
-[ "$(grep -c -x '  namespace: "org-services"' "$TMP/fx9.yaml" || true)" = 3 ] && ! grep -q acme "$TMP/fx9.yaml" || l9="$l9 objects-not-in-org-services"
+# Four objects: the three of the birth Job and its listener trust Certificate (SEC-330).
+[ "$(grep -c -x '  namespace: "org-services"' "$TMP/fx9.yaml" || true)" = 4 ] && ! grep -q acme "$TMP/fx9.yaml" || l9="$l9 objects-not-in-org-services"
 rc=0; PLAN="$TMP/plan9" run acme "$TMP/run9a.log" || rc=$?
 [ "$rc" = 1 ] && grep -q "no create right on mounted/data/$NS9" "$TMP/run9a.log" && [ "$(ver "$AURL" $NS9)" = 0 ] \
   || l9="$l9 acme-job(rc=$rc v$(ver "$AURL" $NS9): $(tr '\n' ' ' < "$TMP/run9a.log"))"

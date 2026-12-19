@@ -52,6 +52,7 @@ on:
       - 'infra/providers/*/provider-substitutes.yaml.tftpl'
       - 'infra/providers/*/variables.tf'
       - 'platform/bge/chart/**'
+      - 'platform/cert-manager-issuers/chart/**'
       - 'platform/cert-manager-powerdns-webhook/chart/Chart.yaml'
       - 'platform/cert-manager-powerdns-webhook/chart/values.yaml'
       - 'platform/cert-manager/chart/values.yaml'

@@ -12,7 +12,7 @@ imagePullSecrets:
 openbao:
   # The mount driver's address and the role whose policy issues the serving certificate
   # (pki-partner/issue/fingate-server, names <release>.<namespace>.svc).
-  addr: http://openbao.openbao.svc.cluster.local:8200
+  addr: https://openbao.openbao.svc.cluster.local:8202
   serverRole: fingate-server
 
 resources:

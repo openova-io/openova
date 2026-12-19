@@ -176,7 +176,9 @@ SC="$POD | .initContainers[] | select(.name == \"scratch\")"
 [ "$(on "$POD | .volumes[] | select(.name == \"seal\") | .hostPath.path")" = /var/lib/catalyst/seal ] \
   && [ "$(on "$SC | .volumeMounts[] | select(.name == \"seal\") | .mountPath + \" \" + (.readOnly | tostring)")" = "/openbao/seal true" ] || c5="$c5 seal-key-dir"
 hcl="$(on "$SCRIPT | .[\"scratch.hcl\"]")"
-grep -q -F 'address     = "127.0.0.1:8200"' <<<"$hcl" && ! grep -q -E 'retry_join|seal ' <<<"$hcl" && grep -q -x 'SCRATCH_ADDR=http://127.0.0.1:8200' "$TMP/env" || c5="$c5 scratch-local"
+# The scratch store listens on loopback only, on ports of its own (8300, 8301), so it never takes
+# a port of the live listener (8200 plain, 8202 TLS) in any stage.
+grep -q -F 'address     = "127.0.0.1:8300"' <<<"$hcl" && ! grep -q -E 'retry_join|seal |:820[0-9]' <<<"$hcl" && grep -q -x 'SCRATCH_ADDR=http://127.0.0.1:8300' "$TMP/env" || c5="$c5 scratch-local"
 [ "$(line ok 'init scratch')" -gt "$(line ok "s3 get openbao/hw-a/$NEW.snap")" ] && grep -q -x 'restore scratch token=root' "$TMP/ok/log" && grep -q -x 'read canary scratch token=drill' "$TMP/ok/log" || c5="$c5 restore-run"
 grep -q '^unexpected ' "$TMP/ok/log" "$TMP/bad/log" && c5="$c5 other-request"
 grep -q -E 'BAO_ADDR=.*127\.0\.0\.1' "$TMP/env" && c5="$c5 live-is-scratch"

@@ -82,7 +82,7 @@ func enrol(ctx context.Context, cfg Config, env Env) taskResult {
 
 // enrolRun is enrol; it returns the password once it was read.
 func enrolRun(ctx context.Context, cfg Config, env Env) (taskResult, string) {
-	hc := &http.Client{Timeout: dialTimeout}
+	hc := env.storeClient()
 	// The credential is in the subtree of the run's own service account, which the
 	// role workload reads; the role machine-runner does not.
 	readToken, err := baoLoginAt(ctx, cfg, env, hc, OpenBaoReadRole)

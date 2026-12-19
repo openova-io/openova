@@ -178,6 +178,8 @@ spec:
   # different credentials Secret name, or `deployNodeAgent: true` for
   # file-system backup) without changing this template.
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     objectStorage:
       enabled: true
       useExistingSecret: false

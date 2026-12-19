@@ -84,6 +84,8 @@ spec:
     remediation:
       retries: 3
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     crdsAndController: false
     secondary: ${SECONDARY_HR_SUSPEND:=false}
     auth:

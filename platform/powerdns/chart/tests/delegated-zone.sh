@@ -291,7 +291,7 @@ reply 128 yes
   || fail "D9 the writer's env: $(envof "$tmp/writer.yaml" NAME_SERVER_COUNT) $(envof "$tmp/writer.yaml" ZONE_ROLE) $(envof "$tmp/writer.yaml" WRITER_ADDRESS)"
 mounted "$tmp/writer.yaml" D9
 grep -qF 'powerdns/sa/powerdns-zone-bootstrap/zone-transfer-key/e1 64 0 - all' "$tmp/writer.yaml" \
-  && grep -qF '{name: PEERS, value: "b=http://openbao-b.openbao.svc.cluster.local:8200"}' "$tmp/writer.yaml" \
+  && grep -qF '{name: PEERS, value: "b=https://openbao-b.openbao.svc.cluster.local:8202"}' "$tmp/writer.yaml" \
   || fail "D9 the primary's birth does not write the random zone-transfer-key into its own store and region b's"
 run "$tmp/writer.yaml" || fail "D9 the writer's script failed: $(tail -5 "$tmp/out")"
 has "POST $api/tsigkeys {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D9

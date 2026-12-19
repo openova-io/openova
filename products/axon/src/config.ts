@@ -82,7 +82,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       file: env.AXON_CREDENTIAL_FILE || "/var/run/secrets/openova/model-credential",
       kvPath: env.AXON_CREDENTIAL_KV_PATH || "mounted/data/axon/sa/axon/model-credential/e1",
       role: env.AXON_CREDENTIAL_ROLE || "axon-credential",
-      openbaoAddr: (env.OPENBAO_ADDR || "http://openbao.openbao.svc.cluster.local:8200").replace(/\/+$/, ""),
+      openbaoAddr: (env.OPENBAO_ADDR || "https://openbao.openbao.svc.cluster.local:8202").replace(/\/+$/, ""),
       refreshMarginMs: int("AXON_REFRESH_MARGIN_MS", DEFAULTS.refreshMarginMs),
     },
   };

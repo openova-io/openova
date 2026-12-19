@@ -50,7 +50,6 @@ const (
 	secInjectObject   = "canary"                   // objectName in the SecretProviderClass and the file name
 	secInjectDriverNS = "kube-system"              // namespace of slot 15b (the upstream default)
 	secInjectDriverSA = "secrets-store-csi-driver" // service account of the upstream driver chart
-	secInjectBaoAddr  = "http://openbao.openbao.svc.cluster.local:8200"
 	secInjectMount    = "/var/run/secrets/openova"
 	secInjectWait     = "180s" // the longest wait for the reader Pod to be Ready
 )
@@ -223,7 +222,7 @@ func secInjectObjects(ns, key string) string {
 	spc := map[string]any{"apiVersion": "secrets-store.csi.x-k8s.io/v1", "kind": "SecretProviderClass",
 		"metadata": map[string]any{"name": secInjectReader, "namespace": ns},
 		"spec": map[string]any{"provider": "openbao", "parameters": map[string]any{
-			"openbaoAddress": secInjectBaoAddr, "roleName": "workload", "audience": "openbao", "objects": objects}}}
+			"roleName": "workload", "audience": "openbao", "objects": objects}}}
 	pod := map[string]any{"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{"name": secInjectReader, "namespace": ns},
 		"spec": map[string]any{"serviceAccountName": secInjectReader, "restartPolicy": "Never",
