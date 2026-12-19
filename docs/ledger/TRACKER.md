@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T00:00:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-19T00:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-18T23:50 | [#11029](https://github.com/openova-io/openova/pull/11029) | #7087 | docs(ledger): plan update |
+| 2026-12-19T00:09 | [#11027](https://github.com/openova-io/openova/pull/11027) | #8941 | fix: the stability register names the architect's decisions  |
 | 2026-12-18T23:28 | [#11026](https://github.com/openova-io/openova/pull/11026) | #7087 | docs(ledger): plan update |
 | 2026-12-18T23:18 | [#11024](https://github.com/openova-io/openova/pull/11024) | #7087 | docs(ledger): plan update |
 | 2026-12-18T23:13 | [#11023](https://github.com/openova-io/openova/pull/11023) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T20:10 | [#10992](https://github.com/openova-io/openova/pull/10992) | #10600 | fix(catalyst-api): the BYO subdomain check takes an injected |
 | 2026-12-18T19:06 | [#10991](https://github.com/openova-io/openova/pull/10991) | #10954 | fix(ci-runner): the second attempt of a workflow gets its ow |
 | 2026-12-18T18:46 | [#10990](https://github.com/openova-io/openova/pull/10990) | fix(ci-runner): bring the runners' 17 December queue admissi |  |
-| 2026-12-18T18:47 | [#10989](https://github.com/openova-io/openova/pull/10989) | #10900 | fix(powerdns): each test client uses its own test server's t |
 
 ---
 
