@@ -1,17 +1,34 @@
-{{- if and .Values.vllm.enabled .Values.configMap.enabled -}}
+{{- /*
+The server's logging config, rendered only when the server has an API key.
+vLLM 0.6.4 logs its parsed arguments, the key read from the config file among
+them, from the logger vllm.entrypoints.openai.api_server at INFO. This is
+vLLM's own default logging config with that one logger raised to WARNING, so
+the key never reaches the log. Read through VLLM_LOGGING_CONFIG_PATH.
+*/ -}}
+{{- if and (include "bp-vllm.serving" .) ((.Values.apiKey | default dict).secretProviderClass) }}
+{{- $config := dict
+  "version" 1
+  "disable_existing_loggers" false
+  "formatters" (dict "vllm" (dict
+    "class" "vllm.logging_utils.NewLineFormatter"
+    "datefmt" "%m-%d %H:%M:%S"
+    "format" "%(levelname)s %(asctime)s %(filename)s:%(lineno)d] %(message)s"))
+  "handlers" (dict "vllm" (dict
+    "class" "logging.StreamHandler"
+    "formatter" "vllm"
+    "level" "INFO"
+    "stream" "ext://sys.stdout"))
+  "loggers" (dict
+    "vllm" (dict "handlers" (list "vllm") "level" "DEBUG" "propagate" false)
+    "vllm.entrypoints.openai.api_server" (dict "level" "WARNING"))
+}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "bp-vllm.fullname" . }}-config
+  name: {{ include "bp-vllm.fullname" . }}-logging
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-vllm.labels" . | nindent 4 }}
 data:
-  {{- if .Values.configMap.chatTemplate }}
-  chat-template.jinja: |
-{{ .Values.configMap.chatTemplate | indent 4 }}
-  {{- end }}
-  {{- if .Values.configMap.extraConfig }}
-  vllm-config.yaml: |
-{{ toYaml .Values.configMap.extraConfig | indent 4 }}
-  {{- end }}
+  logging.json: {{ toJson $config | quote }}
 {{- end }}
