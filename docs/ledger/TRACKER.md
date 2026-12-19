@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T18:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-19T18:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10588](https://github.com/openova-io/openova/issues/10588) | MIG-121 Controller manager, SourceProvider reconciler, chart templates | Other |
 | [#10591](https://github.com/openova-io/openova/issues/10591) | PRD-601 Domestic payments with detached signatures and idempotency | Other |
 | [#10597](https://github.com/openova-io/openova/issues/10597) | CMP-155 Access signals on the posture hub | Other |
 | [#10599](https://github.com/openova-io/openova/issues/10599) | INF-450 MaintenanceWindow, PatchPolicy and the roll-out logic | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11081](https://github.com/openova-io/openova/issues/11081) | CTL-213 Lock stage environments to deny | Other |
 | [#11083](https://github.com/openova-io/openova/issues/11083) | MIG-151 Intent routes, credentials route, route-table entries | Other |
 | [#11088](https://github.com/openova-io/openova/issues/11088) | CTL-212 Lock stage access to deny | Other |
+| [#11091](https://github.com/openova-io/openova/issues/11091) | CLD-147 Remove the prune protection | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T18:15 | [#11093](https://github.com/openova-io/openova/pull/11093) | #7087 | docs(ledger): plan update |
+| 2026-12-19T18:09 | [#11090](https://github.com/openova-io/openova/pull/11090) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:58 | [#11087](https://github.com/openova-io/openova/pull/11087) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:49 | [#11085](https://github.com/openova-io/openova/pull/11085) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:45 | [#11082](https://github.com/openova-io/openova/pull/11082) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-19T03:01 | [#11041](https://github.com/openova-io/openova/pull/11041) | #10993 | fix(ci): registry-drain waits on events with bounds a busy r |
 | 2026-12-19T01:28 | [#11040](https://github.com/openova-io/openova/pull/11040) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:58 | [#11039](https://github.com/openova-io/openova/pull/11039) | #7087 | docs(ledger): plan update |
-| 2026-12-19T01:25 | [#11038](https://github.com/openova-io/openova/pull/11038) | #11005 | fix(helmwatch): Watch joins its informer and log tailer befo |
-| 2026-12-19T00:40 | [#11037](https://github.com/openova-io/openova/pull/11037) | #7087 | docs(ledger): plan update |
 
 ---
 
