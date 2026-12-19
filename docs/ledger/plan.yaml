@@ -18748,7 +18748,7 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "x=\"$(yq '.entries[] | select(.id == \"k3s-join\" or .id == \"cloud-credentials\") | .id + \":\" + .namespace + \":\" + .class + \":\" + .removal' scripts/secret-guard-baselines/secret-object-register.yaml)\" && test \"$x\" = \"$(printf 'k3s-join:catalyst-infra:K:none\\ncloud-credentials:flux-system:K:none')\" && grep -q -F '**The bring-up Secrets (class K, kept).**' docs/SECURITY.md && grep -q -F 'entry k3s-join (class K, kept)' infra/providers/_shared/cloudinit-control-plane.tftpl"
+    run: "x=\"$(yq '.entries[] | select(.id == \"k3s-join\" or .id == \"cloud-credentials\") | .id + \":\" + .namespace + \":\" + .class + \":\" + .removal + \":\" + ((.consumer | contains(\"step tok-join\")) | tostring) + \":\" + ((.reason | contains(\"step tok-join\")) | tostring) + \":\" + ((.reason | contains(\"it rotates only by that migration\")) | tostring) + \":\" + ((.reason | contains(\"it rotates only by a new first boot of the region\")) | tostring)' scripts/secret-guard-baselines/secret-object-register.yaml)\" && test \"$x\" = \"$(printf 'k3s-join:catalyst-infra:K:none:true:true:true:false\\ncloud-credentials:flux-system:K:none:false:false:false:true')\" && grep -q -F '**The bring-up Secrets (class K, kept).**' docs/SECURITY.md && grep -q -F 'it rotates only with a new first boot of the region. First boot writes `k3s-join`, and the trust-root migration' docs/SECURITY.md && grep -q -F 'That migration rotates it:' docs/SECURITY.md && grep -q -F 'which the node-pool Workspaces and the Hetzner autoscaler chart read' docs/SECURITY.md && grep -q -F 'entry k3s-join (class K, kept)' infra/providers/_shared/cloudinit-control-plane.tftpl"
   - id: A2
     run: "c=0\nfor p in hetzner huawei; do\n  rs=\"$(yq '.resources[]' \"clusters/_template/providers/$p/kustomization.yaml\")\" || exit 1\n  for r in $rs; do\n    ks=\"$(yq '(.spec.valuesFrom // [])[] | select(.name == \"cloud-credentials\") | .valuesKey' \"clusters/_template/providers/$p/$r\")\" || exit 1\n    for k in $ks; do\n      c=$((c + 1))\n      test \"$k\" = hcloud-cloud-init || grep -q -E \"^ *$k: \" \"infra/providers/$p/main.tf\" || { echo \"not written by the $p pack: $k of $r\"; exit 1; }\n    done\n  done\ndone\nn=\"$(yq ea '[select(.kind == \"HelmRelease\") | (.spec.valuesFrom // [])[] | select(.valuesKey == \"hcloud-token\")] | length' clusters/_template/bootstrap-kit/50-cluster-autoscaler.yaml)\" && test \"$n\" = 0 && test \"$c\" -ge 14"
   - id: A3
@@ -18758,7 +18758,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'The two bring-up Secrets flux-system/cloud-credentials and catalyst-infra/k3s-join stay, because the disk drivers, the cloud controllers and the node pools read them before the store can serve; their entries in the secret-object register move from the transitional class to class K, and the register and docs/SECURITY.md state in plain words who writes each, where it may be read and how it is rotated. What nothing needs is removed: the node autoscaler of kit slot 50 no longer lifts the cloud API token from cloud-credentials, the Hetzner pack no longer writes the empty Huawei keys and the Huawei pack no longer writes the empty Hetzner token key.'
 - id: SEC-200
