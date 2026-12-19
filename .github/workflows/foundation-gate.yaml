@@ -539,7 +539,12 @@ jobs:
     environment: gate
     env:
       GATE_DISCOVERY: ${{ inputs.discovery == true }}
-    timeout-minutes: 330
+    # 330 minutes for the wait of the hand-over chain, the suite and the steps after it, plus 750 for
+    # the worst case of gate check SOV-G15, the child walk, from its own budgets (check_child_walk.go,
+    # two regions): 45 for mothership mode, 40 for the egress policy and its probe, 240 until the child
+    # is Independent, 10 for the checks on the child, 70 for the install, 45 for the node pool and 300
+    # for the cleanup. A machine hosted by GitHub ends any job after 6 hours, whatever this says.
+    timeout-minutes: 1080
     concurrency: # one live run per Sovereign: two would move the same Primary under each other
       group: foundation-gate-${{ inputs.env || github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV || '' }}
       cancel-in-progress: false
@@ -629,6 +634,10 @@ jobs:
           ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested }}
           ACCEPT_API_PORT_OUTSIDE: ${{ needs.outside.outputs.outcome }}
           ACCEPT_PEER_PORTS_OUTSIDE: ${{ needs.outside.outputs.peer }}
+          # The body of the request for the child of gate check SOV-G15. The path is relative to the
+          # checkout of the commit under test, where the suite runs in both executions; the Job on the
+          # parent gets every ACCEPT_* but the listed paths (scripts/gate-parent-job.sh).
+          ACCEPT_CHILD_REQUEST: tests/acceptance/sovereign/fixtures/child-request.json
           MORE_CAPABILITIES: ${{ github.event_name == 'schedule' && 'model-simulation' || inputs.capabilities }}
           ENV_LABEL: ${{ env.GATE_ENV }}
           EXECUTION: ${{ steps.mode.outputs.execution }}

@@ -154,6 +154,9 @@ func (w *childWalkWorld) kubectl(r kube.Region, _ context.Context, stdin io.Read
 			return childWalkOut(obj{"data": obj{"ORIGIN_PARENT_FQDN": w.origin}})
 		}
 		return childWalkOut(obj{"data": obj{"SOVEREIGN_FQDN": "t1.omani.works", "SOVEREIGN_MODE": w.mode[r.ID]}})
+	case !child && strings.Contains(a, "get configmap sovereign-base-inputs -n "+cldG04NS):
+		inputs := `{"regions":[{"code":"ra","cloud_region":"cloud-a"},{"code":"rb","cloud_region":"cloud-b"}]}`
+		return childWalkOut(obj{"data": obj{"inputs.auto.tfvars.json": inputs}})
 	case strings.HasPrefix(a, "get "+cldG04Kustom):
 		path := "./clusters/t1.omani.works/regions/" + r.ID
 		if child {
@@ -545,6 +548,9 @@ func TestChildWalkRefusesWithoutWhatItNeeds(t *testing.T) {
 		"not even JSON": {func(c *childWalkCheck, _ *CheckContext) {
 			c.read = func(string) ([]byte, error) { return []byte("{"), nil }
 		}, "not a JSON object"},
+		"no orgEmail and a session without one": {func(_ *childWalkCheck, cc *CheckContext) {
+			cc.API = api.New(cc.API.Base, "x."+base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"https://console.t1.omani.works"}`))+".y")
+		}, "names no orgEmail"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, c, cc := newChildWalk(t)
@@ -558,6 +564,104 @@ func TestChildWalkRefusesWithoutWhatItNeeds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A body that names its orgEmail is sent as it is: its keys keep their order,
+// which a body the walk writes again would not.
+func TestChildWalkKeepsTheOrgEmailOfTheBody(t *testing.T) {
+	w, c, cc := newChildWalk(t)
+	body := `{"sovereignFQDN":"c1.omani.works","orgEmail":"owner@omani.homes"}`
+	c.read = func(string) ([]byte, error) { return []byte(body), nil }
+	r := runChildWalk(c, cc)
+	if f := failedSteps(r); len(f) > 0 {
+		t.Fatalf("failed steps: %v", f)
+	}
+	if w.posted != body {
+		t.Errorf("the parent was asked %q, want the body as it is: %q", w.posted, body)
+	}
+}
+
+// The gate's workflow names the committed request body, and the walk passes
+// with it: a test Sovereign name of the domains canon of docs/DOD.md, two
+// regions, no company address, and the e-mail of the owner's session.
+func TestChildWalkRequestOfTheGate(t *testing.T) {
+	root := filepath.Join("..", "..", "..", "..", "..")
+	wf, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "foundation-gate.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^[ \t]+`+childWalkRequest+`:[ \t]*(\S+)[ \t]*$`).FindAllSubmatch(wf, -1)
+	if len(m) != 1 {
+		t.Fatalf("foundation-gate.yaml sets %s %d times, want once", childWalkRequest, len(m))
+	}
+	at := string(m[0][1])
+	if at != "tests/acceptance/sovereign/fixtures/child-request.json" {
+		t.Fatalf("foundation-gate.yaml sets %s to %q", childWalkRequest, at)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, at))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "openova.io") {
+		t.Errorf("%s names openova.io, which the domains canon forbids in tests", at)
+	}
+	var req struct {
+		OrgEmail      string           `json:"orgEmail"`
+		SovereignFQDN string           `json:"sovereignFQDN"`
+		Regions       []map[string]any `json:"regions"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		t.Fatalf("%s: %v", at, err)
+	}
+	if !regexp.MustCompile(`^t[0-9]{2,3}\.(omani\.works|omantel\.biz)$`).MatchString(req.SovereignFQDN) {
+		t.Errorf("%s asks for %q, not a test Sovereign name of the domains canon", at, req.SovereignFQDN)
+	}
+	if req.OrgEmail != "" || len(req.Regions) != 2 {
+		t.Errorf("%s names orgEmail %q and %d regions, want none (the session's) and two", at, req.OrgEmail, len(req.Regions))
+	}
+	w, c, cc := newChildWalk(t)
+	c.env = func(k string) string {
+		if k == childWalkRequest {
+			return at
+		}
+		return ""
+	}
+	c.read = func(p string) ([]byte, error) { return os.ReadFile(filepath.Join(root, p)) }
+	r := runChildWalk(c, cc)
+	if f := failedSteps(r); len(f) > 0 {
+		t.Fatalf("failed steps: %v", f)
+	}
+	// The body names no cloud region: each region takes the parent's at its place.
+	var posted struct {
+		OrgEmail      string `json:"orgEmail"`
+		SovereignFQDN string `json:"sovereignFQDN"`
+		Regions       []struct {
+			CloudRegion string `json:"cloudRegion"`
+			WorkerCount int    `json:"workerCount"`
+		} `json:"regions"`
+	}
+	if err := json.Unmarshal([]byte(w.posted), &posted); err != nil || posted.OrgEmail != "owner@omani.homes" || posted.SovereignFQDN != req.SovereignFQDN ||
+		len(posted.Regions) != 2 || posted.Regions[0].CloudRegion != "cloud-a" || posted.Regions[1].CloudRegion != "cloud-b" || posted.Regions[0].WorkerCount != 3 {
+		t.Errorf("the parent was asked %q", w.posted)
+	}
+}
+
+// A region of the body without cloudRegion that the parent has no region for
+// fails the request step: nothing is asked of the parent.
+func TestChildWalkRefusesARegionTheParentCannotPlace(t *testing.T) {
+	w, c, cc := newChildWalk(t)
+	c.read = func(string) ([]byte, error) {
+		return []byte(`{"sovereignFQDN":"c1.omani.works","regions":[{"provider":"p"},{"provider":"p"},{"provider":"p"}]}`), nil
+	}
+	r := runChildWalk(c, cc)
+	s := childWalkStep(r, "the parent's API accepts the request for a child")
+	if s == nil || s.Status != Fail || !strings.Contains(s.Error, "region 2 of the request names no cloudRegion") {
+		t.Fatalf("the request step is %+v", s)
+	}
+	if w.posted != "" {
+		t.Errorf("the parent was asked %q", w.posted)
+	}
+	w.assertRestored(t)
 }
 
 func TestChildWalkPasses(t *testing.T) {
@@ -585,7 +689,8 @@ func TestChildWalkPasses(t *testing.T) {
 			t.Errorf("no step %q in\n%s", want, all)
 		}
 	}
-	if w.posted != `{"sovereignFQDN":"c1.omani.works","region":"b"}` {
+	// The body names no orgEmail: it takes the e-mail of the owner's session.
+	if w.posted != `{"orgEmail":"owner@omani.homes","region":"b","sovereignFQDN":"c1.omani.works"}` {
 		t.Errorf("the parent was asked %q", w.posted)
 	}
 	if !strings.HasPrefix(w.installed, "b gate-l2-") || !strings.HasSuffix(w.installed, " l2-site") || w.installAt != "map[a:0]" {

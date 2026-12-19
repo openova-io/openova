@@ -15,7 +15,13 @@ package suite
 //     proves from a Pod on every node that each host is closed while the
 //     cluster's API server stays open;
 //  4. asks the parent's API for a child with the body of the file that
-//     ACCEPT_CHILD_REQUEST names;
+//     ACCEPT_CHILD_REQUEST names (the gate's is
+//     tests/acceptance/sovereign/fixtures/child-request.json); the parent
+//     refuses a request whose orgEmail is not the e-mail of the session that
+//     sends it, so a body without orgEmail takes the e-mail of the owner's
+//     session and a committed body names no person; a region of the body
+//     without cloudRegion takes the cloud region of the parent's region at
+//     the same place, so the body names no region of an installation;
 //  5. reads the child's kubeconfig from the parent and waits until the child is
 //     Independent with its cutover complete;
 //  6. checks that the child names the parent, signs the owner in to the child,
@@ -227,6 +233,16 @@ func (c childWalkCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 	var body map[string]any
 	if json.Unmarshal(raw, &body) != nil || body == nil {
 		return fmt.Errorf("%s: %s is not a JSON object", childWalkRequest, at)
+	}
+	if s, _ := body["orgEmail"].(string); strings.TrimSpace(s) == "" {
+		_, email, err := sessionClaims(cc.API.SessionValue())
+		if err != nil {
+			return fmt.Errorf("%s: %s names no orgEmail, and the e-mail of the owner's session cannot be read: %v", childWalkRequest, at, err)
+		}
+		body["orgEmail"] = email
+		if raw, err = json.Marshal(body); err != nil {
+			return err
+		}
 	}
 	n, bad := 0, false
 	w := &childWalk{c: c, cc: cc, rec: childWalkRec{rec: rec, n: &n, bad: &bad}, body: raw,
@@ -675,8 +691,12 @@ func childWalkJudge(v probeValues, ev Evidence) error {
 // create is stage 4.
 func (w *childWalk) create(ctx context.Context) {
 	w.rec.Step("", "the parent's API accepts the request for a child", func(ev Evidence) error {
+		body, err := w.placed(ctx, ev)
+		if err != nil {
+			return err
+		}
 		ev["action"] = "POST /api/v1/deployments"
-		resp, err := w.cc.API.Do(ctx, http.MethodPost, "/api/v1/deployments", json.RawMessage(w.body))
+		resp, err := w.cc.API.Do(ctx, http.MethodPost, "/api/v1/deployments", json.RawMessage(body))
 		if err != nil {
 			return err
 		}
@@ -694,6 +714,44 @@ func (w *childWalk) create(ctx context.Context) {
 		ev["deployment"] = d.ID
 		return nil
 	})
+}
+
+// placed is the body of the request, with each region that names no
+// cloudRegion placed in the cloud region of the parent's region at the same
+// place (the base inputs of the writer): the child lives in the parent's cloud
+// account, and a committed body names no region of an installation.
+func (w *childWalk) placed(ctx context.Context, ev Evidence) ([]byte, error) {
+	var body map[string]any
+	if err := json.Unmarshal(w.body, &body); err != nil {
+		return nil, err
+	}
+	regions, _ := body["regions"].([]any)
+	var open []int
+	for i, x := range regions {
+		r, ok := x.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("region %d of the request is not an object", i)
+		}
+		if s, _ := r["cloudRegion"].(string); strings.TrimSpace(s) == "" {
+			open = append(open, i)
+		}
+	}
+	if len(open) == 0 {
+		return w.body, nil
+	}
+	inputs, err := w.git().document(ctx, w.writer(), "sovereign-base-inputs", "inputs.auto.tfvars.json")
+	if err != nil {
+		return nil, err
+	}
+	_, clouds := regionAddCodes(inputs)
+	ev["parent_cloud_regions"] = clouds
+	for _, i := range open {
+		if i >= len(clouds) || clouds[i] == "" {
+			return nil, fmt.Errorf("region %d of the request names no cloudRegion, and the parent's base inputs give no cloud region at that place: %q", i, clouds)
+		}
+		regions[i].(map[string]any)["cloudRegion"] = clouds[i]
+	}
+	return json.Marshal(body)
 }
 
 // born is stage 5.
