@@ -9,9 +9,9 @@ parent wrote the network registry. It fails unless:
       primary: the gap this slot closes.
   K2  in both regions the kit holds exactly one Flux Kustomization flux-system/sovereign-object; it is not suspended,
       applies ./clusters/_template/sovereign-object from the OCIRepository catalog with prune, force and without
-      wait, substitutes from the ConfigMap sovereign-network-registry, optional, sets at least one inline variable
-      and none of the registry's keys inline (an inline variable overrides the ConfigMap), and pins the image
-      ghcr.io/openova-io/openova/sovereign-ops to a commit id.
+      wait, substitutes from the ConfigMap sovereign-variables, then sovereign-network-registry, optional, sets at
+      least one inline variable and none of the registry's keys nor the list of regions inline (an inline variable
+      overrides the ConfigMap), and pins the image ghcr.io/openova-io/openova/sovereign-ops to a commit id.
   K3  the folder renders the Sovereign kind as the file products/catalyst/chart/crds/sovereign.yaml with exactly the
       two annotations prune disabled and substitute disabled, a service account, its rights and one Job; nothing else.
   K4  the rights are those the writer uses: sovereigns get, list, create, patch; sovereigns/status get, patch; get of
@@ -19,6 +19,10 @@ parent wrote the network registry. It fails unless:
   K5  the Job runs `sovereign-object` in the image the Kustomization pins, as the service account, with restartPolicy
       Never and a failure policy that ends the Job on exit code 1; it is named sovereign-object-bootstrap before the
       registry exists and sovereign-object-<revision> after.
+  K6  the Job's pod template carries SOVEREIGN_CONFIGURED_REGIONS_YAML of sovereign-variables as a string
+      annotation, so a new list of regions renders another pod template, which a Job cannot change: with force,
+      Flux recreates the Job and the writer writes the new spec.regions (SOV-970). Nothing else of the template
+      moves with the list.
 
 The substitution is Flux's post-build step (kustomize-controller v1.4.0, fluxcd/pkg kustomize/kustomize_varsub.go):
 the variables of the folder are the ConfigMap's keys when it exists, then the inline variables over them; with no
@@ -48,6 +52,8 @@ DISABLED = "kustomize.toolkit.fluxcd.io/substitute"
 VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[=-])((?:[^{}]|\{[^{}]*\})*))?\}")
 # What the parent writes into the ConfigMap sovereign-network-registry (lifecycle/network_registry.go).
 REGISTRY = {"NETWORK_REGISTRY_REVISION": "3f2a9c1b0d4e", "NETWORK_REGISTRY_JSON": "{}"}
+REGIONS = "SOVEREIGN_CONFIGURED_REGIONS_YAML"
+ANNOTATION = "catalyst.openova.io/configured-regions"
 fails = []
 
 
@@ -156,12 +162,13 @@ def main():
         check(s.get("path") == "./" + FOLDER and s.get("sourceRef") == {"kind": "OCIRepository", "name": "catalog"},
               "K2 %s: it applies ./%s from the OCIRepository catalog" % (region, FOLDER))
         check(s.get("prune") is True and s.get("force") is True and s.get("wait") is False, "K2 %s: prune, force, no wait" % region)
-        check(((s.get("postBuild") or {}).get("substituteFrom") or []) == [{"kind": "ConfigMap", "name": "sovereign-network-registry", "optional": True}],
-              "K2 %s: it substitutes from the optional ConfigMap sovereign-network-registry only" % region)
+        check(((s.get("postBuild") or {}).get("substituteFrom") or []) == [{"kind": "ConfigMap", "name": "sovereign-variables"},
+                                                                         {"kind": "ConfigMap", "name": "sovereign-network-registry", "optional": True}],
+              "K2 %s: it substitutes from the ConfigMap sovereign-variables, then the optional sovereign-network-registry" % region)
         own = (s.get("postBuild") or {}).get("substitute") or {}
-        check(bool(own) and all(isinstance(v, str) for v in own.values()) and not set(own) & set(REGISTRY),
+        check(bool(own) and all(isinstance(v, str) for v in own.values()) and not set(own) & (set(REGISTRY) | {REGIONS}),
               "K2 %s: it sets an inline variable, so Flux substitutes before the registry exists, and none of the "
-              "registry's keys %s (found %s)" % (region, sorted(REGISTRY), sorted(own)))
+              "registry's keys %s nor %s (found %s)" % (region, sorted(REGISTRY), REGIONS, sorted(own)))
         inline[region] = own
         imgs = s.get("images") or []
         check(len(imgs) == 1 and imgs[0].get("name") == IMAGE and re.fullmatch(r"[0-9a-f]{7,40}", str(imgs[0].get("newTag"))) is not None
@@ -174,8 +181,8 @@ def main():
     want["metadata"]["annotations"] = {"kustomize.toolkit.fluxcd.io/prune": "disabled", DISABLED: "disabled"}
     check(inline.get("primary") == inline.get("follower"), "K2 the inline variables are the same in both regions")
     own = inline.get("primary") or {}
-    for case, values, job in (("before the registry", dict(own), "sovereign-object-bootstrap"),
-                              ("after the registry", dict(REGISTRY, **own), "sovereign-object-3f2a9c1b0d4e")):
+    for case, values, job in (("before the registry", dict(primary, **own), "sovereign-object-bootstrap"),
+                              ("after the registry", dict(primary, **dict(REGISTRY, **own)), "sovereign-object-3f2a9c1b0d4e")):
         docs = render(folder, values)
         kinds = sorted("%s/%s" % (d["kind"], d["metadata"]["name"]) for d in docs)
         check(kinds == sorted(["CustomResourceDefinition/sovereigns.catalyst.openova.io", "ServiceAccount/sovereign-object",
@@ -202,6 +209,17 @@ def main():
               "K5 %s: the Job runs sovereign-object in %s as the service account" % (case, IMAGE))
         check(j.get("spec", {}).get("podFailurePolicy") == {"rules": [{"action": "FailJob", "onExitCodes": {
             "containerName": "sovereign-object", "operator": "In", "values": [1]}}]}, "K5 %s: exit code 1 ends the Job" % case)
+    templates = []
+    for regions in ('["region-a"]', '["region-a","region-b"]'):
+        values = dict(primary, **{REGIONS: regions})
+        values.update(REGISTRY)
+        values.update(own)
+        jobs = [d for d in render(folder, values) if d.get("kind") == "Job"]
+        tpl = copy.deepcopy(jobs[0].get("spec", {}).get("template", {})) if len(jobs) == 1 else {}
+        got = ((tpl.get("metadata") or {}).get("annotations") or {}).pop(ANNOTATION, None)
+        check(got == "regions " + regions, "K6 the regions %s: the Job's pod template carries them as the string annotation %s (found %r)" % (regions, ANNOTATION, got))
+        templates.append(tpl)
+    check(templates[0] == templates[1], "K6 nothing else of the Job's pod template moves with the list of regions")
     print("%d failed" % len(fails) if fails else "all passed")
     return 1 if fails else 0
 

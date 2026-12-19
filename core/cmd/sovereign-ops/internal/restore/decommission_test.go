@@ -93,7 +93,10 @@ func (s *script) run(_ context.Context, dir string, args ...string) ([]byte, []b
 // module with a pack of two bootstrap units and a day-2 unit outside the
 // pack, the exported var-files, the key backup and the bucket's key pair,
 // and a bucket with the states of both units, an empty one of the day-2
-// unit, and the base, which holds the state's own bucket and its policy.
+// unit, the state of the permanent canary Workspace every Sovereign has
+// (clusters/_template/infrastructure/base/state-canary.yaml: one
+// terraform_data), and the base, which holds the state's own bucket and its
+// policy.
 type estate struct {
 	c    decom
 	s    *script
@@ -113,6 +116,10 @@ const (
 {"mode":"data","type":"huaweicloud_availability_zones","name":"z","instances":[{"attributes":{}}]}],
 "outputs":{"sovereign_fqdn":{"value":"t1.omani.works","type":"string"}}}`
 	ownerFQDN = "t1.omani.works"
+	// canaryDoc is the state of the canary as OpenTofu pulls it: one
+	// terraform_data of the built-in provider, with the marker of CLD-G05.
+	canaryDoc = `{"version":4,"serial":1,"lineage":"c","resources":[{"mode":"managed","type":"terraform_data","name":"canary","provider":"provider[\"terraform.io/builtin/terraform\"]",
+"instances":[{"attributes":{"id":"6c1e","input":{"value":"cld-g05-plaintext-marker","type":"string"},"output":{"value":"cld-g05-plaintext-marker","type":"string"},"triggers_replace":null}}]}]}`
 )
 
 func newEstate(t *testing.T) *estate {
@@ -139,6 +146,7 @@ func newEstate(t *testing.T) *estate {
 		module: e.at("providers/huawei"), inputs: e.at("inputs"), fqdn: ownerFQDN}
 	e.s = &script{in: e.c.inputs, fail: map[string]result{}, out: map[string]string{}, pulls: map[string]string{
 		"sovereign-base": baseDoc, "catalyst-infra-nodepool": poolState, "catalyst-infra-provisioner-access": accessState, "catalyst-infra-waf": "",
+		"catalyst-infra-state-canary": canaryDoc,
 	}}
 	return e
 }
@@ -181,6 +189,7 @@ func TestDecommissionDestroysTheUnitsInReverseThenTheBase(t *testing.T) {
 		"list: workspace list",
 		"list: workspace select catalyst-infra-nodepool", "list: state pull",
 		"list: workspace select catalyst-infra-provisioner-access", "list: state pull",
+		"list: workspace select catalyst-infra-state-canary", "list: state pull",
 		"list: workspace select catalyst-infra-waf", "list: state pull",
 		"list: workspace select sovereign-base", "list: state pull",
 		"nodepool: init -input=false -no-color @tofu-state/catalyst-infra-nodepool/terraform.tfstate",
@@ -196,7 +205,8 @@ func TestDecommissionDestroysTheUnitsInReverseThenTheBase(t *testing.T) {
 	}
 	for _, w := range []string{
 		"restored as the transit key tofu-state",
-		"the bucket's states: catalyst-infra-nodepool (1 resources), catalyst-infra-provisioner-access (2 resources), catalyst-infra-waf (0 resources), sovereign-base (4 resources)",
+		"the bucket's states: catalyst-infra-nodepool (1 resources), catalyst-infra-provisioner-access (2 resources), catalyst-infra-state-canary (1 resources), catalyst-infra-waf (0 resources), sovereign-base (4 resources)",
+		"the canary's state catalyst-infra-state-canary stays: terraform_data.canary makes nothing in a cloud",
 		"the state catalyst-infra-nodepool is destroyed: exit 0",
 		"the state catalyst-infra-provisioner-access is destroyed: exit 0",
 		"the bucket sovereign-state of the state stays: huaweicloud_obs_bucket.state, huaweicloud_obs_bucket_policy.state left out of the state sovereign-base",
@@ -312,6 +322,15 @@ func TestDecommissionRefusesBeforeTheFirstDestroy(t *testing.T) {
 		}},
 		{"a claim's state with resources", "the bucket holds the state catalyst-infra-dns with 1 resources, which is neither", func(_ *testing.T, e *estate) { e.s.pulls["catalyst-infra-dns"] = one }},
 		{"a day-2 unit outside the pack with resources", "the bucket holds the state catalyst-infra-waf with 1 resources", func(_ *testing.T, e *estate) { e.s.pulls["catalyst-infra-waf"] = one }},
+		{"a claim's state that holds what the canary holds", "the bucket holds the state catalyst-infra-dns with 1 resources, which is neither", func(_ *testing.T, e *estate) {
+			e.s.pulls["catalyst-infra-dns"] = canaryDoc
+		}},
+		{"a canary state with a cloud resource", "the canary's state catalyst-infra-state-canary holds huaweicloud_obs_bucket.c, which is not a terraform_data", func(_ *testing.T, e *estate) {
+			e.s.pulls[canaryState] = strings.Replace(canaryDoc, `"resources":[`, `"resources":[{"mode":"managed","type":"huaweicloud_obs_bucket","name":"c","instances":[{"attributes":{"bucket":"b"}}]},`, 1)
+		}},
+		{"a canary state with a terraform_data in a module", "the canary's state catalyst-infra-state-canary holds module.m.terraform_data.canary, which is not", func(_ *testing.T, e *estate) {
+			e.s.pulls[canaryState] = strings.Replace(canaryDoc, `"mode":"managed"`, `"module":"module.m","mode":"managed"`, 1)
+		}},
 		{"a unit without inputs", "read the inputs of the unit nodepool: ", func(t *testing.T, e *estate) { must(t, os.Remove(e.at("inputs/nodepool-inputs.json"))) }},
 		{"a unit whose inputs are a list", "/inputs/provisioner-access-inputs.json is not a JSON object of OpenTofu variables", func(t *testing.T, e *estate) {
 			write(t, e.at("inputs/provisioner-access-inputs.json"), "[]")
@@ -408,12 +427,13 @@ func TestDecommissionOrdersTheDestroy(t *testing.T) {
 
 func TestDecommissionFindsNothingLeft(t *testing.T) {
 	e := newEstate(t)
-	e.s.pulls = map[string]string{baseState: `{"version":4,"resources":[{"mode":"data","type":"d","name":"n","instances":[{}]}]}`, "catalyst-infra-nodepool": ""}
+	e.s.pulls = map[string]string{baseState: `{"version":4,"resources":[{"mode":"data","type":"d","name":"n","instances":[{}]}]}`, "catalyst-infra-nodepool": "", canaryState: canaryDoc}
 	ev, err := e.run()
 	if err != nil {
 		t.Fatalf("decommission: %v (evidence %q)", err, ev)
 	}
-	if got := strings.Join(ev, "\n"); !strings.Contains(got, "the bucket's states: catalyst-infra-nodepool (0 resources), sovereign-base (0 resources)\nno state holds a resource: nothing is left to destroy") {
+	if got := strings.Join(ev, "\n"); !strings.Contains(got, "the bucket's states: catalyst-infra-nodepool (0 resources), catalyst-infra-state-canary (1 resources), sovereign-base (0 resources)\n"+
+		"the canary's state catalyst-infra-state-canary stays: terraform_data.canary makes nothing in a cloud\nno state holds a resource to destroy: nothing is left to destroy") {
 		t.Errorf("the evidence %q", ev)
 	}
 	for _, c := range e.s.calls {
