@@ -514,8 +514,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// reconciling (and prune:true GCs the vCluster) before the other
 		// teardowns remove the Gitea Org / Keycloak realm.
 		if err := r.teardownPerOrgFlux(ctx, &org); err != nil {
-			log.Error(err, "per-org-flux teardown")
-			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+			// A wait for Flux sets one timer, at its deadline: the
+			// HelmRelease watch (organizationsForHelmRelease) wakes the
+			// Organization when its Keycloak release is deleted. Any other
+			// error is retried in 30 s.
+			after := 30 * time.Second
+			var wait *fluxPruneWait
+			if errors.As(err, &wait) {
+				log.Info("per-org-flux teardown waits for Flux", "for", wait.msg)
+				r.noteTeardownWait(ctx, &org, wait.msg)
+				after = max(time.Until(wait.deadline), time.Second)
+			} else {
+				log.Error(err, "per-org-flux teardown")
+			}
+			return ctrl.Result{RequeueAfter: after}, nil
 		}
 		// Per-Org tenant-networking teardown (#4459). The console Gateway
 		// listener pair, the per-Org wildcard Certificate (+ its TLS Secret),
