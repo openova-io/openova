@@ -1097,6 +1097,23 @@ func (w *Watcher) Watch(ctx context.Context) (map[string]string, error) {
 		nil,
 	)
 	informer := factory.ForResource(HelmReleaseGVR).Informer()
+	// Watch returns only after every goroutine it starts has ended. The
+	// event handler runs on the informer's own goroutine and ends in
+	// emit, which the caller wires to writes into its stores (the jobs
+	// store); a handler still running after Watch returned wrote after
+	// the caller had concluded the watch. factory.Shutdown waits for the
+	// informer goroutines started by factory.Start, including a handler
+	// call in progress, and they end only once their stop channel is
+	// closed, so cancel runs first. Deferred calls run last-registered
+	// first, so this one runs before the `defer cancel()` above.
+	var tailerDone chan struct{}
+	defer func() {
+		cancel()
+		factory.Shutdown()
+		if tailerDone != nil {
+			<-tailerDone
+		}
+	}()
 
 	// Stash the informer for SnapshotComponents() / OnInitialListSynced
 	// readers. Captured under w.mu so the read path
@@ -1160,7 +1177,11 @@ func (w *Watcher) Watch(ctx context.Context) (map[string]string, error) {
 			})
 		} else {
 			tailer := newLogTailer(core, w.dispatch, w.cfg.Now)
-			go tailer.run(watchCtx)
+			tailerDone = make(chan struct{})
+			go func() {
+				defer close(tailerDone)
+				tailer.run(watchCtx)
+			}()
 		}
 	}
 
