@@ -77,7 +77,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: products/chargeback/docrender/go.mod
-          cache-dependency-path: products/chargeback/docrender/go.sum
+          cache: false
 
       # ─────────────────────────────────────────────────────────────────
       # GATE — the renderer module

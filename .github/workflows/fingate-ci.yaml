@@ -49,7 +49,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: products/fingate/go.mod
-          cache-dependency-path: products/fingate/go.sum
+          cache: false
 
       - name: go vet and go test, after a self-test
         run: |
@@ -116,7 +116,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: products/fingate/go.mod
-          cache-dependency-path: products/fingate/go.sum
+          cache: false
 
       - name: go test against PostgreSQL with no skipped test, after a self-test
         run: |
@@ -167,7 +167,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: products/fingate/go.mod
-          cache-dependency-path: products/fingate/go.sum
+          cache: false
 
       - name: go generate leaves the folder unchanged, after a self-test
         run: |

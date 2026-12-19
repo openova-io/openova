@@ -398,7 +398,7 @@ jobs:
           # The module's go line (1.25: the fixed golang.org/x/text that its
           # CEL test, shared_pg_peer_wait_test.go, builds with needs it).
           go-version-file: tests/e2e/bootstrap-kit/go.mod
-          cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
+          cache: false
 
       - name: Run static validation
         run: go test -v -count=1
@@ -434,7 +434,7 @@ jobs:
           # The module's go line (1.25: the fixed golang.org/x/text that its
           # CEL test, shared_pg_peer_wait_test.go, builds with needs it).
           go-version-file: tests/e2e/bootstrap-kit/go.mod
-          cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
+          cache: false
 
       - name: Set up kind
         uses: helm/kind-action@v1

@@ -6,7 +6,7 @@ name: Build bp-huawei-evs-csi driver
 # WHY A FORK (not an upstream-image mirror like bp-newapi):
 # The off-the-shelf github.com/huaweicloud/huaweicloud-csi-driver authenticates
 # by fetching the Keystone v3 service catalog (openstack.Authenticate →
-# GET /v3/auth/catalog) at startup. HCS me-east-215 (kom4dc) does NOT publish
+# GET /v3/auth/catalog) at startup. The HCS region we run on does NOT publish
 # the Keystone catalog/token endpoints — every /v3/auth/* path returns
 # APIGW.0101 "API does not exist" — so the stock controller CrashLoops before
 # it ever issues an EVS call, even though the EVS *data* API works fine with
@@ -17,13 +17,13 @@ name: Build bp-huawei-evs-csi driver
 # skips the catalog fetch entirely and populates the golangsdk AK/SK signing
 # options directly, so every EVS request is signed with SDK-HMAC-SHA256. The
 # public-Huawei-Cloud Keystone path is untouched (idc unset/false). Live-proven
-# on hw174 (#3971): the patched controller runs 6/6 with 0 restarts and the 12
+# on a Sovereign (#3971): the patched controller runs 6/6 with 0 restarts and the 12
 # Pending stateful PVCs bound to real EVS disks.
 #
 # This workflow builds the patched driver from source, runs the IDC-bypass unit
 # tests (the regression guard), and pushes
-# ghcr.io/openova-io/openova/evs-csi-plugin:<tag>. On kom4dc the containerd
-# registry mirror rewrites ghcr.io → harbor.openova.io/proxy-ghcr transparently,
+# ghcr.io/openova-io/openova/evs-csi-plugin:<tag>. On HCS the containerd
+# registry mirror rewrites ghcr.io → the Harbor proxy-ghcr project transparently,
 # so the node pulls through the Sovereign-local Harbor.
 
 on:
@@ -64,8 +64,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.22'
-          cache-dependency-path: |
-            platform/huawei-evs-csi/driver-src/go.sum
+          cache: false
 
       # The regression guard for #3971: the IDC bypass must build a usable cloud
       # client WITHOUT any Keystone round-trip, must keep signing AK/SK, must

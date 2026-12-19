@@ -62,7 +62,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: products/chargeback/go.mod
-          cache-dependency-path: products/chargeback/go.sum
+          cache: false
 
       - name: Build the embedded UI
         working-directory: products/chargeback/ui

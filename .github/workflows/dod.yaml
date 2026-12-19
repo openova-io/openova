@@ -77,7 +77,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.22'
-          cache-dependency-path: tests/dod/go.sum
+          cache: false
 
       - name: Generate throwaway SSH keypair
         # Each run mints a fresh ed25519 keypair; the public half is

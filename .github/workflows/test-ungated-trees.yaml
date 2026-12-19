@@ -155,7 +155,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: ${{ matrix.module }}/go.mod
-          cache-dependency-path: ${{ matrix.module }}/go.sum
+          cache: false
 
       # `-count=1` defeats the test cache so a green here always means the
       # suite actually ran on this SHA rather than replaying a cached result.
@@ -228,7 +228,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: tools/chart-upgrade/go.mod
-          cache-dependency-path: tools/chart-upgrade/go.sum
+          cache: false
       # The Helm of blueprint-release.yaml (its azure/setup-helm version).
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
@@ -269,7 +269,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: core/pool-domain-manager/go.mod
-          cache-dependency-path: core/pool-domain-manager/go.sum
+          cache: false
 
       # Same vacuity discipline as the go-modules matrix above, PLUS a hard
       # failure on any skip. This job exists specifically to give the 7
@@ -344,7 +344,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: products/ops-records/go.mod
-          cache-dependency-path: products/ops-records/go.sum
+          cache: false
 
       # The same discipline as the pool-domain-manager job above: no test may
       # be skipped, because a skip here means the database did not reach the
