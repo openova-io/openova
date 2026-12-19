@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T17:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-19T17:45:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10560](https://github.com/openova-io/openova/issues/10560) | ACC-245 Machines as SSH targets | Other |
-| [#10561](https://github.com/openova-io/openova/issues/10561) | INF-440 Runner patch task | Other |
-| [#10567](https://github.com/openova-io/openova/issues/10567) | SOV-311 The central DNS provider's key and endpoint are deleted from the kit, th | Other |
 | [#10576](https://github.com/openova-io/openova/issues/10576) | BSS-303 The standalone installation option is proven in CI | Other |
 | [#10580](https://github.com/openova-io/openova/issues/10580) | CTL-610 Rebuild-from-Git drill | Other |
 | [#10588](https://github.com/openova-io/openova/issues/10588) | MIG-121 Controller manager, SourceProvider reconciler, chart templates | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#11066](https://github.com/openova-io/openova/issues/11066) | MIG-127 Hermetic journeys on the local pack; function test | Other |
 | [#11067](https://github.com/openova-io/openova/issues/11067) | MIG-152 Console: Sources and Plans pages | Other |
 | [#11071](https://github.com/openova-io/openova/issues/11071) | INF-540 Lock stage machine-ops to deny | Other |
+| [#11075](https://github.com/openova-io/openova/issues/11075) | SOV-940 The Kustomize twins and the transitional keys are deleted | Other |
+| [#11078](https://github.com/openova-io/openova/issues/11078) | CTL-209 Lock stage organizations to deny | Other |
+| [#11081](https://github.com/openova-io/openova/issues/11081) | CTL-213 Lock stage environments to deny | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T17:41 | [#11080](https://github.com/openova-io/openova/pull/11080) | #7087 | docs(ledger): plan update |
+| 2026-12-19T17:36 | [#11077](https://github.com/openova-io/openova/pull/11077) | #7087 | docs(ledger): plan update |
+| 2026-12-19T17:30 | [#11074](https://github.com/openova-io/openova/pull/11074) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:23 | [#11070](https://github.com/openova-io/openova/pull/11070) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:15 | [#11064](https://github.com/openova-io/openova/pull/11064) | #7087 | docs(ledger): plan update |
 | 2026-12-19T14:36 | [#11060](https://github.com/openova-io/openova/pull/11060) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-19T02:55 | [#11036](https://github.com/openova-io/openova/pull/11036) | #10164 | fix(organization): the deletion waits for Flux to remove the |
 | 2026-12-19T00:32 | [#11035](https://github.com/openova-io/openova/pull/11035) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:26 | [#11034](https://github.com/openova-io/openova/pull/11034) | #7087 | docs(ledger): plan update |
-| 2026-12-19T01:07 | [#11032](https://github.com/openova-io/openova/pull/11032) | #11031 | docs(runbooks): child records and public names move to the r |
-| 2026-12-18T23:50 | [#11029](https://github.com/openova-io/openova/pull/11029) | #7087 | docs(ledger): plan update |
-| 2026-12-19T03:05 | [#11028](https://github.com/openova-io/openova/pull/11028) | #11032 | feat(guards): the installation-literal check: a register for |
 
 ---
 
