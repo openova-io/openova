@@ -12116,7 +12116,7 @@ packages:
   - id: A10
     run: "o=\"$(cd tests/acceptance/sovereign && go test ./internal/suite/ -run '^TestRingSwitchCheck$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS: TestRingSwitchCheck ')\" = 1 && test \"$(grep -c -F '\"a kit of one patch per ring\":            {\"ring-switch-per-ring\", \"\"},' tests/acceptance/sovereign/internal/suite/check_ring_switch_test.go)\" = 1 && test \"$(grep -c -F 'strings.CutPrefix(selector, ringSwitchLabel+\" in (\")' tests/acceptance/sovereign/internal/suite/check_ring_switch.go)\" = 1"
   - id: A11
-    run: "o=\"$(cd products/catalyst/bootstrap/api && go test ./internal/lifecycle/ -run '^(TestNetworkRegistryReconcileVerbsAreGranted|TestRingsCommitKeyAndKitInOneCommit|TestRingsRefusals|TestRingsRegionNotSeeded|TestRingsGitUnreachable|TestReleaseScriptCallsAreGrantedToTheirAccount)$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS')\" = 6 && test \"$(grep -c -F '\"catalyst.openova.io/ring in (ai,commerce)\"' products/catalyst/bootstrap/api/internal/lifecycle/rings_test.go)\" = 1"
+    run: "o=\"$(cd products/catalyst/bootstrap/api && go test ./internal/lifecycle/ -run '^(TestNetworkRegistryReconcileVerbsAreGranted|TestRingsCommitKeyAndKitInOneCommit|TestRingsRefusals|TestRingsRegionNotSeeded|TestRingsGitUnreachable|TestReleaseScriptCallsAreGrantedToTheirAccount)$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS')\" = 6 || { printf '%s\\n' \"${o-}\"; exit 1; }; test \"$(grep -c -F '\"catalyst.openova.io/ring in (ai,commerce)\"' products/catalyst/bootstrap/api/internal/lifecycle/rings_test.go)\" = 1"
   - id: A12
     run: "f=infra/providers/huawei/main.tf; test \"$(grep -c -F -- '--retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w' \"$f\")\" = 1 && test \"$(grep -c -F '/tmp/kubeconfig-rewritten' \"$f\")\" = 0 && test \"$(grep -c -F '/tmp/primary-kubeconfig-body.json' \"$f\")\" = 0 && test \"$(grep -c -F 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel' \"$f\")\" = 1 && test \"$(grep -c -F 'sh /var/lib/catalyst/mark kubeconfig-put-FAILED' \"$f\")\" -ge 1"
   - id: A13
@@ -12140,7 +12140,7 @@ packages:
     files: 70
     lines: 4500
   repeatable: false
-  ticket_rev: 8
+  ticket_rev: 9
   dropped: false
   delivers: 'The autoscaler chart renders the Hetzner worker user data from the cluster''s own Secrets, so the control-plane user data no longer carries it; the shared template writes the ring delete patch, the kubeconfig accounts and the feature-gate string once; both Huawei post-backs rewrite the kubeconfig in place and post with curl --retry; first boot writes no key of the variables document whose value equals its contract default, and the contract requires none of those 22 keys. No write_files entry is packed any more: the four control-plane surfaces are 29158, 29820, 31217 and 30770 bytes plain with two regions and 29710, 30372, 32221 and 31775 with six, the most the product accepts, each under its hard limit. The Go guard tools/guards/cmd/first-boot-size holds every surface plain and under a ceiling that may only fall, and the found file lists what remains by size.'
 - id: SOV-154
