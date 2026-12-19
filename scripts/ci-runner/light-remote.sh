@@ -83,7 +83,12 @@ rsync -a -e "$SSH" "root@$addr:$run/out-$stem.txt" "$run/out-$stem.txt.remote" <
   cat "$run/out-$stem.txt.remote"
   rm -f "$run/out-$stem.txt.remote"
 }
-rsync -a --exclude 'run-*' --exclude 'state' --exclude 'results.tsv' -e "$SSH" "root@$addr:$work/" "$work/" < /dev/null || true
-$SSH "root@$addr" "awk -F'\t' -v wf='$wf' '\$1 == wf' '$run/results.tsv' 2> /dev/null" < /dev/null >> "$run/results.tsv" || true
+# Only this workflow's own files, by the names its results lines give, and never over a newer file
+# here: the whole head folder of the other machine (rsync -a) put a stale copy over a log a job
+# here still wrote (19 December).
+$SSH "root@$addr" "awk -F'\t' -v wf='$wf' '\$1 == wf' '$run/results.tsv' 2> /dev/null" < /dev/null > "$run/results-$stem.remote" || true
+ownci fetch-logs -ssh "$SSH" -from "root@$addr" -logdir "$work" -lines "$run/results-$stem.remote" < /dev/null || true
+cat "$run/results-$stem.remote" >> "$run/results.tsv"
+rm -f "$run/results-$stem.remote"
 echo "light-remote: $wf ended on $name (exit ${code:-1})"
 [ "${code:-1}" = 0 ]
