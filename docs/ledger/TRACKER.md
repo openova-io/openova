@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T01:00:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-19T01:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -311,6 +311,7 @@ flowchart LR
 | 2026-12-19T00:40 | [#11037](https://github.com/openova-io/openova/pull/11037) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:32 | [#11035](https://github.com/openova-io/openova/pull/11035) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:26 | [#11034](https://github.com/openova-io/openova/pull/11034) | #7087 | docs(ledger): plan update |
+| 2026-12-19T01:07 | [#11032](https://github.com/openova-io/openova/pull/11032) | #11031 | docs(runbooks): child records and public names move to the r |
 | 2026-12-18T23:50 | [#11029](https://github.com/openova-io/openova/pull/11029) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:09 | [#11027](https://github.com/openova-io/openova/pull/11027) | #8941 | fix: the stability register names the architect's decisions  |
 | 2026-12-18T23:28 | [#11026](https://github.com/openova-io/openova/pull/11026) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T18:50 | [#10998](https://github.com/openova-io/openova/pull/10998) | #7087 | docs(ledger): plan update |
 | 2026-12-18T22:26 | [#10997](https://github.com/openova-io/openova/pull/10997) | #10996 | refactor(cutover): the refresh refusal and the day-two recon |
 | 2026-12-18T18:44 | [#10995](https://github.com/openova-io/openova/pull/10995) | #7087 | docs(ledger): plan update |
-| 2026-12-18T18:29 | [#10994](https://github.com/openova-io/openova/pull/10994) | #7087 | docs(ledger): plan update |
 
 ---
 
