@@ -32655,28 +32655,45 @@ packages:
   epic: null
   type: guard
   wave: W2
-  size: XS
+  size: S
   lane: CONTROL
   depends_on: [CTL-178, CTL-260, SOV-240]
-  after: [FND-011, FND-095, FND-152, FND-156, FND-203, CLD-030, CLD-106, CLD-113, CLD-114, CLD-143, CLD-175, SOV-035, SOV-183, SOV-311, SOV-322, SOV-330, SOV-331, SOV-720, SOV-740, SOV-810, SEC-060, SEC-061, SEC-105, SEC-212, SEC-224, SEC-274, NET-040, NET-080, NET-081, NET-131, NET-133, NET-140, NET-170, NET-213, NET-221, NET-222, NET-227, NET-259, SVC-040, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-290, SVC-300, SVC-320, SVC-330, SVC-360, CTL-126, CTL-132, CTL-204, CTL-205, CTL-207, CTL-208, CTL-333, CTL-347, CTL-410, CTL-710, CTL-801, CMP-042, CMP-066, CMP-074, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-103, BSS-104, BSS-124, AIP-070, AIP-116, AIP-120, AIP-141, AIP-181, AIP-182, AIP-184, AIP-185, AIP-190, AIP-203, AIP-204, AIP-226, AIP-228, AIP-243, AIP-244, AIP-245, AIP-291, INF-135, INF-170, INF-230, INF-240, INF-260, INF-450, INF-455, INF-465, INF-490, INF-515, MIG-102, MIG-152, ACC-121, ACC-122, ACC-204, PRD-201, PRD-209, PRD-301, PRD-302, PRD-304, PRD-305, PRD-504, PRD-507, PRD-511, PRD-604, PRD-606, PRD-703]
+  after: [FND-011]
   touches:
+  - core/controllers/organization/internal/controller/organization_controller.go
+  - core/controllers/organization/internal/controller/per_org_flux.go
+  - core/controllers/organization/internal/controller/per_org_flux_helpers_test.go
+  - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+  - products/catalyst/chart/templates/controllers/application-controller-clusterrole.yaml
+  - products/catalyst/chart/templates/controllers/organization-controller-clusterrole.yaml
+  - products/catalyst/chart/templates/org-services/provisioning.yaml
+  - products/catalyst/chart/tests/cutover-driver-organization-delete-rbac.sh
   - products/catalyst/chart/values.yaml
-  - products/catalyst/chart/templates/**
   - scripts/baselines/lock-stages.json
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F '{fluxGitRepositoryGVK, gitRepoName},' core/controllers/organization/internal/controller/per_org_flux.go"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "grep -q -x -F '    flux: deny' products/catalyst/chart/values.yaml && bash products/catalyst/chart/tests/intent-lock.sh products/catalyst/chart"
+  - id: A2
+    run: "grep -q -x -F '    \"flux\": \"deny\",' scripts/baselines/lock-stages.json && python3 scripts/check-lock-stages.py"
+  - id: A3
+    run: "body=\"$(awk '/^func \\(r \\*Reconciler\\) teardownPerOrgFlux\\(/,/^}$/' core/controllers/organization/internal/controller/per_org_flux.go)\" && test -n \"$body\" && ! grep -q -F 'fluxKustomizationGVK' <<<\"$body\" && ! grep -q -F 'fluxGitRepositoryGVK' <<<\"$body\" && ! grep -q -F 'r.Delete(' <<<\"$body\" && grep -q -F 'func fluxDeletesOnly(' core/controllers/organization/internal/controller/per_org_flux_helpers_test.go && cd core/controllers && NO_COLOR=1 go test -count=1 -run 'TestTeardown|TestPerOrgFlux' ./organization/internal/controller/"
+  - id: A4
+    run: "helm dependency build --skip-refresh products/catalyst/chart > /dev/null && f=\"$(mktemp)\" && helm template x products/catalyst/chart --set ingress.marketplace.enabled=true > \"$f\" && python3 -c 'import sys, yaml; K = [(\"kustomize.toolkit.fluxcd.io\", \"kustomizations\"), (\"source.toolkit.fluxcd.io\", \"gitrepositories\"), (\"source.toolkit.fluxcd.io\", \"ocirepositories\"), (\"source.toolkit.fluxcd.io\", \"helmrepositories\"), (\"helm.toolkit.fluxcd.io\", \"helmreleases\")]; D = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict) and d.get(\"kind\") in (\"Role\", \"ClusterRole\")]; N = {d[\"metadata\"][\"name\"] for d in D}; hit = lambda r: any((g in r.get(\"apiGroups\", []) or \"*\" in r.get(\"apiGroups\", [])) and (s in r.get(\"resources\", []) or \"*\" in r.get(\"resources\", [])) for g, s in K); W = lambda d: {\"create\", \"delete\", \"deletecollection\", \"*\"} | ({\"update\", \"patch\"} if d[\"metadata\"][\"name\"] == \"catalyst-api-cutover-driver\" else set()); bad = [(d[\"metadata\"][\"name\"], sorted(set(r.get(\"verbs\", [])) & W(d))) for d in D for r in d.get(\"rules\") or [] if hit(r) and set(r.get(\"verbs\", [])) & W(d)]; print(bad); sys.exit(0 if not bad and len(D) >= 14 and {\"catalyst-api-cutover-driver\", \"org-provisioning-fluxsystem\"} <= N else 1)' \"$f\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'Stage flux is denied and write verbs on the five Flux kinds are removed from non-Flux roles, by the steps of CTL-178. Precondition: the two newest gate records show stage flux with no non-Flux spec manager and an audit count of 0 or null.'
+  delivers: Stage flux of the intent lock renders at deny with its baseline line at deny; no role of the platform chart outside Flux can create or delete a Flux source, Kustomization or release, the API account cannot change one, and an Organization delete leaves the removal of its Flux objects to Flux.
 - id: CTL-300
   title: The running stream is the declared one
   area: CTL
