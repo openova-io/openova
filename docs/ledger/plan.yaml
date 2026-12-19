@@ -48262,7 +48262,18 @@ packages:
   - products/vm-migration/cmd/controller/functiontest.go
   - products/vm-migration/cmd/controller/functiontest_test.go
   - products/vm-migration/cmd/controller/main.go
+  - products/vm-migration/cmd/vmcopy/app.go
+  - products/vm-migration/cmd/vmcopy/fence.go
+  - products/vm-migration/cmd/vmcopy/fence_test.go
+  - products/vm-migration/cmd/vmcopy/probe.go
+  - products/vm-migration/cmd/vmcopy/probe_test.go
   - products/vm-migration/deploy/helmrelease.yaml
+  - products/vm-migration/internal/controller/migration/rollback.go
+  - products/vm-migration/internal/controller/migration/rollback_test.go
+  - products/vm-migration/internal/controller/migration/verdict_test.go
+  - products/vm-migration/internal/probe/probe.go
+  - products/vm-migration/internal/probe/probe_test.go
+  - products/vm-migration/internal/result/result.go
   - scripts/network-guards-exceptions.tsv
   - scripts/service-model-baseline.yaml
   - tests/acceptance/sovereign/internal/suite/check_migration_copy.go
@@ -48280,11 +48291,13 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 CHART_TOOLS_REQUIRED=1 go test -count=1 -v -run '^Test(FunctionTest_PassesWhenTheControllerMarksTheProviderReadyAndRemovesIt|FunctionTest_CreatesAnImageProviderInTheNamespace|FunctionTest_FailuresNameTheirCauseAndRemoveTheProvider|FunctionTest_RefusesWrongFlags|FunctionTest_PauseEndsWithTheContext|ChartFunctionTestRunsTheControllerAsTheFunctionTest|ChartObjects)$' ./cmd/controller/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 7 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 CHART_TOOLS_REQUIRED=1 go test -count=1 -v -run '^Test(FunctionTest_PassesWhenTheControllerMarksTheProviderReadyAndRemovesIt|FunctionTest_CreatesAnImageProviderInTheNamespace|FunctionTest_FailuresNameTheirCauseAndRemoveTheProvider|FunctionTest_AProviderAlreadyGoneCountsAsRemoved|FunctionTest_NoClientFailsWithItsCause|FunctionTest_RefusesWrongFlags|FunctionTest_PauseEndsWithTheContext|ChartFunctionTestRunsTheControllerAsTheFunctionTest|ChartObjects)$' ./cmd/controller/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 9 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A2
-    run: "out=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run '^Test(MigrationCopy_InstallsTheReleaseCopiesTheDiskAndLeavesNothing|MigrationCopy_FailuresNameTheirCauseAndCleanUp|MigrationLand_LandsRollsBackAcceptsAndRefusesAForeignModule|MigrationLand_FailuresNameTheirCauseAndCleanUp|MigrationWaitFor_ReadsUntilDoneAndPausesBetween|MigrationWaitFor_EndsAtTheLimitWithTheLastState|MigrationWaitFor_AProbeErrorEndsTheWaitAtOnce|MigrationWaitFor_AnEndedContextEndsTheWait|MigrationFixture_ANeedsOneRegion|MigrationFixture_LeavesWhatItFoundAndUsesTheWriterRegion|MigrationFixture_WithoutTheVariablesTheRegionIsTheWriter)$' ./internal/suite/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 11 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+    run: "out=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run '^Test(MigrationCopy_InstallsTheReleaseCopiesTheDiskAndLeavesNothing|MigrationCopy_FailuresNameTheirCauseAndCleanUp|MigrationCopy_FreesTheMachineForTheLandCheck|MigrationEnded_ThePhasesNoMigrationLeaves|MigrationLand_LandsRollsBackAcceptsAndRefusesAForeignModule|MigrationLand_FailuresNameTheirCauseAndCleanUp|MigrationLand_TheAdoptingWorkspaceMustBeGone|MigrationLand_ARefusedRemovalIsNamed|MigrationWaitFor_ReadsUntilDoneAndPausesBetween|MigrationWaitFor_EndsAtTheLimitWithTheLastState|MigrationWaitFor_AProbeErrorEndsTheWaitAtOnce|MigrationWaitFor_AnEndedContextEndsTheWait|MigrationWaitPhase_AnEndedPhaseEndsTheWaitAtOnce|MigrationFixture_ThePoolNodeAndTheNodeNetwork|MigrationFixture_ANeedsOneRegion|MigrationFixture_LeavesWhatItFoundAndUsesTheWriterRegion|MigrationFixture_WithoutTheVariablesTheRegionIsTheWriter)$' ./internal/suite/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 17 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   - id: A3
     run: "test \"$(yq '.checks[] | select(.id == \"MIG-G01\") | .implementation' docs/ledger/gates.yaml)\" = tests/acceptance/sovereign/internal/suite/check_migration_copy.go && test \"$(yq '.checks[] | select(.id == \"MIG-G02\") | .implementation' docs/ledger/gates.yaml)\" = tests/acceptance/sovereign/internal/suite/check_migration_land.go && test \"$(yq '.spec.chart.spec.chart + \" \" + (.spec.test.enable | tostring)' products/vm-migration/deploy/helmrelease.yaml)\" = \"bp-vm-migration true\""
+  - id: A4
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(FenceThenUnfenceRestoresTheRecordedCards|FenceAndUnfenceAreRepeatSafe|UnfenceWithoutItsRecord|FenceOfAnotherMigration|FenceFailures|FenceTakesEveryArgumentOfTheRollbackJob|HelpListsTheFenceAndProbeCommands|ProbeEndsWithItsReason|ProbeArguments|ProbeTiedToTheSource|ProbeTiedToTheSourceThatRefusesTheSignIn|ProbeIsRepeatSafe|AJudgedResultThatCannotBeWritten|AFailureWithoutAnError|AFailureOfACommandNotJudged|ProbeOverTheNetwork|ReasonsAreOneClosedList|Classify|Check|Probe|ProbeStoppedDuringAnAttempt|ProbeOnTheNetwork|Sleep|SourceOff|EveryReasonTheWorkerPrintsIsClassified)$' ./cmd/vmcopy/ ./internal/probe/ ./internal/controller/migration/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 25 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
   rollback: forward-fix
   adr: null
   due: null
@@ -48292,7 +48305,7 @@ packages:
     files: 34
     lines: 4800
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: Gate checks MIG-G01 and MIG-G02 copy a disk byte for byte and land, roll back and accept a machine on the local pack, the vm-migration chart has a function test, and both checks stay expected-fail until the local pack can carry them.
 - id: MIG-128
