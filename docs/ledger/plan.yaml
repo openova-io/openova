@@ -10407,7 +10407,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: [CLD-114, CLD-123, CLD-146, CLD-152, CLD-164]
-  after: []
+  after: [FND-011]
   touches:
   - .github/workflows/check-vendor-coupling.yaml
   - .github/workflows/tree-guards.yaml
@@ -10435,7 +10435,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 70
+    lines: 1800
   repeatable: false
   ticket_rev: 1
   dropped: false
