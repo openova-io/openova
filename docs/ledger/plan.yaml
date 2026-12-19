@@ -412,7 +412,7 @@ epics:
 - id: INF-400
   title: 'Epic: operations on machines over SSH (INF-410, 420, 430, 440, 450, 455, 460, 465, 470, 480, 490, 540)'
   wave: W3
-  packages: [INF-410, INF-420, INF-465, INF-430, INF-440, INF-450, INF-455, INF-460, INF-470, INF-480, INF-490, INF-495, INF-540]
+  packages: [INF-410, INF-420, INF-465, INF-430, INF-440, INF-450, INF-455, INF-460, INF-470, INF-480, INF-490, INF-540, INF-495]
 - id: INF-500
   title: 'Epic: light testing (INF-510, 512, 513, 515, 520, 530)'
   wave: W3
@@ -46705,7 +46705,7 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [INF-135, INF-490]
-  after: [FND-011, CLD-030, CLD-106, SOV-035, SOV-311, SOV-322, SOV-330, SOV-810, SEC-060, SEC-212, SEC-224, NET-080, NET-131, NET-140, SVC-190, SVC-205, CTL-132, CTL-207, CTL-208, CTL-333, CMP-074, BSS-040, AIP-120, AIP-185, AIP-190, AIP-204, ACC-204]
+  after: [FND-011]
   touches:
   - products/catalyst/chart/values.yaml
   - scripts/baselines/lock-stages.json
@@ -46713,16 +46713,24 @@ packages:
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -x -F '    machine-ops: audit' products/catalyst/chart/values.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "grep -q -x -F '    machine-ops: deny' products/catalyst/chart/values.yaml && d=\"$(mktemp -d)\" && bash scripts/helm-dep.sh build products/catalyst/chart >/dev/null && helm template a1 products/catalyst/chart --show-only templates/intent-lock/bindings.yaml > \"$d/bindings.yaml\" && v=\"$(awk '/^---/{n=0} /^  name: catalyst-intent-lock-machine-ops$/{n=1} n && /^  validationActions:/{print; exit}' \"$d/bindings.yaml\")\" && test \"$v\" = '  validationActions: [\"Deny\"]' && bash products/catalyst/chart/tests/intent-lock.sh products/catalyst/chart"
+  - id: A2
+    run: "grep -q -x -F '    \"machine-ops\": \"deny\",' scripts/baselines/lock-stages.json && python3 scripts/check-lock-stages.py"
+  - id: A3
+    run: "f=docs/ledger/plan/found/INF-540.md && grep -q -x -F '## Built ahead of' \"$f\" && grep -q -F 'products/catalyst/bootstrap/api/internal/machines/routes/kill.go' \"$f\" && grep -q -F 'products/catalyst/chart/templates/clusterrole-cutover-driver.yaml' \"$f\" && grep -q -F 'tests/acceptance/sovereign/internal/suite/check_ctl_lock.go' \"$f\" && grep -q -F 'platform/machine-operations/chart/templates/rbac-inventory.yaml' \"$f\" && grep -q -F '2 of 2 records: stage machine-ops at zero with objects' \"$f\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Stage switched to deny after two trains at zero; write verbs removed from non-Flux roles
+  delivers: Stage machine-ops of the intent lock renders at deny with its baseline line at deny, and the one write verb a role outside Flux keeps on a kind of the stage is recorded with the change that must remove it before the merge.
 - id: INF-610
   title: 'Spike: bake by capture on the reference cloud and the local pack'
   area: INF
