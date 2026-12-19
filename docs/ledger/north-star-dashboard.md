@@ -6,7 +6,7 @@
 
 <sub>Gate coverage: 226 of 1,032 merged tasks are covered by a check.</sub>
 
-Nothing of the deployed work counts as tested until the acceptance gate has passed twice on it; the gate tool's pair, runs [46208661784](https://github.com/openova-io/openova/actions/runs/46208661784) and [46222296673](https://github.com/openova-io/openova/actions/runs/46222296673) on candidate `rc/20261128T193956Z-2a14ae1`, was not made while the environment ran that candidate, so it counts for nothing here; no gate run on candidate `rc/20261128T193956Z-2a14ae1` has started.
+Nothing of the deployed work counts as tested until the acceptance gate has passed twice on it; the gate tool's pair, runs [46208661784](https://github.com/openova-io/openova/actions/runs/46208661784) and [46222296673](https://github.com/openova-io/openova/actions/runs/46222296673) on candidate `rc/20261128T193956Z-2a14ae1`, was not made while the environment ran that candidate, so it counts for nothing here; the last gate run on candidate `rc/20261128T193956Z-2a14ae1`, [46222296673](https://github.com/openova-io/openova/actions/runs/46222296673), ended failure.
 
 **Environment:** hw307 runs candidate `2a14ae1` since 28 Nov 21:22 UTC, installed with 0 hand changes, fired at 21:22, not ready yet.
 
@@ -20,24 +20,24 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 
 **Dates, and what each depends on.**
 
-- **The plan's end, merged: target 19 Nov 05:02 UTC.** The target has passed; the last 72 hours merged 82 a day, which ends about **21 Dec** if the scope stops growing. The plan's dates count merges only. Validation has one measurement so far (the gate pair of 15 November), too few for a pace, so the dates are not yet re-based on it.
+- **The plan's end, merged: target 19 Nov 05:02 UTC.** The target has passed; the last 72 hours merged 81 a day, which ends about **21 Dec** if the scope stops growing. The plan's dates count merges only. Validation has one measurement so far (the gate pair of 15 November), too few for a pace, so the dates are not yet re-based on it.
 - **The new mothership on Hetzner can host new projects the standard way: likely 20 Nov 12:00 UTC** (earliest 16 Nov 02:00, could slip to 25 Nov). Depends on a Hetzner API token with raised project limits (neither exists today); a candidate that reaches a green gate on hw307 first (likely 17 Nov 12:00, could slip to 19 Nov); and how many Hetzner-only defects appear, as the Hetzner pack has not been installed since 22 May.
 - **The last name has moved off the old mothership node: likely 2 Dec 18:00 UTC** (earliest 21 Nov 18:00, could slip to 20 Dec); the old node is switched off seven quiet days later, likely 9 Dec. Depends on the mothership as an installable mode, with the move of the child records (never done before); the mail move (port 25 on a new address, reverse DNS, sender reputation); and Blueprints for our own applications, two of which have no chart yet.
 - The two mothership dates are those of its plan of 15 Nov 07:30 UTC.
 
-**Today in five lines** (the 24 hours to 15:31 UTC on 19 Dec):
+**Today in five lines** (the 24 hours to 16:01 UTC on 19 Dec):
 
 1. **Fires:** none in the last 24 hours.
 2. **Installation:** no installation reached ready, the end of the hand-over chain, a delivery or a gate run.
 3. **Repairs of main merged: 0**.
-4. **Plan tasks merged: 11**, 46 points: SOV-820, FND-142, MIG-125, NET-186, SOV-970, SOV-920, SOV-540, SOV-930, CLD-164, SOV-153, MIG-126.
+4. **Plan tasks merged: 10**, 41 points: FND-142, MIG-125, NET-186, SOV-970, SOV-920, SOV-540, SOV-930, CLD-164, SOV-153, MIG-126.
 5. **On the environment:** no candidate, no wipe and no restore.
 
 # Details
 
 ## On the environment: what is deployed and what is not
 
-Measured from git and the gate records on main at 15:31 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
+Measured from git and the gate records on main at 16:01 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
 
 | State of the merged tasks | Tasks |
 |---|---|
@@ -1089,7 +1089,7 @@ hw307 runs candidate `rc/20261128T193956Z-2a14ae1` (commit 2a14ae1) since 28 Nov
 
 ## Right now
 
-Measured from GitHub at 15:31 UTC on 19 December 2026. This block is rebuilt automatically every 30 minutes.
+Measured from GitHub at 16:01 UTC on 19 December 2026. This block is rebuilt automatically every 30 minutes.
 
 | | |
 |---|---|
@@ -1098,14 +1098,14 @@ Measured from GitHub at 15:31 UTC on 19 December 2026. This block is rebuilt aut
 | How the estimate is made | Merged: 61 tasks are left; the last 12 hours merged 0.2 tasks an hour, lab results not counted, which gives 366 hours; the longest row of tasks that must follow one another is 9 long, at about 2 hours each, which gives 18 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
 | **Tokens used so far** | **18.7 billion** tokens, nearly all of them since 11 November: 0.4 billion to design the plan and 18.2 billion to carry it out so far. Of the total, 17.7 billion are re-reads of text the models had already read once, which is the cheap kind; 820 million are text read for the first time and 104 million are text the models wrote. By model: Opus 5.5 9.8 billion, Fable 5.2 8.8 billion. At the published pay-as-you-go prices these tokens would cost about $10,600. |
 | **Tokens still expected** | About **1 billion** more until every task is merged, which makes about 20 billion in all; 95% of that is spent. Basis: carrying out the plan has used 23 million tokens for each agent-hour of merged work, and 44 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
-| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **62%** of this week's allowance, 165 hours into the week (the week runs from 12 Dec 19:00 to 19 Dec 19:00 UTC). Over the last 6.0 hours the usage meter rose by 14 points. At that rise the allowance lasts until it is filled again. Holding that rise for a whole week would take **4 accounts**; measured from the tokens of the last 24 hours it is 0.5. The two do not agree: the tokens counted on this machine explain about 11% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 0.0 weekly allowances by the token measure. |
-| How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 26 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
+| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **64%** of this week's allowance, 165 hours into the week (the week runs from 12 Dec 19:00 to 19 Dec 19:00 UTC). Over the last 6.0 hours the usage meter rose by 16 points. At that rise the allowance lasts until it is filled again. Holding that rise for a whole week would take **5 accounts**; measured from the tokens of the last 24 hours it is 0.5. The two do not agree: the tokens counted on this machine explain about 11% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 0.0 weekly allowances by the token measure. |
+| How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 25 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
 | Tasks merged to the main branch | **1032 of 1093** |
 | Tasks with a written ticket | 998 |
-| Being worked on by an agent now | ACC-205, AIP-291, CLD-201, CTL-178 ([#9660](https://github.com/openova-io/openova/pull/9660)), CTL-202, CTL-224, FND-107, FND-143 ([#11009](https://github.com/openova-io/openova/pull/11009)), FND-192, INF-520, INF-910, MIG-123, MIG-127, MIG-151, MIG-152, MIG-170, NET-055, PRD-800, SEC-127, SEC-215, SEC-263 ([#10932](https://github.com/openova-io/openova/pull/10932)), SEC-330, SOV-265 ([#11033](https://github.com/openova-io/openova/pull/11033)), SOV-338 |
+| Being worked on by an agent now | ACC-205, AIP-291, CLD-147, CLD-182, CLD-201, CTL-178 ([#9660](https://github.com/openova-io/openova/pull/9660)), CTL-202, CTL-209, CTL-212, CTL-213, CTL-224, CTL-264, FND-107, FND-143 ([#11009](https://github.com/openova-io/openova/pull/11009)), FND-192, INF-520, INF-540, INF-910, MIG-123, MIG-127, MIG-151, MIG-152, MIG-170, NET-055, PRD-800, SEC-127, SEC-215, SEC-263 ([#10932](https://github.com/openova-io/openova/pull/10932)), SEC-330, SOV-265 ([#11033](https://github.com/openova-io/openova/pull/11033)), SOV-338, SOV-940 |
 | Lab-test results waiting to merge | none |
 | Lab tests started, each on its own branch in CI | 34: ACC-020, ACC-030, ACC-201, ACC-221, AIP-010, AIP-020, AIP-030, CLD-050, CLD-055, CMP-S1, CMP-S2, CMP-S3, CMP-S4, CMP-S5, CMP-S6, CTL-050, CTL-055, INF-030, MIG-020, MIG-050, NET-270, PRD-040, PRD-060, PRD-070, PRD-080, SEC-130, SEC-140, SEC-280, SEC-335, SOV-060, SOV-722, SVC-120, SVC-210, SVC-340 |
-| Merged per day | 2026-11-13: 159, 2026-11-14: 79, 2026-11-15: 40, 2026-11-16: 23, 2026-11-17: 26, 2026-11-18: 34, 2026-11-19: 54, 2026-11-20: 40, 2026-11-21: 17, 2026-11-22: 4, 2026-11-23: 3, 2026-11-24: 33, 2026-11-25: 12, 2026-11-26: 14, 2026-11-27: 36, 2026-11-28: 27, 2026-11-29: 30, 2026-11-30: 38, 2026-12-01: 21, 2026-12-02: 10, 2026-12-03: 13, 2026-12-04: 31, 2026-12-05: 22, 2026-12-06: 32, 2026-12-07: 22, 2026-12-08: 4, 2026-12-09: 5, 2026-12-10: 18, 2026-12-11: 18, 2026-12-12: 17, 2026-12-13: 24, 2026-12-14: 33, 2026-12-15: 10, 2026-12-16: 8, 2026-12-17: 29, 2026-12-18: 30, 2026-12-19: 10 |
+| Merged per day | 2026-11-12: 8, 2026-11-13: 159, 2026-11-14: 79, 2026-11-15: 40, 2026-11-16: 23, 2026-11-17: 26, 2026-11-18: 34, 2026-11-19: 54, 2026-11-20: 40, 2026-11-21: 17, 2026-11-22: 4, 2026-11-23: 3, 2026-11-24: 33, 2026-11-25: 12, 2026-11-26: 14, 2026-11-27: 36, 2026-11-28: 27, 2026-11-29: 30, 2026-11-30: 38, 2026-12-01: 21, 2026-12-02: 10, 2026-12-03: 13, 2026-12-04: 31, 2026-12-05: 22, 2026-12-06: 32, 2026-12-07: 22, 2026-12-08: 4, 2026-12-09: 5, 2026-12-10: 18, 2026-12-11: 18, 2026-12-12: 17, 2026-12-13: 24, 2026-12-14: 33, 2026-12-15: 10, 2026-12-16: 8, 2026-12-17: 29, 2026-12-18: 30, 2026-12-19: 10 |
 | Proven on the live environment hw307 | **3** on the installation running now (validated by the gate tool's verdict on a pair of gate runs made there). 4 were seen working in a browser on the installation wiped on 14 Nov 21:34 UTC: BSS-035, NET-041, NET-070, NET-072. Since that wipe hw307 is installed from release candidates cut from main and updated in place through the release route; it runs `rc/20261128T193956Z-2a14ae1`, which holds 610 of the 1032 merged tasks. |
 | Milestone: replacement mothership on Hetzner (SOV-920) | **Done.** The replacement mothership is provisioned and proven. |
 | Board with every task as a card | [github.com/orgs/openova-io/projects/2](https://github.com/orgs/openova-io/projects/2) |
@@ -1121,9 +1121,9 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | **Work left** | **174 points**. Not yet merged, of 3,468 points in the plan; 3,294 merged. |
 | **Tasks not yet merged** | **61**. Of 1,093 tasks in the plan; 1,032 merged. |
 | **Scope growth** | **+39% in 37 days**. +981 points since the start, from 2,487 to 3,468; 267 tasks added, +722 points; 17 dropped, -55 points; 134 open tasks re-sized, +314 points; 34 rises of 10 points or more are marked on the chart. |
-| **Not yet validated on the environment** | **3,459 points**. 1,090 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 19 Dec 15:31 UTC; not merged: 61 tasks, 174 points; merged, not deployed: 422 tasks, 1,602 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
+| **Not yet validated on the environment** | **3,459 points**. 1,090 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 19 Dec 16:01 UTC; not merged: 61 tasks, 174 points; merged, not deployed: 422 tasks, 1,602 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
 | **Projected end** | **21 Dec**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
-| **Velocity, last 3 days** | **82 points a day**. 245 points (70 tasks) merged in the last 72 hours. |
+| **Velocity, last 3 days** | **81 points a day**. 243 points (69 tasks) merged in the last 72 hours. |
 | **Velocity needed** | **not measured**. The plan's end date is less than a day away or has passed, so no pace reaches it. |
 | **Not yet merged, by size** | **11 XS, 29 S, 21 M**. XS: 11 tasks, 11 points; S: 29 tasks, 58 points; M: 21 tasks, 105 points. |
 
@@ -1167,7 +1167,7 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | 16 Dec | 3,464 | 388 | 0 | 16 | 50 | 0 | +0 |
 | 17 Dec | 3,462 | 270 | 0 | 34 | 116 | 0 | -2 |
 | 18 Dec | 3,468 | 188 | 0 | 23 | 88 | 0 | +6 |
-| 19 Dec, to 15:31 | 3,468 | 174 | 0 | 4 | 14 | 0 | +0 |
+| 19 Dec, to 16:01 | 3,468 | 174 | 0 | 4 | 14 | 0 | +0 |
 
 <details><summary>Rises of the scope by 10 points or more: 34 (the dots on the grey line)</summary>
 
@@ -1255,15 +1255,15 @@ Tokens are counted from the transcripts on the build host, every model call once
 | 16 Dec | 24 | 16 | 50 | 3.082 | 33,343 | 192.6 | 61.6 |
 | 17 Dec | 24 | 34 | 116 | 4.012 | 40,900 | 118.0 | 34.6 |
 | 18 Dec | 24 | 23 | 88 | 2.004 | 20,009 | 87.1 | 22.8 |
-| 19 Dec, so far | 16 | 4 | 14 | 1.087 | 9,113 | 271.9 | 77.7 |
-| Average of the last 72 hours | 72 | 70 | 82 a day |  |  |  |  |
+| 19 Dec, so far | 16 | 4 | 14 | 1.136 | 9,764 | 283.9 | 81.1 |
+| Average of the last 72 hours | 72 | 69 | 81 a day |  |  |  |  |
 | Needed from now to the plan's end | 0 |  | not measured |  |  |  |  |
 
 How it is measured. Scope is the published plan on main as it stood at each of its 1270 commits so far, the last at 19 Dec 14:36 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
 
 ### On the environment: deployed and validated
 
-Read from git and the gate records on main at 15:31 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 15:31 UTC on 19 December.
+Read from git and the gate records on main at 16:01 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 16:01 UTC on 19 December.
 
 | | Tasks |
 |---|---|
@@ -1619,7 +1619,7 @@ Of the 1032 merged tasks, 151 are documents, decisions and checks that change no
 | [NET-011](plan/tickets/NET-011.md) | API port limited to declared sources | [#8055](https://github.com/openova-io/openova/pull/8055) |
 | [NET-012](plan/tickets/NET-012.md) | Second provider firewall to the same rule | [#8056](https://github.com/openova-io/openova/pull/8056) |
 | [NET-020](plan/tickets/NET-020.md) | Disable the k3s kube-proxy | [#7302](https://github.com/openova-io/openova/pull/7302) |
-| [NET-031](plan/tickets/NET-031.md) | Stop reflecting the object-storage Secret to retired namespaces |  |
+| [NET-031](plan/tickets/NET-031.md) | Stop reflecting the object-storage Secret to retired namespaces | [#7103](https://github.com/openova-io/openova/pull/7103) |
 | [NET-040](plan/tickets/NET-040.md) | Remove the unwired firewall and the unused SPIRE chart | [#8027](https://github.com/openova-io/openova/pull/8027) |
 | [NET-096](plan/tickets/NET-096.md) | Turn the metadata deny on in the kit | [#8127](https://github.com/openova-io/openova/pull/8127) |
 | [NET-100](plan/tickets/NET-100.md) | Network registry output and validator | [#7318](https://github.com/openova-io/openova/pull/7318) |
