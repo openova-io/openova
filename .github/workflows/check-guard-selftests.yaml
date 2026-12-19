@@ -32,6 +32,7 @@ on:
       - 'scripts/check-*.sh'
       - 'scripts/chart-tests-pr-matrix.sh'
       - 'tools/guards/cmd/chart-suites/**'
+      - 'tools/guards/internal/pathscan/**'
       - 'infra/providers/**'
       - 'platform/**/*.yaml'
       - 'products/**/*.yaml'

@@ -26,12 +26,26 @@
 //     code lines name the file's folder (two segments at least; a `/` may
 //     follow it) and the file's name: vars="$repo/tests/fixtures/variables"
 //     then "$vars/today.env" names tests/fixtures/variables/today.env.
+//  3. or a <chart>/chart/tests/*.sh reads a changed file under the chart folder
+//     of another chart (<other>/chart/): the file itself, or a folder that
+//     holds it. A read is what tools/guards/cmd/trigger-reads sees in a script,
+//     with the same parser (package internal/pathscan): a path written from
+//     the repository root or from the test's folder, the part after the last
+//     shell variable, on a line that is no comment, echo or printf. A chart
+//     test can read or render another chart: the crossplane-claims test reads
+//     the WAF filter of the cilium chart, the harbor test the openbao values;
+//     on 19 December 2026 the guard's register held 33 such reads that no rule
+//     selected. A Chart.yaml whose diff is the bump of rule 1 counts for a test
+//     that reads that file by name, not for one that reads a folder holding it
+//     (a bump cannot change a render, and the deploy-bots bump the umbrella on
+//     almost every pull request).
 //
 // The tests and the tests folders read are those of the work tree at -root,
 // which is <head> in the workflow. The charts of rule 1 come in the order of
-// the diff, those of rule 2 after them in byte order, each chart once. A false
-// selection only runs a suite more, never one less. There is no rule on chart
-// dependencies: a chart that depends on a changed chart is not selected.
+// the diff, those of rules 2 and 3 after them in byte order, each chart once.
+// A false selection only runs a suite more, never one less. There is no rule
+// on chart dependencies: a chart that depends on a changed chart is not
+// selected unless its tests read the changed file.
 //
 // Usage, from tools/guards:
 //
@@ -55,6 +69,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/pathscan"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -99,7 +115,7 @@ func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format
 // chartFile is a path under the chart folder of a platform or product.
 var chartFile = regexp.MustCompile(`^(platform|products)/[^/]+/chart/`)
 
-// selectCharts is the whole decision: rule 1, then rule 2.
+// selectCharts is the whole decision: rule 1, then rules 2 and 3.
 func selectCharts(root, base, head string) ([]string, error) {
 	diff, err := git(root, "diff", "--name-only", base+"..."+head)
 	if err != nil {
@@ -115,11 +131,12 @@ func selectCharts(root, base, head string) ([]string, error) {
 			outside = append(outside, f)
 		}
 	}
-	keep, err := changedCharts(root, base, head, inCharts)
+	bumps, err := bumped(root, base, head, inCharts)
 	if err != nil {
 		return nil, err
 	}
-	named, err := namedByTests(root, outside)
+	keep := changedCharts(root, inCharts, bumps)
+	named, err := namedByTests(root, outside, inCharts, bumps)
 	if err != nil {
 		return nil, err
 	}
@@ -131,9 +148,28 @@ func selectCharts(root, base, head string) ([]string, error) {
 	return keep, nil
 }
 
+// bumped is the set of the changed <chart>/chart/Chart.yaml files whose diff
+// is a version bump (versionOnly).
+func bumped(root, base, head string, files []string) (map[string]bool, error) {
+	bumps := map[string]bool{}
+	for _, f := range files {
+		if f != chartOf(f)+"/chart/Chart.yaml" {
+			continue
+		}
+		bump, err := versionOnly(root, base, head, f)
+		if err != nil {
+			return nil, err
+		}
+		if bump {
+			bumps[f] = true
+		}
+	}
+	return bumps, nil
+}
+
 // changedCharts is rule 1: the charts of the changed chart files, in the
 // order of the diff, without a version bump and without a tests folder.
-func changedCharts(root, base, head string, files []string) ([]string, error) {
+func changedCharts(root string, files []string, bumps map[string]bool) []string {
 	var charts []string
 	own := map[string][]string{}
 	for _, f := range files {
@@ -145,21 +181,15 @@ func changedCharts(root, base, head string, files []string) ([]string, error) {
 	}
 	var keep []string
 	for _, c := range charts {
-		if len(own[c]) == 1 && own[c][0] == c+"/chart/Chart.yaml" {
-			bump, err := versionOnly(root, base, head, own[c][0])
-			if err != nil {
-				return nil, err
-			}
-			if bump {
-				continue
-			}
+		if len(own[c]) == 1 && bumps[own[c][0]] {
+			continue
 		}
 		if fi, err := os.Stat(filepath.Join(root, c, "chart", "tests")); err != nil || !fi.IsDir() {
 			continue
 		}
 		keep = append(keep, c)
 	}
-	return keep, nil
+	return keep
 }
 
 // versionOnly reports whether the diff of path changes at least one line and
@@ -189,10 +219,11 @@ func versionOnly(root, base, head, path string) (bool, error) {
 // that folder has two segments at least (else dir is empty) and its name.
 type changed struct{ path, dir, name string }
 
-// namedByTests is rule 2: the charts, in byte order, one of whose
-// tests/*.sh names one of the paths.
-func namedByTests(root string, paths []string) ([]string, error) {
-	if len(paths) == 0 {
+// namedByTests is rules 2 and 3: the charts, in byte order, one of whose
+// tests/*.sh names one of the paths outside the charts (rule 2) or reads one
+// of the changed chart files of another chart (rule 3).
+func namedByTests(root string, paths, chartFiles []string, bumps map[string]bool) ([]string, error) {
+	if len(paths) == 0 && len(chartFiles) == 0 {
 		return nil, nil
 	}
 	files := make([]changed, 0, len(paths))
@@ -205,6 +236,7 @@ func namedByTests(root string, paths []string) ([]string, error) {
 		files = append(files, c)
 	}
 	fsys := os.DirFS(root)
+	tree := pathscan.NewTree(fsys)
 	hit := map[string]bool{}
 	for _, pattern := range []string{"platform/*/chart/tests/*.sh", "products/*/chart/tests/*.sh"} {
 		tests, err := fs.Glob(fsys, pattern)
@@ -228,7 +260,7 @@ func namedByTests(root string, paths []string) ([]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			if names(string(text), files) {
+			if names(string(text), files) || readsOther(tree, t, string(text), chartFiles, bumps) {
 				hit[chartOf(t)] = true
 			}
 		}
@@ -239,6 +271,33 @@ func namedByTests(root string, paths []string) ([]string, error) {
 	}
 	sort.Strings(charts)
 	return charts, nil
+}
+
+// readsOther is rule 3: whether the test reads one of the changed chart files
+// of a chart other than its own, the file itself or a folder that holds it (a
+// version bump of a Chart.yaml counts only for the file itself).
+func readsOther(tree *pathscan.Tree, test, text string, chartFiles []string, bumps map[string]bool) bool {
+	own := chartOf(test)
+	var others []string
+	for _, f := range chartFiles {
+		if chartOf(f) != own {
+			others = append(others, f)
+		}
+	}
+	if len(others) == 0 {
+		return false
+	}
+	for _, rd := range tree.Scan(test, text, "#") {
+		if !chartFile.MatchString(rd.Path+"/") || chartOf(rd.Path) == own {
+			continue
+		}
+		for _, f := range others {
+			if f == rd.Path || rd.Dir && !bumps[f] && strings.HasPrefix(f, rd.Path+"/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // names reports whether the code lines of one test name one of the files.

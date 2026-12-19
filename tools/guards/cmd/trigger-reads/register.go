@@ -6,12 +6,14 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/pathscan"
 )
 
 // The register (reads.yaml) has four lists, each entry a map of one-line
 // values (a value may go on over more-indented lines):
 //
-//	runs:      workflow, scripts (a glob), reason, matrix (optional: chart)
+//	runs:      workflow, scripts (a glob), reason
 //	reads:     workflow, path, by, reason
 //	accepted:  workflow, path (a path or a filter pattern), reason
 //	ignore:    path (a filter pattern), reason, workflow (optional: only
@@ -40,7 +42,7 @@ func parseRegister(src string) (*register, error) {
 	var cur *entry
 	lastKey, keyIndent := "", 0
 	for _, l := range numbered(src) {
-		text := stripComment(l.text)
+		text := pathscan.StripComment(l.text)
 		switch {
 		case l.indent == 0:
 			name, rest, ok := strings.Cut(text, ":")
@@ -80,7 +82,7 @@ func parseRegister(src string) (*register, error) {
 
 // check fails an entry without a field it needs (a reason above all), and an
 // entry that names a workflow, a path or a script that is not in the tree.
-func (reg *register) check(r *report, t *tree, file string) {
+func (reg *register) check(r *report, t *pathscan.Tree, file string) {
 	names := make([]string, 0, len(fields))
 	for n := range fields {
 		names = append(names, n)
@@ -95,25 +97,22 @@ func (reg *register) check(r *report, t *tree, file string) {
 				}
 			}
 			if wf := e.f["workflow"]; wf != "" {
-				if ok, dir := t.stat(wf); !ok || dir {
+				if ok, dir := t.Stat(wf); !ok || dir {
 					r.fail("stale", at, "workflow %s is not in the tree", wf)
 				}
 			}
 			switch section {
 			case "reads":
 				if p := e.f["path"]; p != "" {
-					if ok, _ := t.stat(path.Clean(p)); !ok {
+					if ok, _ := t.Stat(path.Clean(p)); !ok {
 						r.fail("stale", at, "%s is not in the tree", p)
 					}
 				}
 			case "runs":
 				if g := e.f["scripts"]; g != "" {
-					if got, _ := fs.Glob(t.fsys, g); len(got) == 0 {
+					if got, _ := fs.Glob(t.FS, g); len(got) == 0 {
 						r.fail("stale", at, "no script matches %s", g)
 					}
-				}
-				if m := e.f["matrix"]; m != "" && m != "chart" {
-					r.fail("register", at, "matrix: %s is not known (only chart)", m)
 				}
 			case "ignore", "accepted":
 				if p := e.f["path"]; p != "" {
@@ -121,7 +120,7 @@ func (reg *register) check(r *report, t *tree, file string) {
 					if i := strings.Index(p, "*"); i >= 0 {
 						lead = path.Dir(p[:i] + "x")
 					}
-					if ok, _ := t.stat(strings.TrimSuffix(lead, "/")); !ok && lead != "." {
+					if ok, _ := t.Stat(strings.TrimSuffix(lead, "/")); !ok && lead != "." {
 						r.fail("stale", at, "%s names nothing in the tree", p)
 					}
 				}
