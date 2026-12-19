@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T23:30:11Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-19T23:45:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10624](https://github.com/openova-io/openova/issues/10624) | NET-228 Cutover branches, generator branch and stale comments | Other |
 | [#10630](https://github.com/openova-io/openova/issues/10630) | PRD-703 Release the portal | Other |
 | [#10633](https://github.com/openova-io/openova/issues/10633) | SOV-810 Mothership mode complete | Other |
 | [#10644](https://github.com/openova-io/openova/issues/10644) | MIG-128 NetworkMap and StorageMap reconcilers | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11111](https://github.com/openova-io/openova/issues/11111) | CTL-264 Lock stage flux to deny | Other |
 | [#11114](https://github.com/openova-io/openova/issues/11114) | CLD-212 Hard-zero directories; retire the old guard | Other |
 | [#11115](https://github.com/openova-io/openova/issues/11115) | SEC-330 TLS on the OpenBao listener | Other |
+| [#11125](https://github.com/openova-io/openova/issues/11125) | CLD-184 Second provider: front doors declared by the module on host ports; the v | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T23:44 | [#11127](https://github.com/openova-io/openova/pull/11127) | #7087 | docs(ledger): plan update |
+| 2026-12-19T23:34 | [#11124](https://github.com/openova-io/openova/pull/11124) | #7087 | docs(ledger): plan update |
 | 2026-12-19T23:29 | [#11123](https://github.com/openova-io/openova/pull/11123) | #7087 | docs(ledger): plan update |
 | 2026-12-19T22:48 | [#11122](https://github.com/openova-io/openova/pull/11122) | #7087 | docs(ledger): plan update |
 | 2026-12-19T22:39 | [#11121](https://github.com/openova-io/openova/pull/11121) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-19T17:45 | [#11082](https://github.com/openova-io/openova/pull/11082) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:41 | [#11080](https://github.com/openova-io/openova/pull/11080) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:36 | [#11077](https://github.com/openova-io/openova/pull/11077) | #7087 | docs(ledger): plan update |
-| 2026-12-19T17:30 | [#11074](https://github.com/openova-io/openova/pull/11074) | #7087 | docs(ledger): plan update |
-| 2026-12-19T21:42 | [#11073](https://github.com/openova-io/openova/pull/11073) | #11065 | feat(vllm): bp-vllm serves one model with tool calls, API ke |
 
 ---
 
