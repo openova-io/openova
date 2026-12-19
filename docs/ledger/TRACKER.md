@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T20:30:09Z` |
+| Last refreshed | `2026-12-19T20:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10599](https://github.com/openova-io/openova/issues/10599) | INF-450 MaintenanceWindow, PatchPolicy and the roll-out logic | Other |
 | [#10608](https://github.com/openova-io/openova/issues/10608) | BSS-125 A credited wallet settles open invoices at once | Other |
 | [#10617](https://github.com/openova-io/openova/issues/10617) | ACC-211 Kind web: a recorded browser per session | Other |
 | [#10624](https://github.com/openova-io/openova/issues/10624) | NET-228 Cutover branches, generator branch and stale comments | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11091](https://github.com/openova-io/openova/issues/11091) | CLD-147 Remove the prune protection | Other |
 | [#11099](https://github.com/openova-io/openova/issues/11099) | CLD-182 Re-prove Hetzner, single region | Other |
 | [#11106](https://github.com/openova-io/openova/issues/11106) | SEC-198 Remove the transitional cloud-credential Secrets | Other |
+| [#11111](https://github.com/openova-io/openova/issues/11111) | CTL-264 Lock stage flux to deny | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T20:33 | [#11110](https://github.com/openova-io/openova/pull/11110) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:27 | [#11109](https://github.com/openova-io/openova/pull/11109) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:19 | [#11108](https://github.com/openova-io/openova/pull/11108) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:15 | [#11105](https://github.com/openova-io/openova/pull/11105) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-19T10:11 | [#11053](https://github.com/openova-io/openova/pull/11053) | #7087 | docs(ledger): plan update |
 | 2026-12-19T09:09 | [#11052](https://github.com/openova-io/openova/pull/11052) | #7087 | docs(ledger): plan update |
 | 2026-12-19T08:56 | [#11051](https://github.com/openova-io/openova/pull/11051) | #7087 | docs(ledger): plan update |
-| 2026-12-19T05:48 | [#11050](https://github.com/openova-io/openova/pull/11050) | #7087 | docs(ledger): plan update |
 
 ---
 
