@@ -12024,7 +12024,13 @@ packages:
   depends_on: [SOV-145, SOV-147, SOV-149, SOV-152, SEC-153, SEC-154, SEC-152, SEC-040, SOV-142, INF-060, CLD-144, SOV-154]
   after: [FND-011]
   touches:
+  - .github/workflows/cloud-init-size.yaml
+  - .github/workflows/release-train.yaml
+  - .github/workflows/tree-guards.yaml
+  - .github/workflows/work-package.yaml
   - clusters/_template/bootstrap-kit/50-cluster-autoscaler.yaml
+  - core/cmd/sovereign-ops/internal/proof/phase.go
+  - core/cmd/sovereign-ops/internal/proof/phase_test.go
   - core/cmd/sovereign-ops/internal/seedrepo/seedrepo.go
   - core/cmd/sovereign-ops/internal/seedrepo/seedrepo_test.go
   - core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json
@@ -12040,8 +12046,10 @@ packages:
   - infra/providers/_shared/tests/render.tf
   - infra/providers/hetzner/main.tf
   - infra/providers/hetzner/tests/multi_region.tftest.hcl
+  - infra/providers/hetzner/user_data_worst_case.py
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/tests/multi_region.tftest.hcl
+  - infra/providers/huawei/user_data_worst_case.py
   - infra/providers/local/main.tf
   - infra/providers/local/tests/local.tftest.hcl
   - platform/cluster-autoscaler-hcloud/README.md
@@ -12064,6 +12072,9 @@ packages:
   - tests/e2e/bootstrap-kit/testdata/sov153/worker-primary.yaml
   - tests/e2e/bootstrap-kit/testdata/sov153/worker-secondary.yaml
   - tests/e2e/bootstrap-kit/worker_cloudinit_sov153_test.go
+  - tools/guards/cmd/first-boot-size/ceilings.txt
+  - tools/guards/cmd/first-boot-size/main.go
+  - tools/guards/cmd/first-boot-size/main_test.go
   resources: []
   flips: []
   implements: []
@@ -12103,7 +12114,13 @@ packages:
   - id: A15
     run: "o=\"$(cd core/controllers && go test ./pkg/upstream/ -run '^TestSparseDocumentEqualsTheFullOne$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS: TestSparseDocumentEqualsTheFullOne')\" = 1 && test \"$(jq '.required | length' docs/contracts/c5-upstream-variables.schema.json)\" = 19 && cmp -s docs/contracts/c5-upstream-variables.schema.json core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json"
   - id: A16
-    run: "test \"$(grep -c -F 'gz+b64' infra/providers/_shared/cloudinit-control-plane.tftpl infra/providers/hetzner/main.tf infra/providers/huawei/main.tf infra/providers/local/main.tf | grep -c -v ':0$')\" = 0 && o=\"$(bash scripts/cloudinit-size-check.sh --self-test 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c 'self-test passed: ')\" = 1"
+    run: "test \"$(grep -c -F 'gz+b64' infra/providers/_shared/cloudinit-control-plane.tftpl)\" = 0 && test \"$(grep -c -F 'gz+b64' infra/providers/hetzner/main.tf)\" = 0 && test \"$(grep -c -F 'gz+b64' infra/providers/huawei/main.tf)\" = 0 && test \"$(grep -c -F 'gz+b64' infra/providers/local/main.tf)\" = 0 && o=\"$(cd tools/guards && go test ./cmd/first-boot-size/ -run '^(TestPlain|TestEveryExceptionIsUsedByAShapeOfTheRenders)$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- PASS: (TestPlain|TestEveryExceptionIsUsedByAShapeOfTheRenders) ')\" = 2 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- (FAIL|SKIP)')\" = 0"
+  - id: A17
+    run: "o=\"$(cd tools/guards && go test ./cmd/first-boot-size/ -run '^(TestTheTableMayOnlyFall|TestARaiseNamesAnAcceptedDecisionRecord|TestRatchetOnAGitHistory)$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- PASS: (TestTheTableMayOnlyFall|TestARaiseNamesAnAcceptedDecisionRecord|TestRatchetOnAGitHistory) ')\" = 3 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- (FAIL|SKIP)')\" = 0 && test \"$(grep -c -F 'go run ./cmd/first-boot-size' .github/workflows/work-package.yaml)\" -ge 1"
+  - id: A18
+    run: "o=\"$(cd tools/guards && go test ./cmd/first-boot-size/ -run '^(TestTheTableOfTheRepositoryIsValid|TestEveryCeilingHoldsAndOneByteMoreFails|TestRenders|TestRendersFromFiles|TestRenderNameIsTheFileTheSizeCheckWrites|TestTableValidity)$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- PASS: Test')\" = 6 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- (FAIL|SKIP)')\" = 0 && test \"$(grep -c -F 'go run ./cmd/first-boot-size' scripts/cloudinit-size-check.sh)\" = 1"
+  - id: A19
+    run: "o=\"$(cd core/cmd/sovereign-ops && go test ./internal/proof/ -run '^TestHoldTakesTheContractDefault$' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS: TestHoldTakesTheContractDefault')\" = 1 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- (FAIL|SKIP)')\" = 0"
   rollback: revert
   adr: null
   due: null
@@ -12111,9 +12128,9 @@ packages:
     files: 70
     lines: 4500
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
-  delivers: The autoscaler chart renders the Hetzner worker user data from the cluster's own Secrets, so the control-plane user data no longer carries it; the shared template writes the ring delete patch, the kubeconfig accounts and the feature-gate string once; both Huawei post-backs rewrite the kubeconfig in place and post with curl --retry; first boot writes no key of the variables document whose value equals its contract default, and the contract requires none of those 22 keys. Written plain, the four control-plane surfaces are 29158, 29820, 31217 and 30770 bytes against the bars of the architect's decision of 19 December (29,076, 28,756, 29,268 and 29,268), so the gz+b64 packing stays and the found file lists what remains by size.
+  delivers: 'The autoscaler chart renders the Hetzner worker user data from the cluster''s own Secrets, so the control-plane user data no longer carries it; the shared template writes the ring delete patch, the kubeconfig accounts and the feature-gate string once; both Huawei post-backs rewrite the kubeconfig in place and post with curl --retry; first boot writes no key of the variables document whose value equals its contract default, and the contract requires none of those 22 keys. No write_files entry is packed any more: the four control-plane surfaces are 29158, 29820, 31217 and 30770 bytes plain with two regions and 29710, 30372, 32221 and 31775 with six, the most the product accepts, each under its hard limit. The Go guard tools/guards/cmd/first-boot-size holds every surface plain and under a ceiling that may only fall, and the found file lists what remains by size.'
 - id: SOV-154
   title: First boot applies one root Kustomization; its children come from Git
   area: SOV
@@ -52966,7 +52983,7 @@ packages:
   size: S
   lane: GATE
   depends_on: [PRD-403]
-  after: [FND-142, FND-143, SOV-510, PRD-210, PRD-307, PRD-510]
+  after: [FND-142, FND-143, SOV-153, SOV-510, PRD-210, PRD-307, PRD-510]
   touches:
   - .github/workflows/release-train.yaml
   resources: []
