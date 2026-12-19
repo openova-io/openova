@@ -204,7 +204,7 @@ self_test() {
   expect fail "rule 14: a call of the template without a contract input fails"
 
   copy
-  sed -i 's/^\( *gateway_host_network  *= \)false$/\1true/' "$tmp/p/$first/main.tf"
+  sed -i 's/^\( *gateway_host_network  *= \)true$/\1false/' "$tmp/p/$first/main.tf"
   expect fail "rule 15: a gateway_host_network that differs from the profile fails"
 
   copy

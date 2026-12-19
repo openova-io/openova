@@ -13,8 +13,8 @@
 //
 // The front-door kind comes from the cloud profile of the provider
 // (spec.network.loadBalancer.mode). These tests read the profiles of this
-// repository: the Huawei pack is external-hostport, the Hetzner pack
-// controller.
+// repository: every pack is external-hostport since CLD-184 retired the
+// controller mode (ADR-0026).
 package infrastructure
 
 import (
@@ -122,7 +122,7 @@ func TestFrontDoor_LiveChrootPath_SurfacesLBFromRecord(t *testing.T) {
 		t.Errorf("LB PublicIP = %q, want the record's LoadBalancerIP 212.72.24.33", lb.PublicIP)
 	}
 	if lb.FrontDoorKind != "gateway-eip" {
-		t.Errorf("FrontDoorKind = %q, want gateway-eip (Huawei EIP→Gateway NodePort)", lb.FrontDoorKind)
+		t.Errorf("FrontDoorKind = %q, want gateway-eip (Huawei ELB→Gateway host port node:443/:80)", lb.FrontDoorKind)
 	}
 	if len(lb.Listeners) == 0 {
 		t.Errorf("LB.Listeners empty — the UI's listeners column would render '—'")
@@ -137,10 +137,11 @@ func TestFrontDoor_LiveChrootPath_SurfacesLBFromRecord(t *testing.T) {
 	}
 }
 
-// TestFrontDoor_DeclaredPath_CloudLBForHetzner asserts the mothership /
-// declared path also emits the structured listeners + a cloud-lb
-// FrontDoorKind for a provider that provisions a real cloud LB.
-func TestFrontDoor_DeclaredPath_CloudLBForHetzner(t *testing.T) {
+// TestFrontDoor_DeclaredPath_HostPortsForHetzner asserts the mothership /
+// declared path also emits the structured listeners + the gateway-eip
+// FrontDoorKind for Hetzner: since CLD-184 its module's hcloud LB targets
+// the host ports node:443/:80 of the edge nodes, as Huawei's ELB does.
+func TestFrontDoor_DeclaredPath_HostPortsForHetzner(t *testing.T) {
 	useRepositoryProfiles(t, "")
 	in := LoaderInput{
 		DeploymentID:  "depHZ",
@@ -165,8 +166,8 @@ func TestFrontDoor_DeclaredPath_CloudLBForHetzner(t *testing.T) {
 	if lb.PublicIP != "5.6.7.8" {
 		t.Errorf("LB PublicIP = %q, want 5.6.7.8", lb.PublicIP)
 	}
-	if lb.FrontDoorKind != "cloud-lb" {
-		t.Errorf("FrontDoorKind = %q, want cloud-lb (Hetzner provisions a real hcloud LB)", lb.FrontDoorKind)
+	if lb.FrontDoorKind != "gateway-eip" {
+		t.Errorf("FrontDoorKind = %q, want gateway-eip (the Hetzner profile's mode is external-hostport)", lb.FrontDoorKind)
 	}
 	if len(lb.Listeners) == 0 {
 		t.Errorf("LB.Listeners empty on the declared path")

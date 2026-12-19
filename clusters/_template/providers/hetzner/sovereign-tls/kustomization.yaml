@@ -1,59 +1,18 @@
 # The sovereign-tls folder of the Hetzner provider pack: the shared folder
-# clusters/_template/sovereign-tls with the load-balancer annotations of the
-# Hetzner cloud controller on its two Gateways (#4706). The Flux Kustomization
+# clusters/_template/sovereign-tls as it is. The Flux Kustomization
 # sovereign-tls (clusters/_template/root/base-primary/sovereign-tls.yaml)
-# builds <the overlay of the Sovereign's pack>/sovereign-tls, so these
-# annotations are applied on a Hetzner Sovereign only and the shared folder
-# names no cloud. This folder is not part of the overlay that provider-pack
-# applies: ../kustomization.yaml does not list it.
+# builds <the overlay of the Sovereign's pack>/sovereign-tls; a pack whose
+# Gateways need values of its cloud adds them here as patches. This folder is
+# not part of the overlay that provider-pack applies: ../kustomization.yaml
+# does not list it.
 #
-# The ${...} values are substituted by the postBuild of sovereign-tls
-# (kustomize patches apply before postBuild). At most 8 annotations on a
-# Gateway (TBD-A36, #1896): do not add a 9th.
+# CLD-184: no Hetzner cloud-controller annotation. The two Gateways run on the
+# host network of the edge nodes (CILIUM_GATEWAY_HOSTNETWORK_ENABLED, set by
+# infra/providers/hetzner/main.tf), so their Services are of type ClusterIP
+# and no cloud controller makes a load balancer; the module declares the load
+# balancers and their members (profile.yaml spec.network.loadBalancer.mode
+# external-hostport, ADR-0026).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../../sovereign-tls
-patches:
-  - target:
-      kind: Gateway
-      name: cilium-gateway
-      namespace: kube-system
-    patch: |
-      apiVersion: gateway.networking.k8s.io/v1
-      kind: Gateway
-      metadata:
-        name: cilium-gateway
-        namespace: kube-system
-      spec:
-        infrastructure:
-          annotations:
-            load-balancer.hetzner.cloud/name: "${SOVEREIGN_FQDN_SLUG:=catalyst}-${SOVEREIGN_PRIMARY_REGION:=primary}-gateway"
-            load-balancer.hetzner.cloud/location: "${HCLOUD_LB_LOCATION}"
-            load-balancer.hetzner.cloud/type: "lb11"
-            load-balancer.hetzner.cloud/use-private-ip: "false"
-            load-balancer.hetzner.cloud/disable-private-ingress: "true"
-            load-balancer.hetzner.cloud/health-check-protocol: "tcp"
-            load-balancer.hetzner.cloud/health-check-port: "443"
-            load-balancer.hetzner.cloud/health-check-retries: "3"
-  - target:
-      kind: Gateway
-      name: cilium-gateway-console
-      namespace: kube-system
-    patch: |
-      apiVersion: gateway.networking.k8s.io/v1
-      kind: Gateway
-      metadata:
-        name: cilium-gateway-console
-        namespace: kube-system
-      spec:
-        infrastructure:
-          annotations:
-            load-balancer.hetzner.cloud/name: "${SOVEREIGN_FQDN_SLUG:=catalyst}-${SOVEREIGN_PRIMARY_REGION:=primary}-console-gateway"
-            load-balancer.hetzner.cloud/location: "${HCLOUD_LB_LOCATION}"
-            load-balancer.hetzner.cloud/type: "lb11"
-            load-balancer.hetzner.cloud/use-private-ip: "false"
-            load-balancer.hetzner.cloud/disable-private-ingress: "true"
-            load-balancer.hetzner.cloud/health-check-protocol: "tcp"
-            load-balancer.hetzner.cloud/health-check-port: "443"
-            load-balancer.hetzner.cloud/health-check-retries: "3"

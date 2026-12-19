@@ -7,9 +7,10 @@ package bootstrapkit
 // folder sovereign-tls of the overlay of the Sovereign's provider pack, the
 // path the kit key PROVIDER_OVERLAY_PATH names, and fails closed as
 // provider-pack does. No root folder patches that path. Every overlay has the
-// folder; it builds the shared clusters/_template/sovereign-tls, and the
-// Hetzner one adds the eight load-balancer annotations of its cloud on each
-// of the two Gateways and nothing else.
+// folder and builds the shared clusters/_template/sovereign-tls as it is.
+// Since CLD-184 the Hetzner one adds no load-balancer annotation either: its
+// Gateways run on the host ports of the edge nodes and the module declares the
+// load balancers (ADR-0026).
 //
 // The storage driver. The StorageClass seaweedfs-storage of bp-seaweedfs
 // takes its provisioner from the kit key CLOUD_STORAGE_DRIVER through slot
@@ -52,29 +53,6 @@ var stPathRE = regexp.MustCompile(`^\$\{PROVIDER_OVERLAY_PATH:=([^}]+)\}/soverei
 // stRootRE matches a root folder: clusters/_template/root/<layout>-<role>,
 // or root/<role> of a provider's overlay.
 var stRootRE = regexp.MustCompile(`^` + ppTree + `/(root/[^/]+|providers/[^/]+/root/[^/]+)$`)
-
-// stAdded is what the folder sovereign-tls of a pack adds to the shared
-// build: the annotations of spec.infrastructure of each named Gateway. A pack
-// that is not listed adds nothing.
-var stAdded = map[string]map[string]map[string]any{
-	"hetzner": {
-		"cilium-gateway":         stHetzner("-gateway"),
-		"cilium-gateway-console": stHetzner("-console-gateway"),
-	},
-}
-
-func stHetzner(suffix string) map[string]any {
-	return map[string]any{
-		"load-balancer.hetzner.cloud/name":                    "${SOVEREIGN_FQDN_SLUG:=catalyst}-${SOVEREIGN_PRIMARY_REGION:=primary}" + suffix,
-		"load-balancer.hetzner.cloud/location":                "${HCLOUD_LB_LOCATION}",
-		"load-balancer.hetzner.cloud/type":                    "lb11",
-		"load-balancer.hetzner.cloud/use-private-ip":          "false",
-		"load-balancer.hetzner.cloud/disable-private-ingress": "true",
-		"load-balancer.hetzner.cloud/health-check-protocol":   "tcp",
-		"load-balancer.hetzner.cloud/health-check-port":       "443",
-		"load-balancer.hetzner.cloud/health-check-retries":    "3",
-	}
-}
 
 func stID(d map[string]any) string {
 	return fmt.Sprintf("%v %v/%v", d["kind"], ppGet(d, "metadata", "namespace"), ppGet(d, "metadata", "name"))
@@ -178,20 +156,12 @@ func stOverlayProblems(t *testing.T, tree fstest.MapFS) []string {
 		if len(got) != len(shared) {
 			problems = append(problems, fmt.Sprintf("%s: %d objects, the shared folder %d", pack, len(got), len(shared)))
 		}
-		added := stAdded[pack]
 		for _, d := range got {
 			id := stID(d)
 			base, ok := want[id]
 			if !ok {
 				problems = append(problems, fmt.Sprintf("%s: %s is not in the shared folder", pack, id))
 				continue
-			}
-			ann, ok := added[fmt.Sprint(ppGet(d, "metadata", "name"))]
-			if d["kind"] == "Gateway" && ok {
-				if !reflect.DeepEqual(ppGet(d, "spec", "infrastructure", "annotations"), ann) {
-					problems = append(problems, fmt.Sprintf("%s: %s has the annotations %v, want %v", pack, id, ppGet(d, "spec", "infrastructure", "annotations"), ann))
-				}
-				d = stWithout(d)
 			}
 			if !reflect.DeepEqual(d, base) {
 				problems = append(problems, fmt.Sprintf("%s: %s differs from the shared folder", pack, id))
@@ -200,23 +170,6 @@ func stOverlayProblems(t *testing.T, tree fstest.MapFS) []string {
 	}
 	sort.Strings(problems)
 	return problems
-}
-
-// stWithout is a copy of a Gateway without the annotations of
-// spec.infrastructure, and without spec.infrastructure when nothing else is
-// left in it.
-func stWithout(d map[string]any) map[string]any {
-	b, _ := yaml.Marshal(d)
-	var c map[string]any
-	_ = yaml.Unmarshal(b, &c)
-	spec, _ := c["spec"].(map[string]any)
-	if infra, ok := spec["infrastructure"].(map[string]any); ok {
-		delete(infra, "annotations")
-		if len(infra) == 0 {
-			delete(spec, "infrastructure")
-		}
-	}
-	return c
 }
 
 // stChanged is a copy of tree with one file replaced (data nil: removed).
@@ -264,9 +217,9 @@ func TestProviderValues_SovereignTLSPathIsTheOverlayFolder(t *testing.T) {
 }
 
 // TestProviderValues_SovereignTLSOverlaysBuildTheSharedFolder: every overlay
-// has the folder sovereign-tls; it builds the shared folder, the Hetzner one
-// with the annotations of its cloud on the two Gateways; each rule fails on a
-// tree changed the wrong way.
+// has the folder sovereign-tls and builds the shared folder as it is (the
+// Hetzner one included since CLD-184); each rule fails on a tree changed the
+// wrong way.
 func TestProviderValues_SovereignTLSOverlaysBuildTheSharedFolder(t *testing.T) {
 	tree := ppRead(t)
 	// The cases below change these three overlays; a further pack is judged
@@ -279,11 +232,9 @@ func TestProviderValues_SovereignTLSOverlaysBuildTheSharedFolder(t *testing.T) {
 	}
 	hz := ppProviders + "/hetzner/sovereign-tls/kustomization.yaml"
 	hw := ppProviders + "/huawei/sovereign-tls/kustomization.yaml"
-	text := string(tree[hz].Data)
-	retries := "            load-balancer.hetzner.cloud/health-check-retries: \"3\"\n"
-	if strings.Count(text, retries) != 2 {
-		t.Fatalf("%s: the line %q is not there twice", hz, retries)
-	}
+	// The annotations of a cloud controller on a Gateway, as the Hetzner
+	// overlay held them before CLD-184.
+	annotation := "patches:\n  - patch: '{apiVersion: gateway.networking.k8s.io/v1, kind: Gateway, metadata: {name: cilium-gateway, namespace: kube-system}, spec: {infrastructure: {annotations: {load-balancer.hetzner.cloud/type: lb11}}}}'\n"
 	extra := "patches:\n  - patch: '{apiVersion: v1, kind: ConfigMap, metadata: {name: cilium-mesh-values, namespace: flux-system}, data: {x: y}}'\n"
 	wrong := map[string]struct {
 		file string
@@ -291,7 +242,7 @@ func TestProviderValues_SovereignTLSOverlaysBuildTheSharedFolder(t *testing.T) {
 		want string
 	}{
 		"an overlay without the folder": {ppProviders + "/local/sovereign-tls/kustomization.yaml", nil, "local:"},
-		"an annotation less":            {hz, []byte(strings.Replace(text, retries, "", 1)), "hetzner: Gateway kube-system/cilium-gateway has the annotations"},
+		"a load-balancer annotation":    {hz, append(append([]byte{}, tree[hz].Data...), annotation...), "hetzner: Gateway kube-system/cilium-gateway differs from the shared folder"},
 		"a patch on a shared pack":      {hw, append(append([]byte{}, tree[hw].Data...), extra...), "huawei: "},
 		"a resource of its own":         {hw, []byte(strings.Replace(string(tree[hw].Data), "  - ../../../sovereign-tls\n", "  - ../../../sovereign-tls\n  - ../../../bootstrap-kit/18-seaweedfs.yaml\n", 1)), "is not in the shared folder"},
 	}
