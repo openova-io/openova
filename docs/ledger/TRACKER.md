@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T22:45:06Z` |
+| Last refreshed | `2026-12-19T23:00:21Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T22:48 | [#11122](https://github.com/openova-io/openova/pull/11122) | #7087 | docs(ledger): plan update |
 | 2026-12-19T22:39 | [#11121](https://github.com/openova-io/openova/pull/11121) | #7087 | docs(ledger): plan update |
 | 2026-12-19T22:06 | [#11119](https://github.com/openova-io/openova/pull/11119) | #7087 | docs(ledger): plan update |
 | 2026-12-19T21:43 | [#11118](https://github.com/openova-io/openova/pull/11118) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-19T17:30 | [#11074](https://github.com/openova-io/openova/pull/11074) | #7087 | docs(ledger): plan update |
 | 2026-12-19T21:42 | [#11073](https://github.com/openova-io/openova/pull/11073) | #11065 | feat(vllm): bp-vllm serves one model with tool calls, API ke |
 | 2026-12-19T17:23 | [#11070](https://github.com/openova-io/openova/pull/11070) | #7087 | docs(ledger): plan update |
-| 2026-12-19T17:15 | [#11064](https://github.com/openova-io/openova/pull/11064) | #7087 | docs(ledger): plan update |
 
 ---
 
