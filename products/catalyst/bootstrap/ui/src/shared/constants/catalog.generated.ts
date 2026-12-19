@@ -4524,7 +4524,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-vllm",
     "slug": "vllm",
     "title": "vLLM",
-    "summary": "High-throughput LLM inference engine with PagedAttention. OpenAI-compatible API. GPU-accelerated when nvidia.com/gpu is available; CPU fallback for non-GPU dev Sovereigns.",
+    "summary": "One GPU server for one chat model with tool calls, reached only through the platform's model gateway.",
     "icon": "vllm.svg",
     "tagline": null,
     "tags": [
@@ -4532,6 +4532,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
       "inference",
       "openai-compatible",
       "gpu",
+      "tool-calls",
       "ai"
     ],
     "visibility": "listed",
@@ -4543,35 +4544,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4587,7 +4564,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
         }
       }
     },
-    "hasUserUIEndpoint": true
+    "hasUserUIEndpoint": false
   },
   {
     "id": "bp-vm-migration",
