@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T02:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-19T03:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -314,6 +314,7 @@ flowchart LR
 | 2026-12-19T00:58 | [#11039](https://github.com/openova-io/openova/pull/11039) | #7087 | docs(ledger): plan update |
 | 2026-12-19T01:25 | [#11038](https://github.com/openova-io/openova/pull/11038) | #11005 | fix(helmwatch): Watch joins its informer and log tailer befo |
 | 2026-12-19T00:40 | [#11037](https://github.com/openova-io/openova/pull/11037) | #7087 | docs(ledger): plan update |
+| 2026-12-19T02:55 | [#11036](https://github.com/openova-io/openova/pull/11036) | #10164 | fix(organization): the deletion waits for Flux to remove the |
 | 2026-12-19T00:32 | [#11035](https://github.com/openova-io/openova/pull/11035) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:26 | [#11034](https://github.com/openova-io/openova/pull/11034) | #7087 | docs(ledger): plan update |
 | 2026-12-19T01:07 | [#11032](https://github.com/openova-io/openova/pull/11032) | #11031 | docs(runbooks): child records and public names move to the r |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T19:46 | [#11010](https://github.com/openova-io/openova/pull/11010) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:42 | [#11008](https://github.com/openova-io/openova/pull/11008) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:33 | [#11006](https://github.com/openova-io/openova/pull/11006) | #7087 | docs(ledger): plan update |
-| 2026-12-18T19:22 | [#11004](https://github.com/openova-io/openova/pull/11004) | #7087 | docs(ledger): plan update |
 
 ---
 
