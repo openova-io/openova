@@ -5131,6 +5131,12 @@ spec:
     url: oci://ghcr.io/openova-io
     chart: bp-vm-migration
     version: 0.1.4
+  consoleUI:
+    sidebarEntry: false
+    sidebarLabel: Migration
+    sidebarRoute: /migration/sources
+    sidebarOrder: 51
+    sidebarIcon: M3 6h7v5H3zM14 13h7v5h-7zM10 8.5h4l-2-2M14 15.5h-4l2 2
   topology:
     supported: [singleton]
     defaults:
