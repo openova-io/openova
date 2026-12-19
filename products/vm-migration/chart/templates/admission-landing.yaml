@@ -6,8 +6,12 @@ source Remote and module equal to landing.moduleSource. Any other module
 address, and every Workspace while landing is disabled, is refused. An update
 that leaves spec as it was is admitted, so the provider can still write its
 annotations and finalizers on a Workspace created before landing was switched
-off, and the Workspace can be deleted. The binding limits the rule to this
-chart's namespace; Workspaces elsewhere are not matched.
+off, and the Workspace can be deleted. While landing is enabled, an update
+that keeps the Remote module the Workspace already runs is admitted too: the
+module address names the release a Workspace was made at, and a Workspace
+made before a release roll must still move to its server and be released.
+The binding limits the rule to this chart's namespace; Workspaces elsewhere
+are not matched.
 */ -}}
 {{- if .Values.images.controller }}
 {{- include "vm-migration.required" . }}
@@ -42,9 +46,16 @@ spec:
         has(object.spec) && has(object.spec.forProvider) &&
         has(object.spec.forProvider.source) && object.spec.forProvider.source == 'Remote' &&
         has(object.spec.forProvider.module) && object.spec.forProvider.module == variables.moduleSource
+    - name: moduleKept
+      expression: >-
+        request.operation == 'UPDATE' && has(object.spec) && has(object.spec.forProvider) &&
+        has(object.spec.forProvider.source) && object.spec.forProvider.source == 'Remote' &&
+        has(object.spec.forProvider.module) && has(oldObject.spec) && has(oldObject.spec.forProvider) &&
+        has(oldObject.spec.forProvider.source) && oldObject.spec.forProvider.source == 'Remote' &&
+        has(oldObject.spec.forProvider.module) && object.spec.forProvider.module == oldObject.spec.forProvider.module
   validations:
     - expression: >-
-        variables.specUnchanged || (variables.landingEnabled && variables.landingModule)
+        variables.specUnchanged || (variables.landingEnabled && (variables.landingModule || variables.moduleKept))
       message: module address not allowed in {{ .Release.Namespace }}
       reason: Forbidden
 ---

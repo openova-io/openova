@@ -102,6 +102,8 @@ func TestLoadConfigTrimsAndTakesTheOpenBaoOverride(t *testing.T) {
 	env["WORKER_POOL"] = "  migration-large \n"
 	env["OPENBAO_ADDRESS"] = " https://openbao.example.test:8200 "
 	env["DATABASE_NAME_PATTERN"] = " ^db- \n"
+	env["WORKER_DEADLINE_SECONDS"] = " 172800 "
+	env["SNAPSHOTS_STALE_AFTER_MINUTES"] = "45\n"
 	env["LANDING_JSON"] = `{"enabled":true,"moduleSource":"git::https://git.example.test/landing.git?ref=v1",` +
 		`"varFiles":[{"source":"Inline","format":"HCL","inline":"x = 1"}],"volumeMode":"Filesystem",` +
 		`"maxDisksPerWorker":2,"firmware":["bios","efi"],"fixedAddress":false,"securityGroupIds":["sg-1"],` +
@@ -118,6 +120,9 @@ func TestLoadConfigTrimsAndTakesTheOpenBaoOverride(t *testing.T) {
 	}
 	if cfg.Database != "^db-" {
 		t.Errorf("database name pattern = %q, want the custom pattern ^db-", cfg.Database)
+	}
+	if mc := migrationConfig(cfg); mc.DeadlineSeconds != 172800 || mc.StaleAfterMinutes != 45 {
+		t.Errorf("the Migration reconciler gets a deadline of %d s and a snapshot age of %d min, want 172800 and 45", mc.DeadlineSeconds, mc.StaleAfterMinutes)
 	}
 	l := cfg.Landing
 	if !l.Enabled || l.ModuleSource != "git::https://git.example.test/landing.git?ref=v1" || l.VolumeMode != "Filesystem" ||
@@ -165,6 +170,9 @@ func TestLoadConfigRefuses(t *testing.T) {
 			"landing.rehearsalSubnetId is set without landing.rehearsalCidr"},
 		{"database pattern that does not compile", map[string]string{"DATABASE_NAME_PATTERN": "(db"},
 			`DATABASE_NAME_PATTERN "(db" is not a regular expression`},
+		{"worker deadline of 0", map[string]string{"WORKER_DEADLINE_SECONDS": "0"}, `WORKER_DEADLINE_SECONDS "0" is not a whole number above 0`},
+		{"worker deadline in exponent form", map[string]string{"WORKER_DEADLINE_SECONDS": "1e+06"}, `WORKER_DEADLINE_SECONDS "1e+06" is not a whole number above 0`},
+		{"negative snapshot age", map[string]string{"SNAPSHOTS_STALE_AFTER_MINUTES": "-5"}, `SNAPSHOTS_STALE_AFTER_MINUTES "-5" is not a whole number above 0`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

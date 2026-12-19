@@ -80,9 +80,12 @@ const (
 
 // The management policies the package writes.
 const (
-	PolicyAll     = "*"
-	PolicyObserve = "Observe"
-	PolicyDelete  = "Delete"
+	PolicyAll            = "*"
+	PolicyObserve        = "Observe"
+	PolicyCreate         = "Create"
+	PolicyUpdate         = "Update"
+	PolicyLateInitialize = "LateInitialize"
+	PolicyDelete         = "Delete"
 )
 
 // The module variables the package writes, in the order Render writes them.
@@ -459,7 +462,13 @@ func toInt64(value interface{}) int64 {
 // returns the patch to send with it; the name, and so the state, stay the
 // same. The patch carries the resource version, so it fails if the Workspace
 // changed since it was read.
-func ToServer(ws *unstructured.Unstructured, bootVolumeID string, dataVolumeIDs []string, family, firmware string) (client.Patch, error) {
+//
+// With keep the same patch sets every management policy but Delete: the
+// provider still applies the module, and a deletion Release did not start,
+// such as the garbage collector's once the Migration is deleted, keeps the
+// server, which is then the only running copy of a fenced source. Release
+// still destroys it on request: it allows Delete first.
+func ToServer(ws *unstructured.Unstructured, bootVolumeID string, dataVolumeIDs []string, family, firmware string, keep bool) (client.Patch, error) {
 	if ws == nil {
 		return nil, errors.New("landing: no Workspace")
 	}
@@ -498,6 +507,12 @@ func ToServer(ws *unstructured.Unstructured, bootVolumeID string, dataVolumeIDs 
 	} {
 		if err := setVar(ws, v.name, v.value); err != nil {
 			return nil, err
+		}
+	}
+	if keep {
+		policies := []interface{}{PolicyObserve, PolicyCreate, PolicyUpdate, PolicyLateInitialize}
+		if err := unstructured.SetNestedSlice(ws.Object, policies, "spec", "managementPolicies"); err != nil {
+			return nil, fmt.Errorf("landing: the policies of %s: %w", ws.GetName(), err)
 		}
 	}
 	return client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}), nil

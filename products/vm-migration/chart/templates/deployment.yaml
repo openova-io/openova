@@ -57,6 +57,10 @@ spec:
               value: {{ include "vm-migration.image" (dict "root" $ "name" "worker") | quote }}
             - name: WORKER_POOL
               value: {{ .Values.worker.pool | quote }}
+            - name: WORKER_DEADLINE_SECONDS
+              value: {{ int64 .Values.worker.deadlineSeconds | quote }}
+            - name: SNAPSHOTS_STALE_AFTER_MINUTES
+              value: {{ int64 .Values.snapshots.staleAfterMinutes | quote }}
             - name: LANDING_JSON
               value: {{ toJson .Values.landing | quote }}
             - name: DATABASE_NAME_PATTERN
