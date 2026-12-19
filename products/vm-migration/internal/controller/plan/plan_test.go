@@ -147,7 +147,7 @@ func newEnv(t *testing.T, objs ...client.Object) *env {
 	}).Build()
 	e.r = &MigrationPlanReconciler{Client: e.c, Pods: e.c, Logs: e.logs, Now: func() time.Time { return e.now }, Config: Config{
 		Namespace: testNS, WorkerImage: testWorker, WorkerPool: "migration", WriterRegion: "r1", RegistryHost: "harbor.example",
-		Landing:  validate.Landing{Enabled: true, MaxDisksPerWorker: 2, Firmware: []string{"bios", "efi"}},
+		Landing:  validate.Landing{Enabled: true, Image: "ubuntu-22", MaxDisksPerWorker: 2, Firmware: []string{"bios", "efi"}},
 		Database: validate.DefaultDatabasePattern,
 	}}
 	return e
@@ -500,6 +500,7 @@ func TestEveryInputOfTheVerdictValidatesASettledPlanAgain(t *testing.T) {
 			e.edit(sm, func() { sm.Generation, sm.Status.Conditions = 2, ready(2) })
 		}},
 		{"landing offered", func(e *env) { e.r.Config.Landing.Enabled = false }},
+		{"landing image", func(e *env) { e.r.Config.Landing.Image = "" }},
 		{"landing disks", func(e *env) { e.r.Config.Landing.MaxDisksPerWorker = 3 }},
 		{"landing firmware", func(e *env) { e.r.Config.Landing.Firmware = []string{"efi"} }},
 		{"registry host", func(e *env) { e.r.Config.RegistryHost = "harbor.other" }},
