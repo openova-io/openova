@@ -230,7 +230,8 @@ on:
       - 'infra/providers/*/day2/objectbucket/**'
       - 'infra/providers/*/day2/postgresinstance/outputs.tf'
       - 'infra/providers/*/day2/postgresinstance/variables.tf'
-      - 'infra/providers/local/profile.yaml'
+      # The suite's unit tests read the profiles of the packs (the local pack; the lifecycle in TestCLDG14Gate): a change to them must meet those tests.
+      - 'infra/providers/*/profile.yaml'
       - 'platform/_capabilities/object-storage.yaml'
       - 'platform/_capabilities/postgres.yaml'
       - 'platform/cluster-classes/**'

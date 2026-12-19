@@ -53,22 +53,7 @@ func (wipeCheck) ID() string { return wipeID }
 
 func (wipeCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
 	rec.Step(wipeID+".1", "the wipe of the previous deployment left no orphan", func(ev Evidence) error {
-		d := cc.Deploy
-		if d == nil || d.PreviousDeploymentID == "" {
-			return errors.New("the run did not name the previous deployment (--previous-deployment-id)")
-		}
-		ev["deployment_id"], ev["previous_deployment_id"] = d.ID, d.PreviousDeploymentID
-		if d.PreviousWipeOrphans < 0 {
-			return fmt.Errorf("the run did not say how many orphans the wipe of deployment %s left (--previous-wipe-orphans)", d.PreviousDeploymentID)
-		}
-		ev["previous_wipe_orphans"] = d.PreviousWipeOrphans
-		if d.PreviousDeploymentID == d.ID {
-			return fmt.Errorf("the previous deployment %s is the deployment under test", d.ID)
-		}
-		if d.PreviousWipeOrphans != 0 {
-			return fmt.Errorf("the wipe of deployment %s left %d orphans", d.PreviousDeploymentID, d.PreviousWipeOrphans)
-		}
-		return nil
+		return previousWipeClean(cc.Deploy, ev)
 	})
 	rec.Step(wipeID+".2", "the quota headroom was measured before the fire, and every kind was counted with nothing left", func(ev Evidence) error {
 		if cc.Deploy == nil || cc.Deploy.Preflight == nil {
@@ -101,6 +86,27 @@ func (wipeCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) er
 		}
 		return nil
 	})
+	return nil
+}
+
+// previousWipeClean judges step FND-G13.1, which CLD-G14 shares: the previous
+// deployment is named, is not the deployment under test, and its wipe left 0
+// orphans. It puts both deployments and the number of orphans in ev.
+func previousWipeClean(d *DeploymentInfo, ev Evidence) error {
+	if d == nil || d.PreviousDeploymentID == "" {
+		return errors.New("the run did not name the previous deployment (--previous-deployment-id)")
+	}
+	ev["deployment_id"], ev["previous_deployment_id"] = d.ID, d.PreviousDeploymentID
+	if d.PreviousWipeOrphans < 0 {
+		return fmt.Errorf("the run did not say how many orphans the wipe of deployment %s left (--previous-wipe-orphans)", d.PreviousDeploymentID)
+	}
+	ev["previous_wipe_orphans"] = d.PreviousWipeOrphans
+	if d.PreviousDeploymentID == d.ID {
+		return fmt.Errorf("the previous deployment %s is the deployment under test", d.ID)
+	}
+	if d.PreviousWipeOrphans != 0 {
+		return fmt.Errorf("the wipe of deployment %s left %d orphans", d.PreviousDeploymentID, d.PreviousWipeOrphans)
+	}
 	return nil
 }
 
