@@ -784,12 +784,13 @@ checks:
 - id: CLD-G14
   title: 'Second provider, single region: full life cycle'
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: fresh
   asserts: 'Second provider, single region: provision, kit Ready, one Application installed and deleted, wipe with zero orphans'
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g14.go
   delivered_by: CLD-182
 - id: CLD-G15
   title: The additive check passes for the local pack's files
