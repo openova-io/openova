@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T17:00:04Z` |
+| Last refreshed | `2026-12-19T17:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10533](https://github.com/openova-io/openova/issues/10533) | AIP-245 Fixer; tool propose_change; change-proposal route; change_links | Other |
-| [#10550](https://github.com/openova-io/openova/issues/10550) | ACC-204 End and hold; dispositions; review screen | Other |
-| [#10552](https://github.com/openova-io/openova/issues/10552) | NET-259 The console shows each Gateway's firewall state and commits the sovereig | Other |
 | [#10556](https://github.com/openova-io/openova/issues/10556) | PRD-607 OpenBao: transit signing lines for an Application | Other |
 | [#10560](https://github.com/openova-io/openova/issues/10560) | ACC-245 Machines as SSH targets | Other |
 | [#10561](https://github.com/openova-io/openova/issues/10561) | INF-440 Runner patch task | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#11025](https://github.com/openova-io/openova/issues/11025) | CLD-164 Installation-literal check | Other |
 | [#11030](https://github.com/openova-io/openova/issues/11030) | SOV-265 Lock stage flux to deny | Other |
 | [#11031](https://github.com/openova-io/openova/issues/11031) | SOV-930 Child records and public names move to the replacement | Other |
+| [#11065](https://github.com/openova-io/openova/issues/11065) | AIP-291 bp-vllm with tool-call parser, API key file and model cache on a GPU poo | Other |
+| [#11066](https://github.com/openova-io/openova/issues/11066) | MIG-127 Hermetic journeys on the local pack; function test | Other |
+| [#11067](https://github.com/openova-io/openova/issues/11067) | MIG-152 Console: Sources and Plans pages | Other |
 
 ---
 
