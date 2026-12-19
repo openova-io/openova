@@ -10155,28 +10155,51 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-182]
-  after: [CLD-075, CLD-092, CLD-143, CLD-151, CLD-171, CLD-173, CLD-221, CLD-222, SOV-132, SOV-146, SOV-147, SOV-153, SOV-310, SOV-311, SOV-331, SOV-335, SOV-342, SOV-410, SOV-436, SOV-510, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-060, SEC-154, SEC-330, NET-012, NET-100, NET-110, NET-131, NET-257, NET-258, SVC-290, SVC-330, AIP-201, AIP-321, INF-054, INF-230, INF-260, INF-470]
+  after: [CLD-075]
   touches:
+  - clusters/_template/bootstrap-kit/01-cilium.yaml
+  - clusters/_template/providers/hetzner/sovereign-tls/kustomization.yaml
+  - clusters/_template/sovereign-tls/cilium-gateway-console.yaml
+  - clusters/_template/sovereign-tls/cilium-gateway.yaml
+  - docs/generated/providers.md
+  - infra/providers/_contract/cloudprofile.schema.json
+  - infra/providers/hetzner/README.md
   - infra/providers/hetzner/main.tf
   - infra/providers/hetzner/profile.yaml
-  - infra/providers/hetzner/tests/**
-  - clusters/_template/providers/hetzner/**
-  - infra/providers/_contract/cloudprofile.schema.json
-  - docs/generated/providers.md
+  - infra/providers/hetzner/tests/multi_region.tftest.hcl
+  - products/catalyst/bootstrap/api/internal/cloudprofile/cloudprofile_test.go
+  - products/catalyst/bootstrap/api/internal/infrastructure/topology_loader.go
+  - products/catalyst/bootstrap/api/internal/infrastructure/topology_loader_frontdoor_test.go
+  - products/catalyst/bootstrap/api/internal/infrastructure/types.go
+  - products/catalyst/bootstrap/api/internal/provisioner/cilium_values_parity_test.go
+  - products/catalyst/bootstrap/ui/src/lib/infrastructure.types.ts
+  - scripts/check-provider-contract.sh
+  - tests/e2e/bootstrap-kit/provider_values_cld146_test.go
+  - tools/guards/cmd/installation-literals/register.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F '\"mode\": {\"enum\": [\"external-hostport\"],' infra/providers/_contract/cloudprofile.schema.json"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestFrontDoor_' ./internal/infrastructure/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestFrontDoor_(LiveChrootPath_SurfacesLBFromRecord|DeclaredPath_HostPortsForHetzner|NoIPYields_EmptyNotFabricated|UnknownProviderStaysEmpty) ')\" && test \"$n\" = 4"
+  - id: A2
+    run: "set -o pipefail && n=\"$(grep -c -F '\"mode\": {\"enum\": [\"external-hostport\"],' infra/providers/_contract/cloudprofile.schema.json)\" && test \"$n\" = 1 && cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestLoadBothPacks|TestValidateRejectsMissingFieldAndBadValues|TestMergeRejectsNonInstallationField|TestProviderPacks)$' ./internal/cloudprofile/ ./internal/providers/conformance/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: (TestLoadBothPacks|TestValidateRejectsMissingFieldAndBadValues|TestMergeRejectsNonInstallationField|TestProviderPacks) ')\" && test \"$n\" = 4"
+  - id: A3
+    run: "set -o pipefail && ! grep -r -q -F 'load-balancer.hetzner.cloud/' clusters/_template && cd tests/e2e/bootstrap-kit && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestProviderValues_SovereignTLS|TestSovereignTLS_ConsoleHost)' .)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: (TestProviderValues_SovereignTLSPathIsTheOverlayFolder|TestProviderValues_SovereignTLSOverlaysBuildTheSharedFolder|TestSovereignTLS_ConsoleHostAnswersOnNodePort80) ')\" && test \"$n\" = 3"
+  - id: A4
+    run: "set -o pipefail && ! grep -q -F 'resource \"hcloud_load_balancer_target\" \"workers\"' infra/providers/hetzner/main.tf && n=\"$(grep -c -E '^ *gateway_host_network += true$' infra/providers/hetzner/main.tf)\" && test \"$n\" = 2 && bash scripts/check-provider-contract.sh && bash scripts/check-provider-contract.sh --self-test"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'Second provider: front doors declared by the module on host ports; the value controller leaves the schema.'
+  delivers: 'The Hetzner pack serves its front doors on host ports of its edge nodes: the module labels every control plane as an edge node, turns on the host network of the Cilium gateway, and points its three load balancers at ports 80, 443, 53, 8080 and 8443 of the control planes only, while the profile schema no longer accepts the value controller.'
 - id: CLD-185
   title: Hetzner control-plane cloud-init with the post-back on fits the module size guard
   area: CLD
