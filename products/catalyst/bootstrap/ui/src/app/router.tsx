@@ -92,6 +92,7 @@ import { complianceRedirectRoutes } from './complianceRedirects'
 import { PostureLayout } from '@/pages/sovereign/posture/PostureLayout'
 import { AccessLayout } from '@/pages/sovereign/access/AccessLayout'
 import { MachineOpsLayout } from '@/pages/sovereign/machine-operations/MachineOpsLayout'
+import { MigrationLayout } from '@/pages/sovereign/migration/sources/MigrationLayout'
 import { SessionReviewPage } from '@/pages/sovereign/access/SessionReviewPage'
 import { IncidentListPage } from '@/pages/sovereign/ops/IncidentListPage'
 import { IncidentRoute } from '@/pages/sovereign/ops/IncidentPage'
@@ -1819,6 +1820,27 @@ const consoleMachineOpsTestScopesRoute = createRoute({
   path: '/machine-operations/test-scopes',
   component: () => <MachineOpsLayout tab="test-scopes" />,
 })
+// MIG-152 — Migration: the sources of machines with their logins, and the
+// plans with each machine's concerns, of bp-vm-migration. One tab strip; a
+// change is a commit into Git.
+const consoleMigrationSourcesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/migration/sources',
+  component: () => <MigrationLayout tab="sources" />,
+})
+const consoleMigrationPlansRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/migration/plans',
+  component: () => <MigrationLayout tab="plans" />,
+})
+const consoleMigrationPlanRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/migration/plans/$name',
+  component: function ConsoleMigrationPlan() {
+    const { name } = consoleMigrationPlanRoute.useParams() as { name: string }
+    return <MigrationLayout tab="plans" plan={name} />
+  },
+})
 // AIP-228 — Operations: the incidents of ops-records, one incident with its
 // timeline, its signals and the actions on it, and the judgements.
 const consoleOpsIncidentsRoute = createRoute({
@@ -2539,6 +2561,9 @@ const routeTree = rootRoute.addChildren([
     consoleMachineOpsRunsRoute,
     consoleMachineOpsSourcesRoute,
     consoleMachineOpsTestScopesRoute,
+    consoleMigrationSourcesRoute,
+    consoleMigrationPlansRoute,
+    consoleMigrationPlanRoute,
     consoleOpsIncidentsRoute,
     consoleOpsIncidentRoute,
     consoleOpsJudgementsRoute,
