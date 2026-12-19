@@ -218,6 +218,27 @@ jobs:
           go-version-file: tests/acceptance/sovereign/go.mod
           cache: false
 
+      # Between candidates main carries no chart version: a chart changed on main since the newest
+      # candidate (rc/<id>) is not yet published, so the pack takes it from the tree too, not only
+      # the charts of this change (release-cut since-candidate; no candidate yet adds nothing).
+      - name: The charts changed on main since the newest candidate (Up, --changed)
+        if: steps.decide.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          # The job checks out the head of a pull request: a head older than the command lists nothing more.
+          if [ ! -d tools/guards/cmd/release-cut ]; then
+            echo "::notice title=conformance-local::This head predates tools/guards/cmd/release-cut: the pack takes only the charts of this change from the tree. Bring the branch up to main for the charts changed since the newest candidate."
+          elif [ -f "$RUNNER_TEMP/changed-paths.txt" ]; then
+            (cd tools/guards && go run ./cmd/release-cut since-candidate -repo "$GITHUB_WORKSPACE" -base "$BASE_SHA" -depth 1) >> "$RUNNER_TEMP/changed-paths.txt"
+            # C4: between two cuts main's image pins name older images than main's code; the
+            # pins held on release/pending are written onto this tree, and their charts join
+            # the pack, so the change is never tested against images older than main's code.
+            (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+            "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE" >> "$RUNNER_TEMP/changed-paths.txt"
+          fi
+
       - name: Install PyYAML (the manifest export)
         if: steps.decide.outputs.run == 'true'
         run: python3 -m pip install --quiet pyyaml
