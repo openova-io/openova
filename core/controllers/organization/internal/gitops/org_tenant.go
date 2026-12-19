@@ -42,7 +42,9 @@ const (
 // The two stateful objects of an Organization's tree carry PruneDisabled, so
 // no Kustomization deletes them: not the host-apps one, and not the retired
 // org-tenants one should a rollback bring it back. The Organization's
-// deletion removes them by these names instead.
+// deletion removes them with its namespace, which the vcluster tree renders
+// without the guard; the Certificate it also deletes by this name, and the
+// Keycloak release it waits for (teardownPerOrgFlux).
 const (
 	PruneAnnotation          = "kustomize.toolkit.fluxcd.io/prune"
 	PruneDisabled            = "disabled"
@@ -172,7 +174,7 @@ metadata:
     catalyst.openova.io/org-tenant: {{ quote .Tenant.TenantID }}
     catalyst.openova.io/org-subdomain: {{ .Tenant.Subdomain }}
   # Holds the realm: no Kustomization prunes it (a rollback of the hand-over
-  # would); the Organization's deletion removes it by name (teardownPerOrgFlux).
+  # would); the Organization's deletion removes it with its namespace.
   annotations:
     kustomize.toolkit.fluxcd.io/prune: disabled
 spec:

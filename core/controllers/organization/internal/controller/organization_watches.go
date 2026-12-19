@@ -38,6 +38,12 @@ package controller
 //     KeycloakVersionUnknown hold ends without a timer and a kit bump
 //     re-renders their Keycloak.
 //
+//   - HelmRelease <slug>/bp-keycloak: an Organization's own Keycloak release
+//     carries no Organization label; it enqueues the Organization whose slug is
+//     its namespace. Its delete (Flux prunes the namespace) wakes the
+//     Organization's deletion, which waits for it with no timer but its
+//     deadline (awaitKeycloakReleaseGone).
+//
 // The first two watches pass an update only when the object's readiness
 // changed: the status or the observedGeneration of its Ready or Programmed
 // condition, or its status.observedGeneration. A create or a delete always
@@ -63,6 +69,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/organization/internal/sourcehandover"
 )
@@ -172,7 +179,36 @@ func (r *Reconciler) organizationsForHelmRelease(ctx context.Context, obj client
 	if isKitKeycloak(obj) {
 		return r.funnelOrganizations(ctx, "the kit's Keycloak HelmRelease")
 	}
+	if isOrgKeycloak(obj) {
+		return r.organizationsWithSlug(ctx, obj.GetNamespace())
+	}
 	return organizationForLabelledObject(ctx, obj)
+}
+
+// isOrgKeycloak reports whether obj is an Organization's own Keycloak
+// HelmRelease: bp-keycloak in a namespace other than the kit's.
+func isOrgKeycloak(obj client.Object) bool {
+	return obj != nil && obj.GetName() == gitops.OrgTenantKeycloakRelease &&
+		obj.GetNamespace() != "" && obj.GetNamespace() != kitKeycloakNamespace
+}
+
+// organizationsWithSlug is every Organization whose slug is slug, sorted by
+// name. A failed list maps to nothing and is logged; the deadline of the
+// deletion's wait still reconciles it.
+func (r *Reconciler) organizationsWithSlug(ctx context.Context, slug string) []reconcile.Request {
+	var orgs orgapi.OrganizationList
+	if err := r.List(ctx, &orgs); err != nil {
+		r.Log.Error(err, "list organizations for a change of the Keycloak HelmRelease in "+slug)
+		return nil
+	}
+	var out []reconcile.Request
+	for i := range orgs.Items {
+		if orgs.Items[i].Spec.Slug == slug {
+			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Name: orgs.Items[i].Name}})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // funnelOrganizations is every Organization the signup funnel made, sorted by
