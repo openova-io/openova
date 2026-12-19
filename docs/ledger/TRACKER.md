@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T02:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-19T02:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T02:03 | [#11043](https://github.com/openova-io/openova/pull/11043) | #7087 | docs(ledger): plan update |
 | 2026-12-19T01:50 | [#11042](https://github.com/openova-io/openova/pull/11042) | #7087 | docs(ledger): plan update |
 | 2026-12-19T01:28 | [#11040](https://github.com/openova-io/openova/pull/11040) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:58 | [#11039](https://github.com/openova-io/openova/pull/11039) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-18T19:33 | [#11006](https://github.com/openova-io/openova/pull/11006) | #7087 | docs(ledger): plan update |
 | 2026-12-18T19:22 | [#11004](https://github.com/openova-io/openova/pull/11004) | #7087 | docs(ledger): plan update |
 | 2026-12-18T20:51 | [#11003](https://github.com/openova-io/openova/pull/11003) | #10939 | fix(ci): the chart suite selection of chart-tests-pr moves i |
-| 2026-12-18T20:36 | [#11002](https://github.com/openova-io/openova/pull/11002) | #11001 | docs(runbooks): a replacement mothership is provisioned and  |
 
 ---
 
