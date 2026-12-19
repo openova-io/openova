@@ -62,6 +62,13 @@ on:
       - 'products/catalyst/bootstrap/api/internal/lifecycle/network_registry.go'
       - 'scripts/audit-placement-conformance.py'
       - '.github/workflows/test-bootstrap-kit.yaml'
+      - '.github/workflows/blueprint-release.yaml'
+      - 'core/controllers/application/**'
+      - 'products/catalyst/bootstrap/api/internal/catalog/blueprints.json'
+      - 'products/catalyst/bootstrap/api/internal/handler/catalog_client_cluster_fallback.go'
+      - 'products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts'
+      - 'scripts/check-release-lockstep-writer.py'
+      - 'scripts/lib/**'
   workflow_dispatch:
   # #4409 — periodic pin-propagation safety-net. The slot-pin auto-bump
   # runs in a SEPARATE async workflow (blueprint-release.yaml, TBD-A6)
@@ -124,7 +131,7 @@ jobs:
         # kit. The three top-level Flux Kustomizations cloud-init creates
         # (bootstrap-kit / sovereign-tls / infrastructure-config) had no
         # guard — so the sovereign-tls→bootstrap-kit edge (the ~75-min TLS
-        # serialization on hw130) could be narrowed and then silently drift
+        # serialization on a live installation) could be narrowed and then silently drift
         # back. This pins them to scripts/expected-cloudinit-kustomization-
         # deps.yaml; any drift fails here.
         run: bash scripts/check-cloudinit-kustomization-deps.sh
@@ -152,7 +159,7 @@ jobs:
         # Flux substitutes a Kustomization's build only when its set of
         # variables is not empty (fluxcd/pkg kustomize/kustomize_varsub.go,
         # `if len(vars) > 0`). Slot 12b substituted only from an optional
-        # ConfigMap that does not exist before hand-over, so on hw307 the Job
+        # ConfigMap that does not exist before hand-over, so on a live installation the Job
         # kept the name sovereign-object-${NETWORK_REGISTRY_REVISION:=bootstrap}
         # and the API server refused it in both regions. The first test renders
         # the kit and every Flux Kustomization it defines with that rule (both
@@ -196,7 +203,7 @@ jobs:
         # Gateway-API controller, and gives up after a HARDCODED 30s (upstream
         # v1.19.3 operator/pkg/gateway-api/cell.go:135 — no flag widens it),
         # returning a NIL error so the operator stays alive and healthy with the
-        # controller permanently off. On hw296 region me-east-215-b-1 that cost 4
+        # controller permanently off. On a live installation's region B that cost 4
         # of the console Gateway's 10 listeners and, because the console EIP pool
         # spans both regions, put every per-Org customer door at exactly 50%
         # reachability. Region A, same chart and version, returned in 16.84s.
@@ -328,7 +335,7 @@ jobs:
         # number is high enough: below 0.1.171 the cutover pivots the loft
         # chart source in the primary region ONLY (#5650/#5719), so a
         # two-region Sovereign reaches cutoverComplete=true with region B
-        # still tethered to charts.loft.sh. Measured on hw292 at 0.1.159:
+        # still tethered to charts.loft.sh. Measured live at 0.1.159:
         # 62 live ghcr.io HelmRepository tethers behind cc=true.
         run: |
           set -euo pipefail

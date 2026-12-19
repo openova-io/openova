@@ -30,6 +30,7 @@ on:
       # tests/contract.tftest.hcl.
       - 'infra/providers/_contract/**'
       - '.github/workflows/infra-hetzner-tofu.yaml'
+      - 'scripts/check-tofu-flux-envsubst.sh'
   workflow_dispatch:
 
 jobs:

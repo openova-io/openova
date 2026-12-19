@@ -29,6 +29,7 @@ on:
     paths:
       - 'platform/kagent/**'
       - '.github/workflows/build-bp-kagent.yaml'
+      - 'scripts/helm-dep.sh'
   push:
     branches: [main]
     paths:

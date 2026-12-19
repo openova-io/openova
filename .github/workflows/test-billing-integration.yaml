@@ -22,6 +22,8 @@ on:
       - 'core/services/billing/**'
       - 'core/services/shared/**'
       - '.github/workflows/test-billing-integration.yaml'
+      - 'core/controllers/pkg/offer/default-offer.json'
+      - 'core/controllers/pkg/offer/testdata/verdicts.json'
   workflow_dispatch:
 
 jobs:

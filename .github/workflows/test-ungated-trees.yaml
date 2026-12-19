@@ -71,6 +71,12 @@ on:
       - 'docs/ledger/untested-modules.txt'
       - 'scripts/check-modules-tested.py'
       - 'scripts/check-console-bundle.sh'
+      - 'clusters/_template/bootstrap-kit/11-powerdns.yaml'
+      - 'clusters/_template/bootstrap-kit/34-velero.yaml'
+      - 'platform/*-csi/chart/**'
+      - 'platform/openbao/chart/**'
+      - 'platform/powerdns/chart/**'
+      - 'platform/velero/chart/**'
   push:
     branches: [main]
     paths:

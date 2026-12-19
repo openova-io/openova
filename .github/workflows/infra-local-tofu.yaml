@@ -50,6 +50,9 @@ on:
       - 'platform/kyverno-policies/chart/**'
       - 'platform/topology-lib/chart/**'
       - 'platform/postgres/chart/**'
+      - 'clusters/_template/**'
+      - 'scripts/helm-dep.sh'
+      - 'tests/acceptance/sovereign/**'
   push:
     branches: [main]
     paths:

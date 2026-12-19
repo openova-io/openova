@@ -4,7 +4,7 @@
 # on every platform pod, and two scoped ResourceQuotas (platform-quota /
 # plan-quota). Whether Pod CREATE survives that mutation is decided by the
 # apiserver's in-tree Priority admission plugin, which no Kyverno CLI run and
-# no unit test can see (a name-only patch is refused — proven on hw307-A). This
+# no unit test can see (a name-only patch is refused — proven live on region A). This
 # workflow applies the controller's own render to kind + Kyverno and walks the
 # rollout: tests/e2e/org-platform-scope/run.sh.
 name: Preflight — per-Org platform admission scope (real apiserver)
@@ -24,6 +24,8 @@ on:
       - 'core/controllers/organization/internal/controller/platform_scope*'
       - 'tests/e2e/org-platform-scope/**'
       - '.github/workflows/preflight-org-platform-scope.yaml'
+      - 'core/controllers/organization/**'
+      - 'platform/kyverno/chart/Chart.yaml'
 
 permissions:
   contents: read

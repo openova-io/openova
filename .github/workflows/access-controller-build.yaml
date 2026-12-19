@@ -21,6 +21,15 @@ on:
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
       - '.github/workflows/access-controller-build.yaml'
+      - 'core/cmd/access-session-agent/images/tool-db-desktop/**'
+      - 'core/cmd/cert-manager-dynadot-webhook/**'
+      - 'infra/providers/*/day2/virtualmachine/**'
+      - 'infra/providers/local/day2/virtualmachine/**'
+      - 'platform/guacamole/chart/crds/accesssession.yaml'
+      - 'platform/guacamole/chart/crds/accesstarget.yaml'
+      - 'platform/guacamole/chart/files/review-rules.yaml'
+      - 'platform/guacamole/chart/templates/controller-deployment.yaml'
+      - 'platform/machine-operations/chart/crds/patchpolicies.yaml'
   workflow_dispatch:
 
 env:

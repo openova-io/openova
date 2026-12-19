@@ -41,6 +41,13 @@ on:
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
       - '.github/workflows/build-application-controller.yaml'
+      - 'docs/contracts/**'
+      - 'keys/release-cosign.pub'
+      - 'platform/stalwart-tenant/blueprint.yaml'
+      - 'platform/wordpress-tenant/blueprint.yaml'
+      - 'products/agenity/blueprint.yaml'
+      - 'products/catalyst/chart/crds/partnerclient.yaml'
+      - 'products/chargeback/internal/offerpub/testdata/published-default-offer.json'
   workflow_dispatch:
 
 env:

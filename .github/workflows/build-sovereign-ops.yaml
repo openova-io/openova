@@ -51,6 +51,19 @@ on:
       - 'products/catalyst/bootstrap/api/internal/**'
       - 'platform/system-upgrade-controller/chart/templates/node-ssh-trust.yaml'
       - '.github/workflows/build-sovereign-ops.yaml'
+      - 'clusters/_template/**'
+      - 'core/controllers/application/internal/controller/dns_items.go'
+      - 'core/controllers/pkg/regionfile/**'
+      - 'infra/providers/**'
+      - 'platform/_capabilities/object-storage.yaml'
+      - 'platform/openbao/chart/values.yaml'
+      - 'platform/postgres/chart/templates/retire-gate.yaml'
+      - 'platform/self-sovereign-cutover/**'
+      - 'scripts/release-tool'
+      - 'scripts/tests/check-network-registry/valid-two-regions.json'
+      - 'tests/fixtures/release/**'
+      - 'tests/fixtures/variables/today.env'
+      - 'tests/hermetic/handover/fixtures/ownership-pivot-job.yaml'
   workflow_dispatch:
 
 env:

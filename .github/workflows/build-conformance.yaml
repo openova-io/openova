@@ -26,6 +26,9 @@ on:
       - 'scripts/acceptance-gate.py'
       - 'docs/ledger/gates.yaml'
       - '.github/workflows/build-conformance.yaml'
+      - 'docs/adr/**'
+      - 'products/catalyst/bootstrap/ui/e2e/gate/**'
+      - 'scripts/sso-zero-click-probe.mjs'
   push:
     branches: [main]
     paths:

@@ -25,6 +25,7 @@ on:
       - 'scripts/baselines/git-writers.json'
       - 'tools/guards/go.mod'
       - '.github/workflows/check-git-writers.yaml'
+      - 'core/controllers/pkg/**'
   merge_group:
   push:
     branches: [main]

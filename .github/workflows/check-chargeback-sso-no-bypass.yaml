@@ -35,6 +35,7 @@ on:
       - 'scripts/check-chargeback-sso-no-bypass.sh'
       - 'scripts/helm-dep.sh'
       - '.github/workflows/check-chargeback-sso-no-bypass.yaml'
+      - 'clusters/_template/bootstrap-kit/**'
   workflow_dispatch:
 
 permissions:

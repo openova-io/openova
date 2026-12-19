@@ -40,6 +40,7 @@ on:
       - 'tests/integration/strategy-flip.sh'
       - 'docs/RUNBOOKS.md'
       - '.github/workflows/test-strategy-flip.yaml'
+      - 'products/catalyst/chart/**'
   workflow_dispatch:
 
 jobs:

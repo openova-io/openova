@@ -676,6 +676,12 @@ jobs:
           else
             cd tools/guards && go run ./cmd/installation-literals --base HEAD^1
           fi
+      - name: 'trigger-reads | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/trigger-reads
+      - name: 'trigger-reads | A pull-request check starts when a file it reads changes: every path a workflow with a pull_request path filter reads (in its run: lines, one level down in the scripts and Go packages they run, or declared in tools/guards/cmd/trigger-reads/reads.yaml) is in its paths, or accepted in reads.yaml with a reason'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/trigger-reads
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

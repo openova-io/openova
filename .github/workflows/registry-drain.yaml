@@ -46,6 +46,7 @@ on:
       - 'scripts/check-registry-drain.sh'
       - 'tests/registry-drain/**'
       - '.github/workflows/registry-drain.yaml'
+      - 'platform/self-sovereign-cutover/chart/**'
   push:
     branches: [main]
     paths:

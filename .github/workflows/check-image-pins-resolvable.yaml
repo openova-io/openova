@@ -10,7 +10,7 @@ name: check-image-pins-resolvable
 #   • post-cutover Sovereign — cutover step-03 mirrored the catalog AS OF
 #     cutover and nothing mirrors what is published afterwards, so the local
 #     Harbor (the only registry that Sovereign may use) 404s the new tag.
-#       Live hw292 2026-08-03: catalyst-ui tags/list -> ["fad88bd"];
+#       Live 2026-08-03: catalyst-ui tags/list -> ["fad88bd"];
 #       d674a94 -> 404 while the Pod pinned to it sat in ImagePullBackOff.
 # Nothing on the repo side revealed either: main green, GHCR tag present, pin
 # committed. This job is what notices.
@@ -42,6 +42,7 @@ on:
       - 'scripts/helm-dep.sh'
       - 'scripts/tests/test-image-pins-resolvable.sh'
       - '.github/workflows/check-image-pins-resolvable.yaml'
+      - 'products/catalyst/chart/**'
   workflow_dispatch:
 
 permissions:

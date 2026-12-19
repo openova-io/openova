@@ -4,7 +4,7 @@ name: check — fresh-prov image registry (#5281)
 # a registry the node has no working Harbor pull-through for, for EVERY future
 # PR.
 #
-# #5281 (hw279 dep 059126bb, 2026-07-20): crossplane's core image inherited the
+# #5281 (dep 059126bb, 2026-07-20): crossplane's core image inherited the
 # upstream subchart default `xpkg.upbound.io/crossplane/crossplane`. The
 # fresh-prov node registry mirror rewrites xpkg.upbound.io -> proxy-xpkg, a
 # Harbor project that does NOT exist on the mothership, so the pull fell back to
@@ -55,6 +55,8 @@ on:
       - 'tests/fixtures/variables/**'
       - 'infra/providers/huawei/main.tf'
       - '.github/workflows/check-freshprov-image-registry.yaml'
+      - 'clusters/_template/**'
+      - 'tools/guards/**'
   workflow_dispatch:
 
 permissions:

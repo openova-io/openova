@@ -37,6 +37,7 @@ on:
       - 'scripts/check-chart-content-after-version.py'
       - 'scripts/chart-content-after-version.allow'
       - '.github/workflows/cut-release-candidate.yaml'
+      - 'platform/flux/chart/**'
 
 permissions:
   actions: read

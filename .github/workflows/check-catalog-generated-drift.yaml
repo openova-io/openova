@@ -47,6 +47,9 @@ on:
       - 'products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts'
       - 'tools/guards/cmd/storefront-list/main.go'
       - '.github/workflows/check-catalog-generated-drift.yaml'
+      - 'scripts/acceptance-gate.py'
+      - 'scripts/codemod-blueprint-c1.py'
+      - 'scripts/sso-zero-click-probe.mjs'
   merge_group:
   push:
     branches: [main]

@@ -38,6 +38,10 @@ on:
       - 'scripts/generate-catalog.py'
       - 'products/catalyst/chart/templates/catalog-seed/blueprints.yaml'
       - 'clusters/_template/bootstrap-kit/**'
+      - 'platform/keycloak/**'
+      - 'platform/postgres/**'
+      - 'products/continuum/**'
+      - 'scripts/check-catalog-seed-lockstep.sh'
   push:
     branches: [main]
     paths:

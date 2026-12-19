@@ -78,6 +78,7 @@ on:
       - 'platform/keycloak/chart/values.yaml'
       - 'platform/keycloak/chart/templates/fapi-realm-profile.yaml'
       - 'platform/keycloak/extensions/fapi-consent/**'
+      - 'platform/openbao/chart/values.yaml'
   workflow_dispatch:
 
 env:

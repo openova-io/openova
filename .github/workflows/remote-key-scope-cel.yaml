@@ -44,6 +44,7 @@ on:
       - 'infra/providers/*/workspaces/**'
       - 'scripts/secret-guard-baselines/secret-object-register.yaml'
       - '.github/workflows/remote-key-scope-cel.yaml'
+      - 'scripts/helm-dep.sh'
   workflow_dispatch:
 
 permissions:
