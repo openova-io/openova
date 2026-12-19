@@ -5,7 +5,7 @@
     "applications": "audit",
     "blueprints": "deny",
     "environments": "audit",
-    "flux": "audit",
+    "flux": "deny",
     "infrastructure": "audit",
     "machine-ops": "audit",
     "organizations": "audit",
