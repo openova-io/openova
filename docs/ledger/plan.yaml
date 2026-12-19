@@ -18739,6 +18739,7 @@ packages:
   - infra/providers/huawei/main.tf
   - docs/SECURITY.md
   - infra/providers/_shared/cloudinit-control-plane.tftpl
+  - tools/guards/cmd/installation-literals/register.yaml
   resources: []
   flips: []
   implements: []
@@ -18758,7 +18759,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: 'The two bring-up Secrets flux-system/cloud-credentials and catalyst-infra/k3s-join stay, because the disk drivers, the cloud controllers and the node pools read them before the store can serve; their entries in the secret-object register move from the transitional class to class K, and the register and docs/SECURITY.md state in plain words who writes each, where it may be read and how it is rotated. What nothing needs is removed: the node autoscaler of kit slot 50 no longer lifts the cloud API token from cloud-credentials, the Hetzner pack no longer writes the empty Huawei keys and the Huawei pack no longer writes the empty Hetzner token key.'
 - id: SEC-200
