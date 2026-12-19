@@ -1,0 +1,58 @@
+# Outputs of contract version 1 (infra/providers/_contract/contract.json).
+# The front doors of the AWS pack are Elastic IPs: the gateway balancer's
+# address and, with console isolation, the console balancer's address.
+
+output "contract_version" {
+  description = "Version of the module contract this module meets."
+  value       = "1"
+}
+
+output "control_plane_ip" {
+  description = "Public address (Elastic IP) of the primary region's control-plane machine."
+  value       = aws_eip.cp[local.region_keys[0]].public_ip
+}
+
+output "load_balancer_ip" {
+  description = "Front door of the primary region: the Elastic IP of its gateway network load balancer, which targets the host ports 443, 80 and 53."
+  value       = aws_eip.lb[local.region_keys[0]].public_ip
+}
+
+output "console_load_balancer_ip" {
+  description = "Console front door: the Elastic IP of the console network load balancer when console_isolation_enabled is \"true\", else empty."
+  value       = local.console_enabled ? aws_eip.console[0].public_ip : ""
+}
+
+output "control_plane_ips_per_region" {
+  description = "Region code to the public address (Elastic IP) of its control-plane machine."
+  value       = { for code in local.region_keys : code => aws_eip.cp[code].public_ip }
+}
+
+output "network_registry" {
+  description = "Network registry (JSON): pod supernet, MTU, region separation, control-plane access lists, and per region the cluster name and identifier, node, pod and service ranges, mesh endpoint, edge address and egress addresses."
+  value       = jsonencode(local.network_registry)
+}
+
+# Contract C8 (docs/contracts/c8-seal-provider.md): the kind of the seal hook
+# of this pack, static-node-file or cloud-key-service.
+output "seal_kind" {
+  description = "Kind of the seal hook of this pack (contract C8): where the OpenBao seal key rests."
+  value       = module.seal.kind
+}
+
+# The facts a unit module needs (contract output day2_facts;
+# infra/providers/PROVIDER-INTERFACE.md section 2). A per-region fact is a
+# JSON object from the region code to the value of that region. A unit's
+# machines go in the private subnet of the region (subnet B, egress through
+# the NAT gateway), with the security group of the region.
+output "day2_facts" {
+  description = "Facts of the unit modules: VPC, private subnet, security group and k3s server address per region code, the key pair, the machine image and the prefix of resource names."
+  value = {
+    network_ids_json        = jsonencode({ for code in local.region_keys : code => aws_vpc.region[code].id })
+    subnet_ids_json         = jsonencode({ for code in local.region_keys : code => aws_subnet.b[code].id })
+    security_group_ids_json = jsonencode({ for code in local.region_keys : code => aws_security_group.region[code].id })
+    keypair_name            = aws_key_pair.main.key_name
+    image_ref               = local.image_id
+    k3s_server_url          = jsonencode({ for code in local.region_keys : code => "https://${local.control_plane_ip[code]}:6443" })
+    name_prefix             = local.name_prefix
+  }
+}

@@ -51,8 +51,13 @@ func TestTheTableOfTheRepositoryIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !measured["hetzner"] || !measured["huawei"] {
-		t.Fatalf("the providers with a worst-case module are %v, and hetzner and huawei are two of them", measured)
+	for _, p := range []string{"hetzner", "huawei", "aws"} {
+		if _, ok := measured[p]; !ok {
+			t.Fatalf("the providers with a worst case are %v, and hetzner, huawei and aws are three of them", sortedKeys(measured))
+		}
+	}
+	if _, refused := measured["aws"].of(cpLabel); !refused {
+		t.Fatalf("the worst-case data of aws does not refuse %q: %v", cpLabel, measured["aws"])
 	}
 	if problems := validate(tab, measured); len(problems) > 0 {
 		t.Fatalf("the table of the repository is not valid: %v", problems)
@@ -67,7 +72,7 @@ func TestTheTableOfTheRepositoryIsValid(t *testing.T) {
 // one finding of the rule ceiling, for every surface alone.
 func TestEveryCeilingHoldsAndOneByteMoreFails(t *testing.T) {
 	tab := realTable(t)
-	for _, provider := range []string{"hetzner", "huawei"} {
+	for _, provider := range []string{"hetzner", "huawei", "aws"} {
 		at := func(over string) (string, map[string][]byte) {
 			var sizes strings.Builder
 			files := map[string][]byte{}
@@ -264,7 +269,7 @@ func TestEveryExceptionIsUsedByAShapeOfTheRenders(t *testing.T) {
 }
 
 func TestTableValidity(t *testing.T) {
-	measured := map[string]bool{"p": true}
+	measured := map[string]refusals{"p": {}}
 	cases := []struct {
 		name, text string
 		want       int
@@ -285,11 +290,18 @@ func TestTableValidity(t *testing.T) {
 		{"a ceiling of zero", "ceiling\tp\ta\t1000\t2000\nceiling\tp\tb\t0\t2000\n", 1},
 		{"an allow-encoding of three fields", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/\n", 1},
 		{"comments, blank lines and CRLF", "# a comment\r\n\r\nceiling\tp\ta\t1000\t2000\r\n", 0},
+		{"a row of a pack that refuses another surface", "ceiling\tp\ta\t1000\t2000\nceiling\tq\t" + workerLabel + "\t4500\t16384\n", 0},
+		{"a row of a surface the pack refuses", "ceiling\tp\ta\t1000\t2000\nceiling\tq\t" + workerLabel + "\t4500\t16384\nceiling\tq\t" + cpLabel + "\t15300\t16384\n", 1},
+		{"a label that only starts with the refused one", "ceiling\tp\ta\t1000\t2000\nceiling\tq\tcontrol-planes\t4500\t16384\n", 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			tab, problems := parseTable(c.text)
-			problems = append(problems, validate(tab, measured)...)
+			measuredHere := map[string]refusals{"p": measured["p"]}
+			if strings.Contains(c.text, "\tq\t") {
+				measuredHere["q"] = refusals{"control-plane": "the pack refuses it"}
+			}
+			problems = append(problems, validate(tab, measuredHere)...)
 			if len(problems) != c.want {
 				t.Fatalf("%d problems, want %d: %v", len(problems), c.want, problems)
 			}
@@ -412,6 +424,7 @@ func TestRatchetOnAGitHistory(t *testing.T) {
 	}
 	gitIn("init", "-q", "-b", "main")
 	write("infra/providers/p/"+worstCase, "MOST_REGIONS = 6\n")
+	write("infra/providers/q/"+worstCaseJSON, `{"surfaces": [{"label": "control-plane", "refused": "the pack refuses it"}]}`)
 	write("README", "x\n")
 	empty := commit("no table")
 	write(tablePath, "ceiling\tp\ta\t1000\t2000\n")
@@ -422,6 +435,19 @@ func TestRatchetOnAGitHistory(t *testing.T) {
 	gitIn("checkout", "-q", base)
 	write(tablePath, "ceiling\tp\ta\t900\t2000\n")
 	lowered := commit("a fall")
+	enter := func(row string) string {
+		gitIn("checkout", "-q", base)
+		write(tablePath, "ceiling\tp\ta\t1000\t2000\nceiling\tq\t"+row+"\t2000\n")
+		return commit("the pack q enters")
+	}
+	qAtMargin := enter("worker\t1000")
+	qAboveMargin := enter("worker\t1100")
+	qRefused := enter("control-plane, primary region\t1000")
+	gitIn("checkout", "-q", qAtMargin)
+	write(tablePath, "ceiling\tp\ta\t1000\t2000\nceiling\tq\tworker\t900\t2000\n")
+	qFalls := commit("q falls")
+	write(tablePath, "ceiling\tp\ta\t1000\t2000\nceiling\tq\tworker\t1000\t2000\n")
+	qRaised := commit("q is raised")
 	without := filepath.Join(dir, "body-without")
 	with := filepath.Join(dir, "body-with")
 	write("body-without", "Raise it.\n")
@@ -436,6 +462,11 @@ func TestRatchetOnAGitHistory(t *testing.T) {
 		{"a fall", base, lowered, without, 0, "no ceiling"},
 		{"the change that brings the table", empty, base, without, 0, "only its validity holds"},
 		{"a raise judged from a later base", lowered, raised, without, 1, "FAIL ratchet"},
+		{"a pack of worst-case data enters at its limit less the margin", base, qAtMargin, without, 0, "no ceiling"},
+		{"a pack of worst-case data enters above its limit less the margin", base, qAboveMargin, without, 1, "the new surface q \"worker\" enters at 1100"},
+		{"a pack of worst-case data enters with a surface it refuses", base, qRefused, without, 1, "not admitted: the pack refuses it"},
+		{"a pack of worst-case data falls", qAtMargin, qFalls, without, 0, "no ceiling"},
+		{"a pack of worst-case data raised", qFalls, qRaised, without, 1, "the ceiling of q \"worker\" is raised from 900 to 1000"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

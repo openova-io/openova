@@ -1,0 +1,33 @@
+# Flux substitutes of the AWS pack: the input provider_substitutes_yaml
+# of the shared template infra/providers/_shared/cloudinit-control-plane.tftpl.
+# main.tf renders this file in each call of that template, with the values
+# of the call. The template writes the text into the data of ConfigMap
+# flux-system/sovereign-variables, twelve spaces in. Comment lines never
+# reach a node: the template drops them before it packs the document.
+#
+# First boot carries only what differs per deployment or per region. The
+# constants of the pack (the suspension of the other packs' releases, the
+# LB-IPAM, clustermesh-proxy, dnsdist hostPort and gateway hostNetwork
+# switches, the gateway host ports 443/80 and 8443/8080, the route-table
+# reconciler switch and the Cilium MTU) live in the pack ConfigMap of the
+# overlay clusters/_template/providers/aws, which Flux applies.
+#
+# The neutral keys of the pack profile (profile.yaml spec.storage.driver and
+# spec.objectStorage.checksumAlgorithm), written as literals because the
+# provisioner stages only the module's *.tf and *.tftpl files;
+# TestProviderPacks holds them equal to the profile. The storage driver is a
+# release of the overlay clusters/_template/providers/aws.
+CLOUD_STORAGE_DRIVER: "ebs.csi.aws.com"
+CLOUD_OBJECT_CHECKSUM_ALGORITHM: "CRC32"
+# The durable class the host-shared CNPG clusters name (never "", never
+# local-path; the variable validation rejects both).
+SOVEREIGN_CNPG_STORAGE_CLASS: "${default_storage_class}"
+# The one shared LB-IPAM pool sovereign-vip on the control-plane Elastic IP:
+# the clustermesh-apiserver and the name-server Services share it through
+# the sharing key. The Elastic IP is a 1:1 NAT of the private address, as on
+# the Huawei pack.
+CILIUM_LB_IPAM_CIDRS: "${node_external_ip_value}/32"
+# The control plane runs the k3s etcd on host 2379, so the peers dial the
+# clustermesh proxy on its own host port; main.tf opens that port to the
+# peer networks only (the security group rule of the nodes).
+CILIUM_CLUSTERMESH_PROXY_PORT: "${clustermesh_proxy_port}"

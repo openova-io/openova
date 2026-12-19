@@ -2,14 +2,21 @@
 // module plain and inside a ceiling that may only fall (SOV-153, the
 // architect's decision of 19 December).
 //
-// The user data of a cloud has a hard limit (32 KiB). It was once kept under
-// it by packing entries (gz+b64), which hid how much first boot carried; the
-// packing left when the content left, and first boot is written plain. The
-// table ceilings.txt beside this file holds, for every worst-case surface
-// scripts/cloudinit-size-check.py renders (today's two regions and the most
-// regions the product accepts), a ceiling: the size measured when the last
-// packed entry left, rounded up to the next 100 bytes, written beside the hard
-// limit. The guard has three modes.
+// The user data of a cloud has a hard limit (32 KiB; 16 KiB on AWS). It was
+// once kept under it by packing entries (gz+b64), which hid how much first boot
+// carried; the packing left when the content left, and first boot is written
+// plain. The table ceilings.txt beside this file holds, for every worst-case
+// surface scripts/cloudinit-size-check.py renders (today's two regions and the
+// most regions the product accepts), a ceiling: the size measured when the
+// last packed entry left (for a new surface: when it entered), rounded up to
+// the next 100 bytes, written beside the hard limit. The guard has four modes.
+//
+// The worst case of a provider is infra/providers/<provider>/user_data_worst_case.py,
+// or the data file user_data_worst_case.json the pack owns, which this guard
+// renders (worstcase.go): the repository takes no new Python (the architect's
+// decision of 20 December). A surface the data marks refused is NOT admitted
+// to the table: its pack refuses the plan that would build it, and only the
+// pack's other surfaces have rows.
 //
 // The table (no mode word) fails on
 //
@@ -17,8 +24,14 @@
 //	           with its fields, a ceiling or a limit that is not a positive
 //	           integer, a ceiling that is not a multiple of 100 or is above its
 //	           limit, a row written twice, an exception without its reason, a
-//	           provider with no infra/providers/<provider>/user_data_worst_case.py,
-//	           or such a provider with no ceiling
+//	           provider with no worst case, such a provider with no ceiling, or
+//	           a row of a surface the worst-case data refuses
+//
+// worst-case -provider P -dir D [-root R] renders the worst case the data file
+// of P states (OpenTofu evaluates the module's own locals), writes each admitted
+// surface to D and prints "<label> TAB <bytes> TAB <limit>" for it, as the
+// size check does, and states each surface it does not admit with its size on
+// the error output.
 //
 // renders -provider P -dir D [-sizes F] reads the lines "<label> TAB <bytes>
 // TAB <limit>" the size check prints (from F, or the standard input) and the
@@ -60,6 +73,7 @@
 //
 //	go run ./cmd/first-boot-size [-root R]
 //	go run ./cmd/first-boot-size renders -provider P -dir D [-sizes F] [-root R]
+//	go run ./cmd/first-boot-size worst-case -provider P -dir D [-root R]
 //	go run ./cmd/first-boot-size ratchet -base B -head H -body-file F [-root R]
 //
 // Each exits 1 on a finding and 2 when a file cannot be read.
@@ -82,13 +96,14 @@ import (
 )
 
 const (
-	tablePath    = "tools/guards/cmd/first-boot-size/ceilings.txt"
-	providersDir = "infra/providers"
-	worstCase    = "user_data_worst_case.py"
-	adrDir       = "docs/adr"
-	unfreezeID   = "first-boot-size"
-	newMargin    = 1000
-	grow         = "first boot may not grow: move content out (to Git, to the secret store, to a chart) in the same change; the ceiling is lowered when content leaves and is never raised"
+	tablePath     = "tools/guards/cmd/first-boot-size/ceilings.txt"
+	providersDir  = "infra/providers"
+	worstCase     = "user_data_worst_case.py"
+	worstCaseJSON = "user_data_worst_case.json"
+	adrDir        = "docs/adr"
+	unfreezeID    = "first-boot-size"
+	newMargin     = 1000
+	grow          = "first boot may not grow: move content out (to Git, to the secret store, to a chart) in the same change; the ceiling is lowered when content leaves and is never raised"
 )
 
 var (
@@ -163,8 +178,10 @@ func run(args []string, out, errw io.Writer) int {
 		return runRenders(args, out, errw)
 	case "ratchet":
 		return runRatchet(args, out, errw)
+	case "worst-case":
+		return runWorstCase(args, out, errw)
 	}
-	say(errw, "first-boot-size: unknown mode %q (want none, renders or ratchet)\n", mode)
+	say(errw, "first-boot-size: unknown mode %q (want none, renders, ratchet or worst-case)\n", mode)
 	return 2
 }
 
@@ -218,19 +235,29 @@ func runTable(args []string, out, errw io.Writer) int {
 	return 0
 }
 
-// measuredProviders: the folders of infra/providers holding user_data_worst_case.py.
-func measuredProviders(tree fs.FS) (map[string]bool, error) {
+// measuredProviders: the folders of infra/providers holding a worst case
+// (user_data_worst_case.json or .py), each with the surfaces its data refuses.
+func measuredProviders(tree fs.FS) (map[string]refusals, error) {
 	entries, err := fs.ReadDir(tree, providersDir)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]bool{}
+	out := map[string]refusals{}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		if _, err := fs.Stat(tree, providersDir+"/"+e.Name()+"/"+worstCase); err == nil {
-			out[e.Name()] = true
+		dir := providersDir + "/" + e.Name() + "/"
+		if text, err := fs.ReadFile(tree, dir+worstCaseJSON); err == nil {
+			r, err := packRefusals(text)
+			if err != nil {
+				return nil, fmt.Errorf("%s%s: %w", dir, worstCaseJSON, err)
+			}
+			out[e.Name()] = r
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		} else if _, err := fs.Stat(tree, dir+worstCase); err == nil {
+			out[e.Name()] = refusals{}
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
@@ -282,8 +309,8 @@ func parseTable(text string) (table, []string) {
 }
 
 // validate holds the rows to their own rules; measured is the providers with
-// a worst-case module.
-func validate(t table, measured map[string]bool) []string {
+// a worst case, each with the surfaces its data refuses.
+func validate(t table, measured map[string]refusals) []string {
 	var out []string
 	seen := map[string]int{}
 	has := map[string]bool{}
@@ -299,8 +326,12 @@ func validate(t table, measured map[string]bool) []string {
 			out = append(out, fmt.Sprintf("%s: the surface has a row already, on line %d", at, first))
 		}
 		seen[c.key()] = c.line
-		if !measured[c.provider] {
-			out = append(out, fmt.Sprintf("%s: no %s/%s/%s measures the provider %s", at, providersDir, c.provider, worstCase, c.provider))
+		r, ok := measured[c.provider]
+		if !ok {
+			out = append(out, fmt.Sprintf("%s: no worst case (%s/%s/%s or %s) measures the provider %s", at, providersDir, c.provider, worstCaseJSON, worstCase, c.provider))
+		}
+		if why, refused := r.of(c.label); refused {
+			out = append(out, fmt.Sprintf("%s: not admitted: %s", at, why))
 		}
 		has[c.provider] = true
 	}
@@ -314,14 +345,9 @@ func validate(t table, measured map[string]bool) []string {
 		}
 		seen[a.key()] = a.line
 	}
-	var names []string
-	for p := range measured {
-		names = append(names, p)
-	}
-	sort.Strings(names)
-	for _, p := range names {
+	for _, p := range sortedKeys(measured) {
 		if !has[p] {
-			out = append(out, fmt.Sprintf("the provider %s has %s/%s/%s and no ceiling", p, providersDir, p, worstCase))
+			out = append(out, fmt.Sprintf("the provider %s has a worst case and no ceiling", p))
 		}
 	}
 	return out
@@ -663,14 +689,10 @@ func runRatchet(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	headTable, problems := parseTable(headText)
-	measured := map[string]bool{}
-	for _, c := range headTable.ceilings {
-		if _, found, err := showIfExists(root, *head, providersDir+"/"+c.provider+"/"+worstCase); err != nil {
-			say(errw, "first-boot-size: %v\n", err)
-			return 2
-		} else if found {
-			measured[c.provider] = true
-		}
+	measured, err := headWorstCases(root, *head, headTable)
+	if err != nil {
+		say(errw, "first-boot-size: %v\n", err)
+		return 2
 	}
 	r := &report{out: out}
 	for _, p := range append(problems, validate(headTable, measured)...) {
@@ -703,6 +725,32 @@ func runRatchet(args []string, out, errw io.Writer) int {
 	}
 	say(out, "first-boot-size: no ceiling of %s is above the merge base %s\n", *head, mb)
 	return 0
+}
+
+// headWorstCases is measuredProviders at the commit head, for the providers of
+// its table: a pack whose worst case is the data file enters as a pack whose
+// worst case is a script does, its new rows held to the new-surface margin.
+func headWorstCases(root, head string, t table) (map[string]refusals, error) {
+	out := map[string]refusals{}
+	for _, c := range t.ceilings {
+		dir := providersDir + "/" + c.provider + "/"
+		text, found, err := showIfExists(root, head, dir+worstCaseJSON)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			if out[c.provider], err = packRefusals([]byte(text)); err != nil {
+				return nil, fmt.Errorf("%s:%s%s: %w", head, dir, worstCaseJSON, err)
+			}
+			continue
+		}
+		if _, found, err = showIfExists(root, head, dir+worstCase); err != nil {
+			return nil, err
+		} else if found {
+			out[c.provider] = refusals{}
+		}
+	}
+	return out, nil
 }
 
 // loosenings: every way the head table lets first boot carry more than the base
