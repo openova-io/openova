@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T14:45:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-19T15:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -308,6 +308,8 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-19T14:36 | [#11060](https://github.com/openova-io/openova/pull/11060) | #7087 | docs(ledger): plan update |
+| 2026-12-19T14:50 | [#11057](https://github.com/openova-io/openova/pull/11057) | fix(chart-suites): select a chart suite when a file of anoth |  |
+| 2026-12-19T14:49 | [#11056](https://github.com/openova-io/openova/pull/11056) | #10520 | fix(vm-migration): the worker image build tries every downlo |
 | 2026-12-19T12:43 | [#11055](https://github.com/openova-io/openova/pull/11055) | #7087 | docs(ledger): plan update |
 | 2026-12-19T11:06 | [#11054](https://github.com/openova-io/openova/pull/11054) | #7087 | docs(ledger): plan update |
 | 2026-12-19T10:11 | [#11053](https://github.com/openova-io/openova/pull/11053) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-19T03:05 | [#11028](https://github.com/openova-io/openova/pull/11028) | #11032 | feat(guards): the installation-literal check: a register for |
 | 2026-12-19T00:09 | [#11027](https://github.com/openova-io/openova/pull/11027) | #8941 | fix: the stability register names the architect's decisions  |
 | 2026-12-18T23:28 | [#11026](https://github.com/openova-io/openova/pull/11026) | #7087 | docs(ledger): plan update |
-| 2026-12-18T23:18 | [#11024](https://github.com/openova-io/openova/pull/11024) | #7087 | docs(ledger): plan update |
-| 2026-12-18T23:13 | [#11023](https://github.com/openova-io/openova/pull/11023) | #7087 | docs(ledger): plan update |
 
 ---
 
