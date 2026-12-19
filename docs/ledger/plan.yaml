@@ -12117,7 +12117,7 @@ packages:
   - id: A12
     run: "f=infra/providers/huawei/main.tf; test \"$(grep -c -F -- '--retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w' \"$f\")\" = 1 && test \"$(grep -c -F '/tmp/kubeconfig-rewritten' \"$f\")\" = 0 && test \"$(grep -c -F '/tmp/primary-kubeconfig-body.json' \"$f\")\" = 0 && test \"$(grep -c -F 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel' \"$f\")\" = 1 && test \"$(grep -c -F 'sh /var/lib/catalyst/mark kubeconfig-put-FAILED' \"$f\")\" -ge 1"
   - id: A13
-    run: "o=\"$(cd tests/e2e/bootstrap-kit && go test . -run '^TestWorkerCloudInit_SOV153_' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS: TestWorkerCloudInit_SOV153_')\" = 4 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- (FAIL|SKIP)')\" = 0"
+    run: "o=\"$(cd tests/e2e/bootstrap-kit && go test . -run '^TestWorkerCloudInit_SOV153_' -count=1 -v 2>&1)\" && test \"$(printf '%s\\n' \"$o\" | grep -c '^--- PASS: TestWorkerCloudInit_SOV153_')\" = 5 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^--- (FAIL|SKIP)')\" = 0"
   - id: A14
     run: "test \"$(grep -c -F 'hcloud-cloud-init:' infra/providers/hetzner/main.tf)\" = 0 && test \"$(grep -c -F 'lookup \"v1\" \"Secret\" \"catalyst-infra\" \"k3s-join\"' platform/cluster-autoscaler-hcloud/chart/templates/hetzner-node-config-secret.yaml)\" = 1 && test \"$(grep -c -F 'workerCloudInit:' clusters/_template/bootstrap-kit/50-cluster-autoscaler.yaml)\" = 1"
   - id: A15
@@ -12137,7 +12137,7 @@ packages:
     files: 70
     lines: 4500
   repeatable: false
-  ticket_rev: 6
+  ticket_rev: 7
   dropped: false
   delivers: 'The autoscaler chart renders the Hetzner worker user data from the cluster''s own Secrets, so the control-plane user data no longer carries it; the shared template writes the ring delete patch, the kubeconfig accounts and the feature-gate string once; both Huawei post-backs rewrite the kubeconfig in place and post with curl --retry; first boot writes no key of the variables document whose value equals its contract default, and the contract requires none of those 22 keys. No write_files entry is packed any more: the four control-plane surfaces are 29158, 29820, 31217 and 30770 bytes plain with two regions and 29710, 30372, 32221 and 31775 with six, the most the product accepts, each under its hard limit. The Go guard tools/guards/cmd/first-boot-size holds every surface plain and under a ceiling that may only fall, and the found file lists what remains by size.'
 - id: SOV-154
