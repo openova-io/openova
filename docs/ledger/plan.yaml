@@ -9490,9 +9490,9 @@ packages:
     files: 14
     lines: 2400
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: A Go guard in the module tools/guards that fails on a literal of one of our own installations in code that its register does not list, on a stale register entry, on a change to a file whose literal stands only in comments, and on a document or test that holds more such lines than its baseline. The check tree-guards runs it and its tests.
+  delivers: A Go guard in the module tools/guards that fails on a literal of one of our own installations in code that its register does not list, on a stale register entry, on a register that grows without an accepted decision record, on a change to a file whose literal stands only in comments, and on a document or test that holds more such lines than its baseline. The check tree-guards runs it and its tests.
 - id: CLD-165
   title: 'Billing engine: the cloud endpoint is a required setting'
   area: CLD
