@@ -84,19 +84,25 @@ describe('LoadBalancersPage', () => {
     expect(body.textContent).toContain('tcp:443')
   })
 
-  // #4818 — the Huawei gateway front door is served DIRECT via the cilium-envoy
-  // hostNetwork host port node:443/:80 (§854 / #4765 / #4706), NOT a nodePort.
-  // The label must never print "NodePort" — that falsely advertises the exact
-  // datapath the founder's absolute hard rule forbids.
+  // #4818 — the external-hostport front door is served DIRECT via the
+  // cilium-envoy hostNetwork host port node:443/:80 (§854 / #4765 / #4706),
+  // NOT a nodePort. The label must never print "NodePort" — that falsely
+  // advertises the exact datapath the founder's absolute hard rule forbids.
+  // The values are the cloud profile's spec.network.loadBalancer.mode as the
+  // API returns them (CLD-212).
   describe('formatFrontDoor', () => {
-    it('gateway-eip renders the hostPort datapath, never "NodePort"', () => {
-      const label = formatFrontDoor({ frontDoorKind: 'gateway-eip' } as never)
+    it('external-hostport renders the hostPort datapath, never "NodePort"', () => {
+      const label = formatFrontDoor({ frontDoorKind: 'external-hostport' } as never)
       expect(label).not.toContain('NodePort')
       expect(label).toContain('hostPort')
       expect(label).toContain('node:443/:80')
     })
-    it('cloud-lb renders a real provider load balancer', () => {
-      expect(formatFrontDoor({ frontDoorKind: 'cloud-lb' } as never)).toBe('Cloud load balancer')
+    it('controller renders a real cloud load balancer', () => {
+      expect(formatFrontDoor({ frontDoorKind: 'controller' } as never)).toBe('Cloud load balancer')
+    })
+    it('a retired value renders the dash, not a datapath', () => {
+      expect(formatFrontDoor({ frontDoorKind: 'gateway-eip' } as never)).toBe('—')
+      expect(formatFrontDoor({ frontDoorKind: 'cloud-lb' } as never)).toBe('—')
     })
   })
 })

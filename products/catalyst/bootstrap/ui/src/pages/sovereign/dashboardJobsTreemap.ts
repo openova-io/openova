@@ -56,6 +56,7 @@ import {
   type TreemapDimension,
   type TreemapItem,
 } from '@/lib/treemap.types'
+import { DISPLAY_TERMS } from '@/shared/constants/displayTerms.generated'
 import type { ApplicationDescriptor } from './applicationCatalog'
 import { formatRelative } from './JobsTable'
 
@@ -219,11 +220,12 @@ function appCoverageKey(appId: string): string {
 }
 
 /** Load-bearing acronyms/product names the treemap tiles actually show, so a
- *  humanized component reads the way an operator says it (mirrors the backend
- *  display.go acronym table for the tokens that appear here). */
+ *  humanized component reads the way a sovereign-admin says it (mirrors the backend
+ *  display.go acronym table for the tokens that appear here). A word of a cloud
+ *  takes the casing its provider pack declares (DISPLAY_TERMS, CLD-212). */
 const COMPONENT_ACRONYMS: Record<string, string> = {
   pg: 'PG', cnpg: 'CNPG', sso: 'SSO', oidc: 'OIDC', dns: 'DNS', api: 'API',
-  mcp: 'MCP', db: 'DB', tls: 'TLS', ca: 'CA', ui: 'UI', ip: 'IP', evs: 'EVS',
+  mcp: 'MCP', db: 'DB', tls: 'TLS', ca: 'CA', ui: 'UI', ip: 'IP',
   csi: 'CSI', ccm: 'CCM', dmz: 'DMZ', vcluster: 'vCluster', powerdns: 'PowerDNS',
 }
 
@@ -235,7 +237,7 @@ function humanizeComponent(slug: string): string {
   return key
     .split(/[-_]/)
     .filter(Boolean)
-    .map((t) => COMPONENT_ACRONYMS[t] ?? t.charAt(0).toUpperCase() + t.slice(1))
+    .map((t) => COMPONENT_ACRONYMS[t] ?? DISPLAY_TERMS[t] ?? t.charAt(0).toUpperCase() + t.slice(1))
     .join(' ')
 }
 

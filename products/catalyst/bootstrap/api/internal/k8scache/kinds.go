@@ -314,22 +314,6 @@ var DefaultKinds = []Kind{
 	// Limit). EventsPanel's empty-state bug (G89 #2636) is fixed in
 	// the events handler + UI, not by registering this kind here.
 
-	// Crossplane managed resources — provider-hcloud's K8s projection
-	// of cloud-side objects (ADR-0001 §5: cloud + K8s data are
-	// pre-married before reaching Catalyst).
-	//
-	// Optional: true (#5352) — the hcloud.crossplane.io provider is
-	// installed ONLY on the Hetzner mothership. On a Huawei-hosted
-	// Sovereign these GVRs are not served, and an
-	// unconditionally-registered informer's reflector hot-loops
-	// "Failed to watch → retry" forever, leaking memory until
-	// catalyst-api OOMKills. The AddCluster discovery gate skips them
-	// where the provider is absent (see factory.go).
-	{Name: "server.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "servers"}, Namespaced: false, Optional: true},
-	{Name: "loadbalancer.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "loadbalancers"}, Namespaced: false, Optional: true},
-	{Name: "network.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "networks"}, Namespaced: false, Optional: true},
-	{Name: "volume.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "volumes"}, Namespaced: false, Optional: true},
-
 	// vCluster.io tenants.
 	{Name: "vcluster", GVR: schema.GroupVersionResource{Group: "vcluster.com", Version: "v1alpha1", Resource: "vclusters"}, Namespaced: true},
 

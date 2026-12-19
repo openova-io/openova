@@ -22,9 +22,6 @@
 #
 # Failure here is a hard CI-fail: future controller workflows must
 # inherit the canonical shape or the same deploy-gap class re-opens.
-#
-# Mirrors scripts/check-vendor-coupling.sh's shape (single script,
-# fail-loudly, no external deps beyond grep/awk).
 
 set -euo pipefail
 

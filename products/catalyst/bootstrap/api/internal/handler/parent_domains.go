@@ -350,7 +350,7 @@ func (h *Handler) ListParentDomains(w http.ResponseWriter, r *http.Request) {
 	// role=org-pool rows. The console's parent-domain select renders from
 	// exactly those rows, so it came up disabled with one empty option and the
 	// operator could not pick a parent the server would have accepted
-	// (UAT row 8, hw293).
+	// (UAT row 8, one Sovereign).
 	//
 	// poolDomainsForOrgCreate IS the acceptance contract — reusing it here,
 	// rather than re-deriving the pool, is what keeps the two sides from
@@ -665,7 +665,7 @@ func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
 		"domain", req.Name,
 		"target", "ConfigMap/sovereign-tls-vars in flux-system on Sovereign",
 		"field", ".data.PARENT_DOMAINS_LISTENERS_YAML",
-		"reason", "hcloud_server user_data is not ignored — tofu apply would recreate the server. Fresh provs already render the listener via the chart.",
+		"reason", "the server resource's user_data is not ignored — tofu apply would recreate the server. Fresh provs already render the listener via the chart.",
 	)
 	out := ParentDomain{Name: name, Role: ParentDomainRole(role), RegistrarKind: strings.ToLower(req.RegistrarKind), FlipStatus: FlipStatusReady, AddedAt: now, FlippedAt: &flippedAt}
 	if !parent { // SOV-330: no registrar call was made: the operator sets these name servers

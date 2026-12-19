@@ -144,15 +144,17 @@ export interface LoadBalancerSpec {
   region: string
   status: TopologyStatus
   /**
-   * Provider-agnostic descriptor of HOW the cluster is fronted (Refs #3998):
-   * - 'cloud-lb'    — a real provider load balancer (e.g. Hetzner hcloud LB).
-   * - 'gateway-eip' — a cloud EIP whose ELB targets node:443/:80, the
-   *                   cilium-envoy hostNetwork host port (§854 / #4765 / #4706
-   *                   — NOT a nodePort; the gateway is served DIRECT).
-   * Lets the LB view explain the EIP+Gateway datapath. Optional —
+   * HOW the cluster is fronted (Refs #3998) — the cloud profile's
+   * spec.network.loadBalancer.mode as the API returns it:
+   * - 'controller'        — a real cloud load balancer.
+   * - 'external-hostport' — a public address whose balancer targets
+   *                         node:443/:80, the cilium-envoy hostNetwork host
+   *                         port (§854 / #4765 / #4706 — NOT a nodePort; the
+   *                         gateway is served DIRECT).
+   * Lets the LB view explain the address+Gateway datapath. Optional —
    * absent on older API builds.
    */
-  frontDoorKind?: 'cloud-lb' | 'gateway-eip'
+  frontDoorKind?: 'controller' | 'external-hostport'
 }
 
 export interface FirewallRule {

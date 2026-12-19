@@ -47,17 +47,16 @@ type K8sCacheReader interface {
 // create a cycle); the handler unwraps Deployment fields onto this
 // struct and calls Load.
 type LoaderInput struct {
-	DeploymentID     string
-	Status           string // canonical UI status
-	SovereignFQDN    string
-	Provider         string
-	Region           string
-	Regions          []provisioner.RegionSpec
-	WorkerCount      int
-	WorkerSize       string
-	CPSize           string
-	Result           *provisioner.Result
-	HetznerProjectID string
+	DeploymentID  string
+	Status        string // canonical UI status
+	SovereignFQDN string
+	Provider      string
+	Region        string
+	Regions       []provisioner.RegionSpec
+	WorkerCount   int
+	WorkerSize    string
+	CPSize        string
+	Result        *provisioner.Result
 
 	// DynamicClient — Sovereign cluster dynamic client, built from
 	// the persisted kubeconfig by the live-watcher. Nil when the
@@ -120,11 +119,10 @@ func buildCloud(in LoaderInput) []CloudTenant {
 		return []CloudTenant{}
 	}
 	tenant := CloudTenant{
-		ID:        "cloud-" + in.Provider,
-		Provider:  in.Provider,
-		Name:      in.Provider,
-		Status:    in.Status,
-		ProjectID: in.HetznerProjectID,
+		ID:       "cloud-" + in.Provider,
+		Provider: in.Provider,
+		Name:     in.Provider,
+		Status:   in.Status,
 	}
 	return []CloudTenant{tenant}
 }
@@ -253,8 +251,8 @@ func buildTopology(ctx context.Context, in LoaderInput) TopologyData {
 //	primary    → "<depID>"                  (file <depID>.yaml)
 //	secondary  → "<depID>-<regionKey>"       (file <depID>-<regionKey>.yaml)
 //
-// The declared RegionSpec.CloudRegion (e.g. "me-east-215-b") is the
-// PREFIX of the materialised regionKey (e.g. "me-east-215-b-1"), so we
+// The declared RegionSpec.CloudRegion (e.g. "region-b") is the
+// PREFIX of the materialised regionKey (e.g. "region-b-1"), so we
 // match the primary region (Regions[0] / in.Region) to the bare depID
 // cluster and every other region to the registered cluster whose id is
 // "<depID>-<CloudRegion>" or "<depID>-<CloudRegion>-*".
@@ -285,7 +283,7 @@ func perRegionDynamicClient(in LoaderInput, rs provisioner.RegionSpec) dynamic.I
 	want := in.DeploymentID + "-" + region
 	for _, cid := range in.K8sCache.Clusters() {
 		// Exact "<depID>-<region>" or suffixed "<depID>-<region>-N"
-		// (materialisation index, e.g. "...-me-east-215-b-1").
+		// (materialisation index, e.g. "...-region-b-1").
 		if cid == want || strings.HasPrefix(cid, want+"-") {
 			return clientForCluster(in, cid)
 		}
@@ -293,13 +291,13 @@ func perRegionDynamicClient(in LoaderInput, rs provisioner.RegionSpec) dynamic.I
 
 	// #5274 fallback — the declared CloudRegion can DIVERGE from the
 	// kubeconfig-id region token. The chroot's region list comes from
-	// SOVEREIGN_REGIONS_JSON (bare cloud code, e.g. "me-east-215-b" — the
+	// SOVEREIGN_REGIONS_JSON (bare cloud code, e.g. "region-b" — the
 	// exact/prefix match above) OR, when that ConfigMap key isn't wired,
 	// from the SOVEREIGN_PRIMARY_REGION / SOVEREIGN_REPLICA_REGION fallback
 	// (handler.chrootRegionsFromPrimaryReplicaEnv), which carries the FULL
-	// 4-segment cluster slug (e.g. "hw-me-east-215-b-rtz-prod", live hw101).
+	// 4-segment cluster slug (e.g. "<prov>-region-b-rtz-prod", live on one Sovereign).
 	// The secondary kubeconfig is registered under the bare cloud code
-	// ("<depID>-me-east-215-b-1"), so "<depID>-hw-me-east-215-b-rtz-prod"
+	// ("<depID>-region-b-1"), so "<depID>-<prov>-region-b-rtz-prod"
 	// never prefix-matches → region-b was rendered as buildAbsentRegion
 	// (Clusters: nil) → the Cloud graph showed "Region 2/2 · Cluster 1/1"
 	// on a fully-live 2-region Sovereign. Both strings still contain the
@@ -369,8 +367,8 @@ func clientForCluster(in LoaderInput, cid string) dynamic.Interface {
 }
 
 // trimMaterialisationIndex strips a trailing "-<digits>" materialisation
-// index off a region key ("me-east-215-b-1" → "me-east-215-b"). Keys with
-// no numeric tail are returned unchanged, so a bare "me-east-215-b" is a
+// index off a region key ("region-b-1" → "region-b"). Keys with
+// no numeric tail are returned unchanged, so a bare "region-b" is a
 // no-op.
 func trimMaterialisationIndex(s string) string {
 	i := strings.LastIndex(s, "-")
@@ -387,10 +385,10 @@ func trimMaterialisationIndex(s string) string {
 
 // regionTokensOverlap reports whether the hyphen-delimited token run of one
 // region string appears as a contiguous subsequence of the other's (either
-// direction). It lets a bare cloud code (me-east-215-b) match a full cluster
-// slug (hw-me-east-215-b-rtz-prod) that embeds it, WITHOUT the false
-// positives a raw substring test would allow ("me-east-215-b" vs
-// "me-east-215-ba" differ as tokens). Cloud-region codes are unique, so the
+// direction). It lets a bare cloud code (region-b) match a full cluster
+// slug (<prov>-region-b-rtz-prod) that embeds it, WITHOUT the false
+// positives a raw substring test would allow ("region-b" vs
+// "region-ba" differ as tokens). Cloud-region codes are unique, so the
 // embedded code resolves each declared region to exactly one cluster.
 func regionTokensOverlap(a, b string) bool {
 	at := strings.Split(a, "-")
@@ -440,7 +438,7 @@ func buildRegionFromLiveNodes(ctx context.Context, in LoaderInput) (Region, bool
 	// fall back to the in.Region hint (set by the k8sCache fan-out
 	// caller per-cluster), then the SovereignFQDN as last resort.
 	// `openova.io/region` is the catalyst-canonical label written by
-	// cloud-init (e.g., "hw-me-east-215-a-rtz-prod") — preferred over
+	// cloud-init (e.g., "<prov>-region-a-rtz-prod") — preferred over
 	// the upstream k8s topology labels because it carries the full
 	// catalyst region slug.
 	regionName := ""
@@ -884,14 +882,15 @@ func frontDoorLBs(in LoaderInput, region string) []LoadBalancer {
 	}}
 }
 
-// frontDoorKind maps spec.network.loadBalancer.mode of the cloud profile of
-// the pack named provider: external-hostport (the gateway's host ports
-// node:443/:80, never a NodePort) is gateway-eip, controller is cloud-lb.
-// Empty when the provider names no readable pack.
+// frontDoorKind is spec.network.loadBalancer.mode of the cloud profile of
+// the pack named provider, the value the console reads as it stands:
+// external-hostport (a public address whose balancer targets the gateway's
+// host ports node:443/:80, never a NodePort) or controller (a cloud load
+// balancer). Empty when the provider names no readable pack.
 func frontDoorKind(provider string) string {
 	profiles, err := cloudprofile.Load(providersDir)
 	if p, ok := profiles[provider]; err == nil && ok {
-		return map[string]string{"external-hostport": "gateway-eip", "controller": "cloud-lb"}[p.Spec.Network.LoadBalancer.Mode]
+		return p.Spec.Network.LoadBalancer.Mode
 	}
 	return ""
 }
@@ -939,7 +938,7 @@ func loadVClusters(ctx context.Context, in LoaderInput) (out []VCluster) {
 	// resource).
 	//
 	// #6370 — the group here read `vcluster.io`, which exists NOWHERE. The
-	// CRD actually installed is `vclusters.vcluster.com` (measured on hw299:
+	// CRD actually installed is `vclusters.vcluster.com` (measured on one Sovereign:
 	// 374 CRDs, `vclusters.vcluster.com` present), and k8scache/kinds.go has
 	// always registered the correct `vcluster.com`. This lister therefore
 	// queried a group that does not exist and got an empty list every time,
@@ -956,7 +955,7 @@ func loadVClusters(ctx context.Context, in LoaderInput) (out []VCluster) {
 	// correct by accident: with the wrong group this lister could never report
 	// a vcluster even once the platform operator starts creating CRs. Callers
 	// must keep treating an empty CR list as "no CRs", NOT as "no vclusters" —
-	// a running vcluster is a StatefulSet (hw299: `mailwalk/vcluster` ready
+	// a running vcluster is a StatefulSet (the same Sovereign: `mailwalk/vcluster` ready
 	// 1/1 while this list was empty).
 	gvr := schema.GroupVersionResource{
 		Group:    "vcluster.com",
@@ -1018,7 +1017,7 @@ func loadVClusters(ctx context.Context, in LoaderInput) (out []VCluster) {
 	// per-Org vcluster (bp-rtz-vcluster / org-controller) renders a StatefulSet
 	// named `vcluster` in the Org boundary ns WITHOUT a vcluster.io/.com CR AND
 	// without the catalyst.openova.io/vcluster-role ns label, so BOTH sources
-	// above miss it → "vCluster 0/0" despite a Running 1/1 vcluster (live hw225
+	// above miss it → "vCluster 0/0" despite a Running 1/1 vcluster (live on one Sovereign
 	// uat225wp 2026-07-05, #936 class). Enumerate app=vcluster StatefulSets,
 	// deduping against namespaces already emitted above. Refs #4739.
 	seen := map[string]bool{}
@@ -1077,7 +1076,7 @@ func vclusterRole(labels map[string]string) string {
 //
 // #5611 second defect (region fold): both collectors read ONLY
 // in.DynamicClient — the PRIMARY region's cluster — while buildTopology
-// beside them already fans out per region. On the 2-region hw292 that
+// beside them already fans out per region. On one 2-region Sovereign that
 // makes the Volumes chip report region-a's 57 PVs while the
 // PersistentVolumes chip (k8scache SSE, which fans out across every
 // registered cluster) reports the true union of 105. Same object kind,
@@ -1096,8 +1095,8 @@ func buildStorage(ctx context.Context, in LoaderInput) StorageData {
 // storageSource — one live cluster the storage collectors read from,
 // plus the region key that cluster belongs to. The region key is the
 // AUTHORITATIVE region attribution for every object read through it:
-// on hw292 both regions' EVS PVs carry the SAME CSI topology zone
-// (`topology.evs.csi.huaweicloud.com/zone = me-east-215a`, verified
+// on that Sovereign both regions' EVS PVs carry the SAME CSI topology zone
+// (`topology.evs.csi.huaweicloud.com/zone = zone-a`, verified
 // live 2026-08-06 on both kubeconfigs), so the in-object topology term
 // cannot separate the regions and only the source cluster can.
 type storageSource struct {
@@ -1256,8 +1255,8 @@ func loadVolumes(ctx context.Context, srcs []storageSource) (out []Volume) {
 			spec, _, _ := nestedMap(item.Object, "spec")
 			status, _, _ := nestedMap(item.Object, "status")
 			// Region attribution: the SOURCE cluster wins over the PV's
-			// own CSI topology term. On hw292 every PV in BOTH regions
-			// reports zone "me-east-215a", so the in-object term folds
+			// own CSI topology term. On one 2-region Sovereign every PV in BOTH regions
+			// reports zone "zone-a", so the in-object term folds
 			// the two regions into one filter value; the cluster the PV
 			// was read from is the honest answer. Fall back to the
 			// topology term only when the source carries no region key.

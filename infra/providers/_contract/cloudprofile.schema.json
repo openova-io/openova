@@ -132,7 +132,8 @@
                 "controlPlane": {"$ref": "#/$defs/floor"},
                 "worker": {"$ref": "#/$defs/floor"}
               }
-            }
+            },
+            "nodeRegionLabels": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Node labels this cloud sets with the node's region, read after the two standard topology labels when a node carries neither. Reader: the API's node listing (handler k8s.go, CLD-212)."}
           }
         },
         "storage": {

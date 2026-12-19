@@ -229,8 +229,9 @@ func TestNew_TolerantOfMissingGHCRPullToken(t *testing.T) {
 	}
 	// And the Provisioner must still be wired with the other fields the
 	// rest of the code path reads — proves the whole struct didn't
-	// short-circuit on the missing env.
-	if p.ModulePath == "" || p.WorkDir == "" {
+	// short-circuit on the missing env. ModulePath is empty by default:
+	// the module is the request's provider under cloudprofile.DefaultDir.
+	if p.WorkDir == "" {
 		t.Fatalf("New() returned an under-populated Provisioner: %+v", p)
 	}
 }

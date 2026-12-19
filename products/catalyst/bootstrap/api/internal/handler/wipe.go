@@ -35,7 +35,7 @@
 // implementation ran `tofu destroy` bound to r.Context(), so nginx
 // closing the client connection at 60s cancelled the context and
 // SIGKILLed the destroy mid-teardown, stranding the record at
-// status=wiping forever (hw268 incident). Poll GET
+// status=wiping forever (one Sovereign's incident). Poll GET
 // /api/v1/deployments/{id} for status=wiped + the `lastWipeReport`
 // field (same shape this file used to return synchronously), or GET
 // .../events for the live SSE purge log.
@@ -423,7 +423,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// Go's server then cancels r.Context() because the peer connection
 	// closed, which cancelled tofuCtx and SIGKILLed the `tofu destroy`
 	// subprocess partway through (region-a destroyed, region-b/EIPs/
-	// VPCs/S3 left behind — the hw268 incident). runWipePurge below
+	// VPCs/S3 left behind — one Sovereign's incident). runWipePurge below
 	// roots every internal context in context.Background() instead, so
 	// a slow or disconnected client can never abort an in-flight
 	// destroy again. The wizard (or any client) polls
@@ -675,7 +675,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, creds map[string]stri
 			// is a visible wipe error, not a silently-swallowed line.
 			if err := h.deleteSovereignParentZoneRecordsWithFallback(dnsCtx, fqdn, parent); err != nil {
 				report.Errors = append(report.Errors, "sovereign dns teardown ("+parent+"): "+err.Error())
-				emit("wipe", "error", "sovereign DNS teardown FAILED for zone "+parent+" — stale records may linger and resolve a released EIP; re-run the wipe (idempotent) or delete them by hand: "+err.Error())
+				emit("wipe", "error", "sovereign DNS teardown FAILED for zone "+parent+" — stale records may linger and resolve a released public IP; re-run the wipe (idempotent) or delete them by hand: "+err.Error())
 			} else {
 				emit("wipe", "info", "sovereign DNS records deleted from parent zone "+parent)
 			}
@@ -775,7 +775,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, creds map[string]stri
 	// Refs #5193 (item 3) — RETAIN the per-deployment tofu workdir (tfvars +
 	// terraform.tfstate) unless the wipe is VERIFIED complete. Removing it
 	// unconditionally here clobbered the exact state a retried wipe
-	// re-destroys against after a PARTIAL destroy (the hw268 shape: region-a
+	// re-destroys against after a PARTIAL destroy (the shape one Sovereign hit: region-a
 	// tore down but region-b/EIPs/VPCs/OBS survived), leaving the env
 	// un-wipeable via the clean tofu path — the retry then fell back to the
 	// name-prefix orphan sweep only. provisioner.Destroy already PRESERVES the

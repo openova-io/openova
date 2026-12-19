@@ -68,7 +68,7 @@ func kubeconfigsDir() string {
 // loads this same kubeconfig into its own k8sCache — sits outside both
 // per-region VPCs and can only reach the DNAT'd EIP. But the IN-CLUSTER
 // catalyst-api (the chroot) runs INSIDE region-a's VPC, where that EIP
-// is unroutable (HCS DNAT is external-only; verified live on hw173:
+// is unroutable (HCS DNAT is external-only; verified live on one Sovereign:
 // region-a pod → EIP:6443 times out, region-a pod → peer private-IP:6443
 // is OPEN over the existing cross-VPC peering). So the chroot rewrites
 // the server host to this private IP, which IS region-a-routable via the
@@ -155,7 +155,7 @@ var safeIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 //
 // #6112 named the two ways an unusable document can be sitting at one of these
 // paths when a reader fires — a truncated upload, or a TORN WRITE — and fixed
-// the readers, deliberately leaving the question of which produced the hw293
+// the readers, deliberately leaving the question of which produced one Sovereign's
 // artefact open because its own fix did not depend on the answer. This closes
 // the second one at its source.
 //
@@ -166,8 +166,8 @@ var safeIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 // onDiskSecondaryKubeconfigKeys / orgConsoleTLSPoolRegions scan it. A reader
 // landing inside the truncate window sees a coherent-looking shell.
 //
-// Measured: hw293 (dep a0077ba47e3720e5) carried
-// `a0077ba47e3720e5-me-east-215-b-1.yaml` at 95 bytes — `apiVersion`, `kind`,
+// Measured: one Sovereign (dep a0077ba47e3720e5) carried
+// `a0077ba47e3720e5-region-b-1.yaml` at 95 bytes — `apiVersion`, `kind`,
 // one `clusters[]` entry, then nothing, ending mid-token on `  name: c` with no
 // trailing newline — while the mothership's copy of the SAME region was 2959
 // bytes and carried all six top-level keys. A complete source and a prefix at
@@ -244,7 +244,7 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 	//
 	// Pre-fix, non-empty was the whole contract: a 95-byte credential-less
 	// shell (no contexts, no users, no current-context) was persisted over
-	// region B's slot on hw293 and only THEN failed to parse at AddCluster,
+	// region B's slot on dep a0077ba47e3720e5 and only THEN failed to parse at AddCluster,
 	// leaving a 500 response and the unusable file both. See
 	// secondary_kubeconfig_completeness.go for the measured record.
 	//
@@ -315,7 +315,7 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		healed, healedTo, reason := selfHealKubeconfigServer(raw)
 		if healedTo != "" {
 			raw = healed
-			h.log.Info("secondary-kubeconfig: self-healed server host EIP -> reachable private SAN (#4000)",
+			h.log.Info("secondary-kubeconfig: self-healed server host public IP -> reachable private SAN (#4000)",
 				"depId", body.DeploymentID,
 				"region", body.RegionKey,
 				"healedTo", healedTo,

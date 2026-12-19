@@ -332,27 +332,34 @@ func TestResolveModulePath_SwapsProviderDirectory(t *testing.T) {
 			want:       "/infra/providers/huawei",
 		},
 		{
-			name:       "empty-provider-falls-back-to-hetzner",
-			modulePath: "/infra/providers/hetzner",
-			provider:   "",
-			want:       "/infra/providers/hetzner",
-		},
-		{
 			name:       "case-insensitive-provider-lower-cased",
 			modulePath: "/infra/providers/hetzner",
 			provider:   "HUAWEI",
 			want:       "/infra/providers/huawei",
 		},
+		{name: "no-override-hetzner", provider: "hetzner", want: "/infra/providers/hetzner"},
+		{name: "no-override-huawei", provider: "huawei", want: "/infra/providers/huawei"},
+		{name: "no-override-local", provider: "local", want: "/infra/providers/local"},
+		{name: "override-x-hetzner-gives-x-huawei", modulePath: "/x/providers/hetzner", provider: "huawei", want: "/x/providers/huawei"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &Provisioner{ModulePath: tc.modulePath}
-			got := p.resolveModulePath(tc.provider)
+			got, err := p.resolveModulePath(tc.provider)
+			if err != nil {
+				t.Fatalf("resolveModulePath(%q) error: %v", tc.provider, err)
+			}
 			if got != tc.want {
 				t.Errorf("resolveModulePath(%q) with ModulePath=%q = %q, want %q",
 					tc.provider, tc.modulePath, got, tc.want)
 			}
 		})
+	}
+	for _, modulePath := range []string{"", "/infra/providers/hetzner"} {
+		p := &Provisioner{ModulePath: modulePath}
+		if got, err := p.resolveModulePath("  "); err == nil {
+			t.Errorf("resolveModulePath(empty) with ModulePath=%q = %q, want an error: no provider is the default", modulePath, got)
+		}
 	}
 }
 

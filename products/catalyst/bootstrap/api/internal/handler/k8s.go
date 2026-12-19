@@ -51,8 +51,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/jsonutil"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // K8sListResponse — wire shape of GET /sovereigns/{id}/k8s/{kind}.
@@ -414,21 +416,14 @@ func flattenK8sListItemsWithClusters(kind string, items []*unstructured.Unstruct
 			// canonical K8s topology labels (post-1.17) win; older
 			// failure-domain labels are accepted as fallback so legacy
 			// kubelets registered with the v1.16- ecosystem still light
-			// up the matrix asserts (TC-260/261).
-			//
-			// Hetzner CCM also publishes location-flavoured labels for
-			// the boundary cases where a Sovereign cluster joins
-			// nodes from multiple Hetzner locations under one
-			// topology zone — `instance.hetzner.cloud/location`
-			// disambiguates fsn1 vs hel1 vs nbg1 even when both
-			// register `topology.kubernetes.io/region=eu-central`.
+			// up the matrix asserts (TC-260/261). After both come the
+			// labels a cloud sets with the node's region, as its profile
+			// names them (spec.compute.nodeRegionLabels).
 			labels := it.GetLabels()
-			if region := firstNonEmptyLabel(labels,
+			if region := firstNonEmptyLabel(labels, append([]string{
 				"topology.kubernetes.io/region",
 				"failure-domain.beta.kubernetes.io/region",
-				"instance.hetzner.cloud/location",
-				"csi.hetzner.cloud/location",
-			); region != "" {
+			}, cloudprofile.NodeRegionLabels(provisioner.ProvidersDir)...)...); region != "" {
 				base["region"] = region
 			}
 			if zone := firstNonEmptyLabel(labels,
@@ -912,8 +907,8 @@ func (h *Handler) k8sCacheHasCluster(id string) bool {
 // holds EVERY managed Sovereign's clusters at once (one .yaml per
 // deployment in /var/lib/catalyst/kubeconfigs), so a blind
 // `h.k8sCache.Clusters()` fan-out merged a sibling deployment's Nodes
-// into the page being viewed — the hw178 page rendered 39 nodes spanning
-// hw136 + two already-wiped deployments whose stale cluster IDs had not
+// into the page being viewed — one Sovereign's page rendered 39 nodes spanning
+// a second Sovereign + two already-wiped deployments whose stale cluster IDs had not
 // been evicted. Scoping the fan-out to the requested deployment's own
 // cluster-id prefix fixes the cross-deployment leak at the read tier
 // (the eviction half is fixed in k8scache's rescan-prune loop).
@@ -930,7 +925,7 @@ func (h *Handler) k8sCacheHasCluster(id string) bool {
 // k8scache.LoadClustersFromDir stem), so "sovereign-<fqdn>" shares no
 // prefix with "<depID>-<region>" and the loop below silently excluded
 // EVERY secondary region — the "one region only, no region label" read
-// this issue reports (hw291: NetworkPolicies/CiliumNetworkPolicies
+// this issue reports (one Sovereign: NetworkPolicies/CiliumNetworkPolicies
 // streams/lists silently returning exactly one region's count instead of
 // the Sovereign-wide set).
 //
