@@ -484,7 +484,9 @@ def total(kind):
     each = ", ".join("%s %s CPU %s" % (n, res[n][kind]["cpu"], res[n][kind]["memory"]) for n in names)
     return "%dm CPU and %dMi (%s)" % (cpu, mem >> 20, each)
 open(os.path.join(out, "resources"), "w").write("its Pod requests %s; limits %s\n" % (total("requests"), total("limits")))
-deadline = {"addresses": 900, "regions": 9000, "live": 19200, "update": 19200}[mode]
+# live: 320 minutes as before, plus 750 for the worst case of the child walk (SOV-G15), 10 minutes
+# under the timeout of the job live of foundation-gate.yaml.
+deadline = {"addresses": 900, "regions": 9000, "live": 64200, "update": 19200}[mode]
 pod = {"restartPolicy": "Never", "automountServiceAccountToken": False, "enableServiceLinks": False,
        "securityContext": {"runAsNonRoot": True, "runAsUser": 65534, "runAsGroup": 65534, "fsGroup": 65534,
                            "seccompProfile": {"type": "RuntimeDefault"}},
@@ -1165,7 +1167,7 @@ cmd_plan() {
 
 # ---------------------------------------------------------------- in the Job: container probe
 cmd_probe() {
-  local deadline=$(( $(date +%s) + ${GATE_PROBE_WAIT_MINUTES:-330} * 60 )) d="$SCRATCH/probe" rc said=0
+  local deadline=$(( $(date +%s) + ${GATE_PROBE_WAIT_MINUTES:-1080} * 60 )) d="$SCRATCH/probe" rc said=0
   mkdir -p "$SCRATCH/home" "$SCRATCH/tmp"
   while [ ! -e "$SHARED/probe.go" ] && [ ! -e "$SHARED/probe.skip" ]; do
     [ "$(date +%s)" -ge "$deadline" ] && { echo "no sign of the container gate; the probe did not run"; exit 0; }
