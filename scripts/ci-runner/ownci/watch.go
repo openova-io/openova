@@ -137,6 +137,18 @@ func freeGB(path string) float64 {
 
 var setupStepRe = regexp.MustCompile(`(?i)^([^|]*\| )?(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download |fetch )`)
 
+// containerCleanup is true for act's own error when it removes a job's container after the
+// job's last step ("Complete job": "failed to remove container: ... context deadline exceeded",
+// "Error while stop job container: ..."). It comes after every step of the check has ended, so
+// it is no error of the check: on pull request 10957 (18 December, a runner under load) the
+// chart suites of machine-operations and kyverno-policies passed every script, the removal
+// timed out after act's minute, and with the matrix result act keeps (an earlier combination,
+// bge, had failed) the line made both combinations failures.
+func containerCleanup(l actLine) bool {
+	return l.Step == "Complete job" &&
+		(strings.HasPrefix(l.Msg, "failed to remove container") || strings.HasPrefix(l.Msg, "Error while stop job container"))
+}
+
 // setupStep is true for a step of the runner's making rather than the check itself: a
 // checkout, a setup-* action, a "Set up ..." or "Install ..." step, a "Post ..." step, an image
 // pull, a download or act's fetch of an action. Under load these fail on the machine, not on
@@ -542,7 +554,7 @@ func (w *watcher) handle(b []byte) {
 	// An annotation (::error:: prints an error-level line "❗  ::error::...") fails nothing, and
 	// neither does a step allowed to fail (continue-on-error: act prints "Failed but continue
 	// next step", then the step's "❌  Failure - " line).
-	if !l.Raw && (l.Level == "error" || l.Level == "fatal") && !strings.HasPrefix(strings.TrimSpace(l.Msg), "❗") {
+	if !l.Raw && (l.Level == "error" || l.Level == "fatal") && !strings.HasPrefix(strings.TrimSpace(l.Msg), "❗") && !containerCleanup(l) {
 		e.errLine = true
 	}
 	if !l.Raw && strings.Contains(l.Msg, "Failed but continue next step") {

@@ -60,23 +60,6 @@ permissions:
 jobs:
   build-chargeback:
     runs-on: ubuntu-latest
-    services:
-      # The binary applies its migrations at startup (spec §1), so the
-      # smoke gate needs a real Postgres — the same shape the chart's CNPG
-      # Cluster provides on a Sovereign.
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: chargeback
-          POSTGRES_PASSWORD: chargeback
-          POSTGRES_DB: chargeback
-        ports:
-          - 15432:5432
-        options: >-
-          --health-cmd "pg_isready -U chargeback"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     steps:
       - uses: actions/checkout@v4
 
@@ -104,18 +87,47 @@ jobs:
           npm run build
           npm test
 
+      # The binary applies its migrations at startup (spec §1), so the module
+      # tests and the smoke gate need a real Postgres — the same shape the
+      # chart's CNPG Cluster provides on a Sovereign. It runs in a network of
+      # this job (the smoke container reaches it by name) and is published on
+      # a port of the loopback address that the kernel chooses: a fixed port
+      # (a service's 15432:5432) is one port for every job of the machine, and
+      # two jobs of two pull requests cannot hold it at once.
+      - name: Start PostgreSQL on a free port of the loopback address
+        run: |
+          set -euo pipefail
+          docker network create "cb-net-${GITHUB_RUN_ID}" >/dev/null
+          docker run -d --name "cb-pg-${GITHUB_RUN_ID}" --network "cb-net-${GITHUB_RUN_ID}" -p 127.0.0.1::5432 \
+            -e POSTGRES_USER=chargeback -e POSTGRES_PASSWORD=chargeback -e POSTGRES_DB=chargeback postgres:16-alpine
+          addr="$(docker port "cb-pg-${GITHUB_RUN_ID}" 5432/tcp | head -n 1)"
+          [ -n "$addr" ] || { echo "::error::PostgreSQL has no published port"; exit 1; }
+          echo "CB_PG_ADDR=${addr}" >> "$GITHUB_ENV"
+          echo "CHARGEBACK_TEST_DATABASE_URL=postgres://chargeback:chargeback@${addr}/chargeback?sslmode=disable" >> "$GITHUB_ENV"
+          # Over TCP: the image's first start answers on its socket only, then restarts.
+          for _ in $(seq 1 60); do
+            if docker exec "cb-pg-${GITHUB_RUN_ID}" pg_isready -h 127.0.0.1 -U chargeback -d chargeback -q; then
+              echo "PostgreSQL answers on ${addr}"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "cb-pg-${GITHUB_RUN_ID}" 2>&1 | tail -50
+          echo "::error::PostgreSQL did not become ready"
+          exit 1
+
       # A database that lives for one job needs no durability. Without disk syncs
       # the TRUNCATE between tests no longer waits on the runner's disk (it
       # synced 253 rebuilt indexes one by one, 31 to 41 ms each on a busy
-      # runner, and ran past its 30 s). A service takes no server arguments, so
-      # the settings go over its port; all three apply on a reload, which the
-      # server takes before it accepts the next connection.
+      # runner, and ran past its 30 s). The settings go over its port; all
+      # three apply on a reload, which the server takes before it accepts the
+      # next connection.
       - name: The test database without disk syncs
         env:
           PGPASSWORD: chargeback
         run: |
           set -euo pipefail
-          q() { psql -h 127.0.0.1 -p 15432 -U chargeback -d chargeback -v ON_ERROR_STOP=1 -At "$@"; }
+          q() { psql -h "${CB_PG_ADDR%:*}" -p "${CB_PG_ADDR##*:}" -U chargeback -d chargeback -v ON_ERROR_STOP=1 -At "$@"; }
           q -c 'ALTER SYSTEM SET fsync = off' -c 'ALTER SYSTEM SET synchronous_commit = off' -c 'ALTER SYSTEM SET full_page_writes = off' -c 'SELECT pg_reload_conf()'
           got="$(q -c "SELECT string_agg(name || '=' || setting, ' ' ORDER BY name) FROM pg_settings WHERE name IN ('fsync', 'full_page_writes', 'synchronous_commit')")"
           echo "$got"
@@ -123,13 +135,12 @@ jobs:
 
       - name: Run the module tests
         # The tests that need a database (internal/testdb) run against the
-        # postgres service above; in CI they fail, not skip, without it. -p 1:
+        # PostgreSQL started above (CHARGEBACK_TEST_DATABASE_URL, set by that
+        # step); in CI they fail, not skip, without it. -p 1:
         # every package wipes the one database between its tests. Every test
         # runs, none skipped: a test that fixes its clock gives it to the
         # store too (store.SetClock) where the store reads the present, so no
         # result depends on the day or the hour the job runs at.
-        env:
-          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable
         run: |
           set -euo pipefail
           cd products/chargeback
@@ -146,7 +157,6 @@ jobs:
       # that matches nothing turns the job red instead of passing in silence.
       - name: Prove the standalone installation option
         env:
-          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable
           NO_COLOR: "1"
         run: |
           set -euo pipefail
@@ -229,23 +239,29 @@ jobs:
           set -euo pipefail
           IMG="${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}"
           KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-          docker run -d --name "cb-smoke-${GITHUB_RUN_ID}" --network host \
-            -e LISTEN_ADDR=":18080" \
-            -e DATABASE_URL="postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable" \
+          # In the job's network beside the database (by its name), published on
+          # a port of the loopback address that the kernel chooses. PUBLIC_URL
+          # only makes the links of mails and reports.
+          docker run -d --name "cb-smoke-${GITHUB_RUN_ID}" --network "cb-net-${GITHUB_RUN_ID}" -p 127.0.0.1::8080 \
+            -e LISTEN_ADDR=":8080" \
+            -e DATABASE_URL="postgres://chargeback:chargeback@cb-pg-${GITHUB_RUN_ID}:5432/chargeback?sslmode=disable" \
             -e APP_ENCRYPTION_KEY="$KEY" \
             -e OPERATOR_EMAILS="smoke@example.invalid" \
-            -e PUBLIC_URL="http://127.0.0.1:18080" \
+            -e PUBLIC_URL="http://chargeback.smoke.invalid" \
             -e PROFILE=sovereign \
             -e CLOUD_API_ENDPOINT_TEMPLATE="https://%s.%s.example-cloud.test" \
             "$IMG"
+          addr="$(docker port "cb-smoke-${GITHUB_RUN_ID}" 8080/tcp | head -n 1)"
+          [ -n "$addr" ] || { echo "FAIL: the smoke container has no published port"; exit 1; }
+          BASE="http://${addr}"
           for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
+            if curl -fsS "$BASE/healthz" >/dev/null 2>&1; then
               echo "healthz OK"
-              curl -fsS http://127.0.0.1:18080/readyz >/dev/null
+              curl -fsS "$BASE/readyz" >/dev/null
               echo "readyz OK"
-              curl -fsS http://127.0.0.1:18080/ | grep -q '<div id="root">'
+              curl -fsS "$BASE/" | grep -q '<div id="root">'
               echo "embedded UI OK"
-              code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/auth/me)
+              code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/v1/auth/me")
               [ "$code" = "401" ] || { echo "FAIL: unauthenticated /api/v1/auth/me returned $code, want 401"; docker logs "cb-smoke-${GITHUB_RUN_ID}"; exit 1; }
               echo "auth gate OK"
               if docker logs "cb-smoke-${GITHUB_RUN_ID}" 2>&1 | grep -q "$KEY"; then
@@ -258,6 +274,12 @@ jobs:
             sleep 2
           done
           echo "FAIL: /healthz never served"; docker logs "cb-smoke-${GITHUB_RUN_ID}"; docker rm -f "cb-smoke-${GITHUB_RUN_ID}"; exit 1
+
+      - name: Stop PostgreSQL and the job's network
+        if: always()
+        run: |
+          docker rm -f "cb-smoke-${GITHUB_RUN_ID}" "cb-pg-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
+          docker network rm "cb-net-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
 
       - name: Push image (only after smoke gate is green)
         id: push

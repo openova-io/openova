@@ -12,8 +12,10 @@ name: cortex — vet, test and the store against PostgreSQL (PRD-202)
 #                           TestPostgresStore passed.
 #
 # The image has no entry point that creates a database, so the job starts it with initdb
-# and postgres on the runner's loopback address (host network, nothing published), the way
-# spikes PRD-060 and PRD-061 ran it. Each job first proves on throw-away modules that its
+# and postgres, the way spikes PRD-060 and PRD-061 ran it, off the host network, published
+# on a port of the runner's loopback address that the kernel chooses: a fixed port (5432 on the
+# host network) is one port for every job of the machine, and two jobs of two pull requests
+# cannot hold it at once. Each job first proves on throw-away modules that its
 # check can fail, one case per rule, and that it passes a clean module.
 
 on:
@@ -92,8 +94,8 @@ jobs:
     env:
       # The platform's PostgreSQL image, tag 16, pinned by digest (PostgreSQL 16.15, vector 0.8.6).
       PG_IMAGE: ghcr.io/cloudnative-pg/postgresql@sha256:34cd4159d07b3410a1b29da35072e2e927a0905e717a61afa3814624a2e8859a
-      # The store's tests skip without this address; here a skip fails the job.
-      CORTEX_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
+      # The store's tests skip without CORTEX_TEST_DATABASE_URL; here a skip fails the job. The
+      # step that starts PostgreSQL sets it, with the port the kernel gave.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -102,17 +104,22 @@ jobs:
           go-version-file: products/cortex/go.mod
           cache: false
 
-      - name: Start PostgreSQL with the vector extension on 127.0.0.1:5432
+      - name: Start PostgreSQL with the vector extension on a free port of the loopback address
         run: |
           set -euo pipefail
           docker pull --quiet "$PG_IMAGE"
-          docker run -d --name "pg-${GITHUB_RUN_ID}" --network host --entrypoint bash "$PG_IMAGE" -c \
+          # -p 127.0.0.1::5432: the host port is left to the kernel; docker port reads it back.
+          docker run -d --name "pg-${GITHUB_RUN_ID}" -p 127.0.0.1::5432 --entrypoint bash "$PG_IMAGE" -c \
             'set -e; bin="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"
              "$bin/initdb" -D /tmp/pgdata -U postgres --auth=trust --encoding=UTF8 --no-locale >/dev/null
-             exec "$bin/postgres" -D /tmp/pgdata -c listen_addresses=127.0.0.1 -c port=5432 -c unix_socket_directories=/tmp'
+             exec "$bin/postgres" -D /tmp/pgdata -c listen_addresses="*" -c port=5432 -c unix_socket_directories=/tmp'
+          addr="$(docker port "pg-${GITHUB_RUN_ID}" 5432/tcp | head -n 1)"
+          [ -n "$addr" ] || { echo "::error::PostgreSQL has no published port"; exit 1; }
+          echo "CORTEX_TEST_DATABASE_URL=postgres://postgres@${addr}/postgres?sslmode=disable" >> "$GITHUB_ENV"
           for _ in $(seq 1 60); do
             if docker exec "pg-${GITHUB_RUN_ID}" bash -c '"$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/pg_isready" -h 127.0.0.1 -p 5432 -q'; then
               docker exec "pg-${GITHUB_RUN_ID}" bash -c '"$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/postgres" --version'
+              echo "PostgreSQL answers on ${addr}"
               exit 0
             fi
             sleep 1

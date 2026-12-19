@@ -93,23 +93,11 @@ jobs:
     name: go test with PostgreSQL — products/fingate
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: fingate
-          POSTGRES_PASSWORD: fingate
-          POSTGRES_DB: fingate_test
-        options: >-
-          --health-cmd "pg_isready -U fingate"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
-        ports:
-          - 5432:5432
-    env:
-      # The tests of the PostgreSQL store skip without this address; here a skip fails the job.
-      FINGATE_TEST_DATABASE_URL: postgres://fingate:fingate@localhost:5432/fingate_test?sslmode=disable
+    # The tests of the PostgreSQL store skip without FINGATE_TEST_DATABASE_URL; here a skip fails
+    # the job. The database is published on a port of the loopback address that the kernel
+    # chooses, and the step that starts it sets the address: a fixed port (a service's 5432:5432)
+    # is one port for every job of the machine, and two jobs of two pull requests cannot hold it
+    # at once.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -117,6 +105,26 @@ jobs:
         with:
           go-version-file: products/fingate/go.mod
           cache: false
+
+      - name: Start PostgreSQL on a free port of the loopback address
+        run: |
+          set -euo pipefail
+          docker run -d --name "fingate-pg-${GITHUB_RUN_ID}" -p 127.0.0.1::5432 \
+            -e POSTGRES_USER=fingate -e POSTGRES_PASSWORD=fingate -e POSTGRES_DB=fingate_test postgres:16-alpine
+          addr="$(docker port "fingate-pg-${GITHUB_RUN_ID}" 5432/tcp | head -n 1)"
+          [ -n "$addr" ] || { echo "::error::PostgreSQL has no published port"; exit 1; }
+          echo "FINGATE_TEST_DATABASE_URL=postgres://fingate:fingate@${addr}/fingate_test?sslmode=disable" >> "$GITHUB_ENV"
+          # Over TCP: the image's first start answers on its socket only, then restarts.
+          for _ in $(seq 1 60); do
+            if docker exec "fingate-pg-${GITHUB_RUN_ID}" pg_isready -h 127.0.0.1 -U fingate -d fingate_test -q; then
+              echo "PostgreSQL answers on ${addr}"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "fingate-pg-${GITHUB_RUN_ID}" 2>&1 | tail -50
+          echo "::error::PostgreSQL did not become ready"
+          exit 1
 
       - name: go test against PostgreSQL with no skipped test, after a self-test
         run: |
@@ -156,6 +164,10 @@ jobs:
           if check "$(fixture 't.Log("ran")')" TestOther > "$log" 2>&1; then cat "$log"; echo "::error::self-test: a module without the named test passed"; exit 1; fi
           echo "self-test: a clean module passes; a skipped test, a skipped subtest, a failed test and a missing named test fail"
           check products/fingate TestPostgresPassesThePortTests
+
+      - name: Stop PostgreSQL
+        if: always()
+        run: docker rm -f "fingate-pg-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
 
   generate:
     name: go generate changes nothing — products/fingate
