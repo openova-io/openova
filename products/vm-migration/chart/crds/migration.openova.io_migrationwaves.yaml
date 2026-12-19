@@ -1,0 +1,247 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.5
+  name: migrationwaves.migration.openova.io
+spec:
+  group: migration.openova.io
+  names:
+    kind: MigrationWave
+    listKind: MigrationWaveList
+    plural: migrationwaves
+    shortNames:
+    - mwave
+    singular: migrationwave
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.window.notBefore
+      name: Not before
+      type: string
+    - jsonPath: .spec.window.notAfter
+      name: Not after
+      type: string
+    - jsonPath: .status.counts.cuttingOver
+      name: In flight
+      type: integer
+    - jsonPath: .status.counts.accepted
+      name: Accepted
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          MigrationWave groups Migrations into one cutover window with a limit on
+          machines in flight and an order.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              MigrationWaveSpec is the desired state of a MigrationWave.
+
+              A Migration joins a wave by naming it in spec.wave. The wave is an extra
+              gate on the Migration's own cutover: spec.cutover must still be reached and
+              a rehearsal never cuts over. Inside the window at most maxInFlight machines
+              of the wave are cutting over at once, a group of a plan is admitted whole,
+              and the Migrations go in the order of spec.order. A Migration without a
+              wave cuts over as it did before.
+            properties:
+              extensionRef:
+                description: |-
+                  ExtensionRef names the NetworkExtension whose gateway moves to the
+                  Sovereign once the wave is accepted. status.readyForGatewayMove reports
+                  when that is safe.
+                maxLength: 63
+                pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                type: string
+              maxInFlight:
+                default: 5
+                description: |-
+                  MaxInFlight is the most machines of the wave cutting over at once,
+                  from Fencing to Validating. A group larger than it goes alone.
+                format: int32
+                maximum: 50
+                minimum: 1
+                type: integer
+              order:
+                description: |-
+                  Order lists the Migrations of the wave in cutover order. A Migration
+                  of the wave the list does not name goes after the listed ones, by name.
+                  A Migration does not begin while one before it has a machine still
+                  waiting for its cutover.
+                items:
+                  description: WaveMember is the name of a Migration.
+                  maxLength: 63
+                  pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                  type: string
+                maxItems: 200
+                type: array
+                x-kubernetes-list-type: set
+              window:
+                description: Window is when the wave may begin cutovers.
+                properties:
+                  notAfter:
+                    description: NotAfter is the time after which no cutover of the
+                      wave begins.
+                    format: date-time
+                    type: string
+                  notBefore:
+                    description: NotBefore is the earliest time a cutover of the wave
+                      may begin.
+                    format: date-time
+                    type: string
+                required:
+                - notAfter
+                - notBefore
+                type: object
+                x-kubernetes-validations:
+                - message: spec.window.notAfter must be later than spec.window.notBefore
+                  rule: self.notAfter > self.notBefore
+            required:
+            - window
+            type: object
+          status:
+            description: MigrationWaveStatus is the observed state of a MigrationWave.
+            properties:
+              conditions:
+                description: Conditions are Ready and WindowMissed.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              counts:
+                description: Counts are the machines of the wave's Migrations by stage.
+                properties:
+                  accepted:
+                    description: Accepted is the machines in Accepted.
+                    format: int32
+                    type: integer
+                  awaiting:
+                    description: Awaiting is the machines from Pending to AwaitingCutover.
+                    format: int32
+                    type: integer
+                  cuttingOver:
+                    description: CuttingOver is the machines from Fencing to Validating.
+                    format: int32
+                    type: integer
+                  failed:
+                    description: Failed is the machines in Failed.
+                    format: int32
+                    type: integer
+                  landed:
+                    description: Landed is the machines in Landed.
+                    format: int32
+                    type: integer
+                  rolledBack:
+                    description: RolledBack is the machines in RolledBack.
+                    format: int32
+                    type: integer
+                  total:
+                    description: Total is every machine of the wave's Migrations.
+                    format: int32
+                    type: integer
+                required:
+                - accepted
+                - awaiting
+                - cuttingOver
+                - failed
+                - landed
+                - rolledBack
+                - total
+                type: object
+              observedGeneration:
+                description: ObservedGeneration is the generation the status describes.
+                format: int64
+                type: integer
+              readyForGatewayMove:
+                description: |-
+                  ReadyForGatewayMove is true when every machine mapped onto the
+                  extension's network is Accepted and no machine of a running Migration
+                  still has a source address inside that network.
+                type: boolean
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name must match ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+          rule: self.metadata.name.matches('^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources:
+      status: {}

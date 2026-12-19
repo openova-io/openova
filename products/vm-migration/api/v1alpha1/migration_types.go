@@ -217,6 +217,14 @@ type MigrationSpec struct {
 	// +kubebuilder:validation:MaxProperties=200
 	// +optional
 	Resolve map[string]RollbackResolve `json:"resolve,omitempty"`
+
+	// Wave is the name of a MigrationWave in the same namespace. The wave
+	// adds its window, its limit of machines in flight and its order to the
+	// cutover rules above. Absent: the Migration is in no wave.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
+	// +optional
+	Wave string `json:"wave,omitempty"`
 }
 
 // RollbackResolve is a person's answer to one question of a rollback.

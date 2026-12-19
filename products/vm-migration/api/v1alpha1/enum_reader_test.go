@@ -20,8 +20,8 @@ import (
 	"sigs.k8s.io/controller-tools/pkg/markers"
 )
 
-// rootKinds are the five kinds of the API, the roots of the walk.
-var rootKinds = []string{"SourceProvider", "NetworkMap", "StorageMap", "MigrationPlan", "Migration"}
+// rootKinds are the six kinds of the API, the roots of the walk.
+var rootKinds = []string{"SourceProvider", "NetworkMap", "StorageMap", "MigrationPlan", "Migration", "MigrationWave"}
 
 const enumMarker = "+kubebuilder:validation:Enum="
 
@@ -361,9 +361,14 @@ func schemaAt(root *apiext.JSONSchemaProps, path string) *apiext.JSONSchemaProps
 }
 
 // refusesEmpty tells whether a string schema refuses "": by a minimum length, by
-// an enum without "", or by a pattern "" does not match.
+// an enum without "", by a pattern "" does not match, or by the format
+// date-time, which the server refuses "" for (the cases "notBefore empty" and
+// "notAfter empty" of examples_test.go show it).
 func refusesEmpty(s *apiext.JSONSchemaProps) bool {
 	if s.MinLength != nil && *s.MinLength >= 1 {
+		return true
+	}
+	if s.Format == "date-time" {
 		return true
 	}
 	if len(s.Enum) > 0 {

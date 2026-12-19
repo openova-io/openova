@@ -49,6 +49,7 @@ import (
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/migration"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/plan"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
+	"github.com/openova-io/openova/products/vm-migration/internal/controller/wave"
 	"github.com/openova-io/openova/products/vm-migration/internal/validate"
 )
 
@@ -200,6 +201,10 @@ func registerReconcilers(mgr ctrl.Manager, cfg config) error {
 	}
 	if err := planReconciler(asker).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("migration plan reconciler: %w", err)
+	}
+	waves := &wave.Reconciler{Client: mgr.GetClient(), Config: wave.Config{Namespace: cfg.Namespace}, Now: time.Now}
+	if err := waves.SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("migration wave reconciler: %w", err)
 	}
 	// The Migration reconciler lands machines through the landing module; it
 	// runs only when landing is on and names the image the module boots.

@@ -37,9 +37,9 @@ import (
 
 const crdDir = "../../chart/crds"
 
-// ruleCount is the number of x-kubernetes-validations rules in the five
+// ruleCount is the number of x-kubernetes-validations rules in the six
 // definitions. A new rule changes it and needs its own cases below.
-const ruleCount = 27
+const ruleCount = 29
 
 // admission holds what the API server builds from one definition.
 type admission struct {
@@ -159,15 +159,25 @@ func (a *admission) admit(t *testing.T, obj, old map[string]interface{}) outcome
 	return outcome{errs: errs, pruned: pruned, cost: celconfig.RuntimeCELCostBudget - remaining}
 }
 
-// readExamples returns the documents of testdata/examples.yaml by kind.
+// readExamples returns the documents of testdata/examples.yaml and
+// testdata/migrationwave.yaml by kind.
 func readExamples(t *testing.T) map[string]map[string]interface{} {
 	t.Helper()
-	data, err := fs.ReadFile(os.DirFS("testdata"), "examples.yaml")
+	out := map[string]map[string]interface{}{}
+	for _, name := range []string{"examples.yaml", "migrationwave.yaml"} {
+		readExampleFile(t, name, out)
+	}
+	return out
+}
+
+// readExampleFile adds the documents of one file of testdata to out.
+func readExampleFile(t *testing.T, name string, out map[string]map[string]interface{}) {
+	t.Helper()
+	data, err := fs.ReadFile(os.DirFS("testdata"), name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
-	out := map[string]map[string]interface{}{}
 	for {
 		doc, err := reader.Read()
 		if errors.Is(err, io.EOF) {
@@ -191,7 +201,6 @@ func readExamples(t *testing.T) map[string]map[string]interface{} {
 		kind, _ := obj["kind"].(string)
 		out[kind] = obj
 	}
-	return out
 }
 
 // edit changes one object of a case.
@@ -339,7 +348,7 @@ const nameMessage = "metadata.name must match ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])
 
 func ruleCases() []ruleCase {
 	var cases []ruleCase
-	for _, kind := range []string{"SourceProvider", "NetworkMap", "StorageMap", "MigrationPlan", "Migration"} {
+	for _, kind := range []string{"SourceProvider", "NetworkMap", "StorageMap", "MigrationPlan", "Migration", "MigrationWave"} {
 		cases = append(cases,
 			ruleCase{name: "name of one character", kind: kind, edits: []edit{set("metadata.name", "a")}},
 			ruleCase{name: "name of 63 characters", kind: kind, edits: []edit{set("metadata.name", label(63))}},
@@ -351,7 +360,45 @@ func ruleCases() []ruleCase {
 	cases = append(cases, sourceProviderCases()...)
 	cases = append(cases, mapCases()...)
 	cases = append(cases, planCases()...)
-	return append(cases, migrationCases()...)
+	cases = append(cases, migrationCases()...)
+	return append(cases, waveCases()...)
+}
+
+func waveCases() []ruleCase {
+	const wv = "MigrationWave"
+	const windowMessage = "spec.window.notAfter must be later than spec.window.notBefore"
+	members := func(n int) []interface{} {
+		out := make([]interface{}, n)
+		for i := range out {
+			out[i] = "run-" + strconv.Itoa(i)
+		}
+		return out
+	}
+	return []ruleCase{
+		{name: "window of one second", kind: wv, edits: []edit{set("spec.window.notAfter", "2026-12-05T20:00:01Z")}},
+		{name: "window closing when it opens", kind: wv, edits: []edit{set("spec.window.notAfter", "2026-12-05T20:00:00Z")}, refuse: windowMessage},
+		{name: "window closing before it opens", kind: wv, edits: []edit{set("spec.window.notAfter", "2026-12-05T19:00:00Z")}, refuse: windowMessage},
+		{name: "window without notBefore", kind: wv, edits: []edit{del("spec.window.notBefore")}, refuse: "spec.window.notBefore: Required value"},
+		{name: "window without notAfter", kind: wv, edits: []edit{del("spec.window.notAfter")}, refuse: "spec.window.notAfter: Required value"},
+		{name: "without a window", kind: wv, edits: []edit{del("spec.window")}, refuse: "spec.window: Required value"},
+		{name: "notBefore not a time", kind: wv, edits: []edit{set("spec.window.notBefore", "tonight")}, refuse: "spec.window.notBefore"},
+		{name: "notBefore empty", kind: wv, edits: []edit{set("spec.window.notBefore", "")}, refuse: "spec.window.notBefore in body must be of type date-time"},
+		{name: "notAfter empty", kind: wv, edits: []edit{set("spec.window.notAfter", "")}, refuse: "spec.window.notAfter in body must be of type date-time"},
+		{name: "one machine in flight", kind: wv, edits: []edit{set("spec.maxInFlight", int64(1))}},
+		{name: "fifty machines in flight", kind: wv, edits: []edit{set("spec.maxInFlight", int64(50))}},
+		{name: "no machine in flight", kind: wv, edits: []edit{set("spec.maxInFlight", int64(0))}, refuse: "spec.maxInFlight"},
+		{name: "fifty-one machines in flight", kind: wv, edits: []edit{set("spec.maxInFlight", int64(51))}, refuse: "spec.maxInFlight"},
+		{name: "order of 200 Migrations", kind: wv, edits: []edit{set("spec.order", members(200))}},
+		{name: "order of 201 Migrations", kind: wv, edits: []edit{set("spec.order", members(201))}, refuse: "spec.order: Too many: 201"},
+		{name: "order naming a Migration twice", kind: wv, edits: []edit{set("spec.order", strs("db-tier-run1", "db-tier-run1"))}, refuse: "spec.order[1]: Duplicate value"},
+		{name: "order naming a Migration with a dot", kind: wv, edits: []edit{set("spec.order", strs("db.tier"))}, refuse: "spec.order[0]"},
+		{name: "without an extension", kind: wv, edits: []edit{del("spec.extensionRef")}},
+		{name: "extension of 64 characters", kind: wv, edits: []edit{set("spec.extensionRef", label(64))}, refuse: "spec.extensionRef"},
+		{name: "Migration in a wave", kind: "Migration", edits: []edit{set("spec.wave", "vlan210-wave2")}},
+		{name: "Migration moved to another wave", kind: "Migration", update: true, old: []edit{set("spec.wave", "vlan210-wave2")}, edits: []edit{set("spec.wave", "vlan210-wave3")}},
+		{name: "Migration in a wave with a dot", kind: "Migration", edits: []edit{set("spec.wave", "vlan210.wave2")}, refuse: "spec.wave"},
+		{name: "Migration in a wave of 64 characters", kind: "Migration", edits: []edit{set("spec.wave", label(64))}, refuse: "spec.wave"},
+	}
 }
 
 func sourceProviderCases() []ruleCase {
@@ -523,7 +570,7 @@ func TestDefinitionsPassTheServersValidation(t *testing.T) {
 		kinds = append(kinds, kind)
 	}
 	sort.Strings(kinds)
-	if got := strings.Join(kinds, ","); got != "Migration,MigrationPlan,NetworkMap,SourceProvider,StorageMap" {
+	if got := strings.Join(kinds, ","); got != "Migration,MigrationPlan,MigrationWave,NetworkMap,SourceProvider,StorageMap" {
 		t.Fatalf("kinds in %s: %s", crdDir, got)
 	}
 	rules := 0
@@ -658,6 +705,7 @@ func TestDefaultsAreWritten(t *testing.T) {
 			"spec.hooks.0.onFailure": "Abort", "spec.hooks.0.scope": "PerVM", "spec.hooks.0.timeoutSeconds": int64(600), "spec.target.zone": "", "spec.vms.0.group": "app",
 		}},
 		{"Migration", nil, map[string]interface{}{"spec.accept": false, "spec.rehearsal": false}},
+		{"MigrationWave", []edit{del("spec.maxInFlight")}, map[string]interface{}{"spec.maxInFlight": int64(5)}},
 	}
 	for _, c := range checks {
 		obj := build(t, examples, c.kind, c.edits)

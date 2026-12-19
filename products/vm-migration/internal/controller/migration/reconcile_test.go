@@ -571,7 +571,7 @@ func TestTheControllerWatchesWhatMovesAMigration(t *testing.T) {
 	}
 	kinds := []string{
 		"/PersistentVolumeClaim", "/Pod", "batch/Job", "migration.openova.io/Migration", "migration.openova.io/MigrationPlan",
-		landing.GVK.Group + "/" + landing.GVK.Kind,
+		"migration.openova.io/MigrationWave", landing.GVK.Group + "/" + landing.GVK.Kind,
 	}
 	sort.Strings(kinds)
 	if got := fc.kinds(); !slices.Equal(got, kinds) {
