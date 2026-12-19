@@ -21829,8 +21829,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 240
-    lines: 7000
+    files: 300
+    lines: 8500
   repeatable: false
   ticket_rev: 1
   dropped: false
@@ -48773,6 +48773,8 @@ packages:
   - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
   - products/catalyst/bootstrap/api/internal/k8scache/kinds_test.go
   - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+  - tools/guards/cmd/installation-literals/register.yaml
+  - tools/guards/cmd/installation-literals/baseline.yaml
   - docs/ledger/plan/done/MIG-152.yaml
   - docs/ledger/plan/found/MIG-152.md
   resources: []
