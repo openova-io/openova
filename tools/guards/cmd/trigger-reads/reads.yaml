@@ -7,13 +7,11 @@
 runs:
   - workflow: .github/workflows/chart-tests-pr.yaml
     scripts: platform/*/chart/tests/*.sh
-    matrix: chart
     reason: the test job runs every chart/tests/*.sh of the charts the matrix
       selects (for f in "${{ matrix.path }}"/chart/tests/*.sh), a glob the
       guard does not read
   - workflow: .github/workflows/chart-tests-pr.yaml
     scripts: products/*/chart/tests/*.sh
-    matrix: chart
     reason: the test job runs every chart/tests/*.sh of the charts the matrix
       selects (for f in "${{ matrix.path }}"/chart/tests/*.sh), a glob the
       guard does not read
@@ -187,10 +185,11 @@ accepted:
       tools/guards/cmd/tofu-providers/write-list.sh:7)
   - workflow: .github/workflows/chart-tests-pr.yaml
     path: tools/guards
-    reason: the Go module folder that scripts/chart-tests-pr-matrix.sh:40
+    reason: the Go module folder that scripts/chart-tests-pr-matrix.sh:41
       enters, not a read of every file under it; the script builds and runs
-      ./cmd/chart-suites, which imports only the standard library, so
-      tools/guards/cmd/chart-suites/** and tools/guards/go.mod are in the
+      ./cmd/chart-suites, which imports the standard library and
+      ./internal/pathscan only, so tools/guards/cmd/chart-suites/**,
+      tools/guards/internal/pathscan/** and tools/guards/go.mod are in the
       trigger instead
   - workflow: .github/workflows/test-bootstrap-api.yaml
     path: docs/contracts
@@ -202,231 +201,18 @@ accepted:
     path: scripts/check-function-test.py
     reason: not changed in 30 days; owed (read by
       platform/bge/chart/tests/function-test-render.sh:10)
-# The 33 entries below that say "a file of another chart" are one gap of the
-# chart suite selection, not of a paths: line: a chart's test reads a file of
-# another chart, and the selection (scripts/chart-tests-pr-matrix.sh, moving
-# to tools/guards/cmd/chart-suites with pull request 11003) starts a chart's
-# suite for a change in that chart or outside every chart only. The cure is
-# one more rule in chart-suites; these 33 (chart test, file of another chart)
-# pairs are the cases to test it against.
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/cilium/chart/templates/coraza-filter.yaml
-    reason: read by platform/crossplane-claims/chart/tests/waf-composition.sh:191,
-      a file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: products/chargeback/chart
-    reason: read by
-      platform/external-secrets-stores/chart/tests/remote-key-scope-render.sh:291,
-      a file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/oidc-gate/chart
-    reason: read by platform/guacamole/chart/tests/render.sh:495, a file of
-      another chart: the matrix (scripts/chart-tests-pr-matrix.sh) selects a
-      chart for a change in its own chart or outside every chart, so no
-      paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no cheaper
-      check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: products/catalyst/chart/templates/api-deployment.yaml
-    reason: read by platform/guacamole/chart/tests/render.sh:553, a file of
-      another chart: the matrix (scripts/chart-tests-pr-matrix.sh) selects a
-      chart for a change in its own chart or outside every chart, so no
-      paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no cheaper
-      check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/network-policies/chart
-    reason: read by platform/guacamole/chart/tests/render.sh:561, a file of
-      another chart: the matrix (scripts/chart-tests-pr-matrix.sh) selects a
-      chart for a change in its own chart or outside every chart, so no
-      paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no cheaper
-      check covers the read
   - workflow: .github/workflows/chart-tests-pr.yaml
     path: scripts/check-secret-object-register.sh
     reason: not changed in 30 days; owed (read by
       platform/harbor/chart/tests/database-static-login.sh:129)
   - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/openbao/chart/values.yaml
-    reason: read by platform/harbor/chart/tests/pull-robot-job.sh:177, a file of
-      another chart: the matrix (scripts/chart-tests-pr-matrix.sh) selects a
-      chart for a change in its own chart or outside every chart, so no
-      paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no cheaper
-      check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: products/catalyst/chart/templates/catalyst-keycloak-credentials-host-bridge.yaml
-    reason: read by platform/keycloak/chart/tests/admin-password-mounted.sh:330, a
-      file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/sso-bridge/chart/values.yaml
-    reason: read by platform/keycloak/chart/tests/admin-password-mounted.sh:511, a
-      file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/object-bucket/chart
-    reason: read by
-      platform/machine-operations/chart/tests/evidence-store-render.sh:112,
-      a file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/opentelemetry/chart/values.yaml
-    reason: read by platform/mimir/chart/tests/rule-loader.sh:45, a file of
-      another chart: the matrix (scripts/chart-tests-pr-matrix.sh) selects a
-      chart for a change in its own chart or outside every chart, so no
-      paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no cheaper
-      check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
     path: core/controllers/pkg/natsbus/subscriber.go
     reason: not changed in 30 days; owed (read by
       platform/nats-jetstream/chart/tests/catalyst-org-stream.sh:58)
   - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/model-gateway/chart/values.yaml
-    reason: read by
-      platform/network-policies/chart/tests/collector-otlp-flow.sh:78, a
-      file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/kagent/chart/values.yaml
-    reason: read by
-      platform/network-policies/chart/tests/collector-otlp-flow.sh:80, a
-      file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/kyverno-policies/chart/templates/baseline/04-probes.yaml
-    reason: read by platform/openbao/chart/tests/kit-probes-present.sh:47, a file
-      of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/kyverno-policies/chart/values.yaml
-    reason: read by platform/openbao/chart/tests/kit-probes-present.sh:48, a file
-      of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/cert-manager-issuers/chart
-    reason: read by platform/openbao/chart/tests/pki-render.sh:121, a file of
-      another chart: the matrix (scripts/chart-tests-pr-matrix.sh) selects a
-      chart for a change in its own chart or outside every chart, so no
-      paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no cheaper
-      check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/opentelemetry-operator/chart/values.yaml
-    reason: read by platform/opentelemetry/chart/tests/pipelines.sh:142, a file of
-      another chart: the matrix (scripts/chart-tests-pr-matrix.sh) selects a
-      chart for a change in its own chart or outside every chart, so no
-      paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no cheaper
-      check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: products/catalyst/chart
-    reason: read by
-      platform/plane-isolation/chart/tests/openbao-birth-ingress.sh:28, a
-      file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/machine-operations/chart
-    reason: read by
-      platform/plane-isolation/chart/tests/openbao-machine-ops-ingress.sh:29,
-      a file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/openbao/chart
-    reason: read by platform/secrets-lib/chart/tests/birth-live.sh:117, a file of
-      another chart: the matrix (scripts/chart-tests-pr-matrix.sh) selects a
-      chart for a change in its own chart or outside every chart, so no
-      paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no cheaper
-      check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/stalwart-tenant/chart
-    reason: read by platform/secrets-lib/chart/tests/one-namespace.sh:52, a file
-      of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/powerdns-admin/chart
-    reason: read by platform/secrets-lib/chart/tests/one-namespace.sh:53, a file
-      of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/kured/chart
-    reason: read by
-      platform/self-sovereign-cutover/chart/tests/reboot-hold-release.sh:44,
-      a file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: products/catalyst/chart/templates/sovereign-fqdn-configmap.yaml
-    reason: read by
-      platform/sso-bridge/chart/tests/g117-e2e-a1-sovereign-fqdn-key-contract.sh:50,
-      a file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/kagent/chart/templates/remotemcpserver.yaml
-    reason: read by products/agents-service-management/chart/tests/render.sh:85, a
-      file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/kagent/chart
-    reason: read by products/agents-service-management/chart/tests/render.sh:194,
-      a file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/keycloak/chart/values.yaml
-    reason: read by
-      products/catalyst/chart/tests/catalyst-api-server-secret-file.sh:51, a
-      file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
     path: tests/acceptance/sovereign/internal/suite/check_aip_g07.go
     reason: not changed in 30 days; owed (read by
       products/catalyst/chart/tests/conformance-account-rbac.sh:17)
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/crossplane-claims/chart
-    reason: read by products/catalyst/chart/tests/intent-lock.sh:139, a file of
-      another chart: the matrix (scripts/chart-tests-pr-matrix.sh) selects a
-      chart for a change in its own chart or outside every chart, so no
-      paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no cheaper
-      check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/catalyst-edge-routes/chart
-    reason: read by
-      products/catalyst/chart/tests/internal-org-route-not-public.sh:29, a
-      file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
   - workflow: .github/workflows/chart-tests-pr.yaml
     path: products/catalyst/bootstrap/api/internal/meshstatus/meshstatus.go
     reason: not changed in 30 days; owed (read by
@@ -435,42 +221,6 @@ accepted:
     path: products/catalyst/bootstrap/api/internal/meshagents/meshagents.go
     reason: not changed in 30 days; owed (read by
       products/catalyst/chart/tests/mesh-agent-status-rbac.sh:40)
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/guacamole/chart/templates/controller-service.yaml
-    reason: read by
-      products/catalyst/chart/tests/nats-url-host-ns-contract.sh:127, a file
-      of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/keycloak/chart/templates/fapi-realm-profile.yaml
-    reason: read by products/catalyst/chart/tests/org-realm-profile-rbac.sh:37, a
-      file of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/kyverno-policies/chart
-    reason: read by products/chargeback/chart/tests/kyverno-policies.sh:68, a file
-      of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/kyverno/chart/Chart.yaml
-    reason: read by products/chargeback/chart/tests/kyverno-policies.sh:69, a file
-      of another chart: the matrix (scripts/chart-tests-pr-matrix.sh)
-      selects a chart for a change in its own chart or outside every chart,
-      so no paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no
-      cheaper check covers the read
-  - workflow: .github/workflows/chart-tests-pr.yaml
-    path: platform/plane-isolation/chart
-    reason: read by products/ops-records/chart/tests/render.sh:237, a file of
-      another chart: the matrix (scripts/chart-tests-pr-matrix.sh) selects a
-      chart for a change in its own chart or outside every chart, so no
-      paths: line starts this test; owed: one more rule in tools/guards/cmd/chart-suites (pull request 11003): a chart whose tests name a changed file of another chart; no cheaper
-      check covers the read
   - workflow: .github/workflows/check-guard-selftests.yaml
     path: scripts/check-sibling-chart-builds.py
     reason: not changed in 30 days; owed (read by
@@ -493,18 +243,24 @@ accepted:
       scripts/check-no-banned-object-names.sh:188)
   - workflow: .github/workflows/check-release-lockstep-writer.yaml
     path: products/catalyst/bootstrap/api/internal/catalog/blueprints.json
-    reason: heavy: read by scripts/check-release-lockstep-writer.py:14; its
-      longest job took 19 20 20 23 24 26 minutes in its last six
-      pull-request runs, and 25 % of the commits of the last 30 days (not
-      counting the generated refreshes) change this path; no cheaper check
-      covers the read
+    reason: heavy (its longest job took 19 to 26 minutes in its last six
+      pull-request runs, and 25 % of the commits of 30 days change this file),
+      a single file that no narrower glob closes; the job reads it as the
+      generated catalogue the release writer must rewrite in the commit it
+      pushes (check-release-lockstep-writer.py:656 and :1373), and
+      check-catalog-generated-drift.yaml, which starts on this file, holds it
+      equal to the output of scripts/generate-catalog.py, which is in this
+      trigger
   - workflow: .github/workflows/check-release-lockstep-writer.yaml
     path: products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
-    reason: heavy: read by scripts/check-release-lockstep-writer.py:15; its
-      longest job took 19 20 20 23 24 26 minutes in its last six
-      pull-request runs, and 25 % of the commits of the last 30 days (not
-      counting the generated refreshes) change this path; no cheaper check
-      covers the read
+    reason: heavy (its longest job took 19 to 26 minutes in its last six
+      pull-request runs, and 25 % of the commits of 30 days change this file),
+      a single file that no narrower glob closes; the job reads it as the
+      generated catalogue the release writer must rewrite in the commit it
+      pushes (check-release-lockstep-writer.py:656 and :1373), and
+      check-catalog-generated-drift.yaml, which starts on this file, holds it
+      equal to the output of scripts/generate-catalog.py, which is in this
+      trigger
   - workflow: .github/workflows/check-single-replica-rollout.yaml
     path: .claude
     reason: not changed in 30 days; owed (read by
@@ -586,48 +342,26 @@ accepted:
       products/catalyst/bootstrap/api/internal/handler/organization_gitops.go:259)
   - workflow: .github/workflows/test-mesh-hermetic.yaml
     path: clusters/_template/bootstrap-kit
-    reason: heavy: read by scripts/local-pack.sh:856; its longest job took 30 42
-      46 46 52 66 minutes in its last six pull-request runs, and 28 % of the
-      commits of the last 30 days (not counting the generated refreshes)
-      change this path; no cheaper check covers the read
+    reason: heavy (its longest job took 30 to 66 minutes in its last six
+      pull-request runs, and 28 % of the commits of 30 days change this
+      folder); up installs the slots of the tree that the local kit lists, and
+      mesh_layer_inputs (scripts/local-pack.sh:855) greps every slot file for the chart of a
+      mesh ConfigMap, so any slot can change the run and no narrower glob
+      closes the read; no cheaper check covers it
   - workflow: .github/workflows/test-mesh-hermetic.yaml
     path: clusters/_template
-    reason: heavy: read by scripts/local-pack.sh:1088; its longest job took 30 42
-      46 46 52 66 minutes in its last six pull-request runs, and 28 % of the
-      commits of the last 30 days (not counting the generated refreshes)
-      change this path; .github/workflows/infra-local-tofu.yaml runs
-      scripts/local-pack.sh as well and now starts on this path (whether it
-      runs the same lines is not established)
-  - workflow: .github/workflows/test-mesh-hermetic.yaml
-    path: products/catalyst/bootstrap/api
-    reason: heavy: read by scripts/local-pack.sh:3224; its longest job took 30 42
-      46 46 52 66 minutes in its last six pull-request runs, and 31 % of the
-      commits of the last 30 days (not counting the generated refreshes)
-      change this path; .github/workflows/infra-local-tofu.yaml runs
-      scripts/local-pack.sh as well and now starts on this path (whether it
-      runs the same lines is not established)
+    reason: heavy (its longest job took 30 to 66 minutes in its last six
+      pull-request runs, and 28 % of the commits of 30 days change this
+      folder); up builds the kit artifact the two regions install from the
+      tree's clusters/_template (kit_build, scripts/local-pack.sh:1484), so
+      every file of it is read and no narrower glob closes the read; no
+      cheaper check covers it
   - workflow: .github/workflows/test-mesh-hermetic.yaml
     path: products/catalyst/bootstrap/api/go.sum
     reason: not changed in 30 days; owed (read by scripts/local-pack.sh:3224)
   - workflow: .github/workflows/test-mesh-hermetic.yaml
     path: products/catalyst/bootstrap/api/internal/handler/version.go
     reason: not changed in 30 days; owed (read by scripts/local-pack.sh:3246)
-  - workflow: .github/workflows/test-mesh-hermetic.yaml
-    path: products/catalyst/chart/values.yaml
-    reason: heavy: read by scripts/local-pack.sh:3254; its longest job took 30 42
-      46 46 52 66 minutes in its last six pull-request runs, and 11 % of the
-      commits of the last 30 days (not counting the generated refreshes)
-      change this path; .github/workflows/infra-local-tofu.yaml runs
-      scripts/local-pack.sh as well and now starts on this path (whether it
-      runs the same lines is not established)
-  - workflow: .github/workflows/test-mesh-hermetic.yaml
-    path: products/catalyst/chart
-    reason: heavy: read by scripts/local-pack.sh:3270; its longest job took 30 42
-      46 46 52 66 minutes in its last six pull-request runs, and 40 % of the
-      commits of the last 30 days (not counting the generated refreshes)
-      change this path; .github/workflows/infra-local-tofu.yaml runs
-      scripts/local-pack.sh as well and now starts on this path (whether it
-      runs the same lines is not established)
   - workflow: .github/workflows/test-provisioning-service.yaml
     path: docs/GLOSSARY.md
     reason: not changed in 30 days; owed (read by
@@ -814,6 +548,28 @@ ignore:
     path: .github/workflows/conformance-local.yaml
     reason: named only in a message, a comment or a docstring; no step reads
       it (named by scripts/local-pack.sh:1841)
+# The three entries below were accepted as heavy gaps until 19 December. The
+# job's up step passes --changed a list of two Chart.yaml files of Cilium and
+# Gateway API, neither a source of the catalyst-api image, so api_plan keeps the
+# pinned image and api_chart the published console chart (local-pack.sh:1223,
+# :1259): the run builds and installs nothing of these paths; kit_plan only maps
+# every chart folder, this one too, to the name of its chart.
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: products/catalyst/bootstrap/api
+    reason: an expected string of the local-pack.sh self-test (api_real, the
+      sources of the real Containerfile, which is in the trigger), never read
+      by the run (named by scripts/local-pack.sh:3224)
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: products/catalyst/chart/values.yaml
+    reason: an expected string of the local-pack.sh self-test (an api_plan
+      case: a changed path that keeps the pinned image), never read by the run
+      (named by scripts/local-pack.sh:3254)
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: products/catalyst/chart
+    reason: an expected string of the local-pack.sh self-test (ac_tree, the
+      console release of a plan whose image comes from the tree); the run
+      installs the published console chart, not this folder (named by
+      scripts/local-pack.sh:3270)
   - workflow: .github/workflows/intent-lock-apiserver.yaml
     path: .github/workflows/blueprint-release.yaml
     reason: named only in a message, a comment or a docstring; no step reads

@@ -68,7 +68,7 @@ name: Chart tests (PR)
 # render, while every template/values edit now does fire. The predicate lives in
 # the Go command tools/guards/cmd/chart-suites (the script is its caller) rather
 # than in a `run:` block so it can be mutation-tested; `--self-test` runs its
-# table tests (23 git-fixture cases), and every rule is proven able to go red.
+# table tests (30 git-fixture cases), and every rule is proven able to go red.
 #
 # The single `*` mirrors blueprint-release.yaml (one Blueprint folder per dir).
 #
@@ -100,6 +100,10 @@ name: Chart tests (PR)
 # names a changed file that lies outside the chart directories, and the two Go
 # packages are in the filter so a pull request that changes only them starts
 # this workflow. Add the path here when a new test reads another such file.
+# A test that reads a file of ANOTHER chart (the crossplane-claims test reads
+# the WAF filter of the cilium chart) is selected when that file changes:
+# chart-suites reads the tests with the parser of tools/guards/cmd/trigger-reads
+# (tools/guards/internal/pathscan), and that guard holds the filter.
 
 on:
   pull_request:
@@ -213,6 +217,7 @@ on:
       - 'tools/guards/cmd/agent-eval/problem_manager.go'
       - 'tools/guards/cmd/agent-eval/scribe.go'
       - 'tools/guards/cmd/chart-suites/**'
+      - 'tools/guards/internal/pathscan/**'
       - 'tools/guards/go.mod'
   workflow_dispatch:
     inputs:

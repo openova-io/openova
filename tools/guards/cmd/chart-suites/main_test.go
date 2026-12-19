@@ -12,8 +12,19 @@ import (
 // The git fixture of scripts/chart-tests-pr-matrix.sh --self-test, file for
 // file, plus three lines and one file for cases p and r: two charts with tests,
 // one without, and files outside the charts that the tests name in the ways
-// rule 2 tells apart.
+// rule 2 tells apart. For rule 3 (cases r and t to z): the chart beta, whose
+// test reads a folder of the chart gamma (no tests), the Chart.yaml of notests
+// and its own by name, and names a file of alpha only in a comment and an echo.
 var fixture = map[string]string{
+	"platform/alpha/chart/values.yaml": "a: 1\n",
+	"platform/beta/chart/Chart.yaml":   "version: 0.2.0\nname: beta\n",
+	"platform/beta/chart/tests/render.sh": "#!/usr/bin/env bash\n# cat \"$REPO/platform/alpha/chart/values.yaml\"\n" +
+		"echo \"see $REPO/platform/alpha/chart/values.yaml\"\n" +
+		"helm template \"$REPO/platform/gamma/chart\" > /dev/null\n" +
+		"yq .version \"$REPO/platform/notests/chart/Chart.yaml\" \"$REPO/platform/beta/chart/Chart.yaml\"\n",
+	"platform/gamma/chart/Chart.yaml":       "version: 0.3.0\nappVersion: 0.3.0\nname: gamma\n",
+	"platform/gamma/chart/templates/x.yaml": "kind: Secret\n",
+
 	"platform/alpha/chart/Chart.yaml":          "version: 1.0.0\nappVersion: 1.0.0\nname: alpha\n",
 	"platform/alpha/chart/templates/d.yaml":    "kind: Deployment\n",
 	"platform/alpha/chart/tests/t.sh":          "#!/usr/bin/env bash\n",
@@ -42,6 +53,7 @@ var fixture = map[string]string{
 const (
 	none     = `{"include":[]}`
 	alpha    = `{"include":[{"path":"platform/alpha"}]}`
+	beta     = `{"include":[{"path":"platform/beta"}]}`
 	umbrella = `{"include":[{"path":"products/umbrella"}]}`
 )
 
@@ -50,8 +62,11 @@ const (
 // new, each for a part of a rule no case of the script held: m the byte before
 // a name, n the order and the single listing, o a Chart.yaml diff without a
 // content line, p the `/` after a folder, q a file name inside a longer name,
-// r a chart file that a test of another chart names, s a whole path whose
-// folder has one segment (no folder and name to fall back on).
+// r a chart file that a test of another chart reads (rule 3; until rule 3 it
+// selected nothing), s a whole path whose folder has one segment (no folder
+// and name to fall back on). t to z are rule 3's: a folder of another chart,
+// the bump in such a folder and in a file read by name, a test's own chart,
+// a comment and an echo, and the byte order with rule 2.
 var cases = []struct {
 	id, label string
 	edit      map[string]string
@@ -109,12 +124,29 @@ var cases = []struct {
 	// vars.sh names tests/fixtures/variables and today.env, never day.env.
 	{id: "q", label: "a folder and a name inside a longer name select nothing",
 		edit: map[string]string{"tests/fixtures/variables/day.env": "y\n"}, want: none},
-	// names.sh of alpha names the chart file; notests has no tests.
-	{id: "r", label: "a chart file a test of another chart names selects nothing more",
-		edit: map[string]string{"platform/notests/chart/values.yaml": "z\n"}, want: none},
+	// names.sh of alpha reads the chart file; notests has no tests.
+	{id: "r", label: "a file of another chart a test reads selects the test's chart",
+		edit: map[string]string{"platform/notests/chart/values.yaml": "z\n"}, want: alpha},
 	// names.sh reads etc/today.env; its folder etc has one segment.
 	{id: "s", label: "a two-segment path a test names selects the chart",
 		edit: map[string]string{"etc/today.env": "y\n"}, want: alpha},
+	{id: "t", label: "a file in a folder of another chart a test reads selects the test's chart",
+		edit: map[string]string{"platform/gamma/chart/templates/x.yaml": "kind: Secret\n# edited\n"}, want: beta},
+	{id: "u", label: "a version bump in a folder of another chart a test reads selects nothing",
+		edit: map[string]string{"platform/gamma/chart/Chart.yaml": "version: 0.3.1\nappVersion: 0.3.1\nname: gamma\n"}, want: none},
+	{id: "v", label: "a Chart.yaml edit beyond version in a folder another chart's test reads selects that chart",
+		edit: map[string]string{"platform/gamma/chart/Chart.yaml": "version: 0.3.2\nappVersion: 0.3.2\nname: gamma\ndescription: g\n"}, want: beta},
+	{id: "w", label: "a file of a chart another chart's test names only in a comment or an echo selects its own chart alone",
+		edit: map[string]string{"platform/alpha/chart/values.yaml": "a: 2\n"}, want: alpha},
+	{id: "x", label: "a version bump of a Chart.yaml a test of another chart reads by name selects the test's chart",
+		edit: map[string]string{"platform/notests/chart/Chart.yaml": "version: 0.1.1\nname: notests\n"}, want: beta},
+	{id: "y", label: "a version bump of a test's own Chart.yaml it reads by name selects nothing",
+		edit: map[string]string{"platform/beta/chart/Chart.yaml": "version: 0.2.1\nname: beta\n"}, want: none},
+	{id: "z", label: "the charts of rules 2 and 3 come in byte order",
+		edit: map[string]string{
+			"core/pkg/shared/shared.go":             "package shared\nconst X = \"moved\"\n",
+			"platform/gamma/chart/templates/x.yaml": "kind: Secret\n# edited\n",
+		}, want: `{"include":[{"path":"platform/beta"},{"path":"products/umbrella"}]}`},
 }
 
 func TestCases(t *testing.T) {

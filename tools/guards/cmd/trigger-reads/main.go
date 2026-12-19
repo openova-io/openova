@@ -40,12 +40,11 @@
 // levels down (a script a script runs, a Go package a package imports); what
 // a container image, an external action or a tool's own config reads.
 //
-// For scripts declared with `matrix: chart` (the chart tests that
-// scripts/chart-tests-pr-matrix.sh selects through tools/guards/cmd/chart-suites)
-// the guard also holds the matrix:
-// it selects a chart's tests when the chart's own folder changes or when a
-// changed path outside every chart folder is named by them, never when
-// another chart's folder changes, so such a read is a finding (matrix).
+// The paths a script or a Go file names are found by package
+// internal/pathscan, which tools/guards/cmd/chart-suites shares: the chart
+// tests that scripts/chart-tests-pr-matrix.sh selects through it run when a
+// file of another chart that they read changes (its rule 3 reads them with
+// the same parser), so such a read needs only the workflow's path filter.
 //
 // reads.yaml also holds the reads accepted as gaps (accepted:, a workflow and
 // a path, with the reason the path is not added: the check is heavy and a
@@ -86,6 +85,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/pathscan"
 )
 
 const (
@@ -136,9 +137,9 @@ func run(args []string, out, errw io.Writer) int {
 		}
 		return 0
 	}
-	t := &tree{fsys: os.DirFS(*root), dirs: map[string][]string{}}
+	t := pathscan.NewTree(os.DirFS(*root))
 	r := &report{out: out}
-	src, err := fs.ReadFile(t.fsys, *regFile)
+	src, err := fs.ReadFile(t.FS, *regFile)
 	if err != nil {
 		say(errw, "trigger-reads: %v\n", err)
 		return 2
@@ -149,7 +150,7 @@ func run(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	reg.check(r, t, *regFile)
-	names, err := fs.Glob(t.fsys, workflowsDir+"/*.y*ml")
+	names, err := fs.Glob(t.FS, workflowsDir+"/*.y*ml")
 	if err != nil {
 		say(errw, "trigger-reads: %v\n", err)
 		return 2
@@ -157,7 +158,7 @@ func run(args []string, out, errw io.Writer) int {
 	sort.Strings(names)
 	filtered, total, gaps := 0, 0, 0
 	for _, wf := range names {
-		doc, err := fs.ReadFile(t.fsys, wf)
+		doc, err := fs.ReadFile(t.FS, wf)
 		if err != nil {
 			say(errw, "trigger-reads: %v\n", err)
 			return 2
@@ -213,12 +214,11 @@ func run(args []string, out, errw io.Writer) int {
 	return 0
 }
 
-// judge says whether a change to the read starts the workflow and, for the
-// chart tests of the matrix, whether the matrix selects the reading chart.
-func judge(t *tree, f filter, rd read) (rule, why string) {
+// judge says whether a change to the read starts the workflow.
+func judge(t *pathscan.Tree, f filter, rd read) (rule, why string) {
 	files := []string{rd.path}
 	if rd.dir {
-		files = t.files(rd.path)
+		files = t.Files(rd.path)
 	}
 	var miss []string
 	for _, p := range files {
@@ -233,22 +233,16 @@ func judge(t *tree, f filter, rd read) (rule, why string) {
 		}
 		return "uncovered", "a change to it does not start the workflow on " + event + fix
 	}
-	if rd.owner != "" && !strings.HasPrefix(rd.path+"/", rd.owner+"/") && chartDir.MatchString(rd.path+"/") {
-		return "matrix", fmt.Sprintf("a change to it starts the workflow, but tools/guards/cmd/chart-suites selects the tests of %s only on a change in their own chart or outside every chart folder; fix: an accepted entry with its reason in reads.yaml", path.Dir(rd.owner))
-	}
 	return "", ""
 }
 
-var chartDir = regexp.MustCompile(`^(platform|products)/[^/]+/chart/`)
-
 // read is one path a workflow reads and where it is written.
 type read struct {
-	path  string
-	dir   bool
-	by    string // file:line that names it
-	via   string // the script or package that holds that line ("" for the workflow itself)
-	owner string // the chart folder of a matrix chart test, else ""
-	more  int    // other places that name the same path
+	path string
+	dir  bool
+	by   string // file:line that names it
+	via  string // the script or package that holds that line ("" for the workflow itself)
+	more int    // other places that name the same path
 }
 
 func (rd read) shown() string {
@@ -275,64 +269,25 @@ func (rd read) where() string {
 	return s
 }
 
-// tree is the repository as files and folders.
-type tree struct {
-	fsys fs.FS
-	dirs map[string][]string
-}
-
-func (t *tree) stat(p string) (exists, dir bool) {
-	if p == "" || p == "." || p == ".git" || strings.HasPrefix(p, ".git/") {
-		return false, false
-	}
-	st, err := fs.Stat(t.fsys, p)
-	if err != nil {
-		return false, false
-	}
-	return true, st.IsDir()
-}
-
-// files lists the files under a folder (no .git, node_modules).
-func (t *tree) files(dir string) []string {
-	if got, ok := t.dirs[dir]; ok {
-		return got
-	}
-	var out []string
-	_ = fs.WalkDir(t.fsys, dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
-			return fs.SkipDir
-		}
-		if !d.IsDir() {
-			out = append(out, p)
-		}
-		return nil
-	})
-	t.dirs[dir] = out
-	return out
-}
-
 // collector gathers the reads of one workflow, one per path.
 type collector struct {
-	t     *tree
+	t     *pathscan.Tree
 	wf    string
 	order []string
 	reads map[string]*read
 	seen  map[string]bool // scripts and packages already scanned
 }
 
-func (c *collector) add(p string, dir bool, by, via, owner string) {
+func (c *collector) add(p string, dir bool, by, via string) {
 	if got, ok := c.reads[p]; ok {
 		got.more++
 		return
 	}
-	c.reads[p] = &read{path: p, dir: dir, by: by, via: via, owner: owner}
+	c.reads[p] = &read{path: p, dir: dir, by: by, via: via}
 	c.order = append(c.order, p)
 }
 
-func collect(t *tree, reg *register, wf, doc string) []read {
+func collect(t *pathscan.Tree, reg *register, wf, doc string) []read {
 	c := &collector{t: t, wf: wf, reads: map[string]*read{}, seen: map[string]bool{}}
 	all := numbered(doc)
 	var workdirs []string
@@ -340,7 +295,7 @@ func collect(t *tree, reg *register, wf, doc string) []read {
 		k, v, ok := strings.Cut(strings.TrimPrefix(l.text, "- "), ":")
 		if ok && strings.TrimSpace(k) == "working-directory" {
 			if d := path.Clean(unquote(v)); d != "." {
-				if ok, isDir := t.stat(d); ok && isDir {
+				if ok, isDir := t.Stat(d); ok && isDir {
 					workdirs = append(workdirs, d)
 				}
 			}
@@ -359,17 +314,17 @@ func collect(t *tree, reg *register, wf, doc string) []read {
 			continue
 		}
 		p := path.Clean(u)
-		exists, dir := t.stat(p)
+		exists, dir := t.Stat(p)
 		if !exists {
 			continue
 		}
 		at := fmt.Sprintf("%s:%d", wf, l.n)
-		c.add(p, dir, at, "", "")
+		c.add(p, dir, at, "")
 		action := p
 		if dir {
 			action = ""
 			for _, n := range []string{"action.yml", "action.yaml"} {
-				if ok, isDir := t.stat(p + "/" + n); ok && !isDir {
+				if ok, isDir := t.Stat(p + "/" + n); ok && !isDir {
 					action = p + "/" + n
 				}
 			}
@@ -378,7 +333,7 @@ func collect(t *tree, reg *register, wf, doc string) []read {
 			continue
 		}
 		c.seen[action] = true
-		if src, err := fs.ReadFile(t.fsys, action); err == nil {
+		if src, err := fs.ReadFile(t.FS, action); err == nil {
 			for _, blk := range runBlocks(numbered(string(src))) {
 				c.runLines(blk, action, []string{path.Dir(action)}, false)
 			}
@@ -388,16 +343,10 @@ func collect(t *tree, reg *register, wf, doc string) []read {
 		if e.f["workflow"] != wf {
 			continue
 		}
-		scripts, _ := fs.Glob(t.fsys, e.f["scripts"])
+		scripts, _ := fs.Glob(t.FS, e.f["scripts"])
 		for _, s := range scripts {
-			owner := ""
-			if e.f["matrix"] == "chart" {
-				if m := chartDir.FindString(s); m != "" {
-					owner = strings.TrimSuffix(m, "/")
-				}
-			}
-			c.add(s, false, fmt.Sprintf("%s:%d", registerPath, e.at), "", "")
-			c.script(s, owner)
+			c.add(s, false, fmt.Sprintf("%s:%d", registerPath, e.at), "")
+			c.script(s)
 		}
 	}
 	for _, e := range reg.sections["reads"] {
@@ -405,8 +354,8 @@ func collect(t *tree, reg *register, wf, doc string) []read {
 			continue
 		}
 		p := path.Clean(e.f["path"])
-		if exists, dir := t.stat(p); exists {
-			c.add(p, dir, fmt.Sprintf("%s:%d (%s)", registerPath, e.at, e.f["by"]), "", "")
+		if exists, dir := t.Stat(p); exists {
+			c.add(p, dir, fmt.Sprintf("%s:%d (%s)", registerPath, e.at, e.f["by"]), "")
 		}
 	}
 	out := make([]read, 0, len(c.order))
@@ -424,27 +373,27 @@ var cdCmd = regexp.MustCompile(`(?:^|[\s;&(])cd\s+([^\s;&|)]+)`)
 func (c *collector) runLines(blk []line, file string, workdirs []string, deep bool) {
 	bases := append([]string(nil), workdirs...)
 	for _, l := range blk {
-		if skipLine(l.text, "#") {
+		if pathscan.SkipLine(l.text, "#") {
 			continue
 		}
-		text := stripComment(l.text)
+		text := pathscan.StripComment(l.text)
 		at := fmt.Sprintf("%s:%d", file, l.n)
 		entered := map[string]bool{}
 		for _, m := range cdCmd.FindAllStringSubmatch(text, -1) {
-			if d, ok := c.resolve(unquote(m[1]), bases, true); ok {
+			if d, ok := c.t.Resolve(unquote(m[1]), bases, true); ok {
 				bases = append([]string{d}, bases...)
 				entered[d] = true
 			}
 		}
-		for _, cand := range candidates(text) {
-			p, ok := c.resolve(cand, bases, false)
+		for _, cand := range pathscan.Candidates(text) {
+			p, ok := c.t.Resolve(cand, bases, false)
 			if !ok || entered[p] {
 				continue
 			}
-			_, dir := c.t.stat(p)
-			c.add(p, dir, at, "", "")
+			_, dir := c.t.Stat(p)
+			c.add(p, dir, at, "")
 			if deep && !dir && (strings.HasSuffix(p, ".sh") || strings.HasSuffix(p, ".py")) {
-				c.script(p, "")
+				c.script(p)
 			}
 		}
 		if !deep {
@@ -461,11 +410,11 @@ func (c *collector) runLines(blk []line, file string, workdirs []string, deep bo
 				if arg == "." && len(bases) > 0 {
 					arg = bases[0]
 				}
-				p, ok := c.resolve(arg, bases, true)
+				p, ok := c.t.Resolve(arg, bases, true)
 				if !ok {
 					continue
 				}
-				c.add(p, true, at, "", "")
+				c.add(p, true, at, "")
 				c.goPackages(p, m[1] == "test", recursive)
 			}
 		}
@@ -474,22 +423,22 @@ func (c *collector) runLines(blk []line, file string, workdirs []string, deep bo
 
 // script scans one script (one level: the paths it names are reads, the
 // scripts it names are not followed).
-func (c *collector) script(p, owner string) {
+func (c *collector) script(p string) {
 	if c.seen[p] {
 		return
 	}
 	c.seen[p] = true
-	src, err := fs.ReadFile(c.t.fsys, p)
+	src, err := fs.ReadFile(c.t.FS, p)
 	if err != nil {
 		return
 	}
-	c.scan(p, string(src), "#", owner)
+	c.scan(p, string(src), "#")
 }
 
 func (c *collector) goPackages(dir string, tests, recursive bool) {
 	var dirs []string
 	if recursive {
-		_ = fs.WalkDir(c.t.fsys, dir, func(p string, d fs.DirEntry, err error) error {
+		_ = fs.WalkDir(c.t.FS, dir, func(p string, d fs.DirEntry, err error) error {
 			if err == nil && d.IsDir() {
 				if n := d.Name(); p != dir && (n == "testdata" || n == "vendor" || n == "node_modules" || strings.HasPrefix(n, ".")) {
 					return fs.SkipDir
@@ -502,7 +451,7 @@ func (c *collector) goPackages(dir string, tests, recursive bool) {
 		dirs = []string{dir}
 	}
 	for _, d := range dirs {
-		entries, err := fs.ReadDir(c.t.fsys, d)
+		entries, err := fs.ReadDir(c.t.FS, d)
 		if err != nil {
 			continue
 		}
@@ -516,142 +465,19 @@ func (c *collector) goPackages(dir string, tests, recursive bool) {
 				continue
 			}
 			c.seen[p] = true
-			if src, err := fs.ReadFile(c.t.fsys, p); err == nil {
-				c.scan(p, string(src), "//", "")
+			if src, err := fs.ReadFile(c.t.FS, p); err == nil {
+				c.scan(p, string(src), "//")
 			}
 		}
 	}
 }
 
-// scan records the paths one file names, resolved from the repository root
-// or from the file's own folder.
-func (c *collector) scan(file, src, comment, owner string) {
-	bases := []string{path.Dir(file)}
-	for i, raw := range strings.Split(src, "\n") {
-		text := strings.TrimSpace(raw)
-		if skipLine(text, comment) {
-			continue
-		}
-		if comment == "#" {
-			text = stripComment(text)
-		} else {
-			text = stripGoComment(text)
-		}
-		for _, cand := range candidates(text) {
-			p, ok := c.resolve(cand, bases, false)
-			if !ok || p == file {
-				continue
-			}
-			_, dir := c.t.stat(p)
-			c.add(p, dir, fmt.Sprintf("%s:%d", file, i+1), file, owner)
-		}
+// scan records the paths one file names (pathscan.Tree.Scan: resolved from
+// the repository root or from the file's own folder).
+func (c *collector) scan(file, src, comment string) {
+	for _, rd := range c.t.Scan(file, src, comment) {
+		c.add(rd.Path, rd.Dir, fmt.Sprintf("%s:%d", file, rd.Line), file)
 	}
-}
-
-func skipLine(text, comment string) bool {
-	if text == "" || strings.HasPrefix(text, comment) {
-		return true
-	}
-	for _, w := range []string{"echo", "printf"} {
-		if text == w || strings.HasPrefix(text, w+" ") {
-			return true
-		}
-	}
-	return false
-}
-
-// resolve turns a written path into a path of the tree: from the root when
-// it has two segments at least, else (or failing that) from each base folder.
-// A path written with ./ or ../ is tried from the bases first.
-func (c *collector) resolve(cand string, bases []string, wantDir bool) (string, bool) {
-	try := func(p string) (string, bool) {
-		p = path.Clean(p)
-		if p == "." || p == ".." || strings.HasPrefix(p, "../") || p == "/" {
-			return "", false
-		}
-		exists, dir := c.t.stat(p)
-		if !exists || (wantDir && !dir) {
-			return "", false
-		}
-		return p, true
-	}
-	rel := strings.HasPrefix(cand, "./") || strings.HasPrefix(cand, "../")
-	// One segment from the root ("platform") only when written after a
-	// variable ("$REPO/platform") or as a folder to enter or run.
-	fromRoot := func() (string, bool) {
-		r := strings.TrimPrefix(cand, "./")
-		lead := strings.HasPrefix(r, "/")
-		r = strings.TrimLeft(r, "/")
-		if !strings.Contains(path.Clean(r), "/") && !wantDir && !lead {
-			return "", false
-		}
-		return try(r)
-	}
-	if !rel {
-		if p, ok := fromRoot(); ok {
-			return p, true
-		}
-	}
-	for _, b := range bases {
-		if b == "" || b == "." {
-			continue
-		}
-		if p, ok := try(b + "/" + strings.TrimLeft(cand, "/")); ok {
-			return p, true
-		}
-	}
-	if rel {
-		return fromRoot()
-	}
-	return "", false
-}
-
-var wordSep = regexp.MustCompile("[\\s'\"`=(),;|&<>:]+")
-var varRef = regexp.MustCompile(`\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|\$\{\{[^}]*\}\}|[{}]`)
-
-// candidates are the words of a line that may be paths: a word with a glob
-// character is skipped; of a word with variables only what follows the last
-// one counts.
-func candidates(text string) []string {
-	var out []string
-	for _, w := range wordSep.Split(text, -1) {
-		if w == "" || strings.ContainsAny(w, "*?[]") {
-			continue
-		}
-		if loc := varRef.FindAllStringIndex(w, -1); len(loc) > 0 {
-			w = w[loc[len(loc)-1][1]:]
-			if !strings.HasPrefix(w, "/") {
-				continue
-			}
-		}
-		w = strings.TrimRight(w, ".,")
-		w = strings.TrimSuffix(w, "/...")
-		w = strings.TrimRight(w, "/")
-		if !strings.Contains(w, "/") || strings.Contains(w, "//") {
-			continue
-		}
-		out = append(out, w)
-	}
-	return out
-}
-
-func stripGoComment(s string) string {
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case quote != 0:
-			if c == '\\' && quote != '`' {
-				i++
-			} else if c == quote {
-				quote = 0
-			}
-		case c == '"' || c == '`' || c == '\'':
-			quote = c
-		case c == '/' && i+1 < len(s) && s[i+1] == '/':
-			return s[:i]
-		}
-	}
-	return s
 }
 
 // filter is the path filter of one event of a workflow.
@@ -885,7 +711,7 @@ func runBlocks(ls []line) [][]line {
 		}
 		v := strings.TrimSpace(strings.TrimPrefix(text, "run:"))
 		if v != "" && v[0] != '|' && v[0] != '>' {
-			out = append(out, []line{{n: l.n, indent: l.indent, text: unquote(stripComment(v))}})
+			out = append(out, []line{{n: l.n, indent: l.indent, text: unquote(pathscan.StripComment(v))}})
 			continue
 		}
 		var blk []line
@@ -898,24 +724,6 @@ func runBlocks(ls []line) [][]line {
 		out = append(out, blk)
 	}
 	return out
-}
-
-// stripComment removes a YAML or shell comment: a # after a space, outside quotes.
-func stripComment(s string) string {
-	var quote byte
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case quote != 0:
-			if c == quote {
-				quote = 0
-			}
-		case c == '\'' || c == '"':
-			quote = c
-		case c == '#' && i > 0 && s[i-1] == ' ':
-			return strings.TrimRight(s[:i], " ")
-		}
-	}
-	return s
 }
 
 func unquote(s string) string {
@@ -933,7 +741,7 @@ func unquote(s string) string {
 func eventFilter(doc, ev string) (f filter, on bool, err error) {
 	var ls []line
 	for _, l := range numbered(doc) {
-		l.text = stripComment(l.text)
+		l.text = pathscan.StripComment(l.text)
 		ls = append(ls, l)
 	}
 	start := -1

@@ -169,7 +169,10 @@ func TestADeclaredReadIsJudged(t *testing.T) {
 	expect(t, fixture(t, files), 1, "docs/contracts/other.txt is read by "+registerPath+":2 (a Go test)")
 }
 
-func TestAChartTestReadingAnotherChartIsAMatrixGap(t *testing.T) {
+// A chart test that reads a file of another chart is selected when that file
+// changes (rule 3 of cmd/chart-suites, the parser of internal/pathscan), so
+// the read needs only the trigger; a read the trigger misses still fails.
+func TestAChartTestReadingAnotherChartNeedsOnlyTheTrigger(t *testing.T) {
 	wf := `name: charts
 on:
   pull_request:
@@ -182,14 +185,18 @@ jobs:
     steps:
       - run: echo tests
 `
-	reg := "runs:\n  - workflow: .github/workflows/charts.yaml\n    scripts: platform/*/chart/tests/*.sh\n    matrix: chart\n    reason: a fixture\n"
+	reg := "runs:\n  - workflow: .github/workflows/charts.yaml\n    scripts: platform/*/chart/tests/*.sh\n    reason: a fixture\n"
 	files := map[string]string{
 		".github/workflows/charts.yaml": wf,
-		"platform/a/chart/tests/t.sh":   "#!/bin/sh\ngrep -q x platform/b/chart/values.yaml\n",
+		"platform/a/chart/tests/t.sh":   "#!/bin/sh\ngrep -q x platform/b/chart/values.yaml\ngrep -q y platform/b/README.md\n",
 		"platform/b/chart/values.yaml":  "x: 1\n",
+		"platform/b/README.md":          "y\n",
 		registerPath:                    reg,
 	}
-	expect(t, fixture(t, files), 1, "FAIL matrix .github/workflows/charts.yaml: platform/b/chart/values.yaml is read by platform/a/chart/tests/t.sh:2")
+	out := expect(t, fixture(t, files), 1, "FAIL uncovered .github/workflows/charts.yaml: platform/b/README.md is read by platform/a/chart/tests/t.sh:3")
+	if strings.Contains(out, "platform/b/chart/values.yaml") {
+		t.Fatalf("a read of another chart's file that the trigger covers is reported:\n%s", out)
+	}
 }
 
 func TestAnIgnoreEntryForOneWorkflowClearsOnlyThatWorkflow(t *testing.T) {
