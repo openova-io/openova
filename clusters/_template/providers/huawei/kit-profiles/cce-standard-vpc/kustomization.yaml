@@ -88,7 +88,6 @@ resources:
   - ../../../../bootstrap-kit/64-bp-machine-operations.yaml
   - ../../../../bootstrap-kit/81-bp-model-gateway.yaml
   - ../../../../bootstrap-kit/81a-bp-model-gateway-controller.yaml
-  - ../../../../bootstrap-kit/82-bp-axon.yaml
   - ../../../../bootstrap-kit/83-bp-ops-records.yaml
   - ../../../../bootstrap-kit/85-bp-speech.yaml
   - ../../../../bootstrap-kit/86-bp-kagent.yaml

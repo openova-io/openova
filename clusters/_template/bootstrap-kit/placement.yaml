@@ -267,7 +267,7 @@ spec:
     #   `sync.toHost.customResources` mechanism is a vCluster **Free-tier**
     #   feature that requires an ONGOING connection to the loft.sh platform
     #   for license validation. It is NOT part of the pure-OSS
-    #   (Apache-2.0) build hw133's vClusters run. The block is accepted by
+    #   (Apache-2.0) build our vClusters run. The block is accepted by
     #   Helm but the OSS syncer never registers the CRDs → 0 sync-set CRDs
     #   → the chart fails to install inside the vCluster (measured live on
     #   the plane vCluster 2026-06-13: keycloak `no matches for kind HTTPRoute`; the
@@ -413,9 +413,6 @@ spec:
        justification: "AIP-141 — the model plane's one front door is a platform plane, not a tenant boundary: every Organization's agents reach it through one host Service; its own host namespace, fenced by the chart's CiliumNetworkPolicy"}
     - {file: 81a-bp-model-gateway-controller.yaml, hr: bp-model-gateway-controller, vcluster: host, target: host, namespace: model-gateway,
        justification: "AIP-141 — the agentgateway CRDs and controller of the model gateway are cluster-scoped substrate of slot 81, in the same host namespace"}
-    # ── bp-axon (82, AIP-116) — the simulation back end of the model plane ──
-    - {file: 82-bp-axon.yaml, hr: bp-axon, vcluster: host, target: host, namespace: axon,
-       justification: "AIP-116 — the model plane's simulation back end is a platform plane, not a tenant boundary; its own host namespace, fenced by the chart's CiliumNetworkPolicy (meter to 3000, catalyst-api to 3001)"}
     # ── bp-ops-records (83, AIP-226) — the operations records of the agent plane ──
     - {file: 83-bp-ops-records.yaml, hr: bp-ops-records, vcluster: host, target: host, namespace: ops-records,
        justification: "AIP-226 — the Sovereign's operations records (signals, incidents, judgements) are a platform plane, not a tenant boundary: catalyst-api is their one reader and every Organization's rows live in one store; its own host namespace with its own CloudNativePG cluster, fenced by the chart's CiliumNetworkPolicy (catalyst-api to 8081)"}

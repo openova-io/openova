@@ -12,18 +12,6 @@ updates:
     commit-message:
       prefix: "chore(deps)"
 
-  - package-ecosystem: "npm"
-    directory: "/products/axon"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    assignees:
-      - "nehirbysl"
-    labels:
-      - "area/axon"
-    commit-message:
-      prefix: "chore(deps)"
-
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
@@ -108,7 +96,6 @@ updates:
       - "/platform/cnpg-pair/tests/acceptance"
       - "/platform/wordpress-tenant/image"
       - "/products/agenity"
-      - "/products/axon"
       - "/products/catalyst-migrator"
       - "/products/catalyst/bootstrap/api"
       - "/products/catalyst/bootstrap/ui"

@@ -116,7 +116,6 @@ GET /api/v1/sovereign/pools lifecycle.(*PoolsRoute).List-fm 2
 GET /api/v1/sovereign/rbac/matrix handler.(*Handler).HandleSovereignRBACMatrix-fm 2
 GET /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Status-fm 2
 GET /api/v1/sovereign/self sovself.(*Route).Serve-fm 1
-GET /api/v1/sovereign/simulation-credential modelsim.(*Route).Status-fm 2
 GET /api/v1/sovereign/status handler.(*Handler).HandleSovereignStatus-fm 2
 GET /api/v1/sovereign/users handler.(*Handler).HandleSovereignUsers-fm 2
 GET /api/v1/sovereigns/{id}/access/grants accessintent.(*Routes).listGrants-fm 2
@@ -319,7 +318,6 @@ PUT /api/v1/sovereign/machine-ops/{plural}/{namespace}/{name} routes.(*Intent).P
 PUT /api/v1/sovereign/pools/{region}/{name} lifecycle.(*PoolsRoute).Put-fm 2
 PUT /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Request-fm 2
 PUT /api/v1/sovereign/rings lifecycle.(*RingsRoute).Put-fm 2
-PUT /api/v1/sovereign/simulation-credential modelsim.(*Route).Put-fm 2
 PUT /api/v1/sovereigns/{id}/access/targets/{namespace}/{name} accessintent.(*Routes).putTarget-fm 2
 PUT /api/v1/sovereigns/{id}/applications/{name} handler.(*Handler).HandleApplicationUpdate-fm 2
 PUT /api/v1/sovereigns/{id}/compliance/policies/{name}/mode compliance.(*Modes).put-fm 2
