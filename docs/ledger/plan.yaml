@@ -43680,7 +43680,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-140, CLD-175]
-  after: [PRD-405, FND-011]
+  after: [FND-011]
   touches:
   - .github/workflows/chart-tests-pr.yaml
   - clusters/_template/bootstrap-kit/39-bp-vllm.yaml
@@ -43715,8 +43715,8 @@ packages:
   implements: []
   proven_by: null
   precondition:
-    run: "ls docs/ledger/plan/done/ | grep -c -E '^(AIP-140|CLD-175|PRD-405)\\.yaml$'"
-    expect: "3"
+    run: "ls docs/ledger/plan/done/ | grep -c -E '^(AIP-140|CLD-175)\\.yaml$'"
+    expect: "2"
   acceptance:
   - id: A1
     run: "bash platform/vllm/chart/tests/render.sh platform/vllm/chart"
