@@ -38,16 +38,34 @@ func newPoster(repo, sha, tokenFile string, dry bool) *poster {
 	return &poster{repo: repo, sha: sha, tokenFile: tokenFile, dry: dry, client: &http.Client{Timeout: 30 * time.Second}}
 }
 
+// maxDescription is the most characters GitHub keeps of a status's description.
+const maxDescription = 140
+
+// fitDescription cuts a description longer than GitHub keeps. One that ends with the name of its
+// log ("; log <file>") keeps that name whole: the text before it is cut (the name was cut off in
+// 23 of 35 statuses of one head once the names carried the run and the machine).
+func fitDescription(d string) string {
+	r := []rune(d)
+	if len(r) <= maxDescription {
+		return d
+	}
+	if i := strings.LastIndex(d, "; log "); i >= 0 {
+		head, tail := []rune(d[:i]), []rune(d[i:])
+		if keep := maxDescription - 1 - len(tail); keep >= 0 && keep < len(head) {
+			return string(head[:keep]) + "…" + string(tail)
+		}
+	}
+	return string(r[:maxDescription-1]) + "…"
+}
+
 // post writes one status: state is pending, success, failure or error. GitHub keeps the
-// description to 140 characters, so a longer one is cut.
+// description to 140 characters, so a longer one is cut (fitDescription).
 func (p *poster) post(context, state, description, targetURL string) error {
 	if p.cancelled.Load() {
 		fmt.Fprintf(os.Stderr, "(cancelled, not posted) status %s %s\n", context, state)
 		return nil
 	}
-	if r := []rune(description); len(r) > 140 {
-		description = string(r[:139]) + "…"
-	}
+	description = fitDescription(description)
 	line := fmt.Sprintf("status %s %s: %s", context, state, description)
 	if p.dry {
 		fmt.Fprintln(os.Stderr, "(not posted) "+line)

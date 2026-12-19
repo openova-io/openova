@@ -160,25 +160,12 @@ fi
 # runner"): its timeout-minutes, or 90 minutes when it sets none or an expression.
 yq -r '.jobs | to_entries[] | .key + " " + ((.value."timeout-minutes" // "") | tostring)' "$file" > "$run/timeouts-$stem.txt" 2> /dev/null || : > "$run/timeouts-$stem.txt"
 
-# act's artifact server listens on 127.0.0.1:<port>; a port another run holds (run-main.sh and a
-# run of a pull request picked 34901 both, 3 December: "bind: address already in use") moves on
-# to the next free one. Seeing only listeners missed the rest: the ports lie in the kernel's
-# ephemeral range (32768-60999 on the runners), where another act's cache server (port 0) and
-# any outgoing connection take a port too, and two runs could see one port free at once (pull
-# request 11003, 19 December: 36902 taken). So any TCP socket on the port counts, and the port
-# is claimed by a lock on fd 9 that act inherits and that ends with it.
-free_port() {
-  exec 9>&-
-  mkdir -p /var/lib/ci/ports
-  while :; do
-    exec 9> "/var/lib/ci/ports/$port.lock"
-    if flock -n 9 && ! ss -tanH "( sport = :$port )" 2> /dev/null | grep -q .; then return 0; fi
-    port=$((port + 1))
-  done
-}
-
+# act's artifact server gets its port from ownci watch (--artifact-server-port 0): the kernel
+# assigns it and ownci holds it until act ends (ownci/port.go). A port the scripts picked and
+# checked (34600 and up, in the kernel's ephemeral range) was taken between the check and act's
+# bind: "bind: address already in use" (34901 on 3 December, 36902 on 19 December, 39328 on 20
+# December). The <port> argument is no longer used for it.
 play() {
-  free_port
   # A value with newlines (the registry file) reaches the job only as one "--env NAME=value"
   # argument: act gives "--env NAME" without a value an empty one (measured on pull request 9493).
   # GitHub sets GITHUB_WORKFLOW_REF and a unique GITHUB_RUN_ID; act leaves the first empty and
@@ -224,7 +211,7 @@ play() {
     --concurrent-jobs "${OWNCI_CONCURRENT_JOBS:-2}" \
     --artifact-server-path "$run/artifacts/$stem" \
     --artifact-server-addr "${SERVE_ADDR:-127.0.0.1}" \
-    --artifact-server-port "$port" \
+    --artifact-server-port 0 \
     --cache-server-addr "${SERVE_ADDR:-127.0.0.1}" \
     --network "${ACT_NETWORK:-host}" \
     --cache-server-path /var/lib/ci/cache \

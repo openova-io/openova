@@ -119,9 +119,15 @@ seconds; the image events of the pack's clusters every minute) into the run fold
 7. `ownci gate` posts `ci-gate` once the head's jobs have ended: `success` only when every
    other status of the head is `success`; the description names the red ones.
 
-Files: `/var/lib/ci/<pr>/<head sha>/<check name>.log` (one per job), `act-<workflow>.jsonl`,
-and per run `run-<time>-<pid>/` with the checkout, the event, the selection, `results.tsv`, the
-output of each workflow and its artifacts.
+Files: `/var/lib/ci/<pr>/<head sha>/<check name>.<time>-<pid>.<machine>.<n>.log` (one per job
+and try; the run (`run-<time>-<pid>`) and the machine that wrote it are in the name, so two runs
+or two machines never write one file; a check name over 40 characters keeps its first 32 and a
+short hash; the link `<check name>.log` names the newest written on that machine; the status
+names the file by its name in the head folder, whole: a longer description is cut before it),
+`act-<workflow>.<time>-<pid>.<machine>.<n>.jsonl` (link `act-<workflow>.jsonl`), and per run
+`run-<time>-<pid>/` with the checkout, the event, the selection, `results.tsv`, the output of
+each workflow and its artifacts. act's artifact server gets a port the kernel assigns, which
+`ownci watch` holds until act ends (`ownci/port.go`).
 
 ## Tokens and secrets (`job-secrets.txt`)
 
@@ -228,7 +234,13 @@ systemctl enable --now ownci-poll.timer       # then every open pull request
 One queue, on the first machine: `poll.sh` gives each head to one machine, whole (its light
 workflows and its install; its statuses written there, once per job), starts it there over
 ssh on the private network and copies its logs back when it ends; a run lost with its machine
-is queued again (see the header of `poll.sh`). For each new machine:
+is queued again (see the header of `poll.sh`). A whole run of a head claims it first, on the
+first machine of `/etc/ownci/machines` (`ownci claim`, `/var/lib/ci/claims/<pr>-<sha>`), from
+whichever machine it starts: a start of the poll does not run while another run of the head is
+alive; a start by hand (`run-pr.sh <pr>`, or `systemd-run ... run-pr.sh <pr>` on a named machine)
+is a run again and ends the earlier run first. Never two whole runs of one head at once. Logs
+come back with `ownci fetch-logs`: a light workflow's own files by name, a run's head folder
+without its checkouts, never over a file that is newer here. For each new machine:
 
 1. On it: the install above, without the first machine's steps; its `ownci-poll.timer` stays
    disabled. `install.sh` ends by writing `/var/lib/ci/.installed`, and no run is given to a
