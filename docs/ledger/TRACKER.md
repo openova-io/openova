@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T17:45:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-19T18:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10576](https://github.com/openova-io/openova/issues/10576) | BSS-303 The standalone installation option is proven in CI | Other |
-| [#10580](https://github.com/openova-io/openova/issues/10580) | CTL-610 Rebuild-from-Git drill | Other |
 | [#10588](https://github.com/openova-io/openova/issues/10588) | MIG-121 Controller manager, SourceProvider reconciler, chart templates | Other |
 | [#10591](https://github.com/openova-io/openova/issues/10591) | PRD-601 Domestic payments with detached signatures and idempotency | Other |
 | [#10597](https://github.com/openova-io/openova/issues/10597) | CMP-155 Access signals on the posture hub | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#11075](https://github.com/openova-io/openova/issues/11075) | SOV-940 The Kustomize twins and the transitional keys are deleted | Other |
 | [#11078](https://github.com/openova-io/openova/issues/11078) | CTL-209 Lock stage organizations to deny | Other |
 | [#11081](https://github.com/openova-io/openova/issues/11081) | CTL-213 Lock stage environments to deny | Other |
+| [#11083](https://github.com/openova-io/openova/issues/11083) | MIG-151 Intent routes, credentials route, route-table entries | Other |
+| [#11088](https://github.com/openova-io/openova/issues/11088) | CTL-212 Lock stage access to deny | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T17:58 | [#11087](https://github.com/openova-io/openova/pull/11087) | #7087 | docs(ledger): plan update |
+| 2026-12-19T17:49 | [#11085](https://github.com/openova-io/openova/pull/11085) | #7087 | docs(ledger): plan update |
+| 2026-12-19T17:45 | [#11082](https://github.com/openova-io/openova/pull/11082) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:41 | [#11080](https://github.com/openova-io/openova/pull/11080) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:36 | [#11077](https://github.com/openova-io/openova/pull/11077) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:30 | [#11074](https://github.com/openova-io/openova/pull/11074) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-19T00:58 | [#11039](https://github.com/openova-io/openova/pull/11039) | #7087 | docs(ledger): plan update |
 | 2026-12-19T01:25 | [#11038](https://github.com/openova-io/openova/pull/11038) | #11005 | fix(helmwatch): Watch joins its informer and log tailer befo |
 | 2026-12-19T00:40 | [#11037](https://github.com/openova-io/openova/pull/11037) | #7087 | docs(ledger): plan update |
-| 2026-12-19T02:55 | [#11036](https://github.com/openova-io/openova/pull/11036) | #10164 | fix(organization): the deletion waits for Flux to remove the |
-| 2026-12-19T00:32 | [#11035](https://github.com/openova-io/openova/pull/11035) | #7087 | docs(ledger): plan update |
-| 2026-12-19T00:26 | [#11034](https://github.com/openova-io/openova/pull/11034) | #7087 | docs(ledger): plan update |
 
 ---
 
