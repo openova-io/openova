@@ -4690,11 +4690,13 @@ packages:
   - .github/workflows/cut-release-candidate.yaml
   - .github/workflows/release-train.yaml
   - .github/workflows/services-build.yaml
+  - .github/workflows/test-ungated-trees.yaml
   - .github/workflows/tree-guards.yaml
   - docs/ledger/plan/found/FND-143.md
   - scripts/check-image-pin-writer-targets.sh
   - scripts/check-release-lockstep-writer.py
   - scripts/check-release-owned-lines.py
+  - scripts/ci-runner/ownci/**
   - scripts/ci-runner/poll.sh
   - scripts/ci-runner/push-run.txt
   - scripts/ci-runner/run-push.sh
@@ -4741,7 +4743,7 @@ packages:
     files: 70
     lines: 10500
   repeatable: false
-  ticket_rev: 6
+  ticket_rev: 7
   dropped: false
   delivers: The release writer pushes to main once per candidate, at the cut. Between two candidates the image-tag moves of every build go to the branch release/pending; the cut applies them to main's head, releases every chart that changed since its version was set (leaves first, the umbrella last), writes every lockstep site, runs the release guards on the result and pushes ONE commit carrying the trailer Candidate-Cut. A cut that fails half way is run again and ends in the same one commit, with no chart published twice under a new version. The local pack of a pull request takes every chart changed since the newest candidate from the tree.
 - id: FND-144
@@ -6309,7 +6311,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: []
-  after: [FND-022, FND-052, FND-056, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, SOV-250, SOV-260, NET-310, NET-324, SVC-150, SVC-270, SVC-320, CTL-207, CTL-208, CTL-331, CTL-332, CTL-710, BSS-090, BSS-123, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, AIP-275, INF-110, INF-420, INF-520, MIG-101, MIG-102, MIG-113, MIG-121, MIG-129, ACC-107, ACC-111, ACC-205, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-208, PRD-302, PRD-305, PRD-501, PRD-504, PRD-513, PRD-701]
+  after: [FND-022, FND-052, FND-056, FND-143, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, SOV-250, SOV-260, NET-310, NET-324, SVC-150, SVC-270, SVC-320, CTL-207, CTL-208, CTL-331, CTL-332, CTL-710, BSS-090, BSS-123, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, AIP-275, INF-110, INF-420, INF-520, MIG-101, MIG-102, MIG-113, MIG-121, MIG-129, ACC-107, ACC-111, ACC-205, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-208, PRD-302, PRD-305, PRD-501, PRD-504, PRD-513, PRD-701]
   touches:
   - '**/go.mod'
   - '**/go.sum'
