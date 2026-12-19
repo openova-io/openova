@@ -5,6 +5,7 @@ DELETE /api/v1/deployments/{id} handler.(*Handler).DeleteDeployment-fm 3
 DELETE /api/v1/deployments/{id}/release-subdomain handler.(*Handler).ReleaseSubdomain-fm 3
 DELETE /api/v1/internal/organizations/{id} orgintake.(*Route).HandleDelete-fm 1
 DELETE /api/v1/internal/organizations/{id}/applications/{product} orgintake.(*Route).HandleApplications-fm 1
+DELETE /api/v1/migration/{kind}/{name} migration.(*Route).Delete-fm 2
 DELETE /api/v1/org/applications/{name} Confine.(closure) 2
 DELETE /api/v1/org/billing/vouchers/revoke/{code} handler.(*Handler).HandleRevokeOrgBillingVoucher-fm 2
 DELETE /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceDelete-fm 2
@@ -66,6 +67,7 @@ GET /api/v1/flows/{deploymentId}/snapshot handler.(*Handler).HandleFlowSnapshot-
 GET /api/v1/flows/{deploymentId}/stream handler.(*Handler).HandleFlowStream-fm 2
 GET /api/v1/handover/public-key handler.(*Handler).GetHandoverPublicKey-fm 2
 GET /api/v1/internal/organizations/{id}/stream orgstream.(*Route).HandleStream-fm 1
+GET /api/v1/migration/source-providers/{name}/machines migration.(*Route).SourceMachines-fm 2
 GET /api/v1/ops/incidents *opsproxy.Proxy 2
 GET /api/v1/ops/incidents/{id} *opsproxy.Proxy 2
 GET /api/v1/ops/judgements *opsproxy.Proxy 2
@@ -227,6 +229,11 @@ POST /api/v1/internal/deployments/import handler.(*Handler).HandleDeploymentImpo
 POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 1
 POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
 POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleApplications-fm 1
+POST /api/v1/migration/migrations/{name}/accept migration.(*Route).Accept-fm 2
+POST /api/v1/migration/migrations/{name}/cancel migration.(*Route).Cancel-fm 2
+POST /api/v1/migration/migrations/{name}/cutover migration.(*Route).Cutover-fm 2
+POST /api/v1/migration/migrations/{name}/rollback migration.(*Route).Rollback-fm 2
+POST /api/v1/migration/plans/{name}/migrations migration.(*Route).Start-fm 2
 POST /api/v1/ops/incidents/{id}/actions *opsproxy.Proxy 2
 POST /api/v1/org/applications handler.(*Handler).HandleOrgApplicationInstall-fm 2
 POST /api/v1/org/applications/{name}/topology/preview Confine.(closure) 2
@@ -300,6 +307,8 @@ PUT /api/v1/catalog/{name}/iac handler.(*Handler).HandleCatalogBlueprintIaCEdit-
 PUT /api/v1/deployments/{depId}/admin/user-access/{name} handler.(*Handler).UpdateUserAccess-fm 2
 PUT /api/v1/deployments/{id}/cloudinit-log handler.(*Handler).PutCloudInitLog-fm 1
 PUT /api/v1/deployments/{id}/kubeconfig handler.(*Handler).PutKubeconfig-fm 1
+PUT /api/v1/migration/source-providers/{name}/credentials migration.(*Route).Credentials-fm 2
+PUT /api/v1/migration/{kind}/{name} migration.(*Route).Put-fm 2
 PUT /api/v1/org/applications/{name} Confine.(closure) 2
 PUT /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceUpdate-fm 2
 PUT /api/v1/organizations/{org}/applications/{app}/credentials/{name} usercredential.(*Route).Put-fm 2
