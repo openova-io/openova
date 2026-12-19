@@ -18,6 +18,9 @@
 //	DATABASE_NAME_PATTERN  the regular expression of database machine names
 //	                 (default validate.DefaultDatabasePattern)
 //
+// Run as `vm-migration-controller function-test`, it is the chart's function
+// test instead (functiontest.go).
+//
 // It serves the internal endpoint, which lists the machines of a source
 // provider, on :8080 (a bearer token of audience vm-migration, checked by a
 // TokenReview), metrics on :8081 and health on
@@ -64,6 +67,10 @@ const (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "function-test" {
+		os.Exit(runFunctionTest(ctrl.SetupSignalHandler(), os.Args[2:], os.Getenv, os.Stdout,
+			functionTestDeps{client: clusterClient, now: time.Now, sleep: pause}))
+	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	ctrl.SetLogger(logr.FromSlogHandler(log.Handler()))
 	if err := run(ctrl.SetupSignalHandler(), os.Getenv, log); err != nil {

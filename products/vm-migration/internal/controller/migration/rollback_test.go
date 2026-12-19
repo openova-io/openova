@@ -18,8 +18,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
+	"github.com/openova-io/openova/products/vm-migration/internal/jobs"
 	"github.com/openova-io/openova/products/vm-migration/internal/landing"
 	"github.com/openova-io/openova/products/vm-migration/internal/landing/landingtest"
+	"github.com/openova-io/openova/products/vm-migration/internal/probe"
 	"github.com/openova-io/openova/products/vm-migration/internal/result"
 )
 
@@ -101,7 +103,7 @@ func (k *tracker) finish(step string, res *result.Result) {
 	if j := k.h.job(migName, step); j != nil {
 		k.ended[j.UID] = true
 	}
-	if rb := k.h.machine(migName, vmID).Rollback; step == sourceProbeStep && res != nil && res.Error != nil && res.Error.Reason == probeNoAnswer && rb != nil && rb.Phase == rbCheckingSourceOff {
+	if rb := k.h.machine(migName, vmID).Rollback; step == sourceProbeStep && res != nil && res.Error != nil && probe.NoAnswer(res.Error.Reason) && probe.SourceOff(res.Data) && rb != nil && rb.Phase == rbCheckingSourceOff {
 		k.silent = true
 	}
 	k.h.finish(migName, step, res, true)
@@ -494,8 +496,14 @@ func TestARollbackStopsTheTargetBringsTheSourceBackThenDestroysIt(t *testing.T) 
 		t.Fatalf("the rollback is %q with the Jobs %q; want Probing and no probe yet", got, h.jobNames())
 	}
 	k.pass()
-	if args := strings.Join(k.seen[h.jobName(migName, sourceProbeStep)], " "); !strings.HasPrefix(args, "probe --address 10.0.0.5 --port ") {
-		t.Fatalf("the source probe runs %q; want the source's own address", args)
+	// The probe reads from the source's provider that the address is the
+	// source's own: it runs with the source's flags and role.
+	if args := strings.Join(k.seen[h.jobName(migName, sourceProbeStep)], " "); !strings.HasPrefix(args, "probe --provider-url ") ||
+		!strings.Contains(args, " --vm vm-1 --migration mig --address 10.0.0.5 --port ") || !strings.Contains(args, " --phase-generation ") {
+		t.Fatalf("the source probe runs %q; want the source's own address tied to the source", args)
+	}
+	if role := h.job(migName, sourceProbeStep).Spec.Template.Labels[jobs.LabelRole]; role != jobs.RoleSource {
+		t.Fatalf("the source probe runs as %q; want %q, the role holding the source's credentials", role, jobs.RoleSource)
 	}
 	k.pass()
 	k.provide()
@@ -1279,17 +1287,40 @@ func decided(t *testing.T, h *harness, phase migrationv1alpha1.RollbackPhase, ch
 	}
 }
 
-// noAnswer is the probe tool's verdict that nothing answered on the address.
+// noAnswer is the probe tool's verdict that nothing answered on the address,
+// with the provider's reading that the source is powered off.
 func noAnswer(command string) *result.Result {
-	return &result.Result{Command: command, VM: vmID, Error: result.Fail(probeNoAnswer, "nothing answered on the source's address")}
+	return probed(command, probe.TimedOut, `{"port":22,"poweredOn":false}`)
 }
 
-// Only the probe tool's own no-answer is the verdict a source-is-off needs: a
-// probe that could not try, resolve or route, or was cut off, is tried again.
+// probed is a probe that ended for reason with the data.
+func probed(command string, reason result.Reason, data string) *result.Result {
+	res := &result.Result{Command: command, VM: vmID, Error: result.Fail(reason, "nothing answered on the source's address")}
+	if data != "" {
+		res.Data = []byte(data)
+	}
+	return res
+}
+
+// Only the probe tool's own no-answer with the provider's reading that the
+// source is powered off is the verdict a source-is-off needs: a probe that
+// could not try, resolve or route from its own network, could not read the
+// provider, found the address on no card of the source, or was cut off, is
+// tried again; so is a silent address of a source powered on or of unknown
+// power.
 func TestOnlyTheProbesOwnNoAnswerStartsTheTarget(t *testing.T) {
-	noRoute := &result.Result{Command: "probe", VM: vmID, Error: result.Fail(result.ReadFailed, "no route from the probe's network")}
-	for _, res := range []*result.Result{failed("probe"), cutOff("probe"), noRoute} {
-		t.Run(string(res.Error.Reason), func(t *testing.T) {
+	cases := []*result.Result{failed("probe"), cutOff("probe"),
+		probed("probe", probe.TimedOut, `{"port":22,"poweredOn":true}`),
+		probed("probe", probe.Refused, `{"port":22}`),
+		probed("probe", probe.NoRoute, ""),
+	}
+	for _, reason := range probe.Reasons() {
+		if !probe.NoAnswer(reason) && reason != probe.Answered {
+			cases = append(cases, probed("probe", reason, `{"poweredOn":false}`))
+		}
+	}
+	for _, res := range cases {
+		t.Run(string(res.Error.Reason)+string(res.Data), func(t *testing.T) {
 			h, k := needsAPerson(t)
 			h.ask(resolve(migrationv1alpha1.RollbackDecisionSourceIsOff, h.question(), "kubectl-edit", h.now))
 			tries := 0

@@ -21,6 +21,7 @@ import (
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
 	"github.com/openova-io/openova/products/vm-migration/internal/jobs"
 	"github.com/openova-io/openova/products/vm-migration/internal/landing"
+	"github.com/openova-io/openova/products/vm-migration/internal/probe"
 	"github.com/openova-io/openova/products/vm-migration/internal/result"
 )
 
@@ -588,9 +589,10 @@ var rbJobs = map[migrationv1alpha1.RollbackPhase]string{
 	rbCheckingSourceOff:      sourceProbeStep,
 }
 
-// rbProbes are the phases whose Job probes the source's address: a probe
-// with no answer is its verdict, not a source that could not be reached; in
-// CheckingSourceOff only the probe tool's own probeNoAnswer is.
+// rbProbes are the phases whose Job probes the source's address: only a
+// reason of the probe package's no-answer class is a verdict; every other
+// end is a probe that could not try. In CheckingSourceOff the verdict also
+// needs the provider's reading that the source is powered off.
 var rbProbes = map[migrationv1alpha1.RollbackPhase]bool{rbProbing: true, rbCheckingSourceOff: true}
 
 // rbQuestion is what NeedsAPerson asks.
@@ -1144,12 +1146,14 @@ func (w rbPass) startJob(ctx context.Context, phase migrationv1alpha1.RollbackPh
 			p.stuck(m, "the plan reports no address of the source to probe")
 			return "", nil
 		}
-		role = jobs.RoleProbe
-		in = jobs.Inputs{HashKey: hashKey, VM: m.ID, Args: []string{"probe", "--address", t.facts.NICs[0].IP}}
+		// The probe runs with the source's credentials: an answer counts only
+		// when it reads from the provider that the source is powered on and
+		// holds the address, and no answer carries the source's power.
+		args := []string{"--address", t.facts.NICs[0].IP}
 		for _, port := range probePorts(t) {
-			in.Args = append(in.Args, "--port", strconv.Itoa(int(port)))
+			args = append(args, "--port", strconv.Itoa(int(port)))
 		}
-		in.Args = append(in.Args, gens...)
+		in = p.sourceInputs(m, "probe", append(args, gens...)...)
 	case rbUndoingRefencingSource, rbNeedsAPerson:
 		in = p.sourceInputs(m, "fence", gens...)
 	default:
@@ -1185,21 +1189,21 @@ func (w rbPass) readJob(ctx context.Context, phase migrationv1alpha1.RollbackPha
 	return rbFailed, describe(res), nil
 }
 
-// probeNoAnswer is the probe tool's own reason that nothing answered on the
-// source's address. In CheckingSourceOff only it is the verdict that the
-// source is off: any other reason (the probe could not try, could not resolve
-// the address, had no route from its network, or was cut off) is no answer
-// and is tried again, so no target starts on it.
-const probeNoAnswer = result.ProbeFailed
-
-// unreached says the Job's failure is that the source or its provider could
-// not be reached; for the probe that is the verdict itself.
+// unreached says the Job's failure is no verdict and is tried again. A probe's
+// failure is a verdict only when nothing answered on the source's address
+// (probe.NoAnswer); a probe that could not try is not one. In CheckingSourceOff
+// no answer is the verdict that the source is off only with the provider's
+// reading that it is powered off, so no target starts on a silent address
+// alone. A fence or an unfence is no verdict when its provider could not be
+// read or did not end in time.
 func unreached(phase migrationv1alpha1.RollbackPhase, res *jobResult) bool {
-	if phase == rbCheckingSourceOff {
-		return res.Error == nil || res.Error.Reason != probeNoAnswer
+	if rbProbes[phase] {
+		if res.Error == nil || !probe.NoAnswer(res.Error.Reason) {
+			return true
+		}
+		return phase == rbCheckingSourceOff && !probe.SourceOff(res.Data)
 	}
-	return !rbProbes[phase] && res.Error != nil &&
-		(res.Error.Reason == result.ReadFailed || res.Error.Reason == result.Timeout)
+	return res.Error != nil && result.Unreached(res.Error.Reason)
 }
 
 // destroyError is the provider's error on the Workspace being destroyed.

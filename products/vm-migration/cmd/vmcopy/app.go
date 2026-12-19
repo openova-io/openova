@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/vm-migration/internal/convert"
+	"github.com/openova-io/openova/products/vm-migration/internal/probe"
 	"github.com/openova-io/openova/products/vm-migration/internal/reader"
 	"github.com/openova-io/openova/products/vm-migration/internal/result"
 )
@@ -28,20 +29,37 @@ Commands:
   describe       print the facts of VMs at the source on a RESULT line of the output
   list-machines  print the VMs at the source whose name holds a text on a RESULT line
   remove-stale-snapshots  remove the cycle snapshots of a migration that a cycle left behind
+  fence    disconnect the network cards of the source machine and record how each was
+  unfence  restore the network cards of the source machine as the fence recorded them
+  probe    try TCP ports of an address until one answers or the wait is over
 
 Each command writes its result as JSON to --result-file, by default the
 termination log of the container. Run "vmcopy <command> -h" for its flags.
+The last line of fence, unfence and probe says whether their end is a
+verdict: the provider or the address answered, or it is not one.
 `
 
 const defaultResultFile = "/dev/termination-log"
 
 // The exit codes: a command that ran and reported ok, one that failed (its
-// result says why), and flags that could not be used (no result is written).
+// result says why), flags that could not be used (no result is written), and
+// a fence, unfence or probe that reached no verdict (its result says why).
 const (
-	exitOK    = 0
-	exitFail  = 1
-	exitUsage = 2
+	exitOK        = 0
+	exitFail      = 1
+	exitUsage     = 2
+	exitUnreached = 3
 )
+
+// verdictOf says, for each command whose failure may be no verdict, whether
+// the reason of its failure is one. It holds the controller's own rule: a
+// fence or an unfence failed on a provider that could not be read or did not
+// end in time is tried again, and so is a probe that could not try.
+var verdictOf = map[string]func(result.Reason) bool{
+	"fence":   func(r result.Reason) bool { return !result.Unreached(r) },
+	"unfence": func(r result.Reason) bool { return !result.Unreached(r) },
+	"probe":   probe.Verdict,
+}
 
 type app struct {
 	nbdkit  string
@@ -55,6 +73,8 @@ type app struct {
 	// sets it before any command runs and refuses to start without it, so an
 	// answer line never goes to a writer that discards it.
 	out io.Writer
+	// prober makes the prober of a probe; probe.New when nil.
+	prober func(wait time.Duration) probe.Prober
 }
 
 func newApp() *app {
@@ -78,6 +98,9 @@ func (a *app) commands() map[string]declare {
 		"describe":               a.describeFlags,
 		"list-machines":          a.listMachinesFlags,
 		"remove-stale-snapshots": a.removeStaleSnapshotsFlags,
+		"fence":                  a.fenceFlags,
+		"unfence":                a.unfenceFlags,
+		"probe":                  a.probeFlags,
 	}
 }
 
@@ -128,17 +151,35 @@ func (a *app) run(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	res := do(ctx, stderr)
 	res.Command = name
 	res.Seconds = math.Round(time.Since(start).Seconds()*1000) / 1000
+	judge, judged := verdictOf[name]
 	if err := result.Write(*resultFile, res); err != nil {
 		say(stderr, "vmcopy %s: %v\n", name, err)
-		return exitFail
-	}
-	if !res.OK {
-		if res.Error != nil {
-			say(stderr, "vmcopy %s: %s: %s\n", name, res.Error.Reason, res.Error.Message)
+		if judged {
+			say(stderr, "vmcopy %s: not a verdict: the result could not be written\n", name)
+			return exitUnreached
 		}
 		return exitFail
 	}
-	return exitOK
+	return exitOf(stderr, name, res, judge)
+}
+
+// exitOf is the exit code of a command's written result. judge is nil for a
+// command whose every failure is a verdict; a failure without an error is one.
+func exitOf(stderr io.Writer, name string, res result.Result, judge func(result.Reason) bool) int {
+	switch {
+	case res.OK:
+		return exitOK
+	case res.Error == nil:
+		return exitFail
+	case judge == nil:
+		say(stderr, "vmcopy %s: %s: %s\n", name, res.Error.Reason, res.Error.Message)
+		return exitFail
+	case judge(res.Error.Reason):
+		say(stderr, "vmcopy %s: verdict: %s: %s\n", name, res.Error.Reason, res.Error.Message)
+		return exitFail
+	}
+	say(stderr, "vmcopy %s: not a verdict: %s: %s\n", name, res.Error.Reason, res.Error.Message)
+	return exitUnreached
 }
 
 // notBuiltIn declares a command this vmcopy lists but cannot run: it fails

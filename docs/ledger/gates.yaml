@@ -1756,22 +1756,24 @@ checks:
 - id: MIG-G01
   title: Hermetic copy
   owner: MIG
-  state: not-built
+  state: expected-fail
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: A disk fetched and written by the worker is byte-identical to its source, proven by SHA-256, before conversion.
+  implementation: tests/acceptance/sovereign/internal/suite/check_migration_copy.go
   delivered_by: MIG-127
 - id: MIG-G02
   title: Hermetic land and rollback
   owner: MIG
-  state: not-built
+  state: expected-fail
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: On the `local` pack a machine reaches `Landed` through a landing Workspace at stage `server`, rollback leaves no Workspace, claim or PersistentVolume, a second run reaches `Accepted` with its machine still answering, and a Workspace with another module address is refused in the namespace.
+  implementation: tests/acceptance/sovereign/internal/suite/check_migration_land.go
   delivered_by: MIG-127
 - id: MIG-G03
   title: Extension wiring

@@ -242,6 +242,8 @@ on:
       - 'products/catalyst/bootstrap/ui/e2e/**'
       - 'products/catalyst/chart/templates/catalog-seed/blueprints.yaml'
       - 'products/chargeback/internal/collector/focusfile/testdata/focus-1.0.csv'
+      - 'products/vm-migration/chart/Chart.yaml'
+      - 'products/vm-migration/deploy/helmrelease.yaml'
       - 'scripts/check-live-node-encryption.sh'
       - 'scripts/check-live-nodeports.sh'
       - 'scripts/check-provider-contract.sh'
