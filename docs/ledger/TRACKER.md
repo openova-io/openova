@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-19T01:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-19T01:30:09Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-19T01:28 | [#11040](https://github.com/openova-io/openova/pull/11040) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:58 | [#11039](https://github.com/openova-io/openova/pull/11039) | #7087 | docs(ledger): plan update |
+| 2026-12-19T01:25 | [#11038](https://github.com/openova-io/openova/pull/11038) | #11005 | fix(helmwatch): Watch joins its informer and log tailer befo |
 | 2026-12-19T00:40 | [#11037](https://github.com/openova-io/openova/pull/11037) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:32 | [#11035](https://github.com/openova-io/openova/pull/11035) | #7087 | docs(ledger): plan update |
 | 2026-12-19T00:26 | [#11034](https://github.com/openova-io/openova/pull/11034) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-18T20:36 | [#11002](https://github.com/openova-io/openova/pull/11002) | #11001 | docs(runbooks): a replacement mothership is provisioned and  |
 | 2026-12-18T19:07 | [#11000](https://github.com/openova-io/openova/pull/11000) | #7087 | docs(ledger): plan update |
 | 2026-12-18T18:50 | [#10998](https://github.com/openova-io/openova/pull/10998) | #7087 | docs(ledger): plan update |
-| 2026-12-18T22:26 | [#10997](https://github.com/openova-io/openova/pull/10997) | #10996 | refactor(cutover): the refresh refusal and the day-two recon |
-| 2026-12-18T18:44 | [#10995](https://github.com/openova-io/openova/pull/10995) | #7087 | docs(ledger): plan update |
 
 ---
 
