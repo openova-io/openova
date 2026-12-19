@@ -12,8 +12,8 @@ import (
 
 // The watcher's evidence rules are tested on output the pinned act (versions.env) printed:
 // testdata/act/<case>.jsonl, recorded by testdata/act/record.sh from the workflow of the same
-// name with the runner's flags (--json --verbose), and cleanup-error.jsonl and fetch-error.jsonl,
-// act's own lines of runs on the runners. No act line here is written by hand.
+// name with the runner's flags (--json --verbose), and cleanup-error.jsonl, fetch-error.jsonl and
+// matrix-cleanup-error.jsonl, act's own lines of runs on the runners. No act line here is written by hand.
 
 // stateOf is the status the watcher wrote for a context: its state and description.
 func stateOf(t *testing.T, dir, ctx string) (string, string) {
@@ -150,6 +150,24 @@ func TestAJobActNeverStartedRunsOnceMoreThenIsAnError(t *testing.T) {
 		}
 		if strings.Contains(d, "stop job container") {
 			t.Errorf("%s quotes the error of another job: %q", c, d)
+		}
+	}
+}
+
+// matrix-cleanup-error.jsonl is two combinations of chart-tests-pr.yaml on pull request 10957
+// (f42299310e, ci-runner-2, 18 December): bge fails in its test step; machine-operations passes
+// every step after it, then act cannot remove its container within its minute ("failed to
+// remove container", "Error while stop job container", step "Complete job") and ends it
+// "🏁  Job failed" with the result it keeps for the matrix. The combination is judged by its
+// steps: bge failure, machine-operations success.
+func TestAContainerCleanupErrorAfterThePassedStepsFailsNoCombination(t *testing.T) {
+	job := &selJob{ID: "chart-tests", Name: "chart/tests/*.sh — ${{ matrix.path }}", MatrixKeys: []string{"path"}}
+	w, dir := newFixtureWatcher(t, 2, job)
+	_ = w.finish(feed(t, w, "matrix-cleanup-error"), "")
+	want := map[string]string{"chart/tests/*.sh — platform/bge": "failure", "chart/tests/*.sh — platform/machine-operations": "success"}
+	for ctx, st := range want {
+		if s, d := stateOf(t, dir, ctx); s != st {
+			t.Errorf("%s: %s %q, want %s", ctx, s, d, st)
 		}
 	}
 }
