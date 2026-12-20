@@ -22,7 +22,36 @@ services-build.yaml
 # (release-sync, closure-copy, upstream-flip, parent-release), so those Jobs end "unknown
 # subcommand" (FND-142).
 build-sovereign-ops.yaml
+# The other images a Sovereign runs, each rebuilt by a push to its own paths; its promote job
+# pins the new tag or digest with deploy-bump, in a [skip ci] commit (its push starts no build).
+# Without its line a merge changed the source and the pin stayed on the old image; bp-fingate's
+# tag stayed "" and its chart refuses to render. After build-sovereign-ops, so a failing one
+# stops none of the four above.
+build-bp-fingate.yaml
+build-bp-cortex.yaml
+build-access-frame-renderer.yaml
+build-access-session-agent.yaml
+build-bp-guacamole.yaml
+build-application-controller.yaml
+build-environment-controller.yaml
+build-organization-controller.yaml
+build-continuum-controller.yaml
+build-k8s-ws-proxy.yaml
+build-capability-probe.yaml
+build-bp-wordpress-tenant-pg.yaml
+# build-projector.yaml its pin is controllers.projector of the catalyst chart, whose values ship it off (enabled: false), so no Sovereign runs the image
 # Started only by `run-push.sh -dispatch` (its one trigger is workflow_dispatch, so no push
 # selects it): step 5 of a rotation of the release key (docs/RUNBOOKS.md 2.16) signs again,
 # with the key of the runner, every chart and image a release of main lists (FND-065).
 release-key-resign.yaml
+# Started only by `run-push.sh -dispatch` (no push trigger; a merge releases nothing): the cut
+# of a release candidate (FND-015, FND-143) releases every changed chart, leaves first and the
+# umbrella last, and pushes rc/<id> with the release writer's key; with dry_run=true it runs
+# every check and pushes nothing. Its secrets: push-secrets.txt.
+cut-release-candidate.yaml
+# Started only by `run-push.sh -dispatch ... commit=<sha>` (on GitHub a workflow_run after
+# services-build, which the runner does not start): pins the meter image of bp-model-gateway.
+build-bp-model-gateway.yaml
+# release-train.yaml it wipes and installs a Sovereign with the mothership's key and the acceptance kubeconfigs of its environment gate, which the runner does not hold; docs/RUNBOOKS.md 0.8 starts it with gh workflow run
+# foundation-gate.yaml it runs the gate's tests against a Sovereign (release-train calls it), with kubeconfigs the runner does not hold
+# warmup-bastion-harbor.yaml it writes the released images into the bastion's Harbor; the runner never writes to the bastion (job-drop-push.txt)
