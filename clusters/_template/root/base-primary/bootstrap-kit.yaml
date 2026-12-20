@@ -20,6 +20,15 @@ spec:
   timeout: 5m
   postBuild:
     substituteFrom:
+      # NET-166: the kit keys the provider pack gives from Git
+      # (clusters/_template/providers/<cloud>/pack-substitutes.yaml, applied
+      # by the Kustomization provider-pack beside this one), read first so
+      # that every source below overrides them. Until the pack has applied
+      # it, the release of slot 26 fails closed (its values name those keys
+      # without a default) and the next reconcile renders it.
+      - kind: ConfigMap
+        name: pack-substitutes
+        optional: true
       - kind: ConfigMap
         name: sovereign-variables
       # ADR-0027 R4: the writer value of this region (SOVEREIGN_WRITER_REGION_ID,

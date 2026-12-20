@@ -120,7 +120,7 @@ metadata:
     # provisioning-github-token added (#3122): same pattern — the gitea-PAT mirror
     # populates GITHUB_TOKEN only after the PAT mint (a later Flux reconcile), so the
     # Pod must restart then to pick up CATALYST_GITOPS_TOKEN, else Org-creation
-    # (POST /sme/tenants) fails "gitops token unconfigured" (caught live hw104 2026-06-08).
+    # (POST /sme/tenants) fails "gitops token unconfigured" (caught live on one Sovereign 2026-06-08).
     # catalyst-pin-broker added (#5277, SEC-224): SAME race, cold-SSO edition.
     # main.go reads the broker client secret once, at start, from the optional
     # file /var/run/secrets/pin-broker/client-secret (the Secret
@@ -131,7 +131,7 @@ metadata:
     # for the Pod's lifetime. Keycloak's cold catalyst-pin broker roundtrip then
     # 404s ("Unexpected error when authenticating with identity provider"); warm
     # SSO (an existing realm session, which skips the broker) is unaffected — the
-    # exact hw278 signature across harbor/openbao/guacamole/pdns-admin/hubble.
+    # exact signature one Sovereign showed across harbor/openbao/guacamole/pdns-admin/hubble.
     # Reloader rolls the Pod when the Secret lands, so the routes wire on the
     # restart. The same holds for catalyst-api-server (SEC-224), whose file
     # the tier-role bootstrap of main.go reads once at start.
@@ -238,7 +238,7 @@ spec:
       # control-plane node, where AttachVolume.Attach fails forever ("CSINode
       # <cp1> does not contain driver evs.csi.huaweicloud.com") → the Pod hangs
       # ContainerCreating, step-07's rollout wait times out, and the cutover
-      # wedges (live on hw237, 2026-07-10). This hard worker-only nodeAffinity
+      # wedges (live on one Sovereign, 2026-07-10). This hard worker-only nodeAffinity
       # forces every roll onto a worker that runs the EVS node plugin. Gated by
       # catalystApi.avoidControlPlane (default false in values.yaml so
       # mothership / catalyst-zero on contabo is unaffected; the Sovereign
@@ -326,7 +326,7 @@ spec:
               value: "e6838fb"
             - name: CATALYST_CHART_VERSION
               value: "1.4.95"
-            # #2940 (2026-06-03): was hardcoded "https://console.openova.io".
+            # #2940 (2026-06-03): was hardcoded to the parent's console URL.
             # Now sourced from catalyst-runtime-config ConfigMap so per-
             # Sovereign overlays can set sovereignConsoleURL once and
             # have both CORS_ORIGIN + CATALYST_SOVEREIGN_URL pick it up.
@@ -400,10 +400,10 @@ spec:
             - name: CATALYST_TOFU_WORKDIR
               value: /var/lib/catalyst/tofu
             # CATALYST_HUAWEI_NAT_EIP_STATE — on-PVC store for the LEARNED
-            # poisoned-NAT-EIP blocklist (#3722). The kom4dc EIP free-pool
-            # gets poisoned by repeated wipe→re-prov cycles: released EIPs
-            # stay reputation-blocklisted / un-routable to harbor.openova.io
-            # (45.151.123.50) "for hours". The static seed only knows
+            # poisoned-NAT-EIP blocklist (#3722). The EIP free-pool of one
+            # region of the second cloud gets poisoned by repeated
+            # wipe→re-prov cycles: released EIPs stay reputation-blocklisted /
+            # un-routable to the origin registry "for hours". The static seed only knows
             # .48/.14, so a fresh prov that draws a freshly-poisoned address
             # (.8/.59/.43/.29/.46) used to wedge (0 HelmReleases, kubeconfig
             # never PUT). The nat-eip preflight now RECORDS every EIP it
@@ -591,9 +591,9 @@ spec:
             # publish-disabled mode — the CR Create still succeeds + the
             # FE still observes the new sandbox, but no audit envelope
             # is emitted (matching the pre-PR-#1918 behaviour).
-            # Egress allow: `nats-system` is in baselineCnp's
-            # allowedPlatformNamespaces (see network-policies/
-            # baseline-catalyst-system.yaml) so no extra CNP is needed.
+            # Egress allow: the nats-system 4222 rule of allow-catalyst-system
+            # (bp-network-policies, platform/network-policies/chart/
+            # templates/allow/catalyst-system.yaml).
             - name: CATALYST_NATS_URL
               # G105 #2697 default flipped to the syncer-mangled name —
               # post-G92.2 nats-jetstream runs INSIDE the mgmt vCluster
@@ -606,10 +606,9 @@ spec:
             # accepts the forward only with this Pod's token of audience
             # access-disposition (the access-disposition volume below).
             # Empty in values = the broker of this cluster's guacamole
-            # namespace. The egress is rule 3e of
-            # network-policies/baseline-catalyst-system.yaml, and the
-            # catalyst-api pods rule of bp-network-policies'
-            # allow/catalyst-system.yaml once that namespace is enforced.
+            # namespace. The egress is the catalyst-api pods entry of
+            # allow-catalyst-system (bp-network-policies,
+            # allow/catalyst-system.yaml).
             # The Kustomize twin sets it by the same expression.
             - name: CATALYST_ACCESS_BROKER_URL
               value: '{{ .Values.catalystApi.accessBrokerURL | default "http://access-controller.guacamole.svc.cluster.local:8081" }}'
@@ -694,7 +693,7 @@ spec:
             # robot account secret (issue #557 + #557 follow-up). The
             # value is interpolated into the new Sovereign's
             # /etc/rancher/k3s/registries.yaml at cloud-init time so
-            # containerd authenticates against harbor.openova.io's proxy
+            # containerd authenticates against the origin registry's proxy
             # projects (proxy-dockerhub etc).
             #
             # Provisioning seam (catalyst-system Pod gets the Secret):
@@ -714,7 +713,7 @@ spec:
             #
             # NOT optional — provisioner.Validate() rejects deployments
             # with an empty token. The architecture mandate is that every
-            # Sovereign image pull goes through harbor.openova.io; falling
+            # Sovereign image pull goes through the origin registry; falling
             # through to docker.io is forbidden (rate-limit makes a fresh
             # Hetzner IP unbootable within minutes). When `optional: true`
             # was previously contemplated we chose against it: a missing
@@ -1006,7 +1005,7 @@ spec:
             # ONLY the unauthenticated /v1/auth/oidc/oidc/auth_url login-flow
             # endpoint, so NO token is needed for that path; without this env
             # the shim silently degraded to the one-click deep-link on every
-            # Sovereign (hw130, measured 2026-06-13). Sovereign-only (empty on
+            # Sovereign (one Sovereign, measured 2026-06-13). Sovereign-only (empty on
             # Catalyst-Zero, where catalyst-api is the SENDER not the
             # receiver). Address matches the canonical autoUnseal.baoAddress /
             # sso-configure BAO_ADDR value in bp-openbao.
@@ -1059,9 +1058,10 @@ spec:
             # registry-pivot (step-04) nodes may miss their v2 local-Harbor
             # ack before the ack-gate (cutover.go waitForRegistryPivotNodeAcks)
             # still proceeds. A control-plane node whose dragonfly dfdaemon is
-            # dead (the known kom4dc cp1 fault) never writes its v2 ack, and the
-            # in-code strict default (0) wedged the ENTIRE sovereignty cutover on
-            # that one node for the full 10-min timeout — observed live on hw228
+            # dead (the known cp1 fault of one region of the second cloud) never
+            # writes its v2 ack, and the in-code strict default (0) wedged the
+            # ENTIRE sovereignty cutover on that one node for the full 10-min
+            # timeout — observed live on one Sovereign
             # (5/6 workers acked, cp1 control-plane laggard → registry-pivot
             # Failed). A control-plane node runs NO harbor-pulling workloads so
             # its pivot is immaterial; the true local-only proof is the step-08
@@ -1348,7 +1348,7 @@ spec:
             # marketplace overlays back to git).
             #
             # ── #3122 — gitops push target/credential split ──────────────
-            # ROOT CAUSE (hw101, 2026-06-08): `POST /api/v1/sme/tenants`
+            # ROOT CAUSE (one Sovereign, 2026-06-08): `POST /api/v1/sme/tenants`
             # cloned `cfg.RepoURL` (UNSET → github default) with
             # User=gitea_admin + Token=provisioning-github-token/GITHUB_TOKEN
             # (a 32-char GitHub PAT pre-cutover) and got `exit 128 — Invalid
@@ -1356,12 +1356,12 @@ spec:
             # github.com, NOT the Sovereign's local Gitea, and (b) the
             # GitHub PAT 401s against Gitea while `gitea_admin` 401s against
             # github. PRE-cutover, provisioning-github-token holds the gitea
-            # ADMIN PASSWORD (or, on hw101, a stale GitHub PAT) — NEITHER is
+            # ADMIN PASSWORD (or, on that Sovereign, a stale GitHub PAT) — NEITHER is
             # a valid Gitea API token. The catalyst-gitea-token Secret (key
             # `token`, the SAME one CATALYST_GITEA_TOKEN sources above at the
             # CATALYST_GITEA_URL block) IS a real Gitea PAT minted by the
             # bp-gitea post-install Job and works pre-cutover (proven 200 vs
-            # Gitea /api/v1/user on hw101). So on a Sovereign we point the
+            # Gitea /api/v1/user on that Sovereign). So on a Sovereign we point the
             # gitops push at the LOCAL Gitea + source the working token.
             #
             # The push target MATCHES the Flux GitRepository the chart
@@ -1473,7 +1473,7 @@ spec:
                   optional: true
             # CATALYST_KC_REDIRECT_URI — OAuth callback URL the Keycloak magic-
             # link redirects to after verification (e.g.
-            # https://console.openova.io/sovereign/auth/callback).
+            # /sovereign/auth/callback on the parent's console).
             # Per INVIOLABLE-PRINCIPLES #4: runtime configuration, not hardcoded.
             - name: CATALYST_KC_REDIRECT_URI
               valueFrom:
@@ -1593,7 +1593,7 @@ spec:
             #
             # Why this is empty by default (issue #910 Bug 2)
             # ===============================================
-            # Pre-1.4.19 this was hardcoded `console.openova.io` because that
+            # Pre-1.4.19 this was hardcoded to the parent's console host because that
             # was the host Catalyst-Zero (contabo) serves both /sovereign/wizard
             # and /sovereign/auth/magic from. On contabo that worked: the
             # request host == the cookie domain, so the browser accepted the
@@ -1602,8 +1602,8 @@ spec:
             # On a freshly franchised Sovereign (e.g. console.otech105.omani.
             # works, caught live 2026-05-05) the same hardcoded value made the
             # browser refuse to bind the cookie at all: the Set-Cookie header
-            # had `Domain=console.openova.io` while the request host was
-            # `console.otech105.omani.works`. RFC 6265 §5.3 step 6 rejects any
+            # had the parent's console host as its Domain while the request
+            # host was the console host of one Sovereign. RFC 6265 §5.3 step 6 rejects any
             # Set-Cookie where the request URI's host is not the cookie's
             # domain (or a sub-domain). The browser silently dropped the
             # cookie → next /api/* request had no session → backend redirected
@@ -1615,7 +1615,7 @@ spec:
             # exact request host. That is the correct behaviour on BOTH:
             #   - Sovereign: request host = console.<sov-fqdn>, cookie binds
             #     there, /api/* on the same host re-presents it.
-            #   - Catalyst-Zero (contabo): request host = console.openova.io,
+            #   - Catalyst-Zero (contabo): request host = the parent's console,
             #     cookie binds there. Wizard + magic-link callbacks are
             #     served from the same Ingress so a single cookie jar is
             #     sufficient.
@@ -1697,10 +1697,10 @@ spec:
               # helmwatch + tofu plan still need burst budget).
               #
               # 🛑 THE ~80-120Mi BASIS ABOVE NO LONGER DESCRIBES THIS BINARY
-              # (measured hw292 2026-08-04, #5642). Do not re-cite it to
+              # (measured on one Sovereign 2026-08-04, #5642). Do not re-cite it to
               # justify 96Mi, and do not "fix" this by raising the LIMIT.
               #
-              # Live readings, catalyst-system/catalyst-api on hw292:
+              # Live readings, catalyst-system/catalyst-api on that Sovereign:
               #   requests 96Mi / limits 4Gi, qosClass Burstable
               #   restartCount 22, lastState OOMKilled exit 137
               #   kubectl top: 2678Mi   (27.9x the request)

@@ -7,23 +7,22 @@ package bootstrapkit
 // kube-system) have their allow files
 // (platform/network-policies/chart/templates/allow/<namespace>.yaml, and
 // cloud-drivers.yaml for the namespaces of chart value cloudDrivers, which a
-// provider pack names) and are not in enforcedNamespaces of kit slot 26:
-// NET-166 enforces them after the 24-hour audit run, kube-system last. Until
-// then this test judges the files by a render of the chart with the values
-// of slot 26 and every ring enforced as a test value (n165Render), and holds:
+// provider pack names). Kit slot 26 enforces them since NET-166, except the
+// disk drivers' (the provider pack adds them), crossplane-system and
+// kube-system (found NET-166). This test judges the files by a render of the
+// chart with the values of slot 26, every ring enforced and the values of the
+// drivers and the network as test values (n165Render), and holds:
 //
-//  1. the kit: slot 26 names no namespace of the ring, passes meshPeers from
-//     the kit key CILIUM_MESH_PEERS_JSON that the mesh layer reads, and its
-//     render enforces nothing of ring 4 and is byte for byte the render of a
-//     copy of the chart without the ring's files;
+//  1. the kit: slot 26 passes meshPeers from the kit key
+//     CILIUM_MESH_PEERS_JSON that the mesh layer reads (what the slot
+//     enforces: TestNetworkPolicies_KitEnforcesEveryRing);
 //  2. with every ring enforced, each namespace of the ring has one allow
 //     object;
 //  3. every edge (n165Edges, the edges step 3 reads from the values and the
 //     code, and the mirror of every rule of rings 1 to 3 that names a
 //     namespace of the ring) is admitted on each of its sides that is under
 //     default deny, and no allow object of the ring admits an edge of
-//     n165Unconfigured, nor a flow of n165DeniedDialed, which a line of the
-//     tree dials and a row of audit/intended-denials.yaml names;
+//     n165Unconfigured;
 //  4. every rule of the ring is an edge;
 //  5. over the whole render, the namespaces of the Organizations are named by
 //     exactly the rules of n165OrgRules, and the cloud's API ranges by
@@ -32,8 +31,9 @@ package bootstrapkit
 //     their charts, and the labels the pods rules select by are the labels the
 //     charts give;
 //  7. the dial table holds, for each namespace of the ring that exists on
-//     every cloud, an allow row and a deny row that only its own allow object
-//     decides, and no row for the namespaces of the clouds' disk drivers.
+//     every cloud and slot 26 enforces, an allow row and a deny row that only
+//     its own allow object decides (no such deny row for the others), and no
+//     row for the namespaces of the clouds' disk drivers.
 //
 // The judge is the one of ring 3 (n164Admits: the endpoint selectors of each
 // rule list, the cluster key, ports with endPort and the protocol).
@@ -150,9 +150,12 @@ var n165Edges = []n164Edge{
 	// The solver writes the records of the Sovereign's own zone into its
 	// PowerDNS (ownZone.host of slot 49, the webhook config of the solvers).
 	{from: n165Solver, to: "powerdns", port: 8081},
-	// openbao: the callers of plane-isolation's entry that no allow file of
-	// rings 1 to 3 names (the mirror adds the others), the peers, the gateway.
+	// openbao: the callers that log in at openbao.openbao.svc:8200 and that no
+	// allow file of rings 1 to 3 names (the mirror adds the others), the
+	// peers, the gateway.
 	{from: "axon", to: "openbao", port: 8200},
+	{from: "model-gateway", to: "openbao", port: 8200},
+	{from: "ops-records", to: "openbao", port: 8200},
 	{from: "openbao", to: "openbao", port: 8200, peer: true},
 	{from: "org", to: "openbao", port: 8200, peer: true},
 	{from: "entity:ingress", to: "openbao", port: 8200},
@@ -288,24 +291,8 @@ var n165Unconfigured = []n164Edge{
 	{from: "kube-system", to: "entity:host", port: 4244},
 	{from: "kube-system", to: "ip:" + n164RangeIP, port: 443},
 	{from: "entity:world", to: "kube-system/k8s-app=kube-dns", port: 53, proto: "UDP"},
-	// A name server outside upstreamResolvers that no line dials (the floor
-	// that first boot gives CoreDNS is n165DeniedDialed).
+	// A name server outside upstreamResolvers that no line dials.
 	{from: "kube-system/k8s-app=kube-dns", to: "ip:203.0.113.53", port: 53, proto: "UDP"},
-}
-
-// n165DeniedDialed are flows that a line of the tree dials and that the
-// allow objects of the ring deny on purpose: the test reads the peers from
-// the dialing line, holds that no allow object of the ring admits them for
-// the pod, and that a row of audit/intended-denials.yaml names each.
-var n165DeniedDialed = []struct {
-	from, file, pattern string
-	port                int
-	protos              []string
-}{
-	// The floor of the server block of the github zones that first boot gives
-	// CoreDNS where the nodes are IPv4-only (cloudinit-control-plane.tftpl
-	// line 1314); story SOV-152 deletes the block.
-	{from: "kube-system/k8s-app=kube-dns", file: "infra/providers/_shared/cloudinit-control-plane.tftpl", pattern: `forward \. ((?:[0-9]{1,3}\.){3}[0-9]{1,3}(?: (?:[0-9]{1,3}\.){3}[0-9]{1,3})*)\\n`, port: 53, protos: []string{"UDP", "TCP"}},
 }
 
 // n165DefaultDecided are the namespaces of the ring whose dialed port no
@@ -343,7 +330,9 @@ var n165RangeRules = []string{
 }
 
 // n165Render renders the chart with the values of slot 26, every ring
-// enforced, and the values of ring 4 the kit does not pass yet.
+// enforced, and test values for the drivers, the resolvers, the mesh peers,
+// the object store and the cloud's API, which the kit reads from keys of the
+// region.
 func n165Render(t *testing.T, root, helmBin string, override map[string]any) (map[string]n164Policy, map[string]bool, string) {
 	t.Helper()
 	enforced := map[string]bool{}
@@ -380,25 +369,6 @@ func toAny[T any](in []T) []any {
 		out = append(out, x)
 	}
 	return out
-}
-
-// n165Template runs helm template on a chart with the values and returns
-// its output.
-func n165Template(t *testing.T, helmBin, chart string, values map[string]any) string {
-	t.Helper()
-	raw, err := yaml.Marshal(values)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(f, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command(helmBin, "template", "network-policies", chart, "--namespace", "catalyst-system", "--skip-tests", "-f", f).CombinedOutput() //nolint:gosec // G204: the helm of the test, a chart of the tree
-	if err != nil {
-		t.Fatalf("helm template %s: %v\n%s", chart, err, out)
-	}
-	return string(out)
 }
 
 // n165End names the end of an edge from a selector of a rendered rule: the
@@ -501,48 +471,11 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 	for _, ns := range n165Ring4 {
 		ring4[ns] = true
 	}
-	chart := filepath.Join(root, "platform", "network-policies", "chart")
-	files := []string{"cloud-drivers.yaml"}
-	for _, ns := range n165Ring4 {
-		if _, ok := n165DriverNS[ns]; !ok {
-			files = append(files, ns+".yaml")
-		}
-	}
 
-	// 1. The kit: nothing of ring 4 is enforced, and the render of the slot is
-	// that of a chart without the ring's files.
-	slot := n164SlotValues(t, root)
-	slotList, _ := slot["enforcedNamespaces"].([]any)
-	for _, ns := range slotList {
-		if ring4[fmt.Sprint(ns)] {
-			t.Errorf("slot 26 enforces %v, a namespace of ring 4; NET-166 enforces the ring after the audit run", ns)
-		}
-	}
+	// 1. The kit: slot 26 and the mesh layer read the same peer list. What the
+	// slot enforces is held by TestNetworkPolicies_KitEnforcesEveryRing.
 	if got, mesh := n164HelmValue(t, root, "26-network-policies.yaml", "meshPeers"), n165Read(t, root, "clusters/_template/sovereign-tls/cilium-mesh-values.yaml"); got != "${CILIUM_MESH_PEERS_JSON:=[]}" || !strings.Contains(mesh, "clusters: ${CILIUM_MESH_PEERS_JSON:=[]}") {
 		t.Errorf("slot 26 sets meshPeers to %v; it and the mesh layer must both read ${CILIUM_MESH_PEERS_JSON:=[]}", got)
-	}
-	for _, k := range []string{"cloudDrivers", "upstreamResolvers", "cloudApiNames"} {
-		if _, set := slot[k]; set {
-			t.Errorf("slot 26 sets %s, which no kit key carries yet (found file)", k)
-		}
-	}
-	kit := n165Template(t, helmBin, chart, slot)
-	without := t.TempDir()
-	if err := os.CopyFS(without, os.DirFS(chart)); err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range files {
-		if err := os.Remove(filepath.Join(without, "templates", "allow", f)); err != nil {
-			t.Fatalf("the chart has no templates/allow/%s: %v", f, err)
-		}
-	}
-	if bare := n165Template(t, helmBin, without, slot); kit != bare {
-		t.Error("the render of slot 26 differs from the render of the chart without the files of ring 4: the kit enforces something of the ring")
-	}
-	for _, ns := range n165Ring4 {
-		if strings.Contains(kit, "name: allow-"+ns+"\n") {
-			t.Errorf("the render of slot 26 holds allow-%s", ns)
-		}
 	}
 
 	// 2. Every ring enforced: one allow object each.
@@ -708,31 +641,6 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 			t.Errorf("%s: neither end is a namespace of ring 4; the edge judges nothing", e)
 		}
 	}
-	var denials []n164Denial
-	if err := yaml.Unmarshal([]byte(n165Read(t, root, "platform/network-policies/audit/intended-denials.yaml")), &denials); err != nil {
-		t.Fatalf("audit/intended-denials.yaml: %v", err)
-	}
-	for _, d := range n165DeniedDialed {
-		m := regexp.MustCompile(d.pattern).FindStringSubmatch(n165Read(t, root, d.file))
-		if m == nil {
-			// The story that deletes the line (SOV-152 for the CoreDNS floor)
-			// may not change this test: the flow is gone, nothing is judged.
-			t.Logf("%s no longer holds the dialing line of %s (%s): the entry of n165DeniedDialed and its row of audit/intended-denials.yaml may go", d.file, d.from, d.pattern)
-			continue
-		}
-		ns := n164Parse(t, d.from).ns
-		for _, peer := range strings.Fields(m[1]) {
-			for _, proto := range d.protos {
-				e := n164Edge{from: d.from, to: "ip:" + peer, port: d.port, proto: proto}
-				if _, ok := side(e, false); ok {
-					t.Errorf("%s: dialed by %s and denied on purpose (audit/intended-denials.yaml), and the allow object of %s admits it", e, d.file, ns)
-				}
-			}
-			if !n164DeniedFor(denials, ns, peer, "") {
-				t.Errorf("%s to %s on %d: dialed by %s and denied by the allow object of %s, and no row of audit/intended-denials.yaml names it", d.from, peer, d.port, d.file, ns)
-			}
-		}
-	}
 
 	// 4. Every rule of the ring is an edge.
 	for _, ns := range n165Ring4 {
@@ -826,9 +734,17 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 	if !slices.Equal(ranged, n165RangeRules) {
 		t.Errorf("the rules of the whole render that name the cloud's API range are %q; want %q", ranged, n165RangeRules)
 	}
-	none, _, failed := n165Render(t, root, helmBin, map[string]any{"providerAPICIDRs": []any{}, "upstreamResolvers": []any{}, "meshPeers": []any{}, "cloudApiNames": []any{}})
+	// With kube-system under default deny the render refuses an empty
+	// upstreamResolvers (CoreDNS would lose every name outside the cluster),
+	// so the resolver edge is judged against another resolver: the rule names
+	// the value, never a fixed address.
+	const refusal = "upstreamResolvers is empty while kube-system is under default deny"
+	if _, _, failed := n165Render(t, root, helmBin, map[string]any{"upstreamResolvers": []any{}}); !strings.Contains(failed, refusal) {
+		t.Errorf("helm template with upstreamResolvers empty: want a refusal holding %q; got %q", refusal, failed)
+	}
+	none, _, failed := n165Render(t, root, helmBin, map[string]any{"providerAPICIDRs": []any{}, "upstreamResolvers": []any{"192.0.2.53/32"}, "meshPeers": []any{}, "cloudApiNames": []any{}})
 	if failed != "" {
-		t.Fatalf("helm template with providerAPICIDRs, upstreamResolvers, meshPeers and cloudApiNames empty: %s", failed)
+		t.Fatalf("helm template with providerAPICIDRs, meshPeers and cloudApiNames empty and another resolver: %s", failed)
 	}
 	for _, e := range []n164Edge{
 		{from: "cluster-autoscaler", to: "ip:" + n164RangeIP, port: 443},
@@ -841,7 +757,27 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 	} {
 		self := n164Parse(t, e.from)
 		if n164Admits(none[self.ns], self.podLabels("local"), false, n164Parse(t, e.to), "local", e.port, n164Proto(e)) {
-			t.Errorf("%s: admitted while the value that names the peer is empty", e)
+			t.Errorf("%s: admitted while the value that names the peer is empty or names another peer", e)
+		}
+	}
+	// The callers of the cloud's API (network-policies.cloudApiRule) reach it
+	// by the ranges of providerAPICIDRs where the provider publishes them, else
+	// by the names of cloudApiNames (the first cloud, the architect's decision
+	// of 20 December), and by nothing when both are empty.
+	byName, _, failed := n165Render(t, root, helmBin, map[string]any{"providerAPICIDRs": []any{}})
+	if failed != "" {
+		t.Fatalf("helm template with providerAPICIDRs empty: %s", failed)
+	}
+	for _, from := range []string{"cluster-autoscaler", "catalyst-system", "hcloud-csi", "huawei-evs-csi", "kube-system/app.kubernetes.io/component=vpc-podcidr-route-reconciler", "kube-system/app.kubernetes.io/component=cloud-controller"} {
+		self, api := n164Parse(t, from), n164Parse(t, "dns:"+n165CloudHost)
+		for _, c := range []struct {
+			render map[string]n164Policy
+			want   bool
+			values string
+		}{{byName, true, "cloudApiNames alone"}, {allow, false, "providerAPICIDRs and cloudApiNames"}, {none, false, "neither"}} {
+			if got := n164Admits(c.render[self.ns], self.podLabels("local"), false, api, "local", 443, "TCP"); got != c.want {
+				t.Errorf("%s to the cloud's API by name on 443 with %s: admitted %v, want %v", from, c.values, got, c.want)
+			}
 		}
 	}
 
@@ -851,6 +787,7 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 		{"platform/huawei-evs-csi/chart/templates/node-daemonset.yaml", "      hostNetwork: true", "the node plugin of the Huawei disk driver runs on the host network"},
 		{"platform/huawei-cloud-controller/chart/templates/vpc-podcidr-route-reconciler.yaml", "        app.kubernetes.io/component: vpc-podcidr-route-reconciler", "the pods of the VPC route reconciler carry their label"},
 		{"platform/huawei-cloud-controller/chart/templates/cloud-controller.yaml", "        app.kubernetes.io/component: cloud-controller", "the pods of the cloud controller carry their label"},
+		{"clusters/_template/bootstrap-kit/55-bp-hcloud-ccm.yaml", "    hcloud-cloud-controller-manager:\n      podLabels:\n        app.kubernetes.io/component: cloud-controller", "the pods of the first cloud's cloud controller carry the label of kube-system's rule to the cloud's API"},
 		{"platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml", "        app.kubernetes.io/component: hubble-ui-oauth2-proxy", "the pods of the Hubble UI's sign-on proxy carry their label"},
 		{"platform/cert-manager-powerdns-webhook/chart/Chart.yaml", "name: bp-cert-manager-powerdns-webhook", "the solver's pods carry app.kubernetes.io/name=bp-cert-manager-powerdns-webhook"},
 		{"platform/hcloud-csi/chart/values.yaml", `network.openova.io/metadata-access: "true"`, "the node plugin of the Hetzner disk driver carries the metadata label"},
@@ -861,6 +798,14 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 	} {
 		if !strings.Contains(n165Read(t, root, l.file), l.text) {
 			t.Errorf("%s no longer holds %q: %s is the claim of an allow file of ring 4", l.file, l.text, l.what)
+		}
+	}
+	// CoreDNS carries k8s-app kube-dns on k3s and k8s-app coredns on the
+	// managed cluster of cce-standard-vpc (ADR-0037): its rules hold for both.
+	for _, label := range []string{"kube-dns", "coredns"} {
+		dns := n164Parse(t, "kube-system/k8s-app="+label)
+		if !n164Admits(allow["kube-system"], dns.podLabels("local"), true, n164Parse(t, "openbao"), "local", 53, "UDP") || !n164Admits(allow["kube-system"], dns.podLabels("local"), false, n164Parse(t, "ip:"+n165Resolver), "local", 53, "UDP") {
+			t.Errorf("allow-kube-system does not admit CoreDNS labelled k8s-app=%s: a pod asking it on 53/UDP, or it asking the resolver", label)
 		}
 	}
 
@@ -930,10 +875,21 @@ func TestNetworkPolicies_Ring4(t *testing.T) {
 			t.Errorf("the dial table row %s expects allow, and the ingress of allow-%s does not admit it", d.Name, to.ns)
 		}
 	}
+	slotEnforced := map[string]bool{}
+	slotList, _ := n164SlotValues(t, root)["enforcedNamespaces"].([]any)
+	for _, ns := range slotList {
+		slotEnforced[fmt.Sprint(ns)] = true
+	}
 	for _, ns := range n165Ring4 {
 		if _, driver := n165DriverNS[ns]; driver {
 			if len(rows[ns]) != 0 {
 				t.Errorf("the dial table has a row of namespace %s, which exists on one cloud only: the check would fail on the other", ns)
+			}
+			continue
+		}
+		if !slotEnforced[ns] {
+			if canFail[ns] {
+				t.Errorf("the dial table has a deny row that only allow-%s decides, and kit slot 26 does not enforce %s: the row fails on every Sovereign", ns, ns)
 			}
 			continue
 		}

@@ -1,4 +1,4 @@
-# The gitea namespace runs default-deny (bp-plane-isolation gitea-default-deny);
+# The gitea namespace runs default-deny (bp-network-policies, kit slot 26);
 # Cilium evaluates its namespace selectors cluster-locally, so a peer region's
 # pods need these rules to reach this region's Gitea HTTP port.
 apiVersion: cilium.io/v2

@@ -75,12 +75,6 @@
       "instances[0].upstream=http://openova-flow-server.catalyst-system.svc.cluster.local:80"
     ]
   },
-  "platform/plane-isolation/chart": {
-    "set": [
-      "enabled=true",
-      "renderUnconditional=true"
-    ]
-  },
   "platform/postgres/chart": {
     "set": [
       "topology.networkPolicy.enabled=true"

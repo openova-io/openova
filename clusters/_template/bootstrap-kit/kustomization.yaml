@@ -18,7 +18,7 @@ resources:
   # Encrypt ClusterIssuers, split out of bp-cert-manager into their own
   # HelmRelease (dependsOn bp-cert-manager) to dodge the helm-controller
   # RESTMapper-cache CRD-ordering race that looped bp-cert-manager on
-  # InstallFailed (verified live hw157). MUST be registered here or Flux
+  # InstallFailed (verified live on one Sovereign). MUST be registered here or Flux
   # never creates the HR → the issuers never apply → the Cilium Gateway's
   # TLS Certificate never issues (the #3191 forgotten-slot wedge class).
   # Mirrors 15a-external-secrets-stores after 15-external-secrets.
@@ -133,7 +133,7 @@ resources:
   # Both consumers dependsOn bp-postgres-shared UNCONDITIONALLY, so this
   # slot MUST be registered or the whole gitea→catalyst-platform chain
   # wedges (the #3191 regression: slot file authored but never listed
-  # here → HR never created → dangling dependsOn — caught live on hw124).
+  # here → HR never created → dangling dependsOn — caught live on one Sovereign).
   #
   # SAFE-BY-DEFAULT: the chart's master gate `enabled` is wired to
   # ${SOVEREIGN_ENABLE_SHARED_PG:=false} below. OFF → the chart renders
@@ -246,17 +246,13 @@ resources:
   # finding (ZERO zero-trust enforcement on every fresh prov) but the slot
   # was NEVER listed here → the HR was never created → the G101 fix has
   # been INERT on every prov since (the SAME unregistered-slot class as the
-  # #3191 / hw124 wedge — surfaced by the new check-bootstrap-deps.sh
+  # #3191 wedge of one Sovereign — surfaced by the new check-bootstrap-deps.sh
   # Phase-2.5 slot-registration guard). Registering it installs the
   # CiliumClusterwideNetworkPolicy default-deny + DNS-egress + system-ns
   # allow set on boot. dependsOn bp-cilium (slot 01) for the cilium.io CRDs.
+  # Since NET-166 it puts every namespace of the kit under default deny with
+  # one allow object each; slot 26b (bp-plane-isolation) is retired.
   - 26-network-policies.yaml
-  # bp-plane-isolation (#4291 Workstream C) — per-component default-deny +
-  # gateway-ingress CNP for the de-vclustered platform planes. dependsOn
-  # bp-cilium (CRDs) + bp-network-policies (the cluster-wide baseline this
-  # tightens per-component). The micro-segmentation that replaces the
-  # whole-plane vCluster NetworkPolicy.
-  - 26b-bp-plane-isolation.yaml
   - 27-kyverno.yaml
   - 27a-kyverno-policies.yaml
   - 28-reloader.yaml
@@ -305,8 +301,8 @@ resources:
   # RETIRED. The platform planes are no longer vClusters: every component
   # (keycloak/gitea/harbor/grafana/openbao/guacamole/newapi/nats-system/loki/
   # mimir/tempo · valkey/seaweedfs/vllm/sandbox) runs natively in its OWN
-  # host namespace (placement.yaml vcluster: host) with a per-component
-  # default-deny + gateway-ingress CNP (slot 26b bp-plane-isolation). This
+  # host namespace (placement.yaml vcluster: host) under default deny with
+  # one allow object per namespace (slot 26 bp-network-policies). This
   # also retires the ~2-pod syncer overhead per plane + the whole
   # host↔vCluster reachability-hack surface (hostServiceAliases /
   # replicateServices.fromHost / sync.fromHost.secrets). A vCluster is the

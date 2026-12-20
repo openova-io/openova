@@ -56,8 +56,6 @@ platform/livekit/chart/templates/networkpolicy.yaml	1
 platform/netbird/chart/values.yaml	1
 platform/oidc-gate/chart/templates/instances.yaml	2
 platform/openbao/chart/templates/init-job.yaml	1
-platform/plane-isolation/chart/templates/apiserver-egress-cnp.yaml	1
-platform/plane-isolation/chart/templates/apiserver-webhook-ingress-cnp.yaml	1
 platform/postgres/chart/templates/_helpers.tpl	3
 platform/postgres/chart/templates/cluster.yaml	1
 platform/postgres/chart/templates/continuum.yaml	2
@@ -156,7 +154,6 @@ products/catalyst/chart/templates/api-deployment.yaml	12
 products/catalyst/chart/templates/api-priorityclass-kustomize.yaml	1
 products/catalyst/chart/templates/api-priorityclass.yaml	1
 products/catalyst/chart/templates/clusterrole-cutover-driver.yaml	1
-products/catalyst/chart/templates/network-policies/keycloak-backchannel-ingress.yaml	1
 products/catalyst/chart/templates/org-services/configmap.yaml	1
 products/catalyst/chart/templates/qa-fixtures/cilium-network-policies.yaml	3
 products/catalyst/chart/templates/qa-fixtures/cnpg-clusters-qa.yaml	5

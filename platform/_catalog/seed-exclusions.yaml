@@ -10,10 +10,6 @@ exclusions:
       Bootstrap-kit-owned — installs from slot 13e (13e-bp-catalyst-secondary-edge-routes.yaml).
       Secondary-region edge routing for the Catalyst control plane; never installed from the
       catalog.
-  - blueprint: bp-cilium-policies
-    reason: >-
-      No kit slot and no seed entry. Cilium network policy bundle — cluster posture, never an
-      Organization-installable catalog item; recorded so the absence is visible.
   - blueprint: bp-dragonfly
     reason: >-
       Bootstrap-kit-owned — installs from slot 06 (06-bp-dragonfly.yaml). The node-level
@@ -50,10 +46,6 @@ exclusions:
     reason: >-
       Bootstrap-kit-owned — installs from slot 13c (13c-bp-oidc-gate.yaml), and per-Org as a
       companion rendered by the bp-agenity chart rather than as a standalone catalog item.
-  - blueprint: bp-plane-isolation
-    reason: >-
-      Bootstrap-kit-owned — installs from slot 26b (26b-bp-plane-isolation.yaml). Cross-plane
-      isolation policy; same reasoning as bp-network-policies.
   - blueprint: bp-qa-app
     reason: >-
       QA fixture Blueprint, default-OFF on production Sovereigns (qaTestEnabled). Deliberately kept

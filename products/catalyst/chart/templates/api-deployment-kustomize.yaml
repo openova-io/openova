@@ -400,9 +400,9 @@ spec:
             # publish-disabled mode — the CR Create still succeeds + the
             # FE still observes the new sandbox, but no audit envelope
             # is emitted (matching the pre-PR-#1918 behaviour).
-            # Egress allow: `nats-system` is in baselineCnp's
-            # allowedPlatformNamespaces (see network-policies/
-            # baseline-catalyst-system.yaml) so no extra CNP is needed.
+            # Egress allow: the nats-system 4222 rule of allow-catalyst-system
+            # (bp-network-policies, platform/network-policies/chart/
+            # templates/allow/catalyst-system.yaml).
             - name: CATALYST_NATS_URL
               # G105 #2697 default flipped to the syncer-mangled name —
               # post-G92.2 nats-jetstream runs INSIDE the mgmt vCluster
@@ -412,7 +412,7 @@ spec:
             # api-deployment.yaml, by the same expression: the internal
             # listener of the access broker (bp-guacamole's access-controller,
             # port 8081) that the finding disposition route forwards to.
-            # Egress: rule 3e of network-policies/baseline-catalyst-system.yaml.
+            # Egress: the catalyst-api pods entry of allow-catalyst-system.
             - name: CATALYST_ACCESS_BROKER_URL
               value: '{{ .Values.catalystApi.accessBrokerURL | default "http://access-controller.guacamole.svc.cluster.local:8081" }}'
             # CATALYST_K8SCACHE_KUBECONFIGS_DIR — issue #321. Directory

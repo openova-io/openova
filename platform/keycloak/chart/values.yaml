@@ -672,9 +672,9 @@ keycloak:
   #     io.cilium.k8s.policy.cluster (Cilium 1.19.3,
   #     pkg/k8s/network_policy.go parseNetworkPolicyPeer); Exists names every
   #     cluster of the mesh.
-  # Egress is unchanged (allowExternalEgress stays true). bp-plane-isolation's
-  # keycloak-default-deny still admits its allow-list on every port; the
-  # gateway reaches 8080 through its keycloak-allow-gateway-ingress.
+  # Egress is unchanged (allowExternalEgress stays true). The clusterwide
+  # allow-keycloak of bp-network-policies (kit slot 26) holds the default deny
+  # of the namespace; the gateway reaches 8080 through its ingress-entity rule.
   # Locked by tests/network-policy-render.sh.
   networkPolicy:
     allowExternal: false

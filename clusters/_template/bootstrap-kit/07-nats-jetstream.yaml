@@ -5,10 +5,8 @@
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
 
 ---
-# bp-plane-isolation (slot 26b) writes its policies into this namespace and
-# its install fails while a listed namespace is missing. Declared here, Flux
-# creates it at the first apply of the kit, before any HelmRelease
-# (scripts/check-plane-isolation-namespaces.py).
+# Declared here, Flux creates this namespace at the first apply of the kit,
+# before any HelmRelease.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -51,7 +49,7 @@ spec:
   # server keeps its JetStream store on a volume of the default StorageClass
   # (values nats.config.jetstream.fileStore.pvc). Installed before that class
   # exists, the servers stay Pending until the disk driver comes: on the fresh
-  # two-region install of 21 Nov 2026 (hw307) the class came at 16:07:39 (a)
+  # two-region install of 21 Nov 2026 (one Sovereign) the class came at 16:07:39 (a)
   # and 16:21:58 (b), the release at 15:53, and the servers started at 16:09
   # (a) and 16:23 (b). The function test runs right after the install
   # (install.disableWait) and failed in region b on 15:54-16:08 with no server

@@ -11,9 +11,10 @@ audit run is its proof (platform/network-policies/audit/README.md).
 In: the kubelet probes the entry's kubeletPorts (the liveness and health
 ports of the controller and of a node plugin on the Pod network).
 Out: the API server (the controller's sidecars, the node registrar, the
-default-class and reclaim hooks); the cloud's API on 443 by the ranges of
-providerAPICIDRs (the controller attaches and detaches the disks; a cloud
-whose API has no fixed range is a row of audit/intended-denials.yaml);
+default-class and reclaim hooks); the cloud's API on 443, where the
+controller attaches and detaches the disks: by the ranges of
+providerAPICIDRs, else by the names of cloudApiNames
+(network-policies.cloudApiRule in _helpers.tpl);
 169.254.169.254 on 80 for the pods labelled
 network.openova.io/metadata-access (a node plugin on the Pod network that
 reads its server and zone there, the label of the chart's own values).
@@ -31,9 +32,8 @@ ingress:
 egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
-{{- with .root.Values.providerAPICIDRs }}
-  - toCIDR: {{ toJson . }}
-    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- with include "network-policies.cloudApiRule" .root.Values }}
+  {{- . | nindent 2 }}
 {{- end }}
 pods:
   - matchLabels: {network.openova.io/metadata-access: "true"}

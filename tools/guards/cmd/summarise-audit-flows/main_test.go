@@ -11,7 +11,7 @@ import (
 
 // Endpoints as Hubble prints them (-o jsonpb, the field names of the proto).
 const (
-	alloy   = `{"ID":311,"identity":40211,"cluster_name":"region-a","namespace":"alloy","labels":["k8s:app.kubernetes.io/name=alloy","k8s:app=collector","k8s:io.kubernetes.pod.namespace=alloy"],"pod_name":"alloy-7xk2p","workloads":[{"name":"alloy","kind":"DaemonSet"}]}`
+	alloy   = `{"ID":311,"identity":40211,"cluster_name":"region-a","namespace":"alloy","labels":["k8s:io.cilium.k8s.policy.serviceaccount=alloy","k8s:app=collector","k8s:io.cilium.k8s.policy.cluster=region-a","k8s:app.kubernetes.io/name=alloy","k8s:io.kubernetes.pod.namespace=alloy","k8s:io.cilium.k8s.namespace.labels.openova.io/tier=platform"],"pod_name":"alloy-7xk2p","workloads":[{"name":"alloy","kind":"DaemonSet"}]}`
 	loki    = `{"ID":502,"identity":40388,"cluster_name":"region-a","namespace":"loki","labels":["k8s:app=loki","k8s:io.kubernetes.pod.namespace=loki"],"pod_name":"loki-0","workloads":[{"name":"loki","kind":"StatefulSet"}]}`
 	lokiB   = `{"identity":40388,"cluster_name":"region-b","namespace":"loki","labels":["k8s:app=loki","k8s:io.kubernetes.pod.namespace=loki"],"pod_name":"loki-1"}`
 	lokiNC  = `{"ID":502,"identity":40388,"namespace":"loki","labels":["k8s:app=loki","k8s:io.kubernetes.pod.namespace=loki"],"pod_name":"loki-0"}`
@@ -73,13 +73,13 @@ var regionB = strings.Split(strings.NewReplacer(`"region-a/w1"`, `"region-b/w2"`
 
 // want is the report of regionA and regionB, written by hand from the flows above.
 const want = `[
-  {"source":"alloy","sourceKind":"namespace","sourceApp":"alloy","direction":"egress","destination":"loki","destinationKind":"namespace","crossRegion":false,"port":3100,"protocol":"TCP","count":3},
-  {"source":"alloy","sourceKind":"namespace","sourceApp":"alloy","direction":"egress","destination":"loki","destinationKind":"namespace","crossRegion":true,"port":3100,"protocol":"TCP","count":1},
-  {"source":"alloy","sourceKind":"namespace","sourceApp":"alloy","direction":"ingress","destination":"loki","destinationKind":"namespace","crossRegion":false,"port":3100,"protocol":"TCP","count":1},
-  {"source":"reloader","sourceKind":"namespace","sourceApp":"","direction":"egress","destination":"203.0.113.10","destinationKind":"address","crossRegion":false,"port":53,"protocol":"UDP","count":1},
-  {"source":"velero","sourceKind":"namespace","sourceApp":"velero","direction":"egress","destination":"backup.example.net","destinationKind":"dns","crossRegion":false,"port":443,"protocol":"TCP","count":1},
-  {"source":"velero","sourceKind":"namespace","sourceApp":"velero","direction":"egress","destination":"kube-apiserver","destinationKind":"entity","crossRegion":false,"port":443,"protocol":"TCP","count":1},
-  {"source":"world","sourceKind":"entity","sourceApp":"","direction":"ingress","destination":"velero","destinationKind":"namespace","crossRegion":false,"port":8,"protocol":"ICMPv4","count":1}
+  {"source":"alloy","sourceKind":"namespace","sourceApp":"alloy","sourceLabels":"app.kubernetes.io/name=alloy,app=collector,io.cilium.k8s.namespace.labels.openova.io/tier=platform,io.cilium.k8s.policy.serviceaccount=alloy","direction":"egress","destination":"loki","destinationKind":"namespace","destinationLabels":"app=loki","crossRegion":false,"port":3100,"protocol":"TCP","count":3},
+  {"source":"alloy","sourceKind":"namespace","sourceApp":"alloy","sourceLabels":"app.kubernetes.io/name=alloy,app=collector,io.cilium.k8s.namespace.labels.openova.io/tier=platform,io.cilium.k8s.policy.serviceaccount=alloy","direction":"egress","destination":"loki","destinationKind":"namespace","destinationLabels":"app=loki","crossRegion":true,"port":3100,"protocol":"TCP","count":1},
+  {"source":"alloy","sourceKind":"namespace","sourceApp":"alloy","sourceLabels":"app.kubernetes.io/name=alloy,app=collector,io.cilium.k8s.namespace.labels.openova.io/tier=platform,io.cilium.k8s.policy.serviceaccount=alloy","direction":"ingress","destination":"loki","destinationKind":"namespace","destinationLabels":"app=loki","crossRegion":false,"port":3100,"protocol":"TCP","count":1},
+  {"source":"reloader","sourceKind":"namespace","sourceApp":"","sourceLabels":"","direction":"egress","destination":"203.0.113.10","destinationKind":"address","destinationLabels":"","crossRegion":false,"port":53,"protocol":"UDP","count":1},
+  {"source":"velero","sourceKind":"namespace","sourceApp":"velero","sourceLabels":"","direction":"egress","destination":"backup.example.net","destinationKind":"dns","destinationLabels":"","crossRegion":false,"port":443,"protocol":"TCP","count":1},
+  {"source":"velero","sourceKind":"namespace","sourceApp":"velero","sourceLabels":"","direction":"egress","destination":"kube-apiserver","destinationKind":"entity","destinationLabels":"","crossRegion":false,"port":443,"protocol":"TCP","count":1},
+  {"source":"world","sourceKind":"entity","sourceApp":"","sourceLabels":"","direction":"ingress","destination":"velero","destinationKind":"namespace","destinationLabels":"","crossRegion":false,"port":8,"protocol":"ICMPv4","count":1}
 ]
 `
 
@@ -246,7 +246,7 @@ func TestRefusalsCanPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const one = "[\n" + `  {"source":"alloy","sourceKind":"namespace","sourceApp":"alloy","direction":"egress","destination":"loki","destinationKind":"namespace","crossRegion":false,"port":3100,"protocol":"TCP","count":2}` + "\n]\n"
+	const one = "[\n" + `  {"source":"alloy","sourceKind":"namespace","sourceApp":"alloy","sourceLabels":"app.kubernetes.io/name=alloy,app=collector,io.cilium.k8s.namespace.labels.openova.io/tier=platform,io.cilium.k8s.policy.serviceaccount=alloy","direction":"egress","destination":"loki","destinationKind":"namespace","destinationLabels":"app=loki","crossRegion":false,"port":3100,"protocol":"TCP","count":2}` + "\n]\n"
 	if string(got) != one {
 		t.Errorf("report:\n%s\nwant:\n%s", got, one)
 	}

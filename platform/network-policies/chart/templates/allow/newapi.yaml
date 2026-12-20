@@ -27,7 +27,7 @@ ExternalSecret webhook of namespace external-secrets-system on its pod port
 10250 (the readiness gate, external-secrets-webhook.external-secrets-system.svc:443);
 the API server (the Jobs and the CNPG instances).
 Left denied: Keycloak of namespace keycloak, which the keycloak entry of
-bp-plane-isolation names and no line of the tree dials (the sign-on of
+bp-plane-isolation named and no line of the tree dials (the sign-on of
 NewAPI uses auth.<sovereignFQDN>).
 */ -}}
 {{- define "allow.newapi.rules" }}

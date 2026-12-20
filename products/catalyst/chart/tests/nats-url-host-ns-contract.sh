@@ -36,12 +36,14 @@
 #
 # Case 2b holds the same contract for catalyst-api's CATALYST_ACCESS_BROKER_URL
 # (ACC-204): the access controller's Service in the namespace of kit slot 52,
-# on its internal port; Case 2c holds that the namespace baseline lets the
-# forward through, and Case 3 that both twins set it by the same expression.
+# on its internal port, and Case 3 that both twins set it by the same
+# expression. The policy that lets the forward through is allow-catalyst-system
+# of bp-network-policies (platform/network-policies/chart/templates/allow/
+# catalyst-system.yaml, the pods entry of the access controller).
 #
 # Test framework: pure `helm template` + grep on rendered YAML, matching the
-# established tests/sovereign-fqdn-lb-ip-contract.sh + tests/baseline-cnp-allowlist.sh
-# pattern. Picked up automatically by .github/workflows/blueprint-release.yaml
+# established tests/sovereign-fqdn-lb-ip-contract.sh pattern. Picked up
+# automatically by .github/workflows/blueprint-release.yaml
 # ("Run chart integration tests (chart/tests/*.sh)").
 #
 # Usage: bash tests/nats-url-host-ns-contract.sh [CHART_DIR]
@@ -143,20 +145,6 @@ if [ "$BROKER" != "http://broker.example:9" ]; then
   exit 1
 fi
 echo "  PASS (CATALYST_ACCESS_BROKER_URL default → ${HOST_BROKER}; catalystApi.accessBrokerURL moves it)"
-
-echo "[nats-url] Case 2c: the namespace baseline lets catalyst-system reach the access controller on its internal port alone (ACC-204)"
-# baseline-default-deny denies every egress of catalyst-system it does not name,
-# and its rule 4 does not name guacamole: rule 3e is the one path of the forward.
-helm template smoke-api . --set global.sovereignFQDN=omantel.biz \
-  --show-only templates/network-policies/baseline-catalyst-system.yaml > "$TMP/cnp.yaml"
-BROKER_RULE='select(.metadata.name == "baseline-default-deny") | .spec.egress[] | select(.toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] == "'"${GUAC_NS}"'")'
-RULES="$(yq -o=json -I=0 "[${BROKER_RULE}]" "$TMP/cnp.yaml")"
-WANT='[{"toEndpoints":[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"'"${GUAC_NS}"'","k8s:app.kubernetes.io/name":"access-controller"}}],"toPorts":[{"ports":[{"port":"'"${GUAC_PORT}"'","protocol":"TCP"}]}]}]'
-if [ "$RULES" != "$WANT" ]; then
-  echo "FAIL: baseline-default-deny's egress to namespace ${GUAC_NS} is ${RULES}, want ${WANT} — the disposition forward is dropped (ACC-204)" >&2
-  exit 1
-fi
-echo "  PASS (baseline-default-deny admits ${GUAC_NS}/access-controller on ${GUAC_PORT}/TCP and nothing else of ${GUAC_NS})"
 
 echo "[nats-url] Case 3: api-deployment-kustomize twin carries the same host-ns default (render-split parity)"
 # The kustomize twin renders only on the kustomize path; assert the source

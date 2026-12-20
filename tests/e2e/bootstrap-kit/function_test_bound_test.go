@@ -60,14 +60,10 @@ const (
 )
 
 // testNeeds names, for a release whose function test judges what another
-// release delivers, that release. bp-plane-isolation's test needs a ready
-// address of bp-keycloak's Service (functionTest.target of
-// platform/plane-isolation/chart/templates/tests/function-test.yaml), and a
-// dependsOn on bp-keycloak would put the isolation policies behind the identity
-// service.
-var testNeeds = map[string]string{
-	"bp-plane-isolation": "bp-keycloak",
-}
+// release delivers, that release. None does since NET-166 deleted
+// bp-plane-isolation, whose test needed a ready address of bp-keycloak's
+// Service; the rule stays for the next one.
+var testNeeds = map[string]string{}
 
 // owed: the tested releases of the kit whose function test is still bounded by
 // the chart default of 300 seconds under a longer install timeout. They have

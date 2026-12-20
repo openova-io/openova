@@ -4,10 +4,7 @@ node, OTLP on 4317 and 4318 and health on 13133; and
 bp-opentelemetry-operator (kit slot 19c), the operator, webhook 9443 and
 probes 8081. Written from the charts, not yet from a measured flow report: the
 24-hour audit run is its proof (platform/network-policies/audit/README.md).
-In: workloads of namespace catalyst-system send OTLP to the collector's
-Service (the caller the namespace's former entry of bp-plane-isolation
-admitted; the default Instrumentation of slot 19c names the same Service);
-the senders of traces, OTLP gRPC on 4317 alone: the model gateway's proxy of
+In: the senders of traces, OTLP gRPC on 4317 alone: the model gateway's proxy of
 namespace model-gateway (its policy model-tracing, tracing.url of
 platform/model-gateway/chart/values.yaml) and the kagent controller and
 agent runtimes of the Organizations, by their namespace label openova.io/tier
@@ -23,8 +20,6 @@ that receiver, the operator, the hook webhook-gate of slot 19c).
 */ -}}
 {{- define "allow.opentelemetry.rules" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}]
-    toPorts: [{ports: [{port: "4317", protocol: TCP}, {port: "4318", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: model-gateway}}]
     toPorts: [{ports: [{port: "4317", protocol: TCP}]}]
   - fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]

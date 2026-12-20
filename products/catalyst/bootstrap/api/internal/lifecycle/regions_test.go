@@ -770,8 +770,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 99 || count[classComputed] != 36 || count[classLeftOut] != 4 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 99, 36, 4", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 100 || count[classComputed] != 36 || count[classLeftOut] != 4 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 100, 36, 4", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }

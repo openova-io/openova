@@ -29,13 +29,15 @@ page while that hop is denied.
 
 WHY IT IS NEEDED EVEN THOUGH A LOCAL DIAL LOOKS ALLOWED — THE REGION-B LEG
 ───────────────────────────────────────────────────────────────────────────
-bp-plane-isolation's `keycloak-default-deny` NetworkPolicy already carries an
-egress rule `to: [{namespaceSelector: {}}]`, and in the LOCAL region that rule
-does match a catalyst-api Pod, so region A's egress leg is not the denial —
-region A is denied on the catalyst-system INGRESS side (the companion half of
-this fix, `products/catalyst/chart/templates/network-policies/
-keycloak-backchannel-ingress.yaml`). This policy exists for the leg that has
-NO allow at all in either policy set: region B.
+Since NET-166 the default deny of namespace keycloak and its allow are the
+clusterwide policy allow-keycloak of bp-network-policies, kit slot 26
+(`platform/network-policies/chart/templates/allow/keycloak.yaml`), and the
+companion ingress half is the keycloak rule on 8080 of allow-catalyst-system
+(`allow/catalyst-system.yaml`, which took over from bp-catalyst-platform's
+deleted keycloak-backchannel-ingress.yaml). allow-keycloak's egress also names
+catalyst-api on 8080 with the cluster key; this policy stays so the hop is
+granted wherever bp-keycloak renders, derived from the realm import. The leg
+it was written for is region B.
 
   * bp-keycloak (bootstrap-kit slot 09) carries NO `SECONDARY_HR_SUSPEND`, so
     keycloak — and this realm import, and the catalyst-pin IdP with the
@@ -52,20 +54,18 @@ So a region-B Keycloak Pod's backchannel dial to
 `catalyst-api.catalyst-system.svc.cluster.local:8080` resolves ACROSS the
 ClusterMesh to the single region-A Pod. That destination arrives with a
 REMOTE-CLUSTER identity, and the documented trap (memory
-`reference_k8s_netpol_ipblock_never_matches_clustermesh_remote_identity`,
-restated at length in `platform/plane-isolation/chart/templates/
-crossregion-db-egress-cnp.yaml`) is that neither half of the default-deny's
-egress allow-list can match it: `namespaceSelector: {}` resolves to LOCAL pod
-identities only, and `ipBlock: 0.0.0.0/0` resolves to `world`. A cross-region
-backchannel is therefore dropped with the SAME ConnectTimeout, and a fix that
-lands only on the ingress side leaves half of a 2-region Sovereign's brokered
-logins dark.
+`reference_k8s_netpol_ipblock_never_matches_clustermesh_remote_identity`) is
+that a Kubernetes NetworkPolicy allow cannot match it: `namespaceSelector: {}`
+resolves to LOCAL pod identities only, and `ipBlock: 0.0.0.0/0` resolves to
+`world`. A cross-region backchannel is therefore dropped with the SAME
+ConnectTimeout, and a fix that lands only on the ingress side leaves half of
+a 2-region Sovereign's brokered logins dark.
 
 FORM — `toEndpoints`, never `toCIDR`/`ipBlock`
 ───────────────────────────────────────────────────────────────────────────
 The destination is expressed as an ENDPOINT selector for exactly that reason.
 `io.cilium.k8s.policy.cluster` is referenced with `Exists` (the idiom proven
-live on hw228 for grafana → shared-pg, crossregion-db-egress-cnp.yaml): a bare
+live on hw228 for grafana → shared-pg): a bare
 `toEndpoints` is implicitly ANDed with `cluster=<local>`, which would silently
 re-exclude the peer-region catalyst-api; naming the key suppresses that
 AND-injection so ONE rule covers both the local and the meshed destination.
@@ -80,11 +80,10 @@ This is not a namespace-wide grant. The allow is pinned to
     app.kubernetes.io/name=catalyst-api — the exact selector
     `products/catalyst/chart/templates/api-service.yaml` uses), and
   * the single TCP port that URL names (default 8080).
-`endpointSelector: {}` on the SOURCE side matches the sibling CNPs already in
-this namespace (`keycloak-allow-apiserver-egress`,
-`keycloak-allow-crossregion-db-egress`) and is correct here: both the Keycloak
-server Pod and the keycloak-config-cli import Job dial the backchannel, and the
-policy is already namespace-scoped by construction.
+`endpointSelector: {}` on the SOURCE side matches every Pod of the namespace,
+the scope of allow-keycloak, and is correct here: both the Keycloak server Pod
+and the keycloak-config-cli import Job dial the backchannel, and the policy is
+already namespace-scoped by construction.
 
 Every field is DERIVED from `.Values.catalystAPIInternalURL` rather than
 restated, so the policy cannot drift from the realm import that created the
@@ -95,7 +94,7 @@ an all-public backchannel and this policy is not emitted at all.
 Gated on the `cilium.io/v2` Capabilities check (the #2988/#3102 idiom) so the
 chart still installs on CRD-less clusters (kind CI). Cilium evaluates the UNION
 of every policy selecting an endpoint, so this is purely additive to the
-plane-isolation default-deny — it grants one destination on one port and
+default deny of allow-keycloak — it grants one destination on one port and
 weakens nothing.
 */ -}}
 {{- if and .Values.sovereignRealm.enabled (not (and .Values.realmConfig (and .Values.realmConfig.tenant .Values.realmConfig.tenant.enabled))) }}
@@ -130,8 +129,8 @@ spec:
   description: "keycloak → {{ $bc.svc }}.{{ $ns }}:{{ $port }} — catalyst-pin OIDC backchannel (#6106)."
   # Every endpoint in the keycloak namespace — the Keycloak server Pod dials
   # the backchannel on each brokered login and the config-cli import Job
-  # validates the IdP at import time. Matches the scope of the sibling
-  # keycloak-allow-* CNPs bp-plane-isolation already renders here.
+  # validates the IdP at import time. Matches the scope of the clusterwide
+  # allow-keycloak of bp-network-policies (kit slot 26).
   endpointSelector: {}
   egress:
     - toEndpoints:

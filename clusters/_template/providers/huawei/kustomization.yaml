@@ -11,10 +11,13 @@
 # provider-values-<release> that one release of the shared kit reads through
 # an optional valuesFrom entry. cluster-classes/ beside this file is not part
 # of the overlay; overlay-check/ is the mark of an overlay (see the component
-# of provider-pack).
+# of provider-pack). pack-substitutes.yaml is the ConfigMap of the kit keys
+# this cloud gives from Git (NET-166), which the Kustomization bootstrap-kit
+# substitutes from.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
+  - pack-substitutes.yaml
   - ../../bootstrap-kit/55b-bp-huawei-evs-csi.yaml
   - ../../bootstrap-kit/55c-bp-huawei-cloud-controller.yaml
   - compositions/nodepool-native.yaml

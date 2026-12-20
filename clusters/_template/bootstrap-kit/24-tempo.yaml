@@ -13,10 +13,8 @@
 # the rollout, which the HelmRelease cannot influence.
 
 ---
-# bp-plane-isolation (slot 26b) writes its policies into this namespace and
-# its install fails while a listed namespace is missing. Declared here, Flux
-# creates it at the first apply of the kit, before any HelmRelease
-# (scripts/check-plane-isolation-namespaces.py).
+# Declared here, Flux creates this namespace at the first apply of the kit,
+# before any HelmRelease.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -72,7 +70,7 @@ spec:
   # Tempo — and grafana (slot 25, which dependsOn bp-tempo) — on the
   # vCluster seaweedfs HR reaching Ready, needlessly wedging the
   # LGTM+grafana chain in the SECONDARY region when seaweedfs is
-  # slow/not-Ready there (hw159 region-b 41/55). Decoupled, Tempo
+  # slow/not-Ready there (one Sovereign, its second region 41/55). Decoupled, Tempo
   # converges on its own PVC in BOTH regions. NOTE: a future overlay that
   # flips Tempo to SeaweedFS S3 MUST re-add this edge in lockstep.
   chart:

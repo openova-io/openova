@@ -37,10 +37,9 @@
 # default, a wiring removal) fails Blueprint Release publish BEFORE the OCI
 # artifact reaches a Sovereign.
 #
-# Test framework: pure `helm template` + grep/awk on rendered YAML, matching the
-# established tests/baseline-cnp-allowlist.sh pattern. Picked up automatically by
-# .github/workflows/blueprint-release.yaml ("Run chart integration tests
-# (chart/tests/*.sh)").
+# Test framework: pure `helm template` + grep/awk on rendered YAML. Picked up
+# automatically by .github/workflows/blueprint-release.yaml ("Run chart
+# integration tests (chart/tests/*.sh)").
 #
 # Usage: bash tests/sovereign-fqdn-lb-ip-contract.sh [CHART_DIR]
 

@@ -1,7 +1,9 @@
 {{- /*
 Billing (org-services) reads the committed commerce offer from catalyst-api on
-8080 (BSS-104). catalyst-system is under baseline-default-deny, whose ingress
-does not name org-services, so this one policy admits the billing pods alone,
+8080 (BSS-104). catalyst-system is under the default deny of kit slot 26, whose
+policy allow-catalyst-system does not admit the billing pods of org-services
+(platform/network-policies/chart/templates/allow/catalyst-system.yaml), so
+this one policy admits the billing pods alone,
 never the whole namespace. It renders only where billing renders. The cluster
 key keeps the rule valid for a billing pod of any ClusterMesh peer.
 */}}

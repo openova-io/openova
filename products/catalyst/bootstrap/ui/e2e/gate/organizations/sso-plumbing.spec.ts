@@ -24,14 +24,14 @@ async function expectCleanTick(): Promise<void> {
 }
 
 test('R3 bp-plane-isolation openbao default-deny ADMITS sso-bridge ingress → sso-bridge reaches openbao:8200.', async () => {
-  const deny = await getObj('a', 'networkpolicy', 'openbao', 'openbao-default-deny')
-  expect(deny, 'the default-deny of namespace openbao (bp-plane-isolation)').not.toBeNull()
-  expect(Object.keys((at(deny, 'spec', 'podSelector') ?? { none: true }) as object), 'it selects every Pod of openbao').toEqual([])
-  expect(arr(deny, 'spec.policyTypes'), 'for ingress').toContain('Ingress')
-  const fromSso = arr(deny, 'spec.ingress').filter((r) => arr(r, 'from').some((f) => at(f, 'namespaceSelector', 'matchLabels', 'kubernetes.io/metadata.name') === 'sso-bridge'))
+  // Since NET-166 the default deny of namespace openbao and its allow are the clusterwide policy allow-openbao
+  // of bp-network-policies, kit slot 26 (platform/network-policies/chart/templates/allow/openbao.yaml).
+  const allow = await getObj('a', 'ciliumclusterwidenetworkpolicies.cilium.io', '', 'allow-openbao')
+  expect(allow, 'the clusterwide policy allow-openbao (bp-network-policies)').not.toBeNull()
+  expect(at(allow, 'spec', 'endpointSelector', 'matchLabels', 'io.kubernetes.pod.namespace'), 'it selects the Pods of namespace openbao').toBe('openbao')
+  const fromSso = arr(allow, 'spec.ingress').filter((r) => arr(r, 'fromEndpoints').some((f) => at(f, 'matchLabels', 'io.kubernetes.pod.namespace') === 'sso-bridge'))
   expect(fromSso.length, 'an ingress rule from namespace sso-bridge').toBeGreaterThan(0)
-  const ports = fromSso.flatMap(portsOf)
-  expect(ports.length === 0 || ports.includes(8200), `the rule admits :8200 (ports: ${ports.join(', ') || 'all'})`).toBe(true)
+  expect(fromSso.flatMap(portsOf), 'the rule admits :8200').toContain(8200)
   await expectCleanTick()
 })
 
