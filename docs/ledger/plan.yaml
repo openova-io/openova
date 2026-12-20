@@ -21852,6 +21852,7 @@ packages:
   - platform/**
   - products/**
   - scripts/baselines/**
+  - scripts/expected-bootstrap-deps.yaml
   - scripts/netpol-render-inputs.json
   - scripts/secret-guard-baselines/**
   - tests/acceptance/sovereign/**
