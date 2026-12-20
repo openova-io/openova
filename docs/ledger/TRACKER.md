@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T14:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-20T14:45:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -329,6 +329,7 @@ flowchart LR
 | 2026-12-20T06:04 | [#11170](https://github.com/openova-io/openova/pull/11170) | #7087 | docs(ledger): plan update |
 | 2026-12-20T05:53 | [#11169](https://github.com/openova-io/openova/pull/11169) | #7087 | docs(ledger): plan update |
 | 2026-12-20T05:45 | [#11168](https://github.com/openova-io/openova/pull/11168) | #7087 | docs(ledger): plan update |
+| 2026-12-20T14:44 | [#11167](https://github.com/openova-io/openova/pull/11167) | #11166 | feat: AWS bootstrap module (CLD-201) |
 | 2026-12-20T05:30 | [#11165](https://github.com/openova-io/openova/pull/11165) | #7087 | docs(ledger): plan update |
 | 2026-12-20T05:23 | [#11164](https://github.com/openova-io/openova/pull/11164) | #7087 | docs(ledger): plan update |
 | 2026-12-20T05:17 | [#11163](https://github.com/openova-io/openova/pull/11163) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T07:16 | [#11160](https://github.com/openova-io/openova/pull/11160) | #11137 | fix(vm-migration): no cutover on a rehearsal, a true Cancel  |
 | 2026-12-20T05:02 | [#11159](https://github.com/openova-io/openova/pull/11159) | #7087 | docs(ledger): plan update |
 | 2026-12-20T08:36 | [#11158](https://github.com/openova-io/openova/pull/11158) | #10882 | fix(sovereign): the gate checks assert the Workspaces that r |
-| 2026-12-20T04:45 | [#11157](https://github.com/openova-io/openova/pull/11157) | #7087 | docs(ledger): plan update |
 
 ---
 
