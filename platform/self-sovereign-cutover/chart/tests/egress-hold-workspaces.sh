@@ -38,17 +38,19 @@
 #   9 one that never becomes Synced is waited for until the bound, then counted and
 #     recorded as not measured, and the result line carries the numbers of all regions
 #  10 a condition waiting cannot change (Deleting, ReconcilePaused) does not hold the wait
-#  11 (SOV-610) the block region-verdict writes each region's result a second time, under
-#     step.egress-block-test.region.<SOVEREIGN_REGION_KEY>.result, the key read from that
-#     region's own bootstrap variables (ConfigMap flux-system/sovereign-variables when it
-#     exists, else Kustomization flux-system/bootstrap-kit), for the secondary and for the
-#     region the step runs in; the kubeconfig-named line stays. A regression of either
-#     region (a Workspace, or a HelmRelease of this region that turns Ready=False in the
-#     hold) writes failed under its key only; a region without the key is named and gets
-#     no line. Three controls remove the write, the primary's call and the secondary's call
-#     from the block: each must turn the case red.
+#  11 (SOV-610) the block region-verdict writes the secondary's result under its
+#     kubeconfig name and then runs `sovereign-ops independence-proof --phase
+#     region-verdict` once, with the two record files of the window: the secondaries that
+#     failed, and this region's own failures (a Workspace, or a HelmRelease of this region
+#     that turns Ready=False in the hold). The block defines no shell function: the key
+#     read and the lines under step.egress-block-test.region.<SOVEREIGN_REGION_KEY>.result
+#     are Go, tested in core/cmd/sovereign-ops/internal/proof/verdict_test.go (the region
+#     without the key among them). A stub sovereign-ops keeps its arguments and the files
+#     as the window left them. Three controls remove the call and this region's two
+#     records from the window: each must turn its case red.
 # On origin/main before SOV-344 the render has no block workspace-hold: the test fails.
-# Before SOV-610 the render has no block region-verdict: the test fails.
+# Before SOV-610 the render has no block region-verdict: the test fails; with the shell
+# functions SOV-610 first wrote there (region_key_of, region_key_record) it fails too.
 # Case 7 fails before the NOT MEASURED repair: there the region reads "0 cloud Workspace(s) ...
 # judged in the window" and nothing is recorded. Cases 8, 9 and 10 fail before the wait:
 # there the baseline is taken at once (2 of 4 in case 8) and the result line has no numbers.
@@ -78,7 +80,9 @@ awk 'index($0, "survival window — only NEW NotReady") {f = 1} f {print} index(
 awk 'index($0, "if [ -s /work/ws_not_measured.txt ]; then") {f = 1} f {print}' "${TMP}/s08.sh" >"${TMP}/verdict.sh"
 grep -qF 'sovereignty proof PASSED' "${TMP}/verdict.sh" || { echo "[egress-hold-workspaces] step 08 of the render has no verdict tail after its NOT MEASURED line"; exit 1; }
 block "${TMP}/s08.sh" region-verdict >"${TMP}/region.sh"
-grep -q '^region_key_record() { ' "${TMP}/region.sh" || { echo "[egress-hold-workspaces] step 08 of the render has no block region-verdict with region_key_record (SOV-610)"; exit 1; }
+VERDICT_CALL='/ops/sovereign-ops independence-proof --phase region-verdict --failed-regions /work/secondary_failed_regions.txt --own-region-failures /work/own_region_failed.txt'
+[ "$(grep -cF -- "${VERDICT_CALL}" "${TMP}/region.sh")" = 1 ] || { echo "[egress-hold-workspaces] the block region-verdict of the render does not run '${VERDICT_CALL}' once (SOV-610)"; exit 1; }
+! grep -qE '^ *[A-Za-z_][A-Za-z0-9_]*\(\) *\{' "${TMP}/region.sh" || { echo "[egress-hold-workspaces] the block region-verdict of the render defines a shell function: its logic is Go (sovereign-ops)"; exit 1; }
 for f in ws_read ws_baseline ws_regressed run_tofu_cli_config_host_lint; do
   grep -q "^${f}() {$" "${TMP}/pre.sh" || { echo "[egress-hold-workspaces] step 08 of the render has no ${f}: nothing to run"; exit 1; }
 done
@@ -115,12 +119,6 @@ kubectl() {
     *"get configmap opentofu-cli-config "*) [ ! -f "${_s}/tofurc" ] || { echo opentofu-cli-config; cat "${_s}/tofurc"; } ;;
     *"get pods -o json"*) [ -f "${_s}/tofurc" ] && cat "${D}/../pods.json" || echo '{"items": []}' ;;
     *" exec provider-opentofu-abc -c package-runtime -- cat /etc/opentofu/cli/.tofurc"*) cat "${_s}/tofurc" ;;
-    *" get configmap sovereign-variables -o jsonpath={.data.SOVEREIGN_REGION_KEY}")
-      [ -f "${_s}/sovereign-variables" ] || { echo 'Error from server (NotFound): configmaps "sovereign-variables" not found' >&2; return 1; }
-      cat "${_s}/sovereign-variables" ;;
-    *" get kustomizations.kustomize.toolkit.fluxcd.io bootstrap-kit -o jsonpath={.spec.postBuild.substitute.SOVEREIGN_REGION_KEY}")
-      [ -f "${_s}/bootstrap-kit" ] || { echo 'Error from server (NotFound): kustomizations.kustomize.toolkit.fluxcd.io "bootstrap-kit" not found' >&2; return 1; }
-      cat "${_s}/bootstrap-kit" ;;
     "get helmreleases."*) [ ! -f "${_s}/hr.${_ph}" ] || cat "${_s}/hr.${_ph}" ;;
     "get kustomizations."*) ;;
     *" patch configmap "*) printf '%s\n' "$*" >>"${D}/patches" ;;
@@ -308,69 +306,81 @@ if [ "$(cat "${TMP}/10/rc")" = 0 ] && [ "$(clock 10)" = 0 ] && ! grep -q 'waitin
   pass "no wait; ws-p and ws-d are named NOT MEASURED and the result line says 1 of 3"
 else fail "case 10 (clock $(clock 10))"; show 10; fi
 
-# Case 11 (SOV-610). The primary has ConfigMap sovereign-variables, and a bootstrap-kit
-# with another key that must not be read; the secondary has only the bootstrap-kit.
-KA=hw-me-east-215-a-rtz-prod
-KB=hw-me-east-215-b-rtz-prod
+# Case 11 (SOV-610). The block region-verdict writes the secondary's kubeconfig-named line
+# and hands the rest to sovereign-ops; a stub in its place keeps the arguments it was run
+# with and the two record files as the window left them.
+cat >"${TMP}/sovereign-ops" <<'OPS'
+#!/bin/sh
+printf '%s\n' "$*" >>"${D}/ops-calls"
+while [ "$#" -gt 1 ]; do
+  case "$1" in
+    --failed-regions) cp "$2" "${D}/ops-failed" ;;
+    --own-region-failures) cp "$2" "${D}/ops-own" ;;
+  esac
+  shift
+done
+OPS
+chmod +x "${TMP}/sovereign-ops"
 setup11() {
   setup "$1" secondary
   cp "${TMP}/tofurc" "${TMP}/$1/state/${SEC}/tofurc"
-  printf '%s' "${KA}" >"${TMP}/$1/state/primary/sovereign-variables"
-  printf '%s' not-this-key >"${TMP}/$1/state/primary/bootstrap-kit"
-  printf '%s' "${KB}" >"${TMP}/$1/state/${SEC}/bootstrap-kit"
+  cp "${TMP}/sovereign-ops" "${TMP}/$1/sovereign-ops"
+  sed "s#/ops/sovereign-ops#${TMP}/$1/sovereign-ops#g" "${TMP}/$1/region.sh" >"${TMP}/$1/region.sh.s" && mv "${TMP}/$1/region.sh.s" "${TMP}/$1/region.sh"
   ws "$1" primary "${WS}" before "/adopt-a Ready=True Synced=True"; ws "$1" "${SEC}" "${WS}" before "/adopt-x Ready=True Synced=True"
 }
 rl() { printf '"step.egress-block-test.region.%s.result":"%s"' "$1" "$2"; }
-keys() { grep -o '"step\.egress-block-test\.region\.[^"]*\.result"' "${TMP}/$1/patches" | LC_ALL=C sort -u | tr '\n' ' '; }
-ALL3="$(rl "${KA}" x | cut -d: -f1) $(rl "${KB}" x | cut -d: -f1) $(rl "${SEC}" x | cut -d: -f1) "
-# lines11 <case> <primary result> <secondary result>: the secondary's line under its
-# kubeconfig name and under its key, and the primary's line under its key, carry the results.
-lines11() {
-  local p="${TMP}/$1/patches"
-  [ "$(cat "${TMP}/$1/rc")" = 0 ] && [ "$(keys "$1")" = "${ALL3}" ] && grep -qF "$(rl "${SEC}" "$3")" "${p}" \
-    && grep -qF "$(rl "${KB}" "$3")" "${p}" && grep -qF "$(rl "${KA}" "$2")" "${p}" \
-    && grep -qF "\"step.egress-block-test.region.${KA}.finishedAt\"" "${p}" && grep -qF "\"step.egress-block-test.region.${KB}.finishedAt\"" "${p}"
+# ok11 <case> <this region's records> <secondary result>: the step passed, sovereign-ops
+# ran once with the two record files, the secondary's file names exactly the secondaries
+# that failed, this region's file holds exactly the records given ("" none), and the
+# secondary's kubeconfig-named line carries its result.
+ok11() {
+  local d="${TMP}/$1" want_failed=""
+  [ "$3" = failed ] && want_failed="${SEC}"
+  [ "$(cat "${d}/rc")" = 0 ] \
+    && [ "$(cat "${d}/ops-calls" 2>/dev/null)" = "independence-proof --phase region-verdict --failed-regions ${d}/work/secondary_failed_regions.txt --own-region-failures ${d}/work/own_region_failed.txt" ] \
+    && [ -f "${d}/ops-failed" ] && [ "$(cat "${d}/ops-failed")" = "${want_failed}" ] \
+    && [ -f "${d}/ops-own" ] && [ "$(sort -u "${d}/ops-own" | tr '\n' ' ')" = "$2" ] \
+    && grep -qF "$(rl "${SEC}" "$3")" "${d}/patches"
 }
-echo "── Case 11: each region's result is written under its SOVEREIGN_REGION_KEY, the secondary's and this region's ──"
+show11() { show "$1"; sed 's/^/      sovereign-ops | /' "${TMP}/$1/ops-calls" 2>/dev/null; sed 's/^/      own | /' "${TMP}/$1/ops-own" 2>/dev/null; sed 's/^/      failed | /' "${TMP}/$1/ops-failed" 2>/dev/null; }
+echo "── Case 11: the block region-verdict hands each region's failures to sovereign-ops, once, after the window ──"
 setup11 11a; ws 11a primary "${WS}" during "/adopt-a Ready=True Synced=True"; ws 11a "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
 setup11 11b; ws 11b primary "${WS}" during "/adopt-a Ready=True Synced=True"; ws 11b "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=False"
 setup11 11c; ws 11c primary "${WS}" during "/adopt-a Ready=True Synced=False"; ws 11c "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
 setup11 11d; ws 11d primary "${WS}" during "/adopt-a Ready=True Synced=True"; ws 11d "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
-setup11 11e; ws 11e primary "${WS}" during "/adopt-a Ready=True Synced=True"; ws 11e "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
-printf '%s\n' flux-system/app-a=False >"${TMP}/11e/state/primary/hr.during"
-rm -f "${TMP}/11d/state/${SEC}/bootstrap-kit"
-for c in 11a 11b 11c 11d 11e; do run "${c}" region; done
-if lines11 11a success success; then pass "no regression: ${KA}, ${KB} and ${SEC} read success; the bootstrap-kit key of the primary is not read"
-else fail "case 11a"; show 11a; sed 's/^/      patch | /' "${TMP}/11a/patches"; fi
-if lines11 11b success failed; then pass "a regression of ${SEC}: ${KB} and ${SEC} read failed, ${KA} success"
-else fail "case 11b"; show 11b; sed 's/^/      patch | /' "${TMP}/11b/patches"; fi
-if lines11 11c failed success; then pass "a regression of the primary: ${KA} reads failed, ${KB} and ${SEC} success"
-else fail "case 11c"; show 11c; sed 's/^/      patch | /' "${TMP}/11c/patches"; fi
-if [ "$(cat "${TMP}/11d/rc")" = 0 ] && [ "$(keys 11d)" = "$(rl "${KA}" x | cut -d: -f1) $(rl "${SEC}" x | cut -d: -f1) " ] \
-    && grep -qF "region ${SEC}: no SOVEREIGN_REGION_KEY in flux-system/sovereign-variables or flux-system/bootstrap-kit; step.egress-block-test.region.<SOVEREIGN_REGION_KEY>.result not written" "${TMP}/11d/out"; then
-  pass "a secondary without the key is named, gets no key line, and keeps its kubeconfig line"
-else fail "case 11d"; show 11d; sed 's/^/      patch | /' "${TMP}/11d/patches"; fi
-if lines11 11e failed success && grep -qF 'NEW HR flux-system/app-a=False' "${TMP}/11e/out"; then
-  pass "a HelmRelease of the primary turns Ready=False: ${KA} reads failed, ${KB} and ${SEC} success"
-else fail "case 11e"; show 11e; sed 's/^/      patch | /' "${TMP}/11e/patches"; fi
+printf '%s\n' flux-system/app-a=False >"${TMP}/11d/state/primary/hr.during"
+for c in 11a 11b 11c 11d; do run "${c}" region; done
+if ok11 11a "" success; then pass "no regression: no failure is recorded for either region"
+else fail "case 11a"; show11 11a; fi
+if ok11 11b "" failed; then pass "a regression of ${SEC}: its file names ${SEC}, this region's file is empty"
+else fail "case 11b"; show11 11b; fi
+if ok11 11c "workspaces " success; then pass "a Workspace regression of this region: its file reads workspaces"
+else fail "case 11c"; show11 11c; fi
+if ok11 11d "helmreleases-kustomizations " success && grep -qF 'NEW HR flux-system/app-a=False' "${TMP}/11d/out"; then
+  pass "a HelmRelease of this region turns Ready=False: its file reads helmreleases-kustomizations"
+else fail "case 11d"; show11 11d; fi
 
-echo "── Case 11 controls: without the write, the primary's call or the secondary's call case 11a is red ──"
-# mutate <case> <text>: the text, once in the case's block region-verdict, becomes the no-op `:`.
+echo "── Case 11 controls: without the call or one of this region's records the case is red ──"
+# mutate <case> <file> <text>: the text, once in the case's file, becomes the no-op `:`.
 mutate() {
-  local f="${TMP}/$1/region.sh"
-  [ "$(grep -cF -- "$2" "${f}")" = 1 ] || return 1
-  awk -v t="$2" '{ i = index($0, t); if (i) $0 = substr($0, 1, i - 1) ":" substr($0, i + length(t)) } 1' "${f}" >"${f}.m" && mv "${f}.m" "${f}"
+  local f="${TMP}/$1/$2"
+  [ "$(grep -cF -- "$3" "${f}")" = 1 ] || return 1
+  awk -v t="$3" '{ i = index($0, t); if (i) $0 = substr($0, 1, i - 1) ":" substr($0, i + length(t)) } 1' "${f}" >"${f}.m" && mv "${f}.m" "${f}"
 }
-i=0
-# shellcheck disable=SC2016 # the texts are literal calls of the block
-for t in 'status_record "step.egress-block-test.region.${_rk}.result"' 'region_key_record "" primary' 'region_key_record "${sv_kc}"'; do
-  i=$((i + 1)); setup11 "11m${i}"
-  ws "11m${i}" primary "${WS}" during "/adopt-a Ready=True Synced=True"; ws "11m${i}" "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
-  if ! mutate "11m${i}" "${t}"; then fail "control ${i}: the line '${t}' is not once in the block region-verdict"; continue; fi
-  run "11m${i}" region
-  if lines11 "11m${i}" success success; then fail "control ${i}: without '${t}' case 11a still passes"; show "11m${i}"
-  else pass "control ${i}: without '${t}' case 11a fails"; fi
-done
+# control <n> <file> <text> <primary during> <hr during> <this region's records>
+control() {
+  local c="11m$1"
+  setup11 "${c}"
+  ws "${c}" primary "${WS}" during "$4"; ws "${c}" "${SEC}" "${WS}" during "/adopt-x Ready=True Synced=True"
+  [ -z "$5" ] || printf '%s\n' "$5" >"${TMP}/${c}/state/primary/hr.during"
+  if ! mutate "${c}" "$2" "$3"; then fail "control $1: '$3' is not once in ${2%.sh}"; return; fi
+  run "${c}" region
+  if ok11 "${c}" "$6" success; then fail "control $1: without '$3' the case still passes"; show11 "${c}"
+  else pass "control $1: without '$3' the case fails"; fi
+}
+control 1 region.sh "/sovereign-ops independence-proof --phase region-verdict" "/adopt-a Ready=True Synced=True" "" ""
+control 2 window.sh 'echo "workspaces" >>' "/adopt-a Ready=True Synced=False" "" "workspaces "
+control 3 window.sh 'echo "helmreleases-kustomizations" >>' "/adopt-a Ready=True Synced=True" flux-system/app-a=False "helmreleases-kustomizations "
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "[egress-hold-workspaces] ${FAILURES} case(s) FAILED"; exit 1; fi
