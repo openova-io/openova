@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T21:00:02Z` |
+| Last refreshed | `2026-12-20T21:15:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-20T19:50 | [#11202](https://github.com/openova-io/openova/pull/11202) | #7087 | docs(ledger): plan update |
 | 2026-12-20T20:06 | [#11201](https://github.com/openova-io/openova/pull/11201) | #11120 | fix(ci): the image-tag freshness check judges the pin the ne |
 | 2026-12-20T19:04 | [#11200](https://github.com/openova-io/openova/pull/11200) | #7087 | docs(ledger): plan update |
+| 2026-12-20T21:00 | [#11199](https://github.com/openova-io/openova/pull/11199) | #10348 | fix(release): the release chain runs on main as it is |
 | 2026-12-20T18:25 | [#11198](https://github.com/openova-io/openova/pull/11198) | #7087 | docs(ledger): plan update |
 | 2026-12-20T18:47 | [#11197](https://github.com/openova-io/openova/pull/11197) | #11196 | fix(ci-runner): the runner tool's tests pass where the deplo |
 | 2026-12-20T16:39 | [#11196](https://github.com/openova-io/openova/pull/11196) | #9492 | fix(ci-runner): the runner builds every image a Sovereign ru |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T07:21 | [#11174](https://github.com/openova-io/openova/pull/11174) | #7087 | docs(ledger): plan update |
 | 2026-12-20T09:27 | [#11173](https://github.com/openova-io/openova/pull/11173) | #11063 | fix(catalyst-api,gate): the replacement parent imports the t |
 | 2026-12-20T06:40 | [#11172](https://github.com/openova-io/openova/pull/11172) | #7087 | docs(ledger): plan update |
-| 2026-12-20T07:33 | [#11171](https://github.com/openova-io/openova/pull/11171) | #11059 | fix(ci-runner): a run outside systemd is known by its boot a |
 
 ---
 
