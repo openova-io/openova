@@ -555,10 +555,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 					return ctrl.Result{}, fmt.Errorf("agent-space teardown: %w", err)
 				}
 			}
-			if removeAgentSpaceFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove agent-space finalizer: %w", uerr)
-				}
+			changed, uerr := r.writeFinalizers(ctx, &org, removeAgentSpaceFinalizer)
+			if uerr != nil {
+				return ctrl.Result{}, fmt.Errorf("remove agent-space finalizer: %w", uerr)
+			}
+			if changed {
 				return ctrl.Result{Requeue: true}, nil
 			}
 		}
@@ -571,11 +572,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// when iac-bootstrap + per-Org-realm are unwired); removing it lets the
 		// CR proceed toward tombstone once its artifacts are gone.
 		if containsFinalizer(org.Finalizers, TenantNetworkingFinalizer) {
-			if removeTenantNetworkingFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove tenant-networking finalizer: %w", uerr)
-				}
-				// Update changed resourceVersion; requeue so the next reconcile
+			changed, uerr := r.writeFinalizers(ctx, &org, removeTenantNetworkingFinalizer)
+			if uerr != nil {
+				return ctrl.Result{}, fmt.Errorf("remove tenant-networking finalizer: %w", uerr)
+			}
+			if changed {
+				// The patch changed resourceVersion; requeue so the next reconcile
 				// operates on the latest copy before touching the other finalizers.
 				return ctrl.Result{Requeue: true}, nil
 			}
@@ -585,11 +587,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				log.Error(err, "iac-bootstrap teardown")
 				return ctrl.Result{RequeueAfter: r.iacTeardownRequeue(&org)}, nil
 			}
-			if removeIacBootstrapFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", uerr)
-				}
-				// Update changed resourceVersion; requeue so the next
+			changed, uerr := r.writeFinalizers(ctx, &org, removeIacBootstrapFinalizer)
+			if uerr != nil {
+				return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", uerr)
+			}
+			if changed {
+				// The patch changed resourceVersion; requeue so the next
 				// reconcile operates on the latest copy before dropping
 				// the per-Org-realm finalizer.
 				return ctrl.Result{Requeue: true}, nil
@@ -603,10 +606,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				log.Error(err, "per-org-realm teardown")
 				return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 			}
-			if removePerOrgRealmFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove per-org-realm finalizer: %w", uerr)
-				}
+			if _, uerr := r.writeFinalizers(ctx, &org, removePerOrgRealmFinalizer); uerr != nil {
+				return ctrl.Result{}, fmt.Errorf("remove per-org-realm finalizer: %w", uerr)
 			}
 		}
 		return ctrl.Result{}, nil
@@ -627,11 +628,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// when wiring is present (we don't add a finalizer for a flow that
 	// will never run).
 	if r.IacBootstrapGitea != nil && r.IacBootstrapTokens != nil {
-		if ensureIacBootstrapFinalizer(&org) {
-			if err := r.Update(ctx, &org); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add iac-bootstrap finalizer: %w", err)
-			}
-			// Update changes resourceVersion; the next reconcile will
+		changed, err := r.writeFinalizers(ctx, &org, ensureIacBootstrapFinalizer)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("add iac-bootstrap finalizer: %w", err)
+		}
+		if changed {
+			// The patch changes resourceVersion; the next reconcile will
 			// pick up the latest copy via the informer.
 			return ctrl.Result{Requeue: true}, nil
 		}
@@ -641,10 +643,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// feature is enabled) so a subsequent delete triggers DeleteRealm
 	// (#3084 Part 2). Same requeue-after-add pattern as iac-bootstrap.
 	if r.PerOrgRealmEnabled {
-		if ensurePerOrgRealmFinalizer(&org) {
-			if err := r.Update(ctx, &org); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add per-org-realm finalizer: %w", err)
-			}
+		changed, err := r.writeFinalizers(ctx, &org, ensurePerOrgRealmFinalizer)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("add per-org-realm finalizer: %w", err)
+		}
+		if changed {
 			return ctrl.Result{Requeue: true}, nil
 		}
 	}
@@ -656,21 +659,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// are unwired — those would otherwise be the only finalizers holding the CR
 	// long enough for the deletion branch to run. Same requeue-after-add pattern.
 	if orgEngagesTenantNetworking(&org) {
-		if ensureTenantNetworkingFinalizer(&org) {
-			if err := r.Update(ctx, &org); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add tenant-networking finalizer: %w", err)
-			}
+		changed, err := r.writeFinalizers(ctx, &org, ensureTenantNetworkingFinalizer)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("add tenant-networking finalizer: %w", err)
+		}
+		if changed {
 			return ctrl.Result{Requeue: true}, nil
 		}
 	}
 
 	// Add the agent-space finalizer before the space is written (AIP-204), so
 	// a delete always reaches the teardown of the space and its grants.
-	if r.AgentSpaces != nil && ensureAgentSpaceFinalizer(&org) {
-		if err := r.Update(ctx, &org); err != nil {
+	if r.AgentSpaces != nil {
+		changed, err := r.writeFinalizers(ctx, &org, ensureAgentSpaceFinalizer)
+		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("add agent-space finalizer: %w", err)
 		}
-		return ctrl.Result{Requeue: true}, nil
+		if changed {
+			return ctrl.Result{Requeue: true}, nil
+		}
 	}
 
 	// ── Console-serving FIRST (issue #4999) ─────────────────────────────
@@ -1466,6 +1473,24 @@ func helmReleaseReady(hr *unstructured.Unstructured) bool {
 		return s == "True"
 	}
 	return false
+}
+
+// writeFinalizers is the one writer of the Organization's finalizers. It
+// applies change to org and, when change reports a change, writes it as a
+// merge patch against the copy taken before: the body holds
+// metadata.finalizers and the resourceVersion of the read, never spec. A
+// whole-object update would also send spec.identity, spec.tenantPublic and the
+// other value structs of spec that an Organization Flux applied from Git
+// lacks; the intent lock at deny refuses that as a change of desired state
+// outside Git (CTL-209). The resourceVersion keeps the conflict check of the
+// update it replaces: a patch on a stale copy fails and is retried.
+func (r *Reconciler) writeFinalizers(ctx context.Context, org *orgapi.Organization, change func(*orgapi.Organization) bool) (bool, error) {
+	unpatched := &orgapi.Organization{}
+	org.DeepCopyInto(unpatched)
+	if !change(org) {
+		return false, nil
+	}
+	return true, r.Patch(ctx, org, client.MergeFromWithOptions(unpatched, client.MergeFromWithOptimisticLock{}))
 }
 
 // fail records a Failed condition + non-zero observedGeneration so the
