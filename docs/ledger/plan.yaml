@@ -22014,6 +22014,7 @@ packages:
   depends_on: [SEC-162, SEC-211, SEC-252]
   after: [CTL-802, FND-011]
   touches:
+  - .github/workflows/test-bp-openbao-fresh-prov.yaml
   - .github/workflows/intent-lock-apiserver.yaml
   - .github/workflows/build-application-controller.yaml
   - .github/workflows/build-cert-manager-dynadot-webhook.yaml
