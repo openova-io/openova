@@ -255,6 +255,7 @@ func migrationConfig(cfg config) migration.Config {
 		ApplyTimeoutSeconds: cfg.Landing.ApplyTimeoutSeconds,
 		Image:               cfg.Landing.Image,
 		MachineImages:       cfg.Landing.MachineImages,
+		FixedAddress:        cfg.Landing.FixedAddress,
 	}
 }
 

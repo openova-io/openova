@@ -901,3 +901,40 @@ func TestInternalServerRunsOnEveryReplicaAndStops(t *testing.T) {
 		t.Fatal("a bad address was accepted")
 	}
 }
+
+// TestLoadConfigRefusesAVariableFileOfASecret: the controller holds no
+// credential, so it does not start with a landing variable file that reads a
+// Secret; ConfigMaps and inline files are accepted.
+func TestLoadConfigRefusesAVariableFileOfASecret(t *testing.T) {
+	landingWith := func(files string) map[string]string {
+		env := fullEnv()
+		env["LANDING_JSON"] = `{"volumeMode":"Block","varFiles":[` + files + `]}`
+		return env
+	}
+	configMap := `{"source":"ConfigMapKey","format":"JSON","configMapKeyRef":{"name":"infrastructure-facts","key":"facts.auto.tfvars.json"}}`
+	refused := `{"source":"SecretKey","format":"JSON","secretKeyRef":{"name":"sovereign-base-secret-inputs","key":"secret.auto.tfvars.json"}}`
+	if _, err := loadConfig(getenv(landingWith(configMap + `,{"source":"Inline","inline":"x = 1"}`))); err != nil {
+		t.Fatalf("a ConfigMap and an inline file are refused: %v", err)
+	}
+	_, err := loadConfig(getenv(landingWith(configMap + "," + refused)))
+	if want := "landing.varFiles[1] reads a Secret: the migration controller holds no credential"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a Secret variable file gives %v; want %q", err, want)
+	}
+}
+
+// TestMigrationConfigTakesTheAddressRule: landing.fixedAddress reaches the
+// Migration reconciler, which decides by it whose address a landed machine
+// keeps.
+func TestMigrationConfigTakesTheAddressRule(t *testing.T) {
+	for value, fixed := range map[string]bool{"true": true, "false": false} {
+		env := fullEnv()
+		env["LANDING_JSON"] = `{"volumeMode":"Block","fixedAddress":` + value + `}`
+		cfg, err := loadConfig(getenv(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := migrationConfig(cfg).FixedAddress; got != fixed {
+			t.Errorf("landing.fixedAddress %s reaches the Migration reconciler as %v", value, got)
+		}
+	}
+}
