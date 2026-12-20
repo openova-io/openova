@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T05:15:04Z` |
+| Last refreshed | `2026-12-20T05:30:09Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10656](https://github.com/openova-io/openova/issues/10656) | SEC-272 Image-signature rule for platform images, in audit, verified with the re | Other |
 | [#10663](https://github.com/openova-io/openova/issues/10663) | SOV-420 ownership-pivot, part 2: facts and base Workspace committed, step added  | Other |
 | [#10666](https://github.com/openova-io/openova/issues/10666) | NET-258 An hourly proof of WAF-1 and WAF-2 for each firewall writes its status | Other |
 | [#10669](https://github.com/openova-io/openova/issues/10669) | ACC-212 Sign-in fill for web targets | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11142](https://github.com/openova-io/openova/issues/11142) | MIG-170 MigrationWave | Other |
 | [#11145](https://github.com/openova-io/openova/issues/11145) | MIG-156 Intent round-trip check | Other |
 | [#11154](https://github.com/openova-io/openova/issues/11154) | AIP-293 Delete Axon, slot 82, the credential routes and their guard entries | Other |
+| [#11166](https://github.com/openova-io/openova/issues/11166) | CLD-201 AWS bootstrap module | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-20T05:30 | [#11165](https://github.com/openova-io/openova/pull/11165) | #7087 | docs(ledger): plan update |
+| 2026-12-20T05:23 | [#11164](https://github.com/openova-io/openova/pull/11164) | #7087 | docs(ledger): plan update |
+| 2026-12-20T05:17 | [#11163](https://github.com/openova-io/openova/pull/11163) | #7087 | docs(ledger): plan update |
 | 2026-12-20T05:02 | [#11159](https://github.com/openova-io/openova/pull/11159) | #7087 | docs(ledger): plan update |
 | 2026-12-20T04:45 | [#11157](https://github.com/openova-io/openova/pull/11157) | #7087 | docs(ledger): plan update |
 | 2026-12-20T04:39 | [#11155](https://github.com/openova-io/openova/pull/11155) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-19T22:48 | [#11122](https://github.com/openova-io/openova/pull/11122) | #7087 | docs(ledger): plan update |
 | 2026-12-19T22:39 | [#11121](https://github.com/openova-io/openova/pull/11121) | #7087 | docs(ledger): plan update |
 | 2026-12-19T22:06 | [#11119](https://github.com/openova-io/openova/pull/11119) | #7087 | docs(ledger): plan update |
-| 2026-12-19T21:43 | [#11118](https://github.com/openova-io/openova/pull/11118) | #7087 | docs(ledger): plan update |
-| 2026-12-19T20:55 | [#11117](https://github.com/openova-io/openova/pull/11117) | #7087 | docs(ledger): plan update |
-| 2026-12-19T20:50 | [#11113](https://github.com/openova-io/openova/pull/11113) | #7087 | docs(ledger): plan update |
 
 ---
 
