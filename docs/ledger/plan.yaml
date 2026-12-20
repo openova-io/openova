@@ -10480,7 +10480,9 @@ packages:
   - products/catalyst/bootstrap/api/internal/k8scache/optional_gvr_gate_5352_test.go
   - products/catalyst/bootstrap/api/internal/providers/capabilities.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/provider.go
+  - products/catalyst/bootstrap/api/internal/provisioner/contract_regions_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/kept_variables_test.go
+  - products/catalyst/bootstrap/api/internal/provisioner/provider_wire_schema_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
   - products/catalyst/bootstrap/ui/src/app/layouts/AuthLayout.tsx
   - products/catalyst/bootstrap/ui/src/pages/designs/DesignShowcase.tsx
@@ -10535,7 +10537,7 @@ packages:
     files: 95
     lines: 2600
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
   delivers: A Go guard in the module tools/guards holds seven shared directories at hard zero for the provider-leak scanner, so that no shared file under them may name a cloud provider, and the older vendor-coupling guard and its workflow are deleted.
 - id: CLD-221
@@ -24459,7 +24461,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 110
+    lines: 5200
   repeatable: false
   ticket_rev: 1
   dropped: false
