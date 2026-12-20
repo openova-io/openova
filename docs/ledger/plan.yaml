@@ -44029,7 +44029,7 @@ packages:
   - id: A3
     run: "n=\"$(cat .github/dependabot.yml .github/workflows/chart-tests-pr.yaml scripts/ci-runner/host-jobs.txt scripts/network-guards-exceptions.tsv scripts/secret-guard-baselines/check-secret-object-register.txt scripts/expected-bootstrap-deps.yaml scripts/agent-plane-baseline.yaml clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc/kustomization.yaml | grep -c -E 'products/axon|bp-axon|axon-build' || true)\"; test \"$n\" = 0"
   - id: A4
-    run: "for p in products/axon clusters/_template/bootstrap-kit/82-bp-axon.yaml products/catalyst/bootstrap/api/internal/modelsim .github/workflows/axon-build.yaml; do n=\"$(grep -c -x -F \"$p\" docs/ledger/deleted-paths.txt || true)\"; test \"$n\" = 1; done"
+    run: "for p in products/axon clusters/_template/bootstrap-kit/82-bp-axon.yaml products/catalyst/bootstrap/api/internal/modelsim .github/workflows/axon-build.yaml; do n=\"$(grep -c -x -F \"$p\" docs/ledger/deleted-paths.txt || true)\"; test \"$n\" = 1 || exit 1; done"
   - id: A5
     run: "(cd products/catalyst/bootstrap/api; go test ./cmd/api -run 'TestRoutesGolden|TestRoutesPprofMount' -count=1); python3 scripts/generators/slots.py --check"
   rollback: revert
