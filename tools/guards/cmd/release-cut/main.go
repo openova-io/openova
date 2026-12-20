@@ -143,11 +143,37 @@ func command(dir, name string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// releaseWriter is the author and committer of every commit the release writer makes here: the
+// rounds and the commit of a cut, its start check, and its writes of release/pending. It is
+// stated once, here, never taken from the git config or the environment of whoever runs the cut,
+// so a dry run on a runner without a git identity commits as a pushed cut does. It is the name
+// and e-mail scripts/ci/use-release-writer.sh configures (wiring_test.go holds the two equal);
+// the push check (P4) judges the SSH signature, not this name.
+var releaseWriter = struct{ name, email string }{"github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com"}
+
 // gitRepo runs git in one directory.
 type gitRepo struct{ dir string }
 
 func (g gitRepo) run(args ...string) (string, error) {
+	return g.runEnv(nil, args...)
+}
+
+// commitTree is `git commit-tree args...` as releaseWriter, author and committer: its variables
+// come last in the environment, so they win over any the caller has and over the git config.
+func (g gitRepo) commitTree(args ...string) (string, error) {
+	out, err := g.runEnv([]string{
+		"GIT_AUTHOR_NAME=" + releaseWriter.name, "GIT_AUTHOR_EMAIL=" + releaseWriter.email,
+		"GIT_COMMITTER_NAME=" + releaseWriter.name, "GIT_COMMITTER_EMAIL=" + releaseWriter.email,
+	}, append([]string{"commit-tree"}, args...)...)
+	return strings.TrimSpace(out), err
+}
+
+// runEnv is run with env added after the process's environment (the last of a name wins).
+func (g gitRepo) runEnv(env []string, args ...string) (string, error) {
 	cmd := command(g.dir, "git", args...)
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb

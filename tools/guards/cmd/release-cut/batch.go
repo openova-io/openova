@@ -75,7 +75,7 @@ var lookPath = exec.LookPath
 func runBatch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("batch", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	repo := fs.String("repo", ".", "the checkout (its git config names the committer)")
+	repo := fs.String("repo", ".", "the checkout (its git config holds the signing key; the commits are the release writer's, releaseWriter)")
 	remote := fs.String("remote", "origin", "the remote that holds main and release/pending")
 	at := fs.String("time", time.Now().UTC().Format(timeLayout), "the time of the cut, "+timeLayout)
 	attempts := fs.Int("attempts", 3, "how often the cut starts again when main moved")
@@ -287,7 +287,7 @@ func writerCheck(g gitRepo, remote, what string) error {
 	if err != nil {
 		return err
 	}
-	scratch, err := g.line("commit-tree", strings.TrimSpace(tree), "-m", "release-cut: the start check of "+what+", never pushed", "-S")
+	scratch, err := g.commitTree(strings.TrimSpace(tree), "-m", "release-cut: the start check of "+what+", never pushed", "-S")
 	if err != nil {
 		return refuse("the checkout's key does not sign a commit (%v); %s is only run by the release writer, nothing is written", err, what)
 	}
@@ -413,11 +413,11 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	section("Completed (published now for the earlier cut that named each):", completed)
 	section("Released:", released)
 	fmt.Fprintf(&body, "\nCandidate-Cut: %s\nPending-Applied: %s\n", o.time, applies)
-	ct := []string{"commit-tree", tree, "-p", head, "-m", body.String()}
+	ct := []string{tree, "-p", head, "-m", body.String()}
 	if o.sign {
 		ct = append(ct, "-S") // P4 knows a cut by the release writer's signature, not by its text
 	}
-	commit, err := w.line(ct...)
+	commit, err := w.commitTree(ct...)
 	if err != nil {
 		return "", false, err
 	}
@@ -639,7 +639,7 @@ func release(o cutOptions, w gitRepo, head string) ([]string, error) {
 		}
 		at := head
 		if changed {
-			if at, err = w.line("commit-tree", tree, "-p", head, "-m", fmt.Sprintf("release-cut: round %d", round)); err != nil {
+			if at, err = w.commitTree(tree, "-p", head, "-m", fmt.Sprintf("release-cut: round %d", round)); err != nil {
 				return nil, err
 			}
 		}

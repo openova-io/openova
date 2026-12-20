@@ -19,7 +19,9 @@ git remote set-url --push origin "git@github.com:${GITHUB_REPOSITORY}.git"
 # (release-cut push-check) verifies it against .github/release-writer.allowed_signers of main.
 git config gpg.format ssh
 git config user.signingkey "$key"
-# The commits the release writer makes (the cut's, a drop-line's) need a committer: a runner has
-# none. The signature, not the name, is what the push check judges (as deploy-bump's default).
+# The commits the release writer makes need a committer: a runner has none. release-cut states the
+# same name and e-mail for its own commits (releaseWriter, tools/guards/cmd/release-cut/main.go;
+# its wiring_test.go holds the two equal), so a dry run without this step commits as well. The
+# signature, not the name, is what the push check judges (as deploy-bump's default).
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

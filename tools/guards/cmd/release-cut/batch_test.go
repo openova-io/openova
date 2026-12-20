@@ -510,6 +510,76 @@ func TestCutDryRunPushesAndPublishesNothing(t *testing.T) {
 	}
 }
 
+// noGitIdentity takes away every git identity the process could have, as on a runner whose
+// checkout has no git identity configured: no author or committer variable, no EMAIL, no global
+// or system config, and no address guessed from the host's names (user.useConfigOnly).
+func noGitIdentity(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"} {
+		t.Setenv(k, "")
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for k, v := range map[string]string{
+		"GIT_CONFIG_GLOBAL":  os.DevNull,
+		"GIT_CONFIG_SYSTEM":  os.DevNull,
+		"HOME":               t.TempDir(),
+		"XDG_CONFIG_HOME":    t.TempDir(),
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "user.useConfigOnly",
+		"GIT_CONFIG_VALUE_0": "true",
+	} {
+		t.Setenv(k, v)
+	}
+}
+
+// wantReleaseWriter fails unless commit's author and committer are both releaseWriter.
+func wantReleaseWriter(t *testing.T, dir, commit, what string) {
+	t.Helper()
+	want := releaseWriter.name + " <" + releaseWriter.email + ">"
+	for _, format := range []string{"%an <%ae>", "%cn <%ce>"} {
+		if got := mustGit(t, dir, "log", "-1", "--format="+format, commit); got != want {
+			t.Errorf("%s %s: %s is %q, want %q", what, short(commit), format, got, want)
+		}
+	}
+}
+
+// The cut states the identity of its commits itself: with no git identity in the environment or
+// the config, a dry run and a pushed, signed cut both make their commits (the rounds, the cut's,
+// the drop of release/pending), and each carries releaseWriter as author and committer.
+func TestCutCommitsAsTheReleaseWriterWithNoGitIdentity(t *testing.T) {
+	t.Run("dry run", func(t *testing.T) {
+		f := cutFixture(t, appPR, "1.0.0")
+		o := f.options(t)
+		o.dry, o.reg = true, dryRegistry{registry: f.reg, w: logWriter{t}}
+		noGitIdentity(t)
+		sha, err := cut(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sha == f.p {
+			t.Fatalf("the dry run made no commit over %s", f.p)
+		}
+		wantReleaseWriter(t, f.work, sha, "the dry run's commit")
+	})
+	t.Run("pushed and signed", func(t *testing.T) {
+		f := cutFixture(t, appPR, "1.0.0")
+		f.writer(t)
+		o := f.signed(t)
+		noGitIdentity(t)
+		sha, err := cut(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if main := f.ref(t, "main"); main != sha {
+			t.Fatalf("main is %s, want the cut %s", main, sha)
+		}
+		wantReleaseWriter(t, f.work, sha, "the cut on main")
+		wantReleaseWriter(t, f.work, f.ref(t, "release/pending"), "the drop of release/pending")
+	})
+}
+
 // An absent release/pending is not made by the cut; the first image move makes it.
 func TestCutLeavesAnAbsentPendingAbsent(t *testing.T) {
 	f := cutFixture(t, appPR, "1.0.0")
