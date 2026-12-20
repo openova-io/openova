@@ -10297,6 +10297,7 @@ packages:
   - infra/providers/aws/tests/contract.tftest.hcl
   - infra/providers/aws/tests/refusals.tftest.hcl
   - infra/providers/aws/tofu-providers.txt
+  - infra/providers/aws/user_data_worst_case.json
   - infra/providers/aws/variables.tf
   - infra/providers/aws/versions.tf
   - products/catalyst/bootstrap/api/internal/cloudprofile/cloudprofile_test.go
@@ -10307,7 +10308,6 @@ packages:
   - tools/guards/cmd/first-boot-size/main.go
   - tools/guards/cmd/first-boot-size/main_test.go
   - tools/guards/cmd/first-boot-size/worstcase.go
-  - tools/guards/cmd/first-boot-size/worstcase_aws.go
   - tools/guards/cmd/first-boot-size/worstcase_test.go
   - tools/guards/cmd/installation-literals/register.yaml
   - tools/guards/cmd/trigger-reads/reads.yaml
@@ -10316,7 +10316,7 @@ packages:
   implements: []
   proven_by: null
   precondition:
-    run: "test -e tools/guards/cmd/first-boot-size/worstcase_aws.go; echo $?"
+    run: "test -e infra/providers/aws/user_data_worst_case.json; echo $?"
     expect: "1"
   acceptance:
   - id: A1
@@ -10332,7 +10332,7 @@ packages:
   due: null
   budget:
     files: 60
-    lines: 3700
+    lines: 4100
   repeatable: false
   ticket_rev: 1
   dropped: false
