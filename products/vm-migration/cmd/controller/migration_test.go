@@ -159,9 +159,9 @@ func TestRegisterReconcilersAddsTheMigrationControllerOnlyWithAnImage(t *testing
 					controllers = append(controllers, c)
 				}
 			}
-			want := 4
+			want := 5
 			if tc.want {
-				want = 5
+				want = 6
 			}
 			if len(controllers) != want {
 				t.Fatalf("%d controllers added, want %d", len(controllers), want)
@@ -170,7 +170,7 @@ func TestRegisterReconcilersAddsTheMigrationControllerOnlyWithAnImage(t *testing
 				return
 			}
 			logged = nil
-			controllers[4].GetLogger().Info("probe")
+			controllers[5].GetLogger().Info("probe")
 			if len(logged) != 1 || !strings.Contains(logged[0], `"controller"="migration"`) ||
 				!strings.Contains(logged[0], `"controllerKind"="Migration"`) {
 				t.Fatalf("the fifth controller logs %q, want the migration controller of Migration", logged)

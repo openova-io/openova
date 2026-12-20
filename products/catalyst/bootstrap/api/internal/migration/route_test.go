@@ -43,6 +43,8 @@ const (
 	repoRoot = "../../../../../.."
 	// examplesFile holds the worked example of the vm-migration API.
 	examplesFile = "products/vm-migration/api/v1alpha1/testdata/examples.yaml"
+	// waveExampleFile holds the worked example of a MigrationWave.
+	waveExampleFile = "products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml"
 	offered      = "example.xlarge.8"
 )
 
@@ -236,20 +238,24 @@ func want(t *testing.T, a answer, code int, errCode string) {
 // example returns a copy of the object of kind of the worked example.
 func example(t *testing.T, kind string) map[string]any {
 	t.Helper()
-	raw, err := fs.ReadFile(os.DirFS(repoRoot), examplesFile)
+	file := examplesFile
+	if kind == migrationWave.Name {
+		file = waveExampleFile
+	}
+	raw, err := fs.ReadFile(os.DirFS(repoRoot), file)
 	if err != nil {
-		t.Fatalf("read %s: %v", examplesFile, err)
+		t.Fatalf("read %s: %v", file, err)
 	}
 	for _, doc := range strings.Split(string(raw), "\n---\n") {
 		var o map[string]any
 		if err := yaml.Unmarshal([]byte(doc), &o); err != nil {
-			t.Fatalf("parse %s: %v", examplesFile, err)
+			t.Fatalf("parse %s: %v", file, err)
 		}
 		if o["kind"] == kind {
 			return o
 		}
 	}
-	t.Fatalf("%s holds no %s", examplesFile, kind)
+	t.Fatalf("%s holds no %s", file, kind)
 	return nil
 }
 
@@ -445,6 +451,7 @@ func TestPutCommitsEachKind(t *testing.T) {
 		{"network-maps", "dc1-prod", "NetworkMap", networkMap, []string{"spec", "provider"}, "dc1"},
 		{"storage-maps", "dc1-default", "StorageMap", storageMap, []string{"spec", "provider"}, "dc1"},
 		{"plans", "app-tier-1", "MigrationPlan", migrationPlan, []string{"spec", "map", "storage"}, "dc1-default"},
+		{"waves", "vlan210-wave2", "MigrationWave", migrationWave, []string{"spec", "window", "notAfter"}, "2026-12-06T02:00:00Z"},
 	}
 	for i, tc := range cases {
 		a := e.put(t, tc.urlKind, tc.name, tc.kind)
@@ -511,6 +518,13 @@ func TestPutRefuses(t *testing.T) {
 	sameVM := spec(t, "MigrationPlan")
 	planned, _ := sameVM["vms"].([]any)
 	sameVM["vms"] = append(planned, planned[0])
+	wave := "/api/v1/migration/waves/vlan210-wave2"
+	backwards := spec(t, "MigrationWave")
+	asMap(backwards["window"])["notAfter"] = "2026-12-05T19:00:00Z"
+	empty := spec(t, "MigrationWave")
+	asMap(empty["window"])["notAfter"] = "2026-12-05T20:00:00Z"
+	orderTwice := spec(t, "MigrationWave")
+	orderTwice["order"] = []any{"db-tier-run1", "app-tier-1-run1", "db-tier-run1"}
 	schema := []struct {
 		target string
 		body   map[string]any
@@ -522,6 +536,9 @@ func TestPutRefuses(t *testing.T) {
 		{source, imageURL, "spec"},
 		{"/api/v1/migration/network-maps/dc1-prod", twice, "spec.map"},
 		{plan, sameVM, "spec.vms[" + fmt.Sprint(len(planned)) + "]"},
+		{wave, backwards, "spec.window"},
+		{wave, empty, "spec.window"},
+		{wave, orderTwice, "spec.order[2]"},
 	}
 	for _, tc := range schema {
 		a := e.call(t, adminSession, http.MethodPut, tc.target, tc.body)
@@ -577,7 +594,8 @@ func TestDeleteRefusesAnObjectInUse(t *testing.T) {
 	want(t, e.call(t, adminSession, http.MethodDelete, "/api/v1/migration/source-providers/dc1", nil), http.StatusNotFound, "not-found")
 	want(t, e.call(t, adminSession, http.MethodDelete, "/api/v1/migration/migrations/run1", nil), http.StatusNotFound, "unknown-kind")
 	e.seed(t)
-	want(t, e.call(t, adminSession, http.MethodPost, "/api/v1/migration/plans/app-tier-1/migrations", map[string]any{"name": "run1"}), http.StatusAccepted, "")
+	e.put(t, "waves", "vlan210-wave2", "MigrationWave")
+	want(t, e.call(t, adminSession, http.MethodPost, "/api/v1/migration/plans/app-tier-1/migrations", map[string]any{"name": "run1", "wave": "vlan210-wave2"}), http.StatusAccepted, "")
 	commits := len(e.git.Commits())
 
 	cases := []struct {
@@ -592,6 +610,7 @@ func TestDeleteRefusesAnObjectInUse(t *testing.T) {
 		{"/api/v1/migration/network-maps/dc1-prod", []any{map[string]any{"kind": "MigrationPlan", "name": "app-tier-1"}}},
 		{"/api/v1/migration/storage-maps/dc1-default", []any{map[string]any{"kind": "MigrationPlan", "name": "app-tier-1"}}},
 		{"/api/v1/migration/plans/app-tier-1", []any{map[string]any{"kind": "Migration", "name": "run1"}}},
+		{"/api/v1/migration/waves/vlan210-wave2", []any{map[string]any{"kind": "Migration", "name": "run1"}}},
 	}
 	for _, tc := range cases {
 		a := e.call(t, adminSession, http.MethodDelete, tc.target, nil)
@@ -708,7 +727,7 @@ func TestCRDRulesAreTheGoRules(t *testing.T) {
 		}
 	}
 	version := strings.TrimPrefix(APIVersion, "migration.openova.io/")
-	for _, k := range []Kind{sourceProvider, networkMap, storageMap, migrationPlan, migrationRun} {
+	for _, k := range []Kind{sourceProvider, networkMap, storageMap, migrationPlan, migrationRun, migrationWave} {
 		f := "products/vm-migration/chart/crds/migration.openova.io_" + k.Plural + ".yaml"
 		raw, err := fs.ReadFile(os.DirFS(repoRoot), f)
 		if err != nil {
@@ -753,9 +772,23 @@ func TestCRDRulesAreTheGoRules(t *testing.T) {
 // TestCRDRulesRunEachRule: each rule refuses the value it names and holds
 // for the worked example; a transition rule runs only against an old object.
 func TestCRDRulesRunEachRule(t *testing.T) {
-	for _, kind := range []string{"SourceProvider", "NetworkMap", "StorageMap", "MigrationPlan", "Migration"} {
+	for _, kind := range []string{"SourceProvider", "NetworkMap", "StorageMap", "MigrationPlan", "Migration", "MigrationWave"} {
 		if errs := crdRules(example(t, kind), nil); len(errs) != 0 {
 			t.Errorf("the example %s breaks the rules: %v", kind, errs)
+		}
+	}
+	for notAfter, ok := range map[string]bool{
+		"2026-12-06T02:00:00Z": true, "2026-12-05T20:00:01Z": true, "2026-12-06T01:00:00+01:00": true,
+		"2026-12-05T20:00:00Z": false, "2026-12-05T19:00:00Z": false, "2026-12-05T21:00:00+02:00": false, "tomorrow": false,
+	} {
+		wave := example(t, "MigrationWave")
+		asMap(asMap(wave["spec"])["window"])["notAfter"] = notAfter
+		errs := crdRules(wave, nil)
+		if ok && len(errs) != 0 {
+			t.Errorf("a window to %s: %v, want no finding", notAfter, errs)
+		}
+		if !ok && (len(errs) != 1 || errs[0].Field != "spec.window") {
+			t.Errorf("a window to %s: %v, want one finding at spec.window", notAfter, errs)
 		}
 	}
 	run := example(t, "Migration")
@@ -789,7 +822,7 @@ func TestCRDRulesRunEachRule(t *testing.T) {
 }
 
 // TestDiscoverReadsTheGroupVersion: the region serves the migration kinds
-// only when its API server serves all five plurals of APIVersion.
+// only when its API server serves all six plurals of APIVersion.
 func TestDiscoverReadsTheGroupVersion(t *testing.T) {
 	core := k8sfake.NewSimpleClientset()
 	disc := core.Discovery().(*fakediscovery.FakeDiscovery)
@@ -803,14 +836,18 @@ func TestDiscoverReadsTheGroupVersion(t *testing.T) {
 	if err := served(testCluster); !errors.Is(err, ErrNotInstalled) {
 		t.Fatalf("no %s: %v, want ErrNotInstalled", APIVersion, err)
 	}
-	all := []metav1.APIResource{{Name: "sourceproviders"}, {Name: "networkmaps"}, {Name: "storagemaps"}, {Name: "migrationplans"}, {Name: "migrations"}}
+	all := []metav1.APIResource{{Name: "sourceproviders"}, {Name: "networkmaps"}, {Name: "storagemaps"}, {Name: "migrationplans"}, {Name: "migrations"}, {Name: "migrationwaves"}}
 	disc.Resources = []*metav1.APIResourceList{{GroupVersion: APIVersion, APIResources: all[:3]}}
-	if err := served(testCluster); !errors.Is(err, ErrNotInstalled) || !strings.Contains(err.Error(), "migrationplans, migrations") {
-		t.Fatalf("three of the five kinds: %v, want ErrNotInstalled naming migrationplans, migrations", err)
+	if err := served(testCluster); !errors.Is(err, ErrNotInstalled) || !strings.Contains(err.Error(), "migrationplans, migrations, migrationwaves") {
+		t.Fatalf("three of the six kinds: %v, want ErrNotInstalled naming migrationplans, migrations, migrationwaves", err)
+	}
+	disc.Resources = []*metav1.APIResourceList{{GroupVersion: APIVersion, APIResources: all[:5]}}
+	if err := served(testCluster); !errors.Is(err, ErrNotInstalled) || !strings.Contains(err.Error(), "serves no migrationwaves)") {
+		t.Fatalf("all kinds but the wave: %v, want ErrNotInstalled naming migrationwaves", err)
 	}
 	disc.Resources = []*metav1.APIResourceList{{GroupVersion: APIVersion, APIResources: all}}
 	if err := served(testCluster); err != nil {
-		t.Fatalf("all five kinds: %v, want nil", err)
+		t.Fatalf("all six kinds: %v, want nil", err)
 	}
 	if err := served("c2"); err == nil || errors.Is(err, ErrNotInstalled) {
 		t.Fatalf("no client: %v, want an error that is not ErrNotInstalled", err)

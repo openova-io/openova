@@ -153,6 +153,14 @@ spec:
                 maxItems: 200
                 minItems: 1
                 type: array
+              wave:
+                description: |-
+                  Wave is the name of a MigrationWave in the same namespace. The wave
+                  adds its window, its limit of machines in flight and its order to the
+                  cutover rules above. Absent: the Migration is in no wave.
+                maxLength: 63
+                pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                type: string
             required:
             - plan
             type: object

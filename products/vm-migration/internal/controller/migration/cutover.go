@@ -86,12 +86,15 @@ func (p *pass) wakeAtCutover() {
 
 // gather starts the cutover of every group whose time has come and whose
 // machines all await it: a group is fenced together or not at all, so a
-// machine of it that still copies, or failed, holds the others.
-func (p *pass) gather() {
+// machine of it that still copies, or failed, holds the others. The wave of
+// the Migration, if it names one, admits the groups in its window, its order
+// and its limit of machines in flight.
+func (p *pass) gather(ctx context.Context) error {
 	c := p.mig.Spec.Cutover
 	if c == nil || p.mig.Spec.Rehearsal || p.plan == nil || !p.ready || p.now.Before(c) {
-		return
+		return nil
 	}
+	var slots *waveSlots
 	st := &p.mig.Status
 	var order []string
 	members := map[string][]int{}
@@ -119,6 +122,19 @@ func (p *pass) gather() {
 		if !waiting || left == 0 {
 			continue
 		}
+		if slots == nil {
+			s, err := p.slots(ctx)
+			if err != nil {
+				return err
+			}
+			slots = s
+		}
+		if !slots.take(left) {
+			if slots.retry > 0 {
+				p.after(slots.retry)
+			}
+			return nil
+		}
 		for _, i := range members[k] {
 			if m := &st.VMs[i]; m.Phase == migrationv1alpha1.MachinePhaseAwaitingCutover && !toCancel(p.mig, m) {
 				p.setPhase(m, migrationv1alpha1.MachinePhaseFencing)
@@ -126,6 +142,7 @@ func (p *pass) gather() {
 		}
 		p.after(time.Second)
 	}
+	return nil
 }
 
 // fencing runs the pre-cutover hooks of a machine, one at a time in the order

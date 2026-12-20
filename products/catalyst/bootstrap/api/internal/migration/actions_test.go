@@ -133,6 +133,32 @@ func TestStartCreatesAMigrationOfThePlan(t *testing.T) {
 	}
 }
 
+// TestStartJoinsTheWave: a Migration started in a wave names it in spec.wave;
+// a wave that is no DNS label or is not in Git is refused with no commit,
+// since the controller would hold such a Migration for ever.
+func TestStartJoinsTheWave(t *testing.T) {
+	e := newEnv(t)
+	e.seed(t)
+	seeded := len(e.git.Commits())
+	want(t, e.start(t, "app-tier-1", map[string]any{"name": "run1", "wave": "Wave_2"}), http.StatusUnprocessableEntity, "invalid-wave")
+	a := e.start(t, "app-tier-1", map[string]any{"name": "run1", "wave": "vlan210-wave2"})
+	want(t, a, http.StatusNotFound, "wave-not-found")
+	if !strings.Contains(a.body["detail"].(string), "vlan210-wave2") {
+		t.Fatalf("wave-not-found does not name the wave: %s", a.raw)
+	}
+	e.commits(t, seeded)
+
+	e.put(t, "waves", "vlan210-wave2", "MigrationWave")
+	want(t, e.start(t, "app-tier-1", map[string]any{"name": "run1", "wave": "vlan210-wave2"}), http.StatusAccepted, "")
+	if got := e.runSpec(t, "run1"); !reflect.DeepEqual(got, map[string]any{"plan": "app-tier-1", "wave": "vlan210-wave2"}) {
+		t.Fatalf("spec of a migration in a wave %v", got)
+	}
+	want(t, e.start(t, "app-tier-1", map[string]any{"name": "run2", "wave": ""}), http.StatusAccepted, "")
+	if _, found := e.runSpec(t, "run2")["wave"]; found {
+		t.Fatalf("an empty wave set spec.wave: %v", e.runSpec(t, "run2"))
+	}
+}
+
 // started is an env with the worked example and migration run1 of all the
 // plan's machines.
 func started(t *testing.T) *env {

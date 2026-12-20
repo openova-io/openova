@@ -1849,12 +1849,13 @@ checks:
 - id: MIG-G10
   title: Wave order
   owner: MIG
-  state: not-built
+  state: expected-fail
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: 'Two migrations in one wave with `maxInFlight: 1` cut over one after the other in the declared order.'
+  implementation: tests/acceptance/sovereign/internal/suite/check_migration_wave.go
   delivered_by: MIG-170
 - id: MIG-G11
   title: KubeVirt landing
