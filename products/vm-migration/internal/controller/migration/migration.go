@@ -274,6 +274,7 @@ func (p *pass) run(ctx context.Context) error {
 	}
 	p.gather()
 	p.conclude()
+	p.wakeAtCutover()
 	return errors.Join(errs...)
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
@@ -31,6 +32,13 @@ type config struct {
 	// Database matches the names of machines that look like databases
 	// (DATABASE_NAME_PATTERN, validate.DefaultDatabasePattern when empty).
 	Database string
+	// DeadlineSeconds bounds one worker Job (WORKER_DEADLINE_SECONDS, the
+	// migration reconciler's default when empty).
+	DeadlineSeconds int64
+	// StaleAfterMinutes is the age past which a cycle snapshot is removed
+	// (SNAPSHOTS_STALE_AFTER_MINUTES, the migration reconciler's default when
+	// empty).
+	StaleAfterMinutes int
 }
 
 // landing is the chart value landing, passed whole as LANDING_JSON.
@@ -96,6 +104,15 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if !byDigest.MatchString(cfg.WorkerImage) {
 		return config{}, fmt.Errorf("WORKER_IMAGE %q does not name its image by digest (@sha256:<64 hex>)", cfg.WorkerImage)
 	}
+	deadline, err := positive(getenv, "WORKER_DEADLINE_SECONDS")
+	if err != nil {
+		return config{}, err
+	}
+	stale, err := positive(getenv, "SNAPSHOTS_STALE_AFTER_MINUTES")
+	if err != nil {
+		return config{}, err
+	}
+	cfg.DeadlineSeconds, cfg.StaleAfterMinutes = deadline, int(stale)
 	if err := json.Unmarshal([]byte(values["LANDING_JSON"]), &cfg.Landing); err != nil {
 		return config{}, fmt.Errorf("LANDING_JSON is not the landing values: %w", err)
 	}
@@ -103,6 +120,20 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	return cfg, nil
+}
+
+// positive reads the variable name as a whole number above 0; unset or empty
+// is 0, which leaves the reconciler's default.
+func positive(getenv func(string) string, name string) (int64, error) {
+	v := strings.TrimSpace(getenv(name))
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 32)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("%s %q is not a whole number above 0", name, v)
+	}
+	return n, nil
 }
 
 // validate holds the rules chart/values.yaml states for the landing values.
