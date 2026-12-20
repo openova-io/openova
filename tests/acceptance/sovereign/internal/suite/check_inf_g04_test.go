@@ -32,7 +32,8 @@ type invAccount struct {
 // that is one Machine of the source declared, the node Machine cp-1, and the
 // Machines srv-2 (unmanaged), srv-3 (adopted) and srv-4 (Stale) of the source
 // cloud-account. The controller enumerates a change of a source two readings
-// after it. fault names what is wrong; "" is a true inventory.
+// after it. The intent lock is at deny: a change of the source is admitted
+// only as helm-controller. fault names what is wrong; "" is a true inventory.
 type invWorld struct {
 	t        *testing.T
 	clock    time.Time
@@ -149,11 +150,25 @@ func (w *invWorld) machines(region string) []obj {
 	return append([]obj{node, db, srv2, srv3, srv4}, extra...)
 }
 
+// intentLocked is the refusal of the intent lock at deny of a write of a kind
+// whose desired state Git owns, made by an account that is not a Flux writer,
+// as kubectl prints it. The fakes of INF-G04, INF-G05 and INF-G07 answer a
+// direct write of a kind of the stage machine-ops with it, so a check that
+// writes such a kind directly fails its test.
+func intentLocked(kind string) error {
+	return fmt.Errorf("The %s is invalid: : ValidatingAdmissionPolicy 'catalyst-intent-lock' with binding 'catalyst-intent-lock-machine-ops' "+
+		"denied request: desired state of %s is owned by Git; commit the change through the Catalyst API (user kubernetes-admin)", strings.ToLower(kind), kind)
+}
+
 func (w *invWorld) kubectl(r kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
 	joined := strings.Join(args, " ")
 	list := func(items ...obj) ([]byte, error) { return json.Marshal(obj{"items": items}) }
+	if args[0] == "--as=system:serviceaccount:flux-system:helm-controller" && len(args) > 1 && args[1] == "patch" {
+		return w.patch(r.ID, strings.Join(args[1:], " "), args[1:])
+	}
 	if args[0] == "patch" {
-		return w.patch(r.ID, joined, args)
+		w.calls = append(w.calls, "refused "+r.ID)
+		return nil, intentLocked("MachineSource")
 	}
 	if args[0] != "get" {
 		w.t.Errorf("the check ran kubectl %s", joined)
