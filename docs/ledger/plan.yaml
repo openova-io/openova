@@ -10298,6 +10298,9 @@ packages:
   - infra/providers/aws/seal/main.tf
   - infra/providers/aws/tests/contract.tftest.hcl
   - infra/providers/aws/tests/refusals.tftest.hcl
+  - infra/providers/aws/tests/not-offered.tftest.hcl
+  - infra/providers/_contract/not-offered.tftest.body.hcl
+  - platform/self-sovereign-cutover/chart/tests/follower-region-gets-the-provider-packages.sh
   - infra/providers/aws/tofu-providers.txt
   - infra/providers/aws/user_data_worst_case.json
   - infra/providers/aws/variables.tf
@@ -10338,7 +10341,7 @@ packages:
   due: null
   budget:
     files: 60
-    lines: 4100
+    lines: 4700
   repeatable: false
   ticket_rev: 1
   dropped: false
