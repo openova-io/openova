@@ -9,22 +9,21 @@
 # sovereign-fqdn) and log in there with the admin credential
 # (keys admin-username and admin-password of catalyst-gitea-token, which this chart
 # fills in catalyst-system with a Helm lookup of gitea/gitea-admin-secret; one value in every region, a
-# token of this region's database is refused there), and the policy
-# baseline-default-deny lets them reach the Gitea Pods of every cluster.
+# token of this region's database is refused there). The policy allow-catalyst-system
+# of bp-network-policies (platform/network-policies/chart/templates/allow/
+# catalyst-system.yaml) lets them reach the Gitea Pods of every cluster.
 #
 # Cases:
 #   1. the application, environment and organization controllers read
 #      SOVEREIGN_REPLICA_REGION from sovereign-fqdn/replicaRegion (optional),
 #      and they and catalyst-api read GITEA_ADMIN_USERNAME and
 #      GITEA_ADMIN_PASSWORD from catalyst-gitea-token, keys admin-username and admin-password (optional)
-#   2. baseline-default-deny has an egress rule to the Gitea Pods whose
-#      selector names the cluster key with operator Exists, on TCP 3000 only
-#   3. each of the four Deployments restarts when catalyst-gitea-token changes
+#   2. each of the four Deployments restarts when catalyst-gitea-token changes
 #      (its secret reload annotation names it), and the organization-
 #      controller reads the interval of the follower reconcile from the
 #      chart: 10m by default, the value of
 #      controllers.organization.giteaFollowerReconcileInterval when set
-#   4. templates/catalyst-gitea-token-secret.yaml copies the keys username and
+#   3. templates/catalyst-gitea-token-secret.yaml copies the keys username and
 #      password of gitea/gitea-admin-secret into catalyst-gitea-token (admin-username, admin-password) of the
 #      release namespace with a Helm lookup, kept on uninstall, and renders
 #      nothing where the lookup finds no source (here: a render without a
@@ -56,17 +55,7 @@ for t in controllers/application-controller-deployment controllers/environment-c
   [ "$replica" = "sovereign-fqdn/replicaRegion/true" ] || fail "$t: SOVEREIGN_REPLICA_REGION is not sovereign-fqdn/replicaRegion (optional): '$replica'"
 done
 
-echo "[gitea-followers] Case 2: baseline-default-deny reaches the Gitea Pods of every region"
-helm template smoke "$chart_dir" --show-only templates/network-policies/baseline-catalyst-system.yaml > "$tmp/cnp.yaml"
-rule='.spec.egress[] | select(.toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] == "gitea" and .toEndpoints[0].matchLabels["k8s:app.kubernetes.io/name"] == "gitea")'
-[ "$(yq "[$rule] | length" "$tmp/cnp.yaml")" = "1" ] || fail "baseline-default-deny has $(yq "[$rule] | length" "$tmp/cnp.yaml") egress rules to the Gitea Pods, want 1"
-[ "$(yq "$rule | .toEndpoints[0].matchExpressions[0].key" "$tmp/cnp.yaml")" = "io.cilium.k8s.policy.cluster" ] || fail "the rule to the Gitea Pods does not name the cluster key, so it admits this region's Gitea only"
-[ "$(yq "$rule | .toEndpoints[0].matchExpressions[0].operator" "$tmp/cnp.yaml")" = "Exists" ] || fail "the cluster key of the rule to the Gitea Pods is not matched with Exists"
-[ "$(yq "$rule | .toPorts[0].ports | length" "$tmp/cnp.yaml")" = "1" ] || fail "the rule to the Gitea Pods opens more than one port"
-[ "$(yq "$rule | .toPorts[0].ports[0].port" "$tmp/cnp.yaml")" = "3000" ] || fail "the rule to the Gitea Pods does not open port 3000"
-[ "$(yq "$rule | .toPorts[0].ports[0].protocol" "$tmp/cnp.yaml")" = "TCP" ] || fail "the rule to the Gitea Pods does not open TCP"
-
-echo "[gitea-followers] Case 3: the creators restart on the admin credential; the reconcile interval comes from the chart"
+echo "[gitea-followers] Case 2: the creators restart on the admin credential; the reconcile interval comes from the chart"
 for t in controllers/application-controller-deployment controllers/environment-controller-deployment controllers/organization-controller-deployment api-deployment; do
   helm template smoke "$chart_dir" --show-only "templates/$t.yaml" > "$tmp/d.yaml"
   watched=$(yq 'select(.kind == "Deployment") | .metadata.annotations["secret.reloader.stakater.com/reload"]' "$tmp/d.yaml")
@@ -79,7 +68,7 @@ interval() {
 [ "$(interval)" = "10m" ] || fail "the organization-controller's follower reconcile interval is '$(interval)', want 10m by default"
 [ "$(interval --set controllers.organization.giteaFollowerReconcileInterval=3m)" = "3m" ] || fail "the follower reconcile interval does not follow controllers.organization.giteaFollowerReconcileInterval"
 
-echo "[gitea-followers] Case 4: the chart copies the admin credential into catalyst-gitea-token"
+echo "[gitea-followers] Case 3: the chart copies the admin credential into catalyst-gitea-token"
 copy="$chart_dir/templates/catalyst-gitea-token-secret.yaml"
 [ ! -e "$chart_dir/templates/gitea-admin-credential.yaml" ] || fail "templates/gitea-admin-credential.yaml is back: a new Secret manifest (secret guard G3)"
 need() { [ "$(grep -c -x -F -e "$1" "$copy")" = "1" ] || fail "templates/catalyst-gitea-token-secret.yaml lacks the line: $1"; }

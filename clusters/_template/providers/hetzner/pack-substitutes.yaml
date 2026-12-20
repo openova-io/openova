@@ -1,0 +1,22 @@
+# The kit keys of this cloud that come from Git, never from first boot
+# (NET-166): the Flux Kustomization bootstrap-kit reads this ConfigMap as its
+# first, optional substitute source (clusters/_template/root/base-primary/
+# bootstrap-kit.yaml), so a key first boot writes into sovereign-variables
+# wins over the same key here. Contract C5 lists each key with this writer
+# (docs/contracts/c5-kit-keys.txt, docs/contracts/README.md).
+#   UPSTREAM_RESOLVERS_YAML: the recursive resolvers of the cloud's network,
+#     the name servers DHCP gives each server and CoreDNS forwards every name
+#     outside the cluster to (kit slot 26, chart value upstreamResolvers: the
+#     allow file of kube-system lets CoreDNS reach them on 53).
+#   CLOUD_API_DOMAIN: the domain of the cloud's API (kit slot 26, chart value
+#     cloudApiNames, "**.<domain>"): the cloud publishes no address ranges of
+#     its API, so its clients (the autoscaler, the cloud controller, the
+#     provider pod of crossplane-system) reach it by its DNS names.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pack-substitutes
+  namespace: flux-system
+data:
+  CLOUD_API_DOMAIN: hetzner.cloud
+  UPSTREAM_RESOLVERS_YAML: '["185.12.64.1/32", "185.12.64.2/32", "2a01:4ff:ff00::add:1/128", "2a01:4ff:ff00::add:2/128"]'

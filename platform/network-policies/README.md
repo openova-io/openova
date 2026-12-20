@@ -36,11 +36,11 @@ each allow object and stops the render on a rule that breaks the template.
 | `objectStorageEndpoint` | `""` | This region's object storage, a URL (kit slot 26 reads the key `s3-endpoint` of the Secret `object-storage`, optional). The allow files of `harbor`, `velero`, `crossplane-system` (the state backend) and `openbao` (the snapshots) name its host, and the names directly under it, on the URL's port. |
 | `originRegistry` | `""` | The registry Harbor's vulnerability-database project pulls through from, a URL (`ORIGIN_REGISTRY_SCHEME` and `ORIGIN_REGISTRY_HOST`). The allow file of `harbor` names its host. |
 | `dragonflyUpstreamRegistry` | `""` | The registry the Dragonfly seed peers fetch from when `SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY` sets one, a URL. The allow file of `dragonfly` names its host, beside the default of slot 06 (`ghcr.io` and the host of its blobs), which it names always. |
-| `providerAPICIDRs` | `[]` | The address ranges of the cloud's own API (`PROVIDER_API_CIDRS_YAML`, the list kit slot 06a gives the deny-egress hold). The allow file of `catalyst-system` names them on 443, and of ring 4 those of `cluster-autoscaler`, of the cloud's disk driver (`cloudDrivers`) and of `kube-system` (the pods of the VPC route reconciler and of the cloud controller, each by its component label); no other rule names them. While the namespace baseline of `bp-catalyst-platform` (`products/catalyst/chart/templates/network-policies/baseline-catalyst-system.yaml`) stands, it lets every pod of `catalyst-system` out to the entity world on 443 and four other ports, and Cilium admits the union: this rule restricts nothing until that baseline is deleted (NET-166). |
+| `providerAPICIDRs` | `[]` | The address ranges of the cloud's own API (`PROVIDER_API_CIDRS_YAML`, the list kit slot 06a gives the deny-egress hold). The allow file of `catalyst-system` names them on 443, and of ring 4 those of `cluster-autoscaler`, of the cloud's disk driver (`cloudDrivers`) and of `kube-system` (the pods of the VPC route reconciler and of the cloud controller, each by its component label); no other rule names them. Empty, those clients reach the API by the names of `cloudApiNames`. The namespace baseline of `bp-catalyst-platform`, which let every pod of `catalyst-system` out to the entity world on 443 and four other ports, is deleted (NET-166). |
 | `parentDomains` | `[]` | The parent domains of the Sovereign, a list of maps with the key `name` (`PARENT_DOMAINS_YAML`). The allow file of `org-services` lets the provisioning service probe the console of an Organization, a name under one of them, at the Sovereign's front door on 443. |
 | `cloudDrivers` | `[]` | The namespaces of the cloud's own disk driver, a list of maps with the keys `namespace` and `kubeletPorts`, which the provider pack gives (no kit key carries them yet). Each namespace that is also enforced gets its allow object from `templates/allow/cloud-drivers.yaml`, one rule set for every cloud, so no shared file names a cloud. A namespace that has an allow file of its own (`kube-system`) stops the render. |
-| `cloudApiNames` | `[]` | The DNS names of the cloud's API, a list of names (or one leading `*.` or `**.` before a name), which the provider pack gives (no kit key carries them yet; `CLOUD_API_DOMAIN` of CLD-162 will). The allow file of `crossplane-system` names each on 443 for the provider pod (`pkg.crossplane.io/provider=provider-opentofu`) alone, whose Workspaces of the ClusterProviderConfig cloud read the cloud's API; another entry stops the render. Empty: no rule, and that read is a row of `audit/intended-denials.yaml`. |
-| `upstreamResolvers` | `[]` | The network's name servers, ranges, which CoreDNS forwards to. The allow file of `kube-system` names them on 53 for the CoreDNS pods. No kit key carries them yet. |
+| `cloudApiNames` | `[]` | The DNS names of the cloud's API, a list of names (or one leading `*.` or `**.` before a name), which kit slot 26 gives as `**.<domain>` from the kit key `CLOUD_API_DOMAIN` that every provider writes; the bare `**.` stops the render. The allow file of `crossplane-system` names each on 443 for the provider pod (`pkg.crossplane.io/provider=provider-opentofu`) alone, whose Workspaces of the ClusterProviderConfig cloud read the cloud's API; on a cloud whose `providerAPICIDRs` is empty the clients that `providerAPICIDRs` names reach the API by these names instead (`network-policies.cloudApiRule`). Another entry stops the render. Empty: no rule by name. |
+| `upstreamResolvers` | `[]` | The network's name servers, ranges, which CoreDNS forwards to. The allow file of `kube-system` names them on 53 for the CoreDNS pods. Kit slot 26 gives them from the kit key `UPSTREAM_RESOLVERS_YAML`, which the provider pack of every cloud writes; an empty list stops the render of `kube-system`. |
 | `meshPeers` | `[]` | The peer regions of the ClusterMesh (`CILIUM_MESH_PEERS_JSON`). The allow file of `kube-system` names each address on its port for the mesh API server, and the entity `remote-node` on that port (a peer's node addresses carry that identity once the mesh imports its nodes, and no file of the tree sets `policy-cidr-match-mode` to `nodes`). |
 
 With the default values the chart renders `baseline-deny-metadata` only.
@@ -59,15 +59,15 @@ audit run of [`audit/README.md`](audit/README.md) is their proof. The flows they
 [`audit/intended-denials.yaml`](audit/intended-denials.yaml).
 
 Ring 3, identity, data and edge helpers, has its allow files in the chart and
-is not yet enforced: `keycloak`, `oidc-gate`, `sso-bridge`, `cnpg`,
+is enforced by kit slot 26 (NET-166): `keycloak`, `oidc-gate`, `sso-bridge`, `cnpg`,
 `shared-data`, `powerdns`, `external-dns`, `catalyst` (the Jobs of the
 self-sovereign cutover), `catalyst-system`, `org-services` and `reflector`.
 Their namespaces hold the flows no local run makes (public DNS, the cutover,
-the front door), so kit slot 26 lists them only after the 24-hour audit run
-has compared its flow report with their rules (NET-166). Until then the kit
+the front door); `summarise-audit-flows compare` (doc comment of `tools/guards/cmd/summarise-audit-flows/compare.go`)
+checks the 24-hour audit run's flow report against their rules, and its run on a Sovereign is their proof. The kit
 test `tests/e2e/bootstrap-kit/ring3_allow_net164_test.go` judges them by a
-render of the chart with the ring enforced, and their rows of the dial table
-are marked as rows of a ring not yet enforced. Three of their files use the
+render of the chart with the ring enforced, and every row of the dial table
+is mandatory. Three of their files use the
 list `pods` of the rule template: `catalyst`, whose rules for an outside host
 select the Jobs that fetch from it and never the test Job of the cutover's
 deny-egress hold; `powerdns`, whose name servers (the `dnsdist` pods alone)
@@ -75,16 +75,18 @@ answer the internet on port 53 and whose zone-bootstrap Job alone reads the
 parent's referral; and `org-services`, whose provisioning service alone
 probes the console of an Organization at the front door.
 
-Ring 4, the kernel namespaces, has its allow files in the chart and is not
-yet enforced either: `cnpg-system`, `crossplane-system`,
+Ring 4, the kernel namespaces, has its allow files in the chart and is
+enforced by kit slot 26 last (NET-166): `cnpg-system`,
 `external-secrets-system`, `kyverno`, `cluster-autoscaler`, the namespaces of
-the cloud's disk driver (`cloudDrivers`), `cert-manager`, `openbao`,
-`flux-system` and `kube-system`. A wrong rule there takes DNS, the CNI or the
-API from every pod, so NET-166 enforces it after the same audit run,
-`kube-system` last. The kit test
+the cloud's disk driver (`cloudDrivers`, for the provider pack to add; none does yet), `cert-manager`, `openbao`
+and `flux-system`, then `crossplane-system` and `kube-system` last, whose rules read
+the kit keys `CLOUD_API_DOMAIN` and `UPSTREAM_RESOLVERS_YAML` that the provider pack
+of every cloud writes from Git (its ConfigMap `pack-substitutes`, never first boot).
+A wrong rule there takes DNS, the CNI or the
+API from every pod. The chart refuses an empty `upstreamResolvers` with `kube-system` enforced, and the bare `**.`. The kit test
 `tests/e2e/bootstrap-kit/ring4_allow_net165_test.go` judges the files by a
-render with every ring enforced and by the kit's own render, in which nothing
-of ring 4 is enforced. CoreDNS is the one rule of the chart that names the
+render with the values of slot 26 and every ring enforced, and
+`TestNetworkPolicies_KitEnforcesEveryRing` holds the slot's list. CoreDNS is the one rule of the chart that names the
 entity `cluster`, in the ingress of a `pods` entry: every pod and node asks
 it on 53. The components of the ring on the host network (the Cilium agent,
 `cilium-envoy`, `cilium-operator`, the mesh proxy, a disk driver's node

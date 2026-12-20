@@ -99,14 +99,38 @@ spec:
   # each receives only what its allow file templates/allow/<namespace>.yaml
   # of the chart lets in and out. machine-ops: bp-machine-operations (slot 64).
   # Ring 1, observability and scanners (NET-162): loki, mimir, tempo,
-  # opentelemetry and grafana (slots 19c to 25, which leave bp-plane-isolation
-  # in the same change), reloader, vpa, trivy-system and falco
-  # (slots 28 to 31).
+  # opentelemetry and grafana (slots 19c to 25), reloader, vpa, trivy-system
+  # and falco (slots 28 to 31).
   # Ring 2, platform services (NET-163): harbor, gitea, nats-system, valkey,
   # seaweedfs, dragonfly, newapi, vllm, guacamole, chargeback, velero and
-  # powerdns-admin; the eight of them that bp-plane-isolation held leave it in
-  # the same change. model-serving joins ring 2 (PRD-212): the servers of
+  # powerdns-admin. model-serving joins ring 2 (PRD-212): the servers of
   # bp-bge and bp-speech, which only the meter of model-gateway calls.
+  # Ring 3, identity, data and edge helpers (NET-164): keycloak, oidc-gate,
+  # sso-bridge, cnpg, shared-data, powerdns, external-dns, catalyst (the step
+  # Jobs of the self-sovereign cutover), catalyst-system, org-services and
+  # reflector.
+  # Ring 4, the kernel namespaces (NET-165): cnpg-system,
+  # external-secrets-system, kyverno, cluster-autoscaler, cert-manager,
+  # openbao and flux-system, then crossplane-system and, last, kube-system.
+  # The allow files of those two read the chart values upstreamResolvers (the
+  # region's name servers, kit key UPSTREAM_RESOLVERS_YAML) and cloudApiNames
+  # (the names under kit key CLOUD_API_DOMAIN), and the chart refuses either
+  # empty while its namespace is under default deny. Both keys come from Git:
+  # the ConfigMap pack-substitutes of each cloud's provider pack
+  # (clusters/_template/providers/<cloud>/pack-substitutes.yaml), the first
+  # source the root Kustomization bootstrap-kit reads; first boot may override
+  # them and never has to write them. Neither value has a default here, so a
+  # cloud whose pack lacks a key fails to render instead of denying its name
+  # servers or its cloud's API. The namespaces of
+  # the cloud's disk driver (chart value cloudDrivers) are for the provider
+  # pack to name and add to this list (none does yet); a shared file may not
+  # (scripts/check-provider-leaks.py).
+  # Rings 3 and 4 entered the list together (NET-166), and the chart of
+  # bp-plane-isolation, which held keycloak, openbao and oidc-gate before,
+  # left the kit in the same change: their allow files decide them now.
+  # Proof of the two rings: the 24-hour audit run, whose flow report
+  # `summarise-audit-flows compare` (tools/guards) holds against the allow
+  # objects (it fails on a flow no rule admits, a rule no flow or dial uses).
   # registryHost is this region's registry, LOCAL_REGISTRY_HOST of contract C5,
   # with the default of the scanner of slot 30: the allow files of machine-ops
   # and trivy-system let their Jobs fetch the vulnerability database there.
@@ -125,23 +149,14 @@ spec:
   # dragonflyUpstreamRegistry: the registry the seed peers of slot 06 fetch
   # from when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets it; the allow file of
   # dragonfly names the default of slot 06 itself.
-  # Ring 3, identity, data and edge helpers (NET-164): keycloak, oidc-gate,
-  # sso-bridge, cnpg, shared-data, powerdns, external-dns, catalyst (the step
-  # Jobs of the self-sovereign cutover), catalyst-system, org-services and
-  # reflector have their allow files in the chart, and are NOT in the list
-  # below: NET-166 enforces them after the 24-hour audit run of
-  # platform/network-policies/audit/README.md has compared its flow report
-  # with their rules. Ring 4, the kernel namespaces (NET-165): cnpg-system,
-  # crossplane-system, external-secrets-system, kyverno, cluster-autoscaler,
-  # the namespaces of the cloud's disk driver (chart value cloudDrivers, which
-  # the provider pack gives), cert-manager, openbao, flux-system and
-  # kube-system have their allow files too and are NOT in the list below
-  # either: NET-166 enforces them after the same audit run, kube-system last.
-  # The three values below are read by the allow files of rings 3 and 4 only.
+  # The five values below are read by the allow files of rings 3 and 4 only;
+  # upstreamResolvers and cloudApiNames are described with ring 4 above.
   # providerAPICIDRs: the address ranges of the cloud's own API, the list slot
   # 06a gives the deny-egress hold (PROVIDER_API_CIDRS_YAML): the allow files
   # of catalyst-system, cluster-autoscaler, the disk driver and kube-system
-  # (the VPC route reconciler) let the cloud's clients reach them on 443.
+  # (the cloud controller and the VPC route reconciler) let the cloud's
+  # clients reach them on 443; on a cloud that publishes no range (the list
+  # is empty) the same clients reach the API by the names of cloudApiNames.
   # parentDomains: the parent domains of the Sovereign (PARENT_DOMAINS_YAML,
   # the list slots 09, 11 and 12a read): the allow file of org-services lets
   # the provisioning service probe the console of an Organization, a name
@@ -175,11 +190,33 @@ spec:
       - velero
       - powerdns-admin
       - model-serving
+      - keycloak
+      - oidc-gate
+      - sso-bridge
+      - cnpg
+      - shared-data
+      - powerdns
+      - external-dns
+      - catalyst
+      - catalyst-system
+      - org-services
+      - reflector
+      - cnpg-system
+      - external-secrets-system
+      - kyverno
+      - cluster-autoscaler
+      - cert-manager
+      - openbao
+      - flux-system
+      - crossplane-system
+      - kube-system
     registryHost: ${LOCAL_REGISTRY_HOST:=mirror.gcr.io}
     sovereignFQDN: ${SOVEREIGN_FQDN}
     originRegistry: "${ORIGIN_REGISTRY_SCHEME:=https}://${ORIGIN_REGISTRY_HOST:=}"
     dragonflyUpstreamRegistry: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=}
     providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}
+    upstreamResolvers: ${UPSTREAM_RESOLVERS_YAML}
+    cloudApiNames: ["**.${CLOUD_API_DOMAIN}"]
     parentDomains: ${PARENT_DOMAINS_YAML:=[]}
     meshPeers: ${CILIUM_MESH_PEERS_JSON:=[]}
   valuesFrom:

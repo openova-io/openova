@@ -15,7 +15,7 @@ cilium-operator (cilium 1.19.3 templates/cilium-agent/daemonset.yaml line
 line 280) and the mesh proxy (templates/clustermesh-proxy-daemonset.yaml line
 81). The cloud controller of the cloud's controller chart (kit slot 55c) is
 a pod network pod, selected by its component label below.
-In: every pod and node asks CoreDNS (label k8s-app=kube-dns) on 53 over UDP
+In: every pod and node asks CoreDNS (k8s-app kube-dns or coredns) on 53 over UDP
 and TCP (the cluster DNS of every pod; the DNS rule of
 baseline-default-deny), the only rule of the chart that names the entity
 cluster; the API server calls metrics-server on 10250 (the APIService
@@ -31,7 +31,7 @@ no rule.
 Out: the API server, from every pod; CoreDNS forwards every other name to
 the network's name servers (coredns.yaml line 77, forward . /etc/resolv.conf;
 the node's resolv.conf, cloudinit-control-plane.tftpl line 888), chart
-value upstreamResolvers; metrics-server reads the kubelets on 10250
+value upstreamResolvers, which the render refuses empty; metrics-server reads the kubelets on 10250
 (--kubelet-use-node-status-port); Hubble relay reads the agents' Hubble
 servers on 4244 (the peer service of cilium templates/hubble-relay/
 configmap.yaml line 24); the sign-on proxy reads Keycloak's token and key
@@ -49,11 +49,12 @@ policy-cidr-match-mode is nodes, which no file of the tree sets (cilium
 values.yaml line 2557 leaves policyCIDRMatchMode empty;
 platform/cilium/chart/values.yaml and kit slot 01 do not name it); the
 VPC route reconciler calls the cloud's VPC API
-(templates/vpc-podcidr-route-reconciler.yaml line 159) and the cloud
-controller of kit slot 55c (component label cloud-controller,
-the one writer of the load-balancer members, NET-184) calls the cloud's
-load-balancer API (templates/cloud-controller.yaml), each on 443 to the
-ranges of providerAPICIDRs, by the same form of rule.
+(templates/vpc-podcidr-route-reconciler.yaml line 159) and a cloud
+controller (component label cloud-controller: the one of kit slot 55c, the
+one writer of the load-balancer members, NET-184, and the one of kit slot 55,
+whose release gives its pods that label) calls the cloud's API, each on 443
+by the ranges of providerAPICIDRs, else by the names of cloudApiNames
+(network-policies.cloudApiRule in _helpers.tpl).
 */ -}}
 {{- define "allow.kube-system.rules" }}
 ingress:
@@ -63,18 +64,19 @@ egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
 pods:
-  - matchLabels: {k8s-app: kube-dns}
+  - matchExpressions: [{key: k8s-app, operator: In, values: [kube-dns, coredns]}]
     ingress:
       - fromEntities: [cluster]
         toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
-    {{- with .Values.upstreamResolvers }}
+    {{- if not .Values.upstreamResolvers }}
+    {{- fail "templates/allow/kube-system.yaml: upstreamResolvers is empty while kube-system is under default deny: CoreDNS forwards every name outside the cluster to the network's name servers, which no rule would admit (kit key UPSTREAM_RESOLVERS_YAML)" }}
+    {{- end }}
     egress:
       - toCIDR:
-          {{- range . }}
+          {{- range .Values.upstreamResolvers }}
           - {{ toString . | quote }}
           {{- end }}
         toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
-    {{- end }}
   - matchLabels: {k8s-app: metrics-server}
     ingress:
       - fromEntities: [kube-apiserver, remote-node, host]
@@ -109,15 +111,13 @@ pods:
         toPorts: [{ports: [{port: {{ toString .port | quote }}, protocol: TCP}]}]
       {{- end }}
     {{- end }}
-{{- with .Values.providerAPICIDRs }}
+{{- with include "network-policies.cloudApiRule" .Values }}
   - matchLabels: {app.kubernetes.io/component: vpc-podcidr-route-reconciler}
     egress:
-      - toCIDR: {{ toJson . }}
-        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- . | nindent 6 }}
   - matchLabels: {app.kubernetes.io/component: cloud-controller}
     egress:
-      - toCIDR: {{ toJson . }}
-        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- . | nindent 6 }}
 {{- end }}
 {{- end }}
 {{- include "network-policies.allow" . }}

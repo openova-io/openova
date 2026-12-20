@@ -12,10 +12,8 @@
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
 
 ---
-# bp-plane-isolation (slot 26b) writes its policies into this namespace and
-# its install fails while a listed namespace is missing. Declared here, Flux
-# creates it at the first apply of the kit, before any HelmRelease
-# (scripts/check-plane-isolation-namespaces.py).
+# Declared here, Flux creates this namespace at the first apply of the kit,
+# before any HelmRelease.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -59,8 +57,8 @@ spec:
   # valkey.primary.persistence). Installed before that class exists, the Pod
   # stays Pending and the function test, which runs right after the install
   # (install.disableWait), finds no server: it failed in both regions of the
-  # fresh two-region install of 20 Nov 2026 (record
-  # hw307-20261120T022739Z-5038). It passed on 21 Nov only because bp-flux
+  # fresh two-region install of 20 Nov 2026 (one Sovereign's run record of
+  # 02:27:39 UTC). It passed on 21 Nov only because bp-flux
   # came late enough. bp-cnpg and bp-nats-jetstream wait on the same gate.
   dependsOn:
     - name: bp-flux
@@ -86,14 +84,14 @@ spec:
       # Harbor proxy-cache (bitnamilegacy, pinned) — bare dockerhub
       # `bitnami/valkey:latest` 404'd the node mirror → ImagePullBackOff →
       # bp-newapi Redis-ping CrashLoop (UAT 37/38/114).
-      # 1.1.5 (#5487, hw291 2026-07-29): SECURITY — the rendered
+      # 1.1.5 (#5487, one Sovereign 2026-07-29): SECURITY — the rendered
       # NetworkPolicy carried an ingress rule with NO `from:` (upstream
       # `networkPolicy.allowExternal` defaults true), which admits every Pod
       # in the cluster on 6379. With auth off (1.0.2) any container foothold
       # anywhere could FLUSHALL the gateway's rate-limit counters. Ingress is
       # now scoped to the declared consumers — ns `org-services` and ns
-      # `newapi`, the same pair bp-plane-isolation (slot 26b) already
-      # declares for this namespace.
+      # `newapi`, the same pair bp-plane-isolation (slot 26b, retired by
+      # NET-166) declared for this namespace.
       version: 1.1.12
       sourceRef:
         kind: HelmRepository

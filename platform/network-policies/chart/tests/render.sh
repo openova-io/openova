@@ -34,7 +34,9 @@
 #       list and nowhere else. The file kube-system.yaml gives the mesh API
 #       server (label k8s-app=clustermesh-apiserver) no egress of its own
 #       with meshPeers empty, and for one peer exactly the egress written
-#       out below: the peer's address and the entity remote-node on its port.
+#       out below: the peer's address and the entity remote-node on its port;
+#       it stops the render with upstreamResolvers empty (R6), and the other
+#       renders of it give one name server.
 #       The file machine-ops.yaml lets each of the two controllers (labels
 #       app.kubernetes.io/component operations and inventory), and no other
 #       pod of machine-ops, out to the OpenBao server on 8200, and the
@@ -124,7 +126,12 @@ spec:
     - toEndpoints:
         - matchLabels:
             io.kubernetes.pod.namespace: kube-system
-            k8s-app: kube-dns
+          matchExpressions:
+            - key: k8s-app
+              operator: In
+              values:
+                - kube-dns
+                - coredns
       toPorts:
         - ports:
             - port: "53"
@@ -570,6 +577,29 @@ check_chart() {
     echo "R3: the object baseline-default-deny is not exactly the one written out in this test"
     bad=1
   fi
+  # R3: the managed class. The DNS pods of a managed cluster's add-on carry
+  # k8s-app=coredns, those of k3s k8s-app=kube-dns: the DNS rule of the
+  # baseline and the CoreDNS entry of the allow file of kube-system each
+  # admit both labels (NET-166).
+  if [ -e "$chart/templates/allow/kube-system.yaml" ]; then
+    if ! render "$chart" "$w/managed.yaml" --skip-tests --set 'enforcedNamespaces={kube-system}' --set 'upstreamResolvers={192.0.2.53/32}'; then
+      echo "R3: the render of kube-system for the managed class failed: $(tr '\n' ' ' < "$w/managed.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/managed.yaml" baseline-default-deny "$w/managed-deny.yaml"
+      object "$w/managed.yaml" allow-kube-system "$w/managed-ks.yaml"
+      for label in kube-dns coredns; do
+        if [ "$(yq "[.spec.egress[0].toEndpoints[0].matchExpressions[] | select(.key == \"k8s-app\") | .values[] | select(. == \"$label\")] | length" "$w/managed-deny.yaml")" != 1 ]; then
+          echo "R3: the DNS rule of baseline-default-deny does not admit the DNS pods labelled k8s-app=$label"
+          bad=1
+        fi
+        if [ "$(yq "[.. | select(has(\"key\") and .key == \"k8s-app\" and .operator == \"In\") | .values[] | select(. == \"$label\")] | length" "$w/managed-ks.yaml")" -lt 1 ]; then
+          echo "R3: the allow file of kube-system does not select the DNS pods labelled k8s-app=$label"
+          bad=1
+        fi
+      done
+    fi
+  fi
 
   # R4: the files of the folder, the allow files of the chart, then the dummy in a copy.
   for f in "$chart"/templates/allow/*; do
@@ -591,7 +621,7 @@ check_chart() {
       echo "R4: templates/allow/$ns.yaml renders while $ns is not enforced: $(names "$w/other-$ns.yaml")"
       bad=1
     fi
-    if ! render "$chart" "$w/own-$ns.yaml" --skip-tests --set "enforcedNamespaces={$ns}"; then
+    if ! render "$chart" "$w/own-$ns.yaml" --skip-tests --set "enforcedNamespaces={$ns}" --set 'upstreamResolvers={192.0.2.53/32}'; then
       echo "R4: the render with enforcedNamespaces={$ns} failed: $(cat "$w/own-$ns.yaml.err")"
       return 1
     fi
@@ -652,8 +682,8 @@ check_chart() {
   # has no egress of its own; with one peer, exactly that of expected-mesh.yaml.
   local mesh='        k8s-app: clustermesh-apiserver'
   if [ -e "$chart/templates/allow/kube-system.yaml" ]; then
-    if ! render "$chart" "$w/mesh-none.yaml" --skip-tests --set 'enforcedNamespaces={kube-system}' --set-json 'meshPeers=[]' \
-      || ! render "$chart" "$w/mesh-one.yaml" --skip-tests --set 'enforcedNamespaces={kube-system}' --set-json "meshPeers=$MESH_PEERS"; then
+    if ! render "$chart" "$w/mesh-none.yaml" --skip-tests --set 'enforcedNamespaces={kube-system}' --set 'upstreamResolvers={192.0.2.53/32}' --set-json 'meshPeers=[]' \
+      || ! render "$chart" "$w/mesh-one.yaml" --skip-tests --set 'enforcedNamespaces={kube-system}' --set 'upstreamResolvers={192.0.2.53/32}' --set-json "meshPeers=$MESH_PEERS"; then
       echo "R4: the render of kube-system with meshPeers failed: $(cat "$w/mesh-none.yaml.err" "$w/mesh-one.yaml.err" | tr '\n' ' ' | cut -c1-200)"
       bad=1
     else
@@ -913,6 +943,18 @@ check_chart() {
         bad=1
       fi
     done < "$TMP/bad-api-names.txt"
+  fi
+  # CoreDNS forwards to the network's name servers: with kube-system enforced
+  # and upstreamResolvers empty no rule would admit them, so the render stops.
+  if [ -e "$chart/templates/allow/kube-system.yaml" ]; then
+    want='templates/allow/kube-system.yaml: upstreamResolvers is empty while kube-system is under default deny'
+    if render "$chart" "$w/bad-resolvers.yaml" --skip-tests --set 'enforcedNamespaces={kube-system}' --set-json 'upstreamResolvers=[]'; then
+      echo "R6: kube-system enforced with upstreamResolvers empty renders; it must stop the render"
+      bad=1
+    elif ! grep -q -F "$want" "$w/bad-resolvers.yaml.err"; then
+      echo "R6: kube-system enforced with upstreamResolvers empty stops the render without the message '$want': $(tr '\n' ' ' < "$w/bad-resolvers.yaml.err" | cut -c1-200)"
+      bad=1
+    fi
   fi
 
   return "$bad"

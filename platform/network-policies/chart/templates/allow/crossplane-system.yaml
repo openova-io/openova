@@ -43,10 +43,11 @@ The Workspaces of the same pod that run the cloud's OpenTofu providers (once
 the CloudAdoption Workspaces, which SOV-450 deleted; now the Workspaces of the
 ClusterProviderConfig cloud, whose data lookups and resources call the
 cloud's API) reach the cloud's API by name: one rule on 443 for each entry
-of the chart value cloudApiNames, which the provider pack gives and no file
-of this chart names; never by range (only the clients model item 8 of
-NET-165 names reach the ranges). Empty, the default: no rule, and that read
-stays denied (a row of audit/intended-denials.yaml).
+of the chart value cloudApiNames (network-policies.cloudApiEgress in
+_helpers.tpl), which slot 26 gives from the kit key CLOUD_API_DOMAIN that
+every provider writes and no file of this chart names; never by range (only
+the clients model item 8 of NET-165 names reach the ranges). Empty, the
+chart's default outside the kit: no rule.
 */ -}}
 {{- define "allow.crossplane-system.rules" }}
 ingress:
@@ -81,10 +82,7 @@ pods:
       - toFQDNs: [{matchName: {{ printf "registry.%s" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       {{- end }}
-      {{- range (.Values.cloudApiNames | default list) }}
-      - toFQDNs: [{ {{- ternary "matchPattern" "matchName" (hasPrefix "*" .) }}: {{ . | quote }}}]
-        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
-      {{- end }}
+      {{- include "network-policies.cloudApiEgress" .Values.cloudApiNames | nindent 6 }}
 {{- end }}
 {{- $names := .Values.cloudApiNames | default list }}
 {{- if not (kindIs "slice" $names) }}

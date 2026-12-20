@@ -492,3 +492,12 @@ platform/self-sovereign-cutover/chart/tests/daytwo-source-host-lint.sh
 scripts/sovereign-daytwo-bootstrap.sh
 scripts/tests/test-sovereign-daytwo-bootstrap-refuse.sh
 .github/workflows/check-sovereign-daytwo-bootstrap-refuse.yaml
+platform/plane-isolation
+platform/cilium-policies
+clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml
+scripts/check-plane-isolation-namespaces.py
+products/catalyst/chart/templates/network-policies/baseline-catalyst-system.yaml
+products/catalyst/chart/templates/network-policies/chargeback-enforcement-ingress.yaml
+products/catalyst/chart/templates/network-policies/gateway-org-stream-ingress.yaml
+products/catalyst/chart/templates/network-policies/keycloak-backchannel-ingress.yaml
+products/catalyst/chart/templates/network-policies/provisioning-org-create-ingress.yaml

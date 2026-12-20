@@ -227,7 +227,6 @@ fi
 RENDER_SKIP_ALLOWLIST=(
   platform/anthropic-adapter/chart
   platform/catalyst-edge-routes/chart
-  platform/cilium-policies/chart
   platform/cnpg-pair/chart
   platform/guacamole/chart
   platform/hcloud-csi/chart
@@ -236,7 +235,6 @@ RENDER_SKIP_ALLOWLIST=(
   platform/knative/chart
   platform/netbird/chart
   platform/oidc-gate/chart
-  platform/plane-isolation/chart
   platform/postgres/chart
   platform/sandbox/chart
   platform/sovereign-tls-vars/chart

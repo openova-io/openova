@@ -21,10 +21,8 @@
 # and serves 302s before the client bundle lands — the ExternalSecret
 # converges eventually, the same pattern as every Tier-1/2 SSO app.)
 ---
-# bp-plane-isolation (slot 26b) writes its policies into this namespace and
-# its install fails while a listed namespace is missing. Declared here, Flux
-# creates it at the first apply of the kit, before any HelmRelease
-# (scripts/check-plane-isolation-namespaces.py).
+# Declared here, Flux creates this namespace at the first apply of the kit,
+# before any HelmRelease.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -99,11 +97,11 @@ spec:
       # egress (kube-dns 53 UDP+TCP, the Keycloak backchannel on the Service
       # port AND pod port 8080, and each instance's upstream derived from its
       # `upstream` URL). Before this the gate carried no policy at all and
-      # worked only because bp-plane-isolation (slot 26b) leaves this
+      # worked only because bp-plane-isolation (slot 26b) left this
       # namespace's egress unconstrained — the same implicit dependency that,
       # absent in a per-Org namespace, 500'd every OAuth callback on hw292.
-      # Additive: Cilium unions policies, so the effective egress set here is
-      # unchanged while slot 26b is installed.
+      # Slot 26b is retired by NET-166: this namespace is under the default
+      # deny of slot 26, and these halves are its gate's allowed traffic.
       version: 0.1.14
       sourceRef:
         kind: HelmRepository

@@ -646,51 +646,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
-    "id": "bp-cilium-policies",
-    "slug": "cilium-policies",
-    "title": "Cilium Policy Library",
-    "summary": "",
-    "icon": null,
-    "tagline": null,
-    "tags": [],
-    "visibility": "unlisted",
-    "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.0.0",
-    "depends": [],
-    "shareable": false,
-    "contextSchema": null,
-    "topology": {
-      "supported": [
-        "singleton"
-      ],
-      "multiRegion": "singleton",
-      "singleRegion": "singleton",
-      "perTopology": {
-        "singleton": {
-          "replication": {
-            "backend": "flux-git",
-            "mode": "async",
-            "lagSloSeconds": null
-          },
-          "switchover": null,
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "singleton",
-              "B": "singleton"
-            }
-          }
-        }
-      }
-    },
-    "hasUserUIEndpoint": false
-  },
-  {
     "id": "bp-cluster-autoscaler-hcloud",
     "slug": "cluster-autoscaler-hcloud",
     "title": "Cluster Autoscaler (Hetzner)",
@@ -3260,53 +3215,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
-    "id": "bp-plane-isolation",
-    "slug": "plane-isolation",
-    "title": "Plane isolation (per-component default-deny)",
-    "summary": "Per-component default-deny NetworkPolicy + gateway-ingress\nCiliumNetworkPolicy for the de-vclustered platform planes (#4291\nWorkstream C). Replaces the whole-plane policy on the mgmt/rtz/dmz\nvCluster syncer namespaces with a tight per-component policy pair —\none-component blast radius, the core micro-segmentation win.\n",
-    "icon": null,
-    "tagline": null,
-    "tags": [],
-    "visibility": "unlisted",
-    "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "0.1.39",
-    "depends": [
-      "bp-cilium"
-    ],
-    "shareable": false,
-    "contextSchema": null,
-    "topology": {
-      "supported": [
-        "singleton"
-      ],
-      "multiRegion": "singleton",
-      "singleRegion": "singleton",
-      "perTopology": {
-        "singleton": {
-          "replication": {
-            "backend": "flux-git",
-            "mode": "async",
-            "lagSloSeconds": null
-          },
-          "switchover": null,
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "singleton",
-              "B": "singleton"
-            }
-          }
-        }
-      }
-    },
-    "hasUserUIEndpoint": false
-  },
-  {
     "id": "bp-postgres",
     "slug": "postgres",
     "title": "PostgreSQL",
@@ -4761,7 +4669,6 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/cert-manager-powerdns-webhook/blueprint.yaml",
   "platform/cert-manager/blueprint.yaml",
   "platform/chargeback/blueprint.yaml",
-  "platform/cilium-policies/blueprint.yaml",
   "platform/cilium/blueprint.yaml",
   "platform/cluster-autoscaler-hcloud/blueprint.yaml",
   "platform/cnpg-pair/blueprint.yaml",
@@ -4816,7 +4723,6 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/opentelemetry-operator/blueprint.yaml",
   "platform/opentelemetry/blueprint.yaml",
   "platform/ops-records/blueprint.yaml",
-  "platform/plane-isolation/blueprint.yaml",
   "platform/postgres-managed/blueprint.yaml",
   "platform/postgres/blueprint.yaml",
   "platform/powerdns-admin/blueprint.yaml",

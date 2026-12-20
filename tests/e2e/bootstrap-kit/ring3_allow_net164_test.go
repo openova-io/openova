@@ -5,12 +5,11 @@ package bootstrapkit
 // shared-data, powerdns, external-dns, catalyst, catalyst-system, org-services
 // and reflector) have their allow files
 // (platform/network-policies/chart/templates/allow/<namespace>.yaml) and are
-// not yet in enforcedNamespaces of kit slot 26: they hold the flows no local
-// run makes (public DNS, the cutover, the front door), and NET-166 enforces
-// them after the 24-hour audit run has compared its flow report with their
-// rules. Until then this test judges the files by a render of the chart with
-// the values of slot 26, as Flux substitutes them, and the ring enforced as a
-// test value (n164Render), and holds:
+// in enforcedNamespaces of kit slot 26 since NET-166, whose proof is the
+// 24-hour audit run compared with their rules (summarise-audit-flows
+// compare). This test judges the files by a render of the chart with the
+// values of slot 26, as Flux substitutes them, and the ring enforced
+// (n164Render), and holds:
 //
 //  1. slot 26 passes providerAPICIDRs from PROVIDER_API_CIDRS_YAML, the key
 //     slot 06a gives the deny-egress hold, and parentDomains from
@@ -29,13 +28,15 @@ package bootstrapkit
 //     rule admits at least one edge on its side, so a rule no edge names
 //     fails here and a rule that is deleted fails its edge in 2;
 //  4. the namespaces of the Organizations, by their label openova.io/tier and
-//     of either region, are named by exactly three rules of the whole render
-//     (every ring enforced): ingress to seaweedfs on 8333, to keycloak on 8080
-//     and to catalyst-system on 8080;
-//  5. the ranges of providerAPICIDRs are named by one rule of the whole
-//     render, allow-catalyst-system's, on 443 over TCP and on no other port;
-//     an empty list renders no range on 443 there; a range wider than /8
-//     stops the render;
+//     of either region, are named by exactly three rules of the render of
+//     rings 1 to 3 (every ring enforced; the rules of ring 4 are
+//     n165OrgRules): ingress to seaweedfs on 8333, to keycloak on 8080 and to
+//     catalyst-system on 8080;
+//  5. the ranges of providerAPICIDRs are named by one rule of the render of
+//     rings 1 to 3 (those of ring 4 are n165RangeRules),
+//     allow-catalyst-system's, on 443 over TCP and on no other port; an empty
+//     list renders no range on 443 there; a range wider than /8 stops the
+//     render;
 //  6. the outside hosts the pods of the ring dial, read from the values and
 //     the code that name them (the cutover's values, the mounts of the
 //     follower's kubeconfigs, the name servers of the pool-domain manager, the
@@ -183,7 +184,9 @@ var n164Edges = []n164Edge{
 	{from: "external-dns", to: "powerdns", port: 8081},
 	{from: "powerdns-admin", to: "powerdns", port: 8081},
 	{from: "catalyst-system", to: "powerdns", port: 8081},
-	{from: "cert-manager", to: "powerdns", port: 8081},
+	// The solver of cert-manager dials the API; ring 4 enforces cert-manager,
+	// whose allow object admits the flow for that pod only.
+	{from: n165Solver, to: "powerdns", port: 8081},
 	{from: "qa-omantel", to: "powerdns", port: 8081},
 	{from: "cnpg-system", to: "powerdns", port: 8000},
 	{from: "entity:host", to: "powerdns", port: 53},
@@ -883,30 +886,7 @@ func n164SlotValues(t *testing.T, root string) map[string]any {
 // substituted as n164SlotValues says.
 func n164KitValues(t *testing.T, root, slot string) map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", slot)) //nolint:gosec // G304: a file of this repository
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := n162Var.ReplaceAllStringFunc(string(raw), func(m string) string {
-		p := n162Var.FindStringSubmatch(m)
-		if p[1] == "SOVEREIGN_FQDN" {
-			return n164FQDN
-		}
-		return p[3]
-	})
-	for _, doc := range strings.Split(text, "\n---") {
-		var hr struct {
-			Kind string `yaml:"kind"`
-			Spec struct {
-				Values map[string]any `yaml:"values"`
-			} `yaml:"spec"`
-		}
-		if yaml.Unmarshal([]byte(doc), &hr) == nil && hr.Kind == "HelmRelease" {
-			return hr.Spec.Values
-		}
-	}
-	t.Fatalf("%s holds no HelmRelease", slot)
-	return nil
+	return n166KitValuesWith(t, root, slot, nil)
 }
 
 // n164Render renders bp-network-policies with the values of slot 26, the
@@ -938,6 +918,12 @@ func n164Render(t *testing.T, root, helmBin string, override map[string]any) (ma
 	}
 	v["parentDomains"] = parents
 	v["providerAPICIDRs"] = []any{n164Ranges}
+	// The slot enforces kube-system and crossplane-system, whose allow files
+	// refuse to render without the values every provider writes: the name
+	// servers (UPSTREAM_RESOLVERS_YAML) and the cloud's API domain
+	// (CLOUD_API_DOMAIN, here as the names it gives).
+	v["upstreamResolvers"] = []any{n165Resolver + "/32"}
+	v["cloudApiNames"] = []any{n165CloudAPI}
 	for k, x := range override {
 		v[k] = x
 	}
@@ -1460,9 +1446,18 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		}
 	}
 
-	// 4. The Organizations, over the whole render.
+	// 4. The Organizations, over the whole render but ring 4: slot 26 enforces
+	// ring 4 too (NET-166), and n165OrgRules and n165RangeRules judge the rules
+	// of its allow objects with the whole render.
+	ring4 := map[string]bool{}
+	for _, ns := range n165Ring4 {
+		ring4[ns] = true
+	}
 	var orgRules []string
 	for ns, p := range allow {
+		if ring4[ns] {
+			continue
+		}
 		for _, s := range p.all() {
 			for _, ingress := range []bool{false, true} {
 				dir, rules := "egress", s.Egress
@@ -1537,10 +1532,14 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each and Keycloak's egress rule to the authorization listener, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
 	}
 
-	// 5. The cloud's API ranges: one rule, catalyst-system's, on 443 alone.
+	// 5. The cloud's API ranges: of rings 1 to 3 one rule, catalyst-system's,
+	// on 443 alone (ring 4's are n165RangeRules).
 	_, rangeNet, _ := net.ParseCIDR(n164Ranges)
 	var ranged []string
 	for ns, p := range allow {
+		if ring4[ns] {
+			continue
+		}
 		for _, s := range p.all() {
 			for _, ingress := range []bool{false, true} {
 				dir, rules := "egress", s.Egress

@@ -1,0 +1,20 @@
+# The kit keys of this cloud that come from Git, never from first boot
+# (NET-166): the Flux Kustomization bootstrap-kit reads this ConfigMap as its
+# first, optional substitute source (clusters/_template/root/base-primary/
+# bootstrap-kit.yaml), so a key first boot writes into sovereign-variables
+# wins over the same key here. Contract C5 lists each key with this writer
+# (docs/contracts/c5-kit-keys.txt, docs/contracts/README.md).
+#   UPSTREAM_RESOLVERS_YAML: the recursive resolvers of the cloud's network,
+#     the internal name servers of the VPC subnets, all in 100.125.0.0/16,
+#     which CoreDNS forwards every name outside the cluster to (kit slot 26,
+#     chart value upstreamResolvers: the allow file of kube-system lets CoreDNS
+#     reach them on 53).
+# CLOUD_API_DOMAIN of this cloud is written by first boot (the region's own
+# domain), so it is not here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pack-substitutes
+  namespace: flux-system
+data:
+  UPSTREAM_RESOLVERS_YAML: '["100.125.0.0/16"]'

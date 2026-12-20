@@ -4,7 +4,9 @@ are under default deny in both directions.
 
 The empty ingress rule `{}` allows no peer, so nothing enters these pods. The
 one flow that leaves them is DNS to the cluster resolver (namespace
-kube-system, label k8s-app=kube-dns, port 53 over UDP and TCP). The DNS rule
+kube-system, label k8s-app kube-dns or coredns, port 53 over UDP and TCP:
+k3s labels its DNS pods kube-dns, a managed cluster's add-on may label them
+coredns). The DNS rule
 sends the lookups through the DNS proxy of Cilium, so that an allow object can
 name an internet host by its name (toFQDNs).
 
@@ -53,7 +55,12 @@ spec:
     - toEndpoints:
         - matchLabels:
             io.kubernetes.pod.namespace: kube-system
-            k8s-app: kube-dns
+          matchExpressions:
+            - key: k8s-app
+              operator: In
+              values:
+                - kube-dns
+                - coredns
       toPorts:
         - ports:
             - port: "53"

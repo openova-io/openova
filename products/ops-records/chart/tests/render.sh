@@ -36,9 +36,9 @@
 #       without login, the program's role a member of it, requests set, the PDB
 #       and anti-affinity following the instance count.
 #   R6  OpenBao admits the binder Job: the Job runs in the release's
-#       namespace, and the openbao-default-deny NetworkPolicy that the kit's
-#       plane-isolation (slot 26b, with that slot's values) renders admits
-#       that namespace on every port.
+#       namespace, the kit's network policies (slot 26) enforce namespace
+#       openbao, and the object allow-openbao that the chart renders for the
+#       slot's enforced namespaces admits that namespace on 8200 alone.
 #
 # Run: bash products/ops-records/chart/tests/render.sh [chart dir]. CI runs
 # every chart/tests/*.sh as `bash <script> <chart dir>` under yq v4.44.3, which
@@ -234,18 +234,26 @@ is "three instances: the PDB and anti-affinity" "$(get "$TMP/three.yaml" Cluster
 
 echo "R6 OpenBao admits the binder Job"
 is "the binder Job runs in the release's namespace" "$(yq -N 'select(.kind == "Job") | .metadata.namespace' "$F")" "$NS"
-PI="$REPO/platform/plane-isolation/chart"
-if ! ls "$PI"/charts/*.tgz >/dev/null 2>&1; then
-  had_lock=0; [ ! -e "$PI/Chart.lock" ] || had_lock=1
-  bash "$REPO/scripts/helm-dep.sh" build "$PI" >/dev/null
-  [ "$had_lock" = 1 ] || rm -f "$PI/Chart.lock"
-fi
-yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' \
-  "$REPO/clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml" > "$TMP/pi-values.yaml"
-helm template plane-isolation "$PI" --api-versions cilium.io/v2 --skip-tests -f "$TMP/pi-values.yaml" > "$TMP/pi.yaml" 2> "$TMP/err" \
-  || die "the plane-isolation render fails: $(cat "$TMP/err")"
-is "openbao-default-deny of the kit's plane-isolation admits the release's namespace" \
-  "$(yq ea -N 'select(.kind == "NetworkPolicy" and .metadata.name == "openbao-default-deny" and .metadata.namespace == "openbao") | .spec.ingress[] | select(.ports == null) | .from[] | .namespaceSelector.matchLabels["kubernetes.io/metadata.name"]' "$TMP/pi.yaml" | grep -c -x -F "$NS" || true)" "1"
+yq ea -N -o=json -I=0 'select(.kind == "HelmRelease" and .metadata.name == "bp-network-policies") | .spec.values.enforcedNamespaces' \
+  "$REPO/clusters/_template/bootstrap-kit/26-network-policies.yaml" > "$TMP/np-enforced.json"
+is "the kit's network policies enforce namespace openbao" "$(yq -N -p=json -o=yaml '.[] | select(. == "openbao")' "$TMP/np-enforced.json")" "openbao"
+# The kit enforces kube-system too, whose allow file renders only with the name
+# servers every provider pack writes (UPSTREAM_RESOLVERS_YAML); a documentation
+# address stands in for them.
+helm template network-policies "$REPO/platform/network-policies/chart" --skip-tests \
+  --set-json "enforcedNamespaces=$(cat "$TMP/np-enforced.json")" \
+  --set-json 'upstreamResolvers=["192.0.2.53/32"]' > "$TMP/np.yaml" 2> "$TMP/err" \
+  || die "the network-policies render fails: $(cat "$TMP/err")"
+is "allow-openbao of the kit's network policies admits the release's namespace on 8200 alone" \
+  "$(yq ea -N 'select(.kind == "CiliumClusterwideNetworkPolicy" and .metadata.name == "allow-openbao") | .spec.ingress[] | select(has("fromEndpoints")) | select(.fromEndpoints | any_c(.matchLabels["io.kubernetes.pod.namespace"] == "'"$NS"'")) | .toPorts[].ports[] | .port + "/" + .protocol' "$TMP/np.yaml")" "8200/TCP"
+# What the release needs from kube-system is the cluster DNS and nothing else:
+# the DNS pods (either label they carry) admit the cluster on 53, and no rule of
+# allow-kube-system names the release's namespace.
+KS='select(.kind == "CiliumClusterwideNetworkPolicy" and .metadata.name == "allow-kube-system")'
+is "the DNS pods of kube-system admit the cluster on 53 alone" \
+  "$(yq ea -N "$KS"' | .specs[] | select(.endpointSelector.matchExpressions | any_c(.key == "k8s-app" and .operator == "In" and (.values | contains(["kube-dns", "coredns"])))) | .ingress[] | (.fromEntities | join(",")) + ":" + ([.toPorts[].ports[] | .port + "/" + .protocol] | join(","))' "$TMP/np.yaml")" "cluster:53/UDP,53/TCP"
+is "no rule of allow-kube-system names the release's namespace" \
+  "$(yq ea -N "$KS"' | [.. | select(tag == "!!str" and . == "'"$NS"'")] | length' "$TMP/np.yaml")" "0"
 
 if [ "$FAIL" != 0 ]; then echo "FAIL: bp-ops-records render test"; exit 1; fi
 echo "PASS: bp-ops-records render test"

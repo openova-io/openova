@@ -1,6 +1,7 @@
 // BSS-104 — billing (org-services) reads the committed offer from catalyst-api
-// on 8080. catalyst-system is under the chart's baseline-default-deny, so ONE
-// policy, templates/org-services/billing-offer-ingress.yaml, admits the read.
+// on 8080. catalyst-system is under the default deny of kit slot 26, whose
+// allow-catalyst-system does not admit the billing pods, so ONE policy,
+// templates/org-services/billing-offer-ingress.yaml, admits the read.
 // This test holds that policy to exactly the billing pods, the catalyst-api
 // pods and 8080/TCP, the label it selects by to the label billing's pods
 // carry, and its rendering to where billing renders.

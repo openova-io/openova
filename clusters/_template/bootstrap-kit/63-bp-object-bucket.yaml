@@ -7,7 +7,8 @@
 # seaweedfs (declared by slot 18) and this one instance serves every
 # consumer. Its service account object-bucket there is the one the OpenBao
 # producer "binding" binds (platform/openbao/chart/values.yaml, producers),
-# and bp-plane-isolation admits namespace seaweedfs to OpenBao.
+# and bp-network-policies (slot 26, its allow object of namespace openbao)
+# admits namespace seaweedfs to OpenBao.
 #
 # buckets holds one Context entry per platform module that needs a bucket
 # (the canonical shape is in platform/object-bucket/chart/values.yaml); the

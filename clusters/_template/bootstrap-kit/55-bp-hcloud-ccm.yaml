@@ -102,3 +102,13 @@ spec:
       name: cloud-credentials
       valuesKey: hcloud-token
       targetPath: hcloudCcm.hcloudToken
+  # kube-system is under default deny (kit slot 26): the allow file of
+  # kube-system (platform/network-policies/chart/templates/allow/
+  # kube-system.yaml) lets the pods labelled component cloud-controller out
+  # to the cloud's API on 443, by the names of the kit key CLOUD_API_DOMAIN
+  # here. The CCM's pods are on the Pod network (networking.enabled is
+  # false), so they need that label (podLabels of the upstream chart).
+  values:
+    hcloud-cloud-controller-manager:
+      podLabels:
+        app.kubernetes.io/component: cloud-controller
