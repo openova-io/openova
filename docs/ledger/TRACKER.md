@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T02:30:04Z` |
+| Last refreshed | `2026-12-20T02:45:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -331,12 +331,12 @@ flowchart LR
 | 2026-12-19T23:52 | [#11107](https://github.com/openova-io/openova/pull/11107) | #11106 | refactor(secrets): keep the bring-up cloud credential and jo |
 | 2026-12-19T20:15 | [#11105](https://github.com/openova-io/openova/pull/11105) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:05 | [#11104](https://github.com/openova-io/openova/pull/11104) | #7087 | docs(ledger): plan update |
+| 2026-12-20T02:41 | [#11103](https://github.com/openova-io/openova/pull/11103) | #1129 | fix(organization): the owner grants of an Organization are c |
 | 2026-12-19T19:50 | [#11102](https://github.com/openova-io/openova/pull/11102) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:44 | [#11101](https://github.com/openova-io/openova/pull/11101) | #7087 | docs(ledger): plan update |
 | 2026-12-19T21:49 | [#11100](https://github.com/openova-io/openova/pull/11100) | #11099 | test(acceptance): a gate check judges the single-region life |
 | 2026-12-19T19:36 | [#11098](https://github.com/openova-io/openova/pull/11098) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:45 | [#11097](https://github.com/openova-io/openova/pull/11097) | #1145 | fix(useraccess): a tier's enforced scopes are bound for ever |
-| 2026-12-19T19:31 | [#11096](https://github.com/openova-io/openova/pull/11096) | #7087 | docs(ledger): plan update |
 
 ---
 
