@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T16:00:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-20T16:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -336,7 +336,7 @@ flowchart LR
 | 2026-12-20T05:30 | [#11165](https://github.com/openova-io/openova/pull/11165) | #7087 | docs(ledger): plan update |
 | 2026-12-20T05:23 | [#11164](https://github.com/openova-io/openova/pull/11164) | #7087 | docs(ledger): plan update |
 | 2026-12-20T05:17 | [#11163](https://github.com/openova-io/openova/pull/11163) | #7087 | docs(ledger): plan update |
-| 2026-12-20T07:06 | [#11161](https://github.com/openova-io/openova/pull/11161) | #10834 | fix(vm-migration): a machine lands on the local pack: the po |
+| 2026-12-20T16:05 | [#11162](https://github.com/openova-io/openova/pull/11162) | fix(sovereign-ops): the hand-over moves the bring-up drivers |  |
 
 ---
 
