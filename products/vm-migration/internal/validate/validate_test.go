@@ -3,6 +3,7 @@ package validate
 import (
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
@@ -55,7 +56,7 @@ func clean() *fixture {
 			Storage: &migrationv1alpha1.StorageMap{Spec: migrationv1alpha1.StorageMapSpec{Map: []migrationv1alpha1.StorageMapEntry{{
 				Source: migrationv1alpha1.MapSource{ID: "datastore-1"},
 			}}}},
-			Landing:      Landing{Enabled: true, MaxDisksPerWorker: 2, Firmware: []string{"bios", "efi"}},
+			Landing:      Landing{Enabled: true, Image: "ubuntu-22", MaxDisksPerWorker: 2, Firmware: []string{"bios", "efi"}},
 			RegistryHost: "harbor.example",
 			WriterRegion: "r1",
 			Database:     regexp.MustCompile(DefaultDatabasePattern),
@@ -224,6 +225,9 @@ func TestPlan(t *testing.T) {
 		{"the cloud-server route not offered", migrationv1alpha1.ConcernCodeRouteNotOffered, crit, func(f *fixture) {
 			f.in.Landing.Enabled = false
 		}},
+		{"landing on with no image to boot", migrationv1alpha1.ConcernCodeRouteNotOffered, crit, func(f *fixture) {
+			f.in.Landing.Image = " "
+		}},
 		{"a hook image from another registry", migrationv1alpha1.ConcernCodeHookImageNotLocal, crit, func(f *fixture) {
 			f.spec.Hooks[0].Image = "ghcr.io/hooks/notify" + hookDigest
 		}},
@@ -333,6 +337,20 @@ func TestUncheckedInputs(t *testing.T) {
 		want := []migrationv1alpha1.ConcernCode{migrationv1alpha1.ConcernCodeHardwareAddressChanges, migrationv1alpha1.ConcernCodeRouteNotOffered}
 		if got := codes(Plan(&f.spec, f.facts, f.in)[machineID]); !slices.Equal(got, want) {
 			t.Fatalf("codes = %v, want %v", got, want)
+		}
+	})
+	t.Run("landing on with no image names the missing image", func(t *testing.T) {
+		f := clean()
+		f.in.Landing.Image = ""
+		cs := Plan(&f.spec, f.facts, f.in)[machineID]
+		want := []migrationv1alpha1.ConcernCode{migrationv1alpha1.ConcernCodeHardwareAddressChanges, migrationv1alpha1.ConcernCodeRouteNotOffered}
+		if got := codes(cs); !slices.Equal(got, want) {
+			t.Fatalf("codes = %v, want %v", got, want)
+		}
+		for _, c := range cs {
+			if c.Code == migrationv1alpha1.ConcernCodeRouteNotOffered && !strings.Contains(c.Message, "landing.image") {
+				t.Errorf("message %q does not name landing.image", c.Message)
+			}
 		}
 	})
 	t.Run("plan-wide concerns reach a machine the source did not find", func(t *testing.T) {

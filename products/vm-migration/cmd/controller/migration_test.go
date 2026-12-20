@@ -129,15 +129,21 @@ func unstartedManager(t *testing.T, logged *[]string) ctrl.Manager {
 
 // TestRegisterReconcilersAddsTheMigrationControllerOnlyWithAnImage: the
 // landing module does nothing with an empty image, so the Migration controller
-// joins only when landing is on and names one.
+// joins only when landing is on and names one; landing on without one is
+// refused before any reconciler joins, so the controller never runs without
+// the Migration controller while landing is on.
 func TestRegisterReconcilersAddsTheMigrationControllerOnlyWithAnImage(t *testing.T) {
+	env := fullEnv()
+	env["LANDING_JSON"] = strings.Replace(imageLanding, `"image":"ubuntu-22"`, `"image":""`, 1)
+	if cfg, err := loadConfig(getenv(env)); err == nil || !strings.Contains(err.Error(), "landing.image is empty while landing.enabled is true") {
+		t.Errorf("landing on without an image: loadConfig = %+v, %v; want the refusal naming landing.image", cfg.Landing, err)
+	}
 	cases := []struct {
 		name    string
 		landing string
 		want    bool
 	}{
 		{"landing on with an image", imageLanding, true},
-		{"landing on without an image", strings.Replace(imageLanding, `"image":"ubuntu-22"`, `"image":""`, 1), false},
 		{"landing off with an image", strings.Replace(imageLanding, `"enabled":true`, `"enabled":false`, 1), false},
 	}
 	for _, tc := range cases {

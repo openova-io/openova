@@ -24,13 +24,14 @@ catalyst.openova.io/blueprint: {{ .root.Chart.Name }}
 {{- $ref -}}
 {{- end }}
 
-{{- /* vm-migration.required: renders nothing; fails when a required value is empty. */ -}}
+{{- /* vm-migration.required: renders nothing; fails when a required value is empty. images.relay is not in
+the list: no template runs a relay yet, and a release must not have to invent an image nothing pulls. */ -}}
 {{- define "vm-migration.required" -}}
 {{- $_ := required "registryHost is required: the Sovereign's own registry host" .Values.registryHost -}}
 {{- $_ = required "writerRegion is required: the region code of the cluster this release runs in" .Values.writerRegion -}}
 {{- $_ = required "sovereignFQDN is required: the source attribute of every event" .Values.sovereignFQDN -}}
 {{- $_ = required "events.natsURL is required: the address of the event stream" .Values.events.natsURL -}}
-{{- range $name := list "controller" "worker" "relay" -}}
+{{- range $name := list "controller" "worker" -}}
 {{- $_ = include "vm-migration.image" (dict "root" $ "name" $name) -}}
 {{- end -}}
 {{- end }}

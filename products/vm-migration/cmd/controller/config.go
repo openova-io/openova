@@ -57,7 +57,9 @@ type landing struct {
 	ApplyTimeoutSeconds int               `json:"applyTimeoutSeconds"`
 	// Image is the key of MachineImages the landing module boots. The
 	// migration reconciler runs only when it is set: the module does nothing
-	// at any stage with an empty image.
+	// at any stage with an empty image. validate refuses Enabled without it,
+	// so landing switched on never starts a controller without that
+	// reconciler.
 	Image         string                                `json:"image"`
 	MachineImages map[string]landingmodule.MachineImage `json:"machineImages"`
 }
@@ -155,6 +157,9 @@ func (l landing) validate() error {
 	}
 	if l.Enabled && strings.TrimSpace(l.ModuleSource) == "" {
 		errs = append(errs, errors.New("landing.moduleSource is empty while landing.enabled is true: the landing rule admits no Workspace without it"))
+	}
+	if l.Enabled && strings.TrimSpace(l.Image) == "" {
+		errs = append(errs, errors.New("landing.image is empty while landing.enabled is true: without the image a landed machine boots, no Migration would ever move; set landing.image to a key of landing.machineImages, or landing.enabled to false"))
 	}
 	if l.RehearsalSubnetID != "" && l.RehearsalCIDR == "" {
 		errs = append(errs, errors.New("landing.rehearsalSubnetId is set without landing.rehearsalCidr"))
