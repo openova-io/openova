@@ -592,6 +592,10 @@ func runPublishes(args []string) error {
 			n++
 		}
 	}
+	if n == 0 {
+		// A walk that read no workflow is no check (a wrong -repo, an empty folder).
+		return fmt.Errorf("publishes: no workflow under %s publishes by the rule: the walk read nothing", filepath.Join(*repo, ".github", "workflows"))
+	}
 	fmt.Fprintf(os.Stderr, "ownci publishes: %d workflows publish; push-run.txt runs or gives a reason for each\n", n)
 	return nil
 }
