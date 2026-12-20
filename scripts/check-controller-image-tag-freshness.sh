@@ -87,7 +87,7 @@ declare -A CTRL_PKG=(
 # marketplace-api-build.yaml each sed-ed an `image:` line that PR #580 had
 # turned into a Helm expression on 2026-05-02, so their edits matched zero
 # lines, exited 0, and pushed nothing while their build legs went on
-# publishing to GHCR. Live on hw293 (dep a0077ba47e3720e5),
+# publishing to GHCR. Live on one Sovereign,
 # org-services/console ran console:3c2f7e4 — April's binary — with nine merged
 # per-Organization console commits undeployed, including the fix for #5451
 # itself (console:ea10f7d, published 2026-07-27 and never pinned).
@@ -127,6 +127,15 @@ declare -A IMAGE_KIND=(
 if [ ! -f "${VALUES_YAML}" ]; then
   echo "::error::values.yaml not found at ${VALUES_YAML}"
   exit 1
+fi
+
+# FND-143: image pins wait on release/pending until a cut applies them, so main's pin is old by
+# design between two cuts. The workflow first writes the held pins onto this tree with the cut's
+# own code (release-cut pending-pins): a pin judged below is the one the next cut uses.
+if git rev-parse -q --verify HEAD >/dev/null && ! git diff --quiet HEAD -- "${VALUES_YAML}"; then
+  echo "Pins held on release/pending (the next cut applies them; judged below):"
+  git --no-pager diff -U0 HEAD -- "${VALUES_YAML}" | grep -E '^[-+] ' || true
+  echo
 fi
 
 fail=0
