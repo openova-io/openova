@@ -132,23 +132,25 @@ fi
 # The secrets of this workflow (job-secrets.txt; push-secrets.txt in push mode): act reads each one named by -s NAME from its
 # own environment, so a value never passes through a dotenv file (a regex would be mangled)
 # and never sits on a command line. A job gets no GITHUB_TOKEN unless its workflow has a line
-# for it (OWNCI_DEFAULT_JOB_TOKEN can name a file to change that); "-" is no token.
+# for it (OWNCI_DEFAULT_JOB_TOKEN can name a file to change that); "-" is no token. ownci
+# secrets reads the list: a line marked unless-dry-run is left out of a dispatch with dry_run
+# true, and a secret whose file is missing refuses the run ("is missing", exit 2).
 secret_flags=""
 leak_pairs=""
 token_src="${OWNCI_DEFAULT_JOB_TOKEN:--}"
-while read -r w name src; do
-  case "$w" in "" | "#"*) continue ;; esac
-  [ "$w" = "$wf" ] || [ "$w" = "*" ] || continue
-  case "$name" in *[!A-Z0-9_]* | "") echo "run-workflow: bad secret name '$name' in job-secrets.txt"; exit 2 ;; esac
+plan="$(ownci secrets -file "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )" -workflow "$wf" -event "$run/event.json")" || exit 2
+while read -r name src; do
+  [ -n "$name" ] || continue
   if [ "$name" = GITHUB_TOKEN ]; then
     token_src="$src"
     continue
   fi
-  [ -s "$src" ] || { echo "run-workflow: the secret $name of $wf: $src is missing"; exit 2; }
   eval "$name=\$(cat \"\$src\"); export $name"
   secret_flags="$secret_flags -s $name"
   leak_pairs="$leak_pairs $name=$src"
-done < "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )"
+done <<EOF
+$plan
+EOF
 if [ "$token_src" != - ]; then
   GITHUB_TOKEN="$(cat "$token_src")"
   export GITHUB_TOKEN

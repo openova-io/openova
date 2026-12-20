@@ -17,17 +17,19 @@ func (r refusal) Error() string { return r.msg }
 
 func refuse(format string, a ...any) error { return refusal{fmt.Sprintf(format, a...)} }
 
-// The kinds of a version value, as scripts/check-release-owned-lines.py (VERSION_VALUE) finds
-// them: a version-only line is one that equals the other once these values, quotes and a
-// trailing comment are taken out.
+// The kinds of a version value: a version-only line is one that equals the other once these
+// values, quotes and a trailing comment are taken out. The empty kind is the empty quoted value
+// of a key, in double or single quotes, the slot a build fills with its commit (products/fingate/chart/values.yaml:
+// tag: ""); a bare empty value (YAML null) holds no slot.
 const (
 	kindDigest = "digest"
 	kindTime   = "time"
 	kindSemver = "semver"
 	kindHex    = "hex"
+	kindEmpty  = "empty"
 )
 
-// The alternatives of VERSION_VALUE in its order. Go has no look-around: the look-behind of the
+// The version values in their order of precedence. Go has no look-around: the look-behind of the
 // last three is the check of the byte before, the look-ahead is the class after the group.
 var (
 	digestValue = regexp.MustCompile(`^(sha256[:-][0-9a-f]{64})(?:[^0-9A-Za-z]|$)`)
@@ -35,6 +37,8 @@ var (
 		`|(v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?(?:\+[0-9A-Za-z.-]+)?)` +
 		`|([0-9a-f]{7,40}))(?:[^0-9A-Za-z]|$)`)
 	trailingComment = regexp.MustCompile(`\s+#.*$`)
+	// emptyValue is a key whose whole value (the body: no comment) is an empty quoted string.
+	emptyValue = regexp.MustCompile(`:[ \t]+(?:""|'')$`)
 )
 
 type token struct {
@@ -46,7 +50,8 @@ func alnum(b byte) bool {
 	return b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
 }
 
-// tokens returns the version values of s, left to right, as re.sub of VERSION_VALUE finds them.
+// tokens returns the version values of s (a body), left to right. An empty quoted value is an
+// empty token between its quotes, so that "" and "abc1234" mask the same.
 func tokens(s string) []token {
 	var found []token
 	for i := 0; i < len(s); {
@@ -69,6 +74,9 @@ func tokens(s string) []token {
 		}
 		i++
 	}
+	if emptyValue.MatchString(s) {
+		found = append(found, token{len(s) - 1, len(s) - 1, kindEmpty})
+	}
 	return found
 }
 
@@ -81,7 +89,9 @@ func body(line string) string {
 	return line
 }
 
-// masked is masked() of scripts/check-release-owned-lines.py.
+// masked is the line with each version value replaced by <v>, without quotes and comment: two
+// lines mask the same when only their version values differ. scripts/check-release-owned-lines.py
+// (value) reads a value the same way; testdata/value-lines.txt holds both to it.
 func masked(line string) string {
 	b := body(line)
 	var out strings.Builder

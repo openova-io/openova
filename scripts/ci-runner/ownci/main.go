@@ -12,6 +12,7 @@
 //	ownci push-judge  which release workflows of a push of main run, are withheld or wait (run-push.sh)
 //	ownci publishes  which workflows publish what a Sovereign pulls; fails when push-run.txt or
 //	                 push-secrets.txt does not cover one (publish.go)
+//	ownci secrets  which secrets a workflow receives and from which file (run-workflow.sh; exit 2: a file is missing)
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
 package main
@@ -24,7 +25,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes|secrets [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -55,6 +56,8 @@ func main() {
 		err = runPushJudge(os.Args[2:])
 	case "publishes":
 		err = runPublishes(os.Args[2:])
+	case "secrets":
+		os.Exit(runSecrets(os.Args[2:], os.Stdout, os.Stderr))
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

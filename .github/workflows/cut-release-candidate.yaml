@@ -15,6 +15,8 @@
 # kit pins must be there with the digest ghcr has) as the warmup's robot, robot$openova-warmup
 # (the secret BASTION_HARBOR_ROBOT_TOKEN, the same one .github/workflows/warmup-bastion-harbor.yaml
 # pushes with), and ghcr with the workflow token. Without them the cut is "could not be measured".
+# A dry run receives neither, nor the signing key: it needs no secret to start. Its check 5 then
+# reads only when its commit is already on main, and ends "could not be measured" (exit 5).
 name: cut-release-candidate
 
 on:
@@ -157,7 +159,11 @@ jobs:
       - name: Cut
         if: ${{ inputs.drop_line == '' }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          # A dry run receives no credential (the runner does not even read their files then:
+          # "unless-dry-run" in scripts/ci-runner/push-secrets.txt). ORIGIN_TOKEN stays one
+          # ${{ secrets.<NAME> }}, as tools/guards/cmd/coherence-credential holds every caller of
+          # the coherence check: the runner leaves it empty on a dry run, and the run unsets it.
+          GH_TOKEN: ${{ !inputs.dry_run && github.token || '' }}
           ORIGIN_USER: 'robot$openova-warmup'
           ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
           COMMIT: ${{ inputs.commit }}
@@ -166,13 +172,13 @@ jobs:
           # the registry's versions and publishes nothing.
           RC_REGISTRY: oci://ghcr.io/${{ github.repository_owner }}
           RC_SIGN_KEY: env://RELEASE_KEY
-          RELEASE_KEY: ${{ secrets.RELEASE_COSIGN_KEY }}
-          COSIGN_PASSWORD: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+          RELEASE_KEY: ${{ !inputs.dry_run && secrets.RELEASE_COSIGN_KEY || '' }}
+          COSIGN_PASSWORD: ${{ !inputs.dry_run && secrets.RELEASE_COSIGN_PASSWORD || '' }}
         run: |
           set -euo pipefail
           args=(cut)
           if [ -n "$COMMIT" ]; then args+=(--commit "$COMMIT"); fi
-          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); unset ORIGIN_TOKEN; fi
           rc=0
           id="$(bash scripts/release-candidate.sh "${args[@]}")" || rc=$?
           if [ "$rc" -ne 0 ]; then

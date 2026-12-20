@@ -21,9 +21,9 @@ never changes these values of a file that exists before and after it:
   R5  the chart pin (the first line `      version:`) of a slot file
       clusters/_template/bootstrap-kit/<file>.yaml.
 
-A file or seed entry that the pull request adds or deletes is exempt. Values are
-compared without quotes and comments. The `appVersion:` of every other chart is the
-upstream version of what it installs; an upgrade changes it, so it is not release-owned.
+A file or seed entry that the pull request adds or deletes is exempt. Values are read as release-cut
+reads them (tools/guards/cmd/release-cut/testdata/value-lines.txt): no quotes, no ` #` comment, and ""
+or '' is not a bare key. The `appVersion:` of other charts is the upstream version: not release-owned.
 
 A push to main is judged after it has landed by `release-cut push-check` (tools/guards,
 FND-143), commit by commit and by what each commit is: the merge of a pull request, a cut
@@ -57,11 +57,11 @@ class GitError(Exception):
 
 
 def value(text, key_re):
-    """The value of the first line that matches key_re (anchored, a whole key), without quotes or comment; None if absent."""
-    m = re.search(r"^" + key_re + r"[ \t]*([^\n#]*)", text, re.M)
+    """The value of the first line that matches key_re (anchored, a whole key), without quotes or comment; None if absent; an empty quoted value is '' (no stripped value ends in ', so not even '""')."""
+    m = re.search(r"^" + key_re + r"(.*?)(?:[ \t]+#.*)?$", text, re.M)
     if not m:
         return None
-    return m.group(1).strip().strip('"').strip("'")
+    return "''" if m.group(1).strip() in ('""', "''") else m.group(1).strip().strip('"').strip("'")
 
 
 def judge(path, old, new):
