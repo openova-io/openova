@@ -10359,6 +10359,8 @@ packages:
   depends_on: [CLD-201]
   after: []
   touches:
+  - tests/e2e/bootstrap-kit/bootstrap_seed_upgrade_test.go
+  - scripts/expected-cloudinit-kustomization-deps.yaml
   - clusters/_template/providers/aws/**
   - clusters/_template/providers/hetzner/variables/kustomization.yaml
   - clusters/_template/providers/hetzner/variables/provider-variables.yaml
