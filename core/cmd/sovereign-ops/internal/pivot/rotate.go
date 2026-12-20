@@ -15,9 +15,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudvalues"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
+	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
 // The keys rotate-credential writes into the status ConfigMap.
@@ -54,7 +56,12 @@ type rotateOpts struct {
 	nonce, requestID, pod string
 	interval, deadline    time.Duration
 	clock                 rotation.Clock
+	kubeconfigDir         string // the peer regions' kubeconfigs, one <region>.yaml each
 }
+
+// bringUpSecret is the bootstrap Secret every region's first boot writes, which
+// the bring-up drivers read: a rotation writes the new key into it.
+const bringUpSecret = "flux-system/cloud-credentials" // #nosec G101 -- the name of a Secret
 
 // RotateMain parses the flags of rotate-credential and rotates the
 // Sovereign's own cloud key in the Pod's cluster.
@@ -67,6 +74,7 @@ func RotateMain(ctx context.Context, args []string, stderr io.Writer) ([]string,
 	fs.StringVar(&o.requestID, "request-id", "", "the name of the Job, the id of the request")
 	fs.DurationVar(&o.deadline, "propagate-deadline", 70*time.Minute, "how long the run waits for the consumers to carry the new key")
 	fs.DurationVar(&o.interval, "propagate-interval", 30*time.Second, "how often the run reads the consumers")
+	fs.StringVar(&o.kubeconfigDir, "kubeconfig-dir", "/secondary-kubeconfigs", "the folder of the peer regions' kubeconfigs, one <region>.yaml each, through which the run writes the new key into each peer's bootstrap Secret")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || o.nonce == "" || !requestIDRe.MatchString(o.requestID) {
 		return nil, errors.New(rotateUsage)
 	}
@@ -81,15 +89,51 @@ func RotateMain(ctx context.Context, args []string, stderr io.Writer) ([]string,
 		return nil, fmt.Errorf("the name of the run's Pod: %w", err)
 	}
 	cfg.statusNS = ns
-	return rotate(ctx, cfg, rotateDeps(cfg, c, &http.Client{Timeout: 30 * time.Second}, *tofu, *identity), o)
+	return rotate(ctx, cfg, rotateDeps(cfg, c, &http.Client{Timeout: 30 * time.Second}, *tofu, *identity, o.kubeconfigDir), o)
 }
 
 // rotateDeps are the deps of a run in the Pod's cluster, whose API server
-// also holds the Lease of the rotations.
-func rotateDeps(cfg config, c *apiServer, hc *http.Client, tofu, identity string) deps {
+// also holds the Lease of the rotations. A peer region is reached through its
+// kubeconfig of dir, with the token the Sovereign stored for it once the
+// hand-over re-issued it.
+func rotateDeps(cfg config, c *apiServer, hc *http.Client, tofu, identity, dir string) deps {
 	d := wire(cfg, c, hc, tofu, identity)
 	d.leases = c
+	d.bringUp = func(ctx context.Context, own store, k kit) ([]bringup.Region, error) {
+		out := []bringup.Region{{Name: k.self, API: c}}
+		ids := regions.Peers(k.self, k.regions)
+		peers, err := bringup.Peers(dir, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			h := peers[id]
+			rec, err := own.get(ctx, peerTokenPath+id)
+			if err != nil {
+				return nil, fmt.Errorf("read %s/%s%s: %w", kvMount, peerTokenPath, id, err)
+			}
+			if tok, _ := rec["token"].(string); strings.TrimSpace(tok) != "" {
+				h = h.WithToken(tok)
+			}
+			out = append(out, bringup.Region{Name: id, API: h})
+		}
+		return out, nil
+	}
 	return d
+}
+
+// peerTokenPath is where the hand-over keeps a peer region's re-issued
+// handover-peer token (parent-release, access-revoke).
+const peerTokenPath = "catalyst/tofu/handover-peer/"
+
+// Get sends a GET of path, which may carry a query.
+func (a *apiServer) Get(ctx context.Context, path string) (int, []byte, error) {
+	return a.do(ctx, http.MethodGet, path, "", nil)
+}
+
+// Put replaces the object at path with body.
+func (a *apiServer) Put(ctx context.Context, path string, body []byte) (int, []byte, error) {
+	return a.do(ctx, http.MethodPut, path, "application/json", body)
 }
 
 // lease is a Lease of coordination.k8s.io: version is its resourceVersion, ""
@@ -217,6 +261,20 @@ type rotationRun struct {
 	plain        []byte // the plain inputs of the base Workspace
 	secret       []byte // the secret inputs, with the new key
 	leaseVersion string // of the Lease the run holds
+	// The bring-up drivers' consumers of the new key in every region, which
+	// store makes once it wrote the key into each bootstrap Secret; none when
+	// the pack declares no bootstrap Secret.
+	bringUp []rotation.Consumer
+	// The key the bring-up drivers refused in an earlier run, by fingerprint,
+	// and why; "" when none.
+	refusedFP, refusedWhy string
+	// up is what a rollback writes back: the regions, the keys of the
+	// bootstrap Secret, the old key under them and the pack's readers.
+	up struct {
+		regs      []bringup.Region
+		keys, old map[string]string
+		readers   []bringup.Reader
+	}
 }
 
 func (p *pivot) prevPath() string   { return p.ownKeyPath() + "-previous" }
@@ -389,6 +447,18 @@ func rotate(ctx context.Context, cfg config, d deps, o rotateOpts) (evidence []s
 		evidence = append(evidence, orphan)
 	}
 	r.old = cur
+	// A key the bring-up drivers refused is not moved onto again: in mode
+	// minted no key is minted until a person clears the record; in mode
+	// supplied obtain refuses the same key at -next.
+	refusedFP, refusedWhy, err := r.refusal(ctx)
+	if err != nil {
+		return evidence, err
+	}
+	if refusedFP != "" && p.kit.mode == "minted" {
+		return evidence, fmt.Errorf("the bring-up drivers refused a minted key: %s; the own key in use stays valid; a person gives the identity the rights the drivers need, then deletes %s/%s, and the next run mints again",
+			refusedWhy, kvMount, r.refusedPath())
+	}
+	r.refusedFP, r.refusedWhy = refusedFP, refusedWhy
 	if prev["state"] == "stored" {
 		id, _ := prev["requestId"].(string)
 		over, err := r.finished(ctx, id)
@@ -498,6 +568,9 @@ func (r *rotationRun) obtain(ctx context.Context) (string, error) {
 		if next.creds != nil {
 			why = r.whole(next.creds)
 		}
+		if why == "" && r.refusedFP != "" && bringup.Fingerprint(next.creds) == r.refusedFP {
+			why = "the bring-up drivers refused it: " + r.refusedWhy
+		}
 		if why != "" {
 			return "", ops.Transient(fmt.Errorf("CredentialRequired: CLOUD_CREDENTIAL_MODE is supplied and %s/%s is no new key (%s); the owner writes the new key there, as an object credentials with the keys %s, and the run goes on",
 				kvMount, r.nextPath(), why, strings.Join(sortedKeys(r.old.creds), ", ")))
@@ -552,6 +625,10 @@ func (r *rotationRun) store(ctx context.Context) (string, error) {
 			return "", fmt.Errorf("the plain inputs in ConfigMap %s/%s hold the credential %s; a rotation does not write a key into a ConfigMap", baseNamespace, inputsName, k)
 		}
 	}
+	// The cloud must accept the new key before it is written anywhere.
+	if err := r.proveNext(ctx); err != nil {
+		return "", err
+	}
 	now := r.d.now().UTC().Format("2006-01-02T15:04:05Z")
 	if !r.resumed {
 		if err := r.kv.put(ctx, r.prevPath(), map[string]interface{}{"state": "stored", "requestId": r.o.requestID,
@@ -571,16 +648,35 @@ func (r *rotationRun) store(ctx context.Context) (string, error) {
 			}
 		}
 	}
+	ev, err := r.writeInputs(ctx, r.old.creds, r.next.creds)
+	if err != nil {
+		return "", err
+	}
+	dir, err := r.fetchTree(ctx)
+	if err != nil {
+		return "", err
+	}
+	up, err := r.storeBringUp(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	return "stored the new key and the secret inputs at " + kvMount + "; " + ev + "; " + up, nil
+}
+
+// writeInputs puts the key to in place of the key from in the base
+// Workspace's secret inputs and writes the pack's cloud values of the result
+// into the store of every region. It keeps the result as r.secret.
+func (r *rotationRun) writeInputs(ctx context.Context, from, to map[string]string) (string, error) {
 	cur, err := r.kv.get(ctx, baseSecretPath)
 	if err != nil {
 		return "", fmt.Errorf("read %s/%s: %w", kvMount, baseSecretPath, err)
 	}
 	s, _ := cur[cloudvalues.Key].(string)
-	out, err := substitute([]byte(s), r.old.creds, r.next.creds)
+	out, err := substitute([]byte(s), from, to)
 	if err != nil {
 		return "", fmt.Errorf("the secret inputs at %s/%s: %w", kvMount, baseSecretPath, err)
 	}
-	if !r.carriesNew(out) {
+	if !carries(out, from, to) {
 		return "", fmt.Errorf("the secret inputs at %s/%s hold neither the old key nor the new one; a person writes the credentials of the key at %s/%s into them in place of the cloud key there, then requests a rotation with a new nonce or waits for the scheduled run",
 			kvMount, baseSecretPath, kvMount, r.ownKeyPath())
 	}
@@ -604,9 +700,8 @@ func (r *rotationRun) store(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ev := "stored the new key and the secret inputs at " + kvMount
 	if m == nil {
-		return ev + "; the pack has no map of cloud values", nil
+		return "the pack has no map of cloud values", nil
 	}
 	vars, err := r.vars()
 	if err != nil {
@@ -626,22 +721,205 @@ func (r *rotationRun) store(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("%s; cloud values in %d regions: %d written, %d in place", ev, len(stores), written, kept), nil
+	return fmt.Sprintf("cloud values in %d regions: %d written, %d in place", len(stores), written, kept), nil
 }
 
-// carriesNew tells whether the secret inputs b hold a credential of the new
-// key that differs from the old one.
-func (r *rotationRun) carriesNew(b []byte) bool {
+// storeBringUp writes the new key into the bootstrap Secret of every region,
+// which the pack's bring-up drivers read, and makes their consumers for
+// propagate. A bootstrap key the Secret still holds is recorded in the store
+// first (pivot.BootRecordPath), as the hand-over reads it there once the
+// Secret holds another key.
+func (r *rotationRun) storeBringUp(ctx context.Context, dir string) (string, error) {
+	keys, err := BootstrapSecretKeys(r.status)
+	if err != nil {
+		return "", err
+	}
+	if len(keys) == 0 {
+		return "the pack declares no bootstrap Secret", nil
+	}
+	readers, found, err := bringup.Load(dir)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", fmt.Errorf("the pack declares a bootstrap Secret and lists no bring-up reader in %s", bringup.File)
+	}
+	next, old := map[string]string{}, map[string]string{}
+	for f := range keys {
+		if r.next.creds[f] == "" {
+			return "", fmt.Errorf("the new key has no credential field %s, which the bootstrap Secret holds", f)
+		}
+		next[f], old[f] = r.next.creds[f], r.old.creds[f]
+	}
+	if r.d.bringUp == nil {
+		return "", errors.New("the run has no access to the regions' bootstrap Secrets")
+	}
+	regs, err := r.d.bringUp(ctx, r.kv, r.kit)
+	if err != nil {
+		return "", err
+	}
+	ns, name, _ := strings.Cut(bringUpSecret, "/")
+	path := BootRecordPath(r.kit.provider)
+	rec, err := r.kv.get(ctx, path)
+	if err != nil {
+		return "", fmt.Errorf("read %s/%s: %w", kvMount, path, err)
+	}
+	if creds, _ := rec["credentials"].(map[string]interface{}); len(creds) == 0 {
+		cur, err := bringup.Values(ctx, regs[0].API, ns, name, keys)
+		if err != nil {
+			return "", fmt.Errorf("region %s: %w", regs[0].Name, err)
+		}
+		if !sameKey(cur, old) && !sameKey(cur, next) {
+			boot := map[string]interface{}{}
+			for k, v := range cur {
+				boot[k] = v
+			}
+			r.red.add(values(cur)...)
+			if err := r.kv.put(ctx, path, map[string]interface{}{"credentials": boot, "state": "stored",
+				"recordedAt": r.d.now().UTC().Format(time.RFC3339)}); err != nil {
+				return "", fmt.Errorf("record the bootstrap key at %s/%s: %w", kvMount, path, err)
+			}
+		}
+	}
+	wrote := 0
+	for _, g := range regs {
+		w, err := bringup.Write(ctx, g.API, ns, name, keys, next)
+		if err != nil {
+			return "", fmt.Errorf("region %s: %w", g.Name, err)
+		}
+		if w {
+			wrote++
+		}
+	}
+	cs, err := bringup.Consumers(regs, ns, name, keys, readers)
+	if err != nil {
+		return "", err
+	}
+	r.bringUp = bringup.Pinned(cs, bringup.Fingerprint(next))
+	r.up.regs, r.up.keys, r.up.old, r.up.readers = regs, keys, old, readers
+	return fmt.Sprintf("the bootstrap Secret %s holds the new key in %d regions, written in %d", bringUpSecret, len(regs), wrote), nil
+}
+
+// carries tells whether the secret inputs b hold a credential of the key to
+// that differs from the key from.
+func carries(b []byte, from, to map[string]string) bool {
 	leaves := map[string]bool{}
 	for _, l := range allStrings(b) {
 		leaves[l] = true
 	}
-	for k, v := range r.next.creds {
-		if r.old.creds[k] != v && leaves[v] {
+	for k, v := range to {
+		if from[k] != v && leaves[v] {
 			return true
 		}
 	}
 	return false
+}
+
+// refusedPath records the key the bring-up drivers refused, by fingerprint,
+// and why: a later run does not move the drivers onto it again.
+func (p *pivot) refusedPath() string { return p.ownKeyPath() + "-refused" }
+
+// refusal is the recorded refusal: its fingerprint and reason; "" when none.
+func (r *rotationRun) refusal(ctx context.Context) (string, string, error) {
+	rec, err := r.kv.get(ctx, r.refusedPath())
+	if err != nil {
+		return "", "", fmt.Errorf("read %s/%s: %w", kvMount, r.refusedPath(), err)
+	}
+	if rec["state"] != "refused" {
+		return "", "", nil
+	}
+	fp, _ := rec["fingerprint"].(string)
+	why, _ := rec["reason"].(string)
+	at, _ := rec["at"].(string)
+	return fp, why + " (at " + at + ")", nil
+}
+
+// proveNext asks the cloud, read-only, whether it accepts the new key, before
+// the rotation writes it anywhere: provider-identity probe, the call
+// verify-old-dead makes for the old key.
+func (r *rotationRun) proveNext(ctx context.Context) error {
+	in, err := json.Marshal(map[string]interface{}{"credentials": r.next.creds})
+	if err != nil {
+		return err
+	}
+	out, errOut, code, err := r.d.identity.run(ctx, r.work, r.env(), in, "probe", "--provider", r.kit.provider)
+	if err != nil {
+		return fmt.Errorf("provider-identity probe: %w", err)
+	}
+	var verdict struct {
+		Accepted *bool `json:"accepted"`
+	}
+	switch {
+	case code == 0 && json.Unmarshal(out, &verdict) == nil && verdict.Accepted != nil && *verdict.Accepted:
+		return nil
+	case code == 0 && verdict.Accepted == nil:
+		return ops.Transient(errors.New("provider-identity probe of the new key answered no verdict; nothing is written"))
+	case code == 0, code == 3:
+		if r.kit.mode == "supplied" {
+			return ops.Transient(fmt.Errorf("CredentialRequired: the cloud refuses the key at %s/%s (a probe with it is rejected); nothing is written and the old key stays in use; the owner writes a working key there", kvMount, r.nextPath()))
+		}
+		return errors.New("the cloud refuses the minted key (a probe with it is rejected); nothing is written and the old key stays in use")
+	case code == 4:
+		return fmt.Errorf("the pack %s cannot probe a key", r.kit.provider)
+	}
+	return ops.Transient(fmt.Errorf("provider-identity probe of the new key exited %d: %s", code, lastLines(errOut)))
+}
+
+// rollBack undoes a rotation whose new key a bring-up driver reports the cloud
+// refuses: the refusal is recorded first, then the old key is the own key
+// again, in the secret inputs, in the cloud values and in every region's
+// bootstrap Secret, and the run waits until the drivers run on it. A minted
+// new key is recorded as minted and never stored, so the next run revokes it.
+// It returns the error the run ends with.
+func (r *rotationRun) rollBack(ctx context.Context, cause error) error {
+	now := r.d.now().UTC().Format("2006-01-02T15:04:05Z")
+	reason := r.red.clean(cause.Error())
+	if len(reason) > 600 {
+		reason = reason[:600]
+	}
+	if err := r.kv.put(ctx, r.refusedPath(), map[string]interface{}{"state": "refused", "fingerprint": bringup.Fingerprint(r.next.creds),
+		"reason": reason, "requestId": r.o.requestID, "at": now}); err != nil {
+		return ops.Transient(fmt.Errorf("%w; and the refusal could not be recorded, so nothing was written back yet: %v", cause, err))
+	}
+	rec := map[string]interface{}{"credentials": r.old.creds, "mode": r.kit.mode, "storedAt": now}
+	if r.old.id != "" {
+		rec["keyId"] = r.old.id
+	}
+	steps := []struct {
+		path string
+		data map[string]interface{}
+	}{
+		{r.ownKeyPath(), rec},
+		{r.prevPath(), map[string]interface{}{"state": "refused", "requestId": r.o.requestID, "keyId": r.old.id, "at": now}},
+	}
+	if r.next.id != "" {
+		steps = append(steps, struct {
+			path string
+			data map[string]interface{}
+		}{r.mintedPath(), map[string]interface{}{"state": "minted", "keyId": r.next.id, "at": now}})
+	}
+	for _, s := range steps {
+		if err := r.kv.put(ctx, s.path, s.data); err != nil {
+			return ops.Transient(fmt.Errorf("%w; putting the old key back failed at %s/%s: %v", cause, kvMount, s.path, err))
+		}
+	}
+	if _, err := r.writeInputs(ctx, r.next.creds, r.old.creds); err != nil {
+		return ops.Transient(fmt.Errorf("%w; putting the old key back into the secret inputs failed: %v", cause, err))
+	}
+	ns, name, _ := strings.Cut(bringUpSecret, "/")
+	for _, g := range r.up.regs {
+		if _, err := bringup.Write(ctx, g.API, ns, name, r.up.keys, r.up.old); err != nil {
+			return ops.Transient(fmt.Errorf("%w; writing the old key back failed in region %s: %v", cause, g.Name, err))
+		}
+	}
+	cs, err := bringup.Consumers(r.up.regs, ns, name, r.up.keys, r.up.readers)
+	if err != nil {
+		return err
+	}
+	if _, err := rotation.Wait(ctx, cs, bringup.Fingerprint(r.up.old), r.o.clock, r.o.interval, r.o.deadline); err != nil {
+		return ops.Transient(fmt.Errorf("%w; the old key is back as the own key and in every region, and the drivers have not all rolled back yet: %v", cause, err))
+	}
+	return fmt.Errorf("%w; the old key is back as the own key, in the secret inputs and in every region's bootstrap Secret, the drivers run on it again and it stays valid; the refused key is recorded at %s/%s", cause, kvMount, r.refusedPath())
 }
 
 // allStrings are the string values of the JSON document b.
@@ -676,7 +954,13 @@ func (r *rotationRun) propagate(ctx context.Context) (string, error) {
 		Read: func(ctx context.Context) (string, error) {
 			return r.d.cluster.secret(ctx, baseNamespace, baseSecretName, baseSecretKey)
 		}}
-	ev, err := rotation.Wait(ctx, []rotation.Consumer{c}, rotation.Fingerprint(string(r.secret)), r.o.clock, r.o.interval, r.o.deadline)
+	// The bring-up drivers of every region wait in the same wait, each against
+	// the new key: the old key is revoked only once they run on the new one.
+	cs := append([]rotation.Consumer{c}, r.bringUp...)
+	ev, err := rotation.Wait(ctx, cs, rotation.Fingerprint(string(r.secret)), r.o.clock, r.o.interval, r.o.deadline)
+	if errors.Is(err, rotation.ErrRefused) {
+		return "", r.rollBack(ctx, err)
+	}
 	if err != nil {
 		return "", ops.Transient(err)
 	}

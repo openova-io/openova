@@ -121,6 +121,9 @@ type world struct {
 	units    []string                     // the bootstrap units of the pack's pack.yaml; nil: the pack has no pack.yaml
 	buckets  map[string][]byte            // the states of the bucket at a key other than the base's
 	unitPush map[string]int               // the pushes to each key other than the base's
+	up       map[string]*upRegion         // the regions' APIs of the bring-up stages of a rotation
+	upLog    []string                     // their writes and the cloud calls, in order
+	upFrozen string                       // the region whose releases do not render
 }
 
 // The state of the bootstrap unit provisioner-access the parent ran, and the
@@ -438,6 +441,10 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 			b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", provider, name)) // #nosec G304 -- a file of the repository
 			must(w.t, err)
 			files[name] = string(b)
+		}
+		// The pack's own list of bring-up readers, which a run records.
+		if b, err := os.ReadFile(filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", provider, "workspaces", "bring-up-readers.yaml"))); err == nil {
+			files["workspaces/bring-up-readers.yaml"] = string(b)
 		}
 		if w.base != "" {
 			files["workspaces/base.yaml"] = w.base

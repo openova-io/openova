@@ -1797,8 +1797,17 @@ stepTimeouts:
   # Gitea commit.
   ownershipPivotSeconds: 1800
   # Step 07 (parent-release): key revocation and probes, the access revocation
-  # in every region, one call to the parent and the custody proof.
+  # in every region, one call to the parent and the custody proof: the step's
+  # work besides the wait below.
   parentReleaseSeconds: 900
+  # Step 07's wait for the bring-up drivers of every region to run on the own
+  # key before the bootstrap key is revoked (credential-revoke, stage
+  # propagate): a 15-minute interval of the bring-up releases, should the watch
+  # label not render them at once, a roll and a margin. The template passes it
+  # as --propagate-deadline and sets the Job's deadline to it plus
+  # parentReleaseSeconds, so the step reaches the end of its wait and says
+  # which drivers still run on the old key, instead of being killed.
+  parentReleasePropagateSeconds: 2400
   # 600s deny survival window + up to 300s #3526 bounded pivot-poll
   # (force-reconcile GitRepository + bootstrap-kit Kustomization and wait
   # for Step-06's durable git-push to converge BEFORE the window opens)

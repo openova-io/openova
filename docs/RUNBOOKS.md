@@ -1275,6 +1275,34 @@ Stop rule: as in §2.26, a step that needs a hand change stops the move. The mis
 
 Status: the move is not available by these steps yet, because step 2 has no route and M does not serve the three names (step 3). It is owed in the validation phase, with the before-list and the after-list in the change record.
 
+### 2.28 The hand-over waits for the bring-up drivers (credential-revoke)
+
+The disk drivers and cloud controllers of every region read the cloud key from `flux-system/cloud-credentials`. Before parent-release revokes the bootstrap key, its sub-step credential-revoke takes four steps:
+
+1. It probes the own key.
+2. It records the bootstrap key at `secret/catalyst/cloud/<provider>/bootstrap`.
+3. It writes the own key into that Secret in every region.
+4. It waits until every reader of the pack (`infra/providers/<pack>/workspaces/bring-up-readers.yaml`) runs on the own key.
+
+The wait is bounded by `stepTimeouts.parentReleasePropagateSeconds` of the cutover chart. At the bound the step fails as transient. The failure names every reader still on the old key, and the bootstrap key stays valid.
+
+**The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). The step therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
+
+1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
+2. Wait for the Event `NodePodReplaced` of the node roll on DaemonSet `csi-evs-node` (the chart's `csi-evs-node-roll`, README "Upgrading the node plugin").
+3. `kubectl uncordon <node>`.
+
+Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap. In mode supplied, delete the bootstrap key in the cloud's console only after that.
+
+**A refused own key.** The step stops before it writes anything when the cloud rejects the own key. When a reader with a report (the cloud controller's `kube-system/cloud-controller-status`) answers the own key with one of its refusals after the roll, the step does four things:
+
+1. It records `release.bringUpRefused`.
+2. It writes the bootstrap key back in every region.
+3. It waits until the drivers run on it.
+4. It ends with the cloud's answer.
+
+A later run with the same own key stops at once. Replace the own key at `secret/catalyst/cloud/<provider>/sovereign` with one the drivers accept, and run again. rotate-credential does the same with its old key: it records the refusal at `secret/catalyst/cloud/<provider>/sovereign-refused`. In mode supplied it refuses that key at `-next`. In mode minted it mints nothing until a person deletes the record.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

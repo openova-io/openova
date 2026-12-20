@@ -20,6 +20,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 )
 
@@ -42,6 +43,9 @@ type cluster interface {
 	// secrets lists every Secret of the region, page by page, with its key
 	// names only.
 	secrets(ctx context.Context) ([]secretItem, error)
+	// Get and Put are the reads and the one write (the bootstrap Secret) of
+	// credential-revoke's bring-up stages.
+	bringup.API
 }
 
 // secretItem is one Secret of a region: its name, type and key names.
@@ -361,6 +365,16 @@ func (a *apiServer) secrets(ctx context.Context) ([]secretItem, error) {
 		cont = list.Metadata.Continue
 	}
 	return nil, fmt.Errorf("GET /api/v1/secrets: the list did not end after %d requests", secretAsks)
+}
+
+// Get sends a GET of path, which may carry a query.
+func (a *apiServer) Get(ctx context.Context, path string) (int, []byte, error) {
+	return a.do(ctx, http.MethodGet, path, "", nil)
+}
+
+// Put replaces the object at path with body.
+func (a *apiServer) Put(ctx context.Context, path string, body []byte) (int, []byte, error) {
+	return a.do(ctx, http.MethodPut, path, "application/json", body)
 }
 
 // do sends one request; a request that got no answer may be retried.
