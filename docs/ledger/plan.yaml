@@ -26776,7 +26776,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [NET-325, NET-326, NET-327, NET-328]
-  after: [FND-032, FND-033, FND-034, FND-035, FND-038, FND-039, FND-041, FND-075, FND-077, FND-131, FND-136, FND-142, FND-151, FND-152, FND-153, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-151, CLD-152, CLD-171, CLD-174, CLD-175, CLD-221, CLD-222, SOV-147, SOV-153, SOV-170, SOV-171, SOV-175, SOV-225, SOV-250, SOV-270, SOV-310, SOV-340, SOV-343, SOV-420, SOV-435, SOV-437, SOV-440, SOV-510, SOV-520, SOV-530, SOV-610, SOV-710, SOV-720, SOV-721, SOV-723, SOV-724, SOV-730, SOV-740, SOV-765, SOV-820, SOV-970, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-262, SEC-273, SEC-274, SEC-275, SEC-290, SEC-300, SEC-330, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-171, NET-172, NET-185, NET-186, NET-192, NET-200, NET-212, NET-255, NET-258, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-300, SVC-320, SVC-330, CTL-039, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-205, CTL-210, CTL-320, CTL-345, CTL-610, CTL-710, CTL-802, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-053, CMP-068, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-155, CMP-156, CMP-170, BSS-030, BSS-060, BSS-090, BSS-102, BSS-103, BSS-104, BSS-106, BSS-108, BSS-112, BSS-122, BSS-125, BSS-131, BSS-150, BSS-202, BSS-301, BSS-302, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-203, AIP-226, AIP-228, AIP-243, AIP-244, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, INF-240, INF-260, INF-320, INF-420, INF-430, INF-455, INF-460, INF-465, INF-470, INF-490, INF-515, INF-520, MIG-127, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, ACC-131, ACC-132, ACC-133, ACC-203, ACC-205, ACC-211, ACC-212, ACC-222, ACC-250, PRD-207, PRD-212, PRD-301, PRD-302, PRD-303, PRD-305, PRD-306, PRD-506, PRD-604, PRD-606, PRD-703]
+  after: [FND-032, FND-033, FND-034, FND-035, FND-038, FND-039, FND-041, FND-075, FND-077, FND-131, FND-136, FND-142, FND-151, FND-152, FND-153, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-151, CLD-152, CLD-171, CLD-174, CLD-175, CLD-221, CLD-222, SOV-147, SOV-153, SOV-170, SOV-171, SOV-175, SOV-225, SOV-250, SOV-270, SOV-310, SOV-340, SOV-343, SOV-420, SOV-435, SOV-437, SOV-440, SOV-510, SOV-520, SOV-530, SOV-610, SOV-710, SOV-720, SOV-721, SOV-723, SOV-724, SOV-730, SOV-740, SOV-765, SOV-820, SOV-970, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-262, SEC-273, SEC-274, SEC-275, SEC-290, SEC-300, SEC-330, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-171, NET-172, NET-185, NET-186, NET-192, NET-200, NET-212, NET-255, NET-258, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-300, SVC-320, SVC-330, CTL-039, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-205, CTL-210, CTL-320, CTL-345, CTL-610, CTL-710, CTL-802, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-053, CMP-068, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-155, CMP-156, CMP-170, BSS-030, BSS-060, BSS-090, BSS-102, BSS-103, BSS-104, BSS-106, BSS-108, BSS-112, BSS-122, BSS-125, BSS-131, BSS-150, BSS-202, BSS-301, BSS-302, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-203, AIP-226, AIP-228, AIP-243, AIP-244, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, INF-240, INF-260, INF-320, INF-420, INF-430, INF-455, INF-460, INF-465, INF-470, INF-490, INF-515, INF-520, MIG-127, MIG-170, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, ACC-131, ACC-132, ACC-133, ACC-203, ACC-205, ACC-211, ACC-212, ACC-222, ACC-250, PRD-207, PRD-212, PRD-301, PRD-302, PRD-303, PRD-305, PRD-306, PRD-506, PRD-604, PRD-606, PRD-703]
   touches:
   - tests/acceptance/sovereign/
   resources: []
@@ -29792,7 +29792,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [CTL-240, SVC-040, SVC-160, SVC-190]
-  after: [FND-011, FND-096, FND-099, FND-102, FND-193, CLD-114, SOV-035, SOV-720, SEC-216, SEC-224, SEC-274, SEC-330, NET-032, NET-102, NET-195, NET-212, NET-226, NET-227, NET-258, NET-259, SVC-170, SVC-185, SVC-260, SVC-300, SVC-360, CTL-160, CTL-208, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, BSS-103, BSS-141, BSS-201, AIP-115, AIP-141, AIP-203, AIP-204, AIP-226, INF-110, INF-130, INF-133, INF-135, INF-140, INF-160, INF-450, INF-470, INF-490, INF-510, INF-930, MIG-102, MIG-151, ACC-103, ACC-104, ACC-121, ACC-131, ACC-132, ACC-202, ACC-211, ACC-212, ACC-213, ACC-222, ACC-240, ACC-245, ACC-250, PRD-208, PRD-504]
+  after: [FND-011, FND-096, FND-099, FND-102, FND-193, CLD-114, SOV-035, SOV-720, SEC-216, SEC-224, SEC-274, SEC-330, NET-032, NET-102, NET-195, NET-212, NET-226, NET-227, NET-258, NET-259, SVC-170, SVC-185, SVC-260, SVC-300, SVC-360, CTL-160, CTL-208, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, BSS-103, BSS-141, BSS-201, AIP-115, AIP-141, AIP-203, AIP-204, AIP-226, INF-110, INF-130, INF-133, INF-135, INF-140, INF-160, INF-450, INF-470, INF-490, INF-510, INF-930, MIG-102, MIG-151, MIG-170, ACC-103, ACC-104, ACC-121, ACC-131, ACC-132, ACC-202, ACC-211, ACC-212, ACC-213, ACC-222, ACC-240, ACC-245, ACC-250, PRD-208, PRD-504]
   touches:
   - products/catalyst/chart/crds/blueprint.yaml
   - .github/workflows/preflight-blueprint-crd-cel.yaml
@@ -48689,7 +48689,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [MIG-145, MIG-146, MIG-126, SEC-250]
-  after: [SEC-095, FND-011, FND-183, FND-184, SOV-143, SOV-153, SOV-310, SOV-322, SOV-323, SOV-330, SOV-450, SEC-060, SEC-096, SEC-153, SEC-154, SEC-181, SEC-197, SEC-213, SEC-221, SEC-223, SEC-224, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-247, SEC-248, SEC-249, SEC-253, SEC-290, SEC-292, SEC-330, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, AIP-321, INF-930, MIG-127, ACC-104]
+  after: [SEC-095, FND-011, FND-183, FND-184, SOV-143, SOV-153, SOV-310, SOV-322, SOV-323, SOV-330, SOV-450, SEC-060, SEC-096, SEC-153, SEC-154, SEC-181, SEC-197, SEC-213, SEC-221, SEC-223, SEC-224, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-247, SEC-248, SEC-249, SEC-253, SEC-290, SEC-292, SEC-330, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, AIP-321, INF-930, MIG-127, MIG-170, ACC-104]
   touches:
   - products/vm-migration/internal/controller/extension/**
   - products/vm-migration/internal/controller/maps/**
@@ -49109,37 +49109,60 @@ packages:
   size: M
   lane: CONTRACTS
   depends_on: [MIG-126, MIG-151, MIG-156]
-  after: [FND-011, FND-099, CLD-107, SOV-436, SOV-710, SOV-720, SOV-740, SOV-760, SOV-765, SOV-970, SEC-330, NET-259, SVC-300, CTL-180, CTL-190, CTL-205, CTL-207, CTL-210, CTL-220, CTL-222, CTL-224, CTL-231, CTL-232, CTL-345, CTL-815, CMP-041, CMP-042, CMP-072, CMP-081, CMP-087, CMP-131, CMP-141, BSS-040, BSS-108, BSS-112, BSS-122, BSS-123, BSS-202, BSS-301, BSS-302, AIP-120, AIP-160, AIP-203, AIP-227, AIP-245, AIP-270, INF-110, INF-130, INF-133, INF-135, INF-140, INF-250, INF-450, INF-455, INF-460, INF-465, INF-490, INF-510, INF-515, INF-520, ACC-103, ACC-104, ACC-109, ACC-121, ACC-204, PRD-308, PRD-504]
+  after: [FND-011]
   touches:
-  - products/vm-migration/api/v1alpha1/migrationwave_types.go
-  - products/vm-migration/api/v1alpha1/migration_types.go
-  - products/vm-migration/api/v1alpha1/readers.go
-  - products/vm-migration/api/v1alpha1/zz_generated.deepcopy.go
+  - .github/workflows/test-bootstrap-api.yaml
+  - docs/generated/custom-resources.md
+  - docs/ledger/gates.yaml
+  - docs/ledger/plan/found/MIG-170.md
+  - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
+  - products/catalyst/bootstrap/api/internal/intent/validate_test.go
+  - products/catalyst/bootstrap/api/internal/migration/actions.go
+  - products/catalyst/bootstrap/api/internal/migration/actions_test.go
+  - products/catalyst/bootstrap/api/internal/migration/route.go
+  - products/catalyst/bootstrap/api/internal/migration/route_test.go
+  - products/vm-migration/api/v1alpha1/enum_reader_test.go
   - products/vm-migration/api/v1alpha1/examples_test.go
+  - products/vm-migration/api/v1alpha1/migration_types.go
+  - products/vm-migration/api/v1alpha1/migrationwave_types.go
   - products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml
-  - products/vm-migration/chart/crds/*.yaml
-  - products/vm-migration/chart/templates/rbac.yaml
-  - products/vm-migration/internal/controller/wave/**
-  - products/vm-migration/internal/controller/migration/**
+  - products/vm-migration/api/v1alpha1/zz_generated.deepcopy.go
+  - products/vm-migration/chart/crds/migration.openova.io_migrations.yaml
+  - products/vm-migration/chart/crds/migration.openova.io_migrationwaves.yaml
   - products/vm-migration/cmd/controller/main.go
-  - products/catalyst/bootstrap/api/internal/migration/**
-  - docs/contracts/C9-mutating-routes.yaml
+  - products/vm-migration/cmd/controller/main_test.go
+  - products/vm-migration/cmd/controller/migration_test.go
+  - products/vm-migration/internal/controller/migration/cutover.go
+  - products/vm-migration/internal/controller/migration/migration.go
+  - products/vm-migration/internal/controller/migration/reconcile_test.go
+  - products/vm-migration/internal/controller/migration/wave.go
+  - products/vm-migration/internal/controller/migration/wave_test.go
+  - products/vm-migration/internal/controller/wave/wave.go
+  - products/vm-migration/internal/controller/wave/wave_test.go
   - tests/acceptance/sovereign/internal/suite/check_migration_wave.go
   - tests/acceptance/sovereign/internal/suite/check_migration_wave_test.go
-  - docs/ledger/gates.yaml
-  - docs/generated/custom-resources.md
   resources: []
   flips: [MIG-G10]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c '^id: MIG-151$' docs/ledger/plan/done/MIG-151.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "out=\"$(cd products/vm-migration && NO_COLOR=1 go test -count=1 -v -run '^Test(AWaveAdmitsGroupsByItsWindowItsOrderAndItsLimit|AWaveThatCannotBeReadIsReturned|AWaveHoldsTheCutoverOfTheReconcileUntilItsWindowOpens|AWaveThatCannotBeReadFailsTheReconcile|AWaveMapsToTheMigrationsThatJoinIt|TheControllerWatchesWhatMovesAMigration|TheWaveCountsTheMachinesOfItsMigrationsByStage|ReadyIsFalseWhileTheOrderNamesNoMigrationOfTheWave|TheWindowIsMissedOnlyWhenAMachineHadNotBegunItsCutoverAtTheClose|TheWaveIsLookedAtAgainWhenItsWindowOpensAndCloses|AnUnchangedStatusIsNotWrittenAgain|TheGatewayMovesOnlyWhenEveryMachineOnTheExtensionIsAccepted|AListThatFailsIsReturnedAndNothingIsWritten|OnlyTheControllersNamespaceIsLookedAt|DefinitionsPassTheServersValidation|DefaultsAreWritten|RegisterReconcilersAddsTheSourceProviderController|ControllerWatchesSourceProvidersAndTheirJobs|SetupManagerAddsTheChecksAndTheInternalServer|RegisterReconcilersAddsTheMigrationControllerOnlyWithAnImage)$' ./api/v1alpha1/ ./cmd/controller/ ./internal/controller/migration/ ./internal/controller/wave/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 20 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+  - id: A2
+    run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^Test(StartJoinsTheWave|PutCommitsEachKind|PutRefuses|DeleteRefusesAnObjectInUse|CRDRulesAreTheGoRules|CRDRulesRunEachRule|DiscoverReadsTheGroupVersion|SchemasMatchSources)$' ./internal/migration/ ./internal/intent/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 8 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+  - id: A3
+    run: "out=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run '^TestMigrationWave_(TwoMigrationsCutOverOneAfterTheOtherInTheOrder|AFaultFailsItsStepAndLeavesNothingBehind|ItsID)$' ./internal/suite/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 3 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+  - id: A4
+    run: "test \"$(yq '.checks[] | select(.id == \"MIG-G10\") | .state + \" \" + .implementation' docs/ledger/gates.yaml)\" = \"expected-fail tests/acceptance/sovereign/internal/suite/check_migration_wave.go\" && test \"$(yq '.spec.names.kind + \" \" + .spec.scope + \" \" + .spec.names.plural' products/vm-migration/chart/crds/migration.openova.io_migrationwaves.yaml)\" = \"MigrationWave Namespaced migrationwaves\" && test \"$(yq '.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties.wave.type' products/vm-migration/chart/crds/migration.openova.io_migrations.yaml)\" = string"
   rollback: forward-fix
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: Migrations can be grouped in a wave that fixes their window, their order and how many machines cut over at once, and a check on the local pack proves the order.
 - id: MIG-180
