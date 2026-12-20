@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T11:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-20T11:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-20T11:24 | [#11184](https://github.com/openova-io/openova/pull/11184) | #7087 | docs(ledger): plan update |
+| 2026-12-20T11:17 | [#11182](https://github.com/openova-io/openova/pull/11182) | #11171 | fix(ci-runner,catalyst-api): an ended process no longer read |
+| 2026-12-20T11:27 | [#11181](https://github.com/openova-io/openova/pull/11181) | #11150 | fix(vm-migration): the landing rule keeps only the landing m |
 | 2026-12-20T10:12 | [#11180](https://github.com/openova-io/openova/pull/11180) | #7087 | docs(ledger): plan update |
 | 2026-12-20T09:53 | [#11179](https://github.com/openova-io/openova/pull/11179) | #7087 | docs(ledger): plan update |
 | 2026-12-20T09:48 | [#11178](https://github.com/openova-io/openova/pull/11178) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-20T05:52 | [#11151](https://github.com/openova-io/openova/pull/11151) | #8017 | fix(acceptance): INF-G04, INF-G05 and INF-G07 write the kind |
 | 2026-12-20T04:50 | [#11150](https://github.com/openova-io/openova/pull/11150) | fix(vm-migration): a deleted Migration keeps its landed serv |  |
 | 2026-12-20T04:35 | [#11149](https://github.com/openova-io/openova/pull/11149) | #11079 | fix(organization): the controller writes its finalizers as m |
-| 2026-12-20T03:41 | [#11148](https://github.com/openova-io/openova/pull/11148) | #7087 | docs(ledger): plan update |
-| 2026-12-20T03:19 | [#11147](https://github.com/openova-io/openova/pull/11147) | #7087 | docs(ledger): plan update |
-| 2026-12-20T03:59 | [#11146](https://github.com/openova-io/openova/pull/11146) | #11145 | test(vm-migration): intent round-trip check MIG-G09 through  |
 
 ---
 
