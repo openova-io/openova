@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T04:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-20T05:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-20T04:45 | [#11157](https://github.com/openova-io/openova/pull/11157) | #7087 | docs(ledger): plan update |
 | 2026-12-20T04:39 | [#11155](https://github.com/openova-io/openova/pull/11155) | #7087 | docs(ledger): plan update |
 | 2026-12-20T04:35 | [#11153](https://github.com/openova-io/openova/pull/11153) | #7087 | docs(ledger): plan update |
+| 2026-12-20T04:50 | [#11150](https://github.com/openova-io/openova/pull/11150) | fix(vm-migration): a deleted Migration keeps its landed serv |  |
 | 2026-12-20T04:35 | [#11149](https://github.com/openova-io/openova/pull/11149) | #11079 | fix(organization): the controller writes its finalizers as m |
 | 2026-12-20T03:41 | [#11148](https://github.com/openova-io/openova/pull/11148) | #7087 | docs(ledger): plan update |
 | 2026-12-20T03:19 | [#11147](https://github.com/openova-io/openova/pull/11147) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-19T20:50 | [#11113](https://github.com/openova-io/openova/pull/11113) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:33 | [#11110](https://github.com/openova-io/openova/pull/11110) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:27 | [#11109](https://github.com/openova-io/openova/pull/11109) | #7087 | docs(ledger): plan update |
-| 2026-12-19T20:19 | [#11108](https://github.com/openova-io/openova/pull/11108) | #7087 | docs(ledger): plan update |
 
 ---
 
