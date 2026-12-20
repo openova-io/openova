@@ -21838,6 +21838,7 @@ packages:
   after: [CTL-802, FND-011]
   touches:
   - .github/workflows/build-sovereign-ops.yaml
+  - .github/workflows/remote-key-scope-cel.yaml
   - .github/workflows/tree-guards.yaml
   - clusters/_template/**
   - core/**
@@ -21859,6 +21860,7 @@ packages:
   - tools/guards/cmd/installation-literals/baseline.yaml
   - tools/guards/cmd/installation-literals/register.yaml
   - tools/guards/cmd/openbao-plain-address/**
+  - tools/guards/cmd/sec-migrate-existing-sovereign/**
   - tools/guards/cmd/trigger-reads/**
   resources: []
   flips: [SEC-G16]
