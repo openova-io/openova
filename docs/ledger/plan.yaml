@@ -21931,6 +21931,7 @@ packages:
   depends_on: [SEC-162, SEC-211, SEC-252]
   after: [CTL-802, FND-011]
   touches:
+  - .github/workflows/intent-lock-apiserver.yaml
   - .github/workflows/build-application-controller.yaml
   - .github/workflows/build-cert-manager-dynadot-webhook.yaml
   - .github/workflows/build-sovereign-ops.yaml
@@ -21990,7 +21991,7 @@ packages:
   adr: null
   due: null
   budget:
-    files: 330
+    files: 340
     lines: 9500
   repeatable: false
   ticket_rev: 1
