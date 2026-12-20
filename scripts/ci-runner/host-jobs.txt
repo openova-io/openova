@@ -22,4 +22,3 @@ test-provider-package-copy-hermetic.yaml provider-package-copy-hermetic
 build-keycloak-fapi.yaml build-keycloak-fapi bind
 build-machine-runner.yaml build bind
 build-capability-probe.yaml build bind
-axon-build.yaml build-axon bind

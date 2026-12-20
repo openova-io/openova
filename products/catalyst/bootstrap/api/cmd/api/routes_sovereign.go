@@ -9,7 +9,6 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterclass"
 	machineroutes "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/routes"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelsim"
 )
 
 func registerPublicSovereign(r chi.Router, d routeDeps) {
@@ -19,7 +18,7 @@ func registerPublicSovereign(r chi.Router, d routeDeps) {
 	// component to map clean `/console/<page>` URLs on a Sovereign to the
 	// canonical deployment-scoped `/provision/<self-id>/<page>` pages
 	// that render the same byte-byte data the mothership serves at
-	// console.openova.io/sovereign/provision/<id>/<page>.
+	// the mothership console's /sovereign/provision/<id>/<page>.
 	//
 	// Outside RequireSession: the response carries only public
 	// identifiers (deployment id + FQDN — both visible in URLs anyway).
@@ -169,11 +168,6 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// Enrol a discovered machine (INF-460): the one-time credential is stored
 	// in OpenBao only and erased when the run is over. See internal/machines/routes.
 	machineroutes.RegisterEnrol(rg, runs, modelkeys.NewBao(os.Getenv("CATALYST_OPENBAO_ADDR")))
-	// The simulation credential of Axon (AIP-160): stored in OpenBao only, read
-	// back as the stored version and Axon's state. See internal/modelsim.
-	simulation := modelsim.New(d.log, os.Getenv("CATALYST_OPENBAO_ADDR"))
-	rg.Put("/api/v1/sovereign/simulation-credential", simulation.Put)
-	rg.Get("/api/v1/sovereign/simulation-credential", simulation.Status)
 
 	// Multi-domain Sovereign — admin "Add another parent domain" flow
 	// + live DNS propagation status panel (issue #829, parent #825).

@@ -188,7 +188,6 @@ on:
       - 'platform/trivy/**'
       - 'platform/valkey/**'
       - 'platform/vllm/**'
-      - 'products/axon/**'
       - 'products/catalyst/bootstrap/api/cmd/api/main.go'
       - 'products/catalyst/bootstrap/api/internal/accessintent/dispositions.go'
       - 'products/catalyst/bootstrap/api/internal/crossregion/inputs.go'

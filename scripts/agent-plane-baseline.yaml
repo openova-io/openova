@@ -5,25 +5,21 @@ forbiddenTools:
 - create_application
 rules:
   G1:
-    max: 7
+    max: 5
     allow:
     - products/agenity/README.md
     - products/agenity/chart/Chart.yaml
     - products/agenity/chart/templates/cilium-egress-networkpolicy.yaml
     - products/agenity/chart/values.yaml
-    - products/axon/chart/values.yaml
-    - products/axon/src/credential.ts
     - scripts/check-products.py
   G2:
-    max: 3
+    max: 2
     allow:
     - products/agenity/chart/Chart.yaml
     - products/agenity/chart/templates/statefulset.yaml
-    - products/axon/src/credential.ts
   G3:
-    max: 1
-    allow:
-    - products/axon/src/credential.ts
+    max: 0
+    allow: []
   G4:
     max: 0
     allow: []
@@ -39,6 +35,5 @@ rules:
     - products/openova-mcp/README.md
     - products/openova-mcp/cmd/openova-mcp/main.go
   G7d:
-    max: 1
-    allow:
-    - products/axon/src/upstream.ts
+    max: 0
+    allow: []

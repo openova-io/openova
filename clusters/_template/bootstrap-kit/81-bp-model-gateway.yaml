@@ -29,9 +29,9 @@
 # commit to this file (the switch-over to self-hosted serving is one).
 #
 # dependsOn: bp-cilium (the CiliumNetworkPolicies and the global Service),
-# bp-nats-jetstream (the bus the meter publishes to), bp-axon (the simulation
-# back end), bp-model-gateway-controller (slot 81a: the CRDs, the
-# controller and the Namespace) and bp-secrets-store-csi (slot 15b: the
+# bp-nats-jetstream (the bus the meter publishes to),
+# bp-model-gateway-controller (slot 81a: the CRDs, the controller and the
+# Namespace) and bp-secrets-store-csi (slot 15b: the
 # driver that mounts the parent's key from OpenBao into the meter when the
 # back end upstream is on), each pinned to flux-system. Every one of them is Ready in every region. Not bp-catalyst-platform, although
 # catalyst-api serves the signer key set: that release is suspended in every
@@ -60,8 +60,6 @@ spec:
     - name: bp-cilium
       namespace: flux-system
     - name: bp-nats-jetstream
-      namespace: flux-system
-    - name: bp-axon
       namespace: flux-system
     - name: bp-model-gateway-controller
       namespace: flux-system

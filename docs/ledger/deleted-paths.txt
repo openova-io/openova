@@ -492,3 +492,7 @@ platform/self-sovereign-cutover/chart/tests/daytwo-source-host-lint.sh
 scripts/sovereign-daytwo-bootstrap.sh
 scripts/tests/test-sovereign-daytwo-bootstrap-refuse.sh
 .github/workflows/check-sovereign-daytwo-bootstrap-refuse.yaml
+products/axon
+clusters/_template/bootstrap-kit/82-bp-axon.yaml
+products/catalyst/bootstrap/api/internal/modelsim
+.github/workflows/axon-build.yaml
