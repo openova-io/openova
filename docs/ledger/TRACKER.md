@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T15:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-20T15:30:11Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10666](https://github.com/openova-io/openova/issues/10666) | NET-258 An hourly proof of WAF-1 and WAF-2 for each firewall writes its status | Other |
 | [#10669](https://github.com/openova-io/openova/issues/10669) | ACC-212 Sign-in fill for web targets | Other |
 | [#10673](https://github.com/openova-io/openova/issues/10673) | INF-455 Run routes; check INF-G06 | Other |
 | [#10677](https://github.com/openova-io/openova/issues/10677) | MIG-120 Package landing: the landing Workspace in Go | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11154](https://github.com/openova-io/openova/issues/11154) | AIP-293 Delete Axon, slot 82, the credential routes and their guard entries | Other |
 | [#11166](https://github.com/openova-io/openova/issues/11166) | CLD-201 AWS bootstrap module | Other |
 | [#11191](https://github.com/openova-io/openova/issues/11191) | CLD-202 AWS profile, adapter and overlay | Other |
+| [#11195](https://github.com/openova-io/openova/issues/11195) | CLD-203 AWS unit module nodepool and its Composition | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-20T15:27 | [#11194](https://github.com/openova-io/openova/pull/11194) | #7087 | docs(ledger): plan update |
 | 2026-12-20T14:04 | [#11193](https://github.com/openova-io/openova/pull/11193) | #7087 | docs(ledger): plan update |
 | 2026-12-20T15:03 | [#11192](https://github.com/openova-io/openova/pull/11192) | #10022 | fix(controllers): the compress library moves to v1.20.2, so  |
 | 2026-12-20T13:24 | [#11190](https://github.com/openova-io/openova/pull/11190) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T05:17 | [#11163](https://github.com/openova-io/openova/pull/11163) | #7087 | docs(ledger): plan update |
 | 2026-12-20T07:06 | [#11161](https://github.com/openova-io/openova/pull/11161) | #10834 | fix(vm-migration): a machine lands on the local pack: the po |
 | 2026-12-20T07:16 | [#11160](https://github.com/openova-io/openova/pull/11160) | #11137 | fix(vm-migration): no cutover on a rehearsal, a true Cancel  |
-| 2026-12-20T05:02 | [#11159](https://github.com/openova-io/openova/pull/11159) | #7087 | docs(ledger): plan update |
 
 ---
 
