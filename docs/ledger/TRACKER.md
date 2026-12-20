@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T13:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-20T13:30:10Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10663](https://github.com/openova-io/openova/issues/10663) | SOV-420 ownership-pivot, part 2: facts and base Workspace committed, step added  | Other |
 | [#10666](https://github.com/openova-io/openova/issues/10666) | NET-258 An hourly proof of WAF-1 and WAF-2 for each firewall writes its status | Other |
 | [#10669](https://github.com/openova-io/openova/issues/10669) | ACC-212 Sign-in fill for web targets | Other |
 | [#10673](https://github.com/openova-io/openova/issues/10673) | INF-455 Run routes; check INF-G06 | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11145](https://github.com/openova-io/openova/issues/11145) | MIG-156 Intent round-trip check | Other |
 | [#11154](https://github.com/openova-io/openova/issues/11154) | AIP-293 Delete Axon, slot 82, the credential routes and their guard entries | Other |
 | [#11166](https://github.com/openova-io/openova/issues/11166) | CLD-201 AWS bootstrap module | Other |
+| [#11191](https://github.com/openova-io/openova/issues/11191) | CLD-202 AWS profile, adapter and overlay | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-20T13:24 | [#11190](https://github.com/openova-io/openova/pull/11190) | #7087 | docs(ledger): plan update |
+| 2026-12-20T13:16 | [#11188](https://github.com/openova-io/openova/pull/11188) | #7087 | docs(ledger): plan update |
 | 2026-12-20T13:09 | [#11187](https://github.com/openova-io/openova/pull/11187) | #7087 | docs(ledger): plan update |
 | 2026-12-20T12:28 | [#11185](https://github.com/openova-io/openova/pull/11185) | #7087 | docs(ledger): plan update |
 | 2026-12-20T11:24 | [#11184](https://github.com/openova-io/openova/pull/11184) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-20T04:45 | [#11157](https://github.com/openova-io/openova/pull/11157) | #7087 | docs(ledger): plan update |
 | 2026-12-20T04:39 | [#11155](https://github.com/openova-io/openova/pull/11155) | #7087 | docs(ledger): plan update |
 | 2026-12-20T04:35 | [#11153](https://github.com/openova-io/openova/pull/11153) | #7087 | docs(ledger): plan update |
-| 2026-12-20T10:17 | [#11152](https://github.com/openova-io/openova/pull/11152) | #11057 | fix(guards): close four defects a review of the merged guard |
-| 2026-12-20T05:52 | [#11151](https://github.com/openova-io/openova/pull/11151) | #8017 | fix(acceptance): INF-G04, INF-G05 and INF-G07 write the kind |
 
 ---
 
