@@ -26776,7 +26776,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [NET-325, NET-326, NET-327, NET-328]
-  after: [FND-032, FND-033, FND-034, FND-035, FND-038, FND-039, FND-041, FND-075, FND-077, FND-131, FND-136, FND-142, FND-151, FND-152, FND-153, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-151, CLD-152, CLD-171, CLD-174, CLD-175, CLD-221, CLD-222, SOV-147, SOV-153, SOV-170, SOV-171, SOV-175, SOV-225, SOV-250, SOV-270, SOV-310, SOV-340, SOV-343, SOV-420, SOV-435, SOV-437, SOV-440, SOV-510, SOV-520, SOV-530, SOV-610, SOV-710, SOV-720, SOV-721, SOV-723, SOV-724, SOV-730, SOV-740, SOV-765, SOV-820, SOV-970, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-262, SEC-273, SEC-274, SEC-275, SEC-290, SEC-300, SEC-330, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-171, NET-172, NET-185, NET-186, NET-192, NET-200, NET-212, NET-255, NET-258, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-300, SVC-320, SVC-330, CTL-039, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-205, CTL-210, CTL-320, CTL-345, CTL-610, CTL-710, CTL-802, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-053, CMP-068, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-155, CMP-156, CMP-170, BSS-030, BSS-060, BSS-090, BSS-102, BSS-103, BSS-104, BSS-106, BSS-108, BSS-112, BSS-122, BSS-125, BSS-131, BSS-150, BSS-202, BSS-301, BSS-302, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-203, AIP-226, AIP-228, AIP-243, AIP-244, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, INF-240, INF-260, INF-320, INF-420, INF-430, INF-455, INF-460, INF-465, INF-470, INF-490, INF-515, INF-520, MIG-127, MIG-170, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, ACC-131, ACC-132, ACC-133, ACC-203, ACC-205, ACC-211, ACC-212, ACC-222, ACC-250, PRD-207, PRD-212, PRD-301, PRD-302, PRD-303, PRD-305, PRD-306, PRD-506, PRD-604, PRD-606, PRD-703]
+  after: [FND-032, FND-033, FND-034, FND-035, FND-038, FND-039, FND-041, FND-075, FND-077, FND-131, FND-136, FND-142, FND-151, FND-152, FND-153, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-151, CLD-152, CLD-171, CLD-174, CLD-175, CLD-221, CLD-222, SOV-147, SOV-153, SOV-170, SOV-171, SOV-175, SOV-225, SOV-250, SOV-270, SOV-310, SOV-340, SOV-343, SOV-420, SOV-435, SOV-437, SOV-440, SOV-510, SOV-520, SOV-530, SOV-610, SOV-710, SOV-720, SOV-721, SOV-723, SOV-724, SOV-730, SOV-740, SOV-765, SOV-820, SOV-970, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-262, SEC-273, SEC-274, SEC-275, SEC-290, SEC-300, SEC-330, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-171, NET-172, NET-185, NET-186, NET-192, NET-200, NET-212, NET-255, NET-258, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-300, SVC-320, SVC-330, CTL-039, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-205, CTL-210, CTL-320, CTL-345, CTL-610, CTL-710, CTL-802, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-053, CMP-068, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-155, CMP-156, CMP-170, BSS-030, BSS-060, BSS-090, BSS-102, BSS-103, BSS-104, BSS-106, BSS-108, BSS-112, BSS-122, BSS-125, BSS-131, BSS-150, BSS-202, BSS-301, BSS-302, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-203, AIP-226, AIP-228, AIP-243, AIP-244, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, INF-240, INF-260, INF-320, INF-420, INF-430, INF-455, INF-460, INF-465, INF-470, INF-490, INF-515, INF-520, MIG-127, MIG-156, MIG-170, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, ACC-131, ACC-132, ACC-133, ACC-203, ACC-205, ACC-211, ACC-212, ACC-222, ACC-250, PRD-207, PRD-212, PRD-301, PRD-302, PRD-303, PRD-305, PRD-306, PRD-506, PRD-604, PRD-606, PRD-703]
   touches:
   - tests/acceptance/sovereign/
   resources: []
@@ -49019,25 +49019,32 @@ packages:
   size: S
   lane: GATE
   depends_on: [MIG-151, MIG-127, CTL-120]
-  after: [CLD-107, SEC-330]
+  after: []
   touches:
+  - docs/ledger/gates.yaml
+  - docs/ledger/plan/found/MIG-156.md
   - tests/acceptance/sovereign/internal/suite/check_migration_intent.go
   - tests/acceptance/sovereign/internal/suite/check_migration_intent_test.go
-  - docs/ledger/gates.yaml
   resources: []
   flips: [MIG-G09]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c '^id: MIG-127$' docs/ledger/plan/done/MIG-127.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "out=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -v -run '^TestMigrationIntent_(TheRoutesWriteTheIntentFluxAppliesItAndTheEndRemovesIt|AFaultFailsTheStepItBreaksAndTheEndStillRemovesTheRun)$' ./internal/suite/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" = 2 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- (FAIL|SKIP): ')\" = 0"
+  - id: A2
+    run: "entry=\"$(yq '.checks[] | select(.id == \"MIG-G09\") | .state + \" \" + .implementation + \" \" + .delivered_by' docs/ledger/gates.yaml)\" && test \"$entry\" = \"expected-fail tests/acceptance/sovereign/internal/suite/check_migration_intent.go MIG-156\""
   rollback: forward-fix
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: On the local pack of every pull request, migration objects created through the routes become files in Git and Ready objects, and the check is required.
+  delivers: A check proves that the migration objects written through the routes of the console API become files in Git that Flux applies and that become Ready, that an unknown flavor is refused and that a cutover time set through its route reaches the Migration; it is implemented and stays expected-fail.
 - id: MIG-160
   title: Adoption at acceptance (outline)
   area: MIG
