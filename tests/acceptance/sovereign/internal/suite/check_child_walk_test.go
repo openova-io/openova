@@ -582,7 +582,9 @@ func TestChildWalkKeepsTheOrgEmailOfTheBody(t *testing.T) {
 }
 
 // The gate's workflow names the committed request body, and the walk passes
-// with it: a test Sovereign name of the domains canon of docs/DOD.md, two
+// with it: a byo request with a label and no FQDN, so the child is named
+// inside the parent's own zone (<label>.<the parent's test Sovereign name of
+// the domains canon of docs/DOD.md>) and no pool manager is asked; two
 // regions, no company address, and the e-mail of the owner's session.
 func TestChildWalkRequestOfTheGate(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..", "..")
@@ -606,15 +608,21 @@ func TestChildWalkRequestOfTheGate(t *testing.T) {
 		t.Errorf("%s names openova.io, which the domains canon forbids in tests", at)
 	}
 	var req struct {
-		OrgEmail      string           `json:"orgEmail"`
-		SovereignFQDN string           `json:"sovereignFQDN"`
-		Regions       []map[string]any `json:"regions"`
+		OrgEmail            string           `json:"orgEmail"`
+		SovereignFQDN       string           `json:"sovereignFQDN"`
+		SovereignDomainMode string           `json:"sovereignDomainMode"`
+		SovereignPoolDomain string           `json:"sovereignPoolDomain"`
+		SovereignSubdomain  string           `json:"sovereignSubdomain"`
+		Regions             []map[string]any `json:"regions"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		t.Fatalf("%s: %v", at, err)
 	}
-	if !regexp.MustCompile(`^t[0-9]{2,3}\.(omani\.works|omantel\.biz)$`).MatchString(req.SovereignFQDN) {
-		t.Errorf("%s asks for %q, not a test Sovereign name of the domains canon", at, req.SovereignFQDN)
+	// No pool: the parent creates the child without a pool manager.
+	if req.SovereignFQDN != "" || req.SovereignDomainMode != "byo" || req.SovereignPoolDomain != "" ||
+		!regexp.MustCompile(`^t[0-9]{2,3}$`).MatchString(req.SovereignSubdomain) {
+		t.Errorf("%s asks for FQDN %q, mode %q, pool %q, label %q; want byo, no pool, a label t<NN> and no FQDN",
+			at, req.SovereignFQDN, req.SovereignDomainMode, req.SovereignPoolDomain, req.SovereignSubdomain)
 	}
 	if req.OrgEmail != "" || len(req.Regions) != 2 {
 		t.Errorf("%s names orgEmail %q and %d regions, want none (the session's) and two", at, req.OrgEmail, len(req.Regions))
@@ -632,17 +640,56 @@ func TestChildWalkRequestOfTheGate(t *testing.T) {
 		t.Fatalf("failed steps: %v", f)
 	}
 	// The body names no cloud region: each region takes the parent's at its place.
+	// The child's name is the label inside the parent's own zone (the
+	// parent of this test is t1.omani.works).
 	var posted struct {
-		OrgEmail      string `json:"orgEmail"`
-		SovereignFQDN string `json:"sovereignFQDN"`
-		Regions       []struct {
+		OrgEmail            string `json:"orgEmail"`
+		SovereignFQDN       string `json:"sovereignFQDN"`
+		SovereignDomainMode string `json:"sovereignDomainMode"`
+		Regions             []struct {
 			CloudRegion string `json:"cloudRegion"`
 			WorkerCount int    `json:"workerCount"`
 		} `json:"regions"`
 	}
-	if err := json.Unmarshal([]byte(w.posted), &posted); err != nil || posted.OrgEmail != "owner@omani.homes" || posted.SovereignFQDN != req.SovereignFQDN ||
+	if err := json.Unmarshal([]byte(w.posted), &posted); err != nil || posted.OrgEmail != "owner@omani.homes" ||
+		posted.SovereignFQDN != req.SovereignSubdomain+".t1.omani.works" || posted.SovereignDomainMode != "byo" ||
 		len(posted.Regions) != 2 || posted.Regions[0].CloudRegion != "cloud-a" || posted.Regions[1].CloudRegion != "cloud-b" || posted.Regions[0].WorkerCount != 3 {
 		t.Errorf("the parent was asked %q", w.posted)
+	}
+}
+
+// A body without sovereignFQDN names the child <sovereignSubdomain>.<the
+// parent's FQDN>, also when every region names its cloud region; a body
+// without FQDN whose label is not a DNS label fails the request step and
+// nothing is asked of the parent.
+func TestChildWalkNamesTheChildInsideTheParentsZone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body, want, fails string
+	}{
+		"a label":                {body: `{"sovereignDomainMode":"byo","sovereignSubdomain":"t61","regions":[{"cloudRegion":"r1"}]}`, want: "t61.t1.omani.works"},
+		"an FQDN of its own":     {body: `{"sovereignFQDN":"c1.omani.works","sovereignSubdomain":"t61"}`, want: "c1.omani.works"},
+		"no label":               {body: `{"sovereignDomainMode":"byo"}`, fails: "is not a DNS label"},
+		"a label that is a name": {body: `{"sovereignDomainMode":"byo","sovereignSubdomain":"t61.omani.works"}`, fails: "is not a DNS label"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, c, cc := newChildWalk(t)
+			c.read = func(string) ([]byte, error) { return []byte(tc.body), nil }
+			r := runChildWalk(c, cc)
+			s := childWalkStep(r, "the parent's API accepts the request for a child")
+			if tc.fails != "" {
+				if s == nil || s.Status != Fail || !strings.Contains(s.Error, tc.fails) || w.posted != "" {
+					t.Fatalf("the request step is %+v, the parent was asked %q", s, w.posted)
+				}
+				w.assertRestored(t)
+				return
+			}
+			var posted struct {
+				SovereignFQDN string `json:"sovereignFQDN"`
+			}
+			if err := json.Unmarshal([]byte(w.posted), &posted); err != nil || posted.SovereignFQDN != tc.want {
+				t.Fatalf("the parent was asked %q, want the name %s", w.posted, tc.want)
+			}
+		})
 	}
 }
 
