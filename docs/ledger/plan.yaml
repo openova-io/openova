@@ -24301,32 +24301,90 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [NET-165]
-  after: [NET-055, FND-011, FND-152, FND-203, FND-204, CLD-143, CLD-144, CLD-151, CLD-171, SOV-151, SOV-175, SOV-240, SOV-260, SOV-310, SOV-322, SOV-450, SOV-520, SOV-720, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-224, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-259, SEC-262, SEC-274, SEC-292, SEC-330, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-096, NET-135, NET-171, NET-186, NET-227, NET-228, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-205, CTL-346, CTL-710, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-183, AIP-184, AIP-185, AIP-202, AIP-204, AIP-226, AIP-321, INF-050, INF-160, INF-460, ACC-104, ACC-107, ACC-108, ACC-111, ACC-131, ACC-204, PRD-208, PRD-212, PRD-303, PRD-306]
+  after: [NET-055, FND-011]
   touches:
-  - platform/plane-isolation/**
+  - .github/workflows/chart-tests-pr.yaml
+  - .github/workflows/intent-lock-apiserver.yaml
+  - .github/workflows/tree-guards.yaml
+  - clusters/_template/bootstrap-kit/07-nats-jetstream.yaml
+  - clusters/_template/bootstrap-kit/13c-bp-oidc-gate.yaml
+  - clusters/_template/bootstrap-kit/17-valkey.yaml
+  - clusters/_template/bootstrap-kit/18-seaweedfs.yaml
+  - clusters/_template/bootstrap-kit/22-loki.yaml
+  - clusters/_template/bootstrap-kit/23-mimir.yaml
+  - clusters/_template/bootstrap-kit/24-tempo.yaml
+  - clusters/_template/bootstrap-kit/26-network-policies.yaml
   - clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml
+  - clusters/_template/bootstrap-kit/39-bp-vllm.yaml
+  - clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
   - clusters/_template/bootstrap-kit/placement.yaml
-  - products/catalyst/chart/templates/network-policies/**
+  - clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc/kustomization.yaml
+  - clusters/_template/providers/local/kit/no-plane-isolation.yaml
+  - clusters/_template/sovereign-region/multi-region/gitea-sync-ingress.yaml
+  - docs/generated/bootstrap-slots.md
+  - docs/generated/components.md
+  - docs/ledger/deleted-paths.txt
+  - docs/ledger/gates.yaml
+  - docs/ledger/plan/done/NET-166.yaml
+  - docs/ledger/plan/found/NET-166.md
+  - platform/_catalog/seed-exclusions.yaml
   - platform/cilium-policies/**
-  - tests/e2e/bootstrap-kit/main_test.go
-  - scripts/expected-bootstrap-deps.yaml
-  - tests/acceptance/sovereign/policy-dials.yaml
-  - clusters/_template/bootstrap-kit/26-network-policies.yaml
+  - platform/network-policies/README.md
   - platform/network-policies/audit/**
+  - platform/network-policies/chart/templates/allow/grafana.yaml
+  - platform/network-policies/chart/templates/allow/kube-system.yaml
+  - platform/network-policies/chart/templates/allow/newapi.yaml
+  - platform/network-policies/chart/templates/allow/openbao.yaml
+  - platform/network-policies/chart/templates/allow/opentelemetry.yaml
+  - platform/network-policies/chart/tests/render.sh
+  - platform/network-policies/chart/values.yaml
+  - platform/plane-isolation/**
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/ops-records/chart/tests/render.sh
+  - scripts/check-netpol-egress-completeness.py
+  - scripts/check-no-nodeports.sh
+  - scripts/check-plane-isolation-namespaces.py
+  - scripts/expected-bootstrap-deps.yaml
+  - scripts/netpol-render-inputs.json
+  - scripts/network-guards-baseline.tsv
+  - scripts/network-guards-exceptions.tsv
+  - scripts/provider-leak-baseline.tsv
+  - scripts/service-model-baseline.yaml
+  - tests/acceptance/sovereign/policy-dials.yaml
+  - tests/e2e/bootstrap-kit/function_test_bound_test.go
+  - tests/e2e/bootstrap-kit/main_test.go
+  - tests/e2e/bootstrap-kit/ring1_allow_net162_test.go
+  - tests/e2e/bootstrap-kit/ring2_allow_net163_test.go
+  - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
+  - tests/e2e/bootstrap-kit/ring4_allow_net165_test.go
+  - tests/fixtures/variables/today.env
   - tools/guards/cmd/summarise-audit-flows/**
   resources: []
   flips: [NET-G06]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "ls docs/ledger/plan/done/ | grep -c -E '^NET-165\\.yaml$'"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && (cd tests/e2e/bootstrap-kit && go vet ./... && NO_COLOR=1 go test -count=1 -v -run '^(TestNetworkPolicies_.*|TestFunctionTestBound_.*|TestBootstrapKit_(TemplateClusterParses|PlatformPlanesAreHostNative|DependencyOrderMatchesCanonical))$' . > \"$d/kit.out\") && test \"$(grep -c -E '^--- PASS: TestNetworkPolicies_(KitEnforcesEveryRing|Ring[1-4]) ' \"$d/kit.out\")\" = 5 && test \"$(grep -c -E '^--- PASS: ' \"$d/kit.out\")\" = 11"
+  - id: A2
+    run: "d=\"$(mktemp -d)\" && (cd tools/guards && go vet ./cmd/summarise-audit-flows/ && NO_COLOR=1 go test -count=1 -v ./cmd/summarise-audit-flows/ > \"$d/saf.out\") && test \"$(grep -c -E '^--- PASS: Test(Compare|CompareRefusals|CompareUsage|CompareTheReportOfSummarise|TheTablesOfTheRepository|RuleAdmits) ' \"$d/saf.out\")\" = 6"
+  - id: A3
+    run: "d=\"$(mktemp -d)\" && bash platform/network-policies/chart/tests/render.sh > \"$d/render.out\" && grep -q -x -F '  PASS: R1 to R6' \"$d/render.out\" && grep -q -x -F '  PASS: self-test, 41 changed copies of the chart each fail their rule' \"$d/render.out\" && ! helm template t platform/network-policies/chart --set 'enforcedNamespaces={kube-system}' --set-json 'upstreamResolvers=[]' > \"$d/ks.yaml\" 2> \"$d/ks.err\" && grep -q -F 'templates/allow/kube-system.yaml: upstreamResolvers is empty while kube-system is under default deny' \"$d/ks.err\""
+  - id: A4
+    run: "d=\"$(mktemp -d)\" && bash products/ops-records/chart/tests/render.sh > \"$d/or.out\" && grep -q -F 'allow-openbao of the kit' \"$d/or.out\" && grep -q -x -F 'PASS: bp-ops-records render test' \"$d/or.out\""
+  - id: A5
+    run: "! test -e platform/plane-isolation && ! test -e platform/cilium-policies && ! test -e clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml && ! grep -q -E '^ *- 26b-bp-plane-isolation\\.yaml$' clusters/_template/bootstrap-kit/kustomization.yaml"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: Rings 3 and 4 enter the kit's enforced list, kube-system last, once the 24-hour audit run of the gate environment has a flow report in which every observed flow is admitted by a rule and every rule has an observed flow or names the line that dials it; a command compares the report with the rendered allow objects and fails on either gap. keycloak and oidc-gate leave plane-isolation with it. plane-isolation chart and slot, placeholder chart and replaced templates deleted; all dial rows mandatory
 - id: NET-170
