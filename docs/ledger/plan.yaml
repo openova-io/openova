@@ -10247,7 +10247,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-182]
-  after: [CLD-075, CLD-092, CLD-107, CLD-112, CLD-114, CLD-124, CLD-143, CLD-151, CLD-171, CLD-173, CLD-201, CLD-212, CLD-221, CLD-222, SOV-132, SOV-146, SOV-147, SOV-153, SOV-310, SOV-311, SOV-331, SOV-335, SOV-342, SOV-410, SOV-436, SOV-450, SOV-510, SOV-710, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-060, SEC-154, SEC-229, SEC-330, NET-012, NET-020, NET-100, NET-110, NET-131, NET-185, NET-210, NET-228, NET-257, NET-258, SVC-040, SVC-159, SVC-160, SVC-170, SVC-290, SVC-330, AIP-201, AIP-321, INF-054, INF-060, INF-230, INF-260, INF-320, INF-470]
+  after: [CLD-075, CLD-092, CLD-107, CLD-112, CLD-114, CLD-124, CLD-143, CLD-151, CLD-171, CLD-173, CLD-201, CLD-202, CLD-212, CLD-221, CLD-222, SOV-132, SOV-146, SOV-147, SOV-153, SOV-310, SOV-311, SOV-331, SOV-335, SOV-342, SOV-410, SOV-436, SOV-450, SOV-510, SOV-710, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-060, SEC-154, SEC-229, SEC-330, NET-012, NET-020, NET-100, NET-110, NET-131, NET-185, NET-210, NET-228, NET-257, NET-258, SVC-040, SVC-159, SVC-160, SVC-170, SVC-290, SVC-330, AIP-201, AIP-321, INF-054, INF-060, INF-230, INF-260, INF-320, INF-470]
   touches:
   - infra/providers/hetzner/**
   - products/catalyst/bootstrap/api/internal/providers/hetzner/**
@@ -10357,17 +10357,74 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-201]
-  after: [SOV-710, SEC-330, SVC-040]
+  after: []
   touches:
-  - products/catalyst/bootstrap/api/internal/providers/aws/**
   - clusters/_template/providers/aws/**
+  - clusters/_template/providers/hetzner/variables/kustomization.yaml
+  - clusters/_template/providers/hetzner/variables/provider-variables.yaml
+  - clusters/_template/providers/huawei/variables/kustomization.yaml
+  - clusters/_template/providers/huawei/variables/provider-variables.yaml
+  - clusters/_template/providers/local/variables/kustomization.yaml
+  - clusters/_template/providers/local/variables/provider-variables.yaml
+  - clusters/_template/root/base-primary/bootstrap-kit.yaml
+  - clusters/_template/root/base-primary/kustomization.yaml
+  - clusters/_template/root/base-primary/provider-variables.yaml
+  - docs/ledger/plan/done/CLD-202.yaml
+  - docs/ledger/plan/found/CLD-202.md
+  - infra/providers/_shared/cloudinit-control-plane.tftpl
+  - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
+  - infra/providers/_shared/tests/golden.auto.tfvars.json
+  - infra/providers/hetzner/provider-substitutes.yaml.tftpl
+  - infra/providers/hetzner/tests/multi_region.tftest.hcl
+  - infra/providers/huawei/provider-substitutes.yaml.tftpl
+  - infra/providers/huawei/tests/multi_region.tftest.hcl
   - products/catalyst/bootstrap/api/internal/providers/all/all.go
+  - products/catalyst/bootstrap/api/internal/providers/aws/**
+  - products/catalyst/bootstrap/api/internal/providers/conformance/conformance_test.go
+  - products/catalyst/bootstrap/api/internal/provisioner/cilium_values_parity_test.go
+  - tests/e2e/bootstrap-kit/console_port80_net331_test.go
+  - tests/e2e/bootstrap-kit/first_boot_to_git_cld202_test.go
+  - tools/guards/cmd/first-boot-size/ceilings.txt
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test -e infra/providers/aws/profile.yaml && grep -c -F '\"aws\": \"CLD-202\"' products/catalyst/bootstrap/api/internal/providers/conformance/conformance_test.go"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "cd products/catalyst/bootstrap/api && go test -count=1 ./internal/providers/aws/..."
+  - id: A2
+    run: "cd products/catalyst/bootstrap/api && x=\"$(go test -count=1 -v -run 'TestSigV4VendorVectors' ./internal/providers/aws/ 2>&1)\" && grep -q -F -- '--- PASS: TestSigV4VendorVectors' <<<\"$x\" && n=\"$(grep -c -F -- '--- PASS: TestSigV4VendorVectors/' <<<\"$x\")\" && test \"$n\" -ge 5 && ! grep -q -F -- '--- FAIL' <<<\"$x\" && ! grep -q -E 'aws-sdk|smithy' go.mod"
+  - id: A3
+    run: "! grep -q -F '\"aws\": \"CLD-202\"' products/catalyst/bootstrap/api/internal/providers/conformance/conformance_test.go && cd products/catalyst/bootstrap/api && go test -count=1 -run 'TestProviderPacks|TestInventoryListers' ./internal/providers/conformance/"
+  - id: A4
+    run: "python3 scripts/generators/provider-registry.py && git diff --exit-code -- products/catalyst/bootstrap/api/internal/providers/all/all.go && grep -q -F 'internal/providers/aws\"' products/catalyst/bootstrap/api/internal/providers/all/all.go"
+  - id: A5
+    run: "yq -e '.resources' clusters/_template/providers/aws/kustomization.yaml > /dev/null && yq -e '.kind' clusters/_template/providers/aws/overlay-check/kustomization.yaml > /dev/null"
+  - id: A6
+    run: "! grep -n -E '^package_upgrade:|^final_message:|^  - git$' infra/providers/_shared/cloudinit-control-plane.tftpl && grep -q -F 'touch /var/lib/catalyst/cloud-init-complete' infra/providers/_shared/cloudinit-control-plane.tftpl && cd infra/providers/_shared/tests && tofu init -backend=false -input=false > /dev/null && x=\"$(tofu test -no-color 2>&1)\" && grep -q -F 'run \"first_boot_has_no_dead_lines\"... pass' <<<\"$x\" && ! grep -q -F '... fail' <<<\"$x\""
+  - id: A7
+    run: "K='^(HUAWEI_HR_SUSPEND|HCLOUD_HR_SUSPEND|HUAWEI_VPC_ROUTES_ENABLED|POWERDNS_DNSDIST_HOSTPORT|CILIUM_LB_IPAM_ENABLED|CILIUM_CLUSTERMESH_PROXY_ENABLED|CILIUM_GATEWAY_HOSTNETWORK_ENABLED|CONSOLE_GATEWAY_HTTPS_PORT|CONSOLE_GATEWAY_HTTP_PORT|SOVEREIGN_GATEWAY_HTTPS_PORT|SOVEREIGN_GATEWAY_HTTP_PORT):'\n! grep -n -E \"$K\" infra/providers/hetzner/provider-substitutes.yaml.tftpl infra/providers/huawei/provider-substitutes.yaml.tftpl infra/providers/aws/provider-substitutes.yaml.tftpl && grep -q -E '^CILIUM_MTU: \"1450\"' infra/providers/hetzner/provider-substitutes.yaml.tftpl || exit 1\nfor p in hetzner huawei; do (cd infra/providers/$p && tofu init -backend=false -input=false > /dev/null && x=\"$(tofu test -no-color 2>&1)\" && grep -q -F 'run \"first_boot_has_no_pack_literals\"... pass' <<<\"$x\" && ! grep -q -F '... fail' <<<\"$x\") || exit 1; done"
+  - id: A8
+    run: "for p in hetzner huawei local aws; do x=\"$(kustomize build clusters/_template/providers/$p/variables)\" && yq -e 'select(.kind == \"ConfigMap\" and .metadata.name == \"provider-variables\" and .metadata.namespace == \"flux-system\")' <<<\"$x\" > /dev/null || exit 1; done\nfor p in hetzner huawei local aws; do x=\"$(kustomize build clusters/_template/providers/$p)\" && yq ea -e '[select(.metadata.name == \"provider-variables\")] | length == 0' <<<\"$x\" > /dev/null || exit 1; done\nx=\"$(kustomize build clusters/_template/providers/aws/variables)\" && yq -e 'select(.metadata.name == \"provider-variables\") | (.data // {}) | length == 0' <<<\"$x\" > /dev/null || exit 1\nfor p in huawei local; do x=\"$(kustomize build clusters/_template/providers/$p/variables)\" && yq -e 'select(.metadata.name == \"provider-variables\") | .data | .CILIUM_LB_IPAM_ENABLED == \"true\" and .CILIUM_CLUSTERMESH_PROXY_ENABLED == \"true\" and .POWERDNS_DNSDIST_HOSTPORT == \"true\" and .CILIUM_GATEWAY_HOSTNETWORK_ENABLED == \"true\" and .CONSOLE_GATEWAY_HTTPS_PORT == \"8443\" and .CONSOLE_GATEWAY_HTTP_PORT == \"8080\" and .SOVEREIGN_GATEWAY_HTTPS_PORT == \"443\" and .SOVEREIGN_GATEWAY_HTTP_PORT == \"80\"' <<<\"$x\" > /dev/null || exit 1; done\nx=\"$(kustomize build clusters/_template/providers/hetzner/variables)\" && yq -e 'select(.metadata.name == \"provider-variables\") | .data.POWERDNS_DNSDIST_HOSTPORT == \"true\" and (.data | has(\"CILIUM_MTU\") | not)' <<<\"$x\" > /dev/null"
+  - id: A9
+    run: "yq -e 'select(.metadata.name == \"bootstrap-kit\") | (.spec.dependsOn | any_c(.name == \"provider-variables\")) and .spec.postBuild.substituteFrom[0].kind == \"ConfigMap\" and .spec.postBuild.substituteFrom[0].name == \"provider-variables\" and (.spec.postBuild.substituteFrom[0].optional // false) == false' clusters/_template/root/base-primary/bootstrap-kit.yaml > /dev/null && yq -e '.kind == \"Kustomization\" and .metadata.name == \"provider-variables\" and (.spec.path | test(\"/variables$\")) and .spec.wait == true and (.spec.dependsOn | any_c(.name == \"bootstrap-secrets\"))' clusters/_template/root/base-primary/provider-variables.yaml > /dev/null && yq -e '.resources | any_c(. == \"provider-variables.yaml\")' clusters/_template/root/base-primary/kustomization.yaml > /dev/null"
+  - id: A10
+    run: "awk -F'\\t' 'BEGIN {\n  t[\"hetzner/control-plane, primary region (worst case)\"] = 29200; t[\"hetzner/control-plane, secondary region (worst case)\"] = 29900\n  t[\"hetzner/control-plane, primary region, 6 regions (worst case)\"] = 29800; t[\"hetzner/control-plane, secondary region, 6 regions (worst case)\"] = 30400\n  t[\"huawei/control-plane, primary region (worst case)\"] = 31300; t[\"huawei/control-plane, secondary region (worst case)\"] = 30800\n  t[\"huawei/control-plane, primary region, 6 regions (worst case)\"] = 32300; t[\"huawei/control-plane, secondary region, 6 regions (worst case)\"] = 31800 }\n$1 == \"ceiling\" && (($2 \"/\" $3) in t) { n++; if ($4 + 0 >= t[$2 \"/\" $3]) { print \"not lowered: \" $2 \" \" $3; bad = 1 } }\nEND { if (n != 8) { print \"rows found: \" n; bad = 1 }; exit bad }' tools/guards/cmd/first-boot-size/ceilings.txt\nNO_COLOR=1 KUBECONFIG=/dev/null bash scripts/cloudinit-size-check.sh both > \"${TMPDIR:-/tmp}/cld202-size.txt\" && sed -n -E 's/^ok (hetzner|huawei) \"control-plane.*\\(([0-9]+) under it\\), hard limit.*/\\2/p' \"${TMPDIR:-/tmp}/cld202-size.txt\" | awk '{ n++; if ($1 >= 100) bad = 1 } END { exit (bad || n != 8) }'"
+  - id: A11
+    run: "cd tools/guards && go run ./cmd/first-boot-size ratchet -base \"$(git merge-base HEAD origin/main)\" -head HEAD -body-file \"$PR_BODY_FILE\""
+  - id: A12
+    run: "cd tools/guards && go test -count=1 ./cmd/first-boot-size/ && go run ./cmd/first-boot-size"
+  - id: A13
+    run: "bash scripts/update-cloudinit-golden.sh --self-test && bash scripts/update-cloudinit-golden.sh && git diff --exit-code -- infra/providers/_shared/tests/golden.auto.tfvars.json"
+  - id: A14
+    run: "grep -q -F 'variables/provider-variables.yaml' tests/e2e/bootstrap-kit/console_port80_net331_test.go && cd tests/e2e/bootstrap-kit && x=\"$(go test -count=1 -v ./... 2>&1)\" && grep -q -F -- '--- PASS: TestFirstBootToGitCLD202' <<<\"$x\" && ! grep -q -F -- '--- FAIL' <<<\"$x\""
+  - id: A15
+    run: "grep -q -F 'providers/huawei/variables/provider-variables.yaml' products/catalyst/bootstrap/api/internal/provisioner/cilium_values_parity_test.go && cd products/catalyst/bootstrap/api && go test -count=1 ./internal/provisioner/"
+  - id: A16
+    run: "cd tools/guards && go run ./cmd/kit-spc-depends && go run ./cmd/cilium-mtu && go run ./cmd/check-git-writers && go run ./cmd/trigger-reads"
   rollback: revert
   adr: null
   due: null
@@ -10375,9 +10432,9 @@ packages:
     files: 60
     lines: 4200
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Profile, adapter with OrphanSweeper and LivenessProber, overlay releases
+  delivers: 'The third cloud''s adapter in the API, with its own request signing in Go proven against the vendor''s published test vectors, registered by the generator; its cluster overlay; the conformance suite run in full for it; and a smaller control-plane first boot on every cloud: three dead lines deleted, and each pack''s constant literals moved out of the user data into a ConfigMap committed in the pack''s overlay and applied by its own Flux Kustomization, which the kit depends on.'
 - id: CLD-203
   title: AWS unit module nodepool and its Composition
   area: CLD
@@ -16745,7 +16802,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SOV-940, SOV-950]
-  after: [FND-142, CLD-094, CLD-114, CLD-115, CLD-124, CLD-176, CLD-212, SOV-136, SOV-153, SOV-323, SOV-331, SOV-338, SOV-436, SOV-450, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-154, SEC-330, NET-140, NET-186, NET-310, NET-328, SVC-040, CTL-032, CTL-208, AIP-321, INF-054, INF-112]
+  after: [FND-142, CLD-094, CLD-114, CLD-115, CLD-124, CLD-176, CLD-202, CLD-212, SOV-136, SOV-153, SOV-323, SOV-331, SOV-338, SOV-436, SOV-450, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-154, SEC-330, NET-140, NET-186, NET-310, NET-328, SVC-040, CTL-032, CTL-208, AIP-321, INF-054, INF-112]
   touches:
   - core/controllers/sovereign/internal/controller/provision.go
   - products/catalyst/bootstrap/api/internal/provisioner/**
