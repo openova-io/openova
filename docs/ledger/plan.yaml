@@ -6311,7 +6311,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: []
-  after: [FND-022, FND-052, FND-056, FND-143, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, SOV-250, SOV-260, SEC-330, NET-310, NET-324, SVC-150, SVC-270, SVC-320, CTL-207, CTL-208, CTL-331, CTL-332, CTL-710, BSS-090, BSS-123, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, AIP-275, INF-110, INF-420, INF-520, MIG-101, MIG-102, MIG-113, MIG-121, MIG-129, ACC-107, ACC-111, ACC-205, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-208, PRD-302, PRD-305, PRD-501, PRD-504, PRD-513, PRD-701]
+  after: [FND-022, FND-052, FND-056, FND-143, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, SOV-250, SOV-260, SEC-330, NET-310, NET-324, SVC-150, SVC-270, SVC-320, CTL-207, CTL-208, CTL-331, CTL-332, CTL-710, BSS-090, BSS-123, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, AIP-275, AIP-293, INF-110, INF-420, INF-520, MIG-101, MIG-102, MIG-113, MIG-121, MIG-129, ACC-107, ACC-111, ACC-205, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-208, PRD-302, PRD-305, PRD-501, PRD-504, PRD-513, PRD-701]
   touches:
   - '**/go.mod'
   - '**/go.sum'
@@ -10279,10 +10279,18 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-175, CLD-212]
-  after: [CLD-075, CLD-092, CLD-143, CLD-221, CLD-222, SEC-330, INF-230, INF-260, INF-470]
+  after: [CLD-075, FND-095, FND-096, FND-208, CLD-092, CLD-112, CLD-124, CLD-143, CLD-168, CLD-221, CLD-222, SOV-035, SOV-132, SOV-153, SOV-242, SOV-250, SOV-311, SOV-322, SOV-331, SOV-335, SOV-340, SOV-430, SOV-436, SOV-450, SEC-060, SEC-154, SEC-224, SEC-234, SEC-238, SEC-242, SEC-275, SEC-330, NET-071, NET-110, NET-131, NET-140, NET-181, NET-196, NET-224, SVC-185, SVC-200, SVC-205, SVC-260, SVC-261, SVC-300, CTL-020, CTL-038, CTL-162, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-220, CTL-222, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CTL-802, CTL-810, CMP-041, CMP-045, CMP-053, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, BSS-040, BSS-050, BSS-101, BSS-107, BSS-108, BSS-112, BSS-113, BSS-123, BSS-141, BSS-201, AIP-111, AIP-120, AIP-156, AIP-157, AIP-181, AIP-182, AIP-184, AIP-190, AIP-291, AIP-293, AIP-321, INF-010, INF-040, INF-054, INF-110, INF-130, INF-135, INF-140, INF-230, INF-260, INF-420, INF-450, INF-455, INF-460, INF-470, INF-510, INF-515, MIG-152, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, PRD-030, PRD-201, PRD-203, PRD-303, PRD-501, PRD-508, PRD-601, PRD-602, PRD-603, PRD-605]
   touches:
   - infra/providers/aws/**
   - docs/generated/providers.md
+  - tools/guards/cmd/first-boot-size/**
+  - scripts/cloudinit-size-check.sh
+  - scripts/lint-cloudinit.sh
+  - .github/workflows/cloud-init-size.yaml
+  - tools/guards/cmd/trigger-reads/**
+  - tools/guards/cmd/installation-literals/register.yaml
+  - tools/guards/cmd/installation-literals/baseline.yaml
+  - scripts/baselines/**
   resources: []
   flips: []
   implements: []
@@ -29706,7 +29714,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [SVC-130, SVC-135, SVC-170]
-  after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SOV-720, SEC-103, SEC-104, SEC-105, SEC-224, SEC-274, SEC-330, NET-040, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-183, AIP-184, AIP-203, AIP-204, AIP-226, AIP-228, AIP-243, AIP-244, AIP-245, AIP-291, INF-110, INF-160, INF-240, INF-260, INF-450, INF-465, MIG-102, MIG-152, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-301, PRD-302, PRD-303, PRD-304, PRD-305, PRD-306, PRD-507, PRD-604, PRD-606, PRD-703]
+  after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SOV-720, SEC-103, SEC-104, SEC-105, SEC-224, SEC-274, SEC-330, NET-040, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-183, AIP-184, AIP-203, AIP-204, AIP-226, AIP-228, AIP-243, AIP-244, AIP-245, AIP-291, AIP-293, INF-110, INF-160, INF-240, INF-260, INF-450, INF-465, MIG-102, MIG-152, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-301, PRD-302, PRD-303, PRD-304, PRD-305, PRD-306, PRD-507, PRD-604, PRD-606, PRD-703]
   touches:
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
@@ -43975,19 +43983,55 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [AIP-292]
-  after: [FND-011, SOV-151, SEC-330, CTL-041, AIP-070, AIP-107, AIP-155, AIP-156, AIP-157, AIP-158, AIP-160, AIP-184, AIP-190]
+  after: [FND-011]
   touches:
-  - products/axon/**
+  - .github/dependabot.yml
+  - .github/workflows/axon-build.yaml
+  - .github/workflows/chart-tests-pr.yaml
+  - clusters/_template/bootstrap-kit/81-bp-model-gateway.yaml
   - clusters/_template/bootstrap-kit/82-bp-axon.yaml
-  - products/catalyst/bootstrap/api/internal/modelsim/**
+  - clusters/_template/bootstrap-kit/kustomization.yaml
+  - clusters/_template/bootstrap-kit/placement.yaml
+  - clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc/kustomization.yaml
+  - docs/contracts/C9-mutating-routes.yaml
+  - docs/generated/bootstrap-slots.md
+  - docs/generated/components.md
   - docs/ledger/deleted-paths.txt
+  - docs/ledger/plan/done/AIP-293.yaml
+  - docs/ledger/plan/found/AIP-293.md
+  - products/axon/**
+  - products/catalyst/bootstrap/api/cmd/api/routes_sovereign.go
+  - products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/api/internal/modelsim/**
+  - products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/agent-plane-baseline.yaml
+  - scripts/ci-runner/host-jobs.txt
+  - scripts/expected-bootstrap-deps.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/secret-guard-baselines/check-secret-object-register.txt
+  - tools/guards/cmd/installation-literals/baseline.yaml
+  - tools/guards/cmd/installation-literals/register.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "ls docs/ledger/plan/done/ | grep -c -E '^AIP-292\\.yaml$'"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "test ! -e products/axon; test ! -e .github/workflows/axon-build.yaml; test ! -e clusters/_template/bootstrap-kit/82-bp-axon.yaml; n=\"$(cat clusters/_template/bootstrap-kit/kustomization.yaml clusters/_template/bootstrap-kit/placement.yaml clusters/_template/bootstrap-kit/81-bp-model-gateway.yaml | grep -c -E '82-bp-axon|bp-axon' || true)\"; test \"$n\" = 0"
+  - id: A2
+    run: "test ! -e products/catalyst/bootstrap/api/internal/modelsim; n=\"$(cat products/catalyst/bootstrap/api/cmd/api/routes_sovereign.go products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden docs/contracts/C9-mutating-routes.yaml | grep -c -E 'simulation-credential|modelsim' || true)\"; test \"$n\" = 0"
+  - id: A3
+    run: "n=\"$(cat .github/dependabot.yml .github/workflows/chart-tests-pr.yaml scripts/ci-runner/host-jobs.txt scripts/network-guards-exceptions.tsv scripts/secret-guard-baselines/check-secret-object-register.txt scripts/expected-bootstrap-deps.yaml scripts/agent-plane-baseline.yaml clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc/kustomization.yaml | grep -c -E 'products/axon|bp-axon|axon-build' || true)\"; test \"$n\" = 0"
+  - id: A4
+    run: "for p in products/axon clusters/_template/bootstrap-kit/82-bp-axon.yaml products/catalyst/bootstrap/api/internal/modelsim .github/workflows/axon-build.yaml; do n=\"$(grep -c -x -F \"$p\" docs/ledger/deleted-paths.txt || true)\"; test \"$n\" = 1; done"
+  - id: A5
+    run: "(cd products/catalyst/bootstrap/api; go test ./cmd/api -run 'TestRoutesGolden|TestRoutesPprofMount' -count=1); python3 scripts/generators/slots.py --check"
   rollback: revert
   adr: null
   due: null
@@ -43995,9 +44039,9 @@ packages:
     files: 20
     lines: 400
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Simulation back end removed
+  delivers: 'The simulation back end is removed: the product folder of Axon, its image build, bootstrap-kit slot 82 and the two simulation credential routes of catalyst-api are gone, every guard list, baseline and generated catalogue file that named them is cut, and the deleted-paths register holds the four removed paths.'
 - id: AIP-320
   title: 'Model access for a Sovereign that holds no login: backend kind upstream through the parent''s gateway'
   area: AIP
