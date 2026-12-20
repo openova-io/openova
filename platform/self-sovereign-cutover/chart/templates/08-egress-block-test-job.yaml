@@ -2353,19 +2353,16 @@ data:
               secondary_policy_teardown
               echo "[egress-block-test] #5359 secondary egressDeny removed (${SECONDARY_POLICY_APPLIED} )"
             fi
-            {{- /* #5359 — per-region durable verdict on the status ConfigMap, by kubeconfig name. SOV-610 — written again under each region's SOVEREIGN_REGION_KEY (flux-system/sovereign-variables, else the bootstrap-kit substitutes: the acceptance suite's order), this region's too (failed when its HelmReleases, Kustomizations or Workspaces regressed); a region without the key is named and gets no line. */}}
+            {{- /* #5359 — per-region durable verdict on the status ConfigMap, by kubeconfig name. SOV-610 — sovereign-ops (independence-proof --phase region-verdict, proof/verdict.go) writes it again under each region's SOVEREIGN_REGION_KEY, this region's too (failed when its HelmReleases, Kustomizations or Workspaces regressed: /work/own_region_failed.txt); a region without the key is named and gets no line, and the phase never fails the step. */}}
             # region-verdict BEGIN
-            region_key_of() { kubectl ${1:+--kubeconfig "$1"} -n flux-system get configmap sovereign-variables -o jsonpath='{.data.SOVEREIGN_REGION_KEY}' 2>/dev/null || kubectl ${1:+--kubeconfig "$1"} -n flux-system get kustomizations.kustomize.toolkit.fluxcd.io bootstrap-kit -o jsonpath='{.spec.postBuild.substitute.SOVEREIGN_REGION_KEY}' 2>/dev/null || true; }
-            region_key_record() { _rk=$(region_key_of "$1"); if [ -z "${_rk}" ]; then echo "[egress-block-test] region $2: no SOVEREIGN_REGION_KEY in flux-system/sovereign-variables or flux-system/bootstrap-kit; step.egress-block-test.region.<SOVEREIGN_REGION_KEY>.result not written"; else status_record "step.egress-block-test.region.${_rk}.result" "$3" "step.egress-block-test.region.${_rk}.finishedAt" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; fi; }
             for sv_kc in /secondary-kubeconfigs/*.yaml; do
               [ -e "${sv_kc}" ] || continue
               sv_region=$(basename "${sv_kc}" .yaml)
               grep -qxF "${sv_region}" /work/secondary_failed_regions.txt 2>/dev/null && sv_result="failed" || sv_result="success"
               status_record "step.egress-block-test.region.${sv_region}.result" "${sv_result}" \
                 "step.egress-block-test.region.${sv_region}.finishedAt" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-              region_key_record "${sv_kc}" "${sv_region}" "${sv_result}"
             done
-            region_key_record "" primary "$([ -s /work/own_region_failed.txt ] && echo failed || echo success)"
+            /ops/sovereign-ops independence-proof --phase region-verdict --failed-regions /work/secondary_failed_regions.txt --own-region-failures /work/own_region_failed.txt || echo "[egress-block-test] WARNING: sovereign-ops did not write the per-region verdicts under SOVEREIGN_REGION_KEY"
             # region-verdict END
             if [ "${new_failures}" -gt 0 ]; then
               echo "[egress-block-test] cluster developed NEW NotReady items or front-door failures during the window (any region) — sovereignty proof FAILED"
