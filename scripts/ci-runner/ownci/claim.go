@@ -428,8 +428,7 @@ func (s sshMachines) on(h holder, op string) (string, error) {
 	if addr == "" || addr == "local" {
 		return "", fmt.Errorf("no address of %s in the machines file", h.Machine)
 	}
-	args := append(append([]string{}, s.ssh[1:]...), "root@"+addr, "/usr/local/bin/ownci", "claim", "-holder", op,
-		"-run", h.Run, "-unit", dash(h.Unit), "-pid", strconv.Itoa(h.Pid), "-boot", dash(h.Boot), "-start", strconv.FormatUint(h.Start, 10))
+	args := append(append(append([]string{}, s.ssh[1:]...), "root@"+addr, "/usr/local/bin/ownci"), holderArgs(op, h)...)
 	cmd := exec.Command(s.ssh[0], args...) //nolint:gosec // G204: ssh to a machine of the machines file
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
@@ -437,6 +436,20 @@ func (s sshMachines) on(h holder, op string) (string, error) {
 		return "", fmt.Errorf("%s (%s): %v", h.Machine, op, err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// holderArgs is the command (after the program) that asks the machine of the run h: alive or
+// stop. runClaim on that machine reads it back into h.
+func holderArgs(op string, h holder) []string {
+	return []string{"claim", "-holder", op, "-run", h.Run, "-unit", dash(h.Unit), "-pid", strconv.Itoa(h.Pid),
+		"-boot", dash(h.Boot), "-start", strconv.FormatUint(h.Start, 10)}
+}
+
+// homeArgs is the command (after the program) that passes the claim of the run me on to the home
+// machine. runClaim there reads it back into me.
+func homeArgs(pr, sha, mode string, me holder) []string {
+	return []string{"claim", "-here", "-pr", pr, "-sha", sha, "-run", dash(me.Run), "-mode", mode, "-machine", me.Machine,
+		"-unit", dash(me.Unit), "-pid", strconv.Itoa(me.Pid), "-boot", dash(me.Boot), "-start", strconv.FormatUint(me.Start, 10)}
 }
 
 // holderOp answers on the machine of a run: alive or gone, or ends the run.
@@ -448,7 +461,7 @@ func holderOp(op string, h holder) (string, error) {
 		}
 		return "gone", nil
 	case "stop":
-		return "stopped", stopRun(h)
+		return "stopped", stopRun(hostProcs{}, h)
 	}
 	return "", fmt.Errorf("unknown -holder %q (alive or stop)", op)
 }
@@ -462,9 +475,33 @@ type procView interface {
 	unitActive(unit string) bool
 }
 
+// procControl is a machine whose runs stopRun ends: what it tells of its processes, the process
+// tree of a pid, a SIGTERM, the wait until processes end, the stop of a unit. hostProcs is this
+// machine; a test gives its own.
+type procControl interface {
+	procView
+	tree(pid int) []int
+	term(pid int)
+	wait(pids []int, limit time.Duration)
+	stopUnit(unit string) error
+}
+
 type hostProcs struct{}
 
 func (hostProcs) boot() string { return bootID() }
+
+func (hostProcs) tree(pid int) []int { return processTree(pid) }
+
+func (hostProcs) term(pid int) { _ = syscall.Kill(pid, syscall.SIGTERM) }
+
+func (hostProcs) wait(pids []int, limit time.Duration) { waitExit(pids, limit) }
+
+func (hostProcs) stopUnit(unit string) error {
+	if out, err := exec.Command("systemctl", "stop", unit).CombinedOutput(); err != nil { //nolint:gosec // G204: a unit name of a claim
+		return fmt.Errorf("systemctl stop %s: %v: %s", unit, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
 
 func (hostProcs) cmdline(pid int) (string, bool) {
 	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
@@ -490,14 +527,15 @@ func (hostProcs) unitActive(unit string) bool {
 
 // startTimeOfStat is field 22 of a /proc/<pid>/stat line, the start of the process in clock
 // ticks after the boot; the fields are counted after the last ")", which closes the command's
-// name (a name may hold spaces and parentheses).
+// name (a name may hold spaces and parentheses). A process in the state Z (it ended and its
+// parent has not reaped it) or X (dead) has no start time: it is no run, whatever its stat says.
 func startTimeOfStat(stat string) (uint64, bool) {
 	i := strings.LastIndex(stat, ")")
 	if i < 0 {
 		return 0, false
 	}
 	f := strings.Fields(stat[i+1:]) // field 3 (state) first
-	if len(f) < 20 {
+	if len(f) < 20 || f[0] == "Z" || f[0] == "X" {
 		return 0, false
 	}
 	n, err := strconv.ParseUint(f[19], 10, 64)
@@ -529,34 +567,31 @@ func runAlive(v procView, h holder) bool {
 // stopRun ends a run on this machine: its unit by its exact name (KillMode=control-group ends
 // its whole tree; systemctl waits for it), or the process tree of a run outside systemd as
 // stop-runs.sh ends one: run-workflow.sh first (their trap removes the job containers of their
-// run), then the rest.
-func stopRun(h holder) error {
+// run), then the rest. A pid that is no longer the run's process is not signalled.
+func stopRun(c procControl, h holder) error {
 	if h.Unit != "" {
-		if out, err := exec.Command("systemctl", "stop", h.Unit).CombinedOutput(); err != nil { //nolint:gosec // G204: a unit name of a claim
-			return fmt.Errorf("systemctl stop %s: %v: %s", h.Unit, err, strings.TrimSpace(string(out)))
-		}
+		return c.stopUnit(h.Unit)
+	}
+	if !runAlive(c, h) {
 		return nil
 	}
-	if !runAlive(hostProcs{}, h) {
-		return nil
-	}
-	tree := processTree(h.Pid)
+	tree := c.tree(h.Pid)
 	var rw []int
 	for _, p := range tree {
-		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", p)); err == nil && strings.Contains(string(b), "run-workflow.sh") {
+		if cl, ok := c.cmdline(p); ok && strings.Contains(cl, "run-workflow.sh") {
 			rw = append(rw, p)
 		}
 	}
 	for _, p := range rw {
-		_ = syscall.Kill(p, syscall.SIGTERM)
+		c.term(p)
 	}
-	waitExit(rw, 60*time.Second)
+	c.wait(rw, 60*time.Second)
 	for _, p := range tree {
-		_ = syscall.Kill(p, syscall.SIGTERM)
+		c.term(p)
 	}
 	// The whole tree, not run-pr.sh alone: its job containers go with run-workflow.sh's trap.
-	waitExit(tree, 60*time.Second)
-	if runAlive(hostProcs{}, h) {
+	c.wait(tree, 60*time.Second)
+	if runAlive(c, h) {
 		return fmt.Errorf("run-pr.sh %d did not end", h.Pid)
 	}
 	return nil
@@ -636,62 +671,92 @@ func processTree(pid int) []int {
 	return out
 }
 
-func runClaim(args []string) error {
+// claimFlags are the flags of ownci claim.
+type claimFlags struct {
+	pr, sha, run, mode, machine, unit, boot, dir, machines, key, op string
+	pid                                                             int
+	start                                                           uint64
+	here                                                            bool
+}
+
+func parseClaim(args []string) (claimFlags, error) {
+	var c claimFlags
 	fs := flag.NewFlagSet("claim", flag.ContinueOnError)
-	pr := fs.String("pr", "", "pull request number")
-	sha := fs.String("sha", "", "head commit")
-	run := fs.String("run", "", "the run folder's name, run-<time>-<pid>")
-	mode := fs.String("mode", claimYield, "yield (a start of the poll: no run while another run holds the head), rerun (a deliberate run again: the earlier run is ended), release (the run ended: its own claim goes), drop (the poll lost -machine: a claim of a run there goes)")
-	machine := fs.String("machine", machineName(), "the machine of the run")
-	unit := fs.String("unit", "auto", "the systemd unit of the run (auto: the unit this program runs in; - none)")
-	pid := fs.Int("pid", os.Getppid(), "the pid of run-pr.sh")
-	boot := fs.String("boot", "", "the boot id of the run's machine (default: this machine's)")
-	start := fs.Uint64("start", 0, "when the process -pid started, in clock ticks after the boot (default: read here from /proc/<pid>/stat)")
-	dir := fs.String("dir", "/var/lib/ci/claims", "the claims folder of the home machine")
-	machines := fs.String("machines", "/etc/ownci/machines", "the machines file (its first machine holds the claims)")
-	key := fs.String("key", "/root/.ssh/ownci_workers", "the key that reaches the other machines")
-	here := fs.Bool("here", false, "this machine holds the claims (a claim passed on to the home machine)")
-	op := fs.String("holder", "", "alive or stop: asked on the machine of a run that holds a claim")
-	if err := fs.Parse(args); err != nil {
+	fs.StringVar(&c.pr, "pr", "", "pull request number")
+	fs.StringVar(&c.sha, "sha", "", "head commit")
+	fs.StringVar(&c.run, "run", "", "the run folder's name, run-<time>-<pid>")
+	fs.StringVar(&c.mode, "mode", claimYield, "yield (a start of the poll: no run while another run holds the head), rerun (a deliberate run again: the earlier run is ended), release (the run ended: its own claim goes), drop (the poll lost -machine: a claim of a run there goes)")
+	fs.StringVar(&c.machine, "machine", machineName(), "the machine of the run")
+	fs.StringVar(&c.unit, "unit", "auto", "the systemd unit of the run (auto: the unit this program runs in; - none)")
+	fs.IntVar(&c.pid, "pid", os.Getppid(), "the pid of run-pr.sh")
+	fs.StringVar(&c.boot, "boot", "", "the boot id of the run's machine (default: this machine's)")
+	fs.Uint64Var(&c.start, "start", 0, "when the process -pid started, in clock ticks after the boot (default: read here from /proc/<pid>/stat)")
+	fs.StringVar(&c.dir, "dir", "/var/lib/ci/claims", "the claims folder of the home machine")
+	fs.StringVar(&c.machines, "machines", "/etc/ownci/machines", "the machines file (its first machine holds the claims)")
+	fs.StringVar(&c.key, "key", "/root/.ssh/ownci_workers", "the key that reaches the other machines")
+	fs.BoolVar(&c.here, "here", false, "this machine holds the claims (a claim passed on to the home machine)")
+	fs.StringVar(&c.op, "holder", "", "alive or stop: asked on the machine of a run that holds a claim")
+	err := fs.Parse(args)
+	return c, err
+}
+
+// opHolder is the run a -holder call asks about: a run on this machine.
+func (c claimFlags) opHolder() holder {
+	return holder{Run: c.run, Machine: machineName(), Unit: undash(c.unit), Pid: c.pid, Boot: undash(c.boot), Start: c.start}
+}
+
+// startToRecord is the start time a claim records for its run (unit: its unit, "" none): the one
+// given; for a run outside systemd that starts (yield or rerun) on this machine, the start time
+// of its pid, read here, and no claim when it cannot be read; none for a run in a unit, a release
+// or a drop, or a claim passed on (-here) from the run's machine, which read it.
+func startToRecord(v procView, c claimFlags, unit string) (uint64, error) {
+	if c.start != 0 || unit != "" || c.here || (c.mode != claimYield && c.mode != claimRerun) {
+		return c.start, nil
+	}
+	st, ok := v.startTime(c.pid)
+	if !ok {
+		return 0, fmt.Errorf("the start time of the run's process %d cannot be read: this run does not start", c.pid)
+	}
+	return st, nil
+}
+
+func runClaim(args []string) error {
+	c, err := parseClaim(args)
+	if err != nil {
 		return err
 	}
-	if *op != "" {
-		out, err := holderOp(*op, holder{Run: *run, Machine: machineName(), Unit: undash(*unit), Pid: *pid, Boot: undash(*boot), Start: *start})
+	if c.op != "" {
+		out, err := holderOp(c.op, c.opHolder())
 		if out != "" {
 			fmt.Println(out)
 		}
 		return err
 	}
-	if *pr == "" || *sha == "" {
+	if c.pr == "" || c.sha == "" {
 		return fmt.Errorf("usage: ownci claim -pr N -sha S -run R -mode yield|rerun|release|drop")
 	}
-	u := undash(*unit)
-	if *unit == "auto" {
+	u := undash(c.unit)
+	if c.unit == "auto" {
 		b, _ := os.ReadFile("/proc/self/cgroup")
 		u = unitOfCgroup(string(b))
 	}
-	if *boot == "" {
-		*boot = bootID()
+	if c.boot == "" {
+		c.boot = bootID()
 	}
 	// A run outside systemd is known by its process: this boot and the start time of its pid.
-	if *start == 0 && u == "" && !*here && (*mode == claimYield || *mode == claimRerun) {
-		st, ok := hostProcs{}.startTime(*pid)
-		if !ok {
-			return fmt.Errorf("the start time of the run's process %d cannot be read: this run does not start", *pid)
-		}
-		*start = st
+	start, err := startToRecord(hostProcs{}, c, u)
+	if err != nil {
+		return err
 	}
-	me := holder{Run: *run, Machine: *machine, Unit: u, Pid: *pid, Boot: undash(*boot), Since: time.Now().Unix(), Start: *start}
-	list, _ := os.ReadFile(*machines) //nolint:gosec // G304: the machines file; missing: this machine alone
+	me := holder{Run: c.run, Machine: c.machine, Unit: u, Pid: c.pid, Boot: undash(c.boot), Since: time.Now().Unix(), Start: start}
+	list, _ := os.ReadFile(c.machines) //nolint:gosec // G304: the machines file; missing: this machine alone
 	homeName, homeAddr := homeOf(string(list))
-	if !*here && homeName != "" && homeName != machineName() {
+	if !c.here && homeName != "" && homeName != machineName() {
 		if homeAddr == "" || homeAddr == "local" {
-			return fmt.Errorf("no address of the home machine %s in %s", homeName, *machines)
+			return fmt.Errorf("no address of the home machine %s in %s", homeName, c.machines)
 		}
-		ssh := sshCommand(*key)
-		a := append(append([]string{}, ssh[1:]...), "root@"+homeAddr, "/usr/local/bin/ownci", "claim", "-here",
-			"-pr", *pr, "-sha", *sha, "-run", dash(me.Run), "-mode", *mode, "-machine", me.Machine, "-unit", dash(me.Unit),
-			"-pid", strconv.Itoa(me.Pid), "-boot", dash(me.Boot), "-start", strconv.FormatUint(me.Start, 10))
+		ssh := sshCommand(c.key)
+		a := append(append(append([]string{}, ssh[1:]...), "root@"+homeAddr, "/usr/local/bin/ownci"), homeArgs(c.pr, c.sha, c.mode, me)...)
 		cmd := exec.Command(ssh[0], a...) //nolint:gosec // G204: ssh to the home machine of the machines file
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		err := cmd.Run()
@@ -705,13 +770,13 @@ func runClaim(args []string) error {
 		return nil
 	}
 	me.Run = undash(me.Run)
-	key2 := *pr + "-" + *sha
-	switch *mode {
+	key2 := c.pr + "-" + c.sha
+	switch c.mode {
 	case claimYield, claimRerun:
 		if me.Run == "" {
-			return fmt.Errorf("claim -mode %s needs -run", *mode)
+			return fmt.Errorf("claim -mode %s needs -run", c.mode)
 		}
-		r, prev, err := takeClaim(*dir, key2, me, *mode, sshMachines{me: machineName(), addrs: addrsOf(string(list)), ssh: sshCommand(*key)})
+		r, prev, err := takeClaim(c.dir, key2, me, c.mode, sshMachines{me: machineName(), addrs: addrsOf(string(list)), ssh: sshCommand(c.key)})
 		if err != nil {
 			return err
 		}
@@ -728,9 +793,9 @@ func runClaim(args []string) error {
 		}
 		return nil
 	case "release":
-		return releaseClaim(*dir, key2, me)
+		return releaseClaim(c.dir, key2, me)
 	case "drop":
-		return dropClaim(*dir, key2, *machine)
+		return dropClaim(c.dir, key2, c.machine)
 	}
-	return fmt.Errorf("unknown -mode %q", *mode)
+	return fmt.Errorf("unknown -mode %q", c.mode)
 }
