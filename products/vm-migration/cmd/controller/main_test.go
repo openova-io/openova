@@ -367,7 +367,7 @@ func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := setupManager(rec, cfg, quiet()); err != nil {
+	if err := setupManager(rec, cfg, discoveryOf(allResources...), quiet()); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(rec.healthz, []string{"ping"}) || !reflect.DeepEqual(rec.ready, []string{"ping"}) {
@@ -439,7 +439,7 @@ func TestRegisterReconcilersAddsTheSourceProviderController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registerReconcilers(rec, cfg); err != nil {
+	if err := registerReconcilers(rec, cfg, discoveryOf(allResources...), quiet()); err != nil {
 		t.Fatal(err)
 	}
 	var controllers []controller.Controller
@@ -608,6 +608,9 @@ type lockedInformers struct {
 	*informertest.FakeInformers
 	mu      sync.Mutex
 	indexes map[string]client.IndexerFunc
+	// handlers counts the event handlers added to the informer of each kind:
+	// one per watch of a started controller.
+	handlers map[schema.GroupVersionKind]int
 }
 
 func (c *lockedInformers) IndexField(ctx context.Context, obj client.Object, field string, extract client.IndexerFunc) error {
@@ -641,7 +644,11 @@ func (c *lockedInformers) GetInformer(ctx context.Context, obj client.Object, op
 	if err != nil {
 		return nil, err
 	}
-	return lockedInformer{Informer: i, mu: &c.mu}, nil
+	gvk, err := apiutil.GVKForObject(obj, c.Scheme)
+	if err != nil {
+		return nil, err
+	}
+	return lockedInformer{Informer: i, cache: c, gvk: gvk}, nil
 }
 
 func (c *lockedInformers) GetInformerForKind(ctx context.Context, gvk schema.GroupVersionKind, opts ...cache.InformerGetOption) (cache.Informer, error) {
@@ -651,7 +658,14 @@ func (c *lockedInformers) GetInformerForKind(ctx context.Context, gvk schema.Gro
 	if err != nil {
 		return nil, err
 	}
-	return lockedInformer{Informer: i, mu: &c.mu}, nil
+	return lockedInformer{Informer: i, cache: c, gvk: gvk}, nil
+}
+
+// handlersOf is the count of event handlers added to the informer of gvk.
+func (c *lockedInformers) handlersOf(gvk schema.GroupVersionKind) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.handlers[gvk]
 }
 
 // lockedInformer is a fake informer behind the lock of its cache: controllers
@@ -659,12 +673,17 @@ func (c *lockedInformers) GetInformerForKind(ctx context.Context, gvk schema.Gro
 // same time, and the fake informer appends them without a lock of its own.
 type lockedInformer struct {
 	cache.Informer
-	mu *sync.Mutex
+	cache *lockedInformers
+	gvk   schema.GroupVersionKind
 }
 
 func (i lockedInformer) AddEventHandler(h toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
+	i.cache.mu.Lock()
+	defer i.cache.mu.Unlock()
+	if i.cache.handlers == nil {
+		i.cache.handlers = map[schema.GroupVersionKind]int{}
+	}
+	i.cache.handlers[i.gvk]++
 	return i.Informer.AddEventHandler(h)
 }
 
@@ -710,7 +729,7 @@ func TestControllerWatchesSourceProvidersAndTheirJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registerReconcilers(mgr, cfg); err != nil {
+	if err := registerReconcilers(mgr, cfg, discoveryOf(allResources...), quiet()); err != nil {
 		t.Fatal(err)
 	}
 	kind := migrationv1alpha1.GroupVersion.WithKind

@@ -150,7 +150,7 @@ func TestRegisterReconcilersAddsTheMigrationControllerOnlyWithAnImage(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := registerReconcilers(rec, cfg); err != nil {
+			if err := registerReconcilers(rec, cfg, discoveryOf(allResources...), quiet()); err != nil {
 				t.Fatal(err)
 			}
 			var controllers []controller.Controller
@@ -189,7 +189,7 @@ func TestRegisterReconcilersRefusesAMigrationConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Landing.ModuleSource = " "
-	err = registerReconcilers(rec, cfg)
+	err = registerReconcilers(rec, cfg, discoveryOf(allResources...), quiet())
 	if err == nil || !strings.HasPrefix(err.Error(), "migration reconciler: ") ||
 		!strings.Contains(err.Error(), "the landing module source is empty") {
 		t.Fatalf("error = %v, want the migration reconciler's refusal", err)

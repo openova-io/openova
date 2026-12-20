@@ -96,15 +96,21 @@ export function ActionDialog({ action, name, cutover, rows, onClose, onDone, now
 
   const toggle = (id: string) => setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))
 
+  // While a request is in flight the dialog stays open (Escape, the backdrop,
+  // the cross and Close do nothing): a refusal that arrives later is shown.
+  const close = () => {
+    if (!busy) onClose()
+  }
+
   return (
     <ModalShell
       id={`migration-${action}`}
       open
       title={TITLE[action]}
       subtitle={name}
-      onClose={onClose}
+      onClose={close}
       primary={{ label: primary, onClick: () => void commit(), disabled: !ready || busy, loading: busy, danger: action === 'rollback' || action === 'cancel' }}
-      secondary={{ label: 'Close', onClick: onClose }}
+      secondary={{ label: 'Close', onClick: close }}
     >
       <p data-testid="migration-action-consequence" className="mb-3 text-sm">
         {action === 'cutover' && remove ? NO_CUTOVER : CONSEQUENCE[action]}
