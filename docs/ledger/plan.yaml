@@ -10468,6 +10468,7 @@ packages:
   - products/catalyst/bootstrap/ui/src/widgets/bootstrap-progress/BootstrapProgress.tsx
   - scripts/check-controller-workflow-uniformity.sh
   - scripts/check-vendor-coupling.sh
+  - scripts/network-guards-baseline.tsv
   - scripts/provider-leak-baseline.tsv
   - tools/guards/README.md
   - tools/guards/cmd/installation-literals/register.yaml
@@ -10495,7 +10496,7 @@ packages:
     files: 70
     lines: 1800
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: A Go guard in the module tools/guards holds seven shared directories at hard zero for the provider-leak scanner, so that no shared file under them may name a cloud provider, and the older vendor-coupling guard and its workflow are deleted.
 - id: CLD-221
