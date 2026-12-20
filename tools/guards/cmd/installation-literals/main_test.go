@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -136,6 +137,11 @@ func TestTheTiers(t *testing.T) {
 		"ui/package-lock.json":  false,
 		"Cargo.lock":            false,
 		"a/__tests__/x.test.js": false,
+		// Helm renders templates/tests/ into every installation as test hooks.
+		"platform/x/chart/templates/tests/function-test.yaml": true,
+		"products/x/chart/templates/e2e/mock/x.yaml":          true,
+		"platform/x/chart/tests/render.sh":                    false,
+		"a/testdata/c/chart/templates/x.yaml":                 false,
 	}
 	for p, want := range cases {
 		if got := isCode(p); got != want {
@@ -471,6 +477,26 @@ func addScript(f map[string]string) {
 	f[registerPath] = register(append(goodEntries(), entry{File: "app/new.sh", Class: "behaviour", Literals: map[string]int{litA: 1}, Reason: "the script needs it", Change: "later"})...)
 }
 
+// hookTest is a chart's Helm test template: code by the tier rule, counted in
+// the baseline before it.
+const hookTest = "platform/x/chart/templates/tests/t.yaml"
+
+// counted puts hookTest, with n lines holding litA, in the baseline.
+func counted(n int) func(map[string]string) {
+	return func(f map[string]string) {
+		f[hookTest] = strings.Repeat("image: "+litA+"/x\n", n)
+		f[baselinePath] += jsonString(hookTest, true) + ": " + strconv.Itoa(n) + "\n"
+	}
+}
+
+// registered puts hookTest, with n lines holding litA, in the register.
+func registered(n int) func(map[string]string) {
+	return func(f map[string]string) {
+		f[hookTest] = strings.Repeat("image: "+litA+"/x\n", n)
+		f[registerPath] = register(append(goodEntries(), entry{File: hookTest, Class: "behaviour", Literals: map[string]int{litA: n}, Reason: textReason, Change: "later"})...)
+	}
+}
+
 // flip moves the comment entry of app/notes.yaml to behaviour.
 var flip = edit(func(es []entry) []entry {
 	es[0].Class, es[0].Change = "behaviour", "later"
@@ -535,6 +561,10 @@ func TestTheChange(t *testing.T) {
 			want: "note: grown app/new.sh: the entry is new to the register (allowed by the decision the body names)"},
 		{name: "grown: without a body file, the message of the head commit is the body", base: accepted("Accepted"), head: both(accepted("Accepted"), addScript), msg: []string{"Decision: ADR-0001"},
 			want: "0 findings"},
+		{name: "grown: a Helm test template the base's baseline counted moves to the register without a decision", base: counted(1), head: registered(1),
+			want: "note: " + hookTest + " moves from the baseline (1 lines) to the register"},
+		{name: "grown: a moved file with more lines than the base's baseline counted fails", base: counted(1), head: registered(2), code: 1,
+			want: "FAIL grown " + hookTest + ": the entry is new to the register" + grownTail},
 		{name: "decision: a record the base does not hold fails", head: addScript, body: "Decision: ADR-0002\n", code: 1,
 			want: "FAIL decision ADR-0002: names no file docs/adr/0002-*.md on the base"},
 		{name: "decision: another accepted record of the base does not stand for the one named", base: accepted("Accepted"), head: both(accepted("Accepted"), addScript), body: "Decision: ADR-0002\n", code: 1,

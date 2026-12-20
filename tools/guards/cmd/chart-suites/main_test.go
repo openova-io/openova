@@ -42,6 +42,15 @@ var fixture = map[string]string{
 		"grep -q z \"$REPO/platform/notests/chart/values.yaml\"\n",
 	"products/umbrella/chart/tests/vars.sh": "#!/usr/bin/env bash\nvars=\"$REPO/tests/fixtures/variables\"\n. \"$vars/today.env\"\n" +
 		"data=\"$REPO/tests/data/\"\ncat \"${data}seed.json\"\n",
+	// Case za: a read written from the test's folder, as the chargeback and
+	// agents-service-management tests read their Go code.
+	// Case zb: a read written from the chart folder. Case g: a folder read
+	// (docs) selects nothing.
+	"products/umbrella/chart/tests/rel.sh": "#!/usr/bin/env bash\nHERE=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"\n" +
+		"sed -n 1p \"$HERE/../../cmd/u/db.go\"\nCHART_DIR=\"$(cd \"${1:-$HERE/..}\" && pwd)\"\n" +
+		"grep -q modes \"$CHART_DIR/../blueprint.yaml\"\nls \"$REPO/docs\" > /dev/null\n",
+	"products/umbrella/cmd/u/db.go":      "package u\n",
+	"products/umbrella/blueprint.yaml":   "modes: []\n",
 	"docs/RUNBOOKS.md":                   "x\n",
 	"README.md":                          "x\n",
 	"platform/alpha/README.md":           "x\n",
@@ -147,6 +156,12 @@ var cases = []struct {
 			"core/pkg/shared/shared.go":             "package shared\nconst X = \"moved\"\n",
 			"platform/gamma/chart/templates/x.yaml": "kind: Secret\n# edited\n",
 		}, want: `{"include":[{"path":"platform/beta"},{"path":"products/umbrella"}]}`},
+	// za is rule 2 by the reads: until it, the file was a read trigger-reads
+	// judged covered by the workflow's paths, and no suite ran.
+	{id: "za", label: "a file a test reads from its own folder selects the chart",
+		edit: map[string]string{"products/umbrella/cmd/u/db.go": "package u\nconst X = 1\n"}, want: umbrella},
+	{id: "zb", label: "a file a test reads from the chart folder selects the chart",
+		edit: map[string]string{"products/umbrella/blueprint.yaml": "modes: [singleton]\n"}, want: umbrella},
 }
 
 func TestCases(t *testing.T) {

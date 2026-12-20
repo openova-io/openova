@@ -31,6 +31,9 @@ set -euo pipefail
 # gating the bp-postgres helm-push (no 0.2.3/0.2.4 ever published). Absolute-izing
 # here makes every `$CHART_DIR/...` reference stable regardless of the cd.
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+# The repository root, so that a read outside the chart is written from it and
+# the trigger-reads guard and the suite selection see it.
+REPO_ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -1072,7 +1075,7 @@ if grep -qE '^  placement: active-hotstandby$' "$TMP/ahs-appcr.yaml"; then
   fail "#3375 REGRESSION: Application CR re-introduced the banned 'active-hotstandby' placement spelling"
 fi
 # (b) blueprint.yaml placementSchema.modes — canonical 4-mode set, no legacy.
-BP_YAML="$CHART_DIR/../blueprint.yaml"
+BP_YAML="$REPO_ROOT/platform/postgres/blueprint.yaml"
 [ -f "$BP_YAML" ] || fail "#3375: blueprint.yaml not found at $BP_YAML"
 modes_line=$(grep -E '^[[:space:]]*modes:[[:space:]]*\[' "$BP_YAML" | head -1)
 [ -n "$modes_line" ] || fail "#3375: placementSchema.modes line not found in blueprint.yaml"
