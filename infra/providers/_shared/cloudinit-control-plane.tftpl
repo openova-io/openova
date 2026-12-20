@@ -46,13 +46,11 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 package_update: true
-package_upgrade: false
 packages:
   - curl
   - iptables
   - jq
   - ca-certificates
-  - git
 %{ if enable_fail2ban ~}
   - fail2ban
 %{ endif ~}
@@ -460,8 +458,8 @@ write_files:
   # ── Flux bootstrap: the OCIRepository catalog + one root Kustomization ──
   # From here Flux owns the cluster. The postBuild.substitute map threads
   # every Sovereign-shape value into clusters/_template/bootstrap-kit/*.
-  # The substitutes that differ per cloud (HCLOUD_HR_SUSPEND vs
-  # HUAWEI_HR_SUSPEND, the registry-mirror endpoint) are
+  # The substitutes that differ per cloud (the registry-mirror endpoint,
+  # the storage class) are
   # the input provider_substitutes_yaml (CLD-131): each provider module
   # renders its own provider-substitutes.yaml.tftpl and passes the text,
   # which the ConfigMap sovereign-variables below writes in.
@@ -1266,5 +1264,3 @@ runcmd:
   # and can expire before a slow 2-region bootstrap finishes. Re-touching
   # cloud-init-complete is an idempotent no-op.
   - ${fail_mark_cmd}cloud-init-complete||true
-
-final_message: "Catalyst CP bootstrap done; Flux reconciling ${sovereign_fqdn}"

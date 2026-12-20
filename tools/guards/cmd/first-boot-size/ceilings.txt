@@ -20,21 +20,21 @@
 #
 # hetzner: the hard limits are what the module accepts at plan time (its
 # preconditions; infra/providers/hetzner/user_data_worst_case.py).
-ceiling	hetzner	control-plane, primary region (worst case)	29200	32576
-ceiling	hetzner	control-plane, secondary region (worst case)	29900	32256
+ceiling	hetzner	control-plane, primary region (worst case)	28800	32576
+ceiling	hetzner	control-plane, secondary region (worst case)	29600	32256
 ceiling	hetzner	worker, primary region (worst case)	6000	30720
 ceiling	hetzner	worker, secondary region (worst case)	6000	30720
-ceiling	hetzner	control-plane, primary region, 6 regions (worst case)	29800	32576
-ceiling	hetzner	control-plane, secondary region, 6 regions (worst case)	30400	32256
+ceiling	hetzner	control-plane, primary region, 6 regions (worst case)	29400	32576
+ceiling	hetzner	control-plane, secondary region, 6 regions (worst case)	30200	32256
 ceiling	hetzner	worker, primary region, 6 regions (worst case)	6000	30720
 ceiling	hetzner	worker, secondary region, 6 regions (worst case)	6000	30720
 # huawei: the cloud's limit of profile.yaml (userDataLimitBytes).
-ceiling	huawei	control-plane, primary region (worst case)	31300	32768
-ceiling	huawei	control-plane, secondary region (worst case)	30800	32768
+ceiling	huawei	control-plane, primary region (worst case)	30600	32768
+ceiling	huawei	control-plane, secondary region (worst case)	30200	32768
 ceiling	huawei	worker, primary region (worst case)	8100	32768
 ceiling	huawei	worker, secondary region (worst case)	8100	32768
-ceiling	huawei	control-plane, primary region, 6 regions (worst case)	32300	32768
-ceiling	huawei	control-plane, secondary region, 6 regions (worst case)	31800	32768
+ceiling	huawei	control-plane, primary region, 6 regions (worst case)	31600	32768
+ceiling	huawei	control-plane, secondary region, 6 regions (worst case)	31200	32768
 ceiling	huawei	worker, primary region, 6 regions (worst case)	8100	32768
 ceiling	huawei	worker, secondary region, 6 regions (worst case)	8100	32768
 # aws: the cloud's limit of profile.yaml (userDataLimitBytes, 16384); the worst

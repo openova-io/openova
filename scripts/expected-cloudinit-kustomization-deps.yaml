@@ -12,8 +12,8 @@
 # ships as a committed Flux Kustomization CR, so it is not covered by this
 # .tftpl-scanning guard.) The hazard is PROVEN TWICE: `sovereign-tls`
 # used to dependsOn the whole `bootstrap-kit` Kustomization, so (1) when
-# shared-PG stalled on hw130 the wildcard-TLS cert path was serialized behind
-# it and ALL TLS was delayed ~75 min, and (2) on hw167 a leaf app
+# shared-PG stalled on one live Sovereign the wildcard-TLS cert path was serialized behind
+# it and ALL TLS was delayed ~75 min, and (2) on another a leaf app
 # (bp-guacamole slot 52, jdbc-seed Job DeadlineExceeded on a missing
 # guacamole-pg-app secret) wedged bootstrap-kit indefinitely → the wildcard
 # Certificate was NEVER created → cilium-envoy HTTPS listener
@@ -64,7 +64,17 @@ kustomizations:
     # (the platform API of slot 13 takes the robot token and the hand-over key
     # at start), so it waits for the Kustomization that renders them. That
     # Kustomization holds four Secrets and nothing that can wedge: the edge
-    # costs seconds, unlike the broad edges this file forbids.
+    # costs seconds, unlike the broad edges this file forbids. CLD-202 — it
+    # also waits for provider-variables: its first substitute source is that
+    # ConfigMap (not optional), the fixed pack values that left first boot.
+    depends_on: [bootstrap-secrets, provider-variables]
+  - name: provider-variables
+    # CLD-202 — applies the ConfigMap flux-system/provider-variables from the
+    # overlay of the Sovereign's provider pack
+    # (clusters/_template/providers/<pack>/variables): the fixed pack values
+    # Flux reads from Git instead of first boot. One ConfigMap, nothing that
+    # can wedge; it waits only for the bootstrap Secrets, as provider-pack
+    # does. Provider-agnostic (NOT optional).
     depends_on: [bootstrap-secrets]
   - name: provider-pack
     # CLD-144 — applies the overlay of the Sovereign's provider pack
@@ -78,10 +88,10 @@ kustomizations:
     # #3845 — NARROWED off the broad `bootstrap-kit` edge (the #3380 row-D
     # narrowing). The Sovereign's wildcard TLS + Gateway must not be gated on
     # all ~50 bootstrap-kit HRs being Ready: a single leaf app failing (caught
-    # live hw167 — bp-guacamole jdbc-seed Job DeadlineExceeded) wedged
+    # live — bp-guacamole jdbc-seed Job DeadlineExceeded) wedged
     # bootstrap-kit, blocked sovereign-tls, and the wildcard cert was never
     # issued → cilium-envoy HTTPS listener InvalidCertificateRef → console 000.
-    # Same hazard class as the hw130 ~75-min TLS delay this guard's header
+    # Same hazard class as the ~75-min TLS delay this guard's header
     # documents. Now reconciles in parallel (wait:false + retryInterval),
     # retrying the Certificate/Gateway apply until the cert-manager.io +
     # gateway.networking.k8s.io CRDs register — the bootstrap-kit-crs idiom.
@@ -92,7 +102,7 @@ kustomizations:
     # NO dependsOn (depends_on: []): it reconciles in parallel + retries until
     # the operator CRDs exist. It must NOT depend on bootstrap-kit — several CRs
     # are APP DBs the apps INSIDE bootstrap-kit need Ready, so a dependsOn
-    # deadlocks circularly (app→DB CR→bootstrap-kit Ready→app; caught live hw162).
+    # deadlocks circularly (app→DB CR→bootstrap-kit Ready→app; caught live).
     # Provider-agnostic (NOT optional).
     depends_on: []
   - name: sovereign-region-bootstrap

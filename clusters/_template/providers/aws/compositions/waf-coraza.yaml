@@ -1,0 +1,342 @@
+# Composition waf-coraza (ADR-0038, WF1 to WF6; contract C6, sections
+# Compositions and selection and Single writer; NET-257): a
+# WebApplicationFirewall (the definition of bp-crossplane-claims,
+# platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml)
+# becomes the front listener of its Gateway, two CiliumEnvoyConfigs in the
+# object's namespace (the Gateway's, WF4):
+#
+#   <name>-https  port 443: TLS ends with the Gateway's certificate, the
+#                 Secret sovereign-wildcard-tls-<fqdn dashed> of the Gateway's
+#                 namespace, for *.<fqdn> and <fqdn>; then the Coraza filter,
+#                 then the router, on the Gateway's route configuration
+#                 <namespace>/cilium-gateway-<gateway>/listener-secure.
+#   <name>-http   port 80: the same filter and router on
+#                 <namespace>/cilium-gateway-<gateway>/listener-insecure.
+#
+# Both carry the annotation cec.cilium.io/use-original-source-address "false"
+# (WF2), so the router dials the Gateway's backends from the node, as the
+# Gateway does. The routes stay the Gateway's: HTTPRoutes remain their only
+# source. Both connection managers accept the websocket upgrade
+# (upgradeConfigs), as the Gateway's own listeners do. The listeners bind
+# the public host ports 443 and 80 of the nodes where the Gateway's
+# listeners bind and the filter file lies, the nodes
+# labelled catalyst.openova.io/node-role=edge (spec.nodeSelector of both, as
+# gatewayAPI.hostNetwork.nodes of bootstrap-kit slot 01); cilium-envoy on the
+# other nodes never receives them. Choosing this Composition is one commit
+# that adds the object and moves the Gateway's listeners to internal ports
+# (sharedGateway of bp-sovereign-tls-vars, WF6). This Composition is the only
+# writer of the front listener.
+#
+# The filter is coraza-proxy-wasm 0.6.0 (Coraza 3.3.3, Core Rule Set 4.14.0),
+# the file NET-254 places on every edge node at
+# /var/lib/openova/coraza-filter/. Its configuration is a Struct, which Envoy
+# hands to the filter as JSON (wasm.proto, PluginConfig.configuration): one
+# list of directives, slot by slot, in this order:
+#
+#   0-1    the recommended configuration, the engine on
+#   2      SecRequestBodyLimit = spec.requestBodyLimitKb x 1024
+#   3-4    no response body, the rule set's setup
+#   5      the paranoia level spec.level and the mode spec.mode (tx.waf_mode)
+#   6-21   spec.hostOverrides[0..7]: the level, then the mode, of one host
+#   22     tx.waf_mode detect: the engine only detects for this request
+#   23-46  spec.exclusions[0..7]: one chained rule per exclusion, host, path
+#          prefix, then ctl:ruleRemoveById for each of its rules
+#   47     the Core Rule Set
+#
+# Envoy matches a host without regard to case, so every rule on SERVER_NAME
+# lower-cases the request's host first (t:none,t:lowercase) and compares it
+# with the host of the object, which the patch lower-cases (Convert ToLower)
+# before it writes the rule.
+#
+# A slot whose field is absent keeps its comment line. The definition allows
+# at most 8 host overrides and 8 exclusions, the slots below. spec.failureMode
+# becomes the filter's failurePolicy (closed = FAIL_CLOSED, open =
+# FAIL_OPEN). The schema keeps every interpolated value free of quotes and
+# spaces, so no field can add a directive.
+#
+# status.implementation is the composed listener's label, status.effectiveMode
+# its annotation compose.openova.io/mode, status.composed true once the HTTPS
+# listener exists. status.ready, reason and lastProofAt are the hourly proof's
+# alone (NET-258), so no patch here writes them. The overlays of the Huawei,
+# local and Hetzner packs carry this file byte for byte
+# (platform/crossplane-claims/chart/tests/waf-composition.sh); the Flux
+# Kustomization provider-pack substitutes SOVEREIGN_FQDN and
+# SOVEREIGN_FQDN_DASHED.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: waf-coraza
+  labels:
+    compose.openova.io/contract: waf
+    compose.openova.io/implementation: coraza
+spec:
+  compositeTypeRef:
+    apiVersion: compose.openova.io/v1alpha1
+    kind: WebApplicationFirewall
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        patchSets:
+          - name: filter
+            patches:
+              - {type: FromCompositeFieldPath, fromFieldPath: spec.mode, toFieldPath: 'metadata.annotations[compose.openova.io/mode]'}
+              - {type: FromCompositeFieldPath, fromFieldPath: spec.failureMode, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.failurePolicy', transforms: [{type: map, map: {closed: FAIL_CLOSED, open: FAIL_OPEN}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: spec.requestBodyLimitKb, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[2]', transforms: [{type: math, math: {type: Multiply, multiply: 1024}}, {type: convert, convert: {toType: string}}, {type: string, string: {type: Format, fmt: 'SecRequestBodyLimit %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: spec.level}, {fromFieldPath: spec.level}, {fromFieldPath: spec.mode}], strategy: string, string: {fmt: 'SecAction "id:10001,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[5]'}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[0].host'}, {fromFieldPath: 'spec.hostOverrides[0].level'}, {fromFieldPath: 'spec.hostOverrides[0].level'}], strategy: string, string: {fmt: '%s" "id:10110,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[6]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[0].host'}, {fromFieldPath: 'spec.hostOverrides[0].mode'}], strategy: string, string: {fmt: '%s" "id:10120,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[7]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[1].host'}, {fromFieldPath: 'spec.hostOverrides[1].level'}, {fromFieldPath: 'spec.hostOverrides[1].level'}], strategy: string, string: {fmt: '%s" "id:10111,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[8]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[1].host'}, {fromFieldPath: 'spec.hostOverrides[1].mode'}], strategy: string, string: {fmt: '%s" "id:10121,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[9]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[2].host'}, {fromFieldPath: 'spec.hostOverrides[2].level'}, {fromFieldPath: 'spec.hostOverrides[2].level'}], strategy: string, string: {fmt: '%s" "id:10112,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[10]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[2].host'}, {fromFieldPath: 'spec.hostOverrides[2].mode'}], strategy: string, string: {fmt: '%s" "id:10122,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[11]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[3].host'}, {fromFieldPath: 'spec.hostOverrides[3].level'}, {fromFieldPath: 'spec.hostOverrides[3].level'}], strategy: string, string: {fmt: '%s" "id:10113,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[12]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[3].host'}, {fromFieldPath: 'spec.hostOverrides[3].mode'}], strategy: string, string: {fmt: '%s" "id:10123,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[13]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[4].host'}, {fromFieldPath: 'spec.hostOverrides[4].level'}, {fromFieldPath: 'spec.hostOverrides[4].level'}], strategy: string, string: {fmt: '%s" "id:10114,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[14]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[4].host'}, {fromFieldPath: 'spec.hostOverrides[4].mode'}], strategy: string, string: {fmt: '%s" "id:10124,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[15]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[5].host'}, {fromFieldPath: 'spec.hostOverrides[5].level'}, {fromFieldPath: 'spec.hostOverrides[5].level'}], strategy: string, string: {fmt: '%s" "id:10115,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[16]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[5].host'}, {fromFieldPath: 'spec.hostOverrides[5].mode'}], strategy: string, string: {fmt: '%s" "id:10125,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[17]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[6].host'}, {fromFieldPath: 'spec.hostOverrides[6].level'}, {fromFieldPath: 'spec.hostOverrides[6].level'}], strategy: string, string: {fmt: '%s" "id:10116,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[18]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[6].host'}, {fromFieldPath: 'spec.hostOverrides[6].mode'}], strategy: string, string: {fmt: '%s" "id:10126,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[19]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[7].host'}, {fromFieldPath: 'spec.hostOverrides[7].level'}, {fromFieldPath: 'spec.hostOverrides[7].level'}], strategy: string, string: {fmt: '%s" "id:10117,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.blocking_paranoia_level=%v,setvar:tx.detection_paranoia_level=%v"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[20]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: 'spec.hostOverrides[7].host'}, {fromFieldPath: 'spec.hostOverrides[7].mode'}], strategy: string, string: {fmt: '%s" "id:10127,phase:1,pass,t:none,t:lowercase,nolog,setvar:tx.waf_mode=%s"'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[21]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[0].host', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[23]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s" "id:10200,phase:1,pass,t:none,t:lowercase,nolog,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[0].pathPrefix', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[24]', transforms: [{type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@beginsWith %s" "t:none,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[0].ruleIds', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[25]', transforms: [{type: string, string: {type: Join, join: {separator: ','}}}, {type: string, string: {type: Replace, replace: {search: ',', replace: ',ctl:ruleRemoveById='}}}, {type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@unconditionalMatch" "t:none,ctl:ruleRemoveById=%s"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[1].host', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[26]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s" "id:10201,phase:1,pass,t:none,t:lowercase,nolog,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[1].pathPrefix', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[27]', transforms: [{type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@beginsWith %s" "t:none,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[1].ruleIds', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[28]', transforms: [{type: string, string: {type: Join, join: {separator: ','}}}, {type: string, string: {type: Replace, replace: {search: ',', replace: ',ctl:ruleRemoveById='}}}, {type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@unconditionalMatch" "t:none,ctl:ruleRemoveById=%s"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[2].host', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[29]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s" "id:10202,phase:1,pass,t:none,t:lowercase,nolog,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[2].pathPrefix', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[30]', transforms: [{type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@beginsWith %s" "t:none,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[2].ruleIds', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[31]', transforms: [{type: string, string: {type: Join, join: {separator: ','}}}, {type: string, string: {type: Replace, replace: {search: ',', replace: ',ctl:ruleRemoveById='}}}, {type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@unconditionalMatch" "t:none,ctl:ruleRemoveById=%s"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[3].host', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[32]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s" "id:10203,phase:1,pass,t:none,t:lowercase,nolog,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[3].pathPrefix', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[33]', transforms: [{type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@beginsWith %s" "t:none,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[3].ruleIds', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[34]', transforms: [{type: string, string: {type: Join, join: {separator: ','}}}, {type: string, string: {type: Replace, replace: {search: ',', replace: ',ctl:ruleRemoveById='}}}, {type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@unconditionalMatch" "t:none,ctl:ruleRemoveById=%s"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[4].host', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[35]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s" "id:10204,phase:1,pass,t:none,t:lowercase,nolog,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[4].pathPrefix', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[36]', transforms: [{type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@beginsWith %s" "t:none,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[4].ruleIds', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[37]', transforms: [{type: string, string: {type: Join, join: {separator: ','}}}, {type: string, string: {type: Replace, replace: {search: ',', replace: ',ctl:ruleRemoveById='}}}, {type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@unconditionalMatch" "t:none,ctl:ruleRemoveById=%s"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[5].host', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[38]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s" "id:10205,phase:1,pass,t:none,t:lowercase,nolog,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[5].pathPrefix', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[39]', transforms: [{type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@beginsWith %s" "t:none,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[5].ruleIds', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[40]', transforms: [{type: string, string: {type: Join, join: {separator: ','}}}, {type: string, string: {type: Replace, replace: {search: ',', replace: ',ctl:ruleRemoveById='}}}, {type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@unconditionalMatch" "t:none,ctl:ruleRemoveById=%s"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[6].host', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[41]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s" "id:10206,phase:1,pass,t:none,t:lowercase,nolog,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[6].pathPrefix', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[42]', transforms: [{type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@beginsWith %s" "t:none,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[6].ruleIds', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[43]', transforms: [{type: string, string: {type: Join, join: {separator: ','}}}, {type: string, string: {type: Replace, replace: {search: ',', replace: ',ctl:ruleRemoveById='}}}, {type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@unconditionalMatch" "t:none,ctl:ruleRemoveById=%s"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[7].host', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[44]', transforms: [{type: string, string: {type: Convert, convert: ToLower}}, {type: string, string: {type: Format, fmt: 'SecRule SERVER_NAME "@streq %s" "id:10207,phase:1,pass,t:none,t:lowercase,nolog,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[7].pathPrefix', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[45]', transforms: [{type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@beginsWith %s" "t:none,chain"'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: 'spec.exclusions[7].ruleIds', toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.httpFilters[0].typedConfig.config.configuration.value.directives_map.default[46]', transforms: [{type: string, string: {type: Join, join: {separator: ','}}}, {type: string, string: {type: Replace, replace: {search: ',', replace: ',ctl:ruleRemoveById='}}}, {type: string, string: {type: Format, fmt: 'SecRule REQUEST_FILENAME "@unconditionalMatch" "t:none,ctl:ruleRemoveById=%s"'}}]}
+        resources:
+          - name: front-https
+            base:
+              apiVersion: cilium.io/v2
+              kind: CiliumEnvoyConfig
+              metadata:
+                labels:
+                  compose.openova.io/contract: waf
+                  compose.openova.io/implementation: coraza
+                annotations:
+                  cec.cilium.io/use-original-source-address: "false"
+              spec:
+                nodeSelector:
+                  matchLabels:
+                    catalyst.openova.io/node-role: edge
+                resources:
+                  - '@type': type.googleapis.com/envoy.config.listener.v3.Listener
+                    name: front-https
+                    address: {socketAddress: {address: 0.0.0.0, portValue: 443}}
+                    listenerFilters:
+                      - name: envoy.filters.listener.tls_inspector
+                        typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector}
+                    filterChains:
+                      - filterChainMatch: {serverNames: ['*.${SOVEREIGN_FQDN}', '${SOVEREIGN_FQDN}'], transportProtocol: tls}
+                        transportSocket:
+                          name: envoy.transport_sockets.tls
+                          typedConfig:
+                            '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+                            commonTlsContext:
+                              tlsCertificateSdsSecretConfigs:
+                                - name: ""
+                        filters:
+                          - name: envoy.filters.network.http_connection_manager
+                            typedConfig:
+                              '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                              statPrefix: front-https
+                              useRemoteAddress: true
+                              upgradeConfigs: [{upgradeType: websocket}]
+                              httpFilters:
+                                - name: envoy.filters.http.wasm
+                                  typedConfig:
+                                    '@type': type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+                                    config:
+                                      name: coraza-filter
+                                      rootId: ""
+                                      failurePolicy: FAIL_CLOSED
+                                      vmConfig: {runtime: envoy.wasm.runtime.v8, vmId: coraza, code: {local: {filename: /var/lib/openova/coraza-filter/coraza-proxy-wasm-0.6.0.wasm}}}
+                                      configuration:
+                                        '@type': type.googleapis.com/google.protobuf.Struct
+                                        value:
+                                          default_directives: default
+                                          directives_map:
+                                            default:
+                                              - Include @recommended-conf
+                                              - SecRuleEngine On
+                                              - '# request body limit'
+                                              - SecResponseBodyAccess Off
+                                              - Include @crs-setup-conf
+                                              - '# paranoia level and mode'
+                                              - '# host override 0, level'
+                                              - '# host override 0, mode'
+                                              - '# host override 1, level'
+                                              - '# host override 1, mode'
+                                              - '# host override 2, level'
+                                              - '# host override 2, mode'
+                                              - '# host override 3, level'
+                                              - '# host override 3, mode'
+                                              - '# host override 4, level'
+                                              - '# host override 4, mode'
+                                              - '# host override 5, level'
+                                              - '# host override 5, mode'
+                                              - '# host override 6, level'
+                                              - '# host override 6, mode'
+                                              - '# host override 7, level'
+                                              - '# host override 7, mode'
+                                              - 'SecRule TX:waf_mode "@streq detect" "id:10030,phase:1,pass,t:none,nolog,ctl:ruleEngine=DetectionOnly"'
+                                              - '# exclusion 0, host'
+                                              - '# exclusion 0, path'
+                                              - '# exclusion 0, rules'
+                                              - '# exclusion 1, host'
+                                              - '# exclusion 1, path'
+                                              - '# exclusion 1, rules'
+                                              - '# exclusion 2, host'
+                                              - '# exclusion 2, path'
+                                              - '# exclusion 2, rules'
+                                              - '# exclusion 3, host'
+                                              - '# exclusion 3, path'
+                                              - '# exclusion 3, rules'
+                                              - '# exclusion 4, host'
+                                              - '# exclusion 4, path'
+                                              - '# exclusion 4, rules'
+                                              - '# exclusion 5, host'
+                                              - '# exclusion 5, path'
+                                              - '# exclusion 5, rules'
+                                              - '# exclusion 6, host'
+                                              - '# exclusion 6, path'
+                                              - '# exclusion 6, rules'
+                                              - '# exclusion 7, host'
+                                              - '# exclusion 7, path'
+                                              - '# exclusion 7, rules'
+                                              - Include @owasp_crs/*.conf
+                                - name: envoy.filters.http.router
+                                  typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
+                              rds: {routeConfigName: ""}
+            patches:
+              - {type: PatchSet, patchSetName: filter}
+              - {type: FromCompositeFieldPath, fromFieldPath: metadata.name, toFieldPath: metadata.name, transforms: [{type: string, string: {type: Format, fmt: '%s-https'}}]}
+              - {type: FromCompositeFieldPath, fromFieldPath: metadata.namespace, toFieldPath: 'spec.resources[0].filterChains[0].transportSocket.typedConfig.commonTlsContext.tlsCertificateSdsSecretConfigs[0].name', transforms: [{type: string, string: {type: Format, fmt: 'cilium-secrets/%s-sovereign-wildcard-tls-${SOVEREIGN_FQDN_DASHED}'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: metadata.namespace}, {fromFieldPath: spec.gatewayRef.name}], strategy: string, string: {fmt: '%s/cilium-gateway-%s/listener-secure'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.rds.routeConfigName'}
+              - {type: ToCompositeFieldPath, fromFieldPath: 'metadata.labels[compose.openova.io/implementation]', toFieldPath: status.implementation}
+              - {type: ToCompositeFieldPath, fromFieldPath: 'metadata.annotations[compose.openova.io/mode]', toFieldPath: status.effectiveMode}
+              - {type: ToCompositeFieldPath, fromFieldPath: metadata.uid, toFieldPath: status.composed, transforms: [{type: match, match: {patterns: [{type: regexp, regexp: '.+', result: true}], fallbackValue: false}}]}
+            readinessChecks:
+              - {type: NonEmpty, fieldPath: metadata.uid}
+          - name: front-http
+            base:
+              apiVersion: cilium.io/v2
+              kind: CiliumEnvoyConfig
+              metadata:
+                labels:
+                  compose.openova.io/contract: waf
+                  compose.openova.io/implementation: coraza
+                annotations:
+                  cec.cilium.io/use-original-source-address: "false"
+              spec:
+                nodeSelector:
+                  matchLabels:
+                    catalyst.openova.io/node-role: edge
+                resources:
+                  - '@type': type.googleapis.com/envoy.config.listener.v3.Listener
+                    name: front-http
+                    address: {socketAddress: {address: 0.0.0.0, portValue: 80}}
+                    filterChains:
+                      - filters:
+                          - name: envoy.filters.network.http_connection_manager
+                            typedConfig:
+                              '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                              statPrefix: front-http
+                              useRemoteAddress: true
+                              upgradeConfigs: [{upgradeType: websocket}]
+                              httpFilters:
+                                - name: envoy.filters.http.wasm
+                                  typedConfig:
+                                    '@type': type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+                                    config:
+                                      name: coraza-filter
+                                      rootId: ""
+                                      failurePolicy: FAIL_CLOSED
+                                      vmConfig: {runtime: envoy.wasm.runtime.v8, vmId: coraza, code: {local: {filename: /var/lib/openova/coraza-filter/coraza-proxy-wasm-0.6.0.wasm}}}
+                                      configuration:
+                                        '@type': type.googleapis.com/google.protobuf.Struct
+                                        value:
+                                          default_directives: default
+                                          directives_map:
+                                            default:
+                                              - Include @recommended-conf
+                                              - SecRuleEngine On
+                                              - '# request body limit'
+                                              - SecResponseBodyAccess Off
+                                              - Include @crs-setup-conf
+                                              - '# paranoia level and mode'
+                                              - '# host override 0, level'
+                                              - '# host override 0, mode'
+                                              - '# host override 1, level'
+                                              - '# host override 1, mode'
+                                              - '# host override 2, level'
+                                              - '# host override 2, mode'
+                                              - '# host override 3, level'
+                                              - '# host override 3, mode'
+                                              - '# host override 4, level'
+                                              - '# host override 4, mode'
+                                              - '# host override 5, level'
+                                              - '# host override 5, mode'
+                                              - '# host override 6, level'
+                                              - '# host override 6, mode'
+                                              - '# host override 7, level'
+                                              - '# host override 7, mode'
+                                              - 'SecRule TX:waf_mode "@streq detect" "id:10030,phase:1,pass,t:none,nolog,ctl:ruleEngine=DetectionOnly"'
+                                              - '# exclusion 0, host'
+                                              - '# exclusion 0, path'
+                                              - '# exclusion 0, rules'
+                                              - '# exclusion 1, host'
+                                              - '# exclusion 1, path'
+                                              - '# exclusion 1, rules'
+                                              - '# exclusion 2, host'
+                                              - '# exclusion 2, path'
+                                              - '# exclusion 2, rules'
+                                              - '# exclusion 3, host'
+                                              - '# exclusion 3, path'
+                                              - '# exclusion 3, rules'
+                                              - '# exclusion 4, host'
+                                              - '# exclusion 4, path'
+                                              - '# exclusion 4, rules'
+                                              - '# exclusion 5, host'
+                                              - '# exclusion 5, path'
+                                              - '# exclusion 5, rules'
+                                              - '# exclusion 6, host'
+                                              - '# exclusion 6, path'
+                                              - '# exclusion 6, rules'
+                                              - '# exclusion 7, host'
+                                              - '# exclusion 7, path'
+                                              - '# exclusion 7, rules'
+                                              - Include @owasp_crs/*.conf
+                                - name: envoy.filters.http.router
+                                  typedConfig: {'@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router}
+                              rds: {routeConfigName: ""}
+            patches:
+              - {type: PatchSet, patchSetName: filter}
+              - {type: FromCompositeFieldPath, fromFieldPath: metadata.name, toFieldPath: metadata.name, transforms: [{type: string, string: {type: Format, fmt: '%s-http'}}]}
+              - {type: CombineFromComposite, combine: {variables: [{fromFieldPath: metadata.namespace}, {fromFieldPath: spec.gatewayRef.name}], strategy: string, string: {fmt: '%s/cilium-gateway-%s/listener-insecure'}}, toFieldPath: 'spec.resources[0].filterChains[0].filters[0].typedConfig.rds.routeConfigName'}
+            readinessChecks:
+              - {type: NonEmpty, fieldPath: metadata.uid}

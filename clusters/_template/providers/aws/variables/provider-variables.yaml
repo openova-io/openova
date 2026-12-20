@@ -1,0 +1,10 @@
+# The constant kit keys of this pack (CLD-202), read first by bootstrap-kit.
+# The pack moved no key out of its first boot, so no value is written here;
+# the Kustomization provider-variables still applies the ConfigMap, because
+# bootstrap-kit reads it on every cloud and it is not optional.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-variables
+  namespace: flux-system
+data: {}

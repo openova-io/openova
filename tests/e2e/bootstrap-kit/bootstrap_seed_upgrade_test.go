@@ -820,6 +820,12 @@ func TestBootstrapSeedUpgradeKeepsTheKitReconciling(t *testing.T) {
 			k := m["bootstrap-kit"]
 			k.dependsOn = without(k.dependsOn, "bootstrap-secrets")
 			m["bootstrap-kit"] = k
+			// CLD-202: the kit also waits for provider-variables, which waits
+			// for bootstrap-secrets; cut that edge too, or the kit still waits.
+			if p, ok := m["provider-variables"]; ok {
+				p.dependsOn = without(p.dependsOn, "bootstrap-secrets")
+				m["provider-variables"] = p
+			}
 		},
 		"no bootstrap-seed": func(m map[string]fluxKustomization) { delete(m, "bootstrap-seed") },
 	} {
