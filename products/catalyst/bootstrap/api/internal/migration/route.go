@@ -15,7 +15,7 @@
 // change of the fleet repository.
 //
 //   - PUT /api/v1/migration/{kind}/{name}, where kind is source-providers,
-//     network-maps, storage-maps or plans: the body is the object's spec. It
+//     network-maps, storage-maps, plans or waves: the body is the object's spec. It
 //     answers 422 schema-invalid when the object fails its schema, the
 //     x-kubernetes-validations rules or the list types of its CRD, 422
 //     flavor-unknown when a machine of a plan names a flavor the cloud profile
@@ -98,15 +98,18 @@ var (
 	storageMap     = Kind{"StorageMap", "storagemaps"}
 	migrationPlan  = Kind{"MigrationPlan", "migrationplans"}
 	migrationRun   = Kind{"Migration", "migrations"}
+	migrationWave  = Kind{"MigrationWave", "migrationwaves"}
 )
 
 // Kinds maps the {kind} of PUT and DELETE /api/v1/migration/{kind}/{name} to
-// the kind it writes. A Migration is created by its plan's route.
+// the kind it writes. A Migration is created by its plan's route; a wave
+// groups Migrations that name it in their spec.wave.
 var Kinds = map[string]Kind{
 	"source-providers": sourceProvider,
 	"network-maps":     networkMap,
 	"storage-maps":     storageMap,
 	"plans":            migrationPlan,
+	"waves":            migrationWave,
 }
 
 // Dir is the folder of the migration objects of Sovereign fqdn.
@@ -233,7 +236,7 @@ func (rt *Route) deps(w http.ResponseWriter) (intent.Deps, bool) {
 }
 
 // Discover is Route.Served through the discovery of the region cluster's
-// client: ErrNotInstalled when the cluster does not serve the five kinds of
+// client: ErrNotInstalled when the cluster does not serve the six kinds of
 // APIVersion, another error when it has no client, when the discovery fails
 // or does not answer within wait.
 func Discover(client func(clusterID string) kubernetes.Interface, wait time.Duration) func(clusterID string) error {
@@ -273,7 +276,7 @@ func Discover(client func(clusterID string) kubernetes.Interface, wait time.Dura
 			}
 		}
 		var missing []string
-		for _, k := range []Kind{sourceProvider, networkMap, storageMap, migrationPlan, migrationRun} {
+		for _, k := range []Kind{sourceProvider, networkMap, storageMap, migrationPlan, migrationRun, migrationWave} {
 			if !have[k.Plural] {
 				missing = append(missing, k.Plural)
 			}
@@ -301,7 +304,7 @@ func summary(s string) string {
 // pathOf returns the file of a migration object of Sovereign fqdn.
 func pathOf(fqdn string) func(*unstructured.Unstructured) string {
 	return func(o *unstructured.Unstructured) string {
-		for _, k := range []Kind{sourceProvider, networkMap, storageMap, migrationPlan, migrationRun} {
+		for _, k := range []Kind{sourceProvider, networkMap, storageMap, migrationPlan, migrationRun, migrationWave} {
 			if k.Name == o.GetKind() {
 				return Path(fqdn, k, o.GetName())
 			}
@@ -527,6 +530,24 @@ var celRules = []celRule{
 			m, o := asMap(self), asMap(old)
 			return present(m, "vms") == present(o, "vms") && (!present(m, "vms") || reflect.DeepEqual(m["vms"], o["vms"]))
 		}},
+	named(migrationWave.Name),
+	{kind: migrationWave.Name, path: "spec.window",
+		rule:    "self.notAfter > self.notBefore",
+		message: "spec.window.notAfter must be later than spec.window.notBefore",
+		holds: func(self, _ any) bool {
+			m := asMap(self)
+			from, okFrom := instant(m["notBefore"])
+			to, okTo := instant(m["notAfter"])
+			return okFrom && okTo && to.After(from)
+		}},
+}
+
+// instant is v read as a date-time of the schema (RFC 3339), which CEL
+// compares as a timestamp.
+func instant(v any) (time.Time, bool) {
+	s, _ := v.(string)
+	t, err := time.Parse(time.RFC3339, s)
+	return t, err == nil
 }
 
 // listRule is one x-kubernetes-list-type of a list under the spec of a
@@ -541,6 +562,7 @@ type listRule struct {
 var listRules = []listRule{
 	{kind: migrationPlan.Name, path: "spec.hooks", listType: "map", keys: []string{"name"}},
 	{kind: migrationPlan.Name, path: "spec.vms", listType: "map", keys: []string{"id"}},
+	{kind: migrationWave.Name, path: "spec.order", listType: "set"},
 }
 
 func asMap(v any) map[string]any { m, _ := v.(map[string]any); return m }
@@ -675,7 +697,8 @@ func ruled(w http.ResponseWriter, obj, old *unstructured.Unstructured) bool {
 	return false
 }
 
-// Put creates or replaces a source, a network map, a storage map or a plan.
+// Put creates or replaces a source, a network map, a storage map, a plan or a
+// wave.
 func (rt *Route) Put(w http.ResponseWriter, r *http.Request) {
 	c, ok := admin(w, r)
 	if !ok {
@@ -772,6 +795,7 @@ var referrers = map[Kind][]struct {
 	networkMap:     {{migrationPlan, []string{"map", "network"}}},
 	storageMap:     {{migrationPlan, []string{"map", "storage"}}},
 	migrationPlan:  {{migrationRun, []string{"plan"}}},
+	migrationWave:  {{migrationRun, []string{"wave"}}},
 }
 
 // users returns the objects whose file names object name of kind k.

@@ -98,6 +98,22 @@ func planFile(w http.ResponseWriter, r *http.Request, d intent.Deps, name string
 	return plan, true
 }
 
+// waveFile reports whether the file of wave name is in Git, or answers 404
+// wave-not-found: the controller holds the cutover of a Migration whose wave
+// does not exist.
+func waveFile(w http.ResponseWriter, r *http.Request, d intent.Deps, name string) bool {
+	_, _, err := readFile(r, d, Path(d.FQDN, migrationWave, name))
+	switch {
+	case errors.Is(err, gitwrite.ErrNotFound):
+		refuse(w, http.StatusNotFound, "wave-not-found", "no MigrationWave "+name+" is in Git")
+		return false
+	case err != nil:
+		intent.WriteRefusal(w, err)
+		return false
+	}
+	return true
+}
+
 // planRefused reports whether the informer cache holds plan name with its
 // condition Ready False: its validation refused it, so a migration of it
 // would only wait. A plan the cache does not hold, or holds still being
@@ -123,11 +139,14 @@ type startBody struct {
 	VMs       []string `json:"vms,omitempty"`
 	Cutover   string   `json:"cutover,omitempty"`
 	Rehearsal bool     `json:"rehearsal,omitempty"`
+	Wave      string   `json:"wave,omitempty"`
 }
 
 // Start creates Migration body.name of plan name, for the machines body.vms
 // (all of the plan when absent), with the cutover time body.cutover when set,
-// as a rehearsal when body.rehearsal. It answers 404 plan-not-found, 422
+// as a rehearsal when body.rehearsal, in MigrationWave body.wave when set. It
+// answers 422 invalid-wave when body.wave is not a DNS-1123 label, 404
+// plan-not-found, 404 wave-not-found when no file of the wave is in Git, 422
 // vm-not-in-plan with the machines the plan does not hold, 422
 // plan-not-ready when the plan's validation refused it, and 409 conflict
 // when the migration exists.
@@ -148,12 +167,21 @@ func (rt *Route) Start(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusUnprocessableEntity, "invalid-name", "the name "+in.Name+" is not a DNS-1123 label: "+strings.Join(errs, "; "))
 		return
 	}
+	if in.Wave != "" {
+		if errs := validation.IsDNS1123Label(in.Wave); len(errs) > 0 {
+			refuse(w, http.StatusUnprocessableEntity, "invalid-wave", "the wave "+in.Wave+" is not a DNS-1123 label: "+strings.Join(errs, "; "))
+			return
+		}
+	}
 	d, ok := rt.deps(w)
 	if !ok {
 		return
 	}
 	p, ok := planFile(w, r, d, plan)
 	if !ok {
+		return
+	}
+	if in.Wave != "" && !waveFile(w, r, d, in.Wave) {
 		return
 	}
 	if missing := outside(in.VMs, planMachines(p)); len(missing) > 0 {
@@ -181,6 +209,9 @@ func (rt *Route) Start(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.Rehearsal {
 		spec["rehearsal"] = true
+	}
+	if in.Wave != "" {
+		spec["wave"] = in.Wave
 	}
 	obj := newObject(migrationRun, in.Name, c.Email, spec)
 	if !ruled(w, obj, nil) {

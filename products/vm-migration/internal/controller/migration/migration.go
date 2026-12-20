@@ -104,6 +104,7 @@ func (r *MigrationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(workspace).
 		Watches(&migrationv1alpha1.MigrationPlan{}, handler.EnqueueRequestsFromMapFunc(r.migrationsOf)).
+		Watches(&migrationv1alpha1.MigrationWave{}, handler.EnqueueRequestsFromMapFunc(r.migrationsOfWave)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(migrationOfPod)).
 		Complete(r)
 }
@@ -272,7 +273,9 @@ func (p *pass) run(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("machine %s: %w", m.ID, err))
 		}
 	}
-	p.gather()
+	if err := p.gather(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	p.conclude()
 	return errors.Join(errs...)
 }

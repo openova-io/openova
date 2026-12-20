@@ -48,6 +48,7 @@ This file says what the tree defines. It does not say what a cluster has install
 | TestScope | machines.openova.io | v1alpha1 | Namespaced | testscopes | platform/machine-operations/chart/crds/testscopes.yaml | yes |
 | Migration | migration.openova.io | v1alpha1 | Namespaced | migrations | products/vm-migration/chart/crds/migration.openova.io_migrations.yaml | yes |
 | MigrationPlan | migration.openova.io | v1alpha1 | Namespaced | migrationplans | products/vm-migration/chart/crds/migration.openova.io_migrationplans.yaml | yes |
+| MigrationWave | migration.openova.io | v1alpha1 | Namespaced | migrationwaves | products/vm-migration/chart/crds/migration.openova.io_migrationwaves.yaml | yes |
 | NetworkMap | migration.openova.io | v1alpha1 | Namespaced | networkmaps | products/vm-migration/chart/crds/migration.openova.io_networkmaps.yaml | yes |
 | SourceProvider | migration.openova.io | v1alpha1 | Namespaced | sourceproviders | products/vm-migration/chart/crds/migration.openova.io_sourceproviders.yaml | yes |
 | StorageMap | migration.openova.io | v1alpha1 | Namespaced | storagemaps | products/vm-migration/chart/crds/migration.openova.io_storagemaps.yaml | yes |

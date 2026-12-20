@@ -30,6 +30,9 @@ name: Test — Bootstrap API (Go)
 #   products/vm-migration/api/v1alpha1/testdata/examples.yaml
 #                                                     the example objects the tests of
 #                                                     internal/migration submit (MIG-151)
+#   products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml
+#                                                     the example MigrationWave the tests
+#                                                     of internal/migration submit (MIG-170)
 # The test TestDefaultsAreTheContracts of internal/sovself reads the published
 # schema of the variables document (SOV-180):
 #   docs/contracts/c5-upstream-variables.schema.json
@@ -78,6 +81,7 @@ on:
       - 'platform/guacamole/chart/crds/**'
       - 'products/vm-migration/chart/crds/**'
       - 'products/vm-migration/api/v1alpha1/testdata/examples.yaml'
+      - 'products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
@@ -104,6 +108,7 @@ on:
       - 'platform/guacamole/chart/crds/**'
       - 'products/vm-migration/chart/crds/**'
       - 'products/vm-migration/api/v1alpha1/testdata/examples.yaml'
+      - 'products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
