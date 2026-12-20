@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T02:45:07Z` |
+| Last refreshed | `2026-12-20T03:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10649](https://github.com/openova-io/openova/issues/10649) | SOV-520 release-sync: closure first, then the local tag | Other |
 | [#10651](https://github.com/openova-io/openova/issues/10651) | MIG-124 Landing contract on the local pack | Other |
 | [#10656](https://github.com/openova-io/openova/issues/10656) | SEC-272 Image-signature rule for platform images, in audit, verified with the re | Other |
 | [#10663](https://github.com/openova-io/openova/issues/10663) | SOV-420 ownership-pivot, part 2: facts and base Workspace committed, step added  | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11131](https://github.com/openova-io/openova/issues/11131) | NET-166 Enforce everywhere and delete the old policy charts | Other |
 | [#11136](https://github.com/openova-io/openova/issues/11136) | MIG-153 Console: Migrations page | Other |
 | [#11142](https://github.com/openova-io/openova/issues/11142) | MIG-170 MigrationWave | Other |
+| [#11145](https://github.com/openova-io/openova/issues/11145) | MIG-156 Intent round-trip check | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-20T02:52 | [#11144](https://github.com/openova-io/openova/pull/11144) | #7087 | docs(ledger): plan update |
 | 2026-12-20T02:05 | [#11141](https://github.com/openova-io/openova/pull/11141) | #7087 | docs(ledger): plan update |
 | 2026-12-20T01:47 | [#11140](https://github.com/openova-io/openova/pull/11140) | #7087 | docs(ledger): plan update |
 | 2026-12-20T01:18 | [#11139](https://github.com/openova-io/openova/pull/11139) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-19T19:44 | [#11101](https://github.com/openova-io/openova/pull/11101) | #7087 | docs(ledger): plan update |
 | 2026-12-19T21:49 | [#11100](https://github.com/openova-io/openova/pull/11100) | #11099 | test(acceptance): a gate check judges the single-region life |
 | 2026-12-19T19:36 | [#11098](https://github.com/openova-io/openova/pull/11098) | #7087 | docs(ledger): plan update |
-| 2026-12-19T20:45 | [#11097](https://github.com/openova-io/openova/pull/11097) | #1145 | fix(useraccess): a tier's enforced scopes are bound for ever |
 
 ---
 
