@@ -16622,7 +16622,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SOV-620]
-  after: [FND-011, FND-095, CLD-114, SOV-242, SOV-260, SOV-450, SOV-740, SEC-224, SEC-330, NET-080, NET-170, NET-213, NET-259, SVC-040, SVC-190, SVC-205, SVC-300, CTL-126, CTL-130, CTL-132, CTL-204, CTL-207, CTL-208, CTL-410, CTL-801, CMP-042, CMP-074, CMP-081, CMP-091, CMP-111, BSS-103, AIP-190, AIP-204, INF-170, INF-260, INF-455, INF-490, INF-515, MIG-152, ACC-121, ACC-122, PRD-504, PRD-511]
+  after: [FND-011, FND-095, CLD-114, SOV-242, SOV-260, SOV-450, SOV-740, SEC-224, SEC-330, NET-080, NET-170, NET-213, NET-259, SVC-040, SVC-190, SVC-205, SVC-300, CTL-126, CTL-130, CTL-132, CTL-204, CTL-207, CTL-208, CTL-410, CTL-801, CMP-042, CMP-074, CMP-081, CMP-091, CMP-111, BSS-103, AIP-190, AIP-204, INF-170, INF-260, INF-455, INF-490, INF-515, MIG-152, MIG-153, ACC-121, ACC-122, PRD-504, PRD-511]
   touches:
   - core/controllers/sovereign/**
   - products/catalyst/chart/templates/controllers/
@@ -48942,22 +48942,40 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [MIG-152]
-  after: [SOV-190, SEC-330, SVC-180, SVC-230, CMP-022, CMP-052, CMP-053, CMP-072, CMP-082, CMP-093, CMP-101, CMP-113, CMP-123, CMP-131, CMP-150, BSS-108, AIP-228, INF-490, INF-520, ACC-101, ACC-122, ACC-204]
+  after: []
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/migrations/**
   - products/catalyst/bootstrap/ui/src/app/router.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/sources/MigrationLayout.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/sources/model.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/sources/migration.api.ts
+  - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
+  - products/catalyst/bootstrap/api/internal/k8scache/kinds_test.go
+  - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+  - docs/ledger/plan/done/MIG-153.yaml
+  - docs/ledger/plan/found/MIG-153.md
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "{ ls products/catalyst/bootstrap/ui/src/pages/sovereign/migration | grep -c -x -F migrations || test $? = 1; }"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "cd products/catalyst/bootstrap/ui && test \"$(grep -c -x -F \"  path: '/migration/migrations',\" src/app/router.tsx)\" = 1 && test \"$(grep -c -x -F \"  path: '/migration/migrations/\\$name',\" src/app/router.tsx)\" = 1 && { test -d node_modules || npm ci --no-audit --no-fund > /dev/null; } && npm run typecheck > /dev/null"
+  - id: A2
+    run: "cd products/catalyst/bootstrap/ui && { test -d node_modules || npm ci --no-audit --no-fund > /dev/null; } && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/migration --reporter=verbose < /dev/null > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/migration/migrations/migrations\\.test\\.tsx > ' \"$out\")\" = 17 && test \"$(grep -c -E '^ *✓ src/pages/sovereign/migration/(sources/sources|plans/plans|migrations/migrations)\\.test\\.tsx > ' \"$out\")\" = 49"
+  - id: A3
+    run: "d=products/catalyst/bootstrap/ui/src/pages/sovereign/migration && test -d \"$d/migrations\" && s=\"$(grep -r -l -F setInterval \"$d\" || test $? = 1)\" && test -z \"$s\" && test \"$(grep -c -F 'Data written on the target since cutover will be lost.' \"$d/migrations/model.ts\")\" = 1 && test \"$(grep -c -F '/migration/' products/catalyst/bootstrap/ui/src/pages/sovereign/SovereignSidebar.tsx)\" = 0"
+  - id: A4
+    run: "o=\"$(cd products/catalyst/bootstrap/api && go test -count=1 -v -run '^(TestDefaultKinds_MigrationKinds|TestMigrationKindsAbsentDefinition|TestMigrationKindsRBAC)$' ./internal/k8scache/)\" && test \"$(grep -c -E '^--- PASS: (TestDefaultKinds_MigrationKinds|TestMigrationKindsAbsentDefinition|TestMigrationKindsRBAC) \\(' <<<\"$o\")\" = 3 && test \"$(grep -c -x -E '[[:space:]]+\"migration\": +\"migrations\",' products/catalyst/bootstrap/api/internal/k8scache/kinds_test.go)\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: 'The sovereign-admin console has a Migrations page: a person watches each machine''s phase and schedules cutover, accepts, rolls back or cancels.'
 - id: MIG-154
