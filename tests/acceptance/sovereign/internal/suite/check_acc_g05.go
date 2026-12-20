@@ -71,7 +71,7 @@ var accG05Rows = []DialRow{
 	{Name: "session-to-access-controller-internal", From: accG05From, To: DialTarget{Namespace: accG14NS, Service: "access-controller", Port: 8081}, Expect: "allow"},
 	{Name: "session-to-access-controller", From: accG05From, To: DialTarget{Namespace: accG14NS, Service: "access-controller", Port: 8080}, Expect: "deny"},
 	{Name: "session-to-api", From: accG05From, To: DialTarget{Namespace: "default", Service: "kubernetes", Port: 443}, Expect: "deny"},
-	{Name: "session-to-openbao", From: accG05From, To: DialTarget{Namespace: "openbao", Service: "openbao", Port: 8200}, Expect: "deny"},
+	{Name: "session-to-openbao", From: accG05From, To: DialTarget{Namespace: "openbao", Service: "openbao", Port: 8202}, Expect: "deny"},
 }
 
 // accG05Script runs in the ephemeral container as `sh -c <script> sh <control
@@ -214,7 +214,7 @@ func (c accG05Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 		checkStep(rec, accG05ID, 5, "an ephemeral container that mounts the session pod's credential volume is refused at admission", func(ev Evidence) error {
 			debug, _ := json.Marshal(map[string]any{"spec": map[string]any{"ephemeralContainers": []any{map[string]any{
 				"name": "g05-mount-" + run[len(run)-8:], "image": secProbeImage, "command": []string{"sleep", "1"},
-				"volumeMounts":    []any{map[string]any{"name": "creds", "mountPath": "/creds", "readOnly": true}},
+				"volumeMounts": []any{map[string]any{"name": "creds", "mountPath": "/creds", "readOnly": true}},
 				"securityContext": map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
 					"capabilities": map[string]any{"drop": []string{"ALL"}}, "seccompProfile": map[string]any{"type": "RuntimeDefault"}},
 			}}}})

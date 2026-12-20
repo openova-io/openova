@@ -592,7 +592,7 @@ func cldG18ProbeObjects(ns, sa, probe, mount, secretPath, image string, keys []s
 	spc := map[string]any{"apiVersion": "secrets-store.csi.x-k8s.io/v1", "kind": "SecretProviderClass",
 		"metadata": map[string]any{"name": "probe", "namespace": ns},
 		"spec": map[string]any{"provider": "openbao", "parameters": map[string]any{
-			"openbaoAddress": secInjectBaoAddr, "roleName": "workload", "audience": "openbao", "objects": objects.String()}}}
+			"roleName": "workload", "audience": "openbao", "objects": objects.String()}}}
 	pod := map[string]any{"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{"name": "probe", "namespace": ns},
 		"spec": map[string]any{"serviceAccountName": sa, "restartPolicy": "Never", "activeDeadlineSeconds": cldG18Deadline,

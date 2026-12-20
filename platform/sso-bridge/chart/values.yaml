@@ -124,7 +124,8 @@ generatedSecrets:
 # OpenBao endpoint. Default matches platform/external-secrets-stores
 # values.yaml `clusterSecretStore.server`.
 openbao:
-  addr: "http://openbao.openbao.svc.cluster.local:8200"
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  addr: ""
   # KV v2 mount path under which we write `secret/sso/<clientId>` entries.
   # Defaults to the `secret` mount the bp-openbao chart sets up at
   # bootstrap time (clusterSecretStore.path).

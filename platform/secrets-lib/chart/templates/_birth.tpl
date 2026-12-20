@@ -115,15 +115,15 @@ last() { printf '%s\n' "$1" | tail -n 1; }
 req() {
   _h="$1"; _m="$2"; _u="$3"; shift 3
   if [ "$_h" = - ]; then
-    curl -sS --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+    curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
   else
-    curl -sS --max-time 20 --retry 3 --retry-connrefused -H "@$_h" -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+    curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -H "@$_h" -X "$_m" -w '\n%{http_code}' "$@" "$_u"
   fi
 }
 revoke() {
   for _r in $REGIONS; do
     _f="$WORK_DIR/tok-$_r"
-    [ -f "$_f" ] && curl -sS --max-time 10 -H "@$_f" -X POST "$(cat "$WORK_DIR/addr-$_r")/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+    [ -f "$_f" ] && curl -sS --cacert "$BAO_CACERT" --max-time 10 -H "@$_f" -X POST "$(cat "$WORK_DIR/addr-$_r")/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
     rm -f "$_f"
   done
 }

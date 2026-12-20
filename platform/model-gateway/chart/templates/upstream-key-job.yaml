@@ -79,13 +79,16 @@ spec:
             - name: UPSTREAM_KEY_FILE
               value: /var/run/secrets/model-upstream-key/key
             - name: OPENBAO_ADDR
-              value: {{ .Values.openbao.address | quote }}
+              value: {{ include "mgw.openbao.storeAddress" $ | quote }}
             - name: OPENBAO_ROLE
               value: producer-model-upstream-key
             - name: OPENBAO_TOKEN_FILE
               value: /var/run/secrets/openbao/token
             - name: OPENBAO_PATH
               value: {{ printf "%s/sa/model-meter/upstream-key/e1" .Release.Namespace | quote }}
+            # The listener CA the store client trusts over https (SEC-330).
+            - name: OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
           resources:
             requests:
               cpu: 10m
@@ -105,7 +108,14 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openbao
               readOnly: true
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
       volumes:
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         - name: upstream-key
           secret:
             secretName: model-upstream-key

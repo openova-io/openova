@@ -55,7 +55,7 @@ yq ea "$JOB | .spec.template.spec.containers[0].args[]" "$TMP/ctx.yaml" > "$TMP/
 for want in bind "--context=$KEY" --binding-path=mounted/data/shared-data/shared/binding-database/e1 \
   --cluster=shared-pg --namespace=shared-data "--database=$ROLE" "--role=$ROLE" \
   --host=shared-pg-rw.shared-data.svc.cluster.local --port=5432 --sslmode=require --provider=bp-postgres \
-  --openbao-addr=http://openbao.openbao.svc.cluster.local:8200 --openbao-auth-path=kubernetes \
+  --openbao-addr=https://openbao.openbao.svc.cluster.local:8202 --openbao-auth-path=kubernetes \
   --openbao-role=postgres-binding --wait=8m; do
   grep -q -x -F -- "$want" "$TMP/args.txt" || fail "the binding Job lacks the argument $want"
 done

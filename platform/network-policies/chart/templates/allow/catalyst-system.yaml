@@ -111,7 +111,7 @@ egress:
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: newapi}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: mimir}}]
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services}}]

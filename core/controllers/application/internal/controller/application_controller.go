@@ -215,7 +215,7 @@ const (
 	// — "it says it is broken" and "I could not look" are different facts, and
 	// neither may be reported as Ready. The predecessor gate swallowed the
 	// second case as healthy, which is how an Application reported Ready over
-	// a database with zero ready instances on hw292.
+	// a database with zero ready Pods on a test Sovereign.
 	ReasonBackingUnverifiable = "BackingReadinessUnverifiable"
 
 	// ReasonInvalidTopology — G117.6 (W2.C1, Refs #2745). Stamped on
@@ -316,7 +316,7 @@ type Config struct {
 	// this repo. #3988 (UAT row 222): left unset, helm-controller applies
 	// 5m, which is not enough for a per-Org Application on a cold Sovereign
 	// — bp-wordpress-tenant failed at exactly 300s with `context deadline
-	// exceeded` on hw296, for the platform's own install as well as an
+	// exceeded` on a test Sovereign, for the platform's own install as well as an
 	// agent-created one.
 	HelmReleaseTimeoutSeconds int
 
@@ -334,6 +334,11 @@ type Config struct {
 	// stamps on rendered HelmReleases when the Blueprint doesn't
 	// supply one.
 	CatalogSourceRef string
+
+	// OpenBaoListenerStage is the store's listener stage of the Sovereign
+	// (env OPENBAO_LISTENER_STAGE, SEC-330), written into every rendered
+	// release as global.openbaoListenerStage. Empty writes nothing.
+	OpenBaoListenerStage string
 
 	// SovereignBcpTopology — the Sovereign-wide BCP topology this
 	// catalyst-platform was provisioned under (G93.1, Refs #2666). One
@@ -1006,7 +1011,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				// inherits helm-controller's 5m timeout and retries=0, so a
 				// per-Org Application that needs longer than 5m to install
 				// fails once with `context deadline exceeded` and is then
-				// Stalled/RetriesExceeded forever. Measured live on hw296.
+				// Stalled/RetriesExceeded forever. Measured live on a test Sovereign.
 				TimeoutSeconds: r.Cfg.HelmReleaseTimeoutSeconds,
 				InstallRetries: &fanoutInstallRetries,
 				UpgradeRetries: &fanoutUpgradeRetries,
@@ -1220,6 +1225,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			OwnerAppUID:      string(app.GetUID()),
 			OwnerAppGen:      app.GetGeneration(),
 			DisableWait:      bpDisableWait,
+			// SEC-330: the Sovereign's store listener stage, the one value
+			// every store client's address derives from.
+			OpenBaoListenerStage: r.Cfg.OpenBaoListenerStage,
 		})
 		if err != nil {
 			return r.markDegraded(ctx, app, ReasonRenderError,
@@ -1424,7 +1432,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	// workload came up". Anything that fails AFTER admission leaves the HR
 	// legitimately Ready over a dead workload, so readiness derived solely
 	// from HelmRelease readiness paints a green badge over nothing. Walked
-	// live on hw292: uat-ahs-pg reported "installed across 2 region(s);
+	// live on a test Sovereign: uat-ahs-pg reported "installed across 2 region(s);
 	// Ready=True from downstream HelmRelease(s)" while its backing CNPG
 	// Cluster carried status.conditions[Ready]=False with status.readyInstances
 	// absent entirely — on 2 of 2 per-Org Postgres clusters.
@@ -1444,7 +1452,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	//                         a silent pass. #5513's gate collapsed this state
 	//                         into "healthy", which is why it could not fail
 	//                         on a Sovereign whose controller SA has no grant
-	//                         on the backing kind — the live hw292 shape.
+	//                         on the backing kind — the shape seen live on a test Sovereign.
 	if finalReady == "True" {
 		switch v := r.observeBackingReadiness(ctx, app, perClusterStatus); v.state {
 		case backingNotReady:
@@ -1572,9 +1580,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	// deliveries (perClusterStatus → fanoutHRRefs); the fan-out below runs
 	// over the DECLARED plan. When the topology fan-out collapses to fewer
 	// clusters than the plan declares regions (the #5513 condition, live on
-	// hw292/uat-ahs-pg: ONE HelmRelease `uat-ahs-pg-rtz-a`, TWO declared
+	// uat-ahs-pg on a test Sovereign: ONE HelmRelease `uat-ahs-pg-rtz-a`, TWO declared
 	// regions), the aggregate PhaseReady earned by the deliveries that DO
-	// exist was stamped onto every declared region — so me-east-215-b, which
+	// exist was stamped onto every declared region — so the second declared region, which
 	// holds no namespace, no HelmRelease and no workload, published
 	// `status.targets[].ready: true` + `standbyType: Hot` while
 	// `status.regions[]` for the SAME region published `replicas: 0,
@@ -1622,7 +1630,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 // This is the asymmetry the defect demands: `ready` is the OBSERVED half of
 // a status whose region/role/standbyType identity is DECLARED intent, so
 // over-claiming readiness fabricates a hot standby that does not exist
-// (hw292/uat-ahs-pg published `ready: true` for a region with no
+// (uat-ahs-pg on a test Sovereign published `ready: true` for a region with no
 // namespace). Over-claiming DEGRADED is at worst noisy — it never invents a
 // working replica — so the degraded fan-out is deliberately left alone.
 //
@@ -2110,7 +2118,7 @@ func (r *Reconciler) cascadeDeleteFanoutHelmReleases(ctx context.Context, app *u
 		// Kustomization prune is the delete. Deleting it here RACED Flux:
 		// the Kustomization re-created it from the still-applied revision,
 		// a fresh install started (a new CNPG Cluster), and the prune then
-		// waited out the 15-minute install (live hw307 run 12, J5.2).
+		// waited out the 15-minute install (live on a test Sovereign, run 12, J5.2).
 		if labels[fluxKustomizeNameLabel] != "" {
 			continue
 		}

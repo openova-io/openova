@@ -93,9 +93,10 @@ spec:
             - --leader-elect=true
             # The recordings (ACC-111): the binding files, and the login that signs the manifests.
             - --recording-binding-dir=/bindings/recordings
-            - {{ printf "--openbao-address=%s" $a.recording.openbaoAddress | quote }}
+            - {{ printf "--openbao-address=%s" ($a.recording.openbaoAddress | default (include "guac.openbao.address" $)) | quote }}
             - {{ printf "--openbao-role=%s" $a.recording.openbaoRole | quote }}
             - --openbao-token-file=/var/run/secrets/openbao/token
+            - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
             - {{ printf "--transit-key=%s" $a.recording.transitKey | quote }}
             # The review rules (ACC-202): findings of a session, no action taken.
             - --review-rules-file=/etc/access/review/rules.yaml
@@ -174,6 +175,9 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openbao
               readOnly: true
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
             - name: review-rules
               mountPath: /etc/access/review
               readOnly: true
@@ -212,6 +216,14 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: token
+        # The listener CA of OpenBao (SEC-330), the only CA the controller
+        # trusts the https store address by: a public certificate the store's
+        # chart writes and the reflector copies here. Optional: until it lands
+        # each call to the store fails and says why.
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         # The review rules (ACC-202), a rule file and no credential.
         - name: review-rules
           configMap:

@@ -18,6 +18,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 )
 
 // Settings are the facts the operations controller gets from its arguments.
@@ -264,7 +265,8 @@ func (s Settings) SSHServiceAccountObject(machineNamespace string) *corev1.Servi
 // SSHJob builds the Job of one run on one machine reached over SSH: one container per
 // task, each as a user other than root with a read-only root file system, under the
 // service account of the machine's namespace, whose projected token (audience openbao)
-// is the runner's only credential for OpenBao. It gets no token of the Kubernetes API, a
+// is the runner's only credential for OpenBao, and the listener CA of OpenBao, which the
+// runner trusts for its calls there. It gets no token of the Kubernetes API, a
 // memory volume per task as the work folder and the evidence binding as a CSI volume.
 // The policy of Egress lets it reach the machine, OpenBao, the evidence store and DNS
 // only.
@@ -288,12 +290,16 @@ func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks []
 			{Name: "openbao-token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
 				ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: TokenAudience, ExpirationSeconds: &life, Path: runner.TokenName},
 			}}}}},
+			{Name: "openbao-listener-ca", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: runner.StoreCAConfigMap}, Optional: &yes,
+			}}},
 		},
 	}
 	for _, t := range tasks {
 		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "work-" + t.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}})
 		pod.Containers = append(pod.Containers, corev1.Container{
 			Name: t.Name, Image: s.RunnerImage, Args: t.Args,
+			Env:                    []corev1.EnvVar{{Name: openbao.CAFileEnv, Value: runner.StoreCAPath}},
 			Resources:              requests(NodeTaskCPU, NodeTaskMemory),
 			TerminationMessagePath: corev1.TerminationMessagePathDefault,
 			SecurityContext: &corev1.SecurityContext{ReadOnlyRootFilesystem: &yes, AllowPrivilegeEscalation: &no,
@@ -302,6 +308,7 @@ func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks []
 				{Name: "work-" + t.Name, MountPath: WorkMountPath},
 				{Name: "evidence-store", MountPath: EvidenceMountPath, ReadOnly: true},
 				{Name: "openbao-token", MountPath: IdentityMountPath, ReadOnly: true},
+				{Name: "openbao-listener-ca", MountPath: runner.StoreCADir, ReadOnly: true},
 			},
 		})
 	}

@@ -68,7 +68,7 @@ data:
           - parent-release
           - --status-configmap={{ .Values.status.configMapName }}
           - --workdir=/work
-          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr }}
+          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr | default (include "ssc.openbao.address" $) }}
           - --openbao-role={{ .Values.ownershipPivot.serviceAccountName }}
           - --openbao-jwt=/var/run/secrets/openbao/token
           - --bootstrap-credentials-secret=flux-system/{{ .Values.ownershipPivot.cloudCredentialsSecretName }}
@@ -78,6 +78,7 @@ data:
           - {name: work, mountPath: /work}
           - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
           - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
+          - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
         resources:
           requests: { cpu: 50m, memory: 64Mi }
           limits:   { memory: 256Mi }
@@ -94,6 +95,7 @@ data:
         projected:
           sources:
             - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}
+      - {name: openbao-listener-ca, configMap: {name: openbao-listener-ca, optional: true}}
       - name: secondary-kubeconfigs
         secret:
           secretName: {{ .Values.secondaryRegions.kubeconfigSecretName }}

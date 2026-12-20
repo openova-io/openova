@@ -12,11 +12,18 @@
 // current one while a fetch fails and it has a minute left (OpenBao cannot
 // drop a user while it cannot be reached), and fetches again when the
 // database refuses a login.
+//
+// OpenBao's listener speaks TLS (SEC-330): an https address is dialled with
+// the listener CA read from Config.CAFile (the ConfigMap openbao-listener-ca
+// mounted at /etc/openbao-listener-ca), never with the system roots and never
+// without verification.
 package baocreds
 
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql/driver"
 	"encoding/base64"
 	"encoding/json"
@@ -26,6 +33,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -42,6 +50,7 @@ const (
 	DefaultJWTFile  = "/var/run/secrets/openova-token/token"
 	DefaultAuthPath = "kubernetes"
 	DefaultRenewAt  = 0.5
+	DefaultCAFile   = "/etc/openbao-listener-ca/ca.crt"
 )
 
 // MinValid is the least time a user must have left before its lease ends for
@@ -60,7 +69,11 @@ type Config struct {
 	DBRole    string  // required: <ns>.<sa>.<database>.<mode>
 	RenewAt   float64 // fraction of lifetime at which to renew; default 0.5
 	AuthPath  string  // the Kubernetes auth mount; default "kubernetes"
-	// HTTP calls OpenBao; default a client with a 10 s timeout.
+	// CAFile is the listener CA an https Address is verified with; default
+	// from env OPENBAO_CA_FILE, then /etc/openbao-listener-ca/ca.crt.
+	CAFile string
+	// HTTP calls OpenBao; default a client with a 10 s timeout that trusts
+	// CAFile alone for an https Address.
 	HTTP *http.Client
 
 	now func() time.Time // tests
@@ -118,6 +131,12 @@ func New(ctx context.Context, cfg Config) (*Source, error) {
 	if cfg.RenewAt == 0 {
 		cfg.RenewAt = DefaultRenewAt
 	}
+	if cfg.CAFile == "" {
+		cfg.CAFile = os.Getenv("OPENBAO_CA_FILE")
+	}
+	if cfg.CAFile == "" {
+		cfg.CAFile = DefaultCAFile
+	}
 	switch {
 	case cfg.Address == "":
 		return nil, errors.New("baocreds: no OpenBao address: set Config.Address or OPENBAO_ADDR")
@@ -128,7 +147,11 @@ func New(ctx context.Context, cfg Config) (*Source, error) {
 	}
 	s := &Source{cfg: cfg, http: cfg.HTTP, now: cfg.now}
 	if s.http == nil {
-		s.http = &http.Client{Timeout: 10 * time.Second}
+		c, err := httpClient(cfg.Address, cfg.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		s.http = c
 	}
 	if s.now == nil {
 		s.now = time.Now
@@ -139,6 +162,28 @@ func New(ctx context.Context, cfg Config) (*Source, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// httpClient is the client of an address: an https address trusts the CA in
+// caFile alone and fails when that file holds no certificate; a plain one
+// (the both-clients-plain stage of the listener) reads no CA.
+func httpClient(address, caFile string) (*http.Client, error) {
+	c := &http.Client{Timeout: 10 * time.Second}
+	if !strings.HasPrefix(address, "https://") {
+		return c, nil
+	}
+	pem, err := os.ReadFile(filepath.Clean(caFile))
+	if err != nil {
+		return nil, fmt.Errorf("baocreds: the OpenBao listener CA: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("baocreds: %s holds no PEM certificate", caFile)
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	c.Transport = tr
+	return c, nil
 }
 
 // Current returns credentials valid for at least one more minute, fetching new ones when needed.

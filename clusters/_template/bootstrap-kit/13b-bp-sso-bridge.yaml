@@ -194,6 +194,7 @@ spec:
     # registry pivot, ADR-0002) re-point the host to the Sovereign's OWN
     # Harbor in one place without editing the chart.
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       registryMirror: ${REGISTRY_MIRROR:=harbor.openova.io}
     sovereign:
       fqdn: ${SOVEREIGN_FQDN}

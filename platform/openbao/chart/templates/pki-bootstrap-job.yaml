@@ -154,8 +154,8 @@ fi
 # use that login gives.
 primary_sign() {
   bao read -field=token identity/oidc/token/openbao-pki > "${WORK_DIR}/id.jwt" 2> "${WORK_DIR}/sign.err" || return 1
-  SIGN="$(BAO_ADDR="${PRIMARY_ADDR}" BAO_TOKEN= bao write -field=token "auth/jwt-pki-${REGION}/login" role=pki-sign jwt=@"${WORK_DIR}/id.jwt" 2> "${WORK_DIR}/sign.err")" && [ -n "${SIGN}" ] || return 1
-  BAO_ADDR="${PRIMARY_ADDR}" BAO_TOKEN="${SIGN}" bao write -field=certificate pki-root/root/sign-intermediate csr=@"${WORK_DIR}/$2csr.pem" common_name="$1" ttl="${INTERMEDIATE_TTL}" > "${WORK_DIR}/$2cert.pem" 2> "${WORK_DIR}/sign.err"
+  SIGN="$(BAO_ADDR="${PRIMARY_ADDR}" BAO_CACERT= BAO_TOKEN= bao write -field=token "auth/jwt-pki-${REGION}/login" role=pki-sign jwt=@"${WORK_DIR}/id.jwt" 2> "${WORK_DIR}/sign.err")" && [ -n "${SIGN}" ] || return 1
+  BAO_ADDR="${PRIMARY_ADDR}" BAO_CACERT= BAO_TOKEN="${SIGN}" bao write -field=certificate pki-root/root/sign-intermediate csr=@"${WORK_DIR}/$2csr.pem" common_name="$1" ttl="${INTERMEDIATE_TTL}" > "${WORK_DIR}/$2cert.pem" 2> "${WORK_DIR}/sign.err"
 }
 # remote_sign <mount> <name> <file prefix>: the key and signing request in
 # <mount>, signed by the primary region's root (tried again until the primary
@@ -175,6 +175,20 @@ remote_sign() {
 # 2. This region's intermediate and partner intermediate, once each.
 if has_issuers pki; then say "pki/ holds its intermediate"; else remote_sign pki "${CN}" ""; fi
 if has_issuers pki-partner; then say "pki-partner/ holds its intermediate"; else remote_sign pki-partner "${PARTNER_CN}" partner-; fi
+{{- end }}
+{{- if or .pki .remote }}
+
+# 4. SEC-330: this region's listener CA, public only, as issuer openbao-listener
+# of pki/, which serves it unauthenticated at pki/issuer/openbao-listener/pem:
+# the peer regions fetch it over the gateway to trust this region's listener.
+if bao read -field=issuer_id pki/issuer/openbao-listener > /dev/null 2>&1; then
+  say "pki/ holds issuer openbao-listener"
+else
+  id="$(bao write -field=imported_issuers pki/issuers/import/cert pem_bundle=@"${BAO_CACERT}" | tr -d '[]')"
+  [ -n "${id}" ] || die "importing the listener CA into pki/ returned no issuer"
+  bao write pki/issuer/"${id}" issuer_name=openbao-listener > /dev/null
+  say "imported the listener CA into pki/ as issuer openbao-listener"
+fi
 {{- end }}
 {{- if .ssh }}
 
@@ -206,7 +220,8 @@ bao token revoke -self > /dev/null 2>&1 || true
 {{- $ns := .Release.Namespace -}}
 {{- $script := include "openbao.pkiBootstrapScript" $boot -}}
 {{- $env := dict
-  "BAO_ADDR" (.Values.baoAddress | default (printf "http://%s-openbao:8200" .Release.Name))
+  "BAO_ADDR" (include "openbao.baoAddr" (dict "ctx" .))
+  "BAO_CACERT" "/etc/openbao-listener/ca.crt"
   "BAO_K8S_AUTH_PATH" (include "openbao.configLoginMount" .)
   "BAO_ROLE" "pki-bootstrap"
   "SA_DIR" "/var/run/secrets/openbao-pki-bootstrap"
@@ -296,6 +311,7 @@ spec:
             - {name: script, mountPath: /etc/openbao-pki-bootstrap, readOnly: true}
             - {name: identity, mountPath: /var/run/secrets/openbao-pki-bootstrap, readOnly: true}
             - {name: work, mountPath: /work}
+            - {name: openbao-ca, mountPath: /etc/openbao-listener, readOnly: true}
       volumes:
         - {name: script, configMap: {name: openbao-pki-bootstrap-script, defaultMode: 0555}}
         - name: identity
@@ -303,4 +319,5 @@ spec:
             sources:
               - serviceAccountToken: {path: token, audience: openbao, expirationSeconds: 900}
         - {name: work, emptyDir: {sizeLimit: 16Mi}}
+        - {name: openbao-ca, secret: {secretName: openbao-listener-tls, items: [{key: ca.crt, path: ca.crt}]}}
 {{- end }}

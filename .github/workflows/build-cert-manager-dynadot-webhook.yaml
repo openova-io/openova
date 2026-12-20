@@ -34,6 +34,7 @@ on:
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/external-secrets-stores/chart/**'
       - 'platform/guacamole/chart/**'
+      - 'platform/openbao/chart/**'
       - 'scripts/helm-dep.sh'
       - 'scripts/secret-guard-baselines/secret-object-register.yaml'
   workflow_dispatch:

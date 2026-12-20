@@ -86,7 +86,7 @@ pods:
   - matchLabels: {cutover.openova.io/step: ownership-pivot}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
-        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: parent-release}
     egress:
       - toEntities: [remote-node]

@@ -185,7 +185,7 @@ is not the primary) also waits for each Secret, a volume that is not
 optional, however late it lands (SEC-341).
 
 Settings, under .Values.openova.secrets (all optional):
-  openbaoAddress   default http://openbao.openbao.svc.cluster.local:8200
+  openbaoAddress   default the listener of the stage, openova.openbao.address (SEC-330)
   openbaoNamespace default openbao (the peers: openbao-<peer>.<ns>.svc)
   birthImage       default harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1
   birthReaders     default [] (SEC-224): this region's bp-openbao
@@ -197,7 +197,7 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $ctx := .ctx -}}
 {{- $ns := include "openova.secretsNamespace" (dict "in" . "ctx" $ctx) -}}
 {{- $s := ($ctx.Values.openova | default dict).secrets | default dict -}}
-{{- $addr := $s.openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" -}}
+{{- $addr := $s.openbaoAddress | default (include "openova.openbao.address" $ctx) -}}
 {{- $baoNs := $s.openbaoNamespace | default "openbao" -}}
 {{- $image := $s.birthImage | default "harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1" -}}
 {{- $peers := .peers | default list -}}
@@ -558,7 +558,8 @@ subjects:
     name: {{ $sa }}
     namespace: {{ $ns | quote }}
 {{- end }}
-{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs "sa" $sa }}
+{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs "sa" $sa "stage" (include "openova.openbao.listenerStage" $ctx) "trust" (printf "%s-openbao-ca" $sa) }}
+{{- if or $plan $splan }}{{ include "openova.openbao.listenerTrust" (dict "name" (printf "%s-openbao-ca" $sa) "namespace" $ns) }}{{ end }}
 {{- if $plan }}
 {{- include "openova.secretsBirthJob" (merge (dict "prefix" "secrets-birth" "mount" "mounted" "plan" $plan "readsApi" (gt (len $seeds) 0) "copies" $copies) $job) }}
 {{- end }}
@@ -586,14 +587,14 @@ an activeDeadlineSeconds: each waits for its store to bind its
 ServiceAccount, and a plan of copies alone also for its Secrets (SEC-341).
 */ -}}
 {{- define "openova.secretsBirthJob" -}}
-{{- $ns := .ns -}}{{- $image := .image -}}{{- $addr := .addr -}}{{- $self := .self -}}{{- $baoNs := .baoNs -}}{{- $sa := .sa -}}
+{{- $ns := .ns -}}{{- $image := .image -}}{{- $addr := .addr -}}{{- $self := .self -}}{{- $baoNs := .baoNs -}}{{- $sa := .sa -}}{{- $stage := .stage -}}
 {{- $plan := .plan -}}{{- $copies := .copies -}}{{- $seeds := .readsApi -}}
 {{- $peerList := list -}}
 {{- $anyAll := false -}}
 {{- range $plan }}{{ if eq (index (splitList " " .) 4) "all" }}{{ $anyAll = true }}{{ end }}{{ end -}}
 {{- if $anyAll -}}
 {{- if eq (toString $self) "" }}{{ fail "openova.generatedSecrets: self (or openova.topology.self) is required when a shared value goes to the peers" }}{{ end -}}
-{{- range .peers }}{{ $peerList = append $peerList (printf "%s=http://openbao-%s.%s.svc.cluster.local:8200" . . $baoNs) }}{{ end -}}
+{{- range .peers }}{{ $peerList = append $peerList (printf "%s=%s" . (include "openova.openbao.listenerAddress" (dict "stage" $stage "host" (printf "openbao-%s.%s.svc.cluster.local" . $baoNs)))) }}{{ end -}}
 {{- end -}}
 {{- /* SEC-341: a plan that only copies Secrets (each source a file) waits for them with no deadline. */ -}}
 {{- $copyOnly := true -}}
@@ -683,6 +684,7 @@ spec:
           args: ["/etc/secrets-birth/plan/birth.sh"]
           env:
             - {name: BAO_ADDR, value: {{ $addr | quote }}}
+            - {name: BAO_CACERT, value: /etc/openbao-listener/ca.crt}
             - {name: BAO_K8S_AUTH_PATH, value: kubernetes}
 {{- if .readers }}
             - {name: BAO_ROLE, value: {{ printf "secrets-birth-readers-%s" $ns | quote }}}
@@ -718,6 +720,7 @@ spec:
             - {name: plan, mountPath: /etc/secrets-birth/plan, readOnly: true}
             - {name: jwt, mountPath: /var/run/secrets/openova-birth, readOnly: true}
             - {name: work, mountPath: /work}
+            - {name: openbao-ca, mountPath: /etc/openbao-listener, readOnly: true}
 {{- if $seeds }}
             - {name: kube, mountPath: /var/run/secrets/openova-birth-kube, readOnly: true}
 {{- end }}
@@ -735,6 +738,18 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: jwt
+        - name: openbao-ca
+{{- if $peerList }}
+          # The listener CA of this region and of each peer (SEC-330): the
+          # openbao peer job writes it, and the Pod waits until it has.
+          configMap:
+            name: openbao-listener-peer-ca
+            items: [{key: ca.crt, path: ca.crt}]
+{{- else }}
+          configMap:
+            name: {{ .trust }}
+            items: [{key: ca.crt, path: ca.crt}]
+{{- end }}
         - name: work
           emptyDir:
             medium: Memory

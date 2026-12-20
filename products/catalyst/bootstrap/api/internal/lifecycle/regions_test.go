@@ -755,7 +755,9 @@ func TestRegionVariableClasses(t *testing.T) {
 	}
 	for k, c := range map[string]varClass{"HUAWEI_HR_SUSPEND": classCopied, "HCLOUD_HR_SUSPEND": classCopied,
 		"HUAWEI_VPC_ROUTES_ENABLED": classCopied, nrLBLocationKey: classComputed,
-		"SECONDARY_HR_SUSPEND": classComputed, "A_B_HR_SUSPEND": 0, "_HR_SUSPEND": 0, "HR_SUSPEND": 0} {
+		"SECONDARY_HR_SUSPEND": classComputed, "A_B_HR_SUSPEND": 0, "_HR_SUSPEND": 0, "HR_SUSPEND": 0,
+		// One listener stage for the Sovereign: a region added later comes up at its Sovereign's stage.
+		"OPENBAO_LISTENER_STAGE": classCopied} {
 		if got := classOf(k); got != c {
 			t.Errorf("classOf(%s) = %d, want %d", k, got, c)
 		}
@@ -770,8 +772,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 99 || count[classComputed] != 36 || count[classLeftOut] != 4 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 99, 36, 4", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 100 || count[classComputed] != 36 || count[classLeftOut] != 4 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 100, 36, 4", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }
@@ -986,6 +988,20 @@ func TestRegionCountKeys(t *testing.T) {
 			if got[k] != want[k] {
 				t.Errorf("%s = %v, want the template's %q", k, got[k], want[k])
 			}
+		}
+	})
+	t.Run("a region added later comes up at its Sovereign's listener stage", func(t *testing.T) {
+		docs := ckDocs(t, 2, true, false)
+		for _, d := range docs {
+			d.data["OPENBAO_LISTENER_STAGE"] = "tls"
+		}
+		got, ref := ckAdd(t, docs, 3, "me-east-1")
+		if ref != nil {
+			t.Fatalf("refused %d %s: %s", ref.status, ref.code, ref.detail)
+		}
+		if got["OPENBAO_LISTENER_STAGE"] != "tls" {
+			t.Errorf("OPENBAO_LISTENER_STAGE = %v (held %t), want the Sovereign's tls: the new region would come up at the kit's both-clients-plain",
+				got["OPENBAO_LISTENER_STAGE"], got["OPENBAO_LISTENER_STAGE"] != nil)
 		}
 	})
 }

@@ -195,6 +195,18 @@ type Reconciler struct {
 	// gitops.DefaultOrgFenceAllowNamespaces.
 	OrgFenceAllowNamespaces []string
 
+	// OpenBaoAddr is the address of this region's OpenBao at the listener
+	// stage (env OPENBAO_ADDR, SEC-330), the address the Organization's
+	// SecretStore dials. Empty is the address of the stage; neither given
+	// fails the render (storetls.Listener).
+	OpenBaoAddr string
+
+	// OpenBaoListenerStage is the listener stage that address derives from
+	// (env OPENBAO_LISTENER_STAGE, the chart's same value, SEC-330): the
+	// Organization's releases get it and its egress admits the stage's ports.
+	// Empty = read from OpenBaoAddr (gitops.Inputs.OpenBaoListenerStage).
+	OpenBaoListenerStage string
+
 	// OrgKeycloakChartVersion (CTL-208) OVERRIDES the bp-keycloak version of a
 	// signup-funnel Organization's own Keycloak (env
 	// CATALYST_ORG_BP_KEYCLOAK_VER, empty by default). Empty is the normal
@@ -880,6 +892,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		VClusterImageRegistry:     r.VClusterImageRegistry,
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
 		AuthzListener:             authzListener,
+		OpenBaoAddr:               r.OpenBaoAddr,
+		OpenBaoListenerStage:      r.OpenBaoListenerStage,
 	})
 	// A plan slug that is not a label value — the Organization's own, or a
 	// package of the offer the controller chose — fails closed: nothing is

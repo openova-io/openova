@@ -79,6 +79,15 @@ spec:
     # cross-ns (flux-system).
     - name: bp-cnpg
       namespace: flux-system
+    # SEC-330: the listener certificate is a cert-manager Certificate
+    # (templates/listener-tls.yaml); the CRDs and the controller come from
+    # bp-cert-manager. Its authority is the chart's own (a self-signed Issuer
+    # and the ClusterIssuer openbao-listener-ca of that template), so no
+    # issuer of bp-cert-manager-issuers is needed: depending on that release
+    # would pull it into every kit that holds this one, the local pack's too,
+    # where the mesh test makes sovereign-mesh-ca itself.
+    - name: bp-cert-manager
+      namespace: flux-system
   chart:
     spec:
       chart: bp-openbao
@@ -252,11 +261,18 @@ spec:
     # zero-touch on every fresh Sovereign.
     sso:
       sovereignFqdn: ${SOVEREIGN_FQDN}
-    # Issue #517: with spec.releaseName=openbao the upstream openbao chart's
-    # `fullname` is just `openbao` (Release.Name contains the chart name), so
-    # the Service is `openbao` in the openbao namespace. The chart's own
-    # clients (configuration reconciler, sign-on reconciler, function test)
-    # dial this address.
+    # SEC-330: the listener stage (tls, both-clients-plain, both-clients-tls;
+    # platform/openbao values listenerStage). The chart's own clients dial
+    # the Service openbao of the stage (Issue #517: with
+    # spec.releaseName=openbao the fullname is just `openbao`). The kit's
+    # default is the first stage, both-clients-plain: the server serves both
+    # ports, so the published chart pinned above and the chart of the tree
+    # both run. docs/RUNBOOKS.md section 2.29 orders the later stages.
+    listenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
+    # Read only by the published bp-openbao 1.2.126 pinned above, whose
+    # clients dial this plain address; the chart of the tree reads the stage
+    # and ignores it. Leaves the kit with the plain port (RUNBOOKS 2.29);
+    # registered in tools/guards/cmd/openbao-plain-address.
     baoAddress: http://openbao.openbao.svc.cluster.local:8200
     # Issue #517 (Phase-8a single-node): openbao upstream chart's
     # 3-replica StatefulSet uses required pod-anti-affinity by hostname.

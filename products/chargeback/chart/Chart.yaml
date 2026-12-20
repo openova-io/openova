@@ -219,7 +219,11 @@ version: 0.1.99
 # chargeback-wallet), finds the Organizations the credited orders bought, and
 # asks one collection per open invoice, oldest first, through the wallet path.
 # Only when it runs in a cluster. No migration and no chart template changed.
-appVersion: 0.1.91
+# 0.1.92 (SEC-330): an https OpenBao address is dialled with the listener CA
+# read from OPENBAO_CA_FILE (default /etc/openbao-listener-ca/ca.crt) and
+# nothing else; the engine refuses to start when that file holds no
+# certificate. deployment.yaml mounts the ConfigMap openbao-listener-ca there.
+appVersion: 0.1.92
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

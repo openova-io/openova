@@ -50,7 +50,7 @@ the same payload every tick is a no-op once converged.
 */ -}}
 {{- if and .Values.sso.enabled .Values.sso.sovereignFqdn }}
 {{- $sa := printf "%s-sso-configure" .Release.Name }}
-{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" }}
+{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

@@ -182,6 +182,8 @@ spec:
   # Sovereign that forgets to patch this still gets a sensible
   # autoscaler.
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # SOV-153: the inputs of the worker cloud-init the chart renders,
     # from this region's variables document (contract C5); the defaults
     # after := are the contract's.

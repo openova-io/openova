@@ -1353,11 +1353,12 @@ catalystApi:
   priorityClassValue: 100000000
   # OpenBao address for the bare-URL SSO shim (#3374). Rendered into
   # CATALYST_OPENBAO_ADDR on Sovereign installs only (gated on
-  # global.sovereignFQDN in api-deployment.yaml). Empty = the canonical
-  # in-cluster default http://openbao.openbao.svc.cluster.local:8200
-  # (same value as bp-openbao autoUnseal.baoAddress / sso-configure
-  # BAO_ADDR). The shim uses only the unauthenticated oidc auth_url
-  # endpoint — no token is wired here.
+  # global.sovereignFQDN in api-deployment.yaml). Empty = the address of
+  # the listener stage global.openbaoListenerStage (secrets-lib
+  # openova.openbao.address; https://openbao.openbao.svc.cluster.local:8202
+  # at the stage tls), trusted through CATALYST_OPENBAO_CA_FILE (SEC-330).
+  # The shim uses only the unauthenticated oidc auth_url endpoint — no
+  # token is wired here.
   openbaoAddr: ""
   # OpenBao Kubernetes-auth role (#3376) the catalyst-api logs in with to
   # seal the phase0 tofu archive (ReceiveTofuArchive). Rendered into

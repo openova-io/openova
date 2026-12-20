@@ -599,6 +599,8 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 		Branch:                    "main",
 		UserAccessNamespace:       "catalyst-system",
 		Offer:                     staticOffer{doc: offer.Default()},
+
+		OpenBaoListenerStage: "tls",
 	}
 	return r, gs, kc
 }

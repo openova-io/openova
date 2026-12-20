@@ -5,7 +5,8 @@
 #
 #   S1  region A renders vault-<B> and NOT vault-<A>; region B renders
 #       vault-<A> and NOT vault-<B>; vault-region1 (self) stays in both;
-#   S2  vault-<peer> dials http://openbao-<peer>.openbao.svc.cluster.local:8200
+#   S2  vault-<peer> dials https://openbao-<peer>.openbao.svc.cluster.local:8202
+#       (SEC-330, default listener stage) trusting ConfigMap openbao-listener-peer-ca
 #       and authenticates with jwt mount jwt-peer-<self>, role
 #       openbao-peer-push, token from Secret openbao-peer-push-token;
 #   S3  the token is produced by a VaultDynamicSecret reading
@@ -78,7 +79,7 @@ if mode in ("peers", "contract"):
         s = get(docs, "ClusterSecretStore", f"vault-{p}")
         if not s: continue
         v = s["spec"]["provider"]["vault"]
-        ok(v["server"] == f"http://openbao-{p}.openbao.svc.cluster.local:8200", f"S2 vault-{p} server {v['server']}")
+        ok(v["server"] == f"https://openbao-{p}.openbao.svc.cluster.local:8202" and v.get("caProvider") == {"type": "ConfigMap", "name": "openbao-listener-peer-ca", "key": "ca.crt", "namespace": "external-secrets-system"}, f"S2 vault-{p} server {v['server']} caProvider {v.get('caProvider')}")
         j = v["auth"].get("jwt", {})
         ok(j.get("path") == f"jwt-peer-{self_id}" and j.get("role") == "openbao-peer-push", f"S2 vault-{p} jwt auth {j}")
         ok(j.get("secretRef") == {"name": "openbao-peer-push-token", "namespace": "external-secrets-system", "key": "token"}, f"S2 vault-{p} token ref {j.get('secretRef')}")
@@ -86,7 +87,7 @@ if mode in ("peers", "contract"):
     ok(g is not None, "S3 VaultDynamicSecret missing")
     if g:
         ok(g["spec"]["path"] == "identity/oidc/token/openbao-peer-push" and g["spec"]["method"] == "GET", "S3 generator path/method")
-        ok(g["spec"]["provider"]["server"] == "http://openbao.openbao.svc.cluster.local:8200", "S3 generator must read THIS region's OpenBao")
+        ok(g["spec"]["provider"]["server"] == "https://openbao.openbao.svc.cluster.local:8202", "S3 generator must read THIS region's OpenBao")
         ok(g["spec"]["provider"]["auth"]["kubernetes"]["role"] == "openbao-peer-token", "S3 generator role")
     es = get(docs, "ExternalSecret", "openbao-peer-push-token")
     ok(es is not None and es["spec"]["target"]["name"] == "openbao-peer-push-token"
@@ -107,11 +108,11 @@ if mode == "contract":     # S6 — argv[5] = this region's bp-openbao, argv[6] 
     ok(f"mount sys/auth/jwt-peer-{self_id}" in d.get("manifest", ""), f"S6 peer {p} has no jwt-peer-{self_id} mount for this store's auth path")
     role = pl(f"auth/jwt-peer-{self_id}/role/openbao-peer-push")
     ok(role.get("bound_claims") == {"openova_region": self_id} and role.get("bound_audiences") == ["openbao-peer-push"], f"S6 peer role binds {role}")
-    ok(pl(f"auth/jwt-peer-{self_id}/config").get("oidc_discovery_url") == f"http://openbao-{self_id}.openbao.svc.cluster.local:8200/v1/identity/oidc", "S6 peer must discover THIS region's issuer")
+    ok(pl(f"auth/jwt-peer-{self_id}/config").get("oidc_discovery_url") == f"https://openbao-{self_id}.openbao.svc.cluster.local:8202/v1/identity/oidc", "S6 peer must discover THIS region's issuer")
     md, mpl = desired(mine)
     r = mpl("identity/oidc/role/openbao-peer-push")
     ok(r.get("client_id") == "openbao-peer-push" and json.loads(r.get("template", "{}")) == {"openova_region": self_id}, f"S6 this region's issuer role {r}")
-    ok(mpl("identity/oidc/config").get("issuer") == f"http://openbao-{self_id}.openbao.svc.cluster.local:8200", "S6 issuer must be the openbao-<self> Service the peer discovers")
+    ok(mpl("identity/oidc/config").get("issuer") == f"https://openbao-{self_id}.openbao.svc.cluster.local:8202", "S6 issuer must be the openbao-<self> Service the peer discovers")
     tok = mpl("auth/kubernetes/role/openbao-peer-token")
     ok(tok.get("bound_service_account_names") == ["external-secrets"], f"S6 this region must bind the generator's role openbao-peer-token to ESO: {tok}")
 elif mode == "none":

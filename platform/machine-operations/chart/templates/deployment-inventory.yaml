@@ -43,9 +43,16 @@ spec:
           command:
             - /usr/local/bin/machine-controller
             - --controllers=inventory
-            {{- with .Values.openbao.address }}
+            {{- with include "mops.openbao.storeAddress" $ }}
             - {{ printf "--openbao-address=%s" . | quote }}
             {{- end }}
+          {{- if include "mops.openbao.storeAddress" $ }}
+          env:
+            # The CA of the OpenBao listener: the controller reads the SSH CA
+            # over HTTPS trusting it and nothing else.
+            - name: CATALYST_OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
+          {{- end }}
           ports:
             - name: health
               containerPort: 8081
@@ -88,6 +95,11 @@ spec:
               mountPath: /var/run/secrets/openova/cloud
               readOnly: true
             {{- end }}
+            {{- if include "mops.openbao.storeAddress" $ }}
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
+            {{- end }}
       volumes:
         - name: vm-migration-token
           projected:
@@ -103,5 +115,11 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: cloud-credential
+        {{- end }}
+        {{- if include "mops.openbao.storeAddress" $ }}
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         {{- end }}
 {{- end }}

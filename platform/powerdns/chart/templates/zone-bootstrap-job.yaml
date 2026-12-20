@@ -250,7 +250,7 @@ data:
     {{ .Values.zones | toJson }}
 {{- if $multi }}
 {{- $tk := index (.Values.generatedSecrets | default dict) "zone-transfer-key" | default dict }}
-{{- $baoAddr := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" }}
+{{- $baoAddr := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) }}
 ---
 # NET-200: the zone-transfer key, its own store entry (values.yaml
 # generatedSecrets.zone-transfer-key), read as a file by the CSI driver;
@@ -284,7 +284,7 @@ metadata:
     # #4765: labels spelled out (NOT the bp-powerdns.labels include) because
     # managed-by MUST be flux here — kyverno ClusterPolicy `flux-managed`
     # denies hook Jobs labeled managed-by: Helm (blocked 1.2.18 AND the
-    # 1.2.19 duplicate-key attempt on hw224: Helm's YAML decode keeps the
+    # 1.2.19 duplicate-key attempt on a test Sovereign: Helm's YAML decode keeps the
     # FIRST duplicate key, so an override line after the include is inert).
     app.kubernetes.io/name: {{ include "bp-powerdns.fullname" . }}
     app.kubernetes.io/instance: {{ .Release.Name }}

@@ -208,6 +208,8 @@ spec:
       valuesKey: bp-grafana.yaml
       optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for grafana (the
     # canonical instance representation every console surface reads),

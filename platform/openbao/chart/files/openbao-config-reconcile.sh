@@ -21,9 +21,10 @@
 # - An op with a probe URL is skipped (and retried next tick) while the probe
 #   does not answer — a peer region not reachable yet never blocks the rest.
 # - The login token is reused while auth/token/lookup-self accepts it.
-# POSIX sh + wget only (busybox in the alpine image; GNU wget in the tests).
+# POSIX sh + curl (the curl image; the tests too); every call to the store
+# checks its listener against BAO_CACERT (SEC-330).
 set -u
-: "${BAO_ADDR:?}" "${BAO_K8S_AUTH_PATH:?}" "${BAO_ROLE:?}" "${INTERVAL_SECONDS:?}"
+: "${BAO_ADDR:?}" "${BAO_K8S_AUTH_PATH:?}" "${BAO_ROLE:?}" "${INTERVAL_SECONDS:?}" "${BAO_CACERT:?}"
 D="${CONFIG_DIR:-/etc/openbao-config/desired}"
 SA_TOKEN_FILE="${SA_TOKEN_FILE:-/var/run/secrets/kubernetes.io/serviceaccount/token}"
 HEARTBEAT="${HEARTBEAT_FILE:-/tmp/openbao-config-heartbeat}"
@@ -32,16 +33,16 @@ MAX_TICKS="${MAX_TICKS:-0}"
 BAO_TOKEN=""
 
 log() { printf '%s | %s\n' "$(date -u +%FT%TZ)" "$*"; }
-get() { wget -qO- --header="X-Vault-Token: ${BAO_TOKEN}" "${BAO_ADDR%/}/v1/$1" 2>/dev/null; }
+get() { curl -sf --cacert "${BAO_CACERT}" -H "X-Vault-Token: ${BAO_TOKEN}" "${BAO_ADDR%/}/v1/$1" 2>/dev/null; }
 post() {
-  wget -qO- --header="X-Vault-Token: ${BAO_TOKEN}" --header='Content-Type: application/json' \
-    --post-file "$2" "${BAO_ADDR%/}/v1/$1" >/dev/null 2>&1
+  curl -sf --cacert "${BAO_CACERT}" -H "X-Vault-Token: ${BAO_TOKEN}" -H 'Content-Type: application/json' \
+    --data-binary @"$2" "${BAO_ADDR%/}/v1/$1" >/dev/null 2>&1
 }
 login() {
   if [ -n "${BAO_TOKEN}" ] && get auth/token/lookup-self >/dev/null; then return 0; fi
   sa="$(cat "${SA_TOKEN_FILE}" 2>/dev/null)"
-  BAO_TOKEN="$(wget -qO- --header='Content-Type: application/json' \
-    --post-data "{\"role\":\"${BAO_ROLE}\",\"jwt\":\"${sa}\"}" \
+  BAO_TOKEN="$(curl -sf --cacert "${BAO_CACERT}" -H 'Content-Type: application/json' \
+    --data "{\"role\":\"${BAO_ROLE}\",\"jwt\":\"${sa}\"}" \
     "${BAO_ADDR%/}/v1/auth/${BAO_K8S_AUTH_PATH}/login" 2>/dev/null \
     | sed -n 's/.*"client_token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
   [ -n "${BAO_TOKEN}" ]
@@ -65,7 +66,7 @@ tick() {
   while read -r kind path probe; do
     case "${kind}" in ''|'#'*) continue ;; esac
     key="${D}/$(printf '%s' "${path}" | tr / .).json"
-    if [ -n "${probe:-}" ] && ! wget -qO- "${probe}" >/dev/null 2>&1; then
+    if [ -n "${probe:-}" ] && ! curl -sf --cacert "${BAO_CACERT}" "${probe}" >/dev/null 2>&1; then
       log "pending ${path}: ${probe} does not answer yet"; pending=1; continue
     fi
     if grep -q AUTH_ACCESSOR_ "${key}" 2>/dev/null; then

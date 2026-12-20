@@ -38,6 +38,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storetls"
 )
 
 // AdminLoginFile is the file of Harbor's admin password, mounted from
@@ -158,7 +160,9 @@ type wiring struct {
 }
 
 // production is the wiring of the Job.
-var production = wiring{getenv: os.Getenv, client: &http.Client{Timeout: 30 * time.Second}, adminFile: AdminLoginFile}
+// Its client trusts the listener CA of OPENBAO_CA_FILE over https and sends
+// the plain Harbor calls as they are.
+var production = wiring{getenv: os.Getenv, client: storetls.New(30*time.Second, os.Getenv("OPENBAO_CA_FILE")), adminFile: AdminLoginFile}
 
 // Main runs release-login with the Job's environment; it takes no arguments.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {

@@ -33,6 +33,8 @@ import (
 	"text/template"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 // Inputs holds everything needed to render one (Application × region)
@@ -183,6 +185,14 @@ type Inputs struct {
 	// Blueprint's `spec.manifests.helmRelease.disableWait`. Default false
 	// (byte-identical legacy shape for every chart that doesn't need it).
 	DisableWait bool
+
+	// OpenBaoListenerStage is the store's listener stage of the Sovereign
+	// (env OPENBAO_LISTENER_STAGE of the controller, SEC-330). Non-empty, it
+	// is written as values.global.openbaoListenerStage over whatever the
+	// Application's parameters say there, so the release's store clients dial
+	// the address of that stage; an unknown stage fails the render. Empty
+	// writes nothing.
+	OpenBaoListenerStage string
 }
 
 // Source kind constants — mirror the Blueprint CRD enum.
@@ -209,6 +219,12 @@ func Render(in Inputs) (Result, error) {
 	in.applyDefaults()
 
 	values := mergeValues(in.Values, in.Standby)
+	if in.OpenBaoListenerStage != "" {
+		if _, err := storetls.ServedPorts(in.OpenBaoListenerStage); err != nil {
+			return Result{}, fmt.Errorf("render: %w", err)
+		}
+		values["global"] = withListenerStage(values["global"], in.OpenBaoListenerStage)
+	}
 	valuesYAML, err := yaml.Marshal(values)
 	if err != nil {
 		return Result{}, fmt.Errorf("render: marshal values: %w", err)
@@ -320,6 +336,19 @@ func mergeValues(user map[string]interface{}, standby bool) map[string]interface
 		// docs/EPICS-1-6-unified-design.md §5.
 		out["_openova_standby"] = true
 	}
+	return out
+}
+
+// withListenerStage returns a copy of the values' global map with the
+// store's listener stage set; the caller's map is never changed. A global
+// that is not a map is replaced, as a chart could not read it either.
+func withListenerStage(global interface{}, stage string) map[string]interface{} {
+	user, _ := global.(map[string]interface{})
+	out := make(map[string]interface{}, len(user)+1)
+	for k, v := range user {
+		out[k] = v
+	}
+	out["openbaoListenerStage"] = stage
 	return out
 }
 

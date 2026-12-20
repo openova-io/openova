@@ -104,13 +104,18 @@ const (
 	veleroINIObject = "Secret/velero-objectstorage-credentials"
 	veleroES        = "ExternalSecret/velero-objectstorage-credentials"
 	veleroKeepJob   = "Job/velero-keep-credentials"
+	veleroStageKey  = "OPENBAO_LISTENER_STAGE"
+	veleroStageKit  = "both-clients-plain"
+	veleroStage     = "${" + veleroStageKey + ":=" + veleroStageKit + "}"
 )
 
 // The objects of the release's manifest only the chart under test renders
 // (SEC-247): the namespace's store and its reader, and the ExternalSecret that
 // takes the credentials Secret over. The hook that keeps that Secret is not in
 // the manifest (Parse drops hooks); veleroKeepHook reads it from the render.
-var veleroAdded = []string{veleroES, "SecretStore/openbao", "ServiceAccount/eso-reader"}
+// The store trusts the OpenBao listener through the namespace's mirror of the
+// listener CA (SEC-330).
+var veleroAdded = []string{veleroES, "ConfigMap/openbao-listener-trust", "SecretStore/openbao", "ServiceAccount/eso-reader"}
 
 // The input of each pack whose value flux-system/object-storage carries under
 // each key: the shared cloud-init writes s3-access-key and s3-secret-key from
@@ -881,6 +886,14 @@ func veleroPackChecksum(t *testing.T, root, pack string) string {
 // (fluxcd/pkg chartutil ChartValuesFromReferences, ErrKeyNotFound).
 func veleroValues(t *testing.T, slot []byte, keys map[string]string) (file, version, refused string) {
 	t.Helper()
+	// Flux's postBuild substitutes the listener stage from the kit key of
+	// sovereign-variables; unset or empty, it is the kit's default stage,
+	// both-clients-plain (SEC-330).
+	stage := keys[veleroStageKey]
+	if stage == "" {
+		stage = veleroStageKit
+	}
+	slot = bytes.ReplaceAll(slot, []byte(veleroStage), []byte(stage))
 	var hr struct {
 		Spec struct {
 			Chart struct {

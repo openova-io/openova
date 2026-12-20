@@ -124,7 +124,7 @@ env_of() { grep -A1 -x -- "            - name: $2" <<<"$1" | sed -n 2p; }
   || fail "defaults: DATABASE_URL is $(env_of "$dep" DATABASE_URL), not the Cluster's address without a credential"
 [ "$(env_of "$dep" DATABASE_OPENBAO_ROLE)" = '              value: "chargeback.chargeback.chargeback.rw"' ] \
   || fail "defaults: DATABASE_OPENBAO_ROLE is $(env_of "$dep" DATABASE_OPENBAO_ROLE), not chargeback.chargeback.chargeback.rw"
-[ "$(env_of "$dep" OPENBAO_ADDR)" = '              value: "http://openbao.openbao.svc.cluster.local:8200"' ] \
+[ "$(env_of "$dep" OPENBAO_ADDR)" = '              value: "https://openbao.openbao.svc.cluster.local:8202"' ] \
   || fail "defaults: OPENBAO_ADDR is $(env_of "$dep" OPENBAO_ADDR)"
 lacks "$dep" 'secretKeyRef' "defaults: the Deployment reads a Secret key — the database credential must not come from a Secret"
 tok="$(sed -n '/^        - name: openova-token$/,/expirationSeconds/p' <<<"$dep")"
@@ -338,8 +338,9 @@ api_ports="$(sed -n '/- kube-apiserver/,/^    - /p' <<<"$api" | grep -oE 'port: 
 has "$api" 'port: "5432"' \
   "#6819 control: the workload egress rule (:5432 to the CNPG Cluster) vanished — the render is not the policy this test thinks it is"
 
-# SEC-300: the engine reaches this region's OpenBao server pods on 8200, as
-# a rule of its own (toPorts clamps a whole rule), and nothing else on 8200.
+# SEC-300: the engine reaches this region's OpenBao server pods on 8200 and
+# 8202 (SEC-330), as a rule of its own (toPorts clamps a whole rule), and
+# nothing else on those ports.
 egress="$(sed -n '/^kind: CiliumNetworkPolicy$/,/^---/p' <<<"$api" | sed -n '/name: chargeback-egress$/,/^---/p')"
 bao_rule='    - toEndpoints:
         - matchLabels:
@@ -349,9 +350,12 @@ bao_rule='    - toEndpoints:
       toPorts:
         - ports:
             - port: "8200"
+              protocol: TCP
+            - port: "8202"
               protocol: TCP'
 [[ "$egress" == *"$bao_rule"* ]] && [ "$(grep -c -F 'port: "8200"' <<<"$egress")" = 1 ] \
-  || fail "SEC-300: the egress policy has no rule of its own to the OpenBao server pods on 8200 (the engine's login and db/creds/)"
+  && [ "$(grep -c -F 'port: "8202"' <<<"$egress")" = 1 ] \
+  || fail "SEC-300: the egress policy has no rule of its own to the OpenBao server pods on 8200 and 8202 (the engine's login and db/creds/)"
 
 # ── 8. Sovereign compliance seams (bp-kyverno-policies, hw307 2026-09-11) ──
 # The shapes below are what the policies' own patterns accept

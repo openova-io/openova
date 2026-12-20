@@ -38,7 +38,7 @@ func TestPerOrgFlux_PlacementLessTreesReconciledInExactlyOneRegion(t *testing.T)
 		testRegions,
 		regions.New(testRegionA, testRegionB, "hw-me-east-215-c-rtz-prod"),
 	} {
-		r := &Reconciler{GiteaInClusterURL: "http://gitea-http.gitea.svc.cluster.local:3000", FluxGiteaSecretRef: "openova-org-tenants-git-auth", Regions: reg}
+		r := &Reconciler{GiteaInClusterURL: "http://gitea-http.gitea.svc.cluster.local:3000", FluxGiteaSecretRef: "openova-org-tenants-git-auth", Regions: reg, OpenBaoListenerStage: "tls"}
 		shared := map[string][]string{} // shared-tree path → regions reconciling it
 		for region, objs := range renderAllRegions(t, r, "acme") {
 			for _, o := range objs {
@@ -65,7 +65,7 @@ func TestPerOrgFlux_PlacementLessTreesReconciledInExactlyOneRegion(t *testing.T)
 }
 
 func TestPerOrgFlux_NonHomeRegionsReconcileControllerOwnedBaseline(t *testing.T) {
-	r := &Reconciler{GiteaInClusterURL: "http://gitea-http.gitea.svc.cluster.local:3000", FluxGiteaSecretRef: "openova-org-tenants-git-auth", Regions: testRegions}
+	r := &Reconciler{GiteaInClusterURL: "http://gitea-http.gitea.svc.cluster.local:3000", FluxGiteaSecretRef: "openova-org-tenants-git-auth", Regions: testRegions, OpenBaoListenerStage: "tls"}
 	objs := renderAllRegions(t, r, "acme")[testRegionB]
 	paths := map[string]string{}
 	for _, o := range objs {
@@ -85,7 +85,7 @@ func TestPerOrgFlux_NonHomeRegionsReconcileControllerOwnedBaseline(t *testing.T)
 	// The baseline trees Render writes hold ONLY controller baseline docs and
 	// exist for every file the paths above reference.
 	files, err := gitops.Render(gitops.Inputs{Slug: "acme", Tier: "org", PlanSlug: "m",
-		SovereignFQDN: "t99.omani.works", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+		SovereignFQDN: "t99.omani.works", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,9 +115,9 @@ func TestPerOrgFlux_NonHomeRegionsReconcileControllerOwnedBaseline(t *testing.T)
 }
 
 func TestPerOrgFlux_EveryRegionReadsTheRegionLocalKubeconfigMirror(t *testing.T) {
-	r := &Reconciler{GiteaInClusterURL: "http://gitea-http.gitea.svc.cluster.local:3000", FluxGiteaSecretRef: "openova-org-tenants-git-auth", Regions: testRegions}
+	r := &Reconciler{GiteaInClusterURL: "http://gitea-http.gitea.svc.cluster.local:3000", FluxGiteaSecretRef: "openova-org-tenants-git-auth", Regions: testRegions, OpenBaoListenerStage: "tls"}
 	files, err := gitops.Render(gitops.Inputs{Slug: "acme", Tier: "org", PlanSlug: "m",
-		SovereignFQDN: "t99.omani.works", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+		SovereignFQDN: "t99.omani.works", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatal(err)
 	}

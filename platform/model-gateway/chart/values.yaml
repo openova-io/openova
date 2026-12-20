@@ -144,7 +144,8 @@ publish:
 # when backends.upstream.enabled is true; the form is
 # http://<service>.<namespace>.svc.cluster.local:<port>.
 openbao:
-  address: http://openbao.openbao.svc.cluster.local:8200
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  address: ""
 
 # The cluster's OpenTelemetry collector (bp-opentelemetry, OTLP over gRPC) the
 # gateway exports a trace of every request to, through its policy

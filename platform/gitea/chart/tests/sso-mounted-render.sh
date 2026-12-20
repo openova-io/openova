@@ -87,7 +87,7 @@ check "3 its spec is provider and parameters only (no secretObjects)" \
   "$(q "${spc}"' | .spec | keys | sort | to_json(0)' "${f}")" '["parameters","provider"]'
 check "3 its provider, role, audience and address" \
   "$(q "${spc}"' | .spec.provider + " " + .spec.parameters.roleName + " " + .spec.parameters.audience + " " + .spec.parameters.openbaoAddress' "${f}")" \
-  "openbao workload openbao http://openbao.openbao.svc.cluster.local:8200"
+  "openbao workload openbao https://openbao.openbao.svc.cluster.local:8202"
 
 # 4: run the rendered script once with the files and once without. The two
 # absolute paths it writes and reads are moved below ${tmp}; nothing else changes.

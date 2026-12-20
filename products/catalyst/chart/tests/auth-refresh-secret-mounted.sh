@@ -85,7 +85,7 @@ check "2 volume openova-secrets is the read-only CSI volume of SecretProviderCla
 check "3 one SecretProviderClass auth in org-services" "$(q "${spc}"' | length' "${f}")" 1
 check "3 provider, role, audience and address" \
   "$(q "${spc}"' | .[0].spec | .provider + " " + .parameters.roleName + " " + .parameters.audience + " " + .parameters.openbaoAddress' "${f}")" \
-  "openbao workload openbao http://openbao.openbao.svc.cluster.local:8200"
+  "openbao workload openbao https://openbao.openbao.svc.cluster.local:8202"
 check "3 one object: jwt-refresh-secret from key password of the e1 path" \
   "$(q "${spc}"' | .[0].spec.parameters.objects' "${f}" | yq '[.[] | .objectName + " " + .secretPath + " " + .secretKey] | join(";")')" \
   "jwt-refresh-secret ${path1} password"

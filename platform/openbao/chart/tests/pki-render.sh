@@ -236,7 +236,17 @@ done
 SSH_BOOT_POLICY='path "ssh/config/ca" {
   capabilities = ["create", "update", "read"]
 }'
-BOOT_POLICY+="$SSH_BOOT_POLICY"
+# SEC-330: with pki/ (primary or remote) the Job also imports the listener CA into pki/ and names it.
+LISTENER_POLICY='path "pki/issuers/import/cert" {
+  capabilities = ["create", "update"]
+}
+path "pki/issuer/+" {
+  capabilities = ["read", "update"]
+}
+'
+BOOT_POLICY+="$LISTENER_POLICY$SSH_BOOT_POLICY"
+# issuer_path: a named issuer of pki/ (pki/issuer/<id or name>) read as the policy's one-segment rule.
+issuer_path() { sed -E 's#^(.* )?pki/issuer/[^/ ]+$#\1pki/issuer/+#'; }
 # grants <policy text> <path> <capability>: "yes" when a rule of the policy grants the capability on
 # the path, by OpenBao's matching of a policy path: exact, `+` one segment, a trailing `*` any rest.
 grants() {
@@ -346,10 +356,14 @@ got="$(yq '.spec.template.spec.serviceAccountName + " " + .spec.template.spec.co
 want="$(jq -r '.bound_service_account_names[0]' "$d/p/auth.kubernetes.role.pki-bootstrap.json") $img openbao"
 [ "$got" = "$want" ] && pass "service account, image and token audience: $got" || fail "service account, image and token audience: $got, want $want"
 yq '.spec.template.spec.containers[0].env[] | .name + "=" + .value' "$d/job.yaml" > "$d/env"
+# SEC-330: slot 08 sets the kit's default stage both-clients-plain, so the Job dials the plain
+# address; at stage tls it dials the TLS one. BAO_CACERT names the listener CA at every stage.
 for kv in "DOMAIN=$domain" "REGION=$region" "BAO_ROLE=pki-bootstrap" "BAO_K8S_AUTH_PATH=kubernetes" \
-  "BAO_ADDR=http://openbao.openbao.svc.cluster.local:8200" "ROOT_TTL=87600h" "INTERMEDIATE_TTL=8760h" "BAO_CLI_NO_COLOR=1"; do
+  "BAO_ADDR=http://openbao.openbao.svc.cluster.local:8200" "BAO_CACERT=/etc/openbao-listener/ca.crt" "ROOT_TTL=87600h" "INTERMEDIATE_TTL=8760h" "BAO_CLI_NO_COLOR=1"; do
   grep -qxF "$kv" "$d/env" && pass "env $kv" || fail "env $kv missing: $(tr '\n' ' ' < "$d/env")"
 done
+tlsaddr="$(helm template openbao "$chart_dir" --namespace openbao -f "$d/values.yaml" --set listenerStage=tls | yq ea -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "BAO_ADDR") | .value')"
+[ "$tlsaddr" = "https://openbao.openbao.svc.cluster.local:8202" ] && pass "at stage tls the Job dials $tlsaddr" || fail "at stage tls the Job dials '$tlsaddr', want https 8202"
 other="$(helm template openbao "$chart_dir" --namespace openbao -f "$d/values.yaml" --set pki.domain=other.example.test | yq ea -N 'select(.kind == "Job") | .metadata.name')"
 again="$(helm template openbao "$chart_dir" --namespace openbao -f "$d/values.yaml" | yq ea -N 'select(.kind == "Job") | .metadata.name')"
 [ "$other" != "$name" ] && [ "$again" = "$name" ] && pass "another domain renames the Job, the same inputs keep its name" || fail "names: $name, again $again, other domain $other"
@@ -410,6 +424,14 @@ case "$1 $2" in
     if [ -f "$ST/ssh.ca" ]; then echo "ssh-rsa AAAAB3NzaC1yc2E-stand-in"; else
       printf 'Error reading ssh/config/ca: Error making API request.\n\nURL: GET %s/v1/ssh/config/ca\nCode: 400. Errors:\n\n* no default issuer currently configured\n' "$BAO_ADDR" >&2; exit 2; fi ;;
   "write ssh/config/ca") [ "$*" = "write ssh/config/ca generate_signing_key=true" ] || exit 2; touch "$ST/ssh.ca" ;;
+  # SEC-330: the listener CA in pki/, imported from the file BAO_CACERT names, then named openbao-listener.
+  "read -field=issuer_id")
+    [ "$3" = pki/issuer/openbao-listener ] || { echo "unexpected: $*" >&2; exit 2; }
+    if [ -f "$ST/listener.issuer" ]; then echo 0a1b2c; else echo "Error reading pki/issuer/openbao-listener: Code: 404" >&2; exit 2; fi ;;
+  "write -field=imported_issuers")
+    [ "$3" = pki/issuers/import/cert ] && [ "$(K=pem_bundle arg "$@")" = LISTENER-CA ] || { echo "unexpected: $*" >&2; exit 2; }
+    touch "$ST/listener.imported"; echo '[0a1b2c]' ;;
+  "write pki/issuer/0a1b2c") [ "$3" = issuer_name=openbao-listener ] && [ -f "$ST/listener.imported" ] || exit 2; touch "$ST/listener.issuer" ;;
   "token revoke") ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac
@@ -418,6 +440,7 @@ printf '#!/bin/sh\necho "sleep $*" >> "$ST/calls"\n' > "$tmp/bin/sleep"
 chmod +x "$tmp/bin/bao" "$tmp/bin/sleep"
 mkdir -p "$tmp/sa"
 printf 'the-jwt' > "$tmp/sa/token"
+printf 'LISTENER-CA' > "$tmp/sa/listener-ca.crt"
 mapfile -t jobenv < "$d/env"
 script_file="$tmp/bootstrap.sh"
 # run <case> [VAR=value]...: the script with the Job's environment, its token and work folders here.
@@ -426,7 +449,7 @@ run() {
   shift
   mkdir -p "$w/work"
   set +e
-  env -i PATH="$tmp/bin:/usr/bin:/bin" "${jobenv[@]}" SA_DIR="$tmp/sa" WORK_DIR="$w/work" HOME="$w/work" \
+  env -i PATH="$tmp/bin:/usr/bin:/bin" "${jobenv[@]}" SA_DIR="$tmp/sa" BAO_CACERT="$tmp/sa/listener-ca.crt" WORK_DIR="$w/work" HOME="$w/work" \
     ST="$STATE" LOGIN_FAILS=0 SIGN_FAILS=0 SIGN_EMPTY="" LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 CA_ODD_OUT="" CA_ODD_RC=2 "$@" sh "$script_file" > "$w/out" 2>&1
   echo $? > "$w/rc"
   set -e
@@ -448,6 +471,9 @@ token=s.fake [list] [pki-partner/issuers]
 token=s.fake [write] [-field=csr] [pki-partner/intermediate/generate/internal] [common_name=$domain $region partner intermediate] [key_type=ec] [key_bits=256]
 token=s.fake [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$tmp/run-s1/work/partner-csr.pem] [common_name=$domain $region partner intermediate] [ttl=8760h]
 token=s.fake [write] [pki-partner/intermediate/set-signed] [certificate=@$tmp/run-s1/work/partner-cert.pem]
+token=s.fake [read] [-field=issuer_id] [pki/issuer/openbao-listener]
+token=s.fake [write] [-field=imported_issuers] [pki/issuers/import/cert] [pem_bundle=@$tmp/sa/listener-ca.crt]
+token=s.fake [write] [pki/issuer/0a1b2c] [issuer_name=openbao-listener]
 token=s.fake [read] [-field=public_key] [ssh/config/ca]
 token=s.fake [write] [ssh/config/ca] [generate_signing_key=true]
 token=s.fake [token] [revoke] [-self]
@@ -456,7 +482,7 @@ if [ "$(cat "$tmp/run-s1/rc")" = 0 ] && diff "$tmp/want1" "$STATE/calls" > "$tmp
 [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "SIGNED(CSR-pki-1)" ] && pass "set-signed gets exactly the certificate the root signed" || fail "set-signed got: $(cat "$STATE/set-signed" 2>/dev/null)"
 [ "$(cat "$STATE/partner-set-signed" 2>/dev/null)" = "SIGNED(CSR-pki-partner-1)" ] && pass "pki-partner/ set-signed gets exactly its own request, signed by the root" || fail "pki-partner/ set-signed got: $(cat "$STATE/partner-set-signed" 2>/dev/null)"
 # The paths the script writes, but the login (auth/kubernetes/login is a login path, served without a token).
-sed -n -E 's/^token=[^ ]+ \[write\] (\[-[^]]*\] )*\[([^]]*)\].*$/\2/p' "$STATE/calls" | grep -v -x -F "auth/kubernetes/login" | sort -u > "$tmp/written"
+sed -n -E 's/^token=[^ ]+ \[write\] (\[-[^]]*\] )*\[([^]]*)\].*$/\2/p' "$STATE/calls" | grep -v -x -F "auth/kubernetes/login" | issuer_path | sort -u > "$tmp/written"
 pol="$(policy_of "$tmp/primary" pki-bootstrap)"
 got=""
 while read -r w; do [ "$(grants "$pol" "$w" update)" = yes ] || got+=" $w"; done < "$tmp/written"
@@ -464,9 +490,10 @@ while read -r w; do [ "$(grants "$pol" "$w" update)" = yes ] || got+=" $w"; done
 grep -oE '^path "[^"]+"' <<<"$pol" | sed -e 's/^path "//' -e 's/"$//' | sort > "$tmp/granted"
 diff "$tmp/granted" "$tmp/written" > /dev/null && pass "policy pki-bootstrap grants no path the script does not write" || fail "granted and written differ: $(diff "$tmp/granted" "$tmp/written" | tr '\n' ' ')"
 n="$(grep -c -E '^token=s\.fake \[list\] \[(pki|pki-root|pki-partner)/issuers\]$' "$STATE/calls" || true)"
-r="$(grep -F '[read]' "$STATE/calls" || true)"
-[ "$n" = 3 ] && [ "$r" = "token=s.fake [read] [-field=public_key] [ssh/config/ca]" ] && [ "$(grants "$pol" ssh/config/ca read)" = yes ] \
-  && pass "the script lists only the issuers/ lists, which need no grant, and reads only ssh/config/ca, which the policy grants" \
+r="$(grep -F '[read]' "$STATE/calls" | tr '\n' '|' || true)"
+[ "$n" = 3 ] && [ "$r" = "token=s.fake [read] [-field=issuer_id] [pki/issuer/openbao-listener]|token=s.fake [read] [-field=public_key] [ssh/config/ca]|" ] \
+  && [ "$(grants "$pol" ssh/config/ca read)" = yes ] && [ "$(grants "$pol" pki/issuer/openbao-listener read)" = yes ] \
+  && pass "the script lists only the issuers/ lists, which need no grant, and reads only the listener issuer's id and ssh/config/ca, which the policy grants" \
   || fail "the script lists $n times issuers/ and reads: ${r:-nothing}; calls: $(grep -E '\[(list|read)\]' "$STATE/calls" | tr '\n' ' ')"
 : > "$STATE/calls"; run s2
 [ "$(cat "$tmp/run-s2/rc")" = 0 ] && [ "$(writes)" = 0 ] && pass "a second run writes nothing" || fail "second run: exit $(cat "$tmp/run-s2/rc"), $(writes) writes"
@@ -507,7 +534,7 @@ helm template cert-manager-issuers "$issuers_chart" --namespace "$ns" --show-onl
 for ip in openbao-internal:internal-server sovereign-mesh-ca:mesh; do
   I="${ip%%:*}" yq ea -N 'select(.kind == "ClusterIssuer" and .metadata.name == strenv(I))' "$tmp/issuers.yaml" > "$tmp/issuer-${ip%%:*}.yaml"
   yq -o=json '.spec' "$tmp/issuer-${ip%%:*}.yaml" > "$tmp/issuer-${ip%%:*}.json"
-  same "ClusterIssuer ${ip%%:*}" "$tmp/issuer-${ip%%:*}.json" "{\"vault\":{\"server\":\"http://openbao.openbao.svc.cluster.local:8200\",\"path\":\"pki/sign/${ip#*:}\",\"auth\":{\"kubernetes\":{\"mountPath\":\"/v1/auth/kubernetes\",\"role\":\"cert-manager-pki\",\"serviceAccountRef\":{\"name\":\"cert-manager\",\"audiences\":[\"openbao\"]}}}}}"
+  same "ClusterIssuer ${ip%%:*}" "$tmp/issuer-${ip%%:*}.json" "{\"vault\":{\"server\":\"https://openbao.openbao.svc.cluster.local:8202\",\"caBundleSecretRef\":{\"name\":\"openbao-listener-ca\",\"key\":\"ca.crt\"},\"path\":\"pki/sign/${ip#*:}\",\"auth\":{\"kubernetes\":{\"mountPath\":\"/v1/auth/kubernetes\",\"role\":\"cert-manager-pki\",\"serviceAccountRef\":{\"name\":\"cert-manager\",\"audiences\":[\"openbao\"]}}}}}"
 done
 yq ea -N 'select(.kind == "Role")' "$tmp/issuers.yaml" > "$tmp/role.yaml"
 yq -o=json '{"namespace": .metadata.namespace, "rules": .rules}' "$tmp/role.yaml" > "$tmp/role.json"
@@ -630,7 +657,7 @@ cut -d' ' -f2 "$tmp/used-h1" | sort -u > "$tmp/usedp-h1"
 [ "$(cat "$tmp/run-h2/rc")" = 0 ] && [ "$(writes)" = 0 ] && grep -qF '[read] [-field=public_key] [ssh/config/ca]' "$STATE/calls" \
   && pass "secondary: a second run reads the authority and writes nothing" || fail "secondary, second run: exit $(cat "$tmp/run-h2/rc"), $(writes) writes; $(cat "$tmp/run-h2/out")"
 EMPTY_LINES=$'Code: 400. Errors:\n\n* no default issuer currently configured'
-HEAD_LINES="Error reading ssh/config/ca: Error making API request."$'\n\n'"URL: GET http://openbao.openbao.svc.cluster.local:8200/v1/ssh/config/ca"
+HEAD_LINES="Error reading ssh/config/ca: Error making API request."$'\n\n'"URL: GET https://openbao.openbao.svc.cluster.local:8202/v1/ssh/config/ca"
 fresh sh3; run h3 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 403. Errors:\n\n* permission denied'
 refused h3 "reading ssh/config/ca failed (exit 2)" "secondary: a refused read (403) ends the Job before any write"
 fresh sh4; run h4 CA_ODD_RC=2 CA_ODD_OUT="No value found at ssh/config/ca"
@@ -649,8 +676,14 @@ echo "[bp-openbao] P10: a secondary region's intermediates, signed by the primar
 d="$tmp/primary2p"
 JWKS="https://bao-secondary.$domain/v1/identity/oidc/.well-known/keys"
 same "primary: mount jwt-pki-secondary" "$d/p/sys.auth.jwt-pki-secondary.json" '{"type":"jwt","description":"SEC-252 peer-region intermediate signing (bp-openbao)"}'
+# SEC-330: the peer's issuer is its address at the kit's stage (slot 08: both-clients-plain); at tls the TLS one.
 same "primary: jwt-pki-secondary checks the peer's keys, fetched over bao-secondary.<domain>, and its cluster issuer" "$d/p/auth.jwt-pki-secondary.config.json" \
   "{\"jwks_url\":\"$JWKS\",\"bound_issuer\":\"http://openbao-secondary.openbao.svc.cluster.local:8200/v1/identity/oidc\"}"
+mkdir -p "$tmp/primary2t"
+helm template openbao "$chart_dir" --namespace openbao -f "$d/values.yaml" --set listenerStage=tls > "$tmp/primary2t/render.yaml"
+desired "$tmp/primary2t"
+same "primary at stage tls: jwt-pki-secondary checks the peer's TLS issuer" "$tmp/primary2t/p/auth.jwt-pki-secondary.config.json" \
+  "{\"jwks_url\":\"$JWKS\",\"bound_issuer\":\"https://openbao-secondary.openbao.svc.cluster.local:8202/v1/identity/oidc\"}"
 same "primary: role pki-sign takes only the peer's token for openbao-pki and gives a token of one use for 5m" "$d/p/auth.jwt-pki-secondary.role.pki-sign.json" \
   '{"role_type":"jwt","bound_audiences":["openbao-pki"],"user_claim":"sub","bound_claims":{"openova_region":"secondary"},"token_policies":["pki-sign-intermediate-secondary"],"token_ttl":"5m","token_max_ttl":"5m","token_num_uses":1}'
 PKI_SIGN="path \"pki-root/root/sign-intermediate\" {
@@ -696,7 +729,7 @@ REMOTE_POLICY=""
 for p in pki/intermediate/generate/internal pki/intermediate/set-signed pki-partner/intermediate/generate/internal pki-partner/intermediate/set-signed; do
   REMOTE_POLICY+="path \"$p\" {"$'\n''  capabilities = ["create", "update"]'$'\n''}'$'\n'
 done
-REMOTE_POLICY+='path "identity/oidc/token/openbao-pki" {'$'\n''  capabilities = ["read"]'$'\n''}'$'\n'"$SSH_BOOT_POLICY"
+REMOTE_POLICY+='path "identity/oidc/token/openbao-pki" {'$'\n''  capabilities = ["read"]'$'\n''}'$'\n'"$LISTENER_POLICY$SSH_BOOT_POLICY"
 [ "$(policy_of "$d" pki-bootstrap)" = "$REMOTE_POLICY" ] && pass "secondary: policy pki-bootstrap is its two intermediates, the token read and ssh/, nothing of pki-root/" \
   || fail "secondary: policy pki-bootstrap is: $(policy_of "$d" pki-bootstrap)"
 n="$(grep -cE 'jwt-pki|pki-root' "$d/manifest" || true)"
@@ -730,6 +763,9 @@ token=s.fake [read] [-field=token] [identity/oidc/token/openbao-pki]
 @primary token=none [write] [-field=token] [auth/jwt-pki-secondary/login] [role=pki-sign] [jwt=@$W/id.jwt]
 @primary token=s.sign-2 [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$W/partner-csr.pem] [common_name=$PCN2] [ttl=8760h]
 token=s.fake [write] [pki-partner/intermediate/set-signed] [certificate=@$W/partner-cert.pem]
+token=s.fake [read] [-field=issuer_id] [pki/issuer/openbao-listener]
+token=s.fake [write] [-field=imported_issuers] [pki/issuers/import/cert] [pem_bundle=@$tmp/sa/listener-ca.crt]
+token=s.fake [write] [pki/issuer/0a1b2c] [issuer_name=openbao-listener]
 token=s.fake [read] [-field=public_key] [ssh/config/ca]
 token=s.fake [write] [ssh/config/ca] [generate_signing_key=true]
 token=s.fake [token] [revoke] [-self]
@@ -747,7 +783,7 @@ pol="$(policy_of "$d" pki-bootstrap)"
 got=""
 while read -r op p; do [ "$(grants "$pol" "$p" "$([ "$op" = read ] && echo read || echo update)")" = yes ] || got+=" $op:$p"; done < "$tmp/used-r1"
 grep -oE '^path "[^"]+"' <<<"$pol" | sed -e 's/^path "//' -e 's/"$//' | sort -u > "$tmp/granted-r1"
-cut -d' ' -f2 "$tmp/used-r1" | sort -u > "$tmp/usedp-r1"
+cut -d' ' -f2 "$tmp/used-r1" | issuer_path | sort -u > "$tmp/usedp-r1"
 [ -s "$tmp/used-r1" ] && [ -z "$got" ] && diff "$tmp/granted-r1" "$tmp/usedp-r1" > /dev/null \
   && pass "secondary: policy pki-bootstrap grants exactly the paths the script reads and writes here, each with its capability" \
   || fail "secondary: not granted:${got:- none}; granted $(tr '\n' ' ' < "$tmp/granted-r1"), used $(tr '\n' ' ' < "$tmp/usedp-r1")"

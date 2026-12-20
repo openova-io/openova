@@ -128,7 +128,7 @@ plan="$(yq e -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secret
 echo "[bp-postgres] S3: replica side of two regions"
 render "$tmp/two-b-out.yaml" -f "$tmp/two-b.yaml" --set topology.side=secondary
 k="$(kinds "$tmp/two-b-out.yaml")"
-[ "$k" = "ExternalSecret SecretStore ServiceAccount " ] && pass "kinds: $k (nothing births a value)" || fail "replica kinds are '$k'"
+[ "$k" = "ConfigMap ExternalSecret SecretStore ServiceAccount " ] && pass "kinds: $k (nothing births a value)" || fail "replica kinds are '$k'"
 es_b="$(names "$tmp/two-b-out.yaml" ExternalSecret)"
 [ "$es_b" = "$es" ] && pass "the same ExternalSecrets as the primary" || fail "replica ExternalSecrets are '$es_b'"
 got="$(get "$tmp/two-b-out.yaml" ExternalSecret org-database-secret '.spec.data[0].remoteRef.key + "|" + .spec.target.template.data.host')"

@@ -73,7 +73,7 @@ func authzRender(t *testing.T, plan string, listener bool) map[string][]byte {
 	t.Helper()
 	out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: plan,
 		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.4",
-		AuthzListener: listener})
+		AuthzListener: listener, OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render(%s): %v", plan, err)
 	}

@@ -132,6 +132,15 @@ func TestOrgTenantRenderMatchesOverlayObjectByObject(t *testing.T) {
 				md["labels"] = labels
 				if obj["kind"] == "HelmRelease" {
 					pinGoldenChartVersion(t, name, obj, pin)
+					// The third deliberate difference (SEC-330): the release
+					// carries the store's listener stage of the Sovereign,
+					// here tls, the stage of the default address.
+					spec, _ := obj["spec"].(map[string]any)
+					values, _ := spec["values"].(map[string]any)
+					if values == nil {
+						t.Fatalf("%s: the overlay golden's release has no spec.values", name)
+					}
+					values["global"] = map[string]any{"openbaoListenerStage": "tls"}
 				}
 				// The second deliberate difference: the two stateful objects
 				// are never pruned (a rollback of the hand-over cannot delete

@@ -91,6 +91,18 @@ spec:
                   fieldPath: metadata.namespace
             - name: CATALYST_HOST_CLUSTER
               value: {{ .Values.global.sovereignFQDN | default "catalyst-zero" | quote }}
+            # SEC-330: the store of the robot tokens dials OpenBao at the
+            # listener stage's address and trusts only the listener CA, ca.crt
+            # of the ConfigMap openbao-listener-ca bp-openbao reflects here.
+            - name: OPENBAO_ADDR
+              value: {{ include "openova.openbao.address" . | quote }}
+            # The stage that address derives from: the controller hands it to
+            # every Organization's releases (global.openbaoListenerStage) and
+            # opens the stage's ports in the Organization's egress.
+            - name: OPENBAO_LISTENER_STAGE
+              value: {{ include "openova.openbao.listenerStage" . | quote }}
+            - name: OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
             # CLOUD_PROVIDER — the provider pack of this Sovereign (contract C2),
             # the provider of the Environment the controller ensures per
             # Organization. Empty: the Environment carries no provider.
@@ -339,6 +351,9 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
             # AIP-204: the Pod certificate the agent platform's API attributes this
             # controller by, and the CA of that API's serving certificate. Neither
             # is a Secret object: the kubelet projects both.
@@ -361,6 +376,11 @@ spec:
                   audience: openbao
                   expirationSeconds: 3600
                   path: token
+        # SEC-330: the listener CA (optional: the Pod starts before the copy lands).
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         - name: podidentity
           projected:
             sources:

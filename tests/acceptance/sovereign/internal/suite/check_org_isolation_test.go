@@ -55,7 +55,7 @@ const isoFakeNodes = `{"items": [
 func isoAnswers() map[string]map[string]string {
 	control := dialControlHost + ":53"
 	a := map[string]string{control: DialConnected}
-	for _, d := range []string{"10.43.1.10:53", "10.42.1.5:1053", "10.53.1.10:53", "10.52.1.5:1053", "10.43.0.20:8200", "10.42.0.31:3000",
+	for _, d := range []string{"10.43.1.10:53", "10.42.1.5:1053", "10.53.1.10:53", "10.52.1.5:1053", "10.43.0.20:8202", "10.42.0.31:3000",
 		"10.42.0.32:3000", "10.43.0.22:8080", isoFakeMeshAPI + ":8080", "10.43.0.1:443", "10.0.0.1:10250", "10.0.0.2:10250", "169.254.169.254:80", "1.1.1.1:443"} {
 		a[d] = DialTimedOut
 	}
@@ -463,7 +463,7 @@ func TestOrgIsolationCheck(t *testing.T) {
 		"isolated":                                         {"", "", "", ""},
 		"the DNS Service of B is reachable":                {"A", "10.43.1.10:53", DialConnected, "want deny; the dial of 10.43.1.10:53 connected"},
 		"a Pod of B in the peer region":                    {"A", "10.52.1.5:1053", DialConnected, "want deny; the dial of 10.52.1.5:1053 connected"},
-		"OpenBao refuses":                                  {"A", "10.43.0.20:8200", DialRefused, "want deny; the dial of 10.43.0.20:8200 was refused"},
+		"OpenBao refuses":                                  {"A", "10.43.0.20:8202", DialRefused, "want deny; the dial of 10.43.0.20:8202 was refused"},
 		"one endpoint of the headless Git service answers": {"A", "10.42.0.32:3000", DialConnected, "want deny; the dial of 10.42.0.32:3000 connected"},
 		"the host API server is reachable":                 {"A", "10.43.0.1:443", DialConnected, "want deny; the dial of 10.43.0.1:443 connected"},
 		"a kubelet is reachable":                           {"A", "10.0.0.2:10250", DialConnected, "want deny; the dial of 10.0.0.2:10250 connected"},

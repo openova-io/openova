@@ -188,7 +188,8 @@ access:
   # start: no session runs unrecorded.
   recording:
     binding: binding-recordings/e1
-    openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+    # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+    openbaoAddress: ""
     openbaoRole: access-binder
     transitKey: access-recordings
   # The review tools (ACC-203, ACC-205): six tools on port 8082 with which the review

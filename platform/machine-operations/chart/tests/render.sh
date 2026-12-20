@@ -42,8 +42,9 @@
 #       /var/run/secrets/evidence-store; with openbao.address set (the
 #       default), also the projected token openbao-token (audience openbao,
 #       600 s, path token) mounted read-only at /var/run/secrets/openova-token,
-#       which erases the credential of an enrol run (INF-460); no other
-#       volume and no other mount. The command passes the NATS server of the
+#       which erases the credential of an enrol run (INF-460), and the
+#       ConfigMap openbao-listener-ca mounted read-only at
+#       /etc/openbao-listener-ca (SEC-330); no other volume and no other mount. The command passes the NATS server of the
 #       stream CATALYST_ORG last, whose migration phases hold a machine under
 #       migration from every Job (INF-495).
 #   R10 The operations ClusterRole and Role grant exactly the rules of
@@ -72,7 +73,10 @@
 #       create on configmaps and get and update on the ConfigMap
 #       machine-access, and its RoleBinding binds it to the service account
 #       machine-controller-inventory of the release namespace only; each
-#       Deployment passes the OpenBao address of the defaults once; the rules
+#       Deployment passes the OpenBao address of the defaults once, and its
+#       container names the listener CA in CATALYST_OPENBAO_CA_FILE and mounts
+#       the optional ConfigMap openbao-listener-ca read-only at
+#       /etc/openbao-listener-ca, the CA it trusts the store with; the rules
 #       of the operations roles that name serviceaccounts,
 #       ciliumnetworkpolicies or machinesources grant exactly create and get
 #       on serviceaccounts and create, get, patch and delete on
@@ -145,13 +149,14 @@ helm template mo "$chart" --namespace "$ns" "${on[@]}" \
 
 # R17
 export acc=machine-controller-inventory-access ops=machine-controller-operations
-export ob=--openbao-address=http://openbao.openbao.svc.cluster.local:8200
+export ob=--openbao-address=https://openbao.openbao.svc.cluster.local:8202
 added='((.resources // []) | any_c(. == "serviceaccounts" or . == "ciliumnetworkpolicies" or . == "machinesources"))'
 r17() { # $1: a render switched on; prints a line per difference and fails on one
   local want got
   want="$(printf '%s\n' "object Role catalyst-infra" "object RoleBinding catalyst-infra" \
     "binding Role $acc: ServiceAccount $ns machine-controller-inventory" \
-    "openbao machine-controller-inventory 1" "openbao $ops 1" "rule ClusterRole $ops machines.openova.io|machinesources|get|" \
+    "openbao machine-controller-inventory 1" "openbao $ops 1" "listener-ca machine-controller-inventory 1 1" "listener-ca $ops 1 1" \
+    "rule ClusterRole $ops machines.openova.io|machinesources|get|" \
     "rule Role $acc |configmaps|create|" "rule Role $acc |configmaps|get|machine-access" \
     "rule Role $acc |configmaps|update|machine-access" "rule Role $ops |serviceaccounts|create|" \
     "rule Role $ops |serviceaccounts|get|" "rule Role $ops cilium.io|ciliumnetworkpolicies|"{create,get,patch,delete}"|" \
@@ -161,6 +166,12 @@ r17() { # $1: a render switched on; prints a line per difference and fails on on
       + ": " + ([.subjects[] | .kind + " " + .namespace + " " + .name] | join(", "))),
     (select(.kind == "Deployment") | "openbao " + .metadata.name + " "
       + ([.spec.template.spec.containers[].command[] | select(. == env(ob))] | length | tostring)),
+    (select(.kind == "Deployment") | "listener-ca " + .metadata.name + " "
+      + ([.spec.template.spec.containers[] | select((.env // []) | any_c(.name == "CATALYST_OPENBAO_CA_FILE"
+          and .value == "/etc/openbao-listener-ca/ca.crt")) | select((.volumeMounts // []) | any_c(.name == "openbao-listener-ca"
+          and .mountPath == "/etc/openbao-listener-ca" and .readOnly == true))] | length | tostring) + " "
+      + ([.spec.template.spec.volumes[] | select(.name == "openbao-listener-ca" and .configMap.name == "openbao-listener-ca"
+          and .configMap.optional == true)] | length | tostring)),
     (select(.kind == "Role" or .kind == "ClusterRole") | . as $d | .rules[]
       | select($d.metadata.name == env(acc) or ($d.metadata.name == env(ops) and '"$added"'))
       | . as $r | .apiGroups[] as $g | $r.resources[] as $s | $r.verbs[] as $v | ($r.resourceNames // [""])[] as $n
@@ -305,8 +316,8 @@ SCAN_POLICY = {"machineSelector": {"matchLabels": {"machines.openova.io/class": 
                "profiles": ["inventory", "hardening", "vulnerability"], "hardeningBaselineRef": {"name": "nodes"},
                "schedule": "0 2 * * *", "jitter": "2h"}
 VOLUMES = [("evidence-store", {"driver": "secrets-store.csi.k8s.io", "readOnly": True, "volumeAttributes": {"secretProviderClass": "evidence-store"}}, None),
-           ("openbao-token", None, {"sources": [{"serviceAccountToken": {"audience": "openbao", "expirationSeconds": 600, "path": "token"}}]})]
-MOUNTS = [("evidence-store", "/var/run/secrets/evidence-store", True), ("openbao-token", "/var/run/secrets/openova-token", True)]
+           ("openbao-token", None, {"sources": [{"serviceAccountToken": {"audience": "openbao", "expirationSeconds": 600, "path": "token"}}]}), ("openbao-listener-ca", None, None)]
+MOUNTS = [("evidence-store", "/var/run/secrets/evidence-store", True), ("openbao-token", "/var/run/secrets/openova-token", True), ("openbao-listener-ca", "/etc/openbao-listener-ca", True)]
 PROFILE = "xccdf_org.ssgproject.content_profile_cis_level1_server"
 BASELINE = {"content": {"source": "complianceascode", "release": "0.1.82"},
             "profiles": [{"osFamily": "ubuntu", "osVersion": v, "profileId": PROFILE} for v in ("22.04", "24.04")]}

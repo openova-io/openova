@@ -73,6 +73,8 @@ spec:
         - ports:
             - port: "8200"
               protocol: TCP
+            - port: "8202"
+              protocol: TCP
     - toFQDNs:
         {{- range .Values.egress.hosts }}
         - matchName: {{ . | quote }}

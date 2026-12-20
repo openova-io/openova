@@ -57,4 +57,5 @@ secrets-store-csi-driver:
 # slot 15b; without it T is 300.
 functionTest:
   namespace: openbao
-  openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  openbaoAddress: ""

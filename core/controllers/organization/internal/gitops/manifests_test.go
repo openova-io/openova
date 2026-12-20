@@ -30,6 +30,8 @@ func TestRender_AllPathsAndStructuralYAML(t *testing.T) {
 		SovereignFQDN:        "omantel.omani.works",
 		HostCluster:          "hz-fsn-rtz-prod",
 		VClusterChartVersion: "0.33.*",
+
+		OpenBaoListenerStage: "tls",
 	})
 	if err != nil {
 		t.Fatalf("Render: %v", err)
@@ -225,7 +227,7 @@ func TestRender_ProvisioningRBACAndVclusterTargetNS_4991(t *testing.T) {
 
 	// --- plan m ---
 	vc, err := Render(Inputs{Slug: "acme", DisplayName: "ACME", Tier: "org",
-		PlanSlug: "m", SovereignFQDN: "omantel.omani.works", HostCluster: "hz"})
+		PlanSlug: "m", SovereignFQDN: "omantel.omani.works", HostCluster: "hz", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render(m): %v", err)
 	}
@@ -272,7 +274,7 @@ func TestRender_ProvisioningRBACAndVclusterTargetNS_4991(t *testing.T) {
 
 	// --- plan s: the SAME shape (every Organization is vCluster-backed) ---
 	hs, err := Render(Inputs{Slug: "bob", DisplayName: "Bob", Tier: "org",
-		PlanSlug: "s", SovereignFQDN: "omantel.omani.works", HostCluster: "hz"})
+		PlanSlug: "s", SovereignFQDN: "omantel.omani.works", HostCluster: "hz", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render(s): %v", err)
 	}
@@ -297,6 +299,8 @@ func TestRender_HelmRepoDefaults(t *testing.T) {
 		SovereignFQDN:        "x.example",
 		HostCluster:          "hz-fsn-rtz-prod",
 		VClusterChartVersion: "0.33.*",
+
+		OpenBaoListenerStage: "tls",
 	})
 	if err != nil {
 		t.Fatalf("Render: %v", err)
@@ -324,6 +328,8 @@ func TestRender_VClusterImageRegistryOverride(t *testing.T) {
 		HostCluster:           "hz-fsn-rtz-prod",
 		VClusterChartVersion:  "0.33.*",
 		VClusterImageRegistry: "harbor.omantel.omani.works",
+
+		OpenBaoListenerStage: "tls",
 	})
 	if err != nil {
 		t.Fatalf("Render: %v", err)
@@ -466,7 +472,7 @@ func TestRender_ResourceQuotaPerPlan(t *testing.T) {
 	}
 	for slug, want := range cases {
 		out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org",
-			PlanSlug: slug, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+			PlanSlug: slug, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 		if err != nil {
 			t.Fatalf("Render(%s): %v", slug, err)
 		}
@@ -504,7 +510,7 @@ func TestRender_ResourceQuotaPerPlan(t *testing.T) {
 func TestRender_RetiredFlexiRendersSGrow(t *testing.T) {
 	t.Parallel()
 	in := Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org",
-		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"}
+		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"}
 	flexi, sGrow := in, in
 	flexi.PlanSlug = "flexi"
 	sGrow.PlanSlug, sGrow.OverageMode = "s", OverageModeGrow
@@ -546,7 +552,7 @@ func TestRender_RetiredFlexiRendersSGrow(t *testing.T) {
 func TestRender_LimitRangeNoRatioForVclusterOrg(t *testing.T) {
 	t.Parallel()
 	out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org",
-		PlanSlug: "m", SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+		PlanSlug: "m", SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -581,7 +587,7 @@ func TestRender_LimitRangeNoRatioForVclusterOrg(t *testing.T) {
 func TestRender_VclusterRegistersHTTPRouteCRD_4785(t *testing.T) {
 	t.Parallel()
 	out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org",
-		PlanSlug: "m", SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+		PlanSlug: "m", SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -610,7 +616,7 @@ func TestRender_VclusterRegistersHTTPRouteCRD_4785(t *testing.T) {
 func TestRender_NetworkPolicyBaselineInAppsTree(t *testing.T) {
 	t.Parallel()
 	out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org",
-		PlanSlug: "m", SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+		PlanSlug: "m", SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -658,7 +664,7 @@ func TestRender_CiliumNetworkPolicyReservedEntities(t *testing.T) {
 	// for every Organization.
 	for _, slug := range []string{"m", "s"} {
 		out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org",
-			PlanSlug: slug, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+			PlanSlug: slug, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 		if err != nil {
 			t.Fatalf("Render(%s): %v", slug, err)
 		}
@@ -755,7 +761,7 @@ func TestRender_EveryPlanSlugIsVclusterBacked_NoTierGate(t *testing.T) {
 	}
 	for _, slug := range slugs {
 		out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org",
-			PlanSlug: slug, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+			PlanSlug: slug, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 		if err != nil {
 			t.Fatalf("Render(%q): %v", slug, err)
 		}
@@ -798,6 +804,8 @@ func TestRender_VclusterHRSelfHealsColdPull_5003(t *testing.T) {
 	out, err := Render(Inputs{
 		Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: "m",
 		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*",
+
+		OpenBaoListenerStage: "tls",
 	})
 	if err != nil {
 		t.Fatalf("Render: %v", err)
@@ -860,7 +868,7 @@ func TestRender_CiliumNetworkPolicyCarriesClusterDNSEgress(t *testing.T) {
 	t.Parallel()
 	for _, slug := range []string{"m", "s"} {
 		out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org",
-			PlanSlug: slug, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+			PlanSlug: slug, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 		if err != nil {
 			t.Fatalf("Render(%s): %v", slug, err)
 		}
@@ -939,7 +947,8 @@ func TestRender_CiliumNetworkPolicyCarriesClusterDNSEgress(t *testing.T) {
 }
 
 // SEC-265: the seed and birth Jobs of the secrets library in an Organization's
-// namespace dial OpenBao on 8200, in this region and at each peer, and the
+// namespace dial OpenBao on its TLS listener, 8202 (SEC-330), in this region
+// and at each peer, and the
 // host-side policy decides egress for every pod of the namespace. The policy
 // must allow exactly that and nothing wider: the whole egress list is compared
 // with the list written out below, so a missing store rule, a wider one (any
@@ -967,7 +976,7 @@ func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *test
 		obj{"toEndpoints": list{obj{
 			"matchLabels":      obj{"k8s:io.kubernetes.pod.namespace": "openbao", "k8s:app.kubernetes.io/name": "openbao", "k8s:component": "server"},
 			"matchExpressions": list{obj{"key": "io.cilium.k8s.policy.cluster", "operator": "Exists"}},
-		}}, "toPorts": ports("8200", "TCP")},
+		}}, "toPorts": ports("8202", "TCP")},
 		// AIP-202: the model gateway's proxy pods and the tool server's pods.
 		obj{"toEndpoints": list{obj{
 			"matchLabels":      obj{"k8s:io.kubernetes.pod.namespace": "model-gateway", "k8s:catalyst.openova.io/model-plane": "gateway"},
@@ -985,7 +994,7 @@ func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *test
 	for _, tier := range []string{"org", "corporate"} {
 		for _, plan := range []string{"s", "m"} {
 			out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: tier,
-				PlanSlug: plan, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+				PlanSlug: plan, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 			if err != nil {
 				t.Fatalf("Render(%s, %s): %v", tier, plan, err)
 			}
@@ -1008,7 +1017,7 @@ func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *test
 				}
 				if !reflect.DeepEqual(doc.Spec.Egress, want) {
 					t.Errorf("tier %s plan %s %s/%s egress:\n got %v\nwant %v (DNS, the API server, the namespace itself, "+
-						"the store's server Pods on TCP 8200, and the model gateway's and the tool server's Pods on TCP 8080 "+
+						"the store's server Pods on TCP 8202, and the model gateway's and the tool server's Pods on TCP 8080 "+
 						"(AIP-202), and the catalyst-api Pod on TCP 8080 (AIP-171), the last four in every region, nothing else)", tier, plan, tree, ciliumNetworkPolicyDoc, doc.Spec.Egress, want)
 				}
 			}

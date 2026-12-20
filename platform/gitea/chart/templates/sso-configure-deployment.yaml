@@ -65,7 +65,7 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: {{ ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" | quote }}
+    openbaoAddress: {{ ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) | quote }}
     roleName: workload
     audience: openbao
     objects: |

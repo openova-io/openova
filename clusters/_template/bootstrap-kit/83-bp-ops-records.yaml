@@ -86,5 +86,6 @@ spec:
     # The step-07 cutover pivots global.imageRegistry by a sed that matches
     # `^      imageRegistry:`, so the 6-space indent is REQUIRED.
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       imageRegistry: ''
       sovereignFQDN: ${SOVEREIGN_FQDN}

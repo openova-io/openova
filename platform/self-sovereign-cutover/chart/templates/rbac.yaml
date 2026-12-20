@@ -93,10 +93,7 @@ rules:
    ───────────────────────────────────────────────────────────────
   */}}
   - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
+    resources: ["secrets", "configmaps"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods", "pods/log"]   # step 08 inspects pod status during the egress block window
@@ -150,11 +147,8 @@ rules:
    ───────────────────────────────────────────────────────────────
   */}}
   - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["update", "patch"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["update", "patch"]   # the registry-pivot DaemonSet patches dragonfly-harbor-ca
+    resources: ["configmaps", "secrets"]
+    verbs: ["update", "patch"]   # secrets: the registry-pivot DaemonSet patches dragonfly-harbor-ca
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["delete"]   # step 08 (#3647) force-deletes ONE openova-io-imaged Pod under deny-egress
@@ -162,10 +156,7 @@ rules:
     resources: ["secrets"]
     verbs: ["delete"]   # #4652 (Refs #4641): registry-pivot rollback (v1) deletes the dragonfly-namespace dragonfly-harbor-ca Secret it created for the dfdaemon registryMirror.cert trust anchor (best-effort, paired with the addr/cert revert)
   - apiGroups: ["apps"]
-    resources: ["deployments"]
-    verbs: ["update", "patch"]   # step 08 rolls Deployments under deny-egress
-  - apiGroups: ["apps"]
-    resources: ["daemonsets", "statefulsets"]
+    resources: ["deployments", "daemonsets", "statefulsets"]
     verbs: ["update", "patch"]   # step 08 (#3695) rolls EVERY external-registry workload under deny-egress to prove fresh-pullability — the restart patches catalyst.openova.io/restartedAt onto the workload's pod template; AND step 04 (#4639) patches the bp-dragonfly dfdaemon DaemonSet + seed-peer StatefulSet hostAliases (registry.<fqdn> -> cilium-gateway ClusterIP) + restartedAt for the Dragonfly upstream flip
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
@@ -196,14 +187,8 @@ metadata:
   name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
   labels:
     {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
-    namespace: {{ .Release.Namespace }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}}
+subjects: [{kind: ServiceAccount, name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}, namespace: {{ .Release.Namespace }}}]
 {{- /*
 Step 03x (ownership-pivot, SOV-420) runs under its own ServiceAccount, whose
 token of audience openbao is also its OpenBao login. Its rights are the names

@@ -404,6 +404,8 @@ spec:
       valuesKey: bp-cnpg-pair.yaml
       optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     cnpgPair:
       # ── ClusterMesh-gated enable (NOT raw 2-region) ─────────────────
       # SAFE-BY-DEFAULT: false → chart renders ZERO resources → byte-

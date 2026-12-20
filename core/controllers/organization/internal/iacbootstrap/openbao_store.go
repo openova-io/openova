@@ -39,11 +39,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 const (
-	// DefaultOpenBaoAddr is the in-cluster address of the OpenBao of the region.
-	DefaultOpenBaoAddr = "http://openbao.openbao.svc.cluster.local:8200"
 	// Role is the Kubernetes auth role of the organization-controller's
 	// producer identity: create and update below the robot-token path. It
 	// is the entry organization-controller of `producers` in
@@ -65,14 +65,20 @@ func RobotTokenPath(robot string) string {
 }
 
 // OpenBaoConfig is what the OpenBaoStore needs; every field but
-// HTTPClient is required. Production wires DefaultOpenBaoAddr, Role and
+// HTTPClient is required. Production wires the address of the store's
+// listener stage (storetls.Listener: no default, SEC-330), Role and
 // TokenFile (organization-controller cmd/main.go).
 type OpenBaoConfig struct {
 	Addr      string // OpenBao base address
 	Role      string // Kubernetes auth role
 	TokenFile string // projected service-account token of audience openbao
+	// CAFile is the certificate authority of the store's TLS listener
+	// (storetls.DefaultCAFile in production, SEC-330). An https Addr is
+	// verified against it only; the verification is never skipped.
+	CAFile string
 
-	// HTTPClient is optional; defaults to a 15s-timeout client.
+	// HTTPClient is optional; defaults to a 15s-timeout client that
+	// trusts CAFile.
 	HTTPClient *http.Client
 }
 
@@ -85,7 +91,7 @@ type OpenBaoStore struct {
 // mounted/data/<RobotTokenPath(robot)>.
 func NewOpenBaoStore(cfg OpenBaoConfig) *OpenBaoStore {
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 15 * time.Second}
+		cfg.HTTPClient = storetls.New(15*time.Second, cfg.CAFile)
 	}
 	return &OpenBaoStore{cfg: cfg}
 }

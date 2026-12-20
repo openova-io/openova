@@ -275,6 +275,8 @@ spec:
         - ports:
             - port: "8200"
               protocol: TCP
+            - port: "8202"
+              protocol: TCP
 ---
 # 9/12 — qa-omantel: allow Gitea (Application-controller flux pulls)
 apiVersion: cilium.io/v2

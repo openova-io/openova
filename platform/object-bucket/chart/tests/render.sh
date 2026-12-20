@@ -99,7 +99,7 @@ check "R6 refuses a release with Contexts outside the SeaweedFS namespace" \
 
 echo "R8 the Organizations' sections (organizationContexts) beside slot 63's inline buckets"
 SLOT=$(cd "$CHART/../../.." && pwd)/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml
-yq '.spec.values' "$SLOT" >"$TMP/slot-values.yaml"
+yq '.spec.values' "$SLOT" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' >"$TMP/slot-values.yaml"
 printf '{"organizationContexts":{"acme":{"acme-prod":[%s]}}}' "$(ctx acme-prod probe objects)" >"$TMP/section.json"
 # Flux applies valuesFrom (the ConfigMap's values.yaml) first and the slot's values over it.
 helm template ob "$CHART" --namespace seaweedfs -f "$TMP/section.json" -f "$TMP/slot-values.yaml" >"$TMP/merged.yaml"
@@ -357,7 +357,7 @@ check "S5 it says why and makes no bucket" \
 reset_state
 check "S6 a refused login: the run fails" fails runs "$TMP/one.yaml" "$TMP/s6.out" WANT_ROLE=someone-else
 check "S6 it names the login and its HTTP code, and calls no weed command" \
-  test "$(tail -n 1 "$TMP/s6.out")" = "OBJECT-BUCKET fail acme/probe/objects OpenBao login as producer-binding at http://openbao.openbao.svc.cluster.local:8200: HTTP 403 " -a ! -s "$STATE/weed.log"
+  test "$(tail -n 1 "$TMP/s6.out")" = "OBJECT-BUCKET fail acme/probe/objects OpenBao login as producer-binding at https://openbao.openbao.svc.cluster.local:8202: HTTP 403 " -a ! -s "$STATE/weed.log"
 
 reset_state
 touch "$STATE/fail-s3.bucket.create"

@@ -76,6 +76,8 @@ spec:
       valuesKey: values.yaml
       optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     buckets:
       - name: machine-operations
         capability: object-storage

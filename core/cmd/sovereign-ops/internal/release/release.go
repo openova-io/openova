@@ -58,6 +58,7 @@ import (
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storetls"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
@@ -103,7 +104,8 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	cfg := config{}
 	fs.StringVar(&cfg.statusName, "status-configmap", "self-sovereign-cutover-status", "the status ConfigMap of the cutover")
 	fs.StringVar(&cfg.workdir, "workdir", "/work", "the working folder")
-	fs.StringVar(&cfg.openbaoAddr, "openbao-addr", "http://openbao.openbao.svc.cluster.local:8200", "the Sovereign's OpenBao")
+	fs.StringVar(&cfg.openbaoAddr, "openbao-addr", "https://openbao.openbao.svc.cluster.local:8202", "the Sovereign's OpenBao")
+	caFile := fs.String("openbao-ca-file", storetls.DefaultCAFile, "the listener CA of the Sovereign's OpenBao (ConfigMap openbao-listener-ca), trusted over https")
 	fs.StringVar(&cfg.openbaoRole, "openbao-role", "sovereign-ops", "the role of the Kubernetes auth method")
 	fs.StringVar(&cfg.jwtFile, "openbao-jwt", "/var/run/secrets/openbao/token", "the projected service account token")
 	fs.StringVar(&cfg.identityBin, "provider-identity", "provider-identity", "the provider-identity binary")
@@ -131,7 +133,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return nil, err
 	}
 	cfg.statusNS = ns
-	hc := &http.Client{Timeout: 30 * time.Second}
+	hc := storetls.New(30*time.Second, *caFile)
 	d := deps{
 		cluster: c,
 		peers:   func(k kit) ([]region, error) { return loadPeers(cfg.kubeconfigDir, k) },

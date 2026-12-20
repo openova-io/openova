@@ -25,10 +25,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 )
 
 const (
@@ -78,7 +78,7 @@ type Bao struct {
 
 // NewBao is the production Bao for the OpenBao address addr ("" answers ErrNotConfigured).
 func NewBao(addr string) *Bao {
-	return &Bao{Addr: strings.TrimRight(strings.TrimSpace(addr), "/"), TokenFile: TokenFile, HTTP: &http.Client{Timeout: 15 * time.Second}}
+	return &Bao{Addr: strings.TrimRight(strings.TrimSpace(addr), "/"), TokenFile: TokenFile, HTTP: openbao.HTTPClient()}
 }
 
 // Put logs in and writes data at Mount/data/<path>, without check-and-set.

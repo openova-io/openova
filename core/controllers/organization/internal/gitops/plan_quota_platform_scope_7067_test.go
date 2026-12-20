@@ -99,7 +99,7 @@ func TestPlatformScope_ObjectsRenderTogetherAndSafely(t *testing.T) {
 	// Same bytes for every Organization: it is ONE cluster object applied by
 	// N Kustomizations; a per-Org difference would make them fight.
 	other, err := Render(Inputs{Slug: "other", DisplayName: "Other", Tier: "org", PlanSlug: "xl",
-		SovereignFQDN: "y.example", HostCluster: "hz2", VClusterChartVersion: "0.33.*", OverageMode: OverageModeGrow})
+		SovereignFQDN: "y.example", HostCluster: "hz2", VClusterChartVersion: "0.33.*", OverageMode: OverageModeGrow, OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -623,10 +623,10 @@ func hardMap(h quotaHard) map[string]string {
 func TestPlatformQuota_RetiringRowsWhileTheyExist(t *testing.T) {
 	t.Parallel()
 	q := planQuota("m")
-	static := hardMap(platformQuotaHardFor(q, Inputs{}))
-	both := hardMap(platformQuotaHardFor(q, Inputs{RetiringReleases: []string{"bp-openclaw", "bp-newapi", "bp-nothing"}}))
-	newapi := hardMap(platformQuotaHardFor(q, Inputs{RetiringReleases: []string{"bp-newapi"}}))
-	openclaw := hardMap(platformQuotaHardFor(q, Inputs{RetiringReleases: []string{"bp-openclaw"}}))
+	static := hardMap(platformQuotaHardFor(q, Inputs{OpenBaoListenerStage: "tls"}))
+	both := hardMap(platformQuotaHardFor(q, Inputs{RetiringReleases: []string{"bp-openclaw", "bp-newapi", "bp-nothing"}, OpenBaoListenerStage: "tls"}))
+	newapi := hardMap(platformQuotaHardFor(q, Inputs{RetiringReleases: []string{"bp-newapi"}, OpenBaoListenerStage: "tls"}))
+	openclaw := hardMap(platformQuotaHardFor(q, Inputs{RetiringReleases: []string{"bp-openclaw"}, OpenBaoListenerStage: "tls"}))
 	for res, w := range wantPlatformQuota {
 		if static[res] != w {
 			t.Errorf("no retiring release: %s = %s, want the static table %s", res, static[res], w)
@@ -645,7 +645,7 @@ func TestPlatformQuota_RetiringRowsWhileTheyExist(t *testing.T) {
 	// The rendered quota carries the same figure for an existing Organization.
 	out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: "m",
 		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*",
-		RetiringReleases: []string{"bp-newapi", "bp-openclaw"}})
+		RetiringReleases: []string{"bp-newapi", "bp-openclaw"}, OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -671,23 +671,23 @@ func TestPlatformQuota_CreditUnknownFloorsAtLive(t *testing.T) {
 	t.Parallel()
 	q := planQuota("m")
 	// A new Organization: no live quota yet, so the static table.
-	if got := hardMap(platformQuotaHardFor(q, Inputs{CreditUnknown: true})); !reflect.DeepEqual(got, wantPlatformQuota) {
+	if got := hardMap(platformQuotaHardFor(q, Inputs{CreditUnknown: true, OpenBaoListenerStage: "tls"})); !reflect.DeepEqual(got, wantPlatformQuota) {
 		t.Errorf("unknown, no live quota: %v, want the static table %v", got, wantPlatformQuota)
 	}
 	// An existing Organization whose live quota still holds the retiring rows:
 	// the live figure wins, so the running pods keep their room.
-	if got := hardMap(platformQuotaHardFor(q, Inputs{CreditUnknown: true, LivePlatformQuotaHard: wantPlatformQuotaRetiring})); !reflect.DeepEqual(got, wantPlatformQuotaRetiring) {
+	if got := hardMap(platformQuotaHardFor(q, Inputs{CreditUnknown: true, LivePlatformQuotaHard: wantPlatformQuotaRetiring, OpenBaoListenerStage: "tls"})); !reflect.DeepEqual(got, wantPlatformQuotaRetiring) {
 		t.Errorf("unknown, live above the table: %v, want the live %v", got, wantPlatformQuotaRetiring)
 	}
 	// A live quota below the table on two sides, above on two: per resource.
 	mixed := map[string]string{"requests.cpu": "1", "requests.memory": "9000Mi", "limits.cpu": "6", "limits.memory": "1Gi"}
 	want := map[string]string{"requests.cpu": wantPlatformQuota["requests.cpu"], "requests.memory": "9000Mi",
 		"limits.cpu": "6", "limits.memory": wantPlatformQuota["limits.memory"]}
-	if got := hardMap(platformQuotaHardFor(q, Inputs{CreditUnknown: true, LivePlatformQuotaHard: mixed})); !reflect.DeepEqual(got, want) {
+	if got := hardMap(platformQuotaHardFor(q, Inputs{CreditUnknown: true, LivePlatformQuotaHard: mixed, OpenBaoListenerStage: "tls"})); !reflect.DeepEqual(got, want) {
 		t.Errorf("unknown, mixed live: %v, want %v", got, want)
 	}
 	// With the credit known the live figure is never read.
-	if got := hardMap(platformQuotaHardFor(q, Inputs{LivePlatformQuotaHard: wantPlatformQuotaRetiring})); !reflect.DeepEqual(got, wantPlatformQuota) {
+	if got := hardMap(platformQuotaHardFor(q, Inputs{LivePlatformQuotaHard: wantPlatformQuotaRetiring, OpenBaoListenerStage: "tls"})); !reflect.DeepEqual(got, wantPlatformQuota) {
 		t.Errorf("known, no retiring release: %v, want the static table %v", got, wantPlatformQuota)
 	}
 }
@@ -766,6 +766,7 @@ func renderCredit(t *testing.T, in Inputs) quotaDocFor7067 {
 	t.Helper()
 	in.Slug, in.DisplayName, in.Tier = "acme", "Acme", "org"
 	in.SovereignFQDN, in.HostCluster, in.VClusterChartVersion = "x.example", "hz", "0.33.*"
+	in.OpenBaoListenerStage = "tls"
 	if in.PlanSlug == "" {
 		in.PlanSlug = "m"
 	}
@@ -819,13 +820,13 @@ func TestPlatformScope_PlanQuotaAlwaysScopedPlusCredit(t *testing.T) {
 	}
 	// plan m = 334m / 1366Mi, 2 / 4Gi; coredns 20m / 64Mi, 1 / 170Mi; the
 	// given applications 428m / 1154Mi, 2500m / 3328Mi (plan_quota_included.go).
-	got := renderCredit(t, Inputs{ClasslessPlatformCredit: credit}).Spec.Hard
+	got := renderCredit(t, Inputs{ClasslessPlatformCredit: credit, OpenBaoListenerStage: "tls"}).Spec.Hard
 	for k, w := range map[string]string{"requests.cpu": "4587m", "requests.memory": "9320Mi", "limits.cpu": "9350m", "limits.memory": "14378Mi"} {
 		if got[k] != w {
 			t.Errorf("credit: plan-quota %s = %s, want %s (plan + coredns + given + credit)", k, got[k], w)
 		}
 	}
-	zero := renderCredit(t, Inputs{}).Spec.Hard
+	zero := renderCredit(t, Inputs{OpenBaoListenerStage: "tls"}).Spec.Hard
 	if zero["requests.cpu"] != "782m" || zero["requests.memory"] != "2584Mi" {
 		t.Errorf("no credit: plan-quota = %v, want the plan + coredns + the given applications (782m / 2584Mi)", zero)
 	}
@@ -846,7 +847,7 @@ func TestPlatformScope_CreditUnknownNeverShrinks(t *testing.T) {
 	}
 	// A live hard larger on every side is kept.
 	live := map[string]string{"requests.cpu": "5479m", "requests.memory": "9900Mi", "limits.cpu": "11", "limits.memory": "16Gi"}
-	if got := renderCredit(t, Inputs{CreditUnknown: true, LivePlanQuotaHard: live}).Spec.Hard; !equalHard(got, live) {
+	if got := renderCredit(t, Inputs{CreditUnknown: true, LivePlanQuotaHard: live, OpenBaoListenerStage: "tls"}).Spec.Hard; !equalHard(got, live) {
 		t.Errorf("unknown credit with a larger live hard: %v, want the live hard kept %v", got, live)
 	}
 	// The live acmewalk307 hard after #7078 (unscoped transitional) is larger
@@ -854,7 +855,7 @@ func TestPlatformScope_CreditUnknownNeverShrinks(t *testing.T) {
 	// and bp-openclaw (AIP-181): it is kept whole, never cut to the bound.
 	acme := map[string]string{"requests.cpu": "5479m", "requests.memory": "9286Mi", "limits.cpu": "9500m", "limits.memory": "14122Mi"}
 	acmeWant := acme
-	if got := renderCredit(t, Inputs{CreditUnknown: true, LivePlanQuotaHard: acme}).Spec.Hard; !equalHard(got, acmeWant) {
+	if got := renderCredit(t, Inputs{CreditUnknown: true, LivePlanQuotaHard: acme, OpenBaoListenerStage: "tls"}).Spec.Hard; !equalHard(got, acmeWant) {
 		t.Errorf("unknown credit with the acmewalk307 live hard: %v, want per-resource max %v", got, acmeWant)
 	}
 	// A live hard below the bound (or none at all) never pulls it down.
@@ -863,13 +864,13 @@ func TestPlatformScope_CreditUnknownNeverShrinks(t *testing.T) {
 		"no live":      nil,
 		"garbage live": {"requests.cpu": "lots"},
 	} {
-		if got := renderCredit(t, Inputs{CreditUnknown: true, LivePlanQuotaHard: l}).Spec.Hard; !equalHard(got, bound) {
+		if got := renderCredit(t, Inputs{CreditUnknown: true, LivePlanQuotaHard: l, OpenBaoListenerStage: "tls"}).Spec.Hard; !equalHard(got, bound) {
 			t.Errorf("unknown credit, %s: %v, want the static safe bound %v", name, got, bound)
 		}
 	}
 	// Mixed: each resource takes its own maximum.
 	mixed := map[string]string{"requests.cpu": "9000m", "requests.memory": "1Mi", "limits.cpu": "1", "limits.memory": "99Gi"}
-	got := renderCredit(t, Inputs{CreditUnknown: true, LivePlanQuotaHard: mixed}).Spec.Hard
+	got := renderCredit(t, Inputs{CreditUnknown: true, LivePlanQuotaHard: mixed, OpenBaoListenerStage: "tls"}).Spec.Hard
 	want := map[string]string{"requests.cpu": "9", "requests.memory": "8312Mi", "limits.cpu": "8560m", "limits.memory": "99Gi"}
 	if !equalHard(got, want) {
 		t.Errorf("unknown credit, mixed live: %v, want per-resource max %v", got, want)
@@ -900,7 +901,7 @@ func TestPlatformScope_ReadRBACBindsTheController(t *testing.T) {
 		{"orgctl", "ops", "orgctl", "ops"},
 	} {
 		out, err := Render(Inputs{Slug: "acme", PlanSlug: "m", SovereignFQDN: "x", HostCluster: "hz", VClusterChartVersion: "0.33.*",
-			ControllerServiceAccount: c.sa, ControllerNamespace: c.ns})
+			ControllerServiceAccount: c.sa, ControllerNamespace: c.ns, OpenBaoListenerStage: "tls"})
 		if err != nil {
 			t.Fatal(err)
 		}

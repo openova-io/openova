@@ -33,7 +33,7 @@ axon:
 # Where Axon writes each refreshed credential back, and where the
 # SecretProviderClass reads it from.
 openbao:
-  address: http://openbao.openbao.svc.cluster.local:8200
+  address: https://openbao.openbao.svc.cluster.local:8202
 
 # The only hosts outside the cluster that Axon reaches, on port 443: the
 # provider's API host and its token host (TOKEN_URL of src/credential.ts).

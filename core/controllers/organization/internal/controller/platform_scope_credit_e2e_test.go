@@ -55,7 +55,7 @@ func TestE2E_ClasslessCreditRender(t *testing.T) {
 		}
 		reader = c
 	}
-	r := &Reconciler{Client: admin, PodReader: reader, Log: logr.Discard()}
+	r := &Reconciler{Client: admin, PodReader: reader, Log: logr.Discard(), OpenBaoListenerStage: "tls"}
 	ctx := context.Background()
 	slug := "acme"
 	if s := os.Getenv("ORG_PLATFORM_SCOPE_SLUG"); s != "" {
@@ -78,7 +78,7 @@ func TestE2E_ClasslessCreditRender(t *testing.T) {
 	files, err := gitops.Render(gitops.Inputs{Slug: slug, DisplayName: "Acme", Tier: "org", PlanSlug: "m",
 		SovereignFQDN: "x.example", HostCluster: "kind", VClusterChartVersion: "0.33.*",
 		ClasslessPlatformCredit: credit, CreditUnknown: !known, LivePlanQuotaHard: live,
-		RetiringReleases: retiring, LivePlatformQuotaHard: livePlatform})
+		RetiringReleases: retiring, LivePlatformQuotaHard: livePlatform, OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,6 +19,15 @@ directory (values.yaml openbao.server.extraArgs, extraVolumes):
                   initialised store skips it.
   audit.hcl       when audit.enabled: the declared file audit device stdout/,
                   read by the log pipeline from the server's standard output.
+  listener.hcl    the listeners (SEC-330): TLS on 8202 with the leaf of
+                  templates/listener-tls.yaml, which carries the raft
+                  cluster address 8201; while listenerStage is
+                  both-clients-plain or both-clients-tls also the plain 8200
+                  of the roll; in stage tls a TLS listener on 127.0.0.1:8200
+                  (the leaf names 127.0.0.1), the address BAO_ADDR of the
+                  subchart gives the server pod's own CLI. The subchart's
+                  raft config holds no listener (values.yaml
+                  openbao.server.ha.raft.config).
 
 Skip-render (#402, never `{{ fail }}`): with an empty seal.stanza nothing
 renders. The server pod then cannot mount this ConfigMap and does not start:
@@ -38,6 +47,35 @@ metadata:
 data:
   seal.hcl: |
     {{- $seal.stanza | trim | nindent 4 }}
+{{- /* Every tcp listener opens a cluster port, its own cluster_address or
+its port + 1. The raft port 8201 stays where it is: during the roll it is the
+plain listener's, as before SEC-330, and the TLS listener's cluster port is
+the unused 8203, which no Service and no peer names. In stage tls the
+loopback listener's cluster port is 127.0.0.1:8204, so it never takes 8201. */}}
+{{- $roll := ne (include "openbao.listenerStage" .) "tls" }}
+  listener.hcl: |
+    listener "tcp" {
+      address         = "[::]:8202"
+      cluster_address = {{ ternary "[::]:8203" "[::]:8201" $roll | quote }}
+      tls_cert_file   = "/openbao/userconfig/openbao-listener-tls/tls.crt"
+      tls_key_file    = "/openbao/userconfig/openbao-listener-tls/tls.key"
+      tls_min_version = "tls12"
+    }
+{{- if $roll }}
+    listener "tcp" {
+      address         = "[::]:8200"
+      cluster_address = "[::]:8201"
+      tls_disable     = 1
+    }
+{{- else }}
+    listener "tcp" {
+      address         = "127.0.0.1:8200"
+      cluster_address = "127.0.0.1:8204"
+      tls_cert_file   = "/openbao/userconfig/openbao-listener-tls/tls.crt"
+      tls_key_file    = "/openbao/userconfig/openbao-listener-tls/tls.key"
+      tls_min_version = "tls12"
+    }
+{{- end }}
 {{- if (.Values.selfInit | default dict).enabled }}
   initialize.hcl: |
     initialize "platform" {

@@ -16,7 +16,7 @@ bindings: {}
 # The mounted tier of the secrets area (SEC-211): the Secrets Store CSI driver reads each binding
 # object from OpenBao as role workload, which may read mounted/data/<this namespace>/shared/*.
 openbao:
-  addr: http://openbao.openbao.svc.cluster.local:8200
+  addr: https://openbao.openbao.svc.cluster.local:8202
   role: workload
 resources:
   requests:

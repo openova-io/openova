@@ -204,6 +204,11 @@ spec:
       targetPath: smtp.password
       optional: true
   values:
+    # The store's listener stage (SEC-330), the one value of the Sovereign the
+    # controller is given beside the store's address: the secrets library's Jobs
+    # of this release dial the address of that stage.
+    global:
+      openbaoListenerStage: {{ quote .OpenBaoListenerStage }}
     # requests == limits: the Organization namespace admits Guaranteed pods only.
     keycloak:
       resources:

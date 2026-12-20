@@ -37,8 +37,10 @@ assert_grep() {
 }
 
 # (1) SEC-224: no reflected stub; the keycloak-admin value is declared as a
-# reader copy (source external) in this chart's generatedSecrets.
-if grep -q "reflector.v1.k8s.emberstack.com" "$TMP/all.yaml"; then
+# reader copy (source external) in this chart's generatedSecrets. A ConfigMap
+# is left out: the OpenBao listener CA reaches the namespace as a mirrored
+# ConfigMap (SEC-330), never a Secret.
+if yq 'select(.kind != "ConfigMap")' "$TMP/all.yaml" | grep -q "reflector.v1.k8s.emberstack.com"; then
   echo "FAIL: (1) the chart still renders a reflected Secret"
   fail=1
 fi

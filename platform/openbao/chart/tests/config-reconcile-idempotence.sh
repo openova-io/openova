@@ -31,7 +31,7 @@ cleanup() { if [ -n "${SRV_PID:-}" ]; then kill "$SRV_PID" 2>/dev/null || true; 
 trap cleanup EXIT
 cd "$CHART_DIR"
 if ! ls charts/*.tgz >/dev/null 2>&1; then helm dependency build >/dev/null; fi
-command -v wget >/dev/null || { echo "FAIL: wget required"; exit 1; }
+command -v curl >/dev/null || { echo "FAIL: curl required"; exit 1; }
 
 A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
 python3 -c 'import json,sys; print(json.dumps({"peerTrust": {"selfRegion": sys.argv[1], "regions": json.dumps([{"cloudRegion": sys.argv[1]}, {"cloudRegion": sys.argv[2]}])}}))' "$A" "$B" > "$TMP/v.json"
@@ -110,19 +110,20 @@ python3 - "$TMP/render.yaml" "$TMP" "$B" "$BASE" <<'PYEOF'
 import os, sys, yaml
 render, tmp, peer, base = sys.argv[1:]
 cm = next(d for d in yaml.safe_load_all(open(render)) if d and d["kind"] == "ConfigMap" and d["metadata"]["name"] == "openbao-config-desired")
-url = f"http://openbao-{peer}.openbao.svc.cluster.local:8200"
+url = f"https://openbao-{peer}.openbao.svc.cluster.local:8202"
 for name, target in (("up", f"{base}/peer-up"), ("down", "http://127.0.0.1:1/peer-down")):
     d = os.path.join(tmp, "desired-" + name); os.makedirs(d)
     for k, v in cm["data"].items():
         open(os.path.join(d, k), "w").write(v.replace(url, target) if k == "manifest" else v)
 PYEOF
 printf 'sa-jwt' > "$TMP/sa"
+: > "$TMP/ca.crt"
 
-ctl()   { wget -qO- --header='Content-Type: application/json' --post-data "$1" "$BASE/ctl/reset" >/dev/null 2>&1 || true; }
-state() { wget -qO- "$BASE/ctl/state"; }
+ctl()   { curl -sf -H 'Content-Type: application/json' --data "$1" "$BASE/ctl/reset" >/dev/null 2>&1 || true; }
+state() { curl -sf "$BASE/ctl/state"; }
 run()   {  # $1 desired dir, $2 ticks → exit code of the last tick
   local rc=0
-  BAO_ADDR="$BASE" BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=openbao-config-admin INTERVAL_SECONDS=0 \
+  BAO_ADDR="$BASE" BAO_CACERT="$TMP/ca.crt" BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=openbao-config-admin INTERVAL_SECONDS=0 \
     CONFIG_DIR="$1" SA_TOKEN_FILE="$TMP/sa" HEARTBEAT_FILE="$TMP/hb" PAYLOAD_FILE="$TMP/payload.json" MAX_TICKS="$2" \
     sh files/openbao-config-reconcile.sh > "$TMP/run.log" 2>&1 || rc=$?
   return "$rc"

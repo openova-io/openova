@@ -82,7 +82,7 @@ P="$TMP/kit-false.yaml"
 echo "[bp-axon] R1: the kinds of the render"
 kinds() { yq -N '.kind' "$1" | grep -v -x null | sort | tr '\n' ' '; }
 is "the default render" "$(kinds "$TMP/default.yaml")" "CiliumNetworkPolicy Deployment Namespace SecretProviderClass Service ServiceAccount "
-is "the render with the placeholder adds the birth Job" "$(kinds "$P")" "CiliumNetworkPolicy ConfigMap Deployment Job Namespace SecretProviderClass Service ServiceAccount ServiceAccount "
+is "the render with the placeholder adds the birth Job" "$(kinds "$P")" "CiliumNetworkPolicy ConfigMap ConfigMap Deployment Job Namespace SecretProviderClass Service ServiceAccount ServiceAccount "
 for f in "$TMP/default.yaml" "$P" "$TMP/kit-true.yaml"; do
   if grep -q -x -E 'kind: (Secret|Ingress|HTTPRoute|GRPCRoute|Gateway)' "$f"; then fail "$(basename "$f") renders a Secret or a route"; fi
   if grep -q -E '^ *nodePort:' "$f"; then fail "$(basename "$f") renders a node port"; fi

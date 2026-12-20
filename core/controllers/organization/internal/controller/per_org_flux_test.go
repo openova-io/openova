@@ -76,6 +76,8 @@ func TestReconcilePerOrgFlux_CreatesGitRepositoryAndKustomization(t *testing.T) 
 		// #4285 — the chart default is non-empty; a local-Gitea source MUST
 		// carry a secretRef (bp-gitea REQUIRE_SIGNIN_VIEW=true → 401 anon).
 		FluxGiteaSecretRef: "openova-org-tenants-git-auth",
+
+		OpenBaoListenerStage: "tls",
 	}
 	r.Client = cl
 
@@ -146,6 +148,8 @@ func TestReconcilePerOrgFlux_SecretRefWhenConfigured(t *testing.T) {
 		Log:                logr.Discard(),
 		GiteaInClusterURL:  "http://gitea-http.gitea.svc.cluster.local:3000",
 		FluxGiteaSecretRef: "catalyst-gitea-flux-auth",
+
+		OpenBaoListenerStage: "tls",
 	}
 	r.Client = cl
 	if err := reconcilePerOrgFluxApplied(t, r, context.Background(), newTestOrg(slug)); err != nil {
@@ -171,6 +175,8 @@ func TestReconcilePerOrgFlux_EmptySecretErrors(t *testing.T) {
 		Log:               logr.Discard(),
 		GiteaInClusterURL: "http://gitea-http.gitea.svc.cluster.local:3000",
 		// FluxGiteaSecretRef intentionally empty — the #4285 defect.
+
+		OpenBaoListenerStage: "tls",
 	}
 	r.Client = cl
 	if err := reconcilePerOrgFluxApplied(t, r, context.Background(), newTestOrg(slug)); err == nil {
@@ -181,7 +187,7 @@ func TestReconcilePerOrgFlux_EmptySecretErrors(t *testing.T) {
 func TestReconcilePerOrgFlux_NoopWhenGiteaURLUnset(t *testing.T) {
 	const slug = "acme"
 	cl := fake.NewClientBuilder().WithScheme(fluxScheme(t)).Build()
-	r := &Reconciler{Log: logr.Discard()} // GiteaInClusterURL empty
+	r := &Reconciler{Log: logr.Discard(), OpenBaoListenerStage: "tls"} // GiteaInClusterURL empty
 	r.Client = cl
 	if err := reconcilePerOrgFluxApplied(t, r, context.Background(), newTestOrg(slug)); err != nil {
 		t.Fatalf("reconcilePerOrgFlux (no-op path) returned error: %v", err)
@@ -207,6 +213,8 @@ func TestReconcilePerOrgFlux_IdempotentSecondPass(t *testing.T) {
 		Log:                logr.Discard(),
 		GiteaInClusterURL:  "http://gitea-http.gitea.svc.cluster.local:3000",
 		FluxGiteaSecretRef: "openova-org-tenants-git-auth", // #4285 — mandatory for local Gitea
+
+		OpenBaoListenerStage: "tls",
 	}
 	r.Client = cl
 	ctx := context.Background()
@@ -278,6 +286,8 @@ func TestTeardownPerOrgFlux_DeletesBoth(t *testing.T) {
 		Log:                logr.Discard(),
 		GiteaInClusterURL:  "http://gitea-http.gitea.svc.cluster.local:3000",
 		FluxGiteaSecretRef: "openova-org-tenants-git-auth", // #4285 — mandatory for local Gitea
+
+		OpenBaoListenerStage: "tls",
 	}
 	r.Client = cl
 	ctx := context.Background()
@@ -332,6 +342,8 @@ func TestReconcilePerOrgFlux_AppsKustomization_VclusterTier(t *testing.T) {
 		Log:                logr.Discard(),
 		GiteaInClusterURL:  "http://gitea-http.gitea.svc.cluster.local:3000",
 		FluxGiteaSecretRef: "openova-org-tenants-git-auth",
+
+		OpenBaoListenerStage: "tls",
 	}
 	r.Client = cl
 	if err := reconcilePerOrgFluxApplied(t, r, context.Background(), newTestOrgPlan(slug, "m")); err != nil {
@@ -379,6 +391,8 @@ func TestReconcilePerOrgFlux_AppsKustomization_EveryPlanRoutesThroughTheVcluster
 				Log:                logr.Discard(),
 				GiteaInClusterURL:  "http://gitea-http.gitea.svc.cluster.local:3000",
 				FluxGiteaSecretRef: "openova-org-tenants-git-auth",
+
+				OpenBaoListenerStage: "tls",
 			}
 			r.Client = cl
 			if err := reconcilePerOrgFluxApplied(t, r, context.Background(), newTestOrgPlan(slug, plan)); err != nil {
@@ -421,6 +435,8 @@ func TestReconcilePerOrgFlux_HostAppsKustomization_AlwaysHostSide(t *testing.T) 
 				Log:                logr.Discard(),
 				GiteaInClusterURL:  "http://gitea-http.gitea.svc.cluster.local:3000",
 				FluxGiteaSecretRef: "openova-org-tenants-git-auth",
+
+				OpenBaoListenerStage: "tls",
 			}
 			r.Client = cl
 			if err := reconcilePerOrgFluxApplied(t, r, context.Background(), newTestOrgPlan(slug, plan)); err != nil {
@@ -460,6 +476,8 @@ func TestReconcilePerOrgFlux_AppsKustomization_NoCNPInVclusterTree(t *testing.T)
 		Log:                logr.Discard(),
 		GiteaInClusterURL:  "http://gitea-http.gitea.svc.cluster.local:3000",
 		FluxGiteaSecretRef: "openova-org-tenants-git-auth",
+
+		OpenBaoListenerStage: "tls",
 	}
 	r.Client = cl
 	if err := reconcilePerOrgFluxApplied(t, r, context.Background(), newTestOrgPlan(slug, "m")); err != nil {
@@ -490,6 +508,8 @@ func TestTeardownPerOrgFlux_DeletesAppsKustomization(t *testing.T) {
 		Log:                logr.Discard(),
 		GiteaInClusterURL:  "http://gitea-http.gitea.svc.cluster.local:3000",
 		FluxGiteaSecretRef: "openova-org-tenants-git-auth",
+
+		OpenBaoListenerStage: "tls",
 	}
 	r.Client = cl
 	ctx := context.Background()
@@ -534,6 +554,8 @@ func TestRenderPerOrgRegionFlux_TenMinuteIntervalOneMinuteRetry(t *testing.T) {
 			FluxGiteaSecretRef:  "openova-org-tenants-git-auth",
 			Regions:             testRegions,
 			FluxIntervalSeconds: tc.configured,
+
+			OpenBaoListenerStage: "tls",
 		}
 		for _, region := range []string{testRegionA, testRegionB} {
 			objs, err := r.renderPerOrgRegionFlux(newTestOrg("acme"), region)

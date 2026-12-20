@@ -801,6 +801,11 @@ spec:
             # entry and the agent workspace of each Organization.
             - name: CATALYST_AGENT_TOKEN_CALLERS
               value: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]'
+            # CATALYST_OPENBAO_CA_FILE (SEC-330) — empty, as the Helm twin
+            # renders it without global.sovereignFQDN: this copy runs no store
+            # listener, and a store client trusts the system roots.
+            - name: CATALYST_OPENBAO_CA_FILE
+              value: ""
             # SOVEREIGN_FQDN — Sovereign's public FQDN. The /auth/handover
             # validator (auth_handover.go) reads this to compute the expected
             # JWT audience claim ("https://console." + SOVEREIGN_FQDN). When

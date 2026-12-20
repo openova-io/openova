@@ -11,7 +11,9 @@
 # lists; without that namespace every tofu run of the pod times out.
 #
 #   O1  the key provider of TF_ENCRYPTION dials the Service openbao in
-#       namespace openbao on port 8200, and Crossplane runs in the namespace
+#       namespace openbao on port 8200 (SEC-330: the plain address stays in this
+#       raw manifest until release step 2, through the register of
+#       tools/guards/cmd/openbao-plain-address), and Crossplane runs in the namespace
 #       of kit slot 04;
 #   O2  openbao-default-deny, in namespace openbao, has an ingress rule that
 #       admits exactly that namespace on every port;
@@ -54,7 +56,8 @@ admitted() {
 }
 
 echo "[bp-plane-isolation] O2: openbao-default-deny admits $xp_ns"
-yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' "$kit/26b-bp-plane-isolation.yaml" > "$tmp/slot-values.yaml"
+# The kit leaves the listener stage to the cluster variable; unset is stage tls.
+yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' "$kit/26b-bp-plane-isolation.yaml" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' > "$tmp/slot-values.yaml"
 n="$(yq '.components | length' "$tmp/slot-values.yaml")"
 [ "$n" = 0 ] || die "kit slot 26b sets $n components of its own; this test reads the chart's"
 helm template plane-isolation "$chart_dir" --api-versions cilium.io/v2 --skip-tests -f "$tmp/slot-values.yaml" > "$tmp/render.yaml"

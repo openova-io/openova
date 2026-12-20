@@ -45,7 +45,7 @@ var wantControlPlaneOverhead = map[string]string{
 func renderPlan(t *testing.T, plan string) map[string][]byte {
 	t.Helper()
 	out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: plan,
-		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render(plan=%q): %v", plan, err)
 	}

@@ -42,7 +42,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
@@ -85,7 +84,7 @@ type Route struct {
 // New is the production Route.
 func New(log *slog.Logger, openbaoAddr string) *Route {
 	return &Route{Log: log, OpenBao: strings.TrimRight(strings.TrimSpace(openbaoAddr), "/"), TokenFile: TokenFile,
-		StatsURL: StatsURL, HTTP: &http.Client{Timeout: 15 * time.Second}}
+		StatsURL: StatsURL, HTTP: openbao.HTTPClient()}
 }
 
 // Axon is the credential object of Axon's /stats.
