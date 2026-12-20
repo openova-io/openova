@@ -6,8 +6,8 @@ package bootstrapkit
 // each gets its rules from its allow file
 // (platform/network-policies/chart/templates/allow/<namespace>.yaml). Five of
 // them (loki, mimir, tempo, opentelemetry, grafana) had their rules in
-// bp-plane-isolation, whose dial graph TestBootstrapKit_PlaneIsolationDialGraphIsCovered
-// holds; that graph moves here with them.
+// bp-plane-isolation, which NET-166 deleted; its graph for them is in
+// n162Edges.
 //
 // The test renders bp-network-policies with the values of slot 26, as Flux
 // substitutes them (${NAME:=default} gives its default, ${SOVEREIGN_FQDN} a test
@@ -16,9 +16,7 @@ package bootstrapkit
 //  1. every namespace of enforcedNamespaces has its allow file and exactly one
 //     rendered object allow-<namespace>: default deny without its allow object
 //     cuts every flow of the namespace;
-//  2. the namespaces of ring 1 are in the list, and none of them is still a
-//     component of bp-plane-isolation (platform/plane-isolation/chart/values.yaml):
-//     the rules of a namespace live in one place;
+//  2. the namespaces of ring 1 are in the list;
 //  3. every edge of n162Edges (to a namespace, an entity or a DNS name) is
 //     admitted on its port by the egress of its source and by the ingress of its
 //     destination, wherever that side is under default deny; an edge to the peer
@@ -67,11 +65,8 @@ var n162Edges = []n162Edge{
 	{from: "opentelemetry", to: "mimir", port: 8080},
 	{from: "grafana", to: "tempo", port: 3200},
 	{from: "opentelemetry", to: "tempo", port: 4317},
-	{from: "catalyst-system", to: "opentelemetry", port: 4317},
-	{from: "catalyst-system", to: "opentelemetry", port: 4318},
 	{from: "entity:ingress", to: "grafana", port: 3000},
 	{from: "entity:kube-apiserver", to: "opentelemetry", port: 9443},
-	{from: "grafana", to: "keycloak", port: 8080, peer: true},
 	{from: "mimir", to: "nats-system", port: 4222},
 	{from: "falco", to: "nats-system", port: 4222}, // the side-car of the runtime sensor publishes on the bus (CMP-101)
 	// Flows of the charts that the former entries did not name.
@@ -158,8 +153,15 @@ func n162SlotValues(t *testing.T, root string) string {
 		}
 		return n162Var.ReplaceAllStringFunc(string(out), func(m string) string {
 			p := n162Var.FindStringSubmatch(m)
-			if p[1] == "SOVEREIGN_FQDN" {
+			switch p[1] {
+			case "SOVEREIGN_FQDN":
 				return "t99.omani.works"
+			// Every provider's pack writes these two keys (no default in slot
+			// 26): the name servers and the cloud's API domain.
+			case "UPSTREAM_RESOLVERS_YAML":
+				return `["` + n165Resolver + `/32"]`
+			case "CLOUD_API_DOMAIN":
+				return strings.TrimPrefix(n165CloudAPI, "**.")
 			}
 			return p[3]
 		})
@@ -282,29 +284,10 @@ func TestNetworkPolicies_Ring1(t *testing.T) {
 		t.Errorf("the render holds %d allow objects for %d enforced namespaces", len(allow), len(enforced))
 	}
 
-	// 2. Ring 1 is enforced and has left bp-plane-isolation.
-	var pi struct {
-		Components []struct {
-			Namespace string `yaml:"namespace"`
-		} `yaml:"components"`
-	}
-	piRaw, err := os.ReadFile(filepath.Join(root, "platform", "plane-isolation", "chart", "values.yaml")) //nolint:gosec // G304: a file of this repository
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := yaml.Unmarshal(piRaw, &pi); err != nil {
-		t.Fatal(err)
-	}
-	inPI := map[string]bool{}
-	for _, c := range pi.Components {
-		inPI[c.Namespace] = true
-	}
+	// 2. Ring 1 is enforced.
 	for _, ns := range n162Ring1 {
 		if !enforced[ns] {
 			t.Errorf("namespace %s of ring 1 is not in enforcedNamespaces of slot 26", ns)
-		}
-		if inPI[ns] {
-			t.Errorf("namespace %s of ring 1 is still a component of bp-plane-isolation: its rules belong to its allow file alone", ns)
 		}
 	}
 

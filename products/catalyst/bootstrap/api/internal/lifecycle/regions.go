@@ -180,7 +180,9 @@ var variableClasses = map[string]varClass{
 	"ORIGIN_PARENT_MODEL_URL": classComputed, "ORIGIN_PARENT_MODEL_UPSTREAM": classComputed,
 
 	// Kit keys, the same for every region (_shared/cloudinit-control-plane.tftpl
-	// :573-826, each cloud's provider-substitutes and the one var.dns_edge_only).
+	// :573-826, each cloud's provider-substitutes and the one var.dns_edge_only,
+	// and the keys each cloud's provider pack gives from Git in its ConfigMap
+	// pack-substitutes, which every region of that cloud reads alike).
 	"CATALOG_URL": classCopied, "CILIUM_CLUSTERMESH_PROXY_ENABLED": classCopied,
 	"CILIUM_CLUSTERMESH_PROXY_PORT": classCopied, "CILIUM_GATEWAY_HOSTNETWORK_ENABLED": classCopied,
 	"CILIUM_LB_IPAM_ENABLED": classCopied, "CILIUM_MTU": classCopied,
@@ -213,7 +215,8 @@ var variableClasses = map[string]varClass{
 	"SOVEREIGN_OWNER_EMAIL":                classCopied, "SOVEREIGN_PDA_PG_OWN_CLUSTER": classCopied,
 	"SOVEREIGN_PDA_PG_SECRET": classCopied, "SOVEREIGN_SME_PG_HOST": classCopied,
 	"SOVEREIGN_SME_PG_OWN_CLUSTER": classCopied, "SOVEREIGN_SME_PG_SECRET": classCopied,
-	"TENANT_PARENT_DOMAIN": classCopied, "WILDCARD_CERT_ISSUER": classCopied,
+	"TENANT_PARENT_DOMAIN": classCopied, "UPSTREAM_RESOLVERS_YAML": classCopied,
+	"WILDCARD_CERT_ISSUER": classCopied,
 	// The store's listener stage (SEC-330): no module line writes it and no
 	// region computes it; the sovereign-admin sets one stage for the Sovereign
 	// (docs/RUNBOOKS.md, the OpenBao listener walk). A region that left it out

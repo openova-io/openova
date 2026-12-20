@@ -6,15 +6,16 @@ on the node), the config reconciler, the sign-on configurator and landing
 page, the PKI bootstrap Job and the backup and restore-drill CronJobs.
 Ring 4; written from the charts, not yet from a measured flow report: the
 24-hour audit run is its proof (platform/network-policies/audit/README.md).
-In, on 8200, the callers the openbao entry of bp-plane-isolation names with
-their lines (platform/plane-isolation/chart/values.yaml lines 100 to 216),
-each of which has its egress rule in its own allow file or is not yet under
-default deny: catalyst-system, sso-bridge, cert-manager, org-services,
-seaweedfs, axon, powerdns, powerdns-admin, shared-data, crossplane-system
-and machine-ops (the two controllers' erase and the runner Jobs' read of an
-enrolment credential, INF-460; the controllers' egress rule is in
-allow/machine-ops.yaml) of this region; guacamole of this region, which that
-entry does not name (the
+In, on 8200, the callers that log in at openbao.openbao.svc:8200, each of
+which has its egress rule in its own allow file or is not under default
+deny: catalyst-system, sso-bridge, cert-manager, org-services, seaweedfs,
+axon, powerdns, powerdns-admin, shared-data, crossplane-system, model-gateway
+(the Job model-meter-upstream-key of kit slot 81 writes the virtual key the
+parent issued, AIP-321), ops-records (the binder Job of kit slot 83, auth role
+db-binder, AIP-226) and machine-ops (the two controllers' erase and the
+runner Jobs' read of an enrolment credential, INF-460; the controllers'
+egress rule is in allow/machine-ops.yaml) of this region; guacamole of this
+region (the
 access controller's login and SSH roles, bp-guacamole values.yaml line 131;
 its egress rule is the controller's pods entry of allow/guacamole.yaml);
 external-secrets-system, the OpenBao pods of the peer region
@@ -60,7 +61,7 @@ rule above covers their write of the two ConfigMaps.
 {{- define "allow.openbao.rules" }}
 {{- $both := dict "key" "io.cilium.k8s.policy.cluster" "operator" "Exists" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: ops-records}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}]
     toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - fromEndpoints:
       {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" }}

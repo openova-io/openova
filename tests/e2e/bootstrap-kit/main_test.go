@@ -37,10 +37,12 @@ package bootstrapkit
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -439,9 +441,9 @@ func TestBootstrapKit_TemplateClusterParses(t *testing.T) {
 //     render-split companion slot 80a (bp-newapi-host-seams): the model
 //     gateway of slot 81 replaces it (AIP-183). No HelmRelease of any file is
 //     named bp-newapi, installs the chart bp-newapi or targets namespace newapi.
-//  5. bp-plane-isolation (slot 26b) — the per-component default-deny
-//     micro-segmentation that replaces the coarse whole-plane vCluster
-//     boundary — IS present.
+//  5. Slot 26b (bp-plane-isolation) is RETIRED (NET-166): the per-namespace
+//     default deny of slot 26 (bp-network-policies), which enforces every
+//     ring, replaces the coarse whole-plane vCluster boundary.
 func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 	root := repoRoot(t)
 	kitDir := filepath.Join(root, "clusters", "_template", "bootstrap-kit")
@@ -454,9 +456,10 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 		t.Fatalf("read %s: %v", kitDir, err)
 	}
 
-	// (3) + (4): the retired slots must be gone; bp-plane-isolation (5) must be present.
+	// (3) + (4) + (5): the retired slots must be gone.
 	retired := map[string]string{
 		"00-vcluster-host-namespaces.yaml": "slot 00 (vcluster-host-namespaces) must be RETIRED post-#4291 — platform components own first-class host namespaces directly",
+		"26b-bp-plane-isolation.yaml":      "slot 26b (bp-plane-isolation) must be RETIRED — slot 26 (bp-network-policies) enforces every ring (NET-166)",
 		"35-coraza.yaml":                   "slot 35 (bp-coraza) must be RETIRED — the firewall was never in the request path and its chart is deleted",
 		"54-bp-dmz-vcluster.yaml":          "slot 54 (bp-dmz-vcluster) must be RETIRED post-#4291 — the dmz plane is no longer a vCluster",
 		"58-bp-mgmt-vcluster.yaml":         "slot 58 (bp-mgmt-vcluster) must be RETIRED post-#4291 — the mgmt plane is no longer a vCluster",
@@ -464,19 +467,14 @@ func TestBootstrapKit_PlatformPlanesAreHostNative(t *testing.T) {
 		"80-newapi.yaml":                   "slot 80 (bp-newapi) must be RETIRED — the old LLM gateway is no longer installed; the model gateway of slot 81 replaces it (AIP-183)",
 		"80a-newapi-host-seams.yaml":       "slot 80a (bp-newapi-host-seams) must be RETIRED — its seams went with slot 80 (AIP-183)",
 	}
-	present := map[string]bool{}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
 		name := e.Name()
-		present[name] = true
 		if msg, dead := retired[name]; dead {
 			t.Errorf("RETIRED SLOT STILL ON DISK: %s — %s", name, msg)
 		}
-	}
-	if !present["26b-bp-plane-isolation.yaml"] {
-		t.Errorf("MISSING slot 26b (bp-plane-isolation): the per-component default-deny micro-segmentation that replaces the whole-plane vCluster boundary must be present post-#4291")
 	}
 
 	// (1) + (2): scan every remaining HelmRelease for a plane-vCluster pivot.
@@ -1014,240 +1012,349 @@ func kubectlApply(t *testing.T, manifest string) error {
 	return err
 }
 
-// TestBootstrapKit_PlaneIsolationDialGraphIsCovered locks the #4325 #4382
-// comprehensive dial-graph contract for bp-plane-isolation (slot 26b).
-//
-// After the #4325 de-vcluster the mgmt/rtz/dmz platform planes became native
-// HOST namespaces, each behind a per-component default-deny CiliumNetworkPolicy
-// whose ingress allow-list must enumerate every legitimate cross-component
-// dialer. The allow-lists were originally written for the pre-de-vcluster
-// topology, so gaps surfaced ONE AT A TIME as live traffic hit them — #4361
-// (world-egress drop), #4380 (cutover Jobs → gitea/harbor), #4383 (org-services
-// → gitea). This test asserts the FULL known steady-state + provisioning +
-// cutover + observability dial graph is covered IN ONE PLACE so a future
-// de-vcluster / re-home can't silently drop an edge again (the whack-a-mole
-// this PR ends).
-//
-// Each `wantEdges` entry is TARGET-namespace -> the set of SOURCE namespaces
-// that MUST appear in that target's bp-plane-isolation default-deny ingress
-// allow-list (rendered as a `namespaceSelector` matching
-// kubernetes.io/metadata.name). same-namespace (podSelector) + flux-system are
-// template-implicit and not asserted here. Egress is intentionally NOT checked
-// — the 0.1.2 union leaves egress open (namespaceSelector{} + world); this test
-// guards the INGRESS allow-list, which is where every gap has landed.
-//
-// The edges below are each backed by a real consumer in the codebase:
-//   - org-services -> {keycloak}                                             (BSS/auth)
-//   - grafana      -> {keycloak}                                             (SSO)
-//
-// The namespaces of ring 1 (loki, mimir, tempo, opentelemetry, grafana among
-// them) are under default deny of bp-network-policies since NET-162 and are no
-// components of this chart; their part of the graph, the webhook of the
-// OpenTelemetry operator and Grafana's gateway route among it, is held by
-// TestNetworkPolicies_Ring1 (ring1_allow_net162_test.go). The namespaces of
-// ring 2 (gitea, harbor, guacamole, newapi, nats-system, valkey, seaweedfs and
-// vllm among them) followed with NET-163; their part of the graph, the
-// gateway routes of gitea, harbor and newapi among it, is held by
-// TestNetworkPolicies_Ring2 (ring2_allow_net163_test.go).
-func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
-	root := repoRoot(t)
-	chartDir := filepath.Join(root, "platform", "plane-isolation", "chart")
-	if _, err := os.Stat(chartDir); err != nil {
-		t.Skipf("platform/plane-isolation/chart not present — skipping #4325 dial-graph test")
-	}
+// n166Enforced is the list slot 26 enforces since NET-166: machine-ops,
+// ring 1 (NET-162), ring 2 (NET-163, model-serving last), ring 3 (NET-164)
+// and ring 4 (NET-165), crossplane-system and, last, kube-system. The
+// namespaces of the clouds' disk drivers are not in it: the provider pack
+// adds them.
+var n166Enforced = []string{
+	"machine-ops",
+	"loki", "mimir", "tempo", "opentelemetry", "grafana", "reloader", "vpa", "trivy-system", "falco",
+	"harbor", "gitea", "nats-system", "valkey", "seaweedfs", "dragonfly", "newapi", "vllm", "guacamole", "chargeback", "velero", "powerdns-admin", "model-serving",
+	"keycloak", "oidc-gate", "sso-bridge", "cnpg", "shared-data", "powerdns", "external-dns", "catalyst", "catalyst-system", "org-services", "reflector",
+	"cnpg-system", "external-secrets-system", "kyverno", "cluster-autoscaler", "cert-manager", "openbao", "flux-system",
+	"crossplane-system", "kube-system",
+}
 
+// n166Required holds the kit keys slot 26 reads with no default, each with
+// the chart value it gives and the namespace whose allow file refuses that
+// value empty. Each provider that runs slot 26 writes each of them, from
+// its pack's ConfigMap pack-substitutes (Git) or from its first boot.
+var n166Required = []struct{ key, value, ns string }{
+	{"SOVEREIGN_FQDN", "sovereignFQDN", ""},
+	{"UPSTREAM_RESOLVERS_YAML", "upstreamResolvers", "kube-system"},
+	{"CLOUD_API_DOMAIN", "cloudApiNames", "crossplane-system"},
+}
+
+// n166ProviderKeys returns the kit keys provider p writes, with a value for
+// each: the data of its pack's ConfigMap pack-substitutes, and the keys its
+// first boot writes (infra/providers/<p>/provider-substitutes.yaml.tftpl),
+// valued as the variables fixture today.env values them (first boot wins).
+func n166ProviderKeys(t *testing.T, root, p string) map[string]string {
+	t.Helper()
+	keys := map[string]string{}
+	raw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "providers", p, "pack-substitutes.yaml")) //nolint:gosec // G304: a file of this repository
+	if err == nil {
+		var cm struct {
+			Data map[string]string `yaml:"data"`
+		}
+		if err := yaml.Unmarshal(raw, &cm); err != nil {
+			t.Fatalf("the pack keys of %s: %v", p, err)
+		}
+		maps.Copy(keys, cm.Data)
+	}
+	fixture := map[string]string{}
+	env, err := os.ReadFile(filepath.Join(root, "tests", "fixtures", "variables", "today.env")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(env), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(k, "#") {
+			fixture[strings.TrimSpace(k)] = v
+		}
+	}
+	boot, err := os.ReadFile(filepath.Join(root, "infra", "providers", p, "provider-substitutes.yaml.tftpl")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatalf("the first boot keys of %s: %v", p, err)
+	}
+	for _, m := range n166BootKey.FindAllStringSubmatch(string(boot), -1) {
+		if v, ok := fixture[m[1]]; ok {
+			keys[m[1]] = v
+		}
+	}
+	return keys
+}
+
+// n166BootKey is a key of the substitutes a first boot writes.
+var n166BootKey = regexp.MustCompile(`(?m)^[ \t]*([A-Z][A-Z0-9_]*):`)
+
+// n166KitValuesWith returns the values of the HelmRelease of the kit slot
+// file as Flux substitutes the manifest: SOVEREIGN_FQDN is the test FQDN, a
+// key of keys its value there, and any other ${NAME:=default} its default
+// (a ${NAME} without one gives "", as Flux does for a key no layer sets).
+func n166KitValuesWith(t *testing.T, root, slot string, keys map[string]string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", slot)) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := n162Var.ReplaceAllStringFunc(string(raw), func(m string) string {
+		p := n162Var.FindStringSubmatch(m)
+		if p[1] == "SOVEREIGN_FQDN" {
+			return n164FQDN
+		}
+		if v, ok := keys[p[1]]; ok {
+			return v
+		}
+		return p[3]
+	})
+	for _, doc := range strings.Split(text, "\n---") {
+		var hr struct {
+			Kind string `yaml:"kind"`
+			Spec struct {
+				Values map[string]any `yaml:"values"`
+			} `yaml:"spec"`
+		}
+		if yaml.Unmarshal([]byte(doc), &hr) == nil && hr.Kind == "HelmRelease" {
+			return hr.Spec.Values
+		}
+	}
+	t.Fatalf("%s holds no HelmRelease", slot)
+	return nil
+}
+
+// n166RenderSlot renders bp-network-policies with the values of slot 26 as
+// it stands, substituted by n166KitValuesWith with keys, and returns the
+// output of helm and its error.
+func n166RenderSlot(t *testing.T, root, helmBin string, keys map[string]string) (string, error) {
+	t.Helper()
+	out, err := yaml.Marshal(n166KitValuesWith(t, root, "26-network-policies.yaml", keys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(values, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chart := filepath.Join(root, "platform", "network-policies", "chart")
+	rendered, err := exec.Command(helmBin, "template", "network-policies", chart, "--namespace", "catalyst-system", "--skip-tests", "-f", values).CombinedOutput() //nolint:gosec // G204: the helm of the test, the chart of the tree
+	return string(rendered), err
+}
+
+// n166Denial is a row of platform/network-policies/audit/intended-denials.yaml.
+type n166Denial struct {
+	Namespace string `yaml:"namespace"`
+	Direction string `yaml:"direction"`
+	Peer      string `yaml:"peer"`
+	Port      any    `yaml:"port"`
+}
+
+// n166Denials reads the rows of the intended denials.
+func n166Denials(t *testing.T, root string) []n166Denial {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, "platform", "network-policies", "audit", "intended-denials.yaml")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []n166Denial
+	if err := yaml.Unmarshal(raw, &rows); err != nil {
+		t.Fatalf("intended-denials.yaml: %v", err)
+	}
+	if len(rows) == 0 {
+		t.Fatalf("intended-denials.yaml holds no row: the file moved or changed its form")
+	}
+	return rows
+}
+
+// n166DenialsAgainstRender fails on a row of the intended denials that the
+// render of slot 26 with the keys of provider p contradicts: a row of a
+// namespace on egress to the cloud's API on 443 where that namespace's allow
+// object admits the cloud's API by the names of CLOUD_API_DOMAIN (the
+// cluster-autoscaler row NET-166 removed), and a row that holds while a chart
+// value of n166Required is empty, a value slot 26 refuses empty.
+func n166DenialsAgainstRender(t *testing.T, p string, keys map[string]string, rendered string, rows []n166Denial) {
+	t.Helper()
+	cloudAPI := map[string]bool{}
+	domain := keys["CLOUD_API_DOMAIN"]
+	if domain != "" {
+		dec := yaml.NewDecoder(strings.NewReader(rendered))
+		for {
+			var doc map[string]any
+			if dec.Decode(&doc) != nil {
+				break
+			}
+			meta, _ := doc["metadata"].(map[string]any)
+			ns, ok := strings.CutPrefix(fmt.Sprint(meta["name"]), "allow-")
+			if !ok || doc["kind"] != "CiliumClusterwideNetworkPolicy" {
+				continue
+			}
+			text, err := yaml.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(text), "**."+domain) {
+				cloudAPI[ns] = true
+			}
+		}
+		if !cloudAPI["cluster-autoscaler"] {
+			t.Errorf("provider %s: the render admits the cloud's API (**.%s) from no allow object of cluster-autoscaler: the check of the intended denials sees nothing", p, domain)
+		}
+	}
+	for _, r := range rows {
+		if r.Direction == "egress" && fmt.Sprint(r.Port) == "443" && strings.HasPrefix(r.Peer, "the cloud's API") && cloudAPI[r.Namespace] {
+			t.Errorf("intended-denials.yaml: the row of %s to %q on 443 is a flow allow-%s admits with the keys provider %s writes (**.%s)", r.Namespace, r.Peer, r.Namespace, p, domain)
+		}
+		for _, q := range n166Required {
+			if strings.Contains(r.Peer, "while the chart value "+q.value+" is empty") {
+				t.Errorf("intended-denials.yaml: the row of %s to %q holds while %s is empty, a value slot 26 refuses empty (provider %s)", r.Namespace, r.Peer, q.value, p)
+			}
+		}
+	}
+}
+
+// TestNetworkPolicies_KitEnforcesEveryRing holds NET-166 on kit slot 26:
+//
+//  1. enforcedNamespaces is n166Enforced, in its order;
+//  2. the slot reads no kit key without a default but those of
+//     n166Required, reads each of those with none, and sets no
+//     cloudDrivers (the provider pack's);
+//  3. for each provider that runs slot 26 (each pack but local, whose kit has
+//     no slot 26), the slot substituted with ONLY the keys that provider
+//     writes (n166ProviderKeys) renders exactly one allow object for each
+//     namespace it enforces and no other; substituted with no key but
+//     SOVEREIGN_FQDN it does not render (a missing key fails closed); and
+//     no row of platform/network-policies/audit/intended-denials.yaml calls
+//     intended a flow that render admits (n166DenialsAgainstRender);
+//  4. bp-plane-isolation (slot 26b, platform/plane-isolation) and the
+//     placeholder chart platform/cilium-policies are gone, and so are the
+//     catalyst chart's baseline-catalyst-system.yaml and its four ingress
+//     policies, which slot 26 and allow/catalyst-system.yaml replace, and its
+//     baseline-cilium-gateway.yaml, which allow/kube-system.yaml replaces
+//     (allow-kube-system-gateway);
+//     the kit's kustomization names no slot 26b.
+func TestNetworkPolicies_KitEnforcesEveryRing(t *testing.T) {
+	root := repoRoot(t)
 	helmBin := os.Getenv("HELM_BIN")
 	if helmBin == "" {
 		helmBin = "helm"
 	}
 	if _, err := exec.LookPath(helmBin); err != nil {
-		t.Skipf("helm not on PATH (%v) — skipping dial-graph render test", err)
+		t.Fatalf("helm not on PATH (%v): this test renders slot 26", err)
+	}
+	const slot = "26-network-policies.yaml"
+
+	// 1. The list, in its order.
+	list, ok := n164HelmValue(t, root, slot, "enforcedNamespaces").([]any)
+	if !ok {
+		t.Fatalf("slot 26 holds no list enforcedNamespaces")
+	}
+	got := make([]string, 0, len(list))
+	for _, ns := range list {
+		got = append(got, fmt.Sprint(ns))
+	}
+	if strings.Join(got, ",") != strings.Join(n166Enforced, ",") {
+		t.Errorf("slot 26 enforces\n  %v\nwant\n  %v", got, n166Enforced)
 	}
 
-	// Render with the cilium.io/v2 API present so the gateway-ingress CNP also
-	// renders (we assert its presence for gateway-fronted components).
-	//
-	// renderUnconditional=true bypasses the #4442 lookup-guard: on a live
-	// helm-controller install the default-deny for a not-yet-created namespace
-	// is DEFERRED (breaks the fresh-prov circular deadlock — see chart 0.1.7),
-	// but `lookup` ALWAYS returns empty under this client-side `helm template`,
-	// so without the flag every component would defer and the static dial-graph
-	// coverage below could never be asserted. The flag forces every component to
-	// render so this test validates the allow-list CONTENT (the contract);
-	// the deferral mechanism is a live-delivery concern orthogonal to content.
-	ensureChartDeps(t, helmBin, chartDir) // the kube-access-lib library, file://, charts/ is gitignored
-	cmd := exec.Command(helmBin, "template", "plane-isolation", ".",
-		"--api-versions", "cilium.io/v2", "--set", "renderUnconditional=true")
-	cmd.Dir = chartDir
-	out, err := cmd.CombinedOutput()
+	// 2. No key without a default but those of n166Required; no disk driver.
+	raw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", slot)) //nolint:gosec // G304: a file of this repository
 	if err != nil {
-		t.Fatalf("helm template bp-plane-isolation failed: %v\noutput:\n%s", err, out)
+		t.Fatal(err)
+	}
+	required := map[string]bool{}
+	for _, r := range n166Required {
+		required[r.key] = true
+	}
+	for _, m := range n162Var.FindAllStringSubmatch(string(raw), -1) {
+		if m[2] == "" && !required[m[1]] {
+			t.Errorf("slot 26 reads ${%s} with no default: a provider that does not write the key leaves the value empty", m[1])
+		}
+		if m[2] != "" && required[m[1]] {
+			t.Errorf("slot 26 reads ${%s} with the default %q: a default hides the provider that does not write the key", m[1], m[3])
+		}
+	}
+	values, ok := n164HelmValue(t, root, slot).(map[string]any)
+	if !ok || len(values) == 0 {
+		t.Fatalf("slot 26 holds no values")
+	}
+	if _, has := values["cloudDrivers"]; has {
+		t.Errorf("slot 26 sets cloudDrivers %#v: the namespaces of the disk driver are the provider pack's", values["cloudDrivers"])
 	}
 
-	// Parse the rendered ingress allow-lists: ns -> set(source-namespaces).
-	type npDoc struct {
-		Kind     string `yaml:"kind"`
-		Metadata struct {
-			Namespace string `yaml:"namespace"`
-		} `yaml:"metadata"`
-		Spec struct {
-			Ingress []struct {
-				From []struct {
-					NamespaceSelector *struct {
-						MatchLabels map[string]string `yaml:"matchLabels"`
-					} `yaml:"namespaceSelector"`
-				} `yaml:"from"`
-			} `yaml:"ingress"`
-		} `yaml:"spec"`
+	// 3. A key no provider writes fails closed; each provider's own keys render.
+	if out, err := n166RenderSlot(t, root, helmBin, nil); err == nil {
+		t.Errorf("slot 26 with no key but SOVEREIGN_FQDN renders; without the keys of the provider pack it must not:\n%.400s", out)
 	}
-	ingressFrom := map[string]map[string]bool{}     // targetNs -> set(sourceNs)
-	gatewayCNP := map[string]bool{}                 // targetNs that have a gateway-ingress (`ingress` entity) CNP
-	apiserverCNP := map[string]bool{}               // targetNs that have a kube-apiserver-egress CNP (#4428)
-	apiserverWebhookCNP := map[string]bool{}        // targetNs that have a kube-apiserver-WEBHOOK-ingress CNP (#4579)
-	webhookCNPPorts := map[string]map[string]bool{} // targetNs -> set(port string) admitted on the webhook-ingress CNP (#4579)
-	allComponentNs := map[string]bool{}             // every ns that has a default-deny NetworkPolicy
-
-	dec := yaml.NewDecoder(strings.NewReader(string(out)))
+	packs, err := os.ReadDir(filepath.Join(root, "clusters", "_template", "providers"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	denials := n166Denials(t, root)
+	rendered, providers := "", 0
+	for _, pack := range packs {
+		if !pack.IsDir() || pack.Name() == "local" {
+			continue
+		}
+		providers++
+		keys := n166ProviderKeys(t, root, pack.Name())
+		for _, r := range n166Required {
+			if _, ok := keys[r.key]; !ok && r.key != "SOVEREIGN_FQDN" {
+				t.Errorf("provider %s writes no kit key %s: slot 26 gives it to %s, which the allow file of %s refuses empty", pack.Name(), r.key, r.value, r.ns)
+			}
+		}
+		out, err := n166RenderSlot(t, root, helmBin, keys)
+		if err != nil {
+			t.Errorf("slot 26 with the keys provider %s writes (%v) does not render: %v\n%.600s", pack.Name(), slices.Sorted(maps.Keys(keys)), err, out)
+			continue
+		}
+		n166DenialsAgainstRender(t, pack.Name(), keys, out, denials)
+		rendered = out
+	}
+	if providers < 2 {
+		t.Fatalf("%d provider packs run slot 26: want the first cloud and the second", providers)
+	}
+	if rendered == "" {
+		t.FailNow()
+	}
+	allow := map[string]n164Policy{}
+	dec := yaml.NewDecoder(strings.NewReader(rendered))
 	for {
-		var raw map[string]any
-		if derr := dec.Decode(&raw); derr != nil {
+		var p n164Policy
+		if dec.Decode(&p) != nil {
 			break
 		}
-		if raw == nil {
-			continue
+		if ns, ok := strings.CutPrefix(p.Metadata.Name, "allow-"); ok && p.Kind == "CiliumClusterwideNetworkPolicy" {
+			if _, twice := allow[ns]; twice {
+				t.Errorf("the render holds allow-%s twice", ns)
+			}
+			allow[ns] = p
 		}
-		kind, _ := raw["kind"].(string)
-		switch kind {
-		case "NetworkPolicy":
-			// Re-decode into the typed struct for the ingress walk.
-			b, _ := yaml.Marshal(raw)
-			var d npDoc
-			if yaml.Unmarshal(b, &d) != nil {
-				continue
-			}
-			ns := d.Metadata.Namespace
-			if ingressFrom[ns] == nil {
-				ingressFrom[ns] = map[string]bool{}
-			}
-			allComponentNs[ns] = true
-			for _, rule := range d.Spec.Ingress {
-				for _, f := range rule.From {
-					if f.NamespaceSelector != nil {
-						if src := f.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]; src != "" {
-							ingressFrom[ns][src] = true
-						}
-					}
-				}
-			}
-		case "CiliumNetworkPolicy":
-			meta, _ := raw["metadata"].(map[string]any)
-			ns, _ := meta["namespace"].(string)
-			name, _ := meta["name"].(string)
-			if ns == "" {
-				continue
-			}
-			// Disambiguate the CNP kinds this chart ships by name suffix:
-			// the gateway-ingress (`ingress` entity) CNP, the kube-apiserver
-			// egress CNP (#4428), and the kube-apiserver WEBHOOK-ingress CNP
-			// (#4579 — admits the apiserver INTO a component's webhook port).
-			// The webhook-ingress case is checked FIRST because its suffix
-			// (...-webhook-ingress) is the most specific.
-			switch {
-			case strings.HasSuffix(name, "-allow-apiserver-webhook-ingress"):
-				apiserverWebhookCNP[ns] = true
-				// Capture the admitted webhook port(s) so the test can assert
-				// the OTel-operator :9443 admit is present (not just any port).
-				if webhookCNPPorts[ns] == nil {
-					webhookCNPPorts[ns] = map[string]bool{}
-				}
-				spec, _ := raw["spec"].(map[string]any)
-				ingress, _ := spec["ingress"].([]any)
-				for _, ri := range ingress {
-					rule, _ := ri.(map[string]any)
-					toPorts, _ := rule["toPorts"].([]any)
-					for _, tpi := range toPorts {
-						tp, _ := tpi.(map[string]any)
-						ports, _ := tp["ports"].([]any)
-						for _, pi := range ports {
-							p, _ := pi.(map[string]any)
-							switch v := p["port"].(type) {
-							case string:
-								webhookCNPPorts[ns][v] = true
-							case int:
-								webhookCNPPorts[ns][fmt.Sprintf("%d", v)] = true
-							}
-						}
-					}
-				}
-			case strings.HasSuffix(name, "-allow-apiserver-egress"):
-				apiserverCNP[ns] = true
-			case strings.HasSuffix(name, "-allow-gateway-ingress"):
-				gatewayCNP[ns] = true
-			}
+	}
+	enforced := map[string]bool{}
+	for _, ns := range n166Enforced {
+		enforced[ns] = true
+		if _, ok := allow[ns]; !ok {
+			t.Errorf("namespace %s is enforced and the render holds no allow-%s", ns, ns)
+		}
+	}
+	for ns := range allow {
+		if !enforced[ns] {
+			t.Errorf("the render holds allow-%s, a namespace slot 26 does not enforce", ns)
 		}
 	}
 
-	// The known dial graph — TARGET ns -> required SOURCE namespaces.
-	wantEdges := map[string][]string{
-		// SSO IdP — every OIDC consumer's backchannel lands here.
-		"keycloak": {"org-services", "oidc-gate", "grafana", "external-secrets-system", "cnpg-system"},
-		// Secrets engine — ESO reads it, CNPG operator manages adjuncts,
-		// bp-sso-bridge logs in each reconciler tick (k8s-auth) to fetch/store
-		// the per-app KC OIDC client_secret bundle, and catalyst-api logs in via
-		// kubernetes-auth to read/write secret/catalyst/* (newapi admin-token,
-		// anthropic token, mcp-bearer). Missing sso-bridge → no secret/sso/* →
-		// grafana/hubble/gitea SSO 503/503/500 (#4448). Missing catalyst-system →
-		// catalyst-api login times out → every secret/catalyst/* ExternalSecret
-		// goes SecretSyncedError (#4499, Refs #4477 #4277). kom4dc b9f9590b.
-		"openbao": {"external-secrets-system", "cnpg-system", "sso-bridge", "catalyst-system"},
-	}
-
-	for target, sources := range wantEdges {
-		got, ok := ingressFrom[target]
-		if !ok {
-			t.Errorf("bp-plane-isolation: NO default-deny NetworkPolicy rendered for de-vcluster'd plane %q — the dial graph cannot be covered (#4325). Add it to chart/values.yaml components[]", target)
-			continue
-		}
-		for _, src := range sources {
-			if !got[src] {
-				t.Errorf("bp-plane-isolation DIAL-GRAPH GAP (#4325 #4382): namespace %q is dialed by %q in steady-state/provisioning/cutover, but %q is MISSING from %q's allowIngressFrom — Cilium will DROP the dial (the #4361/#4380/#4383 whack-a-mole class). Add %q to the %q entry in platform/plane-isolation/chart/values.yaml", target, src, src, target, src, target)
-			}
+	// 4. What NET-166 deleted.
+	for _, gone := range []string{
+		filepath.Join("platform", "plane-isolation"),
+		filepath.Join("platform", "cilium-policies"),
+		filepath.Join("clusters", "_template", "bootstrap-kit", "26b-bp-plane-isolation.yaml"),
+		filepath.Join("products", "catalyst", "chart", "templates", "network-policies", "baseline-catalyst-system.yaml"),
+		filepath.Join("products", "catalyst", "chart", "templates", "network-policies", "chargeback-enforcement-ingress.yaml"),
+		filepath.Join("products", "catalyst", "chart", "templates", "network-policies", "gateway-org-stream-ingress.yaml"),
+		filepath.Join("products", "catalyst", "chart", "templates", "network-policies", "keycloak-backchannel-ingress.yaml"),
+		filepath.Join("products", "catalyst", "chart", "templates", "network-policies", "provisioning-org-create-ingress.yaml"),
+		filepath.Join("products", "catalyst", "chart", "templates", "network-policies", "baseline-cilium-gateway.yaml"),
+	} {
+		if _, err := os.Stat(filepath.Join(root, gone)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s must be deleted (NET-166), stat: %v", gone, err)
 		}
 	}
-
-	// Gateway-fronted components MUST also carry the ingress-entity CNP — without
-	// it the cilium-gateway/envoy traffic (reserved `ingress` entity, no
-	// namespaceSelector can match) is silently dropped → curl 000/503.
-	wantGatewayCNP := []string{"keycloak", "openbao", "oidc-gate"}
-	for _, ns := range wantGatewayCNP {
-		if !gatewayCNP[ns] {
-			t.Errorf("bp-plane-isolation: gateway-fronted component %q is MISSING its allow-gateway-ingress CiliumNetworkPolicy — public route traffic (reserved `ingress` entity) will be dropped → 000/503. Set gatewayIngress: true on the %q entry", ns, ns)
-		}
+	kustomization, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", "kustomization.yaml")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// EVERY default-denied component MUST carry the kube-apiserver-egress CNP
-	// (#4428). The default-deny's egress union (namespaceSelector:{} for
-	// in-cluster pods + ipBlock 0.0.0.0/0 for `world`) does NOT match the
-	// reserved `kube-apiserver` identity the apiserver VIP 10.96.0.1:443
-	// resolves to under Cilium kube-proxy-replacement — so without this CNP
-	// every pod that dials the kube-API (CNPG instance-manager, webhooks, ESO
-	// reconcilers) has its apiserver egress silently dropped → `dial
-	// 10.96.0.1:443 i/o timeout` (the live bp-newapi/bootstrap-kit wedge, #4409).
-	for ns := range allComponentNs {
-		if !apiserverCNP[ns] {
-			t.Errorf("bp-plane-isolation: default-denied component %q is MISSING its allow-apiserver-egress CiliumNetworkPolicy — pods that dial the kube-API (e.g. the CNPG instance-manager) will time out on 10.96.0.1:443 → HR wedge (#4428 #4409). apiserver-egress-cnp.yaml renders for every component; this gap means a render regression", ns)
-		}
-	}
-
-	// A component that runs an admission/conversion webhook the kube-apiserver
-	// calls BACK into carries the kube-apiserver-WEBHOOK-ingress CNP (#4579)
-	// on the webhook port (apiserverWebhookPorts). The one such component,
-	// bp-opentelemetry-operator (`minstrumentation.kb.io` on :9443), left this
-	// chart with ring 1 (NET-162): its allow file admits the apiserver on 9443,
-	// held by TestNetworkPolicies_Ring1. No component sets the value today, so
-	// no such CNP may render.
-	for ns := range apiserverWebhookCNP {
-		t.Errorf("bp-plane-isolation: %q renders an allow-apiserver-webhook-ingress CiliumNetworkPolicy (ports %v) that no component of this test expects; name the webhook and its port here", ns, webhookCNPPorts[ns])
+	if strings.Contains(string(kustomization), "26b-") {
+		t.Errorf("clusters/_template/bootstrap-kit/kustomization.yaml still names a slot 26b")
 	}
 }
 

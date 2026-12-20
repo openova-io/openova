@@ -54,7 +54,7 @@ spec:
   # #4291 Workstream C (Refs #4293 #3642 #3373) — the platform-plane vCluster
   # runtimes (slots 54/58/59) are RETIRED. The planes are no
   # longer vClusters: every component runs natively in its OWN host namespace
-  # (vcluster: host) with a per-component default-deny + CNP (slot 26b). This
+  # (vcluster: host) under default deny with its allow object (slot 26). This
   # map is now EMPTY — no bootstrap-kit slot pivots through a platform-plane
   # vCluster. (A vCluster is the per-Organization boundary ONLY, EPIC #4293;
   # those per-Org vClusters are minted dynamically by the org-controller, NOT
@@ -114,8 +114,6 @@ spec:
        namespace: opentelemetry, justification: "HOST-MINIMUM §4 — observability collector substrate"}
     - {file: 26-network-policies.yaml, hr: bp-network-policies, vcluster: host, target: host,
        namespace: catalyst-system, justification: "HOST-MINIMUM §4 — cluster network policy substrate"}
-    - {file: 26b-bp-plane-isolation.yaml, hr: bp-plane-isolation, vcluster: host, target: host,
-       namespace: catalyst-system, justification: "HOST-MINIMUM §4 — per-component default-deny + gateway-ingress CNP for the de-vclustered platform planes (#4291 Workstream C, Refs #4293); the micro-segmentation that replaces the whole-plane vCluster NetworkPolicy"}
     - {file: 27-kyverno.yaml, hr: bp-kyverno, vcluster: host, target: host,
        namespace: kyverno, justification: "HOST-MINIMUM §4 — admission substrate"}
     - {file: 27a-kyverno-policies.yaml, hr: bp-kyverno-policies, vcluster: host, target: host,
@@ -138,8 +136,8 @@ spec:
     # vCluster runtime slots (54, 58 and
     # 59) are RETIRED. The planes are no longer
     # vClusters: every component runs natively in its OWN host namespace
-    # (the flipped rows above) with a per-component default-deny + CNP
-    # (slot 26b). This drops the ~2-pod syncer overhead per plane + the
+    # (the flipped rows above) under default deny with its allow object
+    # (slot 26). This drops the ~2-pod syncer overhead per plane + the
     # entire host↔vCluster reachability-hack surface. The vclusters: map at
     # the top of this file is emptied in lockstep. Slot 60 (bp-vcluster-
     # helmrepo) STAYS — the org-controller still spawns PER-ORGANIZATION
@@ -166,8 +164,8 @@ spec:
     # ── #4291 DE-VCLUSTER (Refs #4293 #3642 #3373) — nats-jetstream → native host ns ──
     # Workstream C inverts the §4 vcluster target: the platform planes are
     # NOT tenant boundaries, so each component runs in its own first-class HOST
-    # namespace with a per-component default-deny + explicit-allow CNP (slot 26b
-    # bp-plane-isolation). target=host is the #4291 law, NOT unfinished backlog.
+    # namespace under default deny with an explicit allow object (slot 26
+    # bp-network-policies). target=host is the #4291 law, NOT unfinished backlog.
     - {file: 07-nats-jetstream.yaml, hr: bp-nats-jetstream, vcluster: host, target: host,
        namespace: nats-system,
        justification: "#4291 DE-VCLUSTER §C — control-plane event bus is a platform plane, not a tenant boundary; native host ns + per-component default-deny CNP (Refs #4293)"}
@@ -176,8 +174,8 @@ spec:
     # `keycloak`, so its chart renders its OWN HTTPRoute (auth.${SOVEREIGN_FQDN})
     # in-namespace with a plain backendRef `keycloak.keycloak.svc` — no syncer
     # mangling, no host-bridge indirection. The hostBridge block is REMOVED (the
-    # chart's gateway is un-suppressed). Per-component default-deny + gateway-
-    # ingress CNP is slot 26b bp-plane-isolation. keycloak (the SSO IdP) is the
+    # chart's gateway is un-suppressed). Default deny + its allow object is
+    # slot 26 bp-network-policies. keycloak (the SSO IdP) is the
     # LAST to migrate live since every app's OIDC depends on it.
     - {file: 09-keycloak.yaml, hr: bp-keycloak, vcluster: host, target: host, namespace: keycloak,
        justification: "#4291 DE-VCLUSTER §C — SSO IdP is a platform plane, not a tenant boundary; native host ns renders its own route/DB + per-component default-deny CNP (Refs #4293)"}
@@ -210,7 +208,7 @@ spec:
 
     # ── #4291 DE-VCLUSTER (Refs #4293 #3642 #3373) — loki/mimir/tempo → native host ns ──
     # The observability backends are platform planes, not tenant
-    # boundaries: native host ns + per-component default-deny CNP (slot 26b).
+    # boundaries: native host ns + per-component default-deny CNP (slot 26).
     - {file: 22-loki.yaml, hr: bp-loki, vcluster: host, target: host, namespace: loki,
        justification: "#4291 DE-VCLUSTER §C — log store is a platform plane, not a tenant boundary; native host ns + per-component default-deny CNP (Refs #4293)"}
     - {file: 23-mimir.yaml, hr: bp-mimir, vcluster: host, target: host, namespace: mimir,
@@ -267,7 +265,7 @@ spec:
     #   `sync.toHost.customResources` mechanism is a vCluster **Free-tier**
     #   feature that requires an ONGOING connection to the loft.sh platform
     #   for license validation. It is NOT part of the pure-OSS
-    #   (Apache-2.0) build hw133's vClusters run. The block is accepted by
+    #   (Apache-2.0) build one Sovereign's vClusters run. The block is accepted by
     #   Helm but the OSS syncer never registers the CRDs → 0 sync-set CRDs
     #   → the chart fails to install inside the vCluster (measured live on
     #   the plane vCluster 2026-06-13: keycloak `no matches for kind HTTPRoute`; the
@@ -360,7 +358,7 @@ spec:
        justification: "#4291 DE-VCLUSTER §C — the §4 vCluster target is retired (no platform-plane vClusters); host is now the canonical placement (Refs #4293)"}
     # ── #4291 DE-VCLUSTER (Refs #4293 #3642 #3373) — valkey/seaweedfs → native host ns ──
     # The shared planes (cache + object store) are platform planes, not
-    # tenant boundaries: native host ns + per-component default-deny CNP (slot 26b).
+    # tenant boundaries: native host ns + per-component default-deny CNP (slot 26).
     - {file: 17-valkey.yaml, hr: bp-valkey, vcluster: host, target: host, namespace: valkey,
        justification: "#4291 DE-VCLUSTER §C — shared cache is a platform plane, not a tenant boundary; native host ns + per-component default-deny CNP (Refs #4293)"}
     - {file: 18-seaweedfs.yaml, hr: bp-seaweedfs, vcluster: host, target: host, namespace: seaweedfs,

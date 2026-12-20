@@ -25,7 +25,6 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/cert-manager-issuers | bp-cert-manager-issuers | bp-cert-manager-issuers | unlisted | 02a |
 | platform/cert-manager-powerdns-webhook | bp-cert-manager-powerdns-webhook | bp-cert-manager-powerdns-webhook | unlisted | 49 |
 | platform/cilium | bp-cilium | bp-cilium | unlisted | 01 |
-| platform/cilium-policies | bp-cilium-policies | bp-cilium-policies | unlisted | - |
 | platform/cluster-autoscaler-hcloud | bp-cluster-autoscaler-hcloud | bp-cluster-autoscaler-hcloud | unlisted | 50 |
 | platform/cluster-classes | - | - | - | - |
 | platform/cnpg | bp-cnpg | bp-cnpg | unlisted | 16 |
@@ -77,7 +76,6 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/openbao | bp-openbao | bp-openbao | unlisted | 08 |
 | platform/opentelemetry | bp-opentelemetry | bp-opentelemetry | unlisted | 20 |
 | platform/opentelemetry-operator | bp-opentelemetry-operator | bp-opentelemetry-operator | unlisted | 19c |
-| platform/plane-isolation | bp-plane-isolation | bp-plane-isolation | unlisted | 26b |
 | platform/postgres | bp-postgres | bp-postgres | listed | 16a, 16c, 16d |
 | platform/postgres-managed | bp-postgres-managed | bp-postgres-managed | unlisted | - |
 | platform/powerdns | bp-powerdns | bp-powerdns | unlisted | 11 |

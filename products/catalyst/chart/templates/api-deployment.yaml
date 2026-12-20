@@ -400,10 +400,10 @@ spec:
             - name: CATALYST_TOFU_WORKDIR
               value: /var/lib/catalyst/tofu
             # CATALYST_HUAWEI_NAT_EIP_STATE — on-PVC store for the LEARNED
-            # poisoned-NAT-EIP blocklist (#3722). The second cloud's EIP free-pool
-            # gets poisoned by repeated wipe→re-prov cycles: released EIPs
-            # stay reputation-blocklisted / un-routable to the origin registry
-            # (45.151.123.50) "for hours". The static seed only knows
+            # poisoned-NAT-EIP blocklist (#3722). The EIP free-pool of one
+            # region of the second cloud gets poisoned by repeated
+            # wipe→re-prov cycles: released EIPs stay reputation-blocklisted /
+            # un-routable to the origin registry "for hours". The static seed only knows
             # .48/.14, so a fresh prov that draws a freshly-poisoned address
             # (.8/.59/.43/.29/.46) used to wedge (0 HelmReleases, kubeconfig
             # never PUT). The nat-eip preflight now RECORDS every EIP it
@@ -591,9 +591,9 @@ spec:
             # publish-disabled mode — the CR Create still succeeds + the
             # FE still observes the new sandbox, but no audit envelope
             # is emitted (matching the pre-PR-#1918 behaviour).
-            # Egress allow: `nats-system` is in baselineCnp's
-            # allowedPlatformNamespaces (see network-policies/
-            # baseline-catalyst-system.yaml) so no extra CNP is needed.
+            # Egress allow: the nats-system 4222 rule of allow-catalyst-system
+            # (bp-network-policies, platform/network-policies/chart/
+            # templates/allow/catalyst-system.yaml).
             - name: CATALYST_NATS_URL
               # G105 #2697 default flipped to the syncer-mangled name —
               # post-G92.2 nats-jetstream runs INSIDE the mgmt vCluster
@@ -606,10 +606,9 @@ spec:
             # accepts the forward only with this Pod's token of audience
             # access-disposition (the access-disposition volume below).
             # Empty in values = the broker of this cluster's guacamole
-            # namespace. The egress is rule 3e of
-            # network-policies/baseline-catalyst-system.yaml, and the
-            # catalyst-api pods rule of bp-network-policies'
-            # allow/catalyst-system.yaml once that namespace is enforced.
+            # namespace. The egress is the catalyst-api pods entry of
+            # allow-catalyst-system (bp-network-policies,
+            # allow/catalyst-system.yaml).
             # The Kustomize twin sets it by the same expression.
             - name: CATALYST_ACCESS_BROKER_URL
               value: '{{ .Values.catalystApi.accessBrokerURL | default "http://access-controller.guacamole.svc.cluster.local:8081" }}'
@@ -1609,8 +1608,8 @@ spec:
             # On a freshly franchised Sovereign (e.g. console.otech105.omani.
             # works, caught live 2026-05-05) the same hardcoded value made the
             # browser refuse to bind the cookie at all: the Set-Cookie header
-            # had `Domain=<the parent's console host>` while the request host was
-            # `console.otech105.omani.works`. RFC 6265 §5.3 step 6 rejects any
+            # had the parent's console host as its Domain while the request
+            # host was the console host of one Sovereign. RFC 6265 §5.3 step 6 rejects any
             # Set-Cookie where the request URI's host is not the cookie's
             # domain (or a sub-domain). The browser silently dropped the
             # cookie → next /api/* request had no session → backend redirected

@@ -1914,7 +1914,7 @@ checks:
 - id: NET-G06
   title: Default deny
   owner: NET
-  state: expected-fail
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []

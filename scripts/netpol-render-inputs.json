@@ -75,12 +75,6 @@
       "instances[0].upstream=http://openova-flow-server.catalyst-system.svc.cluster.local:80"
     ]
   },
-  "platform/plane-isolation/chart": {
-    "set": [
-      "enabled=true",
-      "renderUnconditional=true"
-    ]
-  },
   "platform/postgres/chart": {
     "set": [
       "topology.networkPolicy.enabled=true"
@@ -100,6 +94,19 @@
     "set": [
       "catalystOverlay.networkPolicy.enabled=true"
     ]
+  },
+  "platform/network-policies/chart": {
+    "set": [
+      "enforcedNamespaces={kube-system}",
+      "upstreamResolvers={192.0.2.53/32}"
+    ],
+    "why": "Slot 26 enforces the namespaces it lists and the chart default lists none, so the default render holds no policy; kube-system with one resolver renders the allow-kube-system and allow-kube-system-gateway policies the slot ships."
+  },
+  "products/catalyst/chart": {
+    "set": [
+      "ingress.marketplace.enabled=true"
+    ],
+    "why": "The namespace policies moved to slot 26 (NET-166); the policy templates left in this chart render only with the marketplace ingress on."
   },
   "products/agenity/chart": {
     "set": [

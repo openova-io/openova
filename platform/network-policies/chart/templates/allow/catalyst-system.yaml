@@ -64,8 +64,9 @@ judges as the entity ingress; the pool-domain manager pool.openova.io on 443
 the Sovereign's mail relay
 mail.<sovereignFQDN> on 587 (the PIN mail, CATALYST_SMTP_HOST from the Secret
 bp-stalwart-sovereign writes), by its DNS name and as the relay's pods of
-namespace platform; the cloud's own API on 443 at the ranges of
-providerAPICIDRs (the cloud clients of catalyst-api); on UDP
+namespace platform; the cloud's own API on 443 (the cloud clients of
+catalyst-api) by the ranges of providerAPICIDRs, else by the names of
+cloudApiNames (network-policies.cloudApiRule in _helpers.tpl); on UDP
 53 the five public resolvers the propagation panel of the parent domains
 asks (defaultResolvers of internal/handler/parent_domains.go lines 778 to
 784, dialled at line 850; CATALYST_DNS_PROPAGATION_RESOLVERS is set by no
@@ -73,19 +74,13 @@ chart); catalyst-api alone (its pods entry) to the access controller of
 namespace guacamole on 8081, this region's (CATALYST_ACCESS_BROKER_URL, the
 disposition of a finding of a recorded access session, ACC-204).
 Left denied: the parent's PowerDNS pdns.openova.io, since no workload of a
-Sovereign holds its key or endpoint any more (SOV-311); the cloud's API by
-its DNS name, on a cloud whose API has no
-fixed range and whose providerAPICIDRs is empty; no kit key carries that
-name and a shared file may not name a cloud (a row of
-audit/intended-denials.yaml and the found file).
-Beside it the chart's own namespace baseline
-(templates/network-policies/baseline-catalyst-system.yaml of
-bp-catalyst-platform) selects every pod of this namespace and lets it out to
-the entity world on 443, 587, 465, 25 and 6443, and to and from the entities
-host and remote-node on every port. Cilium admits the union of every policy that
-selects a pod, so while that baseline stands the narrower rules of this
-file add nothing on those ports, and this file narrows nothing; NET-166
-deletes the baseline (found file).
+Sovereign holds its key or endpoint any more (SOV-311).
+bp-catalyst-platform no longer renders a namespace baseline here: NET-166
+deleted templates/network-policies/baseline-catalyst-system.yaml, which let
+every pod of this namespace out to the entity world on 443, 587, 465, 25 and
+6443 and so made the narrower rules of this file add nothing on those ports,
+together with its four port-scoped ingress carve-outs, whose sources the
+ingress rules above name.
 */ -}}
 {{- define "allow.catalyst-system.rules" }}
 ingress:
@@ -136,9 +131,8 @@ egress:
   - toFQDNs: [{matchName: {{ printf "mail.%s" . | quote }}}]
     toPorts: [{ports: [{port: "587", protocol: TCP}]}]
 {{- end }}
-{{- with .Values.providerAPICIDRs }}
-  - toCIDR: {{ toJson . }}
-    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- with include "network-policies.cloudApiRule" .Values }}
+  {{- . | nindent 2 }}
 {{- end }}
 pods:
   - matchLabels: {app.kubernetes.io/instance: k8s-ws-proxy}

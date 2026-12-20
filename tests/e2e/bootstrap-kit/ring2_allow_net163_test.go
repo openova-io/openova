@@ -7,18 +7,16 @@ package bootstrapkit
 // each gets its rules from its allow file
 // (platform/network-policies/chart/templates/allow/<namespace>.yaml). Eight of
 // them (gitea, harbor, guacamole, newapi, nats-system, valkey, seaweedfs, vllm)
-// had their rules in bp-plane-isolation, whose dial graph
-// TestBootstrapKit_PlaneIsolationDialGraphIsCovered held; that graph moves here
-// with them.
+// had their rules in bp-plane-isolation, which NET-166 deleted; its graph for
+// them is in n163Edges.
 //
 // The test renders bp-network-policies with the values of slot 26, as Flux
 // substitutes them (n162SlotValues), plus the value objectStorageEndpoint that
 // the slot reads from the Secret object-storage, and holds:
 //
 //  1. the slot reads objectStorageEndpoint with an optional valuesFrom of the
-//     key s3-endpoint of that Secret, the thirteen namespaces are enforced, each
-//     with one allow object, and none of them is still a component of
-//     bp-plane-isolation;
+//     key s3-endpoint of that Secret, and the thirteen namespaces are enforced,
+//     each with one allow object;
 //  2. every edge of n163Edges is admitted on its port by the egress of its
 //     source and by the ingress of its destination, wherever that side is under
 //     default deny; an edge between the regions needs the key
@@ -29,8 +27,9 @@ package bootstrapkit
 //  3. the namespaces of the Organizations, selected by their label
 //     openova.io/tier, are admitted exactly by the rules of n163OrgRules (the
 //     S3 gateway of SeaweedFS on 8333, the collector of OpenTelemetry on 4317)
-//     and by nothing else of any allow object, so the filer and the master
-//     stay closed to them;
+//     and by nothing else of any allow object of rings 1 and 2 (those of
+//     rings 3 and 4 are n165OrgRules), so the filer and the master stay closed
+//     to them;
 //  4. the helper network-policies.urlEgress makes a DNS rule of a host name
 //     (also one written without a scheme), a /32 of an IPv4 address, a /128 of
 //     an IPv6 address and nothing of a cluster-internal name;
@@ -498,8 +497,8 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		t.Skipf("helm not on PATH (%v)", err)
 	}
 
-	// 1. The slot reads the object storage endpoint, the ring is enforced with
-	// one allow object each, and it has left bp-plane-isolation.
+	// 1. The slot reads the object storage endpoint, and the ring is enforced
+	// with one allow object each.
 	slotRaw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", "26-network-policies.yaml")) //nolint:gosec // G304: a file of this repository
 	if err != nil {
 		t.Fatal(err)
@@ -535,31 +534,12 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	for _, ns := range slot.Enforced {
 		enforced[ns] = true
 	}
-	var pi struct {
-		Components []struct {
-			Namespace string `yaml:"namespace"`
-		} `yaml:"components"`
-	}
-	piRaw, err := os.ReadFile(filepath.Join(root, "platform", "plane-isolation", "chart", "values.yaml")) //nolint:gosec // G304: a file of this repository
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := yaml.Unmarshal(piRaw, &pi); err != nil {
-		t.Fatal(err)
-	}
-	inPI := map[string]bool{}
-	for _, c := range pi.Components {
-		inPI[c.Namespace] = true
-	}
 	for _, ns := range n163Ring2 {
 		if !enforced[ns] {
 			t.Errorf("namespace %s of ring 2 is not in enforcedNamespaces of slot 26", ns)
 		}
 		if _, ok := allow[ns]; !ok {
 			t.Errorf("namespace %s of ring 2 has no rendered allow-%s", ns, ns)
-		}
-		if inPI[ns] {
-			t.Errorf("namespace %s of ring 2 is still a component of bp-plane-isolation: its rules belong to its allow file alone", ns)
 		}
 	}
 
@@ -644,10 +624,20 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		}
 	}
 
-	// 3. The Organizations reach the rules of n163OrgRules and nothing else.
+	// 3. The Organizations reach the rules of n163OrgRules and nothing else. Slot
+	// 26 enforces rings 3 and 4 too (NET-166): the rules of their allow objects
+	// that name the Organizations are judged with the whole render by
+	// n165OrgRules, so this count reads the objects of rings 1 and 2 alone.
+	later := map[string]bool{}
+	for _, ns := range append(append([]string{}, n164Ring3...), n165Ring4...) {
+		later[ns] = true
+	}
 	orgRules := 0
 	orgSeen := map[string]int{}
 	for ns, obj := range raw {
+		if later[ns] {
+			continue
+		}
 		for _, dir := range []string{"ingress", "egress"} {
 			key := map[string]string{"ingress": "fromEndpoints", "egress": "toEndpoints"}[dir]
 			for _, r := range n163Rules(obj, dir) {
@@ -786,7 +776,16 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 			port = p
 		}
 		if p, ok := allow[d.From.Namespace]; ok && enforced[d.From.Namespace] && selects(d.From.Namespace, d.From.Labels) && !n162Admits(p.Spec.Egress, false, to, port, false, "") {
-			t.Errorf("the dial table row %s expects allow, and the egress of allow-%s does not admit %s on %d", d.Name, d.From.Namespace, to, port)
+			// n162Admits reads only the main rules with ports; the egress of a
+			// namespace of ring 3 (oidc-gate, enforced since NET-166) may admit
+			// the destination's pods by a pods entry, by the labels of both ends.
+			dest := n164Parse(t, to)
+			if pod, ok := n164ServicePods[d.To.Namespace+"/"+d.To.Service]; ok {
+				dest = n164Parse(t, pod)
+			}
+			if !n164Admits(n163Policy(t, raw[d.From.Namespace]), n164End{ns: d.From.Namespace, labels: d.From.Labels}.podLabels("local"), false, dest, "local", port, "TCP") {
+				t.Errorf("the dial table row %s expects allow, and the egress of allow-%s does not admit %s on %d", d.Name, d.From.Namespace, to, port)
+			}
 		}
 		if p, ok := allow[to]; ok && enforced[to] {
 			admitted := n162Admits(p.Spec.Ingress, true, d.From.Namespace, port, false, "")

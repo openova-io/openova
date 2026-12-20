@@ -806,9 +806,9 @@ func (j *isoJourney) listener(ctx context.Context, host *Dialer, t DialTarget, l
 // starts on the first call: the namespace iso-ctl-<tag> of the host and in it
 // one dial Pod on the host network. It dials as the node (the identity host,
 // remote-node in another region of the mesh), which the platform targets
-// admit as they admit the kubelet: catalyst-system/baseline-default-deny
-// (fromEntities host, remote-node) and the allow-gateway-ingress policies of
-// openbao and gitea.
+// admit as they admit the kubelet: the clusterwide policies
+// allow-catalyst-system, allow-openbao and allow-gitea of bp-network-policies
+// (fromEntities host, remote-node).
 func (j *isoJourney) control(ctx context.Context, region kube.Region, to DialTarget) (DialResult, error) {
 	src := DialSource{Namespace: "iso-ctl-" + j.tag}
 	d := j.controls[region.ID]

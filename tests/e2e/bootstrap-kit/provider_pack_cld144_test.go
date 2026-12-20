@@ -68,6 +68,11 @@ func ppRead(t *testing.T) fstest.MapFS {
 	if err != nil {
 		t.Fatal(err)
 	}
+	b, err := os.ReadFile(filepath.Join(root, ppKitKeys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out[ppKitKeys] = &fstest.MapFile{Data: b}
 	return out
 }
 
@@ -200,8 +205,8 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
 		"aws":     {"Composition <nil>/nodepool-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations"},
-		"hetzner": {"Composition <nil>/waf-coraza", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
-		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/virtualmachinesnapshot-native", "Composition <nil>/waf-coraza", "Composition <nil>/waf-native", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi"},
+		"hetzner": {"Composition <nil>/waf-coraza", "ConfigMap flux-system/pack-substitutes", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
+		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/virtualmachinesnapshot-native", "Composition <nil>/waf-coraza", "Composition <nil>/waf-native", "ConfigMap flux-system/pack-substitutes", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi"},
 		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/virtualmachinesnapshot-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
 	}
 	for pack, ids := range want {
@@ -239,7 +244,7 @@ func TestProviderPack_FailsClosed(t *testing.T) {
 	cases := map[string]struct{ value, want string }{
 		"the key empty or unset":      {"", "PROVIDER_OVERLAY_PATH-is-empty"},
 		"the kit":                     {"./" + ppKit, "overlay-check"},
-		"the parent of the overlays":  {"./" + ppProviders, "already registered id: Composition.v1.apiextensions.crossplane.io/waf-coraza"},
+		"the parent of the overlays":  {"./" + ppProviders, "already registered id: Composition.v1.apiextensions.crossplane.io/waf-coraza.[noNs]"},
 		"a root folder of an overlay": {"./" + ppProviders + "/hetzner/root/primary", "overlay-check"},
 		"the kit of the local pack":   {"./" + ppProviders + "/local/kit", "overlay-check"},
 		"the mark of an overlay":      {"./" + ppProviders + "/hetzner/overlay-check", "overlay-check"},
@@ -330,9 +335,14 @@ func ppOverlayProblems(fsys fs.FS) []string {
 				problems = append(problems, ppValues(fsys, pack, dir+"/"+e, m[1])...)
 				continue
 			}
+			if e == ppSubstitutesName+".yaml" {
+				listed[e]++
+				problems = append(problems, ppSubstitutes(fsys, pack, dir+"/"+e)...)
+				continue
+			}
 			file := strings.TrimPrefix(e, "../../bootstrap-kit/")
 			if file == e || strings.Contains(file, "/") || !ppSlotFile.MatchString(file) || strings.HasSuffix(file, "-source.yaml") {
-				bad("the overlay %s lists %q: an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition of the pack, compositions/<contract>-<implementation>.yaml, or a values document of the pack, values/<name>.yaml", pack, e)
+				bad("the overlay %s lists %q: an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition of the pack, compositions/<contract>-<implementation>.yaml, or a values document of the pack, values/<name>.yaml, or the kit keys of the pack, %s.yaml", pack, e, ppSubstitutesName)
 				continue
 			}
 			listedBy[file] = append(listedBy[file], pack)
@@ -345,6 +355,10 @@ func ppOverlayProblems(fsys fs.FS) []string {
 					bad("the overlay %s lists %s %d times: each file of %s/ is listed once", pack, e, listed[e], sub)
 				}
 			}
+		}
+		e := ppSubstitutesName + ".yaml"
+		if _, err := fs.Stat(fsys, dir+"/"+e); listed[e] > 1 || (listed[e] == 0 && err == nil) {
+			bad("the overlay %s lists %s %d times: the kit keys of a pack are listed once", pack, e, listed[e])
 		}
 	}
 	files, _ := fs.Glob(fsys, ppKit+"/*.yaml")
@@ -471,6 +485,104 @@ func ppValues(fsys fs.FS, pack, file, stem string) []string {
 	return problems
 }
 
+// ppSubstitutesName is the ConfigMap of the kit keys a provider pack gives from
+// Git, file pack-substitutes.yaml of the pack (NET-166): a fact of the cloud,
+// not of one Sovereign, so first boot does not write it.
+const ppSubstitutesName = "pack-substitutes"
+
+// ppRootKit is the root's Kustomization bootstrap-kit, and ppKitKeys the kit
+// keys of contract C5; ppRead adds the contract to the tree.
+const (
+	ppRootKit = ppTree + "/root/base-primary/bootstrap-kit.yaml"
+	ppKitKeys = "docs/contracts/c5-kit-keys.txt"
+)
+
+// ppSubstitutes holds the rules of a pack's kit keys: the file is one v1
+// ConfigMap flux-system/pack-substitutes; each key is a kit key of contract
+// C5, has a value and is no key of the pack's provider-variables (CLD-202),
+// so the order of the two never decides a value; and the root's Kustomization
+// bootstrap-kit reads the ConfigMap optional, directly before
+// sovereign-variables, so every later source (first boot's
+// sovereign-variables among them) overrides it and a region whose pack has
+// not applied yet is not refused.
+func ppSubstitutes(fsys fs.FS, pack, file string) []string {
+	var problems []string
+	bad := func(format string, a ...any) {
+		problems = append(problems, fmt.Sprintf(pack+" "+file+": "+format, a...))
+	}
+	docs, err := ppReadDocs(fsys, file)
+	if err != nil || len(docs) != 1 || docs[0]["apiVersion"] != "v1" || docs[0]["kind"] != "ConfigMap" {
+		bad("a kit keys file holds one v1 ConfigMap and nothing else (%d documents, %v)", len(docs), err)
+		return problems
+	}
+	if ns, name := ppGet(docs[0], "metadata", "namespace"), ppGet(docs[0], "metadata", "name"); ns != "flux-system" || name != ppSubstitutesName {
+		bad("the ConfigMap is %v/%v: the kit keys of a pack are the ConfigMap flux-system/%s", ns, name, ppSubstitutesName)
+	}
+	list, err := fs.ReadFile(fsys, ppKitKeys)
+	if err != nil {
+		bad("the kit keys of contract C5 cannot be read: %v", err)
+	}
+	contract := map[string]bool{}
+	for _, l := range strings.Split(string(list), "\n") {
+		if k := strings.TrimSpace(l); k != "" {
+			contract[k] = true
+		}
+	}
+	data, _ := docs[0]["data"].(map[string]any)
+	if len(data) == 0 {
+		bad("the ConfigMap holds no data: a kit keys file gives at least one key")
+	}
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	pvFile := ppProviders + "/" + pack + "/variables/provider-variables.yaml"
+	pv, pvErr := ppReadDocs(fsys, pvFile)
+	if pvErr != nil {
+		bad("the pack's provider-variables cannot be read (%s): %v", pvFile, pvErr)
+	}
+	given := map[string]bool{}
+	for _, d := range pv {
+		if d["kind"] == "ConfigMap" && ppGet(d, "metadata", "name") == "provider-variables" {
+			pvData, _ := d["data"].(map[string]any)
+			for k := range pvData {
+				given[k] = true
+			}
+		}
+	}
+	for _, k := range keys {
+		if !contract[k] {
+			bad("the key %s is not a kit key of %s: a pack gives only the keys of contract C5", k, ppKitKeys)
+		}
+		if v, ok := data[k].(string); !ok || v == "" {
+			bad("the key %s has the value %v: a pack gives each of its keys a value", k, data[k])
+		}
+		if given[k] {
+			bad("the key %s is a key of %s too: the order of the two ConfigMaps would decide its value", k, pvFile)
+		}
+	}
+	root, err := ppReadDocs(fsys, ppRootKit)
+	read := false
+	for _, d := range root {
+		if d["kind"] != "Kustomization" || ppGet(d, "metadata", "name") != "bootstrap-kit" {
+			continue
+		}
+		from, _ := ppGet(d, "spec", "postBuild", "substituteFrom").([]any)
+		for i := 0; i+1 < len(from); i++ {
+			e, _ := from[i].(map[string]any)
+			next, _ := from[i+1].(map[string]any)
+			if len(e) == 3 && e["kind"] == "ConfigMap" && e["name"] == ppSubstitutesName && e["optional"] == true && next["kind"] == "ConfigMap" && next["name"] == "sovereign-variables" {
+				read = true
+			}
+		}
+	}
+	if !read {
+		bad("the root's Kustomization bootstrap-kit (%s, %v) does not read the ConfigMap %s optional, directly before sovereign-variables: every source of first boot overrides the pack's keys", ppRootKit, err, ppSubstitutesName)
+	}
+	return problems
+}
+
 // ppKitBefore is the release parts the shared kit listed before the provider
 // packs. A Sovereign born before PROVIDER_OVERLAY_PATH applies no overlay, so
 // each keeps the annotation kustomize.toolkit.fluxcd.io/prune: disabled and
@@ -566,6 +678,7 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 	hwc, lc := ppProviders+"/huawei/compositions/nodepool-native.yaml", ppProviders+"/local/compositions/nodepool-native.yaml"
 	hwv, lv := ppProviders+"/huawei/values/provider-values-bp-machine-operations.yaml", ppProviders+"/local/values/provider-values-bp-machine-operations.yaml"
 	reader := ppKit + "/64-bp-machine-operations.yaml"
+	hzs, hws := ppProviders+"/hetzner/pack-substitutes.yaml", ppProviders+"/huawei/pack-substitutes.yaml"
 	cases := map[string]struct {
 		change func(fstest.MapFS)
 		want   string
@@ -604,6 +717,18 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 		"a values document read without optional": {edit(reader, "      valuesKey: values.yaml\n      optional: true\n", "      valuesKey: values.yaml\n      optional: false\n"), "local " + lv + ": no HelmRelease of the kit reads the ConfigMap provider-values-bp-machine-operations through an optional valuesFrom entry"},
 		"a Blueprint's document the kit installs": {edit(reader, "  name: bp-machine-operations\n  namespace: flux-system\n", "  name: bp-vm-migration\n  namespace: flux-system\n"), "local " + ppProviders + "/local/values/provider-values-vm-migration.yaml: no HelmRelease of the kit reads the ConfigMap provider-values-vm-migration through an optional valuesFrom entry"},
 		"a values document beside a second one":   {edit(hwv, "apiVersion: v1\n", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n---\napiVersion: v1\n"), "a values file holds one v1 ConfigMap and nothing else (2 documents"},
+		"pack keys not listed":                    {edit(hz, "  - pack-substitutes.yaml\n", ""), "the overlay hetzner lists pack-substitutes.yaml 0 times: the kit keys of a pack are listed once"},
+		"pack keys listed twice":                  {edit(hw, "  - pack-substitutes.yaml\n", "  - pack-substitutes.yaml\n  - pack-substitutes.yaml\n"), "the overlay huawei lists pack-substitutes.yaml 2 times"},
+		"pack keys in a sub-folder":               {edit(hz, "  - pack-substitutes.yaml\n", "  - x/pack-substitutes.yaml\n"), `lists "x/pack-substitutes.yaml": an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition of the pack, compositions/<contract>-<implementation>.yaml, or a values document of the pack, values/<name>.yaml, or the kit keys of the pack, pack-substitutes.yaml`},
+		"pack keys named otherwise":               {edit(hzs, "  name: pack-substitutes\n", "  name: provider-substitutes\n"), "the ConfigMap is flux-system/provider-substitutes: the kit keys of a pack are the ConfigMap flux-system/pack-substitutes"},
+		"pack keys beside a second document":      {edit(hws, "apiVersion: v1\n", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n---\napiVersion: v1\n"), "a kit keys file holds one v1 ConfigMap and nothing else (2 documents"},
+		"a pack key outside the contract":         {edit(hzs, "\n  CLOUD_API_DOMAIN: ", "\n  CLOUD_API_HOST: "), "the key CLOUD_API_HOST is not a kit key of docs/contracts/c5-kit-keys.txt"},
+		"a pack key the contract lost":            {edit(ppKitKeys, "UPSTREAM_RESOLVERS_YAML\n", ""), "huawei " + hws + ": the key UPSTREAM_RESOLVERS_YAML is not a kit key"},
+		"a pack key without a value":              {edit(hws, "\n  UPSTREAM_RESOLVERS_YAML: ", "\n  UPSTREAM_RESOLVERS_YAML: \"\"\n  X_UNUSED: "), "the key UPSTREAM_RESOLVERS_YAML has the value : a pack gives each of its keys a value"},
+		"pack keys the root does not read":        {edit(ppRootKit, "      - kind: ConfigMap\n        name: pack-substitutes\n        optional: true\n", ""), "does not read the ConfigMap pack-substitutes optional, directly before sovereign-variables"},
+		"pack keys the root requires":             {edit(ppRootKit, "        name: pack-substitutes\n        optional: true\n", "        name: pack-substitutes\n"), "does not read the ConfigMap pack-substitutes optional, directly before sovereign-variables"},
+		"pack keys read after first boot's":       {edit(ppRootKit, "      - kind: ConfigMap\n        name: pack-substitutes\n        optional: true\n      - kind: ConfigMap\n        name: sovereign-variables\n", "      - kind: ConfigMap\n        name: sovereign-variables\n      - kind: ConfigMap\n        name: pack-substitutes\n        optional: true\n"), "does not read the ConfigMap pack-substitutes optional, directly before sovereign-variables"},
+		"a pack key provider-variables gives too": {edit(ppProviders+"/hetzner/variables/provider-variables.yaml", "  POWERDNS_DNSDIST_HOSTPORT: \"true\"\n", "  POWERDNS_DNSDIST_HOSTPORT: \"true\"\n  CLOUD_API_DOMAIN: hetzner.cloud\n"), "the key CLOUD_API_DOMAIN is a key of " + ppProviders + "/hetzner/variables/provider-variables.yaml too"},
 	}
 	for name, c := range cases {
 		changed := fstest.MapFS{}

@@ -7,9 +7,10 @@
 # kit slot 20, at tracing.url of platform/model-gateway/chart/values.yaml and
 # telemetry.tracesURL of platform/kagent/chart/values.yaml. Under default deny
 # allow-opentelemetry admits them:
-#   F1  The peers admitted on 4317 are exactly three: namespace catalyst-system
-#       (the caller admitted before AIP-280), namespace model-gateway, and the
-#       namespaces whose label openova.io/tier is org or corporate.
+#   F1  The peers admitted on 4317 are exactly two: namespace model-gateway and
+#       the namespaces whose label openova.io/tier is org or corporate. Namespace
+#       catalyst-system, admitted before NET-166, is refused on 4317 and 4318:
+#       no template of products/catalyst/chart sends OTLP.
 #   F2  The model gateway's rule and the Organizations' rule open 4317/TCP and
 #       no other port.
 #   F3  The senders send there: both values name the Service kit slot 20
@@ -55,10 +56,12 @@ tier='{"matchExpressions":[{"key":"io.cilium.k8s.namespace.labels.openova.io/tie
 gateway='{"matchLabels":{"io.kubernetes.pod.namespace":"model-gateway"}}'
 grpc='[{"ports":[{"port":"4317","protocol":"TCP"}]}]'
 
-# F1 — exactly three peers on 4317.
-same "F1 the peers admitted on 4317 are catalyst-system, model-gateway and the Organizations' namespaces, no other" \
+# F1 — exactly two peers on 4317; catalyst-system is refused on 4317 and 4318.
+same "F1 the peers admitted on 4317 are model-gateway and the Organizations' namespaces, no other" \
   "$(yq -o=json -I=0 '[.spec.ingress[] | select(.toPorts[].ports[].port == "4317") | .fromEndpoints // .fromEntities]' "$TMP/allow.yaml")" \
-  "[[{\"matchLabels\":{\"io.kubernetes.pod.namespace\":\"catalyst-system\"}}],[$gateway],[$tier]]"
+  "[[$gateway],[$tier]]"
+is "F1 namespace catalyst-system is refused on 4317 and 4318: no ingress rule on those ports names it or admits by entity" \
+  "$(yq -N '[.spec.ingress[] | select([.toPorts[].ports[].port] | any_c(. == "4317" or . == "4318")) | select(has("fromEntities") or ([(.fromEndpoints // [])[] | .matchLabels."io.kubernetes.pod.namespace"] | any_c(. == "catalyst-system")))] | length' "$TMP/allow.yaml")" "0"
 
 # F2 — the two rules of the senders of traces, whole: 4317/TCP and no other port.
 same "F2 namespace model-gateway is admitted by one rule, on 4317/TCP alone" \

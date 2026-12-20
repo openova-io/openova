@@ -2385,182 +2385,23 @@ qaFixtures:
   networkPolicies:
     enabled: true
 
-# ─── Security — baseline CNP bundle (issue #1746, WBS row C12-009) ────────
-# Two-CNP baseline shipped on EVERY Sovereign install, independent of
-# qaFixtures. Both CNPs are NAMESPACED (no CiliumClusterwideNetworkPolicy)
-# per the architecture ruling on issue #1746 — Sovereign uses namespaced
-# CNP only.
+# ─── Security — baselineCnp (issue #1746) ────────────────────────────────
+# templates/org-services/billing-offer-ingress.yaml reads this switch. The
+# gateway policy of kube-system (the cilium-gateway reserved:ingress
+# endpoint: world ingress, envoy egress) moved to bootstrap-kit slot 26:
+# the object allow-kube-system-gateway of
+# platform/network-policies/chart/templates/allow/kube-system.yaml.
 #
-#   - templates/network-policies/baseline-catalyst-system.yaml renders a
-#     CiliumNetworkPolicy in catalyst-system with default-deny + explicit
-#     allow for cilium-gateway ingress + control-plane egress.
-#   - templates/network-policies/baseline-cilium-gateway.yaml renders a
-#     CiliumNetworkPolicy in kube-system scoped to the cilium-gateway
-#     reserved:ingress endpoint allowing world ingress + envoy egress.
-#
-# Operators may disable the bundle by flipping `enabled: false`, or tune
-# the platform-namespace allow list on the catalyst-system CNP via
-# `allowedPlatformNamespaces`.
+# The default-deny of catalyst-system and its allow lists moved to
+# bootstrap-kit slot 26 (bp-network-policies): the policy
+# allow-catalyst-system in
+# platform/network-policies/chart/templates/allow/catalyst-system.yaml
+# holds what the deleted baseline-catalyst-system, keycloak-backchannel,
+# chargeback-enforcement, gateway-org-stream and provisioning-org-create
+# policies of this chart held (NET-166).
 security:
   baselineCnp:
     enabled: true
-    # Platform namespaces catalyst-system Pods are allowed to egress to.
-    # Override to add tenant-specific or per-Sovereign namespaces.
-    #
-    # `org-services` — the bp-catalyst-platform chart deploys the Organization control-plane
-    # (auth, billing, catalog, console, domain, gateway, marketplace,
-    # notification, provisioning, tenant) into namespace `org-services`. Console
-    # in catalyst-system reaches `gateway.org-services.svc.cluster.local:8080`
-    # for every voucher list/issue/redeem call (and admin reaches the
-    # same gateway for tenant onboarding). Without this allow, console
-    # requests time out at 5s and return 503 `context deadline exceeded`
-    # — surfaced on t32 (2026-05-19) as the masquerading root cause of
-    # issues #1748 (voucher list) and #1749 (voucher issue). See
-    # TBD-A38 / #1917 for the full reproduction.
-    allowedPlatformNamespaces:
-      - keycloak
-      - gitea
-      - powerdns
-      - cnpg-system
-      - openbao
-      - harbor
-      - nats-system
-      # #2745 → #4325: loki/mimir/tempo are host-native in their OWN
-      # namespaces (placement.yaml slots 22/23/24 → vcluster: host); the
-      # CATALYST_MIMIR_URL query-frontend dial now targets `mimir`. The
-      # #4325 de-vcluster removed the mgmt plane vCluster + its `mgmt` host
-      # ns, so the stale `mgmt` egress entry is dropped.
-      - loki
-      - mimir
-      - tempo
-      - alloy
-      - opentelemetry
-      - external-secrets-system
-      - cert-manager
-      # TBD-A38 (issue #1917, PR #1919): catalyst-system → org-services
-      # east-west for voucher list / issue / redeem + Organization
-      # onboarding. The Organization mesh lives in `org-services` (#3383:
-      # was `sme`); Console hits `gateway.org-services.svc:8080`. Without
-      # the entry the CNP dropped the traffic and the Console 503'd with
-      # `context deadline exceeded`.
-      - org-services
-      # SOV-322: catalyst-system → platform for the sign-in codes. The
-      # Sovereign's own mail server (bootstrap-kit slot 95) listens on 587
-      # behind a ClusterIP Service; the world egress rule below covers only
-      # addresses outside the cluster, so without this entry the catalyst-api
-      # could not submit a code to it.
-      - platform
-      # AIP-204: catalyst-system → ate-system for the Organization controller,
-      # the bootstrap owner of the agent Substrate (bootstrap-kit slot 86); it
-      # creates each Organization's space on api.ate-system.svc:443.
-      - ate-system
-    # Adjacent namespaces whose Pods are allowed to INGRESS into
-    # catalyst-system. Defaults cover:
-    #   - catalyst — bp-self-sovereign-cutover Jobs (incl. the
-    #     10-auto-trigger Pod that fires /api/v1/internal/cutover/
-    #     trigger; without this allow handover NEVER FIRES on a
-    #     fresh prov — regression caught by t24 zero-touch).
-    #   - flux-system — Helm/Kustomize/Source controllers probing
-    #     Service readiness for HelmRelease health rollups.
-    #   - kube-system — Cilium operator + hcloud-ccm + CoreDNS that
-    #     do cluster introspection calls into catalyst-system. The
-    #     reserved.ingress gateway endpoint also in kube-system is
-    #     matched by a separate rule via reserved.ingress: "" label.
-    #   - oidc-gate — the bp-oidc-gate auth-proxy host namespace
-    #     (placement.yaml slot 13c, #3374). The per-app oauth2-proxy
-    #     reverse-proxies authenticated traffic to its upstream Service
-    #     in catalyst-system (openova-flow's gate dials
-    #     `openova-flow-server.catalyst-system.svc:80`). Without this
-    #     allow the baseline-default-deny ingress hook drops the
-    #     proxied request — oidc-gate authenticates the User but the
-    #     app 502s on upstream timeout (hw133 #813, fresh prov
-    #     2026-06-14; same isolation class as the sme→NATS #3423 block).
-    #   - guacamole (#3934 → #4325) — #4325 de-vcluster re-homed bp-guacamole
-    #     to its OWN host namespace `guacamole` (placement.yaml slot 52 →
-    #     vcluster: host); the mgmt plane vCluster (where #3642 had promoted
-    #     the guacamole webapp Pod as `guacamole-server-x-catalyst-system-x-
-    #     mgmt-vcluster`) is gone. The webapp still needs ingress to its CNPG
-    #     DB `guacamole-pg` host-rendered in catalyst-system, so the allow-list
-    #     tracks the new home: `mgmt` → `guacamole`. Without it the baseline
-    #     default-deny drops webapp→guacamole-pg:5432 → the postgresql auth
-    #     provider halts → /guacamole/api/session 403, blank page (the hw171
-    #     2026-06-19 shape). gitea-pg / harbor-pg sit in their own host
-    #     namespaces, so this single ingress entry is the complete fix.
-    #   - cnpg-system (#4444 / UAT row R22) — the CNPG operator does not only
-    #     RECEIVE connections, it REVERSE-PROBES the Pods it manages, reading
-    #     their status directly. Several CNPG Clusters are host-rendered into
-    #     catalyst-system (org-pg and the shared-pg family), so that probe
-    #     travels cnpg-system → catalyst-system, which is INGRESS here.
-    #     `cnpg-system` was already listed under allowedPlatformNamespaces
-    #     (egress) but not here, and the one-directional grant fails silently:
-    #     the Clusters still ADMIT and run — the R22 walk confirmed 8 Clusters
-    #     healthy and the validating webhook registered with 5 rules — so
-    #     nothing looks wrong from the console while the operator log fills
-    #     with `Cannot extract Pod status ... i/o timeout`. Measured live on
-    #     hw292: 90 such lines in the last 600 operator log lines, EXCLUSIVELY
-    #     for catalyst-system-hosted Clusters. Not a new trust grant — the
-    #     namespace is already trusted for egress and already manages these
-    #     Clusters; this restores the symmetry a managing operator requires.
-    allowedIngressNamespaces:
-      - catalyst
-      - flux-system
-      - kube-system
-      - oidc-gate
-      - guacamole
-      - cnpg-system
-    # #6106 — the catalyst-pin OIDC BACKCHANNEL carve-out.
-    #
-    # `keycloak` is deliberately NOT in the allowedIngressNamespaces list
-    # above. That rule carries no `toPorts`, so listing a namespace there
-    # admits it to EVERY Pod in catalyst-system on EVERY port — including
-    # org-pg, guacamole-pg and the shared-pg family that are host-rendered
-    # into this namespace. The backchannel needs one namespace reaching one
-    # workload on one port, so it renders as its own tight policy in
-    # templates/network-policies/keycloak-backchannel-ingress.yaml
-    # (`baseline-allow-keycloak-oidc-backchannel`, endpointSelector
-    # app.kubernetes.io/name=catalyst-api).
-    #
-    # Why it is needed: #6087/#6089 repointed the sovereign realm's
-    # catalyst-pin IdP so its server-side legs (tokenUrl / userInfoUrl /
-    # jwksUrl) dial catalyst-api in-cluster instead of hairpinning through
-    # the Sovereign's public EIP. Before that split Keycloak arrived as the
-    # reserved `ingress` (cilium-gateway) identity rule 1 already admits;
-    # after it, the leg had no allow at all and every brokered login —
-    # grafana, gitea, openbao, guacamole, hubble, and the Keycloak
-    # admin console itself — died with
-    # `ConnectTimeoutException: Connect to
-    #  catalyst-api.catalyst-system.svc.cluster.local:8080 ... timed out`
-    # (measured in keycloak-0's log on hw293, UAT rows 30/31/33/34/35/37/39/219).
-    #
-    # `enabled: false` restores the pre-#6089 posture and is only correct on a
-    # Sovereign whose keycloak also runs with catalystAPIInternalURL="" (the
-    # all-public backchannel). Flipping one without the other re-breaks SSO.
-    keycloakBackchannel:
-      enabled: true
-      # Source namespace. Matched via fromEndpoints with the ClusterMesh
-      # cluster key named, so a peer-region Keycloak Pod is admitted too —
-      # catalyst-api runs only in region A (slot 13 is SECONDARY_HR_SUSPEND)
-      # while bp-keycloak renders in both.
-      namespace: keycloak
-      # catalyst-api's only Service port — keep in lockstep with
-      # templates/api-service.yaml (`port: 8080`), which
-      # tests/baseline-cnp-allowlist.sh Case 11 already pins.
-      port: 8080
-    # #6867 — the chargeback application's billing-ENFORCEMENT ingress
-    # (templates/network-policies/chargeback-enforcement-ingress.yaml). The
-    # Sovereign placement of bp-chargeback (slot 13f, namespace `chargeback`)
-    # suspends and resumes Organizations by POSTing catalyst-api's
-    # ServiceAccount-authenticated /api/v1/internal/organizations/{slug}/
-    # suspend | /resume in-cluster. The catalyst-system default-deny drops
-    # that call unless this port-scoped carve-out admits it — the same shape
-    # as keycloakBackchannel above, for the same reason: the blanket
-    # allowedIngressNamespaces rule carries no toPorts.
-    chargebackEnforcement:
-      enabled: true
-      # Source namespace — the 13f slot's targetNamespace.
-      namespace: chargeback
-      # catalyst-api's only Service port (templates/api-service.yaml).
-      port: 8080
 
 # ── Migrations (post-install / post-upgrade Helm-hook Jobs) ──────────────
 # Per PR #2795 (G117.2 multi-instance Application CRD): backfill spec.instanceId

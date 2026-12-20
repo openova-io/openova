@@ -40,13 +40,14 @@ document and asserts on the ports and the destination selector.
 
 SCOPE + WHY IT IS FAIL-CLOSED
 -----------------------------
-A group is exempt ONLY when its namespace is one where bp-plane-isolation
-renders a default-deny whose egress half is deliberately left OPEN
-(`namespaceSelector: {}` + `ipBlock 0.0.0.0/0` + DNS). That exemption set is
-COMPUTED at runtime from platform/plane-isolation/chart — never hand-kept —
-and the open-egress property is re-verified against the rendered template on
-every run. If plane-isolation ever tightens egress, every exemption evaporates
-and this guard goes red on its own, which is the point.
+No namespace is exempt. bp-plane-isolation, whose default-deny left egress
+OPEN in keycloak, openbao and oidc-gate, was retired by NET-166: those
+namespaces are under bp-network-policies' default deny (slot 26) like every
+other namespace of the kit, so every group is judged. A group is exempt ONLY by
+a reasoned entry in EXEMPT below. In a namespace slot 26 enforces, the egress
+of the clusterwide `baseline-default-deny` (DNS to kube-dns/coredns on 53 UDP
+and TCP) joins every group's union, as Cilium unions it: both the list and the
+rule are read on every run (slot26_baseline).
 
 Charts with NO bootstrap-kit slot install per-Organization, into the `<slug>`
 namespace, which carries:
@@ -85,7 +86,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 POLICY_KINDS = {"NetworkPolicy", "CiliumNetworkPolicy"}
 # CiliumClusterwideNetworkPolicy is deliberately NOT in the set: it is a
 # cluster-scoped baseline (bp-network-policies' default-deny / allow pair),
-# not a per-workload policy a chart author owns.
+# not a per-workload policy a chart author owns. Its egress is counted as the
+# namespace baseline of the namespaces slot 26 enforces (slot26_baseline).
 
 HELM_TIMEOUT = os.environ.get("HELM_TIMEOUT", "60s")
 DEP_TIMEOUT = os.environ.get("DEP_TIMEOUT", "180s")
@@ -127,18 +129,12 @@ RENDER_SKIP_ALLOWLIST: dict[str, str] = {
 # A chart that renders but emits ZERO policy documents is a blind spot: the
 # guard would be inspecting nothing while reporting the chart clean. Every
 # such chart must say why here.
-POLICY_OFF_BY_DESIGN: dict[str, str] = {
-    "platform/cilium-policies/chart": (
-        "scaffold chart — `policies: {}` by default and the placeholder CNP carries an "
-        "EMPTY endpointSelector — a namespace baseline, which this invariant does not "
-        "govern — even when enabled"
-    ),
-}
+POLICY_OFF_BY_DESIGN: dict[str, str] = {}
 
 # ── Documented per-group exemptions ──────────────────────────────────────
 # Keyed by "<chart>::<policy names, sorted, +-joined>". Every entry states WHY
 # the selected endpoints legitimately need no DNS egress of their own. Anything
-# not listed here and not in an open-egress namespace FAILS.
+# not listed here FAILS.
 EXEMPT: dict[str, str] = {}
 
 
@@ -301,29 +297,32 @@ def bootstrap_slot_namespaces() -> dict[str, str]:
     return out
 
 
-def open_egress_namespaces() -> set[str]:
-    """Namespaces where bp-plane-isolation's default-deny leaves egress OPEN.
-
-    Re-derived on every run from the chart itself AND re-verified against the
-    template: the exemption exists only while the template really emits the
-    open-egress pair. Tighten plane-isolation and every exemption below
-    evaporates — that is the fail-closed hinge of this guard.
-    """
-    tmpl = os.path.join(REPO, "platform/plane-isolation/chart/templates/default-deny-networkpolicy.yaml")
-    body = open(tmpl).read()
-    egress = body.split("  egress:", 1)[-1]
-    open_to_all_pods = re.search(r"^\s*-\s*namespaceSelector:\s*\{\}\s*$", egress, re.M)
-    open_to_world = re.search(r"cidr:\s*0\.0\.0\.0/0", egress)
-    if not (open_to_all_pods and open_to_world):
-        return set()  # plane-isolation tightened — nothing is exempt any more
-    values = open(os.path.join(REPO, "platform/plane-isolation/chart/values.yaml")).read()
-    return set(re.findall(r"^  - namespace:\s*(\S+)", values, re.M))
-
-
 def dns_namespace() -> str:
     values = open(os.path.join(REPO, "platform/network-policies/chart/values.yaml")).read()
     m = re.search(r"^dnsNamespace:\s*(\S+)", values, re.M)
     return m.group(1) if m else "kube-system"
+
+
+def slot26_baseline(dns_ns: str) -> tuple[set[str], list[tuple[str, dict]]]:
+    """(namespaces, egress rules) of slot 26's clusterwide baseline.
+
+    bp-network-policies' `baseline-default-deny` selects every pod of the
+    namespaces slot 26 lists in enforcedNamespaces, so Cilium unions its egress
+    with every policy of those pods: it is their namespace baseline, written in
+    another chart. Both halves are read on every run: the list from the slot,
+    the egress rules from the template, judged by the same classifier. If the
+    template stops reaching cluster DNS, nothing is covered and every group is
+    judged on its own.
+    """
+    slot = open(os.path.join(REPO, "clusters/_template/bootstrap-kit/26-network-policies.yaml")).read()
+    block = slot.split("    enforcedNamespaces:\n", 1)
+    names = re.findall(r"^      - ([a-z0-9-]+)\s*$", block[1].split("\n    registryHost:", 1)[0], re.M) if len(block) == 2 else []
+    tmpl = open(os.path.join(REPO, "platform/network-policies/chart/templates/baseline-default-deny.yaml")).read()
+    egress_txt = tmpl.split("\n  egress:\n", 1)[-1].split("{{- end }}", 1)[0]
+    rules = [("CiliumClusterwideNetworkPolicy", r) for r in (yaml.safe_load(egress_txt) or [])]
+    if not names or not group_allows_dns(rules, dns_ns)[0]:
+        return set(), []
+    return set(names), rules
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -579,7 +578,7 @@ def main() -> int:
 
     dns_ns = dns_namespace()
     slots = bootstrap_slot_namespaces()
-    open_egress = open_egress_namespaces()
+    slot26_ns, slot26_egress = slot26_baseline(dns_ns)
 
     charts = chart_dirs()
     policy_charts = [c for c in charts if has_policy_templates(c)]
@@ -588,11 +587,6 @@ def main() -> int:
 
     print()
     print("== Phase 1: render sweep ==")
-    if not open_egress:
-        print(
-            "  NOTE: bp-plane-isolation no longer leaves egress open — every "
-            "platform-slot chart is now ENFORCED."
-        )
     rendered: dict[str, list[dict]] = {}
     skipped: list[tuple[str, str]] = []
     unexpectedly_renderable: list[str] = []
@@ -658,6 +652,7 @@ def main() -> int:
 
     print()
     print("== Phase 2: per-selector egress completeness ==")
+    print(f"  slot 26 baseline-default-deny gives cluster DNS to {len(slot26_ns)} enforced namespaces")
     rows = []
     violations = []
     for chart_dir, docs in sorted(rendered.items()):
@@ -701,6 +696,8 @@ def main() -> int:
 
         for (doc_ns, _key), g in sorted(groups.items(), key=lambda kv: kv[1]["names"][0]):
             union = list(g["egress"]) + baseline_egress.get(doc_ns, [])
+            if doc_ns in slot26_ns:
+                union += slot26_egress
             ok, reason = group_allows_dns(union, dns_ns)
             names = "+".join(sorted(g["names"]))
             exempt_key = f"{chart_dir}::{names}"
@@ -719,8 +716,6 @@ def main() -> int:
                 verdict = "OK (via namespace baseline)" if covered_by_baseline else "OK"
             elif exempt_key in EXEMPT:
                 verdict = f"EXEMPT — {EXEMPT[exempt_key]}"
-            elif doc_ns in open_egress:
-                verdict = f"exempt — ns `{doc_ns}` egress left open by bp-plane-isolation"
             elif not union and not ns_constrains_egress:
                 verdict = "n/a — ingress-only, and nothing constrains egress in this namespace"
             else:

@@ -189,9 +189,11 @@ def registry_keys():
 
 
 def sources(region_values):
-    """What each ConfigMap a Kustomization of the kit may substitute from holds when it exists; provider-variables is the one ConfigMap of the region's pack (CLD-202)."""
+    """What each ConfigMap a Kustomization of the kit may substitute from holds when it exists; provider-variables is the ConfigMap of the region's pack (CLD-202), pack-substitutes the network keys of slot 26 the pack gives (NET-166)."""
     (doc_key, rev_key), w, me, (pack,) = registry_keys(), region_values.get("SOVEREIGN_WRITER_REGION_ID", ""), region_values.get("SOVEREIGN_REGION_ID", ""), [d for d in load("clusters/_template/providers/%s/variables/provider-variables.yaml" % region_values.get("PROVIDER", "")) if d.get("kind") == "ConfigMap" and (d.get("metadata") or {}).get("name") == "provider-variables"]
-    return {("ConfigMap", "provider-variables"): {k: str(v) for k, v in (pack.get("data") or {}).items()},("ConfigMap", "sovereign-variables"): region_values, ("ConfigMap", "sovereign-writer"): {"SOVEREIGN_WRITER_REGION_ID": w, "SECONDARY_HR_SUSPEND": str(me != w).lower(), "SECONDARY_EDGE_SUSPEND": str(me == w).lower()},
+    subs = "clusters/_template/providers/%s/pack-substitutes.yaml" % region_values.get("PROVIDER", "")
+    subs_keys = {k: str(v) for k, v in (load(subs)[0].get("data") or {}).items()} if os.path.isfile(os.path.join(ROOT, subs)) else {}
+    return {("ConfigMap", "provider-variables"): {k: str(v) for k, v in (pack.get("data") or {}).items()}, ("ConfigMap", "pack-substitutes"): subs_keys, ("ConfigMap", "sovereign-variables"): region_values, ("ConfigMap", "sovereign-writer"): {"SOVEREIGN_WRITER_REGION_ID": w, "SECONDARY_HR_SUSPEND": str(me != w).lower(), "SECONDARY_EDGE_SUSPEND": str(me == w).lower()},
             ("ConfigMap", "sovereign-network-registry"): {doc_key: '{"regions": [{"code": "a"}]}', rev_key: "3f2a9c1b0d4e"}, ("ConfigMap", "sovereign-release"): {"RELEASE_RUNNING_VERSION": "1.4.0", "GITOPS_REVISION": "v1.4.0"}}
 
 
@@ -296,8 +298,8 @@ def main():
         check(False, "F1 %s" % e)
         return 1
     bspec = boot.get("spec") or {}
-    check(bspec.get("path") == "./" + KIT and (bspec.get("postBuild") or {}).get("substituteFrom") == [{"kind": "ConfigMap", "name": "provider-variables"}, {"kind": "ConfigMap", "name": "sovereign-variables"}, {"kind": "ConfigMap", "name": "sovereign-writer", "optional": True}, {"kind": "ConfigMap", "name": "sovereign-release", "optional": True}],
-          "F1 the root's child Kustomization bootstrap-kit applies ./%s and substitutes from the ConfigMaps provider-variables and sovereign-variables, then the optional sovereign-writer and sovereign-release" % KIT)
+    check(bspec.get("path") == "./" + KIT and (bspec.get("postBuild") or {}).get("substituteFrom") == [{"kind": "ConfigMap", "name": "provider-variables"}, {"kind": "ConfigMap", "name": "pack-substitutes", "optional": True}, {"kind": "ConfigMap", "name": "sovereign-variables"}, {"kind": "ConfigMap", "name": "sovereign-writer", "optional": True}, {"kind": "ConfigMap", "name": "sovereign-release", "optional": True}],
+          "F1 the root's child Kustomization bootstrap-kit applies ./%s and substitutes from the ConfigMap provider-variables, the optional pack-substitutes of the provider pack and sovereign-variables, then the optional sovereign-writer and sovereign-release" % KIT)
     primary = env(FIXTURE)
     follower = dict(primary, SOVEREIGN_REGION_ROLE="secondary", SECONDARY_HR_SUSPEND="true", SOVEREIGN_REGION_ID="secondary")
     for region, region_values in (("primary", primary), ("follower", follower)):

@@ -79,9 +79,11 @@ dragonflyUpstreamRegistry: ""
 # gives the deny-egress hold of the self-sovereign cutover). The allow file of
 # catalyst-system names them on 443 for the cloud clients of catalyst-api,
 # and those of cluster-autoscaler, of the cloud's disk driver (cloudDrivers)
-# and of kube-system (the VPC route reconciler) for those clients.
+# and of kube-system (the cloud controller and the VPC route reconciler) for
+# those clients (network-policies.cloudApiRule in templates/allow/_helpers.tpl).
 # Each entry is a range of /8 or narrower (IPv6 /16), which the rule helper
-# enforces. Empty (the default): no rule.
+# enforces. Empty (the default): those clients reach the API by the names of
+# cloudApiNames, and with both empty no rule names the API.
 providerAPICIDRs: []
 
 # The parent domains of the Sovereign, a list of maps with the key name (kit
@@ -108,22 +110,29 @@ cloudDrivers: []
 
 # The DNS names of the cloud's API that the provider pod of crossplane-system
 # (label pkg.crossplane.io/provider=provider-opentofu) reads for the
-# Workspaces that run the cloud's OpenTofu providers (the CloudAdoption
-# Workspaces of bp-crossplane-claims), a list: each entry a lower-case DNS
-# name that holds a dot, or one leading `*.` or `**.` before such a name;
-# another entry stops the render. The allow file of crossplane-system renders
-# one rule by name on 443 per entry for the pods of that label alone. The
-# names belong to the provider pack, so no file of this chart names them,
-# and no kit key carries them yet (found file). Empty (the default): no rule,
-# and the read is a row of audit/intended-denials.yaml.
+# Workspaces that run the cloud's OpenTofu providers (the Workspaces of the
+# ClusterProviderConfig cloud), a list: each entry a lower-case DNS name that
+# holds a dot, or one leading `*.` or `**.` before such a name; another entry
+# stops the render. The allow file of crossplane-system renders one rule by
+# name on 443 per entry for the pods of that label alone; on a cloud whose
+# providerAPICIDRs is empty (its API publishes no range) the allow files of
+# catalyst-system, cluster-autoscaler, the disk driver and kube-system (the
+# cloud controller and the VPC route reconciler) name the API by these names
+# too. The names belong to the cloud, so no file of this chart names them:
+# kit slot 26 gives them from the kit key CLOUD_API_DOMAIN, the cloud's API
+# domain, which every provider writes; `**.` alone fails the entry check.
+# Empty (the default): no rule by name.
 cloudApiNames: []
 
 # The name servers of the network the nodes run in (the servers of the
 # node's /etc/resolv.conf, which CoreDNS forwards every name outside the
 # cluster to), a list of ranges of /8 or narrower (one server is
 # <address>/32). The allow file of kube-system names them for the CoreDNS
-# pods on 53 over UDP and TCP. No kit key carries them yet. Empty (the
-# default): no rule.
+# pods on 53 over UDP and TCP. Kit slot 26 gives them from the kit key
+# UPSTREAM_RESOLVERS_YAML, which the provider pack of every cloud writes
+# (its ConfigMap pack-substitutes). Empty (the default) while kube-system is
+# in enforcedNamespaces: the render refuses, since CoreDNS would resolve no
+# name outside the cluster.
 upstreamResolvers: []
 
 # The peers of this region in the ClusterMesh, the list of kit key

@@ -15,10 +15,8 @@
 # the HelmRelease cannot influence.
 
 ---
-# bp-plane-isolation (slot 26b) writes its policies into this namespace and
-# its install fails while a listed namespace is missing. Declared here, Flux
-# creates it at the first apply of the kit, before any HelmRelease
-# (scripts/check-plane-isolation-namespaces.py).
+# Declared here, Flux creates this namespace at the first apply of the kit,
+# before any HelmRelease.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -75,8 +73,8 @@ spec:
   # gated Loki — and grafana (slot 25, which dependsOn bp-loki) — on the
   # vCluster seaweedfs HR reaching Ready. When seaweedfs is
   # slow/not-Ready in the SECONDARY region's vCluster, that needlessly
-  # wedged the whole LGTM+grafana chain there (hw159 region-b 41/55 vs
-  # region-a 55/55). Decoupled, Loki converges on its own PVC in BOTH
+  # wedged the whole LGTM+grafana chain there (one Sovereign, its second region
+  # 41/55 vs its first 55/55). Decoupled, Loki converges on its own PVC in BOTH
   # regions. NOTE: a future overlay that actually flips Loki to SeaweedFS
   # S3 MUST re-add this edge in lockstep.
   chart:

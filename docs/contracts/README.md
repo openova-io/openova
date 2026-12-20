@@ -43,3 +43,15 @@ Its rules are written at the head of `scripts/generators/mutating-routes.py`.
 
 C2 is checked on every pull request by the workflow `check-provider-contract`.
 Its rules are written at the head of `scripts/check-provider-contract.sh`.
+
+C5's kit keys have two writers. First boot writes most of them into the
+ConfigMap `sovereign-variables`. A few are given from Git instead, because
+they are a fact of the cloud and not of one Sovereign: the provider pack of
+each cloud holds them in its ConfigMap `pack-substitutes`
+(`clusters/_template/providers/<cloud>/pack-substitutes.yaml`), which the
+Kustomization `bootstrap-kit` reads before `sovereign-variables`, so a value
+first boot writes wins. Those keys are `UPSTREAM_RESOLVERS_YAML` on every
+cloud and `CLOUD_API_DOMAIN` on the first cloud (the second cloud's first
+boot writes its own). The test `TestProviderPack_OverlayRules`
+(`tests/e2e/bootstrap-kit/provider_pack_cld144_test.go`) refuses a pack key
+that is not in `c5-kit-keys.txt`.

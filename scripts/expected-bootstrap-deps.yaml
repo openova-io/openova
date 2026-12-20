@@ -539,16 +539,6 @@ slots:
     # the policy CRs apply.
     depends_on: [bp-cilium]
     wave: W2.K3
-  - slot: 26b
-    name: bp-plane-isolation
-    # #4291 Workstream C (Refs #4293 #3642 #3373): per-component default-deny
-    # NetworkPolicy + gateway-ingress CiliumNetworkPolicy for the de-vclustered
-    # platform planes. Replaces the whole-plane policy the retired
-    # bp-{mgmt,rtz,dmz}-vcluster runtimes shipped. dependsOn bp-cilium (the
-    # cilium.io CRDs the CNP targets) + bp-network-policies (the cluster-wide
-    # baseline this tightens per-component).
-    depends_on: [bp-cilium, bp-network-policies]
-    wave: W2.K3
   # ---- Tier 7: security + policy (W2.K3, slots 27-34) -----------------------
   - slot: 27
     name: bp-kyverno

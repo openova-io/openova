@@ -23,6 +23,10 @@
 //	sourceKind     namespace or entity
 //	sourceApp      the app label of the source pod (app.kubernetes.io/name, app,
 //	               k8s-app, then the name of its workload; empty when it has none)
+//	sourceLabels   the labels of the source pod, key=value in sorted order and
+//	               joined by commas, without the pod's namespace and cluster
+//	               (empty for an entity): what an endpointSelector of a rule
+//	               matches, so that the compare below can judge the rule
 //	direction      ingress or egress: the side whose policy gave the verdict, so
 //	               the side whose allow file needs the rule
 //	destination    the namespace of the destination pod, its entity, the DNS name
@@ -30,6 +34,7 @@
 //	               Hubble names several), or its address
 //	destinationKind  namespace, entity, dns or address (address: an endpoint
 //	               outside the cluster for which no DNS name was recorded)
+//	destinationLabels  the labels of the destination pod, as sourceLabels
 //	crossRegion    true when the source and the destination carry different
 //	               cluster names (cluster_name): the peer runs in the other
 //	               region, and Cilium (policyDefaultLocalCluster) matches a
@@ -72,6 +77,12 @@
 // namespaces of the run's enforcedNamespaces that run a pod); N holds the
 // nodes of both regions, one per line, each of which must have a capture; O
 // is the report.
+//
+//	go run ./cmd/summarise-audit-flows compare -report O -policies P -dials D -denials I
+//
+// compares the report O with the rendered policies P of bp-network-policies
+// and fails on either gap: an observed flow that no rule admits, and a rule
+// that no flow exercises and no dial row names (compare.go).
 // The procedure of the run is in platform/network-policies/audit/README.md.
 package main
 
@@ -151,16 +162,18 @@ type response struct {
 
 // Row is one line of the report.
 type Row struct {
-	Source          string `json:"source"`
-	SourceKind      string `json:"sourceKind"`
-	SourceApp       string `json:"sourceApp"`
-	Direction       string `json:"direction"`
-	Destination     string `json:"destination"`
-	DestinationKind string `json:"destinationKind"`
-	CrossRegion     bool   `json:"crossRegion"`
-	Port            uint32 `json:"port"`
-	Protocol        string `json:"protocol"`
-	Count           int    `json:"count"`
+	Source            string `json:"source"`
+	SourceKind        string `json:"sourceKind"`
+	SourceApp         string `json:"sourceApp"`
+	SourceLabels      string `json:"sourceLabels"`
+	Direction         string `json:"direction"`
+	Destination       string `json:"destination"`
+	DestinationKind   string `json:"destinationKind"`
+	DestinationLabels string `json:"destinationLabels"`
+	CrossRegion       bool   `json:"crossRegion"`
+	Port              uint32 `json:"port"`
+	Protocol          string `json:"protocol"`
+	Count             int    `json:"count"`
 }
 
 // fileSummary is what one input file holds.
@@ -180,6 +193,9 @@ func say(w io.Writer, format string, args ...any) {
 }
 
 func run(args []string, out, errw io.Writer) int {
+	if len(args) > 0 && args[0] == "compare" {
+		return compare(args[1:], out, errw)
+	}
 	fl := flag.NewFlagSet("summarise-audit-flows", flag.ContinueOnError)
 	fl.SetOutput(errw)
 	nsFile := fl.String("namespaces", "", "file of the namespaces that must each have a row, one per line (required)")
@@ -189,7 +205,8 @@ func run(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	if *nsFile == "" || *nodesFile == "" || *outFile == "" || fl.NArg() == 0 {
-		say(errw, "usage: summarise-audit-flows -namespaces F -nodes N -out O RAW...\n")
+		say(errw, "usage: summarise-audit-flows -namespaces F -nodes N -out O RAW...\n"+
+			"       summarise-audit-flows compare -report O -policies P -dials D -denials I\n")
 		return 2
 	}
 	required, err := readList(*nsFile, "namespace")
@@ -365,9 +382,13 @@ func toRow(f *flowRecord) (Row, time.Time, bool, error) {
 	}
 	if row.SourceKind == "namespace" {
 		row.SourceApp = app(f.Source)
+		row.SourceLabels = labels(f.Source)
 	}
 	if row.Destination, row.DestinationKind, err = peer(f.Destination); err != nil {
 		return row, at, false, fmt.Errorf("destination: %w", err)
+	}
+	if row.DestinationKind == "namespace" {
+		row.DestinationLabels = labels(f.Destination)
 	}
 	row.CrossRegion = f.Source.ClusterName != "" && f.Destination.ClusterName != "" && f.Source.ClusterName != f.Destination.ClusterName
 	if row.DestinationKind == "entity" && row.Destination == "world" {
@@ -423,6 +444,31 @@ func app(e *endpoint) string {
 	return ""
 }
 
+// ownLabels are the labels every pod carries that labels leaves out: the
+// namespace is the row's source or destination and the cluster is crossRegion.
+var ownLabels = []string{"io.kubernetes.pod.namespace", "io.cilium.k8s.policy.cluster"}
+
+// labels is what an endpointSelector matches of a pod: its labels of source
+// k8s (those of its namespace included, io.cilium.k8s.namespace.labels.*, and
+// its service account), key=value without the source, sorted and joined by
+// commas, without ownLabels.
+func labels(e *endpoint) string {
+	var kept []string
+	for _, l := range e.Labels {
+		kv, ok := strings.CutPrefix(l, "k8s:")
+		if !ok {
+			continue
+		}
+		k, _, _ := strings.Cut(kv, "=")
+		if k == ownLabels[0] || k == ownLabels[1] {
+			continue
+		}
+		kept = append(kept, kv)
+	}
+	sort.Strings(kept)
+	return strings.Join(kept, ",")
+}
+
 // layer4 is the protocol of a flow and its destination port (the ICMP type for ICMP).
 func layer4(f *flowRecord) (string, uint32, error) {
 	if f.L4 != nil {
@@ -450,8 +496,8 @@ func sortedRows(counts map[Row]int) []Row {
 		rows = append(rows, k)
 	}
 	key := func(r Row) string {
-		return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%05d\x00%s", r.Source, r.SourceKind, r.SourceApp,
-			r.Direction, r.Destination, r.DestinationKind, r.CrossRegion, r.Port, r.Protocol)
+		return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%t\x00%05d\x00%s", r.Source, r.SourceKind, r.SourceApp,
+			r.SourceLabels, r.Direction, r.Destination, r.DestinationKind, r.DestinationLabels, r.CrossRegion, r.Port, r.Protocol)
 	}
 	sort.Slice(rows, func(i, j int) bool { return key(rows[i]) < key(rows[j]) })
 	return rows

@@ -320,3 +320,36 @@ or .cluster.local, which a namespace rule reaches) render nothing.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{/*
+network-policies.cloudApiEgress: the egress rules of an allow file to the
+cloud's API by name, one rule on 443 for each entry of the list it is called
+with, the chart value cloudApiNames (templates/allow/crossplane-system.yaml
+stops the render on an entry that is not a DNS name). An entry that starts
+with * (one *. or **. before a name) is a matchPattern, any other a
+matchName. It renders one list item in flow style per entry at indentation
+0, or nothing for an empty list. The Workspaces of crossplane-system call it,
+and network-policies.cloudApiRule below on a cloud whose API has no published
+range.
+*/}}
+{{- define "network-policies.cloudApiEgress" -}}
+{{- range $i, $n := (. | default list) -}}
+{{- if $i }}{{ "\n" }}{{ end -}}
+- {toFQDNs: [{ {{- ternary "matchPattern" "matchName" (hasPrefix "*" $n) }}: {{ $n | quote }}}], toPorts: [{ports: [{port: "443", protocol: TCP}]}]}
+{{- end -}}
+{{- end -}}
+{{/*
+network-policies.cloudApiRule: the egress rules of an allow file to the
+cloud's API on 443 for a workload that calls it (the autoscaler, the cloud
+controller and the VPC route reconciler of kube-system, the disk driver's
+controller, the cloud client of catalyst-system). It is called with the chart's
+values: by the ranges of providerAPICIDRs where the cloud publishes them, else
+by the names of cloudApiNames (network-policies.cloudApiEgress), else nothing.
+It renders list items in flow style at indentation 0.
+*/}}
+{{- define "network-policies.cloudApiRule" -}}
+{{- with .providerAPICIDRs -}}
+- {toCIDR: {{ toJson . }}, toPorts: [{ports: [{port: "443", protocol: TCP}]}]}
+{{- else -}}
+{{- include "network-policies.cloudApiEgress" .cloudApiNames -}}
+{{- end -}}
+{{- end -}}

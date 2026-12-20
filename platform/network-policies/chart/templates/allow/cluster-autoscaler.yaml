@@ -5,9 +5,12 @@ source part of every cloud). Ring 4; written from the charts, not yet from a
 measured flow report: the 24-hour audit run is its proof
 (platform/network-policies/audit/README.md).
 In: the kubelet probes 8085 (/health-check of the autoscaler's container).
-Out: the API server; the cloud's API on 443 by the ranges of
-providerAPICIDRs (it creates and deletes the servers of a node group); a
-cloud whose API has no fixed range is a row of audit/intended-denials.yaml.
+Out: the API server; the cloud's API on 443, which it calls to create and
+delete the servers of a node group: by the ranges of providerAPICIDRs where
+the cloud publishes them, else by the names of cloudApiNames, the rule
+crossplane-system.yaml writes for the Workspaces of the cloud
+(network-policies.cloudApiRule in _helpers.tpl). Neither given: no rule to
+the cloud's API.
 */ -}}
 {{- define "allow.cluster-autoscaler.rules" }}
 ingress:
@@ -16,9 +19,8 @@ ingress:
 egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
-{{- with .Values.providerAPICIDRs }}
-  - toCIDR: {{ toJson . }}
-    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- with include "network-policies.cloudApiRule" .Values }}
+  {{- . | nindent 2 }}
 {{- end }}
 {{- end }}
 {{- include "network-policies.allow" . }}
