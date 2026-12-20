@@ -8,7 +8,7 @@
     "flux": "audit",
     "infrastructure": "audit",
     "machine-ops": "audit",
-    "organizations": "audit",
+    "organizations": "deny",
     "policy": "deny",
     "topology": "audit"
   }
