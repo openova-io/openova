@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T10:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-20T10:30:12Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -330,13 +330,13 @@ flowchart LR
 | 2026-12-20T04:45 | [#11157](https://github.com/openova-io/openova/pull/11157) | #7087 | docs(ledger): plan update |
 | 2026-12-20T04:39 | [#11155](https://github.com/openova-io/openova/pull/11155) | #7087 | docs(ledger): plan update |
 | 2026-12-20T04:35 | [#11153](https://github.com/openova-io/openova/pull/11153) | #7087 | docs(ledger): plan update |
+| 2026-12-20T10:17 | [#11152](https://github.com/openova-io/openova/pull/11152) | #11057 | fix(guards): close four defects a review of the merged guard |
 | 2026-12-20T05:52 | [#11151](https://github.com/openova-io/openova/pull/11151) | #8017 | fix(acceptance): INF-G04, INF-G05 and INF-G07 write the kind |
 | 2026-12-20T04:50 | [#11150](https://github.com/openova-io/openova/pull/11150) | fix(vm-migration): a deleted Migration keeps its landed serv |  |
 | 2026-12-20T04:35 | [#11149](https://github.com/openova-io/openova/pull/11149) | #11079 | fix(organization): the controller writes its finalizers as m |
 | 2026-12-20T03:41 | [#11148](https://github.com/openova-io/openova/pull/11148) | #7087 | docs(ledger): plan update |
 | 2026-12-20T03:19 | [#11147](https://github.com/openova-io/openova/pull/11147) | #7087 | docs(ledger): plan update |
 | 2026-12-20T03:59 | [#11146](https://github.com/openova-io/openova/pull/11146) | #11145 | test(vm-migration): intent round-trip check MIG-G09 through  |
-| 2026-12-20T02:52 | [#11144](https://github.com/openova-io/openova/pull/11144) | #7087 | docs(ledger): plan update |
 
 ---
 
