@@ -189,8 +189,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `docker push`/`helm push`/`oras push`/`skopeo copy`/`cosign sign`-type command, a pushing
   `docker/build-push-action`, a local action or reusable workflow that does one of these) and
   fails, naming the workflow, when one that publishes is neither a run line nor a `#` line with
-  a reason. Its test (`TestEveryWorkflowThatPublishesIsListedForTheRunner`) runs with the
-  module's tests on every pull request that changes `.github/workflows/` or `scripts/ci-runner/`.
+  a reason. It runs on this repository as the job `runner-publishes` of
+  `test-ungated-trees.yaml`, on every pull request that changes `.github/workflows/` or
+  `scripts/ci-runner/`; the tool's own tests check the rule on trees they write.
   `run-push.sh` asks the same rule when it names why a selected workflow was not run, so a
   workflow whose first job is a test and whose second pushes is no longer called a check.
   `release-key-resign.yaml` has no push trigger and runs only by `-dispatch` (step 5 of a
@@ -300,6 +301,14 @@ fails, and a failed stage switches none. `/opt/ownci/deployed` names each machin
 poller copies no script or binary and logs a machine that runs another release. A release chain
 that runs keeps its own `run-push.sh` but runs the new release for its next workflows: deploy
 when no `ownci-push-*` unit runs, or check that chain's verdict after.
+
+The release holds `scripts/ci-runner` of the commit and nothing else of the repository, and the
+tool's tests run there (`<release>.stage/src/ownci`): a test of `ownci` reads only its module,
+`scripts/ci-runner` and what it writes, never the repository around it or the machine's state.
+`deploy-runner.sh --build <git dir> <ref> <folder>` is that build alone; the job
+`runner-tool-as-deployed` of `test-ungated-trees.yaml` runs it on every pull request that changes
+`scripts/ci-runner/`, so such a test fails there and not at the deploy (pull request 11196's two
+tests read `../../../.github/workflows` and refused the release of its merge).
 
 ## What it does not cover
 

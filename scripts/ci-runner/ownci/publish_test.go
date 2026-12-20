@@ -7,77 +7,10 @@ import (
 	"testing"
 )
 
-// The check on this repository itself: every workflow under .github/workflows that publishes is
-// a run line or a reasoned line of push-run.txt, and push-secrets.txt gives each listed workflow
-// only the names its own file declares. It reads the workflows with yq, as `ownci select` does,
-// and fails (never skips) when yq is not there.
-func TestEveryWorkflowThatPublishesIsListedForTheRunner(t *testing.T) {
-	rows, problems := checkTree(t, filepath.Join("..", "push-run.txt"))
-	for _, p := range problems {
-		t.Errorf("%s", p)
-	}
-	n := 0
-	for _, r := range rows {
-		if r.Publishes {
-			n++
-		}
-	}
-	if n == 0 {
-		t.Fatalf("no workflow under .github/workflows publishes by the rule: the walk read nothing")
-	}
-	for _, w := range []string{"access-controller-build.yaml", "useraccess-controller-build.yaml", "catalyst-catalog-build.yaml", "build-machine-runner.yaml"} {
-		if !hasRow(rows, w, "run") {
-			t.Errorf("%s publishes and is not a run line of push-run.txt", w)
-		}
-	}
-}
-
-// Removing one line of push-run.txt reopens the class: the check names that workflow.
-func TestRemovingOneLineOfThePushListFailsNamingTheWorkflow(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "push-run.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kept []string
-	removed := false
-	for _, l := range strings.Split(string(b), "\n") {
-		if strings.TrimSpace(l) == "access-controller-build.yaml" {
-			removed = true
-			continue
-		}
-		kept = append(kept, l)
-	}
-	if !removed {
-		t.Fatal("push-run.txt has no line access-controller-build.yaml to remove")
-	}
-	list := filepath.Join(t.TempDir(), "push-run.txt")
-	if err := os.WriteFile(list, []byte(strings.Join(kept, "\n")), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, problems := checkTree(t, list)
-	if !hasProblem(problems, "access-controller-build.yaml publishes (") {
-		t.Fatalf("without its line the check did not name access-controller-build.yaml: %q", problems)
-	}
-}
-
-func checkTree(t *testing.T, list string) ([]pubRow, []string) {
-	t.Helper()
-	rows, problems, err := checkPublishers(filepath.Join("..", "..", ".."), list,
-		filepath.Join("..", "push-secrets.txt"), filepath.Join("..", "not-run.txt"), filepath.Join("..", "job-drop-push.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return rows, problems
-}
-
-func hasRow(rows []pubRow, file, listed string) bool {
-	for _, r := range rows {
-		if r.File == file && r.Listed == listed {
-			return true
-		}
-	}
-	return false
-}
+// The tests of this file read only trees they write (writeTree): the tool's tests run where the
+// release is built, from scripts/ci-runner alone (deploy-runner.sh). Whether THIS repository's
+// workflows that publish are all listed is a check of the repository, not of the tool: the job
+// runner-publishes of test-ungated-trees.yaml runs `ownci publishes` on the checkout.
 
 func hasProblem(problems []string, part string) bool {
 	for _, p := range problems {
