@@ -10247,7 +10247,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-182]
-  after: [CLD-075, CLD-092, CLD-107, CLD-112, CLD-114, CLD-124, CLD-143, CLD-151, CLD-171, CLD-173, CLD-201, CLD-202, CLD-212, CLD-221, CLD-222, SOV-132, SOV-146, SOV-147, SOV-153, SOV-310, SOV-311, SOV-331, SOV-335, SOV-342, SOV-410, SOV-436, SOV-450, SOV-510, SOV-710, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-060, SEC-154, SEC-229, SEC-330, NET-012, NET-020, NET-100, NET-110, NET-131, NET-185, NET-210, NET-228, NET-257, NET-258, SVC-040, SVC-159, SVC-160, SVC-170, SVC-290, SVC-330, AIP-201, AIP-321, INF-054, INF-060, INF-230, INF-260, INF-320, INF-470]
+  after: [CLD-075, CLD-092, CLD-107, CLD-112, CLD-114, CLD-124, CLD-143, CLD-151, CLD-171, CLD-173, CLD-201, CLD-202, CLD-203, CLD-212, CLD-221, CLD-222, SOV-132, SOV-146, SOV-147, SOV-153, SOV-310, SOV-311, SOV-331, SOV-335, SOV-342, SOV-410, SOV-436, SOV-450, SOV-510, SOV-710, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-060, SEC-154, SEC-229, SEC-330, NET-012, NET-020, NET-100, NET-110, NET-131, NET-185, NET-210, NET-228, NET-257, NET-258, SVC-040, SVC-159, SVC-160, SVC-170, SVC-290, SVC-330, AIP-201, AIP-321, INF-054, INF-060, INF-230, INF-260, INF-320, INF-470]
   touches:
   - infra/providers/hetzner/**
   - products/catalyst/bootstrap/api/internal/providers/hetzner/**
@@ -10446,24 +10446,46 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-202]
-  after: [CLD-075, CLD-092, CLD-143, CLD-151, CLD-221, CLD-222, SEC-330, INF-230, INF-260, INF-470]
+  after: [CLD-075]
   touches:
   - infra/providers/aws/day2/nodepool/**
   - clusters/_template/providers/aws/compositions/nodepool-native.yaml
   - infra/providers/aws/profile.yaml
   - docs/generated/providers.md
+  - infra/providers/aws/workspaces/nodepool.yaml
+  - clusters/_template/providers/aws/kustomization.yaml
+  - products/catalyst/bootstrap/api/internal/providers/aws/nodepool.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/pools_test.go
+  - tests/e2e/bootstrap-kit/provider_pack_cld144_test.go
+  - .github/workflows/infra-aws-tofu.yaml
+  - docs/ledger/plan/done/CLD-203.yaml
+  - docs/ledger/plan/found/CLD-203.md
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test -f products/catalyst/bootstrap/api/internal/providers/aws/provider.go && test -f clusters/_template/providers/aws/kustomization.yaml; echo $?"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "cd infra/providers/aws/day2/nodepool && tofu init -backend=false -input=false -no-color > /dev/null && x=\"$(tofu test -no-color 2>&1)\" && grep -q -x -F 'tests/nodepool.tftest.hcl... pass' <<<\"$x\" && grep -q -F 'run \"labels_and_taints_at_join\"... pass' <<<\"$x\" && grep -q -F 'run \"server_is_the_facts_address\"... pass' <<<\"$x\" && grep -q -F 'run \"zone_other_than_the_subnets_refused\"... pass' <<<\"$x\" && grep -q -F 'run \"user_data_within_the_profile_limit\"... pass' <<<\"$x\" && grep -q -E '^Success! (3[4-9]|[4-9][0-9]) passed, 0 failed\\.$' <<<\"$x\""
+  - id: A2
+    run: "f=.github/workflows/infra-aws-tofu.yaml && grep -q -F '/infra/providers/aws/day2/nodepool' \"$f\" && grep -q -F 'tofu test' \"$f\" && grep -q -F \"'infra/providers/aws/**'\" \"$f\" && cd tools/guards && go run ./cmd/trigger-reads"
+  - id: A3
+    run: "grep -q -F 'var _ providers.NodePoolTemplate = (*Provider)(nil)' products/catalyst/bootstrap/api/internal/providers/aws/nodepool.go && grep -q -F '[]string{\"aws\", \"huawei\", \"local\"}' products/catalyst/bootstrap/api/internal/lifecycle/pools_test.go && grep -q -F 'pack: \"aws\"' products/catalyst/bootstrap/api/internal/lifecycle/pools_test.go && cd products/catalyst/bootstrap/api && go test -count=1 -run 'TestPool' ./internal/lifecycle/ && go test -count=1 -run 'TestProviderPacks' ./internal/providers/conformance/"
+  - id: A4
+    run: "grep -q -E '^[[:space:]]+\"aws\": +\\{.*\"Composition <nil>/nodepool-native\"' tests/e2e/bootstrap-kit/provider_pack_cld144_test.go && grep -q -F '//infra/providers/aws/day2/nodepool?ref=' clusters/_template/providers/aws/compositions/nodepool-native.yaml && cmp -s infra/providers/huawei/workspaces/nodepool.yaml infra/providers/aws/workspaces/nodepool.yaml && cd tests/e2e/bootstrap-kit && go test -count=1 -run 'TestProviderPack_' . && cd ../../../core/cmd/cert-manager-dynadot-webhook && go test -count=1 -run 'TestKit' ./workspacemodule/"
+  - id: A5
+    run: "p='cp_private_ip|node_ip|server_url|node_labels|node_taints|node-taint:|\"\\$\\{[lt]\\}\"|^%\\{ end(for|if) ~?\\}$|^[ ]*#( |$)' && a=\"$(grep -v -E \"$p\" infra/providers/aws/cloudinit-worker.tftpl)\" && b=\"$(grep -v -E \"$p\" infra/providers/aws/day2/nodepool/cloudinit-worker.tftpl)\" && test -n \"$a\" && test \"$a\" = \"$b\" && grep -q -E '^ +server: \\$\\{server_url\\}$' infra/providers/aws/day2/nodepool/cloudinit-worker.tftpl"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 20
+    lines: 1300
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: Third NodePool implementation as a unit Workspace
 - id: CLD-204
