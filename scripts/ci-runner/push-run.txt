@@ -39,6 +39,29 @@ build-continuum-controller.yaml
 build-k8s-ws-proxy.yaml
 build-capability-probe.yaml
 build-bp-wordpress-tenant-pg.yaml
+# The images below had no line until 20 December 2026, so a push to their paths ended "not run
+# here" and the runner rebuilt none of them (it even called access-controller-build.yaml "a
+# check": its first job, test, writes nothing; its second, build, pushes). `ownci publishes`
+# (publish.go) fails when a workflow that publishes has neither a line here nor a reasoned line.
+access-controller-build.yaml
+useraccess-controller-build.yaml
+catalyst-catalog-build.yaml
+build-machine-runner.yaml
+admin-build.yaml
+marketplace-build.yaml
+console-build.yaml
+agenity-build.yaml
+axon-build.yaml
+build-bp-huawei-evs-csi.yaml
+build-catalyst-migrator.yaml
+build-cert-manager-dynadot-webhook.yaml
+build-chargeback.yaml
+build-docrender.yaml
+build-conformance.yaml
+build-keycloak-fapi.yaml
+build-openova-mcp.yaml
+build-ops-records.yaml
+build-vm-migration.yaml
 # build-projector.yaml its pin is controllers.projector of the catalyst chart, whose values ship it off (enabled: false), so no Sovereign runs the image
 # Started only by `run-push.sh -dispatch` (its one trigger is workflow_dispatch, so no push
 # selects it): step 5 of a rotation of the release key (docs/RUNBOOKS.md 2.16) signs again,
@@ -55,3 +78,8 @@ build-bp-model-gateway.yaml
 # release-train.yaml it wipes and installs a Sovereign with the mothership's key and the acceptance kubeconfigs of its environment gate, which the runner does not hold; docs/RUNBOOKS.md 0.8 starts it with gh workflow run
 # foundation-gate.yaml it runs the gate's tests against a Sovereign (release-train calls it), with kubeconfigs the runner does not hold
 # warmup-bastion-harbor.yaml it writes the released images into the bastion's Harbor; the runner never writes to the bastion (job-drop-push.txt)
+# mirror-crossplane-packages.yaml it copies the Crossplane provider packages into the bastion's Harbor with its robot (BASTION_HARBOR_ROBOT_TOKEN); the runner never writes to the bastion
+# mirror-tofu-providers.yaml not-run.txt keeps it out of every mode: its job publish pushes on a pull request too, with no condition on the event
+# foundation-gate-standing.yaml it has no push trigger and updates a standing Sovereign with the acceptance kubeconfigs (ACCEPTANCE_PARENT_KUBECONFIG, ACCEPTANCE_KUBECONFIG_A and _B), which the runner does not hold
+# pool-domain-manager-build.yaml its image runs in the Deployment of clusters/contabo-mkt/apps/pool-domain-manager (the workflow's header), outside this repository; no chart here pins it, so no Sovereign runs it
+# build-d31-acceptance.yaml its image is the region-kill harness a person starts by hand against a Sovereign (platform/cnpg-pair/tests/acceptance/README.md); no chart pins it, so no Sovereign runs it

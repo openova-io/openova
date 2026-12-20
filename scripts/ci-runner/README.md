@@ -180,6 +180,19 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   list had them, a merge changed their source and their pin stayed on the old image (bp-fingate's
   tag stayed `""`). `build-projector.yaml` is not run: no Sovereign runs its image (the catalyst
   chart ships it off).
+  Nineteen more, from `access-controller-build.yaml` to `build-vm-migration.yaml`, had no line,
+  so a push to their paths ended "not run here" and their images stayed old. Five that publish
+  are not run and say why in a `#` line: `mirror-crossplane-packages.yaml` (the bastion's
+  Harbor), `mirror-tofu-providers.yaml`, `foundation-gate-standing.yaml`,
+  `pool-domain-manager-build.yaml` and `build-d31-acceptance.yaml`. `ownci publishes` holds the
+  list: it reads every job of every workflow (a `packages` or `write-all` permission, a
+  `docker push`/`helm push`/`oras push`/`skopeo copy`/`cosign sign`-type command, a pushing
+  `docker/build-push-action`, a local action or reusable workflow that does one of these) and
+  fails, naming the workflow, when one that publishes is neither a run line nor a `#` line with
+  a reason. Its test (`TestEveryWorkflowThatPublishesIsListedForTheRunner`) runs with the
+  module's tests on every pull request that changes `.github/workflows/` or `scripts/ci-runner/`.
+  `run-push.sh` asks the same rule when it names why a selected workflow was not run, so a
+  workflow whose first job is a test and whose second pushes is no longer called a check.
   `release-key-resign.yaml` has no push trigger and runs only by `-dispatch` (step 5 of a
   rotation of the release key, `docs/RUNBOOKS.md` 2.16). So do `cut-release-candidate.yaml`
   (the cut of a release candidate; `dry_run=true` checks and pushes nothing) and
@@ -209,7 +222,10 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   runner's release signing key (rotated by pull request 9494). `cut-release-candidate.yaml`
   alone also receives `BASTION_HARBOR_ROBOT_TOKEN` (`/etc/ownci/bastion-harbor-robot.token`), the
   robot its check 5 reads the bastion's Harbor with, on a dry run too; without that file the cut
-  stops before it starts. The leak check runs on every
+  stops before it starts. Only the two registry and API names are given to every workflow
+  (`*`); a signing name is given per workflow, to those whose file names it
+  (`secrets.<NAME>`), and `ownci publishes` fails on a `*` signing line or on a name given to a
+  workflow whose file does not declare it. The leak check runs on every
   workflow's output: a token by its first 8 characters, a key file by each line of its body.
 - **Signing.** There is no Actions identity token, so `sign-and-attest` signs and attests with
   the release key only and verifies both against `keys/release-cosign.pub`. Until `main` has

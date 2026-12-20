@@ -258,10 +258,20 @@ while [ -s "$chain" ]; do
       echo "    RUN  $wf ($reason)"
     else
       why="$(awk -v wf="$wf" '$1 == "#" && $2 == wf {$1 = ""; $2 = ""; sub(/^ +/, ""); print; exit}' "$here/push-run.txt")"
-      case "$reason" in
-        *"write contents"* | *"write packages"* | *",contents"* | *",packages"* | *"contents,"* | *"packages,"*) ;;
-        *) why="${why:-a check: it publishes and commits nothing, and push mode runs what releases}" ;;
-      esac
+      if [ -z "$why" ]; then
+        # Whether it publishes is judged on EVERY job by `ownci publishes` (publish.go), never on
+        # the first job's permissions in $reason: access-controller-build.yaml's first job (test)
+        # writes nothing and its second (build) pushes its image.
+        pub="$(ownci publishes -repo "$run/src" -workflow "$wf")" || pub=""
+        if [ -n "$pub" ]; then
+          why="it publishes (${pub%%; *}) and push-run.txt has no line for it"
+        else
+          case "$reason" in
+            *"write contents"* | *",contents"* | *"contents,"*) ;;
+            *) why="a check: it publishes and commits nothing, and push mode runs what releases" ;;
+          esac
+        fi
+      fi
       echo "    not run here: $wf ($reason)${why:+: $why}"
     fi
   done < "$run/selected.txt"

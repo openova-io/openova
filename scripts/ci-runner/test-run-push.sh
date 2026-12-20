@@ -16,6 +16,9 @@
 #   (e) dry runs with the repository's own workflow files: a merge that changes a path of
 #       bp-fingate plans build-bp-fingate.yaml, and `-dispatch cut-release-candidate.yaml
 #       dry_run=true` plans the cut (push-run.txt lists both); nothing runs.
+#   (f) a merge starts two workflows push-run.txt has no line for: the one whose SECOND job pushes
+#       an image (the shape of access-controller-build.yaml) is named as publishing, never "a
+#       check"; a check is still "a check".
 # Needs git, jq, yq, flock and a POSIX shell; reaches no network and runs no workflow.
 # Usage: OWNCI_BIN=<ownci> sh scripts/ci-runner/test-run-push.sh
 set -u
@@ -259,6 +262,26 @@ has "(e) dry dispatch" "cut-release-candidate.yaml: jobs that start"
 has "(e) dry dispatch" "    cut ("
 ! grep -q -F "not run here: cut-release-candidate.yaml" "$t/log" || fail "(e) dry dispatch: the cut is not run here"
 want "(e) dry dispatch ran" "" "$(ran)"
+shown
+
+# (f) Two workflows push-run.txt has no line for, dry: a test job, then a job that pushes an image;
+# and a check.
+printf 'name: pub\non:\n  push:\n    branches: [main]\n    paths: ["products/pub/**"]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./...\n  build:\n    needs: test\n    runs-on: ubuntu-latest\n    permissions:\n      packages: write\n    steps:\n      - run: docker push ghcr.io/x/pub:1\n' > "$gh/.github/workflows/pub-second-job.yaml"
+workflow lint.yaml 'products/pub/**'
+g -C "$gh" add -A
+g -C "$gh" commit -q -m "a workflow that pushes in its second job, and a check"
+f0="$(git -C "$gh" rev-parse HEAD)"
+merge products/pub/a.go
+f1="$last"
+: > "$t/ran.txt"
+got=0
+OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_DRY=1 OWNCI_PUSH_BEFORE="$f0" sh "$t/runner/run-push.sh" "$f1" > "$t/log" 2>&1 || got=$?
+want "(f) dry push exit" 0 "$got"
+has "(f) dry push" "not run here: pub-second-job.yaml"
+has "(f) dry push" "it publishes (job build asks to write packages) and push-run.txt has no line for it"
+! grep -F "not run here: pub-second-job.yaml" "$t/log" | grep -q -F "a check" || fail "(f) the workflow that pushes is called a check"
+grep -F "not run here: lint.yaml" "$t/log" | grep -q -F ": a check: it publishes and commits nothing" || fail "(f) the check is not called a check"
+want "(f) dry push ran" "" "$(ran)"
 shown
 
 rm -rf "$t"
