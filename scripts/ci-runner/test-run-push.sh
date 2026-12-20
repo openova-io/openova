@@ -13,6 +13,9 @@
 #   (d) GitHub's rate limit is spent: the push runs nothing, nothing waits, and its state holds the
 #       count and the time before which the poller does not judge it (`ownci push-judge -due`);
 #       judged after, its builds run once and the state is cleared.
+#   (e) dry runs with the repository's own workflow files: a merge that changes a path of
+#       bp-fingate plans build-bp-fingate.yaml, and `-dispatch cut-release-candidate.yaml
+#       dry_run=true` plans the cut (push-run.txt lists both); nothing runs.
 # Needs git, jq, yq, flock and a POSIX shell; reaches no network and runs no workflow.
 # Usage: OWNCI_BIN=<ownci> sh scripts/ci-runner/test-run-push.sh
 set -u
@@ -227,6 +230,35 @@ want "(d) after the reset exit" 0 "$got"
 want "(d) after the reset ran" "$(runs "$d1" check-release-owned-lines.yaml catalyst-build.yaml)" "$(ran)"
 gone "(d) after the reset the state" "$ci/push/$c2/.judged-again"
 want "(d) after the reset due" "" "$("$OWNCI_BIN" push-judge -due -ci "$ci" -before "$c2" 2>&1)"
+shown
+
+# (e) The repository's own build-bp-fingate.yaml and cut-release-candidate.yaml, dry
+# (OWNCI_PUSH_DRY=1: it plans and runs nothing): a merge that changes a path of bp-fingate plans
+# build-bp-fingate.yaml, and a dispatch of the cut with dry_run=true plans the cut, never "not run
+# here".
+cp "$here/../../.github/workflows/build-bp-fingate.yaml" "$here/../../.github/workflows/cut-release-candidate.yaml" "$gh/.github/workflows/"
+g -C "$gh" add -A
+g -C "$gh" commit -q -m "the workflows of bp-fingate and of the cut"
+e0="$(git -C "$gh" rev-parse HEAD)"
+merge products/fingate/Containerfile
+e1="$last"
+: > "$t/ran.txt"
+got=0
+OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_DRY=1 OWNCI_PUSH_BEFORE="$e0" sh "$t/runner/run-push.sh" "$e1" > "$t/log" 2>&1 || got=$?
+want "(e) dry push exit" 0 "$got"
+has "(e) dry push" "RUN  build-bp-fingate.yaml"
+has "(e) dry push" "build-bp-fingate.yaml: jobs that start"
+want "(e) dry push ran" "" "$(ran)"
+gone "(e) dry push" "$ci/push/$e1/.pushed"
+shown
+got=0
+OWNCI_PUSH_CI="$ci" OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_DRY=1 sh "$t/runner/run-push.sh" -dispatch cut-release-candidate.yaml dry_run=true > "$t/log" 2>&1 || got=$?
+want "(e) dry dispatch exit" 0 "$got"
+has "(e) dry dispatch" "RUN  cut-release-candidate.yaml"
+has "(e) dry dispatch" "cut-release-candidate.yaml: jobs that start"
+has "(e) dry dispatch" "    cut ("
+! grep -q -F "not run here: cut-release-candidate.yaml" "$t/log" || fail "(e) dry dispatch: the cut is not run here"
+want "(e) dry dispatch ran" "" "$(ran)"
 shown
 
 rm -rf "$t"

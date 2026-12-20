@@ -175,8 +175,17 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   (`release-build`, `seed-repo`, `sovereign-object`): `sovereign-ops release-sync` and cutover
   steps 03 `closure-copy`, 05 `upstream-flip` and 07 `parent-release` ended "unknown
   subcommand" with exit 1.
+  Every other image a Sovereign runs is rebuilt by a push to its own paths the same way (the
+  list after `build-sovereign-ops.yaml`: `build-bp-fingate.yaml` and twelve more); before this
+  list had them, a merge changed their source and their pin stayed on the old image (bp-fingate's
+  tag stayed `""`). `build-projector.yaml` is not run: no Sovereign runs its image (the catalyst
+  chart ships it off).
   `release-key-resign.yaml` has no push trigger and runs only by `-dispatch` (step 5 of a
-  rotation of the release key, `docs/RUNBOOKS.md` 2.16). Every other
+  rotation of the release key, `docs/RUNBOOKS.md` 2.16). So do `cut-release-candidate.yaml`
+  (the cut of a release candidate; `dry_run=true` checks and pushes nothing) and
+  `build-bp-model-gateway.yaml` (`commit=<sha>`; on GitHub a `workflow_run` the runner does not
+  start). `release-train.yaml`, `foundation-gate.yaml` and `warmup-bastion-harbor.yaml` are not
+  run here: they need a Sovereign's kubeconfigs or write to the bastion. Every other
   selected workflow is listed with its reason; a workflow that writes nothing (a check) is not
   run in push mode.
 - **The run.** act plays the push event from a checkout of the commit (`GITHUB_REF`
@@ -197,7 +206,10 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `helm registry login`) at `OWNCI_REGISTRY_TOKEN`; `GITHUB_TOKEN` (what `github.token` is) is
   the runner's API token. `RELEASE_WRITER_KEY` is the runner's own deploy key
   `release-writer (ci-runner-1)`; `RELEASE_COSIGN_KEY` and `RELEASE_COSIGN_PASSWORD` are the
-  runner's release signing key (rotated by pull request 9494). The leak check runs on every
+  runner's release signing key (rotated by pull request 9494). `cut-release-candidate.yaml`
+  alone also receives `BASTION_HARBOR_ROBOT_TOKEN` (`/etc/ownci/bastion-harbor-robot.token`), the
+  robot its check 5 reads the bastion's Harbor with, on a dry run too; without that file the cut
+  stops before it starts. The leak check runs on every
   workflow's output: a token by its first 8 characters, a key file by each line of its body.
 - **Signing.** There is no Actions identity token, so `sign-and-attest` signs and attests with
   the release key only and verifies both against `keys/release-cosign.pub`. Until `main` has
@@ -226,6 +238,7 @@ sh scripts/ci-runner/install.sh               # tools, image, ownci, registry lo
 ```sh
 # push mode: the deploy key and the release signing key, made on the machine (never printed)
 ssh-keygen -q -t ed25519 -N '' -C 'release-writer (ci-runner-1)' -f /etc/ownci/release-writer
+printf '%s' "<the bastion Harbor robot's token>" > /etc/ownci/bastion-harbor-robot.token   # the cut only
 sh scripts/ci-runner/run-pr.sh 9475           # one pull request by hand
 systemctl enable --now ownci-poll.timer       # then every open pull request
 ```
