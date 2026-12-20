@@ -24474,6 +24474,7 @@ packages:
   - platform/network-policies/chart/templates/allow/openbao.yaml
   - platform/network-policies/chart/templates/allow/opentelemetry.yaml
   - platform/network-policies/chart/templates/baseline-default-deny.yaml
+  - platform/network-policies/chart/tests/collector-otlp-flow.sh
   - platform/network-policies/chart/tests/render.sh
   - platform/network-policies/chart/values.yaml
   - platform/plane-isolation/**
