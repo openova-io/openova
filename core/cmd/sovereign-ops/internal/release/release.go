@@ -4,9 +4,14 @@
 // parent still holds, in four sub-steps, each recorded in the status
 // ConfigMap as release.<sub-step>: done:
 //
-//	credential-revoke  the bootstrap cloud key is revoked with the own key as
-//	                   signer (mode minted) and a probe with it is rejected
-//	                   (both modes); revoke runs only after verify-new;
+//	credential-revoke  the bootstrap cloud key is recorded in the own store,
+//	                   the own key is written into the bootstrap Secret of
+//	                   every region (store), and the step waits until every
+//	                   bring-up driver of every region runs on it (propagate,
+//	                   package bringup); only then is the bootstrap key
+//	                   revoked with the own key as signer (mode minted) and a
+//	                   probe with it rejected (both modes); revoke runs only
+//	                   after verify-new;
 //	access-revoke      the handover-peer token of every peer region is
 //	                   re-issued and stored in the own OpenBao, then the
 //	                   parent-bootstrap ServiceAccount, its token and its
@@ -72,6 +77,9 @@ type config struct {
 	gitURL               string
 	repo                 string
 	gitTokenSecret       string
+	// How long and how often credential-revoke reads the bring-up drivers of
+	// every region before it revokes the bootstrap key.
+	propagateDeadline, propagateInterval time.Duration
 }
 
 // deps is what the step reaches outside itself; tests replace each.
@@ -105,8 +113,18 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	fs.StringVar(&cfg.gitURL, "git-url", "http://gitea-http.gitea.svc.cluster.local:3000", "the in-cluster Gitea ownership-pivot committed the Workspaces to, with the login of --git-token-secret")
 	fs.StringVar(&cfg.repo, "repo", "openova/sovereign-regions", "the repository of the regions, owner/name")
 	fs.StringVar(&cfg.gitTokenSecret, "git-token-secret", "catalyst-system/catalyst-gitea-token/token", "the Gitea token, namespace/name/key of a Secret")
+	// The deadline covers a release interval of the bring-up slots (15
+	// minutes), should the watch label not render them at once, and a roll.
+	fs.DurationVar(&cfg.propagateDeadline, "propagate-deadline", 40*time.Minute, "how long credential-revoke waits for the bring-up drivers of every region to run on the own key")
+	fs.DurationVar(&cfg.propagateInterval, "propagate-interval", 30*time.Second, "how often credential-revoke reads the bring-up drivers")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || !strings.Contains(cfg.bootSecret, "/") {
 		return nil, errors.New(usage)
+	}
+	// The chart passes the wait's bound (stepTimeouts.parentReleasePropagateSeconds)
+	// and sets the Job's deadline to it plus the step's other work, so the wait
+	// ends inside the Job; a bound of zero would end it before the first read.
+	if cfg.propagateDeadline <= 0 || cfg.propagateInterval <= 0 {
+		return nil, fmt.Errorf("--propagate-deadline (%s) and --propagate-interval (%s) must be above zero", cfg.propagateDeadline, cfg.propagateInterval)
 	}
 	c, ns, err := inCluster()
 	if err != nil {
@@ -365,7 +383,7 @@ func (r *redactor) clean(s string) string {
 }
 
 // kinds are the errors a caller tells apart; a cleaned error keeps them.
-var kinds = []error{ops.ErrTransient, rotation.ErrOldCredentialStillValid, rotation.ErrNotVerified}
+var kinds = []error{ops.ErrTransient, rotation.ErrOldCredentialStillValid, rotation.ErrNotVerified, rotation.ErrRefused}
 
 func (r *redactor) error(err error) error {
 	e := cleanError{msg: r.clean(err.Error())}

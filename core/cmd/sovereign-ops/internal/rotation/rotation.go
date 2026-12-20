@@ -161,11 +161,17 @@ type Clock interface {
 	Sleep(ctx context.Context, d time.Duration) error
 }
 
+// ErrRefused is a consumer that reports the cloud refuses the key it carries:
+// Wait stops at once with it, as waiting longer changes nothing.
+var ErrRefused = errors.New("CredentialRefused: a consumer reports the cloud refuses the key it carries")
+
 // Wait is the propagate stage: it asks every consumer, every interval, until
 // each carries the key whose fingerprint is fingerprint, or the deadline
 // passes. It fails naming each consumer that does not carry it yet and the
-// last read error of each, never a value. No consumer is a failure: a key no
-// one reads has not reached anyone.
+// last read error of each, never a value; it fails the same way when the
+// context ends first. A consumer whose error is ErrRefused ends the wait at
+// once with that error. No consumer is a failure: a key no one reads has not
+// reached anyone.
 func Wait(ctx context.Context, consumers []Consumer, fingerprint string, clock Clock, interval, deadline time.Duration) (string, error) {
 	if len(consumers) == 0 {
 		return "", errors.New("the secrets area lists no consumer of the cloud credential")
@@ -179,6 +185,8 @@ func Wait(ctx context.Context, consumers []Consumer, fingerprint string, clock C
 		for _, c := range consumers {
 			ok, err := c.Carries(ctx, fingerprint)
 			switch {
+			case errors.Is(err, ErrRefused):
+				return "", fmt.Errorf("%s: %w", c.Name(), err)
 			case err != nil:
 				lagging[c.Name()] = err.Error()
 			case !ok:
@@ -189,15 +197,20 @@ func Wait(ctx context.Context, consumers []Consumer, fingerprint string, clock C
 			return fmt.Sprintf("all %d consumers carry the new key", len(consumers)), nil
 		}
 		if !clock.Now().Before(end) {
-			names := make([]string, 0, len(lagging))
-			for n, why := range lagging {
-				names = append(names, n+" ("+why+")")
-			}
-			sort.Strings(names)
-			return "", fmt.Errorf("after %s, %d of %d consumers do not carry the new key: %s", deadline, len(lagging), len(consumers), strings.Join(names, "; "))
+			return "", fmt.Errorf("after %s, %s", deadline, lags(lagging, len(consumers)))
 		}
 		if err := clock.Sleep(ctx, interval); err != nil {
-			return "", err
+			return "", fmt.Errorf("the wait ended (%w) before every consumer carried the new key: %s", err, lags(lagging, len(consumers)))
 		}
 	}
+}
+
+// lags names each lagging consumer with its reason, sorted.
+func lags(lagging map[string]string, of int) string {
+	names := make([]string, 0, len(lagging))
+	for n, why := range lagging {
+		names = append(names, n+" ("+why+")")
+	}
+	sort.Strings(names)
+	return fmt.Sprintf("%d of %d consumers do not carry the new key: %s", len(lagging), of, strings.Join(names, "; "))
 }

@@ -2749,15 +2749,45 @@ done
 c96_sa="$(yq '.serviceAccountName' <<<"$c96_spec")"
 c96_sa_ns="$(yq "select(.kind == \"ServiceAccount\" and .metadata.name == \"${c96_sa}\") | .metadata.namespace" "$TMP/render.yaml" | grep -vx -- --- || true)"
 c96_rules="$(yq 'select(.kind == "Role" and .metadata.name == "sovereign-ops-credentials" and .metadata.namespace == "flux-system") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.resourceNames | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- || true)"
-if [ "$c96_rules" != "|secrets|object-storage,cloud-credentials|get" ]; then
-  echo "FAIL: Role flux-system/sovereign-ops-credentials grants '$c96_rules', want exactly get on the Secrets object-storage and cloud-credentials (SOV-420)" >&2
+# The one write: update on the bootstrap key's Secret cloud-credentials, by
+# name, with which the hand-over and each rotation move the bring-up drivers to
+# the own key before the old key is revoked. Exactly one verb on one name.
+c96_want="$(printf '%s\n' '|secrets|object-storage|get' '|secrets|cloud-credentials|get,update')"
+if [ "$c96_rules" != "$c96_want" ]; then
+  echo "FAIL: Role flux-system/sovereign-ops-credentials grants '$c96_rules', want exactly get on the Secret object-storage and get and update on the Secret cloud-credentials (SOV-420, the bring-up drivers' key at the hand-over)" >&2
   exit 1
 fi
+c96_writes="$(yq 'select((.kind == "Role" or .kind == "ClusterRole") and (.metadata.name | test("^sovereign-ops"))) | .rules[] | select(.verbs[] | test("^(create|update|patch|delete|deletecollection)$")) | (.resources | join(",")) + "|" + ((.resourceNames // []) | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- | sort -u || true)"
+c96_writes_want="$(printf '%s\n' 'clusterrolebindings|parent-bootstrap|get,delete' 'configmaps|self-sovereign-cutover-status|get,patch' 'secrets|cloud-credentials|get,update' 'secrets|parent-bootstrap-token|get,delete' 'serviceaccounts|parent-bootstrap|get,delete' | sort -u)"
+if [ "$c96_writes" != "$c96_writes_want" ]; then
+  echo "FAIL: the sovereign-ops Roles write '$c96_writes', want only the status ConfigMap, the parent's bootstrap access and update on cloud-credentials" >&2
+  exit 1
+fi
+c96_reads="$(yq 'select(.kind == "ClusterRole" and .metadata.name == "sovereign-ops-parent-release") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- || true)"
+# The wait of parent-release for the bring-up drivers ends inside the step's
+# Job: the Job's deadline (which catalyst-api's watch also reads) is the wait's
+# bound plus the step's other work, so the step names the drivers still on the
+# old key itself instead of being killed by DeadlineExceeded.
+c96_pr_spec="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-07-parent-release") | .data.podSpec' "$TMP/render.yaml" | grep -vx -- --- || true)"
+c96_job_deadline="$(yq '.activeDeadlineSeconds' <<<"$c96_pr_spec")"
+c96_wait="$(yq '.containers[0].args[]' <<<"$c96_pr_spec" | sed -n 's/^--propagate-deadline=\([0-9]*\)s$/\1/p')"
+c96_work="$(yq '.stepTimeouts.parentReleaseSeconds' "$CHART_DIR/values.yaml" 2>/dev/null || true)"
+if ! [[ "$c96_job_deadline" =~ ^[0-9]+$ && "$c96_wait" =~ ^[0-9]+$ ]] || [ "$c96_job_deadline" -le "$c96_wait" ] || \
+   { [[ "$c96_work" =~ ^[0-9]+$ ]] && [ "$c96_job_deadline" -ne $((c96_wait + c96_work)) ]; }; then
+  echo "FAIL: parent-release's Job deadline '$c96_job_deadline' must exceed its --propagate-deadline '$c96_wait' by the step's other work '$c96_work' (the wait must end inside the Job)" >&2
+  exit 1
+fi
+for c96_read in "|secrets,pods|list" "apps|deployments,daemonsets|list"; do
+  if ! grep -qxF -- "$c96_read" <<<"$c96_reads"; then
+    echo "FAIL: ClusterRole sovereign-ops-parent-release lacks '$c96_read', which the wait for the bring-up drivers reads" >&2
+    exit 1
+  fi
+done
 c96_binding="$(yq 'select(.kind == "RoleBinding" and .metadata.name == "sovereign-ops-credentials" and .metadata.namespace == "flux-system") | .roleRef.name + "|" + .subjects[0].kind + "|" + .subjects[0].name + "|" + .subjects[0].namespace' "$TMP/render.yaml" | grep -vx -- --- || true)"
 if [ -z "$c96_sa_ns" ] || [ "$c96_binding" != "sovereign-ops-credentials|ServiceAccount|${c96_sa}|${c96_sa_ns}" ]; then
   echo "FAIL: RoleBinding flux-system/sovereign-ops-credentials is '$c96_binding', want the Role bound to ServiceAccount ${c96_sa_ns:-<none>}/${c96_sa} that runs the step (SOV-420)" >&2
   exit 1
 fi
-echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on exactly object-storage and cloud-credentials, bound to ${c96_sa_ns}/${c96_sa})"
+echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on object-storage and get and update on cloud-credentials, the one Secret write of sovereign-ops, bound to ${c96_sa_ns}/${c96_sa}; the bring-up wait reads by list only)"
 
 echo "[cutover-contract] All gates green."

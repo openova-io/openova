@@ -61,6 +61,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
@@ -140,6 +141,91 @@ func BootstrapUnits(status map[string]string) ([]string, error) {
 	return units, nil
 }
 
+// KeyBringUpReaders is the status key under which a run records, as JSON, the
+// pack's bring-up readers (bringup.File of the fetched tree): each Secret a
+// bring-up release renders from the bootstrap Secret. parent-release reads
+// them through BringUpReaders to wait for them before it revokes the
+// bootstrap key: one list, never a copy. [] is a pack without a reader.
+const KeyBringUpReaders = "pivot.bringUpReaders"
+
+// BringUpReaders reads the list a run recorded under KeyBringUpReaders; no
+// record, or one that is not such a list, is an error.
+func BringUpReaders(status map[string]string) ([]bringup.Reader, error) {
+	raw, ok := status[KeyBringUpReaders]
+	if !ok || raw == "" {
+		return nil, fmt.Errorf("the status holds no %s: the ownership pivot has not recorded the pack's bring-up readers", KeyBringUpReaders)
+	}
+	if raw == "[]" {
+		return nil, nil
+	}
+	readers, err := bringup.Decode(raw)
+	if err != nil {
+		return nil, fmt.Errorf("the status's %s: %w", KeyBringUpReaders, err)
+	}
+	return readers, nil
+}
+
+// BootRecordPath is where the bootstrap key is recorded in the Sovereign's
+// own store, as {credentials, state: stored}, before the bootstrap Secret is
+// written with another key: from then on the steps read the bootstrap key
+// there, as the Secret no longer holds it.
+func BootRecordPath(provider string) string { return "catalyst/cloud/" + provider + "/bootstrap" }
+
+// recordReaders records the pack's bring-up readers under KeyBringUpReaders
+// unless the status holds that record already. A pack that declares a
+// bootstrap key must list its readers.
+func recordReaders(ctx context.Context, c cluster, cfg config, status, keys map[string]string, dir string) error {
+	readers, found, err := bringup.Load(dir)
+	if err != nil {
+		return err
+	}
+	raw := "[]"
+	switch {
+	case found:
+		if raw, err = bringup.Encode(readers); err != nil {
+			return err
+		}
+	case len(keys) > 0:
+		return fmt.Errorf("the pack declares a bootstrap key and lists no bring-up reader in %s: the drivers that read the bootstrap Secret would keep the key the hand-over revokes", bringup.File)
+	}
+	if status[KeyBringUpReaders] == raw {
+		return nil
+	}
+	if err := c.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, map[string]string{KeyBringUpReaders: raw}); err != nil {
+		return fmt.Errorf("record the pack's bring-up readers in the status ConfigMap %s/%s: %w", cfg.statusNS, cfg.statusName, err)
+	}
+	status[KeyBringUpReaders] = raw
+	return nil
+}
+
+// bootFromRecord takes the bootstrap key from its record in the store when
+// one exists: once a hand-over or a rotation wrote another key into the
+// bootstrap Secret, the Secret no longer holds the bootstrap key, and a run
+// that took it from there would count the own key as the bootstrap key.
+// It reads with the run's first login, before the first sub-step.
+func (p *pivot) bootFromRecord(ctx context.Context) error {
+	path := BootRecordPath(p.kit.provider)
+	rec, err := p.kv.get(ctx, path)
+	if err != nil {
+		return fmt.Errorf("read %s/%s: %w", kvMount, path, err)
+	}
+	creds, _ := rec["credentials"].(map[string]interface{})
+	if len(creds) == 0 {
+		return nil
+	}
+	boot := map[string]string{}
+	for k := range p.boot {
+		s, _ := creds[k].(string)
+		if strings.TrimSpace(s) == "" {
+			return fmt.Errorf("the bootstrap key recorded at %s/%s has no credential %s", kvMount, path, k)
+		}
+		boot[k] = strings.TrimSpace(s)
+	}
+	p.boot = boot
+	p.red.add(values(boot)...)
+	return nil
+}
+
 // recordBootKeys records keys under KeyBootstrapSecretKeys unless the status
 // holds that record already.
 func recordBootKeys(ctx context.Context, c cluster, cfg config, status, keys map[string]string) error {
@@ -194,6 +280,10 @@ type deps struct {
 	peer func(ctx context.Context, own store, self, id string) (store, string, error)
 	// leases holds the Lease one rotation of the cloud key holds at a time.
 	leases leases
+	// bringUp reaches the API of every region of k, the own one first, for
+	// the bootstrap Secret and its bring-up readers; own is the own store,
+	// which holds the peers' re-issued tokens.
+	bringUp func(ctx context.Context, own store, k kit) ([]bringup.Region, error)
 }
 
 // usage is the error of a run with wrong flags.
@@ -408,9 +498,9 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	// pack's own module writes there: the run reads them from the pack of the
 	// tree it fetches, the tree the plan gate runs.
 	var bootKeys map[string]string
+	var dir string
 	if cfg.bootstrapSecret != "" {
-		dir, err := p.fetchTree(ctx)
-		if err != nil {
+		if dir, err = p.fetchTree(ctx); err != nil {
 			return nil, fmt.Errorf("read the bootstrap cloud key: %w", err)
 		}
 		if bootKeys, err = packSecretKeys(dir, k.provider); err != nil {
@@ -425,12 +515,20 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		if err := recordBootKeys(ctx, d.cluster, cfg, status, bootKeys); err != nil {
 			return nil, err
 		}
+		if err := recordReaders(ctx, d.cluster, cfg, status, bootKeys, dir); err != nil {
+			return nil, err
+		}
 	}
-	for _, s := range p.steps() {
+	for i, s := range p.steps() {
 		// A token per sub-step: the role's tokens live 15 minutes, and a plan
 		// may take longer than the sub-steps before it.
 		if err := p.logIn(ctx); err != nil {
 			return evidence, fmt.Errorf("%s: %w", s.name, err)
+		}
+		if i == 0 {
+			if err := p.bootFromRecord(ctx); err != nil {
+				return evidence, fmt.Errorf("read the bootstrap cloud key: %w", err)
+			}
 		}
 		if status[subKey(s.name)] == "done" {
 			ok, why, err := s.holds(ctx)

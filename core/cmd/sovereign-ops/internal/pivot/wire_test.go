@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudvalues"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
@@ -177,6 +178,16 @@ func TestBootKeysAreThePacks(t *testing.T) {
 		}
 		if keys, ok := want[pack]; ok && !reflect.DeepEqual(got, keys) {
 			t.Errorf("the pack %s writes %v into cloud-credentials, want %v", pack, got, keys)
+		}
+		// A pack that declares a bootstrap key lists its bring-up readers, each
+		// mapping exactly the credential fields of the bootstrap Secret, so the
+		// hand-over can wait for every reader before the revoke.
+		readers, found, err := bringup.Load(filepath.Dir(file))
+		if err != nil || found != (len(got) > 0) {
+			t.Errorf("the pack %s declares %d bootstrap fields and its bring-up readers are found=%v (%v)", pack, len(got), found, err)
+		}
+		if _, err := bringup.Consumers(nil, "flux-system", "cloud-credentials", got, readers); err != nil {
+			t.Errorf("the pack %s: %v", pack, err)
 		}
 		delete(want, pack)
 	}

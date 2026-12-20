@@ -1,0 +1,28 @@
+# The bring-up readers of this pack: each Secret a bring-up release of the
+# pack renders from the bring-up Secret flux-system/cloud-credentials, which
+# first boot writes in every region. The hand-over step parent-release and
+# rotate-credential of sovereign-ops (package internal/bringup) write the
+# Sovereign's own key into that Secret, then wait, in every region, until each
+# Secret below holds it and every Deployment and DaemonSet of its namespace
+# that reads it has rolled, and only then revoke the old key. `fields` maps
+# each credential field of ../profile.yaml to the key of the rendered Secret
+# that holds it.
+#
+# The rolls come from the kit's Reloader, into which the releases of slots 55
+# and 55a opt their Deployments (their spec.postRenderers). Kit slot 50, the autoscaler, is no
+# reader: its token comes from the store.
+readers:
+  # Kit slot 55, the cloud controller manager: the upstream Deployment takes
+  # the token as the environment value HCLOUD_TOKEN
+  # (platform/hcloud-ccm/chart/values.yaml).
+  - namespace: kube-system
+    secret: hcloud-token
+    fields:
+      hcloud_token: token
+  # Kit slot 55a, the disk driver: the upstream controller reads the token
+  # through controller.hcloudToken.existingSecret
+  # (platform/hcloud-csi/chart/values.yaml).
+  - namespace: hcloud-csi
+    secret: hcloud-csi-token
+    fields:
+      hcloud_token: token

@@ -207,12 +207,12 @@ subjects:
 {{- /*
 Step 03x (ownership-pivot, SOV-420) runs under its own ServiceAccount, whose
 token of audience openbao is also its OpenBao login. Its rights are the names
-core/cmd/sovereign-ops/internal/pivot reads and writes, and no more: the
-cutover's status ConfigMap (get, patch), the kit's variables and release
-ConfigMaps in flux-system, the bucket's key pair and the bootstrap cloud key in
-flux-system (get, two Secrets by name), the infrastructure facts in
-catalyst-infra, and the Gitea token, one Secret by name. It writes no Secret and
-no other object.
+sovereign-ops reads and writes, and no more: the cutover's status ConfigMap
+(get, patch), the kit's variables and release ConfigMaps in flux-system, the
+bucket's key pair (get) and the bootstrap cloud key (get, update: the hand-over
+and each rotation write the own key there, package bringup) in flux-system, the
+infrastructure facts in catalyst-infra, and the Gitea token, one Secret by
+name. It writes no other Secret and no other object.
 */}}
 {{- $pivot := .Values.ownershipPivot.serviceAccountName }}
 ---
@@ -233,14 +233,14 @@ imagePullSecrets:
   (dict "ns" "flux-system" "suffix" "kit" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "sovereign-variables" "sovereign-release") "verbs" (list "get"))))
   (dict "ns" "flux-system" "suffix" "credentials" "rules" (list
-    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.ownershipPivot.objectStorageSecretName $.Values.ownershipPivot.cloudCredentialsSecretName) "verbs" (list "get"))))
+    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.ownershipPivot.objectStorageSecretName) "verbs" (list "get")) (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.ownershipPivot.cloudCredentialsSecretName) "verbs" (list "get" "update"))))
   (dict "ns" "catalyst-infra" "suffix" "facts" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "infrastructure-facts") "verbs" (list "get"))))
   (dict "ns" $.Values.gitRepositorySecretRef.patSourceNamespace "suffix" "gitea-token" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.gitRepositorySecretRef.patSourceSecretName) "verbs" (list "get"))))
   (dict "ns" "kube-system" "suffix" "parent-access" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "serviceaccounts") "resourceNames" (list "parent-bootstrap") "verbs" (list "get" "delete"))
-    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list "parent-bootstrap-token") "verbs" (list "get" "delete")))) }}
+    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list "parent-bootstrap-token") "verbs" (list "get" "delete")) (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "cloud-controller-status") "verbs" (list "get")))) }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -263,11 +263,11 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $pivot }}-{{
 subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ $.Release.Namespace }}}]
 {{- end }}
 {{- /*
-Step 07 (parent-release, SOV-435) runs under the same ServiceAccount. In this
-region it deletes the parent's access (the parent-bootstrap ServiceAccount and
-its token by name, above, and its ClusterRoleBinding by name, here) and lists
-the Secrets of every namespace for the custody proof's reverse inventory. In a
-peer region it acts with that region's own credential, not with these rights.
+Step 07 (parent-release, SOV-435) runs under the same ServiceAccount: it deletes
+the parent's access (ServiceAccount and token by name above, ClusterRoleBinding
+by name here), lists Secrets, Deployments, DaemonSets and Pods and gets
+cloud-controller-status (custody proof, bring-up wait). In a peer region it acts
+with that region's own credential, not with these rights.
 */}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -277,13 +277,9 @@ metadata:
   labels:
     {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
 rules:
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["clusterrolebindings"]
-    resourceNames: ["parent-bootstrap"]
-    verbs: ["get", "delete"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["list"]
+  - {apiGroups: ["rbac.authorization.k8s.io"], resources: ["clusterrolebindings"], resourceNames: ["parent-bootstrap"], verbs: ["get", "delete"]}
+  - {apiGroups: [""], resources: ["secrets", "pods"], verbs: ["list"]}
+  - {apiGroups: ["apps"], resources: ["deployments", "daemonsets"], verbs: ["list"]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
