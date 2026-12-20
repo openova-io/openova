@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T15:30:11Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-20T15:45:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -314,6 +314,7 @@ flowchart LR
 | 2026-12-20T13:50 | [#11189](https://github.com/openova-io/openova/pull/11189) | #9492 | fix(ci-runner): a push of main rebuilds every image a Sovere |
 | 2026-12-20T13:16 | [#11188](https://github.com/openova-io/openova/pull/11188) | #7087 | docs(ledger): plan update |
 | 2026-12-20T13:09 | [#11187](https://github.com/openova-io/openova/pull/11187) | #7087 | docs(ledger): plan update |
+| 2026-12-20T15:33 | [#11186](https://github.com/openova-io/openova/pull/11186) | #11009 | fix(release): the cut refuses a split or stale hand-over too |
 | 2026-12-20T12:28 | [#11185](https://github.com/openova-io/openova/pull/11185) | #7087 | docs(ledger): plan update |
 | 2026-12-20T11:24 | [#11184](https://github.com/openova-io/openova/pull/11184) | #7087 | docs(ledger): plan update |
 | 2026-12-20T11:17 | [#11182](https://github.com/openova-io/openova/pull/11182) | #11171 | fix(ci-runner,catalyst-api): an ended process no longer read |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T05:23 | [#11164](https://github.com/openova-io/openova/pull/11164) | #7087 | docs(ledger): plan update |
 | 2026-12-20T05:17 | [#11163](https://github.com/openova-io/openova/pull/11163) | #7087 | docs(ledger): plan update |
 | 2026-12-20T07:06 | [#11161](https://github.com/openova-io/openova/pull/11161) | #10834 | fix(vm-migration): a machine lands on the local pack: the po |
-| 2026-12-20T07:16 | [#11160](https://github.com/openova-io/openova/pull/11160) | #11137 | fix(vm-migration): no cutover on a rehearsal, a true Cancel  |
 
 ---
 
