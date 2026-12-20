@@ -231,6 +231,7 @@ batch() {
 # failing one refuses the cut and nothing reaches main.
 # shellcheck disable=SC2016
 CUT_GUARDS='cd tools/guards && go run ./cmd/release-push
+cd tools/guards && go run ./cmd/sovereign-ops-pin
 python3 scripts/check-release-lockstep-writer.py --scratch-dir "$(mktemp -d)"
 KIT_RENDER_DIR="$(mktemp -d)" bash scripts/check-freshprov-image-registry.sh --list-images >/dev/null'
 
