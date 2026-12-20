@@ -12,7 +12,7 @@
 # tools/guards (set up from its go.mod, before the steps of its guards), bash and git, and
 # the Helm of the release for cronjob-jobs, edge-hosts, kit-policies and kit-spc-depends, which render the kit (the yq and jq of the
 # runner; kit-policies also the kubectl of the runner, for its kustomize, and the Kyverno CLI of the
-# engine, which it installs), the Helm of blueprint-release.yaml for release-own-tree and product-reads-only (which renders the product charts, with the yq of the runner), and nothing else. A guard that needs another tool (Node), the Go of another module or a
+# engine, which it installs), the kubectl and yq of the runner for the tests of release-cut (the local pack), the Helm of blueprint-release.yaml for release-own-tree and product-reads-only (which renders the product charts, with the yq of the runner), and nothing else. A guard that needs another tool (Node), the Go of another module or a
 # secret, or that reads the pull request itself, runs elsewhere: go-lint.yaml,
 # console-lint.yaml, check-lock-stages.yaml, redact-guard.yml, pull-request-guards.yaml.
 #
@@ -694,6 +694,13 @@ jobs:
       - name: 'first-boot-size | The table of first-boot ceilings is valid: every ceiling is a multiple of 100 at most its hard limit, every pack with a worst-case module has ceilings, every exception states its reason (the renders are held in cloud-init-size, the ratchet in work-package)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/first-boot-size
+      # release-cut is the release writer's one commit at the cut (release-candidate.sh cut) and the
+      # list of paths changed since the newest candidate (conformance-local.yaml). Its tests run the
+      # cut against a scratch remote with a failure injected at each step, and the local pack
+      # (bash, the kubectl and yq of the runner) against a chart changed on main after a candidate.
+      - name: 'release-cut | Tests of the command (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && RELEASE_CUT_TOOLS=required go test -count=1 ./cmd/release-cut
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

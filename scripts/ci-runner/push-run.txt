@@ -1,6 +1,20 @@
 # The workflows run-push.sh runs in push mode, in this order, when GitHub would start them for
 # a push to main (or a dispatch). A line "# <workflow> <reason>" says why one is not run here.
+# Started only by `run-push.sh -dispatch` since FND-143 (no push trigger: a merge releases
+# nothing; the cut of a release candidate releases every changed chart), to release one chart again.
 blueprint-release.yaml
+# The check of release-owned lines (FND-143, release-cut push-check), FIRST: it judges each
+# commit of the push by what it is (a merged pull request, a signed cut, or no release-owned
+# line changed) after the push has landed; it reports, it refuses nothing before the push. It
+# runs for a [skip ci] push too, alone. `ownci push-judge` judges per commit: a refused commit
+# withholds, for the whole push (its merges too), the release workflows below that its own paths
+# select, and the push's to-rerun runs them for the head once a person has judged the commit;
+# every other one runs once. A commit GitHub's API could not answer runs nothing of the push and
+# the poller judges it again (on GitHub's spent rate limit not before the reset GitHub gives,
+# at most 90 minutes on: the time is kept in the push's state and nothing waits on it; after
+# OWNCI_PUSH_RETRIES judgments it counts as refused). Loud either way; the chain goes on and ends
+# with exit 1.
+check-release-owned-lines.yaml
 catalyst-build.yaml
 services-build.yaml
 # The sovereign-ops image and its pin in the kit (slots 06c and 12b, the cutover chart): without
