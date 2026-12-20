@@ -10278,7 +10278,7 @@ packages:
   wave: W3
   size: M
   lane: SUBSTRATE
-  depends_on: [CLD-175, CLD-212]
+  depends_on: [CLD-175]
   after: [CLD-075]
   touches:
   - .github/workflows/cloud-init-size.yaml
@@ -10374,7 +10374,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-202]
-  after: [CLD-075, CLD-092, CLD-143, CLD-221, CLD-222, SEC-330, INF-230, INF-260, INF-470]
+  after: [CLD-075, CLD-092, CLD-143, CLD-151, CLD-221, CLD-222, SEC-330, INF-230, INF-260, INF-470]
   touches:
   - infra/providers/aws/day2/nodepool/**
   - clusters/_template/providers/aws/compositions/nodepool-native.yaml
@@ -10403,7 +10403,7 @@ packages:
   size: S
   lane: GATE
   depends_on: [CLD-203]
-  after: [CLD-075, CLD-092, CLD-143, CLD-221, CLD-222, SEC-330, INF-230, INF-260, INF-470]
+  after: [CLD-075, CLD-092, CLD-143, CLD-151, CLD-221, CLD-222, SEC-330, INF-230, INF-260, INF-470]
   touches:
   - infra/providers/aws/profile.yaml
   - docs/generated/providers.md
@@ -21968,8 +21968,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 300
-    lines: 8500
+    files: 330
+    lines: 9500
   repeatable: false
   ticket_rev: 1
   dropped: false
