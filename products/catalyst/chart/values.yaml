@@ -2607,7 +2607,7 @@ migrations:
 intentLock:
   stages:
     applications: audit
-    organizations: audit
+    organizations: deny
     access: audit
     environments: audit
     policy: deny

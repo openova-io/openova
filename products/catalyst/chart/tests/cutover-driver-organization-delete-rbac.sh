@@ -1,38 +1,18 @@
 #!/usr/bin/env bash
-# bp-catalyst-platform — catalyst-api MUST be able to DELETE an Organization (#5426).
+# bp-catalyst-platform — catalyst-api reads Organizations and writes none (CTL-209).
 #
-# Measured live on hw293 2026-08-10:
+# Stage organizations of the intent lock is deny: Git owns every Organization
+# and Flux writes it. catalyst-api creates, suspends, resumes and deletes one
+# by a commit to the fleet repository, and gate check CTL-G04 refuses a
+# Sovereign whose catalyst-api account may create, update, patch or delete
+# the kind. This gate renders that account's ClusterRole and asserts it keeps
+# get, list and watch on organizations and holds no write verb, deletecollection
+# included, as the UNION of all rules. It is a RENDER assertion, not a grep of the template source: a
+# `{{- if }}` can gate a rule on or off while the source string stays.
 #
-#   $ kubectl auth can-i delete organizations.orgs.openova.io \
-#       --as=system:serviceaccount:catalyst:catalyst-api-cutover-driver
-#   no
-#   $ kubectl auth can-i create organizations.orgs.openova.io --as=<same SA>
-#   yes
-#
-# DELETE /api/v1/organizations/{id} answered 204 No Content while the
-# Organization CR kept deletionTimestamp: null and its
-# `orgs.openova.io/tenant-networking` finalizer, resourceVersion frozen.
-# 138 seconds later the namespace and its vcluster StatefulSet were BACK
-# under a new uid — the surviving CR's per-Org Flux sources rebuilt them.
-#
-# templates/clusterrole-cutover-driver.yaml granted the SA
-# get/list/watch on organizations (#3978 block) and, separately, create
-# (#4921 block). Nothing anywhere in the file granted delete, so the ONE
-# apiserver call that fires the org-controller finalizer cascade — the
-# only complete teardown of an Organization's namespace / vCluster /
-# Keycloak realm / per-Org Flux sources / gateway listeners — was 403'd
-# on every console delete.
-#
-# This gate renders the ClusterRole and asserts the rule set actually
-# grants `delete` on organizations, so a future rule-block reshuffle that
-# drops the verb fails Blueprint Release publish BEFORE the OCI artifact
-# reaches a Sovereign. It is deliberately a RENDER assertion, not a grep
-# of the template source: a `{{- if }}` that gates the rule off would
-# leave the source string present and the live SA still denied.
-#
-# Least privilege is asserted too — see the NOT-GRANTED section: the
-# cascade's own Flux teardown (per_org_flux.go teardownPerOrgFlux) runs
-# under the organization-controller SA, which already carries delete on
+# Least privilege is asserted too — see the NOT-GRANTED section: the Flux
+# teardown of a deleted Organization (per_org_flux.go teardownPerOrgFlux)
+# runs under the organization-controller SA, which already carries delete on
 # kustomizations + gitrepositories
 # (templates/controllers/organization-controller-clusterrole.yaml). The
 # catalyst-api SA must NOT be widened to those.
@@ -96,7 +76,7 @@ PY
 fail=0
 
 assert_granted() {
-  local group="$1" resource="$2" verb="$3" why="${4:-required by the delete path}"
+  local group="$1" resource="$2" verb="$3" why="${4:-read by the Organizations pages and the delete path}"
   if verbs_for "$group" "$resource" | grep -qx "$verb"; then
     echo "PASS: ${group}/${resource} grants '${verb}'"
   else
@@ -116,19 +96,19 @@ assert_not_granted() {
   fi
 }
 
-echo "── GRANTED — the verbs the delete operation actually needs ──"
-# The whole point of the #5426 fix.
-assert_granted orgs.openova.io organizations delete \
-  "HandleDeleteOrganization's apiserver Delete is the ONLY trigger for the org-controller finalizer cascade; without it the console DELETE tears down nothing (hw293)."
-# The pre-existing grants the delete path also reads/writes — asserted so
-# a reshuffle that adds delete while dropping these still fails.
+echo "── GRANTED — the reads of the Organizations pages and the delete path ──"
+# Asserted so a role that drops every rule on organizations, which would
+# also hold no write verb, still fails.
 assert_granted orgs.openova.io organizations get
 assert_granted orgs.openova.io organizations list
-assert_granted orgs.openova.io organizations create
+assert_granted orgs.openova.io organizations watch
 
-echo "── NOT GRANTED — least privilege, the control on this gate ──"
-# A "fix" that widened the SA to '*' or bolted delete onto the Flux kinds
-# would pass every assertion above. These make the gate discriminate.
+echo "── NOT GRANTED — Git owns every Organization (CTL-209), least privilege ──"
+for verb in create update patch delete deletecollection; do
+  assert_not_granted orgs.openova.io organizations "$verb" \
+    "stage organizations of the intent lock is deny: an Organization is written through Git, never by catalyst-api (CTL-G04 refuses create, update, patch and delete)."
+done
+# Bolting delete onto the Flux kinds would pass every assertion above.
 assert_not_granted kustomize.toolkit.fluxcd.io kustomizations delete \
   "the per-Org Flux teardown runs under the organization-controller SA, which already carries this verb; catalyst-api never deletes a Kustomization."
 assert_not_granted source.toolkit.fluxcd.io gitrepositories delete \
