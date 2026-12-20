@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T09:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-20T09:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -311,6 +311,7 @@ flowchart LR
 | 2026-12-20T08:52 | [#11176](https://github.com/openova-io/openova/pull/11176) | #7087 | docs(ledger): plan update |
 | 2026-12-20T08:28 | [#11175](https://github.com/openova-io/openova/pull/11175) | #7087 | docs(ledger): plan update |
 | 2026-12-20T07:21 | [#11174](https://github.com/openova-io/openova/pull/11174) | #7087 | docs(ledger): plan update |
+| 2026-12-20T09:27 | [#11173](https://github.com/openova-io/openova/pull/11173) | #11063 | fix(catalyst-api,gate): the replacement parent imports the t |
 | 2026-12-20T06:40 | [#11172](https://github.com/openova-io/openova/pull/11172) | #7087 | docs(ledger): plan update |
 | 2026-12-20T07:33 | [#11171](https://github.com/openova-io/openova/pull/11171) | #11059 | fix(ci-runner): a run outside systemd is known by its boot a |
 | 2026-12-20T06:04 | [#11170](https://github.com/openova-io/openova/pull/11170) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T05:01 | [#11143](https://github.com/openova-io/openova/pull/11143) | #11142 | feat(vm-migration): MigrationWave groups Migrations into a c |
 | 2026-12-20T02:05 | [#11141](https://github.com/openova-io/openova/pull/11141) | #7087 | docs(ledger): plan update |
 | 2026-12-20T01:47 | [#11140](https://github.com/openova-io/openova/pull/11140) | #7087 | docs(ledger): plan update |
-| 2026-12-20T01:18 | [#11139](https://github.com/openova-io/openova/pull/11139) | #7087 | docs(ledger): plan update |
 
 ---
 
