@@ -610,20 +610,27 @@ func TestRunBatchEndToEndRerunAfterAttestFails(t *testing.T) {
 
 func TestNewOCIRegistry(t *testing.T) {
 	for _, c := range []struct {
-		repo, key string
-		keyless   bool
-		ok        bool
+		repo, key    string
+		keyless, dry bool
+		ok           bool
 	}{
-		{testRepo, "env://RELEASE_KEY", false, true},
-		{testRepo, "", true, true},
-		{testRepo, "", false, false},
-		{"https://ghcr.io/openova-io", "k", false, false},
-		{"oci://docker.io/openova-io", "k", false, false},
-		{"oci://ghcr.io/openova-io/charts", "k", false, false},
-		{"oci://ghcr.io/", "k", false, false},
+		{testRepo, "env://RELEASE_KEY", false, false, true},
+		{testRepo, "", true, false, true},
+		{testRepo, "", false, false, false},
+		{"https://ghcr.io/openova-io", "k", false, false, false},
+		{"oci://docker.io/openova-io", "k", false, false, false},
+		{"oci://ghcr.io/openova-io/charts", "k", false, false, false},
+		{"oci://ghcr.io/", "k", false, false, false},
+		// A dry cut only reads the registry: it needs no way to sign, and its name is still checked.
+		{testRepo, "", false, true, true},
+		{"oci://docker.io/openova-io", "", false, true, false},
 	} {
-		if _, err := newOCIRegistry(c.repo, c.key, c.keyless, "syft", t.TempDir(), nil); (err == nil) != c.ok {
-			t.Errorf("newOCIRegistry(%q, %q, %v): %v, want ok %v", c.repo, c.key, c.keyless, err, c.ok)
+		r, err := newOCIRegistry(c.repo, c.key, c.keyless, c.dry, "syft", t.TempDir(), nil)
+		if (err == nil) != c.ok {
+			t.Errorf("newOCIRegistry(%q, %q, keyless %v, dry %v): %v, want ok %v", c.repo, c.key, c.keyless, c.dry, err, c.ok)
+		}
+		if err == nil && c.dry && (r.signKey != "" || r.keyless) {
+			t.Errorf("newOCIRegistry(%q, dry): signKey %q, keyless %v; a dry cut holds no way to sign", c.repo, r.signKey, r.keyless)
 		}
 	}
 }

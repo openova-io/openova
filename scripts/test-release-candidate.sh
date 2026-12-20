@@ -7,6 +7,8 @@
 # after its version was set (exit 6, scripts/check-chart-content-after-version.py, #7922). The
 # section after it proves that the kernel rule reads upstream versions only: a file:// library
 # dependency is no move, any other file:// dependency of a kernel chart is refused (exit 4).
+# The batch section ends with the cut of the workflow's dry step in that step's environment, the
+# registry's two reads answered by stubs on PATH.
 # Exit 0: every case passed. Exit 1: a case failed (named).
 set -euo pipefail
 
@@ -312,6 +314,51 @@ if [ "$(ref main)" = "$M0" ] && [ "$(rcount)" = "$N0" ] && [ "$(ref release/pend
 RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000000Z run 0 "batch: a dry run makes and judges the cut's commit" cut --dry-run
 says "batch: a dry run says the pins of the unpushed commit are not measured" "dry run: the commit of the cut is not pushed"
 if [ "$(ref main)" = "$M0" ] && [ "$(ref release/pending)" = "$P1" ]; then ok "batch: a dry run pushes nothing"; else bad "batch: a dry run moved main or pending"; fi
+
+# The step "Cut, dry run" of .github/workflows/cut-release-candidate.yaml runs this cut with the
+# registry and nothing else: no signing key or its password, no release writer's key, no git
+# identity, no API token. Each of those once stopped the dry cut before it read the registry
+# (#11208). Stubs stand in for the two reads of the registry (gh api, helm show) and refuse any
+# other call; the dry run reads the version, says what it would publish, and ends on its own line.
+: > "$W/seed/scripts/generate-catalog.py"
+echo 'kind: ConfigMap # four' > "$APP/templates/cm.yaml"; commit "batch: a template change after 0.1.3, released by the cut"
+M1="$(ref main)"
+mkdir -p "$W/stub"
+touch "$W/calls"
+cat > "$W/stub/gh" <<STUB
+#!/usr/bin/env bash
+echo "\${0##*/} \$*" >> "$W/calls"
+case "\${0##*/} \$1 \$2" in
+  "gh api /orgs/openova-io/packages/container/bp-app/versions") printf '0.1.3\nsha256-0123.sig\n' ;;
+  "helm show chart") printf 'apiVersion: v2\nname: bp-app\nversion: 0.1.3\n' ;;
+  *) echo "stub: \$* is not a read of the registry" >&2; exit 9 ;;
+esac
+STUB
+chmod +x "$W/stub/gh"
+for p in helm cosign syft; do cp "$W/stub/gh" "$W/stub/$p"; done
+DRYSTEP="batch: the dry step's cut, with its environment only (registry; no key, no identity)"
+rc=0
+# shellcheck disable=SC2016
+(cd "$W/work" && env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL \
+  -u EMAIL -u RC_SIGN_KEY -u RELEASE_KEY -u COSIGN_PASSWORD -u ACTIONS_ID_TOKEN_REQUEST_URL \
+  -u GH_TOKEN -u GITHUB_TOKEN -u ORIGIN_TOKEN \
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.useConfigOnly GIT_CONFIG_VALUE_0=true \
+  ORIGIN_USER='robot$openova-warmup' RC_REGISTRY=oci://ghcr.io/openova-io PATH="$W/stub:$PATH" \
+  RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990403T000000Z \
+  bash "$TOOL" cut --dry-run) > "$W/out" 2> "$W/err" || rc=$?
+if [ "$rc" -eq 0 ]; then ok "$DRYSTEP (exit 0)"; else bad "$DRYSTEP: exit $rc, expected 0"; sed 's/^/     | /' "$W/err"; fi
+says "batch: the dry step's cut reads the version and says what it would publish" "platform/app/chart 0.1.4 would be published and signed"
+says "batch: the dry step's cut says its commit is not signed" "the cut's commit is not signed"
+says "batch: the dry step's cut says the start check does not run" "the start check does not run"
+says "batch: the dry step's cut ends on its own line" "would point at"
+says "batch: the dry step's cut pushes nothing" "; nothing pushed"
+if ! grep -q -v -x -F -e 'gh api /orgs/openova-io/packages/container/bp-app/versions --paginate --jq .[].metadata.container.tags[]?' \
+  -e 'helm show chart oci://ghcr.io/openova-io/bp-app --version 0.1.3' "$W/calls" && grep -q '^helm show' "$W/calls"; then
+  ok "batch: the dry step's cut only reads the registry"
+else
+  bad "batch: the dry step's cut called more than the two reads"; sed 's/^/     | /' "$W/calls"
+fi
+if [ "$(ref main)" = "$M1" ] && [ "$(ref release/pending)" = "$P1" ] && [ "$(rcount)" = "$N0" ]; then ok "batch: the dry step's cut moves no ref"; else bad "batch: the dry step's cut moved main, pending or rc"; fi
 
 echo "passed $PASSED, failed $FAILED"
 [ "$FAILED" -eq 0 ]

@@ -59,10 +59,17 @@ type ociRegistry struct {
 	run     runner
 }
 
-func newOCIRegistry(repo, signKey string, keyless bool, syft, tmp string, run runner) (ociRegistry, error) {
+// newOCIRegistry checks the registry's name and the way a cut signs. A dry cut (dry) only reads the
+// registry, its versions and the hash of the top one; batch wraps it in dryRegistry, which says what
+// it would publish and sign and does neither, so it takes no key and no OIDC token: a dry cut that
+// demanded either refused before its first read (#11208).
+func newOCIRegistry(repo, signKey string, keyless, dry bool, syft, tmp string, run runner) (ociRegistry, error) {
 	host, org, ok := strings.Cut(strings.TrimPrefix(repo, "oci://"), "/")
 	if !strings.HasPrefix(repo, "oci://") || !ok || host != "ghcr.io" || org == "" || strings.Contains(org, "/") {
 		return ociRegistry{}, fmt.Errorf("the registry %q is not oci://ghcr.io/<org>: the versions are listed through the GitHub packages API", repo)
+	}
+	if dry {
+		return ociRegistry{repo: repo, org: org, syft: syft, tmp: tmp, run: run}, nil
 	}
 	if signKey == "" && !keyless {
 		return ociRegistry{}, errors.New("no way to sign: neither a release key nor an OIDC token (ACTIONS_ID_TOKEN_REQUEST_URL)")

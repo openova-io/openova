@@ -138,7 +138,7 @@ func runBatch(args []string, stdout, stderr io.Writer) int {
 		}
 		defer func() { _ = os.RemoveAll(tmp) }()
 		run := logRunner(tools(), stderr)
-		reg, err := newOCIRegistry(*repository, *signKey, keyless, *syft, tmp, run)
+		reg, err := newOCIRegistry(*repository, *signKey, keyless, *dry, *syft, tmp, run)
 		if err != nil {
 			say(stderr, "batch: %v\n", err)
 			return 2
@@ -231,6 +231,8 @@ func cut(o cutOptions) (string, error) {
 		if err := startCheck(o); err != nil {
 			return "", err
 		}
+	} else {
+		say(o.stderr, "batch: dry run: the start check does not run (a pushed cut first signs a scratch commit with the release writer's key and pushes a probe version to the registry)\n")
 	}
 	for attempt := 1; attempt <= o.attempts; attempt++ {
 		sha, moved, err := cutOnce(o)
@@ -416,6 +418,8 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	ct := []string{tree, "-p", head, "-m", body.String()}
 	if o.sign {
 		ct = append(ct, "-S") // P4 knows a cut by the release writer's signature, not by its text
+	} else if o.dry {
+		say(o.stderr, "batch: dry run: the cut's commit is not signed (a pushed cut signs it with the release writer's key)\n")
 	}
 	commit, err := w.commitTree(ct...)
 	if err != nil {

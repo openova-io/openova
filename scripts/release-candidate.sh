@@ -24,7 +24,11 @@
 #     on the history of the commit. Compares the upstream version of each kernel component
 #     with the newest earlier candidate. Creates and pushes rc/<id>. With --dry-run it pushes
 #     and publishes nothing: the commit of the cut is made and judged but not pushed, and
-#     the pins of an unpushed commit are not measured.
+#     the pins of an unpushed commit are not measured. A dry run signs nothing, so it needs
+#     none of the signing key, its password, keyless signing, the release writer's SSH key,
+#     cosign, syft or a git identity; with RC_REGISTRY it reads the published versions for
+#     real and says each version it would publish and sign, and that the cut's commit is not
+#     signed and the start check (a signed scratch commit, a probe push) does not run.
 #     Exit 0: created (or, with --dry-run, would be created); <id> is the only line on stdout.
 #     Exit 1: the pins are not coherent (the coherence output names the pin), or the commit
 #             of the cut was refused (a line of release/pending that is not a version, or a
@@ -66,7 +70,8 @@
 # The workflow .github/workflows/cut-release-candidate.yaml sets two variables for the cut:
 #   RC_REGISTRY       the registry the cut releases charts to (oci://ghcr.io/<org>); unset,
 #                     a cut without --commit and without --dry-run refuses to start (exit 1).
-#   RC_SIGN_KEY       the release key the charts are signed with besides keyless signing.
+#   RC_SIGN_KEY       the release key the charts are signed with besides keyless signing; a
+#                     dry run does not use it.
 #
 # Three variables exist only for scripts/test-release-candidate.sh. No workflow sets them.
 #   RC_COHERENCE_CMD  replaces the coherence command; it runs with bash -c in the checkout.

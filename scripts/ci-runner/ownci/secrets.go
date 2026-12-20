@@ -7,9 +7,15 @@ package main
 //	<workflow file or *> <secret name> <root-only file on the runner> [unless-dry-run]
 //
 // A line marked unless-dry-run is left out when the workflow is dispatched with the input
-// dry_run set to true: such a run needs neither the secret nor its file. Every other line
-// selected must have its file, or the workflow does not start ("is missing"). The files are
-// never opened here: only their size is read.
+// dry_run set to true: such a run needs neither the secret nor its file. Only a line of the cut
+// (cutWorkflow, the one workflow with a dry_run input) may carry the mark: on a build's line or
+// a "*" line, an event with dry_run true would start that workflow without the secret (a build
+// without its signing key) and the check of the secret's file would be skipped, so the list is
+// refused. A workflow's own line for a name stands in for the "*" line of that name: the cut's
+// marked GITHUB_TOKEN line keeps the API token from a dry cut while every other workflow is
+// given it by "*"; a dry cut is handed the registry credential only. Every other line selected
+// must have its file, or the workflow does not
+// start ("is missing"). The files are never opened here: only their size is read.
 
 import (
 	"bufio"
@@ -24,8 +30,11 @@ import (
 	"strings"
 )
 
-// unlessDryRun is the one word a line may carry after its file.
+// unlessDryRun is the one word a line may carry after its file, and only a line of cutWorkflow.
 const unlessDryRun = "unless-dry-run"
+
+// cutWorkflow is the cut of a release candidate, the one workflow with a dry_run input.
+const cutWorkflow = "cut-release-candidate.yaml"
 
 var secretNameRE = regexp.MustCompile(`^[A-Z0-9_]+$`)
 
@@ -57,18 +66,29 @@ func parseSecrets(r io.Reader, base string) ([]secretLine, error) {
 		if !secretNameRE.MatchString(f[1]) {
 			return nil, fmt.Errorf("bad secret name '%s' in %s", f[1], base)
 		}
+		if len(f) == 4 && f[0] != cutWorkflow {
+			return nil, fmt.Errorf("line %d of %s marks %s of %s %s: only a line of %s (the one workflow with a dry_run input) may; on this line an event with dry_run true would start %s without %s and never check %s",
+				n, base, f[1], f[0], unlessDryRun, cutWorkflow, f[0], f[1], f[2])
+		}
 		lines = append(lines, secretLine{workflow: f[0], name: f[1], file: f[2], line: n, unlessDryRun: len(f) == 4})
 	}
 	return lines, sc.Err()
 }
 
-// planSecrets is what the workflow wf receives: every line for wf or for every workflow, less
-// the lines marked unless-dry-run on a dry run. A secret whose file is missing or empty refuses
-// the run with the message run-workflow.sh has always given, except GITHUB_TOKEN, whose file
-// run-workflow.sh reads itself. left is what a dry run is not handed.
+// planSecrets is what the workflow wf receives: every line for wf, and every line for every
+// workflow ("*") whose name wf has no line of its own for, less the lines marked unless-dry-run
+// on a dry run. A secret whose file is missing or empty refuses the run with the message
+// run-workflow.sh has always given, except GITHUB_TOKEN, whose file run-workflow.sh reads
+// itself. left is what a dry run is not handed.
 func planSecrets(lines []secretLine, wf string, dry bool, present func(string) bool) (plan []plannedSecret, left []string, err error) {
+	own := map[string]bool{}
 	for _, l := range lines {
-		if l.workflow != wf && l.workflow != "*" {
+		if l.workflow == wf {
+			own[l.name] = true
+		}
+	}
+	for _, l := range lines {
+		if l.workflow != wf && (l.workflow != "*" || own[l.name]) {
 			continue
 		}
 		if dry && l.unlessDryRun {
