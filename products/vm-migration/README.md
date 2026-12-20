@@ -60,6 +60,17 @@ every change under this folder.
 Backups, scaling and multi-region behaviour are written here when the chart is
 released.
 
+### The pack's variable files
+
+A landing Workspace runs in the controller's namespace and reads the pack's
+variable files (`landing.varFiles`) there. Their writers keep them in
+`catalyst-infra`, so before it makes a landing Workspace, and again before it
+moves one to its server, the controller copies each ConfigMap a file names into
+its own namespace, labelled `migration.openova.io/copy-of: catalyst-infra`. It
+never overwrites a ConfigMap of that name without the label, and it starts with
+no variable file of a Secret. A source that does not exist yet keeps the machine
+Pending and its error says which; at the server stage it fails the landing.
+
 ### A rollback that needs a person
 
 A rollback gives a landed machine back to its source: the target stops, the

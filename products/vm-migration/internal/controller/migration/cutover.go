@@ -572,6 +572,14 @@ func (p *pass) server(ctx context.Context, m *migrationv1alpha1.MachineStatus) e
 	deadline := since.Add(p.r.Config.applyTimeout())
 	late := !p.now.Before(&metav1.Time{Time: deadline})
 	if landing.Stage(ws) != landing.StageServer {
+		// The server reads the variable files as they are now; one that
+		// cannot be copied fails the landing, and the source stays fenced.
+		if problem, err := p.copyVarFiles(ctx); err != nil || problem != "" {
+			if problem != "" {
+				p.fail(m, migrationv1alpha1.ReasonLandingFailed, problem)
+			}
+			return err
+		}
 		var boot string
 		var data []string
 		for i, d := range t.disks {
@@ -598,6 +606,9 @@ func (p *pass) server(ctx context.Context, m *migrationv1alpha1.MachineStatus) e
 		return err
 	}
 	ready, outputs, message := landing.Observe(ws)
+	if ready && !p.r.Config.FixedAddress && outputs[landing.VarPrivateAddress] == "" {
+		ready, message = false, "the server reports no address"
+	}
 	if !ready {
 		if late {
 			if message == "" {
@@ -608,6 +619,11 @@ func (p *pass) server(ctx context.Context, m *migrationv1alpha1.MachineStatus) e
 		}
 		p.after(deadline.Sub(p.now.Time))
 		return nil
+	}
+	if !p.r.Config.FixedAddress {
+		// The pack gives the server an address of its own
+		// (landing.fixedAddress false): that is the landed address.
+		m.Port.IP = outputs[landing.VarPrivateAddress]
 	}
 	if address := outputs[landing.VarPrivateAddress]; address != m.Port.IP {
 		p.fail(m, migrationv1alpha1.ReasonAddressNotPreserved, fmt.Sprintf("the server has the address %q, not the landed %s", address, m.Port.IP))

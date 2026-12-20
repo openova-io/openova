@@ -183,6 +183,10 @@ type Provider struct {
 	Fail map[string]string
 	// ExtraOutputs are added to the outputs of every applied Workspace.
 	ExtraOutputs map[string]interface{}
+	// AssignedAddress, when set, plays a module that does not honour
+	// private_address, as the local pack's: stage port reports no address
+	// and stage server this one, the address its network gave the machine.
+	AssignedAddress string
 
 	// Destroyed and Orphaned name the Workspaces whose deletion the provider
 	// finished, by destroying what the module created or by keeping it.
@@ -288,6 +292,12 @@ func (p *Provider) outputs(ws *unstructured.Unstructured) map[string]interface{}
 		out[landing.OutputCloudID] = "server-" + name
 		out["provider_id"] = "cloud://server-" + name
 		out["power_state"] = varValue(ws, landing.VarPowerState)
+	}
+	if p.AssignedAddress != "" {
+		out["private_address"] = ""
+		if landing.Stage(ws) == landing.StageServer {
+			out["private_address"] = p.AssignedAddress
+		}
 	}
 	for k, v := range p.ExtraOutputs {
 		out[k] = runtime.DeepCopyJSONValue(v)

@@ -57,6 +57,11 @@ type Config struct {
 	Image string
 	// MachineImages is the image catalogue passed to every Workspace.
 	MachineImages map[string]landing.MachineImage
+	// FixedAddress says the pack honours private_address (landing.fixedAddress):
+	// a port or a server on another address fails the machine. False: the
+	// pack gives the addresses itself; the port keeps the address the machine
+	// asked for and the server's own address is recorded.
+	FixedAddress bool
 }
 
 // validate refuses a configuration the reconciler cannot land machines with.
@@ -82,6 +87,9 @@ func (c Config) validate() error {
 	}
 	if c.MaxDisksPerWorker < 0 {
 		errs = append(errs, fmt.Errorf("the most disks per worker is %d, below 0", c.MaxDisksPerWorker))
+	}
+	if _, err := VarFileConfigMaps(c.VarFiles); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

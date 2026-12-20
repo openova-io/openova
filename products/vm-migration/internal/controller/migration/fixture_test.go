@@ -105,6 +105,7 @@ func validConfig() Config {
 		SecurityGroupIDs: []string{"sg-1"},
 		Image:            testImage,
 		MachineImages:    catalogue(),
+		FixedAddress:     true,
 	}
 }
 
@@ -649,4 +650,71 @@ func (h *harness) settle(mig string, cycle int, ok bool) {
 		h.now = h.now.Add(interval)
 		h.reconcile(mig)
 	}
+}
+
+// engineAddress is the address the local pack's network gives a server.
+const engineAddress = "172.18.0.7"
+
+// packVarFiles are the variable files of the local pack's document
+// provider-values-vm-migration: three ConfigMaps of InfraNamespace.
+var packVarFiles = []string{"infrastructure-facts", "sovereign-base-inputs", "machine-access"}
+
+// localPack configures the reconciler as the local pack does (landing.
+// fixedAddress false, its three variable files), writes those files in
+// InfraNamespace and returns the provider that plays the pack's module.
+func (h *harness) localPack() *landingtest.Provider {
+	h.t.Helper()
+	h.cfg.FixedAddress = false
+	keys := []string{"facts.auto.tfvars.json", "inputs.auto.tfvars.json", "access.auto.tfvars.json"}
+	for i, name := range packVarFiles {
+		h.cfg.VarFiles = append(h.cfg.VarFiles, []byte(fmt.Sprintf(
+			`{"source":"ConfigMapKey","format":"JSON","configMapKeyRef":{"name":%q,"key":%q}}`, name, keys[i])))
+		h.create(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: InfraNamespace, Name: name},
+			Data:       map[string]string{keys[i]: fmt.Sprintf(`{"from":%q}`, name)},
+		})
+	}
+	return &landingtest.Provider{Client: h.c, AssignedAddress: engineAddress}
+}
+
+// applyWith reconciles the machine's Workspace once with the provider p.
+func (h *harness) applyWith(p *landingtest.Provider, mig string) {
+	h.t.Helper()
+	if err := p.Reconcile(h.ctx, types.NamespacedName{Namespace: testNS, Name: h.wsName(mig)}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// bindHostPath binds both claims of the machine to host-path volumes, as
+// the local-path storage of the local pack does: no CSI driver.
+func (h *harness) bindHostPath(mig string) {
+	h.t.Helper()
+	for _, key := range []int32{rootKey, dataKey} {
+		pv := &corev1.PersistentVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("pvc-local-%d", key)},
+			Spec: corev1.PersistentVolumeSpec{PersistentVolumeSource: corev1.PersistentVolumeSource{
+				HostPath: &corev1.HostPathVolumeSource{Path: fmt.Sprintf("/opt/local-path-provisioner/pvc-local-%d", key)},
+			}},
+		}
+		h.create(pv)
+		pvc := h.claim(mig, key)
+		pvc.Spec.VolumeName = pv.Name
+		h.update(pvc)
+		pvc.Status.Phase = corev1.ClaimBound
+		h.status(pvc)
+	}
+}
+
+// configMap is the ConfigMap name of namespace ns, or nil.
+func (h *harness) configMap(ns, name string) *corev1.ConfigMap {
+	h.t.Helper()
+	cm := &corev1.ConfigMap{}
+	err := h.c.Get(h.ctx, client.ObjectKey{Namespace: ns, Name: name}, cm)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return cm
 }

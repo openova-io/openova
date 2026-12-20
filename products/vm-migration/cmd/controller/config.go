@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/openova-io/openova/products/vm-migration/internal/controller/migration"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
 	landingmodule "github.com/openova-io/openova/products/vm-migration/internal/landing"
 	"github.com/openova-io/openova/products/vm-migration/internal/validate"
@@ -161,6 +162,11 @@ func (l landing) validate() error {
 	}
 	if _, ok := l.MachineImages[l.Image]; l.Image != "" && !ok {
 		errs = append(errs, fmt.Errorf("landing.image %q is not a key of landing.machineImages", l.Image))
+	}
+	// The controller copies the ConfigMaps the variable files read next to
+	// its Workspaces and never a Secret: it holds no credential.
+	if _, err := migration.VarFileConfigMaps(l.VarFiles); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

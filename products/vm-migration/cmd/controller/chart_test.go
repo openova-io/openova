@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/products/vm-migration/internal/controller/migration"
 	"github.com/openova-io/openova/products/vm-migration/internal/jobs"
 )
 
@@ -987,6 +988,109 @@ func TestChartLandingRule(t *testing.T) {
 					t.Errorf("admits = %v, want %v", got, r.wantAdmits)
 				}
 			})
+		}
+	}
+}
+
+// packVarFileValues is the landing block of the local pack's document
+// provider-values-vm-migration, its varFiles character for character, with
+// an inline file added and an image the render accepts.
+const (
+	landingHead = `landing:
+  enabled: true
+  moduleSource: "` + landingModule + `"
+  maxDisksPerWorker: 4
+  image: img
+  machineImages:
+    img:
+      refs:
+        native: r
+  varFiles:
+`
+	inlineVarFile = `    - source: Inline
+      format: HCL
+      inline: "x = 1"
+`
+	packVarFileValues = landingHead + `    - source: ConfigMapKey
+      format: JSON
+      configMapKeyRef:
+        name: infrastructure-facts
+        key: facts.auto.tfvars.json
+    - source: ConfigMapKey
+      format: JSON
+      configMapKeyRef:
+        name: sovereign-base-inputs
+        key: inputs.auto.tfvars.json
+    - source: ConfigMapKey
+      format: JSON
+      configMapKeyRef:
+        name: machine-access
+        key: access.auto.tfvars.json
+` + inlineVarFile
+)
+
+// TestChartReadsThePackVariableFilesByName: the one grant outside the
+// release namespace is a Role in the namespace the controller copies the
+// variable files from, which gets exactly the ConfigMaps the controller reads
+// from the rendered environment, by name, and nothing else. Without a
+// ConfigMap to read, or with landing off, it is not rendered: a rule without
+// names would reach every ConfigMap there.
+func TestChartReadsThePackVariableFilesByName(t *testing.T) {
+	docs := mustRender(t, packVarFileValues)
+	env := map[string]string{"POD_NAMESPACE": chartNamespace}
+	for _, e := range controllerDeployment(t, docs).Spec.Template.Spec.Containers[0].Env {
+		if e.ValueFrom == nil {
+			env[e.Name] = e.Value
+		}
+	}
+	cfg, err := loadConfig(getenv(env))
+	if err != nil {
+		t.Fatalf("the rendered environment is refused: %v", err)
+	}
+	reads, err := migration.VarFileConfigMaps(cfg.Landing.VarFiles)
+	if err != nil || !slices.Equal(reads, []string{"infrastructure-facts", "sovereign-base-inputs", "machine-access"}) {
+		t.Fatalf("the controller reads %v (%v); want the pack's three ConfigMaps", reads, err)
+	}
+
+	var outside []string
+	for key, doc := range docs {
+		var meta struct {
+			Metadata struct {
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+		}
+		if err := yaml.Unmarshal(doc, &meta); err != nil {
+			t.Fatal(err)
+		}
+		if ns := meta.Metadata.Namespace; ns != "" && ns != chartNamespace {
+			outside = append(outside, key+"@"+ns)
+		}
+	}
+	sort.Strings(outside)
+	name := "vm-migration-controller-var-files"
+	if want := []string{"Role/" + name + "@" + migration.InfraNamespace, "RoleBinding/" + name + "@" + migration.InfraNamespace}; !slices.Equal(outside, want) {
+		t.Fatalf("the objects outside %s are %v; want %v", chartNamespace, outside, want)
+	}
+	var role rbacv1.Role
+	var rb rbacv1.RoleBinding
+	docs.decode(t, "Role/"+name, &role)
+	docs.decode(t, "RoleBinding/"+name, &rb)
+	want := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: reads, Verbs: []string{"get"}}}
+	if !reflect.DeepEqual(role.Rules, want) {
+		t.Errorf("the Role in %s grants %+v; want only %+v", migration.InfraNamespace, role.Rules, want)
+	}
+	subject := []rbacv1.Subject{{Kind: "ServiceAccount", Name: "vm-migration-controller", Namespace: chartNamespace}}
+	if !reflect.DeepEqual(rb.Subjects, subject) || rb.RoleRef != (rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: name}) {
+		t.Errorf("RoleBinding = %+v / %+v", rb.Subjects, rb.RoleRef)
+	}
+
+	for values, why := range map[string]string{
+		landingHead + "    []\n":    "no variable file",
+		landingHead + inlineVarFile: "an inline file only",
+		strings.Replace(packVarFileValues, "enabled: true", "enabled: false", 1): "landing off",
+	} {
+		if _, ok := mustRender(t, values)["Role/"+name]; ok {
+			t.Errorf("with %s the chart renders the Role %s", why, name)
 		}
 	}
 }

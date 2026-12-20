@@ -3,6 +3,7 @@ package migration
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
 	"github.com/openova-io/openova/products/vm-migration/internal/jobs"
+	"github.com/openova-io/openova/products/vm-migration/internal/landing"
 	"github.com/openova-io/openova/products/vm-migration/internal/landing/landingtest"
 	"github.com/openova-io/openova/products/vm-migration/internal/result"
 )
@@ -439,5 +441,104 @@ func TestAFenceWithoutAResultStopsTheMachine(t *testing.T) {
 	m := h.want(migName, migrationv1alpha1.MachinePhaseFailed)
 	if m.Fence != nil || m.Error == nil || !strings.Contains(m.Error.Message, "left no readable result") || h.job(migName, "c1") != nil {
 		t.Fatalf("the fence is %+v, the error %+v and the Jobs %q; want no fence state and the cutover stopped", m.Fence, m.Error, h.jobNames())
+	}
+}
+
+// localCutover brings the machine of a plan on the local pack, whose cutover
+// has passed, to Landing: its port reported no address, its volumes are
+// host-path ones, and converted holds the conversion to the asked address
+// and a volume id on every disk.
+func localCutover(t *testing.T) (*harness, *landingtest.Provider) {
+	t.Helper()
+	h := newHarness(t)
+	p := h.localPack()
+	w := newWorld()
+	cutoverFacts(w)
+	h.install(w)
+	h.migration(migName, func(m *migrationv1alpha1.Migration) {
+		c := metav1.NewTime(t0)
+		m.Spec.Cutover = &c
+	})
+	h.reconcile(migName)
+	h.applyWith(p, migName)
+	h.reconcile(migName)
+	h.want(migName, migrationv1alpha1.MachinePhaseInitialCopy)
+	h.bindHostPath(migName)
+	h.now = h.now.Add(time.Minute)
+	h.finish(migName, "c0", copied(0, "cid-root-0", "cid-data-0"), true)
+	h.reconcile(migName)
+	h.want(migName, migrationv1alpha1.MachinePhaseFencing)
+	h.fenced()
+	h.converted()
+	if ws := h.workspace(h.wsName(migName)); landing.Stage(ws) != landing.StagePort {
+		t.Fatalf("the Workspace is at stage %q before the server stage", landing.Stage(ws))
+	}
+	return h, p
+}
+
+// TestALocalPackLandsTheMachine: on the local pack the server boots from the
+// host-path volume by its name, reads the variable files as their writers
+// left them at that time, and the machine is probed on the address the
+// pack's network gave the server.
+func TestALocalPackLandsTheMachine(t *testing.T) {
+	h, p := localCutover(t)
+	facts := h.configMap(InfraNamespace, "infrastructure-facts")
+	facts.Data = map[string]string{"facts.auto.tfvars.json": `{"from":"a later write"}`}
+	h.update(facts)
+	h.reconcile(migName)
+	ws := h.workspace(h.wsName(migName))
+	if landing.Stage(ws) != landing.StageServer || wsVar(ws, landing.VarBootVolumeID) != fmt.Sprintf("pvc-local-%d", rootKey) {
+		t.Fatalf("the Workspace is at stage %q booting %q; want stage server booting pvc-local-%d", landing.Stage(ws), wsVar(ws, landing.VarBootVolumeID), rootKey)
+	}
+	if copied := h.configMap(testNS, "infrastructure-facts"); copied == nil || !reflect.DeepEqual(copied.Data, facts.Data) {
+		t.Fatalf("the server reads the copy %+v; want the data %v of the source as it is now", copied, facts.Data)
+	}
+	h.applyWith(p, migName)
+	h.reconcile(migName)
+	m := h.want(migName, migrationv1alpha1.MachinePhaseValidating)
+	if m.Port == nil || m.Port.IP != engineAddress {
+		t.Fatalf("the landed port is %+v; want the server's own address %s", m.Port, engineAddress)
+	}
+	h.reconcile(migName)
+	j := h.job(migName, "probe")
+	if j == nil {
+		t.Fatalf("no probe Job among %q", h.jobNames())
+	}
+	if args := strings.Join(workerArgs(t, j), " "); args != "probe --address "+engineAddress+" --port 22" {
+		t.Fatalf("the probe runs %q", args)
+	}
+}
+
+// TestAServerWithoutAnAddressFailsAfterTheApplyTimeout: on a pack that gives
+// addresses, a server that reports none is waited for, then fails the
+// landing.
+func TestAServerWithoutAnAddressFailsAfterTheApplyTimeout(t *testing.T) {
+	h, _ := localCutover(t)
+	h.reconcile(migName)
+	h.applyWith(&landingtest.Provider{Client: h.c, ExtraOutputs: map[string]interface{}{"private_address": ""}}, migName)
+	h.reconcile(migName)
+	h.want(migName, migrationv1alpha1.MachinePhaseLanding)
+	h.now = h.now.Add(h.cfg.applyTimeout() + time.Second)
+	h.reconcile(migName)
+	m := h.want(migName, migrationv1alpha1.MachinePhaseFailed)
+	if m.Error == nil || m.Error.Reason != migrationv1alpha1.ReasonLandingFailed || !strings.Contains(m.Error.Message, "the server reports no address") {
+		t.Fatalf("the error is %+v; want LandingFailed for a server with no address", m.Error)
+	}
+}
+
+// TestAVariableFileGoneBeforeTheServerFailsTheLanding: the server stage is
+// not sent when a variable file cannot be copied; the machine fails and
+// says which.
+func TestAVariableFileGoneBeforeTheServerFailsTheLanding(t *testing.T) {
+	h, _ := localCutover(t)
+	h.del(h.configMap(InfraNamespace, "machine-access"))
+	h.reconcile(migName)
+	m := h.want(migName, migrationv1alpha1.MachinePhaseFailed)
+	if m.Error == nil || m.Error.Reason != migrationv1alpha1.ReasonLandingFailed ||
+		!strings.Contains(m.Error.Message, "the ConfigMap "+InfraNamespace+"/machine-access that the landing variable files read does not exist") {
+		t.Fatalf("the error is %+v; want LandingFailed naming the missing file", m.Error)
+	}
+	if ws := h.workspace(h.wsName(migName)); landing.Stage(ws) != landing.StagePort {
+		t.Fatalf("the Workspace moved to stage %q without its variable files", landing.Stage(ws))
 	}
 }

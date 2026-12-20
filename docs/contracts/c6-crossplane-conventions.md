@@ -126,6 +126,12 @@ exists.
 - The join token of a node pool is not a fact: it is Secret
   `catalyst-infra/k3s-join`, key `token`, which first boot writes in every
   region from that region's agent token.
+- A unit Workspace of the migration controller in `vm-migration-system` reads
+  the pack's variable files there, as copies the migration controller keeps
+  equal to the ConfigMaps of `catalyst-infra` they name (the facts, the base
+  inputs and the access document). It reads each source by name and writes
+  only in its own namespace. It never copies a Secret: a variable file of a
+  Secret stops the controller at start.
 - Until the base Workspace exists, that ConfigMap is applied by the same
   post-hand-over step that applies adoption claims today. After that the
   hand-over writes it.
