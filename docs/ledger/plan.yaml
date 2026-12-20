@@ -10477,6 +10477,7 @@ packages:
   - .github/workflows/tree-guards.yaml
   - core/controllers/organization/internal/controller/provisioning_postconditions.go
   - core/controllers/organization/internal/controller/tenant_dns.go
+  - docs/ledger/deleted-paths.txt
   - docs/ledger/plan/done/CLD-212.yaml
   - docs/ledger/plan/found/CLD-212.md
   - infra/providers/_contract/cloudprofile.schema.json
@@ -10486,8 +10487,11 @@ packages:
   - platform/cilium/chart/templates/gateway-api-controller-watchdog.yaml
   - platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml
   - products/catalyst/bootstrap/api/cmd/catalyst-dns/main.go
+  - products/catalyst/bootstrap/api/cmd/verify-purge/main.go
   - products/catalyst/bootstrap/api/internal/cloudprofile/cloudprofile.go
   - products/catalyst/bootstrap/api/internal/cloudprofile/cloudprofile_test.go
+  - products/catalyst/bootstrap/api/internal/cloudprofile/noderegion.go
+  - products/catalyst/bootstrap/api/internal/cloudprofile/noderegion_test.go
   - products/catalyst/bootstrap/api/internal/handler/clustermesh.go
   - products/catalyst/bootstrap/api/internal/handler/deployments.go
   - products/catalyst/bootstrap/api/internal/handler/deployments_object_storage_test.go
@@ -10525,6 +10529,7 @@ packages:
   - products/catalyst/bootstrap/ui/src/lib/infrastructure.types.ts
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-network/LoadBalancersPage.test.tsx
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-network/LoadBalancersPage.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/dashboardJobsTreemap.displayTerms.test.ts
   - products/catalyst/bootstrap/ui/src/pages/sovereign/dashboardJobsTreemap.test.ts
   - products/catalyst/bootstrap/ui/src/pages/sovereign/dashboardJobsTreemap.ts
   - products/catalyst/bootstrap/ui/src/pages/sovereign/jobs.ts
@@ -10537,6 +10542,7 @@ packages:
   - products/catalyst/bootstrap/ui/src/widgets/architecture-graph/types.ts
   - products/catalyst/bootstrap/ui/src/widgets/architecture-graph/useK8sCacheStream.ts
   - products/catalyst/bootstrap/ui/src/widgets/bootstrap-progress/BootstrapProgress.tsx
+  - scripts/baselines/api-structure.json
   - scripts/check-controller-workflow-uniformity.sh
   - scripts/check-vendor-coupling.sh
   - scripts/network-guards-baseline.tsv
@@ -10570,7 +10576,7 @@ packages:
     files: 95
     lines: 2600
   repeatable: false
-  ticket_rev: 5
+  ticket_rev: 6
   dropped: false
   delivers: A Go guard in the module tools/guards holds seven shared directories at hard zero for the provider-leak scanner, so that no shared file under them may name a cloud provider, and the older vendor-coupling guard and its workflow are deleted.
 - id: CLD-221
@@ -24536,8 +24542,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 110
-    lines: 5200
+    files: 140
+    lines: 9500
   repeatable: false
   ticket_rev: 2
   dropped: false
