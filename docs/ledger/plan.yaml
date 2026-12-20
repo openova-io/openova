@@ -32295,6 +32295,7 @@ packages:
   - scripts/baselines/lock-stages.json
   - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
   - products/catalyst/bootstrap/api/internal/clusterwrite/clusterwrite_test.go
+  - .github/workflows/test-bootstrap-api.yaml
   resources: []
   flips: []
   implements: []
