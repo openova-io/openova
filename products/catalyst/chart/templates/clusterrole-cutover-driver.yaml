@@ -453,13 +453,14 @@ rules:
   - apiGroups: ["access.openova.io"]
     resources: ["accesstargets", "accessgrants", "accesssessions"]
     verbs: ["get", "list", "watch"]
-  # MIG-152 — the k8scache informers of bp-vm-migration's kinds
-  # (sourceprovider, networkmap, storagemap, migrationplan). The Sources and
-  # Plans pages of the console list them; without this rule the informers are
-  # refused and every list answers 404. Read-only: the intent routes of the
-  # migration area write to Git, and Flux applies.
+  # MIG-152, MIG-153 — the k8scache informers of bp-vm-migration's kinds
+  # (sourceprovider, networkmap, storagemap, migrationplan, migration). The
+  # Sources, Plans and Migrations pages of the console list them, and the
+  # actions of a migration read its live status; without this rule the
+  # informers are refused and every list answers 404. Read-only: the intent
+  # routes of the migration area write to Git, and Flux applies.
   - apiGroups: ["migration.openova.io"]
-    resources: ["sourceproviders", "networkmaps", "storagemaps", "migrationplans"]
+    resources: ["sourceproviders", "networkmaps", "storagemaps", "migrationplans", "migrations"]
     verbs: ["get", "list", "watch"]
   # SOV-740 — the base Workspace (catalyst-infra/sovereign-base). The route
   # that closes its maintenance window reads Ready and Synced of this region's

@@ -1,7 +1,9 @@
-// kinds_test.go — the migration kinds of bp-vm-migration (MIG-152).
+// kinds_test.go — the migration kinds of bp-vm-migration (MIG-152, MIG-153).
 //
-// The Sources and Plans pages of the console list four kinds through
-// /k8s/<kind>: sourceprovider, networkmap, storagemap and migrationplan. Their
+// The Sources, Plans and Migrations pages of the console list five kinds
+// through /k8s/<kind>: sourceprovider, networkmap, storagemap, migrationplan
+// and migration; the actions of a migration read its live status from the
+// cache by the name migration. Their
 // definitions ship with bp-vm-migration, not with the catalyst chart, so a
 // Sovereign without that Blueprint serves none of them. The tests take the
 // kinds from DefaultKinds itself, so they fail when an entry changes its
@@ -36,9 +38,10 @@ var migrationKinds = map[string]string{
 	"networkmap":     "networkmaps",
 	"storagemap":     "storagemaps",
 	"migrationplan":  "migrationplans",
+	"migration":      "migrations",
 }
 
-// TestDefaultKinds_MigrationKinds pins the four kinds: the exact group,
+// TestDefaultKinds_MigrationKinds pins the five kinds: the exact group,
 // version and resource, namespaced, optional (a cluster without the Blueprint
 // still starts the cache), not sensitive (a source names its login and its
 // epoch, never the login itself), and both the name and the plural resolve.
@@ -62,7 +65,7 @@ func TestDefaultKinds_MigrationKinds(t *testing.T) {
 }
 
 // migrationFactory builds a factory whose registry holds the pod kind and the
-// four migration kinds, each taken from DefaultKinds, on a cluster whose
+// five migration kinds, each taken from DefaultKinds, on a cluster whose
 // discovery serves the given lists.
 func migrationFactory(t *testing.T, served []*metav1.APIResourceList) *Factory {
 	t.Helper()
@@ -126,10 +129,10 @@ func TestMigrationKindsAbsentDefinition(t *testing.T) {
 }
 
 // TestMigrationKindsRBAC holds the verbs the pages' reads need, and no more:
-// catalyst-api's ClusterRole reads the four kinds of migration.openova.io with
+// catalyst-api's ClusterRole reads the five kinds of migration.openova.io with
 // get, list and watch only, else the cache never syncs a kind (every list of
 // the pages answers 404 on a live Sovereign) or the service account could
-// change a source, a map or a plan outside the intent routes. It joins, per
+// change a source, a map, a plan or a migration outside the intent routes. It joins, per
 // kind, the verbs of EVERY rule that reaches the kind or a subresource of it,
 // by name or by a wildcard of the group or the resource.
 func TestMigrationKindsRBAC(t *testing.T) {

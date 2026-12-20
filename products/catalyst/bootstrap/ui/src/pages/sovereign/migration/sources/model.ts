@@ -6,11 +6,12 @@
  */
 import { conditionOf, nameProblem, pinnedImage, readyText, rec, str, type MigrationObject } from './migration.api'
 
-export type MigrationTab = 'sources' | 'plans'
+export type MigrationTab = 'sources' | 'plans' | 'migrations'
 
 export const MIGRATION_TABS: readonly { id: MigrationTab; label: string; path: string }[] = [
   { id: 'sources', label: 'Sources', path: '/migration/sources' },
   { id: 'plans', label: 'Plans', path: '/migration/plans' },
+  { id: 'migrations', label: 'Migrations', path: '/migration/migrations' },
 ]
 
 /** An integer of a text field, or NaN when the text is not a whole number. */

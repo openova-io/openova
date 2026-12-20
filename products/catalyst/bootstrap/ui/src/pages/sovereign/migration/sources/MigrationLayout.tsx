@@ -8,9 +8,11 @@ import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { SourcesPage } from './SourcesPage'
 import { PlansPage } from '../plans/PlansPage'
 import { PlanDetailPage } from '../plans/PlanDetailPage'
+import { MigrationsPage } from '../migrations/MigrationsPage'
+import { MigrationDetailPage } from '../migrations/MigrationDetailPage'
 import { MIGRATION_TABS, type MigrationTab } from './model'
 
-export function MigrationLayout({ tab, plan }: { tab: MigrationTab; plan?: string }) {
+export function MigrationLayout({ tab, plan, migration }: { tab: MigrationTab; plan?: string; migration?: string }) {
   const navigate = useNavigate()
   const { deploymentId, isLoading } = useResolvedDeploymentId()
 
@@ -18,14 +20,16 @@ export function MigrationLayout({ tab, plan }: { tab: MigrationTab; plan?: strin
   if (isLoading) body = <p data-testid="migration-loading" className="text-sm text-[var(--color-text-dim)]">Reading the Sovereign…</p>
   else if (!deploymentId) body = <p data-testid="migration-no-sovereign" className="text-sm text-[var(--color-text-dim)]">No Sovereign is selected.</p>
   else if (tab === 'sources') body = <SourcesPage sovereignId={deploymentId} />
-  else if (plan) body = <PlanDetailPage sovereignId={deploymentId} name={plan} />
+  else if (tab === 'migrations') {
+    body = migration ? <MigrationDetailPage sovereignId={deploymentId} name={migration} /> : <MigrationsPage sovereignId={deploymentId} />
+  } else if (plan) body = <PlanDetailPage sovereignId={deploymentId} name={plan} />
   else body = <PlansPage sovereignId={deploymentId} />
 
   return (
     <div className="p-4" data-testid="migration-page">
       <h1 className="text-lg font-semibold text-[var(--color-text-strong)]">Migration</h1>
       <p className="mb-3 text-sm text-[var(--color-text-dim)]">
-        Virtual machines moved from a source onto the Sovereign: the sources they are read from and the plans that name them.
+        Virtual machines moved from a source onto the Sovereign: the sources they are read from, the plans that name them and the migrations that move them.
       </p>
       <nav role="tablist" className="mb-4 flex gap-2 border-b border-[var(--color-border)]">
         {MIGRATION_TABS.map((t) => {
