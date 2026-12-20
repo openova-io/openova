@@ -10247,7 +10247,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-182]
-  after: [CLD-075, CLD-092, CLD-107, CLD-112, CLD-114, CLD-124, CLD-143, CLD-151, CLD-171, CLD-173, CLD-212, CLD-221, CLD-222, SOV-132, SOV-146, SOV-147, SOV-153, SOV-310, SOV-311, SOV-331, SOV-335, SOV-342, SOV-410, SOV-436, SOV-450, SOV-510, SOV-710, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-060, SEC-154, SEC-229, SEC-330, NET-012, NET-020, NET-100, NET-110, NET-131, NET-185, NET-210, NET-228, NET-257, NET-258, SVC-040, SVC-159, SVC-160, SVC-170, SVC-290, SVC-330, AIP-201, AIP-321, INF-054, INF-060, INF-230, INF-260, INF-320, INF-470]
+  after: [CLD-075, CLD-092, CLD-107, CLD-112, CLD-114, CLD-124, CLD-143, CLD-151, CLD-171, CLD-173, CLD-201, CLD-212, CLD-221, CLD-222, SOV-132, SOV-146, SOV-147, SOV-153, SOV-310, SOV-311, SOV-331, SOV-335, SOV-342, SOV-410, SOV-436, SOV-450, SOV-510, SOV-710, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-060, SEC-154, SEC-229, SEC-330, NET-012, NET-020, NET-100, NET-110, NET-131, NET-185, NET-210, NET-228, NET-257, NET-258, SVC-040, SVC-159, SVC-160, SVC-170, SVC-290, SVC-330, AIP-201, AIP-321, INF-054, INF-060, INF-230, INF-260, INF-320, INF-470]
   touches:
   - infra/providers/hetzner/**
   - products/catalyst/bootstrap/api/internal/providers/hetzner/**
@@ -10279,32 +10279,64 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-175, CLD-212]
-  after: [CLD-075, FND-095, FND-096, FND-208, CLD-092, CLD-112, CLD-124, CLD-143, CLD-168, CLD-221, CLD-222, SOV-035, SOV-132, SOV-153, SOV-242, SOV-250, SOV-311, SOV-322, SOV-331, SOV-335, SOV-340, SOV-430, SOV-436, SOV-450, SEC-060, SEC-154, SEC-224, SEC-234, SEC-238, SEC-242, SEC-275, SEC-330, NET-071, NET-110, NET-131, NET-140, NET-181, NET-196, NET-224, SVC-185, SVC-200, SVC-205, SVC-260, SVC-261, SVC-300, CTL-020, CTL-038, CTL-162, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-210, CTL-220, CTL-222, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-410, CTL-420, CTL-710, CTL-801, CTL-802, CTL-810, CMP-041, CMP-045, CMP-053, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-072, CMP-074, CMP-076, CMP-077, CMP-078, CMP-079, CMP-084, CMP-086, CMP-091, CMP-101, CMP-111, CMP-131, CMP-141, BSS-040, BSS-050, BSS-101, BSS-107, BSS-108, BSS-112, BSS-113, BSS-123, BSS-141, BSS-201, AIP-111, AIP-120, AIP-156, AIP-157, AIP-181, AIP-182, AIP-184, AIP-190, AIP-291, AIP-293, AIP-321, INF-010, INF-040, INF-054, INF-110, INF-130, INF-135, INF-140, INF-230, INF-260, INF-420, INF-450, INF-455, INF-460, INF-470, INF-510, INF-515, MIG-152, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-104, ACC-109, PRD-030, PRD-201, PRD-203, PRD-303, PRD-501, PRD-508, PRD-601, PRD-602, PRD-603, PRD-605]
+  after: [CLD-075]
   touches:
-  - infra/providers/aws/**
+  - .github/workflows/cloud-init-size.yaml
   - docs/generated/providers.md
-  - tools/guards/cmd/first-boot-size/**
+  - docs/ledger/plan/done/CLD-201.yaml
+  - docs/ledger/plan/found/CLD-201.md
+  - infra/providers/aws/.terraform.lock.hcl
+  - infra/providers/aws/README.md
+  - infra/providers/aws/cloudinit-worker.tftpl
+  - infra/providers/aws/main.tf
+  - infra/providers/aws/outputs.tf
+  - infra/providers/aws/pack.yaml
+  - infra/providers/aws/profile.yaml
+  - infra/providers/aws/provider-substitutes.yaml.tftpl
+  - infra/providers/aws/seal/main.tf
+  - infra/providers/aws/tests/contract.tftest.hcl
+  - infra/providers/aws/tests/refusals.tftest.hcl
+  - infra/providers/aws/tofu-providers.txt
+  - infra/providers/aws/variables.tf
+  - infra/providers/aws/versions.tf
+  - products/catalyst/bootstrap/api/internal/cloudprofile/cloudprofile_test.go
+  - products/catalyst/bootstrap/api/internal/providers/conformance/conformance_test.go
   - scripts/cloudinit-size-check.sh
   - scripts/lint-cloudinit.sh
-  - .github/workflows/cloud-init-size.yaml
-  - tools/guards/cmd/trigger-reads/**
+  - tools/guards/cmd/first-boot-size/ceilings.txt
+  - tools/guards/cmd/first-boot-size/main.go
+  - tools/guards/cmd/first-boot-size/main_test.go
+  - tools/guards/cmd/first-boot-size/worstcase.go
+  - tools/guards/cmd/first-boot-size/worstcase_aws.go
+  - tools/guards/cmd/first-boot-size/worstcase_test.go
   - tools/guards/cmd/installation-literals/register.yaml
-  - tools/guards/cmd/installation-literals/baseline.yaml
-  - scripts/baselines/**
+  - tools/guards/cmd/trigger-reads/reads.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test -e tools/guards/cmd/first-boot-size/worstcase_aws.go; echo $?"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "cd infra/providers/aws && tofu init -backend=false -input=false > /dev/null && x=\"$(tofu test -no-color 2>&1)\" && grep -q -x -F 'tests/contract.tftest.hcl... pass' <<<\"$x\" && grep -q -x -F 'tests/refusals.tftest.hcl... pass' <<<\"$x\""
+  - id: A2
+    run: "cd tools/guards && x=\"$(go test -count=1 -v -run 'TestTheAWSWorstCaseAdmitsTheWorkersAndRefusesTheControlPlane|TestTheGeneratedModule|TestTheWorstCaseRefusesWhatItCannotRender' ./cmd/first-boot-size 2>&1)\" && grep -q -F -- '--- PASS: TestTheAWSWorstCaseAdmitsTheWorkersAndRefusesTheControlPlane' <<<\"$x\" && grep -q -F -- '--- PASS: TestTheGeneratedModule' <<<\"$x\""
+  - id: A3
+    run: "bash scripts/cloudinit-size-check.sh aws"
+  - id: A4
+    run: "test -d infra/providers/aws && ! git grep -q -E '#include|aws_s3_object' -- infra/providers/aws && grep -q -F 'a control plane on this cloud is refused until first boot is smaller' infra/providers/aws/main.tf"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 60
+    lines: 3700
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Module to contract version 1 with host-port load balancer targets, day2_facts and the pack's seal hook.
+  delivers: An OpenTofu module for the third cloud that meets the cloud contract, gives the rendered first-boot file to each machine as its user data with no storage bucket step, and a target of the Go size guard for that cloud that holds its worker rows and refuses its control plane.
 - id: CLD-202
   title: AWS profile, adapter and overlay
   area: CLD
