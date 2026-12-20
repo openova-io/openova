@@ -37,6 +37,15 @@ const (
 	baseState   = "sovereign-base"
 	unitPrefix  = "catalyst-infra-"
 	statePrefix = "tofu-state"
+	// canaryState is the state of the permanent canary Workspace
+	// catalyst-infra/state-canary that every Sovereign has
+	// (clusters/_template/infrastructure/base/state-canary.yaml, CLD-171): its
+	// inline module holds one terraform_data, a resource of OpenTofu's
+	// built-in provider that makes nothing in a cloud. The step that deletes
+	// the day-2 claims leaves it, so its state keeps that resource.
+	canaryState = unitPrefix + "state-canary"
+	// builtinData is the type of the canary's resource.
+	builtinData = "terraform_data"
 	// baseInputs and secretInputs are the exported var-files of the base
 	// Workspace: the ConfigMap sovereign-base-inputs and the Secret
 	// sovereign-base-secret-inputs of the namespace catalyst-infra. A unit's
@@ -102,8 +111,9 @@ func DecommissionMain(ctx context.Context, args []string, stderr io.Writer) ([]s
 // cluster, the inputs name the Sovereign of --confirm-fqdn, the module's
 // pack reads and the folder _shared is beside the module; it refuses before
 // the first destroy unless the base pulls as a state that names the
-// Sovereign of --confirm-fqdn and every state with resources is the base or
-// a unit of the pack with its var-file.
+// Sovereign of --confirm-fqdn and every state with resources is the base, a
+// unit of the pack with its var-file, or the canary's with terraform_data
+// only.
 func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence []string, err error) {
 	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
 		return nil, errors.New("decommission runs on the owner's machine outside any cluster, and this process runs in a Pod (KUBERNETES_SERVICE_HOST is set); nothing is destroyed")
@@ -163,8 +173,9 @@ func decommission(ctx context.Context, c decom, d deps, log io.Writer) (evidence
 		return evidence, err
 	}
 	evidence = append(evidence, "the bucket's states: "+strings.Join(plan.listed, ", "))
+	evidence = append(evidence, plan.kept...)
 	if len(plan.order) == 0 {
-		return append(evidence, "no state holds a resource: nothing is left to destroy"), nil
+		return append(evidence, "no state holds a resource to destroy: nothing is left to destroy"), nil
 	}
 	if err := copyTree(filepath.Dir(c.module), filepath.Join(work, "tree")); err != nil {
 		return evidence, fmt.Errorf("copy the module: %w", err)
@@ -397,16 +408,20 @@ func index(key json.RawMessage) string {
 }
 
 // destroyPlan is the order of the destroy, the units in the reverse order of
-// the pack and the base last, and the states the bucket lists.
+// the pack and the base last, the states the bucket lists, and a line for
+// each state with resources that stays without a destroy.
 type destroyPlan struct {
-	order, listed []string
+	order, listed, kept []string
 }
 
 // plan orders the destroy and refuses, before the first destroy, a bucket
 // without the base, a base that pulled as nothing, a base that names another
 // Sovereign than --confirm-fqdn, a state with resources that is neither the
-// base nor a unit of the pack, a unit with resources and no var-file, and a
-// destroy while the base names no Sovereign.
+// base nor a unit of the pack nor the canary's, a canary state that holds a
+// resource other than terraform_data, a unit with resources and no var-file,
+// and a destroy while the base names no Sovereign. The canary's state is
+// left out of the destroy: what it holds makes nothing in a cloud, and it
+// stays in the bucket, which stays.
 func (r decomRun) plan(units []string, states map[string]state) (destroyPlan, error) {
 	p := destroyPlan{}
 	base, ok := states[baseState]
@@ -424,9 +439,20 @@ func (r decomRun) plan(units []string, states map[string]state) (destroyPlan, er
 		known[unitPrefix+u] = true
 	}
 	for name, s := range states {
-		if len(s.instances) > 0 && !known[name] {
+		if len(s.instances) == 0 || known[name] {
+			continue
+		}
+		if name != canaryState {
 			return p, fmt.Errorf("the bucket holds the state %s with %d resources, which is neither the base nor a bootstrap unit of the pack: delete its claim in the Sovereign first; nothing is destroyed", name, len(s.instances))
 		}
+		var held []string
+		for _, i := range s.instances {
+			if !strings.HasPrefix(i.address, builtinData+".") {
+				return p, fmt.Errorf("the canary's state %s holds %s, which is not a %s of OpenTofu's own and may hold a cloud resource: the canary holds one %s only; nothing is destroyed", name, i.address, builtinData, builtinData)
+			}
+			held = append(held, i.address)
+		}
+		p.kept = append(p.kept, fmt.Sprintf("the canary's state %s stays: %s makes nothing in a cloud", name, strings.Join(held, ", ")))
 	}
 	for i := len(units) - 1; i >= 0; i-- {
 		name := unitPrefix + units[i]
