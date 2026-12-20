@@ -10484,6 +10484,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/provisioner/kept_variables_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/provider_wire_schema_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner_test.go
   - products/catalyst/bootstrap/ui/src/app/layouts/AuthLayout.tsx
   - products/catalyst/bootstrap/ui/src/pages/designs/DesignShowcase.tsx
   - products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail.tsx
