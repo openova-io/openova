@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T08:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-20T08:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -320,6 +320,7 @@ flowchart LR
 | 2026-12-20T07:06 | [#11161](https://github.com/openova-io/openova/pull/11161) | #10834 | fix(vm-migration): a machine lands on the local pack: the po |
 | 2026-12-20T07:16 | [#11160](https://github.com/openova-io/openova/pull/11160) | #11137 | fix(vm-migration): no cutover on a rehearsal, a true Cancel  |
 | 2026-12-20T05:02 | [#11159](https://github.com/openova-io/openova/pull/11159) | #7087 | docs(ledger): plan update |
+| 2026-12-20T08:36 | [#11158](https://github.com/openova-io/openova/pull/11158) | #10882 | fix(sovereign): the gate checks assert the Workspaces that r |
 | 2026-12-20T04:45 | [#11157](https://github.com/openova-io/openova/pull/11157) | #7087 | docs(ledger): plan update |
 | 2026-12-20T04:39 | [#11155](https://github.com/openova-io/openova/pull/11155) | #7087 | docs(ledger): plan update |
 | 2026-12-20T04:35 | [#11153](https://github.com/openova-io/openova/pull/11153) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T01:18 | [#11139](https://github.com/openova-io/openova/pull/11139) | #7087 | docs(ledger): plan update |
 | 2026-12-20T01:03 | [#11138](https://github.com/openova-io/openova/pull/11138) | #7087 | docs(ledger): plan update |
 | 2026-12-20T03:10 | [#11137](https://github.com/openova-io/openova/pull/11137) | #11136 | feat(console): the Migrations page of the migration area, to |
-| 2026-12-20T00:53 | [#11135](https://github.com/openova-io/openova/pull/11135) | #7087 | docs(ledger): plan update |
 
 ---
 
