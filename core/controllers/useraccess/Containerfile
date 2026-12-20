@@ -17,10 +17,10 @@
 # both the shared module root and the per-controller tree.
 #
 # Two stages:
-#   build  — golang:1.23-alpine with go mod cache
+#   build  — golang:1.25.14-alpine3.24 with go mod cache
 #   final  — alpine:3.20 minimal runtime (CA certs + tzdata + binary)
 
-FROM docker.io/library/golang:1.23-alpine AS build
+FROM docker.io/library/golang:1.25.14-alpine3.24@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS build
 WORKDIR /workspace
 
 # Cache layer for go.mod / go.sum at the shared module root.
