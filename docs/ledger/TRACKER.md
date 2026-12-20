@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T08:15:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-20T08:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-20T08:28 | [#11175](https://github.com/openova-io/openova/pull/11175) | #7087 | docs(ledger): plan update |
 | 2026-12-20T07:21 | [#11174](https://github.com/openova-io/openova/pull/11174) | #7087 | docs(ledger): plan update |
 | 2026-12-20T06:40 | [#11172](https://github.com/openova-io/openova/pull/11172) | #7087 | docs(ledger): plan update |
 | 2026-12-20T07:33 | [#11171](https://github.com/openova-io/openova/pull/11171) | #11059 | fix(ci-runner): a run outside systemd is known by its boot a |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T01:03 | [#11138](https://github.com/openova-io/openova/pull/11138) | #7087 | docs(ledger): plan update |
 | 2026-12-20T03:10 | [#11137](https://github.com/openova-io/openova/pull/11137) | #11136 | feat(console): the Migrations page of the migration area, to |
 | 2026-12-20T00:53 | [#11135](https://github.com/openova-io/openova/pull/11135) | #7087 | docs(ledger): plan update |
-| 2026-12-20T00:44 | [#11134](https://github.com/openova-io/openova/pull/11134) | #7087 | docs(ledger): plan update |
 
 ---
 
