@@ -39,9 +39,13 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -98,7 +102,13 @@ func run(ctx context.Context, getenv func(string) string, log *slog.Logger) erro
 	if err != nil {
 		return fmt.Errorf("manager: %w", err)
 	}
-	if err := setupManager(mgr, cfg, log); err != nil {
+	probe := rest.CopyConfig(restConfig)
+	probe.Timeout = discoveryTimeout
+	disc, err := discovery.NewDiscoveryClientForConfig(probe)
+	if err != nil {
+		return fmt.Errorf("discovery client: %w", err)
+	}
+	if err := setupManager(mgr, cfg, disc, log); err != nil {
 		return err
 	}
 	log.Info("vm-migration-controller starting", "namespace", cfg.Namespace, "writerRegion", cfg.WriterRegion)
@@ -107,8 +117,9 @@ func run(ctx context.Context, getenv func(string) string, log *slog.Logger) erro
 
 // setupManager adds the reconcilers, the health and readiness checks and the
 // internal server that checks callers with the TokenReview audience Audience.
-func setupManager(mgr ctrl.Manager, cfg config, log *slog.Logger) error {
-	if err := registerReconcilers(mgr, cfg); err != nil {
+// disc says which optional kinds the API server serves.
+func setupManager(mgr ctrl.Manager, cfg config, disc discovery.DiscoveryInterface, log *slog.Logger) error {
+	if err := registerReconcilers(mgr, cfg, disc, log); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
@@ -174,11 +185,16 @@ func newScheme() (*runtime.Scheme, error) {
 	if err := migrationv1alpha1.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
+	if err := apiextensionsv1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
 	return scheme, nil
 }
 
 // managerOptions elects one writer through the Lease LeaseName in the
-// controller's namespace and watches namespaced objects only there.
+// controller's namespace and watches namespaced objects only there. Of the
+// definitions it caches only the one of MigrationWave, which it watches while
+// the kind is not served.
 func managerOptions(scheme *runtime.Scheme, namespace string) ctrl.Options {
 	return ctrl.Options{
 		Scheme:                        scheme,
@@ -188,12 +204,20 @@ func managerOptions(scheme *runtime.Scheme, namespace string) ctrl.Options {
 		LeaderElectionID:              LeaseName,
 		LeaderElectionNamespace:       namespace,
 		LeaderElectionReleaseOnCancel: true,
-		Cache:                         cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
+		Cache: cache.Options{
+			DefaultNamespaces: map[string]cache.Config{namespace: {}},
+			ByObject: map[client.Object]cache.ByObject{
+				&apiextensionsv1.CustomResourceDefinition{}: {Field: fields.OneTermEqualSelector("metadata.name", waveDefinition)},
+			},
+		},
 	}
 }
 
-// registerReconcilers is the one place a reconciler joins the manager.
-func registerReconcilers(mgr ctrl.Manager, cfg config) error {
+// registerReconcilers is the one place a reconciler joins the manager. disc
+// says whether the API server serves MigrationWave; when it does not, or does
+// not answer, the controller starts without waves, logs why, and takes them up
+// when the definition of the kind is established (optional_wave.go).
+func registerReconcilers(mgr ctrl.Manager, cfg config, disc discovery.DiscoveryInterface, log *slog.Logger) error {
 	if err := providerReconciler(mgr.GetClient(), cfg).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("source provider reconciler: %w", err)
 	}
@@ -211,18 +235,38 @@ func registerReconcilers(mgr ctrl.Manager, cfg config) error {
 	if err := planReconciler(asker).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("migration plan reconciler: %w", err)
 	}
+	served, err := wavesServed(disc)
+	switch {
+	case err != nil:
+		log.Warn("discovery did not say whether MigrationWave is served: the controller starts without waves and takes them up once the definition is seen established",
+			"definition", waveDefinition, "error", err.Error())
+	case !served:
+		log.Warn("the API server does not serve MigrationWave: the controller starts without waves and takes them up once the definition is installed",
+			"definition", waveDefinition)
+	}
 	waves := &wave.Reconciler{Client: mgr.GetClient(), Config: wave.Config{Namespace: cfg.Namespace}, Now: time.Now}
-	if err := waves.SetupWithManager(mgr); err != nil {
-		return fmt.Errorf("migration wave reconciler: %w", err)
+	later := &waveTakeUp{mgr: mgr, waves: waves, log: log}
+	if served {
+		if err := waves.SetupWithManager(mgr); err != nil {
+			return fmt.Errorf("migration wave reconciler: %w", err)
+		}
+	} else {
+		definition := &waveDefinitionReconciler{client: mgr.GetClient(), takeUp: later.takeUp}
+		if err := definition.SetupWithManager(mgr); err != nil {
+			return fmt.Errorf("migration wave definition reconciler: %w", err)
+		}
 	}
 	// The Migration reconciler lands machines through the landing module; it
 	// runs only when landing is on and names the image the module boots.
 	if !cfg.Landing.Enabled || cfg.Landing.Image == "" {
 		return nil
 	}
-	if err := migrationReconciler(mgr, cfg).SetupWithManager(mgr); err != nil {
+	migrations := migrationReconciler(mgr, cfg)
+	migrations.WavesLater = !served
+	if err := migrations.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("migration reconciler: %w", err)
 	}
+	later.migrations = migrations
 	return nil
 }
 

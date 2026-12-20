@@ -30,10 +30,13 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	migrationv1alpha1 "github.com/openova-io/openova/products/vm-migration/api/v1alpha1"
 	"github.com/openova-io/openova/products/vm-migration/internal/jobs"
@@ -86,6 +89,13 @@ type MigrationReconciler struct {
 	Config   Config
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// WavesLater leaves the watch of MigrationWave out at setup, because the
+	// API server does not serve the kind yet: a watch of a kind that is not
+	// served fails the cache sync and stops the manager. WatchWaves adds the
+	// watch once the kind is served.
+	WavesLater bool
+
+	controller controller.Controller
 }
 
 // SetupWithManager registers the reconciler with mgr.
@@ -98,15 +108,32 @@ func (r *MigrationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	workspace := &unstructured.Unstructured{}
 	workspace.SetGroupVersionKind(landing.GVK)
-	return ctrl.NewControllerManagedBy(mgr).Named("migration").
+	b := ctrl.NewControllerManagedBy(mgr).Named("migration").
 		For(&migrationv1alpha1.Migration{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&batchv1.Job{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(workspace).
-		Watches(&migrationv1alpha1.MigrationPlan{}, handler.EnqueueRequestsFromMapFunc(r.migrationsOf)).
-		Watches(&migrationv1alpha1.MigrationWave{}, handler.EnqueueRequestsFromMapFunc(r.migrationsOfWave)).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(migrationOfPod)).
-		Complete(r)
+		Watches(&migrationv1alpha1.MigrationPlan{}, handler.EnqueueRequestsFromMapFunc(r.migrationsOf))
+	if !r.WavesLater {
+		b = b.Watches(&migrationv1alpha1.MigrationWave{}, handler.EnqueueRequestsFromMapFunc(r.migrationsOfWave))
+	}
+	c, err := b.Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(migrationOfPod)).Build(r)
+	if err != nil {
+		return err
+	}
+	r.controller = c
+	return nil
+}
+
+// WatchWaves adds the watch of MigrationWave to the controller set up with
+// WavesLater, once the API server serves the kind; the controller may already
+// run.
+func (r *MigrationReconciler) WatchWaves(c cache.Cache) error {
+	if r.controller == nil {
+		return errors.New("the migration controller is not set up")
+	}
+	return r.controller.Watch(source.Kind[client.Object](c, &migrationv1alpha1.MigrationWave{},
+		handler.EnqueueRequestsFromMapFunc(r.migrationsOfWave)))
 }
 
 // migrationOfPod maps a pod of a Job to its Migration: a phase of a rollback

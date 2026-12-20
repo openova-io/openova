@@ -187,6 +187,12 @@ export function cancelable(rows: MachineRow[]): MachineRow[] {
   return rows.filter((r) => r.phase !== 'Canceled' && !r.cancelRequested && !cutoverBegun(r.phase))
 }
 
+/** Why a rehearsal takes no cutover time: the definition of the Migration ignores it there. */
+export const REHEARSAL_NO_CUTOVER = 'A rehearsal ignores the cutover time: it lands copies and never stops a machine on the source.'
+
+/** Why the cancel is not offered while the migration reports no machine (a failed one may never report one). */
+export const NO_MACHINE_YET = 'The migration reports no machine, so none can be chosen to cancel.'
+
 /**
  * Why each action is not offered now ('' when it is). The routes decide on
  * their own; this only keeps a person from asking what they refuse.
@@ -205,9 +211,12 @@ export function blockedOf(o: MigrationObject): Record<Action, string> {
   const waiting = rows.some((r) => !r.migrated && r.phase !== 'Canceled')
   const begun = rows.filter((r) => cutoverBegun(r.phase))
   return {
-    cutover: begun.length
-      ? `The cutover of ${begun.map((r) => r.name).join(', ')} has begun; the time cannot change.`
-      : '',
+    cutover:
+      spec.rehearsal === true
+        ? REHEARSAL_NO_CUTOVER
+        : begun.length
+          ? `The cutover of ${begun.map((r) => r.name).join(', ')} has begun; the time cannot change.`
+          : '',
     accept:
       spec.rehearsal === true
         ? 'A rehearsal is never accepted.'
@@ -223,7 +232,11 @@ export function blockedOf(o: MigrationObject): Record<Action, string> {
       : rollbackRequested
         ? 'A rollback is already requested.'
         : '',
-    cancel: cancelable(rows).length ? '' : 'No machine can be canceled: each is canceled or its cutover has begun.',
+    cancel: !rows.length
+      ? NO_MACHINE_YET
+      : cancelable(rows).length
+        ? ''
+        : 'No machine can be canceled: each is canceled or its cutover has begun.',
   }
 }
 

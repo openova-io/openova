@@ -397,6 +397,58 @@ describe('the Migrations tab of /migration', () => {
     )
     expect(writes().map((c) => c.body)).toEqual([{ vms: ['vm-5'] }])
   })
+
+  it('offers no cutover time on a rehearsal, which ignores it and never stops a machine on the source', async () => {
+    const r1 = obj('r1', { plan: 'p1', vms: ['vm-1'], rehearsal: true }, { phase: 'Running', vms: [{ id: 'vm-1', name: 'web1', phase: 'Syncing' }] })
+    routes['GET /k8s/migration'] = list(r1)
+    renderAt('/migration/migrations/r1')
+    await screen.findByTestId('migration-machines-table')
+    await waitFor(() => expect(button('migration-action-cancel').disabled).toBe(false))
+    expect(button('migration-action-cutover').disabled).toBe(true)
+    expect(button('migration-action-cutover').title).toBe('A rehearsal ignores the cutover time: it lands copies and never stops a machine on the source.')
+    // Landed, the rehearsal still says why, not that a cutover has begun.
+    const landed = blockedOf(obj('r2', { rehearsal: true }, { phase: 'Landed', vms: [{ id: 'a', name: 'web1', phase: 'Landed' }] }))
+    expect(landed.cutover).toBe('A rehearsal ignores the cutover time: it lands copies and never stops a machine on the source.')
+  })
+
+  it('says the migration reports no machine when the cancel has none to offer', async () => {
+    const none = 'The migration reports no machine, so none can be chosen to cancel.'
+    renderAt('/migration/migrations/m0')
+    await screen.findByTestId('migration-machines-empty')
+    await waitFor(() => expect(button('migration-action-rollback').disabled).toBe(false))
+    expect(button('migration-action-cancel').disabled).toBe(true)
+    expect(button('migration-action-cancel').title).toBe(none)
+    expect(blockedOf(M0).cancel).toBe(none)
+    // A failed migration that reported no machine: no promise that one comes.
+    expect(blockedOf(obj('m8', { plan: 'p8' }, { phase: 'Failed' })).cancel).toBe(none)
+  })
+})
+
+describe('the action dialog while a request is in flight', () => {
+  it('stays open on Escape, the backdrop, the cross and Close, and shows the refusal that arrives after', async () => {
+    let answer: (r: Reply) => void = () => {}
+    routes['POST /migration/migrations/m2/accept'] = () =>
+      new Promise<Reply>((resolve) => {
+        answer = resolve
+      })
+    const onClose = vi.fn()
+    render(<ActionDialog action="accept" name="m2" cutover="" rows={[]} onClose={onClose} onDone={() => {}} />)
+    fireEvent.click(primaryOf('accept'))
+    await waitFor(() => expect(writes().map((c) => c.path)).toEqual(['/migration/migrations/m2/accept']))
+    expect(primaryOf('accept').disabled).toBe(true)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(screen.getByTestId('infrastructure-modal-migration-accept'))
+    fireEvent.click(screen.getByTestId('infrastructure-modal-migration-accept-close'))
+    fireEvent.click(screen.getByTestId('infrastructure-modal-migration-accept-secondary'))
+    expect(onClose).not.toHaveBeenCalled()
+    answer(refusal(409, { error: 'rollback-requested' }))
+    expect((await screen.findByTestId('migration-action-failed')).textContent).toBe(
+      'The migration was not accepted: A rollback is requested; the migration can no longer be accepted.',
+    )
+    // Once the answer is in, the dialog closes again.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('the cutover dialog clock', () => {

@@ -633,6 +633,19 @@ func TestChartRBAC(t *testing.T) {
 	if want := []string{"persistentvolumes:delete", "persistentvolumes:patch", "tokenreviews:create"}; !reflect.DeepEqual(clusterWrites, want) {
 		t.Errorf("cluster-wide writes = %v, want %v", clusterWrites, want)
 	}
+	// The definition of MigrationWave is read by name only, the name the
+	// manager's cache selects (optional_wave.go).
+	var definitions []rbacv1.PolicyRule
+	for _, r := range cluster.Rules {
+		if slices.Contains(r.Resources, "customresourcedefinitions") {
+			definitions = append(definitions, r)
+		}
+	}
+	wantDefinitions := []rbacv1.PolicyRule{{APIGroups: []string{"apiextensions.k8s.io"}, Resources: []string{"customresourcedefinitions"},
+		ResourceNames: []string{waveDefinition}, Verbs: []string{"get", "list", "watch"}}}
+	if !reflect.DeepEqual(definitions, wantDefinitions) {
+		t.Errorf("the ClusterRole reads definitions with %+v, want %+v", definitions, wantDefinitions)
+	}
 	subject := []rbacv1.Subject{{Kind: "ServiceAccount", Name: "vm-migration-controller", Namespace: chartNamespace}}
 	var rb rbacv1.RoleBinding
 	var crb rbacv1.ClusterRoleBinding
