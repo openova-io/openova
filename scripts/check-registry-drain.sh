@@ -441,17 +441,23 @@ images() {
 seed() {
   local t
   mkdir -p "$CASE_DIR/registry-data" "$CASE_DIR/probe"
-  bounded 60 "the seed registry" docker run -d --name "$SEED" --network host -e REGISTRY_HTTP_ADDR=127.0.0.1:5139 \
+  # Published on a port of the loopback address that the kernel chooses, not a fixed one of the
+  # host network: a fixed port is one port for every job of the machine.
+  local addr
+  bounded 60 "the seed registry" docker run -d --name "$SEED" -p 127.0.0.1::5000 \
     -v "$CASE_DIR/registry-data:/var/lib/registry" "$REG_IMAGE" > /dev/null
+  addr="$(docker port "$SEED" 5000/tcp | head -n 1)"
+  [ -n "$addr" ] || fail "the seed registry has no published port"
   t=$(($(now) + 30))
-  until curl -fsS -o /dev/null --max-time 2 http://127.0.0.1:5139/v2/; do
+  until curl -fsS -o /dev/null --max-time 2 "http://$addr/v2/"; do
     [ "$(now)" -lt "$t" ] || fail "the seed registry did not answer within 30 s"
     sleep 1
   done
   printf 'registry-drain probe %s\n' "$(date +%s%N)" > "$CASE_DIR/probe/probe.txt"
   tar -C "$CASE_DIR/probe" -cf "$CASE_DIR/probe.tar" probe.txt
-  bounded 60 "docker import of the probe image" docker import "$CASE_DIR/probe.tar" 127.0.0.1:5139/probe/drain:1 > /dev/null
-  bounded 120 "docker push of the probe image" docker push -q 127.0.0.1:5139/probe/drain:1 > /dev/null
+  bounded 60 "docker import of the probe image" docker import "$CASE_DIR/probe.tar" "$addr/probe/drain:1" > /dev/null
+  bounded 120 "docker push of the probe image" docker push -q "$addr/probe/drain:1" > /dev/null
+  docker rmi "$addr/probe/drain:1" > /dev/null 2>&1 || true
   docker rm -f "$SEED" > /dev/null
 }
 

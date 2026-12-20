@@ -220,26 +220,33 @@ jobs:
           set -euo pipefail
           IMG="${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}"
           TOKEN="$(head -c 24 /dev/urandom | base64 | tr -d '\n')"
-          docker run -d --name "dr-smoke-${GITHUB_RUN_ID}" --network host \
-            -e LISTEN_ADDR=":18081" \
+          # The image listens on 8080 off the host network, published on a port of the
+          # loopback address that the kernel chooses: a fixed port of the host network is one
+          # port for every job of the machine, and two jobs of two pull requests cannot hold it
+          # at once.
+          docker run -d --name "dr-smoke-${GITHUB_RUN_ID}" -p 127.0.0.1::8080 \
+            -e LISTEN_ADDR=":8080" \
             -e RENDER_TOKEN="$TOKEN" \
             "$IMG"
+          addr="$(docker port "dr-smoke-${GITHUB_RUN_ID}" 8080/tcp | head -n 1)"
+          [ -n "$addr" ] || { echo "FAIL: the smoke container has no published port"; exit 1; }
+          BASE="http://${addr}"
           ok=0
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1; then ok=1; break; fi
+            if curl -fsS "$BASE/healthz" >/dev/null 2>&1; then ok=1; break; fi
             sleep 1
           done
           [ "$ok" = "1" ] || { echo "FAIL: /healthz never served"; docker logs "dr-smoke-${GITHUB_RUN_ID}"; exit 1; }
           echo "healthz OK"
 
-          curl -fsS http://127.0.0.1:18081/readyz >/dev/null
+          curl -fsS "$BASE/readyz" >/dev/null
           echo "readyz OK (the image rendered its own sample document at start-up)"
 
           # The token gate: without the header, 401.
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
             -H 'Content-Type: application/json' \
             --data @products/chargeback/docrender/testdata/invoice.json \
-            http://127.0.0.1:18081/v1/render)
+            "$BASE/v1/render")
           [ "$code" = "401" ] || { echo "FAIL: unauthenticated render returned $code, want 401"; docker logs "dr-smoke-${GITHUB_RUN_ID}"; exit 1; }
           echo "token gate OK"
 
@@ -248,7 +255,7 @@ jobs:
             -H 'Content-Type: application/json' \
             -H "X-Render-Token: $TOKEN" \
             --data @products/chargeback/docrender/testdata/bss-invoice.json \
-            -o /tmp/smoke.pdf http://127.0.0.1:18081/v1/render
+            -o /tmp/smoke.pdf "$BASE/v1/render"
           head -c 5 /tmp/smoke.pdf | grep -q '%PDF-' || { echo "FAIL: the response is not a PDF"; head -c 200 /tmp/smoke.pdf; exit 1; }
           size=$(stat -c%s /tmp/smoke.pdf)
           [ "$size" -gt 1200 ] || { echo "FAIL: the rendered document is only $size bytes"; exit 1; }
@@ -267,7 +274,7 @@ jobs:
           head -c 3000000 /dev/zero | tr '\0' 'a' > /tmp/big.json
           code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
             -H 'Content-Type: application/json' -H "X-Render-Token: $TOKEN" \
-            --data-binary @/tmp/big.json http://127.0.0.1:18081/v1/render)
+            --data-binary @/tmp/big.json "$BASE/v1/render")
           [ "$code" = "413" ] || { echo "FAIL: a 3 MB body returned $code, want 413"; exit 1; }
           echo "body cap OK"
 
