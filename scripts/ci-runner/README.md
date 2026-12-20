@@ -220,13 +220,18 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `helm registry login`) at `OWNCI_REGISTRY_TOKEN`; `GITHUB_TOKEN` (what `github.token` is) is
   the runner's API token. `RELEASE_WRITER_KEY` is the runner's own deploy key
   `release-writer (ci-runner-1)`; `RELEASE_COSIGN_KEY` and `RELEASE_COSIGN_PASSWORD` are the
-  runner's release signing key (rotated by pull request 9494). `cut-release-candidate.yaml`
+  runner's release signing key (rotated by pull request 9494), handed only to the workflows whose
+  own file declares them (one line per workflow, not `*`). `cut-release-candidate.yaml`
   alone also receives `BASTION_HARBOR_ROBOT_TOKEN` (`/etc/ownci/bastion-harbor-robot.token`), the
-  robot its check 5 reads the bastion's Harbor with, on a dry run too; without that file the cut
-  stops before it starts. Only the two registry and API names are given to every workflow
-  (`*`); a signing name is given per workflow, to those whose file names it
-  (`secrets.<NAME>`), and `ownci publishes` fails on a `*` signing line or on a name given to a
-  workflow whose file does not declare it. The leak check runs on every
+  robot its check 5 reads the bastion's Harbor with. Only the two registry and API names are
+  given to every workflow (`*`); a signing name is given per workflow, to those whose file names
+  it (`secrets.<NAME>`), and `ownci publishes` fails on a `*` signing line or on a name given to
+  a workflow whose file does not declare it. A line may end with `unless-dry-run`: a dispatch
+  whose input `dry_run` is `true` is then not handed that secret and its file is not needed, so
+  a dry run of the cut, whose lines carry it, starts on a runner that holds none of the cut's
+  files. Any other run without a listed file stops before it starts ("is missing").
+  `ownci secrets` (for `run-workflow.sh`) and `ownci publishes` read the list with one parser
+  (`parseSecrets`). The leak check runs on every
   workflow's output: a token by its first 8 characters, a key file by each line of its body.
 - **Signing.** There is no Actions identity token, so `sign-and-attest` signs and attests with
   the release key only and verifies both against `keys/release-cosign.pub`. Until `main` has

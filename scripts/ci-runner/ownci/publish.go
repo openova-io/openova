@@ -263,11 +263,6 @@ type pubRow struct {
 	Secrets   []string // the names push-secrets.txt gives it (run lines only)
 }
 
-type secretLine struct {
-	workflow, name string
-	line           int
-}
-
 // neededSecrets are the names of declared that the jobs push mode runs use: the jobs of
 // job-drop-push.txt (drop) are left out, as run-workflow.sh leaves them out.
 func neededSecrets(raw []byte, drop, declared map[string]bool) (map[string]bool, error) {
@@ -490,23 +485,14 @@ func readRunList(path string, known map[string]bool) (map[string]bool, map[strin
 	return run, reason, order, nil
 }
 
+// readSecretLines reads push-secrets.txt with the parser of `ownci secrets` (secrets.go), so the
+// check and the runner read every line, its unless-dry-run mark included, the same way.
 func readSecretLines(path string) ([]secretLine, error) {
 	b, err := os.ReadFile(path) //nolint:gosec // G304: a file the caller names
 	if err != nil {
 		return nil, err
 	}
-	var out []secretLine
-	for i, l := range strings.Split(string(b), "\n") {
-		f := strings.Fields(l)
-		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
-			continue
-		}
-		if len(f) != 3 {
-			return nil, fmt.Errorf("%s line %d: want <workflow or *> <secret name> <file>", path, i+1)
-		}
-		out = append(out, secretLine{workflow: f[0], name: f[1], line: i + 1})
-	}
-	return out, nil
+	return parseSecrets(strings.NewReader(string(b)), path)
 }
 
 // pushAndDispatch says what a push to main does with the workflow on GitHub, and whether a
