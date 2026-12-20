@@ -90,14 +90,6 @@ accepted:
     path: scripts/playwright-chromium-install.sh
     reason: not changed in 30 days; owed (read by
       .github/workflows/chargeback-e2e.yaml:110)
-  - workflow: .github/workflows/check-capability-index.yaml
-    path: products/catalyst/bootstrap/api/internal
-    reason: the Go module folder that write.sh enters, not a read of every file
-      under it; go run compiles internal/capability (in the trigger) and the one
-      repository package it imports, internal/cloudprofile (added to the trigger
-      instead; it imports none); the whole folder started the check on 7 of the
-      last 60 pull requests; whether the module's go.mod and go.sum matter is not
-      established
 # check-catalog-generated-drift.yaml regenerates files, and its path filter is
 # the source list of those files for the generated-files rule of
 # scripts/check-provider-leaks.py (scripts/generator_registry.py): a source that
@@ -141,12 +133,6 @@ accepted:
       no cheaper pull-request check covers the read (read by
       scripts/acceptance-gate.py:986)
   - workflow: .github/workflows/check-catalog-generated-drift.yaml
-    path: tools/guards/cmd
-    reason: a trigger path here holds files the provider-leak guard does not
-      scan; the workflow's merge_group trigger has no path filter;
-      no cheaper pull-request check covers the read (read by
-      tools/guards/cmd/kit-rings/write.sh:7)
-  - workflow: .github/workflows/check-catalog-generated-drift.yaml
     path: tools/guards/cmd/storefront-list
     reason: the one file outside the trigger is main_test.go, which the
       provider-leak guard does not scan; the workflow's merge_group
@@ -178,11 +164,6 @@ accepted:
     reason: a trigger path here holds files the provider-leak guard does not
       scan (README.md, go.mod); no cheaper pull-request check
       covers the read (read by scripts/check-tofu-init-from-mirror.sh:127)
-  - workflow: .github/workflows/mirror-tofu-providers.yaml
-    path: tools/guards/cmd
-    reason: a trigger path here holds files the provider-leak guard does not
-      scan; no cheaper pull-request check covers the read (read by
-      tools/guards/cmd/tofu-providers/write-list.sh:7)
   - workflow: .github/workflows/chart-tests-pr.yaml
     path: tools/guards
     reason: the Go module folder that scripts/chart-tests-pr-matrix.sh:41

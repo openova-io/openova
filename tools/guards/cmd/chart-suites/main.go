@@ -25,7 +25,14 @@
 //     test names a file when one code line names its whole path, or when its
 //     code lines name the file's folder (two segments at least; a `/` may
 //     follow it) and the file's name: vars="$repo/tests/fixtures/variables"
-//     then "$vars/today.env" names tests/fixtures/variables/today.env.
+//     then "$vars/today.env" names tests/fixtures/variables/today.env. A test
+//     also names the file when it reads the file itself (not a folder that
+//     holds it) as rule 3 reads (package pathscan, the parser of
+//     trigger-reads): a path
+//     written from the test's folder, "$HERE/../../cmd/chargeback/database.go"
+//     in products/chargeback/chart/tests, reads
+//     products/chargeback/cmd/chargeback/database.go, which no code line names
+//     whole; trigger-reads judges such a read covered by the workflow's paths.
 //  3. or a <chart>/chart/tests/*.sh reads a changed file under the chart folder
 //     of another chart (<other>/chart/): the file itself, or a folder that
 //     holds it. A read is what tools/guards/cmd/trigger-reads sees in a script,
@@ -260,7 +267,8 @@ func namedByTests(root string, paths, chartFiles []string, bumps map[string]bool
 			if err != nil {
 				return nil, err
 			}
-			if names(string(text), files) || readsOther(tree, t, string(text), chartFiles, bumps) {
+			reads := tree.Scan(t, string(text), "#")
+			if names(string(text), files) || readsOutside(reads, paths) || readsOther(t, reads, chartFiles, bumps) {
 				hit[chartOf(t)] = true
 			}
 		}
@@ -273,10 +281,29 @@ func namedByTests(root string, paths, chartFiles []string, bumps map[string]bool
 	return charts, nil
 }
 
+// readsOutside is the second half of rule 2: whether the test reads one of the
+// changed files outside every chart folder as trigger-reads sees the read
+// ("$HERE/../../cmd/x/x.go" from the test's folder, which no code line names
+// whole). A folder read selects only by the name rule: tests read docs/,
+// scripts/ and clusters/ as folders, and every change there would select them.
+func readsOutside(reads []pathscan.Read, paths []string) bool {
+	for _, rd := range reads {
+		if rd.Dir || chartFile.MatchString(rd.Path+"/") {
+			continue
+		}
+		for _, f := range paths {
+			if f == rd.Path {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // readsOther is rule 3: whether the test reads one of the changed chart files
 // of a chart other than its own, the file itself or a folder that holds it (a
 // version bump of a Chart.yaml counts only for the file itself).
-func readsOther(tree *pathscan.Tree, test, text string, chartFiles []string, bumps map[string]bool) bool {
+func readsOther(test string, reads []pathscan.Read, chartFiles []string, bumps map[string]bool) bool {
 	own := chartOf(test)
 	var others []string
 	for _, f := range chartFiles {
@@ -287,7 +314,7 @@ func readsOther(tree *pathscan.Tree, test, text string, chartFiles []string, bum
 	if len(others) == 0 {
 		return false
 	}
-	for _, rd := range tree.Scan(test, text, "#") {
+	for _, rd := range reads {
 		if !chartFile.MatchString(rd.Path+"/") || chartOf(rd.Path) == own {
 			continue
 		}

@@ -12,7 +12,9 @@
 // the file, each literal with the number of lines that hold it, a class and a
 // reason. The document and test tier (Markdown and text files, the docs/
 // folder, tests and fixtures) may hold at most the number of lines that
-// baseline.yaml writes for each file, and that number only falls.
+// baseline.yaml writes for each file, and that number only falls. A file below
+// a chart's templates folder is code whatever its folders are named: Helm
+// renders templates/tests/ into every installation.
 //
 // The classes of a register entry:
 //
@@ -52,7 +54,10 @@
 //	              comment: the register only shrinks, unless the pull request's
 //	              body carries a line "Decision: ADR-NNNN" naming a file
 //	              docs/adr/NNNN-*.md of the base that holds the line
-//	              "Status: Accepted" (the rule of scripts/check-frozen-paths.py)
+//	              "Status: Accepted" (the rule of scripts/check-frozen-paths.py);
+//	              an entry for a file the base's baseline counts (the tier
+//	              rule moved it to the code tier) is no growth while each of
+//	              its literals stands on at most that many lines
 //	decision      (with -base) the body names a decision record that the base
 //	              does not hold, or one that is not accepted
 //	baseline      a document or test holds more lines with a literal than its
@@ -318,7 +323,10 @@ func skipped(p string) bool {
 	return false
 }
 
-// isCode tells the code tier from the document and test tier.
+// isCode tells the code tier from the document and test tier. Below a chart's
+// templates folder no folder name makes a test: Helm renders
+// templates/tests/*.yaml into every installation as test hooks (the folders
+// above chart/templates still count, so a fixture chart stays a fixture).
 func isCode(p string) bool {
 	if p == instructions {
 		return true
@@ -327,7 +335,14 @@ func isCode(p string) bool {
 		return false
 	}
 	parts := strings.Split(p, "/")
-	for _, s := range parts[:len(parts)-1] {
+	folders := parts[:len(parts)-1]
+	for i, s := range folders {
+		if s == "chart" && i+1 < len(folders) && folders[i+1] == "templates" {
+			folders = folders[:i]
+			break
+		}
+	}
+	for _, s := range folders {
 		if testFolders[s] {
 			return false
 		}
@@ -851,22 +866,24 @@ func (c change) judge(t scanned, reg []entry, bl baseline) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	more, err := c.grown(reg, old, ok)
+	btext, bok, err := c.atBase(baselinePath)
+	if err != nil {
+		return nil, err
+	}
+	var was baseline
+	if bok {
+		if was, err = readBaseline(nil, c.base+":"+baselinePath, btext); err != nil {
+			return nil, err
+		}
+	}
+	more, err := c.grown(reg, old, ok, was.count)
 	if err != nil {
 		return nil, err
 	}
 	fails = append(fails, more...)
-	text, ok, err = c.atBase(baselinePath)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
+	if !bok {
 		say(c.out, "note: the base %s has no %s; the baseline is not compared with it\n", c.base, baselinePath)
 		return fails, nil
-	}
-	was, err := readBaseline(nil, c.base+":"+baselinePath, text)
-	if err != nil {
-		return nil, err
 	}
 	for _, p := range sortedKeys(bl.count) {
 		n := bl.count[p]
@@ -954,8 +971,12 @@ func (c change) touched(t scanned, reg, old []entry) ([]string, error) {
 
 // grown compares the head's register with the base's: an entry, a literal or
 // a count the base has not, or an entry moved away from class comment, fails
-// unless the body names an accepted decision record of the base.
-func (c change) grown(reg, old []entry, ok bool) ([]string, error) {
+// unless the body names an accepted decision record of the base. An entry new
+// to the register for a file the base's baseline counts is a file the tier
+// rule moved from the test tier to the code tier (a path's tier changes only
+// with that rule): it is no growth while no literal of it stands on more lines
+// than that baseline counted.
+func (c change) grown(reg, old []entry, ok bool, tested map[string]int) ([]string, error) {
 	if !ok {
 		return nil, nil
 	}
@@ -967,6 +988,10 @@ func (c change) grown(reg, old []entry, ok bool) ([]string, error) {
 	for _, e := range reg {
 		b, ok := was[e.File]
 		if !ok {
+			if n, moved := tested[e.File]; moved && atMost(e.Literals, n) {
+				say(c.out, "note: %s moves from the baseline (%d lines) to the register: the tier rule counts it as code\n", e.File, n)
+				continue
+			}
 			grown = append(grown, fmt.Sprintf("grown %s: the entry is new to the register%s", e.File, grownTail))
 			continue
 		}
@@ -1005,6 +1030,16 @@ func (c change) grown(reg, old []entry, ok bool) ([]string, error) {
 		say(c.out, "note: %s (allowed by the decision the body names)\n", strings.TrimSuffix(g, grownTail))
 	}
 	return nil, nil
+}
+
+// atMost reports whether every literal is counted on at most n lines.
+func atMost(literals map[string]int, n int) bool {
+	for _, k := range literals {
+		if k > n {
+			return false
+		}
+	}
+	return true
 }
 
 // decisions returns a finding for each cited record that the base does not

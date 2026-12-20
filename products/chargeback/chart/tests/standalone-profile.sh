@@ -26,7 +26,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../../.." && pwd)"
 chart_dir="$(cd "${1:-$here/..}" && pwd)"
 values="$chart_dir/values-standalone.yaml"
-readme="$chart_dir/../README.md"
+readme="$repo/products/chargeback/README.md"
 helm="${HELM_BIN:-helm}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
