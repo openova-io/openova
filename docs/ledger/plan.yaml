@@ -10434,10 +10434,43 @@ packages:
   touches:
   - .github/workflows/check-vendor-coupling.yaml
   - .github/workflows/tree-guards.yaml
+  - core/controllers/organization/internal/controller/provisioning_postconditions.go
+  - core/controllers/organization/internal/controller/tenant_dns.go
+  - docs/ledger/plan/done/CLD-212.yaml
+  - docs/ledger/plan/found/CLD-212.md
+  - platform/cilium/chart/templates/gateway-api-controller-watchdog.yaml
+  - platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml
+  - products/catalyst/bootstrap/api/cmd/catalyst-dns/main.go
+  - products/catalyst/bootstrap/api/internal/handler/clustermesh.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments.go
+  - products/catalyst/bootstrap/api/internal/handler/infrastructure.go
+  - products/catalyst/bootstrap/api/internal/handler/parent_domains.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_watch.go
+  - products/catalyst/bootstrap/api/internal/handler/rbac_audit.go
+  - products/catalyst/bootstrap/api/internal/handler/sovereign_secondary_kubeconfig.go
+  - products/catalyst/bootstrap/api/internal/handler/sovereign_secondary_kubeconfig_selfheal.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe_drain.go
+  - products/catalyst/bootstrap/api/internal/infrastructure/topology_loader.go
+  - products/catalyst/bootstrap/api/internal/infrastructure/types.go
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - products/catalyst/bootstrap/ui/src/app/layouts/AuthLayout.tsx
+  - products/catalyst/bootstrap/ui/src/pages/designs/DesignShowcase.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/JobsTable.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/SettingsPage.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-network/LoadBalancersPage.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/jobs.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/networking/NetworkingPage.tsx
+  - products/catalyst/bootstrap/ui/src/widgets/architecture-graph/k8sAdapter.test.ts
+  - products/catalyst/bootstrap/ui/src/widgets/architecture-graph/k8sAdapter.ts
+  - products/catalyst/bootstrap/ui/src/widgets/architecture-graph/types.ts
+  - products/catalyst/bootstrap/ui/src/widgets/bootstrap-progress/BootstrapProgress.tsx
   - scripts/check-controller-workflow-uniformity.sh
   - scripts/check-vendor-coupling.sh
   - scripts/provider-leak-baseline.tsv
   - tools/guards/README.md
+  - tools/guards/cmd/installation-literals/register.yaml
   - tools/guards/cmd/provider-hard-zero/main.go
   - tools/guards/cmd/provider-hard-zero/main_test.go
   - tools/guards/cmd/trigger-reads/reads.yaml
@@ -10462,7 +10495,7 @@ packages:
     files: 70
     lines: 1800
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A Go guard in the module tools/guards holds seven shared directories at hard zero for the provider-leak scanner, so that no shared file under them may name a cloud provider, and the older vendor-coupling guard and its workflow are deleted.
 - id: CLD-221
@@ -16617,7 +16650,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SOV-940, SOV-950]
-  after: [FND-142, CLD-094, CLD-114, CLD-115, CLD-124, CLD-176, SOV-136, SOV-153, SOV-323, SOV-331, SOV-338, SOV-436, SOV-450, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-154, SEC-330, NET-140, NET-186, NET-310, NET-328, SVC-040, CTL-032, CTL-208, AIP-321, INF-054, INF-112]
+  after: [FND-142, CLD-094, CLD-114, CLD-115, CLD-124, CLD-176, CLD-212, SOV-136, SOV-153, SOV-323, SOV-331, SOV-338, SOV-436, SOV-450, SOV-721, SOV-723, SOV-724, SOV-761, SOV-765, SEC-154, SEC-330, NET-140, NET-186, NET-310, NET-328, SVC-040, CTL-032, CTL-208, AIP-321, INF-054, INF-112]
   touches:
   - core/controllers/sovereign/internal/controller/provision.go
   - products/catalyst/bootstrap/api/internal/provisioner/**
@@ -26635,7 +26668,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [NET-324]
-  after: [CLD-151, SEC-330, NET-040, NET-110, NET-131, NET-140, NET-182, NET-186, NET-227, NET-254, NET-310, NET-325, SVC-040, SVC-041, SVC-090, SVC-159, SVC-163, SVC-170]
+  after: [CLD-151, CLD-212, SEC-330, NET-040, NET-110, NET-131, NET-140, NET-182, NET-186, NET-227, NET-254, NET-310, NET-325, SVC-040, SVC-041, SVC-090, SVC-159, SVC-163, SVC-170]
   touches:
   - platform/cilium/
   resources: []
