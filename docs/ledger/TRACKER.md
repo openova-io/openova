@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T16:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-20T16:45:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-20T16:39 | [#11196](https://github.com/openova-io/openova/pull/11196) | #9492 | fix(ci-runner): the runner builds every image a Sovereign ru |
 | 2026-12-20T15:27 | [#11194](https://github.com/openova-io/openova/pull/11194) | #7087 | docs(ledger): plan update |
 | 2026-12-20T14:04 | [#11193](https://github.com/openova-io/openova/pull/11193) | #7087 | docs(ledger): plan update |
 | 2026-12-20T15:03 | [#11192](https://github.com/openova-io/openova/pull/11192) | #10022 | fix(controllers): the compress library moves to v1.20.2, so  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T05:30 | [#11165](https://github.com/openova-io/openova/pull/11165) | #7087 | docs(ledger): plan update |
 | 2026-12-20T05:23 | [#11164](https://github.com/openova-io/openova/pull/11164) | #7087 | docs(ledger): plan update |
 | 2026-12-20T05:17 | [#11163](https://github.com/openova-io/openova/pull/11163) | #7087 | docs(ledger): plan update |
-| 2026-12-20T16:05 | [#11162](https://github.com/openova-io/openova/pull/11162) | fix(sovereign-ops): the hand-over moves the bring-up drivers |  |
 
 ---
 
