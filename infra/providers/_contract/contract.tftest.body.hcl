@@ -2,6 +2,9 @@
 # A module's file holds its own mock_provider and override blocks, then the
 # marker line "# --- contract body ---", then this text byte for byte.
 # The fixtures differ only in "regions". Paths are relative to the module.
+# A pack whose pack.yaml lists control-plane in spec.rolesNotOffered is
+# planned with control_plane_size empty in every region: its module plans
+# the network and the workers only.
 
 variables {
   deployment_id         = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).deployment_id
@@ -12,7 +15,7 @@ variables {
   gitops_repo_url       = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).gitops_repo_url
   catalyst_api_url      = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).catalyst_api_url
   default_storage_class = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).default_storage_class
-  regions               = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
+  regions               = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
   variables             = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables
 }
 
@@ -24,7 +27,7 @@ run "contract_two_regions" {
   command = plan
 
   variables {
-    regions = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions
+    regions = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
   }
 }
 
@@ -32,7 +35,7 @@ run "contract_outputs" {
   command = plan
 
   variables {
-    regions = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions
+    regions = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
   }
 
   assert {

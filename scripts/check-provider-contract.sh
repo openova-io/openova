@@ -25,7 +25,9 @@
 #      it in lifecycle.ignore_changes.
 #   9  No resource carries a port of the node port range 30000 to 32767.
 #  10  tests/contract.tftest.hcl of every module ends, after its marker line,
-#      with infra/providers/_contract/contract.tftest.body.hcl byte for byte.
+#      with infra/providers/_contract/contract.tftest.body.hcl byte for byte;
+#      tests/not-offered.tftest.hcl, the same with not-offered.tftest.body.hcl,
+#      exists exactly when pack.yaml lists control-plane in spec.rolesNotOffered.
 #  11  Every pack has the seal hook seal/ of contract C8
 #      (docs/contracts/c8-seal-provider.md), and it declares exactly the
 #      inputs and the outputs of the contract.
@@ -93,6 +95,7 @@ self_test() {
       mkdir -p "$tmp/p/$n/tests"
       cp "$d/profile.yaml" "$d/pack.yaml" "$d"/*.tf "$d"/*.tftpl "$tmp/p/$n/"
       cp "$d/tests/contract.tftest.hcl" "$tmp/p/$n/tests/"
+      if [ -f "$d/tests/not-offered.tftest.hcl" ]; then cp "$d/tests/not-offered.tftest.hcl" "$tmp/p/$n/tests/"; fi
       if [ -d "$d/seal" ]; then cp -R "$d/seal" "$tmp/p/$n/seal"; fi
       if [ -d "$d/day2" ]; then cp -R "$d/day2" "$tmp/p/$n/day2"; fi
     done
@@ -160,6 +163,14 @@ self_test() {
   expect fail "rule 10: a contract test that differs from the shared body fails"
 
   copy
+  printf '  rolesNotOffered: [control-plane]\n' >> "$(grep -L '^  rolesNotOffered:' "$tmp"/p/[!_]*/pack.yaml | head -1)"
+  expect fail "rule 10: a pack that lists control-plane as not offered without the not-offered test fails"
+
+  copy
+  sed -i '/expect_failures = \[var.regions\]/d' "$tmp"/p/[!_]*/tests/not-offered.tftest.hcl
+  expect fail "rule 10: a not-offered test without the expected refusal fails"
+
+  copy
   sed -i '/^  seal: /d' "$tmp/p/$first/profile.yaml"
   expect fail "rule 1: a profile without spec.seal fails"
 
@@ -204,7 +215,8 @@ self_test() {
   expect fail "rule 14: a call of the template without a contract input fails"
 
   copy
-  sed -i 's/^\( *gateway_host_network  *= \)false$/\1true/' "$tmp/p/$first/main.tf"
+  # Flip the literal whichever it is: the first pack may pass true or false.
+  sed -i '/^ *gateway_host_network  *= /{s/= true$/= flipped/;s/= false$/= true/;s/= flipped$/= false/}' "$tmp/p/$first/main.tf"
   expect fail "rule 15: a gateway_host_network that differs from the profile fails"
 
   copy

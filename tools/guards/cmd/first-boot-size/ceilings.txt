@@ -7,8 +7,9 @@
 #   allow-decoder   <exact command fragment> <reason>
 #
 # A surface label is the label scripts/cloudinit-size-check.py prints for the
-# worst-case render: today's two regions, and the most regions the product
-# accepts (six: infra/providers/huawei/variables.tf, "At most six regions").
+# worst-case render (for aws, the label this guard's mode worst-case prints):
+# today's two regions, and the most regions the product accepts (six:
+# infra/providers/huawei/variables.tf, "At most six regions").
 # A ceiling is the size measured when the last packed entry left, rounded up to
 # the next 100 bytes. It is LOWERED by whoever makes the surface smaller and
 # raised only by decision: a change that raises a ceiling, raises a hard limit, removes
@@ -36,6 +37,17 @@ ceiling	huawei	control-plane, primary region, 6 regions (worst case)	32300	32768
 ceiling	huawei	control-plane, secondary region, 6 regions (worst case)	31800	32768
 ceiling	huawei	worker, primary region, 6 regions (worst case)	8100	32768
 ceiling	huawei	worker, secondary region, 6 regions (worst case)	8100	32768
+# aws: the cloud's limit of profile.yaml (userDataLimitBytes, 16384); the worst
+# case is Go (tools/guards/cmd/first-boot-size, mode worst-case). Only the
+# workers have rows. The AWS control plane is NOT admitted (the architect's
+# decision of 20 December): it measures about 27,200 bytes, larger than the
+# 16384 bytes this cloud takes, so the validation of the module's input regions
+# (infra/providers/aws/variables.tf) refuses a control-plane plan until first
+# boot is smaller, and this guard refuses a control-plane row.
+ceiling	aws	worker, primary region (worst case)	4500	16384
+ceiling	aws	worker, secondary region (worst case)	4500	16384
+ceiling	aws	worker, primary region, 6 regions (worst case)	4500	16384
+ceiling	aws	worker, secondary region, 6 regions (worst case)	4500	16384
 #
 # Plain: every write_files entry has no encoding or text/plain, and no command
 # decodes inline data. The exceptions, each with its reason:

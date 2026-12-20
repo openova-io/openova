@@ -1,0 +1,341 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// The values of the worst case are the size check's own
+// (scripts/cloudinit-size-check.py), printed once by it and written here.
+func TestTheWorstCaseValuesAreThoseOfTheSizeCheck(t *testing.T) {
+	cases := []struct{ name, got, want string }{
+		{"filler hex", filler("deployment-id", 16, hexDigits), "63ccf96f83c59e51"},
+		{"filler alnum", filler("aws-sk", 40, alnum), "UrJkKSBjsYDSqIIhptNUckmzMl0FBqSmAs043yNx"},
+		{"label", label("parent", 33), "vhwtxhpiag5nlbjhyfkfz36kcox31rsv6"},
+		{"ipv4", ipv4("mirror"), "100.121.171.197"},
+		{"fqdn", fqdnOf(45), "ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works"},
+		{"api", catalystAPIURL, "https://console.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz/sovereign"},
+		{"email", orgEmail(), "bkzitohxvpztjrswdqdfeabizcvnzixuevmihzkweoxgwumfqanrpcrfsbqvadii@puzeqhhzsnzqdxw9e76xanom0auqgruadge9gj3m5swml9pin0ctkj4pyxzwwoj.vskqogyim6cpkz3kygtk4sb9d5n73ierktp1yh3fixs06u61qzo5ga6nyoa47nl.jpvqlp3kcdxlicem3icpgrdvhkq3gbvq0afmz4y7czjaksfvbhgjxvj89o.om"},
+		{"name", orgName(), "Omani National Sovereign Cloud Services & Data Platforms Company (Closed Joint Stock) & Partners LLC"},
+		{"jwk", handoverJWK(), `{"alg":"RS256","e":"AQAB","kty":"RSA","n":"jFfiWIe242hUG0FlefX2yClTWSyh-4cTacQBjPJuGLoXnxhR4t0_0WZeah0ImeJsw9HMrloVq7ooT76jrcXebjmIEScBf0v7CN4Kj4bkkNUJRpLMDY56nzOPqALld61c8K3IDDdoAUR4tNoYEABKlWT8XD3oQMINzGg-x7kUsudqkheDYqziWbwd9EsWw2evx8l900IvGvXCfDEOAPe-YQBM5ENUdbbJyqKVl9BrQFVBOPO5c7fAI4uCeVNVzvIrl4IQ7i50i1kA5DS5YvCFSaPlXHxwDrZsn9TLuChC90XeLo_jcyfr_08yxGV5nUMcim2uYB8wNRzSA-xUeCZG8x","use":"sig"}`},
+		{"cidrs", strings.Join(providerAPICIDRs(), " "), "149.104.149.0/24 141.131.193.0/24 117.133.108.0/24 171.108.110.0/24"},
+	}
+	for _, c := range cases {
+		if c.got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, c.got, c.want)
+		}
+	}
+	if n := len(orgEmail()); n != 254 {
+		t.Errorf("the e-mail is %d characters, want the most a mailbox takes, 254", n)
+	}
+}
+
+const sampleMain = `resource "x" "y" {}
+locals {
+  # a comment line
+  a = "${aws_eip.cp.public_ip} and local.b"
+  b = aws_eip.cp["x"].public_ip
+  c = <<-EOT
+    aws_eip.cp local.zz ${local.b}
+  EOT
+  d = templatefile("${path.module}/x.tftpl", { k = local.a })
+  e = data.aws_ami.x.id
+  f = { for k, v in local.zones : k => v }
+}
+`
+
+func TestTheLocalsAreReadAndRewritten(t *testing.T) {
+	locals, err := moduleLocals(sampleMain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(locals) != 6 {
+		t.Fatalf("%d locals, want 6: %v", len(locals), sortedKeys(locals))
+	}
+	if code := codeOf(locals["a"]); strings.Contains(code, "local.b") || !strings.Contains(code, "aws_eip.cp.public_ip") {
+		t.Errorf("the code of a is %q: the interpolation is code, the literal text is not", code)
+	}
+	if code := codeOf(locals["c"]); strings.Contains(code, "local.zz") || !strings.Contains(code, "local.b") {
+		t.Errorf("the code of c is %q: the heredoc's text is not code, its interpolation is", code)
+	}
+	cases := []struct{ name, want string }{
+		{"a", `"${local.res.aws_eip.cp.public_ip} and local.b"`},
+		{"b", `local.res.aws_eip.cp["x"].public_ip`},
+		{"c", "<<-EOT\n    aws_eip.cp local.zz ${local.b}\n  EOT"},
+		{"d", `templatefile("${local.module_dir}/x.tftpl", { k = local.a })`},
+	}
+	for _, c := range cases {
+		if got := rewrite(locals[c.name], []string{"aws_eip"}); got != c.want {
+			t.Errorf("local %s rewritten is %q, want %q", c.name, got, c.want)
+		}
+	}
+	if _, err := moduleLocals("locals {\n  a = (1\n"); err == nil {
+		t.Error("an expression that does not end is read")
+	}
+	if _, err := moduleLocals("locals {\n  a = 1\n}\nlocals {\n  a = 2\n}\n"); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("a local defined twice: %v", err)
+	}
+}
+
+func TestTheNeededLocalsEndAtAStandIn(t *testing.T) {
+	job := renderJob{provider: "p", roots: []string{"d"}, standins: map[string]any{"zones": nil}}
+	names, _, err := job.needed(sampleMain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(names, " "); got != "a d" {
+		t.Errorf("the locals d needs are %q, want \"a d\"", got)
+	}
+	job.roots = []string{"f"}
+	if names, _, err = job.needed(sampleMain); err != nil || strings.Join(names, " ") != "f" {
+		t.Errorf("f with the stand-in zones needs %v (%v), want only f", names, err)
+	}
+	job.standins = nil
+	if _, _, err = job.needed(sampleMain); err == nil || !strings.Contains(err.Error(), "no local zones") {
+		t.Errorf("f without the stand-in: %v, want the missing local named", err)
+	}
+	job.roots = []string{"e"}
+	if _, _, err = job.needed(sampleMain); err == nil || !strings.Contains(err.Error(), "data source") {
+		t.Errorf("a local that reads a data source: %v, want it refused", err)
+	}
+}
+
+func TestTheGeneratedModule(t *testing.T) {
+	locals, err := moduleLocals(sampleMain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := renderJob{provider: "p", roots: []string{"b"}, standins: map[string]any{"zones": nil}, res: map[string]any{"aws_eip": nil}}
+	got, err := job.mainTF("/m", []string{"b"}, locals)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# Generated by tools/guards/cmd/first-boot-size from infra/providers/p/main.tf.\nlocals {\n" +
+		"  res        = jsondecode(file(\"${path.module}/res.json\")).res\n" +
+		"  module_dir = \"/m\"\n" +
+		"  zones = jsondecode(file(\"${path.module}/res.json\")).standins.zones\n" +
+		"  b = local.res.aws_eip.cp[\"x\"].public_ip\n}\n" +
+		"output \"b\" {\n  value     = local.b\n  sensitive = true\n}\n"
+	if got != want {
+		t.Errorf("the generated main.tf is\n%s\nwant\n%s", got, want)
+	}
+}
+
+// fakeTofu answers like OpenTofu: the output of each root the generated
+// main.tf names, per region of the variables it was given.
+type fakeTofu struct {
+	calls  []string
+	fail   string
+	noNine bool
+}
+
+var reOutput = regexp.MustCompile(`output "(\w+)"`)
+
+func (f *fakeTofu) run(dir string, args ...string) ([]byte, error) {
+	f.calls = append(f.calls, args[0])
+	if args[0] == f.fail {
+		return nil, errors.New("exit status 1: the fake fails")
+	}
+	if args[0] != "output" {
+		return nil, nil
+	}
+	main, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "main.tf")))
+	if err != nil {
+		return nil, err
+	}
+	vars, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "terraform.tfvars.json")))
+	if err != nil {
+		return nil, err
+	}
+	var v struct {
+		Regions []struct {
+			Code string `json:"code"`
+		} `json:"regions"`
+	}
+	if err := json.Unmarshal(vars, &v); err != nil {
+		return nil, err
+	}
+	outputs := map[string]any{}
+	for _, m := range reOutput.FindAllStringSubmatch(string(main), -1) {
+		value := map[string]string{}
+		for _, r := range v.Regions {
+			value[r.Code] = strings.Repeat("c", 20000)
+			if !f.noNine {
+				value[r.Code+"-w9"] = "#cloud-config\n# a comment\nworker: " + r.Code + "\n"
+			}
+		}
+		if m[1] == "registry_mirror_yaml_huawei" {
+			outputs[m[1]] = map[string]any{"value": "mirrors: {}\n"}
+			continue
+		}
+		outputs[m[1]] = map[string]any{"value": value}
+	}
+	return json.Marshal(outputs)
+}
+
+func TestTheAWSWorstCaseAdmitsTheWorkersAndRefusesTheControlPlane(t *testing.T) {
+	dir := t.TempDir()
+	f := &fakeTofu{}
+	var out, errw bytes.Buffer
+	if code := worstCaseWith([]string{"-root", repo, "-provider", "aws", "-dir", dir}, &out, &errw, f.run); code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, errw.String())
+	}
+	want := "worker, primary region (worst case)\t37\t16384\n" +
+		"worker, secondary region (worst case)\t37\t16384\n" +
+		"worker, primary region, 6 regions (worst case)\t37\t16384\n" +
+		"worker, secondary region, 6 regions (worst case)\t37\t16384\n"
+	if out.String() != want {
+		t.Errorf("the rows printed are\n%s\nwant\n%s", out.String(), want)
+	}
+	text, err := os.ReadFile(filepath.Join(repo, providersDir, "aws", worstCaseJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused, err := packRefusals(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why, ok := refused.of(cpLabel)
+	if !ok || !strings.Contains(why, "a control plane on this cloud is refused until first boot is smaller") {
+		t.Fatalf("the AWS worst-case data refuses the control plane with %q (%v), want the module's sentence", why, ok)
+	}
+	for _, l := range []string{"control-plane, primary region (worst case)", "control-plane, secondary region (worst case)", "control-plane, primary region, 6 regions (worst case)", "control-plane, secondary region, 6 regions (worst case)"} {
+		line := "first-boot-size: not admitted: aws " + l + " measures 20000 bytes, limit 16384: " + why + "\n"
+		if !strings.Contains(errw.String(), line) {
+			t.Errorf("the error output does not state %q:\n%s", line, errw.String())
+		}
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 4 {
+		t.Errorf("%d files written, want the 4 workers", len(files))
+	}
+	last, err := os.ReadFile(filepath.Clean(filepath.Join(dir, renderName("aws", "worker, secondary region, 6 regions (worst case)"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(last) != "#cloud-config\nworker: me-central-1-f\n" {
+		t.Errorf("the six-region secondary worker is %q: the comment is stripped and the region is the sixth", last)
+	}
+	if got := strings.Join(f.calls, " "); got != "init apply output init apply output init apply output" {
+		t.Errorf("the calls of OpenTofu are %q: the registry, two regions, six regions", got)
+	}
+}
+
+func TestTheWorstCaseRefusesWhatItCannotRender(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		f    fakeTofu
+		want string
+	}{
+		{"no provider", []string{"-root", repo, "-dir", "x"}, fakeTofu{}, "needs -dir and -provider, one of aws"},
+		{"a provider with no worst-case data", []string{"-root", repo, "-dir", "x", "-provider", "huawei"}, fakeTofu{}, "needs -dir and -provider, one of aws"},
+		{"no folder", []string{"-root", repo, "-provider", "aws"}, fakeTofu{}, "needs -dir and -provider"},
+		{"OpenTofu fails", []string{"-root", repo, "-provider", "aws"}, fakeTofu{fail: "apply"}, "the huawei worst-case render: exit status 1"},
+		{"no ninth worker", []string{"-root", repo, "-provider", "aws"}, fakeTofu{noNine: true}, "the aws render of worker_user_data has no key me-central-1-a-w9"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			args := c.args
+			if c.name != "no folder" && !strings.Contains(strings.Join(args, " "), "-dir") {
+				args = append(args, "-dir", t.TempDir())
+			}
+			var out, errw bytes.Buffer
+			if code := worstCaseWith(args, &out, &errw, c.f.run); code != 2 || !strings.Contains(errw.String(), c.want) || out.Len() != 0 {
+				t.Errorf("exit %d, want 2 with %q and nothing printed\n%s%s", code, c.want, out.String(), errw.String())
+			}
+		})
+	}
+}
+
+// The operations of the worst-case data compute what the size check's Python
+// computes, and an operation the data cannot mean is refused, never guessed.
+func TestTheWorstCaseDataIsComputed(t *testing.T) {
+	env := evalEnv{"fqdn": "a.b.c", "codes": []string{"r1", "r2"}}
+	got, err := env.eval(map[string]any{
+		"cat":    map[string]any{"$cat": []any{"x-", map[string]any{"$var": "fqdn"}, json.Number("7")}},
+		"repl":   map[string]any{"$replace": []any{map[string]any{"$var": "fqdn"}, ".", "-"}},
+		"trunc":  map[string]any{"$truncate": []any{"abcdef", json.Number("3")}},
+		"trim":   map[string]any{"$trim": []any{"--ab--", "-"}},
+		"fill":   map[string]any{"$filler": []any{"deployment-id", json.Number("16"), "hexDigits"}},
+		"ip":     map[string]any{"$ipv4": "mirror"},
+		"per":    map[string]any{"$perRegion": map[string]any{"$cat": []any{"n-", map[string]any{"$var": "code"}}}},
+		"list":   []any{"plain", map[string]any{"two": "keys", "$var": "fqdn"}},
+		"number": json.Number("4"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"cat": "x-a.b.c7", "repl": "a-b-c", "trunc": "abc", "trim": "ab", "fill": "63ccf96f83c59e51", "ip": "100.121.171.197",
+		"per":    map[string]any{"r1": "n-r1", "r2": "n-r2"},
+		"list":   []any{"plain", map[string]any{"two": "keys", "$var": "fqdn"}},
+		"number": json.Number("4"),
+	}
+	gotJSON, _ := jsonText(got)
+	wantJSON, _ := jsonText(want)
+	if gotJSON != wantJSON {
+		t.Errorf("the data computes\n%s\nwant\n%s", gotJSON, wantJSON)
+	}
+	refused := []struct {
+		name string
+		v    any
+		want string
+	}{
+		{"an unknown operation", map[string]any{"$sum": []any{"1", "2"}}, "$sum with 2 arguments is no operation"},
+		{"a wrong count of arguments", map[string]any{"$replace": []any{"a", "b"}}, "$replace with 2 arguments is no operation"},
+		{"a value it does not have", map[string]any{"$var": "nothing"}, "$var nothing names no value"},
+		{"an alphabet it does not have", map[string]any{"$filler": []any{"n", json.Number("4"), "greek"}}, `no alphabet "greek"`},
+		{"a length that is no count", map[string]any{"$truncate": []any{"abc", "-1"}}, `the length "-1" is not a count`},
+		{"text that is not text", map[string]any{"$cat": []any{[]any{"a"}}}, "is not text"},
+	}
+	for _, c := range refused {
+		if _, err := env.eval(c.v); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+	if _, err := (evalEnv{}).eval(map[string]any{"$perRegion": "x"}); err == nil || !strings.Contains(err.Error(), "only for a region count") {
+		t.Errorf("$perRegion outside a region count: %v", err)
+	}
+	if _, err := decodePack([]byte(`{"surfaces": [], "unknown": 1}`)); err == nil {
+		t.Error("worst-case data with a field the guard does not know is read")
+	}
+}
+
+// With OpenTofu on the machine, the AWS worst case of the tree is rendered and
+// each worker holds its ceiling; the control plane is stated, never a row.
+func TestTheAWSWorstCaseOfTheTreeHoldsItsCeilings(t *testing.T) {
+	if _, err := exec.LookPath("tofu"); err != nil {
+		t.Skip("no OpenTofu on this machine; the workflow cloud-init-size renders the tree")
+	}
+	dir := t.TempDir()
+	var out, errw bytes.Buffer
+	if code := runWorstCase([]string{"-root", repo, "-provider", "aws", "-dir", dir}, &out, &errw); code != 0 {
+		t.Fatalf("exit %d\n%s", code, errw.String())
+	}
+	files := map[string][]byte{}
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		label := strings.Split(line, "\t")[0]
+		text, err := os.ReadFile(filepath.Clean(filepath.Join(dir, renderName("aws", label))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[renderName("aws", label)] = text
+	}
+	if n, report := judge(realTable(t), "aws", out.String(), files); n != 0 {
+		t.Errorf("%d findings on the AWS worst case of the tree\n%s", n, report)
+	}
+	if strings.Count(errw.String(), "not admitted: aws control-plane") != 4 {
+		t.Errorf("the four control-plane surfaces are not stated as not admitted:\n%s", errw.String())
+	}
+}

@@ -1,0 +1,90 @@
+{
+  "about": "The worst case of the AWS first boot, the data of this pack that tools/guards/cmd/first-boot-size evaluates (worst-case -provider aws): OpenTofu renders the locals control_plane_render and worker_user_data of main.tf with the inputs below, at two regions and at the most regions the product accepts, and the guard measures the first and the last region. An object with one key that starts with $ is computed: $var reads a value of the guard (fqdn, parentFQDN, deploymentID, catalystAPIURL, orgName, orgEmail, handoverJWK, providerAPICIDRs, parentDomainsYAML, variables, gitopsRepoURL, a prerender's var, and per region count regions and seal; code inside $perRegion), $cat joins, $filler is a fixed filler of a name, a length and an alphabet, $ipv4 a fixed address of a name, $perRegion a map from each region code, $replace, $truncate and $trim work on text. A surface with a reason in refused is measured and stated, and never enters the table of ceilings. Every region's control_plane_size is empty, the one value the module's inputs admit (the validation of regions): the control-plane render is still made for every region and measured.",
+  "fqdnLength": 45,
+  "regionCounts": [2, 6],
+  "regions": [
+    {"code": "me-central-1-a", "cloud_region": "me-central-1", "availability_zone": "me-central-1a", "role": "primary", "control_plane_size": "", "worker_size": "m6i.4xlarge", "worker_count": 9},
+    {"code": "me-central-1-b", "cloud_region": "me-central-1", "availability_zone": "me-central-1b", "role": "secondary", "control_plane_size": "", "worker_size": "m6i.4xlarge", "worker_count": 9},
+    {"code": "me-central-1-c", "cloud_region": "me-central-1", "availability_zone": "me-central-1c", "role": "secondary", "control_plane_size": "", "worker_size": "m6i.4xlarge", "worker_count": 9},
+    {"code": "me-central-1-d", "cloud_region": "me-central-1", "availability_zone": "me-central-1a", "role": "secondary", "control_plane_size": "", "worker_size": "m6i.4xlarge", "worker_count": 9},
+    {"code": "me-central-1-e", "cloud_region": "me-central-1", "availability_zone": "me-central-1b", "role": "secondary", "control_plane_size": "", "worker_size": "m6i.4xlarge", "worker_count": 9},
+    {"code": "me-central-1-f", "cloud_region": "me-central-1", "availability_zone": "me-central-1c", "role": "secondary", "control_plane_size": "", "worker_size": "m6i.4xlarge", "worker_count": 9}
+  ],
+  "prerenders": [
+    {
+      "var": "registry",
+      "pack": "huawei",
+      "local": "registry_mirror_yaml_huawei",
+      "variablesTF": "variable \"variables\" {\n  type = map(string)\n}\n\nvariable \"harbor_robot_token\" {\n  type = string\n}\n",
+      "variables": {
+        "variables": {"$var": "variables"},
+        "harbor_robot_token": {"$filler": ["harbor", 32, "alnum"]}
+      }
+    }
+  ],
+  "variables": {
+    "deployment_id": {"$var": "deploymentID"},
+    "sovereign_fqdn": {"$var": "fqdn"},
+    "org_name": {"$var": "orgName"},
+    "org_email": {"$var": "orgEmail"},
+    "ssh_public_key": {"$cat": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI", {"$filler": ["ssh", 43, "alnum"]}, " sovereign-admin"]},
+    "regions": {"$var": "regions"},
+    "parent_domains_yaml": {"$var": "parentDomainsYAML"},
+    "gitops_repo_url": {"$var": "gitopsRepoURL"},
+    "catalyst_api_url": {"$var": "catalystAPIURL"},
+    "handover_jwt_public_key": {"$var": "handoverJWK"},
+    "kubeconfig_bearer_token": {"$filler": ["bearer", 64, "hexDigits"]},
+    "ghcr_pull_token": {"$cat": ["ghcr_filler_", {"$filler": ["ghcr", 81, "alnum"]}]},
+    "harbor_robot_token": {"$filler": ["harbor", 32, "alnum"]},
+    "model_upstream_key": {"$filler": ["model-key", 44, "upperAlnum"]},
+    "default_storage_class": "gp3",
+    "provider_api_cidrs": {"$var": "providerAPICIDRs"},
+    "bcp_topology": "active-hotstandby",
+    "variables": {"$var": "variables"},
+    "aws_access_key": {"$cat": ["AKFILLER", {"$filler": ["aws-ak", 12, "upperAlnum"]}]},
+    "aws_secret_key": {"$filler": ["aws-sk", 40, "alnum"]},
+    "registry_mirror_yaml": {"$var": "registry"},
+    "console_isolation_enabled": "true",
+    "enable_hot_standby": "true",
+    "enable_shared_pg": "true",
+    "marketplace_enabled": "true",
+    "qa_fixtures_enabled": "true",
+    "wildcard_cert_use_staging": "true"
+  },
+  "res": {
+    "aws_eip": {
+      "cp": {"$perRegion": {"public_ip": {"$ipv4": {"$cat": ["eip-cp-", {"$var": "code"}]}}}},
+      "lb": {"$perRegion": {"public_ip": {"$ipv4": {"$cat": ["eip-lb-", {"$var": "code"}]}}}},
+      "nat": {"$perRegion": {"public_ip": {"$ipv4": {"$cat": ["eip-nat-", {"$var": "code"}]}}}},
+      "console": [{"public_ip": {"$ipv4": "eip-console"}}]
+    },
+    "aws_s3_bucket": {
+      "obj": {"bucket": {"$cat": [{"$trim": [{"$truncate": [{"$cat": ["catalyst-", {"$replace": [{"$var": "fqdn"}, ".", "-"]}, "-", {"$truncate": [{"$var": "deploymentID"}, 8]}]}, 55]}, "-"]}, "-obj"]}}
+    },
+    "aws_iam_access_key": {
+      "obj": {"id": {"$cat": ["AKFILLER", {"$filler": ["aws-obj-ak", 12, "upperAlnum"]}]}, "secret": {"$filler": ["aws-obj-sk", 40, "alnum"]}}
+    },
+    "random_password": {
+      "k3s_server_token": {"$perRegion": {"result": {"$filler": [{"$cat": ["k3s-server-", {"$var": "code"}]}, 64, "alnum"]}}},
+      "k3s_agent_token": {"$perRegion": {"result": {"$filler": [{"$cat": ["k3s-agent-", {"$var": "code"}]}, 64, "alnum"]}}},
+      "keycloak_client_secret_salt": {"result": {"$filler": ["keycloak-salt", 48, "alnum"]}}
+    },
+    "module": {"seal": {"$var": "seal"}}
+  },
+  "standins": {
+    "zones": ["me-central-1a", "me-central-1b", "me-central-1c"]
+  },
+  "surfaces": [
+    {
+      "local": "control_plane_render",
+      "key": {"$var": "code"},
+      "label": "control-plane",
+      "refused": "the control-plane user data is larger than the 16384 bytes this cloud takes: a control plane on this cloud is refused until first boot is smaller; the control-plane rows of this cloud do not enter the table, and the validation of the module's input regions refuses a non-empty control_plane_size, a control-plane plan, before anything is created (the architect's decision of 20 December)"
+    },
+    {
+      "local": "worker_user_data",
+      "key": {"$cat": [{"$var": "code"}, "-w9"]},
+      "label": "worker"
+    }
+  ]
+}

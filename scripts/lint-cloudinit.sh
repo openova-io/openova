@@ -16,7 +16,8 @@
 # USAGE:
 #   scripts/lint-cloudinit.sh hetzner
 #   scripts/lint-cloudinit.sh huawei
-#   scripts/lint-cloudinit.sh both      # lint both, aggregate exit status
+#   scripts/lint-cloudinit.sh aws
+#   scripts/lint-cloudinit.sh both      # lint every pack, aggregate exit status
 #
 # EXIT: 0 = all runcmd items parse under dash -n AND no sh-run item uses a
 #       bash-only construct; non-zero = a `dash -n` syntax error OR a bash-only
@@ -381,6 +382,57 @@ fixture_huawei() {
 HCL
 }
 
+# CLD-201: the control plane of the aws pack, as infra/providers/aws/main.tf
+# passes it (that module refuses a control-plane plan while the render is over
+# the EC2 user-data limit; the shell it would run is still parsed here).
+fixture_aws() {
+  fixture_common
+  fixture_substitutes
+  cat <<'HCL'
+    provider                    = "aws"
+    node_ipv4_only              = false
+    fail_mark_cmd               = "touch /var/lib/catalyst/"
+    render_region_kustomization = true
+    gateway_host_network        = true
+    seal_volume_device          = ""
+    mesh_peers_json             = ""
+    node_external_ip_cmd = "printf '%s' '203.0.113.10'"
+    node_ip_cmd          = "printf '%s' '10.0.1.2'"
+    k3s_extra_args       = "--kube-apiserver-arg=oidc-issuer-url=https://auth.t99.omani.works/realms/sovereign --disable-cloud-controller --node-label=topology.kubernetes.io/region=test-region-a --node-label=catalyst.openova.io/node-role=edge"
+    registry_mirror_yaml = <<-MIRROR
+      mirrors:
+        "docker.io":
+          endpoint:
+            - "https://registry.t99.omani.works"
+    MIRROR
+    cloud_credentials_secret_yaml = <<-CREDS
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: cloud-credentials
+        namespace: flux-system
+      type: Opaque
+      stringData:
+        aws-access-key-id: "awsTESTaccesskey0001"
+        aws-secret-access-key: "awsTESTsecretkey0001"
+        aws-region: "test-region-a"
+    CREDS
+    crossplane_provider_yaml = ""
+    provider_id_cmd          = ""
+    provider_prelude         = ""
+    kubeconfig_put_block = <<-PUT
+      - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig'
+      - |
+        curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
+          -X PUT \
+          -H "Authorization: Bearer kubeconfigTESTbearer0001" \
+          -H "Content-Type: application/x-yaml" \
+          --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig \
+          "https://console.t98.omani.works/sovereign/api/v1/deployments/test-dep-0001/kubeconfig"
+    PUT
+HCL
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # render <provider> <out_file>
 #   Writes a throwaway tofu config that renders the provider's cloud-init via
@@ -397,7 +449,8 @@ render() {
   case "${provider}" in
     hetzner) fixture_fn=fixture_hetzner ;;
     huawei)  fixture_fn=fixture_huawei ;;
-    *) err "unknown provider: ${provider} (want hetzner|huawei)"; return 2 ;;
+    aws)     fixture_fn=fixture_aws ;;
+    *) err "unknown provider: ${provider} (want hetzner|huawei|aws)"; return 2 ;;
   esac
 
   workdir="$(mktemp -d "${TMPDIR:-/tmp}/lint-cloudinit-${provider}.XXXXXX")"
@@ -702,20 +755,22 @@ lint_provider() {
 # ─────────────────────────────────────────────────────────────────────────────
 # main
 # ─────────────────────────────────────────────────────────────────────────────
-usage() { say "usage: $(basename "$0") <hetzner|huawei|both>"; }
+usage() { say "usage: $(basename "$0") <hetzner|huawei|aws|both>"; }
 
 target="${1:-}"
 [ -n "${target}" ] || { usage; exit 2; }
 
 rc_total=0
 case "${target}" in
-  hetzner|huawei)
+  hetzner|huawei|aws)
     lint_provider "${target}" || rc_total=1
     ;;
   both|all)
     lint_provider hetzner || rc_total=1
     say ""
     lint_provider huawei  || rc_total=1
+    say ""
+    lint_provider aws     || rc_total=1
     ;;
   -h|--help|help)
     usage; exit 0 ;;

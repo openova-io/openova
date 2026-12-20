@@ -1,0 +1,22 @@
+# Provider pack declaration (contract C2). The schema is
+# infra/providers/_contract/pack.schema.json.
+apiVersion: catalyst.openova.io/v1alpha1
+kind: ProviderPack
+metadata:
+  name: aws
+spec:
+  contractVersion: "1"
+  module: infra/providers/aws
+  overlay: clusters/_template/providers/aws
+  adapter: products/catalyst/bootstrap/api/internal/providers/aws
+  tofuProviders:
+    - source: registry.opentofu.org/hashicorp/aws
+    - source: registry.opentofu.org/hashicorp/random
+  # amazonaws is in every AWS endpoint host name. ec2 is not a token:
+  # the reserved SSH principal 'ec2-user' is a fixed name in the access
+  # controller and the guacamole CRD, not a dependency on this cloud.
+  leakTokens: [amazonaws]
+  # The control-plane user data is larger than the 16384 bytes this cloud
+  # takes, so the module refuses a control plane at plan (variables.tf, the
+  # validation of regions): every region's control_plane_size is empty.
+  rolesNotOffered: [control-plane]

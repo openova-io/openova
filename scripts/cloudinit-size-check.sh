@@ -43,6 +43,12 @@
 #   hetzner  primary control plane 32576, secondary control plane 32256,
 #            worker 30720 (the preconditions in infra/providers/hetzner/main.tf,
 #            all under the API's hard cap of 32768, issue #966)
+#   aws      worker 16384 (the EC2 user-data limit and the module's
+#            precondition). The control plane is not admitted: its render is
+#            larger than 16384 bytes, the validation of the module's input
+#            regions refuses a control-plane plan, and the Go guard renders the worst
+#            case infra/providers/aws/user_data_worst_case.json states and
+#            judges the four worker surfaces only (CLD-201).
 # The reference render with the short values is still printed, for
 # comparison, and is not gated.
 #
@@ -70,7 +76,8 @@
 # USAGE:
 #   scripts/cloudinit-size-check.sh hetzner
 #   scripts/cloudinit-size-check.sh huawei
-#   scripts/cloudinit-size-check.sh both      # check both, aggregate exit status
+#   scripts/cloudinit-size-check.sh aws
+#   scripts/cloudinit-size-check.sh both      # check every pack, aggregate exit status
 #
 # EXIT: 0 = every worst-case surface for the target provider(s) is within its limit.
 #       1 = at least one surface EXCEEDS its limit (or a render failed).
@@ -457,6 +464,66 @@ HCL
   printf '    registry_mirror_yaml       = file("%s")\n' "${WORKER_REGISTRY_FILE}"
 }
 
+# CLD-201: the aws worker, as infra/providers/aws/main.tf passes it.
+fixture_worker_aws() {
+  cat <<'HCL'
+    cp_private_ip              = "10.0.1.2"
+    node_ip                    = "10.0.2.20"
+    region                     = "test-region-a"
+    zone                       = "test-region-b"
+    k3s_token                  = "0123456789abcdef0123456789abcdef"
+    k3s_release_url            = "https://github.com/k3s-io/k3s/releases/download/v1.31.5%2Bk3s1"
+    k3s_version                = "v1.31.5+k3s1"
+    machine_resolver           = ""
+HCL
+  printf '    registry_mirror_yaml       = file("%s")\n' "${WORKER_REGISTRY_FILE}"
+}
+
+# CLD-201: the aws control plane, as infra/providers/aws/main.tf passes it.
+# Its reference render is printed only; the module refuses a control-plane
+# plan while the render is over the EC2 user-data limit.
+fixture_cp_aws() {
+  fixture_cp_common
+  fixture_substitutes
+  cat <<'HCL'
+    provider                    = "aws"
+    node_ipv4_only              = false
+    fail_mark_cmd               = "touch /var/lib/catalyst/"
+    render_region_kustomization = true
+    gateway_host_network        = true
+    seal_volume_device          = ""
+    mesh_peers_json             = ""
+    node_external_ip_cmd = "printf '%s' '203.0.113.10'"
+    node_ip_cmd          = "printf '%s' '10.0.1.2'"
+    k3s_extra_args       = "--kube-apiserver-arg=oidc-issuer-url=https://auth.t99.omani.works/realms/sovereign --disable-cloud-controller --node-label=topology.kubernetes.io/region=test-region-a --node-label=catalyst.openova.io/node-role=edge"
+    registry_mirror_yaml = ""
+    cloud_credentials_secret_yaml = <<-CREDS
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: cloud-credentials
+        namespace: flux-system
+      type: Opaque
+      stringData:
+        aws-access-key-id: "awsTESTaccesskey0001"
+        aws-secret-access-key: "awsTESTsecretkey0001"
+        aws-region: "test-region-a"
+    CREDS
+    crossplane_provider_yaml = ""
+    provider_id_cmd          = ""
+    provider_prelude         = ""
+    kubeconfig_put_block = <<-PUT
+      - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig'
+      - |
+        curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors -X PUT \
+          -H "Authorization: Bearer kubeconfigTESTbearer0001" \
+          -H "Content-Type: application/x-yaml" \
+          --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig \
+          "https://console.t98.omani.works/sovereign/api/v1/deployments/test-dep-0001/kubeconfig"
+    PUT
+HCL
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # render <tftpl_abs_path> <fixture_fn> <out_file>
 #   Throwaway tofu config that renders the template via templatefile(), runs
@@ -542,7 +609,15 @@ check_provider() {
   # "<label><TAB><bytes><TAB><limit>". DUMP_DIR, when set, keeps the renders.
   out="$(mktemp "${TMPDIR:-/tmp}/cloudinit-size-worst.XXXXXX")"
   dump="${DUMP_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/cloudinit-size-dump.XXXXXX")}"
-  if ! TOFU_BIN="${TOFU_BIN}" "${PY_BIN}" "${SCRIPT_DIR}/cloudinit-size-check.py" "${provider}" --dump "${dump}" > "${out}"; then
+  # CLD-201: a pack whose worst case is the data file user_data_worst_case.json
+  # is rendered by the Go guard itself, which runs tofu from PATH; it admits
+  # the surfaces the data admits and names each refused one on stderr.
+  if [ -f "${PROVIDERS_DIR}/${provider}/user_data_worst_case.json" ]; then
+    worst() { (dir="$(cd "${dump}" && pwd)" && tofu_dir="$(dirname "$(command -v "${TOFU_BIN}")")" && cd "${REPO_ROOT}/tools/guards" && PATH="${tofu_dir}:${PATH}" go run ./cmd/first-boot-size worst-case -provider "${provider}" -dir "${dir}"); }
+  else
+    worst() { TOFU_BIN="${TOFU_BIN}" "${PY_BIN}" "${SCRIPT_DIR}/cloudinit-size-check.py" "${provider}" --dump "${dump}"; }
+  fi
+  if ! worst > "${out}"; then
     err "${provider}: the worst-case render FAILED (see above)"
     gha "::error title=cloud-init-size ${provider}::the worst-case render failed — see job log"
     rm -f "${out}"; [ -n "${DUMP_DIR:-}" ] || rm -rf "${dump}"; return 1
@@ -569,7 +644,11 @@ check_provider() {
       reference_surface "huawei control-plane, reference" "${shared_cp}" fixture_cp_huawei || rc=1
       reference_surface "huawei worker, reference" "${worker_tftpl}" fixture_worker_huawei || rc=1
       ;;
-    *) err "unknown provider: ${provider} (want hetzner|huawei)"; rm -f "${out}" "${WORKER_REGISTRY_FILE}"; return 2 ;;
+    aws)
+      reference_surface "aws control-plane, reference (not admitted)" "${shared_cp}" fixture_cp_aws || rc=1
+      reference_surface "aws worker, reference" "${worker_tftpl}" fixture_worker_aws || rc=1
+      ;;
+    *) err "unknown provider: ${provider} (want hetzner|huawei|aws)"; rm -f "${out}" "${WORKER_REGISTRY_FILE}"; return 2 ;;
   esac
   rm -f "${WORKER_REGISTRY_FILE}"
   surfaces=0
@@ -582,9 +661,12 @@ check_provider() {
   rm -f "${out}"
   # Eight surfaces per provider: the control plane and the worker of the
   # primary and of the secondary region, with two regions and with six.
+  # Four for aws, whose control plane is not admitted (CLD-201).
   # Fewer means something was not measured.
-  if [ "${surfaces}" -ne 8 ]; then
-    err "${provider}: the worst-case render gave ${surfaces} surfaces, not 8"
+  want=8
+  [ "${provider}" != aws ] || want=4
+  if [ "${surfaces}" -ne "${want}" ]; then
+    err "${provider}: the worst-case render gave ${surfaces} surfaces, not ${want}"
     rc=1
   fi
   return "${rc}"
@@ -593,18 +675,20 @@ check_provider() {
 # ─────────────────────────────────────────────────────────────────────────────
 # main
 # ─────────────────────────────────────────────────────────────────────────────
-usage() { say "usage: $(basename "$0") <hetzner|huawei|both>"; }
+usage() { say "usage: $(basename "$0") <hetzner|huawei|aws|both>"; }
 
 target="${1:-}"
 [ -n "${target}" ] || { usage; exit 2; }
 
 rc_total=0
 case "${target}" in
-  hetzner|huawei) check_provider "${target}" || rc_total=1 ;;
+  hetzner|huawei|aws) check_provider "${target}" || rc_total=1 ;;
   both|all)
     check_provider hetzner || rc_total=1
     say ""
     check_provider huawei  || rc_total=1
+    say ""
+    check_provider aws     || rc_total=1
     ;;
   -h|--help|help) usage; exit 0 ;;
   *) err "unknown target: ${target}"; usage; exit 2 ;;
