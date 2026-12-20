@@ -56,11 +56,11 @@ type landing struct {
 	RehearsalSubnetID   string            `json:"rehearsalSubnetId"`
 	RehearsalCIDR       string            `json:"rehearsalCidr"`
 	ApplyTimeoutSeconds int               `json:"applyTimeoutSeconds"`
-	// Image is the key of MachineImages the landing module boots. The
-	// migration reconciler runs only when it is set: the module does nothing
-	// at any stage with an empty image. validate refuses Enabled without it,
-	// so landing switched on never starts a controller without that
-	// reconciler.
+	// Image is the key of MachineImages the landing module boots: the module
+	// does nothing at any stage with an empty image. validate refuses Enabled
+	// without it, so landing switched on never starts a controller that
+	// cannot land. With landing off the migration reconciler lands nothing
+	// new and needs no image to roll back what landed.
 	Image         string                                `json:"image"`
 	MachineImages map[string]landingmodule.MachineImage `json:"machineImages"`
 }

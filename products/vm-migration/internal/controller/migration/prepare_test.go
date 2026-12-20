@@ -36,6 +36,7 @@ func TestConfigValidateRefusesEachMissingValue(t *testing.T) {
 		{"no worker image", func(c *Config) { c.WorkerImage = "" }, "the worker image is empty"},
 		{"no landing module source", func(c *Config) { c.ModuleSource = " " }, "the landing module source is empty"},
 		{"no landing image", func(c *Config) { c.Image = "" }, "the landing image is empty"},
+		{"landing off without an image or a module source", func(c *Config) { c.LandingOff, c.Image, c.ModuleSource = true, "", "" }, ""},
 		{"an image out of the catalogue", func(c *Config) { c.Image = "debian-12" }, `the landing image "debian-12" is not in the image catalogue`},
 		{"no volume mode", func(c *Config) { c.VolumeMode = "" }, `the volume mode "" is not Block or Filesystem`},
 		{"an unknown volume mode", func(c *Config) { c.VolumeMode = "Raw" }, `the volume mode "Raw" is not Block or Filesystem`},

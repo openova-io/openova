@@ -27,9 +27,9 @@ type Landing struct {
 	// Enabled says whether landing is switched on. The cloud-server route is
 	// offered only when it is and Image is set.
 	Enabled bool
-	// Image is the key of the image catalogue a landed machine boots. Empty,
-	// the controller runs no Migration reconciler, so the route is not
-	// offered even with Enabled.
+	// Image is the key of the image catalogue a landed machine boots. Empty
+	// with Enabled, the controller refuses to start, so the route is not
+	// offered.
 	Image string
 	// MaxDisksPerWorker is the most disks one worker attaches; 0 when no
 	// route is offered, and then no machine is measured against it.

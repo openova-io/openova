@@ -91,6 +91,15 @@ func (p *pass) wakeAtCutover() {
 // and its limit of machines in flight.
 func (p *pass) gather(ctx context.Context) error {
 	c := p.mig.Spec.Cutover
+	if p.landingOff() {
+		// No group is fenced: its machines would land. They wait, held.
+		for i := range p.mig.Status.VMs {
+			if m := &p.mig.Status.VMs[i]; m.Phase == migrationv1alpha1.MachinePhaseAwaitingCutover {
+				p.hold(m)
+			}
+		}
+		return nil
+	}
 	if c == nil || p.mig.Spec.Rehearsal || p.plan == nil || !p.ready || p.now.Before(c) {
 		return nil
 	}

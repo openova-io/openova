@@ -391,8 +391,9 @@ func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
 		}
 	}
 	// setupManager registers the reconcilers itself.
-	if len(controllers) != 5 {
-		t.Errorf("%d controllers added by setupManager, want the source provider, network map, storage map, migration plan and migration wave controllers", len(controllers))
+	// The migration controller starts whatever the landing switch says.
+	if len(controllers) != 6 {
+		t.Errorf("%d controllers added by setupManager, want the source provider, network map, storage map, migration plan, migration wave and migration controllers", len(controllers))
 	}
 	if len(servers) != 1 {
 		t.Fatalf("%d internal servers added, want 1", len(servers))
@@ -456,7 +457,7 @@ func TestRegisterReconcilersAddsTheSourceProviderController(t *testing.T) {
 		}
 	}
 	want := [][2]string{{"sourceprovider", "SourceProvider"}, {"networkmap", "NetworkMap"}, {"storagemap", "StorageMap"},
-		{"migrationplan", "MigrationPlan"}, {"migrationwave", "MigrationWave"}}
+		{"migrationplan", "MigrationPlan"}, {"migrationwave", "MigrationWave"}, {"migration", "Migration"}}
 	if len(controllers) != len(want) {
 		t.Fatalf("%d controllers added, want %d", len(controllers), len(want))
 	}
@@ -746,6 +747,11 @@ func TestControllerWatchesSourceProvidersAndTheirJobs(t *testing.T) {
 		kind("MigrationWave"): true, kind("Migration"): true,
 		batchv1.SchemeGroupVersion.WithKind("Job"):            true,
 		storagev1.SchemeGroupVersion.WithKind("StorageClass"): true,
+		// The migration controller, which starts whatever the landing switch
+		// says, also watches the copy's pods and claims and the Workspaces.
+		{Version: "v1", Kind: "Pod"}:                                            true,
+		{Version: "v1", Kind: "PersistentVolumeClaim"}:                          true,
+		{Group: "opentofu.m.upbound.io", Version: "v1beta1", Kind: "Workspace"}: true,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
