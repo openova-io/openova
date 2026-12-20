@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -289,5 +290,212 @@ func TestAccessFilesCarryTheScopesTheirTierEnforces(t *testing.T) {
 		if got := scopes(name); !reflect.DeepEqual(got, dev) {
 			t.Errorf("the file of %s has the scopes %v; want %v", name, got, dev)
 		}
+	}
+}
+
+// acmeOwnerGrant is the path of the grant of owner@acme.test of acme.
+const acmeOwnerGrant = "clusters/example.invalid/intent/access/acme-owner-at-acme-test.yaml"
+
+// ownerGrantSpec is the spec the organization-controller wrote for an owner.
+func ownerGrantSpec(slug, email, role string) map[string]interface{} {
+	return map[string]interface{}{
+		"user": map[string]interface{}{"keycloakSubject": email}, "sovereignRef": slug,
+		"applications": []interface{}{map[string]interface{}{"app": slug, "role": role, "namespaces": []interface{}{slug}}},
+	}
+}
+
+// The derivation is the one the organization-controller wrote its grants with
+// (its upsertUserAccess, sanitizeEmail and mapOwnerToUARole, before this
+// package took the write over): the grants that run carry these names and
+// roles, so the files take them over in place.
+func TestOwnerGrantsDeriveTheControllersGrants(t *testing.T) {
+	org := organization("acme")
+	org.Object["spec"].(map[string]interface{})["owners"] = []interface{}{
+		map[string]interface{}{"email": "CEO@Acme.com", "role": "owner"},
+		map[string]interface{}{"email": "ops_lead+oncall@acme.com", "role": "admin"},
+		map[string]interface{}{"email": "dev@acme.com", "role": "developer"},
+		map[string]interface{}{"email": "dev@acme.com", "role": "viewer"},
+		map[string]interface{}{"email": "auditor@acme.com", "role": "auditor"},
+	}
+	got := OwnerGrants(org)
+	want := []struct{ name, email, role string }{
+		{"acme-ceo-at-acme-com", "CEO@Acme.com", "admin"},
+		{"acme-ops-lead-plus-oncall-at-acme-com", "ops_lead+oncall@acme.com", "admin"},
+		{"acme-dev-at-acme-com", "dev@acme.com", "viewer"}, // the later entry of one e-mail wins
+		{"acme-auditor-at-acme-com", "auditor@acme.com", "viewer"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d grants; want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.GetName() != w.name || !reflect.DeepEqual(g.Object["spec"], ownerGrantSpec("acme", w.email, w.role)) ||
+			!reflect.DeepEqual(g.GetLabels(), map[string]string{OrganizationLabel: "acme", "openova.io/sovereign": "example.invalid", OwnerGrantLabel: OwnerGrantValue}) ||
+			len(g.GetOwnerReferences()) != 0 || g.GetAPIVersion() != "access.openova.io/v1alpha1" || g.GetKind() != "UserAccess" {
+			t.Errorf("grant %d = %v; want %s with role %s", i, g.Object, w.name, w.role)
+		}
+		if errs := Validate(g); len(errs) > 0 {
+			t.Errorf("grant %s fails the schema: %v", g.GetName(), errs)
+		}
+	}
+	if OwnerGrants(grant("x", "y", "viewer")) != nil {
+		t.Fatal("OwnerGrants of a UserAccess; want nil")
+	}
+	// The end of the name is cut at 200 characters, then its dashes trimmed.
+	long := organization("acme")
+	long.Object["spec"].(map[string]interface{})["owners"] = []interface{}{
+		map[string]interface{}{"email": strings.Repeat("a", 199) + ".b@acme.com", "role": "owner"}}
+	if got := OwnerGrants(long); len(got) != 1 || got[0].GetName() != "acme-"+strings.Repeat("a", 199) {
+		t.Fatalf("the grant of a long e-mail is named %v; want acme- and 199 a (cut at 200, the trailing dash trimmed)", got)
+	}
+}
+
+// The grant of an owner is not changed by the access routes, file or not: its
+// owner list is the Organization's. A grant of the routes still is.
+func TestAPIGrantIsFalseForAnOwnerGrant(t *testing.T) {
+	fileBorn := OwnerGrants(organization("acme"))[0]
+	fileBorn.SetLabels(map[string]string{OwnerGrantLabel: OwnerGrantValue, ManagedByLabel: ManagedByValue})
+	if APIGrant(fileBorn) || !OwnerGrant(fileBorn) {
+		t.Fatal("APIGrant of a Flux-labelled owner grant; want false")
+	}
+	if !APIGrant(grant("rbac-alice", "alice", "viewer")) {
+		t.Fatal("APIGrant of a grant of the routes; want true")
+	}
+	f, _, d := newTest(t)
+	if _, err := CreateOrganization(context.Background(), d, organization("acme"), testUser, gitwrite.ViaAPI); err != nil {
+		t.Fatal(err)
+	}
+	name := "acme-owner-at-acme-test"
+	if _, err := UpdateAccess(context.Background(), d, name, func(o *unstructured.Unstructured) error { return nil }, testUser, gitwrite.ViaAPI); !errors.Is(err, ErrNotAPIGrant) {
+		t.Fatalf("UpdateAccess of an owner grant with a file: err = %v, want ErrNotAPIGrant", err)
+	}
+	if _, err := DeleteAccess(context.Background(), d, name, testUser, gitwrite.ViaAPI); !errors.Is(err, ErrNotAPIGrant) {
+		t.Fatalf("DeleteAccess of an owner grant with a file: err = %v, want ErrNotAPIGrant", err)
+	}
+	if n := len(f.Commits()); n != 1 {
+		t.Fatalf("%d commits; want the create alone", n)
+	}
+}
+
+// A grant the organization-controller wrote (an owner reference, no file) is
+// adopted under its name with the derived spec; a role change of the owner
+// rewrites the file with its blob as precondition; equal files commit nothing.
+func TestCommitOwnerGrantsAdoptsAndFollowsTheOwnerList(t *testing.T) {
+	f, c, d := newTest(t)
+	f.off = true
+	ctx := context.Background()
+	live := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "access.openova.io/v1alpha1", "kind": "UserAccess", "spec": ownerGrantSpec("acme", "owner@acme.test", "admin")}}
+	live.SetName("acme-owner-at-acme-test")
+	live.SetLabels(map[string]string{OrganizationLabel: "acme", OwnerGrantLabel: OwnerGrantValue, ManagedByLabel: "catalyst"})
+	live.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "orgs.openova.io/v1", Kind: "Organization", Name: "acme", UID: "u1"}})
+	c.set(live)
+	org := organization("acme")
+	if names, err := CommitOwnerGrants(ctx, d, org); err != nil || names != nil || len(f.Commits()) != 0 {
+		t.Fatalf("an Organization without a file: %v, %v, %d commits; want nothing", names, err, len(f.Commits()))
+	}
+	putOrgFile(t, f, org)
+	names, err := CommitOwnerGrants(ctx, d, org)
+	if err != nil || !reflect.DeepEqual(names, []string{"acme-owner-at-acme-test"}) {
+		t.Fatalf("CommitOwnerGrants = %v, %v; want the live grant's name", names, err)
+	}
+	commits := f.Commits()
+	if len(commits) != 1 || !reflect.DeepEqual(commits[0].Paths, []string{acmeOwnerGrant}) ||
+		!strings.HasPrefix(commits[0].Message, "Grant the owners of Organization acme\n") || !strings.Contains(commits[0].Message, "Requested-Via: controller") {
+		t.Fatalf("commits %+v; want one commit of the grant by the controller", commits)
+	}
+	file := scheduleFileAt(t, f, acmeOwnerGrant)
+	if !reflect.DeepEqual(file.Object["spec"], ownerGrantSpec("acme", "owner@acme.test", "admin")) || file.GetLabels()[ManagedByLabel] != ManagedByValue ||
+		len(file.GetOwnerReferences()) != 0 || file.GetAnnotations()[ChangeIDAnnotation] == "" {
+		t.Fatalf("the adopted file: %v", file.Object)
+	}
+	if names, err := CommitOwnerGrants(ctx, d, org); err != nil || len(names) != 0 || len(f.Commits()) != 1 {
+		t.Fatalf("an equal file: %v, %v, %d commits; want nothing committed", names, err, len(f.Commits()))
+	}
+	_, before, err := f.Read(ctx, orgScope, OfferRepo, acmeOwnerGrant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The owner list is read from Git: the object of the cache is not changed.
+	changed := organization("acme")
+	changed.Object["spec"].(map[string]interface{})["owners"] = []interface{}{map[string]interface{}{"email": "owner@acme.test", "role": "viewer"}}
+	putOrgFile(t, f, changed)
+	if names, err := CommitOwnerGrants(ctx, d, org); err != nil || len(names) != 1 {
+		t.Fatalf("a role change: %v, %v; want the grant rewritten", names, err)
+	}
+	if file := scheduleFileAt(t, f, acmeOwnerGrant); !reflect.DeepEqual(file.Object["spec"], ownerGrantSpec("acme", "owner@acme.test", "viewer")) {
+		t.Fatalf("the file after the role change: %v", file.Object["spec"])
+	}
+	if _, after, _ := f.Read(ctx, orgScope, OfferRepo, acmeOwnerGrant); after == before || len(f.Commits()) != 2 {
+		t.Fatalf("blob %s (was %s), %d commits; want the file rewritten in a second commit", after, before, len(f.Commits()))
+	}
+}
+
+// grantRacer is a commit library on which another writer creates the file at
+// path just before each commit.
+type grantRacer struct {
+	*flux
+	path string
+}
+
+func (r grantRacer) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
+	r.Put(OfferRepo, r.path, []byte("kind: UserAccess\n"))
+	return r.flux.Commit(ctx, c)
+}
+
+// An Organization marked for deletion gets no grant; a conflict, on a grant
+// file or on the Organization's file, commits nothing and is not an error.
+func TestCommitOwnerGrantsSkipsADeletedOrganizationAndTakesAConflictAsDone(t *testing.T) {
+	f, _, d := newTest(t)
+	ctx := context.Background()
+	putOrgFile(t, f, organization("acme"))
+	marked := organization("acme")
+	now := metav1.Now()
+	marked.SetDeletionTimestamp(&now)
+	if names, err := CommitOwnerGrants(ctx, d, marked); err != nil || names != nil || len(f.Commits()) != 0 {
+		t.Fatalf("an Organization marked for deletion: %v, %v, %d commits; want nothing", names, err, len(f.Commits()))
+	}
+	for _, raced := range []string{acmeOwnerGrant, orgDir + "/acme.yaml"} {
+		d.Git = grantRacer{flux: f, path: raced}
+		if names, err := CommitOwnerGrants(ctx, d, organization("acme")); err != nil || names != nil || len(f.Commits()) != 0 {
+			t.Fatalf("a change of %s before the commit: %v, %v, %d commits; want nothing and no error", raced, names, err, len(f.Commits()))
+		}
+		putOrgFile(t, f, organization("acme"))
+	}
+}
+
+// The review's case: the commit that deletes an Organization deletes the
+// files of its owners' grants, and a pass that runs before Flux prunes the
+// object (the cache still holds it, not marked) commits no grant again: the
+// Organization's file is gone. The mirror case: a create whose object Flux
+// has not applied yet holds the grant in its own commit.
+func TestCommitOwnerGrantsFollowsGitNotTheCache(t *testing.T) {
+	f, c, d := newTest(t)
+	ctx := context.Background()
+	if _, err := CreateOrganization(ctx, d, organization("acme"), testUser, gitwrite.ViaAPI); err != nil {
+		t.Fatal(err)
+	}
+	f.off = true
+	d.SyncWait = 50 * time.Millisecond
+	if _, err := DeleteOrganization(ctx, d, "acme", testUser, gitwrite.ViaAPI); err != nil {
+		t.Fatal(err)
+	}
+	lingering := c.Get(testCluster, "organization", "", "acme")
+	if lingering == nil || lingering.GetDeletionTimestamp() != nil {
+		t.Fatalf("the test needs the object in the cache, not marked: %v", lingering)
+	}
+	if names, err := CommitOwnerGrants(ctx, d, lingering); err != nil || names != nil {
+		t.Fatalf("the pass after the delete commit: %v, %v; want nothing", names, err)
+	}
+	if scheduleFileAt(t, f, acmeOwnerGrant) != nil || len(f.Commits()) != 2 {
+		t.Fatalf("a grant file came back after the delete commit (%d commits)", len(f.Commits()))
+	}
+
+	out, err := CreateOrganization(ctx, d, organization("beta"), testUser, gitwrite.ViaAPI)
+	if err != nil || out.Applied || c.Get(testCluster, "organization", "", "beta") != nil {
+		t.Fatalf("a create Flux has not applied: %+v, %v; want committed and not applied", out, err)
+	}
+	if g := scheduleFileAt(t, f, AccessPath(d.FQDN, "beta-owner-at-beta-test")); g == nil || !OwnerGrant(g) {
+		t.Fatalf("the grant of beta's owner is not in the create commit: %v", g)
 	}
 }

@@ -228,6 +228,61 @@ func TestEnvironmentIntentTriesAgainThenCommitsOnTheNextEvent(t *testing.T) {
 	}
 }
 
+// One pass over a cache with an Organization whose owner has no grant file
+// commits that grant, by the controller, whether or not the vCluster is
+// ready; the next pass commits nothing. The pass starts only once the
+// informer of UserAccess has synced.
+func TestEnvironmentIntentCommitsTheGrantOfAnOwnerWithoutOne(t *testing.T) {
+	e, w, _, _, set := envFixture(t)
+	gamma := readyOrg("gamma", false)
+	spec := gamma.Object["spec"].(map[string]interface{})
+	spec["sovereignRef"] = "t1.omani.works"
+	spec["owners"] = []interface{}{map[string]interface{}{"email": "ceo@gamma.test", "role": "owner"}}
+	set([]*unstructured.Unstructured{gamma})
+	e.synced = func(clusterID, kind string) bool { return clusterID == "c1" && kind != "useraccess" }
+	if e.cacheSynced() {
+		t.Fatal("cacheSynced with the UserAccess informer not synced; want false")
+	}
+	// An Organization of the cache without a file in Git (its file deleted, or
+	// never committed) gets no grant: Git says who owns what.
+	if err := e.pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(w.Commits()); n != 2 {
+		t.Fatalf("%d commits for an Organization without a file; want the control plane and the adoption alone", n)
+	}
+	b, err := intent.Serialize(gamma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Put(intent.OfferRepo, intent.OrganizationPath("t1.omani.works", "gamma"), b)
+	if err := e.pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	const grantPath = "clusters/t1.omani.works/intent/access/gamma-ceo-at-gamma-test.yaml"
+	c := w.Commits()
+	if len(c) != 3 || !reflect.DeepEqual(c[2].Paths, []string{grantPath}) ||
+		!strings.HasPrefix(c[2].Message, "Grant the owners of Organization gamma\n") || !strings.Contains(c[2].Message, "Requested-Via: controller") {
+		t.Fatalf("commits %+v; want the control plane, the adoption, then the grant of gamma's owner", c)
+	}
+	b, _, err = w.Read(context.Background(), gitwrite.FleetIntent("t1.omani.works"), intent.OfferRepo, grantPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file unstructured.Unstructured
+	if err := yaml.Unmarshal(b, &file.Object); err != nil {
+		t.Fatal(err)
+	}
+	role, _, _ := unstructured.NestedSlice(file.Object, "spec", "applications")
+	if file.GetLabels()[intent.OwnerGrantLabel] != intent.OwnerGrantValue || file.GetLabels()[intent.ManagedByLabel] != intent.ManagedByValue ||
+		len(role) != 1 || role[0].(map[string]interface{})["role"] != "admin" || len(file.GetOwnerReferences()) != 0 {
+		t.Fatalf("the grant file: %v", file.Object)
+	}
+	if err := e.pass(context.Background()); err != nil || len(w.Commits()) != 3 {
+		t.Fatalf("a second pass: %v, %d commits; want none new", err, len(w.Commits()))
+	}
+}
+
 // controlPlaneEnv sets the environment handler.ControlPlaneIntent reads: the
 // Sovereign t1.omani.works with the regions of SOVEREIGN_REGIONS_JSON and the
 // provider pack provider (CLOUD_PROVIDER).
@@ -404,17 +459,24 @@ func TestSetK8sCacheStartsTheEnvironmentWriter(t *testing.T) {
 	} {
 		t.Setenv(k, v)
 	}
+	// The writer also waits for the informer of UserAccess (the owner grants it
+	// commits): without that kind it would never start.
 	reg, listKinds := k8scache.NewRegistry(), map[schema.GroupVersionResource]string{}
 	for _, k := range k8scache.DefaultKinds {
-		if k.Name == "organization" || k.Name == "environment" {
-			if err := reg.Add(k); err != nil {
-				t.Fatal(err)
-			}
+		switch k.Name {
+		case "organization", "environment":
 			listKinds[k.GVR] = strings.ToUpper(k.Name[:1]) + k.Name[1:] + "List"
+		case "useraccess":
+			listKinds[k.GVR] = "UserAccessList"
+		default:
+			continue
+		}
+		if err := reg.Add(k); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if len(listKinds) != 2 {
-		t.Fatalf("the default kinds hold %d of organization and environment; want 2", len(listKinds))
+	if len(listKinds) != 3 {
+		t.Fatalf("the default kinds hold %d of organization, environment and useraccess; want 3", len(listKinds))
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	f, err := k8scache.NewFactory(k8scache.Config{Logger: log, Registry: reg, Clusters: []k8scache.ClusterRef{{

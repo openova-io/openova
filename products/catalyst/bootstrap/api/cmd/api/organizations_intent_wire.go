@@ -84,11 +84,15 @@ func (o *organizationIntent) start(ctx context.Context) {
 	}
 }
 
-// cacheSynced reports whether the dependencies are there and the informer of
-// Organizations has synced: an unsynced one would list nothing.
+// cacheSynced reports whether the dependencies are there and the informers of
+// Organizations and UserAccess have synced: an unsynced one would list
+// nothing, and a create commits the grants of the owners with the
+// Organization (intent.CreateOrganization), which the folder of the
+// Kustomization sovereign-intent must not hold before the cluster serves the
+// kind UserAccess; its informer syncs only once the cluster does.
 func (o *organizationIntent) cacheSynced() bool {
 	d, err := o.deps()
-	return err == nil && o.synced(d.ClusterID, "organization")
+	return err == nil && o.synced(d.ClusterID, "organization") && o.synced(d.ClusterID, "useraccess")
 }
 
 func (o *organizationIntent) isAdopted() bool {
