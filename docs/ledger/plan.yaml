@@ -10359,6 +10359,7 @@ packages:
   depends_on: [CLD-201]
   after: []
   touches:
+  - clusters/_template/providers/aws/values/provider-values-bp-machine-operations.yaml
   - scripts/tests/test-kit-flux-substitution.py
   - tools/guards/cmd/installation-literals/register.yaml
   - tests/e2e/bootstrap-kit/bootstrap_seed_upgrade_test.go
