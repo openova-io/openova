@@ -220,7 +220,7 @@ func TestSetupStep(t *testing.T) {
 func TestCreateAttempt(t *testing.T) {
 	d := t.TempDir()
 	for want := 1; want <= 3; want++ {
-		f, p, err := createAttempt(d, "job", ".log")
+		f, p, err := createAttempt(d, "job", "", ".log")
 		if err != nil {
 			t.Fatal(err)
 		}
