@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # node-roll.sh - the node roll of csi-evs-node (CLD-167): each node Pod that
-# runs an older template is replaced on its own node at that node's drain, one
-# node at a time, and every such Pod is reported.
+# runs an older template is replaced on its own node, one node at a time: at
+# once when the Pod and the template both carry csi.openova.io/stage-mount=host,
+# otherwise at that node's drain; every such Pod is reported.
 #
 # A. The render. The objects of the roll render with the chart enabled and only
 #    then; the script the Deployment runs is files/node-roll.sh (the ConfigMap
 #    holds it, the checksum annotation is its sha256); the script's DaemonSet,
 #    driver and namespace are those of the render; its RBAC is exactly the
 #    rules below; the image honours global.imageRegistry; csi-evs-node updates
-#    OnDelete.
+#    OnDelete, its plugin mounts the host's kubelet folder (kubeletDir) with
+#    Bidirectional propagation, its template carries the stage-mount label and
+#    no Secret is mounted through subPath.
 # B. The decisions. The script taken from the render runs one pass against a
 #    stand-in kubectl that answers from API-shaped fixtures (Nodes, Pods,
 #    ControllerRevisions, VolumeAttachments, the DaemonSet, the report) and
@@ -109,6 +112,23 @@ DAEMONSET="$(envv DAEMONSET)"; DRIVER="$(envv DRIVER)"; STATUS_CONFIGMAP="$(envv
 render --set enabled=true --set global.imageRegistry=registry.sov.example
 same "global.imageRegistry swaps the image host" "$(dep '.spec.template.spec.containers[0].image')" "registry.sov.example/proxy-dockerhub/alpine/k8s:1.31.4"
 
+# The stage mount on the host: the plugin mounts the kubelet folder whole, so the
+# kubelet's stage and publish paths below it are host mounts.
+KD=/k3s/kubelet
+render --set enabled=true --set kubeletDir="$KD"
+yq ea -o=json "[select(.kind == \"DaemonSet\" and .metadata.name == \"$ds_name\")] | .[0]" "$TMP/render.yaml" > "$TMP/node-ds.json"
+nds() { jq -r --arg k "$KD" "$1" "$TMP/node-ds.json" | tr '\n' ';' | sed 's/;$//'; }
+same "the plugin mounts kubeletDir Bidirectional" \
+  "$(nds '.spec.template.spec.containers[] | select(.name == "evs-csi-plugin") | .volumeMounts[] | select(.mountPath == $k) | .name + " " + (.mountPropagation // "None")')" "kubelet-dir Bidirectional"
+same "that volume is the host's kubeletDir" \
+  "$(nds '.spec.template.spec.volumes[] | select(.name == "kubelet-dir") | (.hostPath.path // "not a hostPath")')" "$KD"
+same "the template carries csi.openova.io/stage-mount=host" \
+  "$(nds '.spec.template.metadata.labels["csi.openova.io/stage-mount"] // "none"')" "host"
+same "the Secret cloud-config is mounted, never through subPath" \
+  "$(nds '[.spec.template.spec.volumes[] | select(.secret) | .name] as $s | .spec.template.spec.containers[] | .name as $c | .volumeMounts[] | select(.name as $n | any($s[]; . == $n)) | "\($c) \(.name) \(.mountPath) subPath=\(.subPath // .subPathExpr // "none")"')" \
+  "evs-csi-plugin evs-config /etc/evs/ subPath=none"
+same "the Secret volume is cloud-config" "$(nds '.spec.template.spec.volumes[] | select(.secret) | .secret.secretName')" "cloud-config"
+
 echo "== B. the decisions of one pass =="
 # The stand-in kubectl: reads answer from $FAKE/<object>.json, writes are recorded.
 mkdir -p "$TMP/bin"
@@ -157,17 +177,20 @@ chmod +x "$TMP/bin/kubectl"
 # The fixtures of a case, from these variables (one object per line):
 #   NODES  "<name> <unschedulable true|false> <Ready True|False> <volumesInUse> <volumesAttached>"
 #          a volume list is "-" or comma separated; a name without / is a volume of the driver
-#   PODS   "<name> <node> <controller-revision-hash> <Ready True|False> <terminating yes|no>"
+#   PODS   "<name> <node> <controller-revision-hash> <Ready True|False> <terminating yes|no> [<stage-mount label>]"
 #   REVS   "<controller-revision-hash> <revision> <owner uid>"
 #   VAS    "<attacher> <node>"
 #   GEN, OBS  the DaemonSet's generation and observedGeneration (default 2 and 2)
+#   TPL    the template's csi.openova.io/stage-mount label (default host, "-" none)
 fixture() {
   F="$TMP/case-$1"
   mkdir -p "$F"
   : > "$F/calls"
-  jq -n --arg ds "$DAEMONSET" --arg ns "$NS" --argjson g "${GEN:-2}" --argjson o "${OBS:-2}" \
-    '{apiVersion: "apps/v1", kind: "DaemonSet", metadata: {name: $ds, namespace: $ns, uid: "ds-uid", generation: $g},
-      spec: {selector: {matchLabels: {"app.kubernetes.io/name": "bp-huawei-evs-csi", "app.kubernetes.io/component": "node"}}},
+  jq -n --arg ds "$DAEMONSET" --arg ns "$NS" --argjson g "${GEN:-2}" --argjson o "${OBS:-2}" --arg tpl "${TPL:-host}" \
+    '{"app.kubernetes.io/name": "bp-huawei-evs-csi", "app.kubernetes.io/component": "node"} as $sel
+    | {apiVersion: "apps/v1", kind: "DaemonSet", metadata: {name: $ds, namespace: $ns, uid: "ds-uid", generation: $g},
+      spec: {selector: {matchLabels: $sel},
+             template: {metadata: {labels: ($sel + (if $tpl == "-" then {} else {"csi.openova.io/stage-mount": $tpl} end))}}},
       status: {observedGeneration: $o}}' > "$F/ds.json"
   printf '%s\n' "${REVS-}" | jq -Rn --arg ds "$DAEMONSET" '{apiVersion: "v1", kind: "List", items: [inputs | select(length > 0) | split(" ")
     | {apiVersion: "apps/v1", kind: "ControllerRevision", revision: (.[1] | tonumber),
@@ -180,7 +203,8 @@ fixture() {
                 volumesInUse: (.[3] | vols), volumesAttached: (.[4] | vols | map({name: ., devicePath: ""}))}}]}' > "$F/nodes.json"
   printf '%s\n' "${PODS-}" | jq -Rn '{apiVersion: "v1", kind: "List", items: [inputs | select(length > 0) | split(" ")
     | {apiVersion: "v1", kind: "Pod",
-       metadata: ({name: .[0], uid: ("uid-" + .[0]), labels: {"controller-revision-hash": .[2]}}
+       metadata: ({name: .[0], uid: ("uid-" + .[0]), labels: ({"controller-revision-hash": .[2]}
+                    + (if (.[5] // "-") == "-" then {} else {"csi.openova.io/stage-mount": .[5]} end))}
                   + (if .[4] == "yes" then {deletionTimestamp: "2026-11-29T00:00:00Z"} else {} end)),
        spec: {nodeName: .[1]}, status: {conditions: [{type: "Ready", status: .[3]}]}}]}' > "$F/pods.json"
   printf '%s\n' "${VAS-}" | jq -Rn '{apiVersion: "v1", kind: "List", items: [inputs | select(length > 0) | split(" ")
@@ -352,6 +376,61 @@ fixture selector
 run selector 0
 same "selector: the lists use the DaemonSet's selector" "$(grep -E '^get (pods|controllerrevisions) ' "$F/calls" | sed 's/.* sel=//; s/ watch=.*//' | sort -u)" \
   "app.kubernetes.io/name=bp-huawei-evs-csi,app.kubernetes.io/component=node"
+
+# A node Pod and a template that both carry csi.openova.io/stage-mount=host
+# stage on the host: such a Pod is replaced on a schedulable node that holds
+# volumes, still one node at a time and only while every other node Pod is Ready.
+msgs() { find "$F" -name 'event-*.json' -exec jq -r '.reason + ": " + .message' {} \; | sort | tr '\n' ';'; }
+DRAIN="at that node's next drain (cordoned, no volume of $D attached or in use)"
+HOST="without a drain, one node at a time (it and the template stage on the host)"
+NODES="a false True v1 v1
+b false True - -"; PODS="pa a old True no host
+pb b new True no host"; VAS="$D a"; fixture host
+run host 0
+judged host "pa" "a pa old" ""
+same "host: the messages name the host" "$(msgs)" \
+  "NodePodReplaced: deleted pa on a, which ran revision old: the Pod and the template stage on the host, so the node keeps its volumes staged; the DaemonSet creates it from revision new;OutdatedTemplate: runs revision old of DaemonSet $DAEMONSET, whose template is revision new; it is replaced on a $HOST;"
+
+PODS="pa a old True no
+pb b new True no host"; fixture host-pod-unlabelled
+run host-pod-unlabelled 0
+judged host-pod-unlabelled "" "a pa old" "a pa waits: its node is schedulable"
+same "host-pod-unlabelled: the Warning names the drain" "$(msgs)" \
+  "OutdatedTemplate: runs revision old of DaemonSet $DAEMONSET, whose template is revision new; it is replaced on a $DRAIN;"
+
+PODS="pa a old True no host
+pb b new True no host"; TPL=- fixture host-template-unlabelled
+run host-template-unlabelled 0
+judged host-template-unlabelled "" "a pa old" "a pa waits: its node is schedulable"
+same "host-template-unlabelled: the Warning names the drain" "$(msgs)" \
+  "OutdatedTemplate: runs revision old of DaemonSet $DAEMONSET, whose template is revision new; it is replaced on a $DRAIN;"
+
+NODES="a false False v1 v1
+b false True - -"; fixture host-node-not-ready
+run host-node-not-ready 0
+judged host-node-not-ready "" "a pa old" "a pa waits: its node is not Ready"
+
+NODES="a false True v1 v1
+b false True - -"; PODS="pa a old True yes host
+pb b new True no host"; fixture host-terminating
+run host-terminating 0
+judged host-terminating "" "a pa old" "a pa waits: it is terminating"
+
+PODS="pa a old True no host
+pb b new False no host"; fixture host-other-not-ready
+run host-other-not-ready 0
+judged host-other-not-ready "" "a pa old" "a pa waits: the node Pod pb on b is not Ready or is terminating"
+
+NODES="a false True v1 v1
+b false True v2 v2
+c false True - -"; PODS="pb b old True no host
+pa a old True no host
+pc c new True no host"; VAS="$D a
+$D b"; fixture host-two
+run host-two 0
+judged host-two "pa" "a pa old
+b pb old" "b pb waits: one node at a time, pa on a first"
+VAS=""
 
 echo "== C. the watch =="
 PODS="pa a new True no"; NODES="a false True - -

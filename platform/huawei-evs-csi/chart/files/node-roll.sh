@@ -1,12 +1,16 @@
 #!/bin/sh
 # node-roll.sh - the node roll of bp-huawei-evs-csi (CLD-167).
 #
-# The node DaemonSet updates OnDelete: its plugin stages each EVS volume in its
-# own mount namespace, so a replaced node Pod drops the stage mount of every EVS
-# volume attached to its node (templates/node-daemonset.yaml). This script
-# replaces each node Pod that runs an older template than its DaemonSet, on its
-# own node, at that node's drain, and reports every node Pod that runs an older
-# template.
+# The node DaemonSet updates OnDelete. A node Pod labelled
+# csi.openova.io/stage-mount=host mounts the kubelet folder of the host with
+# Bidirectional propagation, so the stage mount of each EVS volume lives on the
+# host and outlives the Pod. A node Pod without that label (an older template)
+# staged each volume in its own mount namespace, so replacing it drops the stage
+# mount of every EVS volume attached to its node (templates/node-daemonset.yaml).
+# This script replaces each node Pod that runs an older template than its
+# DaemonSet, on its own node: at once when the Pod and the DaemonSet's template
+# both carry the label, otherwise at that node's drain. It reports every node Pod
+# that runs an older template.
 #
 # A pass reads the DaemonSet, its ControllerRevisions, its Pods, the report, the
 # Nodes and the VolumeAttachments, then judges:
@@ -14,11 +18,13 @@
 #              with the highest revision, judged only once the DaemonSet
 #              controller has observed the DaemonSet's generation;
 #   outdated   a node Pod whose controller-revision-hash is not the current one;
-#   free       an outdated Pod, not terminating, whose node is cordoned
-#              (spec.unschedulable), Ready, named by no VolumeAttachment of the
-#              driver and holds no volume of the driver in status.volumesInUse
-#              or status.volumesAttached: its disks are detached, so none is
-#              staged.
+#   host       an outdated Pod whose own labels and the DaemonSet's template
+#              both carry csi.openova.io/stage-mount=host;
+#   free       an outdated Pod, not terminating, whose node is listed and Ready
+#              and, unless the Pod is host, cordoned (spec.unschedulable), named
+#              by no VolumeAttachment of the driver and holding no volume of the
+#              driver in status.volumesInUse or status.volumesAttached: its disks
+#              are detached, so none is staged.
 # It deletes at most one Pod per pass: the first free one by node name, and only
 # while every other node Pod is Ready and not terminating, so the nodes take the
 # new template one at a time. The DaemonSet creates the replacement from the
@@ -77,6 +83,7 @@ $ds[0] as $d
    | select(any((.metadata.ownerReferences // [])[]; .uid == $d.metadata.uid and .controller == true))] as $revs
 | (if ($revs | length) == 0 then ""
    else ($revs | max_by(.revision) | .metadata.labels["controller-revision-hash"] // "") end) as $current
+| ($d.spec.template.metadata.labels["csi.openova.io/stage-mount"] == "host") as $hostcur
 | ([$nodes[0].items[] | .metadata.name as $n | {key: $n, value: {
      cordoned: (.spec.unschedulable == true), ready: ready,
      volumes: ([(.status.volumesInUse // [])[], ((.status.volumesAttached // [])[] | .name)]
@@ -85,6 +92,7 @@ $ds[0] as $d
                    | length)}}] | from_entries) as $node
 | ([$pods[0].items[] | {pod: .metadata.name, uid: .metadata.uid, node: (.spec.nodeName // ""),
      revision: (.metadata.labels["controller-revision-hash"] // ""), ready: ready,
+     host: (.metadata.labels["csi.openova.io/stage-mount"] == "host"),
      terminating: (.metadata.deletionTimestamp != null)}] | sort_by(.node, .pod)) as $all
 | if ($d.status.observedGeneration // 0) != $d.metadata.generation then
     {judged: false, why: "the DaemonSet controller has not observed generation \($d.metadata.generation) of \($d.metadata.name)"}
@@ -92,8 +100,10 @@ $ds[0] as $d
     {judged: false, why: "no ControllerRevision owned by \($d.metadata.name) names a controller-revision-hash"}
   else
     [$all[] | select(.revision != $current) | ($node[.node] // null) as $n
-     | . + {wait: (if .terminating then "it is terminating"
+     | . + {host: (.host and $hostcur),
+            wait: (if .terminating then "it is terminating"
                    elif $n == null then "its node is not listed"
+                   elif .host and $hostcur then (if $n.ready then "" else "its node is not Ready" end)
                    elif ($n.cordoned | not) then "its node is schedulable"
                    elif ($n.ready | not) then "its node is not Ready"
                    elif $n.attachments > 0 then "\($n.attachments) VolumeAttachment(s) of \($driver) name its node"
@@ -146,11 +156,13 @@ pass() {
   if [ -n "${rp}" ]; then
     rn=$(jq -r '.replace.node' "${w}/plan.json")
     rr=$(jq -r '.replace.revision' "${w}/plan.json")
+    why="the node is cordoned and holds no volume of ${DRIVER}"
+    [ "$(jq -r '.replace.host' "${w}/plan.json")" = true ] && why="the Pod and the template stage on the host, so the node keeps its volumes staged"
     if k -n "${NAMESPACE}" delete pod "${rp}" --wait=false > /dev/null; then
       replaced="$(date -u +%Y-%m-%dT%H:%M:%SZ) ${rn} ${rp} ${rr}"
       log "replaced ${rp} on ${rn}: it ran revision ${rr}, the template is revision ${current}"
       event Normal NodePodReplaced apps/v1 DaemonSet "${DAEMONSET}" "${uid}" \
-        "deleted ${rp} on ${rn}, which ran revision ${rr}: the node is cordoned and holds no volume of ${DRIVER}; the DaemonSet creates it from revision ${current}"
+        "deleted ${rp} on ${rn}, which ran revision ${rr}: ${why}; the DaemonSet creates it from revision ${current}"
     else
       refused="deleting ${rp} on ${rn} was refused"
       log "${refused}"
@@ -160,10 +172,12 @@ pass() {
   jq -r --slurpfile old "${w}/status.json" '
     ((($old[0] // {}).data.outdated // "") | split("\n")) as $seen
     | .outdated[] | select(("\(.node) \(.pod) \(.revision)") as $l | any($seen[]; . == $l) | not)
-    | "\(.pod) \(.uid) \(.node) \(.revision)"' "${w}/plan.json" > "${w}/new-outdated" || { rm -f "${d}/ready"; log "the new outdated Pods could not be listed"; return 1; }
-  while read -r op ou on orv; do
+    | "\(.pod) \(.uid) \(.node) \(.revision) \(.host)"' "${w}/plan.json" > "${w}/new-outdated" || { rm -f "${d}/ready"; log "the new outdated Pods could not be listed"; return 1; }
+  while read -r op ou on orv oh; do
+    when="at that node's next drain (cordoned, no volume of ${DRIVER} attached or in use)"
+    [ "${oh}" = true ] && when="without a drain, one node at a time (it and the template stage on the host)"
     event Warning OutdatedTemplate v1 Pod "${op}" "${ou}" \
-      "runs revision ${orv} of DaemonSet ${DAEMONSET}, whose template is revision ${current}; it is replaced on ${on} at that node's next drain (cordoned, no volume of ${DRIVER} attached or in use)" < /dev/null
+      "runs revision ${orv} of DaemonSet ${DAEMONSET}, whose template is revision ${current}; it is replaced on ${on} ${when}" < /dev/null
   done < "${w}/new-outdated"
   if ! jq -n --slurpfile p "${w}/plan.json" --slurpfile old "${w}/status.json" \
       --arg replaced "${replaced}" --arg ns "${NAMESPACE}" --arg name "${STATUS_CONFIGMAP}" \

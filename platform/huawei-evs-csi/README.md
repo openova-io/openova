@@ -96,22 +96,30 @@ from the driver source (`pkg/config/cloud.go`, `pkg/utils/metadatas/metadata.go`
 
 ## Upgrading the node plugin
 
-The `csi-evs-node` DaemonSet is `updateStrategy: OnDelete`. The plugin stages
-each EVS volume (the kubelet's NodeStage `globalmount`) inside its own mount
-namespace, so replacing a node plugin Pod drops the stage mount of every EVS
-volume attached to that node; an EVS-backed Pod that restarts there then fails
-`globalmount does not exist` (exit 32) and stays `ContainerCreating` until the
-volume detaches (measured on hw251 and hw271; it is why the cutover never rolls
-this DaemonSet). A chart upgrade therefore updates the template and replaces no
-Pod.
+The `csi-evs-node` DaemonSet is `updateStrategy: OnDelete`. A node plugin Pod
+of the current template mounts the whole kubelet folder of the host
+(`kubeletDir`) with `mountPropagation: Bidirectional`, as the first cloud's disk
+driver (hcloud-csi) does, and carries the label `csi.openova.io/stage-mount:
+host`: the stage mount of each EVS volume (the kubelet's NodeStage
+`globalmount`) and its publish mounts are host mounts and outlive the Pod. A
+node plugin Pod of an older template without that label staged each volume
+inside its own mount namespace, so replacing it drops the stage mount of every
+EVS volume attached to that node; an EVS-backed Pod that restarts there then
+fails `globalmount does not exist` (exit 32) and stays `ContainerCreating` until
+the volume detaches (measured on two earlier Sovereigns; it is why the cutover
+never rolls this DaemonSet). A chart upgrade therefore updates the template and
+replaces no Pod.
 
 The node roll (`templates/node-roll.yaml`, Deployment `csi-evs-node-roll`,
-script `files/node-roll.sh`) replaces them at drains. It watches the Nodes and
-the DaemonSet and deletes a node Pod whose `controller-revision-hash` is not the
-DaemonSet's current revision only when its node is cordoned, Ready, named by no
-`VolumeAttachment` of `evs.csi.huaweicloud.com` and holds no volume of the
-driver in `status.volumesInUse` or `status.volumesAttached`; at most one at a
-time, and only while every other node Pod is Ready. Any drain counts while the
+script `files/node-roll.sh`) replaces them. It watches the Nodes and the
+DaemonSet and deletes a node Pod whose `controller-revision-hash` is not the
+DaemonSet's current revision at most one at a time, and only while every other
+node Pod is Ready. When both that Pod and the DaemonSet's template carry
+`csi.openova.io/stage-mount: host`, it is deleted once its node is Ready, with
+no drain. Any other such Pod is deleted only when its node is cordoned, Ready,
+named by no `VolumeAttachment` of `evs.csi.huaweicloud.com` and holds no volume
+of the driver in `status.volumesInUse` or `status.volumesAttached`, that is at
+the node's drain; each node moves to the host mount by one drain. Any drain counts while the
 node stays cordoned. kured reboots a node right after its drain and uncordons it
 when kured runs there again, so a node it reboots is replaced only if the roll
 sees it free in between; otherwise the report keeps listing the Pod until the
@@ -122,9 +130,10 @@ older template and a Normal Event `NodePodReplaced` on the DaemonSet:
 
     kubectl -n huawei-evs-csi get configmap csi-evs-node-roll -o yaml
 
-To move a node now, drain it: `kubectl drain <node> --ignore-daemonsets
---delete-emptydir-data`, wait until the report no longer lists the node, then
-`kubectl uncordon <node>`. A node added later gets the new template at once.
+To move a node of an older template now, drain it: `kubectl drain <node>
+--ignore-daemonsets --delete-emptydir-data`, wait until the report no longer
+lists the node, then `kubectl uncordon <node>`. A node added later, and every
+node of a fresh install, gets the new template at once.
 
 ## Provider gating
 
