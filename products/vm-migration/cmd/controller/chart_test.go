@@ -26,6 +26,8 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/vm-migration/internal/jobs"
@@ -150,9 +152,9 @@ func TestChartRendersNothingWithoutImages(t *testing.T) {
 }
 
 // TestChartRendersNothingWithoutTheControllerImage renders the CI values, which
-// set every other image and value, with images.controller emptied: each of the
-// six templates is gated on images.controller alone, so none of them writes a
-// document.
+// set every other image and value, with images.controller emptied: each
+// template, the function test among them, is gated on images.controller alone,
+// so none of them writes a document.
 func TestChartRendersNothingWithoutTheControllerImage(t *testing.T) {
 	docs := mustRender(t, "images:\n  controller: \"\"\n")
 	if len(docs) != 0 {
@@ -164,13 +166,18 @@ func TestChartObjects(t *testing.T) {
 	docs := mustRender(t, "")
 	want := []string{
 		"CiliumNetworkPolicy/controller",
+		"CiliumNetworkPolicy/vm-migration-function-test",
 		"ClusterRole/vm-migration-controller",
 		"ClusterRoleBinding/vm-migration-controller",
 		"Deployment/vm-migration-controller",
+		"Pod/vm-migration-function-test",
 		"Role/vm-migration-controller",
+		"Role/vm-migration-function-test",
 		"RoleBinding/vm-migration-controller",
+		"RoleBinding/vm-migration-function-test",
 		"Service/vm-migration-controller",
 		"ServiceAccount/vm-migration-controller",
+		"ServiceAccount/vm-migration-function-test",
 		"ServiceAccount/vm-migration-hook",
 		"ServiceAccount/vm-migration-worker",
 		"ValidatingAdmissionPolicy/vm-migration-landing-module",
@@ -196,6 +203,54 @@ func TestChartObjects(t *testing.T) {
 		if meta.Metadata.Namespace != wantNS {
 			t.Errorf("%s namespace = %q, want %q", key, meta.Metadata.Namespace, wantNS)
 		}
+	}
+}
+
+// TestChartFunctionTestRunsTheControllerAsTheFunctionTest reads the Pod of
+// `helm test`: it runs the controller's own image with the arguments of
+// functiontest.go, which the binary accepts and turns into the chart's pass
+// and fail lines, under a service account that may do exactly what the test
+// does.
+func TestChartFunctionTestRunsTheControllerAsTheFunctionTest(t *testing.T) {
+	docs := mustRender(t, "")
+	var pod corev1.Pod
+	docs.decode(t, "Pod/vm-migration-function-test", &pod)
+	if len(pod.Spec.Containers) != 1 || len(pod.Spec.InitContainers) != 0 {
+		t.Fatalf("containers %d, init containers %d; want 1 and 0", len(pod.Spec.Containers), len(pod.Spec.InitContainers))
+	}
+	c := pod.Spec.Containers[0]
+	if want := controllerDeployment(t, docs).Spec.Template.Spec.Containers[0].Image; c.Image != want || len(c.Command) != 0 {
+		t.Fatalf("image %q, command %q; want the controller image %q and its own entrypoint", c.Image, c.Command, want)
+	}
+	if len(c.Args) == 0 || c.Args[0] != "function-test" {
+		t.Fatalf("args = %q, want the function-test command first", c.Args)
+	}
+	if len(c.Env) != 1 || c.Env[0].Name != "POD_NAMESPACE" || c.Env[0].ValueFrom == nil ||
+		c.Env[0].ValueFrom.FieldRef == nil || c.Env[0].ValueFrom.FieldRef.FieldPath != "metadata.namespace" {
+		t.Fatalf("env = %+v, want POD_NAMESPACE from metadata.namespace", c.Env)
+	}
+	ready := func(_ int, gen int64) *metav1.Condition { return ftReady(metav1.ConditionTrue, "Ready", gen) }
+	code, out, _, left := ftRun(t, c.Args[1:], ftEnv, interceptor.Funcs{}, ready, false)
+	if code != 0 || !strings.HasPrefix(out, "FUNCTION-TEST pass bp-vm-migration the controller made") || left != 0 {
+		t.Fatalf("the binary with the chart's arguments: code %d, output %q, left %d", code, out, left)
+	}
+	code, out, _, _ = ftRun(t, c.Args[1:], ftEnv, interceptor.Funcs{}, nil, false)
+	if code != 1 || !strings.HasPrefix(out, "FUNCTION-TEST fail bp-vm-migration SourceProvider function-test-") {
+		t.Fatalf("the binary with the chart's arguments and no controller: code %d, output %q", code, out)
+	}
+
+	var role rbacv1.Role
+	docs.decode(t, "Role/vm-migration-function-test", &role)
+	wantRules := []rbacv1.PolicyRule{{APIGroups: []string{"migration.openova.io"}, Resources: []string{"sourceproviders"},
+		Verbs: []string{"create", "get", "delete"}}}
+	if !reflect.DeepEqual(role.Rules, wantRules) {
+		t.Fatalf("rules = %+v, want %+v", role.Rules, wantRules)
+	}
+	var binding rbacv1.RoleBinding
+	docs.decode(t, "RoleBinding/vm-migration-function-test", &binding)
+	if len(binding.Subjects) != 1 || binding.Subjects[0].Kind != "ServiceAccount" || binding.Subjects[0].Name != pod.Spec.ServiceAccountName ||
+		binding.Subjects[0].Namespace != chartNamespace || binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != role.Name {
+		t.Fatalf("binding %+v does not give Role %s to the Pod's service account %q", binding, role.Name, pod.Spec.ServiceAccountName)
 	}
 }
 
