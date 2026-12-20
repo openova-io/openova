@@ -1841,6 +1841,21 @@ const consoleMigrationPlanRoute = createRoute({
     return <MigrationLayout tab="plans" plan={name} />
   },
 })
+// MIG-153 — Migration: the migrations of bp-vm-migration with each machine's
+// phase, and the actions on one (cutover time, accept, roll back, cancel).
+const consoleMigrationMigrationsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/migration/migrations',
+  component: () => <MigrationLayout tab="migrations" />,
+})
+const consoleMigrationMigrationRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/migration/migrations/$name',
+  component: function ConsoleMigrationMigration() {
+    const { name } = consoleMigrationMigrationRoute.useParams() as { name: string }
+    return <MigrationLayout tab="migrations" migration={name} />
+  },
+})
 // AIP-228 — Operations: the incidents of ops-records, one incident with its
 // timeline, its signals and the actions on it, and the judgements.
 const consoleOpsIncidentsRoute = createRoute({
@@ -2564,6 +2579,8 @@ const routeTree = rootRoute.addChildren([
     consoleMigrationSourcesRoute,
     consoleMigrationPlansRoute,
     consoleMigrationPlanRoute,
+    consoleMigrationMigrationsRoute,
+    consoleMigrationMigrationRoute,
     consoleOpsIncidentsRoute,
     consoleOpsIncidentRoute,
     consoleOpsJudgementsRoute,

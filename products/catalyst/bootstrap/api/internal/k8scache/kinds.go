@@ -177,13 +177,15 @@ const (
 	KindAccessSession = "accesssession"
 )
 
-// The registry names of the migration kinds of bp-vm-migration: the Sources
-// and Plans pages of the console (MIG-152) list them through /k8s/<kind>.
+// The registry names of the migration kinds of bp-vm-migration: the Sources,
+// Plans (MIG-152) and Migrations (MIG-153) pages of the console list them
+// through /k8s/<kind>.
 const (
 	KindSourceProvider = "sourceprovider"
 	KindNetworkMap     = "networkmap"
 	KindStorageMap     = "storagemap"
 	KindMigrationPlan  = "migrationplan"
+	KindMigration      = "migration"
 )
 
 // KindCustomResourceDefinition is the registry name of the definitions of the
@@ -488,6 +490,11 @@ var DefaultKinds = []Kind{
 	{Name: KindNetworkMap, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "networkmaps"}, Namespaced: true, Optional: true},
 	{Name: KindStorageMap, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "storagemaps"}, Namespaced: true, Optional: true},
 	{Name: KindMigrationPlan, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "migrationplans"}, Namespaced: true, Optional: true},
+	// MIG-153 — the migrations, read by the Migrations page and its page of
+	// one migration; the cutover, accept, rollback and cancel go through the
+	// intent routes of the migration area. Not sensitive: phases, counts,
+	// times, the reason of a rollback and who accepted.
+	{Name: KindMigration, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "migrations"}, Namespaced: true, Optional: true},
 
 	// TBD-V50 (#2125) — Kubernetes Events deliberately NOT registered.
 	//

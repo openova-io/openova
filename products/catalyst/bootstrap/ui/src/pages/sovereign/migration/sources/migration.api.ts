@@ -1,5 +1,6 @@
 /**
- * migration.api.ts — the client of the migration pages (Sources and Plans).
+ * migration.api.ts — the client of the migration pages (Sources, Plans and
+ * Migrations; the actions of a migration are in ../migrations).
  *
  * Reads: the objects of bp-vm-migration (group migration.openova.io, all in the
  * namespace vm-migration-system) come from the generic k8s list of the
@@ -22,6 +23,9 @@ export const NAMESPACE = 'vm-migration-system'
 
 /** The kinds of the pages, by their name in the k8s list. */
 export type MigrationKind = 'sourceprovider' | 'networkmap' | 'storagemap' | 'migrationplan'
+
+/** The kinds the pages list: the written ones and the migrations, which are moved by their actions. */
+export type ListKind = MigrationKind | 'migration'
 
 /** The path segment of each kind in the intent routes. */
 export const ROUTE_OF: Record<MigrationKind, string> = {
@@ -137,7 +141,7 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 /** Every object of a kind in the namespace of the migration objects, all pages of the list. */
-export async function listObjects(sovereignId: string, kind: MigrationKind): Promise<MigrationObject[]> {
+export async function listObjects(sovereignId: string, kind: ListKind): Promise<MigrationObject[]> {
   const out: MigrationObject[] = []
   let cont = ''
   do {
@@ -159,7 +163,7 @@ export async function listObjects(sovereignId: string, kind: MigrationKind): Pro
 const KEY = ['live', 'migration'] as const
 
 /** The live list of one kind; a change of the kind reads it again. */
-export function useMigrationList(sovereignId: string, kind: MigrationKind) {
+export function useMigrationList(sovereignId: string, kind: ListKind) {
   return useLiveQuery<MigrationObject[]>({
     queryKey: [...KEY, kind, sovereignId],
     queryFn: () => listObjects(sovereignId, kind),
