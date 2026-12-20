@@ -23,4 +23,11 @@ func registerSessionFleet(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/fleet/treemap", h.HandleFleetTreemap)
 	rg.Get("/api/v1/fleet/continuum", h.HandleFleetContinuum)
 	rg.Get("/api/v1/fleet/sovereigns/{id}/dr-summary", h.HandleFleetSovereignDRSummary)
+	// The move of the released children to the replacement parent
+	// (docs/RUNBOOKS.md §2.27 step 2, internal/lifecycle/records_move.go):
+	// an act of this parent's own sovereign-admin, never of a deployment's
+	// owner; any other session gets the answer of an unknown route. The old
+	// parent sends the tombstones of its released children to the
+	// replacement parent named in the body and answers the count and the ids.
+	rg.With(d.self.MothershipOnly).Post("/api/v1/fleet/move-records", newRecordsMove(d.log, h).Export)
 }

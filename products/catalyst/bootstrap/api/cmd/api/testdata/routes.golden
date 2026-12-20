@@ -221,11 +221,13 @@ POST /api/v1/deployments/{id}/network-registry lifecycle.(*NetworkRegistry).Serv
 POST /api/v1/deployments/{id}/phases/{phase}/retry handler.(*Handler).RetryPhase-fm 3
 POST /api/v1/deployments/{id}/republish-dns handler.(*Handler).HandleRepublishDNS-fm 3
 POST /api/v1/deployments/{id}/wipe handler.(*Handler).WipeDeployment-fm 3
+POST /api/v1/fleet/move-records lifecycle.(*RecordsMove).Export-fm 3
 POST /api/v1/handover/finalise/{id} lifecycle.(*Custody).Finalise-fm 4
 POST /api/v1/handover/tofu-archive handler.(*Handler).ReceiveTofuArchive-fm 1
 POST /api/v1/internal/agent-tokens agenttoken.(*Tokens).HandleIssue-fm 1
 POST /api/v1/internal/cutover/trigger handler.(*Handler).HandleCutoverInternalTrigger-fm 1
 POST /api/v1/internal/deployments/import handler.(*Handler).HandleDeploymentImport-fm 1
+POST /api/v1/internal/deployments/import-released lifecycle.(*RecordsMove).Import-fm 4
 POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 1
 POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
 POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleApplications-fm 1
