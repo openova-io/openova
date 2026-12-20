@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T00:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-20T00:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10630](https://github.com/openova-io/openova/issues/10630) | PRD-703 Release the portal | Other |
-| [#10633](https://github.com/openova-io/openova/issues/10633) | SOV-810 Mothership mode complete | Other |
 | [#10644](https://github.com/openova-io/openova/issues/10644) | MIG-128 NetworkMap and StorageMap reconcilers | Other |
 | [#10647](https://github.com/openova-io/openova/issues/10647) | PRD-602 Domestic scheduled payments and standing orders | Other |
 | [#10649](https://github.com/openova-io/openova/issues/10649) | SOV-520 release-sync: closure first, then the local tag | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#11114](https://github.com/openova-io/openova/issues/11114) | CLD-212 Hard-zero directories; retire the old guard | Other |
 | [#11115](https://github.com/openova-io/openova/issues/11115) | SEC-330 TLS on the OpenBao listener | Other |
 | [#11125](https://github.com/openova-io/openova/issues/11125) | CLD-184 Second provider: front doors declared by the module on host ports; the v | Other |
+| [#11129](https://github.com/openova-io/openova/issues/11129) | NET-166 Enforce everywhere and delete the old policy charts | Other |
+| [#11131](https://github.com/openova-io/openova/issues/11131) | NET-166 Enforce everywhere and delete the old policy charts | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-20T00:29 | [#11132](https://github.com/openova-io/openova/pull/11132) | #7087 | docs(ledger): plan update |
+| 2026-12-20T00:25 | [#11130](https://github.com/openova-io/openova/pull/11130) | #7087 | docs(ledger): plan update |
+| 2026-12-20T00:20 | [#11128](https://github.com/openova-io/openova/pull/11128) | #7087 | docs(ledger): plan update |
 | 2026-12-19T23:44 | [#11127](https://github.com/openova-io/openova/pull/11127) | #7087 | docs(ledger): plan update |
 | 2026-12-19T23:34 | [#11124](https://github.com/openova-io/openova/pull/11124) | #7087 | docs(ledger): plan update |
 | 2026-12-19T23:29 | [#11123](https://github.com/openova-io/openova/pull/11123) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-19T18:09 | [#11090](https://github.com/openova-io/openova/pull/11090) | #7087 | docs(ledger): plan update |
 | 2026-12-19T17:58 | [#11087](https://github.com/openova-io/openova/pull/11087) | #7087 | docs(ledger): plan update |
 | 2026-12-19T19:58 | [#11086](https://github.com/openova-io/openova/pull/11086) | #11083 | feat(catalyst-api): migration objects and actions are valida |
-| 2026-12-19T17:49 | [#11085](https://github.com/openova-io/openova/pull/11085) | #7087 | docs(ledger): plan update |
-| 2026-12-19T17:45 | [#11082](https://github.com/openova-io/openova/pull/11082) | #7087 | docs(ledger): plan update |
-| 2026-12-19T17:41 | [#11080](https://github.com/openova-io/openova/pull/11080) | #7087 | docs(ledger): plan update |
 
 ---
 
