@@ -36,12 +36,18 @@ import (
 //     skipped with that reason; with one or more but none fit, the step fails
 //     and names each and why. A Machine of catalyst-infra without the label and
 //     with another address is the outsider of step 4, when there is one;
-//  2. creates a MaintenanceWindow inf-g07-<run> open all week and a TestScope
-//     inf-g07-<run> of the gate's label, ports 80 and 443, profile
-//     network-passive at 1 request a second, expiring in an hour, with one
-//     approver, a second e-mail of the run's domain; the scope's condition Ready
-//     turns True within 2 minutes. Its reason TestingDisabled fails the step:
-//     testing is switched off on the Sovereign;
+//  2. commits through the console's intent routes, PUT
+//     /api/v1/sovereign/machine-ops/<plural>/catalyst-infra/inf-g07-<run> with
+//     the spec as its body, a MaintenanceWindow open all week and a TestScope
+//     of the gate's label, ports 80 and 443, profile network-passive at 1
+//     request a second, expiring in an hour, with one approver, a second
+//     e-mail of the run's domain: each 202 and committed. It waits, at most 11
+//     minutes, until Flux has applied both in the first region; then the
+//     scope's condition Ready turns True within 2 minutes. Its reason
+//     TestingDisabled fails the step: testing is switched off on the
+//     Sovereign. The intent lock refuses a window or a scope that is not
+//     written by Flux, so the check never creates, changes or deletes one
+//     directly;
 //  3. creates the MachineRun <name>-a of the machine with the approver's
 //     approval; within 2 minutes it is Running and its target names its Job;
 //  4. creates, in the namespace of the Job, a pod with the labels and the
@@ -59,9 +65,11 @@ import (
 //     A run that ended before the kill fails the step as a kill not tested;
 //  6. creates the approved run <name>-b while the scope is killed: it ends
 //     Killed, starts no Job, and the scope's Ready reason is Killed;
-//  7. re-arms the scope at one second after the kill and creates <name>-c
-//     without an approval: it waits at AwaitingApproval, the kill no longer
-//     reaches it;
+//  7. re-arms the scope at one second after the kill: commits the scope's spec
+//     of step 2 with spec.rearmAfter through its intent route, PUT, 202 and
+//     committed, and waits, at most 11 minutes, until Flux has applied it in
+//     the first region; creates <name>-c without an approval: it waits at
+//     AwaitingApproval, the kill no longer reaches it;
 //  8. runs always once step 2 began, also after a step failed, timed out or
 //     panicked (a deferred step), and finds in the cluster, not in what the
 //     steps learned, what to delete: it waits, at most 2 minutes, until no
@@ -71,9 +79,14 @@ import (
 //     machines.openova.io/run names a run (the controller puts no label naming
 //     the run on a Job), the egress policy of each Job's name (the kill may not
 //     have, and deleting a run or its scope stops neither), the pod of the
-//     label, the runs, the scope and the window; a delete that answers NotFound
-//     succeeds. It then lists the Jobs until none of the runs is left, at most
-//     2 minutes, and fails naming each Job left and each delete that failed.
+//     label and the runs; a delete that answers NotFound succeeds. It removes
+//     the scope, then the window, through their intent routes, DELETE of the
+//     same paths: 202, or 404 not-found when no region holds it; the window
+//     goes only once no scope names it. It then lists the Jobs until none of
+//     the runs is left, at most 2 minutes, and, when both removals passed,
+//     waits, at most 11 minutes, until Flux has pruned the scope and the
+//     window from every region. It fails naming each Job left, each delete or
+//     removal that failed and each object not pruned.
 const (
 	infTestID        = "INF-G07"
 	infTestGateLabel = "acceptance.openova.io/inf-g07" // set by the environment's owner on the one machine the check may test
@@ -88,19 +101,30 @@ const (
 	infTestRunOfJob  = "machines.openova.io/run"           // the controller's annotation on a Job: <namespace>/<run>
 )
 
-// infTestWindow is the MaintenanceWindow the check creates, open all week:
-// namespace, name and the label of the check's objects.
-const infTestWindow = `{"apiVersion": "machines.openova.io/v1alpha1", "kind": "MaintenanceWindow",
-  "metadata": {"namespace": %[1]q, "name": %[2]q, "labels": {"app.kubernetes.io/managed-by": "acceptance-suite", %[3]q: %[2]q}},
-  "spec": {"timeZone": "UTC", "spans": [{"days": ["mo", "tu", "we", "th", "fr", "sa", "su"], "start": "00:00", "duration": "24h"}]}}`
+// infTestWindow is the spec of the MaintenanceWindow the check commits, the
+// body of its PUT: open all week.
+const infTestWindow = `{"timeZone": "UTC", "spans": [{"days": ["mo", "tu", "we", "th", "fr", "sa", "su"], "start": "00:00", "duration": "24h"}]}`
 
-// infTestScope is the TestScope the check creates: namespace, name, the gate's
-// label, the time it expires, the approver and the label of the check's objects.
-const infTestScope = `{"apiVersion": "machines.openova.io/v1alpha1", "kind": "TestScope",
-  "metadata": {"namespace": %[1]q, "name": %[2]q, "labels": {"app.kubernetes.io/managed-by": "acceptance-suite", %[6]q: %[2]q}},
-  "spec": {"enabled": true, "namespaces": [%[1]q], "machineSelector": {"matchLabels": {%[3]q: "true"}}, "ports": [80, 443],
-    "profiles": ["network-passive"], "windowRef": {"name": %[2]q}, "expiresAt": %[4]q, "maxRunDuration": "1h",
-    "rateLimit": {"requestsPerSecond": 1}, "approvers": [%[5]q]}}`
+// infTestScope is the spec of the TestScope the check commits, the body of its
+// PUT: namespace, the window's name, the gate's label, the time it expires,
+// the approver and, for the re-arm, the field spec.rearmAfter ("" none).
+const infTestScope = `{"enabled": true, "namespaces": [%[1]q], "machineSelector": {"matchLabels": {%[3]q: "true"}}, "ports": [80, 443],
+  "profiles": ["network-passive"], "windowRef": {"name": %[2]q}, "expiresAt": %[4]q, "maxRunDuration": "1h",
+  "rateLimit": {"requestsPerSecond": 1}, "approvers": [%[5]q]%[6]s}`
+
+// infTestScopeObject is the scope as the intent routes name it; the window is
+// infPatchWindowObject.
+var infTestScopeObject = infPatchObject{"testscopes", infTestScopes, "TestScope"}
+
+// infTestScopeSpec is the scope's spec for the check's name; rearm is the time
+// of spec.rearmAfter, "" for none.
+func infTestScopeSpec(name, expires, approver, rearm string) string {
+	extra := ""
+	if rearm != "" {
+		extra = fmt.Sprintf(`, "rearmAfter": %q`, rearm)
+	}
+	return fmt.Sprintf(infTestScope, infPatchNamespace, name, infTestGateLabel, expires, approver, extra)
+}
 
 type infTestCheck struct {
 	kubectl kubectlFunc
@@ -177,14 +201,19 @@ func (c infTestCheck) machines(ctx context.Context, g6 infPatchCheck, region kub
 // until calls done, a poll apart, until it holds, at most infTestLimit; done
 // returns an error only for an observation that ends the wait.
 func (c infTestCheck) until(ctx context.Context, what func() string, done func() (bool, error)) error {
-	deadline := c.now().Add(infTestLimit)
+	return c.untilFor(ctx, infTestLimit, what, done)
+}
+
+// untilFor is until with the bound limit.
+func (c infTestCheck) untilFor(ctx context.Context, limit time.Duration, what func() string, done func() (bool, error)) error {
+	deadline := c.now().Add(limit)
 	for {
 		ok, err := done()
 		if ok || err != nil {
 			return err
 		}
 		if !c.now().Before(deadline) {
-			return fmt.Errorf("after %s %s", infTestLimit, what())
+			return fmt.Errorf("after %s %s", limit, what())
 		}
 		if err := c.wait(ctx, infPatchPoll); err != nil {
 			return err
@@ -210,6 +239,25 @@ func (c infTestCheck) ready(ctx context.Context, g6 infPatchCheck, region kube.R
 			return false, fmt.Errorf("the TestScope %s/%s is not Ready, testing is switched off on this Sovereign: %s", infPatchNamespace, name, msg)
 		}
 		return (status == "" || st == status) && (reason == "" || why == reason), nil
+	})
+}
+
+// rearmed waits, at most infPatchApplied, until Flux has applied the re-arm in
+// the region: the scope's spec.rearmAfter is rearm.
+func (c infTestCheck) rearmed(ctx context.Context, g6 infPatchCheck, region kube.Region, name, rearm string) error {
+	var last error
+	seen := ""
+	return c.untilFor(ctx, infPatchApplied, func() string {
+		return fmt.Sprintf("Flux has not applied the re-arm in %s: the TestScope %s/%s has spec.rearmAfter %q, not %s (last failed reading: %v)",
+			region.ID, infPatchNamespace, name, seen, rearm, last)
+	}, func() (bool, error) {
+		s, err := g6.get(ctx, region, infTestScopes, name, "-n", infPatchNamespace)
+		if err != nil {
+			last = err // a reading that fails is no observation
+			return false, nil
+		}
+		seen = s.Str("spec", "rearmAfter")
+		return seen == rearm, nil
 	})
 }
 
@@ -257,9 +305,11 @@ func (c infTestCheck) gone(ctx context.Context, g6 infPatchCheck, region kube.Re
 	})
 }
 
-// cleanup deletes what step 8 finds in the cluster (see the check's comment)
-// and puts each delete that succeeded in the evidence.
-func (c infTestCheck) cleanup(ctx context.Context, g6 infPatchCheck, region kube.Region, name string, runs []string, ev Evidence) error {
+// cleanup deletes what step 8 finds in the first region (see the check's
+// comment), removes the scope and the window through the console from every
+// region and puts each delete and removal that succeeded in the evidence.
+func (c infTestCheck) cleanup(ctx context.Context, g6 infPatchCheck, cl *api.Client, regions []kube.Region, name string, runs []string, ev Evidence) error {
+	region := regions[0]
 	var failed, deleted, pending, left []string
 	tried, owned, jobs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	del := func(resource, ns, n string) { // each object once
@@ -338,13 +388,25 @@ func (c infTestCheck) cleanup(ctx context.Context, g6 infPatchCheck, region kube
 	for _, r := range slices.Sorted(maps.Keys(owned)) {
 		del(infPatchRuns, infPatchNamespace, r)
 	}
-	del(infTestScopes, infPatchNamespace, name)
-	del(infPatchWindows, infPatchNamespace, name)
+	removed := true
+	// The scope first: the console refuses to remove a window a scope names.
+	for _, o := range []infPatchObject{infTestScopeObject, infPatchWindowObject} {
+		if err := infPatchRemove(ctx, cl, o, name); err != nil {
+			failed, removed = append(failed, err.Error()), false
+			continue
+		}
+		deleted = append(deleted, o.kind+" "+infPatchNamespace+"/"+name)
+	}
 	last = nil
 	if err := c.until(ctx, func() string {
 		return fmt.Sprintf("the Jobs %v of the check's runs are left (last failed reading: %v)", left, last)
 	}, sweep); err != nil {
 		failed = append(failed, err.Error())
+	}
+	if removed {
+		if err := g6.converge(ctx, regions, name, false, infTestScopeObject, infPatchWindowObject); err != nil {
+			failed = append(failed, err.Error())
+		}
 	}
 	ev["deleted"] = deleted
 	if len(failed) > 0 {
@@ -362,7 +424,7 @@ func (c infTestCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 	name := "inf-g07-" + strings.ToLower(NewRunID(c.now()))
 	runs := []string{name + "-a", name + "-b", name + "-c"}
 	probe := name + "-probe"
-	var email, approver, job, jobNS string
+	var email, approver, job, jobNS, expires string
 	var killed time.Time
 	created := false
 
@@ -374,10 +436,10 @@ func (c infTestCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 	}
 	defer func() { // also after a failed, timed-out or panicking step
 		if created {
-			checkStep(rec, infTestID, 8, "every Job, egress policy, pod, run, scope and window of the check found in the cluster is deleted and no Job of its runs is left", func(ev Evidence) error {
-				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			checkStep(rec, infTestID, 8, "every Job, egress policy, pod and run of the check found in the cluster is deleted, no Job of its runs is left, and its scope and window are removed through the console and from every region", func(ev Evidence) error {
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), infPatchApplied+5*time.Minute)
 				defer cancel()
-				return c.cleanup(cleanup, g6, region, name, runs, ev)
+				return c.cleanup(cleanup, g6, cc.API, cc.Regions, name, runs, ev)
 			})
 		}
 	}()
@@ -393,16 +455,25 @@ func (c infTestCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 		ev["machine"], ev["outsider"], ev["approver"] = machine, outsider, approver
 		return nil
 	})
-	ok = ok && checkStep(rec, infTestID, 2, "a MaintenanceWindow and a TestScope of the machine are created and the scope turns Ready", func(ev Evidence) error {
-		created = true // a create whose answer is lost may still have written: step 8 deletes
-		if err := c.create(ctx, region, "MaintenanceWindow", infPatchNamespace, name, fmt.Sprintf(infTestWindow, infPatchNamespace, name, infTestRunLabel)); err != nil {
+	ok = ok && checkStep(rec, infTestID, 2, "a MaintenanceWindow and a TestScope of the machine are committed through the console and applied in "+region.ID+", and the scope turns Ready", func(ev Evidence) error {
+		created = true // a commit whose answer is lost may still have written: step 8 removes
+		expires = c.now().Add(time.Hour).UTC().Format(time.RFC3339)
+		changes := []string{}
+		// the window first: the scope names it
+		for _, o := range []struct {
+			object infPatchObject
+			spec   string
+		}{{infPatchWindowObject, infTestWindow}, {infTestScopeObject, infTestScopeSpec(name, expires, approver, "")}} {
+			id, err := infPatchCommit(ctx, cc.API, o.object, name, o.spec)
+			if err != nil {
+				return err
+			}
+			changes = append(changes, id)
+		}
+		ev["scope"], ev["changes"] = name, changes
+		if err := g6.converge(ctx, []kube.Region{region}, name, true, infPatchWindowObject, infTestScopeObject); err != nil {
 			return err
 		}
-		expires := c.now().Add(time.Hour).UTC().Format(time.RFC3339)
-		if err := c.create(ctx, region, "TestScope", infPatchNamespace, name, fmt.Sprintf(infTestScope, infPatchNamespace, name, infTestGateLabel, expires, approver, infTestRunLabel)); err != nil {
-			return err
-		}
-		ev["scope"] = name
 		return c.ready(ctx, g6, region, name, "True", "", ev)
 	})
 	ok = ok && checkStep(rec, infTestID, 3, "an approved test run of the machine starts its Job", func(ev Evidence) error {
@@ -559,11 +630,14 @@ func (c infTestCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 	if ok {
 		checkStep(rec, infTestID, 7, "the scope re-armed after the kill takes a new run again: it waits for its approval", func(ev Evidence) error {
 			rearm := killed.Add(time.Second).UTC().Format(time.RFC3339)
-			patch := `{"spec":{"rearmAfter":"` + rearm + `"}}`
-			if _, err := c.kubectl(region, ctx, nil, "patch", infTestScopes, name, "-n", infPatchNamespace, "--type", "merge", "-p", patch); err != nil {
-				return fmt.Errorf("[%s] re-arm the TestScope %s/%s: %w", region.ID, infPatchNamespace, name, err)
+			id, err := infPatchCommit(ctx, cc.API, infTestScopeObject, name, infTestScopeSpec(name, expires, approver, rearm))
+			if err != nil {
+				return fmt.Errorf("re-arm the TestScope %s/%s: %w", infPatchNamespace, name, err)
 			}
-			ev["rearmAfter"] = rearm
+			ev["rearmAfter"], ev["change"] = rearm, id
+			if err := c.rearmed(ctx, g6, region, name, rearm); err != nil {
+				return err
+			}
 			if err := c.ready(ctx, g6, region, name, "True", "", ev); err != nil {
 				return err
 			}

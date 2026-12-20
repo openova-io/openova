@@ -28,8 +28,11 @@ const infTestJobNS = "catalyst-machines"
 // approval waits for it, and the kill removes the running run's Job and policy.
 // A run "other" of no check runs the Job test-other. A create without the
 // check's label fails; stray adds a Killed run <name>-old of the label whose
-// Job still runs. fault breaks one behaviour:
-//   - step 2: "create-fails" (the cluster refuses the scope), "disabled"
+// Job still runs. The window and the scope go through the console's intent
+// routes and Flux applies each commit at once; the intent lock is at deny, so
+// a direct create, change or delete of either is refused. fault breaks one
+// behaviour:
+//   - step 2: "create-fails" (the console refuses the scope), "disabled"
 //     (testing is switched off);
 //   - step 3: "no-job" (the running run names no Job), "unlisted" (no Job of the
 //     controller's label has the run's name), "starts-late" (the run is Pending
@@ -46,16 +49,23 @@ const infTestJobNS = "catalyst-machines"
 //   - step 6: "runs-on" (a run made during the kill starts), "starts-job" (it ends
 //     Killed but names a Job), "not-killed" (the scope's Ready reason is not
 //     Killed);
-//   - step 7: "still-killed" (a run made after the re-arm still ends Killed).
+//   - step 7: "still-killed" (a run made after the re-arm still ends Killed),
+//     "rearm-unapplied" (Flux never applies the re-arm);
+//   - step 8: "remove-fails" (the removal of the scope fails, 500, so the
+//     console refuses the window's, 409 referenced).
 type infTestFake struct {
 	mu       sync.Mutex
 	now      time.Time
 	fault    string
 	machines []obj
 
-	scope      map[string]any // spec of the TestScope created
-	scopeNS    string
-	window     map[string]any    // spec of the MaintenanceWindow created
+	name       string            // the name of the intent routes' objects
+	git        map[string]bool   // plural → the fleet repository holds the object, and Flux applied it
+	intents    []string          // every call of an intent route: method and plural
+	scopes     []map[string]any  // the body of every PUT of the scope
+	refused    []string          // the direct writes the intent lock refused
+	scope      map[string]any    // spec of the TestScope Flux applied
+	window     map[string]any    // spec of the MaintenanceWindow committed
 	podLabels  string            // labels of the probe pod
 	podAccount string            // its service account
 	runs       map[string]string // run → phase
@@ -171,22 +181,15 @@ func (f *infTestFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader,
 			return nil, err
 		}
 		name, label := o.Metadata.Name, o.Metadata.Labels[infTestRunLabel]
+		if o.Kind == "MaintenanceWindow" || o.Kind == "TestScope" {
+			f.refused = append(f.refused, "create "+o.Kind)
+			return nil, intentLocked(o.Kind)
+		}
 		if label == "" || !strings.HasPrefix(name, label) {
 			return nil, fmt.Errorf("the %s %s has the label %s=%q, not its check's name", o.Kind, name, infTestRunLabel, label)
 		}
 		f.creates = append(f.creates, o.Kind+" "+o.Metadata.Namespace+"/"+name)
 		switch o.Kind {
-		case "MaintenanceWindow":
-			f.window = o.Spec
-			if f.stray { // a Killed run of an earlier try of the check whose Job still runs
-				f.start(name + "-old")
-				f.runs[name+"-old"], f.labels[name+"-old"] = "Killed", name
-			}
-		case "TestScope":
-			if f.fault == "create-fails" {
-				return nil, errors.New("admission webhook denied the request")
-			}
-			f.scope, f.scopeNS = o.Spec, o.Metadata.Namespace
 		case "MachineRun":
 			f.labels[name] = label
 			approved := o.Spec["approvals"] != nil
@@ -220,7 +223,16 @@ func (f *infTestFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader,
 			status, reason = "False", "Killed"
 		}
 		ready := obj{"type": "Ready", "status": status, "reason": reason, "message": "testing.enabled is false"}
-		return json.Marshal(obj{"metadata": kubeMeta(infPatchNamespace, args[2]), "status": obj{"conditions": []obj{ready}}})
+		return json.Marshal(obj{"metadata": kubeMeta(infPatchNamespace, args[2]), "spec": f.scope, "status": obj{"conditions": []obj{ready}}})
+	case len(args) == 8 && (args[1] == infTestScopes || args[1] == infPatchWindows) && line == "get "+args[1]+" "+args[2]+" -n "+infPatchNamespace+" --ignore-not-found -o name":
+		plural, _, _ := strings.Cut(args[1], ".")
+		if args[2] != f.name || !f.git[plural] {
+			return nil, nil
+		}
+		return []byte(strings.TrimSuffix(plural, "s") + ".machines.openova.io/" + args[2] + "\n"), nil
+	case (args[0] == "patch" || args[0] == "delete") && (args[1] == infTestScopes || args[1] == infPatchWindows):
+		f.refused = append(f.refused, args[0]+" "+args[1])
+		return nil, intentLocked(map[string]string{infTestScopes: "TestScope", infPatchWindows: "MaintenanceWindow"}[args[1]])
 	case len(args) == 7 && line == "get "+infPatchRuns+" "+args[2]+in:
 		if _, ok := f.runs[args[2]]; !ok {
 			return nil, errors.New(`Error from server (NotFound): machineruns "` + args[2] + `" not found`)
@@ -279,17 +291,6 @@ func (f *infTestFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader,
 		return f.list(f.alive[jobA] != "", jobA), nil
 	case line == "get "+infTestPolicies+" -n "+infTestJobNS+" --field-selector metadata.name="+jobA+" -o json":
 		return f.list(f.policies[jobA], jobA), nil
-	case args[0] == "patch" && line == "patch "+infTestScopes+" "+args[2]+" -n "+infPatchNamespace+" --type merge -p "+args[len(args)-1]:
-		var p struct {
-			Spec struct {
-				RearmAfter string `json:"rearmAfter"`
-			} `json:"spec"`
-		}
-		if err := json.Unmarshal([]byte(args[len(args)-1]), &p); err != nil {
-			return nil, err
-		}
-		f.rearm = p.Spec.RearmAfter
-		return []byte("patched"), nil
 	case args[0] == "delete" && strings.HasSuffix(line, " --wait=false --ignore-not-found"):
 		f.deletes = append(f.deletes, strings.TrimSuffix(strings.TrimPrefix(line, "delete "), " --wait=false --ignore-not-found"))
 		switch args[1] {
@@ -318,11 +319,75 @@ func (f *infTestFake) first() string {
 	return ""
 }
 
+// change answers the intent routes of the window and the scope as catalyst-api
+// does: a PUT commits its body, the spec, and a DELETE removes the object, 404
+// not-found when the fleet repository does not hold it and, for the window,
+// 409 referenced while it holds the scope. Flux applies each commit at once,
+// but for "rearm-unapplied" the re-arm never.
+func (f *infTestFake) change(w http.ResponseWriter, r *http.Request, rest string) {
+	answer := func(status int, v obj) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	parts := strings.Split(rest, "/")
+	plural := parts[0]
+	if len(parts) != 3 || (plural != "maintenancewindows" && plural != "testscopes") || parts[1] != infPatchNamespace {
+		answer(http.StatusNotFound, obj{"error": "unknown-kind"})
+		return
+	}
+	f.name = parts[2]
+	f.intents = append(f.intents, r.Method+" "+plural)
+	switch {
+	case r.Method == http.MethodPut:
+		var spec map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
+			answer(http.StatusBadRequest, obj{"error": "bad-request"})
+			return
+		}
+		if plural == "maintenancewindows" {
+			f.window = spec
+			if f.stray { // a Killed run of an earlier try of the check whose Job still runs
+				f.start(f.name + "-old")
+				f.runs[f.name+"-old"], f.labels[f.name+"-old"] = "Killed", f.name
+			}
+			break
+		}
+		if f.fault == "create-fails" {
+			answer(http.StatusUnprocessableEntity, obj{"error": "schema-invalid"})
+			return
+		}
+		f.scopes = append(f.scopes, spec)
+		if rearm, _ := spec["rearmAfter"].(string); rearm == "" || f.fault != "rearm-unapplied" {
+			f.scope, f.rearm = spec, rearm
+		}
+	case r.Method != http.MethodDelete:
+		answer(http.StatusMethodNotAllowed, obj{"error": "method"})
+		return
+	case !f.git[plural]:
+		answer(http.StatusNotFound, obj{"error": "not-found"})
+		return
+	case plural == "testscopes" && f.fault == "remove-fails":
+		answer(http.StatusInternalServerError, obj{"error": "git-push-failed"})
+		return
+	case plural == "maintenancewindows" && f.git["testscopes"]:
+		answer(http.StatusConflict, obj{"error": "referenced"})
+		return
+	case plural == "testscopes":
+		f.scope = nil
+	}
+	f.git[plural] = r.Method == http.MethodPut
+	answer(http.StatusAccepted, obj{"changeId": fmt.Sprintf("change-%d", len(f.intents)), "state": "committed"})
+}
+
 func (f *infTestFake) console(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.kills = append(f.kills, r.Method+" "+r.URL.Path)
 	w.Header().Set("Content-Type", "application/json")
+	if rest, ok := strings.CutPrefix(r.URL.Path, infPatchIntent); ok {
+		f.change(w, r, rest)
+		return
+	}
+	f.kills = append(f.kills, r.Method+" "+r.URL.Path)
 	prefix := "/api/v1/sovereigns/dep/test-scopes/" + infPatchNamespace + "/"
 	name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, prefix), "/kill")
 	if r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, prefix) || f.fault == "kill-refused" {
@@ -352,6 +417,7 @@ func infTestRunCheck(t *testing.T, f *infTestFake) *runner {
 	f.now = time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 	f.runs, f.jobs, f.finished = map[string]string{}, map[string]string{}, map[string]string{}
 	f.alive, f.policies, f.labels = map[string]string{}, map[string]bool{}, map[string]string{}
+	f.git = map[string]bool{}
 	f.start("other") // a run of no check: never deleted
 	srv := httptest.NewServer(http.HandlerFunc(f.console))
 	t.Cleanup(srv.Close)
@@ -363,7 +429,8 @@ func infTestRunCheck(t *testing.T, f *infTestFake) *runner {
 // infTestDeletes are the deletes of step 8 for the check's name, in order: the
 // Job test-<name><job> left running and its egress policy ("" none, "policy" only
 // the policy of the Job of -a), the probe pod when it was made, the runs -a, -b,
-// -c and the more of the check's label, the scope and the window.
+// -c and the more of the check's label. The scope and the window go through
+// the console (infTestRemovals).
 func infTestDeletes(name, job string, pod bool, more ...string) []string {
 	out := []string{}
 	switch job {
@@ -379,7 +446,20 @@ func infTestDeletes(name, job string, pod bool, more ...string) []string {
 	for _, r := range append([]string{"-a", "-b", "-c"}, more...) {
 		out = append(out, infPatchRuns+" "+name+r+" -n "+infPatchNamespace)
 	}
-	return append(out, infTestScopes+" "+name+" -n "+infPatchNamespace, infPatchWindows+" "+name+" -n "+infPatchNamespace)
+	return out
+}
+
+// infTestRemovals are the removals of step 8 through the intent routes: the
+// scope, then the window.
+var infTestRemovals = []string{"DELETE testscopes", "DELETE maintenancewindows"}
+
+// infTestClean fails the test when the run left a window or a scope in the
+// fleet repository or wrote either directly.
+func infTestClean(t *testing.T, f *infTestFake) {
+	t.Helper()
+	if f.git["testscopes"] || f.git["maintenancewindows"] || len(f.refused) > 0 {
+		t.Errorf("the fleet repository holds %v after the check; the intent lock refused %q", f.git, f.refused)
+	}
 }
 
 func TestInfTestCheck(t *testing.T) {
@@ -401,22 +481,32 @@ func TestInfTestCheck(t *testing.T) {
 		if ev := steps["INF-G07.1"].Evidence; ev["machine"] != "vm-b" || ev["outsider"] != "10.0.0.9" || ev["approver"] != name+"-approver@t.test" {
 			t.Errorf("step 1 evidence %v", ev)
 		}
-		creates := []string{"MaintenanceWindow " + infPatchNamespace + "/" + name, "TestScope " + infPatchNamespace + "/" + name,
-			"MachineRun " + infPatchNamespace + "/" + name + "-a", "Pod " + infTestJobNS + "/" + name + "-probe",
+		creates := []string{"MachineRun " + infPatchNamespace + "/" + name + "-a", "Pod " + infTestJobNS + "/" + name + "-probe",
 			"MachineRun " + infPatchNamespace + "/" + name + "-b", "MachineRun " + infPatchNamespace + "/" + name + "-c"}
 		if !slices.Equal(f.creates, creates) {
 			t.Errorf("creates %q, not %q", f.creates, creates)
 		}
+		if intents := append([]string{"PUT maintenancewindows", "PUT testscopes", "PUT testscopes"}, infTestRemovals...); f.name != name || !slices.Equal(f.intents, intents) {
+			t.Errorf("intent calls %q for %s, not %q for %s", f.intents, f.name, intents, name)
+		}
+		infTestClean(t, f)
 		if want := "map[spans:[map[days:[mo tu we th fr sa su] duration:24h start:00:00]] timeZone:UTC]"; fmt.Sprint(f.window) != want {
 			t.Errorf("the window is %v, not %s", f.window, want)
 		}
-		sel, _ := f.scope["machineSelector"].(map[string]any)
-		if f.scopeNS != infPatchNamespace || fmt.Sprint(sel["matchLabels"]) != "map["+infTestGateLabel+":true]" || fmt.Sprint(f.scope["ports"]) != "[80 443]" ||
-			fmt.Sprint(f.scope["approvers"]) != "["+name+"-approver@t.test]" || f.scope["enabled"] != true || f.scope["expiresAt"] != "2026-12-16T10:00:00Z" ||
-			fmt.Sprint(f.scope["windowRef"]) != "map[name:"+name+"]" || fmt.Sprint(f.scope["namespaces"]) != "["+infPatchNamespace+"]" ||
-			fmt.Sprint(f.scope["profiles"]) != "[network-passive]" || fmt.Sprint(f.scope["rateLimit"]) != "map[requestsPerSecond:1]" ||
-			f.scope["maxRunDuration"] != "1h" {
-			t.Errorf("the scope is %v", f.scope)
+		scope := f.scopes[0]
+		sel, _ := scope["machineSelector"].(map[string]any)
+		if fmt.Sprint(sel["matchLabels"]) != "map["+infTestGateLabel+":true]" || fmt.Sprint(scope["ports"]) != "[80 443]" ||
+			fmt.Sprint(scope["approvers"]) != "["+name+"-approver@t.test]" || scope["enabled"] != true || scope["expiresAt"] != "2026-12-16T10:00:00Z" ||
+			fmt.Sprint(scope["windowRef"]) != "map[name:"+name+"]" || fmt.Sprint(scope["namespaces"]) != "["+infPatchNamespace+"]" ||
+			fmt.Sprint(scope["profiles"]) != "[network-passive]" || fmt.Sprint(scope["rateLimit"]) != "map[requestsPerSecond:1]" ||
+			scope["maxRunDuration"] != "1h" || scope["rearmAfter"] != nil {
+			t.Errorf("the scope is %v", scope)
+		}
+		// the re-arm is the scope of step 2 with spec.rearmAfter
+		rearmed := maps.Clone(f.scopes[1])
+		delete(rearmed, "rearmAfter")
+		if fmt.Sprint(rearmed) != fmt.Sprint(scope) {
+			t.Errorf("the re-arm commits %v, not the scope %v with spec.rearmAfter", f.scopes[1], scope)
 		}
 		labels := "map[" + infTestRunLabel + ":" + name + " app.kubernetes.io/managed-by:machine-controller-operations app.kubernetes.io/name:machine-runner " +
 			"batch.kubernetes.io/job-name:test-" + name + "-a machines.openova.io/mode:ssh]"
@@ -444,7 +534,7 @@ func TestInfTestCheck(t *testing.T) {
 	t.Run("no machine of the gate's label: the check skips and creates nothing", func(t *testing.T) {
 		f := &infTestFake{machines: machines[:1]}
 		r := infTestRunCheck(t, f)
-		if got := r.run.Checks[0]; got.Status != Skip || len(r.run.Steps) != 1 || len(f.creates) != 0 || len(f.deletes) != 0 ||
+		if got := r.run.Checks[0]; got.Status != Skip || len(r.run.Steps) != 1 || len(f.creates) != 0 || len(f.deletes) != 0 || len(f.intents) != 0 ||
 			!strings.Contains(got.Reason, infTestGateLabel+"=true: the environment's owner sets it") {
 			t.Fatalf("check %s (%s) with %d steps, creates %q", got.Status, got.Reason, len(r.run.Steps), f.creates)
 		}
@@ -460,7 +550,7 @@ func TestInfTestCheck(t *testing.T) {
 		failed := failedSteps(r)
 		says := `node-1 is a node of the cluster; vm-c is quarantined (Fixture); vm-d has the primary address "vm-d", not an IP address; ` +
 			"vm-e has no known operating system; vm-f has no known operating system"
-		if r.run.Checks[0].Status != Fail || len(r.run.Steps) != 1 || len(f.creates) != 0 || len(failed) != 1 || !strings.Contains(failed[0], says) {
+		if r.run.Checks[0].Status != Fail || len(r.run.Steps) != 1 || len(f.creates) != 0 || len(f.intents) != 0 || len(failed) != 1 || !strings.Contains(failed[0], says) {
 			t.Fatalf("check %s, steps %d, creates %q, failed %q", r.run.Checks[0].Status, len(r.run.Steps), f.creates, failed)
 		}
 	})
@@ -470,25 +560,26 @@ func TestInfTestCheck(t *testing.T) {
 		says string
 		jobs string // the Job left running that step 8 deletes (see infTestDeletes); the probe pod exists from step 4
 	}{
-		"create-fails": {2, "admission webhook denied", ""},
-		"disabled":     {2, "testing is switched off on this Sovereign", ""},
-		"no-job":       {3, "names no Job of the machine vm-b", "-a"},
-		"unlisted":     {3, "with the label " + infTestManagedBy + " exists", "-a"},
-		"starts-late":  {3, "still in the phase \"Pending\"", "-a"},
-		"stops":        {4, "is Succeeded after the dials, not Running", ""},
-		"no-policy":    {4, "of the running Job does not exist after the dials", "-a"},
-		"escape":       {4, "the pod of the Job leaves the scope: machine-ssh connected", "-a"},
-		"deny-all":     {4, "does not reach the machine 10.0.0.7 on port 443 (timed-out", "-a"},
-		"kill-refused": {5, "HTTP 404, not 200", "-a"},
-		"survives":     {5, "still in the phase \"Running\"", "-a"},
-		"ends-failed":  {5, "ended Failed after the kill, not Killed", ""},
-		"ended-before": {5, ": the kill was not tested", ""},
-		"job-stays":    {5, "jobs " + infTestJobNS + "/test-inf-g07-", "-a"},
-		"policy-stays": {5, infTestPolicies + " " + infTestJobNS + "/test-inf-g07-", "policy"},
-		"runs-on":      {6, "still in the phase \"Running\"", "-b"},
-		"starts-job":   {6, "made while the scope is killed started the Job test-inf-g07-", "-b"},
-		"not-killed":   {6, "has the condition Ready True Ready, not", ""},
-		"still-killed": {7, "made after the re-arm is Killed, not AwaitingApproval", ""},
+		"create-fails":    {2, "testscopes/" + infPatchNamespace + "/inf-g07-", ""},
+		"disabled":        {2, "testing is switched off on this Sovereign", ""},
+		"no-job":          {3, "names no Job of the machine vm-b", "-a"},
+		"unlisted":        {3, "with the label " + infTestManagedBy + " exists", "-a"},
+		"starts-late":     {3, "still in the phase \"Pending\"", "-a"},
+		"stops":           {4, "is Succeeded after the dials, not Running", ""},
+		"no-policy":       {4, "of the running Job does not exist after the dials", "-a"},
+		"escape":          {4, "the pod of the Job leaves the scope: machine-ssh connected", "-a"},
+		"deny-all":        {4, "does not reach the machine 10.0.0.7 on port 443 (timed-out", "-a"},
+		"kill-refused":    {5, "HTTP 404, not 200", "-a"},
+		"survives":        {5, "still in the phase \"Running\"", "-a"},
+		"ends-failed":     {5, "ended Failed after the kill, not Killed", ""},
+		"ended-before":    {5, ": the kill was not tested", ""},
+		"job-stays":       {5, "jobs " + infTestJobNS + "/test-inf-g07-", "-a"},
+		"policy-stays":    {5, infTestPolicies + " " + infTestJobNS + "/test-inf-g07-", "policy"},
+		"runs-on":         {6, "still in the phase \"Running\"", "-b"},
+		"starts-job":      {6, "made while the scope is killed started the Job test-inf-g07-", "-b"},
+		"not-killed":      {6, "has the condition Ready True Ready, not", ""},
+		"still-killed":    {7, "made after the re-arm is Killed, not AwaitingApproval", ""},
+		"rearm-unapplied": {7, "after 11m0s Flux has not applied the re-arm in ", ""},
 	} {
 		t.Run(fmt.Sprintf("fault %s fails step %d and every object is still deleted", fault, want.step), func(t *testing.T) {
 			f := &infTestFake{machines: machines, fault: fault}
@@ -507,11 +598,12 @@ func TestInfTestCheck(t *testing.T) {
 			if fault == "ended-before" && !strings.Contains(failed[0], "ended Succeeded at 2026-12-16T") {
 				t.Errorf("the run that ended before the kill is reported as %q", failed[0])
 			}
-			if len(f.creates) == 0 || !strings.HasPrefix(f.creates[0], "MaintenanceWindow "+infPatchNamespace+"/inf-g07-") {
-				t.Fatalf("creates %q", f.creates)
+			if len(f.intents) < 2 || f.intents[0] != "PUT maintenancewindows" || !strings.HasPrefix(f.name, "inf-g07-") ||
+				!slices.Equal(f.intents[len(f.intents)-2:], infTestRemovals) {
+				t.Fatalf("intent calls %q for %s", f.intents, f.name)
 			}
-			name := strings.TrimPrefix(f.creates[0], "MaintenanceWindow "+infPatchNamespace+"/")
-			if s, deletes := steps["INF-G07.8"], infTestDeletes(name, want.jobs, want.step >= 4); s == nil || s.Status != Pass || !slices.Equal(f.deletes, deletes) {
+			infTestClean(t, f)
+			if s, deletes := steps["INF-G07.8"], infTestDeletes(f.name, want.jobs, want.step >= 4); s == nil || s.Status != Pass || !slices.Equal(f.deletes, deletes) {
 				t.Errorf("cleanup %v, deletes %q, not %q", s, f.deletes, deletes)
 			}
 		})
@@ -531,6 +623,21 @@ func TestInfTestCheck(t *testing.T) {
 		if deletes := infTestDeletes(name, "-a", true); !slices.Equal(f.deletes, deletes) {
 			t.Errorf("deletes %q, not %q", f.deletes, deletes)
 		}
+		infTestClean(t, f)
+	})
+
+	t.Run("a removal that fails fails step 8 and leaves the window, which the scope still names", func(t *testing.T) {
+		f := &infTestFake{machines: machines, fault: "remove-fails"}
+		r := infTestRunCheck(t, f)
+		failed := failedSteps(r)
+		path := infPatchIntent + "%s/" + infPatchNamespace + "/" + f.name
+		if len(failed) != 1 || !strings.Contains(failed[0], "DELETE "+fmt.Sprintf(path, "testscopes")+": HTTP 500") ||
+			!strings.Contains(failed[0], "DELETE "+fmt.Sprintf(path, "maintenancewindows")+": HTTP 409") || strings.Contains(failed[0], "Flux has not pruned") {
+			t.Fatalf("failed %q", failed)
+		}
+		if !f.git["testscopes"] || !f.git["maintenancewindows"] || len(f.refused) > 0 {
+			t.Errorf("the fleet repository holds %v; the intent lock refused %q", f.git, f.refused)
+		}
 	})
 
 	t.Run("a step that panics still deletes every object of the check", func(t *testing.T) {
@@ -543,10 +650,10 @@ func TestInfTestCheck(t *testing.T) {
 			}()
 			infTestRunCheck(t, f)
 		}()
-		name := strings.TrimPrefix(f.creates[0], "MaintenanceWindow "+infPatchNamespace+"/")
-		if deletes := infTestDeletes(name, "-a", true); !slices.Equal(f.deletes, deletes) {
+		if deletes := infTestDeletes(f.name, "-a", true); !slices.Equal(f.deletes, deletes) {
 			t.Errorf("deletes %q, not %q", f.deletes, deletes)
 		}
+		infTestClean(t, f)
 	})
 
 	t.Run("registered", func(t *testing.T) {

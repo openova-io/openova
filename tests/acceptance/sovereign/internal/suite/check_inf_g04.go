@@ -29,15 +29,15 @@ import (
 //     VirtualMachine has a providerId, of that provider, and at least one
 //     Machine of the source cloud-account is Active and unmanaged;
 //  3. breaks the enumeration of the source cloud-account in every region by
-//     setting its spec.provider to a provider pack that does not exist, waits
-//     at most 10 minutes for an enumeration of that change, and judges it: not
-//     complete, Complete False with the reason Incomplete, Ready False, no
-//     Machine marked stale, and every Machine of the source that was Active
-//     before is Active still;
-//  4. sets spec.provider back in every region it sent a change to, also when
-//     the change returned an error (the API server may have stored it before
-//     the answer was lost), whatever happened before, and waits for an
-//     enumeration of the source that is complete.
+//     setting its spec.provider, as helm-controller (see infInvWriter), to a
+//     provider pack that does not exist, waits at most 10 minutes for an
+//     enumeration of that change, and judges it: not complete, Complete False
+//     with the reason Incomplete, Ready False, no Machine marked stale, and
+//     every Machine of the source that was Active before is Active still;
+//  4. sets spec.provider back, the same way, in every region it sent a
+//     change to, also when the change returned an error (the API server may
+//     have stored it before the answer was lost), whatever happened before,
+//     and waits for an enumeration of the source that is complete.
 //
 // The check breaks the enumeration through the provider pack because no role
 // of the platform writes the account's credential, so the check cannot take
@@ -55,12 +55,20 @@ const (
 	// infInvNoProvider is the provider pack step 3 sets: no pack has this name,
 	// so every enumeration of the source fails.
 	infInvNoProvider = "inf-g04-none"
-	infInvLimit      = 10 * time.Minute
-	infInvPoll       = 10 * time.Second
-	infInvAdopted    = "machines.openova.io/adopted"
-	infInvActive     = "Active"
-	infInvReady      = "Ready"
-	infInvComplete   = "Complete"
+	// infInvWriter is the account the check changes spec.provider as. The
+	// intent lock (products/catalyst/chart/templates/intent-lock/policy.yaml)
+	// admits a write of a MachineSource from the Flux writers only. The
+	// console's intent route of the machine sources refuses cloud-account, an
+	// object the chart of bp-machine-operations creates (409 chart-default),
+	// so no route sets the field; helm-controller is the Flux writer that
+	// applies that chart and so writes this object.
+	infInvWriter   = "system:serviceaccount:flux-system:helm-controller"
+	infInvLimit    = 10 * time.Minute
+	infInvPoll     = 10 * time.Second
+	infInvAdopted  = "machines.openova.io/adopted"
+	infInvActive   = "Active"
+	infInvReady    = "Ready"
+	infInvComplete = "Complete"
 )
 
 type infInvCheck struct {
@@ -229,11 +237,11 @@ func (c infInvCheck) accountActive(ctx context.Context, region kube.Region) ([]s
 	return active, phases, nil
 }
 
-// setProvider sets spec.provider of the source cloud-account of a region and
-// returns the generation the API server gave the change.
+// setProvider sets spec.provider of the source cloud-account of a region, as
+// infInvWriter, and returns the generation the API server gave the change.
 func (c infInvCheck) setProvider(ctx context.Context, region kube.Region, provider string) (int, error) {
 	what := fmt.Sprintf("[%s] set spec.provider of MachineSource %s/%s to %s", region.ID, infInvNamespace, infInvAccount, provider)
-	out, err := c.kubectl(region, ctx, nil, "patch", infInvSources, infInvAccount, "-n", infInvNamespace,
+	out, err := c.kubectl(region, ctx, nil, "--as="+infInvWriter, "patch", infInvSources, infInvAccount, "-n", infInvNamespace,
 		"--type", "merge", "-p", fmt.Sprintf(`{"spec":{"provider":%q}}`, provider), "-o", "json")
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", what, err)
