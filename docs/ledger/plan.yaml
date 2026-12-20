@@ -10285,6 +10285,8 @@ packages:
   - docs/generated/providers.md
   - docs/ledger/plan/done/CLD-201.yaml
   - docs/ledger/plan/found/CLD-201.md
+  - infra/providers/_contract/contract.tftest.body.hcl
+  - infra/providers/_contract/pack.schema.json
   - infra/providers/aws/.terraform.lock.hcl
   - infra/providers/aws/README.md
   - infra/providers/aws/cloudinit-worker.tftpl
@@ -10300,8 +10302,12 @@ packages:
   - infra/providers/aws/user_data_worst_case.json
   - infra/providers/aws/variables.tf
   - infra/providers/aws/versions.tf
+  - infra/providers/hetzner/tests/contract.tftest.hcl
+  - infra/providers/huawei/tests/contract.tftest.hcl
+  - infra/providers/local/tests/contract.tftest.hcl
   - products/catalyst/bootstrap/api/internal/cloudprofile/cloudprofile_test.go
   - products/catalyst/bootstrap/api/internal/providers/conformance/conformance_test.go
+  - scripts/check-provider-contract.sh
   - scripts/cloudinit-size-check.sh
   - scripts/lint-cloudinit.sh
   - tools/guards/cmd/first-boot-size/ceilings.txt
