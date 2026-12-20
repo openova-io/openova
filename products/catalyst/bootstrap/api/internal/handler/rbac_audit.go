@@ -246,7 +246,7 @@ func (h *Handler) HandleRBACAuditList(w http.ResponseWriter, r *http.Request) {
 			SovereignID: depID,
 			Actor:       "system@openova",
 			Timestamp:   time.Now().UTC(),
-			Detail:      "synthesized: switchover fsn1 -> hz-hel-rtz-prod completed (duration=45s)",
+			Detail:      "synthesized: switchover region-a -> region-b completed (duration=45s)",
 		})
 	}
 	// qa-loop iter-1 prov #8 Fix #97 (TC-052) — same synthesis for

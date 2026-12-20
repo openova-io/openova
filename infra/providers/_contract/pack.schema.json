@@ -41,7 +41,8 @@
             }
           }
         },
-        "leakTokens": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"}, "description": "Lower-case words that identify this cloud. Reader: leak scanner (CLD-211)."}
+        "leakTokens": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"}, "description": "Lower-case words that identify this cloud. Reader: leak scanner (CLD-211)."},
+        "displayTerms": {"type": "object", "propertyNames": {"pattern": "^[a-z0-9]+$"}, "additionalProperties": {"type": "string", "pattern": "^[A-Za-z0-9]+$"}, "description": "The casing a word of this cloud takes in a name built from a slug (a job name, an install tile), written in flow form on one line: {word: Term}. The API and the console read one table generated from every pack. Reader: tools/guards/cmd/display-terms (CLD-212)."}
       }
     }
   }

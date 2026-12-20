@@ -92,7 +92,7 @@ const SECTIONS: readonly SectionDef[] = [
   { id: 'organization', label: 'Organization', description: 'Organisation profile, billing contact, logo.' },
   { id: 'sovereign', label: 'Sovereign', description: 'FQDN, region, Capacity (control plane sizing), deployment id, creation date.' },
   { id: 'api-tokens', label: 'API tokens', description: 'List, create, and revoke service tokens.' },
-  { id: 'cloud-credentials', label: 'Cloud credentials', description: 'Hetzner provider token + S3 backup keys.' },
+  { id: 'cloud-credentials', label: 'Cloud credentials', description: 'Cloud provider token + S3 backup keys.' },
   { id: 'dns', label: 'DNS', description: 'Pool domain, subdomain, TLS issuer status.' },
   { id: 'domain-mode', label: 'Domain mode', description: 'Pool vs Bring-Your-Own — read-only after activation.' },
   // #4089 (founder UX-polish): Parent Domains was the lone child in
@@ -388,7 +388,7 @@ export function SettingsPage({ disableStream = false }: SettingsPageProps = {}) 
               pendingApi
             >
               <ul className="flex flex-col gap-2" data-testid="settings-cloud-creds-list">
-                <CredRow id="hetzner-token" label="Hetzner provider token" />
+                <CredRow id="provider-token" label="Cloud provider token" />
                 <CredRow id="s3-access-key" label="S3 backup access key" />
                 <CredRow id="s3-secret-key" label="S3 backup secret key" />
               </ul>

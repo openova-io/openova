@@ -48,6 +48,7 @@ spec:
       - {name: ccx63, vcpu: 48, memoryGiB: 192, roles: [control-plane, worker], regions: [], price: {amount: 374.49, currency: EUR, per: month}}
     defaults: {controlPlaneFlavor: cpx22, workerFlavor: cpx32}
     minWorkerCount: 0
+    nodeRegionLabels: [instance.hetzner.cloud/location, csi.hetzner.cloud/location]
   storage: {defaultClass: hcloud-volumes, driver: csi.hetzner.cloud}
   objectStorage: {checksumAlgorithm: CRC32}
   network:

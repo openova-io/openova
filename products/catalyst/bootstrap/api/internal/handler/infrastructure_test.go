@@ -98,8 +98,8 @@ func TestInfrastructureTopology_OKShape(t *testing.T) {
 	if out.Cloud[0].Provider != "hetzner" {
 		t.Fatalf("cloud provider: got %q want hetzner", out.Cloud[0].Provider)
 	}
-	if out.Cloud[0].ProjectID != "test-project" {
-		t.Fatalf("cloud projectID: got %q want test-project", out.Cloud[0].ProjectID)
+	if strings.Contains(rec.Body.String(), "projectID") {
+		t.Fatalf("the topology names no cloud project: %s", rec.Body.String())
 	}
 
 	// Topology — pattern + 1 region (legacy singular path).

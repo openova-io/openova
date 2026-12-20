@@ -73,16 +73,18 @@ function formatListeners(lb: LoadBalancerSpec): string {
   return lb.listeners.map((l) => `${l.protocol}:${l.port}`).join(', ')
 }
 
-// formatFrontDoor explains the real ingress datapath (Refs #3998): a real
-// cloud LB vs an EIP whose ELB targets node:443/:80 — the cilium-envoy
-// hostNetwork host port (§854 / #4765 / #4706), NOT a nodePort. The gateway
-// is served DIRECT; there is no nodePort anywhere in the datapath.
+// formatFrontDoor explains the real ingress datapath (Refs #3998) from the
+// cloud profile's load-balancer mode: a real cloud LB (controller) vs a
+// public address whose balancer targets node:443/:80 (external-hostport) —
+// the cilium-envoy hostNetwork host port (§854 / #4765 / #4706), NOT a
+// nodePort. The gateway is served DIRECT; there is no nodePort anywhere in
+// the datapath.
 export function formatFrontDoor(lb: LoadBalancerSpec): string {
   switch (lb.frontDoorKind) {
-    case 'cloud-lb':
+    case 'controller':
       return 'Cloud load balancer'
-    case 'gateway-eip':
-      return 'EIP → Cilium Gateway (hostPort node:443/:80)'
+    case 'external-hostport':
+      return 'Public IP → Cilium Gateway (hostPort node:443/:80)'
     default:
       return '—'
   }
