@@ -49040,7 +49040,9 @@ packages:
   rollback: forward-fix
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 10
+    lines: 1600
   repeatable: false
   ticket_rev: 1
   dropped: false
