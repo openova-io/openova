@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T10:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-20T10:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-20T10:12 | [#11180](https://github.com/openova-io/openova/pull/11180) | #7087 | docs(ledger): plan update |
 | 2026-12-20T09:53 | [#11179](https://github.com/openova-io/openova/pull/11179) | #7087 | docs(ledger): plan update |
 | 2026-12-20T09:48 | [#11178](https://github.com/openova-io/openova/pull/11178) | #7087 | docs(ledger): plan update |
 | 2026-12-20T08:57 | [#11177](https://github.com/openova-io/openova/pull/11177) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T03:19 | [#11147](https://github.com/openova-io/openova/pull/11147) | #7087 | docs(ledger): plan update |
 | 2026-12-20T03:59 | [#11146](https://github.com/openova-io/openova/pull/11146) | #11145 | test(vm-migration): intent round-trip check MIG-G09 through  |
 | 2026-12-20T02:52 | [#11144](https://github.com/openova-io/openova/pull/11144) | #7087 | docs(ledger): plan update |
-| 2026-12-20T05:01 | [#11143](https://github.com/openova-io/openova/pull/11143) | #11142 | feat(vm-migration): MigrationWave groups Migrations into a c |
 
 ---
 
