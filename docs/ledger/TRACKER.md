@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T15:00:03Z` |
+| Last refreshed | `2026-12-20T15:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-20T14:04 | [#11193](https://github.com/openova-io/openova/pull/11193) | #7087 | docs(ledger): plan update |
+| 2026-12-20T15:03 | [#11192](https://github.com/openova-io/openova/pull/11192) | #10022 | fix(controllers): the compress library moves to v1.20.2, so  |
 | 2026-12-20T13:24 | [#11190](https://github.com/openova-io/openova/pull/11190) | #7087 | docs(ledger): plan update |
 | 2026-12-20T13:50 | [#11189](https://github.com/openova-io/openova/pull/11189) | #9492 | fix(ci-runner): a push of main rebuilds every image a Sovere |
 | 2026-12-20T13:16 | [#11188](https://github.com/openova-io/openova/pull/11188) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T07:06 | [#11161](https://github.com/openova-io/openova/pull/11161) | #10834 | fix(vm-migration): a machine lands on the local pack: the po |
 | 2026-12-20T07:16 | [#11160](https://github.com/openova-io/openova/pull/11160) | #11137 | fix(vm-migration): no cutover on a rehearsal, a true Cancel  |
 | 2026-12-20T05:02 | [#11159](https://github.com/openova-io/openova/pull/11159) | #7087 | docs(ledger): plan update |
-| 2026-12-20T08:36 | [#11158](https://github.com/openova-io/openova/pull/11158) | #10882 | fix(sovereign): the gate checks assert the Workspaces that r |
 
 ---
 
