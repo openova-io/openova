@@ -121,9 +121,10 @@ jobs:
           version: v3.18.4
       # OpenTofu: a package that changes a provider module (infra/providers/<pack>) proves it with the
       # module's offline tests (tofu test), so the job installs OpenTofu as those tests do in
-      # .github/workflows/infra-*-tofu.yaml (huawei, hetzner, local): the same action, the same version.
+      # .github/workflows/infra-*-tofu.yaml (aws, hetzner, huawei, local): the same action pinned by
+      # the same commit, the same version, the same wrapper setting.
       - name: Install OpenTofu
-        uses: opentofu/setup-opentofu@v1
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
         with:
           tofu_version: 1.11.6
           # The plain binary, as every other workflow that runs tests which start tofu
