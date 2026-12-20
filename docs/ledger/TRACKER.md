@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-20T04:30:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-20T04:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10651](https://github.com/openova-io/openova/issues/10651) | MIG-124 Landing contract on the local pack | Other |
 | [#10656](https://github.com/openova-io/openova/issues/10656) | SEC-272 Image-signature rule for platform images, in audit, verified with the re | Other |
 | [#10663](https://github.com/openova-io/openova/issues/10663) | SOV-420 ownership-pivot, part 2: facts and base Workspace committed, step added  | Other |
 | [#10666](https://github.com/openova-io/openova/issues/10666) | NET-258 An hourly proof of WAF-1 and WAF-2 for each firewall writes its status | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11136](https://github.com/openova-io/openova/issues/11136) | MIG-153 Console: Migrations page | Other |
 | [#11142](https://github.com/openova-io/openova/issues/11142) | MIG-170 MigrationWave | Other |
 | [#11145](https://github.com/openova-io/openova/issues/11145) | MIG-156 Intent round-trip check | Other |
+| [#11154](https://github.com/openova-io/openova/issues/11154) | AIP-293 Delete Axon, slot 82, the credential routes and their guard entries | Other |
 
 ---
 
@@ -307,6 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-20T04:45 | [#11157](https://github.com/openova-io/openova/pull/11157) | #7087 | docs(ledger): plan update |
+| 2026-12-20T04:39 | [#11155](https://github.com/openova-io/openova/pull/11155) | #7087 | docs(ledger): plan update |
+| 2026-12-20T04:35 | [#11153](https://github.com/openova-io/openova/pull/11153) | #7087 | docs(ledger): plan update |
+| 2026-12-20T04:35 | [#11149](https://github.com/openova-io/openova/pull/11149) | #11079 | fix(organization): the controller writes its finalizers as m |
 | 2026-12-20T03:41 | [#11148](https://github.com/openova-io/openova/pull/11148) | #7087 | docs(ledger): plan update |
 | 2026-12-20T03:19 | [#11147](https://github.com/openova-io/openova/pull/11147) | #7087 | docs(ledger): plan update |
 | 2026-12-20T03:59 | [#11146](https://github.com/openova-io/openova/pull/11146) | #11145 | test(vm-migration): intent round-trip check MIG-G09 through  |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-19T20:33 | [#11110](https://github.com/openova-io/openova/pull/11110) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:27 | [#11109](https://github.com/openova-io/openova/pull/11109) | #7087 | docs(ledger): plan update |
 | 2026-12-19T20:19 | [#11108](https://github.com/openova-io/openova/pull/11108) | #7087 | docs(ledger): plan update |
-| 2026-12-19T23:52 | [#11107](https://github.com/openova-io/openova/pull/11107) | #11106 | refactor(secrets): keep the bring-up cloud credential and jo |
-| 2026-12-19T20:15 | [#11105](https://github.com/openova-io/openova/pull/11105) | #7087 | docs(ledger): plan update |
-| 2026-12-19T20:05 | [#11104](https://github.com/openova-io/openova/pull/11104) | #7087 | docs(ledger): plan update |
-| 2026-12-20T02:41 | [#11103](https://github.com/openova-io/openova/pull/11103) | #1129 | fix(organization): the owner grants of an Organization are c |
 
 ---
 
