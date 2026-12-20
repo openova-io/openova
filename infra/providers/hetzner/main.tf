@@ -234,10 +234,14 @@ resource "hcloud_firewall" "main" {
   # NodePort), so no node:3xxxx hop exists to forward to. The node:53 LISTENER
   # on Hetzner is the bp-powerdns ≥1.2.21 dnsdist DaemonSet (hostPortMode, gated
   # ON via the Hetzner cloud-init POWERDNS_DNSDIST_HOSTPORT substitute): it binds
-  # hostPort:53 on every node (§854 hostPort, NEVER a nodePort). The Cilium
-  # LB-IPAM sovereign-vip anycast VIP stays dead on Hetzner (gated OFF; no
-  # hcloud-ccm fallback) — hostPort is the front door. LIVE-GATED (#5086):
+  # hostPort:53 on the edge nodes only (POWERDNS_DNSDIST_EDGE_ONLY, CLD-184)
+  # (§854 hostPort, NEVER a nodePort). The Cilium
+  # LB-IPAM sovereign-vip anycast VIP stays dead on Hetzner (gated OFF) —
+  # hostPort is the front door. LIVE-GATED (#5086):
   # unproven until a real Hetzner prov confirms `dig @<node> <fqdn>` resolves.
+  # The gateway host ports 8443/8080 of the console (CLD-184) need no rule:
+  # the load balancers reach their members over the private network
+  # (use_private_ip), which this firewall does not filter.
   rule {
     direction  = "in"
     protocol   = "tcp"
@@ -298,9 +302,34 @@ locals {
   # dedicated console LB stack is created; "false" drops it (console front
   # doors collapse onto hcloud_load_balancer.main). The console LB-target
   # resources fan out per node, so their counts multiply by the gate.
-  console_isolation_on        = var.console_isolation_enabled == "true"
-  console_cp_target_count     = local.console_isolation_on ? local.control_plane_count : 0
-  console_worker_target_count = local.console_isolation_on ? var.worker_count : 0
+  console_isolation_on    = var.console_isolation_enabled == "true"
+  console_cp_target_count = local.console_isolation_on ? local.control_plane_count : 0
+
+  # CLD-184 (ADR-0026 points 1, 4 and 5) — the front doors of this pack. The
+  # module declares the load balancers (hcloud_load_balancer.main, .console,
+  # .secondary). Their members are the edge nodes only, and the edge nodes are
+  # the control-plane machines: k3s starts them with edge_node_label, the
+  # selector of gatewayAPI.hostNetwork.nodes in bootstrap-kit slot 01. On an
+  # edge node the host-network Envoy binds host ports 443/80 for the main
+  # Gateway and 8443/8080 for the console Gateway (two Gateways cannot share a
+  # host port), and dnsdist binds 53. Workers carry no edge label and are no
+  # member. No cloud controller makes a load balancer, and no node port exists.
+  # The two console ports are written as literals in front_door_substitutes, as
+  # the huawei and local packs write them: the kit test of NET-331 reads the
+  # pack's substitutes as text. The test front_doors_on_host_ports_of_edge_nodes
+  # holds the literals equal to the load-balancer destination ports below.
+  # POWERDNS_DNSDIST_EDGE_ONLY "true" is the chart's dnsdist.edgeNodesOnly
+  # (bootstrap-kit slot 11): the hostPort:53 DaemonSet runs on the edge nodes
+  # only, the members of the 53 services, and no worker listens on 53.
+  edge_node_label            = "catalyst.openova.io/node-role=edge"
+  console_gateway_https_port = 8443
+  console_gateway_http_port  = 8080
+  front_door_substitutes     = <<-EOT
+    CILIUM_GATEWAY_HOSTNETWORK_ENABLED: "true"
+    CONSOLE_GATEWAY_HTTPS_PORT: "8443"
+    CONSOLE_GATEWAY_HTTP_PORT: "8080"
+    POWERDNS_DNSDIST_EDGE_ONLY: "true"
+  EOT
 
   # Wildcard cert ClusterIssuer selector (Fix #176 — qa-loop iter-1 LE
   # PROD rate-limit unblock for clusters/_template/sovereign-tls/cilium-
@@ -939,11 +968,12 @@ locals {
     sovereign_region_role   = "primary"
 
     # CLD-131 — the Flux substitutes of this pack, from its own file.
-    provider_substitutes_yaml = templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
+    # CLD-184 appends the front-door keys (local.front_door_substitutes).
+    provider_substitutes_yaml = format("%s\n%s", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
       region                = var.region
       sovereign_fqdn_slug   = replace(var.sovereign_fqdn, ".", "-")
       default_storage_class = var.default_storage_class
-    })
+    })), local.front_door_substitutes)
     # NET-131 — no mesh layer: this module publishes no mesh endpoint
     # (network_registry), so it gives no peer list and the mesh stays off.
     mesh_peers_json = ""
@@ -957,9 +987,11 @@ locals {
     provider_id_cmd               = local.provider_id_cmd_hetzner
     provider_prelude              = local.provider_prelude_hetzner
     # Hetzner k3s flags: OIDC (kubectl SSO via auth.<fqdn>), disable cloud
-    # controller (no CCM at bootstrap), + control-plane taint when workers
-    # exist so user pods don't schedule on the CP.
-    k3s_extra_args = "--kube-apiserver-arg=oidc-issuer-url=https://auth.${var.sovereign_fqdn}/realms/sovereign --kube-apiserver-arg=oidc-client-id=kubectl --kube-apiserver-arg=oidc-username-claim=preferred_username --kube-apiserver-arg=oidc-username-prefix=oidc: --kube-apiserver-arg=oidc-groups-claim=groups --kube-apiserver-arg=oidc-groups-prefix=oidc: --disable-cloud-controller ${var.worker_count > 0 ? "--node-taint node-role.kubernetes.io/control-plane=true:NoSchedule" : ""}"
+    # controller (no CCM at bootstrap), the edge label (CLD-184: the
+    # control-plane machines are the edge nodes, local.edge_node_label), +
+    # control-plane taint when workers exist so user pods don't schedule on
+    # the CP.
+    k3s_extra_args = "--kube-apiserver-arg=oidc-issuer-url=https://auth.${var.sovereign_fqdn}/realms/sovereign --kube-apiserver-arg=oidc-client-id=kubectl --kube-apiserver-arg=oidc-username-claim=preferred_username --kube-apiserver-arg=oidc-username-prefix=oidc: --kube-apiserver-arg=oidc-groups-claim=groups --kube-apiserver-arg=oidc-groups-prefix=oidc: --disable-cloud-controller --node-label=${local.edge_node_label} ${var.worker_count > 0 ? "--node-taint node-role.kubernetes.io/control-plane=true:NoSchedule" : ""}"
     # PUT-back: primary region → no ?region= suffix (catalyst-api stores at
     # <id>.yaml). Public IP: NODE_EXTERNAL_IP (rewrite 127.0.0.1→public).
     kubeconfig_put_block = local.kubeconfig_put_block_hetzner_primary
@@ -967,12 +999,13 @@ locals {
     # CLD-132 — the provider tests of the shared template, as inputs. No
     # IPv6-off step or IPv4 pins (dual-stack), a plain touch as the failure
     # mark, no region Kustomization (it does not fit the user-data limit of
-    # this module), and no gateway host network: gateway_host_network equals
-    # spec.network.loadBalancer.mode == "external-hostport" of profile.yaml.
+    # this module), and the gateway host network (CLD-184):
+    # gateway_host_network equals spec.network.loadBalancer.mode ==
+    # "external-hostport" of profile.yaml.
     node_ipv4_only              = false
     fail_mark_cmd               = "touch /var/lib/catalyst/"
     render_region_kustomization = false
-    gateway_host_network        = false
+    gateway_host_network        = true
     provider_overlay_path       = "./clusters/_template/providers/hetzner"
   }), "/(?m)^[ ]*#( |$).*\n/", "")
 }
@@ -1087,7 +1120,9 @@ resource "hcloud_server" "worker" {
   depends_on = [hcloud_server.control_plane]
 }
 
-# ── Load balancer: lb11, 80/443 → cilium Gateway LoadBalancer Service :80/:443 ─
+# ── Load balancer: lb11, 80/443/53 → the edge nodes' host ports 80/443/53 ─
+# CLD-184: the members are the edge nodes only (the control-plane machines,
+# see local.edge_node_label); the host-network Envoy and dnsdist listen there.
 
 resource "hcloud_load_balancer" "main" {
   name               = "catalyst-${replace(var.sovereign_fqdn, ".", "-")}-lb"
@@ -1127,41 +1162,16 @@ resource "hcloud_load_balancer_target" "control_plane" {
   depends_on = [hcloud_load_balancer_network.main]
 }
 
-# ── LB targets: workers ────────────────────────────────────────────────
-# Cilium Gateway runs as a DaemonSet on every node
-# (clusters/_template/sovereign-tls/cilium-gateway.yaml), so any node can
-# serve ingress traffic on the standard :80/:443 (§854 — never a
-# NodePort). Adding workers as LB targets
-# gives the Hetzner LB N+1 healthy endpoints (1 CP + N workers) for the
-# public 80/443/53 services — node failure on any single node no longer
-# breaks the front door, and inbound traffic is round-robin'd across
-# every node for genuine horizontal scale (issue #733). use_private_ip
-# routes through the 10.0.1.0/24 subnet; the worker's public IP is not
-# used for this path. Worker count > 0 means at least one extra LB
-# endpoint; worker_count=0 (solo dev/POC) leaves only the CP target.
-resource "hcloud_load_balancer_target" "workers" {
-  count            = var.worker_count
-  type             = "server"
-  load_balancer_id = hcloud_load_balancer.main.id
-  server_id        = hcloud_server.worker[count.index].id
-  use_private_ip   = true
-
-  depends_on = [
-    hcloud_load_balancer_network.main,
-    hcloud_server.worker,
-  ]
-}
+# No worker is a member (CLD-184, the NET-183 model of ADR-0026 point 5): the
+# gateway listeners bind only on the edge nodes, so a worker member would be a
+# target with nothing listening.
 
 resource "hcloud_load_balancer_service" "http" {
   load_balancer_id = hcloud_load_balancer.main.id
   protocol         = "tcp"
   listen_port      = 80
-  # destination_port=80 — the Cilium Gateway is now served as a
-  # Service type=LoadBalancer on the standard :80/:443 (hostNetwork
-  # OFF, no NodePort). hcloud-ccm materialises the gateway Service LB;
-  # this tofu-declared LB service forwards public 80→node:80 as a
-  # transitional belt-and-suspenders that keeps the DNS A-record LB IP
-  # stable. Operator-facing URL is `http://console.<fqdn>/`.
+  # Public 80 → edge node:80, where the host-network Envoy of the main
+  # Gateway listens (CLD-184). Never a node port.
   destination_port = 80
 }
 
@@ -1169,10 +1179,7 @@ resource "hcloud_load_balancer_service" "https" {
   load_balancer_id = hcloud_load_balancer.main.id
   protocol         = "tcp"
   listen_port      = 443
-  # destination_port=443 — see http service comment above. The Cilium
-  # Gateway HTTPS listener is served on standard :443 via the
-  # LoadBalancer Service; HCLB forwards public 443→node:443 so external
-  # users hit `https://console.<fqdn>/`.
+  # Public 443 → edge node:443 (TCP passthrough; TLS terminates at Envoy).
   destination_port = 443
 }
 
@@ -1188,10 +1195,11 @@ resource "hcloud_load_balancer_service" "dns" {
   # NodePort), so node:30053 can never be bound again. §854-clean.
   # #5086: the node:53 LISTENER on Hetzner is now the bp-powerdns ≥1.2.21
   # dnsdist DaemonSet (hostPortMode, gated ON via the Hetzner cloud-init
-  # POWERDNS_DNSDIST_HOSTPORT substitute) — it binds hostPort:53 on every node
-  # (§854 hostPort, NEVER a nodePort), so this LB forward reaches a real
-  # listener. (The Cilium LB-IPAM sovereign-vip anycast VIP path stays dead on
-  # Hetzner: no hcloud-ccm fallback, LB-IPAM gated OFF — hostPort is the front
+  # POWERDNS_DNSDIST_HOSTPORT substitute) — it binds hostPort:53 on the edge
+  # nodes only, the members of this LB (POWERDNS_DNSDIST_EDGE_ONLY, CLD-184;
+  # §854 hostPort, NEVER a nodePort), so this LB
+  # forward reaches a real listener. (The Cilium LB-IPAM sovereign-vip anycast
+  # VIP path stays dead on Hetzner: LB-IPAM gated OFF — hostPort is the front
   # door here.) LIVE-GATED: unproven until a real Hetzner prov confirms
   # `dig @<node> <fqdn>` resolves; no Hetzner env is currently up.
   # lb11 supports TCP only; UDP :53 is handled via the Hetzner Firewall
@@ -1214,24 +1222,25 @@ resource "hcloud_load_balancer_service" "dns" {
 # CiliumEnvoyConfig committed atomically; a single unresolvable app backend
 # fails the whole CEC and 404s the entire gateway (cilium#35728, unfixed on the
 # pinned 1.16.5). The console is therefore isolated onto its OWN Cilium Gateway
-# (`cilium-gateway-console` — its own Service type=LoadBalancer on the
-# standard :443/:80, hostNetwork off, no NodePort/host-port; see
+# (`cilium-gateway-console`, whose host-network Envoy listens on the edge
+# nodes at host ports 8443/8080 — CONSOLE_GATEWAY_HTTPS_PORT/HTTP_PORT, see
+# local.front_door_substitutes; never a node port; see
 # clusters/_template/sovereign-tls/cilium-gateway-console.yaml), carrying ONLY
 # the stable catalyst-ui + catalyst-api backends.
 #
 # Both `hcloud_load_balancer` (lb11) and the Huawei ELB do TCP PASSTHROUGH on
 # 443 (TLS terminates at cilium-envoy, NOT the LB), so neither can route by SNI
 # / Host header — a single LB IP + single public 443 can reach exactly ONE
-# gateway Service. Isolating the console onto a second Gateway (with its own
-# LoadBalancer Service IP) therefore requires a SECOND public LB IP. The console
-# A-records (console./api.<fqdn>) point at THIS LB → node:443; the wildcard
-# `*.<fqdn>` (every volatile app/tenant host) keeps pointing at the shared
-# `hcloud_load_balancer.main` → node:443. DNS split is owned by
+# gateway. Isolating the console onto a second Gateway therefore requires a
+# SECOND public LB IP. The console A-records (console./api.<fqdn>) point at
+# THIS LB → edge node:8443; the wildcard `*.<fqdn>` (every volatile app/tenant
+# host) keeps pointing at the shared `hcloud_load_balancer.main` → edge
+# node:443. DNS split is owned by
 # core/pool-domain-manager (consoleLoadBalancerIP) + the catalyst-api handover.
 #
 # This is the only design that (a) keeps the console always reachable on the
-# canonical https://console.<fqdn>/ :443 URL, (b) is byte-identical across
-# Hetzner + Huawei (both just do dumb TCP 443→443), and (c) needs no Cilium
+# canonical https://console.<fqdn>/ :443 URL, (b) is the same on Hetzner and
+# Huawei (both do TCP 443→8443 onto the edge nodes), and (c) needs no Cilium
 # upgrade — the pinned 1.16.5 does NOT reconcile a TLSRoute-passthrough SNI
 # front gateway (TLSRoute is a startup CRD presence-check only on 1.16.x), which
 # rules out the single-IP front-gateway alternative.
@@ -1261,9 +1270,9 @@ resource "hcloud_load_balancer_network" "console" {
   depends_on = [hcloud_network_subnet.region]
 }
 
-# Console LB targets — same node set as the shared LB. The shared and console
-# gateways each own a separate Service type=LoadBalancer on :443/:80 (hostNetwork
-# off), so every node is a valid target for the console LB too.
+# Console LB targets — the same edge set as the shared LB (CLD-184): the
+# control-plane machines only, where the console Gateway's host-network Envoy
+# listens.
 resource "hcloud_load_balancer_target" "console_control_plane" {
   count            = local.console_cp_target_count
   type             = "server"
@@ -1274,29 +1283,14 @@ resource "hcloud_load_balancer_target" "console_control_plane" {
   depends_on = [hcloud_load_balancer_network.console]
 }
 
-resource "hcloud_load_balancer_target" "console_workers" {
-  count            = local.console_worker_target_count
-  type             = "server"
-  load_balancer_id = hcloud_load_balancer.console[0].id
-  server_id        = hcloud_server.worker[count.index].id
-  use_private_ip   = true
-
-  depends_on = [
-    hcloud_load_balancer_network.console,
-    hcloud_server.worker,
-  ]
-}
-
 resource "hcloud_load_balancer_service" "console_http" {
   count            = local.console_isolation_on ? 1 : 0
   load_balancer_id = hcloud_load_balancer.console[0].id
   protocol         = "tcp"
   listen_port      = 80
-  # :80 → node:80 — the console gateway is now its own Service
-  # type=LoadBalancer on the standard ports (hostNetwork off, no
-  # NodePort/host-port; #4682). This tofu-declared LB service is the
-  # transitional belt-and-suspenders keeping the console LB IP stable.
-  destination_port = 80
+  # Public 80 → edge node:8080, the console Gateway's HTTP host port (it
+  # cannot share node:80 with the main Gateway). Never a node port.
+  destination_port = local.console_gateway_http_port
 }
 
 resource "hcloud_load_balancer_service" "console_https" {
@@ -1304,9 +1298,10 @@ resource "hcloud_load_balancer_service" "console_https" {
   load_balancer_id = hcloud_load_balancer.console[0].id
   protocol         = "tcp"
   listen_port      = 443
-  # :443 → node:443 — see console_http above. TLS terminates at the
-  # console gateway's cilium-envoy (per-prov wildcard cert), NOT here.
-  destination_port = 443
+  # Public 443 → edge node:8443, the console Gateway's HTTPS host port. TLS
+  # terminates at the console gateway's cilium-envoy (per-prov wildcard
+  # cert), NOT here.
+  destination_port = local.console_gateway_https_port
 }
 
 # ── DNS: deliberately NOT a tofu concern ──────────────────────────────────
@@ -1542,12 +1537,13 @@ locals {
       provider_api_cidrs_yaml = jsonencode(var.provider_api_cidrs)
       sovereign_region_role   = "secondary"
 
-      # CLD-131 — the Flux substitutes of this pack, from its own file.
-      provider_substitutes_yaml = templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
+      # CLD-131 — the Flux substitutes of this pack, from its own file;
+      # CLD-184 appends the front-door keys (local.front_door_substitutes).
+      provider_substitutes_yaml = format("%s\n%s", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
         region                = r.cloud_region
         sovereign_fqdn_slug   = replace(var.sovereign_fqdn, ".", "-")
         default_storage_class = var.default_storage_class
-      })
+      })), local.front_door_substitutes)
       # NET-131 — no mesh layer: this module publishes no mesh endpoint
       # (network_registry), so it gives no peer list and the mesh stays off.
       mesh_peers_json = ""
@@ -1559,13 +1555,14 @@ locals {
       node_ip_cmd              = local.node_ip_cmd_hetzner
       provider_id_cmd          = local.provider_id_cmd_hetzner
       provider_prelude         = local.provider_prelude_hetzner
-      k3s_extra_args           = "--kube-apiserver-arg=oidc-issuer-url=https://auth.${var.sovereign_fqdn}/realms/sovereign --kube-apiserver-arg=oidc-client-id=kubectl --kube-apiserver-arg=oidc-username-claim=preferred_username --kube-apiserver-arg=oidc-username-prefix=oidc: --kube-apiserver-arg=oidc-groups-claim=groups --kube-apiserver-arg=oidc-groups-prefix=oidc: --disable-cloud-controller ${r.worker_count > 0 ? "--node-taint node-role.kubernetes.io/control-plane=true:NoSchedule" : ""}"
+      k3s_extra_args           = "--kube-apiserver-arg=oidc-issuer-url=https://auth.${var.sovereign_fqdn}/realms/sovereign --kube-apiserver-arg=oidc-client-id=kubectl --kube-apiserver-arg=oidc-username-claim=preferred_username --kube-apiserver-arg=oidc-username-prefix=oidc: --kube-apiserver-arg=oidc-groups-claim=groups --kube-apiserver-arg=oidc-groups-prefix=oidc: --disable-cloud-controller --node-label=${local.edge_node_label} ${r.worker_count > 0 ? "--node-taint node-role.kubernetes.io/control-plane=true:NoSchedule" : ""}"
 
-      # CLD-132 — the same inputs as the primary call.
+      # CLD-132 — the same inputs as the primary call; gateway_host_network
+      # equals profile.yaml's mode == "external-hostport" (CLD-184).
       node_ipv4_only              = false
       fail_mark_cmd               = "touch /var/lib/catalyst/"
       render_region_kustomization = false
-      gateway_host_network        = false
+      gateway_host_network        = true
       provider_overlay_path       = "./clusters/_template/providers/hetzner"
 
       # cloud-credentials Secret — secondary region's autoscaler keys.
@@ -1795,19 +1792,8 @@ resource "hcloud_load_balancer_target" "secondary_control_plane" {
   depends_on = [hcloud_load_balancer_network.secondary]
 }
 
-resource "hcloud_load_balancer_target" "secondary_workers" {
-  for_each = local.secondary_workers
-
-  type             = "server"
-  load_balancer_id = hcloud_load_balancer.secondary[each.value.region_key].id
-  server_id        = hcloud_server.secondary_worker[each.key].id
-  use_private_ip   = true
-
-  depends_on = [
-    hcloud_load_balancer_network.secondary,
-    hcloud_server.secondary_worker,
-  ]
-}
+# No worker is a member here either (CLD-184): the members of each region's
+# load balancer are that region's edge node, its control-plane machine.
 
 resource "hcloud_load_balancer_service" "secondary_http" {
   for_each = local.secondary_regions
@@ -1815,8 +1801,8 @@ resource "hcloud_load_balancer_service" "secondary_http" {
   load_balancer_id = hcloud_load_balancer.secondary[each.key].id
   protocol         = "tcp"
   listen_port      = 80
-  # :80 → node:80 — Cilium Gateway served as LoadBalancer Service on
-  # standard ports (hostNetwork off, no NodePort). Same per secondary region.
+  # :80 → edge node:80, the host-network Envoy of the region's Gateway
+  # (CLD-184). Never a node port.
   destination_port = 80
 }
 
@@ -1826,8 +1812,7 @@ resource "hcloud_load_balancer_service" "secondary_https" {
   load_balancer_id = hcloud_load_balancer.secondary[each.key].id
   protocol         = "tcp"
   listen_port      = 443
-  # :443 → node:443 — Cilium Gateway served as LoadBalancer Service on
-  # standard ports (hostNetwork off, no NodePort). Same per secondary region.
+  # :443 → edge node:443 (TCP passthrough; TLS terminates at Envoy).
   destination_port = 443
 }
 
@@ -1837,11 +1822,9 @@ resource "hcloud_load_balancer_service" "secondary_dns" {
   load_balancer_id = hcloud_load_balancer.secondary[each.key].id
   protocol         = "tcp"
   listen_port      = 53
-  # :53 → node:53 — §854 / #4765: NodePorts are ABSOLUTELY FORBIDDEN; same
-  # §854-clean-but-INERT shape as hcloud_load_balancer_service.dns above (the
-  # :30053 nodePort it used to target can never be bound again — bp-powerdns
-  # ≥1.2.18 renders allocateLoadBalancerNodePorts:false). ⚠️ node:53 does not
-  # bind on Hetzner until #5086 lands (see the dns service comment above).
+  # :53 → edge node:53 — §854 / #4765: NodePorts are ABSOLUTELY FORBIDDEN.
+  # The listener is the dnsdist DaemonSet's hostPort 53, as for
+  # hcloud_load_balancer_service.dns above (LIVE-GATED the same way).
   destination_port = 53
   health_check {
     protocol = "tcp"

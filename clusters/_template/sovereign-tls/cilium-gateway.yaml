@@ -127,118 +127,26 @@ metadata:
     catalyst.openova.io/component: cilium-gateway
 spec:
   gatewayClassName: cilium
-  # ── TBD-A31 (#1885): Hetzner LB annotations for the gateway Service ──
+  # Front door (ADR-0026; never a NodePort). Every provider pack sets
+  # CILIUM_GATEWAY_HOSTNETWORK_ENABLED "true" for kit slot 01
+  # (bootstrap-kit/01-cilium.yaml), so cilium-envoy binds this Gateway's
+  # listeners on node:443/:80 of the host network, and the pack's load balancer
+  # forwards public :443/:80 to the edge nodes' :443/:80:
+  #   - Huawei: since NET-184 each region has its own gateway ELB; OpenTofu
+  #     creates it with an empty pool and the region's cloud controller (kit
+  #     slot 55c) is the one writer of its members, that region's edge nodes.
+  #   - Hetzner: since CLD-184 the module's own hcloud_load_balancer targets
+  #     the control planes of every region, the nodes labelled
+  #     catalyst.openova.io/node-role=edge (infra/providers/hetzner/main.tf).
+  # No provider overlay annotates this Gateway: every sovereign-tls overlay
+  # builds this folder as it is (tests/e2e/bootstrap-kit/
+  # provider_values_cld146_test.go). The Hetzner cloud-controller annotations
+  # of TBD-A31 (#1885) were removed by CLD-184. Should an annotation ever be
+  # needed: spec.infrastructure.annotations holds at most 8 entries (Gateway-API
+  # CRD maxProperties, TBD-A36 #1896).
   #
-  # The Gateway-API spec (`spec.infrastructure.annotations`) is the canonical
-  # mechanism for declaring annotations that the controller MUST propagate
-  # to any infrastructure resources it creates in response to this Gateway —
-  # in Cilium's case, the auto-generated `cilium-gateway-cilium-gateway`
-  # Service in kube-system. Cilium 1.16+ honours this block and forwards
-  # the annotations onto the Service `metadata.annotations`, where
-  # hcloud-cloud-controller-manager (bp-hcloud-ccm slot 55) picks them up
-  # at Service reconcile time and provisions a Hetzner LB.
-  #
-  # Why this matters operationally:
-  #   - A98+A107 evidence on t28 (76fdffb42532e6cc): the gateway Service
-  #     showed `type=ClusterIP` with no Hetzner LB attached → public TLS
-  #     to console.t28.omani.works:443 reset at the handshake. Even with
-  #     the tofu-provisioned `hcloud_load_balancer.main` (infra/hetzner/
-  #     main.tf) carrying the 443→gateway-Service:443 member, operators inspecting
-  #     `kubectl get svc -n kube-system cilium-gateway-cilium-gateway`
-  #     saw a non-LoadBalancer Service and concluded the LB chain was
-  #     broken. Without these annotations, hcloud-CCM has no signal to
-  #     materialise a parallel Service-level LB (the tofu LB at the
-  #     infra layer is invisible to the cluster-side CCM).
-  #   - For multi-region Sovereigns the per-region cilium-gateway in each
-  #     secondary cluster ALSO needs a public LB so external clients can
-  #     reach region-local listeners directly (the omani.homes / omani.rest
-  #     Org-pool subdomains attach to the secondary region's gateway).
-  #     `${SOVEREIGN_REGION_KEY:=primary}` segments the LB name per region
-  #     (mirrors the clustermesh-apiserver LB naming in
-  #     clusters/_template/bootstrap-kit/01-cilium.yaml:237).
-  #
-  # use-private-ip: "false" — per docs/SOVEREIGN-MULTI-REGION-DOD.md A2
-  # (inter-region link = PUBLIC IPs ALWAYS) AND the empirical lesson from
-  # PR #1538: the Hetzner per-region LB has no private-network attachment
-  # by default so CCM rejects `use private ip: missing network id`. The
-  # firewall already opens 443/tcp + 80/tcp (infra/hetzner/main.tf) so the
-  # public-IP LB health checks pass against the gateway Service :443.
-  #
-  # health-check pinned to TCP:443 — this is the standard HTTPS listener
-  # served by the cilium-provisioned `type=LoadBalancer` gateway Service
-  # (hostNetwork is OFF; #4682). hcloud-CCM materialises a Hetzner LB for
-  # that Service and forwards public 443→gateway-Service:443; pinning the
-  # health check to :443 marks targets healthy as soon as envoy is
-  # listening on the Service port.
-  #
-  # TBD-A36 (#1896) — Gateway-API CRD annotations cap = 8 entries
-  # -------------------------------------------------------------
-  # `gateways.gateway.networking.k8s.io` (CRD published by the Cilium
-  # Gateway-API support) declares `spec.infrastructure.annotations` as a
-  # map with `maxProperties: 8`. The 10-annotation list that landed in
-  # #1889 (TBD-A31) tripped the CRD validator at Flux SSA time:
-  #   spec.infrastructure.annotations: Too many: 10: must have at most 8 items
-  # → Gateway never reconciled → cilium-gateway-cilium-gateway Service
-  # never reached `type=LoadBalancer` → no Hetzner LB at the Service
-  # layer → public TLS at console.<fqdn>:443 reset at the handshake.
-  # Blocked t28/t29/t30 since 2026-05-19 00:50:35Z.
-  #
-  # Resolution (Option A per A130): drop the two health-check timing
-  # annotations (`health-check-interval`, `health-check-timeout`). hcloud-
-  # CCM defaults are reasonable (15s interval, 10s timeout) and identical
-  # to the values we were declaring, so the runtime behaviour of the
-  # health check is unchanged. The remaining 8 annotations (name,
-  # location, type, use-private-ip, disable-private-ingress,
-  # health-check-protocol, health-check-port, health-check-retries) are
-  # the minimum set required to materialise a public-IP TCP-health-checked
-  # Hetzner LB on the correct location/type with the correct backend port.
-  #
-  # Validated with `kubectl apply --dry-run=server` against a live cluster
-  # before merge (Principle #15 — IaC evaluator over text grep). DO NOT
-  # add a 9th annotation here without first checking the CRD limit and
-  # re-running the server-side dry-run.
-  # #4706 point-3 — the hcloud-ccm LB annotations that used to live here
-  # (spec.infrastructure.annotations, the 8-entry set documented above) are
-  # HETZNER-ONLY and are now applied via a provider-conditional kustomize
-  # patch on the sovereign-tls Kustomization (infra/providers/_shared/
-  # cloudinit-control-plane.tftpl, `%{ if provider == "hetzner" }` block).
-  # A Huawei Sovereign renders NO Hetzner vendor annotations (vendor-leak);
-  # its front door is the gateway ELB → node:443/:80 hostNetwork path.
-  # NOTE (#4690 — gateway ELB→nodePort foundation): the #4687/#4689 "option-B"
-  # (a `lbipam.cilium.io/sharing-key` on this Service + a borrowed
-  # `k8s-app: clustermesh-apiserver` label to co-locate the gateway VIP on the
-  # CP-node's OWN EIP) is REMOVED. That EIP is a Huawei 1:1 NAT (externally
-  # UNREACHABLE — verified live on hw208), so serving the gateway ExternalIP
-  # there never produced a public front door. The gateway keeps the standard
-  # #4682 shape: hostNetwork OFF → Cilium provisions `cilium-gateway-<name>`
-  # (kube-system) as a Service type=LoadBalancer on :443/:80. On Huawei
-  # (no CCM) the dedicated `gateway-lb-ipam-pool.yaml` CiliumLoadBalancerIPPool
-  # assigns that Service an ExternalIP (selected by the Cilium-auto-applied
-  # `io.cilium.gateway/owning-gateway: cilium-gateway` label — NO manual
-  # `spec.infrastructure.labels` needed), and a RESTORED Huawei ELB
-  # (infra/providers/huawei/main.tf `elb_primary`, its OWN routable EIP)
-  # forwards public :443/:80 to the edge nodes' :443/:80, where cilium-envoy
-  # listens because kit slot 01 turns gatewayAPI.hostNetwork on for Huawei
-  # (bootstrap-kit/01-cilium.yaml, #4706; never a nodePort; "hostNetwork
-  # OFF" above and in the NOTE below is the Hetzner path).
-  # Since NET-184 each region has its own gateway ELB; OpenTofu creates it
-  # with an empty pool and the region's cloud controller (kit slot 55c) is the
-  # one writer of its members, that region's edge nodes only. On Hetzner
-  # hcloud-ccm materialises the Service LB directly (no ELB, no pool).
-  # NOTE: listeners serve the standard 80/443 (#4682) — hostNetwork is OFF,
-  # so cilium-envoy never does a host bind and the cilium-agent BPF
-  # socket-LB privileged-bind intercept (which forced the old 30080/30443
-  # NodePort workaround, verified live on otech45/46/47) never fires. The
-  # `:443`/`:80` sockets are owned by the cilium-provisioned gateway
-  # Service (`type=LoadBalancer`, auto-created as
-  # cilium-gateway-cilium-gateway in kube-system); Cilium maps LB :443 →
-  # envoy's internal proxy port. hcloud-CCM (Hetzner) provisions the public
-  # Hetzner LB for that Service (443→gateway-Service:443, 80→…:80); on the
-  # no-CCM Huawei path a CiliumLoadBalancerIPPool hands the Service its
-  # ExternalIP. Browsers hit the canonical `https://console.<fqdn>/` and
-  # the standard :443 is served end-to-end — no NodePort, no host DNAT.
-  #
-  # The listener port literals are rendered by bp-catalyst-platform's
-  # templates/sovereign-tls-vars-cm.yaml (PARENT_DOMAINS_LISTENERS_YAML)
-  # at 443/80; keep the infra/hetzner/main.tf LB member ports in lockstep.
+  # The listener port literals are rendered by bp-sovereign-tls-vars
+  # (platform/sovereign-tls-vars/chart/templates/configmap.yaml,
+  # PARENT_DOMAINS_LISTENERS_YAML) at 443/80; keep the packs' load-balancer
+  # member ports in lockstep.
   listeners: ${PARENT_DOMAINS_LISTENERS_YAML}

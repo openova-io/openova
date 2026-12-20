@@ -8,8 +8,9 @@
 # details" → the ENTIRE CEC upsert fails → cilium-envoy gets 0 listeners → the
 # whole gateway 404s. This is the unfixed upstream bug cilium#35728 /
 # cilium#34982 — no config flag and no fix on the pinned Cilium 1.16.5
-# (platform/cilium/chart/Chart.lock). Confirmed live on hw182 (newapi install
-# #3831's bridge Service poisoned the shared gateway and took down the console).
+# (platform/cilium/chart/Chart.lock). Confirmed live on an installation (newapi
+# install #3831's bridge Service poisoned the shared gateway and took down the
+# console).
 #
 # Fix: because the CEC is ONE-PER-GATEWAY, this dedicated console Gateway
 # carries ONLY the catalyst-ui + catalyst-api HTTPRoutes (re-parented here by
@@ -28,18 +29,16 @@
 # "no Gateway → no envoy listener → console unreachable" window on every Helm
 # upgrade. The sovereign-tls Kustomization dependsOn bootstrap-kit Ready.
 #
-# Serves :443 / :80 via its OWN Service type=LoadBalancer (#4682): hostNetwork is
-# OFF, so cilium-envoy never does a privileged host bind and the BPF socket-LB
-# intercept never fires. Cilium auto-creates the
-# `cilium-gateway-cilium-gateway-console` Service; hcloud-ccm (Hetzner) or a
-# CiliumLoadBalancerIPPool (Huawei, no-CCM) gives it its own ExternalIP, distinct
-# from the shared gateway's — so the two coexist with no bind() collision and no
-# high NodePort. A DEDICATED cloud LoadBalancer (infra/providers/{hetzner,huawei}/
-# main.tf — `console` LB) L4-passthrough-forwards public 443 → console gateway
-# Service :443 and 80 → :80. The console A-records (console./api.<fqdn>) point at
-# THAT LB IP, while the wildcard `*.<fqdn>` keeps pointing at the shared gateway's
-# LB (DNS split owned by core/pool-domain-manager — see its consoleLoadBalancerIP
-# plumbing).
+# Serves the console on host ports (ADR-0026; never a NodePort): every provider
+# pack turns the gateway host network on, and the shared `cilium-gateway` holds
+# node:443/:80, so this Gateway's listeners bind the pack's console ports
+# (CONSOLE_GATEWAY_HTTPS_PORT / CONSOLE_GATEWAY_HTTP_PORT, 8443 / 8080 in every
+# pack; see console-http-redirect.yaml). A DEDICATED cloud load balancer
+# (infra/providers/{hetzner,huawei}/main.tf — the `console` LB) L4-passthrough-
+# forwards public 443 → edge node :8443 and 80 → :8080 (Hetzner since CLD-184).
+# The console A-records (console./api.<fqdn>) point at THAT LB IP, while the
+# wildcard `*.<fqdn>` keeps pointing at the shared gateway's LB (DNS split owned
+# by core/pool-domain-manager — see its consoleLoadBalancerIP plumbing).
 #
 # Listeners: rendered by bp-catalyst-platform's templates/sovereign-tls-vars-cm.
 # yaml into ConfigMap flux-system/sovereign-tls-vars key CONSOLE_LISTENERS_YAML
@@ -66,21 +65,8 @@ metadata:
     catalyst.openova.io/component: cilium-gateway-console
 spec:
   gatewayClassName: cilium
-  # Hetzner LB annotations for the console gateway's auto-created Service.
-  # Cilium 1.16+ forwards spec.infrastructure.annotations onto the
-  # `cilium-gateway-cilium-gateway-console` Service, where hcloud-CCM
-  # (bp-hcloud-ccm) provisions a Hetzner LB. health-check pinned to the console
-  # gateway Service's HTTPS port (443; #4682). Capped at 8 entries (CRD maxProperties) —
-  # same set as the shared gateway minus the timing knobs (TBD-A36 #1896). The
-  # tofu-provisioned console LB (infra/providers/hetzner/main.tf) is the primary
-  # public path; this Service-level LB is the cluster-side mirror so operators
-  # inspecting `kubectl get svc -n kube-system` see a LoadBalancer, not a
-  # bare ClusterIP (the t28 A98 confusion — see cilium-gateway.yaml header).
-  # #4706 point-3 — the hcloud-ccm LB annotations moved to the
-  # hetzner-conditional kustomize patch on the sovereign-tls Kustomization
-  # (cloudinit-control-plane.tftpl). See cilium-gateway.yaml for rationale.
-  # listeners bind :443 / :80 (#4682) — the console gateway serves standard ports
-  # via its own Service type=LoadBalancer (hostNetwork off, no NodePort). The
-  # console LB is a straight L4 passthrough 443→443 / 80→80, so browsers hit
-  # `https://console.<fqdn>/` directly.
+  # No provider overlay annotates this Gateway (the Hetzner cloud-controller
+  # annotations were removed by CLD-184; see cilium-gateway.yaml). The console
+  # LB forwards public 443 → node:8443 and 80 → node:8080 of the edge nodes, so
+  # browsers hit `https://console.<fqdn>/` directly.
   listeners: ${CONSOLE_LISTENERS_YAML}
