@@ -360,10 +360,14 @@ jobs:
           # ghcr's digest, the list with every entry. OUTER per-image retry loop
           # (PREWARM_COPY_ATTEMPTS) wraps the inner --retry-times 5, with a global
           # --command-timeout so a stalled connection can't hang forever. Branch on
-          # the copy's REAL exit status.
+          # the copy's REAL exit status. A pin name:tag@digest is copied as
+          # name@digest to name@digest: skopeo refuses a tag and a digest in one
+          # reference, and a node pulls such a pin by its digest. One copy writes
+          # one reference, so the tag is not written; nothing pulls it by the tag.
           copy_one() {
-            up="$1"
-            lref="${HARBOR_HOST}/${up#ghcr.io/}"
+            up="$1"; src="${up}"; b="${up%%@*}"; t="${b##*/}"
+            case "${up}" in *@*) case "${t}" in *:*) src="${b%"${t}"}${t%%:*}@${up#*@}" ;; esac ;; esac
+            lref="${HARBOR_HOST}/${src#ghcr.io/}"
             slug=$(printf '%s' "${up}" | tr -c 'A-Za-z0-9._-' '_')
             attempt=1; rc=1; : >"${cpdir}/${slug}.log"
             while [ "${attempt}" -le "${PREWARM_COPY_ATTEMPTS}" ]; do
@@ -371,7 +375,7 @@ jobs:
               if skopeo --command-timeout "${PREWARM_SKOPEO_TIMEOUT}" copy --insecure-policy --preserve-digests --multi-arch all --retry-times 5 \
                   --src-creds="${GHCR_USER}:${GHCR_PAT}" --dest-creds="${HARBOR_USERNAME}:${HARBOR_PASSWORD}" \
                   --dest-tls-verify="${PREWARM_DEST_TLS_VERIFY}" --src-tls-verify=true \
-                  "docker://${up}" "docker://${lref}" >>"${cpdir}/${slug}.log" 2>&1; then
+                  "docker://${src}" "docker://${lref}" >>"${cpdir}/${slug}.log" 2>&1; then
                 rc=0; break
               else
                 rc=$?

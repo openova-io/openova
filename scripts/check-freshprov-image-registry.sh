@@ -303,13 +303,16 @@ render_chart() {
 # container image, pulled by the kubelet through the node map.
 extract_install_images() {
   awk -v pk="${1:-}" '
-    function emit() {
+    function emit(  n, i, a) {
       if (doc=="" || doc ~ /helm\.sh\/hook"?:[[:space:]]*"?(pre-delete|post-delete|pre-rollback|post-rollback)/) return
+      # system-upgrade-controller pulls a name-only Plan image at spec.version, "+" as "-".
+      if (pv!="" && doc ~ /\napiVersion:[[:space:]]*"?upgrade\.cattle\.io\// && doc ~ /\nkind:[[:space:]]*"?Plan"?[[:space:]]*(\n|$)/) { n=split(docimgs,a,"\n"); docimgs=""; for (i=1;i<=n;i++) if (a[i]!="") docimgs=docimgs a[i] ((a[i] ~ /@/ || a[i] ~ /:[^\/]*$/) ? "" : ":" pv) "\n" }
       print docimgs
       if (pk!="" && doc ~ /\napiVersion:[[:space:]]*"?pkg\.crossplane\.io\// && doc ~ /\nkind:[[:space:]]*"?(Provider|Function|Configuration)"?[[:space:]]*(\n|$)/) print docpkgs
     }
-    /^---/{ emit(); doc=""; docimgs=""; docpkgs="" }
+    /^---/{ emit(); doc=""; docimgs=""; docpkgs=""; pv="" }
     { doc=doc "\n" $0 }
+    /^  version:[[:space:]]*/{ pv=$0; sub(/^  version:[[:space:]]*"?/,"",pv); sub(/["[:space:]].*$/,"",pv); gsub(/\+/,"-",pv) }
     /^[[:space:]]*-?[[:space:]]*(image|imageName):[[:space:]]*/{
       line=$0; sub(/^[[:space:]]*-?[[:space:]]*(image|imageName):[[:space:]]*"?/,"",line); sub(/["[:space:]].*$/,"",line);
       if (line!="") docimgs=docimgs line "\n"

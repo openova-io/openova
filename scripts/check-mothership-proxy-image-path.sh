@@ -340,6 +340,8 @@ build_image_list() {
     cat "${WORK}/src-$s.txt" >> "$out"
   done
   sort -u -o "$out" "$out"
+  # A node pulls name:tag, name@digest or name:tag@digest; a bare first-party name (no :latest is published) means a source read half a reference.
+  awk -v fp="$FIRST_PARTY_RE" '$0 ~ fp && !/[{$*?]/ && !/@/ && !/:[^\/]*$/ {print "IMAGE-PATH FAIL 0/0: " $0 " has neither tag nor digest (a node pulls an image by its tag or its digest)"; b=1} END {exit b}' "$out" >> "${WORK}/counts" || return 2
   if [ "$FIRST_PARTY" = "1" ]; then
     grep -E "$FIRST_PARTY_RE" "$out" > "${out}.fp" || true
     mv "${out}.fp" "$out"
@@ -359,11 +361,11 @@ run_probe() {
 if [ "$MODE" = "self-test" ]; then
   st_fail=0
   expect() { # expect <label> <want-rc> <got-rc> <must-contain> <output>
-    if [ "$3" = "$2" ] && printf '%s' "$5" | grep -q -- "$4"; then echo "  ok   $1"
+    if [ "$3" = "$2" ] && grep -q -- "$4" <<< "$5"; then echo "  ok   $1"
     else echo "  FAIL $1 (rc=$3 want $2; output must contain '$4')"; printf '%s\n' "$5" | sed 's/^/       | /'; st_fail=1; fi
   }
   lacks() { # lacks <label> <must-not-contain> <output>
-    if printf '%s' "$3" | grep -q -- "$2"; then echo "  FAIL $1 (output must not contain '$2')"; st_fail=1; else echo "  ok   $1"; fi
+    if grep -q -- "$2" <<< "$3"; then echo "  FAIL $1 (output must not contain '$2')"; st_fail=1; else echo "  ok   $1"; fi
   }
   echo "== self-test: the node's resolution table is the map the provider modules build =="
   P="${REPO_ROOT}/infra/providers"
@@ -529,6 +531,9 @@ YAML
   printf 'enabled: false\nimage: ghcr.io/openova-io/openova/fixture-app:default\npackage: xpkg.upbound.io/crossplane-contrib/fixture-provider:default\n' > "$F/platform/fixture/chart/values.yaml"
   printf '{{- if .Values.enabled }}\napiVersion: v1\nkind: Pod\nmetadata:\n  name: app\nspec:\n  containers:\n    - name: app\n      image: {{ .Values.image }}\n{{- end }}\n' \
     > "$F/platform/fixture/chart/templates/pod.yaml"
+  # A system-upgrade-controller Plan names its image without a tag: the node pulls it at spec.version, "+" as "-".
+  printf '{{- if .Values.enabled }}\napiVersion: upgrade.cattle.io/v1\nkind: Plan\nmetadata:\n  name: fixture\nspec:\n  upgrade:\n    image: ghcr.io/openova-io/openova/fixture-plan\n  version: "v1.0.0+fx1"\n{{- end }}\n' \
+    > "$F/platform/fixture/chart/templates/plan.yaml"
   printf 'variable "k3s_version" {\n  type    = string\n  default = "v9.9.9+k3s1"\n}\n' > "$F/${MODULE_REL}/variables.tf"
   printf '# the release list\ndocker.io/rancher/mirrored-pause:3.6\n' > "$F/infra/providers/_shared/k3s-images/v9.9.9+k3s1.txt"
   printf 'runcmd:\n  - rt helm upgrade --install cilium cilium/cilium --version 9.9.9 -n kube-system\n' > "$F/infra/providers/_shared/cloudinit-control-plane.tftpl"
@@ -544,6 +549,7 @@ YAML
     expect "the list holds $img" 0 "$rc" "^${img}$" "$out"
   done
   lacks "  but not the package of a kind that is not a Crossplane package" "fixture-not-an-image" "$out"
+  expect "a Plan's name-only image is listed at the Plan's version, as the node pulls it" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-plan:v1.0.0-fx1$" "$out"
   expect "  and counts each source" 0 "$rc" "^  ℹ source raw: 2 image(s), 1 first-party$" "$out"
   out="$(KIT_VALUE_SETS=tests/fixtures/variables/today.env bash "$0" --list-only --root "$F" 2>&1)"; rc=$?
   expect "with today.env alone the list still builds" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-base:kit1$" "$out"
@@ -572,6 +578,18 @@ YAML
   out="$(ls1 --first-party)"; rc=$?
   expect "--first-party keeps the first-party images" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-ops:raw1$" "$out"
   lacks "  and drops the others" "mirrored-pause" "$out"
+  dg="sha256:$(printf '%064d' 7)"; pod='apiVersion: v1\nkind: Pod\nmetadata:\n  name: forms\nspec:\n  containers:\n'
+  # shellcheck disable=SC2059
+  printf "${pod}"'    - image: %s\n    - image: %s\n    - image: %s\n' ghcr.io/openova-io/openova/fixture-t:1 "ghcr.io/openova-io/openova/fixture-d@${dg}" "ghcr.io/openova-io/openova/fixture-td:1@${dg}" > "$F/clusters/_template/fixture-raw/forms.yaml"
+  out="$(ls1 --first-party)"; rc=$?
+  for img in ghcr.io/openova-io/openova/fixture-t:1 "ghcr.io/openova-io/openova/fixture-d@${dg}" "ghcr.io/openova-io/openova/fixture-td:1@${dg}"; do
+    expect "a reference by tag, digest or both is listed as written: ${img}" 0 "$rc" "^${img}$" "$out"
+  done
+  # shellcheck disable=SC2059
+  printf "${pod}"'    - image: ghcr.io/openova-io/openova/fixture-bare\n' > "$F/clusters/_template/fixture-raw/bare.yaml"
+  out="$(ls1 --first-party)"; rc=$?
+  expect "a reference with neither tag nor digest FAILS the list" 2 "$rc" "^IMAGE-PATH FAIL 0/0: ghcr.io/openova-io/openova/fixture-bare has neither tag nor digest" "$out"
+  rm "$F/clusters/_template/fixture-raw/forms.yaml" "$F/clusters/_template/fixture-raw/bare.yaml"
   rm "$F/infra/providers/_shared/k3s-images/v9.9.9+k3s1.txt"
   out="$(ls1)"; rc=$?
   expect "a source that yields no image FAILS the list" 2 "$rc" "^IMAGE-PATH FAIL 0/0: the source 'k3s' yielded no image" "$out"

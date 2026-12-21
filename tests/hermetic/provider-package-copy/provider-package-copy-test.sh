@@ -32,6 +32,8 @@
 #             those of a listed Blueprint and of an unlisted one the bootstrap kit installs (both
 #             copied) and of an unlisted one nothing installs, whose image ghcr does not have
 #             (bp-nemo-guardrails, #5468): it is not in the list;
+#   warmup-pinform  the same step, with no container and a fake skopeo, copies a pin
+#             name:tag@digest by its digest to name@digest (skopeo refuses a tag and a digest together);
 #   warmup-fail  the same step for a list naming an image ghcr does not have exits non-zero;
 #   warmup-listed  the same step for a tree whose listed Blueprint pins an image ghcr does not
 #             have exits non-zero, that copy marked failed: only the unlisted pin leaves the list;
@@ -41,7 +43,8 @@
 # With the warm-up workflow of main before 24 Nov 2026 the case warmup fails (the tag serves the
 # child); with one whose failed copy is only a warning the case warmup-fail fails; with the warm-up
 # that copies the pins of every chart, an unlisted Blueprint's never-published image among them, the
-# case warmup fails (the copy of unpublished:0.21.0 fails the step); with one that reads
+# case warmup fails (the copy of unpublished:0.21.0 fails the step); with the warm-up of main before
+# 21 Dec 2026, which passed name:tag@digest to skopeo as written, the case warmup-pinform fails; with one that reads
 # scripts/cutover-copy-functions.sh (deleted) the case warmup-workflow fails.
 #
 # Usage: bash tests/hermetic/provider-package-copy/provider-package-copy-test.sh [CHART_DIR]
@@ -190,6 +193,27 @@ ENV
   if grep -qE 'apt-get install.*skopeo' "${WARMUP_WF}"; then echo "FAIL — warmup: ${WARMUP_WF##*/} installs a skopeo of its own (apt), a second version"
   else echo "ok   — warmup: the workflow installs no apt skopeo"; fi
 } >"${W}/out/case-warmup-workflow.txt"
+# Case warmup-pinform, with no container: the copy step for a list naming name:tag@digest, with a
+# fake skopeo that records its arguments and refuses a tag and a digest in one reference, as skopeo does.
+PIN="ghcr.io/openova-io/openova/conformance:3cdd10a@sha256:$(printf '%064d' 5)"; BYDIG="openova-io/openova/conformance@${PIN#*@}"
+mkdir -p "${W}/gh-pin/${WARMUP_SRC}/scripts" "${W}/pin-bin"
+printf '#!/bin/sh\necho %s\n' "${PIN}" >"${W}/gh-pin/${WARMUP_SRC}/scripts/check-mothership-proxy-image-path.sh"
+cat >"${W}/pin-bin/skopeo" <<'SK'
+#!/bin/sh
+echo "$*" >>"${PIN_ARGS}"
+for a in "$@"; do case "${a}" in docker://*@*) t="${a##*/}"; case "${t%%@*}" in *:*) echo "fake skopeo: a tag and a digest in one reference" >&2; exit 1 ;; esac ;; esac; done
+SK
+chmod +x "${W}/pin-bin/skopeo"; : >"${W}/pin-args"
+# The step as written, its copy records and list errors under W rather than this host's /tmp.
+sed -e "s#^cpdir=\"/tmp/warmup-copies\"#cpdir=\"${W}/pin-copies\"#" -e "s#/tmp/list\.err#${W}/list.err#g" "${W}/warmup-step.sh" >"${W}/warmup-step-pin.sh"
+prc=0
+(cd "${W}/gh-pin" && . "${W}/warmup-env.sh" && RUNNER_TEMP="${W}/rt" PIN_ARGS="${W}/pin-args" PATH="${W}/pin-bin:${PATH}" \
+  bash --noprofile --norc -eo pipefail "${W}/warmup-step-pin.sh") >"${W}/out/warmup-pinform.out" 2>&1 || prc=$?
+{
+  if [ "${prc}" -eq 0 ] && grep -q " docker://ghcr.io/${BYDIG} docker://localhost:5002/${BYDIG}$" "${W}/pin-args"; then
+    echo "ok   — warmup-pinform: the pin ${PIN##*/} is copied by its digest to ${BYDIG} at the destination, the reference a node resolves"
+  else echo "FAIL — warmup-pinform: the step exited ${prc}; skopeo was called as: $(tr '\n' ' ' <"${W}/pin-args")"; fi
+} >"${W}/out/case-warmup-pinform.txt"
 
 # ---- TLS for both registries: one CA, one certificate for localhost.
 (
