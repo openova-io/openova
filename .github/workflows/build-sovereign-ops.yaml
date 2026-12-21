@@ -279,3 +279,35 @@ jobs:
             --ref main \
             -f blueprint=openbao \
             -f tree=platform
+
+  # The first-boot program (internal/firstboot) must write, byte for byte,
+  # the files today's control-plane template writes. This job renders the
+  # template with OpenTofu for every golden layout and holds the program and
+  # the committed goldens to it, so a template change the program does not
+  # follow turns the pull request red. It publishes nothing.
+  firstboot:
+    name: first boot follows the template
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/sovereign-ops/go.mod
+          cache: false
+
+      - name: Set up OpenTofu
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          tofu_wrapper: false
+
+      - name: Program against the template
+        working-directory: core/cmd/sovereign-ops
+        env:
+          FIRSTBOOT_TEMPLATE_CHECK: required
+        run: go test -count=1 -race ./internal/firstboot/...
