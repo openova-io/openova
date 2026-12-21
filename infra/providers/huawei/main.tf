@@ -162,14 +162,14 @@ locals {
 
   cidr_base = local.cidr_base_raw + (length(var.regions) <= 2 || contains(local.cidr_base_free_shifts, local.cidr_base_old_shift) ? local.cidr_base_old_shift : local.cidr_base_free_shifts[0])
   region_vpc_cidr = {
-    for idx, r in var.regions :
+    for idx, r in local.regions_by_position :
     r.code => format("10.%d.0.0/16", local.cidr_base + idx * 10)
   }
 
   # Per-region subnet CIDR — uniform /24 inside each /16 since the
   # regions don't share a routing domain.
   region_subnet_cidr = {
-    for idx, r in var.regions :
+    for idx, r in local.regions_by_position :
     r.code => format("10.%d.1.0/24", local.cidr_base + idx * 10)
   }
 
@@ -195,18 +195,18 @@ locals {
   # of the per-prov region_vpc_cidr above, which addresses the nodes); the
   # +42/+96 bases match Hetzner so both providers share the same D11 shape.
   region_cluster_cidr = {
-    for idx, r in var.regions :
+    for idx, r in local.regions_by_position :
     r.code => format("10.%d.0.0/16", 42 + idx)
   }
   region_service_cidr = {
-    for idx, r in var.regions :
+    for idx, r in local.regions_by_position :
     r.code => format("10.%d.0.0/16", 96 + idx)
   }
 
   # NET-100 — the pod supernet: one range that holds the pod CIDR of every
   # region. 10.42.0.0/15 for one or two regions, 10.40.0.0/13 for three to
   # six. It is published in the network registry (output network_registry).
-  pod_supernet = length(var.regions) <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
+  pod_supernet = local.region_total <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
 
   # #4942 — mesh-wide ingress source CIDRs for the cilium-health (4240) and
   # pod-CIDR security-group rules.
@@ -1259,19 +1259,19 @@ locals {
     var.cluster_mesh_id > 0 ? var.cluster_mesh_id : 1
   )
   cluster_mesh_name_by_region = {
-    for idx, r in var.regions :
+    for idx, r in local.regions_by_position :
     r.code => (
-      idx == 0 ? local.primary_cluster_mesh_name_effective :
+      tonumber(idx) == 0 ? local.primary_cluster_mesh_name_effective :
       "${split(".", var.sovereign_fqdn)[0]}-${trim(replace(replace(r.code, "/[0-9]+/", ""), "/-+/", "-"), "-")}"
     )
   }
   cluster_mesh_id_by_region = {
-    for idx, r in var.regions :
-    r.code => (idx == 0 ? local.primary_cluster_mesh_id_effective : local.primary_cluster_mesh_id_effective + idx)
+    for idx, r in local.regions_by_position :
+    r.code => (tonumber(idx) == 0 ? local.primary_cluster_mesh_id_effective : local.primary_cluster_mesh_id_effective + tonumber(idx))
   }
   region_role_by_region = {
-    for idx, r in var.regions :
-    r.code => (idx == 0 ? "primary" : "secondary")
+    for idx, r in local.regions_by_position :
+    r.code => (tonumber(idx) == 0 ? "primary" : "secondary")
   }
 
   # ── Per-region control-plane cloud-init (Refs #2533 — G1) ────────────
@@ -2396,4 +2396,58 @@ module "seal" {
   source              = "./seal"
   region_keys         = toset(local.region_keys)
   seal_key_generation = var.seal_key_generation
+}
+
+# ── The position of each region in the whole Sovereign ─────────────────
+# More than one pack may build the regions of one Sovereign. regions[].index
+# is then the position of a region in the whole Sovereign (-1: its place in
+# var.regions) and var.region_count_total the number of its regions (0: the
+# length of var.regions). The address ranges and the mesh identifiers follow
+# the position, so no two regions of one Sovereign share one, and the pod
+# supernet is sized by the number of regions of the whole Sovereign. With no
+# index and no total every value is what it was before.
+# regions_by_position is keyed by the position as text ("0" to "5"); the
+# formulas above read the key as their idx.
+locals {
+  regions_by_position = { for i, r in var.regions : tostring(r.index >= 0 ? r.index : i) => r }
+  region_total        = max(var.region_count_total, length(var.regions), [for k, _ in local.regions_by_position : tonumber(k) + 1]...)
+}
+
+# ── The peers of the Sovereign (var.peer_registry_json) ─────────────────
+# The network registry entries of the regions that other packs build. Each
+# region's firewall admits every peer address, the union of the peers'
+# egressAddresses and meshEndpoint.ips, one address each as a /32 and never a
+# range. An entry whose code is a region of this pack is skipped, so a region
+# never admits its own address a second time. No peer: no rule. The peers
+# reach no first-boot file and no output.
+locals {
+  peer_regions = [
+    for p in jsondecode(var.peer_registry_json == "" ? "[]" : var.peer_registry_json) : p
+    if !contains([for r in var.regions : r.code], try(p.code, ""))
+  ]
+  peer_addresses = sort(distinct(flatten([
+    for p in local.peer_regions : concat(try(p.egressAddresses, []), try(p.meshEndpoint.ips, []))
+  ])))
+  peer_ports = tolist([
+    { name = "mesh", protocol = "tcp", port = var.clustermesh_proxy_port },
+    { name = "wireguard", protocol = "udp", port = 51871 },
+    { name = "api", protocol = "tcp", port = 6443 },
+  ])
+  peer_rules = {
+    for t in setproduct([for r in var.regions : r.code], local.peer_addresses, local.peer_ports) :
+    "${t[0]}|${t[1]}|${t[2].name}" => { region = t[0], address = t[1], protocol = t[2].protocol, port = t[2].port }
+  }
+}
+
+resource "huaweicloud_networking_secgroup_rule" "peer" {
+  for_each = local.peer_rules
+
+  security_group_id = huaweicloud_networking_secgroup.region[each.value.region].id
+  direction         = "ingress"
+  ethertype         = "IPv4"
+  protocol          = each.value.protocol
+  port_range_min    = each.value.port
+  port_range_max    = each.value.port
+  remote_ip_prefix  = "${each.value.address}/32"
+  description       = "Peer region of the Sovereign - ${each.key}"
 }

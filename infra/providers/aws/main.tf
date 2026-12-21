@@ -75,14 +75,14 @@ locals {
 
   # One /20 of var.node_cidr per region; subnet A and subnet B are its halves.
   node_prefix      = tonumber(split("/", var.node_cidr)[1])
-  region_vpc_cidr  = { for i, r in var.regions : r.code => cidrsubnet(var.node_cidr, 20 - local.node_prefix, i) }
+  region_vpc_cidr  = { for r in var.regions : r.code => cidrsubnet(var.node_cidr, 20 - local.node_prefix, local.region_position[r.code]) }
   subnet_a_cidr    = { for code, c in local.region_vpc_cidr : code => cidrsubnet(c, 1, 0) }
   subnet_b_cidr    = { for code, c in local.region_vpc_cidr : code => cidrsubnet(c, 1, 1) }
   control_plane_ip = { for code, c in local.subnet_a_cidr : code => cidrhost(c, 10) }
 
-  region_pod_cidr     = { for i, r in var.regions : r.code => format("10.%d.0.0/16", 42 + i) }
-  region_service_cidr = { for i, r in var.regions : r.code => format("10.%d.0.0/16", 96 + i) }
-  pod_supernet        = length(var.regions) <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
+  region_pod_cidr     = { for r in var.regions : r.code => format("10.%d.0.0/16", 42 + local.region_position[r.code]) }
+  region_service_cidr = { for r in var.regions : r.code => format("10.%d.0.0/16", 96 + local.region_position[r.code]) }
+  pod_supernet        = local.region_total <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
 
   # The MTU of the machine interface towards the internet gateway (the VPC
   # itself carries 9001; the path out of it carries 1500). CILIUM_MTU of
@@ -90,8 +90,8 @@ locals {
   node_interface_mtu = 1500
 
   primary_mesh_id = var.cluster_mesh_id > 0 ? var.cluster_mesh_id : 1
-  mesh_name       = { for i, r in var.regions : r.code => i == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name : trim(substr(lower("${local.first_label}-${r.code}"), 0, 32), "-") }
-  mesh_id         = { for i, r in var.regions : r.code => local.primary_mesh_id + i }
+  mesh_name       = { for r in var.regions : r.code => local.region_position[r.code] == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name : trim(substr(lower("${local.first_label}-${r.code}"), 0, 32), "-") }
+  mesh_id         = { for r in var.regions : r.code => local.primary_mesh_id + local.region_position[r.code] }
 
   workers = merge([for r in var.regions : { for i in range(r.worker_count) : "${r.code}-w${i + 1}" => {
     region = r.code
@@ -856,4 +856,54 @@ resource "aws_lb_listener" "console" {
     type             = "forward"
     target_group_arn = aws_lb_target_group.console[each.key].arn
   }
+}
+
+# ── The position of each region in the whole Sovereign ─────────────────
+# More than one pack may build the regions of one Sovereign. regions[].index
+# is then the position of a region in the whole Sovereign (-1: its place in
+# var.regions) and var.region_count_total the number of its regions (0: the
+# length of var.regions). The address ranges and the mesh identifiers follow
+# the position, so no two regions of one Sovereign share one, and the pod
+# supernet is sized by the number of regions of the whole Sovereign. With no
+# index and no total every value is what it was before.
+locals {
+  region_position = { for i, r in var.regions : r.code => r.index >= 0 ? r.index : i }
+  region_total    = max(var.region_count_total, length(var.regions), [for p in values(local.region_position) : p + 1]...)
+}
+
+# ── The peers of the Sovereign (var.peer_registry_json) ─────────────────
+# The network registry entries of the regions that other packs build. Each
+# region's firewall admits every peer address, the union of the peers'
+# egressAddresses and meshEndpoint.ips, one address each as a /32 and never a
+# range. An entry whose code is a region of this pack is skipped, so a region
+# never admits its own address a second time. No peer: no rule. The peers
+# reach no first-boot file and no output.
+locals {
+  peer_regions = [
+    for p in jsondecode(var.peer_registry_json == "" ? "[]" : var.peer_registry_json) : p
+    if !contains([for r in var.regions : r.code], try(p.code, ""))
+  ]
+  peer_addresses = sort(distinct(flatten([
+    for p in local.peer_regions : concat(try(p.egressAddresses, []), try(p.meshEndpoint.ips, []))
+  ])))
+  peer_ports = tolist([
+    { name = "mesh", protocol = "tcp", port = var.clustermesh_proxy_port },
+    { name = "wireguard", protocol = "udp", port = 51871 },
+    { name = "api", protocol = "tcp", port = 6443 },
+  ])
+  peer_rules = {
+    for t in setproduct([for r in var.regions : r.code], local.peer_addresses, local.peer_ports) :
+    "${t[0]}|${t[1]}|${t[2].name}" => { region = t[0], address = t[1], protocol = t[2].protocol, port = t[2].port }
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "peer" {
+  for_each = local.peer_rules
+
+  security_group_id = aws_security_group.region[each.value.region].id
+  ip_protocol       = each.value.protocol
+  from_port         = each.value.port
+  to_port           = each.value.port
+  cidr_ipv4         = "${each.value.address}/32"
+  description       = "peer region of the Sovereign"
 }

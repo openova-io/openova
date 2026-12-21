@@ -58,6 +58,9 @@
 #  19  A module that declares provisioner_cidrs opens port 6443 to it in one
 #      place: in the bootstrap unit provisioner-access when pack.yaml lists
 #      it, and then never in the module; otherwise in the module.
+#  20  The module admits the peers of var.peer_registry_json, one address
+#      each, validates that input, and tests/peers.tftest.hcl refuses a peer
+#      given as a range.
 # The other half of gate check CLD-G03, `tofu test` in every module, needs
 # OpenTofu and runs in the workflows catalyst-build, infra-hetzner-tofu,
 # infra-huawei-tofu and infra-local-tofu.
@@ -75,7 +78,7 @@ run_check() {
   (cd "$API" && go test -count=1 "${PKGS[@]}")
 }
 
-# run_on <dir>: the file rules (1 to 19) against a copy of infra/providers.
+# run_on <dir>: the file rules (1 to 20) against a copy of infra/providers.
 run_on() {
   (cd "$API" && CLOUDPROFILE_PROVIDERS_DIR="$1" CONFORMANCE_PROVIDERS_DIR="$1" go test -count=1 -run '^(TestPackFiles|TestContractFile|TestProviderPacks)$' "${PKGS[@]}") >/dev/null 2>&1
 }
@@ -96,6 +99,7 @@ self_test() {
       cp "$d/profile.yaml" "$d/pack.yaml" "$d"/*.tf "$d"/*.tftpl "$tmp/p/$n/"
       cp "$d/tests/contract.tftest.hcl" "$tmp/p/$n/tests/"
       if [ -f "$d/tests/not-offered.tftest.hcl" ]; then cp "$d/tests/not-offered.tftest.hcl" "$tmp/p/$n/tests/"; fi
+      if [ -f "$d/tests/peers.tftest.hcl" ]; then cp "$d/tests/peers.tftest.hcl" "$tmp/p/$n/tests/"; fi
       if [ -d "$d/seal" ]; then cp -R "$d/seal" "$tmp/p/$n/seal"; fi
       if [ -d "$d/day2" ]; then cp -R "$d/day2" "$tmp/p/$n/day2"; fi
     done
@@ -320,6 +324,10 @@ self_test() {
   copy
   sed -i 's/concat(var\.admin_cidrs, var\.provisioner_cidrs)/var.admin_cidrs/' "$tmp/p/$rulepack/main.tf"
   expect fail "rule 19: a module without the provisioner rule and without the unit fails"
+
+  copy
+  rm "$tmp/p/$first/tests/peers.tftest.hcl"
+  expect fail "rule 20: a pack without the test that refuses a peer given as a range fails"
 
   [ "$failed" = 0 ] || { echo "provider-contract self-test: FAILED"; return 1; }
   echo "provider-contract self-test: ok"

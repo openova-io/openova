@@ -47,17 +47,17 @@ locals {
   region_node_cidr    = { for idx, r in var.regions : r.code => cidrsubnet(var.machine_cidr, 24 - tonumber(split("/", var.machine_cidr)[1]), idx + 1) }
   control_plane_ip    = { for r in var.regions : r.code => cidrhost(local.region_node_cidr[r.code], 10) }
   external_ip         = { for idx, r in var.regions : r.code => cidrhost(var.external_cidr, 10 + idx) }
-  region_pod_cidr     = { for idx, r in var.regions : r.code => format("10.%d.0.0/16", 42 + idx) }
-  region_service_cidr = { for idx, r in var.regions : r.code => format("10.%d.0.0/16", 96 + idx) }
-  pod_supernet        = length(var.regions) <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
+  region_pod_cidr     = { for r in var.regions : r.code => format("10.%d.0.0/16", 42 + local.region_position[r.code]) }
+  region_service_cidr = { for r in var.regions : r.code => format("10.%d.0.0/16", 96 + local.region_position[r.code]) }
+  pod_supernet        = local.region_total <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
 
   # Mesh names and identifiers, as the other packs derive them.
   primary_mesh_id = var.cluster_mesh_id > 0 ? var.cluster_mesh_id : 1
-  mesh_name = { for idx, r in var.regions : r.code => (
-    idx == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name :
+  mesh_name = { for r in var.regions : r.code => (
+    local.region_position[r.code] == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name :
     trim(substr(lower("${local.first_label}-${r.code}"), 0, 32), "-")
   ) }
-  mesh_id = { for idx, r in var.regions : r.code => local.primary_mesh_id + idx }
+  mesh_id = { for r in var.regions : r.code => local.primary_mesh_id + local.region_position[r.code] }
 
   # Machines. One control plane per region (contract version 1), then the
   # workers of the region.
@@ -549,4 +549,19 @@ module "seal" {
   source              = "./seal"
   region_keys         = toset(local.region_keys)
   seal_key_generation = var.seal_key_generation
+}
+
+# ── The position of each region in the whole Sovereign ─────────────────
+# More than one pack may build the regions of one Sovereign. regions[].index
+# is then the position of a region in the whole Sovereign (-1: its place in
+# var.regions) and var.region_count_total the number of its regions (0: the
+# length of var.regions). The address ranges and the mesh identifiers follow
+# the position, so no two regions of one Sovereign share one, and the pod
+# supernet is sized by the number of regions of the whole Sovereign. With no
+# index and no total every value is what it was before.
+# The pack builds no firewall: it accepts var.peer_registry_json, whose
+# validation refuses a range, and gives the peers no rule.
+locals {
+  region_position = { for i, r in var.regions : r.code => r.index >= 0 ? r.index : i }
+  region_total    = max(var.region_count_total, length(var.regions), [for p in values(local.region_position) : p + 1]...)
 }
