@@ -22,10 +22,8 @@ provider "aws" {
   access_key = var.aws_access_key
   secret_key = var.aws_secret_key
 
+  # Keys under the installation's tag-key prefix (main.tf local.default_tags).
   default_tags {
-    tags = {
-      "catalyst.openova.io/deployment" = var.deployment_id
-      "catalyst.openova.io/sovereign"  = var.sovereign_fqdn
-    }
+    tags = local.default_tags
   }
 }

@@ -8,7 +8,7 @@
 
 variable "pool_name" {
   type        = string
-  description = "Name of the pool: the name of its Workspace, the value of the label catalyst.openova.io/pool on each of its nodes, and the middle of each node name <name_prefix>-<pool_name>-<index>."
+  description = "Name of the pool: the name of its Workspace, the value of the label <tag_key_prefix>/pool on each of its nodes, and the middle of each node name <name_prefix>-<pool_name>-<index>."
   validation {
     condition     = can(regex("^[a-z]([a-z0-9-]{0,18}[a-z0-9])?$", var.pool_name))
     error_message = "pool_name must be 1 to 20 lower-case letters, digits and dashes, starting with a letter and not ending with a dash."
@@ -55,12 +55,14 @@ variable "node_labels" {
     ])
     error_message = "Every key of node_labels must be a label key ([prefix/]name, name at most 63 letters, digits, dashes, dots and underscores) and every value a label value (at most 63 such characters, starting and ending with a letter or digit, or empty)."
   }
+  # The keys this module sets (<tag_key_prefix>/pool, /role, /provider and
+  # /region) are refused by a precondition of the node (main.tf): the prefix
+  # is the installation's.
   validation {
     condition = alltrue([for k, v in var.node_labels :
-      !contains(["catalyst.openova.io/pool", "catalyst.openova.io/role", "catalyst.openova.io/provider", "openova.io/region"], k) &&
-      (!can(regex("^([^/]+\\.)?(kubernetes\\.io|k8s\\.io)/", k)) || can(regex("^(node|kubelet)\\.kubernetes\\.io/", k)))
+      !can(regex("^([^/]+\\.)?(kubernetes\\.io|k8s\\.io)/", k)) || can(regex("^(node|kubelet)\\.kubernetes\\.io/", k))
     ])
-    error_message = "node_labels must not set catalyst.openova.io/pool, catalyst.openova.io/role, catalyst.openova.io/provider or openova.io/region (this module sets them), nor a key of the kubernetes.io or k8s.io namespaces other than node.kubernetes.io/ and kubelet.kubernetes.io/ (a kubelet may not set those on its own node)."
+    error_message = "node_labels must not set a key of the kubernetes.io or k8s.io namespaces other than node.kubernetes.io/ and kubelet.kubernetes.io/ (a kubelet may not set those on its own node)."
   }
 }
 
@@ -206,5 +208,27 @@ variable "registry_mirror_yaml" {
   validation {
     condition     = var.registry_mirror_yaml != ""
     error_message = "registry_mirror_yaml must not be empty: it is the body of the node registry file."
+  }
+}
+
+variable "resource_name_prefix" {
+  type        = string
+  description = "The installation's resource-name prefix, as the bootstrap module takes it; here it names the directory of the node's marks, /var/lib/<prefix>. Empty: the pack's profile.yaml spec.naming.resourceNamePrefix."
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = var.resource_name_prefix == "" || can(regex("^[a-z][a-z0-9]{0,7}$", var.resource_name_prefix))
+    error_message = "resource_name_prefix must be empty or 1 to 8 lower-case letters and digits, starting with a letter."
+  }
+}
+
+variable "tag_key_prefix" {
+  type        = string
+  description = "The installation's tag-key prefix, as the bootstrap module takes it: the prefix of the keys of the tags on every instance and of the label keys this module sets. Empty: the pack's profile.yaml spec.naming.tagKeyPrefix."
+  default     = ""
+  nullable    = false
+  validation {
+    condition     = var.tag_key_prefix == "" || (length(var.tag_key_prefix) <= 19 && can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$", var.tag_key_prefix)))
+    error_message = "tag_key_prefix must be empty or a DNS subdomain of at most 19 lower-case letters, digits, dashes and dots."
   }
 }

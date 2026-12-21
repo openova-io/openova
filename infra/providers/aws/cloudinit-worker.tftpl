@@ -6,7 +6,8 @@
 # and is checked against the release's own checksum file. From k3s 1.35 on
 # its kubelet runs with the Pod Certificate feature gates, the gates the
 # control plane sets on its own kubelet (SOV-724); below 1.35 the control
-# plane sets no gate, and neither does the worker.
+# plane sets no gate, and neither does the worker. The node label key prefix
+# and the marks directory are the installation's (main.tf local.naming).
 write_files:
   - path: /etc/rancher/k3s/registries.yaml
     permissions: '0600'
@@ -19,7 +20,7 @@ write_files:
       token: ${k3s_token}
       node-ip: ${node_ip}
       node-label:
-        - catalyst.openova.io/role=worker
+        - ${label_key_prefix}/role=worker
         - topology.kubernetes.io/region=${region}
         - topology.kubernetes.io/zone=${zone}
 %{ if tonumber(split(".", k3s_version)[1]) >= 35 ~}
@@ -53,7 +54,7 @@ write_files:
       WantedBy=multi-user.target
 runcmd:
 %{ if machine_resolver != "" }  ${indent(2, machine_resolver)}
-%{ endif }  - mkdir -p /var/lib/catalyst
+%{ endif }  - mkdir -p ${state_dir}
   - |
     cd /tmp
     for i in 1 2 3 4 5; do
@@ -61,11 +62,11 @@ runcmd:
         && curl -fsSL --max-time 60 -o k3s.sha256 '${k3s_release_url}/sha256sum-amd64.txt' \
         && grep ' k3s$' k3s.sha256 | sha256sum -c - \
         && break
-      [ "$i" = 5 ] && { echo "[k3s] FATAL: download or checksum failed after 5 attempts" >&2; touch /var/lib/catalyst/k3s-install-FAILED; exit 88; }
+      [ "$i" = 5 ] && { echo "[k3s] FATAL: download or checksum failed after 5 attempts" >&2; touch ${state_dir}/k3s-install-FAILED; exit 88; }
       sleep $((i*10))
     done
     install -m 0755 k3s /usr/local/bin/k3s
     rm -f k3s k3s.sha256
   - systemctl daemon-reload
   - systemctl enable --now k3s-agent.service
-  - touch /var/lib/catalyst/cloud-init-complete
+  - touch ${state_dir}/cloud-init-complete

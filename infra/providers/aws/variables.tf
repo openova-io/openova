@@ -346,6 +346,46 @@ variable "image_id" {
   }
 }
 
+variable "node_image_version" {
+  type        = string
+  description = "Content version of the node image a control-plane machine boots from: the image named noble-k3s-node-<version> that node-image/ captured in this account. Empty: the image of image_id, or the stock image, as before. Workers stay on the stock image. A version with no such image fails the plan."
+  default     = ""
+  validation {
+    condition     = var.node_image_version == "" || can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", var.node_image_version))
+    error_message = "node_image_version must be empty or up to 64 letters, digits, dots, underscores and hyphens, starting with a letter or a digit."
+  }
+}
+
+variable "node_image_owner" {
+  type        = string
+  description = "Owner of the node image: self, the account the pack runs in. An image of another owner is never taken."
+  default     = "self"
+  validation {
+    condition     = var.node_image_owner == "self"
+    error_message = "node_image_owner must be self: the node image is captured in the account the pack runs in, never taken from another owner."
+  }
+}
+
+variable "resource_name_prefix" {
+  type        = string
+  description = "First word of every name the pack gives the cloud, and the directory below /var/lib a machine keeps its marks in. Empty: spec.naming.resourceNamePrefix of profile.yaml."
+  default     = ""
+  validation {
+    condition     = var.resource_name_prefix == "" || can(regex("^[a-z][a-z0-9]{0,7}$", var.resource_name_prefix))
+    error_message = "resource_name_prefix must be empty or 1 to 8 lower-case letters and digits, starting with a letter."
+  }
+}
+
+variable "tag_key_prefix" {
+  type        = string
+  description = "Prefix, before the slash, of every tag key and node label key the pack writes: a DNS subdomain of at most 19 characters. Empty: spec.naming.tagKeyPrefix of profile.yaml."
+  default     = ""
+  validation {
+    condition     = var.tag_key_prefix == "" || (length(var.tag_key_prefix) <= 19 && can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$", var.tag_key_prefix)))
+    error_message = "tag_key_prefix must be empty or a DNS subdomain of at most 19 characters, such as plat or plat.example."
+  }
+}
+
 variable "node_cidr" {
   type        = string
   description = "Address range of the machine networks. Region i gets the /20 with number i inside it, split into two subnets in two zones. It must not meet the pod supernet 10.40.0.0/13 or the service ranges 10.96.0.0/12."

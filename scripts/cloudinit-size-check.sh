@@ -475,9 +475,13 @@ fixture_worker_aws() {
     k3s_release_url            = "https://github.com/k3s-io/k3s/releases/download/v1.31.5%2Bk3s1"
     k3s_version                = "v1.31.5+k3s1"
     machine_resolver           = ""
+    label_key_prefix           = "plat.example-labels"
+    state_dir                  = "/var/lib/platdata"
 HCL
   printf '    registry_mirror_yaml       = file("%s")\n' "${WORKER_REGISTRY_FILE}"
 }
+# label_key_prefix and state_dir above are the longest values the pack's
+# variables tag_key_prefix (19 characters) and resource_name_prefix (8) allow.
 
 # CLD-201: the aws control plane, as infra/providers/aws/main.tf passes it.
 # Its reference render is printed only; the module refuses a control-plane

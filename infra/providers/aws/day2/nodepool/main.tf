@@ -27,13 +27,26 @@ locals {
 
   names = [for i in range(var.replicas) : "${var.name_prefix}-${var.pool_name}-${i}"]
 
+  # The installation's words for what the cloud stores (profile.yaml
+  # spec.naming, unless a variable gives them), as the bootstrap module reads
+  # them: the tag-key prefix is also the prefix of the label keys this module
+  # sets, and the resource-name prefix names the directory of the marks.
+  naming         = yamldecode(file("${path.module}/../../profile.yaml")).spec.naming
+  tag_key_prefix = var.tag_key_prefix != "" ? var.tag_key_prefix : local.naming.tagKeyPrefix
+  state_dir      = "/var/lib/${var.resource_name_prefix != "" ? var.resource_name_prefix : local.naming.resourceNamePrefix}"
+  default_tags = {
+    "${local.tag_key_prefix}/deployment" = var.deployment_id
+    "${local.tag_key_prefix}/sovereign"  = var.sovereign_fqdn
+  }
+  reserved_label_keys = [for k in ["pool", "role", "provider", "region"] : "${local.tag_key_prefix}/${k}"]
+
   # The pool's labels and those this module sets (and node_labels may not
   # name); the role, region and zone labels are the template's, as on the
   # bootstrap workers, and the region label is the pack's canonical one.
   labels = merge(var.node_labels, {
-    "catalyst.openova.io/provider" = "aws"
-    "openova.io/region"            = "aws-${var.region_code}-rtz-prod"
-    "catalyst.openova.io/pool"     = var.pool_name
+    "${local.tag_key_prefix}/provider" = "aws"
+    "${local.tag_key_prefix}/region"   = "aws-${var.region_code}-rtz-prod"
+    "${local.tag_key_prefix}/pool"     = var.pool_name
   })
   label_args = [for k in sort(keys(local.labels)) : "${k}=${local.labels[k]}"]
   taint_args = [for t in var.node_taints : t.value == "" ? "${t.key}:${t.effect}" : "${t.key}=${t.value}:${t.effect}"]
@@ -51,6 +64,8 @@ locals {
     k3s_version          = var.k3s_version
     registry_mirror_yaml = var.registry_mirror_yaml
     machine_resolver     = ""
+    label_key_prefix     = local.tag_key_prefix
+    state_dir            = local.state_dir
   }), "/(?m)^[ ]*#( |$).*\n/", "")
 
   # EC2 takes at most this many bytes of user data: the profile's limit, as
@@ -105,6 +120,12 @@ resource "aws_instance" "node" {
     precondition {
       condition     = length(local.user_data) <= local.user_data_limit_bytes
       error_message = "The node user data is larger than the ${local.user_data_limit_bytes} bytes this cloud takes."
+    }
+    # The keys of the installation's prefix this module sets itself; the
+    # prefix is the installation's, so a variable validation cannot name them.
+    precondition {
+      condition     = length(setintersection(keys(var.node_labels), local.reserved_label_keys)) == 0
+      error_message = "node_labels must not set ${join(", ", local.reserved_label_keys)}: this module sets them."
     }
   }
 }

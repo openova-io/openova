@@ -49,7 +49,9 @@
     "enable_shared_pg": "true",
     "marketplace_enabled": "true",
     "qa_fixtures_enabled": "true",
-    "wildcard_cert_use_staging": "true"
+    "wildcard_cert_use_staging": "true",
+    "resource_name_prefix": {"$filler": ["name-prefix", 8, "lower"]},
+    "tag_key_prefix": {"$filler": ["tag-key-prefix", 19, "lower"]}
   },
   "res": {
     "aws_eip": {
@@ -59,7 +61,7 @@
       "console": [{"public_ip": {"$ipv4": "eip-console"}}]
     },
     "aws_s3_bucket": {
-      "obj": {"bucket": {"$cat": [{"$trim": [{"$truncate": [{"$cat": ["catalyst-", {"$replace": [{"$var": "fqdn"}, ".", "-"]}, "-", {"$truncate": [{"$var": "deploymentID"}, 8]}]}, 55]}, "-"]}, "-obj"]}}
+      "obj": {"bucket": {"$cat": [{"$trim": [{"$truncate": [{"$cat": [{"$filler": ["name-prefix", 8, "lower"]}, "-", {"$replace": [{"$var": "fqdn"}, ".", "-"]}, "-", {"$truncate": [{"$var": "deploymentID"}, 8]}]}, 55]}, "-"]}, "-obj"]}}
     },
     "aws_iam_access_key": {
       "obj": {"id": {"$cat": ["AKFILLER", {"$filler": ["aws-obj-ak", 12, "upperAlnum"]}]}, "secret": {"$filler": ["aws-obj-sk", 40, "alnum"]}}

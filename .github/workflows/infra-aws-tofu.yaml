@@ -72,3 +72,11 @@ jobs:
           tofu init -backend=false -input=false -no-color
           tofu validate -no-color
           tofu test -no-color
+
+      # The capture of the node image is its own root module.
+      - name: tofu validate and test of node-image (mocked providers)
+        working-directory: ${{ github.workspace }}/infra/providers/aws/node-image
+        run: |
+          tofu init -backend=false -input=false -no-color
+          tofu validate -no-color
+          tofu test -no-color

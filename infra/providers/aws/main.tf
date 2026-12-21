@@ -48,6 +48,50 @@ data "aws_ami" "ubuntu" {
   }
 }
 
+# The node image a control-plane machine boots from, when var.node_image_version
+# is set and var.image_id is not: the newest image named
+# noble-k3s-node-<version> that node-image/ captured in this account. Only an
+# image of this account, all of its volumes encrypted, is taken; none found
+# fails the plan. Workers stay on the stock image.
+locals {
+  node_image_lookup = var.image_id == "" && var.node_image_version != ""
+}
+
+data "aws_caller_identity" "node_image" {
+  count = local.node_image_lookup ? 1 : 0
+}
+
+data "aws_ami" "node" {
+  count       = local.node_image_lookup ? 1 : 0
+  most_recent = true
+  owners      = [var.node_image_owner]
+
+  filter {
+    name   = "name"
+    values = ["noble-k3s-node-${var.node_image_version}"]
+  }
+
+  filter {
+    name   = "architecture"
+    values = ["x86_64"]
+  }
+
+  lifecycle {
+    postcondition {
+      condition     = self.owner_id == one(data.aws_caller_identity.node_image[*].account_id)
+      error_message = "The node image ${self.id} is owned by ${self.owner_id}, not by this account: only an image node-image/ captured here is taken."
+    }
+    postcondition {
+      condition     = !self.public
+      error_message = "The node image ${self.id} is public: a node image is never shared."
+    }
+    postcondition {
+      condition     = alltrue([for b in self.block_device_mappings : length(b.ebs) == 0 || lookup(b.ebs, "encrypted", "false") == "true"])
+      error_message = "The node image ${self.id} has an unencrypted volume: every volume of a node image is encrypted."
+    }
+  }
+}
+
 module "seal" {
   source              = "./seal"
   region_keys         = toset([for r in var.regions : r.code])
@@ -55,8 +99,20 @@ module "seal" {
 }
 
 locals {
+  # The words the pack writes into what the cloud stores (names, tag keys,
+  # node label keys, the marks directory of a machine): the installation's,
+  # else the profile's. versions.tf tags every resource with default_tags.
+  naming               = yamldecode(file("${path.module}/profile.yaml")).spec.naming
+  resource_name_prefix = var.resource_name_prefix != "" ? var.resource_name_prefix : local.naming.resourceNamePrefix
+  tag_key_prefix       = var.tag_key_prefix != "" ? var.tag_key_prefix : local.naming.tagKeyPrefix
+  state_dir            = "/var/lib/${local.resource_name_prefix}"
+  default_tags = {
+    "${local.tag_key_prefix}/deployment" = var.deployment_id
+    "${local.tag_key_prefix}/sovereign"  = var.sovereign_fqdn
+  }
+
   fqdn_slug    = replace(var.sovereign_fqdn, ".", "-")
-  name_prefix  = "catalyst-${local.fqdn_slug}-${substr(var.deployment_id, 0, 8)}"
+  name_prefix  = "${local.resource_name_prefix}-${local.fqdn_slug}-${substr(var.deployment_id, 0, 8)}"
   short_prefix = trim(substr(lower(local.name_prefix), 0, 55), "-")
   first_label  = split(".", var.sovereign_fqdn)[0]
 
@@ -66,6 +122,9 @@ locals {
   cloud_region   = var.regions[0].cloud_region
   region_label   = { for r in var.regions : r.code => "aws-${r.code}-rtz-prod" }
   image_id       = var.image_id != "" ? var.image_id : one(data.aws_ami.ubuntu[*].id)
+  # The image of a control-plane machine: the node image when one is asked
+  # for, else the image of every machine.
+  control_plane_image_id = local.node_image_lookup ? one(data.aws_ami.node[*].id) : local.image_id
 
   # Zone A of a region is its availability_zone, or the zones of the cloud
   # region in turn; zone B is the next zone that differs from zone A.
@@ -309,7 +368,7 @@ resource "aws_route" "peer_private" {
 resource "aws_security_group" "region" {
   for_each    = local.region_by_code
   name        = "${local.name_prefix}-${each.key}"
-  description = "Catalyst Sovereign region ${each.key}"
+  description = "Sovereign region ${each.key}"
   vpc_id      = aws_vpc.region[each.key].id
   tags        = { Name = "${local.name_prefix}-${each.key}" }
 }
@@ -599,6 +658,8 @@ locals {
     k3s_version          = var.k3s_version
     registry_mirror_yaml = var.registry_mirror_yaml
     machine_resolver     = ""
+    label_key_prefix     = local.tag_key_prefix
+    state_dir            = local.state_dir
   }), "/(?m)^[ ]*#( |$).*\n/", "") }
 
   # EC2 takes at most this many bytes of user data: the profile's limit, the
@@ -672,7 +733,7 @@ resource "aws_key_pair" "main" {
 
 resource "aws_instance" "cp" {
   for_each                    = local.control_plane_regions
-  ami                         = local.image_id
+  ami                         = local.control_plane_image_id
   instance_type               = each.value.control_plane_size
   subnet_id                   = aws_subnet.a[each.key].id
   private_ip                  = local.control_plane_ip[each.key]
