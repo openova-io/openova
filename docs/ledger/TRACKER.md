@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T18:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-21T18:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,12 +307,14 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-21T18:34 | [#11243](https://github.com/openova-io/openova/pull/11243) | #11240 | fix(first-boot): the program renders the join file, installs |
 | 2026-12-21T17:33 | [#11240](https://github.com/openova-io/openova/pull/11240) | #11223 | fix(firstboot): the parent's constants come from the image |
 | 2026-12-21T12:54 | [#11239](https://github.com/openova-io/openova/pull/11239) | #7087 | docs(ledger): plan update |
 | 2026-12-21T14:51 | [#11238](https://github.com/openova-io/openova/pull/11238) | #11236 | fix(aws): a region paired with another provider group carrie |
 | 2026-12-21T14:16 | [#11236](https://github.com/openova-io/openova/pull/11236) | #11221 | fix(aws): the third cloud's pack names what the cloud stores |
 | 2026-12-21T15:59 | [#11235](https://github.com/openova-io/openova/pull/11235) | #11221 | fix(providers): the second cloud's pack publishes the site t |
 | 2026-12-21T15:53 | [#11232](https://github.com/openova-io/openova/pull/11232) | fix(site-tunnel): an agent keeps the gateway node's WireGuar |  |
+| 2026-12-21T18:37 | [#11231](https://github.com/openova-io/openova/pull/11231) | #11223 | fix(infra): the first-boot template has two forms; the image |
 | 2026-12-21T14:15 | [#11230](https://github.com/openova-io/openova/pull/11230) | fix(catalyst-api): the parent wires the site tunnel and wait |  |
 | 2026-12-21T12:47 | [#11229](https://github.com/openova-io/openova/pull/11229) | #11212 | fix(release): the flight is its own dispatch, and the gate c |
 | 2026-12-21T12:20 | [#11227](https://github.com/openova-io/openova/pull/11227) | fix: the image list and the warm-up copy handle every form o |  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-21T04:15 | [#11210](https://github.com/openova-io/openova/pull/11210) | #11195 | feat(infra): AWS node pools as a unit module with its Compos |
 | 2026-12-21T01:19 | [#11209](https://github.com/openova-io/openova/pull/11209) | #7087 | docs(ledger): plan update |
 | 2026-12-21T02:51 | [#11208](https://github.com/openova-io/openova/pull/11208) | #11199 | fix(release-cut): a dry run of the cut gets the registry tok |
-| 2026-12-20T22:51 | [#11207](https://github.com/openova-io/openova/pull/11207) | #7087 | docs(ledger): plan update |
-| 2026-12-20T22:42 | [#11206](https://github.com/openova-io/openova/pull/11206) | #7497 | fix(release-cut): the cut's commits carry the release writer |
 
 ---
 
