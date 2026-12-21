@@ -1,0 +1,422 @@
+package provisioner
+
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// registryEntry is one region entry of a network registry, as a module
+// publishes it; mesh adds a mesh endpoint of one address.
+func registryEntry(code string, id int, nodeCIDR, podCIDR, serviceCIDR string, mesh bool) map[string]any {
+	e := map[string]any{
+		"code":        code,
+		"clusterID":   id,
+		"clusterName": "cluster-" + code,
+		"nodeCIDR":    nodeCIDR,
+		"podCIDR":     podCIDR,
+		"serviceCIDR": serviceCIDR,
+	}
+	if mesh {
+		e["meshEndpoint"] = map[string]any{"ips": []any{"203.0.113." + strconv.Itoa(id)}, "port": 2379}
+	}
+	return e
+}
+
+// registryJSON is a network registry document: the pod supernet, the mtu and
+// the region entries.
+func registryJSON(t *testing.T, mtu int, entries ...map[string]any) string {
+	t.Helper()
+	regions := make([]any, 0, len(entries))
+	for _, e := range entries {
+		regions = append(regions, e)
+	}
+	out, err := json.Marshal(map[string]any{
+		"podSupernet": "10.128.0.0/9",
+		"mtu":         mtu,
+		"regions":     regions,
+	})
+	if err != nil {
+		t.Fatalf("encode registry: %v", err)
+	}
+	return string(out)
+}
+
+// twoGroupOutputs is a deployment of two groups of one region each: group 0
+// holds region ra1, group 1 region rb1, each with its outputs and registry.
+func twoGroupOutputs(t *testing.T) ([]Request, []*tofuOutputs) {
+	t.Helper()
+	subs := []Request{
+		{Provider: "first-cloud", Regions: []RegionSpec{{CloudRegion: "ra1"}}},
+		{Provider: "second-cloud", Regions: []RegionSpec{{CloudRegion: "rb1"}}},
+	}
+	outs := []*tofuOutputs{
+		{
+			ControlPlaneIP:           "192.0.2.10",
+			LoadBalancerIP:           "192.0.2.20",
+			ConsoleLoadBalancerIP:    "192.0.2.30",
+			ControlPlaneIPsPerRegion: map[string]string{"ra1": "192.0.2.10"},
+			EdgeAddresses:            map[string]string{"ra1": "192.0.2.20"},
+			NetworkRegistry:          registryJSON(t, 1450, registryEntry("ra1", 1, "10.0.0.0/16", "10.128.0.0/16", "10.96.0.0/16", true)),
+		},
+		{
+			ControlPlaneIP:           "198.51.100.40",
+			LoadBalancerIP:           "198.51.100.50",
+			ConsoleLoadBalancerIP:    "198.51.100.60",
+			ControlPlaneIPsPerRegion: map[string]string{"rb1": "198.51.100.40"},
+			EdgeAddresses:            map[string]string{"rb1": "198.51.100.50"},
+			NetworkRegistry:          registryJSON(t, 1400, registryEntry("rb1", 2, "10.1.0.0/16", "10.129.0.0/16", "10.97.0.0/16", true)),
+		},
+	}
+	return subs, outs
+}
+
+func TestMergeGroupOutputs_FirstGroupIsThePrimaryAndRegionsAreJoined(t *testing.T) {
+	subs, outs := twoGroupOutputs(t)
+	merged, err := mergeGroupOutputs(subs, outs)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if merged.ControlPlaneIP != "192.0.2.10" || merged.LoadBalancerIP != "192.0.2.20" || merged.ConsoleLoadBalancerIP != "192.0.2.30" {
+		t.Fatalf("primary addresses = %q %q %q, want the first group's 192.0.2.10 192.0.2.20 192.0.2.30",
+			merged.ControlPlaneIP, merged.LoadBalancerIP, merged.ConsoleLoadBalancerIP)
+	}
+	if got := merged.ControlPlaneIPsPerRegion; len(got) != 2 || got["ra1"] != "192.0.2.10" || got["rb1"] != "198.51.100.40" {
+		t.Fatalf("control-plane addresses per region = %v, want ra1=192.0.2.10 rb1=198.51.100.40", got)
+	}
+	if got := merged.EdgeAddresses; len(got) != 2 || got["ra1"] != "192.0.2.20" || got["rb1"] != "198.51.100.50" {
+		t.Fatalf("edge addresses = %v, want ra1=192.0.2.20 rb1=198.51.100.50", got)
+	}
+	doc, err := decodeRegistry(merged.NetworkRegistry)
+	if err != nil {
+		t.Fatalf("merged registry: %v", err)
+	}
+	if mtu := doc["mtu"]; mtu != json.Number("1400") {
+		t.Fatalf("merged mtu = %v, want the smallest, 1400", mtu)
+	}
+	if s := doc["podSupernet"]; s != "10.128.0.0/9" {
+		t.Fatalf("merged podSupernet = %v, want the first group's 10.128.0.0/9", s)
+	}
+	regions, err := registryRegions(doc)
+	if err != nil {
+		t.Fatalf("merged regions: %v", err)
+	}
+	var codes []string
+	for _, r := range regions {
+		codes = append(codes, r.(map[string]any)["code"].(string))
+	}
+	if strings.Join(codes, ",") != "ra1,rb1" {
+		t.Fatalf("merged regions = %v, want ra1 then rb1", codes)
+	}
+}
+
+func TestMergeGroupOutputs_Refusals(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs)
+		want   string
+	}{
+		{
+			name: "a region published by both groups",
+			change: func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs) {
+				subs[1].Regions = append(subs[1].Regions, RegionSpec{CloudRegion: "ra1"})
+				outs[1].ControlPlaneIPsPerRegion["ra1"] = "198.51.100.41"
+				return subs, outs
+			},
+			want: `region "ra1" is published by two provider groups`,
+		},
+		{
+			name: "an edge address published by both groups",
+			change: func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs) {
+				outs[1].EdgeAddresses["ra1"] = "198.51.100.51"
+				return subs, outs
+			},
+			want: "edge addresses of provider group 1 (second-cloud, regions [rb1])",
+		},
+		{
+			name: "a group without a network registry",
+			change: func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs) {
+				outs[1].NetworkRegistry = "  "
+				return subs, outs
+			},
+			want: "provider group 1 (second-cloud, regions [rb1]) published no network registry",
+		},
+		{
+			name: "a registry that is not a document",
+			change: func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs) {
+				outs[0].NetworkRegistry = "[1,2]"
+				return subs, outs
+			},
+			want: "network registry is not a JSON document",
+		},
+		{
+			name: "a group without outputs",
+			change: func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs) {
+				outs[1] = nil
+				return subs, outs
+			},
+			want: "provider group 1 (second-cloud, regions [rb1]) published no outputs",
+		},
+		{
+			name: "fewer outputs than groups",
+			change: func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs) {
+				return subs, outs[:1]
+			},
+			want: "1 sets of outputs for 2 provider groups",
+		},
+		{
+			name: "two groups whose ranges collide",
+			change: func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs) {
+				outs[1].NetworkRegistry = registryJSON(t, 1400, registryEntry("rb1", 2, "10.0.0.0/16", "10.129.0.0/16", "10.97.0.0/16", true))
+				return subs, outs
+			},
+			want: `nodeCIDR 10.0.0.0/16 of region "ra1" overlaps nodeCIDR 10.0.0.0/16 of region "rb1"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			subs, outs := twoGroupOutputs(t)
+			subs, outs = tc.change(t, subs, outs)
+			merged, err := mergeGroupOutputs(subs, outs)
+			if err == nil {
+				t.Fatalf("merge accepted it: %+v", merged)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("merge error = %q, want it to name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckMergedRegistry(t *testing.T) {
+	a := func() map[string]any { return registryEntry("ra1", 1, "10.0.0.0/16", "10.128.0.0/16", "10.96.0.0/16", true) }
+	b := func() map[string]any { return registryEntry("rb1", 2, "10.1.0.0/16", "10.129.0.0/16", "10.97.0.0/16", true) }
+	cases := []struct {
+		name    string
+		entries func() []map[string]any
+		want    string
+	}{
+		{name: "two clean regions", entries: func() []map[string]any { return []map[string]any{a(), b()} }},
+		{
+			name: "one region without a mesh endpoint",
+			entries: func() []map[string]any {
+				one := a()
+				delete(one, "meshEndpoint")
+				return []map[string]any{one}
+			},
+		},
+		{
+			name: "a cluster ID twice",
+			entries: func() []map[string]any {
+				second := b()
+				second["clusterID"] = 1
+				return []map[string]any{a(), second}
+			},
+			want: `cluster ID 1 is held by regions "ra1" and "rb1"`,
+		},
+		{
+			name: "a cluster name twice",
+			entries: func() []map[string]any {
+				second := b()
+				second["clusterName"] = "cluster-ra1"
+				return []map[string]any{a(), second}
+			},
+			want: `cluster name "cluster-ra1" is held by regions "ra1" and "rb1"`,
+		},
+		{
+			name: "two overlapping service ranges",
+			entries: func() []map[string]any {
+				second := b()
+				second["serviceCIDR"] = "10.96.128.0/17"
+				return []map[string]any{a(), second}
+			},
+			want: `serviceCIDR 10.96.0.0/16 of region "ra1" overlaps serviceCIDR 10.96.128.0/17 of region "rb1"`,
+		},
+		{
+			name: "a pod range outside the supernet",
+			entries: func() []map[string]any {
+				second := b()
+				second["podCIDR"] = "10.64.0.0/16"
+				return []map[string]any{a(), second}
+			},
+			want: `podCIDR 10.64.0.0/16 of region "rb1" is outside podSupernet 10.128.0.0/9`,
+		},
+		{
+			name: "a node range inside the supernet",
+			entries: func() []map[string]any {
+				second := b()
+				second["nodeCIDR"] = "10.200.0.0/16"
+				return []map[string]any{a(), second}
+			},
+			want: `nodeCIDR 10.200.0.0/16 of region "rb1" is inside podSupernet 10.128.0.0/9`,
+		},
+		{
+			name: "a range that is not a range",
+			entries: func() []map[string]any {
+				second := b()
+				second["nodeCIDR"] = "10.1.0.0"
+				return []map[string]any{a(), second}
+			},
+			want: `region "rb1": nodeCIDR "10.1.0.0" is not a range`,
+		},
+		{
+			name: "two regions, one without a mesh endpoint",
+			entries: func() []map[string]any {
+				second := b()
+				delete(second, "meshEndpoint")
+				return []map[string]any{a(), second}
+			},
+			want: `region "rb1" has no mesh endpoint, and the Sovereign has 2 regions`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := decodeRegistry(registryJSON(t, 1450, tc.entries()...))
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			err = checkMergedRegistry(doc)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("a clean registry was refused: %v", err)
+			case tc.want != "" && err == nil:
+				t.Fatalf("the registry was accepted, want a refusal naming %q", tc.want)
+			case tc.want != "" && !strings.Contains(err.Error(), tc.want):
+				t.Fatalf("refusal = %q, want it to name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPeerRegistry_EachPublishedAddressIsOneAddress(t *testing.T) {
+	if got, err := peerRegistry(nil); err != nil || got != "" {
+		t.Fatalf("no peers = %q, %v; want the variable's default \"\"", got, err)
+	}
+	entry := map[string]any{
+		"code":            "rb1",
+		"edgeAddress":     "198.51.100.50/32",
+		"egressAddresses": []any{"198.51.100.70/32", "198.51.100.71"},
+		"meshEndpoint":    map[string]any{"ips": []any{"198.51.100.40/32"}, "port": json.Number("2379")},
+	}
+	got, err := peerRegistry([]any{entry})
+	if err != nil {
+		t.Fatalf("peer registry: %v", err)
+	}
+	want := `[{"code":"rb1","edgeAddress":"198.51.100.50","egressAddresses":["198.51.100.70","198.51.100.71"],"meshEndpoint":{"ips":["198.51.100.40"],"port":2379}}]`
+	if got != want {
+		t.Fatalf("peer registry =\n%s\nwant\n%s", got, want)
+	}
+	if entry["edgeAddress"] != "198.51.100.50/32" {
+		t.Fatalf("the region entry given was changed: edgeAddress = %v", entry["edgeAddress"])
+	}
+	if ips := entry["meshEndpoint"].(map[string]any)["ips"].([]any); ips[0] != "198.51.100.40/32" {
+		t.Fatalf("the mesh endpoint given was changed: ips = %v", ips)
+	}
+
+	refusals := []struct {
+		name  string
+		entry map[string]any
+		want  string
+	}{
+		{
+			name:  "an edge range",
+			entry: map[string]any{"code": "rb1", "edgeAddress": "198.51.100.0/24"},
+			want:  `peer registry: region "rb1": edgeAddress: "198.51.100.0/24" is a range, not one address`,
+		},
+		{
+			name:  "an egress range",
+			entry: map[string]any{"code": "rb1", "egressAddresses": []any{"198.51.100.70", "198.51.100.64/26"}},
+			want:  `egressAddresses: "198.51.100.64/26" is a range, not one address`,
+		},
+		{
+			name:  "a mesh range",
+			entry: map[string]any{"code": "rb1", "meshEndpoint": map[string]any{"ips": []any{"198.51.100.0/31"}}},
+			want:  `meshEndpoint.ips: "198.51.100.0/31" is a range, not one address`,
+		},
+		{
+			name:  "an empty egress address",
+			entry: map[string]any{"code": "rb1", "egressAddresses": []any{" "}},
+			want:  "egressAddresses: holds  , not an address",
+		},
+		{
+			name:  "a mesh endpoint that is not an object",
+			entry: map[string]any{"code": "rb1", "meshEndpoint": "198.51.100.40"},
+			want:  "meshEndpoint is not an object",
+		},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := peerRegistry([]any{tc.entry})
+			if err == nil {
+				t.Fatalf("peer registry accepted it: %s", got)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("refusal = %q, want it to name %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSingleAddress(t *testing.T) {
+	cases := []struct {
+		in, want, err string
+	}{
+		{in: "", want: ""},
+		{in: " 192.0.2.1 ", want: "192.0.2.1"},
+		{in: "192.0.2.1/32", want: "192.0.2.1"},
+		{in: "2001:db8::1/128", err: `"2001:db8::1/128" is not an IPv4 address`},
+		{in: "2001:db8::1", err: `"2001:db8::1" is not an IPv4 address`},
+		{in: "::ffff:192.0.2.1", err: `"::ffff:192.0.2.1" is not an IPv4 address`},
+		{in: "192.0.2.0/24", err: `"192.0.2.0/24" is a range, not one address`},
+		{in: "2001:db8::/64", err: `"2001:db8::/64" is a range, not one address`},
+		{in: "192.0.2.1/33", err: `"192.0.2.1/33" is not an address`},
+		{in: "edge.example", err: `"edge.example" is not an address`},
+	}
+	for _, tc := range cases {
+		got, err := singleAddress(tc.in)
+		if tc.err != "" {
+			if err == nil || err.Error() != tc.err {
+				t.Errorf("singleAddress(%q) = %q, %v; want the refusal %s", tc.in, got, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("singleAddress(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
+		}
+	}
+}
+
+func TestRefuseReplacingPlan(t *testing.T) {
+	plan := func(actions ...string) string {
+		return `{"format_version":"1.2","resource_changes":[` +
+			`{"address":"network.kept","change":{"actions":["no-op"]}},` +
+			`{"address":"rule.peer","change":{"actions":["` + strings.Join(actions, `","`) + `"]}}]}`
+	}
+	cases := []struct {
+		name, plan, want string
+	}{
+		{name: "a rule created", plan: plan("create")},
+		{name: "a rule updated in place", plan: plan("update")},
+		{name: "nothing to change", plan: `{"format_version":"1.2"}`},
+		{name: "a rule deleted", plan: plan("delete"), want: "deletes or replaces [rule.peer]; refused, nothing was applied"},
+		{name: "a rule replaced, delete first", plan: plan("delete", "create"), want: "deletes or replaces [rule.peer]"},
+		{name: "a rule replaced, create first", plan: plan("create", "delete"), want: "deletes or replaces [rule.peer]"},
+		{name: "a document without a format version", plan: `{"resource_changes":[]}`, want: "cannot be read, so it is not applied"},
+		{name: "not a document", plan: `plan: 1 to add`, want: "cannot be read, so it is not applied"},
+		{name: "nothing at all", plan: ``, want: "cannot be read, so it is not applied"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := refuseReplacingPlan([]byte(tc.plan))
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("a plan that deletes nothing was refused: %v", err)
+			case tc.want != "" && err == nil:
+				t.Fatalf("the plan was accepted, want a refusal naming %q", tc.want)
+			case tc.want != "" && !strings.Contains(err.Error(), tc.want):
+				t.Fatalf("refusal = %q, want it to name %q", err, tc.want)
+			}
+		})
+	}
+}
