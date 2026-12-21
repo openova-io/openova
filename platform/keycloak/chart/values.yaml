@@ -766,13 +766,14 @@ keycloak:
   # without this block (tests/fapi-open-banking.sh). The block sits under
   # `keycloak:` because the init container lives in the subchart's
   # StatefulSet, which reads only this block. The image is built by
-  # .github/workflows/build-keycloak-fapi.yaml; the tag is its short commit.
+  # .github/workflows/build-keycloak-fapi.yaml; the tag is its short commit,
+  # moved by that build (the line marked keycloak-fapi pin), never by hand.
   fapi:
     enabled: false
     image:
       registry: ghcr.io
       repository: openova-io/openova/keycloak-fapi-consent
-      tag: "8247482"
+      tag: "8247482"  # keycloak-fapi pin
   # Pod-template label so the keycloak StatefulSet satisfies kyverno baseline
   # `cilium-l7-mtls` (Enforce) — the catalyst-network controller attaches the
   # Pod to the L7 mTLS mesh via this label. `common.labels.matchLabels` PICKS

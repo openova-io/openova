@@ -552,9 +552,9 @@ jobs:
   # cold-pulling DIRECT from ghcr on a fresh prov (live: the omantel.biz demo
   # Org's pg-driver image took 20+ min to pull). Here we pass the just-pushed
   # catalyst SHA so the warmup ALSO covers the rolling catalyst-api/ui :<SHA>
-  # tags the parallel deploy job is about to pin. The deploy job does NOT
-  # `needs:` this, so the deploy proceeds in parallel regardless of warmup
-  # outcome; a warmup failure is not continue-on-error, so it shows red here.
+  # tags the parallel deploy-api and deploy-ui jobs are about to pin. Neither
+  # `needs:` this, so both proceed in parallel regardless of warmup outcome;
+  # a warmup failure is not continue-on-error, so it shows red here.
   warmup-bastion-harbor:
     needs: [build-ui]
     uses: ./.github/workflows/warmup-bastion-harbor.yaml
@@ -563,8 +563,19 @@ jobs:
     secrets:
       bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
 
-  deploy:
-    needs: [build-ui, build-api]
+  # A build never publishes what it will not pin. Each image holds its own
+  # pin as soon as its own job has pushed and signed it: deploy-api needs
+  # only build-api and deploy-ui needs only build-ui. One deploy job used to
+  # need both, so on 20 December a red console unit test skipped the API pin
+  # after the API image was already published, and every pull request that
+  # touched the values went red on image freshness until the build ran
+  # again. The chart reads the two tags apart (images.catalystApi.tag in
+  # api-deployment.yaml, images.catalystUi.tag in ui-deployment.yaml) and
+  # nothing requires them equal, so each moves with its own image.
+  # tools/guards/cmd/published-pins fails a build whose pin waits on a job
+  # that is not upstream of the image it pins.
+  deploy-api:
+    needs: [build-api]
     runs-on: ubuntu-latest
     permissions:
       # contents: write — push the values.yaml SHA bump back to main
@@ -693,8 +704,9 @@ jobs:
             sleep "${POLL_INTERVAL_SECONDS}"
           done
 
-      - name: Update SHA tags in values.yaml and deployment manifests
-        # The catalyst-ui and catalyst-api images are referenced in two places:
+      - name: Update the catalyst-api tag in values.yaml and the API manifests
+        # The catalyst-api image is referenced in two places (deploy-ui below
+        # moves the catalyst-ui image the same way):
         #
         # 1. products/catalyst/chart/values.yaml — used by the Helm chart path
         #    (bp-catalyst-platform OCI chart on Sovereign clusters). Helm template
@@ -711,18 +723,16 @@ jobs:
         #    InvalidImageName on the contabo-mkt Kustomize path. Fixed here by also
         #    sed-patching the literal image refs in those two deployment files.
         env:
-          SHA_SHORT: ${{ needs.build-ui.outputs.sha_short }}
+          SHA_SHORT: ${{ needs.build-api.outputs.sha_short }}
         run: |
           VALUES="products/catalyst/chart/values.yaml"
           awk -v sha="${SHA_SHORT}" '
             /^  catalystApi:/ { print; in_api=1; next }
-            /^  catalystUi:/  { print; in_ui=1; next }
             in_api && /^ *tag:/ { sub(/"[^"]*"/, "\"" sha "\""); in_api=0 }
-            in_ui  && /^ *tag:/ { sub(/"[^"]*"/, "\"" sha "\""); in_ui=0 }
             { print }
           ' "${VALUES}" > "${VALUES}.tmp" && mv "${VALUES}.tmp" "${VALUES}"
           echo "values.yaml after update:"
-          grep -A2 "catalystUi\|catalystApi" "${VALUES}" | head -10
+          grep -A2 "catalystApi" "${VALUES}" | head -5
 
           # ALSO bump the literal image refs in the chart templates.
           # Sovereigns Helm-install this chart and contabo applies it
@@ -744,15 +754,7 @@ jobs:
           # green. Caught live hw86 walk 2026-05-31: catalyst-api stuck at
           # fd378e3 while ui rolled to 8a6536c. Now sed both files.
           API_KUST_TPL="products/catalyst/chart/templates/api-deployment-kustomize.yaml"
-          # #4563: catalyst-ui got the same dual-file split as catalyst-api —
-          # ui-deployment.yaml is now Helm-templated ({{ .Values.global.
-          # imageRegistry }}, no sed-matchable literal) and the contabo-mkt
-          # Kustomize path consumes ui-deployment-kustomize.yaml (literal).
-          # Sed the kustomize sibling so contabo rolls; Sovereigns roll via
-          # the values.yaml catalystUi.tag awk-bump above.
-          UI_KUST_TPL="products/catalyst/chart/templates/ui-deployment-kustomize.yaml"
           sed -i -E "s|(image: \"ghcr\.io/openova-io/openova/catalyst-api:)[^\"]*\"|\1${SHA_SHORT}\"|" "${API_TPL}" "${API_KUST_TPL}"
-          sed -i -E "s|(image: \"ghcr\.io/openova-io/openova/catalyst-ui:)[^\"]*\"|\1${SHA_SHORT}\"|"  "${UI_KUST_TPL}"
           # qa-loop iter-3 Fix #18 — also bump the CATALYST_BUILD_SHA env
           # literal in the api-deployment so /api/v1/version returns the
           # SHA the Pod is actually running. Without this, the env stays
@@ -764,7 +766,7 @@ jobs:
           # + newline + `              value:`.
           sed -i -E "/name: CATALYST_BUILD_SHA/{n;s|(value: )\"[a-f0-9]+\"|\1\"${SHA_SHORT}\"|;}" "${API_TPL}"
           echo "templates after update:"
-          grep -E "image: \".*catalyst-(api|ui):" "${API_KUST_TPL}" "${UI_KUST_TPL}"
+          grep -E "image: \".*catalyst-api:" "${API_KUST_TPL}"
           grep -A1 "CATALYST_BUILD_SHA" "${API_TPL}" | head -2
           # NET-184: a provider pack's cloud controller chart runs this image; its
           # values.yaml pins the tag on the one line marked `# catalyst-api pin`.
@@ -776,6 +778,15 @@ jobs:
           test "$n" = 1
           sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # catalyst-api pin\$/    tag: \"${SHA_SHORT}\"  # catalyst-api pin/" platform/*/chart/values.yaml
           test "$(grep -hx "    tag: \"${SHA_SHORT}\"  # catalyst-api pin" platform/*/chart/values.yaml | grep -c '')" = "$n"
+          # INF-160: the slot of bp-machine-operations runs this image too (it
+          # holds the machine-controller binary). Its one image line was written
+          # by hand when the slot landed and nothing moved it since; the
+          # deploy-bump step writes the moved kit line straight to main
+          # (a direct pin of the release cut).
+          MO_SLOT="clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml"
+          test "$(grep -c '^    image: ghcr\.io/openova-io/openova/catalyst-api:[0-9a-f]\{7,40\}$' "${MO_SLOT}")" = 1
+          sed -i "s/^    image: ghcr\.io\/openova-io\/openova\/catalyst-api:[0-9a-f]\{7,40\}\$/    image: ghcr.io\/openova-io\/openova\/catalyst-api:${SHA_SHORT}/" "${MO_SLOT}"
+          grep -x "    image: ghcr.io/openova-io/openova/catalyst-api:${SHA_SHORT}" "${MO_SLOT}"
 
           # Wave 5.48 (#2272) used to bump bp-catalyst-platform Chart.yaml's
           # `version:` right here, in the same working-tree pass as the image
@@ -924,9 +935,9 @@ jobs:
           done
           echo "#2851 sweep: bumped ${bumped}/4 controller pin(s) to latest GHCR."
 
-      # values.yaml + the literal-image Kustomize-sibling templates
-      # (api-deployment-kustomize, ui-deployment-kustomize) are bumped
-      # together. FND-143: deploy-bump holds them on release/pending, never
+      # values.yaml, the literal-image Kustomize-sibling template
+      # api-deployment-kustomize and the slot of bp-machine-operations are
+      # bumped together (deploy-ui moves the catalyst-ui lines). FND-143: deploy-bump holds them on release/pending, never
       # on main: the next cut of a release candidate applies them to main,
       # bumps and releases bp-catalyst-platform and the chart whose
       # `# catalyst-api pin` line moved, and Sovereigns get the new SHA from
@@ -948,9 +959,59 @@ jobs:
             products/catalyst/chart/values.yaml
             products/catalyst/chart/templates/api-deployment.yaml
             products/catalyst/chart/templates/api-deployment-kustomize.yaml
+            platform/*/chart/values.yaml
+            clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml
+          commit-message: "deploy: update catalyst-api image to ${{ needs.build-api.outputs.sha_short }} (+ #2851 controller sweep)"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
+
+  # The catalyst-ui half of the deploy: it waits only for build-ui, so a red
+  # gate of the API build never leaves a published console image unpinned
+  # (and the API's pin above never waits for the console's unit tests).
+  # The in-flight provisioning wait stays with deploy-api: only a new
+  # catalyst-api image rolls the Pod that runs the provisioning.
+  deploy-ui:
+    needs: [build-ui]
+    runs-on: ubuntu-latest
+    permissions:
+      # contents: write: the same scope the deploy-api job holds for the
+      # deploy-bump action.
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # values.yaml images.catalystUi.tag feeds ui-deployment.yaml on the
+      # Helm path; ui-deployment-kustomize.yaml carries the literal image for
+      # the Kustomize path (#4563, the same dual-file split as catalyst-api).
+      - name: Update the catalyst-ui tag in values.yaml and the UI manifest
+        env:
+          SHA_SHORT: ${{ needs.build-ui.outputs.sha_short }}
+        run: |
+          set -euo pipefail
+          VALUES="products/catalyst/chart/values.yaml"
+          awk -v sha="${SHA_SHORT}" '
+            /^  catalystUi:/ { print; in_ui=1; next }
+            in_ui && /^ *tag:/ { sub(/"[^"]*"/, "\"" sha "\""); in_ui=0 }
+            { print }
+          ' "${VALUES}" > "${VALUES}.tmp" && mv "${VALUES}.tmp" "${VALUES}"
+          echo "values.yaml after update:"
+          grep -A2 "catalystUi" "${VALUES}" | head -5
+          UI_KUST_TPL="products/catalyst/chart/templates/ui-deployment-kustomize.yaml"
+          sed -i -E "s|(image: \"ghcr\.io/openova-io/openova/catalyst-ui:)[^\"]*\"|\1${SHA_SHORT}\"|" "${UI_KUST_TPL}"
+          echo "template after update:"
+          grep -E "image: \".*catalyst-ui:" "${UI_KUST_TPL}"
+
+      # FND-143: deploy-bump holds the moved lines on release/pending, as
+      # in deploy-api; the two jobs append their own lines to the pending
+      # file and the next cut applies both.
+      - name: Commit and push manifest updates
+        id: deploy_commit
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: |
+            products/catalyst/chart/values.yaml
             products/catalyst/chart/templates/ui-deployment.yaml
             products/catalyst/chart/templates/ui-deployment-kustomize.yaml
-            platform/*/chart/values.yaml
-          commit-message: "deploy: update catalyst images to ${{ needs.build-ui.outputs.sha_short }} (+ #2851 controller sweep)"
+          commit-message: "deploy: update catalyst-ui image to ${{ needs.build-ui.outputs.sha_short }}"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 

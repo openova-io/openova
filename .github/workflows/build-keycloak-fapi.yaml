@@ -12,7 +12,8 @@ name: Build keycloak-fapi
 # Every run builds the archive, runs its unit tests, runs the integration test (Keycloak with
 # the archive, a test realm and a stand-in for the authorisation API, all on the runner), builds
 # the image and checks that it holds the tested archive. Only a push to main logs in, pushes the
-# image and signs it through .github/actions/sign-and-attest. The image tag is the short commit.
+# image and signs it through .github/actions/sign-and-attest. The image tag is the short commit;
+# the same run holds it as the chart's fapi.image.tag through .github/actions/deploy-bump.
 #
 # Every action is pinned by its commit; the comment names the release that commit is.
 
@@ -138,3 +139,29 @@ jobs:
           digest: ${{ steps.push.outputs.digest }}
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+      # The Keycloak chart names the image at fapi.image.tag (PRD-511), the one
+      # line marked keycloak-fapi pin; it moves with every image this job
+      # pushes. The deploy-bump action holds the pin on release/pending and the
+      # release cut applies it; tools/guards/cmd/build-pins proves the sed
+      # matches that one line and tools/guards/cmd/published-pins fails a build
+      # that pushes this image without these two steps.
+      - name: Pin the image in the Keycloak chart
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          SHA_SHORT: ${{ steps.vars.outputs.sha_short }}
+        run: |
+          set -euo pipefail
+          v=platform/keycloak/chart/values.yaml
+          test "$(grep -c '^      tag: "[0-9a-f]\{7,40\}"  # keycloak-fapi pin$' "$v")" = 1
+          sed -i "s/^      tag: \"[0-9a-f]\{7,40\}\"  # keycloak-fapi pin\$/      tag: \"${SHA_SHORT}\"  # keycloak-fapi pin/" "$v"
+          grep -x "      tag: \"${SHA_SHORT}\"  # keycloak-fapi pin" "$v"
+
+      - name: Push the pin
+        id: deploy_commit
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: platform/keycloak/chart/values.yaml
+          commit-message: "deploy: pin keycloak-fapi-consent ${{ steps.vars.outputs.sha_short }} in the Keycloak chart (Refs PRD-511)"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
