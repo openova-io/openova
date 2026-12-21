@@ -31,17 +31,17 @@ grep -q -F 'openbao.openbao.svc.cluster.local:8200' "$TMP/kit.yaml" && fail "a t
 grep -q -F '/v1/sys/health?standbyok=true' "$TMP/kit-test.yaml" || fail "the test does not ask the health endpoint"
 grep -q -F '"initialized":true' "$TMP/kit-test.yaml" || fail "the test does not require an initialised store"
 grep -q -F '"sealed":false' "$TMP/kit-test.yaml" || fail "the test does not require an unsealed store"
-grep -A1 -F 'name: CHECK_LOGIN' "$TMP/kit-test.yaml" | grep -q -F 'value: "yes"' || fail "the test does not ask the Kubernetes-auth login"
-grep -A1 -F 'name: AUTH_ROLE' "$TMP/kit-test.yaml" | grep -q -F 'value: "external-secrets"' || fail "the login does not name the role of External Secrets"
+grep -A1 -F 'name: CHECK_LOGIN' "$TMP/kit-test.yaml" | grep -F 'value: "yes"' >/dev/null || fail "the test does not ask the Kubernetes-auth login"
+grep -A1 -F 'name: AUTH_ROLE' "$TMP/kit-test.yaml" | grep -F 'value: "external-secrets"' >/dev/null || fail "the login does not name the role of External Secrets"
 # SEC-330: the only Secret the test mounts is the listener certificate, and of it only the public ca.crt.
-if grep -F 'secretName:' "$TMP/kit-test.yaml" | grep -q -v -F 'secretName: openbao-listener-tls'; then
+if grep -F 'secretName:' "$TMP/kit-test.yaml" | grep -v -F 'secretName: openbao-listener-tls' >/dev/null; then
   fail "the test mounts a Secret other than the listener certificate"
 fi
-grep -F -- '- {key:' "$TMP/kit-test.yaml" | grep -q -v -F -- '- {key: ca.crt, path: ca.crt}' && fail "the test mounts a key of the listener certificate other than ca.crt"
+grep -F -- '- {key:' "$TMP/kit-test.yaml" | grep -v -F -- '- {key: ca.crt, path: ca.crt}' >/dev/null && fail "the test mounts a key of the listener certificate other than ca.crt"
 grep -q -F -- '- {key: ca.crt, path: ca.crt}' "$TMP/kit-test.yaml" || fail "the test does not mount the CA of the listener"
-grep -A1 -F 'name: BAO_CACERT' "$TMP/kit-test.yaml" | grep -q -F 'value: /etc/openbao-listener/ca.crt' || fail "the test does not trust the CA of the listener"
-grep -A1 -F 'name: STAGE' "$TMP/kit-test.yaml" | grep -q -F 'value: "tls"' || fail "the default listener stage is not tls"
-grep -A1 -F 'name: PODS' "$TMP/kit-test.yaml" | grep -q -F 'openbao-0.openbao-internal.openbao.svc.cluster.local' || fail "the test does not dial each server pod"
+grep -A1 -F 'name: BAO_CACERT' "$TMP/kit-test.yaml" | grep -F 'value: /etc/openbao-listener/ca.crt' >/dev/null || fail "the test does not trust the CA of the listener"
+grep -A1 -F 'name: STAGE' "$TMP/kit-test.yaml" | grep -F 'value: "tls"' >/dev/null || fail "the default listener stage is not tls"
+grep -A1 -F 'name: PODS' "$TMP/kit-test.yaml" | grep -F 'openbao-0.openbao-internal.openbao.svc.cluster.local' >/dev/null || fail "the test does not dial each server pod"
 
 echo "[function-test] Case 2: another release and namespace: the test dials the subchart's own Service"
 helm template bao . --namespace vault "${SEAL[@]}" > "$TMP/other.yaml"
@@ -53,7 +53,7 @@ grep -q -E '^  name: bao-openbao$' "$TMP/other.yaml" || fail "the subchart rende
 echo "[function-test] Case 3: Kubernetes auth off: only the health question is asked"
 helm template openbao . --namespace openbao "${KIT[@]}" --set kubernetesAuth.enabled=false \
   --show-only "$TEST" > "$TMP/noauth-test.yaml"
-grep -A1 -F 'name: CHECK_LOGIN' "$TMP/noauth-test.yaml" | grep -q -F 'value: "no"' || fail "the login is asked while Kubernetes auth is off"
+grep -A1 -F 'name: CHECK_LOGIN' "$TMP/noauth-test.yaml" | grep -F 'value: "no"' >/dev/null || fail "the login is asked while Kubernetes auth is off"
 
 echo "[function-test] Case 4: no seal stanza (chart default) renders no test"
 helm template openbao . --namespace openbao > "$TMP/default.yaml"

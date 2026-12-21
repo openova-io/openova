@@ -185,8 +185,8 @@ jobs:
         id: vars
         run: |
           set -euo pipefail
-          echo "sha_short=$(echo $GITHUB_SHA | head -c 7)" >> "$GITHUB_OUTPUT"
-          APPVER=$(grep -E '^appVersion:' products/chargeback/docrender/chart/Chart.yaml | head -1 | sed -E 's/appVersion:[[:space:]]*"?([^"]+)"?/\1/')
+          echo "sha_short=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          APPVER=$(grep -E '^appVersion:' products/chargeback/docrender/chart/Chart.yaml | sed -n 1p | sed -E 's/appVersion:[[:space:]]*"?([^"]+)"?/\1/')
           [ -n "$APPVER" ] || { echo "could not read appVersion"; exit 1; }
           echo "app_version=${APPVER}" >> "$GITHUB_OUTPUT"
 
@@ -249,7 +249,7 @@ jobs:
             -H "X-Render-Token: $TOKEN" \
             --data @products/chargeback/docrender/testdata/bss-invoice.json \
             -o /tmp/smoke.pdf http://127.0.0.1:18081/v1/render
-          head -c 5 /tmp/smoke.pdf | grep -q '%PDF-' || { echo "FAIL: the response is not a PDF"; head -c 200 /tmp/smoke.pdf; exit 1; }
+          head -c 5 /tmp/smoke.pdf | grep '%PDF-' >/dev/null || { echo "FAIL: the response is not a PDF"; head -c 200 /tmp/smoke.pdf; exit 1; }
           size=$(stat -c%s /tmp/smoke.pdf)
           [ "$size" -gt 1200 ] || { echo "FAIL: the rendered document is only $size bytes"; exit 1; }
           # The TEXT LAYER carries the invoice: a blank page of the right size
@@ -272,7 +272,7 @@ jobs:
           echo "body cap OK"
 
           # The secret must never reach the logs.
-          if docker logs "dr-smoke-${GITHUB_RUN_ID}" 2>&1 | grep -q "$TOKEN"; then
+          if docker logs "dr-smoke-${GITHUB_RUN_ID}" 2>&1 | grep "$TOKEN" >/dev/null; then
             echo "FAIL: RENDER_TOKEN leaked into the logs"; exit 1
           fi
           echo "no secret in logs OK"

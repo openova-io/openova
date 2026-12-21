@@ -59,7 +59,7 @@ check() { # <full render> -> 0 when the hand-over holds, else 1 with the reason 
   [ "$(yq '.metadata.annotations["helm.sh/hook"]' "$job")" = "pre-upgrade" ] \
     || { echo "the Job is not a pre-upgrade-only hook (hook: $(yq '.metadata.annotations["helm.sh/hook"]' "$job"))" >&2; return 1; }
   ours="$(yq '.metadata.annotations["helm.sh/hook-weight"]' "$job")"
-  min="$(yq ea "select(.metadata.annotations[\"helm.sh/hook\"] | test(\"pre-upgrade\")) | select(.metadata.name != \"$JOB\") | .metadata.annotations[\"helm.sh/hook-weight\"] // \"0\"" "$r" | sort -n | head -1)"
+  min="$(yq ea "select(.metadata.annotations[\"helm.sh/hook\"] | test(\"pre-upgrade\")) | select(.metadata.name != \"$JOB\") | .metadata.annotations[\"helm.sh/hook-weight\"] // \"0\"" "$r" | sort -n | sed -n 1p)"
   [ -n "$min" ] || min=0
   [ "$ours" -lt "$min" ] || { echo "the Job's weight $ours is not below every other pre-upgrade hook (lowest other: $min)" >&2; return 1; }
   [ "$(yq '.spec.template.spec.containers[0].args[0]' "$job")" = "release-org-tenants-source" ] \

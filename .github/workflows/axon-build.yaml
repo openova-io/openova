@@ -97,7 +97,7 @@ jobs:
             -v "${cred}:/var/run/secrets/openova:ro" \
             ${{ env.IMAGE }}:test
           # A free host port docker chose: two runs on one machine never share it.
-          port="$(docker port "smoke-${GITHUB_RUN_ID}" 3001/tcp | head -1)"; port="${port##*:}"
+          port="$(docker port "smoke-${GITHUB_RUN_ID}" 3001/tcp | sed -n 1p)"; port="${port##*:}"
           ok=0
           for _ in $(seq 1 30); do
             if curl -fsS "http://127.0.0.1:${port}/health" > /tmp/health.json 2>/dev/null; then ok=1; break; fi
@@ -144,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           VALUES=products/axon/chart/values.yaml
-          if ! printf '%s\n' "${DIGEST}" | grep -qxE 'sha256:[0-9a-f]{64}'; then
+          if ! printf '%s\n' "${DIGEST}" | grep -xE 'sha256:[0-9a-f]{64}' >/dev/null; then
             echo "::error::the push gave no digest (got '${DIGEST}')"
             exit 1
           fi

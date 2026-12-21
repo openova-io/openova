@@ -66,7 +66,7 @@ echo "PASS 2: keycloak-admin carries resource-policy: keep (stable across reinst
 
 # Test 3: bitnami subchart wired at keycloak-admin → does NOT mint its own
 # `keycloak` Secret (which would re-randomize on a fresh-namespace install).
-BITNAMI_SECRET="$(echo "$OUT" | yq 'select(.kind=="Secret" and .metadata.name=="keycloak") | .metadata.name' | head -1)"
+BITNAMI_SECRET="$(echo "$OUT" | yq 'select(.kind=="Secret" and .metadata.name=="keycloak") | .metadata.name' | sed -n 1p)"
 if [ -n "$BITNAMI_SECRET" ] && [ "$BITNAMI_SECRET" != "null" ]; then
   echo "FAIL 3: bitnami subchart still mints its own 'keycloak' Secret — auth.existingSecret not wired, password will regenerate"
   exit 1

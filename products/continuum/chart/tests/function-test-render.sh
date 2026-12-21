@@ -19,10 +19,10 @@ echo "[function-test] Case 2: the test asks /healthz of the controller's Service
 helm template continuum . --namespace catalyst-system "${ON[@]}" > "$TMP/on.yaml"
 python3 "$CHECK" --chart bp-continuum --release continuum < "$TMP/on.yaml"
 grep -q -F 'value: "http://continuum-controller.catalyst-system.svc.cluster.local:8081/healthz"' "$TMP/on.yaml" || fail "the test does not ask GET /healthz of continuum-controller on port 8081"
-grep -A 3 -E '^kind: Service$' "$TMP/on.yaml" | grep -q -E '^  name: continuum-controller$' || fail "the chart renders no Service continuum-controller"
-grep -A 1 -E '^    - name: health$' "$TMP/on.yaml" | grep -q -E '^      port: 8081$' || fail "the Service continuum-controller does not serve the health port 8081"
+grep -A 3 -E '^kind: Service$' "$TMP/on.yaml" | grep -E '^  name: continuum-controller$' >/dev/null || fail "the chart renders no Service continuum-controller"
+grep -A 1 -E '^    - name: health$' "$TMP/on.yaml" | grep -E '^      port: 8081$' >/dev/null || fail "the Service continuum-controller does not serve the health port 8081"
 grep -q -F -- '--health-probe-bind-address=:8081' "$TMP/on.yaml" || fail "the controller does not serve its probes on 8081"
-grep -A 2 -F 'livenessProbe:' "$TMP/on.yaml" | grep -q -F 'path: /healthz' || fail "the controller's probe path is not /healthz, the path the test asks"
+grep -A 2 -F 'livenessProbe:' "$TMP/on.yaml" | grep -F 'path: /healthz' >/dev/null || fail "the controller's probe path is not /healthz, the path the test asks"
 grep -q -F 'value: "https://kubernetes.default.svc.cluster.local:443/apis/dr.openova.io/v1"' "$TMP/on.yaml" || fail "the test does not ask the discovery of dr.openova.io/v1"
 grep -q -F "grep -q -E '\"name\" *: *\"continuums\"' /tmp/answer" "$TMP/on.yaml" || fail "the test does not look for the resource continuums in the answer"
 grep -q -F -- '--cacert "${sa}/ca.crt" -H "Authorization: Bearer $(cat "${sa}/token")"' "$TMP/on.yaml" || fail "the test does not send its token and verify the API with the cluster CA"
@@ -33,7 +33,7 @@ grep -q -F 'activeDeadlineSeconds: 300' "$TMP/on.yaml" && grep -q -F '"${SECONDS
 
 echo "[function-test] Case 3: the definition asked for is the one crds/ ships"
 grep -q -E '^  name: continuums\.dr\.openova\.io$' crds/continuum.yaml && grep -q -E '^    plural: continuums$' crds/continuum.yaml || fail "crds/continuum.yaml does not define continuums.dr.openova.io"
-grep -A 1 -E '^    - name: v1$' crds/continuum.yaml | grep -q -E '^      served: true$' || fail "crds/continuum.yaml does not serve v1"
+grep -A 1 -E '^    - name: v1$' crds/continuum.yaml | grep -E '^      served: true$' >/dev/null || fail "crds/continuum.yaml does not serve v1"
 
 echo "[function-test] Case 4: another namespace, health port and bound are followed"
 helm template continuum . --namespace dr "${ON[@]}" --set continuum.health.port=9443 --set functionTest.timeoutSeconds=600 > "$TMP/other.yaml"

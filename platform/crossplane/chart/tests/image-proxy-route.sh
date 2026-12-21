@@ -53,7 +53,7 @@ echo "[image-proxy-route] Case 2: crossplane image resolves to the Harbor proxy-
 if ! grep -qE "image:\s*\"?${EXPECTED}:v2\.4\.3\"?" "$TMP/default.yaml"; then
   echo "FAIL: expected image '${EXPECTED}:v2.4.3' not found in rendered output." >&2
   echo "      Found these crossplane image refs instead:" >&2
-  grep -nE 'image:.*crossplane/crossplane' "$TMP/default.yaml" | head -10 >&2
+  grep -nE 'image:.*crossplane/crossplane' "$TMP/default.yaml" | sed -n '1,10p' >&2
   exit 1
 fi
 # Belt-and-suspenders: EVERY crossplane/crossplane image ref must be the proxy route.

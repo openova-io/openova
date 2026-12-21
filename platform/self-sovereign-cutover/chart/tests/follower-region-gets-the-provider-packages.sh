@@ -155,7 +155,7 @@ check_render() {
   for pack in ${all}; do
     # A pack that lists control-plane under spec.rolesNotOffered has no cluster in any region,
     # so no follower registry: exempt only where its contract proves the refusal.
-    if yq '.spec.rolesNotOffered // [] | .[]' "${root}/infra/providers/${pack}/pack.yaml" 2>/dev/null | grep -qx control-plane; then
+    if yq '.spec.rolesNotOffered // [] | .[]' "${root}/infra/providers/${pack}/pack.yaml" 2>/dev/null | grep -x control-plane >/dev/null; then
       t="infra/providers/${pack}/tests/not-offered.tftest.hcl"
       if [ -f "${root}/${t}" ] && awk 'f; /^# --- contract body ---$/ { f = 1 }' "${root}/${t}" | cmp -s - "${root}/${NOT_OFFERED}"; then
         echo "  info — RENDER ${pack}: not applicable: the control-plane role is not offered (refusal proven by tests/not-offered.tftest.hcl)"
@@ -163,7 +163,7 @@ check_render() {
       continue
     fi
     ex="infra/providers/${pack}/kit-exclude.txt"; at=""
-    [ -f "${root}/${ex}" ] && at=$(grep -n -x 'bp-harbor' "${root}/${ex}" | head -1 | cut -d: -f1)
+    [ -f "${root}/${ex}" ] && at=$(grep -n -x 'bp-harbor' "${root}/${ex}" | sed -n 1p | cut -d: -f1)
     if [ -n "${at}" ]; then
       echo "  info — RENDER ${pack}: its kit leaves out bp-harbor (${ex}:${at}): no region has a registry, so step 03 copies into none and no follower is served by one"
       continue
@@ -271,7 +271,7 @@ check_list() {
   for d in "${root}"/clusters/_template/root/* "${root}"/clusters/_template/providers/*/root/*; do
     [ -f "${d}/kustomization.yaml" ] || continue
     case "$(basename "${d}")" in *primary) role=primary ;; *secondary) role=secondary ;; *) continue ;; esac
-    if flux_children "$(cd "${d}" && pwd)" | grep -qx infrastructure-providers; then has=yes; else has=no; fi
+    if flux_children "$(cd "${d}" && pwd)" | grep -x infrastructure-providers >/dev/null; then has=yes; else has=no; fi
     if [ "${role}:${has}" = "primary:yes" ] || [ "${role}:${has}" = "secondary:no" ]; then echo "  ok   — LIST: ${d#"${root}"/} (${role}) applies infrastructure-providers: ${has}"
     else echo "  FAIL — LIST: ${d#"${root}"/} (${role}) applies infrastructure-providers: ${has}"; bad=1; fi
   done

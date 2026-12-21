@@ -451,7 +451,7 @@ render model-gateway --set crdsAndController=false --set "auth.issuer=https://co
 if cmp -s "$G" "$TMP/gw-guard.yaml"; then
   pass "with those three values the chart renders the policies of slot 81 in the primary region, and all else of it"
 else
-  fail "the three values of the DNS guard do not render what slot 81 renders: $(diff "$G" "$TMP/gw-guard.yaml" | head -n 5)"
+  fail "the three values of the DNS guard do not render what slot 81 renders: $(diff "$G" "$TMP/gw-guard.yaml" | sed -n '1,5p')"
 fi
 
 echo "[bp-model-gateway] R11: the controller part and the two slots"
@@ -587,7 +587,7 @@ done
 if cmp -s "$G" "$TMP/task-off.yaml"; then
   pass "an alias of a disabled task back end is skipped, not refused: the render is the slot's, byte for byte"
 else
-  fail "the task aliases of disabled back ends change the render: $(diff "$G" "$TMP/task-off.yaml" | head -n 5)"
+  fail "the task aliases of disabled back ends change the render: $(diff "$G" "$TMP/task-off.yaml" | sed -n '1,5p')"
 fi
 T="$TMP/task-on.yaml"
 models() { doc "$1" AgentgatewayModel | yq -N '.metadata.name' | sort | tr '\n' ' '; }
@@ -605,7 +605,7 @@ doc "$T" AgentgatewayPolicy model-auth > "$TMP/task-auth.yaml"
 if cmp -s "$TMP/auth.yaml" "$TMP/task-auth.yaml"; then
   pass "the task models are behind the same token check and identity headers as the chat models: model-auth is unchanged"
 else
-  fail "model-auth differs with the task back ends: $(diff "$TMP/auth.yaml" "$TMP/task-auth.yaml" | head -n 5)"
+  fail "model-auth differs with the task back ends: $(diff "$TMP/auth.yaml" "$TMP/task-auth.yaml" | sed -n '1,5p')"
 fi
 is "one meter Service per enabled back end, the three task back ends among them" \
   "$(doc "$T" Service | yq -N 'select(.metadata.name | test("^meter-")) | .metadata.name' | sort | tr '\n' ' ')" \
@@ -662,7 +662,7 @@ doc "$U" AgentgatewayPolicy model-auth > "$TMP/up-auth.yaml"
 if cmp -s "$TMP/auth.yaml" "$TMP/up-auth.yaml"; then
   pass "the upstream models are behind the same token check and identity headers: model-auth is unchanged"
 else
-  fail "model-auth differs with upstream on: $(diff "$TMP/auth.yaml" "$TMP/up-auth.yaml" | head -n 5)"
+  fail "model-auth differs with upstream on: $(diff "$TMP/auth.yaml" "$TMP/up-auth.yaml" | sed -n '1,5p')"
 fi
 is "meter-upstream selects the meter Pods on port 8080" \
   "$(doc "$U" Service meter-upstream | yq '.spec.selector["app.kubernetes.io/name"] + " " + (.spec.ports[0].port | tostring) + " " + .spec.ports[0].targetPort + " " + .spec.type')" \
@@ -738,7 +738,7 @@ doc "$C" AgentgatewayPolicy model-auth > "$TMP/child-auth.yaml"
 if cmp -s "$TMP/auth.yaml" "$TMP/child-auth.yaml"; then
   pass "the child's models are behind the same token check and identity headers: model-auth is unchanged"
 else
-  fail "model-auth differs in the child: $(diff "$TMP/auth.yaml" "$TMP/child-auth.yaml" | head -n 5)"
+  fail "model-auth differs in the child: $(diff "$TMP/auth.yaml" "$TMP/child-auth.yaml" | sed -n '1,5p')"
 fi
 names() { yq -N '.kind + "/" + .metadata.name' "$1" | grep -v -x null | LC_ALL=C sort; }
 names "$G" > "$TMP/names-gw.txt"
@@ -754,7 +754,7 @@ slot_values "$SLOT" false "" "" "https://$PARENT" > "$TMP/v-endpoint-only.yaml"
 if render model-gateway -f "$TMP/v-endpoint-only.yaml" > "$TMP/endpoint-only.yaml" 2> "$TMP/endpoint-only.err" && cmp -s "$G" "$TMP/endpoint-only.yaml"; then
   pass "the parent's endpoint with ORIGIN_PARENT_MODEL_UPSTREAM unset leaves upstream off: the render is the slot's, byte for byte"
 else
-  fail "the parent's endpoint alone changes the render: $(cat "$TMP/endpoint-only.err") $(diff "$G" "$TMP/endpoint-only.yaml" | head -n 5)"
+  fail "the parent's endpoint alone changes the render: $(cat "$TMP/endpoint-only.err") $(diff "$G" "$TMP/endpoint-only.yaml" | sed -n '1,5p')"
 fi
 slot_values "$SLOT" false "" "" "" true | yq ".meter.image.digest = \"$NEWDIGEST\"" - > "$TMP/v-key-only.yaml"
 refuses "backends.upstream.url is required when backends.upstream.enabled is true" "$TMP/v-key-only.yaml"
@@ -862,7 +862,7 @@ doc "$P" AgentgatewayPolicy model-auth > "$TMP/pub-auth.yaml"
 if cmp -s "$TMP/auth.yaml" "$TMP/pub-auth.yaml"; then
   pass "the route is behind the same token check: model-auth is unchanged"
 else
-  fail "model-auth differs with the route on: $(diff "$TMP/auth.yaml" "$TMP/pub-auth.yaml" | head -n 5)"
+  fail "model-auth differs with the route on: $(diff "$TMP/auth.yaml" "$TMP/pub-auth.yaml" | sed -n '1,5p')"
 fi
 is "model-auth stands on the listener llm alone and checks a virtual key of the registered ConfigMaps" \
   "$(yq '(.spec.targetRefs | length | tostring) + " " + .spec.targetRefs[0].kind + "/" + .spec.targetRefs[0].name + "/" + .spec.targetRefs[0].sectionName + " " + .spec.traffic.apiKeyAuthentication.configMapSelector.matchLabels["agentgateway.dev/apikey"]' "$TMP/pub-auth.yaml")" \
@@ -905,7 +905,7 @@ same_but "$P" > "$TMP/pub-rest.yaml"
 if cmp -s "$TMP/gw-rest.yaml" "$TMP/pub-rest.yaml"; then
   pass "the route changes nothing else: the rest of the render is the slot's, byte for byte (the route, the fence, model-auth-children, the listener children and each model's second parent aside)"
 else
-  fail "the route changes more than the route and the fence: $(diff "$TMP/gw-rest.yaml" "$TMP/pub-rest.yaml" | head -n 5)"
+  fail "the route changes more than the route and the fence: $(diff "$TMP/gw-rest.yaml" "$TMP/pub-rest.yaml" | sed -n '1,5p')"
 fi
 is "publish on, every other region: the Service model-gateway alone" \
   "$(render model-gateway -f "$TMP/v-secondary.yaml" --set publish.enabled=true | yq -N '.kind + "/" + .metadata.name' | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
@@ -919,7 +919,7 @@ cell() {
   if out="$(render model-gateway -f "$f" 2> "$TMP/cell.err")"; then
     echo "$out" | yq 'select(.kind == "AgentgatewayModel" and .metadata.name == "agent-default") | .spec.custom.providerOverride + " " + .spec.policies.finalTransformations[0].expression'
   else
-    echo "refused: $(sed -n 's/.*\(names the disabled back end [a-z]*\).*/\1/p' "$TMP/cell.err" | head -n 1)"
+    echo "refused: $(sed -n 's/.*\(names the disabled back end [a-z]*\).*/\1/p' "$TMP/cell.err" | sed -n 1p)"
   fi
 }
 table=""

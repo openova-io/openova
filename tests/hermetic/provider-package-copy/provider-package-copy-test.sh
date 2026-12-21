@@ -80,15 +80,15 @@ mkdir -p "${BIN}" "${W}/certs" "${W}/out"
 ORAS_VERSION=$(sed -n 's/^ *ORAS_VERSION: *\([0-9.]*\) *$/\1/p' "${PUBLISHER_WF}")
 ORAS_SHA256=$(sed -n 's/^ *ORAS_SHA256: *\([0-9a-f]*\) *$/\1/p' "${PUBLISHER_WF}")
 [ -n "${ORAS_VERSION}" ] && [ "${#ORAS_SHA256}" -eq 64 ] || die "no ORAS_VERSION and ORAS_SHA256 in ${PUBLISHER_WF}"
-SKOPEO_VERSION=$(sed -n "s/^ *SKOPEO_VERSION: *'\([^']*\)'.*/\1/p" "${WARMUP_WF}" | head -n 1)
-SKOPEO_URL=$(sed -n "s/^ *SKOPEO_URL: *'\([^']*\)'.*/\1/p" "${WARMUP_WF}" | head -n 1)
-SKOPEO_SHA256=$(sed -n "s/^ *SKOPEO_SHA256: *'\([0-9a-f]*\)'.*/\1/p" "${WARMUP_WF}" | head -n 1)
+SKOPEO_VERSION=$(sed -n "s/^ *SKOPEO_VERSION: *'\([^']*\)'.*/\1/p" "${WARMUP_WF}" | sed -n 1p)
+SKOPEO_URL=$(sed -n "s/^ *SKOPEO_URL: *'\([^']*\)'.*/\1/p" "${WARMUP_WF}" | sed -n 1p)
+SKOPEO_SHA256=$(sed -n "s/^ *SKOPEO_SHA256: *'\([0-9a-f]*\)'.*/\1/p" "${WARMUP_WF}" | sed -n 1p)
 [ -n "${SKOPEO_VERSION}" ] && [ -n "${SKOPEO_URL}" ] && [ "${#SKOPEO_SHA256}" -eq 64 ] \
   || die "${WARMUP_WF} pins no skopeo (SKOPEO_VERSION, SKOPEO_URL and SKOPEO_SHA256 of its install step)"
 # The copier runs the image of the cutover pod, read from the render of step 08.
 helm template ssc "${CHART_DIR}" --set sovereign.fqdn=sov.example.test --show-only templates/08-egress-block-test-job.yaml >"${W}/pod.yaml" 2>"${W}/render.err" \
   || { cat "${W}/render.err"; die "helm template of step 08 failed"; }
-COPIER_IMAGE=$(grep -o 'proxy-dockerhub/alpine/k8s:[^"[:space:]]*' "${W}/pod.yaml" | head -n 1)
+COPIER_IMAGE=$(grep -o 'proxy-dockerhub/alpine/k8s:[^"[:space:]]*' "${W}/pod.yaml" | sed -n 1p)
 [ -n "${COPIER_IMAGE}" ] || die "the pod of step 08 does not run alpine/k8s"
 COPIER_IMAGE="docker.io/${COPIER_IMAGE#proxy-dockerhub/}"
 say "ORAS ${ORAS_VERSION} (the publisher's), skopeo ${SKOPEO_VERSION} (the warm-up's, sha256 ${SKOPEO_SHA256}), copier ${COPIER_IMAGE}, registries ${REGISTRY_IMAGE}"
@@ -134,7 +134,7 @@ run_block "${WARMUP_WF}" '*SKOPEO_SHA256' >"${W}/warmup-install.sh"
 run_block "${WARMUP_WF}" 'copy_one() {' >"${W}/warmup-step.sh"
 [ -s "${W}/warmup-install.sh" ] || die "${WARMUP_WF} has no step that fetches its pinned skopeo"
 [ -s "${W}/warmup-step.sh" ] || die "${WARMUP_WF} has no step that defines copy_one: nothing to run"
-WARMUP_TLS=$(sed -n "s/^ *PREWARM_DEST_TLS_VERIFY: *'\([a-z]*\)'.*/\1/p" "${WARMUP_WF}" | head -n 1)
+WARMUP_TLS=$(sed -n "s/^ *PREWARM_DEST_TLS_VERIFY: *'\([a-z]*\)'.*/\1/p" "${WARMUP_WF}" | sed -n 1p)
 # The ref being warmed is a tree WITHOUT the cutover chart; its list builder is a stand-in naming
 # one first-party image (gh-fail: one ghcr does not have). The workflow's own commit is this tree.
 for g in gh:app gh-fail:absent gh-listed:app; do
@@ -226,7 +226,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   { echo "### provider-package-copy (hermetic)"; echo; echo '```'; cat "${RES}" 2>/dev/null; echo '```'; } >>"${GITHUB_STEP_SUMMARY}"
 fi
 if [ "${rc}" -ne 0 ] || [ ! -s "${RES}" ] || grep -q 'FAIL' "${RES}"; then
-  grep -h 'level=fatal' "${W}/out/"*.out 2>/dev/null | sort -u | sed 's/^ */  skopeo said: /' | head -n 3
+  grep -h 'level=fatal' "${W}/out/"*.out 2>/dev/null | sort -u | sed 's/^ */  skopeo said: /' | sed -n '1,3p'
   say "FAILED"
   exit 1
 fi

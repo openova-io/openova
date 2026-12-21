@@ -60,14 +60,14 @@ OPS_IMAGE="ops.example.test/sovereign-ops:t-ops"
 echo "[step03-closure-copy] (a) step 03 copies by closure-copy, after the re-seed and the pre-flight it keeps"
 n=$(count '/ops/sovereign-ops closure-copy "\$@"' "${TMP}/run.sh")
 [ "${n}" = 1 ] && pass "run.sh calls /ops/sovereign-ops closure-copy once" || fail "run.sh calls /ops/sovereign-ops closure-copy ${n} times, want 1"
-cc=$(grep -n '/ops/sovereign-ops closure-copy "\$@"' "${TMP}/run.sh" | head -n 1 | cut -d: -f1)
+cc=$(grep -n '/ops/sovereign-ops closure-copy "\$@"' "${TMP}/run.sh" | sed -n 1p | cut -d: -f1)
 # Besides the image check of (d), the only other call is the pre-flight's read of the candidate's
 # chart pins, which copies nothing.
 o=$(grep '/ops/sovereign-ops closure-copy' "${TMP}/run.sh" | grep -v 'closure-copy "\$@"' | grep -v 'closure-copy --help ')
 [ "$(grep -c . <<<"${o}")" = 1 ] && grep -q -- 'closure-copy --list-charts ' <<<"${o}" \
   && pass "the one other call is --list-charts (the pre-flight's read)" || fail "other closure-copy calls: ${o}"
-rs=$(grep -n 're-seeded totalSteps' "${TMP}/run.sh" | head -n 1 | cut -d: -f1)
-pf=$(grep -n 'settled-roll-preflight BEGIN' "${TMP}/run.sh" | head -n 1 | cut -d: -f1)
+rs=$(grep -n 're-seeded totalSteps' "${TMP}/run.sh" | sed -n 1p | cut -d: -f1)
+pf=$(grep -n 'settled-roll-preflight BEGIN' "${TMP}/run.sh" | sed -n 1p | cut -d: -f1)
 if [ -n "${rs}" ] && [ -n "${pf}" ] && [ -n "${cc}" ] && [ "${rs}" -lt "${cc}" ] && [ "${pf}" -lt "${cc}" ]; then
   pass "the status re-seed (line ${rs}) and the settled-roll pre-flight (line ${pf}) run before the copy (line ${cc})"
 else fail "re-seed at '${rs}', pre-flight at '${pf}', copy at '${cc}': both must stay and run before the copy"; fi
@@ -102,7 +102,7 @@ img=$(grep -A1 -- '- name: ops-binary' "${TMP}/sec-job.yaml" | sed -n 's/^ *imag
 for ((i = 0; i < ${#VALS[@]}; i += 2)); do
   k=${VALS[i]%%=*}; want=${VALS[i]#*=}
   case "${k}" in RELEASE_VERSION | RELEASE_PUBLIC_KEY_B64) continue ;; esac # handed over by step 03, below
-  got=$(grep -A1 -- "- name: ${k}\$" "${TMP}/sec-job.yaml" | sed -n 's/^ *value: *//p' | tr -d '"' | head -n 1)
+  got=$(grep -A1 -- "- name: ${k}\$" "${TMP}/sec-job.yaml" | sed -n 's/^ *value: *//p' | tr -d '"' | sed -n 1p)
   [ "${got}" = "${want}" ] && pass "secondary env ${k}=${got}" || fail "secondary env ${k}='${got}', want ${want}"
 done
 # The release version step 03 resolved and the key it verified with reach the secondary region
@@ -126,8 +126,8 @@ gate() { # gate <script>: run it up to the image check's closing fi, then print 
   sh "${TMP}/gate.sh" >"${TMP}/gate.out" 2>&1
 }
 for s in run.sh sec.sh; do
-  hc=$(grep -n 'closure-copy --help' "${TMP}/${s}" | head -n 1 | cut -d: -f1)
-  fw=$(grep -nE 'kubectl |curl |closure-copy "\$@"' "${TMP}/${s}" | head -n 1 | cut -d: -f1)
+  hc=$(grep -n 'closure-copy --help' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
+  fw=$(grep -nE 'kubectl |curl |closure-copy "\$@"' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
   [ -n "${hc}" ] && [ -n "${fw}" ] && [ "${hc}" -lt "${fw}" ] && pass "${s}: the image check (line ${hc}) runs before any kubectl, curl or copy (line ${fw})" \
     || fail "${s}: the image check is at line '${hc}', the first kubectl, curl or copy at '${fw}'"
   stub '  -release-path string' '  -to string'

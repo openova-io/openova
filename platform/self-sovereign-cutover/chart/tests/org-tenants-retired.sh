@@ -44,9 +44,9 @@ render() { # render <out> [--set ...]
 # gate_names_org_tenants <render>: prints each place the render still names the retired source.
 gate_names_org_tenants() {
   grep -n -E 'org-tenants|ORG_TENANTS' "$1" | cut -c1-160
-  grep -A1 -F -- '- name: HOST_KS_NAMES' "$1" | grep -q -F 'value: "bootstrap-kit sovereign-tls"' \
+  grep -A1 -F -- '- name: HOST_KS_NAMES' "$1" | grep -F 'value: "bootstrap-kit sovereign-tls"' >/dev/null \
     || echo "HOST_KS_NAMES is not \"bootstrap-kit sovereign-tls\""
-  grep -A1 -F -- '- name: HOST_KS_OPTIONAL_NAMES' "$1" | grep -q -F 'value: ""' \
+  grep -A1 -F -- '- name: HOST_KS_OPTIONAL_NAMES' "$1" | grep -F 'value: ""' >/dev/null \
     || echo "HOST_KS_OPTIONAL_NAMES is not empty"
   yq -r 'select(.kind == "ClusterRole") | .rules[]
     | select((.resources // []) | any_c(. == "kustomizations"))
@@ -117,7 +117,7 @@ wrong_form "${TMP}/kit.txt" >"${TMP}/d.out"
   || fail "not in the repointed form: $(tr '\n' ';' <"${TMP}/d.out")"
 KS="${REPO}/clusters/_template/root/base-primary/bootstrap-kit.yaml"
 [ "$(yq -r '.spec.path' "${KS}")" = "./clusters/_template/bootstrap-kit" ] \
-  && yq -r '.spec.postBuild.substituteFrom[].name' "${KS}" | grep -qx 'sovereign-variables' \
+  && yq -r '.spec.postBuild.substituteFrom[].name' "${KS}" | grep -x 'sovereign-variables' >/dev/null \
   && pass "the kit's Kustomization substitutes from sovereign-variables" \
   || fail "the Kustomization of ./clusters/_template/bootstrap-kit does not substitute from sovereign-variables"
 FLIP="${REPO}/core/cmd/sovereign-ops/internal/flip/flip.go"
@@ -127,10 +127,10 @@ grep -q -E '^[[:space:]]*keyHost[[:space:]]*= "REGISTRY_HOST"' "${FLIP}" && grep
 echo "[org-tenants-retired] (e) controls"
 cp "${TMP}/consumed.txt" "${TMP}/consumed-extra.txt"
 echo "bp-not-in-the-kit flux-system" >>"${TMP}/consumed-extra.txt"
-missing_in_kit "${TMP}/kit.txt" "${TMP}/consumed-extra.txt" | grep -qx 'flux-system/bp-not-in-the-kit' \
+missing_in_kit "${TMP}/kit.txt" "${TMP}/consumed-extra.txt" | grep -x 'flux-system/bp-not-in-the-kit' >/dev/null \
   && pass "a source the kit lacks is reported" || fail "a source the kit lacks is not reported"
 sed 's|^bp-openclaw flux-system oci://${REGISTRY_HOST:=ghcr.io}|bp-openclaw flux-system oci://ghcr.io|' "${TMP}/kit.txt" >"${TMP}/kit-pinned.txt"
-wrong_form "${TMP}/kit-pinned.txt" | grep -q '^bp-openclaw: ' \
+wrong_form "${TMP}/kit-pinned.txt" | grep '^bp-openclaw: ' >/dev/null \
   && pass "a url pinned to ghcr.io is reported" || fail "a url pinned to ghcr.io is not reported"
 
 if [ "${FAILURES}" -gt 0 ]; then

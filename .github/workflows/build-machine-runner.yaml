@@ -117,7 +117,7 @@ jobs:
           out="$(docker run --rm "$REF" --task=inventory)" || code=$?
           printf '%s\n' "$out"
           test "$code" = 1
-          printf '%s\n' "$out" | grep -q -F '"outcome":"Refused","message":"invalid-arguments: '
+          printf '%s\n' "$out" | grep -F '"outcome":"Refused","message":"invalid-arguments: ' >/dev/null
           job=(--read-only --mount 'type=tmpfs,destination=/run/machine-runner,tmpfs-mode=0777')
           docker run --rm "${job[@]}" --entrypoint /bin/sh "$REF" -c \
             'ansible --version && ansible-runner --version && trivy --version && oscap --version && mktemp -d /tmp/oscap.XXXXXX'
@@ -133,8 +133,8 @@ jobs:
             --evidence-prefix=smoke/node-1/run-1/)" || code=$?
           printf '%s\n' "$out"
           test "$code" = 1
-          printf '%s\n' "$out" | grep -q -F '"message":"evidence-upload-failed: sbom.cdx.json: '
-          printf '%s\n' "$out" | grep -q -F '"completed":true'
+          printf '%s\n' "$out" | grep -F '"message":"evidence-upload-failed: sbom.cdx.json: ' >/dev/null
+          printf '%s\n' "$out" | grep -F '"completed":true' >/dev/null
 
       # Sign the image and attest its bill of materials through the shared
       # action, before its tag is pinned. A composite action cannot read a

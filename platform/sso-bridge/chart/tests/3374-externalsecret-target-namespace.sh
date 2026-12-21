@@ -98,7 +98,7 @@ fi
 # The opt-out must short-circuit AFTER the OpenBao write (openbao_put) and
 # BEFORE the kubectl apply — i.e. the OpenBao bundle is still persisted so the
 # chart-side ES (which reads sso/<cid> from OpenBao) keeps working.
-if ! awk '/emit_external_secret\(\)/{f=1} f&&/openbao_put "sso\/\$\{cid\}"/{ob=1} f&&ob&&/skip_es.*=.*"true"/{print "OK"; exit}' "$SCRIPT" | grep -q OK; then
+if ! awk '/emit_external_secret\(\)/{f=1} f&&/openbao_put "sso\/\$\{cid\}"/{ob=1} f&&ob&&/skip_es.*=.*"true"/{print "OK"; exit}' "$SCRIPT" | grep OK >/dev/null; then
   echo "FAIL: the skipExternalSecret short-circuit must come AFTER openbao_put" >&2
   echo "      (the OpenBao bundle MUST still be written — the chart-side ES" >&2
   echo "      reads sso/<cid> from OpenBao)." >&2

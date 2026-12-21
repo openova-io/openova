@@ -356,7 +356,7 @@ jobs:
           # v4.44.3. Print what we actually got, so a future divergence is one
           # grep away in the log rather than a forensic exercise.
           echo "yq in PATH: $(yq --version)  (release pin: ${{ steps.pins.outputs.yq }})"
-          yq --version | grep -qF "${{ steps.pins.outputs.yq }}" || {
+          yq --version | grep -F "${{ steps.pins.outputs.yq }}" >/dev/null || {
             echo "::error title=yq pin not honoured::Installed yq does not report ${{ steps.pins.outputs.yq }}."
             exit 1
           }

@@ -85,7 +85,7 @@ jobs:
           fi
           sudo wget -qO /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${yq_versions}/yq_linux_amd64"
           sudo chmod +x /usr/local/bin/yq
-          yq --version | grep -qF "$yq_versions" || { echo "::error title=yq pin not honoured::Installed yq does not report $yq_versions."; exit 1; }
+          yq --version | grep -F "$yq_versions" >/dev/null || { echo "::error title=yq pin not honoured::Installed yq does not report $yq_versions."; exit 1; }
           echo "yq in PATH: $(yq --version)"
 
       - name: The follower region is served the provider packages, or needs none

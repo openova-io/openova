@@ -371,7 +371,7 @@ jobs:
           echo "$LISTING"
           for f in main.tf variables.tf outputs.tf versions.tf \
                    cloudinit-worker.tftpl ; do
-            if ! echo "$LISTING" | grep -q " ${f}\$"; then
+            if ! echo "$LISTING" | grep " ${f}\$" >/dev/null; then
               echo "Smoke test FAILED: /infra/providers/hetzner/${f} missing from image"
               exit 1
             fi
@@ -383,7 +383,7 @@ jobs:
           echo "$HUAWEI"
           for f in main.tf variables.tf outputs.tf versions.tf \
                    cloudinit-worker.tftpl ; do
-            if ! echo "$HUAWEI" | grep -q " ${f}\$"; then
+            if ! echo "$HUAWEI" | grep " ${f}\$" >/dev/null; then
               echo "Smoke test FAILED: /infra/providers/huawei/${f} missing from image"
               exit 1
             fi
@@ -395,7 +395,7 @@ jobs:
           SHARED=$(docker run --rm --entrypoint sh ${{ env.API_IMAGE }}:test \
             -c 'ls -la /infra/providers/_shared/')
           echo "$SHARED"
-          if ! echo "$SHARED" | grep -q " cloudinit-control-plane.tftpl\$"; then
+          if ! echo "$SHARED" | grep " cloudinit-control-plane.tftpl\$" >/dev/null; then
             echo "Smoke test FAILED: /infra/providers/_shared/cloudinit-control-plane.tftpl missing from image"
             exit 1
           fi
@@ -404,7 +404,7 @@ jobs:
           LEGACY=$(docker run --rm --entrypoint sh ${{ env.API_IMAGE }}:test \
             -c 'ls -la /infra/hetzner/main.tf')
           echo "$LEGACY"
-          echo "$LEGACY" | grep -q 'main.tf' || (echo "Legacy symlink missing"; exit 1)
+          echo "$LEGACY" | grep 'main.tf' >/dev/null || (echo "Legacy symlink missing"; exit 1)
           echo "All API smoke tests passed."
 
       # tofu CLI smoke test — the runtime image bundles the OpenTofu CLI
@@ -424,7 +424,7 @@ jobs:
           OUT=$(docker run --rm --entrypoint sh ${{ env.API_IMAGE }}:test \
             -c 'tofu version')
           echo "$OUT"
-          if ! echo "$OUT" | grep -q "^OpenTofu v${EXPECTED_TOFU_VERSION}\$"; then
+          if ! echo "$OUT" | grep "^OpenTofu v${EXPECTED_TOFU_VERSION}\$" >/dev/null; then
             echo "Smoke test FAILED: expected 'OpenTofu v${EXPECTED_TOFU_VERSION}', got:"
             echo "$OUT"
             exit 1

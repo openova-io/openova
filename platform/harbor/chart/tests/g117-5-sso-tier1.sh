@@ -45,7 +45,7 @@ echo "[g117-5-sso-tier1] Case 2: configure reconciler has OIDC_EXTRA_REDIRECT_PA
 if ! grep -q 'name: OIDC_EXTRA_REDIRECT_PARMS' "${tmpdir}/default.yaml"; then
   echo "FAIL: OIDC_EXTRA_REDIRECT_PARMS env missing from configure reconciler" >&2; exit 1
 fi
-if ! grep -A1 'name: OIDC_EXTRA_REDIRECT_PARMS' "${tmpdir}/default.yaml" | grep -q 'kc_idp_hint.*catalyst-pin'; then
+if ! grep -A1 'name: OIDC_EXTRA_REDIRECT_PARMS' "${tmpdir}/default.yaml" | grep 'kc_idp_hint.*catalyst-pin' >/dev/null; then
   echo "FAIL: OIDC_EXTRA_REDIRECT_PARMS value missing kc_idp_hint=catalyst-pin" >&2; exit 1
 fi
 echo "  PASS"
@@ -60,9 +60,9 @@ echo "[g117-5-sso-tier1] Case 4: opt-out path (idpHint='') sends '{}' to Harbor"
 "$helm" template smoke "$chart_dir" --set sso.sovereignFqdn=smoke.omani.works --set sso.idpHint='' \
   --api-versions external-secrets.io/v1 2>/dev/null > "${tmpdir}/optout.yaml"
 # OIDC_EXTRA_REDIRECT_PARMS should render value "{}"
-if ! grep -A1 'name: OIDC_EXTRA_REDIRECT_PARMS' "${tmpdir}/optout.yaml" | grep -q 'value: "{}"'; then
+if ! grep -A1 'name: OIDC_EXTRA_REDIRECT_PARMS' "${tmpdir}/optout.yaml" | grep 'value: "{}"' >/dev/null; then
   echo "FAIL: opt-out (idpHint='') did not render OIDC_EXTRA_REDIRECT_PARMS as '{}'" >&2
-  grep -A2 'name: OIDC_EXTRA_REDIRECT_PARMS' "${tmpdir}/optout.yaml" | head -5 >&2
+  grep -A2 'name: OIDC_EXTRA_REDIRECT_PARMS' "${tmpdir}/optout.yaml" | sed -n '1,5p' >&2
   exit 1
 fi
 echo "  PASS"
