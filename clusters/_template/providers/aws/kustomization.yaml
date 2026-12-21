@@ -1,12 +1,15 @@
 # The overlay of the AWS provider pack: the releases that only an AWS
 # Sovereign runs, and the pack's Compositions. The Flux Kustomization
 # provider-pack (clusters/_template/root/base-primary/provider-pack.yaml)
-# applies this folder in every region. The pack has no release of its own
-# in the shared kit yet; a bootstrap-kit entry added here is the release part
-# of a slot file of the shared kit, named where it lies, and builds because
-# Flux builds with the load option LoadRestrictionsNone. A compositions/
-# entry is one Composition of contract C6, named
-# <contract>-<implementation> as its file. A values/ entry is the document
+# applies this folder in every region. A bootstrap-kit entry is the release
+# part of a slot file of the shared kit, named where it lies, and builds
+# because Flux builds with the load option LoadRestrictionsNone. The pack's
+# slots 55d (the storage driver) and 55e (the cloud controller) came after
+# the other clouds' slots: their source parts are listed by sources/ (one
+# Kustomization of the two -source.yaml files), never by the shared kit, so
+# no other cloud's render holds anything of them. A compositions/ entry
+# is one Composition of contract C6, named <contract>-<implementation> as
+# its file. A values/ entry is the document
 # provider-values-<release> that one release of the shared kit reads through
 # an optional valuesFrom entry. pack-substitutes.yaml is the ConfigMap of
 # the kit keys this cloud gives every region (the cloud's API domain, the
@@ -17,6 +20,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
+  - sources
+  - ../../bootstrap-kit/55d-bp-aws-ebs-csi.yaml
+  - ../../bootstrap-kit/55e-bp-aws-cloud-controller.yaml
   - compositions/nodepool-native.yaml
   - compositions/waf-coraza.yaml
   - values/provider-values-bp-machine-operations.yaml

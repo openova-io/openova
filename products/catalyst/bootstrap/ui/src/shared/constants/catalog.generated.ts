@@ -211,6 +211,88 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-aws-cloud-controller",
+    "slug": "aws-cloud-controller",
+    "title": "AWS cloud controller",
+    "summary": "The cloud controller of a Sovereign region on AWS: the upstream AWS\ncloud controller manager with its node controllers only, keeping each\nnode's addresses and removing the node of a machine that is gone. Its\nservice controller is off, so no Service gets a cloud load balancer.\nIt calls the cloud with the node's instance profile; no key is stored.\nBootstrap-kit slot 55e, listed only by the AWS provider overlay,\ninstalls it.\n",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "1.0.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-aws-ebs-csi",
+    "slug": "aws-ebs-csi",
+    "title": "AWS block storage",
+    "summary": "The block storage of a Sovereign region on AWS: the upstream EBS CSI\ndriver and the cluster's default StorageClass, encrypted general-purpose\nvolumes created in the zone of the first consumer. The driver calls the\ncloud with the node's instance profile; no key is stored. Bootstrap-kit\nslot 55d, listed only by the AWS provider overlay, installs it.\n",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "1.0.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-axon",
     "slug": "axon",
     "title": "Axon",
@@ -4752,6 +4834,8 @@ export const TOPOLOGY_BY_ID: Readonly<Record<string, BlueprintTopology>> = Objec
 export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/agenity/blueprint.yaml",
   "platform/agents-service-management/blueprint.yaml",
+  "platform/aws-cloud-controller/blueprint.yaml",
+  "platform/aws-ebs-csi/blueprint.yaml",
   "platform/axon/blueprint.yaml",
   "platform/bge/blueprint.yaml",
   "platform/capability-probe/blueprint.yaml",

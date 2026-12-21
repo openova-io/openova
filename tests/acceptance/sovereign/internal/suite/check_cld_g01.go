@@ -252,8 +252,27 @@ func cldG01ReadKit(root string) (cldG01Kit, error) {
 		if err != nil {
 			return kit, err
 		}
+		// A folder entry is a Kustomization of its own (the AWS overlay's
+		// sources/ lists the source parts of its slots): its entries are
+		// read as entries of the overlay.
+		var files []string
 		for _, e := range entries {
-			docs, err := cldG01Releases(filepath.Join(filepath.Dir(o), filepath.FromSlash(e)))
+			p := filepath.Join(filepath.Dir(o), filepath.FromSlash(e))
+			st, err := os.Stat(p)
+			if err != nil || !st.IsDir() {
+				files = append(files, p)
+				continue
+			}
+			sub, err := cldG01Resources(filepath.Join(p, "kustomization.yaml"))
+			if err != nil {
+				return kit, fmt.Errorf("an entry of the overlay %s: %w", o, err)
+			}
+			for _, s := range sub {
+				files = append(files, filepath.Join(p, filepath.FromSlash(s)))
+			}
+		}
+		for _, f := range files {
+			docs, err := cldG01Releases(f)
 			if err != nil {
 				return kit, fmt.Errorf("an entry of the overlay %s: %w", o, err)
 			}

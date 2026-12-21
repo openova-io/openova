@@ -64,6 +64,7 @@ on:
       - 'platform/*-cloud-controller/chart/**'
       - 'platform/*-csi/chart/templates/node-daemonset.yaml'
       - 'platform/*-csi/chart/values.yaml'
+      - 'platform/aws-ebs-csi/chart/**'
       - 'platform/k8s-ws-proxy/chart/templates/_helpers.tpl'
       - 'platform/kagent/chart/**'
       - 'platform/kube-access-lib/chart/**'
