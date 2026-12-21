@@ -392,12 +392,12 @@ type RegionSpec struct {
 	// empty (mirroring the ControlPlaneSize/WorkerSize per-region→singular
 	// derivation), and writeTfvars threads that one umbrella value into the
 	// `default_storage_class` tofu var → the cloud-init
-	// `SOVEREIGN_CNPG_STORAGE_CLASS` substitute. Per-region cloud-init
-	// rendering of distinct classes (the mixed-provider multi-region case)
-	// would also require extending the tofu `regions` object type and the
-	// template substitute, which is out of scope here — so a value set on a
-	// non-primary region is currently accepted but not independently
-	// rendered. Kept on the struct so that extension is additive.
+	// `SOVEREIGN_CNPG_STORAGE_CLASS` substitute. A value set on a
+	// non-primary region is accepted but not rendered on its own: rendering
+	// distinct classes per region needs the tofu `regions` object type and
+	// the template substitute to carry one. When the regions use more than
+	// one provider, an explicit class does not apply to the other provider's
+	// group, which takes that provider's default (groupRequest).
 	StorageClass string `json:"storageClass,omitempty"`
 
 	// ClusterMeshName — Cilium ClusterMesh peer name override for this
@@ -466,11 +466,18 @@ type Request struct {
 	// deployment, one of providers.Names(). Required: Validate() returns a
 	// *providers.FieldError on "provider" for an empty value and
 	// `unsupported provider "<x>"; known: <names>` for an unknown one. It is
-	// never defaulted and never inferred from the credentials present.
+	// never defaulted and never inferred from the credentials present. Each
+	// entry of Regions names its own provider (RegionSpec.Provider), and
+	// ProviderGroups derives the groups of the request from them: when the
+	// regions name more than one provider, Provider is derived as the one of
+	// Regions[0] (ResolveProvider), and Validate refuses the request by name
+	// until groups of different providers are enabled.
 	Provider string `json:"provider,omitempty"`
 
 	// Installation — the installation document laid over the pack profile of
-	// Provider (its metadata.name). Empty: the pack profile alone.
+	// Provider (its metadata.name). Empty: the pack profile alone. It applies
+	// to the home provider's group only; another provider's group reads that
+	// provider's own profile.
 	Installation string `json:"installation,omitempty"`
 
 	// Credentials — the credential map of the provider, keyed by the
@@ -482,6 +489,14 @@ type Request struct {
 	// taken from a body. The stored record keeps the keys and redacts every
 	// value.
 	Credentials map[string]string `json:"credentials,omitempty"`
+
+	// CredentialsByProvider — the credential map of each provider the regions
+	// use, keyed by provider name; CredentialsFor reads it. A one-provider
+	// request needs none: Credentials stays the home provider's map, and
+	// Validate folds an entry for the home provider into it. An entry for a
+	// provider no region uses is refused, and so is a server-only key in any
+	// entry (RefuseServerOnlyCredentials).
+	CredentialsByProvider map[string]map[string]string `json:"credentialsByProvider,omitempty"`
 
 	// Legacy singular fields. When Regions is non-empty Validate()
 	// derives these from Regions[0] so writeTfvars()'s single-region
@@ -1043,7 +1058,15 @@ func (r *Request) Validate() error {
 	// The adapter of the provider validates and normalises the request
 	// (CLD-103): the required credentials, the region capabilities and every
 	// provider rule are applied by its Normalize, read from the effective
-	// cloud profile.
+	// cloud profile. A request whose regions use more than one provider is
+	// refused by name first; the credentials of the home provider given in
+	// credentialsByProvider are folded into Credentials.
+	if err := refuseMixedProviders(r); err != nil {
+		return err
+	}
+	if err := foldCredentialsByProvider(r); err != nil {
+		return err
+	}
 	if err := r.normalize(); err != nil {
 		return err
 	}
@@ -1276,12 +1299,16 @@ func regionsProvider(regions []RegionSpec) string {
 
 // ResolveProvider returns the lower-case provider of r: the top-level
 // Provider, else the one provider every regions[] entry names (the wizard
-// names it per region, StepReview.tsx), else "". The create handler calls it
-// before it stamps any server-side value, so both request shapes take one
-// path; normalize calls it too.
+// names it per region, StepReview.tsx), else, when the entries name more than
+// one, the provider of Regions[0] (the home provider of ProviderGroups), else
+// "". The create handler calls it before it stamps any server-side value, so
+// both request shapes take one path; normalize calls it too.
 func ResolveProvider(r *Request) string {
 	if name := strings.ToLower(strings.TrimSpace(r.Provider)); name != "" {
 		return name
+	}
+	if mixedProviders(r.Regions) {
+		return firstRegionsProvider(r.Regions)
 	}
 	return regionsProvider(r.Regions)
 }
@@ -1308,8 +1335,19 @@ func newUnheldSSHPublicKey() (string, error) {
 // canonical lower-case name. The sizes and worker counts that Normalize sets
 // are copied back into r. Region codes, cloud regions and zones are not:
 // writeTfvars takes them from the adapter's Normalize of its own (moduleSpec),
-// and the rest of the engine keeps the request's.
+// and the rest of the engine keeps the request's. It runs once per provider
+// group (ProviderGroups): a one-provider request is one group, normalised as
+// it always was (normalizeOne); otherwise each group is normalised with its
+// own provider's adapter (normalizeGroups).
 func (r *Request) normalize() error {
+	if groups := ProviderGroups(r); len(groups) > 1 {
+		return r.normalizeGroups(groups)
+	}
+	return r.normalizeOne()
+}
+
+// normalizeOne is normalize for a request of one provider group.
+func (r *Request) normalizeOne() error {
 	name := ResolveProvider(r)
 	if name == "" {
 		return &providers.FieldError{Field: "provider", Message: "required; known: " + strings.Join(providers.Names(), ", ")}
@@ -1431,13 +1469,23 @@ var ServerOnlyCredentialKeys = []string{"access_key", "secret_key", "project_id"
 
 // RefuseServerOnlyCredentials returns a *providers.FieldError on
 // "credentials.<key>" when the credentials map of r names a server-only key
-// (ServerOnlyCredentialKeys). The create handler calls it on the decoded body
-// before it stamps anything, so a body never chooses the keys, or the region
-// and with it the endpoints, that the operator's credentials are used against.
+// (ServerOnlyCredentialKeys), and on "credentialsByProvider.<provider>.<key>"
+// when an entry of CredentialsByProvider does. The create handler calls it on
+// the decoded body before it stamps anything, so a body never chooses the
+// keys, or the region and with it the endpoints, that the operator's
+// credentials are used against.
 func RefuseServerOnlyCredentials(r *Request) *providers.FieldError {
+	const serverOnly = "server-only: set from the operator's configuration, never from a request"
 	for _, key := range ServerOnlyCredentialKeys {
 		if _, named := r.Credentials[key]; named {
-			return &providers.FieldError{Field: "credentials." + key, Message: "server-only: set from the operator's configuration, never from a request"}
+			return &providers.FieldError{Field: "credentials." + key, Message: serverOnly}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.CredentialsByProvider)) {
+		for _, key := range ServerOnlyCredentialKeys {
+			if _, named := r.CredentialsByProvider[name][key]; named {
+				return &providers.FieldError{Field: "credentialsByProvider." + providerName(name) + "." + key, Message: serverOnly}
+			}
 		}
 	}
 	return nil

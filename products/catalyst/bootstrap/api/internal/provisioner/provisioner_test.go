@@ -102,7 +102,9 @@ func TestValidate_NonEmptyRegions_MirrorsIndex0ToSingularFields(t *testing.T) {
 	r := validBase()
 	r.Regions = []RegionSpec{
 		{Provider: "hetzner", CloudRegion: "fsn1", ControlPlaneSize: "cx42", WorkerSize: "cx32", WorkerCount: 2},
-		{Provider: "aws", CloudRegion: "eu-west-1", ControlPlaneSize: "m6i.xlarge", WorkerSize: "m6i.xlarge", WorkerCount: 0},
+		// One provider: a request whose regions use two is refused by name
+		// (TestValidate_MixedProviders_RefusedByName).
+		{Provider: "hetzner", CloudRegion: "hel1", ControlPlaneSize: "cx42", WorkerSize: "cx32", WorkerCount: 0},
 	}
 	// validBase() declares single-region (#4706); this test is 2-region —
 	// clear it so Validate auto-derives active-hotstandby.
