@@ -9,11 +9,12 @@
 //     object kube-system/site-tunnel-status of its own cluster;
 //  2. write into each region's bootstrap-kit Kustomization its own tunnel
 //     addresses and, for every peer whose key is known, only the peer's
-//     public key, endpoint and ranges (a changed key is rewritten);
+//     public key, endpoint, ranges and addresses (a changed key is
+//     rewritten), all as named fields of TunnelValue;
 //  3. check: where a status object reports the tunnel's MTU, both sides of a
 //     pair report the same value; a difference is reported by name and ends
-//     the run without the mesh (the MTU is the packs' setting, fixed at first
-//     boot: the wiring never writes one);
+//     the run without the mesh (both ends are written the same TunnelMTU; the
+//     nodes' own MTU is the packs' setting, which the wiring never writes);
 //  4. probe: every region holds a fresh handshake with every peer and
 //     reaches the peer's gateway through the tunnel;
 //  5. only then write the mesh keys into the sovereign-tls and bootstrap-kit
@@ -80,6 +81,12 @@ const (
 	ProbeBudget        = 3 * time.Minute
 	DefaultInterval    = 10 * time.Second
 	DefaultCallTimeout = 30 * time.Second
+	// TunnelMTU is the MTU of the gateway's tunnel device, the same at both
+	// ends of a pair.
+	TunnelMTU = 1420
+	// PairMeshMTU is the MTU the gateway sets on its routes to the peer
+	// ranges; 0 sets none. It stays unset until the pair's path is measured.
+	PairMeshMTU = 0
 )
 
 var kustomizationGVR = schema.GroupVersionResource{
@@ -153,20 +160,28 @@ func (r *region) label() string {
 	return fmt.Sprintf("region %q (cluster %q)", r.cluster.Key, r.entry.ClusterName)
 }
 
-// TunnelPeer is one peer of the SITE_TUNNEL_JSON value.
+// TunnelPeer is one peer of the SITE_TUNNEL_JSON value. Every field is
+// named; the gateway agent derives the peer's allowed ranges from NodeCIDR,
+// PodCIDR and TunnelAddress itself. The shape is the agent's configuration
+// (core/cmd/site-tunnel) and is pinned by testdata/two-region-pair.json.
 type TunnelPeer struct {
-	Name                string   `json:"name"`
-	PublicKey           string   `json:"publicKey"`
-	Endpoint            string   `json:"endpoint"`
-	AllowedIPs          []string `json:"allowedIPs"`
-	PersistentKeepalive int      `json:"persistentKeepalive"`
+	Name           string `json:"name"`           // the peer's mesh cluster name
+	PublicKey      string `json:"publicKey"`      // read from the peer's status object
+	Endpoint       string `json:"endpoint"`       // the peer's public address and listen port
+	NodeCIDR       string `json:"nodeCIDR"`       // the peer's node range
+	PodCIDR        string `json:"podCIDR"`        // the peer's pod range
+	TunnelAddress  string `json:"tunnelAddress"`  // the peer gateway's tunnel address, a /32
+	GatewayAddress string `json:"gatewayAddress"` // the peer's gateway node address; the probe dials it
+	Keepalive      int    `json:"keepalive"`      // persistent keepalive, seconds
 }
 
 // TunnelValue is the one object of the SITE_TUNNEL_JSON value.
 type TunnelValue struct {
-	NodeAddress   string       `json:"nodeAddress"`
-	TunnelAddress string       `json:"tunnelAddress"`
+	NodeAddress   string       `json:"nodeAddress"`   // this region's gateway node address
+	TunnelAddress string       `json:"tunnelAddress"` // this gateway's tunnel address, a /32
 	ListenPort    int          `json:"listenPort"`
+	MTU           int          `json:"mtu"`      // the tunnel device's MTU; TunnelMTU
+	RouteMTU      int          `json:"routeMTU"` // MTU of the routes to the peers; PairMeshMTU
 	Peers         []TunnelPeer `json:"peers"`
 }
 
@@ -242,10 +257,14 @@ func (w Wiring) paired() []*region {
 func (w Wiring) bind(regions []*region) error {
 	var errs []error
 	seen := map[string]bool{}
-	for _, r := range regions {
+	for i, r := range regions {
 		e := r.entry
-		if e.ClusterName == "" || seen[e.ClusterName] {
-			errs = append(errs, fmt.Errorf("site tunnel entry: cluster name %q empty or repeated", e.ClusterName))
+		if e.ClusterName == "" {
+			errs = append(errs, fmt.Errorf("site tunnel entry %d (group %q): clusterName is missing", i, e.Group))
+			continue
+		}
+		if seen[e.ClusterName] {
+			errs = append(errs, fmt.Errorf("site tunnel entry: clusterName %q is repeated", e.ClusterName))
 			continue
 		}
 		seen[e.ClusterName] = true
@@ -269,6 +288,7 @@ func (w Wiring) bind(regions []*region) error {
 			errs = append(errs, fmt.Errorf("site tunnel: %s has no client", r.label()))
 		}
 	}
+	errs = append(errs, overlaps(regions)...)
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -289,36 +309,105 @@ func (w Wiring) bind(regions []*region) error {
 	return errors.Join(errs...)
 }
 
+// validEntry refuses each missing or invalid field of a region's entry by its
+// registry name. Every address and range is IPv4, as the gateway agent
+// requires, and the gateway and tunnel addresses lie inside the node range.
 func validEntry(e Entry) error {
-	node, err := netip.ParsePrefix(e.NodeCIDR)
-	if err != nil {
-		return fmt.Errorf("node range: %w", err)
-	}
-	if _, err := netip.ParsePrefix(e.PodCIDR); err != nil {
-		return fmt.Errorf("pod range: %w", err)
-	}
-	if e.MeshPort < 1 || e.MeshPort > 65535 {
-		return fmt.Errorf("mesh port %d out of range", e.MeshPort)
+	node, nodeErr := v4Field("nodeCIDR", e.NodeCIDR, parseRange)
+	_, podErr := v4Field("podCIDR", e.PodCIDR, parseRange)
+	errs := []error{nodeErr, podErr}
+	switch {
+	case e.MeshPort == 0:
+		errs = append(errs, errors.New("meshPort is missing"))
+	case e.MeshPort < 1 || e.MeshPort > 65535:
+		errs = append(errs, fmt.Errorf("meshPort %d is not a port", e.MeshPort))
 	}
 	t := e.SiteTunnel
-	if _, err := netip.ParseAddr(t.Endpoint); err != nil {
-		return fmt.Errorf("endpoint: %w", err)
+	if t == nil {
+		return errors.Join(append(errs, errors.New("siteTunnel is missing"))...)
 	}
-	gw, err := netip.ParseAddr(t.GatewayAddress)
-	if err != nil {
-		return fmt.Errorf("gateway address: %w", err)
+	_, endErr := v4Field("siteTunnel.endpoint", t.Endpoint, parseAddr)
+	gw, gwErr := v4Field("siteTunnel.gatewayAddress", t.GatewayAddress, parseAddr)
+	tun, tunErr := v4Field("siteTunnel.tunnelAddress", t.TunnelAddress, parseSingle)
+	errs = append(errs, endErr, gwErr, tunErr)
+	if nodeErr == nil && gwErr == nil && !node.Contains(gw.Addr()) {
+		errs = append(errs, fmt.Errorf("siteTunnel.gatewayAddress %s lies outside nodeCIDR %s", gw.Addr(), node))
 	}
-	tun, err := singleAddr(t.TunnelAddress)
-	if err != nil {
-		return fmt.Errorf("tunnel address: %w", err)
-	}
-	if !node.Contains(gw) || !node.Contains(tun) {
-		return fmt.Errorf("gateway and tunnel addresses must sit inside the node range %s", node)
+	if nodeErr == nil && tunErr == nil && !node.Contains(tun.Addr()) {
+		errs = append(errs, fmt.Errorf("siteTunnel.tunnelAddress %s lies outside nodeCIDR %s", tun.Addr(), node))
 	}
 	if t.ListenPort < 0 || t.ListenPort > 65535 {
-		return fmt.Errorf("listen port %d out of range", t.ListenPort)
+		errs = append(errs, fmt.Errorf("siteTunnel.listenPort %d is not a port", t.ListenPort))
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// v4Field parses one field of an entry and names it in the error: missing
+// when empty, invalid when it does not parse or is not IPv4.
+func v4Field(name, value string, parse func(string) (netip.Prefix, error)) (netip.Prefix, error) {
+	if strings.TrimSpace(value) == "" {
+		return netip.Prefix{}, fmt.Errorf("%s is missing", name)
+	}
+	p, err := parse(value)
+	if err == nil && !p.Addr().Is4() {
+		err = errors.New("not IPv4")
+	}
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("%s %q: %w", name, value, err)
+	}
+	return p, nil
+}
+
+func parseRange(s string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(s)
+	return p.Masked(), err
+}
+
+func parseAddr(s string) (netip.Prefix, error) {
+	a, err := netip.ParseAddr(s)
+	return netip.PrefixFrom(a, a.BitLen()), err
+}
+
+func parseSingle(s string) (netip.Prefix, error) {
+	a, err := singleAddr(s)
+	return netip.PrefixFrom(a, a.BitLen()), err
+}
+
+// overlaps refuses two paired regions whose node or pod ranges overlap: each
+// gateway routes every peer range to that peer only, so an overlapping range
+// would be claimed by two peers, or by a peer and the region itself.
+func overlaps(regions []*region) []error {
+	var errs []error
+	for i, r := range regions {
+		for _, p := range regions[i+1:] {
+			for _, a := range entryRanges(r.entry) {
+				for _, b := range entryRanges(p.entry) {
+					if a.pfx.Overlaps(b.pfx) {
+						errs = append(errs, fmt.Errorf("site tunnel entries %q and %q: %s %s of %q overlaps %s %s of %q",
+							r.entry.ClusterName, p.entry.ClusterName, a.name, a.pfx, r.entry.ClusterName, b.name, b.pfx, p.entry.ClusterName))
+					}
+				}
+			}
+		}
+	}
+	return errs
+}
+
+type namedRange struct {
+	name string
+	pfx  netip.Prefix
+}
+
+// entryRanges returns the entry's node and pod ranges that parse; a range
+// that does not is refused by validEntry.
+func entryRanges(e Entry) []namedRange {
+	var out []namedRange
+	for _, f := range [...]struct{ name, value string }{{"nodeCIDR", e.NodeCIDR}, {"podCIDR", e.PodCIDR}} {
+		if pfx, err := parseRange(f.value); err == nil {
+			out = append(out, namedRange{f.name, pfx})
+		}
+	}
+	return out
 }
 
 // singleAddr accepts an address or a single-address prefix.
@@ -386,9 +475,9 @@ func (w Wiring) readStatus(ctx context.Context, r *region) {
 }
 
 // mtuDiffers compares the tunnel MTU the two sides of every pair report.
-// The value is the packs' setting, fixed at first boot, so a difference
-// (one side reporting a value the other does not) is a wrong pack: it is
-// reported by name and the mesh is not wired. A side whose status object
+// Both ends are written the same TunnelMTU, so a difference (one side
+// reporting a value the other does not) is a gateway running another value:
+// it is reported by name and the mesh is not wired. A side whose status object
 // was not read this pass is compared on a later pass.
 func (w Wiring) mtuDiffers(regions []*region) error {
 	var diffs []string
@@ -423,11 +512,14 @@ func isPeer(r, p *region) bool {
 // so a status object that is briefly absent never tears the tunnel down.
 func (w Wiring) writeTunnel(ctx context.Context, r *region) (bool, error) {
 	t := r.entry.SiteTunnel
-	tun, _ := singleAddr(t.TunnelAddress)
+	tun, _ := parseSingle(t.TunnelAddress)
+	gw, _ := netip.ParseAddr(t.GatewayAddress)
 	value := TunnelValue{
-		NodeAddress:   t.GatewayAddress,
-		TunnelAddress: netip.PrefixFrom(tun, tun.BitLen()).String(),
+		NodeAddress:   gw.String(),
+		TunnelAddress: tun.String(),
 		ListenPort:    pick(t.ListenPort, DefaultListenPort),
+		MTU:           TunnelMTU,
+		RouteMTU:      PairMeshMTU,
 		Peers:         []TunnelPeer{},
 	}
 	have, err := w.substitute(ctx, r.dyn, BootstrapKit)
@@ -443,14 +535,23 @@ func (w Wiring) writeTunnel(ctx context.Context, r *region) (bool, error) {
 		if key == "" {
 			continue
 		}
+		// Every value was validated by bind; it is written in its canonical
+		// form (masked ranges, a /32 tunnel address).
 		pt := p.entry.SiteTunnel
-		ptun, _ := singleAddr(pt.TunnelAddress)
+		node, _ := parseRange(p.entry.NodeCIDR)
+		pod, _ := parseRange(p.entry.PodCIDR)
+		ptun, _ := parseSingle(pt.TunnelAddress)
+		pgw, _ := netip.ParseAddr(pt.GatewayAddress)
+		end, _ := netip.ParseAddr(pt.Endpoint)
 		value.Peers = append(value.Peers, TunnelPeer{
-			Name:                p.entry.ClusterName,
-			PublicKey:           key,
-			Endpoint:            net.JoinHostPort(pt.Endpoint, strconv.Itoa(pick(pt.ListenPort, DefaultListenPort))),
-			AllowedIPs:          []string{p.entry.NodeCIDR, p.entry.PodCIDR, netip.PrefixFrom(ptun, ptun.BitLen()).String()},
-			PersistentKeepalive: Keepalive,
+			Name:           p.entry.ClusterName,
+			PublicKey:      key,
+			Endpoint:       net.JoinHostPort(end.String(), strconv.Itoa(pick(pt.ListenPort, DefaultListenPort))),
+			NodeCIDR:       node.String(),
+			PodCIDR:        pod.String(),
+			TunnelAddress:  ptun.String(),
+			GatewayAddress: pgw.String(),
+			Keepalive:      Keepalive,
 		})
 	}
 	encoded, err := json.Marshal([]TunnelValue{value})

@@ -6,8 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -52,15 +56,23 @@ type env struct {
 	dyn      map[string]*dynamicfake.FakeDynamicClient
 	dynCalls int
 	events   []string
+	names    []string
 }
 
 func newEnv(t *testing.T, entries []Entry, coreObjs map[string][]runtime.Object) *env {
 	t.Helper()
-	e := &env{core: map[string]*kfake.Clientset{}, dyn: map[string]*dynamicfake.FakeDynamicClient{}}
-	for _, name := range []string{"mesh-a", "mesh-b"} {
+	return newEnvNames(t, []string{"mesh-a", "mesh-b"}, entries, coreObjs)
+}
+
+// newEnvNames is newEnv for regions whose clusters carry the given names;
+// each region's key is the part of its name after the last dash.
+func newEnvNames(t *testing.T, names []string, entries []Entry, coreObjs map[string][]runtime.Object) *env {
+	t.Helper()
+	e := &env{core: map[string]*kfake.Clientset{}, dyn: map[string]*dynamicfake.FakeDynamicClient{}, names: names}
+	for _, name := range names {
 		e.core[name] = kfake.NewClientset(coreObjs[name]...)
 		e.dyn[name] = newDyn(kust(BootstrapKit), kust(SovereignTLS))
-		e.w.Clusters = append(e.w.Clusters, Cluster{Key: strings.TrimPrefix(name, "mesh-"), Name: name, Kubeconfig: "/kc/" + name, Core: e.core[name]})
+		e.w.Clusters = append(e.w.Clusters, Cluster{Key: name[strings.LastIndex(name, "-")+1:], Name: name, Kubeconfig: "/kc/" + name, Core: e.core[name]})
 	}
 	e.w.Entries = entries
 	e.w.Dynamic = func(path string) (dynamic.Interface, error) {
@@ -145,7 +157,7 @@ func (e *env) patches(cluster string) []k8stesting.PatchAction {
 }
 
 func (e *env) callCount() (n int) {
-	for _, name := range []string{"mesh-a", "mesh-b"} {
+	for _, name := range e.names {
 		n += len(e.core[name].Actions()) + len(e.dyn[name].Actions())
 	}
 	return n + e.dynCalls
@@ -153,7 +165,7 @@ func (e *env) callCount() (n int) {
 
 func (e *env) noMeshKeys(t *testing.T) {
 	t.Helper()
-	for _, cluster := range []string{"mesh-a", "mesh-b"} {
+	for _, cluster := range e.names {
 		for _, a := range e.dyn[cluster].Actions() {
 			if named, ok := a.(interface{ GetName() string }); !ok || named.GetName() == SovereignTLS {
 				t.Errorf("%s: %s on %s before the tunnel answered", cluster, a.GetVerb(), a.GetResource().Resource)
@@ -240,6 +252,148 @@ func TestRun_InvalidEntryMakesNoCall(t *testing.T) {
 	})
 }
 
+// Each missing or invalid field of a region's entry is refused by its
+// registry name before anything is read or written, and so is an entry whose
+// node or pod range overlaps another paired region's.
+func TestRun_RefusesAnEntryFieldByName(t *testing.T) {
+	with := func(change func(*Entry)) Entry {
+		b := entryB()
+		change(&b)
+		return b
+	}
+	cases := map[string]struct {
+		b    Entry
+		want string
+	}{
+		"clusterName missing":     {with(func(b *Entry) { b.ClusterName = "" }), `entry 1 (group "g2"): clusterName is missing`},
+		"clusterName repeated":    {with(func(b *Entry) { b.ClusterName = "mesh-a" }), `clusterName "mesh-a" is repeated`},
+		"nodeCIDR missing":        {with(func(b *Entry) { b.NodeCIDR = "" }), "nodeCIDR is missing"},
+		"nodeCIDR not a range":    {with(func(b *Entry) { b.NodeCIDR = "10.20.0.0" }), `nodeCIDR "10.20.0.0"`},
+		"podCIDR missing":         {with(func(b *Entry) { b.PodCIDR = "" }), "podCIDR is missing"},
+		"podCIDR not IPv4":        {with(func(b *Entry) { b.PodCIDR = "fd00::/64" }), `podCIDR "fd00::/64": not IPv4`},
+		"meshPort missing":        {with(func(b *Entry) { b.MeshPort = 0 }), "meshPort is missing"},
+		"meshPort not a port":     {with(func(b *Entry) { b.MeshPort = 70000 }), "meshPort 70000 is not a port"},
+		"endpoint missing":        {with(func(b *Entry) { b.SiteTunnel.Endpoint = "" }), "siteTunnel.endpoint is missing"},
+		"endpoint a name":         {with(func(b *Entry) { b.SiteTunnel.Endpoint = "peer.example.io" }), `siteTunnel.endpoint "peer.example.io"`},
+		"gatewayAddress missing":  {with(func(b *Entry) { b.SiteTunnel.GatewayAddress = "" }), "siteTunnel.gatewayAddress is missing"},
+		"gatewayAddress not IPv4": {with(func(b *Entry) { b.SiteTunnel.GatewayAddress = "fd00::5" }), `siteTunnel.gatewayAddress "fd00::5": not IPv4`},
+		"gatewayAddress outside":  {with(func(b *Entry) { b.SiteTunnel.GatewayAddress = "10.99.0.5" }), "siteTunnel.gatewayAddress 10.99.0.5 lies outside nodeCIDR 10.20.0.0/16"},
+		"tunnelAddress missing":   {with(func(b *Entry) { b.SiteTunnel.TunnelAddress = "" }), "siteTunnel.tunnelAddress is missing"},
+		"tunnelAddress outside":   {with(func(b *Entry) { b.SiteTunnel.TunnelAddress = "10.99.0.1" }), "siteTunnel.tunnelAddress 10.99.0.1 lies outside nodeCIDR 10.20.0.0/16"},
+		"listenPort not a port":   {with(func(b *Entry) { b.SiteTunnel.ListenPort = 70000 }), "siteTunnel.listenPort 70000 is not a port"},
+		"pod ranges overlap":      {with(func(b *Entry) { b.PodCIDR = "10.110.0.0/16" }), `entries "mesh-a" and "mesh-b": podCIDR 10.110.0.0/16 of "mesh-a" overlaps podCIDR 10.110.0.0/16 of "mesh-b"`},
+		"node and pod overlap":    {with(func(b *Entry) { b.PodCIDR = "10.10.0.0/20" }), `nodeCIDR 10.10.0.0/16 of "mesh-a" overlaps podCIDR 10.10.0.0/20 of "mesh-b"`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, []Entry{entryA(), c.b}, answering())
+			err := e.w.Run(context.Background())
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("Run = %v, want an error naming %s", err, c.want)
+			}
+			if n := e.callCount(); n != 0 {
+				t.Fatalf("%d calls, want 0", n)
+			}
+		})
+	}
+	// Two regions of one group are both peers of the other group's region:
+	// their ranges must not overlap either.
+	t.Run("two peers of one region overlap", func(t *testing.T) {
+		c := entryB()
+		c.ClusterName = "mesh-c"
+		c.SiteTunnel = &Tunnel{Endpoint: "198.51.100.30", GatewayAddress: "10.20.0.6", TunnelAddress: "10.20.255.2"}
+		c.PodCIDR = "10.130.0.0/16"
+		e := newEnvNames(t, []string{"mesh-a", "mesh-b", "mesh-c"}, []Entry{entryA(), entryB(), c}, answering())
+		err := e.w.Run(context.Background())
+		want := `entries "mesh-b" and "mesh-c": nodeCIDR 10.20.0.0/16 of "mesh-b" overlaps nodeCIDR 10.20.0.0/16 of "mesh-c"`
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("Run = %v, want an error naming %s", err, want)
+		}
+		if n := e.callCount(); n != 0 {
+			t.Fatalf("%d calls, want 0", n)
+		}
+	})
+	// A region without a site tunnel is never paired (see
+	// TestRun_NoCrossGroupEntryMakesNoCall); the check itself still names it.
+	if err := validEntry(Entry{ClusterName: "mesh-b", NodeCIDR: "10.20.0.0/16", PodCIDR: "10.120.0.0/16", MeshPort: 2379}); err == nil || !strings.Contains(err.Error(), "siteTunnel is missing") {
+		t.Fatalf("validEntry = %v, want siteTunnel is missing", err)
+	}
+}
+
+// update rewrites the golden file from the parent's real output.
+var update = flag.Bool("update", false, "rewrite testdata/"+goldenName+" from the parent's output")
+
+// goldenName is the parent's value for the first region of the two-region
+// pair. The gateway agent's test (core/cmd/site-tunnel) and the chart's
+// render test read this same file, so the three cannot drift apart.
+const goldenName = "two-region-pair.json"
+
+func pairEntries() []Entry {
+	return []Entry{
+		{Group: "g1", ClusterName: "pair-a", NodeCIDR: "10.10.0.0/16", PodCIDR: "10.42.0.0/16", MeshPort: 2379,
+			SiteTunnel: &Tunnel{Endpoint: "203.0.113.10", GatewayAddress: "10.10.0.2", TunnelAddress: "10.10.255.1/32"}},
+		{Group: "g2", ClusterName: "pair-b", NodeCIDR: "10.20.0.0/16", PodCIDR: "10.43.0.0/16", MeshPort: 2379,
+			SiteTunnel: &Tunnel{Endpoint: "198.51.100.20", GatewayAddress: "10.20.0.10", TunnelAddress: "10.20.255.1/32"}},
+	}
+}
+
+// The value the parent writes for the two-region pair is the golden file,
+// byte for byte, and the other region's value is its mirror.
+func TestRun_TwoRegionPairMatchesTheGoldenFile(t *testing.T) {
+	keyA, keyB := key(0x0a), key(0x0b)
+	e := newEnvNames(t, []string{"pair-a", "pair-b"}, pairEntries(), map[string][]runtime.Object{
+		"pair-a": {status(keyA, fresh("pair-b"))},
+		"pair-b": {status(keyB, fresh("pair-a"))},
+	})
+	if err := e.w.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	raw := e.substitute(t, "pair-a", BootstrapKit)[KeyTunnel]
+	var values []TunnelValue
+	if err := json.Unmarshal([]byte(raw), &values); err != nil {
+		t.Fatalf("%s: %v", KeyTunnel, err)
+	}
+	// the re-encoding below loses nothing: it is the written value, indented
+	if compact, _ := json.Marshal(values); string(compact) != raw {
+		t.Fatalf("written value %s does not round-trip: %s", raw, compact)
+	}
+	got, err := json.MarshalIndent(struct {
+		Tunnel []TunnelValue `json:"tunnel"`
+	}{values}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	path := filepath.Join("testdata", goldenName)
+	if *update {
+		if err := os.MkdirAll("testdata", 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, got, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path) //nolint:gosec // a fixed path inside the package
+	if err != nil {
+		t.Fatalf("golden file: %v (run go test -run %s -update)", err, t.Name())
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("parent output differs from %s:\n%s\nwant:\n%s", path, got, want)
+	}
+	mirror := func(nodeAddr, tun, peer, pub, end, node, pod, ptun, pgw string) TunnelValue {
+		return TunnelValue{NodeAddress: nodeAddr, TunnelAddress: tun, ListenPort: DefaultListenPort, MTU: TunnelMTU, RouteMTU: PairMeshMTU,
+			Peers: []TunnelPeer{{Name: peer, PublicKey: pub, Endpoint: end, NodeCIDR: node, PodCIDR: pod, TunnelAddress: ptun, GatewayAddress: pgw, Keepalive: Keepalive}}}
+	}
+	wantA := mirror("10.10.0.2", "10.10.255.1/32", "pair-b", keyB, "198.51.100.20:51820", "10.20.0.0/16", "10.43.0.0/16", "10.20.255.1/32", "10.20.0.10")
+	wantB := mirror("10.20.0.10", "10.20.255.1/32", "pair-a", keyA, "203.0.113.10:51820", "10.10.0.0/16", "10.42.0.0/16", "10.10.255.1/32", "10.10.0.2")
+	if len(values) != 1 || !reflect.DeepEqual(values[0], wantA) {
+		t.Errorf("value of pair-a = %+v, want %+v", values, wantA)
+	}
+	if got := e.tunnel(t, "pair-b"); !reflect.DeepEqual(got, wantB) {
+		t.Errorf("value of pair-b = %+v, want %+v", got, wantB)
+	}
+}
+
 // Before any gateway has published, each region gets its own addresses and
 // no peer; the run reports both regions and wires no mesh.
 func TestRun_WritesOwnAddressesBeforeAnyPeerKey(t *testing.T) {
@@ -259,7 +413,8 @@ func TestRun_WritesOwnAddressesBeforeAnyPeerKey(t *testing.T) {
 		t.Errorf("%s = %q, want true", KeyEnabled, sub[KeyEnabled])
 	}
 	v := e.tunnel(t, "mesh-a")
-	if v.NodeAddress != "10.10.0.5" || v.TunnelAddress != "10.10.255.1/32" || v.ListenPort != DefaultListenPort || v.Peers == nil || len(v.Peers) != 0 {
+	if v.NodeAddress != "10.10.0.5" || v.TunnelAddress != "10.10.255.1/32" || v.ListenPort != DefaultListenPort ||
+		v.MTU != TunnelMTU || v.RouteMTU != PairMeshMTU || v.Peers == nil || len(v.Peers) != 0 {
 		t.Errorf("tunnel value of mesh-a = %+v", v)
 	}
 	if got := e.tunnel(t, "mesh-b").TunnelAddress; got != "10.20.255.1/32" {
@@ -293,9 +448,9 @@ func TestRun_WiresPeerThenMesh(t *testing.T) {
 	if err := e.w.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	want := TunnelPeer{Name: "mesh-b", PublicKey: pubB, Endpoint: "198.51.100.20:51820",
-		AllowedIPs: []string{"10.20.0.0/16", "10.120.0.0/16", "10.20.255.1/32"}, PersistentKeepalive: Keepalive}
-	if got := e.tunnel(t, "mesh-a").Peers; len(got) != 1 || !samePeer(got[0], want) {
+	want := TunnelPeer{Name: "mesh-b", PublicKey: pubB, Endpoint: "198.51.100.20:51820", NodeCIDR: "10.20.0.0/16",
+		PodCIDR: "10.120.0.0/16", TunnelAddress: "10.20.255.1/32", GatewayAddress: "10.20.0.5", Keepalive: Keepalive}
+	if got := e.tunnel(t, "mesh-a").Peers; len(got) != 1 || got[0] != want {
 		t.Fatalf("peers of mesh-a = %+v, want [%+v]", got, want)
 	}
 	if got := e.tunnel(t, "mesh-b").Peers; len(got) != 1 || got[0].PublicKey != pubA || got[0].Endpoint != "203.0.113.10:51820" {
@@ -322,11 +477,6 @@ func TestRun_WiresPeerThenMesh(t *testing.T) {
 			}
 		}
 	}
-}
-
-func samePeer(a, b TunnelPeer) bool {
-	return a.Name == b.Name && a.PublicKey == b.PublicKey && a.Endpoint == b.Endpoint &&
-		a.PersistentKeepalive == b.PersistentKeepalive && strings.Join(a.AllowedIPs, ",") == strings.Join(b.AllowedIPs, ",")
 }
 
 // The probe gates the mesh: a tunnel that does not answer in both
@@ -517,9 +667,9 @@ func TestRun_NeverPassesAPrivateKey(t *testing.T) {
 						t.Fatalf("%s: %v", k, err)
 					}
 					for _, value := range values {
-						allowed(t, value, "nodeAddress", "tunnelAddress", "listenPort", "peers")
+						allowed(t, value, "nodeAddress", "tunnelAddress", "listenPort", "mtu", "routeMTU", "peers")
 						for _, peer := range value["peers"].([]any) {
-							allowed(t, peer.(map[string]any), "name", "publicKey", "endpoint", "allowedIPs", "persistentKeepalive")
+							allowed(t, peer.(map[string]any), "name", "publicKey", "endpoint", "nodeCIDR", "podCIDR", "tunnelAddress", "gatewayAddress", "keepalive")
 						}
 					}
 				case KeyMeshPeers:

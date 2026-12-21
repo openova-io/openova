@@ -260,13 +260,12 @@ func TestAutoEstablishClusterMesh_SiteTunnelAnsweringWiresMeshThenObserves(t *te
 		value := []sitetunnel.TunnelValue{{
 			NodeAddress:   entries[i].SiteTunnel.GatewayAddress,
 			TunnelAddress: entries[i].SiteTunnel.TunnelAddress,
-			ListenPort:    sitetunnel.DefaultListenPort,
+			ListenPort:    sitetunnel.DefaultListenPort, MTU: sitetunnel.TunnelMTU, RouteMTU: sitetunnel.PairMeshMTU,
 			Peers: []sitetunnel.TunnelPeer{{
-				Name:                pe.ClusterName,
-				PublicKey:           keys[peer],
-				Endpoint:            net.JoinHostPort(pt.Endpoint, strconv.Itoa(sitetunnel.DefaultListenPort)),
-				AllowedIPs:          []string{pe.NodeCIDR, pe.PodCIDR, pt.TunnelAddress},
-				PersistentKeepalive: sitetunnel.Keepalive,
+				Name: pe.ClusterName, PublicKey: keys[peer],
+				Endpoint: net.JoinHostPort(pt.Endpoint, strconv.Itoa(sitetunnel.DefaultListenPort)),
+				NodeCIDR: pe.NodeCIDR, PodCIDR: pe.PodCIDR, TunnelAddress: pt.TunnelAddress, GatewayAddress: pt.GatewayAddress,
+				Keepalive: sitetunnel.Keepalive,
 			}},
 		}}
 		encoded, err := json.Marshal(value)
