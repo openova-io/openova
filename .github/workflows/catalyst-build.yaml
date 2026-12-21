@@ -997,7 +997,8 @@ jobs:
             { print }
           ' "${VALUES}" > "${VALUES}.tmp" && mv "${VALUES}.tmp" "${VALUES}"
           echo "values.yaml after update:"
-          grep -A2 "catalystUi" "${VALUES}" | head -5
+          ui_lines="$(grep -A2 "catalystUi" "${VALUES}")"
+          head -5 <<< "${ui_lines}"
           UI_KUST_TPL="products/catalyst/chart/templates/ui-deployment-kustomize.yaml"
           sed -i -E "s|(image: \"ghcr\.io/openova-io/openova/catalyst-ui:)[^\"]*\"|\1${SHA_SHORT}\"|" "${UI_KUST_TPL}"
           echo "template after update:"
