@@ -13,9 +13,9 @@
 # (the kit, a root folder, the local pack's kit/, the parent folder of the
 # overlays) fails the build before anything is applied: this Kustomization
 # never builds the parent folder and never applies two packs. A Sovereign
-# born before the key has no overlay applied until CLD-145 gives it the key;
-# its four releases stay as they are, each with its source, by the
-# prune-disabled annotation.
+# born before the key got it from the migration of CLD-145
+# (scripts/migrate-sovereign-to-provider-pack.sh), so every region applies
+# its overlay, and Flux removes a release its overlay stops listing.
 #
 # No wait (false): the overlay's releases depend on shared releases (the
 # network plug-in) and shared releases wait for storage-ready, so a waiting
