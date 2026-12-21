@@ -1,5 +1,5 @@
 {
-  "about": "The worst case of the AWS first boot, the data of this pack that tools/guards/cmd/first-boot-size evaluates (worst-case -provider aws): OpenTofu renders the locals control_plane_render and worker_user_data of main.tf with the inputs below, at two regions and at the most regions the product accepts, and the guard measures the first and the last region. An object with one key that starts with $ is computed: $var reads a value of the guard (fqdn, parentFQDN, deploymentID, catalystAPIURL, orgName, orgEmail, handoverJWK, providerAPICIDRs, parentDomainsYAML, variables, gitopsRepoURL, a prerender's var, and per region count regions and seal; code inside $perRegion), $cat joins, $filler is a fixed filler of a name, a length and an alphabet, $ipv4 a fixed address of a name, $perRegion a map from each region code, $replace, $truncate and $trim work on text. A surface with a reason in refused is measured and stated, and never enters the table of ceilings. Every region's control_plane_size is empty, the one value the module's inputs admit (the validation of regions): the control-plane render is still made for every region and measured.",
+  "about": "The worst case of the AWS first boot, the data of this pack that tools/guards/cmd/first-boot-size evaluates (worst-case -provider aws): OpenTofu renders the locals control_plane_render and worker_user_data of main.tf with the inputs below, at two regions and at the most regions the product accepts, and the guard measures the first and the last region. An object with one key that starts with $ is computed: $var reads a value of the guard (fqdn, parentFQDN, deploymentID, catalystAPIURL, orgName, orgEmail, handoverJWK, providerAPICIDRs, parentDomainsYAML, variables, gitopsRepoURL, a prerender's var, and per region count regions and seal; code inside $perRegion), $cat joins, $filler is a fixed filler of a name, a length and an alphabet, $ipv4 a fixed address of a name, $perRegion a map from each region code, $replace, $truncate and $trim work on text. A surface with a reason in refused is measured and stated, and never enters the table of ceilings. Every region's control_plane_size is empty, the one value the module's inputs admit (the validation of regions): the control-plane render is still made for every region and measured. The stand-in site_tunnel_substitutes is the line a region paired with a peer of another provider group adds to its provider substitutes (site-tunnel.tf; tests/site-tunnel.tftest.hcl holds the two equal), so every region is measured as a paired region, the larger first boot.",
   "fqdnLength": 45,
   "regionCounts": [2, 6],
   "regions": [
@@ -74,7 +74,8 @@
     "module": {"seal": {"$var": "seal"}}
   },
   "standins": {
-    "zones": ["me-central-1a", "me-central-1b", "me-central-1c"]
+    "zones": ["me-central-1a", "me-central-1b", "me-central-1c"],
+    "site_tunnel_substitutes": "CILIUM_MTU: \"1420\"\n"
   },
   "surfaces": [
     {
