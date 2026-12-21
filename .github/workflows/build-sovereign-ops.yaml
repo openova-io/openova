@@ -33,6 +33,9 @@ on:
       - 'products/catalyst/bootstrap/api/go.sum'
       - 'products/catalyst/bootstrap/api/cmd/provider-identity/**'
       - 'products/catalyst/bootstrap/api/internal/**'
+      # read by the firstboot package's test of every consumer of the
+      # composed registry login (consumers_test.go).
+      - 'tests/acceptance/sovereign/internal/suite/check_parent_release_test.go'
       - '.github/workflows/build-sovereign-ops.yaml'
   pull_request:
     paths:
@@ -52,6 +55,9 @@ on:
       - 'platform/system-upgrade-controller/chart/templates/node-ssh-trust.yaml'
       - '.github/workflows/build-sovereign-ops.yaml'
       - 'clusters/_template/**'
+      # read by the firstboot package's test of every consumer of the
+      # composed registry login (consumers_test.go).
+      - 'tests/acceptance/sovereign/internal/suite/check_parent_release_test.go'
       - 'core/controllers/application/internal/controller/dns_items.go'
       - 'core/controllers/pkg/regionfile/**'
       - 'infra/providers/**'

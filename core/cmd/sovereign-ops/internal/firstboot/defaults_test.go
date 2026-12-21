@@ -56,7 +56,7 @@ func constantsLine(t *testing.T, log string) string {
 func TestDefaultsUsedWhenUserDataLacksTheKeys(t *testing.T) {
 	srv := newLogServer(t, http.StatusOK)
 	b, _, log := newTestBoot(t, srv.URL, dropConstants)
-	putDefaults(t, b.root, map[string]any{"catalyst_api_url": srv.URL, "registry_pull_user": "robot$example-pull",
+	putDefaults(t, b.root, map[string]any{"catalyst_api_url": srv.URL, "registry_pull_user": "robot$example-pull", "ghcr_pull_user": "example-release-bot",
 		"variables": map[string]any{"ORIGIN_REGISTRY_HOST": "origin.example.test", "GITOPS_REPO_URL": "http://git.example.test/packs",
 			"REGISTRY_PATH_CHARTS": "charts", "REGISTRY_PATH_RELEASE": "charts/release"}})
 	if _, err := runBoot(context.Background(), b, "v1"); err != nil {
@@ -85,12 +85,13 @@ func TestDefaultsUsedWhenUserDataLacksTheKeys(t *testing.T) {
 	if err != nil || !bytes.Contains(reg, []byte("robot$example-pull")) {
 		t.Errorf("registries.yaml does not name the image's pull user: %v", err)
 	}
-	want := "[firstboot] parent's constants: catalyst_api_url from the image, registry_pull_user from the image, variables.ORIGIN_REGISTRY_HOST from the image" +
-		", variables.GITOPS_REPO_URL from the image, variables.REGISTRY_PATH_CHARTS from the image, variables.REGISTRY_PATH_RELEASE from the image"
+	want := "[firstboot] parent's constants: catalyst_api_url from the image, registry_pull_user from the image, ghcr_pull_user from the image" +
+		", variables.ORIGIN_REGISTRY_HOST from the image, variables.GITOPS_REPO_URL from the image, variables.REGISTRY_PATH_CHARTS from the image" +
+		", variables.REGISTRY_PATH_RELEASE from the image"
 	if got := constantsLine(t, log.String()); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	for _, value := range []string{"robot$example-pull", "origin.example.test"} {
+	for _, value := range []string{"robot$example-pull", "origin.example.test", "example-release-bot"} {
 		if strings.Contains(log.String(), value) {
 			t.Errorf("the log holds the value %q", value)
 		}
@@ -102,7 +103,7 @@ func TestDefaultsUsedWhenUserDataLacksTheKeys(t *testing.T) {
 
 func TestUserDataOverridesTheDefaults(t *testing.T) {
 	srv := newLogServer(t, http.StatusOK)
-	b, _, log := newTestBoot(t, srv.URL, func(v Values) { v["registry_pull_user"] = "robot$user-data" })
+	b, _, log := newTestBoot(t, srv.URL, func(v Values) { v["registry_pull_user"], v["ghcr_pull_user"] = "robot$user-data", "user-data-bot" })
 	src, err := LoadValues(b.values)
 	if err != nil {
 		t.Fatal(err)
@@ -112,18 +113,21 @@ func TestUserDataOverridesTheDefaults(t *testing.T) {
 		t.Fatal("the layout has no origin host to override with")
 	}
 	putDefaults(t, b.root, map[string]any{"catalyst_api_url": "https://console.example.test/x", "registry_pull_user": "robot$image",
-		"variables": map[string]any{"ORIGIN_REGISTRY_HOST": "image.example.test"}})
+		"ghcr_pull_user": "image-bot", "variables": map[string]any{"ORIGIN_REGISTRY_HOST": "image.example.test"}})
 	if _, err := runBoot(context.Background(), b, "v1"); err != nil {
 		t.Fatalf("run: %v\n%s", err, log)
 	}
-	if b.v.Str("catalyst_api_url") != srv.URL || b.v.Str("registry_pull_user") != "robot$user-data" || b.v.Vars()["ORIGIN_REGISTRY_HOST"] != userOrigin {
-		t.Errorf("user data did not win: %q %q %q", b.v.Str("catalyst_api_url"), b.v.Str("registry_pull_user"), b.v.Vars()["ORIGIN_REGISTRY_HOST"])
+	if b.v.Str("catalyst_api_url") != srv.URL || b.v.Str("registry_pull_user") != "robot$user-data" || b.v.Str("ghcr_pull_user") != "user-data-bot" ||
+		b.v.Vars()["ORIGIN_REGISTRY_HOST"] != userOrigin {
+		t.Errorf("user data did not win: %q %q %q %q", b.v.Str("catalyst_api_url"), b.v.Str("registry_pull_user"), b.v.Str("ghcr_pull_user"),
+			b.v.Vars()["ORIGIN_REGISTRY_HOST"])
 	}
-	want := "[firstboot] parent's constants: catalyst_api_url from user data, registry_pull_user from user data, variables.ORIGIN_REGISTRY_HOST from user data" + userDataVariables
+	want := "[firstboot] parent's constants: catalyst_api_url from user data, registry_pull_user from user data, ghcr_pull_user from user data" +
+		", variables.ORIGIN_REGISTRY_HOST from user data" + userDataVariables
 	if got := constantsLine(t, log.String()); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	for _, value := range []string{"robot$user-data", "robot$image", "image.example.test", userOrigin} {
+	for _, value := range []string{"robot$user-data", "robot$image", "user-data-bot", "image-bot", "image.example.test", userOrigin} {
 		if strings.Contains(constantsLine(t, log.String()), value) {
 			t.Errorf("the constants line holds the value %q", value)
 		}
@@ -141,7 +145,8 @@ func TestMixedSourcesNamedWithoutValues(t *testing.T) {
 	if b.v.Str("catalyst_api_url") != srv.URL || b.v.Str("registry_pull_user") != "robot$image" || b.v.Vars()["ORIGIN_REGISTRY_HOST"] == "image.example.test" {
 		t.Errorf("wrong sources: %q %q %q", b.v.Str("catalyst_api_url"), b.v.Str("registry_pull_user"), b.v.Vars()["ORIGIN_REGISTRY_HOST"])
 	}
-	want := "[firstboot] parent's constants: catalyst_api_url from user data, registry_pull_user from the image, variables.ORIGIN_REGISTRY_HOST from user data" + userDataVariables
+	want := "[firstboot] parent's constants: catalyst_api_url from user data, registry_pull_user from the image, ghcr_pull_user from neither" +
+		", variables.ORIGIN_REGISTRY_HOST from user data" + userDataVariables
 	if got := constantsLine(t, log.String()); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -224,7 +229,7 @@ func TestDefaultsFileHoldsOnlyTheParentsConstants(t *testing.T) {
 	v := Values{}
 	src := withDefaults(v, Values{"variables": map[string]any{"ORIGIN_REGISTRY_HOST": "image.example.test"}})
 	if v.Vars()["ORIGIN_REGISTRY_HOST"] != "image.example.test" ||
-		strings.Join(src, ", ") != "catalyst_api_url from neither, registry_pull_user from neither, variables.ORIGIN_REGISTRY_HOST from the image"+
+		strings.Join(src, ", ") != "catalyst_api_url from neither, registry_pull_user from neither, ghcr_pull_user from neither, variables.ORIGIN_REGISTRY_HOST from the image"+
 			", variables.GITOPS_REPO_URL from neither, variables.REGISTRY_PATH_CHARTS from neither, variables.REGISTRY_PATH_RELEASE from neither" {
 		t.Errorf("got %v, sources %v", v, src)
 	}
@@ -252,6 +257,10 @@ const fakeSchema = `{"properties": {"GITOPS_REPO_URL": {"type": "string", "defau
 // fakeVariables is the variables object GenerateDefaults writes for fakeRepo.
 const fakeVariables = `"variables":{"GITOPS_REPO_URL":"http://git.example.test/packs","ORIGIN_REGISTRY_HOST":"registry.example.test","REGISTRY_PATH_CHARTS":"charts","REGISTRY_PATH_RELEASE":"charts/release"}`
 
+// fakeReleaseLogin is a pack's definition of the release registry's account,
+// with the reference to it the pack's user data carries.
+const fakeReleaseLogin = "locals {\n  ghcr_pull_username = \"example-bot\"\n}\nvars = {\n  ghcr_pull_username = local.ghcr_pull_username\n}\n"
+
 // fakeRepo lays out the sources of the defaults with neutral values: the
 // parent's source, two packs and the variables schema. Beside them lie files
 // that are not read and so may name another user: the packs' shared folder, a
@@ -263,10 +272,10 @@ func fakeRepo(t *testing.T, user string) string {
 	put(t, repo, parentSource, "package provisioner\n\nfunc parentAPIURL() string {\n\treturn env(\"CATALYST_API_PUBLIC_URL\", \"https://console.example.test/sovereign\")\n}\n\n"+
 		"const legacyOriginRegistry = \"https://registry.example.test\"\n")
 	for _, f := range fakePackFiles {
-		put(t, repo, f, "configs = { \"registry.example.test\" = { auth = { username = \""+user+"\", password = var.harbor_robot_token } } }\n")
+		put(t, repo, f, "configs = { \"registry.example.test\" = { auth = { username = \""+user+"\", password = var.harbor_robot_token } } }\n"+fakeReleaseLogin)
 	}
 	for _, f := range []string{packsDir + "/_shared/main.tf", packsDir + "/packa/notes.md", packsDir + "/packb/.terraform/modules/main.tf", packsDir + "/main.tf"} {
-		put(t, repo, f, "username = \"robot$elsewhere\", password = var.harbor_robot_token\n")
+		put(t, repo, f, "username = \"robot$elsewhere\", password = var.harbor_robot_token\nlocals {\n  ghcr_pull_username = \"elsewhere-bot\"\n}\n")
 	}
 	put(t, repo, packsDir+"/packc/main.tf", "# a pack without a login to the origin registry\n")
 	put(t, repo, schemaSource, fakeSchema)
@@ -279,7 +288,7 @@ func TestGenerateDefaultsFromTheSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"catalyst_api_url":"https://console.example.test/sovereign","registry_pull_user":"` + defaultPullUser +
+	want := `{"catalyst_api_url":"https://console.example.test/sovereign","ghcr_pull_user":"example-bot","registry_pull_user":"` + defaultPullUser +
 		`",` + fakeVariables + `}` + "\n"
 	if string(got) != want {
 		t.Errorf("got %s, want %s", got, want)
@@ -324,6 +333,25 @@ func TestGenerateDefaultsFromTheSources(t *testing.T) {
 	if _, err := GenerateDefaults(repo); err == nil || err.Error() != packsDir+": no pack names the pull user of the origin registry" {
 		t.Errorf("no pack naming the pull user: %v", err)
 	}
+
+	// The same holds for the account of the release registry: packs that
+	// disagree, an account that is not a literal and no pack naming one.
+	origin := "configs = { \"registry.example.test\" = { auth = { username = \"" + defaultPullUser + "\", password = var.harbor_robot_token } } }\n"
+	repo = fakeRepo(t, defaultPullUser)
+	put(t, repo, fakePackFiles[1], origin+strings.Replace(fakeReleaseLogin, `"example-bot"`, `"other-bot"`, 1))
+	if _, err := GenerateDefaults(repo); err == nil || err.Error() != fakePackFiles[1]+": the account of the release registry differs from the other packs" {
+		t.Errorf("disagreeing release accounts: %v", err)
+	}
+	put(t, repo, fakePackFiles[1], origin+strings.Replace(fakeReleaseLogin, `"example-bot"`, `var.ghcr_user`, 1))
+	if _, err := GenerateDefaults(repo); err == nil || err.Error() != fakePackFiles[1]+": the account of the release registry is not a literal" {
+		t.Errorf("a release account that is not a literal: %v", err)
+	}
+	for _, f := range fakePackFiles {
+		put(t, repo, f, origin)
+	}
+	if _, err := GenerateDefaults(repo); err == nil || err.Error() != packsDir+": no pack names the account of the release registry" {
+		t.Errorf("no pack naming the release account: %v", err)
+	}
 	if err := os.RemoveAll(filepath.Join(repo, packsDir)); err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +382,7 @@ func TestDefaultsWrittenAndChecked(t *testing.T) {
 	if ev, err := Main(context.Background(), []string{"defaults", "--repo=" + repo, "--check=" + out}, &stderr); err != nil || len(ev) != 1 {
 		t.Errorf("check of the written file: %v %v", ev, err)
 	}
-	if err := os.WriteFile(out, []byte(`{"catalyst_api_url":"https://console.example.test/sovereign","registry_pull_user":"robot$tampered",`+
+	if err := os.WriteFile(out, []byte(`{"catalyst_api_url":"https://console.example.test/sovereign","ghcr_pull_user":"example-bot","registry_pull_user":"robot$tampered",`+
 		strings.Replace(fakeVariables, `"charts/release"`, `"charts/other"`, 1)+`}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +390,7 @@ func TestDefaultsWrittenAndChecked(t *testing.T) {
 	if err == nil || err.Error() != out+" differs from the repository's defaults: registry_pull_user, variables.REGISTRY_PATH_RELEASE" {
 		t.Errorf("tampered file: %v", err)
 	}
-	if err := os.WriteFile(out, []byte("{ \"catalyst_api_url\": \"https://console.example.test/sovereign\", \"registry_pull_user\": \""+defaultPullUser+
+	if err := os.WriteFile(out, []byte("{ \"catalyst_api_url\": \"https://console.example.test/sovereign\", \"ghcr_pull_user\": \"example-bot\", \"registry_pull_user\": \""+defaultPullUser+
 		"\", "+fakeVariables+" }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -389,8 +417,8 @@ func TestDefaultsOfThisRepository(t *testing.T) {
 	if err := json.Unmarshal(data, &d); err != nil {
 		t.Fatal(err)
 	}
-	if len(d) != 3 || len(d.Vars()) != 4 {
-		t.Errorf("the file holds %d keys and %d variables, want the six constants", len(d), len(d.Vars()))
+	if len(d) != 4 || len(d.Vars()) != 4 {
+		t.Errorf("the file holds %d keys and %d variables, want the seven constants", len(d), len(d.Vars()))
 	}
 	// The three variables of the schema are the schema's defaults, which the
 	// parent writes into every installation's variables today.
@@ -428,7 +456,8 @@ func TestDefaultsOfThisRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logins := 0
+	release := d.Str("ghcr_pull_user")
+	logins, accounts := 0, 0
 	for _, f := range files {
 		pack, err := os.ReadFile(filepath.Clean(filepath.Join(repo, f)))
 		if err != nil {
@@ -440,9 +469,18 @@ func TestDefaultsOfThisRepository(t *testing.T) {
 				t.Errorf("%s does not name the pull user of the defaults file", f)
 			}
 		}
+		for _, m := range releaseUserPattern.FindAllSubmatch(pack, -1) {
+			if string(m[1]) == releaseUserReference {
+				continue
+			}
+			accounts++
+			if release == "" || string(m[1]) != `"`+release+`"` {
+				t.Errorf("%s does not name the release registry's account of the defaults file", f)
+			}
+		}
 	}
-	if logins == 0 {
-		t.Error("no pack of this repository names the pull user")
+	if logins == 0 || accounts == 0 {
+		t.Errorf("packs of this repository naming the pull user: %d, the release registry's account: %d", logins, accounts)
 	}
 	out := filepath.Join(t.TempDir(), "firstboot-defaults.json")
 	var stderr bytes.Buffer
