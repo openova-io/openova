@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T17:30:04Z` |
+| Last refreshed | `2026-12-21T17:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-21T17:33 | [#11240](https://github.com/openova-io/openova/pull/11240) | #11223 | fix(firstboot): the parent's constants come from the image |
 | 2026-12-21T12:54 | [#11239](https://github.com/openova-io/openova/pull/11239) | #7087 | docs(ledger): plan update |
 | 2026-12-21T14:51 | [#11238](https://github.com/openova-io/openova/pull/11238) | #11236 | fix(aws): a region paired with another provider group carrie |
 | 2026-12-21T14:16 | [#11236](https://github.com/openova-io/openova/pull/11236) | #11221 | fix(aws): the third cloud's pack names what the cloud stores |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T02:51 | [#11208](https://github.com/openova-io/openova/pull/11208) | #11199 | fix(release-cut): a dry run of the cut gets the registry tok |
 | 2026-12-20T22:51 | [#11207](https://github.com/openova-io/openova/pull/11207) | #7087 | docs(ledger): plan update |
 | 2026-12-20T22:42 | [#11206](https://github.com/openova-io/openova/pull/11206) | #7497 | fix(release-cut): the cut's commits carry the release writer |
-| 2026-12-20T20:26 | [#11205](https://github.com/openova-io/openova/pull/11205) | #7087 | docs(ledger): plan update |
 
 ---
 
