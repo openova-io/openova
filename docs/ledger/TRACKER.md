@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T08:15:04Z` |
+| Last refreshed | `2026-12-21T08:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-21T08:30 | [#11217](https://github.com/openova-io/openova/pull/11217) | #11196 | fix(ci): every build that publishes a pinned image holds its |
 | 2026-12-21T07:42 | [#11216](https://github.com/openova-io/openova/pull/11216) | #1 | fix(provisioner): each region names its provider and its cre |
 | 2026-12-21T06:52 | [#11214](https://github.com/openova-io/openova/pull/11214) | #693 | fix(ui): run the FlowCanvasOrganic distribution test's simul |
 | 2026-12-21T04:37 | [#11213](https://github.com/openova-io/openova/pull/11213) | fix(release): the cut reads one recorded exception to the on |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T13:09 | [#11187](https://github.com/openova-io/openova/pull/11187) | #7087 | docs(ledger): plan update |
 | 2026-12-20T15:33 | [#11186](https://github.com/openova-io/openova/pull/11186) | #11009 | fix(release): the cut refuses a split or stale hand-over too |
 | 2026-12-20T12:28 | [#11185](https://github.com/openova-io/openova/pull/11185) | #7087 | docs(ledger): plan update |
-| 2026-12-20T11:24 | [#11184](https://github.com/openova-io/openova/pull/11184) | #7087 | docs(ledger): plan update |
 
 ---
 
