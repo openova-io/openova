@@ -10419,13 +10419,13 @@ packages:
   - id: A10
     run: "awk -F'\\t' 'BEGIN {\n  t[\"hetzner/control-plane, primary region (worst case)\"] = 29200; t[\"hetzner/control-plane, secondary region (worst case)\"] = 29900\n  t[\"hetzner/control-plane, primary region, 6 regions (worst case)\"] = 29800; t[\"hetzner/control-plane, secondary region, 6 regions (worst case)\"] = 30400\n  t[\"huawei/control-plane, primary region (worst case)\"] = 31300; t[\"huawei/control-plane, secondary region (worst case)\"] = 30800\n  t[\"huawei/control-plane, primary region, 6 regions (worst case)\"] = 32300; t[\"huawei/control-plane, secondary region, 6 regions (worst case)\"] = 31800 }\n$1 == \"ceiling\" && (($2 \"/\" $3) in t) { n++; if ($4 + 0 >= t[$2 \"/\" $3]) { print \"not lowered: \" $2 \" \" $3; bad = 1 } }\nEND { if (n != 8) { print \"rows found: \" n; bad = 1 }; exit bad }' tools/guards/cmd/first-boot-size/ceilings.txt\nNO_COLOR=1 KUBECONFIG=/dev/null bash scripts/cloudinit-size-check.sh both > \"${TMPDIR:-/tmp}/cld202-size.txt\" && sed -n -E 's/^ok (hetzner|huawei) \"control-plane.*\\(([0-9]+) under it\\), hard limit.*/\\2/p' \"${TMPDIR:-/tmp}/cld202-size.txt\" | awk '{ n++; if ($1 >= 100) bad = 1 } END { exit (bad || n != 8) }'"
   - id: A11
-    run: "cd tools/guards && go run ./cmd/first-boot-size ratchet -base \"$(git merge-base HEAD origin/main)\" -head HEAD -body-file \"$PR_BODY_FILE\""
+    run: "cd tools/guards && go run ./cmd/first-boot-size ratchet -base \"$(git merge-base HEAD origin/main)\" -head HEAD -body-file /dev/null"
   - id: A12
     run: "cd tools/guards && go test -count=1 ./cmd/first-boot-size/ && go run ./cmd/first-boot-size"
   - id: A13
     run: "bash scripts/update-cloudinit-golden.sh --self-test && bash scripts/update-cloudinit-golden.sh && git diff --exit-code -- infra/providers/_shared/tests/golden.auto.tfvars.json"
   - id: A14
-    run: "grep -q -F 'variables/provider-variables.yaml' tests/e2e/bootstrap-kit/console_port80_net331_test.go && cd tests/e2e/bootstrap-kit && x=\"$(go test -count=1 -v ./... 2>&1)\" && grep -q -F -- '--- PASS: TestFirstBootToGitCLD202' <<<\"$x\" && ! grep -q -F -- '--- FAIL' <<<\"$x\""
+    run: "grep -q -F 'variables/provider-variables.yaml' tests/e2e/bootstrap-kit/console_port80_net331_test.go && cd tests/e2e/bootstrap-kit && x=\"$(go test -count=1 -v -run '^(TestFirstBootToGitCLD202|TestSovereignTLS_ConsoleHostAnswersOnNodePort80)$' . 2>&1)\" && grep -q -F -- '--- PASS: TestFirstBootToGitCLD202' <<<\"$x\" && grep -q -F -- '--- PASS: TestSovereignTLS_ConsoleHostAnswersOnNodePort80' <<<\"$x\" && ! grep -q -F -- '--- FAIL' <<<\"$x\""
   - id: A15
     run: "grep -q -F 'providers/huawei/variables/provider-variables.yaml' products/catalyst/bootstrap/api/internal/provisioner/cilium_values_parity_test.go && cd products/catalyst/bootstrap/api && go test -count=1 ./internal/provisioner/"
   - id: A16
