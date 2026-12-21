@@ -711,6 +711,11 @@ jobs:
       - name: 'release-cut | Tests of the command (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && RELEASE_CUT_TOOLS=required go test -count=1 ./cmd/release-cut
+      # kernel-exception answers a cut with more than one kernel move: one accepted decision record
+      # may allow exactly that transition (ADR-0040), read by the reader cmd/first-boot-size shares.
+      - name: 'kernel-exception | Tests of the command and its record reader (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/kernel-exception ./internal/decisionrecord
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |
