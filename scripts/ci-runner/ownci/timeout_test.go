@@ -112,8 +112,8 @@ func TestTimeoutRefusesABadLine(t *testing.T) {
 	}
 }
 
-// The runner's own list parses, and every workflow it runs today states no limit, so each keeps
-// the machine's.
+// The runner's own list parses, and every workflow it runs states no limit, so each keeps the
+// machine's; only the flight and the gate state one (12h, flight_lists_test.go).
 func TestPushRunListKeepsTheMachinesLimit(t *testing.T) {
 	f, err := os.Open("../push-run.txt")
 	if err != nil {
@@ -128,6 +128,9 @@ func TestPushRunListKeepsTheMachinesLimit(t *testing.T) {
 		t.Fatal("push-run.txt runs no workflow")
 	}
 	for _, r := range l.runs {
+		if r.workflow == flightWorkflow || r.workflow == gateWorkflow {
+			continue
+		}
 		if r.timeout != "" {
 			t.Errorf("push-run.txt line %d: %s states %s; this test says every listed workflow keeps the machine's limit", r.line, r.workflow, r.timeout)
 		}

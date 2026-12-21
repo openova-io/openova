@@ -4,3 +4,6 @@
 # goes through push-secrets.txt. There is no "*" line: a variable is named per workflow.
 # A pull-request run receives none of them. A workflow that names one refuses to start when the
 # variables file is missing or lacks the value (ownci vars, run-workflow.sh).
+#
+# The flight's fire body carries the public SSH key of the installation (release-flight.yaml).
+release-flight.yaml TRAIN_SSH_PUBLIC_KEY

@@ -166,6 +166,11 @@ on:
       discovery:
         type: boolean
         default: false
+      # The bound of the job live, in minutes. A caller whose runner kills the whole run at a limit (release-gate.yaml:
+      # 12 hours) passes less than the default, so that its own last job still runs.
+      live_minutes:
+        type: number
+        default: 1080
     outputs:
       result:
         description: The result of the record, PASS or FAIL; NOT-MEASURED when the discovery could not reach the Sovereign (no record), the hand-over chain was not complete (halted, failed or not ended; the record is not committed) or the run is a discovery run (the record is never committed); FAIL when no valid record was written
@@ -180,6 +185,8 @@ on:
       ACCEPTANCE_PARENT_KUBECONFIG:
         required: false
       RELEASE_WRITER_KEY:
+        required: false
+      BASTION_HARBOR_ROBOT_TOKEN: # the job candidate's verify reads the origin's hosted project as the warmup's robot (read only)
         required: false
   pull_request:
     paths:
@@ -546,8 +553,9 @@ jobs:
     # the worst case of gate check SOV-G15, the child walk, from its own budgets (check_child_walk.go,
     # two regions): 45 for mothership mode, 40 for the egress policy and its probe, 240 until the child
     # is Independent, 10 for the checks on the child, 70 for the install, 45 for the node pool and 300
-    # for the cleanup. A machine hosted by GitHub ends any job after 6 hours, whatever this says.
-    timeout-minutes: 1080
+    # for the cleanup. A machine hosted by GitHub ends any job after 6 hours, whatever this says. A caller may bound it
+    # lower (the input live_minutes; release-gate.yaml passes 540, which leaves less than that worst case of SOV-G15).
+    timeout-minutes: ${{ inputs.live_minutes || 1080 }}
     concurrency: # one live run per Sovereign: two would move the same Primary under each other
       group: foundation-gate-${{ inputs.env || github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV || '' }}
       cancel-in-progress: false

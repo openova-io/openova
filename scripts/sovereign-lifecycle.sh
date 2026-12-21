@@ -9,7 +9,7 @@
 #             neither kept nor answered as none
 #   * sweep -> lists what a wiped deployment left (scripts/flight-sweep.sh) until
 #             nothing is left, at most 30 min; fire refuses without a clean sweep
-#   * for .github/workflows/release-train.yaml, whose one rule is that everything that can refuse the fire is checked
+#   * for .github/workflows/release-flight.yaml, whose one rule is that everything that can refuse the fire is checked
 #     before the wipe: standing, target, record, rules, request-body, nodes, certs, preflight, cloudinit-log and store
 #     before it; wipe-result, sweep and fire after it (resume-check first on a resume); wait-ready, kubeconfig(-match)
 # The capture relies on the control-plane self-uploading its log (#3132); on
@@ -396,7 +396,7 @@ certs() {
 # GITOPS_BRANCH (default empty) names the Git ref the new Sovereign follows:
 # "main", or a release-candidate ref rc/<id>. When it is set, the POST body
 # carries it as gitopsBranch; when it is empty, the body has no such key.
-# FIRE_REQUEST (default empty), a JSON object, replaces or adds keys of the body (release-train.yaml passes its
+# FIRE_REQUEST (default empty), a JSON object, replaces or adds keys of the body (release-flight.yaml passes its
 # TRAIN_PROVISION_REQUEST); the pre-flight gets qaTestEnabled and fireCutoverOnHandover from the final body.
 # FIRE_BODY (default empty), a body file, is fired as it is in place of a body built here (body_of): the body a
 # flight built, checked and stored before its wipe.
@@ -612,12 +612,12 @@ store() {
 
 # stored <id> <dir> — on a resume, download into <dir> the artifact flight-<id> of the newest run that stored it (the
 # flight that wiped <id>), with gh (GH_TOKEN; GITHUB_REPOSITORY). Only an artifact of a run on main of this repository
-# (not of a fork's pull request, not of another branch) is taken, and only from a dispatch of release-train.yaml.
+# (not of a fork's pull request, not of another branch) is taken, and only from a dispatch of release-flight.yaml.
 # Exit 3 when none is found, its run cannot be read or it cannot be downloaded; 1 when its run is another workflow's.
 # With OWNCI_FLIGHT_STORE, the three files come from the runner's local flight store instead (store put them there),
 # only when the run this one follows (OWNCI_FLIGHT_RUN, the id it was handed) began it; another run's store refuses (1).
 stored() {
-  local id="${1:-}" dir="${2:-}" repo="${GITHUB_REPOSITORY:-openova-io/openova}" wf=".github/workflows/release-train.yaml" run r f
+  local id="${1:-}" dir="${2:-}" repo="${GITHUB_REPOSITORY:-openova-io/openova}" wf=".github/workflows/release-flight.yaml" run r f
   case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 stored <wiped deployment id> <dir>"; return 2 ;; esac
   [ -n "$dir" ] || { echo "usage: $0 stored <wiped deployment id> <dir>"; return 2; }
   if [ -n "${OWNCI_FLIGHT_STORE:-}" ]; then # the runner's local flight store in place of the artifacts API
@@ -700,7 +700,7 @@ rules() {
       files="$(git -C "$REPO_ROOT" diff --name-only "$2" "${RULES_HEAD:-origin/main}" -- infra/providers clusters/_template/bootstrap-kit scripts/expected-bootstrap-deps.yaml)" \
         && t="$(epoch "$3")" || { echo "the first-boot files since $2, or the time '$3', cannot be read: refused"; return 1; }
       if [ -z "$files" ] || [ $((now - t)) -lt 604800 ]; then echo "No flight due: $(grep -c . <<<"$files") first-boot files changed since $2; the standing deployment is $(((now - t) / 86400)) days old."; return 0; fi
-      printf 'A flight is due: these first-boot files changed since %s; start release-train.yaml by hand (docs/RUNBOOKS.md section 0.8):\n%s\n' "$2" "$files"; return 1 ;;
+      printf 'A flight is due: these first-boot files changed since %s; start release-flight.yaml by hand (docs/RUNBOOKS.md section 0.8):\n%s\n' "$2" "$files"; return 1 ;;
     window:1) for ((i = 0; i <= 20; i++)); do # every quarter of an hour from now to 5 hours on, on the clock of Muscat
         x=$((now + 14400 + i * 900)); read -r dow hh <<< "$(date -u -d "@${x}" '+%u %H')" || return 1
         case "$dow" in 5|6) continue ;; esac
@@ -1012,7 +1012,7 @@ self_test() {
   PREV_ID=aa11 FLIGHT_DIR="$d/fl" KEY="$d/key1" case_ "resume-check: a stored body.json that is not the one the flight signed fails" 1 "" resume_check "$d/st-changed" 20261124T100000Z-2222222
   PREV_ID=aa11 FLIGHT_DIR="$d/fl" KEY="$d/key1" case_ "resume-check: a stored flight without its signature is not measured" 3 "" resume_check "$d/st-nosig" 20261124T100000Z-2222222
   printf '{"artifacts":[{"expired":false,"created_at":"2026-11-20T10:00:00Z","workflow_run":{"id":11,"repository_id":7,"head_repository_id":7,"head_branch":"main"}},{"expired":false,"created_at":"2026-11-21T10:00:00Z","workflow_run":{"id":22,"repository_id":7,"head_repository_id":7,"head_branch":"main"}},{"expired":true,"created_at":"2026-11-22T10:00:00Z","workflow_run":{"id":33,"repository_id":7,"head_repository_id":7,"head_branch":"main"}}]}\n' > "$d/arts"
-  printf '{"id":22,"path":".github/workflows/release-train.yaml","event":"workflow_dispatch"}\n' > "$d/run-ok"
+  printf '{"id":22,"path":".github/workflows/release-flight.yaml","event":"workflow_dispatch"}\n' > "$d/run-ok"
   jq -c '.path = ".github/workflows/other.yaml"' "$d/run-ok" > "$d/run-wf"; jq -c '.event = "pull_request"' "$d/run-ok" > "$d/run-ev"
   rm -f "$d/arts.args"; STUB_GH="$d/arts" STUB_GH_RUN="$d/run-ok" STUB_GH_DIR="$d/st" case_ "stored: the newest artifact that has not expired is downloaded" 0 "" stored aa11 "$d/dl"
   grep -q -F -x "run download 22 -R openova-io/openova -n flight-aa11 -D $d/dl" "$d/arts.args" && cmp -s "$d/dl/body.json" "$d/body.json" \
@@ -1077,7 +1077,7 @@ self_test() {
   # create; the flight workflow makes no write call at all (its wipe and fire go through this script). One added call of
   # each form, in the middle of a copy of the script, turns the check red (the calls are put together here so that no
   # line of this test is itself a write call).
-  local wf="${REPO_ROOT}/.github/workflows/release-train.yaml" X=-X D=-d K='kube'ctl mid mu nm pair
+  local wf="${REPO_ROOT}/.github/workflows/release-flight.yaml" X=-X D=-d K='kube'ctl mid mu nm pair
   if writes "${BASH_SOURCE[0]}" canon > "$d/writes" && [ -s "$wf" ] && writes "$wf" > "$d/writes-wf" && ! grep -q -E 'nodePort|NodePort' "$wf"; then
     echo "ok   canon: the only write calls are the canonical wipe and create, and the workflow makes none of its own"
   else echo "FAIL canon: $(cat "$d/writes" "$d/writes-wf" 2>&1 | tr '\n' ' ')"; failed=1; fi
@@ -1152,7 +1152,7 @@ self_test() {
   PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body whose regions name two providers is not measured" 3 "" nodes "$d/n3.json"
   # The body of the flight: the request the workflow gives (TRAIN_PROVISION_REQUEST, its one place) over the built body.
   local r0 r1 req
-  req="$(awk '/^  TRAIN_PROVISION_REQUEST: [|]$/{f=1;next} f && /^    /{print;next} f{exit}' "${REPO_ROOT}/.github/workflows/release-train.yaml" | jq -c --arg k "$k" '. + {sshPublicKey: $k}' 2>/dev/null)"
+  req="$(awk '/^  TRAIN_PROVISION_REQUEST: [|]$/{f=1;next} f && /^    /{print;next} f{exit}' "${REPO_ROOT}/.github/workflows/release-flight.yaml" | jq -c --arg k "$k" '. + {sshPublicKey: $k}' 2>/dev/null)"
   FIRE_REQUEST="${req:-x}" request_body t1 omani.works > "$d/real.json"; got="$(PREFLIGHT_PRODUCT_ROOT="$REPO_ROOT" nodes "$d/real.json" 2>&1)"
   r0="$(jq -r '.regions[0].cloudRegion' "$d/real.json")"; r1="$(jq -r '.regions[1].cloudRegion' "$d/real.json")"
   [[ "$got" =~ ^[a-z0-9]+-${r0}-rtz-prod=6,[a-z0-9]+-${r1}-rtz-prod=6$ ]] && [ "$(jq -c '[.regions[] | .workerCount]' "$d/real.json")" = '[5,5]' ] \
