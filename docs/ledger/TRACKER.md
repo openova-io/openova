@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T04:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-21T04:30:10Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-21T03:15 | [#11211](https://github.com/openova-io/openova/pull/11211) | #7087 | docs(ledger): plan update |
+| 2026-12-21T04:15 | [#11210](https://github.com/openova-io/openova/pull/11210) | #11195 | feat(infra): AWS node pools as a unit module with its Compos |
 | 2026-12-21T01:19 | [#11209](https://github.com/openova-io/openova/pull/11209) | #7087 | docs(ledger): plan update |
 | 2026-12-21T02:51 | [#11208](https://github.com/openova-io/openova/pull/11208) | #11199 | fix(release-cut): a dry run of the cut gets the registry tok |
 | 2026-12-20T22:51 | [#11207](https://github.com/openova-io/openova/pull/11207) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T11:27 | [#11181](https://github.com/openova-io/openova/pull/11181) | #11150 | fix(vm-migration): the landing rule keeps only the landing m |
 | 2026-12-20T10:12 | [#11180](https://github.com/openova-io/openova/pull/11180) | #7087 | docs(ledger): plan update |
 | 2026-12-20T09:53 | [#11179](https://github.com/openova-io/openova/pull/11179) | #7087 | docs(ledger): plan update |
-| 2026-12-20T09:48 | [#11178](https://github.com/openova-io/openova/pull/11178) | #7087 | docs(ledger): plan update |
 
 ---
 
