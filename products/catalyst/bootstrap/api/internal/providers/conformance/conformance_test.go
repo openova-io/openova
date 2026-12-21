@@ -1397,6 +1397,195 @@ func TestNotOfferedTestFindsEachBreach(t *testing.T) {
 	}
 }
 
+// peerSourceAttributes are the attributes through which a firewall rule of a
+// module names its source.
+var peerSourceAttributes = []string{"cidr_ipv4", "remote_ip_prefix", "source_ips"}
+
+// checkPeers (rule 20): a module admits the peers of its Sovereign
+// (var.peer_registry_json, the registry entries of the regions that other
+// modules build) one address each. The variable carries a validation, which
+// refuses a range; every block driven by a local.peer_* value writes its
+// source as "${address}/32", a template of one expression and the literal
+// "/32" or a for expression whose value is one; a module that declares a
+// security group or a firewall holds at least one such block; and
+// tests/peers.tftest.hcl holds a run that expects var.peer_registry_json to be
+// refused.
+func checkPeers(m *module) []string {
+	variable, declared := m.variables["peer_registry_json"]
+	if !declared {
+		return nil // rule 5 reports the missing variable
+	}
+	var problems []string
+	validated := false
+	for _, b := range variable.Body.Blocks {
+		validated = validated || b.Type == "validation"
+	}
+	if !validated {
+		problems = append(problems, "variable peer_registry_json has no validation: a peer given as a range would reach the firewall")
+	}
+	firewalls, admits := 0, 0
+	var walk func(owner string, body *hclsyntax.Body, driven bool)
+	walk = func(owner string, body *hclsyntax.Body, driven bool) {
+		if attr, has := body.Attributes["for_each"]; has && refersTo(attr.Expr, "local", isPeerLocal) {
+			driven = true
+		}
+		if driven {
+			for _, name := range peerSourceAttributes {
+				attr, has := body.Attributes[name]
+				if !has {
+					continue
+				}
+				admits++
+				if !singleAddress(attr.Expr) {
+					problems = append(problems, fmt.Sprintf("resource %s admits a peer through %s without the form \"${address}/32\": a peer is admitted by its one address, never a range", owner, name))
+				}
+			}
+		}
+		for _, b := range body.Blocks {
+			walk(owner, b.Body, driven)
+		}
+	}
+	for _, r := range m.resources {
+		if isFirewallKind(r.Labels[0]) {
+			firewalls++
+		}
+		walk(r.Labels[0]+"."+r.Labels[1], r.Body, false)
+	}
+	if firewalls > 0 && admits == 0 {
+		problems = append(problems, "the module declares a security group or a firewall, and no block of it admits the peers of var.peer_registry_json")
+	}
+	data, err := os.ReadFile(filepath.Join(m.dir, "tests", "peers.tftest.hcl"))
+	if err != nil {
+		return append(problems, fmt.Sprintf("tests/peers.tftest.hcl cannot be read: %v", err))
+	}
+	if !refusesPeerInput(data) {
+		problems = append(problems, "tests/peers.tftest.hcl holds no run whose expect_failures names var.peer_registry_json: nothing shows that a peer given as a range is refused")
+	}
+	return problems
+}
+
+// isPeerLocal tells whether a local value holds the peers.
+func isPeerLocal(name string) bool { return strings.HasPrefix(name, "peer_") }
+
+// isFirewallKind tells whether a resource type is a security group or a
+// firewall.
+func isFirewallKind(kind string) bool {
+	return strings.HasSuffix(kind, "_security_group") || strings.HasSuffix(kind, "_secgroup") || strings.HasSuffix(kind, "_firewall")
+}
+
+// refersTo tells whether expr reads <root>.<name> for a name that match accepts.
+func refersTo(expr hclsyntax.Expression, root string, match func(string) bool) bool {
+	for _, traversal := range expr.Variables() {
+		if traversal.RootName() != root || len(traversal) < 2 {
+			continue
+		}
+		if step, isAttr := traversal[1].(hcl.TraverseAttr); isAttr && match(step.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// singleAddress tells whether expr writes one address as "${address}/32": a
+// template of one expression and the literal "/32", or a for expression whose
+// value is such a template.
+func singleAddress(expr hclsyntax.Expression) bool {
+	switch e := expr.(type) {
+	case *hclsyntax.ForExpr:
+		return singleAddress(e.ValExpr)
+	case *hclsyntax.TemplateExpr:
+		if len(e.Parts) != 2 {
+			return false
+		}
+		if _, literal := e.Parts[0].(*hclsyntax.LiteralValueExpr); literal {
+			return false
+		}
+		suffix, literal := e.Parts[1].(*hclsyntax.LiteralValueExpr)
+		return literal && suffix.Val.Type() == cty.String && suffix.Val.AsString() == "/32"
+	}
+	return false
+}
+
+// refusesPeerInput tells whether a test file holds a run whose
+// expect_failures names var.peer_registry_json.
+func refusesPeerInput(data []byte) bool {
+	f, diags := hclsyntax.ParseConfig(data, "peers.tftest.hcl", hcl.InitialPos)
+	if diags.HasErrors() {
+		return false
+	}
+	body, isSyntax := f.Body.(*hclsyntax.Body)
+	if !isSyntax {
+		return false
+	}
+	for _, b := range body.Blocks {
+		if b.Type != "run" {
+			continue
+		}
+		attr, has := b.Body.Attributes["expect_failures"]
+		if has && refersTo(attr.Expr, "var", func(name string) bool { return name == "peer_registry_json" }) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestPeersCheckFindsEachBreach: a module that admits a peer as a range,
+// leaves var.peer_registry_json without a validation, declares a firewall and
+// admits no peer, or lacks the run of tests/peers.tftest.hcl that refuses a
+// range, fails.
+func TestPeersCheckFindsEachBreach(t *testing.T) {
+	validation := "  validation {\n    condition     = var.peer_registry_json == \"\"\n    error_message = \"No peer.\"\n  }\n"
+	variable := "variable \"peer_registry_json\" {\n  type    = string\n  default = \"\"\n" + validation + "}\n"
+	rule := "resource \"example_security_group\" \"region\" {}\n\nresource \"example_rule\" \"peer\" {\n  for_each  = local.peer_rules\n  cidr_ipv4 = \"${each.value.address}/32\"\n}\n"
+	dynamic := "resource \"example_firewall\" \"main\" {\n  dynamic \"rule\" {\n    for_each = local.peer_ports\n    content {\n      source_ips = [for a in local.peer_addresses : \"${a}/32\"]\n    }\n  }\n}\n"
+	test := "run \"peer_range_refused\" {\n  command = plan\n\n  expect_failures = [var.peer_registry_json]\n}\n"
+	cases := []struct {
+		name, variables, main, test string
+		want                        string // "" = no problem; otherwise a part of the one problem
+	}{
+		{"admits each peer by its address", variable, rule, test, ""},
+		{"admits each peer by its address in a dynamic rule", variable, dynamic, test, ""},
+		{"declares no firewall and admits no peer", variable, "", test, ""},
+		{"admits a peer as the range it was given", variable, strings.Replace(rule, "\"${each.value.address}/32\"", "each.value.address", 1), test, "never a range"},
+		{"admits a peer as a /24", variable, strings.Replace(rule, "/32", "/24", 1), test, "never a range"},
+		{"admits the peers as ranges in a dynamic rule", variable, strings.Replace(dynamic, "[for a in local.peer_addresses : \"${a}/32\"]", "local.peer_addresses", 1), test, "never a range"},
+		{"leaves the variable without a validation", strings.Replace(variable, validation, "", 1), rule, test, "no validation"},
+		{"declares a firewall and admits no peer", variable, "resource \"example_security_group\" \"region\" {}\n", test, "no block of it admits"},
+		{"carries no peers test", variable, rule, "", "cannot be read"},
+		{"carries the peers test without the refused range", variable, rule, strings.Replace(test, "  expect_failures = [var.peer_registry_json]\n", "", 1), "no run"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "variables.tf"), []byte(c.variables), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte(c.main), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.test != "" {
+				if err := os.MkdirAll(filepath.Join(dir, "tests"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "tests", "peers.tftest.hcl"), []byte(c.test), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m, ok, err := parseModule(dir)
+			if err != nil || !ok {
+				t.Fatalf("parseModule: ok %v, err %v", ok, err)
+			}
+			problems := checkPeers(m)
+			switch {
+			case c.want == "" && len(problems) != 0:
+				t.Errorf("want no problem, got %q", problems)
+			case c.want != "" && (len(problems) != 1 || !strings.Contains(problems[0], c.want)):
+				t.Errorf("want one problem with %q, got %q", c.want, problems)
+			}
+		})
+	}
+}
+
 // TestProviderPacks checks every pack below providersDir() against module
 // contract version 1.
 func TestProviderPacks(t *testing.T) {
@@ -1616,6 +1805,10 @@ func TestProviderPacks(t *testing.T) {
 					t.Fatal(err)
 				}
 				report(t, problems)
+			})
+			// Rule 20: the peers of the Sovereign, one address each.
+			t.Run("peers", func(t *testing.T) {
+				report(t, checkPeers(m))
 			})
 		})
 	}

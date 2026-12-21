@@ -8,13 +8,13 @@ Two work packages made it real. CLD-080 published the contract as a machine-read
 
 A module receives three classes of variable.
 
-1. **Contract variables.** The 31 of section 1. Every module declares every one.
+1. **Contract variables.** The 33 of section 1. Every module declares every one.
 2. **Engine extras.** Neutral variables that the provisioning engine writes today and that not every module declares. OpenTofu accepts an undeclared variable in a variables file with a warning, and the engine relies on that. The list is closed: `domain_mode`, `dynadot_key`, `dynadot_secret`, `ha_enabled`, `pool_domain`, `sovereign_subdomain`, `sovereign_deployment_id`, `parent_domains`, `qa_fixtures_namespace`, `qa_organization`, `qa_test_session_enabled`, `provider`, `region`, `control_plane_size`, `worker_size`, `worker_count`, `retry_attempt`, `object_storage_region`, `object_storage_access_key`, `object_storage_secret_key`, `object_storage_bucket_name`. A module may declare any of them. No entry is added without a change of the contract. This class is not a place for new variables.
 3. **Adapter variables.** Variables whose name or meaning belongs to one cloud, such as `hcloud_token` or `huawei_access_key`. The Go adapter of that cloud supplies them.
 
 ### 1. Variables
 
-Every module declares all 31 with exactly this type. "none" in the default column means the variable is required. "module's" means the module chooses its default. Any other default is the same in every module.
+Every module declares all 33 with exactly this type. "none" in the default column means the variable is required. "module's" means the module chooses its default. Any other default is the same in every module.
 
 | Name | Type | Required | Contract default | Sensitive | Meaning |
 |---|---|---|---|---|---|
@@ -23,7 +23,7 @@ Every module declares all 31 with exactly this type. "none" in the default colum
 | `org_name` | string | yes | none | no | Name of the owning Organization |
 | `org_email` | string | yes | none | no | Contact for certificates |
 | `ssh_public_key` | string | yes | none | no | Break-glass key for nodes |
-| `regions` | list(object), see below | yes | none | no | One entry per region. Index 0 is the primary |
+| `regions` | list(object), see below | yes | none | no | One entry per region. Index 0 is the primary, unless `index` gives the regions their positions in a Sovereign that more than one module builds (section 2.1) |
 | `parent_domains_yaml` | string | no | `""` | no | YAML list of parent domains |
 | `gitops_repo_url` | string | yes | none | no | Git source for Flux |
 | `gitops_branch` | string | no | `"main"` | no | Git ref that the Sovereign follows |
@@ -49,6 +49,8 @@ Every module declares all 31 with exactly this type. "none" in the default colum
 | `marketplace_enabled` | string | no | `"true"` | no | Storefront switch |
 | `qa_fixtures_enabled` | string | no | `"false"` | no | Switch for test fixtures |
 | `wildcard_cert_use_staging` | string | no | `"false"` | no | Switch to the staging certificate authority |
+| `region_count_total` | number | no | `0` | no | The number of regions of the whole Sovereign when more than one module builds its regions. 0 means the length of `regions`. It sizes the pod supernet |
+| `peer_registry_json` | string | no | `""` | no | The `network_registry` region entries (a JSON list) of the regions of the same Sovereign that other modules build. Section 2.1 states what the firewall admits |
 
 The one `regions` type:
 
@@ -62,6 +64,7 @@ variable "regions" {
     control_plane_size = string
     worker_size        = string
     worker_count       = number
+    index              = optional(number, -1)
   }))
   validation {
     condition     = length(var.regions) >= 1 && var.regions[0].role == "primary"
@@ -111,7 +114,7 @@ The network registry is the record of every address, cluster name and cluster id
 
 | Field | Type | Meaning |
 |---|---|---|
-| `podSupernet` | IPv4 CIDR | One range that holds every `podCIDR`: `10.42.0.0/15` for one or two regions, `10.40.0.0/13` for three to six |
+| `podSupernet` | IPv4 CIDR | One range that holds every `podCIDR`: `10.42.0.0/15` for one or two regions, `10.40.0.0/13` for three to six, counted over the whole Sovereign (`region_count_total`, at least the module's own regions) |
 | `mtu` | integer, 1280 to 9000 | The MTU given to Cilium (cilium-config `mtu`): the MTU of the node interface, `local.node_interface_mtu` of the module (1500 on Huawei and local, 1450 on Hetzner), never a value with an overhead taken off; Cilium takes the WireGuard overhead (80) off itself, so the pods get `mtu` - 80 |
 | `regionSeparation` | `none`, `zone` or `site` | `site` when every region has a different `cloudRegion`; `zone` when cloud regions repeat but every pair of `cloudRegion` and `az` is different; `none` otherwise and for one region |
 | `controlPlaneAccess.adminCIDRs`, `controlPlaneAccess.provisionerCIDRs` | list of CIDR, may be empty | Sources of the API port: the sovereign-admin source list and the provisioner source list. Empty until the module has these lists |
@@ -121,7 +124,7 @@ The network registry is the record of every address, cluster name and cluster id
 | `regions[].clusterName` | string | Mesh name of the cluster: a lower-case label of at most 32 characters |
 | `regions[].clusterID` | integer, 1 to 255 | Mesh identifier of the cluster |
 | `regions[].nodeCIDR` | IPv4 CIDR | The node subnet |
-| `regions[].podCIDR`, `regions[].serviceCIDR` | IPv4 CIDR, prefix length 16 | Pod range `10.(42+index).0.0/16`, service range `10.(96+index).0.0/16` |
+| `regions[].podCIDR`, `regions[].serviceCIDR` | IPv4 CIDR, prefix length 16 | Pod range `10.(42+index).0.0/16`, service range `10.(96+index).0.0/16`. `index` is the position of the region in the whole Sovereign: `regions[].index`, or its place in `regions` when that is -1 |
 | `regions[].meshEndpoint` | object `{ips, port}` | Present when there is more than one region: the addresses peers dial and the dial port |
 | `regions[].edgeAddress` | IPv4 address | The public address clients reach in the region |
 | `regions[].egressAddresses` | list of IPv4 address, at least one | Source addresses of traffic that leaves the region's nodes and pods |
@@ -138,6 +141,8 @@ The rules. A violation prints one line that starts with the rule name.
 | `supernet-excludes-nodes-and-services` | no `nodeCIDR` or `serviceCIDR` intersects `podSupernet` |
 | `mesh-endpoint-when-multi-region` | with more than one region, every region has `meshEndpoint` |
 | `no-any-source` | no access list holds a range of prefix length 0 (`0.0.0.0/0`, `::/0`) |
+
+**Peers.** More than one module may build the regions of one Sovereign. Each module then receives every region's position in the whole Sovereign (`regions[].index`), the number of its regions (`region_count_total`) and the registry entries of the regions that the other modules build (`peer_registry_json`, a JSON list of `regions[]` entries; an entry whose `code` is a region of the module is skipped). The position decides the node range, the pod and service ranges and the mesh identifier, so no two regions of the Sovereign share one, and the pod supernet is sized by the number of regions of the whole Sovereign. Each region's firewall admits every peer address, the union of the peers' `egressAddresses` and `meshEndpoint.ips`, one address each as a `/32` and never a range, on the mesh proxy port (`clustermesh_proxy_port`), the WireGuard port (51871/udp) and the API port (6443/tcp); Hetzner runs no mesh proxy and opens the other two. The validation of `peer_registry_json` refuses an entry that carries a range. The peers reach no first-boot file and no output. With no peers, no `index` and no total, a module plans exactly what it planned before. `TestProviderPacks` (sub-test `peers`) and each module's `tests/peers.tftest.hcl` hold this.
 
 ### 2.2 The facts of the unit modules (`day2_facts`)
 

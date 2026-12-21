@@ -89,17 +89,17 @@ locals {
   }
   region_cluster_cidr = {
     for k, _ in local.region_index :
-    k => format("10.%d.0.0/16", 42 + local.region_index[k])
+    k => format("10.%d.0.0/16", 42 + local.region_position[k])
   }
   region_service_cidr = {
     for k, _ in local.region_index :
-    k => format("10.%d.0.0/16", 96 + local.region_index[k])
+    k => format("10.%d.0.0/16", 96 + local.region_position[k])
   }
 
   # NET-110: the one range that holds the pod CIDR of every region. The
   # network registry states it as podSupernet; first boot gives it to
   # Cilium as the native-routing range.
-  pod_supernet = length(local.all_region_keys) <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
+  pod_supernet = local.region_total <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
 
   # Per-region canonical 4-segment region label per docs/NAMING-CONVENTION.md
   # §2.1: `{prov}-{reg}-{bb}-{env_type}`. For the Hetzner module the prov
@@ -256,8 +256,19 @@ resource "hcloud_firewall" "main" {
   # allocateLoadBalancerNodePorts:false, so node:30053 can never exist on a
   # fresh prov. Public DNS rides the standard :53 rules above.
 
-  # NET-012 — no rule for the mesh ports 2379 and 51871: profile.yaml gives this
-  # pack multiRegion: false, and a Sovereign of one region has no peer.
+  # The peers of the Sovereign (var.peer_registry_json), the regions that
+  # other packs build: every peer address is admitted on the WireGuard and API
+  # ports, one address each as a /32, never a range. No peer: no rule. The pack
+  # runs no mesh proxy (profile.yaml: multiRegion: false), so no mesh port.
+  dynamic "rule" {
+    for_each = [for p in local.peer_ports : p if length(local.peer_addresses) > 0]
+    content {
+      direction  = "in"
+      protocol   = rule.value.protocol
+      port       = tostring(rule.value.port)
+      source_ips = [for a in local.peer_addresses : "${a}/32"]
+    }
+  }
 
   # SSH (22) is intentionally NOT open to the world. When ssh_allowed_cidrs is
   # set, we add a narrow rule for those operators only; otherwise the rule is
@@ -595,7 +606,7 @@ locals {
   # (e.g. omantel + hel1 -> omantel-hel) when the operator left
   # var.cluster_mesh_name empty, OR honour the explicit override per
   # region (RegionSpec.cluster_mesh_name when present).  cluster.id is
-  # derived as `var.cluster_mesh_id + 1 + index(secondary_regions, k)`
+  # derived as `var.cluster_mesh_id + local.region_position[k]`
   # so the primary region keeps id=cluster_mesh_id and each peer claims
   # the next free id within the mesh — matching the registry convention
   # in docs/CLUSTERMESH-CLUSTER-IDS.md (mesh-omantel: fsn=1, hel=2, ...).
@@ -618,7 +629,7 @@ locals {
   secondary_region_cluster_mesh_id = {
     for k, _ in local.secondary_regions :
     k => var.cluster_mesh_id == 0 ? 0 : (
-      var.cluster_mesh_id + 1 + index(keys(local.secondary_regions), k)
+      var.cluster_mesh_id + local.region_position[k]
     )
   }
 
@@ -873,7 +884,7 @@ locals {
       local.region_canonical_label[keys(local.secondary_regions)[0]]
     ) : ""
     cluster_mesh_name   = var.cluster_mesh_name
-    cluster_mesh_id     = var.cluster_mesh_id
+    cluster_mesh_id     = local.primary_region_cluster_mesh_id
     k3s_version         = var.k3s_version
     k3s_server_token    = random_password.k3s_server_token["primary"].result
     k3s_agent_token     = random_password.k3s_agent_token["primary"].result
@@ -1897,7 +1908,7 @@ locals {
   )
 
   network_registry_cluster_id = merge(
-    { primary = var.cluster_mesh_id },
+    { primary = local.primary_region_cluster_mesh_id },
     local.secondary_region_cluster_mesh_id,
   )
 
@@ -2008,4 +2019,41 @@ resource "hcloud_volume_attachment" "seal" {
   volume_id = each.value.id
   server_id = local.seal_volume_server_id[each.key]
   automount = false
+}
+
+# ── The position of each region in the whole Sovereign ─────────────────
+# More than one pack may build the regions of one Sovereign. regions[].index
+# is then the position of a region in the whole Sovereign (-1: its place in
+# var.regions) and var.region_count_total the number of its regions (0: the
+# length of var.regions). The address ranges and the mesh identifiers follow
+# the position, so no two regions of one Sovereign share one, and the pod
+# supernet is sized by the number of regions of the whole Sovereign. With no
+# index and no total every value is what it was before.
+locals {
+  region_entry    = merge({ primary = var.regions[0] }, local.secondary_regions)
+  region_position = { for k in local.all_region_keys : k => local.region_entry[k].index >= 0 ? local.region_entry[k].index : local.region_index[k] }
+  region_total    = max(var.region_count_total, length(local.all_region_keys), [for p in values(local.region_position) : p + 1]...)
+
+  primary_region_cluster_mesh_id = var.cluster_mesh_id == 0 ? 0 : var.cluster_mesh_id + local.region_position["primary"]
+}
+
+# ── The peers of the Sovereign (var.peer_registry_json) ─────────────────
+# The network registry entries of the regions that other packs build. Each
+# region's firewall admits every peer address, the union of the peers'
+# egressAddresses and meshEndpoint.ips, one address each as a /32 and never a
+# range. An entry whose code is a region of this pack is skipped, so a region
+# never admits its own address a second time. No peer: no rule. The peers
+# reach no first-boot file and no output.
+locals {
+  peer_regions = [
+    for p in jsondecode(var.peer_registry_json == "" ? "[]" : var.peer_registry_json) : p
+    if !contains([for r in var.regions : r.code], try(p.code, ""))
+  ]
+  peer_addresses = sort(distinct(flatten([
+    for p in local.peer_regions : concat(try(p.egressAddresses, []), try(p.meshEndpoint.ips, []))
+  ])))
+  peer_ports = tolist([
+    { name = "wireguard", protocol = "udp", port = 51871 },
+    { name = "api", protocol = "tcp", port = 6443 },
+  ])
 }
