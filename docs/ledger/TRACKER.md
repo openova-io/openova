@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T19:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-21T19:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-21T19:23 | [#11244](https://github.com/openova-io/openova/pull/11244) | #11230 | fix(site-tunnel): the site tunnel's values have one named sh |
 | 2026-12-21T18:34 | [#11243](https://github.com/openova-io/openova/pull/11243) | #11240 | fix(first-boot): the program renders the join file, installs |
 | 2026-12-21T17:33 | [#11240](https://github.com/openova-io/openova/pull/11240) | #11223 | fix(firstboot): the parent's constants come from the image |
 | 2026-12-21T12:54 | [#11239](https://github.com/openova-io/openova/pull/11239) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T03:15 | [#11211](https://github.com/openova-io/openova/pull/11211) | #7087 | docs(ledger): plan update |
 | 2026-12-21T04:15 | [#11210](https://github.com/openova-io/openova/pull/11210) | #11195 | feat(infra): AWS node pools as a unit module with its Compos |
 | 2026-12-21T01:19 | [#11209](https://github.com/openova-io/openova/pull/11209) | #7087 | docs(ledger): plan update |
-| 2026-12-21T02:51 | [#11208](https://github.com/openova-io/openova/pull/11208) | #11199 | fix(release-cut): a dry run of the cut gets the registry tok |
 
 ---
 
