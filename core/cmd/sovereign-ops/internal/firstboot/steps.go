@@ -41,6 +41,9 @@ type boot struct {
 	// hostname names this node; the post-back compares it with the
 	// region's primary node.
 	hostname func() (string, error)
+	// stageOwner is the user the staging folder and its entries must
+	// belong to: root (0) on a node; a test sets its own user.
+	stageOwner uint32
 
 	nodeIP, nodeExternalIP string
 }

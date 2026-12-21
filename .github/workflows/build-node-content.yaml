@@ -24,6 +24,10 @@ on:
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
       - 'core/controllers/pkg/**'
+      # The sources of the first-boot defaults (manifest.yaml firstbootDefaults): the
+      # provisioner, and the Terraform files of every pack in the packs' folder.
+      - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
+      - 'infra/providers/**/*.tf'
   pull_request:
     paths:
       - 'infra/node-content/**'
@@ -32,6 +36,8 @@ on:
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
       - 'core/controllers/pkg/**'
+      - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
+      - 'infra/providers/**/*.tf'
   workflow_dispatch:
 
 permissions:
@@ -96,6 +102,22 @@ jobs:
           grep -qx "WORKDIR /src/${source}" "$c" || { echo "::error file=$c::the program is not built from ${source}"; fail=1; }
           test -f "${source}/go.mod" || { echo "::error file=$m::${source:-the program source} has no go.mod in this tree"; fail=1; }
           grep -qx "  image: ${IMAGE}" "$m" || { echo "::error file=$m::the artifact image is not ${IMAGE}"; fail=1; }
+          defaults="$(sed -n -E '/^firstbootDefaults:/,/^[a-z]/s/^  path: //p' "$m")"
+          grep -qx "COPY --from=program /out/firstboot-defaults.json /out${defaults}" "$c" || { echo "::error file=$c::the defaults file is not ${defaults:-the path of the manifest}"; fail=1; }
+          # A source that ends in "/" is a folder (the packs'): copied whole, and its Terraform
+          # files trigger this workflow.
+          n=0
+          while IFS= read -r s; do
+            n=$((n + 1))
+            if [ "${s%/}" != "$s" ]; then
+              copy="COPY ${s} /src/${s}" trigger="- '${s}**/*.tf'"
+            else
+              copy="COPY ${s} /src/$(dirname "$s")/" trigger="- '${s}'"
+            fi
+            grep -qx -- "$copy" "$c" || { echo "::error file=$c::the defaults source ${s} is not copied"; fail=1; }
+            grep -qF -- "$trigger" .github/workflows/build-node-content.yaml || { echo "::error::the defaults source ${s} does not trigger this workflow"; fail=1; }
+          done < <(sed -n -E '/^firstbootDefaults:/,/^[a-z]/{/^  sources:/,/^  [a-z]/s/^    - //p}' "$m")
+          test "$n" -gt 0 || { echo "::error file=$m::firstbootDefaults lists no sources"; fail=1; }
           test "$fail" = 0
           echo "manifest and Containerfile agree: ${inputs} inputs, content ${version}, program built from ${source} in ${builder}"
 
@@ -145,6 +167,21 @@ jobs:
           fi
           echo "digest=${second}" >> "$GITHUB_OUTPUT"
           echo "both builds are ${second}"
+
+      # The artifact's defaults file holds exactly the three constants of the parent, with the
+      # values of the tree of the run: the program the artifact carries checks the file the
+      # artifact carries against this checkout. The build reads public sources only.
+      - name: Check the artifact's defaults against the repository
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+            --file infra/node-content/Containerfile \
+            --output "type=local,dest=${RUNNER_TEMP}/content" \
+            "${GITHUB_WORKSPACE}"
+          "${RUNNER_TEMP}/content/usr/local/bin/sovereign-ops" firstboot defaults \
+            --repo "${GITHUB_WORKSPACE}" \
+            --check "${RUNNER_TEMP}/content/etc/node-content/firstboot-defaults.json"
+          (cd "${RUNNER_TEMP}/content" && sha256sum -c --quiet usr/local/share/node-content/SHA256SUMS)
 
       - name: Sign and attest the artifact
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
