@@ -33,26 +33,30 @@ type TunnelSpec struct {
 	MTU int `json:"mtu"`
 	// RouteMTU is the MTU set on the routes to the peer; 0 sets none.
 	RouteMTU int `json:"routeMTU"`
-	// Keepalive is the persistent keepalive towards each peer, in seconds; 0
-	// sends none.
-	Keepalive int `json:"keepalive"`
-	// ProbePort is the TCP port dialled on each peer's gateway address to
-	// prove that the peer is reachable through the tunnel.
-	ProbePort int `json:"probePort"`
 	// Peers are the other regions' ends, written by the parent once both
 	// regions published their public keys.
 	Peers []PeerSpec `json:"peers"`
 }
 
-// PeerSpec is one other region's end of the tunnel.
+// PeerSpec is one other region's end of the tunnel, every field named: the
+// program derives the allowed ranges from NodeCIDR, PodCIDR and
+// TunnelAddress itself, so no field means anything by its position.
 type PeerSpec struct {
-	Name           string `json:"name"`
-	PublicKey      string `json:"publicKey"`
-	Endpoint       string `json:"endpoint"`
-	NodeCIDR       string `json:"nodeCIDR"`
-	PodCIDR        string `json:"podCIDR"`
-	TunnelAddress  string `json:"tunnelAddress"`
+	Name      string `json:"name"`
+	PublicKey string `json:"publicKey"`
+	// Endpoint is the peer's public address and UDP port, host:port.
+	Endpoint string `json:"endpoint"`
+	NodeCIDR string `json:"nodeCIDR"`
+	PodCIDR  string `json:"podCIDR"`
+	// TunnelAddress is the peer's address inside the tunnel (a /32); it lies
+	// inside the peer's own node range by design.
+	TunnelAddress string `json:"tunnelAddress"`
+	// GatewayAddress is the address of the peer's gateway node, dialled
+	// through the tunnel to prove the peer is reachable.
 	GatewayAddress string `json:"gatewayAddress"`
+	// Keepalive is the persistent keepalive towards the peer, in seconds; 0
+	// sends none.
+	Keepalive int `json:"keepalive"`
 }
 
 // Tunnel is a TunnelSpec that passed every check.
@@ -62,8 +66,6 @@ type Tunnel struct {
 	ListenPort    int
 	MTU           int
 	RouteMTU      int
-	Keepalive     time.Duration
-	ProbePort     int
 	Peers         []Peer
 }
 
@@ -74,8 +76,23 @@ type Peer struct {
 	Name           string
 	PublicKey      wgtypes.Key
 	Endpoint       netip.AddrPort
+	NodeCIDR       netip.Prefix
+	PodCIDR        netip.Prefix
+	TunnelAddress  netip.Prefix
 	AllowedIPs     []netip.Prefix
 	GatewayAddress netip.Addr
+	Keepalive      time.Duration
+}
+
+// namedPrefix is a prefix with the field it came from, so a refusal names it.
+type namedPrefix struct {
+	field string
+	pfx   netip.Prefix
+}
+
+// ranges returns the peer's three ranges with their field names.
+func (p Peer) ranges() []namedPrefix {
+	return []namedPrefix{{"nodeCIDR", p.NodeCIDR}, {"podCIDR", p.PodCIDR}, {"tunnelAddress", p.TunnelAddress}}
 }
 
 // parseConfig reads the configuration file. It returns nil and no error when
@@ -97,22 +114,24 @@ func parseConfig(data []byte) (*Tunnel, error) {
 		ListenPort: s.ListenPort,
 		MTU:        s.MTU,
 		RouteMTU:   s.RouteMTU,
-		Keepalive:  time.Duration(s.Keepalive) * time.Second,
-		ProbePort:  s.ProbePort,
 	}
 	var errs []error
 	var err error
+	// own holds this region's addresses the file names, each as a /32: the
+	// peers' ranges are checked against them.
+	var own []namedPrefix
 	if t.NodeAddress, err = address(s.NodeAddress); err != nil {
 		errs = append(errs, fmt.Errorf("nodeAddress: %w", err))
+	} else {
+		own = append(own, namedPrefix{"nodeAddress", netip.PrefixFrom(t.NodeAddress, t.NodeAddress.BitLen())})
 	}
 	if t.TunnelAddress, err = hostPrefix(s.TunnelAddress); err != nil {
 		errs = append(errs, fmt.Errorf("tunnelAddress: %w", err))
+	} else {
+		own = append(own, namedPrefix{"tunnelAddress", t.TunnelAddress})
 	}
 	if !validPort(s.ListenPort) {
 		errs = append(errs, fmt.Errorf("listenPort %d is not a port", s.ListenPort))
-	}
-	if !validPort(s.ProbePort) {
-		errs = append(errs, fmt.Errorf("probePort %d is not a port", s.ProbePort))
 	}
 	if s.MTU <= 0 {
 		errs = append(errs, fmt.Errorf("mtu %d is not above zero", s.MTU))
@@ -120,12 +139,8 @@ func parseConfig(data []byte) (*Tunnel, error) {
 	if s.RouteMTU < 0 {
 		errs = append(errs, fmt.Errorf("routeMTU %d is below zero", s.RouteMTU))
 	}
-	if s.Keepalive < 0 {
-		errs = append(errs, fmt.Errorf("keepalive %d is below zero", s.Keepalive))
-	}
 	names := map[string]bool{}
 	keys := map[wgtypes.Key]bool{}
-	var ranges []netip.Prefix
 	for i, ps := range s.Peers {
 		p, err := parsePeer(ps)
 		if err != nil {
@@ -140,15 +155,9 @@ func parseConfig(data []byte) (*Tunnel, error) {
 		}
 		names[p.Name] = true
 		keys[p.PublicKey] = true
-		// A range routed to two peers, or twice to one, would leave the
-		// device and the routes disagreeing on where it goes.
-		for _, pfx := range p.AllowedIPs {
-			for _, seen := range ranges {
-				if pfx.Overlaps(seen) {
-					errs = append(errs, fmt.Errorf("peers[%d]: the range %s of %q overlaps %s", i, pfx, p.Name, seen))
-				}
-			}
-			ranges = append(ranges, pfx)
+		errs = append(errs, overlapsOwn(i, p, own)...)
+		for _, q := range t.Peers {
+			errs = append(errs, overlapsPeer(i, p, q)...)
 		}
 		t.Peers = append(t.Peers, p)
 	}
@@ -156,6 +165,43 @@ func parseConfig(data []byte) (*Tunnel, error) {
 		return nil, errors.Join(errs...)
 	}
 	return t, nil
+}
+
+// overlapsOwn refuses a peer whose node or pod range holds one of this
+// region's own addresses, and a peer whose tunnel address is one of them: the
+// route to the peer would capture this region's own traffic.
+func overlapsOwn(i int, p Peer, own []namedPrefix) []error {
+	var errs []error
+	for _, r := range p.ranges() {
+		for _, o := range own {
+			if !r.pfx.Overlaps(o.pfx) {
+				continue
+			}
+			if r.field == "tunnelAddress" {
+				errs = append(errs, fmt.Errorf("peers[%d]: tunnelAddress %s of %q is the own %s", i, r.pfx, p.Name, o.field))
+				continue
+			}
+			errs = append(errs, fmt.Errorf("peers[%d]: %s %s of %q overlaps the own %s %s", i, r.field, r.pfx, p.Name, o.field, o.pfx.Addr()))
+		}
+	}
+	return errs
+}
+
+// overlapsPeer refuses two different peers with overlapping ranges: a range
+// routed to two peers would leave the device and the routes disagreeing on
+// where it goes. The ranges of one peer are not checked against each other:
+// its tunnel address lies inside its own node range by design, and every one
+// of its ranges goes to that same peer.
+func overlapsPeer(i int, p, q Peer) []error {
+	var errs []error
+	for _, r := range p.ranges() {
+		for _, s := range q.ranges() {
+			if r.pfx.Overlaps(s.pfx) {
+				errs = append(errs, fmt.Errorf("peers[%d]: %s %s of %q overlaps %s %s of the peer %q", i, r.field, r.pfx, p.Name, s.field, s.pfx, q.Name))
+			}
+		}
+	}
+	return errs
 }
 
 func parsePeer(s PeerSpec) (Peer, error) {
@@ -174,22 +220,28 @@ func parsePeer(s PeerSpec) (Peer, error) {
 	} else if p.Endpoint.Port() == 0 || !p.Endpoint.Addr().Is4() {
 		errs = append(errs, fmt.Errorf("endpoint %q is not an IPv4 address and port", s.Endpoint))
 	}
-	for _, r := range []struct{ field, value string }{{"nodeCIDR", s.NodeCIDR}, {"podCIDR", s.PodCIDR}} {
+	for _, r := range []struct {
+		field, value string
+		into         *netip.Prefix
+	}{{"nodeCIDR", s.NodeCIDR, &p.NodeCIDR}, {"podCIDR", s.PodCIDR, &p.PodCIDR}} {
 		pfx, err := netip.ParsePrefix(r.value)
 		if err != nil || !pfx.Addr().Is4() {
 			errs = append(errs, fmt.Errorf("%s %q is not an IPv4 range", r.field, r.value))
 			continue
 		}
-		p.AllowedIPs = append(p.AllowedIPs, pfx.Masked())
+		*r.into = pfx.Masked()
 	}
-	ta, err := hostPrefix(s.TunnelAddress)
-	if err != nil {
+	if p.TunnelAddress, err = hostPrefix(s.TunnelAddress); err != nil {
 		errs = append(errs, fmt.Errorf("tunnelAddress: %w", err))
 	}
-	p.AllowedIPs = append(p.AllowedIPs, ta)
 	if p.GatewayAddress, err = address(s.GatewayAddress); err != nil {
 		errs = append(errs, fmt.Errorf("gatewayAddress: %w", err))
 	}
+	if s.Keepalive < 0 {
+		errs = append(errs, fmt.Errorf("keepalive %d is below zero", s.Keepalive))
+	}
+	p.Keepalive = time.Duration(s.Keepalive) * time.Second
+	p.AllowedIPs = []netip.Prefix{p.NodeCIDR, p.PodCIDR, p.TunnelAddress}
 	return p, errors.Join(errs...)
 }
 

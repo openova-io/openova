@@ -83,8 +83,6 @@ func testSpec(peerPub string) TunnelSpec {
 		ListenPort:    51820,
 		MTU:           1400,
 		RouteMTU:      1380,
-		Keepalive:     25,
-		ProbePort:     6443,
 		Peers: []PeerSpec{{
 			Name:           "region-b",
 			PublicKey:      peerPub,
@@ -93,6 +91,7 @@ func testSpec(peerPub string) TunnelSpec {
 			PodCIDR:        "10.244.0.0/16",
 			TunnelAddress:  "10.99.0.2",
 			GatewayAddress: "10.20.0.5",
+			Keepalive:      25,
 		}},
 	}
 }
@@ -125,6 +124,7 @@ func (r *rig) newAgent(nodeIP netip.Addr) *Agent {
 		ConfigPath: testConfig,
 		KeyPath:    testKey,
 		NodeIP:     nodeIP,
+		ProbePort:  6443,
 	}
 }
 
@@ -498,7 +498,7 @@ func TestReconcileBadConfigurationChangesNothing(t *testing.T) {
 	}{
 		{"not YAML", "tunnel: [\n"},
 		{"unknown field", "tunnel:\n- nodeAddress: 10.10.0.5\n  colour: blue\n"},
-		{"bad peer", "tunnel:\n- nodeAddress: 10.10.0.5\n  tunnelAddress: 10.99.0.1\n  listenPort: 51820\n  mtu: 1400\n  probePort: 6443\n  peers:\n  - name: region-b\n    publicKey: nope\n"},
+		{"bad peer", "tunnel:\n- nodeAddress: 10.10.0.5\n  tunnelAddress: 10.99.0.1\n  listenPort: 51820\n  mtu: 1400\n  peers:\n  - name: region-b\n    publicKey: nope\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)

@@ -45,6 +45,9 @@ type Agent struct {
 	// NodeIP is the address of the node the agent runs on. The node is the
 	// gateway when the configuration's nodeAddress is this address.
 	NodeIP netip.Addr
+	// ProbePort is the TCP port dialled on each peer's gateway address to
+	// prove that the peer is reachable through the tunnel.
+	ProbePort int
 
 	// reachable holds the last probe result per peer, so only a change is
 	// logged.
@@ -280,10 +283,10 @@ func (a *Agent) ensureDevice(t *Tunnel, key wgtypes.Key) (Device, error) {
 		}
 	}
 	for _, p := range t.Peers {
-		if dp, ok := have[p.PublicKey]; ok && peerInState(dp, p, t.Keepalive) {
+		if dp, ok := have[p.PublicKey]; ok && peerInState(dp, p) {
 			continue
 		}
-		cfg.Peers = append(cfg.Peers, peerConfig(p, t.Keepalive))
+		cfg.Peers = append(cfg.Peers, peerConfig(p))
 		changes = append(changes, "set peer "+p.Name)
 	}
 	if len(changes) == 0 {
@@ -299,12 +302,12 @@ func (a *Agent) ensureDevice(t *Tunnel, key wgtypes.Key) (Device, error) {
 	return dev, nil
 }
 
-func peerInState(dp DevicePeer, p Peer, keepalive time.Duration) bool {
-	return dp.Endpoint == p.Endpoint && dp.Keepalive == keepalive && samePrefixes(dp.AllowedIPs, p.AllowedIPs)
+func peerInState(dp DevicePeer, p Peer) bool {
+	return dp.Endpoint == p.Endpoint && dp.Keepalive == p.Keepalive && samePrefixes(dp.AllowedIPs, p.AllowedIPs)
 }
 
-func peerConfig(p Peer, keepalive time.Duration) wgtypes.PeerConfig {
-	ka := keepalive
+func peerConfig(p Peer) wgtypes.PeerConfig {
+	ka := p.Keepalive
 	pc := wgtypes.PeerConfig{
 		PublicKey:                   p.PublicKey,
 		Endpoint:                    net.UDPAddrFromAddrPort(p.Endpoint),
@@ -406,7 +409,7 @@ func (a *Agent) status(ctx context.Context, t *Tunnel, dev Device) Status {
 			ps.LatestHandshake = dp.LastHandshake.UTC().Format(time.RFC3339)
 			ps.HandshakeFresh = now.Sub(dp.LastHandshake) <= handshakeStaleAfter
 		}
-		addr := net.JoinHostPort(p.GatewayAddress.String(), strconv.Itoa(t.ProbePort))
+		addr := net.JoinHostPort(p.GatewayAddress.String(), strconv.Itoa(a.ProbePort))
 		err := a.Probe(ctx, addr)
 		ps.PeerReachable = err == nil
 		a.logReachability(p.Name, addr, err)

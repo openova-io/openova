@@ -49,8 +49,12 @@ func newAgent(name string, args []string, log *slog.Logger) (*Agent, error) {
 	statusNamespace := fl.String("status-namespace", "kube-system", "the namespace of the status ConfigMap")
 	statusName := fl.String("status-name", "site-tunnel-status", "the name of the status ConfigMap")
 	probeTimeout := fl.Duration("probe-timeout", 5*time.Second, "how long a dial to a peer may take")
+	probePort := fl.Int("probe-port", 6443, "the TCP port dialled on each peer's gateway address through the tunnel")
 	if err := fl.Parse(args); err != nil {
 		return nil, err
+	}
+	if !validPort(*probePort) {
+		return nil, fmt.Errorf("the probe port %d (flag -probe-port) is not a port", *probePort)
 	}
 	ip, err := netip.ParseAddr(*nodeIP)
 	if err != nil {
@@ -77,6 +81,7 @@ func newAgent(name string, args []string, log *slog.Logger) (*Agent, error) {
 		ConfigPath: *configPath,
 		KeyPath:    *keyPath,
 		NodeIP:     ip,
+		ProbePort:  *probePort,
 	}, nil
 }
 
