@@ -56,7 +56,8 @@ func TestCreateDeployment_FieldErrorIsInvalidField(t *testing.T) {
 // The wizard (StepReview.tsx) sends no top-level provider: it names the
 // provider in each regions[] entry. Regions that agree name the provider, so
 // admission reaches the adapter (here it refuses the missing hcloud_token);
-// regions that name different providers name none.
+// regions that name different providers are refused on regions, naming both
+// (a request that mixes providers is not enabled yet).
 func TestCreateDeployment_ProviderFromWizardRegions(t *testing.T) {
 	t.Setenv("DYNADOT_MANAGED_DOMAINS", "omani.works")
 	t.Setenv("CATALYST_HARBOR_ROBOT_TOKEN", "harbor_TEST_PLACEHOLDER")
@@ -69,9 +70,10 @@ func TestCreateDeployment_ProviderFromWizardRegions(t *testing.T) {
 		name    string
 		regions []map[string]any
 		field   string
+		message string // "" = any non-empty message
 	}{
-		{"regions agree", []map[string]any{hetzner}, "credentials.hcloud_token"},
-		{"regions differ", []map[string]any{hetzner, huawei}, "provider"},
+		{"regions agree", []map[string]any{hetzner}, "credentials.hcloud_token", ""},
+		{"regions differ", []map[string]any{hetzner, huawei}, "regions", `use more than one provider ("hetzner", "huawei"); not enabled`},
 	} {
 		body, _ := json.Marshal(map[string]any{
 			"sovereignFQDN":          "wizard.example.om",
@@ -96,6 +98,9 @@ func TestCreateDeployment_ProviderFromWizardRegions(t *testing.T) {
 		}
 		if w.Code != http.StatusBadRequest || got["error"] != "invalid-field" || got["field"] != tc.field {
 			t.Errorf("%s: status=%d body=%v, want 400 invalid-field on %s", tc.name, w.Code, got, tc.field)
+		}
+		if tc.message != "" && got["message"] != tc.message {
+			t.Errorf("%s: message = %v, want %q", tc.name, got["message"], tc.message)
 		}
 	}
 }
