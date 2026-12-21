@@ -5,7 +5,8 @@
 #
 # The result is an image FROM scratch: its file tree is laid onto the root of the build VM
 # when the node disk image is captured. The build is reproducible: the only files taken from
-# the build context (the repository root) are the sources of the first-boot program, every
+# the build context (the repository root) are the sources of the first-boot program and of
+# its defaults, every
 # download is verified by sha256, every file has a fixed mode and the time 1970-01-01, and
 # the workflow builds it twice and compares the digests.
 
@@ -25,9 +26,21 @@ COPY core/cmd/sovereign-ops/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local \
     go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /out/sovereign-ops .
 
+# The defaults of first boot (manifest.yaml firstbootDefaults): the constants of the parent
+# the program reads before the user-data values, so that user data need not carry them. The
+# program just built generates them from the repository's own sources, the files below and
+# nothing else: the default parent address and the origin registry of the provisioner, and
+# the pull user of the packs, found by listing the packs' folder. A source that no longer
+# holds its value, or packs that disagree, fail the build. Only the generated file leaves this
+# stage, so the packs' other files do not reach the artifact.
+COPY products/catalyst/bootstrap/api/internal/provisioner/provisioner.go /src/products/catalyst/bootstrap/api/internal/provisioner/
+COPY infra/providers/ /src/infra/providers/
+RUN /out/sovereign-ops firstboot defaults --repo /src --out /out/firstboot-defaults.json
+
 FROM docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS assemble
 
 COPY --from=program /out/sovereign-ops /out/usr/local/bin/sovereign-ops
+COPY --from=program /out/firstboot-defaults.json /out/etc/node-content/firstboot-defaults.json
 
 WORKDIR /in
 
@@ -58,6 +71,7 @@ RUN set -eu; \
     cd /out; \
     sha256sum \
       etc/node-content/version \
+      etc/node-content/firstboot-defaults.json \
       usr/local/bin/k3s \
       usr/local/bin/helm \
       usr/local/bin/sovereign-ops \
@@ -81,4 +95,4 @@ COPY --from=assemble /out/ /
 LABEL org.opencontainers.image.title="node-content" \
       org.opencontainers.image.version="v1.35.10-k3s1-1" \
       org.opencontainers.image.source="https://github.com/openova-io/openova" \
-      org.opencontainers.image.description="Files a Sovereign node carries on its disk: k3s v1.35.10+k3s1 and its airgap images, helm, the Cilium chart, the Gateway API and Flux manifests, the first-boot program"
+      org.opencontainers.image.description="Files a Sovereign node carries on its disk: k3s v1.35.10+k3s1 and its airgap images, helm, the Cilium chart, the Gateway API and Flux manifests, the first-boot program and its defaults"

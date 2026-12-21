@@ -56,13 +56,31 @@ inputs:
 # cgo, trimmed paths, no version-control stamp and fixed flags, so the two builds of a run
 # give one digest. Its Go modules are fetched by the checksums of go.sum. The workflow also
 # runs when core/cmd/sovereign-ops or the core/controllers files it builds from change, so
-# the artifact follows the program. The program of this tree does NOT yet have the firstboot
-# subcommand: that subcommand arrives with a later change of core/cmd/sovereign-ops, and the
-# artifact is rebuilt with it.
+# the artifact follows the program.
 program:
   source: core/cmd/sovereign-ops
   builderImage: docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb
   path: /usr/local/bin/sovereign-ops
+
+# The defaults of first boot: the three constants of the parent, in the format of the values
+# file. The program reads them before the user-data values; a key in user data overrides its
+# default, so user data need not carry them. The build generates the file with the program
+# (`sovereign-ops firstboot defaults`) from the sources named here, and from nothing else; a
+# source that no longer holds its value, or packs that disagree on the pull user, fail the
+# build, and the workflow checks the built file against the tree of the run. The file holds
+# exactly these keys and nothing secret. The workflow also runs when a source changes. A
+# source that ends in "/" is the packs' folder: the program finds the packs by listing it (a
+# folder whose name starts with "_" holds the packs' shared files and is not a pack) and reads
+# the pull user from every Terraform file of every pack, so no pack is named here.
+firstbootDefaults:
+  path: /etc/node-content/firstboot-defaults.json
+  keys:
+    - catalyst_api_url
+    - registry_pull_user
+    - variables.ORIGIN_REGISTRY_HOST
+  sources:
+    - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+    - infra/providers/
 
 # The operating-system packages the first boot installs today. They are installed on the
 # build VM when the disk image is captured (a later step), from the distribution archive;

@@ -54,10 +54,10 @@ func (v Values) missing() []string {
 }
 
 // checkRequired refuses values that lack a required key, with one message
-// naming every key missing.
+// naming every key missing, and a node_roles that is not a list of role names.
 func checkRequired(v Values) error {
 	if m := v.missing(); len(m) > 0 {
 		return fmt.Errorf("values: missing required keys: %s", strings.Join(m, ", "))
 	}
-	return nil
+	return checkRoles(v)
 }

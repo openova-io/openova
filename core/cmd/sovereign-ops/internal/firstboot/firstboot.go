@@ -9,10 +9,17 @@
 // between clouds arrive as values (address commands, the prelude, the
 // kubeconfig post-back, the mark command); the program names no cloud.
 //
+// The parent's constants (its API address, the origin registry's host, the
+// pull user) come from the image's defaults file (defaults.go) when the
+// values omit them; a key in the values overrides the default. User data may
+// hand the values file and its other files in one generic staging folder
+// (staging.go); the program places each at its final path before the steps.
+//
 //	sovereign-ops firstboot run --want <version>   the whole first boot
 //	sovereign-ops firstboot render --values <file> --root <dir>
 //	sovereign-ops firstboot log-push               the boot log, every 30s
 //	sovereign-ops firstboot retry-apply --file <file>
+//	sovereign-ops firstboot defaults --repo <dir> (--out <file> | --check <file>)
 package firstboot
 
 import (
@@ -23,10 +30,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
-const usage = "usage: firstboot run --want <version> [--root <dir>] [--values <file>] | render --values <file> --root <dir> | log-push [--root <dir>] [--values <file>] | retry-apply --file <file> [--root <dir>]"
+const usage = "usage: firstboot run --want <version> [--root <dir>] [--values <file>] | render --values <file> --root <dir> | log-push [--root <dir>] [--values <file>] | retry-apply --file <file> [--root <dir>] | defaults --repo <dir> (--out <file> | --check <file>)"
 
 // Main runs one action of the first boot.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -42,6 +50,9 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	interval := fs.Duration("every", 30*time.Second, "the wait between two tries")
 	times := fs.Int("times", 60, "how often log-push sends the log")
 	span := fs.Duration("for", 30*time.Minute, "how long retry-apply tries")
+	repo := fs.String("repo", "", "the repository defaults reads the parent's constants from")
+	out := fs.String("out", "", "the defaults file to write")
+	check := fs.String("check", "", "the defaults file to compare with the repository")
 	if err := fs.Parse(args[1:]); err != nil {
 		return nil, errors.New(usage)
 	}
@@ -64,7 +75,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		if *values == "" || *root == "/" {
 			return nil, errors.New(usage)
 		}
-		v, err := LoadValues(vals)
+		v, _, err := loadWithDefaults(*root, vals)
 		if err != nil {
 			return nil, err
 		}
@@ -77,7 +88,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		}
 		return []string{"rendered under " + *root}, nil
 	case "log-push":
-		v, err := LoadValues(vals)
+		v, _, err := loadWithDefaults(*root, vals)
 		if err != nil {
 			return nil, err
 		}
@@ -93,22 +104,45 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 			return nil, errors.New(usage)
 		}
 		return retryApply(ctx, execRunner{log: stderr}, sleepCtx, *root, *file, *span, *interval)
+	case "defaults":
+		if *repo == "" || (*out == "") == (*check == "") {
+			return nil, errors.New(usage)
+		}
+		return defaultsAction(*repo, *out, *check)
 	}
 	return nil, errors.New(usage)
 }
 
 // runBoot is the whole first boot: refuse values that lack a required key
-// and a node of another content version, then run every step not done yet. A failed log push is logged,
+// (after the image's defaults fill the parent's constants), a staging folder
+// that lacks a file and a node of another content version, place the staged
+// files, then run every step not done yet. A failed log push is logged,
 // never the boot's failure.
 func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 	if _, err := os.Stat(b.path(doneDir + "/complete")); err == nil {
 		return []string{"first boot already complete"}, nil
 	}
-	v, err := LoadValues(b.values)
+	staged := b.staged()
+	if staged {
+		// Before the values are read from it: a folder or values file not
+		// root's alone is refused, and nothing is read through a link.
+		if err := b.checkStagingDir(); err != nil {
+			b.logf("FATAL: %v", err)
+			return nil, err
+		}
+	}
+	src := b.values
+	if _, err := os.Stat(b.path(placedMark)); staged && err != nil {
+		src = b.path(stagedValues)
+	}
+	v, sources, err := loadWithDefaults(b.root, src)
 	if err != nil {
 		return nil, err
 	}
 	b.v = v
+	if sources != nil {
+		b.logf("parent's constants: %s", strings.Join(sources, ", "))
+	}
 	host, _ := os.Hostname()
 	target, push := newLogTarget(v, host)
 	pushNow := func() {
@@ -123,10 +157,24 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 		pushNow()
 		return nil, err
 	}
+	if staged {
+		if err := b.checkStaged(); err != nil {
+			b.logf("FATAL: %v", err)
+			pushNow()
+			return nil, err
+		}
+	}
 	if err := b.checkContent(want); err != nil {
 		err = b.fail(ctx, "node-content-FAILED", err)
 		pushNow()
 		return nil, err
+	}
+	if staged {
+		if err := b.place(); err != nil {
+			err = b.fail(ctx, "staging-FAILED", err)
+			pushNow()
+			return nil, err
+		}
 	}
 	if push {
 		if err := b.r.Start(Cmd{Name: b.self, Args: []string{"firstboot", "log-push", "--root=" + b.root, "--values=" + b.values}}); err != nil {
