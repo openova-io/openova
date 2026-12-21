@@ -60,7 +60,11 @@ N="$WF_NAME #$PR $(printf '%.7s' "$HEAD_SHA") $$ $(date +%s) 1" yq -i '.name = s
 {
   if [ -n "$maps" ]; then
     printf '%s\n' "$maps" | while read -r from to; do
-      F="$from" T="$to" yq -i '(.jobs[].steps[]? | select(.uses == strenv(F)) | .uses) = strenv(T)' "$run/variants/$wf"
+      # Only the jobs that have steps: an update through .jobs[].steps[]? gave a job that calls
+      # a reusable workflow (uses: at the job level) `steps: []`, and act refuses a job with both
+      # before anything runs: blueprint-release.yaml, "Line: 1812 ... Unknown Property uses" (21
+      # December). act runs the calling job itself; it reads the called workflow from the checkout.
+      F="$from" T="$to" yq -i '(.jobs[] | select(has("steps")) | .steps[] | select(.uses == strenv(F)) | .uses) = strenv(T)' "$run/variants/$wf"
       echo "run-workflow: $wf runs $to where it names $from (uses-map.txt)"
     done
   fi
