@@ -18,11 +18,51 @@
  *   3. Sparse bubbles (depth 0/1) sit comfortably inside the canvas
  *      (i.e. X ≥ R, X ≤ totalWidth - R).
  */
-import { describe, it, expect, afterEach } from 'vitest'
-import { render, cleanup } from '@testing-library/react'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { render, cleanup, act } from '@testing-library/react'
+import type { Simulation, SimulationNodeDatum } from 'd3-force'
 import { FlowCanvasOrganic } from './FlowCanvasOrganic'
 
-afterEach(() => cleanup())
+// Every simulation the component creates, so a test can run it to its end.
+const sims = vi.hoisted(() => [] as Simulation<SimulationNodeDatum, undefined>[])
+vi.mock('d3-force', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('d3-force')>()
+  const forceSimulation = (nodes?: SimulationNodeDatum[]) => {
+    const sim = actual.forceSimulation(nodes)
+    sims.push(sim)
+    return sim
+  }
+  return { ...actual, forceSimulation: forceSimulation as typeof actual.forceSimulation }
+})
+
+afterEach(() => {
+  cleanup()
+  sims.length = 0
+})
+
+// The d3-force simulation advances ONE tick per animation frame, so a
+// wall-clock wait reads whichever frame the machine reached by then. On a
+// CPU-starved runner a 300 ms wait read the frame after tick 3, the one
+// frame on the way where d1 and leaf-2 sit 74.85 px apart (bound 76; the
+// settled layout keeps 101.69), and the 2R test failed once on main.
+// Run the simulation to its own end synchronously instead, the way d3's
+// step does it: tick, emit 'tick', stop once alpha < alphaMin. Randomness
+// needs nothing: d3-force seeds its jiggle generator with a fixed seed for
+// every simulation.
+function settleSimulation(): void {
+  const sim = sims[sims.length - 1]
+  expect(sim).toBeDefined()
+  act(() => {
+    sim.stop() // off the animation-frame timer: only this loop advances it
+    const onTick = sim.on('tick')
+    for (let i = 0; i < 300 && sim.alpha() >= sim.alphaMin(); i++) {
+      sim.tick()
+      onTick?.call(sim)
+    }
+  })
+  // The layout under test is the settled one, never a frame on the way.
+  expect(sim.alpha()).toBeLessThan(sim.alphaMin())
+}
 
 const FAMILIES = [{ id: 'catalyst', label: 'Catalyst', color: '#fff' }]
 const REGIONS = [{ id: 'primary', label: 'Primary' }]
@@ -105,7 +145,7 @@ function readPositions(container: HTMLElement) {
 }
 
 describe('FlowCanvasOrganic — X-axis distribution under dense-bucket shape (#669 round 3)', () => {
-  it('does NOT pile the dense bucket against the right edge', async () => {
+  it('does NOT pile the dense bucket against the right edge', () => {
     const layout = buildScreenshotLayout()
     const { container } = render(
       <FlowCanvasOrganic
@@ -118,7 +158,7 @@ describe('FlowCanvasOrganic — X-axis distribution under dense-bucket shape (#6
       />,
     )
     // Let the d3-force sim converge.
-    await new Promise((r) => setTimeout(r, 300))
+    settleSimulation()
 
     const pos = readPositions(container)
     expect(pos.size).toBe(32)
@@ -167,7 +207,7 @@ describe('FlowCanvasOrganic — X-axis distribution under dense-bucket shape (#6
     }
   })
 
-  it('keeps adjacent leaves at least 2R apart (forceCollide invariant under variable slots)', async () => {
+  it('keeps adjacent leaves at least 2R apart (forceCollide invariant under variable slots)', () => {
     const layout = buildScreenshotLayout()
     const { container } = render(
       <FlowCanvasOrganic
@@ -179,7 +219,7 @@ describe('FlowCanvasOrganic — X-axis distribution under dense-bucket shape (#6
         onCanvasBackgroundClick={() => {}}
       />,
     )
-    await new Promise((r) => setTimeout(r, 300))
+    settleSimulation()
     const pos = readPositions(container)
     const someGroup = container.querySelector<SVGGElement>('[data-flow-draggable]')!
     const lastCircle = someGroup.querySelectorAll('circle')[someGroup.querySelectorAll('circle').length - 1]
