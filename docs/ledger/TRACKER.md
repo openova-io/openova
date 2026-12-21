@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T11:00:04Z` |
+| Last refreshed | `2026-12-21T11:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10669](https://github.com/openova-io/openova/issues/10669) | ACC-212 Sign-in fill for web targets | Other |
 | [#10673](https://github.com/openova-io/openova/issues/10673) | INF-455 Run routes; check INF-G06 | Other |
 | [#10677](https://github.com/openova-io/openova/issues/10677) | MIG-120 Package landing: the landing Workspace in Go | Other |
 | [#10680](https://github.com/openova-io/openova/issues/10680) | SOV-250 registry-pivot only removes the origin endpoint | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11166](https://github.com/openova-io/openova/issues/11166) | CLD-201 AWS bootstrap module | Other |
 | [#11191](https://github.com/openova-io/openova/issues/11191) | CLD-202 AWS profile, adapter and overlay | Other |
 | [#11195](https://github.com/openova-io/openova/issues/11195) | CLD-203 AWS unit module nodepool and its Composition | Other |
+| [#11233](https://github.com/openova-io/openova/issues/11233) | Axon: a pool of several logins, picked per run by usage (least-utilized, fill-fi | Other |
 
 ---
 
