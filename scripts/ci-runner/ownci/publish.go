@@ -233,7 +233,9 @@ func jsonFalse(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) == "false"
 }
 
-// declaredSecrets are the names a workflow file uses as secrets.<NAME>, outside comment lines.
+// declaredSecrets are the names a workflow file uses as secrets.<NAME>, outside comment lines,
+// in capitals: the secrets context ignores case (act and GitHub alike), so secrets.robot_token
+// reads the line ROBOT_TOKEN of push-secrets.txt.
 func declaredSecrets(text string) map[string]bool {
 	out := map[string]bool{}
 	for _, l := range strings.Split(text, "\n") {
@@ -242,9 +244,9 @@ func declaredSecrets(text string) map[string]bool {
 		}
 		for _, m := range secretRefRE.FindAllStringSubmatch(l, -1) {
 			if m[1] != "" {
-				out[m[1]] = true
+				out[strings.ToUpper(m[1])] = true
 			} else {
-				out[m[2]] = true
+				out[strings.ToUpper(m[2])] = true
 			}
 		}
 	}
@@ -346,6 +348,9 @@ func checkPublishers(repo, list, secrets, notRunPath, jobDropPath string) ([]pub
 			f := strings.Fields(l)
 			if len(f) < 2 || strings.HasPrefix(f[0], "#") {
 				continue
+			}
+			if !known[f[0]] {
+				problems = append(problems, fmt.Sprintf("job-drop-push.txt drops the job %s of %s, which is not a workflow under .github/workflows", f[1], f[0]))
 			}
 			if drops[f[0]] == nil {
 				drops[f[0]] = map[string]bool{}

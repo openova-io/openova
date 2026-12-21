@@ -150,3 +150,61 @@ func TestPublishCheckOnTheFixtureTree(t *testing.T) {
 		})
 	}
 }
+
+// job-drop-push.txt names workflows of .github/workflows only: a line for a file that is none
+// (renamed or removed) dropped nothing and said nothing.
+func TestJobDropNamesAWorkflow(t *testing.T) {
+	repo := writeTree(t, pubFixtures)
+	const run = "test-then-build.yaml\nsecond.yaml\naction-push.yaml\nlocal-action.yaml\n" +
+		"# skopeo.yaml it copies to a registry the runner never writes to\n" +
+		"# calls.yaml it calls skopeo.yaml\n# write-all.yaml it is a fixture\n"
+	lists := writeTree(t, map[string]string{
+		"push-run.txt":     run,
+		"push-secrets.txt": "* GITHUB_TOKEN /a\ntest-then-build.yaml SIGN_KEY /c\nsecond.yaml SIGN_KEY /c\n",
+		"drop-ok.txt":      "# a comment\ntest-then-build.yaml test\n",
+		"drop-gone.txt":    "# a comment\ngone.yaml build\n",
+	})
+	check := func(drop string) []string {
+		_, problems, err := checkPublishers(repo, filepath.Join(lists, "push-run.txt"), filepath.Join(lists, "push-secrets.txt"), "", filepath.Join(lists, drop))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return problems
+	}
+	if problems := check("drop-ok.txt"); len(problems) > 0 {
+		t.Fatalf("a drop of a job of a workflow: %q", problems)
+	}
+	if problems := check("drop-gone.txt"); !hasProblem(problems, "job-drop-push.txt drops the job build of gone.yaml, which is not a workflow under .github/workflows") {
+		t.Fatalf("a drop of a job of no workflow: %q", problems)
+	}
+}
+
+// A workflow that names a secret in small letters (warmup-bastion-harbor.yaml:
+// secrets.bastion_harbor_robot_token) reads the line of that name in capitals: the check counts
+// it declared and needed, as act hands it.
+func TestASecretNamedInSmallLettersIsDeclared(t *testing.T) {
+	const job = "  one:\n    runs-on: ubuntu-latest\n    permissions:\n      packages: write\n    steps:\n      - run: echo ${{ secrets.%s }}\n"
+	repo := writeTree(t, map[string]string{
+		".github/workflows/lower.yaml": wfHead + strings.Replace(job, "%s", "sign_key", 1),
+		".github/workflows/upper.yaml": wfHead + strings.Replace(job, "%s", "SIGN_KEY", 1),
+	})
+	given := "* GITHUB_TOKEN /a\nupper.yaml SIGN_KEY /c\n"
+	lists := writeTree(t, map[string]string{
+		"push-run.txt": "lower.yaml\nupper.yaml\n",
+		"held.txt":     given,
+		"given.txt":    given + "lower.yaml SIGN_KEY /c\n",
+	})
+	check := func(secrets string) []string {
+		_, problems, err := checkPublishers(repo, filepath.Join(lists, "push-run.txt"), filepath.Join(lists, secrets), "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return problems
+	}
+	if problems := check("held.txt"); !hasProblem(problems, "lower.yaml names secrets.SIGN_KEY, which the runner holds (push-secrets.txt), but no line gives it to lower.yaml") {
+		t.Fatalf("a held name in small letters, not given: %q", problems)
+	}
+	if problems := check("given.txt"); len(problems) > 0 {
+		t.Fatalf("a held name in small letters, given in capitals: %q", problems)
+	}
+}

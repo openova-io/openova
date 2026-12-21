@@ -361,3 +361,112 @@ func TestParseSecretsRefusesABadLine(t *testing.T) {
 		t.Errorf("bad name through the runner: exit %d, %q", rc, errOut.String())
 	}
 }
+
+// The warm-up and the two builds that call it as a job.
+const warmUp = "warmup-bastion-harbor.yaml"
+
+var warmUpCallers = []string{"catalyst-build.yaml", "blueprint-release.yaml"}
+
+// The robot's login reaches the warm-up, by dispatch and through each build that calls it, with
+// the registry credential it reads ghcr with. The four other workflows that name the login are
+// not run by the runner (push-run.txt) and are handed nothing.
+func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
+	lines := readSecretsList(t, "push-secrets.txt")
+	all := func(string) bool { return true }
+	plan, _, err := planSecrets(lines, warmUp, false, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(plannedNames(plan), " "), "BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN"; got != want {
+		t.Fatalf("the warm-up receives %q, want %q", got, want)
+	}
+	for _, wf := range warmUpCallers {
+		plan, _, err := planSecrets(lines, wf, false, all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := " " + strings.Join(plannedNames(plan), " ") + " "
+		if !strings.Contains(got, " BASTION_HARBOR_ROBOT_TOKEN ") || !strings.Contains(got, " OWNCI_REGISTRY_TOKEN ") {
+			t.Fatalf("%s calls the warm-up and receives %q, without the robot's login or the registry credential", wf, got)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join("..", "push-run.txt")) //nolint:gosec // G304: a list of this folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) > 0 && !strings.HasPrefix(f[0], "#") {
+			run[f[0]] = true
+		}
+	}
+	for _, wf := range append([]string{warmUp}, warmUpCallers...) {
+		if !run[wf] {
+			t.Fatalf("push-run.txt does not run %s", wf)
+		}
+	}
+	for _, wf := range []string{"foundation-gate.yaml", "foundation-gate-standing.yaml", "release-train.yaml", "mirror-crossplane-packages.yaml"} {
+		if run[wf] {
+			t.Fatalf("push-run.txt runs %s, which names the robot's login: give it a line or say why not", wf)
+		}
+		plan, _, err := planSecrets(lines, wf, false, all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range plan {
+			if p.name == "BASTION_HARBOR_ROBOT_TOKEN" {
+				t.Fatalf("%s, which the runner does not run, is handed the robot's login", wf)
+			}
+		}
+	}
+}
+
+// Through the command, with push-secrets.txt's lines for the warm-up and its callers pointed at
+// files of the test: while the robot's login file is missing or empty, each refuses to start, by
+// the secret's name and the file, before act runs and so before anything is copied.
+func TestAMissingRobotLoginRefusesTheWarmUpByName(t *testing.T) {
+	dir := t.TempDir()
+	wanted := map[string]bool{"*": true, warmUp: true}
+	for _, wf := range warmUpCallers {
+		wanted[wf] = true
+	}
+	var text []string
+	robot := ""
+	for _, l := range readSecretsList(t, "push-secrets.txt") {
+		if !wanted[l.workflow] {
+			continue
+		}
+		file := filepath.Join(dir, filepath.Base(l.file))
+		text = append(text, l.workflow+" "+l.name+" "+file)
+		if l.name == "BASTION_HARBOR_ROBOT_TOKEN" {
+			robot = file
+			continue
+		}
+		writeFile(t, file, "x")
+	}
+	if robot == "" {
+		t.Fatal("push-secrets.txt gives the robot's login to none of the warm-up and its callers")
+	}
+	list := filepath.Join(dir, "push-secrets.txt")
+	writeFile(t, list, strings.Join(text, "\n")+"\n")
+	refused := func(stage string) {
+		for _, wf := range append([]string{warmUp}, warmUpCallers...) {
+			var out, errOut bytes.Buffer
+			rc := runSecrets([]string{"-file", list, "-workflow", wf}, &out, &errOut)
+			want := "run-workflow: the secret BASTION_HARBOR_ROBOT_TOKEN of " + wf + ": " + robot + " is missing\n"
+			if rc != 2 || errOut.String() != want || out.Len() != 0 {
+				t.Fatalf("%s, %s: exit %d, stderr %q, stdout %q; want exit 2 and %q", wf, stage, rc, errOut.String(), out.String(), want)
+			}
+		}
+	}
+	refused("no robot file")
+	writeFile(t, robot, "")
+	refused("an empty robot file")
+	writeFile(t, robot, "t")
+	for _, wf := range append([]string{warmUp}, warmUpCallers...) {
+		var out, errOut bytes.Buffer
+		if rc := runSecrets([]string{"-file", list, "-workflow", wf}, &out, &errOut); rc != 0 || !strings.Contains(out.String(), "BASTION_HARBOR_ROBOT_TOKEN "+robot+"\n") {
+			t.Fatalf("%s with every file: exit %d, stdout %q, stderr %s", wf, rc, out.String(), errOut.String())
+		}
+	}
+}

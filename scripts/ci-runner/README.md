@@ -189,8 +189,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   chart ships it off).
   Nineteen more, from `access-controller-build.yaml` to `build-vm-migration.yaml`, had no line,
   so a push to their paths ended "not run here" and their images stayed old. Five that publish
-  are not run and say why in a `#` line: `mirror-crossplane-packages.yaml` (the bastion's
-  Harbor), `mirror-tofu-providers.yaml`, `foundation-gate-standing.yaml`,
+  are not run and say why in a `#` line: `mirror-crossplane-packages.yaml` (third-party
+  packages, not an image built here), `mirror-tofu-providers.yaml`, `foundation-gate-standing.yaml`,
   `pool-domain-manager-build.yaml` and `build-d31-acceptance.yaml`. `ownci publishes` holds the
   list: it reads every job of every workflow (a `packages` or `write-all` permission, a
   `docker push`/`helm push`/`oras push`/`skopeo copy`/`cosign sign`-type command, a pushing
@@ -205,13 +205,20 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   rotation of the release key, `docs/RUNBOOKS.md` 2.16). So do `cut-release-candidate.yaml`
   (the cut of a release candidate; `dry_run=true` checks and pushes nothing) and
   `build-bp-model-gateway.yaml` (`commit=<sha>`; on GitHub a `workflow_run` the runner does not
-  start). `release-train.yaml`, `foundation-gate.yaml` and `warmup-bastion-harbor.yaml` are not
-  run here: they need a Sovereign's kubeconfigs or write to the bastion. Every other
-  selected workflow is listed with its reason; a workflow that writes nothing (a check) is not
-  run in push mode.
+  start). `release-train.yaml` and `foundation-gate.yaml` are not run here: they need a
+  Sovereign's kubeconfigs. `warmup-bastion-harbor.yaml` copies every first-party image a ref pins
+  from ghcr.io into the parent cluster's Harbor (project `openova-io`), from which the nodes of a
+  fresh Sovereign pull. It runs by `-dispatch warmup-bastion-harbor.yaml ref=<ref>` (the cut's
+  commit carries `[skip ci]`, so the cut needs it between its two dispatches) and as the job
+  `warmup-bastion-harbor` of `catalyst-build.yaml` and `blueprint-release.yaml`, so every image
+  built on `main` reaches that Harbor without a hand step. Until 21 December the runner left it
+  out, and from 2 December, when GitHub's machines stopped, no new image reached that Harbor.
+  Every other selected workflow is listed with its reason; a workflow that writes nothing (a
+  check) is not run in push mode.
 - **The run.** act plays the push event from a checkout of the commit (`GITHUB_REF`
   `refs/heads/main`); no commit status is written on `main`. Jobs listed in `job-drop-push.txt`
-  are left out: `warmup-bastion-harbor` (it writes to the bastion's Harbor; never run here).
+  are left out; none is listed now, and a line for a file that is not a workflow fails
+  `ownci publishes`.
 - **Follow-ons.** In push mode the job image's `gh` (`image/gh-dispatch.sh`) records
   `gh workflow run ...` instead of calling GitHub, and the runner starts that workflow next, as a
   `workflow_dispatch` on `main`'s head (umbrella-follow's release of `bp-catalyst-platform`, the
@@ -228,9 +235,17 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   the runner's API token. `RELEASE_WRITER_KEY` is the runner's own deploy key
   `release-writer (ci-runner-1)`; `RELEASE_COSIGN_KEY` and `RELEASE_COSIGN_PASSWORD` are the
   runner's release signing key (rotated by pull request 9494), handed only to the workflows whose
-  own file declares them (one line per workflow, not `*`). `cut-release-candidate.yaml`
-  alone also receives `BASTION_HARBOR_ROBOT_TOKEN` (`/etc/ownci/bastion-harbor-robot.token`), the
-  robot its check 5 reads the bastion's Harbor with. Only the two registry and API names are
+  own file declares them (one line per workflow, not `*`). `BASTION_HARBOR_ROBOT_TOKEN`
+  (`/etc/ownci/bastion-harbor-robot.token`) is the robot of the parent cluster's Harbor:
+  `cut-release-candidate.yaml` reads that Harbor with it in its check 5,
+  `warmup-bastion-harbor.yaml` pushes with it, and `catalyst-build.yaml` and
+  `blueprint-release.yaml` receive it to pass to their warm-up job (a called workflow receives
+  only what its caller passes); each refuses to start while the file is missing or empty. The
+  warm-up reads ghcr.io with `OWNCI_REGISTRY_TOKEN`, which both callers pass as well. A name the
+  file writes in small letters (`secrets.bastion_harbor_robot_token`) is the line of that name in
+  capitals, as act and GitHub read it. The other workflows that name the robot
+  (`foundation-gate.yaml`, `foundation-gate-standing.yaml`, `release-train.yaml`,
+  `mirror-crossplane-packages.yaml`) are not run here and receive nothing. Only the two registry and API names are
   given to every workflow (`*`); a signing name is given per workflow, to those whose file names
   it (`secrets.<NAME>`), and `ownci publishes` fails on a `*` signing line or on a name given to
   a workflow whose file does not declare it. A line of `cut-release-candidate.yaml` (the one
@@ -293,7 +308,7 @@ sh scripts/ci-runner/install.sh               # tools, image, ownci, registry lo
 ```sh
 # push mode: the deploy key and the release signing key, made on the machine (never printed)
 ssh-keygen -q -t ed25519 -N '' -C 'release-writer (ci-runner-1)' -f /etc/ownci/release-writer
-printf '%s' "<the bastion Harbor robot's token>" > /etc/ownci/bastion-harbor-robot.token   # the cut only
+printf '%s' "<the parent cluster's Harbor robot's token>" > /etc/ownci/bastion-harbor-robot.token   # the cut and the warm-up
 sh scripts/ci-runner/run-pr.sh 9475           # one pull request by hand
 systemctl enable --now ownci-poll.timer       # then every open pull request
 ```
@@ -359,7 +374,7 @@ tests read `../../../.github/workflows` and refused the release of its merge).
   `workflow_dispatch` by `run-push.sh` by hand; the merge queue's own checks and the scheduled
   workflows are not.
 - **Secrets** other than those of `job-secrets.txt` are absent from pull request runs (the
-  release keys are only in push mode; the Harbor robot token nowhere): every step that uses
+  release keys and the Harbor robot token are only in push mode): every step that uses
   them is conditioned on another event, except where noted in a workflow's own log.
 - **GitHub does not enforce the statuses.** The live `main` has no branch protection and no
   active ruleset (`GET rules/branches/main` is empty), so whatever merges must read them.
