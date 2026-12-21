@@ -1,0 +1,35 @@
+apiVersion: v2
+name: bp-aws-ebs-csi
+# 1.0.0: the block storage of a Sovereign region on AWS. Bootstrap-kit slot
+# 55d, listed only by the AWS provider overlay, installs it.
+version: 1.0.0
+description: |
+  Catalyst-curated Blueprint umbrella chart for the AWS EBS CSI driver
+  (ebs.csi.aws.com). Provides the cluster's one default StorageClass on an
+  AWS region: the encrypted general-purpose volume type, bound when its
+  first consumer is scheduled. Default off; the release of bootstrap-kit
+  slot 55d switches it on for AWS regions only.
+
+  Wraps the upstream kubernetes-sigs/aws-ebs-csi-driver Helm chart as a
+  subchart so `helm dependency build` bundles it into the OCI artifact. The
+  driver reads its cloud identity from the node it runs on (the instance
+  profile the AWS provider pack gives every machine): no key is stored in
+  the cluster.
+type: application
+keywords: [catalyst, blueprint, csi, storage, aws]
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io
+
+# Upstream chart pulled in as a subchart, pinned by version here and by
+# digest in Chart.lock.
+dependencies:
+  - name: aws-ebs-csi-driver
+    version: "2.69.1"
+    repository: "https://kubernetes-sigs.github.io/aws-ebs-csi-driver"
+    condition: enabled
+
+annotations:
+  # The chart renders nothing with its default values (enabled false), the
+  # default-off pattern the Blueprint-Release hollow-chart guard exempts.
+  catalyst.openova.io/smoke-render-mode: "default-off"

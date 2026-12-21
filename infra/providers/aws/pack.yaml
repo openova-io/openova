@@ -9,6 +9,7 @@ spec:
   module: infra/providers/aws
   overlay: clusters/_template/providers/aws
   adapter: products/catalyst/bootstrap/api/internal/providers/aws
+  charts: [aws-ebs-csi, aws-cloud-controller]
   tofuProviders:
     - source: registry.opentofu.org/hashicorp/aws
     - source: registry.opentofu.org/hashicorp/random

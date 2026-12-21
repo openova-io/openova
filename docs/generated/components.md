@@ -17,6 +17,8 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/_capabilities | - | - | - | - |
 | platform/_catalog | - | - | - | - |
 | platform/_schemas | - | - | - | - |
+| platform/aws-cloud-controller | bp-aws-cloud-controller | bp-aws-cloud-controller | unlisted | 55e |
+| platform/aws-ebs-csi | bp-aws-ebs-csi | bp-aws-ebs-csi | unlisted | 55d |
 | platform/bge | bp-bge | bp-bge | listed | 42 |
 | platform/bp-vcluster-helmrepo | bp-vcluster-helmrepo | bp-vcluster-helmrepo | unlisted | 60 |
 | platform/capability-probe | bp-capability-probe | bp-capability-probe | unlisted | - |

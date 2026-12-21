@@ -109,6 +109,10 @@ The kit does not apply these files. Flux applies none of them but the release pa
 | 55a-bp-hcloud-csi.yaml | bp-hcloud-csi |
 | 55b-bp-huawei-evs-csi.yaml | bp-huawei-evs-csi |
 | 55c-bp-huawei-cloud-controller.yaml | bp-huawei-cloud-controller |
+| 55d-bp-aws-ebs-csi-source.yaml | (none) |
+| 55d-bp-aws-ebs-csi.yaml | bp-aws-ebs-csi |
+| 55e-bp-aws-cloud-controller-source.yaml | (none) |
+| 55e-bp-aws-cloud-controller.yaml | bp-aws-cloud-controller |
 
 ## Declared without a slot file
 

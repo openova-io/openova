@@ -199,7 +199,7 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	tree := ppRead(t)
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
-		"aws":     {"Composition <nil>/nodepool-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/pack-substitutes", "ConfigMap flux-system/provider-values-bp-machine-operations"},
+		"aws":     {"Composition <nil>/nodepool-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/pack-substitutes", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-aws-cloud-controller", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-aws-cloud-controller", "HelmRepository flux-system/bp-aws-ebs-csi"},
 		"hetzner": {"Composition <nil>/waf-coraza", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
 		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/virtualmachinesnapshot-native", "Composition <nil>/waf-coraza", "Composition <nil>/waf-native", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi"},
 		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/virtualmachinesnapshot-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
@@ -319,7 +319,45 @@ func ppOverlayProblems(fsys fs.FS) []string {
 			bad("the overlay %s holds no overlay-check/kustomization.yaml that is a Component adding nothing (%v)", pack, err)
 		}
 		listed := map[string]int{}
+		inOverlay := map[string]bool{}
 		for _, e := range list {
+			inOverlay[strings.TrimPrefix(e, "../../bootstrap-kit/")] = true
+		}
+		// sources/ lists the source parts of the slots that only this pack
+		// runs and that the kit never listed (the slots 55d and 55e of AWS),
+		// so no other cloud's render holds them and every bootstrap-kit
+		// entry of the overlay stays a release part.
+		var sources []string
+		if inOverlay["sources"] {
+			srcList, srcFields, err := ppList(fsys, dir+"/sources")
+			if err != nil {
+				bad("%v", err)
+			} else if strings.Join(srcFields, ",") != "apiVersion,kind,resources" {
+				bad("the overlay %s has sources/ with the fields %v: it lists resources and nothing else", pack, srcFields)
+			}
+			for _, e := range srcList {
+				file := strings.TrimPrefix(e, "../../../bootstrap-kit/")
+				if file == e || strings.Contains(file, "/") || !ppSlotFile.MatchString(file) || !strings.HasSuffix(file, "-source.yaml") {
+					bad("the overlay %s lists %q in sources: an entry of sources is the source part of a slot file, ../../../bootstrap-kit/<slot>-source.yaml", pack, e)
+					continue
+				}
+				inOverlay[file] = true
+				sources = append(sources, file)
+			}
+		}
+		for _, file := range sources {
+			listedBy[file] = append(listedBy[file], pack)
+			if inKit[file] {
+				bad("%s %s: the kit lists it too", pack, file)
+			}
+			if !inOverlay[strings.TrimSuffix(file, "-source.yaml")+".yaml"] {
+				bad("%s %s: the overlay does not list its release part", pack, file)
+			}
+		}
+		for _, e := range list {
+			if e == "sources" {
+				continue
+			}
 			if m := ppCompositionFile.FindStringSubmatch(e); m != nil {
 				listed[e]++
 				problems = append(problems, ppComposition(fsys, pack, dir+"/"+e, m[1])...)
@@ -336,11 +374,11 @@ func ppOverlayProblems(fsys fs.FS) []string {
 			}
 			file := strings.TrimPrefix(e, "../../bootstrap-kit/")
 			if file == e || strings.Contains(file, "/") || !ppSlotFile.MatchString(file) || strings.HasSuffix(file, "-source.yaml") {
-				bad("the overlay %s lists %q: an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition of the pack, compositions/<contract>-<implementation>.yaml, or a values document of the pack, values/<name>.yaml, or the kit keys of the pack, pack-substitutes.yaml", pack, e)
+				bad("the overlay %s lists %q: an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition of the pack, compositions/<contract>-<implementation>.yaml, or a values document of the pack, values/<name>.yaml, or the kit keys of the pack, pack-substitutes.yaml, or sources, the folder of the source parts of releases the overlay lists", pack, e)
 				continue
 			}
 			listedBy[file] = append(listedBy[file], pack)
-			problems = append(problems, ppReleasePart(fsys, pack, file, inKit)...)
+			problems = append(problems, ppReleasePart(fsys, pack, file, inKit, inOverlay)...)
 		}
 		for _, sub := range []string{"compositions", "values"} {
 			files, _ := fs.ReadDir(fsys, dir+"/"+sub)
@@ -374,6 +412,14 @@ func ppOverlayProblems(fsys fs.FS) []string {
 			}
 			if _, err := fs.Stat(fsys, ppKit+"/"+strings.TrimSuffix(name, "-source.yaml")+".yaml"); err != nil {
 				bad("%s is the source part of no slot file", name)
+			}
+			if n := len(listedBy[name]); inKit[name] || n > 0 {
+				if inKit[name] {
+					n++
+				}
+				if n != 1 {
+					bad("%s is listed %d times (the kit's list %t, overlays %v): a source part is listed by the kit or by the one overlay that lists its release", name, n, inKit[name], listedBy[name])
+				}
 			}
 			continue
 		}
@@ -479,7 +525,7 @@ func ppValues(fsys fs.FS, pack, file, stem string) []string {
 // release part carries the annotation kustomize.toolkit.fluxcd.io/prune
 // (CLD-147): every region applies its overlay since the migration of CLD-145,
 // so Flux removes a release when its overlay stops listing it.
-func ppReleasePart(fsys fs.FS, pack, file string, inKit map[string]bool) []string {
+func ppReleasePart(fsys fs.FS, pack, file string, inKit, inOverlay map[string]bool) []string {
 	var problems []string
 	bad := func(format string, a ...any) {
 		problems = append(problems, fmt.Sprintf(pack+" "+file+": "+format, a...))
@@ -513,8 +559,8 @@ func ppReleasePart(fsys fs.FS, pack, file string, inKit map[string]bool) []strin
 		}
 	}
 	source := strings.TrimSuffix(file, ".yaml") + "-source.yaml"
-	if !inKit[source] {
-		bad("the kit does not list its source part %s", source)
+	if !inKit[source] && !inOverlay[source] {
+		bad("the kit does not list its source part %s, nor does the overlay", source)
 	}
 	repo := fmt.Sprint(ppGet(hr, "spec", "chart", "spec", "sourceRef", "name"))
 	found := false
@@ -537,7 +583,7 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 	if p := ppOverlayProblems(tree); len(p) != 0 {
 		t.Errorf("the overlays of this repository: %q", p)
 	}
-	for _, f := range []string{"55a-bp-hcloud-csi.yaml", "55b-bp-huawei-evs-csi.yaml"} {
+	for _, f := range []string{"55a-bp-hcloud-csi.yaml", "55b-bp-huawei-evs-csi.yaml", "55d-bp-aws-ebs-csi.yaml"} {
 		docs, err := ppReadDocs(tree, ppKit+"/"+f)
 		if err != nil || len(docs) != 1 {
 			t.Fatalf("%s: %v", f, err)
@@ -553,6 +599,7 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 		}
 	}
 	hz, hw := ppProviders+"/hetzner/kustomization.yaml", ppProviders+"/huawei/kustomization.yaml"
+	aws, awsSrc := ppProviders+"/aws/kustomization.yaml", ppProviders+"/aws/sources/kustomization.yaml"
 	hwc, lc := ppProviders+"/huawei/compositions/nodepool-native.yaml", ppProviders+"/local/compositions/nodepool-native.yaml"
 	hwv, lv := ppProviders+"/huawei/values/provider-values-bp-machine-operations.yaml", ppProviders+"/local/values/provider-values-bp-machine-operations.yaml"
 	reader := ppKit + "/64-bp-machine-operations.yaml"
@@ -563,7 +610,12 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 		"an extra entry the kit lists":            {edit(hz, "resources:\n", "resources:\n  - ../../bootstrap-kit/01-cilium.yaml\n"), "01-cilium.yaml: the kit lists it too"},
 		"an extra entry of a root":                {edit(hz, "resources:\n", "resources:\n  - root/primary\n"), `lists "root/primary"`},
 		"an extra entry of the kit":               {edit(hz, "resources:\n", "resources:\n  - ../../bootstrap-kit\n"), `lists "../../bootstrap-kit"`},
-		"a source part as an entry":               {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml\n"), "-source.yaml\": an entry is the release part"},
+		"a source part the kit lists too":         {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml\n"), `lists "../../bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml": an entry is the release part of a slot file`},
+		"a source part beside the releases":       {edit(aws, "  - sources\n", "  - ../../bootstrap-kit/55d-bp-aws-ebs-csi-source.yaml\n"), `lists "../../bootstrap-kit/55d-bp-aws-ebs-csi-source.yaml": an entry is the release part of a slot file`},
+		"a source part without its release":       {edit(aws, "  - ../../bootstrap-kit/55d-bp-aws-ebs-csi.yaml\n", ""), "aws 55d-bp-aws-ebs-csi-source.yaml: the overlay does not list its release part"},
+		"an overlay source part not listed":       {edit(awsSrc, "  - ../../../bootstrap-kit/55d-bp-aws-ebs-csi-source.yaml\n", ""), "the kit does not list its source part 55d-bp-aws-ebs-csi-source.yaml, nor does the overlay"},
+		"a release part in sources":               {edit(awsSrc, "resources:\n", "resources:\n  - ../../../bootstrap-kit/55e-bp-aws-cloud-controller.yaml\n"), `lists "../../../bootstrap-kit/55e-bp-aws-cloud-controller.yaml" in sources`},
+		"a source part in sources the kit lists":  {edit(awsSrc, "resources:\n", "resources:\n  - ../../../bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml\n"), "aws 55b-bp-huawei-evs-csi-source.yaml: the kit lists it too"},
 		"a field beside resources":                {edit(hz, "resources:\n", "namePrefix: x-\nresources:\n"), "an overlay lists resources and nothing else"},
 		"a release listed nowhere":                {edit(hw, "  - ../../bootstrap-kit/55b-bp-huawei-evs-csi.yaml\n", ""), "55b-bp-huawei-evs-csi.yaml is listed 0 times"},
 		"a release listed twice":                  {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml is listed 2 times"},

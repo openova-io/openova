@@ -1,0 +1,114 @@
+# Master gate. Default off: installing this Blueprint is a no-op until the
+# release of bootstrap-kit slot 55d sets it true, and only the AWS provider
+# overlay lists that slot.
+enabled: false
+
+# Mark the first entry of catalystStorageClasses as the cluster's default
+# StorageClass. Default off; slot 55d sets it true on an AWS Sovereign, where
+# no other driver installs a class.
+defaultStorageClass: false
+
+# The upstream chart, pinned by version (Chart.yaml dependencies, the same
+# number) and by the sha256 of the archive `helm dependency build` downloads
+# for that version. tests/e2e/bootstrap-kit/aws_storage_cloud_controller_test.go
+# builds the dependency and fails when the archive's sha256 differs.
+catalystBlueprint:
+  upstream:
+    chart: aws-ebs-csi-driver
+    version: "2.69.1"
+    repo: "https://kubernetes-sigs.github.io/aws-ebs-csi-driver"
+    digest: "sha256:0251fc60531a4284b0d947de107c8bac1809de35c611e045429014cede546781"
+
+# The StorageClasses this chart renders (templates/storageclass.yaml); the
+# upstream subchart renders none (aws-ebs-csi-driver.storageClasses is []).
+# The first entry is the default when defaultStorageClass is true. Its name
+# is the class the cloud profile names (infra/providers/aws/profile.yaml,
+# storage.defaultClass, written to SOVEREIGN_CNPG_STORAGE_CLASS); slot 55d
+# sets it from that variable, gp3 here is the profile's value.
+#
+# type gp3 is the general-purpose volume type; encrypted "true" encrypts
+# every volume with the account's default key for the volume service.
+# Retain keeps the volume when its claim is deleted, as the first cloud's
+# class does: the default class carries every database volume.
+# WaitForFirstConsumer creates the volume in the zone of the node the first
+# pod lands on, which the node's zone label (written by the cloud controller
+# of slot 55e) names.
+catalystStorageClasses:
+  - name: gp3
+    reclaimPolicy: Retain
+    volumeBindingMode: WaitForFirstConsumer
+    allowVolumeExpansion: true
+    parameters:
+      type: gp3
+      encrypted: "true"
+      csi.storage.k8s.io/fstype: ext4
+
+# ─── Upstream subchart values (subchart key: aws-ebs-csi-driver) ─────────
+# Every image is the upstream image of registry.k8s.io by tag and digest.
+# The node's registry mirror (registries.yaml, written at first boot)
+# serves registry.k8s.io through the platform's pull-through project, and
+# after the cutover through the Sovereign's own registry, as for every
+# other chart of the kit that names an upstream image of that registry.
+# containerRegistry stays empty: each repository below is complete.
+aws-ebs-csi-driver:
+  image:
+    repository: registry.k8s.io/provider-aws/aws-ebs-csi-driver
+    tag: "v1.69.1@sha256:dc5460bebe375eb75beaccaa906d1d7aefa7a2ffcc74e0bd29db34b9049796da"
+  sidecars:
+    provisioner:
+      image:
+        repository: registry.k8s.io/sig-storage/csi-provisioner
+        tag: "v6.4.1@sha256:9e76a2c599ffd7a66f08feeb62ddec61e3545eaa442f8f8f6a495569c0b06829"
+    attacher:
+      image:
+        repository: registry.k8s.io/sig-storage/csi-attacher
+        tag: "v4.13.1@sha256:b398d0f5a30202b5261412023b24057bc5a493d8b2b5dad25ebf5c89966e1559"
+    snapshotter:
+      image:
+        repository: registry.k8s.io/sig-storage/csi-snapshotter
+        tag: "v8.7.1@sha256:b534b99edb61a5f95e297da8e2a133d36e27ad098e2f643393986e86f093d425"
+    livenessProbe:
+      image:
+        repository: registry.k8s.io/sig-storage/livenessprobe
+        tag: "v2.20.1@sha256:d06ac4f9242654f278d9c8a4e343b0516542bfc614218d469959c6428765e97f"
+    resizer:
+      image:
+        repository: registry.k8s.io/sig-storage/csi-resizer
+        tag: "v2.3.1@sha256:d5b040c2f6ffb25127169feeb845aaf1fa3279e510d71fbebe386b5becc625cc"
+    nodeDriverRegistrar:
+      image:
+        repository: registry.k8s.io/sig-storage/csi-node-driver-registrar
+        tag: "v2.18.1@sha256:f847fb218cdf1d0f0fa79772ca6f46e11d25635eb49c06efb5dccd00b5245ef5"
+  # The driver calls the cloud with the identity of the node it runs on:
+  # the instance profile the AWS module gives every node
+  # (infra/providers/aws/iam.tf, the policy of the driver's documentation).
+  # No key is stored: awsAccessSecret stays unset and no Secret is read.
+  # Both the controller and the node plugin read the region, zone and
+  # instance ID from the instance metadata address; their pods carry the
+  # exception label of the metadata deny of bp-network-policies (object
+  # baseline-deny-metadata). The record metadata-access.yaml of this chart
+  # holds the exception; guard G10 refuses the label without it.
+  controller:
+    # The volume tags carry the generic names the driver always writes
+    # (CSIVolumeName, ebs.csi.aws.com/cluster) and no others: no claim or
+    # namespace name of the Sovereign reaches the cloud as a tag.
+    extraCreateMetadata: false
+    extraVolumeTags: {}
+    podLabels:
+      network.openova.io/metadata-access: "true"
+    resources:
+      requests: { cpu: 10m, memory: 40Mi }
+      limits: { memory: 256Mi }
+  node:
+    # Linux nodes only: the Windows DaemonSet is not rendered.
+    enableWindows: false
+    podLabels:
+      network.openova.io/metadata-access: "true"
+  # The classes are this chart's own (templates/storageclass.yaml).
+  storageClasses: []
+  defaultStorageClass:
+    enabled: false
+  volumeSnapshotClasses: []
+  # The upstream test pod pulls a test image that is no part of a Sovereign.
+  helmTester:
+    enabled: false

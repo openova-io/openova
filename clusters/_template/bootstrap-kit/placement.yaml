@@ -152,6 +152,10 @@ spec:
        namespace: huawei-evs-csi, justification: "HOST-MINIMUM §4 — Huawei EVS block-storage CSI; the durable default StorageClass on HCS (#3971 follow-up)"}
     - {file: 55c-bp-huawei-cloud-controller.yaml, hr: bp-huawei-cloud-controller, vcluster: host, target: host,
        namespace: kube-system, justification: "HOST-MINIMUM — Huawei cloud controller; the VPC routes of the nodes' pod address ranges"}
+    - {file: 55d-bp-aws-ebs-csi.yaml, hr: bp-aws-ebs-csi, vcluster: host, target: host,
+       namespace: kube-system, justification: "HOST-MINIMUM §4 — AWS EBS block-storage CSI; the durable default StorageClass on the third cloud"}
+    - {file: 55e-bp-aws-cloud-controller.yaml, hr: bp-aws-cloud-controller, vcluster: host, target: host,
+       namespace: kube-system, justification: "HOST-MINIMUM — AWS cloud controller; the provider ID, addresses and zone of the nodes, no Service controller"}
     - {file: 60-bp-vcluster-helmrepo.yaml, hr: bp-vcluster-helmrepo, vcluster: host, target: host,
        namespace: flux-system, justification: "HOST-MINIMUM §4 — vCluster chart source (org-controller per-Organization vClusters)"}
     - {file: 62-bp-continuum.yaml, hr: bp-continuum, vcluster: host, target: host,
@@ -267,7 +271,7 @@ spec:
     #   `sync.toHost.customResources` mechanism is a vCluster **Free-tier**
     #   feature that requires an ONGOING connection to the loft.sh platform
     #   for license validation. It is NOT part of the pure-OSS
-    #   (Apache-2.0) build hw133's vClusters run. The block is accepted by
+    #   (Apache-2.0) build one Sovereign's vClusters run. The block is accepted by
     #   Helm but the OSS syncer never registers the CRDs → 0 sync-set CRDs
     #   → the chart fails to install inside the vCluster (measured live on
     #   the plane vCluster 2026-06-13: keycloak `no matches for kind HTTPRoute`; the

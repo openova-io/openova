@@ -1,0 +1,9 @@
+# The source parts of the slots only an AWS Sovereign runs (55d, the storage
+# driver, and 55e, the cloud controller). The overlay one folder up lists this
+# folder, so the release parts stay its only bootstrap-kit entries and the
+# shared kit lists nothing of these slots.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../bootstrap-kit/55d-bp-aws-ebs-csi-source.yaml
+  - ../../../bootstrap-kit/55e-bp-aws-cloud-controller-source.yaml

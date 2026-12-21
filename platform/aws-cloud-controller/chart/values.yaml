@@ -1,0 +1,83 @@
+# bp-aws-cloud-controller — the AWS cloud controller manager of the AWS
+# provider pack's overlay (bootstrap-kit slot 55e). Off by default: the slot
+# sets enabled: true, and only the AWS overlay lists the slot.
+enabled: false
+
+# The upstream chart this Blueprint wraps, by pinned version and digest. The
+# digest is the sha256 of the chart archive the repository serves; the test
+# tests/e2e/bootstrap-kit/aws_storage_cloud_controller_test.go builds the
+# dependency and fails when the archive's digest differs.
+catalystBlueprint:
+  upstream:
+    chart: aws-cloud-controller-manager
+    version: "0.0.12"
+    repo: https://kubernetes.github.io/cloud-provider-aws
+    digest: "sha256:2d82e9f0d3a2717fca3b2722e39316f13f4644c8227d622ea9a23da951c4fda7"
+
+aws-cloud-controller-manager:
+  namespace: kube-system
+  # By digest, through the node's registry mirror like every other
+  # registry.k8s.io image of the kit.
+  image:
+    repository: registry.k8s.io/provider-aws/cloud-controller-manager
+    tag: "v1.35.0@sha256:bf5a41be5f0dd5049cc1f69e1a23ff2691f2f46483546204676cea78796e75cd"
+  args:
+    - --v=2
+    - --cloud-provider=aws
+    # The node controller only. The service controller (which would create
+    # a cloud load balancer for a Service of type LoadBalancer) and the route
+    # controller are not in this list, so they never start; the platform's
+    # front doors are served directly and Cilium routes the pod network. The
+    # node-lifecycle controller is not in it either: it deletes a Node whose
+    # machine it cannot find, and until every node carries its provider ID
+    # from first boot it would have to look a node up by name.
+    - --controllers=cloud-node
+    - --configure-cloud-routes=false
+    # The machines carry no kubernetes.io/cluster/<id> tag (the pack tags a
+    # machine with its Name only); without this the controller exits. With
+    # the node controller alone, nothing filters shared cloud resources.
+    - --allow-untagged-cloud=true
+  # On the host network the controller reaches the machine's metadata
+  # service (IMDSv2) for its region and the node's cloud identity, the
+  # credentials of the instance profile the AWS provider pack attaches.
+  hostNetworking: true
+  # k3s labels a server node node-role.kubernetes.io/control-plane=true.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: "true"
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  # The upstream rules without the services and services/status grants:
+  # the service controller is off, so nothing here reads or writes a
+  # Service.
+  clusterRoleRules:
+    - apiGroups: [""]
+      resources: [events]
+      verbs: [create, patch, update]
+    - apiGroups: [""]
+      resources: [nodes]
+      verbs: ["*"]
+    - apiGroups: [""]
+      resources: [nodes/status]
+      verbs: [patch]
+    - apiGroups: [""]
+      resources: [serviceaccounts]
+      verbs: [create]
+    - apiGroups: [""]
+      resources: [persistentvolumes]
+      verbs: [get, list, update, watch]
+    - apiGroups: [""]
+      resources: [endpoints]
+      verbs: [create, get, list, watch, update]
+    - apiGroups: [coordination.k8s.io]
+      resources: [leases]
+      verbs: [create, get, list, watch, update]
+    - apiGroups: [authentication.k8s.io]
+      resources: [tokenreviews]
+      verbs: [create]
+    - apiGroups: [authorization.k8s.io]
+      resources: [subjectaccessreviews]
+      verbs: [create]

@@ -29,7 +29,7 @@ One row for each pack, in the order of the folder names.
 | File | Field | Value |
 |---|---|---|
 | pack.yaml | spec.contractVersion | `1` |
-| pack.yaml | spec.charts | - |
+| pack.yaml | spec.charts | `aws-ebs-csi`, `aws-cloud-controller` |
 | pack.yaml | spec.tofuProviders | `registry.opentofu.org/hashicorp/aws`, `registry.opentofu.org/hashicorp/random` |
 | pack.yaml | spec.leakTokens | `amazonaws` |
 | profile.yaml | spec.contractVersion | `1` |

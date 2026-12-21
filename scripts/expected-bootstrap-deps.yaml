@@ -798,6 +798,25 @@ slots:
     depends_on: []
     wave: present
 
+  # ---- Slot 55d — bp-aws-ebs-csi. The AWS EBS CSI driver and the default
+  # StorageClass (encrypted gp3, WaitForFirstConsumer) of the third cloud.
+  # Only the AWS provider overlay lists the release and its source part. No
+  # dependsOn: the images are public by digest through the registry proxy, and
+  # the driver uses the node's instance profile, so no credential Secret.
+  - slot: 55d
+    name: bp-aws-ebs-csi
+    depends_on: []
+    wave: present
+
+  # ---- Slot 55e — bp-aws-cloud-controller. The AWS cloud controller with the
+  # cloud-node and cloud-node-lifecycle controllers only (no Service or route
+  # controller). Only the AWS provider overlay lists the release and its
+  # source part. No dependsOn, for the same reasons as 55d.
+  - slot: 55e
+    name: bp-aws-cloud-controller
+    depends_on: []
+    wave: present
+
   # ---- Slot 60 — bp-vcluster-helmrepo (convergence blocker #2 —
   # per-Organization vCluster source install on Sovereign).
   # Pre-stages the upstream loft-sh vcluster Helm chart source on the

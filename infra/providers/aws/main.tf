@@ -743,6 +743,7 @@ resource "aws_instance" "cp" {
   secondary_private_ips       = local.site_tunnel_paired ? [local.site_tunnel_address[each.key]] : null
   vpc_security_group_ids      = [aws_security_group.region[each.key].id]
   key_name                    = aws_key_pair.main.key_name
+  iam_instance_profile        = aws_iam_instance_profile.node.name
   associate_public_ip_address = true
   # The gateway and the Cilium tunnel carry addresses of other machines.
   source_dest_check = false
@@ -795,6 +796,7 @@ resource "aws_instance" "worker" {
   private_ip             = each.value.ip
   vpc_security_group_ids = [aws_security_group.region[each.value.region].id]
   key_name               = aws_key_pair.main.key_name
+  iam_instance_profile   = aws_iam_instance_profile.node.name
   source_dest_check      = false
   user_data              = local.worker_user_data[each.key]
 
