@@ -1,0 +1,16 @@
+# The constant kit keys of this pack (CLD-202), read first by bootstrap-kit.
+# A later source wins: a key in sovereign-variables keeps its value there.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-variables
+  namespace: flux-system
+data:
+  CILIUM_LB_IPAM_ENABLED: "true"
+  CILIUM_CLUSTERMESH_PROXY_ENABLED: "true"
+  POWERDNS_DNSDIST_HOSTPORT: "true"
+  CILIUM_GATEWAY_HOSTNETWORK_ENABLED: "true"
+  CONSOLE_GATEWAY_HTTPS_PORT: "8443"
+  CONSOLE_GATEWAY_HTTP_PORT: "8080"
+  SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
+  SOVEREIGN_GATEWAY_HTTP_PORT: "80"

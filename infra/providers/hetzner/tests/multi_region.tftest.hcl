@@ -1243,6 +1243,23 @@ run "variables_kit_key_reaches_variables_env" {
   }
 }
 
+# ── CLD-202: a value that is the same on every Sovereign of the pack is read
+# from Git (clusters/_template/providers/hetzner/variables), never written at
+# first boot. No control-plane render (variables.env and the ConfigMap
+# sovereign-variables) carries one of the eight moved keys or the three dead
+# ones; the substitutes text is still there (CLOUD_STORAGE_DRIVER), so the
+# check reads a render that holds it.
+run "first_boot_has_no_pack_literals" {
+  command = plan
+
+  assert {
+    condition = alltrue([for c in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
+      strcontains(c, "CLOUD_STORAGE_DRIVER: \"csi.hetzner.cloud\"") && length(regexall("(?m)^\\s*(CILIUM_LB_IPAM_ENABLED|CILIUM_CLUSTERMESH_PROXY_ENABLED|POWERDNS_DNSDIST_HOSTPORT|CILIUM_GATEWAY_HOSTNETWORK_ENABLED|CONSOLE_GATEWAY_HTTPS_PORT|CONSOLE_GATEWAY_HTTP_PORT|SOVEREIGN_GATEWAY_HTTPS_PORT|SOVEREIGN_GATEWAY_HTTP_PORT|HUAWEI_HR_SUSPEND|HCLOUD_HR_SUSPEND|HUAWEI_VPC_ROUTES_ENABLED)\\s*[:=]", c)) == 0
+    ])
+    error_message = "CLD-202: a control-plane render of the Hetzner pack writes a pack literal at first boot (a moved key belongs in clusters/_template/providers/hetzner/variables/provider-variables.yaml; a dead key belongs nowhere)."
+  }
+}
+
 run "variables_refuses_a_key_that_is_not_a_key_name" {
   command = plan
 

@@ -72,14 +72,6 @@ var portAttributes = map[string]bool{
 	"from_port": true, "to_port": true,
 }
 
-// laterParts names the packs whose adapter and overlay a later package
-// of the plan adds, with that package. While the adapter is not
-// registered the sub-test identity mode is skipped and TestInventoryListers
-// passes the pack over, and while the overlay
-// folder does not exist the sub-test overlay checks only the literals of
-// the module. Each check runs in full as soon as the part is there.
-var laterParts = map[string]string{"aws": "CLD-202"}
-
 // repoRoot is the root of this repository, seven directories above this
 // package.
 func repoRoot() string {
@@ -1501,9 +1493,6 @@ func TestProviderPacks(t *testing.T) {
 			t.Run("identity mode", func(t *testing.T) {
 				p, err := providers.Get(name)
 				if err != nil {
-					if story, later := laterParts[name]; later {
-						t.Skipf("until %s registers the adapter: %v", story, err)
-					}
 					t.Fatalf("spec.identity.mode %q cannot be judged: %v", profile.Spec.Identity.Mode, err)
 				}
 				_, mints := p.(providers.IdentityManager)
@@ -1583,10 +1572,6 @@ func TestProviderPacks(t *testing.T) {
 			t.Run("overlay", func(t *testing.T) {
 				for _, f := range []string{"kustomization.yaml", "overlay-check/kustomization.yaml"} {
 					if _, err := os.Stat(filepath.Join(repoRoot(), filepath.FromSlash(pack.Spec.Overlay), filepath.FromSlash(f))); err != nil {
-						if story, later := laterParts[name]; later && errors.Is(err, fs.ErrNotExist) {
-							t.Logf("until %s adds the overlay: %v", story, err)
-							continue
-						}
 						t.Errorf("the overlay root of pack.yaml: %v", err)
 					}
 				}
@@ -1656,6 +1641,17 @@ type recordedAnswer struct {
 	Request string          `json:"request"`
 	Status  int             `json:"status"`
 	Body    json.RawMessage `json:"body"`
+}
+
+// text is the body to send: a body recorded as a JSON string is sent as the
+// text it holds (an answer that is not JSON, such as XML), any other body as
+// recorded.
+func (a recordedAnswer) text() string {
+	var s string
+	if err := json.Unmarshal(a.Body, &s); err == nil {
+		return s
+	}
+	return string(a.Body)
 }
 
 // readInventoryFixture reads and checks the fixture at path.
@@ -1731,7 +1727,7 @@ func (r *replay) RoundTrip(req *http.Request) (*http.Response, error) {
 	if a, ok := r.answers[key]; n == r.fail {
 		resp, err = r.failure()
 	} else if ok {
-		resp = recorded(a.Status, string(a.Body))
+		resp = recorded(a.Status, a.text())
 	} else {
 		return nil, fmt.Errorf("no recorded answer to %s", key)
 	}
@@ -1973,10 +1969,6 @@ func TestInventoryListers(t *testing.T) {
 	for _, name := range names {
 		lister, ok, err := providers.As[providers.InventoryLister](name)
 		if err != nil {
-			if story, later := laterParts[name]; later {
-				t.Logf("%s: until %s registers the adapter: %v", name, story, err)
-				continue
-			}
 			t.Fatalf("%s: %v", name, err)
 		}
 		if !ok {

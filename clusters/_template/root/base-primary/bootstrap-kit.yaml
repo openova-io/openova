@@ -11,8 +11,10 @@ spec:
     kind: OCIRepository
     name: catalog
   # SEC-153: the bootstrap Secrets that the kit reads are rendered first.
+  # CLD-202: the pack's provider-variables ConfigMap is applied first.
   dependsOn:
     - name: bootstrap-secrets
+    - name: provider-variables
   # wait/timeout contract (issue #492): bootstrap-kit Ready iff every
   # HR + Kustomization in it Ready=True; 5m timeout releases the
   # revision lock fast so each fix-forward applies on the next poll.
@@ -20,6 +22,10 @@ spec:
   timeout: 5m
   postBuild:
     substituteFrom:
+      # CLD-202: the pack's constant keys, from Git; not optional. A later
+      # source wins (SOV-153), so a key still in sovereign-variables keeps it.
+      - kind: ConfigMap
+        name: provider-variables
       - kind: ConfigMap
         name: sovereign-variables
       # ADR-0027 R4: the writer value of this region (SOVEREIGN_WRITER_REGION_ID,

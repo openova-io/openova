@@ -91,11 +91,13 @@ func readBootstrapKitOverlay(t *testing.T) string {
 }
 
 // readHuaweiSubstitutes loads
-// infra/providers/huawei/provider-substitutes.yaml.tftpl, the Flux
-// substitutes the Huawei pack passes to the shared template (CLD-131).
+// clusters/_template/providers/huawei/variables/provider-variables.yaml, the
+// Huawei overlay's ConfigMap of fixed pack values that Flux reads from Git
+// and the bootstrap-kit substitutes first (CLD-202: these keys left first
+// boot, so they are no longer in the pack's provider-substitutes file).
 func readHuaweiSubstitutes(t *testing.T) string {
 	t.Helper()
-	p := filepath.Join(filepath.Dir(modulePath(t)), "huawei", "provider-substitutes.yaml.tftpl")
+	p := filepath.Join(filepath.Dir(modulePath(t)), "..", "..", filepath.FromSlash("clusters/_template/providers/huawei/variables/provider-variables.yaml"))
 	raw, err := os.ReadFile(filepath.Clean(p))
 	if err != nil {
 		t.Fatalf("read %s: %v", p, err)

@@ -215,8 +215,8 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.path == "./clusters/_template/bootstrap-secrets" && jsonencode(output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.postBuild.substituteFrom) == jsonencode([{ kind = "Secret", name = "bootstrap-seed" }]) && jsonencode(output.bootstrap_secrets.root["bootstrap-kit.yaml"].spec.dependsOn) == jsonencode([{ name = "bootstrap-secrets" }]) && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "bootstrap-secrets.yaml")
-    error_message = "SEC-153: the root must hold the Kustomization bootstrap-secrets (path ./clusters/_template/bootstrap-secrets, substituteFrom Secret bootstrap-seed), and bootstrap-kit must depend on it."
+    condition     = output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.path == "./clusters/_template/bootstrap-secrets" && jsonencode(output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.postBuild.substituteFrom) == jsonencode([{ kind = "Secret", name = "bootstrap-seed" }]) && jsonencode(output.bootstrap_secrets.root["bootstrap-kit.yaml"].spec.dependsOn) == jsonencode([{ name = "bootstrap-secrets" }, { name = "provider-variables" }]) && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "bootstrap-secrets.yaml") && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "provider-variables.yaml")
+    error_message = "SEC-153, CLD-202: the root must hold the Kustomization bootstrap-secrets (path ./clusters/_template/bootstrap-secrets, substituteFrom Secret bootstrap-seed) and the Kustomization provider-variables, and bootstrap-kit must depend on both."
   }
 
   # SEC-040 — bootstrap secret hygiene on the node. The kubeconfig and
@@ -521,8 +521,8 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.path == "./clusters/_template/bootstrap-secrets" && jsonencode(output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.postBuild.substituteFrom) == jsonencode([{ kind = "Secret", name = "bootstrap-seed" }]) && jsonencode(output.bootstrap_secrets.root["bootstrap-kit.yaml"].spec.dependsOn) == jsonencode([{ name = "bootstrap-secrets" }]) && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "bootstrap-secrets.yaml")
-    error_message = "SEC-153 (huawei branch): the root must hold the Kustomization bootstrap-secrets (path ./clusters/_template/bootstrap-secrets, substituteFrom Secret bootstrap-seed), and bootstrap-kit must depend on it."
+    condition     = output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.path == "./clusters/_template/bootstrap-secrets" && jsonencode(output.bootstrap_secrets.root["bootstrap-secrets.yaml"].spec.postBuild.substituteFrom) == jsonencode([{ kind = "Secret", name = "bootstrap-seed" }]) && jsonencode(output.bootstrap_secrets.root["bootstrap-kit.yaml"].spec.dependsOn) == jsonencode([{ name = "bootstrap-secrets" }, { name = "provider-variables" }]) && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "bootstrap-secrets.yaml") && contains(output.bootstrap_secrets.root["kustomization.yaml"].resources, "provider-variables.yaml")
+    error_message = "SEC-153, CLD-202 (huawei branch): the root must hold the Kustomization bootstrap-secrets (path ./clusters/_template/bootstrap-secrets, substituteFrom Secret bootstrap-seed) and the Kustomization provider-variables, and bootstrap-kit must depend on both."
   }
 
   # SEC-040 — bootstrap secret hygiene on the node. The kubeconfig and
@@ -781,5 +781,28 @@ run "rings_none_off_patch_nothing" {
   assert {
     condition     = !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring=") && !strcontains(output.flux_bootstrap_yaml, "catalyst.openova.io/ring in") && !strcontains(output.flux_bootstrap_yaml, "path: /spec/patches") && length(regexall("(?m)^  patches:$", output.flux_bootstrap_yaml)) == 0
     error_message = "SOV-765: RINGS_DISABLED_JSON = [] must render no ring patch and no patches list on sovereign-root."
+  }
+}
+
+# CLD-202: first boot carries no dead line. package_upgrade: false is the
+# cloud-init default, no runcmd step calls git (Flux reads the catalog), and
+# final_message only prints to the console log. The completion mark the
+# provisioner waits for stays.
+run "first_boot_has_no_dead_lines" {
+  command = plan
+
+  assert {
+    condition     = length(regexall("(?m)^package_upgrade:", output.rendered_cloud_init)) == 0 && length(regexall("(?m)^final_message:", output.rendered_cloud_init)) == 0
+    error_message = "CLD-202: the control-plane first boot must carry neither package_upgrade nor final_message."
+  }
+
+  assert {
+    condition     = length(regexall("(?m)^  - git$", output.rendered_cloud_init)) == 0
+    error_message = "CLD-202: the control-plane first boot must not install the git package."
+  }
+
+  assert {
+    condition     = strcontains(output.rendered_cloud_init, "\n  - touch /var/lib/catalyst/cloud-init-complete\n")
+    error_message = "CLD-202: the completion mark touch /var/lib/catalyst/cloud-init-complete must stay in the control-plane first boot."
   }
 }
