@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T09:15:05Z` |
+| Last refreshed | `2026-12-21T09:30:09Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -311,6 +311,7 @@ flowchart LR
 | 2026-12-21T09:13 | [#11218](https://github.com/openova-io/openova/pull/11218) | fix(ci-runner): our runner runs the warm-up again, so every  |  |
 | 2026-12-21T08:30 | [#11217](https://github.com/openova-io/openova/pull/11217) | #11196 | fix(ci): every build that publishes a pinned image holds its |
 | 2026-12-21T07:42 | [#11216](https://github.com/openova-io/openova/pull/11216) | #1 | fix(provisioner): each region names its provider and its cre |
+| 2026-12-21T09:26 | [#11215](https://github.com/openova-io/openova/pull/11215) | #10164 | fix(tests): early-exit readers no longer break the pipe of c |
 | 2026-12-21T06:52 | [#11214](https://github.com/openova-io/openova/pull/11214) | #693 | fix(ui): run the FlowCanvasOrganic distribution test's simul |
 | 2026-12-21T04:37 | [#11213](https://github.com/openova-io/openova/pull/11213) | fix(release): the cut reads one recorded exception to the on |  |
 | 2026-12-21T07:17 | [#11212](https://github.com/openova-io/openova/pull/11212) | fix(ci-runner): the runner tool can run a flight: variables, |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T13:24 | [#11190](https://github.com/openova-io/openova/pull/11190) | #7087 | docs(ledger): plan update |
 | 2026-12-20T13:50 | [#11189](https://github.com/openova-io/openova/pull/11189) | #9492 | fix(ci-runner): a push of main rebuilds every image a Sovere |
 | 2026-12-20T13:16 | [#11188](https://github.com/openova-io/openova/pull/11188) | #7087 | docs(ledger): plan update |
-| 2026-12-20T13:09 | [#11187](https://github.com/openova-io/openova/pull/11187) | #7087 | docs(ledger): plan update |
 
 ---
 
