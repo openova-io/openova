@@ -77,8 +77,12 @@ cut-release-candidate.yaml
 build-bp-model-gateway.yaml
 # release-train.yaml it wipes and installs a Sovereign with the mothership's key and the acceptance kubeconfigs of its environment gate, which the runner does not hold; docs/RUNBOOKS.md 0.8 starts it with gh workflow run
 # foundation-gate.yaml it runs the gate's tests against a Sovereign (release-train calls it), with kubeconfigs the runner does not hold
-# warmup-bastion-harbor.yaml it writes the released images into the bastion's Harbor; the runner never writes to the bastion (job-drop-push.txt)
-# mirror-crossplane-packages.yaml it copies the Crossplane provider packages into the bastion's Harbor with its robot (BASTION_HARBOR_ROBOT_TOKEN); the runner never writes to the bastion
+# Started by `run-push.sh -dispatch warmup-bastion-harbor.yaml ref=<ref>` (no push trigger; the
+# cut's commit carries [skip ci]) and run as the job warmup-bastion-harbor of catalyst-build and
+# blueprint-release: it copies every first-party image the ref pins from ghcr into the parent
+# cluster's Harbor, from which the nodes of a fresh Sovereign pull. Its secrets: push-secrets.txt.
+warmup-bastion-harbor.yaml
+# mirror-crossplane-packages.yaml it copies third-party Crossplane provider packages, not an image built here, into the parent cluster's Harbor with the robot's login, only when its own file changes or by hand; the runner does not run it yet (the warm-up's repair enabled only what images built on main and the cut need)
 # mirror-tofu-providers.yaml not-run.txt keeps it out of every mode: its job publish pushes on a pull request too, with no condition on the event
 # foundation-gate-standing.yaml it has no push trigger and updates a standing Sovereign with the acceptance kubeconfigs (ACCEPTANCE_PARENT_KUBECONFIG, ACCEPTANCE_KUBECONFIG_A and _B), which the runner does not hold
 # pool-domain-manager-build.yaml its image runs in the Deployment of clusters/contabo-mkt/apps/pool-domain-manager (the workflow's header), outside this repository; no chart here pins it, so no Sovereign runs it

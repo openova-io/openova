@@ -555,6 +555,7 @@ jobs:
   # tags the parallel deploy-api and deploy-ui jobs are about to pin. Neither
   # `needs:` this, so both proceed in parallel regardless of warmup outcome;
   # a warmup failure is not continue-on-error, so it shows red here.
+  # OWNCI_REGISTRY_TOKEN is our runner's registry read credential (empty on GitHub).
   warmup-bastion-harbor:
     needs: [build-ui]
     uses: ./.github/workflows/warmup-bastion-harbor.yaml
@@ -562,6 +563,7 @@ jobs:
       catalyst_sha: ${{ needs.build-ui.outputs.sha_short }}
     secrets:
       bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
 
   # A build never publishes what it will not pin. Each image holds its own
   # pin as soon as its own job has pushed and signed it: deploy-api needs

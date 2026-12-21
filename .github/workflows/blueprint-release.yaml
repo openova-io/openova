@@ -1843,9 +1843,11 @@ jobs:
   # `if: always() && matrix non-empty` so the warmup still runs the broad re-warm
   # even if one matrix `build` leg failed (fail-fast is off) — it warms whatever
   # DID land. It is skipped only when nothing changed (empty matrix).
+  # OWNCI_REGISTRY_TOKEN is our runner's registry read credential (empty on GitHub).
   warmup-bastion-harbor:
     needs: [detect, build]
     if: ${{ always() && needs.detect.outputs.matrix != '{"include":[]}' }}
     uses: ./.github/workflows/warmup-bastion-harbor.yaml
     secrets:
       bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
