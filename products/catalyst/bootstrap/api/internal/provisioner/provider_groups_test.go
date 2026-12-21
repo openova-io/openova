@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -241,18 +242,398 @@ func mixedRequest(topLevel string) Request {
 	return req
 }
 
+// modulePathIn points the engine's module path (CATALYST_TOFU_MODULE_PATH) at
+// the hetzner pack of dir, so the engine resolves every provider's pack to
+// dir/<provider>.
+func modulePathIn(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("CATALYST_TOFU_MODULE_PATH", filepath.Join(dir, "hetzner"))
+}
+
+// registryPack is the HCL of a pack whose output network_registry is the JSON
+// of a local, built the way the real packs build it, with entry as the entry
+// of each region.
+func registryPack(entry string) string {
+	return "output \"network_registry\" {\n  value = jsonencode(local.network_registry)\n}\n\nlocals {\n  network_registry = {\n    mtu = 1450\n    regions = [\n      for c in local.region_keys : " + entry + "\n    ]\n  }\n}\n"
+}
+
+// sitePacksIn writes into dir a pack per provider, whose module declares the
+// contract's regions[].siteTunnel when declares[p] is true.
+func sitePacksIn(t *testing.T, dir string, declares map[string]bool) {
+	t.Helper()
+	for p, d := range declares {
+		body := registryPack(`{ code = c }`)
+		if d {
+			body = registryPack("{\n        code = c\n        siteTunnel = {\n          endpoint = \"192.0.2.1\"\n        }\n      }")
+		}
+		if err := os.MkdirAll(filepath.Join(dir, p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p, "outputs.tf"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// sitePacks points the module path at a folder holding a pack per provider,
+// whose module declares the contract's regions[].siteTunnel when declares[p]
+// is true.
+func sitePacks(t *testing.T, declares map[string]bool) {
+	t.Helper()
+	dir := t.TempDir()
+	sitePacksIn(t, dir, declares)
+	modulePathIn(t, dir)
+}
+
 // TestValidate_MixedProviders_RefusedByName: a request whose regions use two
-// providers is refused explicitly, naming both, whether or not the top-level
-// provider is set. (Before, with no top-level provider it failed on
-// "provider: required", and with one the top-level adapter normalised the
-// other provider's region.)
+// providers is refused by name, saying what is missing, whether or not the
+// top-level provider is set: a pack that declares no regions[].siteTunnel, a
+// provider with no credentials, a minted identity. (Before S9 every such
+// request was refused as "not enabled".)
 func TestValidate_MixedProviders_RefusedByName(t *testing.T) {
-	for _, topLevel := range []string{"", "hetzner", "huawei"} {
-		req := mixedRequest(topLevel)
-		err := req.Validate()
+	refused := func(t *testing.T, req Request, field, message string) {
+		t.Helper()
 		var fe *providers.FieldError
-		if !errors.As(err, &fe) || fe.Field != "regions" || fe.Message != `use more than one provider ("hetzner", "huawei"); not enabled` {
-			t.Errorf("top-level %q: err = %v, want the refusal on regions naming both providers", topLevel, err)
+		if err := req.Validate(); !errors.As(err, &fe) || fe.Field != field || !strings.Contains(fe.Message, message) {
+			t.Errorf("top-level %q: err = %v, want the refusal on %s saying %q", req.Provider, err, field, message)
+		}
+	}
+	for _, topLevel := range []string{"", "hetzner", "huawei"} {
+		sitePacks(t, map[string]bool{"hetzner": true, "huawei": false})
+		refused(t, mixedRequest(topLevel), "regions", `provider "huawei": its pack declares no regions[].siteTunnel of the contract`)
+
+		sitePacks(t, map[string]bool{"hetzner": true, "huawei": true})
+		req := mixedRequest(topLevel)
+		req.Credentials, req.CredentialsByProvider = map[string]string{}, nil
+		other := "huawei"
+		if homeProvider(&req) == "huawei" {
+			other = "hetzner"
+		}
+		refused(t, req, "credentialsByProvider."+other, `the regions of provider "`+other+`" need its credentials`)
+
+		req = mixedRequest(topLevel)
+		req.CloudCredentialMode = CredentialModeMinted
+		refused(t, req, "cloudCredentialMode", "a minted identity serves one provider; a deployment of more than one takes the credentials it is given")
+	}
+}
+
+// packsOf points the module path at a folder holding, for each provider, a
+// pack whose main.tf is the given HCL. It returns the folder.
+func packsOf(t *testing.T, mainTF map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for p, body := range mainTF {
+		if err := os.MkdirAll(filepath.Join(dir, p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p, "main.tf"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	modulePathIn(t, dir)
+	return dir
+}
+
+// declaresSiteTunnel is packDeclaresSiteTunnel of a pack that can be read.
+func declaresSiteTunnel(t *testing.T, provider string) bool {
+	t.Helper()
+	declared, err := packDeclaresSiteTunnel(provider)
+	if err != nil {
+		t.Fatalf("the pack of %q: %v", provider, err)
+	}
+	return declared
+}
+
+// The real declarations of regions[].siteTunnel of the two packs of the first
+// deployment across two clouds, copied unchanged into the registry entry they
+// sit in, built the way those packs build it (output network_registry is the
+// JSON of local.network_registry, whose regions is a for expression over the
+// regions, whose entry is a merge):
+//   - realHuaweiSiteTunnel: infra/providers/huawei/main.tf lines 2386-2390 of
+//     branch fix/the-site-tunnel-in-the-second-clouds-pack (b06bdf08fb), an
+//     object on several lines inside a for expression;
+//   - realAWSSiteTunnel: infra/providers/aws/main.tf lines 482-483 of branch
+//     fix/the-site-tunnel-in-the-third-clouds-pack (8aecaad82b), the whole
+//     object on one line, with a comment above it.
+const (
+	realHuaweiSiteTunnel = `output "network_registry" {
+  value = jsonencode(local.network_registry)
+}
+
+locals {
+  network_registry = {
+    mtu = 1450
+    regions = [
+      for c in local.region_keys : merge(
+        {
+          code = c
+        },
+        {
+          for k, v in {
+            siteTunnel = local.site_tunnel_by_region[c]
+          } : k => v if local.site_tunnel_enabled
+        },
+      )
+    ]
+  }
+}
+`
+	realAWSSiteTunnel = `output "network_registry" {
+  value = jsonencode(local.network_registry)
+}
+
+locals {
+  network_registry = {
+    mtu = 1450
+    regions = [
+      for c in local.region_keys : merge(
+        {
+          code = c
+        },
+        # The site tunnel to a peer of another provider group (site-tunnel.tf).
+        { for k, v in { siteTunnel = { endpoint = aws_eip.cp[c].public_ip, port = local.site_tunnel_port, gatewayAddress = local.control_plane_ip[c], tunnelAddress = local.site_tunnel_address[c], mtu = local.site_tunnel_mtu } } : k => v if local.site_tunnel_paired },
+      )
+    ]
+  }
+}
+`
+)
+
+// TestPackDeclaresSiteTunnel_RealPairRecognised: the real packs of the first
+// deployment across two clouds both declare regions[].siteTunnel, and a
+// request of the two passes the refusals of the provider groups.
+func TestPackDeclaresSiteTunnel_RealPairRecognised(t *testing.T) {
+	packsOf(t, map[string]string{"huawei": realHuaweiSiteTunnel, "aws": realAWSSiteTunnel})
+	for _, p := range []string{"huawei", "aws"} {
+		if !declaresSiteTunnel(t, p) {
+			t.Errorf("the real pack of %q: its regions[].siteTunnel is not recognised", p)
+		}
+	}
+	req := validBase()
+	req.Provider, req.BcpTopology = "", BcpTopologyActiveActive
+	req.Regions = []RegionSpec{
+		{Provider: "huawei", CloudRegion: "region-b", ControlPlaneSize: "s7n.large.4", WorkerSize: "m7n.xlarge.8", WorkerCount: 2},
+		{Provider: "aws", CloudRegion: "region-c", ControlPlaneSize: "m7i.large", WorkerSize: "m7i.xlarge", WorkerCount: 2},
+	}
+	req.CredentialsByProvider = map[string]map[string]string{"aws": {"access_key": "x"}}
+	if err := refuseIncompleteGroups(&req); err != nil {
+		t.Fatalf("a request of the real pair is refused: %v", err)
+	}
+}
+
+// TestPackDeclaresSiteTunnel_ReadFromStructure: the declaration is a key of
+// the registry entry of the parsed module, whatever the layout of its text: on
+// one line, on several lines, with a comment beside it, quoted, or with the
+// registry written in place in the output. The key anywhere else declares
+// nothing: in a variable's default or type, in tags, as a module argument, in
+// an unrelated local, on the registry itself or inside a value of the entry;
+// nor does a mention that is no key (a comment, a string, an attribute read).
+func TestPackDeclaresSiteTunnel_ReadFromStructure(t *testing.T) {
+	declared := map[string]string{
+		"one_line":          registryPack(`{ code = c, siteTunnel = { endpoint = "192.0.2.1", port = 51820 } }`),
+		"several_lines":     registryPack("{\n        code = c\n        siteTunnel = {\n          endpoint = \"192.0.2.1\"\n          port     = 51820\n        }\n      }"),
+		"comment_beside":    registryPack("{\n        # the peer of the other provider group\n        siteTunnel /* contract */ = { endpoint = \"192.0.2.1\" } # its endpoint\n      }"),
+		"quoted_key":        registryPack(`{ "siteTunnel" = null }`),
+		"registry_in_place": "output \"network_registry\" {\n  value = jsonencode({ regions = [for c in [\"a\"] : { code = c, siteTunnel = null }] })\n}\n",
+	}
+	for name, body := range declared {
+		packsOf(t, map[string]string{"p": body})
+		if !declaresSiteTunnel(t, "p") {
+			t.Errorf("%s: the declaration is not recognised:\n%s", name, body)
+		}
+	}
+	noEntryKey := registryPack(`{ code = c }`)
+	elsewhere := map[string]string{
+		"variable_default": "variable \"p\" {\n  default = { siteTunnel = null }\n}\n" + noEntryKey,
+		"variable_type":    "variable \"regions\" {\n  type = list(object({ code = string, siteTunnel = optional(string) }))\n}\n" + noEntryKey,
+		"tags":             "resource \"x\" \"y\" {\n  tags = { siteTunnel = \"on\" }\n}\n" + noEntryKey,
+		"module_argument":  "module \"m\" {\n  source = \"./m\"\n  peer   = { siteTunnel = var.x }\n}\n" + noEntryKey,
+		"unrelated_local":  "locals {\n  firewall = { siteTunnel = 51820 }\n}\n" + noEntryKey,
+		"on_the_registry":  "output \"network_registry\" {\n  value = jsonencode({ siteTunnel = null, regions = [for c in [\"a\"] : { code = c }] })\n}\n",
+		"inside_a_value":   registryPack(`{ code = c, peer = { siteTunnel = null } }`),
+		"mentions_only":    "# regions[].siteTunnel in the network registry\nlocals {\n  peers = [for p in local.peer_regions : p if try(p.siteTunnel, null) != null]\n  note  = \"siteTunnel = {}\"\n}\n" + noEntryKey,
+		"no_registry":      "locals {\n  region = { code = \"x\", siteTunnel = null }\n}\n",
+	}
+	for name, body := range elsewhere {
+		packsOf(t, map[string]string{"p": body})
+		if declaresSiteTunnel(t, "p") {
+			t.Errorf("%s: a declaration is recognised where there is none:\n%s", name, body)
+		}
+	}
+}
+
+// TestPackDeclaresSiteTunnel_UnreadableEntryRefusedByName: a registry entry
+// built in a form the check cannot follow is refused naming the provider, the
+// file and the line where it is built, never guessed: the request is refused
+// with that message, not as a pack that declares nothing.
+func TestPackDeclaresSiteTunnel_UnreadableEntryRefusedByName(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		line int
+	}{
+		"not_jsonencode":   {"output \"network_registry\" {\n  value = local.network_registry\n}\n", 2},
+		"registry_merged":  {"output \"network_registry\" {\n  value = jsonencode(merge(local.a, local.b))\n}\n", 2},
+		"local_not_found":  {"output \"network_registry\" {\n  value = jsonencode(local.registry)\n}\n", 2},
+		"regions_by_local": {"output \"network_registry\" {\n  value = jsonencode({\n    regions = local.regions\n  })\n}\n", 3},
+		"entry_by_call":    {registryPack(`lookup(local.entries, c)`), 9},
+		"computed_key":     {registryPack(`{ (local.k) = null }`), 9},
+		"filter_changes":   {registryPack("merge(\n        { code = c },\n        { for k, v in local.extra : k => v },\n      )"), 11},
+	}
+	for name, c := range cases {
+		dir := packsOf(t, map[string]string{"hetzner": realHuaweiSiteTunnel, "huawei": c.body})
+		want := `the registry entry of "huawei" is built in a way this check cannot read: ` + filepath.Join(dir, "huawei", "main.tf") + ":" + strconv.Itoa(c.line)
+		if _, err := packDeclaresSiteTunnel("huawei"); err == nil || err.Error() != want {
+			t.Errorf("%s: err = %v, want %q", name, err, want)
+		}
+		var fe *providers.FieldError
+		err := func() error { req := mixedRequest(""); return req.Validate() }()
+		if !errors.As(err, &fe) || fe.Field != "regions" || fe.Message != want {
+			t.Errorf("%s: the request: err = %v, want the refusal on regions %q", name, err, want)
+		}
+	}
+}
+
+// TestPackDeclaresSiteTunnel_RealPacksReadable: the registry entry of every
+// pack of the repository is built in a form the check reads.
+func TestPackDeclaresSiteTunnel_RealPacksReadable(t *testing.T) {
+	real, err := filepath.Abs(ProvidersDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modulePathIn(t, real)
+	for _, p := range []string{"aws", "hetzner", "huawei", "local"} {
+		if _, err := packDeclaresSiteTunnel(p); err != nil {
+			t.Errorf("the pack of %q: %v", p, err)
+		}
+	}
+}
+
+// unreadableRefusal asserts that a request of hetzner and huawei is refused
+// because the pack of huawei could not be read, naming the provider, the file
+// and the error, and never as a pack that declares no site tunnel.
+func unreadableRefusal(t *testing.T, file, cause string) {
+	t.Helper()
+	var fe *providers.FieldError
+	err := func() error { req := mixedRequest(""); return req.Validate() }()
+	want := `the pack of "huawei" could not be read: ` + file + ": "
+	if !errors.As(err, &fe) || fe.Field != "regions" || !strings.Contains(fe.Message, want) || !strings.Contains(fe.Message, cause) {
+		t.Fatalf("err = %v, want the refusal on regions starting %q and naming %q", err, want, cause)
+	}
+	if strings.Contains(fe.Message, "declares no") {
+		t.Fatalf("an unreadable pack is refused as one that declares nothing: %v", err)
+	}
+}
+
+// TestValidate_PackMissingDirectory_RefusedWithItsError: the pack directory of
+// a provider does not exist; the request is refused naming the directory and
+// the error of its listing.
+func TestValidate_PackMissingDirectory_RefusedWithItsError(t *testing.T) {
+	dir := packsOf(t, map[string]string{"hetzner": realHuaweiSiteTunnel})
+	unreadableRefusal(t, filepath.Join(dir, "huawei"), "no such file or directory")
+}
+
+// TestValidate_PackUnreadableFile_RefusedWithItsError: a *.tf file of a pack
+// cannot be read (a link to a file that is not there, which no user can read);
+// the request is refused naming the file and the error of its read.
+func TestValidate_PackUnreadableFile_RefusedWithItsError(t *testing.T) {
+	dir := packsOf(t, map[string]string{"hetzner": realHuaweiSiteTunnel, "huawei": realHuaweiSiteTunnel})
+	file := filepath.Join(dir, "huawei", "variables.tf")
+	if err := os.Symlink(filepath.Join(dir, "huawei", "absent.tf.src"), file); err != nil {
+		t.Fatal(err)
+	}
+	unreadableRefusal(t, file, "no such file or directory")
+}
+
+// TestValidate_PackFileDoesNotParse_RefusedWithItsError: a *.tf file of a pack
+// does not parse; the request is refused naming the file and the parse error,
+// even when another file of the pack declares the site tunnel.
+func TestValidate_PackFileDoesNotParse_RefusedWithItsError(t *testing.T) {
+	dir := packsOf(t, map[string]string{"hetzner": realHuaweiSiteTunnel, "huawei": realHuaweiSiteTunnel})
+	file := filepath.Join(dir, "huawei", "outputs.tf")
+	if err := os.WriteFile(file, []byte("locals {\n  r = {\n    siteTunnel = {\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadableRefusal(t, file, "line ")
+}
+
+// TestPackDir_UnsetModulePathIsTheEnginesDirectory: with
+// CATALYST_TOFU_MODULE_PATH unset, the check reads each pack in the directory
+// the engine New configures runs the provisioning tool in.
+func TestPackDir_UnsetModulePathIsTheEnginesDirectory(t *testing.T) {
+	t.Setenv("CATALYST_TOFU_MODULE_PATH", "")
+	for _, provider := range []string{"hetzner", "huawei", "aws"} {
+		if got, want := packDir(provider), New().resolveModulePath(provider); got != want {
+			t.Fatalf("provider %q: the check reads %s, the engine runs the provisioning tool in %s", provider, got, want)
+		}
+	}
+}
+
+// TestPackDeclaresSiteTunnel_FollowsTheModulePath: the check reads the packs
+// in the directory the engine runs the provisioning tool in, resolved from the
+// module path, never the default directory of the packs: with the module path
+// at packs that declare the field and the default directory at packs that do
+// not, the request passes, and the other way round it is refused.
+func TestPackDeclaresSiteTunnel_FollowsTheModulePath(t *testing.T) {
+	prev := ProvidersDir
+	t.Cleanup(func() { ProvidersDir = prev })
+	for _, modulePathDeclares := range []bool{true, false} {
+		moduleDir, defaultDir := t.TempDir(), t.TempDir()
+		sitePacksIn(t, moduleDir, map[string]bool{"hetzner": modulePathDeclares, "huawei": modulePathDeclares})
+		sitePacksIn(t, defaultDir, map[string]bool{"hetzner": !modulePathDeclares, "huawei": !modulePathDeclares})
+		modulePathIn(t, moduleDir)
+		ProvidersDir = defaultDir
+		if got := packDir("huawei"); got != filepath.Join(moduleDir, "huawei") {
+			t.Fatalf("the check reads %s, want the pack the engine runs in, %s", got, filepath.Join(moduleDir, "huawei"))
+		}
+		if got := New().resolveModulePath("huawei"); got != packDir("huawei") {
+			t.Fatalf("the engine runs the provisioning tool in %s, the check reads %s", got, packDir("huawei"))
+		}
+		req := mixedRequest("")
+		req.CredentialsByProvider = map[string]map[string]string{"hetzner": {"k": "x"}, "huawei": {"k": "x"}}
+		// The check itself: Validate also reads the cloud profiles from the
+		// default directory, which this test fills with packs only.
+		err := refuseIncompleteGroups(&req)
+		if modulePathDeclares && err != nil {
+			t.Errorf("the module path declares the field, the default directory does not: err = %v, want the request accepted", err)
+		}
+		var fe *providers.FieldError
+		if !modulePathDeclares && (!errors.As(err, &fe) || !strings.Contains(fe.Message, "its pack declares no regions[].siteTunnel of the contract")) {
+			t.Errorf("the default directory declares the field, the module path does not: err = %v, want the refusal of a pack that declares none", err)
+		}
+	}
+}
+
+// TestValidate_PackWithoutSiteTunnel_RefusedByName: a pack whose module only
+// mentions siteTunnel (in a comment, a string and an attribute read) truly
+// lacks the field, and the request is refused naming that provider.
+func TestValidate_PackWithoutSiteTunnel_RefusedByName(t *testing.T) {
+	packsOf(t, map[string]string{
+		"hetzner": realHuaweiSiteTunnel,
+		"huawei":  "# regions[].siteTunnel of the peer\nlocals {\n  peers = [for p in local.peer_regions : p if try(p.siteTunnel, null) != null]\n  note  = \"siteTunnel = {}\"\n}\n",
+	})
+	var fe *providers.FieldError
+	err := func() error { req := mixedRequest(""); return req.Validate() }()
+	if !errors.As(err, &fe) || fe.Field != "regions" || !strings.Contains(fe.Message, `provider "huawei": its pack declares no regions[].siteTunnel of the contract`) {
+		t.Fatalf("err = %v, want the refusal on regions naming provider \"huawei\"", err)
+	}
+}
+
+// TestValidate_MoreThanTwoProviders_RefusedByName: a request whose regions use
+// three providers is refused by name, even when every pack declares the site
+// tunnel and every provider has its credentials: three clouds in one
+// deployment were never rehearsed.
+func TestValidate_MoreThanTwoProviders_RefusedByName(t *testing.T) {
+	sitePacks(t, map[string]bool{"hetzner": true, "huawei": true, "aws": true})
+	for _, topLevel := range []string{"", "hetzner", "huawei", "aws"} {
+		req := mixedRequest(topLevel)
+		req.Regions = append(req.Regions, RegionSpec{Provider: "aws", CloudRegion: "region-c", ControlPlaneSize: "m7i.large", WorkerSize: "m7i.xlarge", WorkerCount: 2})
+		req.CredentialsByProvider = map[string]map[string]string{"hetzner": {"k": "x"}, "huawei": {"k": "x"}, "aws": {"k": "x"}}
+		var fe *providers.FieldError
+		err := req.Validate()
+		if !errors.As(err, &fe) || fe.Field != "regions" || !strings.Contains(fe.Message, "the regions use 3 providers (") ||
+			!strings.Contains(fe.Message, `"hetzner"`) || !strings.Contains(fe.Message, `"huawei"`) || !strings.Contains(fe.Message, `"aws"`) ||
+			!strings.Contains(fe.Message, "a deployment of more than two providers is refused: three clouds in one deployment were never rehearsed, and the order (the first provider, the second, the first again) and the site tunnel are designed for two") {
+			t.Errorf("top-level %q: err = %v, want the refusal on regions of more than two providers", topLevel, err)
 		}
 	}
 }

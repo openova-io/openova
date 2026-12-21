@@ -1061,7 +1061,7 @@ func (r *Request) Validate() error {
 	// cloud profile. A request whose regions use more than one provider is
 	// refused by name first; the credentials of the home provider given in
 	// credentialsByProvider are folded into Credentials.
-	if err := refuseMixedProviders(r); err != nil {
+	if err := refuseIncompleteGroups(r); err != nil {
 		return err
 	}
 	if err := foldCredentialsByProvider(r); err != nil {
@@ -1876,6 +1876,13 @@ type Result struct {
 	// the error that stopped it (GroupStatus). Empty for a deployment of one
 	// provider.
 	Groups []GroupStatus `json:"groups,omitempty"`
+
+	// NetworkRegistry — the network registry merged from every group's
+	// module outputs (mergeGroupOutputs), as JSON: per region its contract
+	// fields (code, clusterName, nodeCIDR, podCIDR, meshEndpoint, siteTunnel).
+	// The parent's wiring reads its site-tunnel entries from it
+	// (Result.RegistryEntries). Empty for a deployment of one provider.
+	NetworkRegistry string `json:"networkRegistry,omitempty"`
 }
 
 // Clone returns a copy of r that shares no map, slice or time pointer with r,
@@ -2523,7 +2530,7 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	// minted identity is one provider's: with several groups it is refused.
 	groups := ProviderGroups(&req)
 	if len(groups) > 1 && req.CloudCredentialMode == CredentialModeMinted {
-		return nil, &providers.FieldError{Field: "cloudCredentialMode", Message: "a minted identity serves one provider; a deployment of more than one takes the credentials it is given"}
+		return nil, mintedServesOneProvider()
 	}
 
 	// SOV-405, mode minted: mint first, revoke on a failure; no text holds a secret.
@@ -2624,6 +2631,9 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		NameServers:           nameServers,
 		PreCreated:            preCreated,
 		Groups:                cloneGroups(statuses), // nil for one provider
+	}
+	if len(groups) > 1 {
+		result.NetworkRegistry = out.NetworkRegistry // the hand-over to the parent's site tunnel
 	}
 
 	// Only enforce when the operator declared >=2 regions AND the

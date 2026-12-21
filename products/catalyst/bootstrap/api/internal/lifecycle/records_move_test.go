@@ -587,8 +587,8 @@ func TestCreateOfTheWalksChildNeedsNoPoolManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The provisioning run of the create may write its last record after the
-	// test: the directory is removed without a failure.
+	// The test joins the provisioning run of the create before it ends; the
+	// directory is removed without a failure all the same.
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	st, err := store.New(dir)
 	if err != nil {
@@ -626,17 +626,18 @@ func TestCreateOfTheWalksChildNeedsNoPoolManager(t *testing.T) {
 	if err != nil || zone != mvMFQDN+"." {
 		t.Errorf("the delegation of %s finds the zone %q (%v), want the parent's own %s.", fqdn, zone, err, mvMFQDN)
 	}
-	// Wait for the provisioning run, which fails at its work directory, so
-	// it does not outlive the test's variables.
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if c, ok := handler.Custody(h).Child(resp.ID); ok && c.Record.Status == "failed" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the provisioning run of the create did not fail within 20 s")
-		}
-		time.Sleep(50 * time.Millisecond)
+	// Wait for the provisioning run to END, not for its status to read
+	// "failed": the run persists its record after it sets the status, and
+	// that persist reads the provisioner's package values the cleanup above
+	// restores. The handler joins its provisioning runs (the drain uses the
+	// same join), so nothing of the create outlives the test's variables.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if !h.Provisioning.Wait(ctx) {
+		t.Fatal("the provisioning run of the create did not end within a minute")
+	}
+	if c, ok := handler.Custody(h).Child(resp.ID); !ok || c.Record.Status != "failed" {
+		t.Fatalf("after its run ended the create's child has the status %q (found %v), want failed at its work directory", c.Record.Status, ok)
 	}
 	if n := cloudCalls.Load(); n != 0 {
 		t.Errorf("the create called the cloud API %d times", n)

@@ -1,11 +1,18 @@
 package provisioner
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
@@ -137,18 +144,310 @@ func (r *Request) CredentialsFor(p string) (map[string]string, error) {
 	return maps.Clone(entry), nil
 }
 
-// refuseMixedProviders refuses, by name, a request whose regions use more than
-// one provider. Groups of different providers are not enabled yet.
-func refuseMixedProviders(r *Request) error {
+// siteTunnelKey is the key of the contract's regions[].siteTunnel in an object
+// of a pack's module.
+const siteTunnelKey = "siteTunnel"
+
+// maxProviderGroups is the largest number of providers one deployment may use.
+const maxProviderGroups = 2
+
+// mintedServesOneProvider is the refusal of a minted identity for a request of
+// more than one provider: the engine mints one identity, in the home
+// provider's account, so every other group would build with no credentials.
+func mintedServesOneProvider() error {
+	return &providers.FieldError{Field: "cloudCredentialMode", Message: "a minted identity serves one provider; a deployment of more than one takes the credentials it is given"}
+}
+
+// refuseIncompleteGroups accepts a request whose regions use more than one
+// provider only when every piece of the connection is there, and refuses it
+// by name otherwise: the regions use two providers, not more, the credentials
+// are given (not minted), each provider's pack declares the contract's
+// regions[].siteTunnel in the entry of its registry (an entry the check cannot
+// read is refused naming where it is built), and each provider has its
+// credentials. Overlapping
+// node or pod ranges of the regions are module outputs, so the merge of the
+// groups' outputs refuses them, by name, before the peer rules open
+// (checkMergedRegistry). A request of one provider passes.
+func refuseIncompleteGroups(r *Request) error {
 	groups := ProviderGroups(r)
 	if len(groups) < 2 {
 		return nil
 	}
-	names := make([]string, 0, len(groups))
-	for _, g := range groups {
-		names = append(names, strconv.Quote(g.Provider))
+	if len(groups) > maxProviderGroups {
+		names := make([]string, len(groups))
+		for i, g := range groups {
+			names[i] = strconv.Quote(g.Provider)
+		}
+		return &providers.FieldError{Field: "regions", Message: fmt.Sprintf("the regions use %d providers (%s); a deployment of more than two providers is refused: three clouds in one deployment were never rehearsed, and the order (the first provider, the second, the first again) and the site tunnel are designed for two", len(groups), strings.Join(names, ", "))}
 	}
-	return &providers.FieldError{Field: "regions", Message: "use more than one provider (" + strings.Join(names, ", ") + "); not enabled"}
+	if r.CloudCredentialMode == CredentialModeMinted {
+		return mintedServesOneProvider()
+	}
+	for _, g := range groups {
+		declared, err := packDeclaresSiteTunnel(g.Provider)
+		var unreadable *unreadableEntry
+		if errors.As(err, &unreadable) {
+			return &providers.FieldError{Field: "regions", Message: unreadable.Error()}
+		}
+		if err != nil {
+			return &providers.FieldError{Field: "regions", Message: "the pack of " + strconv.Quote(g.Provider) + " could not be read: " + err.Error()}
+		}
+		if !declared {
+			return &providers.FieldError{Field: "regions", Message: "provider " + strconv.Quote(g.Provider) + ": its pack declares no regions[].siteTunnel of the contract; a deployment of more than one provider is connected through the site tunnel"}
+		}
+		if _, err := r.CredentialsFor(g.Provider); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// packDir is the directory the engine runs the provisioning tool in for the
+// provider: the resolver Provision uses (resolveModulePath), over the module
+// path New configures. When CATALYST_TOFU_MODULE_PATH is set, both start from
+// it; when it is not, the resolver falls back to the layout the image ships,
+// the same default New holds, so the check never names a pack directory of
+// its own.
+func packDir(provider string) string {
+	return (&Provisioner{ModulePath: os.Getenv("CATALYST_TOFU_MODULE_PATH")}).resolveModulePath(provider)
+}
+
+// registryOutput is the output of a pack that carries the registry of its
+// regions for the peers (infra/providers/_contract/contract.json,
+// infra/providers/PROVIDER-INTERFACE.md section 2).
+const registryOutput = "network_registry"
+
+// unreadableEntry is the refusal of a pack whose registry entry is built in a
+// form the site-tunnel check cannot follow: it names the expression, never
+// guesses what it holds.
+type unreadableEntry struct {
+	provider string
+	at       hcl.Range
+}
+
+func (e *unreadableEntry) Error() string {
+	return "the registry entry of " + strconv.Quote(e.provider) + " is built in a way this check cannot read: " + e.at.Filename + ":" + strconv.Itoa(e.at.Start.Line)
+}
+
+// packDeclaresSiteTunnel reports whether the provider's pack, in the directory
+// the engine runs the provisioning tool in (packDir), declares the contract's
+// regions[].siteTunnel: whether the entry of a region in the registry the pack
+// outputs for the peers (output network_registry) has the key siteTunnel. The
+// *.tf files of its module are parsed as HCL the way the engine reads a pack's
+// variables (unitVariables), and the entry is read from the parsed structure
+// (registryEntryDeclares), never from the text: the key anywhere else (in a
+// variable, in tags, as a module argument, in another local) declares nothing,
+// and a pack with no output network_registry declares nothing. A pack that
+// cannot be read is an error, never a pack that declares nothing: a directory
+// that cannot be listed, a directory with no *.tf file, a file that cannot be
+// read and a file that does not parse each return the file and its error, and
+// an entry built in a form the check cannot follow is an *unreadableEntry.
+func packDeclaresSiteTunnel(provider string) (bool, error) {
+	dir := packDir(provider)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", dir, unwrapPath(err))
+	}
+	files := 0
+	locals := map[string]hclsyntax.Expression{}
+	var registry *hclsyntax.Block
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".tf" {
+			continue
+		}
+		files++
+		f := filepath.Join(dir, e.Name())
+		src, err := os.ReadFile(filepath.Clean(f))
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", f, unwrapPath(err))
+		}
+		body, err := parseBody(src, f)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", f, err)
+		}
+		for _, b := range body.Blocks {
+			switch {
+			case b.Type == "locals":
+				for name, a := range b.Body.Attributes {
+					locals[name] = a.Expr
+				}
+			case b.Type == "output" && len(b.Labels) == 1 && b.Labels[0] == registryOutput:
+				registry = b
+			}
+		}
+	}
+	if files == 0 {
+		return false, fmt.Errorf("%s: holds no *.tf file", dir)
+	}
+	if registry == nil {
+		return false, nil
+	}
+	value, ok := registry.Body.Attributes["value"]
+	if !ok {
+		return false, &unreadableEntry{provider: provider, at: registry.DefRange()}
+	}
+	return registryEntryDeclares(provider, value.Expr, locals)
+}
+
+// registryEntryDeclares reports whether the entry of a region in the registry
+// that value (the value of output network_registry) builds has the key
+// siteTunnel. It follows exactly the forms the packs use (outputs.tf and
+// main.tf of infra/providers/<provider>): the value is jsonencode of the
+// registry object, written in place or as one reference to a local; the
+// registry's regions is a for expression over the regions whose result is the
+// entry; the entry is an object, or merge of objects and of for expressions
+// that keep or drop the keys of an object ({ for k, v in { ... } : k => v if
+// ... }). The keys of those objects are the entry's keys. A registry with no
+// regions declares nothing; any other form, and a key whose name is computed,
+// is an *unreadableEntry naming the expression.
+func registryEntryDeclares(provider string, value hclsyntax.Expression, locals map[string]hclsyntax.Expression) (bool, error) {
+	cannot := func(e hclsyntax.Expression) error { return &unreadableEntry{provider: provider, at: e.Range()} }
+	call, ok := value.(*hclsyntax.FunctionCallExpr)
+	if !ok || call.Name != "jsonencode" || len(call.Args) != 1 || call.ExpandFinal {
+		return false, cannot(value)
+	}
+	arg := call.Args[0]
+	if name, isLocal := localName(arg); isLocal {
+		if expr, found := locals[name]; found {
+			arg = expr
+		}
+	}
+	registry, ok := arg.(*hclsyntax.ObjectConsExpr)
+	if !ok {
+		return false, cannot(arg)
+	}
+	items, computed := literalItems(registry)
+	if computed != nil {
+		return false, cannot(computed)
+	}
+	regions, ok := items["regions"]
+	if !ok {
+		return false, nil
+	}
+	loop, ok := regions.(*hclsyntax.ForExpr)
+	if !ok || loop.KeyExpr != nil {
+		return false, cannot(regions)
+	}
+	parts := []hclsyntax.Expression{loop.ValExpr}
+	if merge, isMerge := loop.ValExpr.(*hclsyntax.FunctionCallExpr); isMerge && merge.Name == "merge" && !merge.ExpandFinal {
+		parts = merge.Args
+	}
+	declared := false
+	for _, part := range parts {
+		object, ok := part.(*hclsyntax.ObjectConsExpr)
+		if keep, isFor := part.(*hclsyntax.ForExpr); isFor && keepsOrDrops(keep) {
+			object, ok = keep.CollExpr.(*hclsyntax.ObjectConsExpr)
+		}
+		if !ok {
+			return false, cannot(part)
+		}
+		keys, computed := literalItems(object)
+		if computed != nil {
+			return false, cannot(computed)
+		}
+		_, has := keys[siteTunnelKey]
+		declared = declared || has
+	}
+	return declared, nil
+}
+
+// keepsOrDrops reports whether the for expression is { for k, v in <object> :
+// k => v } with or without a condition: its result is the object, or a part
+// of its keys, unchanged.
+func keepsOrDrops(f *hclsyntax.ForExpr) bool {
+	return f.KeyExpr != nil && f.KeyVar != "" && !f.Group && isVariable(f.KeyExpr, f.KeyVar) && isVariable(f.ValExpr, f.ValVar)
+}
+
+// isVariable reports whether the expression is the bare variable name.
+func isVariable(e hclsyntax.Expression, name string) bool {
+	t, ok := e.(*hclsyntax.ScopeTraversalExpr)
+	return ok && len(t.Traversal) == 1 && t.Traversal.RootName() == name
+}
+
+// localName is the name of the local the expression refers to when it is
+// local.<name>.
+func localName(e hclsyntax.Expression) (string, bool) {
+	t, ok := e.(*hclsyntax.ScopeTraversalExpr)
+	if !ok || len(t.Traversal) != 2 || t.Traversal.RootName() != "local" {
+		return "", false
+	}
+	attr, ok := t.Traversal[1].(hcl.TraverseAttr)
+	return attr.Name, ok
+}
+
+// literalItems is the items of the object by key name, or the first key whose
+// name is computed, which the check cannot read.
+func literalItems(o *hclsyntax.ObjectConsExpr) (map[string]hclsyntax.Expression, hclsyntax.Expression) {
+	items := make(map[string]hclsyntax.Expression, len(o.Items))
+	for _, item := range o.Items {
+		name := objectKeyName(item.KeyExpr)
+		if name == "" {
+			return nil, item.KeyExpr
+		}
+		items[name] = item.ValueExpr
+	}
+	return items, nil
+}
+
+// unwrapPath is the error of a failed file operation without the path, which
+// the caller names once.
+func unwrapPath(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	return err
+}
+
+// parseBody is the body of the HCL source. Source that does not parse is an
+// error.
+func parseBody(src []byte, filename string) (*hclsyntax.Body, error) {
+	file, diags := hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil, parseError(diags)
+	}
+	body, ok := file.Body.(*hclsyntax.Body)
+	if !ok {
+		return nil, errors.New("the parsed file has no body of HCL syntax")
+	}
+	return body, nil
+}
+
+// parseError is the first error of a parse, by line, without the file name,
+// which the caller names once.
+func parseError(diags hcl.Diagnostics) error {
+	for _, d := range diags {
+		if d.Severity != hcl.DiagError {
+			continue
+		}
+		msg := d.Summary
+		if d.Detail != "" {
+			msg += ": " + d.Detail
+		}
+		if d.Subject != nil {
+			msg = "line " + strconv.Itoa(d.Subject.Start.Line) + ": " + msg
+		}
+		return errors.New(msg)
+	}
+	return errors.New(diags.Error())
+}
+
+// objectKeyName is the name of an object item's key when it is a bare
+// keyword or a quoted literal, and "" when it is computed.
+func objectKeyName(expr hclsyntax.Expression) string {
+	if name := hcl.ExprAsKeyword(expr); name != "" {
+		return name
+	}
+	wrapped := expr
+	if k, ok := expr.(*hclsyntax.ObjectConsKeyExpr); ok {
+		wrapped = k.Wrapped
+	}
+	if t, ok := wrapped.(*hclsyntax.TemplateExpr); ok && t.IsStringLiteral() {
+		if v, diags := t.Value(nil); !diags.HasErrors() {
+			return v.AsString()
+		}
+	}
+	return ""
 }
 
 // foldCredentialsByProvider checks CredentialsByProvider against the groups of

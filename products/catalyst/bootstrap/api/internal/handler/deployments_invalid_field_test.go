@@ -7,9 +7,11 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // A field error of the port (CLD-103) is a 400 with
@@ -57,15 +59,22 @@ func TestCreateDeployment_FieldErrorIsInvalidField(t *testing.T) {
 // provider in each regions[] entry. Regions that agree name the provider, so
 // admission reaches the adapter (here it refuses the missing hcloud_token);
 // regions that name different providers are refused on regions, naming both
-// (a request that mixes providers is not enabled yet).
+// (a request that mixes providers is refused by name until each pack declares the site tunnel).
 func TestCreateDeployment_ProviderFromWizardRegions(t *testing.T) {
 	t.Setenv("DYNADOT_MANAGED_DOMAINS", "omani.works")
 	t.Setenv("CATALYST_HARBOR_ROBOT_TOKEN", "harbor_TEST_PLACEHOLDER")
+	// The site-tunnel check reads the packs the engine runs, through its
+	// module path: the packs of this repository.
+	packs, err := filepath.Abs(provisioner.ProvidersDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CATALYST_TOFU_MODULE_PATH", filepath.Join(packs, "hetzner"))
 	pdm.ResetManagedDomains()
 	h := NewWithPDM(slog.Default(), &fakePDM{})
 
 	hetzner := map[string]any{"provider": "hetzner", "cloudRegion": "fsn1", "controlPlaneSize": "cpx22", "workerSize": "cpx42", "workerCount": 1}
-	huawei := map[string]any{"provider": "huawei", "cloudRegion": "me-east-215-a", "controlPlaneSize": "m7n.xlarge.8", "workerSize": "m7n.2xlarge.8", "workerCount": 3}
+	huawei := map[string]any{"provider": "huawei", "cloudRegion": "region-b", "controlPlaneSize": "m7n.xlarge.8", "workerSize": "m7n.2xlarge.8", "workerCount": 3}
 	for _, tc := range []struct {
 		name    string
 		regions []map[string]any
@@ -73,7 +82,7 @@ func TestCreateDeployment_ProviderFromWizardRegions(t *testing.T) {
 		message string // "" = any non-empty message
 	}{
 		{"regions agree", []map[string]any{hetzner}, "credentials.hcloud_token", ""},
-		{"regions differ", []map[string]any{hetzner, huawei}, "regions", `use more than one provider ("hetzner", "huawei"); not enabled`},
+		{"regions differ", []map[string]any{hetzner, huawei}, "regions", `provider "hetzner": its pack declares no regions[].siteTunnel of the contract; a deployment of more than one provider is connected through the site tunnel`},
 	} {
 		body, _ := json.Marshal(map[string]any{
 			"sovereignFQDN":          "wizard.example.om",

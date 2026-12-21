@@ -30,8 +30,19 @@ type orphanReleaseJoiner interface {
 	StopCutoverEngine(ctx context.Context)
 }
 
-// drainOnSignal blocks until sigCh delivers, then shuts the HTTP server down
-// and joins the in-flight orphan-release goroutines — in that order (#5767).
+// runJoiner is the provisioning-run surface drainOnSignal needs (the handler's
+// rungroup.Group, h.Provisioning).
+type runJoiner interface {
+	// Wait joins the provisioning runs a create or a retry started, their
+	// last persist included. Bounded by ctx; it reports whether every run
+	// had returned.
+	Wait(ctx context.Context) bool
+}
+
+// drainOnSignal blocks until sigCh delivers, then shuts the HTTP server down,
+// joins the provisioning runs within the budget, and joins the in-flight
+// orphan-release goroutines — in that order (#5767). A request can start a
+// provisioning run, so that join, too, comes after the drain.
 //
 // The order is the substance of this function, not an implementation detail.
 // Draining first and joining second is what makes the join terminate: past
@@ -46,6 +57,7 @@ func drainOnSignal(
 	sigCh <-chan os.Signal,
 	srv httpDrainer,
 	joiner orphanReleaseJoiner,
+	provisioning runJoiner,
 	budget time.Duration,
 	log *slog.Logger,
 ) {
@@ -71,6 +83,17 @@ func drainOnSignal(
 	// period while the incoming Pod drove it too.
 	joiner.StopCutoverEngine(ctx)
 	log.Info("cutover engine stopped (yielded + lease released if one was held)")
+
+	// A provisioning run persists its deployment after its status turns
+	// terminal; one that ends inside the budget lands that write before the
+	// exit. One still running when the budget ends is restored by the next
+	// Pod from the record it last wrote.
+	if provisioning.Wait(ctx) {
+		log.Info("provisioning runs joined, no provisioning persist left in flight")
+	} else {
+		log.Warn("provisioning runs still in flight at the end of the drain budget; continuing to the orphan-release join",
+			"budget", budget.String())
+	}
 
 	joiner.WaitOrphanReleases()
 	log.Info("drain complete — orphan PDM releases joined, no persist left in flight")
