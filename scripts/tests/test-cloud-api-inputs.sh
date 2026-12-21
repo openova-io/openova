@@ -11,7 +11,10 @@
 # python3), curl, kubectl, git and gh. A good document gives each call the host
 # <service>.region-1.example-cloud.test; a refused one stops before any call. Part 3 runs
 # scripts/reclaim-obs-orphans.sh with the real python3 and its no-network hook OBS_STUB_DIR: the
-# endpoint it prints is the one the document gives.
+# endpoint it prints is the one the document gives. Part 4 runs checks 3 and 3f of
+# scripts/prov-preflight.sh in the real python3 on a canned address list (its hook EIP_STUB_FILE):
+# PREFLIGHT_KEEP_EIPS empty refuses every address besides the bastion's as before; a listed address is
+# passed over; a leftover not listed still refuses; a listed address the project does not hold refuses.
 #
 # Usage: sh scripts/tests/test-cloud-api-inputs.sh   Exit 0: every case passed. Needs bash and jq.
 set -u
@@ -89,11 +92,13 @@ case "$got" in "1|||jq is not on the PATH"*) ok "inputs: without jq, refused" ;;
 mkdir -p "$t/bin" "$t/empty"
 cat > "$t/bin/python3" << 'EOF'
 #!/bin/sh
-# A program on standard input is a call to the cloud: record its arguments, print STUB_ANSWER.
+# A program on standard input is a call to the cloud: record its arguments, print STUB_ANSWER; with
+# EIP_STUB_FILE set, the program that reads it runs in the real python3.
 if [ "${1:-}" = "-" ]; then
   shift
   printf '%s\n' "$*" >> "$T/calls"
-  cat > /dev/null
+  prog="$(cat)"
+  case "${EIP_STUB_FILE:+hook}$prog" in hook*EIP_STUB_FILE*) printf '%s\n' "$prog" | "$REAL_PY" - "$@"; exit $? ;; esac
   printf '%s\n' "${STUB_ANSWER:-0}"
   exit 0
 fi
@@ -106,7 +111,7 @@ printf '#!/bin/sh\nexit 1\n' > "$t/bin/gh"
 chmod +x "$t/bin/"*
 mkdir -p "$t/product"
 export T="$t" REAL_PY="$real_py"
-unset BEARER COOK GITOPS_BRANCH PREFLIGHT_BEFORE_WIPE REGION_A_TOKEN PROTECT OBS_STUB_DIR OBS_STUB_FILE
+unset BEARER COOK GITOPS_BRANCH PREFLIGHT_BEFORE_WIPE REGION_A_TOKEN PROTECT OBS_STUB_DIR OBS_STUB_FILE EIP_STUB_FILE PREFLIGHT_KEEP_EIPS
 
 hosts() { [ -s "$t/calls" ] && awk '{ print $NF }' "$t/calls" | tr '\n' ' '; }
 
@@ -203,6 +208,37 @@ HW_TFVARS="$t/good.json" PROTECT=t1 OBS_STUB_DIR="$t/obs" "$bash_bin" "$here/scr
 grep -q -F 'OBS endpoint: obs.region-1.example-cloud.test (' "$t/out" \
   && ok "reclaim-obs-orphans: the real program uses the endpoint obs.region-1.example-cloud.test of the document" \
   || no "reclaim-obs-orphans: the real program: $(cat "$t/out")"
+
+# ---- Part 4: checks 3 and 3f on a canned address list ---------------------------------------------
+bastion="$(sed -n 's/^BASTION_EIP="\(.*\)"$/\1/p' "$here/scripts/prov-preflight.sh")"
+up() { printf ',{"public_ip_address":"%s","status":"ACTIVE","port_id":"p"}' "$1"; }
+down() { printf ',{"public_ip_address":"%s","status":"DOWN"}' "$1"; }
+# eips <case> <kept list> <addresses besides the bastion's> <wanted lines>: the lines of checks 3 and 3f are the wanted.
+eips() {
+  printf '{"publicips":[{"public_ip_address":"%s","status":"ACTIVE","port_id":"p0"}%s]}\n' "$bastion" "$3" > "$t/eips.json"
+  (export EIP_STUB_FILE="$t/eips.json" PREFLIGHT_KEEP_EIPS="$2"; preflight "$t/good.json")
+  grep -E '^  (✅|❌) 3f?\. ' "$t/out" > "$t/eip"
+  printf '%s\n' "$4" | cmp -s - "$t/eip" && ok "prov-preflight: $1" || no "prov-preflight: $1: $(cat "$t/eip")"
+}
+K=192.0.2.10,198.51.100.7,203.0.113.5
+ci="$(up 192.0.2.10)$(up 198.51.100.7)$(up 203.0.113.5)"
+six="$(up 192.0.2.21)$(up 192.0.2.22)$(up 192.0.2.23)$(up 192.0.2.24)$(down 192.0.2.25)$(down 192.0.2.26)"
+P3='  ✅ 3. EIP headroom: 0 orphaned EIPs (status=DOWN; ELB-bound excluded)'
+LAG="prior env's EIPs not fully released to the shared pool; firing risks VPC.0532 'EIP pool sold out' (#5126). Wait ~10-15min for release."
+eips "the bastion's address alone passes checks 3 and 3f" "" "" "$P3
+  ✅ 3f. EIP pool recovered: project holds ONLY the bastion EIP (no wipe→fire release lag)"
+eips "without PREFLIGHT_KEEP_EIPS, nine addresses besides the bastion's refuse as before" "" "$ci$six" "  ❌ 3. 2 orphaned EIP(s) (status=DOWN, unbound) — delete them first (NEVER touch status=ELB/ACTIVE or bastion $bastion)
+  ❌ 3f. 9 non-bastion EIP(s) still allocated — $LAG"
+eips "without PREFLIGHT_KEEP_EIPS, three addresses besides the bastion's refuse check 3f as before" "" "$ci" "$P3
+  ❌ 3f. 3 non-bastion EIP(s) still allocated — $LAG"
+eips "the three addresses PREFLIGHT_KEEP_EIPS keeps pass checks 3 and 3f" "$K" "$ci" "$P3
+  ✅ 3f. EIP pool recovered: project holds ONLY the bastion EIP and the kept $K (no wipe→fire release lag)"
+eips "a kept address that is down and unbound is no orphan of check 3" "$K" "$(up 192.0.2.10)$(up 198.51.100.7)$(down 203.0.113.5)" "$P3
+  ✅ 3f. EIP pool recovered: project holds ONLY the bastion EIP and the kept $K (no wipe→fire release lag)"
+eips "six leftovers PREFLIGHT_KEEP_EIPS does not keep still refuse checks 3 and 3f" "$K" "$ci$six" "  ❌ 3. 2 orphaned EIP(s) (status=DOWN, unbound) — delete them first (NEVER touch status=ELB/ACTIVE or bastion $bastion or the kept $K)
+  ❌ 3f. 6 non-bastion EIP(s) still allocated besides the kept $K — $LAG"
+eips "a kept address the project does not hold refuses check 3f by name" "$K,203.0.113.99" "$ci" "$P3
+  ❌ 3f. PREFLIGHT_KEEP_EIPS keeps 203.0.113.99, which the project does not hold — correct the list before the fire"
 
 [ "$failed" = 0 ] && echo "test-cloud-api-inputs: every case passed" || echo "test-cloud-api-inputs: FAILED"
 exit "$failed"
