@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T01:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-21T02:00:10Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-20T22:42 | [#11206](https://github.com/openova-io/openova/pull/11206) | #7497 | fix(release-cut): the cut's commits carry the release writer |
 | 2026-12-20T20:26 | [#11205](https://github.com/openova-io/openova/pull/11205) | #7087 | docs(ledger): plan update |
 | 2026-12-20T20:17 | [#11204](https://github.com/openova-io/openova/pull/11204) | #7087 | docs(ledger): plan update |
+| 2026-12-21T01:55 | [#11203](https://github.com/openova-io/openova/pull/11203) | #7936 | feat: AWS profile, adapter and overlay (CLD-202) |
 | 2026-12-20T19:50 | [#11202](https://github.com/openova-io/openova/pull/11202) | #7087 | docs(ledger): plan update |
 | 2026-12-20T20:06 | [#11201](https://github.com/openova-io/openova/pull/11201) | #11120 | fix(ci): the image-tag freshness check judges the pin the ne |
 | 2026-12-20T19:04 | [#11200](https://github.com/openova-io/openova/pull/11200) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T09:48 | [#11178](https://github.com/openova-io/openova/pull/11178) | #7087 | docs(ledger): plan update |
 | 2026-12-20T08:57 | [#11177](https://github.com/openova-io/openova/pull/11177) | #7087 | docs(ledger): plan update |
 | 2026-12-20T08:52 | [#11176](https://github.com/openova-io/openova/pull/11176) | #7087 | docs(ledger): plan update |
-| 2026-12-20T08:28 | [#11175](https://github.com/openova-io/openova/pull/11175) | #7087 | docs(ledger): plan update |
 
 ---
 
