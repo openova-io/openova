@@ -66,7 +66,7 @@ var phase1Phases = map[string]bool{
 // status=failed, phase1Outcome=timeout) on a Sovereign that later
 // converged on its own (both clusters alive, HelmReleases Ready,
 // console 200) has no honest retry path: the Phase-0 retry re-runs
-// `tofu apply`, which is NOT idempotent on kom4dc once the prov-time
+// `tofu apply`, which is NOT idempotent on the cloud once the prov-time
 // NAT-EIP rotation left region B's SNAT rule + EIP outside tofu state
 // (plan "2 to add" → VPC.20xx, record stays failed forever), and the
 // Phase-1 advisory branch above only prints an event. `phase1-watch`
@@ -75,7 +75,7 @@ var phase1Phases = map[string]bool{
 // (markPhase1Done → status=ready → fireHandover). Kept out of
 // phase1Phases so the Flux-owned advisory branch stays as it is.
 //
-// Measured live 2026-09-02 on hw307 (dep 9a1f230f320d7ff9): region A
+// Measured live 2026-09-02 on a two-region Sovereign (dep 9a1f230f320d7ff9): region A
 // 64/66 HelmReleases Ready, console 200, record failed/timeout, and
 // the only offered retry would have re-applied tofu.
 var rewatchPhases = map[string]bool{
@@ -170,7 +170,7 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	// would silently no-op from the user's view.
 	h.persistDeployment(dep)
 
-	go h.runProvisioningRetry(dep, phase)
+	h.Provisioning.Go(func() { h.runProvisioningRetry(dep, phase) })
 
 	writeJSON(w, http.StatusOK, map[string]string{
 		"id":        dep.ID,
@@ -416,7 +416,7 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 	// operator's "Retry phase" button could stamp a deployment READY
 	// with **no DNS records committed and no Phase-1 watch** — a green
 	// wizard pill over a Sovereign whose console FQDN does not resolve
-	// (observed on hw289: console./api./hw289.omani.works all NXDOMAIN
+	// (observed live: console./api./<sovereign-fqdn> all NXDOMAIN
 	// while the record claimed a terminal status). Marking ready without
 	// the DNS commit is the same fabricated-verdict class as the #5381
 	// region-truncation bug this ticket fixed; both make the control

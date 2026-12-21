@@ -70,9 +70,6 @@ type (
 // clusterMeshAgents reads the agents of every region that has its peer configuration. Tests replace it.
 var clusterMeshAgents = meshagents.Demote
 
-// siteTunnelEntries hands over the registry entries of the record's regions; until the engine's step S4 records them it hands over none (no call). Tests replace it.
-var siteTunnelEntries = func(*Deployment) []sitetunnel.Entry { return nil }
-
 // regionSlot is a per-region intermediate the orchestrator carries from
 // the kubeconfig resolution to the mesh read.
 type regionSlot struct {
@@ -474,7 +471,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	primaryKubeconfigPath, _ := h.resolvePrimaryKubeconfigPath(dep)
 
 	dep.mu.Lock()
-	regions := append([]provisioner.RegionSpec(nil), dep.Request.Regions...)
+	regions, tunnelEntries := append([]provisioner.RegionSpec(nil), dep.Request.Regions...), sitetunnel.EntriesOf(dep.Result.RegistryEntries(dep.Request)) // the record is read under dep.mu
 	secondaryPaths := make(map[string]string, len(dep.secondaryKubeconfigPaths))
 	for k, v := range dep.secondaryKubeconfigPaths {
 		secondaryPaths[k] = v
@@ -536,7 +533,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	inputs.Run(ctx)
 
 	// Regions in two provider groups: the site tunnel answers both ways before the mesh is wired (sitetunnel.Wiring).
-	tunnel := sitetunnel.Wiring{Entries: siteTunnelEntries(dep), Dynamic: h.clusterMeshDynamicClient, Write: patchKustomization, CallTimeout: clusterMeshCallTimeout,
+	tunnel := sitetunnel.Wiring{Entries: tunnelEntries, Dynamic: h.clusterMeshDynamicClient, Write: patchKustomization, CallTimeout: clusterMeshCallTimeout,
 		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }}
 	for _, s := range slots {
 		tunnel.Clusters = append(tunnel.Clusters, sitetunnel.Cluster{Key: s.key, Name: s.clusterName, Kubeconfig: s.kubeconfigPath, Core: s.clientset, Err: s.err})

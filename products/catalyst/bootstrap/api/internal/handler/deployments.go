@@ -119,7 +119,7 @@ type Deployment struct {
 
 	// AdoptedAt — set by the handover finalisation flow (issue #317) once
 	// the customer has accepted operational ownership of their Sovereign.
-	// Until set, console.openova.io/sovereign/<id> renders the normal
+	// Until set, the mothership console's /sovereign/<id> renders the normal
 	// Catalyst-Zero admin shell. Once set, the UI's beforeLoad redirect
 	// (issue #319) sends the operator to https://console.<sovereign-fqdn>
 	// instead — the customer's Sovereign is now self-sufficient and
@@ -245,7 +245,7 @@ type Deployment struct {
 	// ended. Everything after that is invisible to it, including all 11
 	// cutover steps (which suspend bp-catalyst-platform / bp-continuum /
 	// bp-openova-mcp / bp-self-sovereign-cutover / bp-velero on the
-	// secondary and install/patch HRs in BOTH regions). hw292 read
+	// secondary and install/patch HRs in BOTH regions). One Sovereign read
 	// "region-b 57/65, degraded" off that frozen map while the live cluster
 	// had 67 HRs with ZERO un-suspended non-Ready ones.
 	//
@@ -765,7 +765,7 @@ func (h *Handler) restoreFromStore() {
 			// #3241 — level-triggered ClusterMesh reconcile on startup.
 			// A ready multi-region deployment whose Phase-1 terminated
 			// on a previous Pod gets the same retry loop markPhase1Done
-			// fires, so a partially-meshed Sovereign (hw126 shape: the
+			// fires, so a partially-meshed Sovereign (the measured shape: the
 			// one-shot fan-out raced LB-IPAM and gave up forever) heals
 			// zero-touch on the next catalyst-api roll. Every establish
 			// step is idempotent, and the loop's first attempt on an
@@ -796,7 +796,7 @@ func (h *Handler) restoreFromStore() {
 		// an INDEPENDENT hook, not the else-arm above: #3317 made the
 		// mesh branch accept failed+TIMEOUT records too, so as an
 		// else-if this never evaluated (witnessed live: mothership
-		// logged clusterMeshReconciles=1 for hw130 and no rescue). The
+		// logged clusterMeshReconciles=1 for one Sovereign and no rescue). The
 		// two are complementary — mesh reconcile AND rescue both fire
 		// for a converged-late record; each is idempotent.
 		if h.shouldConvergedLateRescue(dep) {
@@ -1174,8 +1174,8 @@ func (d *Deployment) State() map[string]any {
 		}
 		// G117 #2840 — surface the per-region materialisation breakdown
 		// at the top level so the operator-console deployments table can
-		// render "1 of 2 regions materialised: me-east-215-a (missing:
-		// me-east-215-b)" without unwrapping Result. Emitted whenever
+		// render "1 of 2 regions materialised: region-a (missing:
+		// region-b)" without unwrapping Result. Emitted whenever
 		// the slice is non-empty (i.e. for every multi-region prov, not
 		// just partial-failure rows — operator-console builds the
 		// missing-set diff against the declared Regions[]).
@@ -1220,7 +1220,7 @@ func (d *Deployment) State() map[string]any {
 			out["secondaryDegraded"] = secondaryDegraded
 			// #5600 — provenance, always. An operator (and a UAT walker)
 			// must be able to tell a live number from a Phase-1 relic:
-			// the frozen snapshot is what made hw292 advertise Degraded
+			// the frozen snapshot is what made one Sovereign advertise Degraded
 			// on a fully-converged, cut-over Sovereign. When the live
 			// re-derivation is unavailable we still serve the snapshot,
 			// but we say so instead of presenting it as current.
@@ -1239,7 +1239,7 @@ func (d *Deployment) State() map[string]any {
 	// top level so the UI's beforeLoad redirect (issue #319) reads it
 	// without walking nested result fields. Nil until #317's handover
 	// handler stamps it; once set, the Sovereign is operationally
-	// self-sufficient and console.openova.io/sovereign/<id> redirects
+	// self-sufficient and the mothership console's /sovereign/<id> redirects
 	// to console.<sovereign-fqdn>.
 	if d.AdoptedAt != nil {
 		out["adoptedAt"] = d.AdoptedAt.UTC().Format(time.RFC3339)
@@ -1338,7 +1338,7 @@ func (d *Deployment) regionHealthForStateLocked() (regions []provisioner.RegionH
 //
 // The Phase-1 snapshot is ALWAYS stale — it is written once at Phase-1
 // termination and never refreshed, so by the time anything reads it the
-// cluster has moved on (on hw292 by an entire 11-step cutover). A live-list
+// cluster has moved on (once by an entire 11-step cutover). A live-list
 // census goes stale only after liveRegionCensusStaleAfter, which is several
 // refresh TTLs, so one failed refresh does not flap the flag. The watcher
 // path is never stale — it IS the informer cache.
@@ -1375,7 +1375,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// SHARED_PG); without it `/api/v1/sovereign/apps` projects ZERO
 	// instance cards + ZERO Contexts (the #3370 surface is unreachable).
 	// Leaving the default OFF made #3370 invisible on every fresh prov
-	// (hw138). The deadlock that historically blocked SHARED_PG=true
+	// (measured live). The deadlock that historically blocked SHARED_PG=true
 	// (#3283) is closed; the chart is at 0.1.10. An explicit
 	// `"enableSharedPostgres": false` in the body still wins for the
 	// byte-identical dedicated-cluster path.
@@ -1571,7 +1571,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// Pre-fire resource preflight gate (#3889). The provisioning
 	// goroutine runs INSIDE this mothership catalyst-api process; firing
 	// a fresh prov into a disk- or memory-starved mothership node is the
-	// "take off with the tank empty" mistake that cascaded hw168
+	// "take off with the tank empty" mistake that cascaded a test Sovereign
 	// (DiskPressure → pod evictions → dead pdm ghcr token → un-persisted
 	// deployment record → orphaned Huawei infra). REFUSE the create with
 	// an actionable error instead of starting a prov that dies mid-flight.
@@ -1718,7 +1718,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// with this read otherwise (the goroutine takes dep.mu before mutating
 	// Status, but the response writer here reads it without the lock).
 	initialStatus := dep.Status
-	go h.runProvisioning(dep, ownDoc)
+	h.Provisioning.Go(func() { h.runProvisioning(dep, ownDoc) })
 
 	writeJSON(w, http.StatusCreated, map[string]string{
 		"id":        id,
@@ -1763,7 +1763,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 //     concern; the operator console must show every deployment
 //     (including legacy rows with empty OwnerEmail) or the page
 //     renders empty the moment a prov was fired under a different
-//     operator identity — caught live on hw206 (console.openova.io
+//     operator identity — caught live on a test Sovereign (the mothership console
 //     /sovereign/deployments rendered empty for the operator). For
 //     such a session ?owner= becomes a genuine filter over ANY
 //     owner instead of a self-assertion.
@@ -1990,7 +1990,7 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 	// #5600 — re-derive the per-region HelmRelease census from LIVE cluster
 	// state before serving it. Result.Regions is written exactly once, by
 	// markPhase1Done, and never refreshed: post-cutover it describes a cluster
-	// that no longer exists, which is how hw292 advertised "Degraded /
+	// that no longer exists, which is how one Sovereign advertised "Degraded /
 	// region-b 57/65" while the live secondary had 67 HRs and ZERO
 	// un-suspended non-Ready ones. TTL-gated (liveRegionCensusTTL) and
 	// budget-bounded, so at most one poll per window pays for it and an

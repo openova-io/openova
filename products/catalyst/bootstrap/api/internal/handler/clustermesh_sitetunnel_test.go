@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ktesting "k8s.io/client-go/testing"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sitetunnel"
 )
 
@@ -120,11 +121,40 @@ func tunnelEntries(slots []regionSlot, groups ...string) []sitetunnel.Entry {
 	return out
 }
 
-func useSiteTunnelEntries(t *testing.T, entries []sitetunnel.Entry) {
+// useSiteTunnelEntries gives region i of the deployment the provider group of
+// entries[i] and the record the engine leaves behind (Result.NetworkRegistry,
+// the contract's field names), so the wiring reads the entries from the record
+// as it does in production. Entries all in one group read back as none.
+func useSiteTunnelEntries(t *testing.T, fx *testFixture, entries []sitetunnel.Entry) {
 	t.Helper()
-	prev := siteTunnelEntries
-	siteTunnelEntries = func(*Deployment) []sitetunnel.Entry { return entries }
-	t.Cleanup(func() { siteTunnelEntries = prev })
+	type region struct {
+		Code         string         `json:"code"`
+		ClusterName  string         `json:"clusterName"`
+		NodeCIDR     string         `json:"nodeCIDR"`
+		PodCIDR      string         `json:"podCIDR"`
+		MeshEndpoint map[string]any `json:"meshEndpoint"`
+		SiteTunnel   map[string]any `json:"siteTunnel"`
+	}
+	var regions []region
+	for i, e := range entries {
+		rs := &fx.dep.Request.Regions[i]
+		rs.Provider = e.Group
+		code := strings.TrimSpace(rs.Code)
+		if code == "" {
+			code = rs.CloudRegion
+		}
+		r := region{Code: code, ClusterName: e.ClusterName, NodeCIDR: e.NodeCIDR, PodCIDR: e.PodCIDR, MeshEndpoint: map[string]any{"port": e.MeshPort}}
+		if st := e.SiteTunnel; st != nil {
+			r.MeshEndpoint["ips"] = []string{st.GatewayAddress + "/32"}
+			r.SiteTunnel = map[string]any{"endpoint": st.Endpoint, "port": st.ListenPort, "gatewayAddress": st.GatewayAddress, "tunnelAddress": st.TunnelAddress}
+		}
+		regions = append(regions, r)
+	}
+	b, err := json.Marshal(map[string]any{"regions": regions, "mtu": 1400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.dep.Result = &provisioner.Result{NetworkRegistry: string(b)}
 }
 
 func substituteOf(t *testing.T, fx *testFixture, kcPath, name string) map[string]string {
@@ -144,7 +174,7 @@ var tunnelProblemKeys = []string{sitetunnel.KeyEnabled, sitetunnel.KeyTunnel, si
 
 // TestAutoEstablishClusterMesh_OneProviderMakesNoTunnelCall — a deployment
 // whose regions sit in one provider group makes exactly the calls it made
-// before: with no entry (today) and with an entry per region in the same
+// before: with no record and with a record of an entry per region in the same
 // group, the recorded calls are the same multiset, none touches the status
 // object, the variables or sovereign-tls, and none carries a tunnel or mesh key.
 func TestAutoEstablishClusterMesh_OneProviderMakesNoTunnelCall(t *testing.T) {
@@ -153,7 +183,7 @@ func TestAutoEstablishClusterMesh_OneProviderMakesNoTunnelCall(t *testing.T) {
 		defer installClusterMeshClientFactory(fx.clients)()
 		defer installClusterMeshDynamicClientFactory(fx.dynClients)()
 		if oneGroup {
-			useSiteTunnelEntries(t, tunnelEntries(fixtureSlots(t, fx), "g1", "g1"))
+			useSiteTunnelEntries(t, fx, tunnelEntries(fixtureSlots(t, fx), "g1", "g1"))
 		}
 		clearRecordedCalls(fx)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -204,7 +234,7 @@ func TestAutoEstablishClusterMesh_SiteTunnelNotAnsweringHoldsTheMesh(t *testing.
 	defer installClusterMeshClientFactory(fx.clients)()
 	defer installClusterMeshDynamicClientFactory(fx.dynClients)()
 	slots := fixtureSlots(t, fx)
-	useSiteTunnelEntries(t, tunnelEntries(slots, "g1", "g2"))
+	useSiteTunnelEntries(t, fx, tunnelEntries(slots, "g1", "g2"))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -246,7 +276,7 @@ func TestAutoEstablishClusterMesh_SiteTunnelAnsweringWiresMeshThenObserves(t *te
 	defer installClusterMeshClientFactory(fx.clients)()
 	slots := fixtureSlots(t, fx)
 	entries := tunnelEntries(slots, "g1", "g2")
-	useSiteTunnelEntries(t, entries)
+	useSiteTunnelEntries(t, fx, entries)
 
 	keys := []string{
 		base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", 32))),
