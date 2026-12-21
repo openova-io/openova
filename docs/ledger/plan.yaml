@@ -10451,6 +10451,11 @@ packages:
   depends_on: [CLD-202]
   after: [CLD-075]
   touches:
+  - docs/ledger/pin-baseline.json
+  - .github/workflows/work-package.yaml
+  - .github/workflows/infra-local-tofu.yaml
+  - .github/workflows/infra-huawei-tofu.yaml
+  - .github/workflows/infra-hetzner-tofu.yaml
   - infra/providers/aws/day2/nodepool/**
   - clusters/_template/providers/aws/compositions/nodepool-native.yaml
   - infra/providers/aws/profile.yaml
@@ -10485,8 +10490,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 20
-    lines: 1300
+    files: 24
+    lines: 1400
   repeatable: false
   ticket_rev: 1
   dropped: false
