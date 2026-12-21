@@ -112,7 +112,7 @@ jobs:
         timeout-minutes: 6
         run: |
           set -euo pipefail
-          if ! kind version 2>/dev/null | grep -q "${KIND_VERSION}"; then
+          if ! kind version 2>/dev/null | grep "${KIND_VERSION}" >/dev/null; then
             curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/kind" "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
             sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
           fi
@@ -253,7 +253,7 @@ jobs:
           openssl verify -CAfile "$RUNNER_TEMP/ca.crt" "$RUNNER_TEMP/tls.crt"
           sans=$(openssl x509 -noout -ext subjectAltName -in "$RUNNER_TEMP/tls.crt" | sed 1d | tr ',' '\n' | sed 's/^ *//')
           for want in DNS:openbao.openbao.svc DNS:openbao.openbao.svc.cluster.local "IP Address:127.0.0.1"; do
-            printf '%s\n' "$sans" | grep -qxF "$want" || { echo "FAIL F1b the certificate does not name $want; it names: $sans"; exit 1; }
+            printf '%s\n' "$sans" | grep -xF "$want" >/dev/null || { echo "FAIL F1b the certificate does not name $want; it names: $sans"; exit 1; }
           done
           pf() { kubectl -n "$NS" port-forward pod/openbao-0 "$PF_TLS_PORT:8202" "$PF_PORT:8200" >> "$RUNNER_TEMP/pf1b.log" 2>&1 & echo $! > "$RUNNER_TEMP/pf1b.pid"; }
           trap 'kill "$(cat "$RUNNER_TEMP/pf1b.pid" 2>/dev/null)" 2>/dev/null || true' EXIT
@@ -327,7 +327,7 @@ jobs:
           rid=""
           for _ in $(seq 30); do
             rid=$(kubectl -n "$NS" logs openbao-0 -c openbao | jq -R -r --arg p "secret/data/$probe" \
-              'select(startswith("{")) | fromjson? | objects | select(.type == "response" and .request.path == $p) | .request.id' | head -1 || true)
+              'select(startswith("{")) | fromjson? | objects | select(.type == "response" and .request.path == $p) | .request.id' | sed -n 1p || true)
             [ -z "$rid" ] || break
             sleep 2
           done
@@ -347,7 +347,7 @@ jobs:
           done
           [ "$roots" = 1 ] || { echo "FAIL F4 $roots root tokens alive; only the test's inspector may be"; exit 1; }
           end=$(( $(date +%s) + 180 ))
-          until kubectl -n "$NS" logs deploy/openbao-config 2>/dev/null | grep -q 'converged ('; do
+          until kubectl -n "$NS" logs deploy/openbao-config 2>/dev/null | grep 'converged (' >/dev/null; do
             [ "$(date +%s)" -lt "$end" ] || { echo "FAIL F4 the reconciler did not converge"; kubectl -n "$NS" logs deploy/openbao-config --tail=30 || true; exit 1; }
             sleep 3
           done

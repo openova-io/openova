@@ -39,7 +39,7 @@ if grep -qE "^kind: (ServiceMonitor|PrometheusRule)$" "$TMP/default.yaml"; then
 fi
 if grep -q "monitoring.coreos.com" "$TMP/default.yaml"; then
   echo "FAIL: default render of bp-matrix contains monitoring.coreos.com references." >&2
-  grep -n "monitoring.coreos.com" "$TMP/default.yaml" | head -5 >&2
+  grep -n "monitoring.coreos.com" "$TMP/default.yaml" | sed -n '1,5p' >&2
   exit 1
 fi
 echo "  PASS"
@@ -84,7 +84,7 @@ echo "  PASS"
 #   (b) when the Catalyst NetworkPolicy overlay is enabled, the
 #       federation port (8448) is NOT in the ingress allow-list.
 echo "[observability-toggle] Case 4: federation OFF by default"
-if grep -E "federation_domain_whitelist:\s*\[" "$TMP/default.yaml" | grep -vE 'federation_domain_whitelist:\s*\[\]' | head -1 ; then
+if grep -E "federation_domain_whitelist:\s*\[" "$TMP/default.yaml" | grep -vE 'federation_domain_whitelist:\s*\[\]' | sed -n 1p ; then
   echo "FAIL: default render contains a populated federation_domain_whitelist — federation should be OFF by default." >&2
   exit 1
 fi
@@ -97,7 +97,7 @@ helm template smoke-matrix . \
   cat "$TMP/netpol-default.err" >&2
   exit 1
 }
-if grep -B2 -A1 "port: 8448" "$TMP/netpol-default.yaml" | head -10 ; then
+if grep -B2 -A1 "port: 8448" "$TMP/netpol-default.yaml" | sed -n '1,10p' ; then
   echo "FAIL: NetworkPolicy with federation=false unexpectedly opens port 8448." >&2
   exit 1
 fi

@@ -45,11 +45,11 @@ echo "[shared-pg] Case 1: own-cluster default → bundled CNPG + gitea-pg-app, n
   || fail "own-cluster: expected 1 bundled CNPG Cluster"
 grep -q 'name: gitea-database-secret-sync$' "$tmp/own.yaml" \
   && fail "own-cluster: the sync Job renders, but nothing reads gitea-database-secret (SEC-233)" || true
-if awk '/^kind: Secret$/{k=1;next} k&&/^  name: gitea-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/own.yaml" | grep -q x; then
+if awk '/^kind: Secret$/{k=1;next} k&&/^  name: gitea-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/own.yaml" | grep x >/dev/null; then
   fail "own-cluster: a Secret gitea-database-secret renders, but nothing reads it (SEC-233)"
 fi
 # PASSWD env reads gitea-pg-app
-grep -A4 'name: GITEA__database__PASSWD' "$tmp/own.yaml" | grep -q 'name: gitea-pg-app' \
+grep -A4 'name: GITEA__database__PASSWD' "$tmp/own.yaml" | grep 'name: gitea-pg-app' >/dev/null \
   || fail "own-cluster: PASSWD env must read gitea-pg-app"
 grep -q 'HOST=gitea-pg-rw.gitea.svc.cluster.local' "$tmp/own.yaml" \
   || fail "own-cluster: DB host must be gitea-pg-rw.gitea"
@@ -74,13 +74,13 @@ grep -q 'name: gitea-database-secret-sync$' "$tmp/shared.yaml" \
   && fail "SHARED: sync Job must NOT render (no gitea-pg-app to poll)" || true
 # placeholder gitea-database-secret Secret resource must NOT render in SHARED
 # (bp-postgres-shared owns the reflected copy). awk scopes to Secret docs.
-if awk '/^kind: Secret$/{k=1;next} k&&/^  name: gitea-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/shared.yaml" | grep -q x; then
+if awk '/^kind: Secret$/{k=1;next} k&&/^  name: gitea-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/shared.yaml" | grep x >/dev/null; then
   fail "SHARED: placeholder gitea-database-secret Secret must NOT render"
 fi
 # PASSWD env reads the reflected gitea-database-secret
-grep -A4 'name: GITEA__database__PASSWD' "$tmp/shared.yaml" | grep -q 'name: gitea-database-secret' \
+grep -A4 'name: GITEA__database__PASSWD' "$tmp/shared.yaml" | grep 'name: gitea-database-secret' >/dev/null \
   || fail "SHARED: PASSWD env must read the reflected gitea-database-secret"
-grep -A4 'name: GITEA__database__PASSWD' "$tmp/shared.yaml" | grep -q 'key: password' \
+grep -A4 'name: GITEA__database__PASSWD' "$tmp/shared.yaml" | grep 'key: password' >/dev/null \
   || fail "SHARED: PASSWD env key must be 'password'"
 grep -q 'HOST=shared-pg-rw.shared-data.svc.cluster.local' "$tmp/shared.yaml" \
   || fail "SHARED: DB host must point at the shared engine -rw Service"

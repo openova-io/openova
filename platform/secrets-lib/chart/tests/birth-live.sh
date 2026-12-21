@@ -192,13 +192,13 @@ helm template fx "$FX" --namespace acme > "$TMP/fx.yaml"
 block() { awk -v k="$1" '$0 == "  " k ": |" { on = 1; next } on && (/^  [^ ]/ || /^[^ ]/) { exit } on { sub(/^    /, ""); print }' "${2:-$TMP/fx.yaml}"; }
 block birth.sh > "$TMP/birth.sh"
 block plan | grep . > "$TMP/plan"
-envof() { sed -n "s/^ *- {name: $1, value: \"\{0,1\}\([^\"}]*\)\"\{0,1\}}\$/\1/p" "${2:-$TMP/fx.yaml}" | head -n 1; }
+envof() { sed -n "s/^ *- {name: $1, value: \"\{0,1\}\([^\"}]*\)\"\{0,1\}}\$/\1/p" "${2:-$TMP/fx.yaml}" | sed -n 1p; }
 [ "$(envof PEER_OIDC_ROLE)" = openbao-peer-birth-acme ] && [ "$(envof PEER_ROLE)" = secrets-birth-acme ] && [ "$(envof BAO_ROLE)" = secrets-birth ] \
   || die "the rendered Job does not name roles secrets-birth, secrets-birth-acme and openbao-peer-birth-acme"
 [ "$(envof PEERS)" = "$B=$(host "$B")" ] || die "the rendered Job does not name peer $B: $(envof PEERS)"
 # jobsa <render>: the account of the render's birth or seed Job, which
 # secrets-lib names per release, <release>-secrets-birth; the Job's token names it.
-jobsa() { sed -n 's/^      serviceAccountName: //p' "$1" | head -n 1; }
+jobsa() { sed -n 's/^      serviceAccountName: //p' "$1" | sed -n 1p; }
 JOBSA="$(jobsa "$TMP/fx.yaml")"
 [ "$JOBSA" = fx-secrets-birth ] || die "the rendered Job of release fx runs as '$JOBSA', not fx-secrets-birth"
 # The same chart, still released in acme, with the namespace input org-services (L9).

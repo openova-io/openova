@@ -104,7 +104,7 @@ if [ -n "$base" ]; then
   for name in letsencrypt-dns01-prod-own-zone letsencrypt-dns01-staging-own-zone; do
     issuer "$tmp/slot-render.yaml" "$name" > "$tmp/this.yaml"
     issuer "$tmp/base.yaml" "$name" > "$tmp/other.yaml"
-    cmp -s "$tmp/this.yaml" "$tmp/other.yaml" || fail "Z3 $name differs from $base: $(diff "$tmp/other.yaml" "$tmp/this.yaml" | head -5)"
+    cmp -s "$tmp/this.yaml" "$tmp/other.yaml" || fail "Z3 $name differs from $base: $(diff "$tmp/other.yaml" "$tmp/this.yaml" | sed -n '1,5p')"
   done
 fi
 pass "Z3 slot 49 renders no issuer of the central path; every solver writes to the Sovereign's own PowerDNS${base:+, the pair as $base renders it}"

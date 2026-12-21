@@ -30,7 +30,7 @@ sh "$ROOT/scripts/check-kube-access-rendered.sh" "$TMP/test.yaml" || fail "the t
 [ "$(grep -c -x '  namespace: openbao' "$TMP/test.yaml")" = 4 ] || fail "the four objects of the test are not all in the store's namespace openbao"
 grep -q -x '  serviceAccountName: eso-reader' "$TMP/test.yaml" || fail "the test Pod does not run as eso-reader, the service account role eso-ns binds"
 for env in 'BAO_ADDR|"https://openbao.openbao.svc.cluster.local:8202"' "VALUE_PATH|\"$VALUE_PATH\"" "READER|\"$READER\""; do
-  grep -A1 -x "        - name: ${env%%|*}" "$TMP/test.yaml" | grep -q -x -F "          value: ${env#*|}" || fail "the test Pod's ${env%%|*} is not ${env#*|}"
+  grep -A1 -x "        - name: ${env%%|*}" "$TMP/test.yaml" | grep -x -F "          value: ${env#*|}" >/dev/null || fail "the test Pod's ${env%%|*} is not ${env#*|}"
 done
 sed -n '/^kind: Role$/,/^---$/p' "$TMP/test.yaml" | sed -n '/^rules:$/,/^---$/p' > "$TMP/rules.txt"
 cat > "$TMP/rules.want" <<'EOF'

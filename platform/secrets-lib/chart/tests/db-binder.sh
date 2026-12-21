@@ -288,7 +288,7 @@ if [ "$rc" = 0 ] && diff -u "$TMP/calls.want" "$D/calls" > "$TMP/calls.diff" \
   && [ "$dy" = "$want_dy" ] && [ -z "$leak" ] && ! grep -q -i -E 'REASSIGN|DROP OWNED' "$D/body.db_roles_acme.reports.wordpress.ro"; then
   pass "S1 probe, login, rights, setup step, connection, static role, dynamic role, revocation; the password of 40 is only in the setup step and the connection"
 else
-  fail "S1 exit $rc, password of ${#pw}, leaks in '$leak'; $(cat "$TMP/calls.diff" "$TMP/setup.diff" 2>/dev/null | head -n 30 | tr '\n' '|') cfg $cfg static $st dynamic $dy log: $(tail -n 3 "$D/log" | tr '\n' '|')"
+  fail "S1 exit $rc, password of ${#pw}, leaks in '$leak'; $(cat "$TMP/calls.diff" "$TMP/setup.diff" 2>/dev/null | sed -n '1,30p' | tr '\n' '|') cfg $cfg static $st dynamic $dy log: $(tail -n 3 "$D/log" | tr '\n' '|')"
 fi
 
 # S2

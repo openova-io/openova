@@ -608,7 +608,7 @@ if [ -s "$extracted" ] && cmp -s "$script_src" "$extracted"; then
   pass "ConfigMap watchdog.sh matches chart/files/gateway-api-controller-watchdog.sh"
 else
   fail "rendered watchdog.sh drifted from chart/files/ — cases A-E would be testing bytes that never reach the Pod"
-  diff "$script_src" "$extracted" | head -20 || true
+  diff "$script_src" "$extracted" | sed -n '1,20p' || true
 fi
 for want in \
   'kind: Deployment' \
@@ -621,7 +621,7 @@ for want in \
     fail "render is MISSING: ${want}"
   fi
 done
-if grep -A6 'kind: Role$' "$render" | grep -q 'namespace: kube-system' \
+if grep -A6 'kind: Role$' "$render" | grep 'namespace: kube-system' >/dev/null \
    && grep -q '"delete"' "$render"; then
   pass "namespaced Role grants pods delete in kube-system (the only mutation)"
 else

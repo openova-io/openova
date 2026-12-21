@@ -53,7 +53,7 @@ render "$TMP/webhookless.yaml" \
   --set "cloudnative-pg.webhook.mutating.create=false" \
   --set "cloudnative-pg.webhook.validating.create=false"
 if grep -q "webhook-gate" "$TMP/webhookless.yaml"; then
-  echo "--- offending render ---"; grep -n "webhook-gate" "$TMP/webhookless.yaml" | head
+  echo "--- offending render ---"; grep -n "webhook-gate" "$TMP/webhookless.yaml" | sed -n '1,10p'
   fail "webhook-less render STILL emits webhook-gate resources (flux-managed will deny the un-owned hook Job → #4220)"
 fi
 if grep -qE "cnpg-webhook-cert-wait|cnpg-webhook-bootstrap-issuer|cnpg-webhook-cert-bootstrap" "$TMP/webhookless.yaml"; then

@@ -208,7 +208,7 @@ rbn() {  # $1 out, $2 self, $3 regions, $4 birthNamespaces (JSON list)
   jq -n --arg s "$2" --arg g "$3" --argjson n "$4" '{peerTrust: {selfRegion: $s, regions: $g, birthNamespaces: $n}}' > "$1.values.json"
   helm template openbao . --namespace openbao -f "$1.values.json" > "$1" 2> "$1.err"
 }
-pl() { grep -E "^  $(printf '%s' "$2" | tr '/' '.' | sed 's/\./\\./g')\\.json: " "$1" | head -n 1 | sed 's/^[^:]*: //' | jq -r . ; }
+pl() { grep -E "^  $(printf '%s' "$2" | tr '/' '.' | sed 's/\./\\./g')\\.json: " "$1" | sed -n 1p | sed 's/^[^:]*: //' | jq -r . ; }
 man() { awk '/^  manifest: \|/ { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); if ($0 != "") print $2 }' "$1"; }
 rbn "$TMP/ba.yaml" "$A" "$REG2" '["acme","kube-x","acme"]'
 rbn "$TMP/bs.yaml" "$A" "$REG1" '["acme"]'
@@ -251,7 +251,7 @@ p14=""
 [ "$(bare "$TMP/ing-nolabel.yaml")" = 1 ] || p14="$p14 vacuous"
 [ -z "$p14" ] && pass "P14 the ingress admits the ownership-pivot step (namespace catalyst + cutover.openova.io/step=ownership-pivot) of any ClusterMesh cluster on 8202, and no catalyst Pod without the label" || { echo "  FAIL  P14:$p14"; FAIL=1; }
 p12=""
-man "$TMP/bs.yaml" | grep -q 'secrets-birth-peer\|openbao-peer-birth' && p12="$p12 peer-ops"
+man "$TMP/bs.yaml" | grep 'secrets-birth-peer\|openbao-peer-birth' >/dev/null && p12="$p12 peer-ops"
 [ "$(pl "$TMP/bs.yaml" sys/policies/acl/secrets-birth | jq -r .policy)" = "$(printf 'path "mounted/data/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["create"]\n}\npath "secret/metadata/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["read"]\n}')" ] || p12="$p12 local-policy"
 [ "$(pl "$TMP/bs.yaml" auth/kubernetes/role/secrets-birth | jq -cS .)" = '{"audience":"openbao","bound_service_account_names":["secrets-birth","*-secrets-birth"],"bound_service_account_namespaces":["*"],"max_ttl":"1h","policies":["secrets-birth"],"ttl":"15m"}' ] || p12="$p12 local-role"
 [ -z "$p12" ] && pass "P12 one region: role secrets-birth (create + metadata read below mounted/<ns>/ and openova/apps/<ns>/, audience openbao), no peer role and no identity token" || { echo "  FAIL  P12:$p12"; FAIL=1; }

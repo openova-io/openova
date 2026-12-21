@@ -88,7 +88,7 @@ else
 fi
 
 echo "[deleted-steps] (b) totalSteps is the step count"
-total=$(yq -r 'select(.kind == "ConfigMap" and .metadata.name == "self-sovereign-cutover-status") | .data.totalSteps' "${TMP}/default.yaml" | grep -v '^---$' | head -n 1)
+total=$(yq -r 'select(.kind == "ConfigMap" and .metadata.name == "self-sovereign-cutover-status") | .data.totalSteps' "${TMP}/default.yaml" | grep -v '^---$' | sed -n 1p)
 if [ "${total}" = "${n}" ]; then pass "totalSteps ${total}"; else fail "totalSteps is '${total}', the render has ${n} steps"; fi
 
 echo "[deleted-steps] (c) a deleted step's value is ignored"
@@ -98,10 +98,10 @@ if [ "$(wc -l <"${TMP}/obj-default.txt")" -lt 10 ]; then fail "the default rende
 if diff "${TMP}/obj-default.txt" "${TMP}/obj-dead.txt" >"${TMP}/obj.diff"; then
   pass "same $(wc -l <"${TMP}/obj-default.txt" | tr -d ' ') objects with every deleted step switched on"
 else
-  fail "the deleted steps' values change the objects:"; sed 's/^/      /' "${TMP}/obj.diff" | head -n 20
+  fail "the deleted steps' values change the objects:"; sed 's/^/      /' "${TMP}/obj.diff" | sed -n '1,20p'
 fi
 if grep -Eq "(${DELETED})" "${TMP}/obj-dead.txt"; then
-  fail "an object is named for a deleted step: $(grep -E "(${DELETED})" "${TMP}/obj-dead.txt" | head -n 3 | paste -sd';' -)"
+  fail "an object is named for a deleted step: $(grep -E "(${DELETED})" "${TMP}/obj-dead.txt" | sed -n '1,3p' | paste -sd';' -)"
 else
   pass "no object named for a deleted step"
 fi

@@ -149,7 +149,7 @@ dep "${SERVE[@]}" "${OCI[@]}" "${GPU[@]}" --set model.quantization=fp8 > "$TMP/g
 [ "$(args "$TMP/gpu.yaml")" = "--enable-auto-tool-choice --tool-call-parser hermes --host 0.0.0.0 --port 8000 --model $SNAP --served-model-name qwen2.5-1.5b-instruct --max-model-len 4096 --quantization fp8 --tensor-parallel-size 2 --gpu-memory-utilization 0.93 --disable-log-requests " ] \
   || fail "the GPU server runs with $(args "$TMP/gpu.yaml")"
 dep "${SERVE[@]}" "${OCI[@]}" --set gpu.count=1 --set gpu.pool=gpu-a > "$TMP/gpu1.yaml"
-args "$TMP/gpu1.yaml" | grep -q -F -- '--tensor-parallel-size 1 --gpu-memory-utilization 0.9 --disable-log-requests' || fail "one GPU does not run at the default share 0.9: $(args "$TMP/gpu1.yaml")"
+args "$TMP/gpu1.yaml" | grep -F -- '--tensor-parallel-size 1 --gpu-memory-utilization 0.9 --disable-log-requests' >/dev/null || fail "one GPU does not run at the default share 0.9: $(args "$TMP/gpu1.yaml")"
 [ "$(yq "$c.resources.limits.\"nvidia.com/gpu\"" "$TMP/gpu1.yaml")" = "1" ] || fail "gpu.count 1 does not take one GPU"
 
 echo "[render] Case 5: the API key is a file of the secret store, read as vLLM's config file; its logger stays quiet"

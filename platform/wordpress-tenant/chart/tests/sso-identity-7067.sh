@@ -37,8 +37,8 @@ grep -q '"clientId": "acme-blog"' "$TMP/id.out" || fail "client id is not per in
 grep -q '"name": "blog-bp-wordpress-tenant-oidc", "namespace": "acme", "secretKey": "client-secret", "property": "client_secret"' "$TMP/id.out" \
   || fail "AppRegistration does not declare the delivered client secret"
 grep -q 'catalyst.openova.io/sso-client-secret' "$TMP/id.out" && fail "chart still generates a client secret Keycloak never learns"
-grep -A3 'name: KC_CLIENT_SECRET' "$TMP/id.out" | grep -q 'name: blog-bp-wordpress-tenant-oidc' || fail "oidc-config hook does not read the delivered secret"
-grep -A1 'name: OIDC_ISSUER_URL\|name: KC_ISSUER\|name: OIDC_ISSUER' "$TMP/id.out" | grep -q 'https://auth.example.works/realms/sovereign' \
+grep -A3 'name: KC_CLIENT_SECRET' "$TMP/id.out" | grep 'name: blog-bp-wordpress-tenant-oidc' >/dev/null || fail "oidc-config hook does not read the delivered secret"
+grep -A1 'name: OIDC_ISSUER_URL\|name: KC_ISSUER\|name: OIDC_ISSUER' "$TMP/id.out" | grep 'https://auth.example.works/realms/sovereign' >/dev/null \
   || grep -q 'value: "https://auth.example.works/realms/sovereign"' "$TMP/id.out" || fail "hook issuer is not the contract issuer"
 grep -q 'value: "catalyst-pin"' "$TMP/id.out" || fail "hook idp hint is not the realm broker"
 # The plugin derives the expected `iss` from endpoint_login's scheme+host only
@@ -135,7 +135,7 @@ for r in ra rb; do
   grep -qF 'This release was installed before that rule: it keeps the Secret wordpress-oidc-client-secret' "$TMP/up-$r.out" \
     || fail "upgrade ($r): NOTES.txt does not name the kept Secret"
 done
-grep -A3 'name: KC_CLIENT_SECRET' "$TMP/up-ra.out" | grep -q 'name: wordpress-oidc-client-secret' || fail "upgrade: the primary's hook does not read the kept Secret"
+grep -A3 'name: KC_CLIENT_SECRET' "$TMP/up-ra.out" | grep 'name: wordpress-oidc-client-secret' >/dev/null || fail "upgrade: the primary's hook does not read the kept Secret"
 grep -q 'name: KC_CLIENT_SECRET' "$TMP/up-rb.out" && fail "upgrade: the replica renders the oidc-config hook"
 # NOTES.txt stays quiet for a release with the identity contract.
 helm template blog-rtz-a "$TMP/live" -n acme -f "$TMP/id.yaml" > "$TMP/id-live.out"

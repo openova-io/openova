@@ -186,7 +186,7 @@ kinds() { grep -E '^kind: ' "$1" | awk '{print $2}' | LC_ALL=C sort | uniq -c | 
 # plan <file>: the plan lines of the birth ConfigMap.
 plan() { awk '/^  plan: \|/ { on = 1; next } on && /^  [a-z]/ { on = 0 } on { sub(/^    /, ""); if ($0 != "") print }' "$1"; }
 has() { doc "$1" "$2" "$3" > "$TMP/has.doc"; grep -qxF -- "$4" "$TMP/has.doc"; }
-jobname() { grep -E '^  name: secrets-birth-[0-9a-f]{10}$' "$1" | head -n 1 | awk '{print $2}'; }
+jobname() { grep -E '^  name: secrets-birth-[0-9a-f]{10}$' "$1" | sed -n 1p | awk '{print $2}'; }
 
 # ── R1 ──────────────────────────────────────────────────────────────────
 printf 'stores: true\n' > "$TMP/r1.v"
@@ -1012,7 +1012,7 @@ generatedSecrets:
     sharedAcrossRegions: false
     seedFrom: {name: old-master, key: master-key}
 EOF
-seedname() { { grep -E '^  name: secrets-seed-[0-9a-f]{10}$' "$1" || true; } | head -n 1 | awk '{print $2}'; }
+seedname() { { grep -E '^  name: secrets-seed-[0-9a-f]{10}$' "$1" || true; } | sed -n 1p | awk '{print $2}'; }
 # planof <file> <ConfigMap>: the plan lines of that ConfigMap alone.
 planof() { doc "$1" ConfigMap "$2" > "$TMP/planof.doc"; plan "$TMP/planof.doc"; }
 # scriptof <file> <ConfigMap>: its birth.sh.
@@ -1203,7 +1203,7 @@ diff -q "$TMP/r20f.yaml" "$TMP/r20n.yaml" >/dev/null || r20="$r20 false-differs"
 # Without perRelease only the birth identity carries the release: ServiceAccount
 # blog-a-secrets-birth (the Jobs' account and the binding's subject), Role and
 # RoleBinding blog-a-secrets-birth-seed.
-names "$TMP/r20n.yaml" | grep -qxF 'ExternalSecret db-owner' && [ "$(grep -v -E '^ *(name|serviceAccountName|secretName): blog-a-secrets-birth(-seed|-openbao-ca)?$' "$TMP/r20n.yaml" | grep -c blog-a)" = 0 ] \
+names "$TMP/r20n.yaml" | grep -xF 'ExternalSecret db-owner' >/dev/null && [ "$(grep -v -E '^ *(name|serviceAccountName|secretName): blog-a-secrets-birth(-seed|-openbao-ca)?$' "$TMP/r20n.yaml" | grep -c blog-a)" = 0 ] \
   && [ "$(grep -c -E '^ *(name|serviceAccountName): blog-a-secrets-birth(-seed)?$' "$TMP/r20n.yaml")" = 7 ] || r20="$r20 unprefixed($(names "$TMP/r20n.yaml" | tr '\n' ';'))"
 # The two releases share no kind and name (two releases install into one
 # namespace); the names as rendered, each hash in full.
@@ -1304,7 +1304,7 @@ else
   # Without pushToPeers the same values reach the peer through the Jobs (R17), and no PushSecret of admin.
   grep -v '^pushToPeers:' "$TMP/r21.v" > "$TMP/r21o.v"
   r "$TMP/r21o.v" "$TMP/r21o.yaml" || r21="$r21 off-render"
-  [ "$(planof "$TMP/r21o.yaml" "$(seedname "$TMP/r21o.yaml")" | head -n 1)" = 'openova/apps/acme/admin/e1 32 0 seed:admin/admin-password all' ] \
+  [ "$(planof "$TMP/r21o.yaml" "$(seedname "$TMP/r21o.yaml")" | sed -n 1p)" = 'openova/apps/acme/admin/e1 32 0 seed:admin/admin-password all' ] \
     && [ -z "$(doc "$TMP/r21o.yaml" PushSecret admin-e1)" ] || r21="$r21 off-differs"
   # false and null are no pushToPeers, byte for byte; so is pushToPeers in one region.
   for v in false null; do
@@ -1425,7 +1425,7 @@ else
     # A raised epoch: the received line and the readers follow under the new epoch.
     sed 's/^    epoch: 1$/    epoch: 3/' "$TMP/r22b.v" > "$TMP/r22e.v"
     r "$TMP/r22e.v" "$TMP/r22e.yaml" || r22="$r22 e-render"
-    [ "$(planof "$TMP/r22e.yaml" "$(seedname "$TMP/r22e.yaml")" | head -n 3 | awk '{ print $1 }' | tr '\n' ' ')" = 'openova/apps/acme/admin/e3 openova/apps/catalyst-system/kc-admin/e3 openova/apps/sso-bridge/kc-admin/e3 ' ] || r22="$r22 e-plan"
+    [ "$(planof "$TMP/r22e.yaml" "$(seedname "$TMP/r22e.yaml")" | sed -n '1,3p' | awk '{ print $1 }' | tr '\n' ' ')" = 'openova/apps/acme/admin/e3 openova/apps/catalyst-system/kc-admin/e3 openova/apps/sso-bridge/kc-admin/e3 ' ] || r22="$r22 e-plan"
     # Its mountedCopies copy is taken from that Secret only at its epoch (source epoch:<file>, every key mounted, birth.sh
     # step 0; birth-live.sh L16 runs it); the primary's copy and a copy of a value without readers read the file as before.
     for v in b:epoch: e:epoch: '':'' bn:''; do
@@ -1596,7 +1596,7 @@ P='pushToPeers: true'
 refused F89 "openova.generatedSecrets: pushToPeers must be true or false" "$(printf 'pushToPeers: "yes"\ngeneratedSecrets: {x: {%s}}' "$D")"
 # F90 (SEC-224): readers of a pushed value render; only a join on it is refused (F91).
 printf '%s\ngeneratedSecrets: {x: {%s, template: {data: {password: "{{ .password }}"}}, readers: [{%s}]}}\n' "$P" "$D" "$RD" > "$TMP/F90.v"
-if r "$TMP/F90.v" "$TMP/F90.yaml" && planof "$TMP/F90.yaml" "$(seedname "$TMP/F90.yaml")" | grep -qxF 'openova/apps/external-dns/r/e1 0 0 reader:bp-x:k self'; then pass "F90 accepted: readers of a shared seeded value of pushToPeers"
+if r "$TMP/F90.v" "$TMP/F90.yaml" && planof "$TMP/F90.yaml" "$(seedname "$TMP/F90.yaml")" | grep -xF 'openova/apps/external-dns/r/e1 0 0 reader:bp-x:k self' >/dev/null; then pass "F90 accepted: readers of a shared seeded value of pushToPeers"
 else fail "F90 readers of a pushed value refused: $(tr '\n' ' ' < "$TMP/F90.yaml.err")"; fi
 refused F91 "generatedSecrets.w: generatedSecrets.x joins this shared seeded value of pushToPeers, which goes to the peers from a Secret of its own" \
   "$(printf '%s\ngeneratedSecrets: {x: {%s, join: [w]}, w: {delivery: synced, epoch: 1, seedFrom: {name: a, key: b}}}' "$P" "$S")"

@@ -116,7 +116,7 @@ render "$TMP/less.yaml" \
   --set "cloudnative-pg.webhook.validating.create=false"
 n="$(reasserter_resource_count "$TMP/less.yaml")"
 if [ "$n" -ne 0 ]; then
-  echo "--- offending ---"; grep -nE '^\s+name: bp-cnpg-cabundle-reassert(er)?\s*$' "$TMP/less.yaml" | head
+  echo "--- offending ---"; grep -nE '^\s+name: bp-cnpg-cabundle-reassert(er)?\s*$' "$TMP/less.yaml" | sed -n '1,10p'
   fail "webhook-less render STILL emits $n reasserter resource(s) (flux-managed would deny the un-owned hook Job; per-Org owns no cluster webhook anyway)"
 fi
 echo "PASS: webhook-less render emits ZERO reasserter resources"

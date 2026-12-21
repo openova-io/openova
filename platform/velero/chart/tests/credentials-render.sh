@@ -87,7 +87,7 @@ keys="$(q "$es | .spec.target.template.data | keys | .[]" "$TMP/r.yaml" | tr '\n
 q "$es | .spec.target.template.data.cloud" "$TMP/r.yaml" > "$TMP/cloud"
 printf '[default]\naws_access_key_id={{ .password }}\naws_secret_access_key={{ index . "s3-secret-key" }}\n\n' > "$TMP/cloud.want"
 [ "$keys" = "cloud " ] && cmp -s "$TMP/cloud" "$TMP/cloud.want" \
-  && pass "V2 key cloud only, the INI file of chart 1.2.3" || fail "V2 keys '$keys', cloud: $(od -c "$TMP/cloud" | head -5 | tr '\n' ' ')"
+  && pass "V2 key cloud only, the INI file of chart 1.2.3" || fail "V2 keys '$keys', cloud: $(od -c "$TMP/cloud" | sed -n '1,5p' | tr '\n' ' ')"
 st="$(yq e -N 'select(.kind == "SecretStore" or (.kind == "ServiceAccount" and .metadata.name == "eso-reader")) | .kind + "/" + .metadata.name' "$TMP/r.yaml" | LC_ALL=C sort | tr '\n' ' ')"
 [ "$st" = "SecretStore/openbao ServiceAccount/eso-reader " ] && pass "V2 the namespace's store and its reader" || fail "V2 store objects: $st"
 

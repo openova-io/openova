@@ -47,8 +47,9 @@ render() {
 }
 
 echo "[fapi] Case 1: the override begins with the subchart's define, character for character"
-tar -xzOf "$chart_dir/charts/keycloak-25.2.0.tgz" keycloak/templates/_init_containers.tpl |
-  awk '/^\{\{- define "keycloak.defaultInitContainers.prepareWriteDirs" -\}\}$/ {on=1} on && /^\{\{- end -\}\}$/ {exit} on' > "$tmp/upstream.tpl"
+upstream_src="$(tar -xzOf "$chart_dir/charts/keycloak-25.2.0.tgz" keycloak/templates/_init_containers.tpl)"
+awk '/^\{\{- define "keycloak.defaultInitContainers.prepareWriteDirs" -\}\}$/ {on=1} on && /^\{\{- end -\}\}$/ {exit} on' \
+  <<<"$upstream_src" > "$tmp/upstream.tpl"
 awk '/^\{\{- define "keycloak.defaultInitContainers.prepareWriteDirs" -\}\}$/ {on=1} on && /^\{\{- if \(\.Values\.fapi\)\.enabled \}\}$/ {exit} on' \
   "$chart_dir/templates/fapi-init-container.yaml" > "$tmp/override.tpl"
 [ "$(wc -l < "$tmp/upstream.tpl")" -gt 20 ] || fail "the subchart's define prepareWriteDirs was not found in charts/keycloak-25.2.0.tgz: the comparison would compare nothing"

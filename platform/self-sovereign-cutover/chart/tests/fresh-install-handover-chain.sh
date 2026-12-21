@@ -87,7 +87,7 @@ for v in single two; do
   fi
 done
 [ "${d6_bad}" = 0 ] && pass "no Helm hook and no hand-over poll in the single-region and the two-region render"
-if ls "${CHART_DIR}/templates" | grep -q 'auto-trigger'; then
+if ls "${CHART_DIR}/templates" | grep 'auto-trigger' >/dev/null; then
   fail "templates/ still holds an auto-trigger template"
 else
   pass "templates/ holds no auto-trigger template"

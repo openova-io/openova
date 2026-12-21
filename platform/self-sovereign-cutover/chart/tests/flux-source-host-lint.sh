@@ -378,7 +378,7 @@ echo
 echo "[flux-source-host-lint] allowSources — one named object, reported, never a host"
 
 # 20. The default render passes the default entry to the lint.
-if grep -A1 -F -- '- name: FLUX_SOURCE_ALLOW_OBJECTS' "${TMP}/render.yaml" | grep -q -F 'value: "gitrepositories/flux-system/local-path-provisioner"'; then
+if grep -A1 -F -- '- name: FLUX_SOURCE_ALLOW_OBJECTS' "${TMP}/render.yaml" | grep -F 'value: "gitrepositories/flux-system/local-path-provisioner"' >/dev/null; then
   pass "the render sets FLUX_SOURCE_ALLOW_OBJECTS to the local-path provisioner source"
 else
   fail "the render does not pass allowSources to the lint as FLUX_SOURCE_ALLOW_OBJECTS"

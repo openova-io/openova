@@ -36,7 +36,7 @@ helm template rbacgate . --namespace catalyst-system > "$TMP/render.yaml" 2> "$T
 
 # The namespace the reader lists the agents in (meshagents.Namespace = meshstatus.Namespace).
 AGENT_NS="$(sed -n 's/^[[:space:]]*Namespace[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
-  "$REPO_ROOT/products/catalyst/bootstrap/api/internal/meshstatus/meshstatus.go" | head -n 1)"
+  "$REPO_ROOT/products/catalyst/bootstrap/api/internal/meshstatus/meshstatus.go" | sed -n 1p)"
 grep -q 'Namespace = meshstatus.Namespace' "$REPO_ROOT/products/catalyst/bootstrap/api/internal/meshagents/meshagents.go" \
   || { echo "FAIL: meshagents no longer takes its namespace from meshstatus: this test reads the wrong constant."; exit 1; }
 [ -n "$AGENT_NS" ] || { echo "FAIL: the namespace of the agents cannot be read from meshstatus.go."; exit 1; }

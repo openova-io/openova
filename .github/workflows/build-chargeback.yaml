@@ -243,12 +243,12 @@ jobs:
               echo "healthz OK"
               curl -fsS http://127.0.0.1:18080/readyz >/dev/null
               echo "readyz OK"
-              curl -fsS http://127.0.0.1:18080/ | grep -q '<div id="root">'
+              curl -fsS http://127.0.0.1:18080/ | grep '<div id="root">' >/dev/null
               echo "embedded UI OK"
               code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/auth/me)
               [ "$code" = "401" ] || { echo "FAIL: unauthenticated /api/v1/auth/me returned $code, want 401"; docker logs "cb-smoke-${GITHUB_RUN_ID}"; exit 1; }
               echo "auth gate OK"
-              if docker logs "cb-smoke-${GITHUB_RUN_ID}" 2>&1 | grep -q "$KEY"; then
+              if docker logs "cb-smoke-${GITHUB_RUN_ID}" 2>&1 | grep "$KEY" >/dev/null; then
                 echo "FAIL: APP_ENCRYPTION_KEY leaked into the logs"; exit 1
               fi
               docker rm -f "cb-smoke-${GITHUB_RUN_ID}"

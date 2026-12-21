@@ -83,7 +83,7 @@ cases() (
   grep -q -E '^\s*mtu: "1500"\s*$' "$out/slot.yaml" || fail "mtu is not 1500, the node interface MTU"
   grep -q -E '^\s*enable-wireguard: "true"\s*$' "$out/slot.yaml" || fail "WireGuard is not on"
   grep -q -F 'name: KUBERNETES_SERVICE_HOST' "$out/slot.yaml" || fail "the agent has no KUBERNETES_SERVICE_HOST"
-  if grep -A1 -F 'name: KUBERNETES_SERVICE_HOST' "$out/slot.yaml" | grep -E '^\s*value:' | grep -v -q -F "\"${HOST}\""; then
+  if grep -A1 -F 'name: KUBERNETES_SERVICE_HOST' "$out/slot.yaml" | grep -E '^\s*value:' | grep -v -F "\"${HOST}\"" >/dev/null; then
     fail "a KUBERNETES_SERVICE_HOST is not ${HOST}"
   fi
   echo "  PASS"

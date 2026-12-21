@@ -34,7 +34,7 @@ if grep -qE "^kind: (ServiceMonitor|PrometheusRule)$" "$TMP/default.yaml"; then
 fi
 if grep -q "monitoring.coreos.com" "$TMP/default.yaml"; then
   echo "FAIL: default render of bp-valkey contains monitoring.coreos.com references." >&2
-  grep -n "monitoring.coreos.com" "$TMP/default.yaml" | head -5 >&2
+  grep -n "monitoring.coreos.com" "$TMP/default.yaml" | sed -n '1,5p' >&2
   exit 1
 fi
 echo "  PASS"

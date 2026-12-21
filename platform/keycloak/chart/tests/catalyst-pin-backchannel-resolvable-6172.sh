@@ -78,7 +78,7 @@ if ! grep -q '"alias": "catalyst-pin"' <<<"$out"; then
   echo " pass vacuously and this guard would be decorative.)"
   exit 1
 fi
-token_url=$(grep -oE '"tokenUrl": "[^"]+"' <<<"$out" | head -1 | sed 's/.*: "//;s/"$//')
+token_url=$(grep -oE '"tokenUrl": "[^"]+"' <<<"$out" | sed -n 1p | sed 's/.*: "//;s/"$//')
 if [[ -z "$token_url" ]]; then
   echo "FAIL: the catalyst-pin IdP rendered no tokenUrl — nothing to validate."
   exit 1
@@ -176,8 +176,8 @@ echo "[bp-keycloak] Case 5: PASS"
 
 # ── Case 6: CONTROL — the frontchannel legs stay PUBLIC ───────────────────
 echo "[bp-keycloak] Case 6 (control): authorizationUrl + issuer stay public https"
-auth_url=$(grep -oE '"authorizationUrl": "[^"]+"' <<<"$out" | head -1 | sed 's/.*: "//;s/"$//')
-issuer=$(grep -oE '"issuer": "[^"]+"' <<<"$out" | head -1 | sed 's/.*: "//;s/"$//')
+auth_url=$(grep -oE '"authorizationUrl": "[^"]+"' <<<"$out" | sed -n 1p | sed 's/.*: "//;s/"$//')
+issuer=$(grep -oE '"issuer": "[^"]+"' <<<"$out" | sed -n 1p | sed 's/.*: "//;s/"$//')
 for pair in "authorizationUrl=${auth_url}" "issuer=${issuer}"; do
   name="${pair%%=*}"; val="${pair#*=}"
   if [[ "$val" != "https://api.${fqdn}"* ]]; then

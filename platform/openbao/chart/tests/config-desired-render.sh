@@ -574,7 +574,7 @@ check "C11 the four policies, the SSH role machine-ops and the three auth roles,
 signers() {  # $1 render -> every policy whose text names ssh/sign/machine-ops, one per line
   local p
   for p in $(desired "$1" manifest | sed -n 's|^write sys/policies/acl/\([^ ]*\).*$|\1|p'); do
-    if desired "$1" "sys.policies.acl.$p.json" | jq -j .policy | grep -qF 'ssh/sign/machine-ops'; then echo "$p"; fi
+    if desired "$1" "sys.policies.acl.$p.json" | jq -j .policy | grep -F 'ssh/sign/machine-ops' >/dev/null; then echo "$p"; fi
   done
 }
 line_of() { desired "$1" manifest | grep -nxF -- "$2" | cut -d: -f1 || true; }   # $1 render, $2 op -> its line

@@ -126,7 +126,7 @@ jobs:
           out="$(docker run --rm --network none "$REF" run --env smoke --run-in self 2>&1)" || code=$?
           printf '%s\n' "$out"
           test "$code" = 3
-          printf '%s\n' "$out" | grep -q -F -- '--suite-image-digest must be sha256'
+          printf '%s\n' "$out" | grep -F -- '--suite-image-digest must be sha256' >/dev/null
           echo "the image holds the files of the build context, SUITE_GIT_SHA=${sha}, and every tool starts"
 
       - name: Login to GHCR

@@ -321,7 +321,7 @@ for k in "${KEYS[@]}"; do
     pass "unknown credit holds plan-quota $k at $(show "$k" "$now") (>= the live hard and the plan's bound)" ||
     bad "unknown credit plan-quota $k = $(hard "$NS" plan-quota "$k") (live was $(show "$k" "${prev[$k]}"))"
 done
-kubectl -n "$NS" get resourcequota plan-quota -o jsonpath='{.spec.scopeSelector.matchExpressions[0].operator}' | grep -q NotIn &&
+kubectl -n "$NS" get resourcequota plan-quota -o jsonpath='{.spec.scopeSelector.matchExpressions[0].operator}' | grep NotIn >/dev/null &&
   pass "plan-quota scoped NotIn even with the credit unknown" || bad "plan-quota not scoped"
 for k in "${KEYS[@]}"; do
   f="$(fq "$OUT/$NS-platform.yaml" "$k")"

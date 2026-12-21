@@ -99,7 +99,7 @@ want="${#expected_crds[@]}"
 crd_count="$(grep -c '^kind: CustomResourceDefinition$' "$render_file" || true)"
 if [ "$crd_count" -ne "$want" ]; then
   echo "::error::expected exactly $want CRDs (v1.6.1 experimental channel), got $crd_count"
-  grep -A 3 '^kind: CustomResourceDefinition$' "$render_file" | head -60
+  grep -A 3 '^kind: CustomResourceDefinition$' "$render_file" | sed -n '1,60p'
   exit 1
 fi
 echo "  ✓ $want CRDs rendered (experimental channel)"
@@ -192,7 +192,7 @@ echo "  ✓ the binding denies and the policy fails closed"
 
 # (8) the definitions come before the policy in Helm's install order
 last_crd="$(grep -n '^kind: CustomResourceDefinition$' "$render_file" | tail -n 1 | cut -d: -f1)"
-first_vap="$(grep -n '^kind: ValidatingAdmissionPolicy$' "$render_file" | head -n 1 | cut -d: -f1)"
+first_vap="$(grep -n '^kind: ValidatingAdmissionPolicy$' "$render_file" | sed -n 1p | cut -d: -f1)"
 if [ -z "$last_crd" ] || [ -z "$first_vap" ] || [ "$last_crd" -gt "$first_vap" ]; then
   echo "::error::Helm would apply a definition after the policy (last CustomResourceDefinition at line ${last_crd:-none}, first ValidatingAdmissionPolicy at line ${first_vap:-none})"
   exit 1

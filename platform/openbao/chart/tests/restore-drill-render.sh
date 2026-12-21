@@ -124,7 +124,7 @@ run() {
   echo $? > "$c/rc"
 }
 rec() { yq -p json -oy ".data.$2" "$TMP/$1/record.json"; }
-line() { grep -n -x -F "$2" "$TMP/$1/log" | head -n 1 | cut -d: -f1; }
+line() { grep -n -x -F "$2" "$TMP/$1/log" | sed -n 1p | cut -d: -f1; }
 run ok; run bad MISMATCH=1
 NEW="$(cat "$TMP/ok/new")"; DIGEST="$(printf '%s' "$(cat "$TMP/ok/value")" | sha256sum | cut -c1-64)"
 
@@ -141,7 +141,7 @@ if [ -z "$c1" ]; then pass "the drill writes its canary under secret/sec-g10-dri
 # ── 2 ────────────────────────────────────────────────────────────────────
 c2=""
 [ "$(on "$POD | .serviceAccountName")" = openbao-config ] && [ "$(grep -c -x 'BAO_ROLE=openbao-config-admin' "$TMP/env")" = 1 ] || c2="$c2 identity"
-on 'select(.kind == "RoleBinding" and .metadata.name == "openbao-restore-drill") | .subjects[0].name' | grep -q -x openbao-config || c2="$c2 rolebinding"
+on 'select(.kind == "RoleBinding" and .metadata.name == "openbao-restore-drill") | .subjects[0].name' | grep -x openbao-config >/dev/null || c2="$c2 rolebinding"
 [ "$(line ok 'login role=openbao-config-admin jwt=1')" = 1 ] && [ "$(line ok 'mint token=admin')" = 2 ] || c2="$c2 login-then-mint"
 grep -q -x 'revoke token=admin' "$TMP/ok/log" || c2="$c2 revoke"
 admin_on="$(on "$DES | .[\"sys.policies.acl.openbao-config-admin.json\"]" | yq -p json -oy '.policy')"
@@ -171,7 +171,7 @@ if [ -z "$c4" ]; then pass "the drill token lives at most 15 minutes, is not ren
 # ── 5 ────────────────────────────────────────────────────────────────────
 c5=""
 SC="$POD | .initContainers[] | select(.name == \"scratch\")"
-[ "$(on "$SC | .restartPolicy")" = Always ] && on "$SC | .command | join(\" \")" | grep -q -F 'bao server -config=/etc/openbao-restore-drill/scratch.hcl -config=/etc/openbao-restore-drill/seal/seal.hcl' || c5="$c5 scratch-command"
+[ "$(on "$SC | .restartPolicy")" = Always ] && on "$SC | .command | join(\" \")" | grep -F 'bao server -config=/etc/openbao-restore-drill/scratch.hcl -config=/etc/openbao-restore-drill/seal/seal.hcl' >/dev/null || c5="$c5 scratch-command"
 [ "$(on "$POD | .volumes[] | select(.name == \"seal-config\") | .configMap.name + \"/\" + .configMap.items[0].key")" = openbao-seal-config/seal.hcl ] || c5="$c5 seal-stanza"
 [ "$(on "$POD | .volumes[] | select(.name == \"seal\") | .hostPath.path")" = /var/lib/catalyst/seal ] \
   && [ "$(on "$SC | .volumeMounts[] | select(.name == \"seal\") | .mountPath + \" \" + (.readOnly | tostring)")" = "/openbao/seal true" ] || c5="$c5 seal-key-dir"
@@ -190,7 +190,7 @@ c6=""
 grep -q 'FATAL: the canary read back from openbao/hw-a/.* is not the one written' "$TMP/bad/out" || c6="$c6 message"
 bw="$(rec bad written)"; br="$(rec bad read)"
 [ "$bw" = "$(printf '%s' "$(cat "$TMP/bad/value")" | sha256sum | cut -c1-64)" ] && [ "$br" = "$(printf '0123abcd' | sha256sum | cut -c1-64)" ] || c6="$c6 record-digests"
-rec bad error | grep -q 'is not the one written' || c6="$c6 record-error"
+rec bad error | grep 'is not the one written' >/dev/null || c6="$c6 record-error"
 grep -q -x 'revoke token=admin' "$TMP/bad/log" || c6="$c6 revoke"
 if [ -z "$c6" ]; then pass "the drill fails when the canary read back differs from the value written"; else fail "case 6" "$c6"; sed 's/^/        /' "$TMP/bad/out" "$TMP/bad/log"; fi
 

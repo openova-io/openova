@@ -115,17 +115,17 @@ jobs:
             -e OPENOVA_MCP_VERIFY=insecure \
             "$IMG"
           # A free host port docker chose: two runs on one machine never share it.
-          port="$(docker port "mcp-smoke-${GITHUB_RUN_ID}" 8080/tcp | head -1)"; port="${port##*:}"
+          port="$(docker port "mcp-smoke-${GITHUB_RUN_ID}" 8080/tcp | sed -n 1p)"; port="${port##*:}"
           for i in $(seq 1 20); do
-            if curl -fsS "http://127.0.0.1:${port}/healthz" | grep -q ok; then
+            if curl -fsS "http://127.0.0.1:${port}/healthz" | grep ok >/dev/null; then
               echo "healthz OK"
               # readyz + an unauthenticated tools/list must return an EMPTY
               # surface (layer-1 RBAC), not an error.
-              curl -fsS "http://127.0.0.1:${port}/readyz" | grep -q ok
+              curl -fsS "http://127.0.0.1:${port}/readyz" | grep ok >/dev/null
               curl -fsS -X POST "http://127.0.0.1:${port}/mcp" \
                 -H 'Content-Type: application/json' \
                 -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
-                | grep -q '"tools":\[\]'
+                | grep '"tools":\[\]' >/dev/null
               docker rm -f "mcp-smoke-${GITHUB_RUN_ID}"
               echo "smoke gate PASSED"
               exit 0

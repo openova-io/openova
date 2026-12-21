@@ -135,7 +135,7 @@ mount="$(yq ".spec.template.spec.containers[] | select(.name == \"alertmanager\"
 dep() { yq "$1" "$TMP/deploy.yaml"; }
 [ "$(dep '.spec.replicas')" = "1" ] || fail "the relay runs $(dep '.spec.replicas') replicas, want 1"
 [ "$(dep '.spec.template.spec.containers | length')" = "1" ] || fail "the relay Pod has more than one container"
-yq '.jobs.build.strategy.matrix.service[]' "$workflow" | grep -qx 'alert-relay' \
+yq '.jobs.build.strategy.matrix.service[]' "$workflow" | grep -x 'alert-relay' >/dev/null \
   || fail "services-build.yaml does not build alert-relay"
 want_repo="$(yq '.env.IMAGE_BASE' "$workflow")-alert-relay"
 image="$(dep '.spec.template.spec.containers[0].image')"

@@ -114,7 +114,7 @@ n=keycloak-admin
 k7=""
 doctor() { # ID JQ-FILTER: the check ID must be in the findings of the doctored render
   jq -c --arg n "$n" "$2" "$TMP/one.json" >"$TMP/k7.json"
-  others "$TMP/k7.json" "$n" | grep -q "^$1 " || k7="$k7 $1($2)"
+  others "$TMP/k7.json" "$n" | grep "^$1 " >/dev/null || k7="$k7 $1($2)"
 }
 doctor K1 'map(if .kind == "ExternalSecret" and .metadata.name == $n then .spec.target.creationPolicy = "Merge" else . end)'
 doctor K1 '. + [{"kind": "ExternalSecret", "metadata": {"name": "second"}, "spec": {"target": {"name": $n}}}]'

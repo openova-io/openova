@@ -404,7 +404,7 @@ for m in sovereign tenant; do
      && grep -q -F '"automountServiceAccountToken":false' "$TMP/our.json" && grep -q -F '@sha256:0000' "$TMP/our.json"; then
     pass "M10 ($m) equal to the upstream Job but for KEYCLOAK_PASSWORD (SPRING_CONFIG_IMPORT in its place) and the admin volumes; $probes probe values carried"
   else
-    fail "M10 ($m) the chart's Job differs from the upstream Job beyond the password: $(diff <(tr ',' '\n' <"$TMP/up.json") <(tr ',' '\n' <"$TMP/our.json") | head -n 8 | tr '\n' ' ')"
+    fail "M10 ($m) the chart's Job differs from the upstream Job beyond the password: $(diff <(tr ',' '\n' <"$TMP/up.json") <(tr ',' '\n' <"$TMP/our.json") | sed -n '1,8p' | tr '\n' ' ')"
   fi
 done
 

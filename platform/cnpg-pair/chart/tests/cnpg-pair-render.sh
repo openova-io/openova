@@ -688,7 +688,7 @@ helm template smoke-cnpg-pair . \
   echo "FAIL: #5125 default replica render errored:" >&2; cat "$TMP/replica-default.err" >&2; exit 1
 }
 # Default (promoted unset) → replica mode: replica.enabled: true.
-grep -qE '^  replica:' "$TMP/replica-default.yaml" && grep -A1 -E '^  replica:' "$TMP/replica-default.yaml" | grep -qE '^    enabled: true' || {
+grep -qE '^  replica:' "$TMP/replica-default.yaml" && grep -A1 -E '^  replica:' "$TMP/replica-default.yaml" | grep -E '^    enabled: true' >/dev/null || {
   echo "FAIL: #5125 default (promoted unset) must render 'replica.enabled: true' (normal replica mode)." >&2
   grep -nE '^  replica:|^    enabled:' "$TMP/replica-default.yaml" >&2; exit 1
 }
@@ -703,7 +703,7 @@ helm template smoke-cnpg-pair . \
   echo "FAIL: #5125 promoted replica render errored:" >&2; cat "$TMP/replica-promoted.err" >&2; exit 1
 }
 # Promoted → CNPG primary: replica.enabled: false (the failed-over desired state).
-grep -A1 -E '^  replica:' "$TMP/replica-promoted.yaml" | grep -qE '^    enabled: false' || {
+grep -A1 -E '^  replica:' "$TMP/replica-promoted.yaml" | grep -E '^    enabled: false' >/dev/null || {
   echo "FAIL: #5125 promoted=true must render 'replica.enabled: false' (promote to writable primary) — this IS the failover desired state flux drift-correction re-affirms." >&2
   grep -nE '^  replica:|^    enabled:' "$TMP/replica-promoted.yaml" >&2; exit 1
 }

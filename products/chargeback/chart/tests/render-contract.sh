@@ -130,7 +130,7 @@ lacks "$dep" 'secretKeyRef' "defaults: the Deployment reads a Secret key — the
 tok="$(sed -n '/^        - name: openova-token$/,/expirationSeconds/p' <<<"$dep")"
 [ "$(grep -c -x -E '                  (path: token|audience: openbao|expirationSeconds: 3600)' <<<"$tok")" = 3 ] \
   || fail "defaults: no projected token volume openova-token (path token, audience openbao, 3600 s)"
-grep -A1 -x -- '            - name: openova-token' <<<"$dep" | grep -q -x '              mountPath: /var/run/secrets/openova-token' \
+grep -A1 -x -- '            - name: openova-token' <<<"$dep" | grep -x '              mountPath: /var/run/secrets/openova-token' >/dev/null \
   || fail "defaults: the token is not mounted at /var/run/secrets/openova-token (baocreds.DefaultJWTFile)"
 has "$def" 'name: wait-for-database$' "defaults: wait-for-database initContainer missing"
 lacks "$def" 'wait-for-database-url' "defaults: the DSN gate of the deleted DSN Secret still renders"
@@ -149,11 +149,11 @@ given="$(deployment "$(render --set-string 'config.cloudApiEndpointTemplate=http
 has "$def" 'value: "sovereign"' "defaults: PROFILE default missing"
 # #7909 — a fresh Sovereign publishes the offer the engine ships: DEFAULT_OFFER
 # is on by default (DESIGN.md §22.12), and a placement can turn it off.
-grep -A1 -- 'name: DEFAULT_OFFER' <<<"$def" | grep -q 'value: "true"' || fail "defaults: DEFAULT_OFFER is not on — a fresh Sovereign would publish no packages (#7909)"
-grep -A1 -- 'name: DEFAULT_OFFER' <<<"$(render --set config.defaultOffer=false)" | grep -q 'value: "false"' || fail "config.defaultOffer=false does not turn DEFAULT_OFFER off"
+grep -A1 -- 'name: DEFAULT_OFFER' <<<"$def" | grep 'value: "true"' >/dev/null || fail "defaults: DEFAULT_OFFER is not on — a fresh Sovereign would publish no packages (#7909)"
+grep -A1 -- 'name: DEFAULT_OFFER' <<<"$(render --set config.defaultOffer=false)" | grep 'value: "false"' >/dev/null || fail "config.defaultOffer=false does not turn DEFAULT_OFFER off"
 # requests == limits (Guaranteed QoS — the per-Org LimitRange requires 1:1, #4362)
-req_cpu="$(grep -A2 'requests:' <<<"$def" | grep -m1 'cpu:' | awk '{print $2}')"
-lim_cpu="$(grep -A2 'limits:' <<<"$def" | grep -m1 'cpu:' | awk '{print $2}')"
+req_cpu="$(grep -A2 'requests:' <<<"$def" | awk '/cpu:/ && !n {print $2; n=1}')"
+lim_cpu="$(grep -A2 'limits:' <<<"$def" | awk '/cpu:/ && !n {print $2; n=1}')"
 [ "$req_cpu" = "$lim_cpu" ] || fail "defaults: cpu requests ($req_cpu) != limits ($lim_cpu)"
 # no route without a hostname (fail-closed)
 lacks "$def" 'kind: HTTPRoute' "fail-closed broken: HTTPRoute rendered with no hostname"
@@ -435,8 +435,8 @@ masterkey() {
   dep="$(deployment "$out")"
   grep -q -x -F -- "      serviceAccountName: $sa" <<<"$dep" || fail "master key ($full): the billing pod does not run as $sa, the service account of the key's path"
   grep -q -x -F -- "        secrets.openova.io/app-encryption-key: \"$path\"" <<<"$dep" || fail "master key ($full): the pod template lacks the annotation of the key's path (an epoch raise would not roll the pod)"
-  grep -A2 -x -F -- '            - name: openova-secrets' <<<"$dep" | grep -q -x -F '              mountPath: /var/run/secrets/openova' || fail "master key ($full): the container does not mount volume openova-secrets at /var/run/secrets/openova"
-  grep -A6 -x -F -- '        - name: openova-secrets' <<<"$dep" | grep -q -x -F "              secretProviderClass: $full" || fail "master key ($full): volume openova-secrets is not the CSI volume of SecretProviderClass $full"
+  grep -A2 -x -F -- '            - name: openova-secrets' <<<"$dep" | grep -x -F '              mountPath: /var/run/secrets/openova' >/dev/null || fail "master key ($full): the container does not mount volume openova-secrets at /var/run/secrets/openova"
+  grep -A6 -x -F -- '        - name: openova-secrets' <<<"$dep" | grep -x -F "              secretProviderClass: $full" >/dev/null || fail "master key ($full): volume openova-secrets is not the CSI volume of SecretProviderClass $full"
   role="$(sed -n '/^kind: Role$/,/^---/p' <<<"$out" | sed -n "/^  name: $rel-secrets-birth-seed$/,/^---/p")"
   grep -q -F "$full-app-key" <<<"$role" || fail "master key ($full): Role $rel-secrets-birth-seed does not name Secret $full-app-key"
   lacks "$out" "^  name: $full-app-key\$" "master key ($full): an object named $full-app-key rendered (the key Job, its RBAC or a Secret): the Secret is only read"
@@ -479,15 +479,15 @@ dep="$(deployment "$bus")"
 [ "$(env_of "$dep" EVENT_SOURCE)" = "              value: \"chargeback/$FQDN\"" ] || fail "bus: EVENT_SOURCE is $(env_of "$dep" EVENT_SOURCE), not chargeback/$FQDN"
 lacks "$bus" 'name: NATS_CREDS_FILE' "bus: NATS_CREDS_FILE rendered with nats.credsSecret empty"
 lacks "$bus" 'name: nats-creds' "bus: the credentials volume rendered with nats.credsSecret empty"
-grep -A4 -x -F -- '            k8s:io.kubernetes.pod.namespace: nats-system' <<<"$(egress_of "$bus")" | grep -q -x -F '            - port: "4222"' \
+grep -A4 -x -F -- '            k8s:io.kubernetes.pod.namespace: nats-system' <<<"$(egress_of "$bus")" | grep -x -F '            - port: "4222"' >/dev/null \
   || fail "bus: the egress policy does not open namespace nats-system on 4222"
 [ "$(grep -c -F 'k8s:io.kubernetes.pod.namespace: nats-system' <<<"$bus")" = 1 ] || fail "bus: the rule to nats-system is not in the egress policy alone"
 creds="$(render --set "sovereignFqdn=$FQDN" --set "nats.url=$NATS" --set nats.credsSecret=chargeback-nats)"
 dep="$(deployment "$creds")"
 [ "$(env_of "$dep" NATS_CREDS_FILE)" = '              value: /var/run/secrets/nats/nats.creds' ] || fail "bus: NATS_CREDS_FILE is $(env_of "$dep" NATS_CREDS_FILE)"
-grep -A2 -x -F -- '            - name: nats-creds' <<<"$dep" | grep -q -x -F '              mountPath: /var/run/secrets/nats' || fail "bus: the credentials are not mounted at /var/run/secrets/nats"
-grep -A6 -x -F -- '        - name: nats-creds' <<<"$dep" | grep -q -x -F '            secretName: chargeback-nats' || fail "bus: volume nats-creds is not the Secret chargeback-nats"
-grep -A8 -x -F -- '        - name: nats-creds' <<<"$dep" | grep -q -x -F '              - key: nats.creds' || fail "bus: volume nats-creds does not mount the key nats.creds"
+grep -A2 -x -F -- '            - name: nats-creds' <<<"$dep" | grep -x -F '              mountPath: /var/run/secrets/nats' >/dev/null || fail "bus: the credentials are not mounted at /var/run/secrets/nats"
+grep -A6 -x -F -- '        - name: nats-creds' <<<"$dep" | grep -x -F '            secretName: chargeback-nats' >/dev/null || fail "bus: volume nats-creds is not the Secret chargeback-nats"
+grep -A8 -x -F -- '        - name: nats-creds' <<<"$dep" | grep -x -F '              - key: nats.creds' >/dev/null || fail "bus: volume nats-creds does not mount the key nats.creds"
 nourl="$(render --set "sovereignFqdn=$FQDN" --set nats.credsSecret=chargeback-nats)"
 lacks "$nourl" 'name: NATS_CREDS_FILE' "bus: NATS_CREDS_FILE rendered without nats.url"
 lacks "$nourl" 'name: nats-creds' "bus: the credentials volume rendered without nats.url"

@@ -770,7 +770,7 @@ check_chart() {
         END { flush() }
       ' "$w/bao-obj.yaml" > "$w/bao-in.txt"
       if [ "$(grep -c -F ' machine-ops ' "$w/bao-in.txt")" != 1 ] \
-        || ! grep -F ' machine-ops ' "$w/bao-in.txt" | grep -q '^"8200""8202" '; then
+        || ! grep -F ' machine-ops ' "$w/bao-in.txt" | grep '^"8200""8202" ' >/dev/null; then
         echo "R4: openbao does not admit machine-ops on 8200 and 8202 alone, in exactly one rule: $(tr '\n' '|' < "$w/bao-in.txt" | cut -c1-300)"
         bad=1
       fi
