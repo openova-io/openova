@@ -4,6 +4,7 @@ import { loadConfig } from "../src/config.js";
 
 test("the defaults serve sim-default and sim-fast and need no caller key", () => {
   assert.deepEqual(loadConfig({}), {
+    host: "0.0.0.0",
     port: 3000,
     adminPort: 3001,
     modelMap: { "sim-default": "claude-sonnet-4-6", "sim-fast": "claude-haiku-4-5-20251001" },
@@ -20,7 +21,20 @@ test("the defaults serve sim-default and sim-fast and need no caller key", () =>
       openbaoAddr: "https://openbao.openbao.svc.cluster.local:8202",
       refreshMarginMs: 600000,
     },
+    pool: { strategy: "least-utilized", order: [], capFiveHour: 95, capWeek: 98, usagePollMs: 180000, loginsDir: "", loginFiles: [], exclude: [] },
   });
+});
+
+test("the pool settings come from the environment and are checked", () => {
+  const pool = loadConfig({
+    AXON_POOL_STRATEGY: "fill-first", AXON_POOL_ORDER: "b, a", AXON_POOL_CAP_FIVE_HOUR: "90", AXON_POOL_CAP_WEEK: "100",
+    AXON_USAGE_POLL_MS: "60000", AXON_LOGINS_DIR: "/store", AXON_LOGIN_FILES: "/live.json", AXON_LOGINS_EXCLUDE: "c",
+  }).pool;
+  assert.deepEqual(pool, { strategy: "fill-first", order: ["b", "a"], capFiveHour: 90, capWeek: 100, usagePollMs: 60000, loginsDir: "/store", loginFiles: ["/live.json"], exclude: ["c"] });
+  assert.throws(() => loadConfig({ AXON_POOL_STRATEGY: "random" }), /AXON_POOL_STRATEGY must be one of least-utilized, fill-first, round-robin/);
+  assert.throws(() => loadConfig({ AXON_POOL_CAP_WEEK: "120" }), /AXON_POOL_CAP_WEEK/);
+  assert.throws(() => loadConfig({ AXON_LOGIN_FILES: "/live.json" }), /AXON_LOGIN_FILES needs AXON_LOGINS_DIR/);
+  assert.equal(loadConfig({ AXON_HOST: "127.0.0.1" }).host, "127.0.0.1");
 });
 
 test("the credential settings come from the environment, and the write-back path must be a KV data path", () => {
