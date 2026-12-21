@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T10:45:05Z` |
+| Last refreshed | `2026-12-21T11:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-21T10:59 | [#11224](https://github.com/openova-io/openova/pull/11224) | #11215 | fix(ci): the catalyst-ui tag step takes grep's output first, |
 | 2026-12-21T09:59 | [#11222](https://github.com/openova-io/openova/pull/11222) | #5078 | fix(preflight): checks 3 and 3f and the headroom check pass  |
 | 2026-12-21T10:21 | [#11221](https://github.com/openova-io/openova/pull/11221) | fix(providers): the contract carries a region's global posit |  |
 | 2026-12-21T09:04 | [#11219](https://github.com/openova-io/openova/pull/11219) | #11120 | fix(cnpg-pair): the database-engine render test lists the li |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T15:27 | [#11194](https://github.com/openova-io/openova/pull/11194) | #7087 | docs(ledger): plan update |
 | 2026-12-20T14:04 | [#11193](https://github.com/openova-io/openova/pull/11193) | #7087 | docs(ledger): plan update |
 | 2026-12-20T15:03 | [#11192](https://github.com/openova-io/openova/pull/11192) | #10022 | fix(controllers): the compress library moves to v1.20.2, so  |
-| 2026-12-20T13:24 | [#11190](https://github.com/openova-io/openova/pull/11190) | #7087 | docs(ledger): plan update |
 
 ---
 
