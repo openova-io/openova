@@ -1448,8 +1448,10 @@ locals {
       # clustermesh_proxy_port (#4784) drives CILIUM_CLUSTERMESH_PROXY_PORT.
       # NET-186 — POWERDNS_DNSDIST_EDGE_ONLY follows var.dns_edge_only; it is
       # appended here, not templated, so the fixtures that render the file
-      # with a fixed set of variables stay valid.
-      provider_substitutes_yaml = format("%s\nPOWERDNS_DNSDIST_EDGE_ONLY: \"%t\"\n", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
+      # with a fixed set of variables stay valid. CILIUM_MTU is appended the
+      # same way, and only in a region with a site tunnel
+      # (local.cilium_mtu_substitute is "" otherwise).
+      provider_substitutes_yaml = format("%s\nPOWERDNS_DNSDIST_EDGE_ONLY: \"%t\"\n%s", chomp(templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
         region                 = r.code
         default_storage_class  = var.default_storage_class
         node_external_ip_value = huaweicloud_vpc_eip.cp[r.code].publicip.0.ip_address
@@ -1461,7 +1463,7 @@ locals {
         cloud_api_insecure_tls   = var.cloud_api_insecure_tls
         cloud_installation       = var.cloud_installation
         registry_mirror_endpoint = var.registry_mirror_endpoint
-      })), var.dns_edge_only)
+      })), var.dns_edge_only, local.cilium_mtu_substitute)
       # NET-131 — this region's mesh peers for the mesh layer, from the
       # network registry; "" with one region (no mesh key is set).
       mesh_peers_json = local.mesh_peers_json_by_region[r.code]
@@ -2309,20 +2311,37 @@ resource "huaweicloud_elb_monitor" "console_http" {
 #   - controlPlaneAccess: adminCIDRs is var.admin_cidrs and
 #     provisionerCIDRs is var.provisioner_cidrs, the two lists that besides
 #     the Sovereign's own addresses reach port 6443 (NET-011);
-#   - mtu: the MTU given to Cilium, local.node_interface_mtu (gate check
-#     NET-G08 compares it with cilium-config mtu).
+#   - mtu: the MTU given to Cilium, local.cilium_mtu (gate check NET-G08
+#     compares it with cilium-config mtu).
 # regionSeparation: "site" when every region has a different cloud region;
 # "zone" when cloud regions repeat but every (cloud region, zone) pair is
 # different; "none" otherwise and for one region.
 locals {
   # The MTU of the node interface (eth0) of a Huawei node: 1500, measured on
   # a two-region install on 21 Nov 2026. It is the one statement of it in
-  # this module and the MTU given to Cilium: the default of the substitute
-  # CILIUM_MTU in clusters/_template/bootstrap-kit/01-cilium.yaml, which this
-  # pack does not write. Cilium takes WireGuard's 80 bytes off itself; a
-  # value with that overhead taken off here drops every decrypted host
-  # packet above it (tools/guards/cmd/cilium-mtu).
+  # this module and the MTU given to Cilium in a region without a site
+  # tunnel: the default of the substitute CILIUM_MTU in
+  # clusters/_template/bootstrap-kit/01-cilium.yaml, which this pack then
+  # does not write. Cilium takes WireGuard's 80 bytes off itself; a value
+  # with that overhead taken off here drops every decrypted host packet
+  # above it (tools/guards/cmd/cilium-mtu).
   node_interface_mtu = 1500
+
+  # The site tunnel (site-tunnel.tf, PROVIDER-INTERFACE.md section 2.3): a
+  # region has one when the deployment has a region in another provider
+  # group, that is when var.region_count_total is larger than the number of
+  # regions of this pack. site_tunnel_mtu is the MTU of the tunnel and the
+  # MTU of the mesh in such a region: ONE setting, written as the substitute
+  # CILIUM_MTU from the first pod (pods get 1,325 with it, without
+  # fragments; a route MTU on the peer's ranges alone does not work,
+  # measured across two sites) and published as the registry's mtu. With no
+  # site tunnel nothing is written and first boot is the one-provider text.
+  # The three stand here, not in site-tunnel.tf, because the first-boot size
+  # check renders the user data from this file.
+  site_tunnel_enabled   = var.region_count_total > length(var.regions)
+  site_tunnel_mtu       = 1420
+  cilium_mtu            = local.site_tunnel_enabled ? local.site_tunnel_mtu : local.node_interface_mtu
+  cilium_mtu_substitute = local.site_tunnel_enabled ? "CILIUM_MTU: \"${local.site_tunnel_mtu}\"\n" : ""
 
   # NET-184 — each region's gateway ELB EIP, by region code (output
   # edge_addresses; network_registry.regions[].edgeAddress).
@@ -2336,7 +2355,7 @@ locals {
 
   network_registry = {
     podSupernet      = local.pod_supernet
-    mtu              = local.node_interface_mtu
+    mtu              = local.cilium_mtu
     regionSeparation = local.network_registry_separation
     controlPlaneAccess = {
       adminCIDRs       = var.admin_cidrs
@@ -2363,6 +2382,11 @@ locals {
               port = var.clustermesh_proxy_port
             }
           } : k => v if length(var.regions) > 1
+        },
+        {
+          for k, v in {
+            siteTunnel = local.site_tunnel_by_region[c]
+          } : k => v if local.site_tunnel_enabled
         },
       )
     ]
