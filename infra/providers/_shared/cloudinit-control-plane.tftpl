@@ -189,11 +189,20 @@ write_files:
 # encoded beyond the staged seal files, or fetched. The per-cloud shell helpers
 # of the pack stay values of the pack and reach the program through its values
 # file. The files both forms write alike (the object-storage file, the seed,
-# the cloud credentials, the join file, the Crossplane provider document, the
-# seal key files and the seal profile) are the entries after this fork: the
-# template holds each once, in the order of the shell form, and the blank line
-# and comment before each belong to the shell form alone. The image form adds
-# its companion file oci_fetch and its values file after them.
+# the cloud credentials, the Crossplane provider document, the seal key files
+# and the seal profile) are the entries after this fork: the template holds
+# each once, in the order of the shell form, and the blank line and comment
+# before each belong to the shell form alone. The join file is the shell
+# form's alone: the program renders it from k3s_agent_token in the values. The
+# image form adds its companion file oci_fetch and its values file after them.
+# The image form writes every file the program places into one staging folder,
+# /var/lib/node-firstboot, which is the same on every cloud; the program moves
+# each to its final path and mode. The object-storage file goes straight to
+# the k3s folder, and the seal key files to /run/node-firstboot/seal, under
+# /run so that the key stays in memory as in the shell form; the program
+# installs them where the values file's seal_files says and empties that
+# folder (the size guard allows the encoded key files in the two seal stage
+# folders alone).
 write_files:
 %{ endif ~}
   - path: /etc/rancher/k3s/config.yaml.d/etcd-s3.yaml
@@ -239,13 +248,24 @@ write_files:
   # MODEL_UPSTREAM_KEY: the virtual key the parent issued for this Sovereign on
   # its model gateway, empty when it uses none; the model gateway copies it
   # into OpenBao for the meter.
-%{ endif ~}
   - path: /var/lib/catalyst/bootstrap-seed.env
     permissions: '0600'
+%{ else ~}
+  # Each staged file has its path written whole, with its own mode on the next
+  # line: the program's staging test reads today's mode of each path from here.
+  # With parent_defaults_from_image the seed carries no
+  # GHCR_PULL_DOCKERCONFIGJSON: the pull account's name is the parent's
+  # constant, read from the image's defaults; only its token, the part that
+  # differs per installation, is in the values file (ghcr_pull_token).
+  - path: /var/lib/node-firstboot/bootstrap-seed.env
+    permissions: '0600'
+%{ endif ~}
     content: |
       HARBOR_ROBOT_TOKEN=${base64encode(harbor_robot_token)}
       HANDOVER_JWT_PUBLIC_KEY=${base64encode(handover_jwt_public_key)}
+%{ if !(node_content_version != "" && parent_defaults_from_image) ~}
       GHCR_PULL_DOCKERCONFIGJSON=${base64encode(jsonencode({ auths = { "ghcr.io" = { username = ghcr_pull_username, password = ghcr_pull_token, auth = ghcr_pull_auth_b64 } } }))}
+%{ endif ~}
       OBJECT_STORAGE_ENDPOINT=${base64encode(object_storage_endpoint)}
       OBJECT_STORAGE_REGION=${base64encode(object_storage_region)}
       OBJECT_STORAGE_BUCKET=${base64encode(object_storage_bucket_name)}
@@ -260,9 +280,12 @@ write_files:
   #   Hetzner → hcloud-token (+ autoscaler hcloud-* keys).
   #   Huawei  → huawei-ak / huawei-sk / huawei-project-id / huawei-region.
   # Bring-up kit slots 50, 55, 55a-c read them; class K.
-%{ endif ~}
   - path: /var/lib/catalyst/cloud-credentials-secret.yaml
     permissions: '0600'
+%{ else ~}
+  - path: /var/lib/node-firstboot/cloud-credentials-secret.yaml
+    permissions: '0600'
+%{ endif ~}
     content: |
       ${indent(6, chomp(cloud_credentials_secret_yaml))}
 %{ if node_content_version == "" ~}
@@ -276,22 +299,25 @@ write_files:
   # declares again: first boot runs before Flux. Applied server-side with the
   # bootstrap Secrets below, so no value lands in an annotation, and shredded
   # with them.
-%{ endif ~}
   - path: /var/lib/catalyst/k3s-join.yaml
     permissions: '0600'
     content: |
       {apiVersion: v1, kind: Namespace, metadata: {name: catalyst-infra}}
       ---
       {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode(k3s_agent_token)}}}
-%{ if node_content_version == "" ~}
 
 %{ endif ~}
 %{ if crossplane_provider_yaml != "" ~}
   # ── Crossplane Provider + ProviderConfig — PROVIDER-INJECTED ──────────
   # Applied (best-effort) after Flux brings up bp-crossplane core CRDs.
   # Empty string on providers without a Crossplane provider package yet.
+%{ if node_content_version == "" ~}
   - path: /var/lib/catalyst/crossplane-provider.yaml
     permissions: '0644'
+%{ else ~}
+  - path: /var/lib/node-firstboot/crossplane-provider.yaml
+    permissions: '0644'
+%{ endif ~}
     content: |
       ${indent(6, chomp(crossplane_provider_yaml))}
 %{ endif ~}
@@ -308,8 +334,13 @@ write_files:
   # moves it to its path under /var/lib/catalyst/seal.
 %{ endif ~}
 %{ for f in seal_node_files ~}
+%{ if node_content_version == "" ~}
   - path: /run/catalyst-seal-stage/${basename(f.path)}
     permissions: '0400'
+%{ else ~}
+  - path: /run/node-firstboot/seal/${basename(f.path)}
+    permissions: '0400'
+%{ endif ~}
     encoding: b64
     content: ${f.content_b64}
 %{ endfor ~}
@@ -317,8 +348,10 @@ write_files:
   # Action 4: ConfigMap flux-system/sovereign-seal-profile, applied with the
   # bootstrap Secrets below. It holds no key bytes: the stanza names the key
   # file, which the bp-openbao chart mounts from /var/lib/catalyst/seal.
-%{ endif ~}
   - path: /var/lib/catalyst/sovereign-seal-profile.yaml
+%{ else ~}
+  - path: /var/lib/node-firstboot/sovereign-seal-profile.yaml
+%{ endif ~}
     content: |
       apiVersion: v1
       kind: ConfigMap
@@ -1296,15 +1329,17 @@ runcmd:
   # cloud-init-complete is an idempotent no-op.
   - ${fail_mark_cmd}cloud-init-complete||true
 %{ else ~}
-  # The node artifact fetcher, the same file as the shell form; the program
-  # calls it for k3s-install, gateway-api-experimental-install and
-  # flux-install, and it reads the variables.env the program writes.
-  - path: /var/lib/catalyst/oci_fetch
+  # The node artifact fetcher, the file of the shell form but for one line: it
+  # reads the variables.env in its own folder, where the program writes it, so
+  # it names no folder. The program places it from the staging folder and
+  # calls it by its full path for k3s-install, gateway-api-experimental-install
+  # and flux-install.
+  - path: /var/lib/node-firstboot/oci_fetch
     permissions: '0700'
     content: |
       #!/bin/sh
       NODE_ARTIFACT_FALLBACK=true
-      v() { sed -n "s/^$1=//p" /var/lib/catalyst/variables.env; }
+      v() { sed -n "s/^$1=//p" "$(dirname "$0")/variables.env"; }
       h=$(v ORIGIN_REGISTRY_HOST) r=$(v REGISTRY_PATH_NODE_ARTIFACTS)/$1 o=$3.oci s= t=
       u=$(v ORIGIN_REGISTRY_SCHEME)://$h/v2/$r
       trap 'rm -f $o $o.h' 0
@@ -1338,12 +1373,21 @@ runcmd:
   # the flags that are the same everywhere). The pack substitutes lose their
   # comment lines by the rule each pack applies to the whole render, so the
   # node receives the substitutes the shell form writes, no comment more.
-  - path: /var/lib/catalyst/firstboot/values.json
+  # seal_files names each staged seal key file with the owner and mode the
+  # program installs it with, and seal_volume_device the volume the program
+  # puts the seal folder on (empty: none). The failure mark is the program's
+  # own path, so no command for it is here. When parent_defaults_from_image is
+  # true, the six constants of the parent (its API address, the origin
+  # registry's host, the pull user, the GitOps repository's address and the
+  # two registry paths of the charts and the release) are left out: the
+  # program reads them from the defaults file the image carries. The seed
+  # then carries no GHCR_PULL_DOCKERCONFIGJSON, whose account name is such a
+  # constant: ghcr_pull_token, its secret part, is in the values instead.
+  - path: /var/lib/node-firstboot/values.json
     permissions: '0600'
     content: |
       ${jsonencode(merge({
         bcp_topology                      = bcp_topology,
-        catalyst_api_url                  = catalyst_api_url,
         cluster_cidr                      = cluster_cidr,
         cluster_mesh_id                   = cluster_mesh_id,
         cluster_mesh_name                 = cluster_mesh_name,
@@ -1354,7 +1398,6 @@ runcmd:
         deployment_id                     = deployment_id,
         enable_hot_standby                = enable_hot_standby,
         enable_shared_pg                  = enable_shared_pg,
-        fail_mark_cmd                     = fail_mark_cmd,
         gateway_host_network              = gateway_host_network,
         k3s_agent_token                   = k3s_agent_token,
         k3s_server_token                  = k3s_server_token,
@@ -1383,6 +1426,8 @@ runcmd:
         region_canonical_label            = region_canonical_label,
         render_region_kustomization       = render_region_kustomization,
         replica_region_canonical_label    = replica_region_canonical_label,
+        seal_files                        = [for f in seal_node_files : { name = basename(f.path), owner = f.owner, permissions = f.permissions }],
+        seal_volume_device                = seal_volume_device,
         service_cidr                      = service_cidr,
         sovereign_cnpg_instances          = sovereign_cnpg_instances,
         sovereign_configured_regions_yaml = sovereign_configured_regions_yaml,
@@ -1401,24 +1446,12 @@ runcmd:
           K3S_UPGRADE_CONCURRENCY = "1", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *",
           CLOUD_CREDENTIAL_ROTATION_NONCE = "", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00",
           KURED_TIME_ZONE = ""
-        }, k, null) != v },
+        }, k, null) != v && !(parent_defaults_from_image && contains(["ORIGIN_REGISTRY_HOST", "GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"], k)) },
         wildcard_cert_issuer              = wildcard_cert_issuer,
-      }, firstboot_sources))}
+        }, { for k, v in { catalyst_api_url = catalyst_api_url } : k => v if !parent_defaults_from_image },
+        { for k, v in { ghcr_pull_token = ghcr_pull_token } : k => v if parent_defaults_from_image },
+        { for k, v in firstboot_sources : k => v if !(parent_defaults_from_image && k == "registry_pull_user") }))}
 
 runcmd:
-  # The OpenBao seal install (contract C8, SEC-152) stays in shell: the same
-  # item as the shell form, before the program and therefore before k3s.
-  - |
-%{ if seal_volume_device != "" ~}
-    [ -b ${seal_volume_device} ] || exit 96
-    blkid ${seal_volume_device} >/dev/null 2>&1 || mkfs.ext4 -q -L catalyst-seal ${seal_volume_device}
-    grep -q catalyst-seal /etc/fstab || echo 'LABEL=catalyst-seal /var/lib/catalyst/seal ext4 defaults,nodev,nosuid,noexec 0 2' >>/etc/fstab
-    mkdir -p /var/lib/catalyst/seal && mount /var/lib/catalyst/seal
-%{ endif ~}
-    install -d -m 0700 -o 100 -g 1000 /var/lib/catalyst/seal
-%{ for f in seal_node_files ~}
-    install -m ${f.permissions} -o ${split(":", f.owner)[0]} -g ${split(":", f.owner)[1]} /run/catalyst-seal-stage/${basename(f.path)} ${f.path}
-%{ endfor ~}
-    rm -rf /run/catalyst-seal-stage
   - [sovereign-ops, firstboot, run, --want=${node_content_version}]
 %{ endif ~}

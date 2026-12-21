@@ -1,6 +1,8 @@
 # The fields the values file of the first boot must carry
-# (/var/lib/catalyst/firstboot/values.json, the image form of
-# cloudinit-control-plane.tftpl).
+# (written by the image form of cloudinit-control-plane.tftpl to the staging
+# folder, /var/lib/node-firstboot/values.json; the program places it at
+# /var/lib/catalyst/firstboot/values.json). A field the image's defaults file
+# provides (firstboot-image-defaults.txt) counts as present.
 #
 # Source: the values contract of the first-boot program, the rows marked
 # required (Req = yes), as the program's pull request 11223 states it at head

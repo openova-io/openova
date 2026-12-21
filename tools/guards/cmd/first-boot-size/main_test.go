@@ -186,6 +186,13 @@ func entryRender(entries string) string {
 	return "#cloud-config\npackages:\n  - curl\nwrite_files:\n" + entries + "runcmd:\n  - echo done\nfinal_message: done\n"
 }
 
+// key44 is a seal key as the packs write it: 32 random bytes, 44 in b64.
+var key44 = strings.Repeat("A", 43) + "="
+
+func sealEntry(p, content string) string {
+	return "  - path: " + p + "\n    owner: '100:1000'\n    permissions: '0400'\n    encoding: b64\n    content: " + content + "\n"
+}
+
 func runcmdRender(cmd string) string {
 	return "#cloud-config\nwrite_files:\n  - path: /etc/x\n    content: |\n      plain\nruncmd:\n  - " + cmd + "\nfinal_message: done\n"
 }
@@ -211,6 +218,18 @@ func TestPlain(t *testing.T) {
 		{"b64 outside the seal stage", entryRender("  - path: /etc/x\n    encoding: b64\n    content: cGxhaW4=\n"), 1, "plain"},
 		{"b64 in the seal stage", entryRender("  - path: /run/catalyst-seal-stage/openbao-seal-1.key\n    permissions: '0600'\n    encoding: b64\n    content: cGxhaW4=\n"), 0, ""},
 		{"gzip in the seal stage", entryRender("  - path: /run/catalyst-seal-stage/openbao-seal-1.key\n    encoding: gzip\n    content: H4sI\n"), 1, "plain"},
+		{"b64 in the image form's seal folder", entryRender("  - path: /run/node-firstboot/seal/openbao-seal-0123456789abcdef.key\n    permissions: '0400'\n    encoding: b64\n    content: " + key44 + "\n"), 0, ""},
+		{"a seal key in a flow entry", entryRender("  - {path: /run/node-firstboot/seal/openbao-seal-1.key, encoding: b64, content: cGxhaW4=}\n"), 0, ""},
+		{"a seal key at the byte cap", entryRender(sealEntry("/run/catalyst-seal-stage/openbao-seal-1.key", key44)), 0, ""},
+		{"a seal key one byte above the byte cap", entryRender(sealEntry("/run/catalyst-seal-stage/openbao-seal-1.key", key44+"A")), 1, "plain"},
+		{"two seal keys above the byte cap together", entryRender(sealEntry("/run/node-firstboot/seal/openbao-seal-1.key", key44) + sealEntry("/run/node-firstboot/seal/openbao-seal-2.key", key44)), 1, "plain"},
+		{"a seal key in each folder above the byte cap together", entryRender(sealEntry("/run/catalyst-seal-stage/openbao-seal-1.key", key44) + sealEntry("/run/node-firstboot/seal/openbao-seal-1.key", key44)), 1, "plain"},
+		{"a seal key as a literal block", entryRender("  - path: /run/node-firstboot/seal/openbao-seal-1.key\n    encoding: b64\n    content: |\n      cGxhaW4=\n"), 1, "plain"},
+		{"a seal key as a folded block", entryRender("  - path: /run/node-firstboot/seal/openbao-seal-1.key\n    encoding: b64\n    content: >-\n      cGxhaW4=\n"), 1, "plain"},
+		{"a seal key that goes on under its key line", entryRender("  - path: /run/node-firstboot/seal/openbao-seal-1.key\n    encoding: b64\n    content: cGxh\n      aW4=\n"), 1, "plain"},
+		{"a seal key under an anchor", entryRender("  - path: /run/node-firstboot/seal/openbao-seal-1.key\n    encoding: b64\n    content: &k cGxhaW4=\n"), 1, "plain"},
+		{"a seal key with no content", entryRender("  - path: /run/node-firstboot/seal/openbao-seal-1.key\n    encoding: b64\n"), 1, "plain"},
+		{"a seal key in a flow entry that goes on under its line", entryRender("  - {path: /run/node-firstboot/seal/openbao-seal-1.key, encoding: b64, content: cGxh\n      aW4=}\n"), 1, "plain"},
 		{"a flow entry", entryRender("  - {path: /etc/x, encoding: gzip, content: H4sI}\n"), 1, "plain"},
 		{"a flow list", "#cloud-config\nwrite_files: [{path: /etc/x, encoding: gzip, content: H4sI}]\n", 1, "plain"},
 		{"the keys under a bare dash", entryRender("  -\n    path: /etc/x\n    encoding: gz+b64\n    content: H4sI\n"), 1, "plain"},
@@ -254,16 +273,90 @@ func TestPlain(t *testing.T) {
 // once the exceptions of the table are applied, and each exception is used.
 func TestEveryExceptionIsUsedByAShapeOfTheRenders(t *testing.T) {
 	allows := realTable(t).allows
-	seal := entryRender("  - path: /run/catalyst-seal-stage/openbao-seal-0123.key\n    permissions: '0600'\n    encoding: b64\n    content: cGxhaW4=\n")
-	if got := plainFindings(seal, allows); len(got) != 0 {
-		t.Fatalf("the seal key entry: %v", got)
+	for _, p := range []string{"/run/catalyst-seal-stage/openbao-seal-0123456789abcdef.key", "/run/node-firstboot/seal/openbao-seal-0123456789abcdef.key"} {
+		if got := plainFindings(entryRender(sealEntry(p, key44)), allows); len(got) != 0 {
+			t.Fatalf("the seal key entry %s: %v", p, got)
+		}
 	}
 	for _, a := range allows {
+		if a.kind == "allow-encoding" {
+			// Every path glob of the row is used: a file it names is a finding
+			// without the row.
+			for _, g := range a.globs {
+				p := strings.ReplaceAll(g, "*", "0123456789abcdef")
+				render := entryRender(sealEntry(p, key44))
+				if got := plainFindings(render, allows); len(got) != 0 {
+					t.Errorf("the file %s the glob %q names: %v", p, g, got)
+				}
+				if got := plainFindings(render, nil); len(got) != 1 {
+					t.Errorf("without its exception the file %s is %d findings, want 1", p, len(got))
+				}
+			}
+			continue
+		}
 		if a.kind != "allow-decoder" {
 			continue
 		}
 		if got := plainFindings(runcmdRender("x "+a.value+" y"), nil); len(got) != 1 {
 			t.Errorf("without its exception the fragment %q is %d findings, want 1 (an exception that allows nothing is not needed)", a.value, len(got))
+		}
+	}
+}
+
+// The table of the repository has one exception for an encoded file: the seal
+// key, in the seal folder of either form (the shell form's
+// /run/catalyst-seal-stage, the image form's /run/node-firstboot/seal, both in
+// memory). An encoded file anywhere else, in either form, is a finding.
+func TestAnEncodedFileOutsideTheSealKeyFailsInEitherForm(t *testing.T) {
+	allows := realTable(t).allows
+	n := 0
+	for _, a := range allows {
+		if a.kind == "allow-encoding" {
+			n++
+			if a.value != "b64" || a.cap != len(key44) {
+				t.Errorf("the exception for an encoded file is %s with %d bytes per render, want b64 with %d (one seal key)", a.value, a.cap, len(key44))
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("the table has %d exceptions for an encoded file, want 1 (the seal key)", n)
+	}
+	allowed := []string{
+		"/run/catalyst-seal-stage/openbao-seal-0123456789abcdef.key",
+		"/run/node-firstboot/seal/openbao-seal-0123456789abcdef.key",
+	}
+	elsewhere := []string{
+		"/etc/x",
+		"/var/lib/catalyst/seal/openbao-seal-0123456789abcdef.key",
+		"/var/lib/catalyst/k3s-join.yaml",
+		"/var/lib/node-firstboot/openbao-seal-0123456789abcdef.key",
+		"/var/lib/node-firstboot/seal/openbao-seal-0123456789abcdef.key",
+		"/var/lib/node-firstboot/values.json",
+		"/run/catalyst-seal-stage/k3s-join.yaml",
+		"/run/catalyst-seal-stage/sub/openbao-seal-0123456789abcdef.key",
+		"/run/node-firstboot/openbao-seal-0123456789abcdef.key",
+		"/run/node-firstboot/seal/other.key",
+		"/run/node-firstboot/seal/openbao-seal-0123456789abcdef.key.bak",
+		"/run/node-firstboot/seal/sub/openbao-seal-0123456789abcdef.key",
+		"/run/node-firstboot/seal/../openbao-seal-0123456789abcdef.key",
+	}
+	for _, p := range allowed {
+		if got := plainFindings(entryRender(sealEntry(p, key44)), allows); len(got) != 0 {
+			t.Errorf("the seal key %s: %v", p, got)
+		}
+		for _, enc := range []string{"base64", "gz+b64", "gzip"} {
+			render := entryRender("  - path: " + p + "\n    encoding: " + enc + "\n    content: H4sI\n")
+			if got := plainFindings(render, allows); len(got) != 1 || got[0].rule != "plain" {
+				t.Errorf("the seal key %s with the encoding %s: %v, want one finding of the rule plain", p, enc, got)
+			}
+		}
+	}
+	for _, p := range elsewhere {
+		for _, enc := range []string{"b64", "base64", "gz+b64", "gzip"} {
+			render := entryRender("  - path: " + p + "\n    encoding: " + enc + "\n    content: cGxhaW4=\n")
+			if got := plainFindings(render, allows); len(got) != 1 || got[0].rule != "plain" {
+				t.Errorf("an encoded file %s (%s): %v, want one finding of the rule plain", p, enc, got)
+			}
 		}
 	}
 }
@@ -274,7 +367,21 @@ func TestTableValidity(t *testing.T) {
 		name, text string
 		want       int
 	}{
-		{"valid", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/\tthe reason\nallow-decoder\tbase64 -d\tthe reason\n", 0},
+		{"valid", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/a-*.key\t44\tthe reason\nallow-decoder\tbase64 -d\tthe reason\n", 0},
+		{"an allow-encoding of two globs", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/a-*.key /run/y/a-*.key\t44\tthe reason\n", 0},
+		{"an allow-encoding of the earlier shape (a path prefix, no byte cap)", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/\tthe reason\n", 1},
+		{"a glob that is not absolute", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\trun/x/a-*.key\t44\tthe reason\n", 1},
+		{"a glob that is not clean", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/../a-*.key\t44\tthe reason\n", 1},
+		{"a glob that ends in a slash", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/\t44\tthe reason\n", 1},
+		{"a glob that names every file of a folder", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/*\t44\tthe reason\n", 1},
+		{"a glob of wildcards alone", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/*?*\t44\tthe reason\n", 1},
+		{"a glob that does not parse", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/a-[.key\t44\tthe reason\n", 1},
+		{"a glob written twice", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/a-*.key /run/x/a-*.key\t44\tthe reason\n", 1},
+		{"no glob", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t \t44\tthe reason\n", 1},
+		{"a byte cap of zero", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/a-*.key\t0\tthe reason\n", 1},
+		{"a byte cap that is not a number", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/a-*.key\tmany\tthe reason\n", 1},
+		{"an allow-encoding of six fields", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/a-*.key\t44\tthe reason\tmore\n", 1},
+		{"an allow-encoding twice", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/a-*.key\t44\tone\nallow-encoding\tb64\t/run/x/a-*.key\t40\ttwo\n", 1},
 		{"a ceiling above its limit", "ceiling\tp\ta\t2100\t2000\n", 1},
 		{"a ceiling not rounded to 100", "ceiling\tp\ta\t1001\t2000\n", 1},
 		{"a ceiling at its limit", "ceiling\tp\ta\t2000\t2000\n", 0},
@@ -282,7 +389,7 @@ func TestTableValidity(t *testing.T) {
 		{"an exception twice", "ceiling\tp\ta\t1000\t2000\nallow-decoder\tbase64 -d\tone\nallow-decoder\tbase64 -d\ttwo\n", 1},
 		{"a provider not measured", "ceiling\tp\ta\t1000\t2000\nceiling\tz\ta\t1000\t2000\n", 1},
 		{"a measured provider with no ceiling", "allow-decoder\tbase64 -d\tthe reason\n", 1},
-		{"an allow-encoding without its reason", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/\t \n", 1},
+		{"an allow-encoding without its reason", "ceiling\tp\ta\t1000\t2000\nallow-encoding\tb64\t/run/x/a-*.key\t44\t \n", 1},
 		{"an allow-decoder without its reason", "ceiling\tp\ta\t1000\t2000\nallow-decoder\tbase64 -d\t\n", 1},
 		{"an unknown row", "ceiling\tp\ta\t1000\t2000\nfloor\tp\ta\t1000\t2000\n", 1},
 		{"a ceiling row of four fields", "ceiling\tp\ta\t1000\t2000\nceiling\tp\tb\t1000\n", 1},
@@ -327,7 +434,8 @@ func TestTheTableMayOnlyFall(t *testing.T) {
 		{"a surface renamed", "ceiling\tp\tc\t1000\t2000\nceiling\tp\tb\t500\t2000\nallow-decoder\tbase64 -d\tthe reason\n", true, 1},
 		{"a new surface 1,000 under its limit", base + "ceiling\tp\tc\t1000\t2000\n", true, 0},
 		{"a new surface 900 under its limit", base + "ceiling\tp\tc\t1100\t2000\n", true, 1},
-		{"a new exception", base + "allow-encoding\tgzip\t/etc/\tthe reason\n", true, 1},
+		{"a new exception", base + "allow-encoding\tgzip\t/etc/a-*.conf\t10\tthe reason\n", true, 1},
+		{"a new exception of the earlier shape", base + "allow-encoding\tgzip\t/etc/\tthe reason\n", true, 2},
 		{"an exception widened", "ceiling\tp\ta\t1000\t2000\nceiling\tp\tb\t500\t2000\nallow-decoder\tbase64\tthe reason\n", true, 1},
 		{"the table removed", "", true, 2},
 		{"no table on the base", "ceiling\tp\ta\t1900\t2000\n", false, 0},
@@ -342,6 +450,49 @@ func TestTheTableMayOnlyFall(t *testing.T) {
 			got := loosenings(bt, mustTable(t, c.head), c.baseExists)
 			if len(got) != c.want {
 				t.Fatalf("%d loosenings, want %d: %v", len(got), c.want, got)
+			}
+		})
+	}
+}
+
+// The exception for an encoded file may only narrow: no more rows, no more
+// bytes per render, no path the base does not name. A base row of the earlier
+// shape (a path prefix, any bytes) gives way to a row with globs and a byte
+// cap, the rows not more.
+func TestTheEncodingExceptionMayOnlyNarrow(t *testing.T) {
+	const c = "ceiling\tp\ta\t1000\t2000\n"
+	old := c + "allow-encoding\tb64\t/run/old/\tthe reason\n"
+	capped := c + "allow-encoding\tb64\t/run/old/k-*.key /run/new/k-*.key\t44\tthe reason\n"
+	cases := []struct {
+		name, base, head string
+		want             int
+	}{
+		{"the earlier shape kept", old, old, 0},
+		{"the earlier shape given globs and a byte cap", old, capped, 0},
+		{"the earlier shape given globs and a byte cap in two rows", old, capped + "allow-encoding\tb64\t/run/other/k-*.key\t44\tthe reason\n", 1},
+		{"the earlier shape kept beside a row with a byte cap", old, old + "allow-encoding\tb64\t/run/new/k-*.key\t44\tthe reason\n", 1},
+		{"the earlier shape moved to another prefix", old, c + "allow-encoding\tb64\t/run/other/\tthe reason\n", 1},
+		{"the earlier shape removed", old, c, 0},
+		{"the same row", capped, capped, 0},
+		{"a reason reworded", capped, c + "allow-encoding\tb64\t/run/old/k-*.key /run/new/k-*.key\t44\tanother reason\n", 0},
+		{"fewer bytes", capped, c + "allow-encoding\tb64\t/run/old/k-*.key /run/new/k-*.key\t40\tthe reason\n", 0},
+		{"a glob removed", capped, c + "allow-encoding\tb64\t/run/new/k-*.key\t44\tthe reason\n", 0},
+		{"the globs reordered", capped, c + "allow-encoding\tb64\t/run/new/k-*.key /run/old/k-*.key\t44\tthe reason\n", 0},
+		{"the row removed", capped, c, 0},
+		{"more bytes", capped, c + "allow-encoding\tb64\t/run/old/k-*.key /run/new/k-*.key\t45\tthe reason\n", 1},
+		{"a new glob", capped, c + "allow-encoding\tb64\t/run/old/k-*.key /run/new/k-*.key /etc/k-*.key\t44\tthe reason\n", 1},
+		{"a glob widened", capped, c + "allow-encoding\tb64\t/run/old/k-*.key /run/new/*.key\t44\tthe reason\n", 1},
+		{"a glob moved", capped, c + "allow-encoding\tb64\t/run/old/k-*.key /var/lib/new/k-*.key\t44\tthe reason\n", 1},
+		{"the row split in two of half the bytes", capped, c + "allow-encoding\tb64\t/run/old/k-*.key\t22\tthe reason\nallow-encoding\tb64\t/run/new/k-*.key\t22\tthe reason\n", 1},
+		{"the row given back the earlier shape", capped, c + "allow-encoding\tb64\t/run/old/\tthe reason\n", 1},
+		{"the same row for another encoding", capped, capped + "allow-encoding\tgzip\t/run/old/k-*.key\t44\tthe reason\n", 1},
+		{"the encoding changed", capped, c + "allow-encoding\tgzip\t/run/old/k-*.key /run/new/k-*.key\t44\tthe reason\n", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := loosenings(mustTable(t, tc.base), mustTable(t, tc.head), true)
+			if len(got) != tc.want {
+				t.Fatalf("%d loosenings, want %d: %v", len(got), tc.want, got)
 			}
 		})
 	}

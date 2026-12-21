@@ -2,14 +2,22 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The values of the worst case are the size check's own
@@ -331,7 +339,9 @@ func TestTheWorstCaseDataIsComputed(t *testing.T) {
 }
 
 // With OpenTofu on the machine, the AWS worst case of the tree is rendered and
-// each worker holds its ceiling; the control plane is stated, never a row.
+// each worker holds its ceiling; the control plane is stated, never a row. The
+// image form, rendered with the parent's constants left to the image, holds
+// every required field in its values or in the image's defaults.
 func TestTheAWSWorstCaseOfTheTreeHoldsItsCeilings(t *testing.T) {
 	if _, err := exec.LookPath("tofu"); err != nil {
 		t.Skip("no OpenTofu on this machine; the workflow cloud-init-size renders the tree")
@@ -356,14 +366,20 @@ func TestTheAWSWorstCaseOfTheTreeHoldsItsCeilings(t *testing.T) {
 	if strings.Count(errw.String(), "not admitted: aws control-plane") != 4 {
 		t.Errorf("the four control-plane surfaces are not stated as not admitted:\n%s", errw.String())
 	}
-	names, checked := requiredFieldNames(t), 0
+	names, defaults, checked := requiredFieldNames(t), imageDefaultNames(t), 0
 	for name, text := range files {
 		if !strings.Contains(name, "_image_form_") {
 			continue
 		}
 		checked++
-		if missing, err := missingValues(text, names); err != nil || len(missing) != 0 {
-			t.Errorf("%s: the values file lacks required fields %v (%v)", name, missing, err)
+		missing, err := missingValues(text, names)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		for _, f := range missing {
+			if !slices.Contains(defaults, f) {
+				t.Errorf("%s: the required field %s is neither in the values nor in the image's defaults", name, f)
+			}
 		}
 	}
 	if checked != 4 {
@@ -371,15 +387,353 @@ func TestTheAWSWorstCaseOfTheTreeHoldsItsCeilings(t *testing.T) {
 	}
 }
 
-// The values file of the image form of the first boot.
-const valuesPath = "/var/lib/catalyst/firstboot/values.json"
+// The two words a user data may not carry on a cloud where nothing the cloud
+// can show may name the company or the product: the words of the names guard
+// of the AWS pack (infra/providers/aws/tests/names.tftest.hcl, its scan_words,
+// pull request 11236), compared in any letter case.
+// A hyphen, an underscore, a dot or a blank between the two halves of a word
+// still names it.
+var namedWords = []string{"open[-_. ]?ova", "cata[-_. ]?lyst"}
+
+// reNamed finds each run of text around one of the two words, up to a blank,
+// a quote, an equals sign or a comma: the occurrence as it reads.
+var reNamed = regexp.MustCompile(`(?i)[^\s"'=,]*(?:` + strings.Join(namedWords, "|") + `)[^\s"'=,]*`)
+
+// The scan decodes before it searches: a value that is base64 (or gzip in
+// base64) of printable text is decoded and searched too, and so is what it
+// decodes to, down to decodeDepth encodings: an encoded file of the
+// cloud-config, a value of an env file, a data value of a manifest, the auth
+// string inside a decoded registry login.
+const decodeDepth = 4
+
+var (
+	// A run of the standard base64 alphabet and a run of the URL one; each run
+	// is one candidate value, its padding included.
+	reStdRun = regexp.MustCompile(`[A-Za-z0-9+/]{8,}={0,2}`)
+	reURLRun = regexp.MustCompile(`[A-Za-z0-9_-]{8,}={0,2}`)
+	// A content key that opens a block, the encoded file's content when it is
+	// folded over lines.
+	reBlockOpen = regexp.MustCompile(`^( *)(?:- )?content: *[|>][-+]?[ ]*$`)
+)
+
+// namedOccurrences counts each occurrence of the two words in the text, plain
+// or inside encoded values; an occurrence found inside encodings is marked
+// with how many it was under.
+func namedOccurrences(text string) map[string]int {
+	found := map[string]int{}
+	scanNamed(text, 0, found)
+	return found
+}
+
+func scanNamed(text string, depth int, found map[string]int) {
+	mark := ""
+	if depth > 0 {
+		mark = fmt.Sprintf(" (under %d encodings)", depth)
+	}
+	for _, m := range reNamed.FindAllString(text, -1) {
+		found[m+mark]++
+	}
+	if depth == decodeDepth {
+		return
+	}
+	seen := map[string]bool{}
+	for _, v := range encodedValues(text) {
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		if d, ok := decodeValue(v); ok {
+			scanNamed(d, depth+1, found)
+		}
+	}
+}
+
+// encodedValues lists the candidate encoded values of a text: each literal
+// block of a content key whose lines join to a value that decodes (its lines
+// are then not candidates of their own, so nothing counts twice), and each run
+// of either base64 alphabet in the rest.
+func encodedValues(text string) []string {
+	lines := strings.Split(text, "\n")
+	var values, rest []string
+	for i := 0; i < len(lines); i++ {
+		rest = append(rest, lines[i])
+		open := reBlockOpen.FindStringSubmatch(lines[i])
+		if open == nil {
+			continue
+		}
+		indent := len(open[1])
+		end, joined := i+1, ""
+		for ; end < len(lines); end++ {
+			l := lines[end]
+			if strings.TrimSpace(l) != "" && len(l)-len(strings.TrimLeft(l, " ")) <= indent {
+				break
+			}
+			joined += strings.TrimSpace(l)
+		}
+		if _, ok := decodeValue(joined); ok {
+			values = append(values, joined)
+			i = end - 1
+		}
+	}
+	body := strings.Join(rest, "\n")
+	values = append(values, reStdRun.FindAllString(body, -1)...)
+	return append(values, reURLRun.FindAllString(body, -1)...)
+}
+
+// decodeValue decodes one value of either base64 alphabet, and the gzip it
+// holds if it holds one; it answers only for printable text.
+func decodeValue(v string) (string, bool) {
+	v = strings.TrimRight(v, "=")
+	if len(v) < 8 || len(v)%4 == 1 {
+		return "", false
+	}
+	enc := base64.RawStdEncoding
+	if strings.ContainsAny(v, "-_") {
+		enc = base64.RawURLEncoding
+	}
+	b, err := enc.DecodeString(v)
+	if err != nil {
+		return "", false
+	}
+	if bytes.HasPrefix(b, []byte{0x1f, 0x8b}) {
+		r, err := gzip.NewReader(bytes.NewReader(b))
+		if err != nil {
+			return "", false
+		}
+		if b, err = io.ReadAll(io.LimitReader(r, 1<<20)); err != nil {
+			return "", false
+		}
+	}
+	if !utf8.Valid(b) {
+		return "", false
+	}
+	for _, r := range string(b) {
+		if !unicode.IsPrint(r) && r != '\n' && r != '\r' && r != '\t' {
+			return "", false
+		}
+	}
+	return string(b), true
+}
+
+// nameFindings is the verdict of the names scan on one rendered user data:
+// one line for each occurrence, decoded or not; none is a pass.
+func nameFindings(layout, text string) (map[string]int, []string) {
+	found := namedOccurrences(reStrip.ReplaceAllString(text, ""))
+	words := make([]string, 0, len(found))
+	for m := range found {
+		words = append(words, m)
+	}
+	slices.Sort(words)
+	lines := make([]string, 0, len(words))
+	for _, m := range words {
+		lines = append(lines, fmt.Sprintf("%s carries %q %d times", layout, m, found[m]))
+	}
+	return found, lines
+}
+
+// plantedNames are the known answers of the names scan: the user data with a
+// name planted plain, inside an encoded file of the cloud-config (base64, the
+// same folded over lines, gzip in base64) and inside a base64 value of the env
+// file of the seed (the registry login whose auth string names its account,
+// and one where only the auth string does). Each must make the scan fail.
+func plantedNames(t *testing.T, doc string) map[string]string {
+	t.Helper()
+	b64 := base64.StdEncoding.EncodeToString
+	var gz bytes.Buffer
+	w := gzip.NewWriter(&gz)
+	if _, err := w.Write([]byte("registry: Catalyst-mirror\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	long := b64([]byte(strings.Repeat("a line of the file\n", 6) + "owner: open_ova\n"))
+	folded := ""
+	for len(long) > 60 {
+		folded += "      " + long[:60] + "\n"
+		long = long[60:]
+	}
+	folded += "      " + long + "\n"
+	pair := b64([]byte("openova-bot:token"))
+	login := `{"auths":{"ghcr.io":{"auth":"` + pair + `","password":"token","username":"openova-bot"}}}`
+	authOnly := `{"auths":{"ghcr.io":{"auth":"` + pair + `"}}}`
+	file := func(entry string) string {
+		return strings.Replace(doc, "write_files:\n", "write_files:\n  - path: /etc/planted\n"+entry, 1)
+	}
+	env := func(value string) string {
+		return reSeedLine.ReplaceAllString(doc, "${1}PLANTED="+b64([]byte(value))+"\n${1}HARBOR_ROBOT_TOKEN=")
+	}
+	return map[string]string{
+		"plain":                             file("    content: |\n      owner: OpenOva\n"),
+		"plain, a separator inside":         file("    content: |\n      owner: Open_Ova\n"),
+		"an encoded file":                   file("    encoding: b64\n    content: " + b64([]byte("name: openova\n")) + "\n"),
+		"an encoded file folded over lines": file("    encoding: b64\n    content: |\n" + folded),
+		"a gzip encoded file":               file("    encoding: gz+b64\n    content: " + b64(gz.Bytes()) + "\n"),
+		"an env value, a registry login":    env(login),
+		"an env value, only its auth":       env(authOnly),
+	}
+}
+
+// reSeedLine finds the first line of the seed's env file in the user data.
+var reSeedLine = regexp.MustCompile(`(?m)^( *)HARBOR_ROBOT_TOKEN=`)
+
+// The known answers without OpenTofu: a small user data in the shape of the
+// image form, clean, then with each name planted.
+func TestTheNamesScanDecodesBeforeItSearches(t *testing.T) {
+	b64 := base64.StdEncoding.EncodeToString
+	login := b64([]byte(`{"auths":{"ghcr.io":{"auth":"` + b64([]byte("pull-bot:token")) + `","password":"token","username":"pull-bot"}}}`))
+	doc := "#cloud-config\nwrite_files:\n  - path: " + valuesPath + "\n    permissions: '0600'\n    content: |\n      {\"node\":\"cp-1\"}\n" +
+		"  - path: /var/lib/node-firstboot/bootstrap-seed.env\n    permissions: '0600'\n    content: |\n      HARBOR_ROBOT_TOKEN=abc\n      GHCR_PULL_DOCKERCONFIGJSON=" + login + "\n" +
+		"  - path: /etc/x\n    encoding: b64\n    content: " + b64([]byte("name: generic\n")) + "\nruncmd: []\n"
+	if found, lines := nameFindings("clean", doc); len(lines) != 0 {
+		t.Errorf("the clean user data: %v", found)
+	}
+	want := map[string]int{"an env value, a registry login": 2}
+	for name, planted := range plantedNames(t, doc) {
+		if planted == doc {
+			t.Fatalf("%s: nothing planted", name)
+		}
+		found, lines := nameFindings(name, planted)
+		n := 0
+		for _, c := range found {
+			n += c
+		}
+		if w, ok := want[name]; (ok && n != w) || n == 0 || len(lines) == 0 {
+			t.Errorf("%s: %d occurrences %v", name, n, found)
+		}
+	}
+}
+
+// With OpenTofu on the machine, the image form of the AWS control plane is
+// rendered for every layout with the parent's constants taken from the image
+// (the input parent_defaults_from_image): it carries no occurrence of the two
+// words at all, plain or inside an encoded value (the scan decodes before it
+// searches), each name of plantedNames put into that clean render is found,
+// and every required field of the values contract is in its
+// values or in the image's defaults. The worst case of the pack sets no
+// resource_name_prefix, so the names built from the prefix are built from the
+// pack's generic default, what a real installation on that cloud gets. The
+// same layouts rendered with the constants carried are logged beside them and
+// must carry some occurrence, so the lines the input takes out read in the
+// test's output and the scan is shown to see the words.
+func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
+	if _, err := exec.LookPath("tofu"); err != nil {
+		t.Skip("no OpenTofu on this machine; the workflow cloud-init-size renders the tree")
+	}
+	text, err := os.ReadFile(filepath.Clean(filepath.Join(repo, providersDir, "aws", worstCaseJSON)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wc, err := decodePack(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const carriedMark = ", constants carried"
+	var image []packSurface
+	for _, s := range wc.Surfaces {
+		if _, ok := s.With["node_content_version"]; !ok {
+			continue
+		}
+		carried, fromImage := s, s
+		carried.Label += carriedMark
+		carried.With = maps.Clone(s.With)
+		carried.With["parent_defaults_from_image"] = false
+		fromImage.With = maps.Clone(s.With)
+		fromImage.With["parent_defaults_from_image"] = true
+		image = append(image, fromImage, carried)
+	}
+	if len(image) != 2 {
+		t.Fatalf("%d image-form surfaces in the AWS worst case, want the one of the control plane", len(image)/2)
+	}
+	wc.Surfaces = image
+	surfaces, err := renderPack(repo, "aws", wc, execTofu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, defaults := requiredFieldNames(t), imageDefaultNames(t)
+	totals := map[string][2]int{}
+	planted := 0
+	for _, s := range surfaces {
+		text := reStrip.ReplaceAllString(s.text, "")
+		found, findings := nameFindings(s.label, text)
+		n := 0
+		for _, c := range found {
+			n += c
+		}
+		layout := strings.Replace(s.label, carriedMark, "", 1)
+		pair := totals[layout]
+		if layout != s.label {
+			pair[1] = n
+			totals[layout] = pair
+			t.Logf("%s, the parent's constants carried: %d occurrences %v", layout, n, found)
+			continue
+		}
+		pair[0] = n
+		totals[layout] = pair
+		t.Logf("%s, the parent's constants from the image: %d occurrences, decoded included %v", layout, n, found)
+		for _, f := range findings {
+			t.Error(f)
+		}
+		if n == 0 {
+			for name, doc := range plantedNames(t, text) {
+				if doc == text {
+					t.Errorf("%s: nothing planted %s", layout, name)
+				}
+				if _, lines := nameFindings(layout, doc); len(lines) == 0 {
+					t.Errorf("%s: a name planted %s is not found", layout, name)
+				}
+				planted++
+			}
+		}
+		missing, err := missingValues([]byte(text), names)
+		if err != nil {
+			t.Errorf("%s: %v", layout, err)
+		}
+		for _, f := range missing {
+			if !slices.Contains(defaults, f) {
+				t.Errorf("%s: the required field %s is neither in the values nor in the image's defaults", layout, f)
+			}
+		}
+	}
+	if len(totals) != 4 {
+		t.Errorf("%d layouts of the image form rendered, want the 4 of the AWS control plane", len(totals))
+	}
+	t.Logf("%d names planted in the clean renders, each found", planted)
+	for layout, pair := range totals {
+		if pair[1] == 0 {
+			t.Errorf("%s: no occurrence with the constants carried: the scan does not see the words the input takes out", layout)
+		}
+		if pair[0] >= pair[1] {
+			t.Errorf("%s: %d occurrences with the constants from the image, %d with them carried: the input takes nothing out", layout, pair[0], pair[1])
+		}
+	}
+}
+
+// The values file of the image form of the first boot, in the staging folder
+// of the first-boot program, which places it at its final path.
+const valuesPath = "/var/lib/node-firstboot/values.json"
 
 // The names of the fields the values contract of the first-boot program marks
 // required, read from infra/providers/_shared/tests/firstboot-required-fields.txt,
 // a copy of the contract's required rows that names its source.
 func requiredFieldNames(t *testing.T) []string {
 	t.Helper()
-	text, err := os.ReadFile(filepath.Clean(filepath.Join(repo, "infra", "providers", "_shared", "tests", "firstboot-required-fields.txt")))
+	return namesOf(t, "firstboot-required-fields.txt")
+}
+
+// The fields the defaults file of the machine image provides when the values
+// omit them, read from infra/providers/_shared/tests/firstboot-image-defaults.txt:
+// a required field among them counts as present.
+func imageDefaultNames(t *testing.T) []string {
+	t.Helper()
+	return namesOf(t, "firstboot-image-defaults.txt")
+}
+
+// namesOf reads one name per line of a list of infra/providers/_shared/tests,
+// a line that starts with # being a comment.
+func namesOf(t *testing.T, list string) []string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Clean(filepath.Join(repo, "infra", "providers", "_shared", "tests", list)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,6 +786,9 @@ func TestTheRequiredFieldsAreReadFromTheValuesFile(t *testing.T) {
 	}
 	if len(names) != 22 || len(seen) != 22 {
 		t.Errorf("%d required names (%d distinct), want the contract's 22", len(names), len(seen))
+	}
+	if d := imageDefaultNames(t); len(d) != 6 || !slices.Contains(names, d[0]) {
+		t.Errorf("the image's defaults %v, want the six the contract names, the first of them required", d)
 	}
 	doc := "#cloud-config\nwrite_files:\n  - path: " + valuesPath + "\n    permissions: '0600'\n    content: |\n      {\"deployment_id\":\"x\",\"provider\":null}\nruncmd: []\n"
 	missing, err := missingValues([]byte(doc), []string{"deployment_id", "provider", "org_name"})

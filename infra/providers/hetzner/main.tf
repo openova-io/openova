@@ -986,6 +986,7 @@ locals {
     gateway_host_network        = false
     provider_overlay_path       = "./clusters/_template/providers/hetzner"
     node_content_version        = var.node_content_version
+    parent_defaults_from_image  = var.parent_defaults_from_image
     firstboot_sources = {
       registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
       registry_pull_user           = "robot$openova-bot"
@@ -1611,7 +1612,7 @@ locals {
       # Sends the parent-bootstrap kubeconfig, never k3s.yaml (SOV-140). Then
       # posts it once more to the per-region channel with the handover-peer
       # kubeconfig under the key peerKubeconfig (SOV-141).
-      kubeconfig_put_block = <<-PUT
+      kubeconfig_put_block       = <<-PUT
         - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig'
         - |
           curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
@@ -1628,7 +1629,8 @@ locals {
             --data-binary @- \
             "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
       PUT
-      node_content_version = var.node_content_version
+      node_content_version       = var.node_content_version
+      parent_defaults_from_image = var.parent_defaults_from_image
       firstboot_sources = {
         registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
         registry_pull_user           = "robot$openova-bot"

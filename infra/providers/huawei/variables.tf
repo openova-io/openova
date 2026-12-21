@@ -371,6 +371,12 @@ variable "node_content_version" {
   }
 }
 
+variable "parent_defaults_from_image" {
+  type        = bool
+  description = "With node_content_version set: true leaves the parent's six constants out of the user data (its API address, the origin registry's host, the pull user, the GitOps repository's address and the two registry paths of the charts and the release), because the machine image carries them in its defaults file. False carries them in the user data. No effect on the shell first boot."
+  default     = false
+}
+
 # ── Wave 5.34 (Refs #2208): Sovereign-side Secret seeds ─────────────────
 # Mirror Hetzner cloud-init pattern. Provisioner (provisioner.go) writes
 # these into tofu.auto.tfvars.json regardless of provider; without these

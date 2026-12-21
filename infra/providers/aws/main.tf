@@ -644,8 +644,9 @@ locals {
       clustermesh_proxy_port = var.clustermesh_proxy_port
       node_external_ip_value = aws_eip.cp[r.code].public_ip
     }), local.site_tunnel_substitutes])
-    mesh_peers_json      = local.mesh_peers_json[r.code]
-    node_content_version = var.node_content_version
+    mesh_peers_json            = local.mesh_peers_json[r.code]
+    node_content_version       = var.node_content_version
+    parent_defaults_from_image = var.parent_defaults_from_image
     firstboot_sources = {
       registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
       registry_pull_user           = "robot$openova-bot"
@@ -658,7 +659,7 @@ locals {
       k3s_disable_cloud_controller = true
       k3s_node_region              = r.code
       k3s_node_zone                = local.zone_a[r.code]
-      k3s_edge_role                = true
+      node_roles                   = ["edge"]
     }
   }) }
 

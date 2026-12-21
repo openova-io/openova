@@ -289,15 +289,16 @@ locals {
     provider_substitutes_yaml = ""
     # NET-131 — no peers: this pack brings its own mesh layer
     # (local.mesh_self_patch), so the shared template sets no mesh key.
-    mesh_peers_json      = ""
-    node_content_version = var.node_content_version
+    mesh_peers_json            = ""
+    node_content_version       = var.node_content_version
+    parent_defaults_from_image = var.parent_defaults_from_image
     firstboot_sources = {
       registry_host          = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
       registry_pull_user     = "robot$openova-bot"
       registry_pull_password = var.harbor_robot_token
       k3s_node_region        = r.code
       k3s_node_zone          = r.code
-      k3s_edge_role          = true
+      node_roles             = ["edge"]
     }
   }) }
 

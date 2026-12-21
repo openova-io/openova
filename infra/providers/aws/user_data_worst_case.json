@@ -1,5 +1,5 @@
 {
-  "about": "The worst case of the AWS first boot, the data of this pack that tools/guards/cmd/first-boot-size evaluates (worst-case -provider aws): OpenTofu renders the locals control_plane_render and worker_user_data of main.tf with the inputs below, at two regions and at the most regions the product accepts, and the guard measures the first and the last region. An object with one key that starts with $ is computed: $var reads a value of the guard (fqdn, parentFQDN, deploymentID, catalystAPIURL, orgName, orgEmail, handoverJWK, providerAPICIDRs, parentDomainsYAML, variables, gitopsRepoURL, a prerender's var, and per region count regions and seal; code inside $perRegion), $cat joins, $filler is a fixed filler of a name, a length and an alphabet, $ipv4 a fixed address of a name, $perRegion a map from each region code, $replace, $truncate and $trim work on text. A surface with a reason in refused is measured and stated, and never enters the table of ceilings. A surface with inputs in with is rendered with them over the variables, in a render of its own: the control plane's image form is the render with node_content_version set to the longest content version the module admits (64 characters), which carries the values of this installation and one call of the first-boot program of the machine image; the refusal of the control plane stays until a pack sets the content version. Every region's control_plane_size is empty, the one value the module's inputs admit (the validation of regions): the control-plane render is still made for every region and measured. The stand-in site_tunnel_substitutes is the line a region paired with a peer of another provider group adds to its provider substitutes (site-tunnel.tf; tests/site-tunnel.tftest.hcl holds the two equal), so every region is measured as a paired region, the larger first boot.",
+  "about": "The worst case of the AWS first boot, the data of this pack that tools/guards/cmd/first-boot-size evaluates (worst-case -provider aws): OpenTofu renders the locals control_plane_render and worker_user_data of main.tf with the inputs below, at two regions and at the most regions the product accepts, and the guard measures the first and the last region. An object with one key that starts with $ is computed: $var reads a value of the guard (fqdn, parentFQDN, deploymentID, catalystAPIURL, orgName, orgEmail, handoverJWK, providerAPICIDRs, parentDomainsYAML, variables, gitopsRepoURL, a prerender's var, and per region count regions and seal; code inside $perRegion), $cat joins, $filler is a fixed filler of a name, a length and an alphabet, $ipv4 a fixed address of a name, $perRegion a map from each region code, $replace, $truncate and $trim work on text. A surface with a reason in refused is measured and stated, and never enters the table of ceilings. A surface with inputs in with is rendered with them over the variables, in a render of its own: the control plane's image form is the render with node_content_version set to the longest content version the module admits (64 characters), and parent_defaults_from_image true (the parent's six constants left to the defaults file of the machine image, the form this pack takes on a cloud where user data may not name the company or the product), which carries the values of this installation and one call of the first-boot program of the machine image; the refusal of the control plane stays until a pack sets the content version. Every region's control_plane_size is empty, the one value the module's inputs admit (the validation of regions): the control-plane render is still made for every region and measured. The stand-in site_tunnel_substitutes is the line a region paired with a peer of another provider group adds to its provider substitutes (site-tunnel.tf; tests/site-tunnel.tftest.hcl holds the two equal), so every region is measured as a paired region, the larger first boot. resource_name_prefix is not set, so the pack takes the cloud profile's generic default (plat, profile.yaml spec.naming), what an installation gets that sets none, and the bucket aws_s3_bucket.obj is the name main.tf builds from it (local.short_prefix and -obj); a prefix the installation sets, at most 8 characters, adds at most 4 bytes wherever the prefix is written.",
   "fqdnLength": 45,
   "regionCounts": [2, 6],
   "regions": [
@@ -50,7 +50,6 @@
     "marketplace_enabled": "true",
     "qa_fixtures_enabled": "true",
     "wildcard_cert_use_staging": "true",
-    "resource_name_prefix": {"$filler": ["name-prefix", 8, "lower"]},
     "tag_key_prefix": {"$filler": ["tag-key-prefix", 19, "lower"]}
   },
   "res": {
@@ -61,7 +60,7 @@
       "console": [{"public_ip": {"$ipv4": "eip-console"}}]
     },
     "aws_s3_bucket": {
-      "obj": {"bucket": {"$cat": [{"$trim": [{"$truncate": [{"$cat": [{"$filler": ["name-prefix", 8, "lower"]}, "-", {"$replace": [{"$var": "fqdn"}, ".", "-"]}, "-", {"$truncate": [{"$var": "deploymentID"}, 8]}]}, 55]}, "-"]}, "-obj"]}}
+      "obj": {"bucket": {"$cat": [{"$trim": [{"$truncate": [{"$cat": ["plat", "-", {"$replace": [{"$var": "fqdn"}, ".", "-"]}, "-", {"$truncate": [{"$var": "deploymentID"}, 8]}]}, 55]}, "-"]}, "-obj"]}}
     },
     "aws_iam_access_key": {
       "obj": {"id": {"$cat": ["AKFILLER", {"$filler": ["aws-obj-ak", 12, "upperAlnum"]}]}, "secret": {"$filler": ["aws-obj-sk", 40, "alnum"]}}
@@ -88,7 +87,7 @@
       "local": "control_plane_render",
       "key": {"$var": "code"},
       "label": "control-plane image form",
-      "with": {"node_content_version": {"$filler": ["node-content-version", 64, "alnum"]}}
+      "with": {"node_content_version": {"$filler": ["node-content-version", 64, "alnum"]}, "parent_defaults_from_image": true}
     },
     {
       "local": "worker_user_data",

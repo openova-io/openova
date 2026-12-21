@@ -275,6 +275,7 @@ fixture_cp_hetzner() {
     mesh_peers_json             = ""
     node_content_version        = ""
     firstboot_sources           = {}
+    parent_defaults_from_image  = false
     node_external_ip_cmd = "curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/public-ipv4"
     node_ip_cmd          = "echo 10.0.1.2"
     k3s_extra_args       = "--kube-apiserver-arg=oidc-issuer-url=https://auth.t99.omani.works/realms/sovereign --disable-cloud-controller --node-taint node-role.kubernetes.io/control-plane=true:NoSchedule"
@@ -351,6 +352,7 @@ fixture_cp_huawei() {
     mesh_peers_json             = "[{\"ips\":[\"203.0.113.11\"],\"name\":\"t99-omani-works-b\",\"port\":12379}]"
     node_content_version        = ""
     firstboot_sources           = {}
+    parent_defaults_from_image  = false
     node_external_ip_cmd = "printf '%s' '203.0.113.10'"
     node_ip_cmd          = "ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1"
     k3s_extra_args       = "--node-label=topology.kubernetes.io/region=test-region-a --node-label=catalyst.openova.io/provider=huawei --kube-apiserver-arg=default-watch-cache-size=200 --kube-apiserver-arg=watch-cache-sizes=secrets#500,configmaps#500 --etcd-snapshot-retention=5"
@@ -503,6 +505,7 @@ fixture_cp_aws() {
     mesh_peers_json             = ""
     node_content_version        = ""
     firstboot_sources           = {}
+    parent_defaults_from_image  = false
     node_external_ip_cmd = "printf '%s' '203.0.113.10'"
     node_ip_cmd          = "printf '%s' '10.0.1.2'"
     k3s_extra_args       = "--kube-apiserver-arg=oidc-issuer-url=https://auth.t99.omani.works/realms/sovereign --disable-cloud-controller --node-label=topology.kubernetes.io/region=test-region-a --node-label=catalyst.openova.io/node-role=edge"
