@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T12:00:02Z` |
+| Last refreshed | `2026-12-21T12:15:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-21T12:12 | [#11225](https://github.com/openova-io/openova/pull/11225) | #11216 | fix(handlers): the wipe, the janitor, the hand-over, the exp |
 | 2026-12-21T10:59 | [#11224](https://github.com/openova-io/openova/pull/11224) | #11215 | fix(ci): the catalyst-ui tag step takes grep's output first, |
 | 2026-12-21T09:59 | [#11222](https://github.com/openova-io/openova/pull/11222) | #5078 | fix(preflight): checks 3 and 3f and the headroom check pass  |
 | 2026-12-21T10:21 | [#11221](https://github.com/openova-io/openova/pull/11221) | fix(providers): the contract carries a region's global posit |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T18:47 | [#11197](https://github.com/openova-io/openova/pull/11197) | #11196 | fix(ci-runner): the runner tool's tests pass where the deplo |
 | 2026-12-20T16:39 | [#11196](https://github.com/openova-io/openova/pull/11196) | #9492 | fix(ci-runner): the runner builds every image a Sovereign ru |
 | 2026-12-20T15:27 | [#11194](https://github.com/openova-io/openova/pull/11194) | #7087 | docs(ledger): plan update |
-| 2026-12-20T14:04 | [#11193](https://github.com/openova-io/openova/pull/11193) | #7087 | docs(ledger): plan update |
 
 ---
 
