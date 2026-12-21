@@ -62,6 +62,7 @@ build-keycloak-fapi.yaml
 build-openova-mcp.yaml
 build-ops-records.yaml
 build-vm-migration.yaml
+build-node-content.yaml
 # build-projector.yaml its pin is controllers.projector of the catalyst chart, whose values ship it off (enabled: false), so no Sovereign runs the image
 # Started only by `run-push.sh -dispatch` (its one trigger is workflow_dispatch, so no push
 # selects it): step 5 of a rotation of the release key (docs/RUNBOOKS.md 2.16) signs again,
