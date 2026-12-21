@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T06:45:08Z` |
+| Last refreshed | `2026-12-21T07:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-21T06:52 | [#11214](https://github.com/openova-io/openova/pull/11214) | #693 | fix(ui): run the FlowCanvasOrganic distribution test's simul |
 | 2026-12-21T04:37 | [#11213](https://github.com/openova-io/openova/pull/11213) | fix(release): the cut reads one recorded exception to the on |  |
 | 2026-12-21T03:15 | [#11211](https://github.com/openova-io/openova/pull/11211) | #7087 | docs(ledger): plan update |
 | 2026-12-21T04:15 | [#11210](https://github.com/openova-io/openova/pull/11210) | #11195 | feat(infra): AWS node pools as a unit module with its Compos |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-20T11:24 | [#11184](https://github.com/openova-io/openova/pull/11184) | #7087 | docs(ledger): plan update |
 | 2026-12-20T11:17 | [#11182](https://github.com/openova-io/openova/pull/11182) | #11171 | fix(ci-runner,catalyst-api): an ended process no longer read |
 | 2026-12-20T11:27 | [#11181](https://github.com/openova-io/openova/pull/11181) | #11150 | fix(vm-migration): the landing rule keeps only the landing m |
-| 2026-12-20T10:12 | [#11180](https://github.com/openova-io/openova/pull/11180) | #7087 | docs(ledger): plan update |
 
 ---
 
