@@ -15,8 +15,8 @@ import (
 
 // defaultsFile is the file of the parent's constants the node content
 // carries: the parent's API address, the origin registry's host, the pull
-// user's name, the GitOps repository's address and the release source's
-// paths. Every installation of one parent has the same values, so they come
+// user's name, the account name of the release registry's login, the GitOps
+// repository's address and the release source's paths. Every installation of one parent has the same values, so they come
 // from the image; user data names one only to override it. The file has the
 // format of the values file and holds nothing secret. A node without the file
 // reads its values exactly as before.
@@ -29,7 +29,7 @@ var schemaVariables = []string{"GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGIS
 
 // defaultKeys are the keys the defaults file holds, the only ones it may
 // hold. A name "variables.<KEY>" is a key of the variables object.
-var defaultKeys = []string{"catalyst_api_url", "registry_pull_user", "variables.ORIGIN_REGISTRY_HOST",
+var defaultKeys = []string{"catalyst_api_url", "registry_pull_user", "ghcr_pull_user", "variables.ORIGIN_REGISTRY_HOST",
 	"variables.GITOPS_REPO_URL", "variables.REGISTRY_PATH_CHARTS", "variables.REGISTRY_PATH_RELEASE"}
 
 // loadDefaults reads the defaults file of the image under root. No file is
@@ -144,6 +144,25 @@ var (
 	// its user must be a literal (literalPattern).
 	pullUserPattern = regexp.MustCompile(`username = ([^,\n]*), password = var\.harbor_robot_token`)
 	literalPattern  = regexp.MustCompile(`^"([^"]+)"$`)
+	// releaseUserPattern finds a pack's definition of the account name of the
+	// release registry's login; a line that refers to the definition
+	// (releaseUserReference) is not one, any other value must be a literal.
+	releaseUserPattern   = regexp.MustCompile(`(?m)^[ \t]*ghcr_pull_username[ \t]*=[ \t]*([^\n]*?)[ \t]*$`)
+	releaseUserReference = "local.ghcr_pull_username"
+)
+
+// packLogin names the login a pack defines and how its errors name it.
+type packLogin struct {
+	pattern *regexp.Regexp
+	skip    string // a value that refers to the definition, not one
+	long    string // "the pull user of the origin registry"
+	short   string // "the pull user"
+}
+
+var (
+	originLogin  = packLogin{pattern: pullUserPattern, long: "the pull user of the origin registry", short: "the pull user"}
+	releaseLogin = packLogin{pattern: releaseUserPattern, skip: releaseUserReference,
+		long: "the account of the release registry", short: "the account of the release registry"}
 )
 
 // packFiles returns every Terraform file of every pack under packsDir,
@@ -177,10 +196,10 @@ func packFiles(repo fs.FS) ([]string, error) {
 	return files, nil
 }
 
-// packsPullUser reads the pull user of the origin registry from the packs of
-// repo: every login found must name the same literal user, and at least one
-// pack must name it.
-func packsPullUser(repo fs.FS) (string, error) {
+// packsUser reads the user of login l from the packs of repo: every
+// definition found must name the same literal user, and at least one pack
+// must name it.
+func packsUser(repo fs.FS, l packLogin) (string, error) {
 	files, err := packFiles(repo)
 	if err != nil {
 		return "", err
@@ -191,21 +210,24 @@ func packsPullUser(repo fs.FS) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		for _, m := range pullUserPattern.FindAllSubmatch(data, -1) {
+		for _, m := range l.pattern.FindAllSubmatch(data, -1) {
+			if l.skip != "" && string(m[1]) == l.skip {
+				continue
+			}
 			lit := literalPattern.FindSubmatch(m[1])
 			if lit == nil {
-				return "", fmt.Errorf("%s: the pull user of the origin registry is not a literal", f)
+				return "", fmt.Errorf("%s: %s is not a literal", f, l.long)
 			}
 			if user == "" {
 				user = string(lit[1])
 			}
 			if string(lit[1]) != user {
-				return "", fmt.Errorf("%s: the pull user differs from the other packs", f)
+				return "", fmt.Errorf("%s: %s differs from the other packs", f, l.short)
 			}
 		}
 	}
 	if user == "" {
-		return "", fmt.Errorf("%s: no pack names the pull user of the origin registry", packsDir)
+		return "", fmt.Errorf("%s: no pack names %s", packsDir, l.long)
 	}
 	return user, nil
 }
@@ -226,12 +248,16 @@ func GenerateDefaults(repo string) ([]byte, error) {
 	if origin == nil {
 		return nil, fmt.Errorf("%s: legacyOriginRegistry not found", parentSource)
 	}
-	user, err := packsPullUser(os.DirFS(repo))
+	user, err := packsUser(os.DirFS(repo), originLogin)
 	if err != nil {
 		return nil, err
 	}
 	if user != defaultPullUser {
 		return nil, errors.New("the packs' pull user differs from the program's default pull user")
+	}
+	releaseUser, err := packsUser(os.DirFS(repo), releaseLogin)
+	if err != nil {
+		return nil, err
 	}
 	vars, err := schemaDefaults(repo)
 	if err != nil {
@@ -243,6 +269,7 @@ func GenerateDefaults(repo string) ([]byte, error) {
 	enc.SetEscapeHTML(false)
 	err = enc.Encode(map[string]any{
 		"catalyst_api_url":   string(api[1]),
+		"ghcr_pull_user":     releaseUser,
 		"registry_pull_user": user,
 		"variables":          vars,
 	})

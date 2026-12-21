@@ -78,6 +78,7 @@ firstbootDefaults:
   keys:
     - catalyst_api_url
     - registry_pull_user
+    - ghcr_pull_user
     - variables.ORIGIN_REGISTRY_HOST
     - variables.GITOPS_REPO_URL
     - variables.REGISTRY_PATH_CHARTS

@@ -62,6 +62,9 @@ func stageBoot(t *testing.T, srvURL string, change func(Values)) (*boot, *fakeRu
 	for _, name := range append([]string{"sovereign-seal-profile.yaml"}, seedSecrets...) {
 		move(catalystDir+"/"+name, stagingDir+"/"+name)
 	}
+	// The seed as the template writes it today: with the release registry's
+	// login, so it is placed as staged.
+	put(t, b.root, stagingDir+"/"+seedName, "SECRET-SEED\n"+loginVariable+"=SECRET-SEED\n")
 	put(t, b.root, stagingDir+"/oci_fetch", "#!/bin/sh\n")
 	info, err := os.Lstat(filepath.Join(b.root, stagingDir))
 	if err != nil {

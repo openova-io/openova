@@ -62,7 +62,7 @@ func renderJoin(token string) []byte {
 // file is placed last and removed last, so a run that stopped part way still
 // finds its values.
 var stagedFiles = []stagedFile{
-	{name: "bootstrap-seed.env", final: catalystDir + "/bootstrap-seed.env", mode: 0o600, secret: true},
+	{name: seedName, final: catalystDir + "/" + seedName, mode: 0o600, secret: true},
 	{name: "cloud-credentials-secret.yaml", final: catalystDir + "/cloud-credentials-secret.yaml", mode: 0o600, secret: true},
 	{name: "k3s-join.yaml", final: catalystDir + "/k3s-join.yaml", mode: 0o600, secret: true,
 		render: func(v Values) []byte { return renderJoin(v.Str("k3s_agent_token")) }},
@@ -138,24 +138,35 @@ func (b *boot) checkStaged(d *stageDir) error {
 }
 
 // place copies every staged file to its final path with today's mode and
-// owner (root), writing the program's own file where user data left it out,
+// owner (root), writing the program's own file where user data left it out
+// and the release registry's login where the seed lacks it (withLogin),
 // marks the placement, then removes the staged copies, all through the
-// folder's handle. It runs only after checkStaged took every entry, and
-// writes nothing once a name of the folder's path no longer holds the folder
-// that was checked.
+// folder's handle. It runs only after checkStaged took every entry, reads
+// every file before it writes one, so a seed it cannot complete is refused
+// before any change, and writes nothing once a name of the folder's path no
+// longer holds the folder that was checked.
 func (b *boot) place(d *stageDir) error {
 	files := handed(b.v)
 	var rendered []string
+	composed := false
 	if _, err := os.Stat(b.path(placedMark)); err != nil {
-		for _, f := range files {
+		contents := make([][]byte, len(files))
+		for i, f := range files {
 			data, err := d.read(f.name)
 			if errors.Is(err, fs.ErrNotExist) && f.render != nil {
 				data, err = f.render(b.v), nil
 				rendered = append(rendered, f.name)
 			}
+			if err == nil && f.name == seedName {
+				data, composed, err = withLogin(data, b.v)
+			}
 			if err != nil {
 				return err
 			}
+			contents[i] = data
+		}
+		for i, f := range files {
+			data := contents[i]
 			if err := d.still(); err != nil {
 				return err
 			}
@@ -184,10 +195,13 @@ func (b *boot) place(d *stageDir) error {
 			return err
 		}
 	}
+	msg := fmt.Sprintf("placed %d staged files", len(files)-len(rendered))
 	if len(rendered) > 0 {
-		b.logf("placed %d staged files and rendered %s", len(files)-len(rendered), strings.Join(rendered, ", "))
-		return nil
+		msg += " and rendered " + strings.Join(rendered, ", ")
 	}
-	b.logf("placed %d staged files", len(files))
+	if composed {
+		msg += " and composed the release registry's login"
+	}
+	b.logf("%s", msg)
 	return nil
 }

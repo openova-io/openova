@@ -1,6 +1,7 @@
 package firstboot
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -94,7 +95,7 @@ func TestNoStagedFileOpenedByPath(t *testing.T) {
 		t.Fatalf("no source files: %v", err)
 	}
 	fset := token.NewFileSet()
-	checked := 0
+	checked := map[string]bool{}
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") || name == "stagedir.go" {
 			continue
@@ -103,13 +104,17 @@ func TestNoStagedFileOpenedByPath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		checked++
+		checked[name] = true
 		for _, n := range byPathUses(file) {
 			t.Errorf("%s: a staging folder reached other than through openStage", fset.Position(n.Pos()))
 		}
 	}
-	if checked == 0 {
-		t.Fatal("no source file checked")
+	// The files that read staged files (staging.go) and compose the release
+	// registry's login from them (login.go) are among the checked.
+	for _, name := range []string{"staging.go", "login.go", "firstboot.go"} {
+		if !checked[name] {
+			t.Errorf("%s not checked", name)
+		}
 	}
 }
 
@@ -124,6 +129,9 @@ func (b *boot) bad() {
 	b.logf("seal: %s", sealStaged)
 	_ = fmt.Errorf("%s", stagedValues)
 	_ = "/run/node-firstboot/x"
+	_, _ = os.ReadFile(filepath.Join(b.root, stagingDir, seedName))
+	v, _ := LoadValues(b.path(stagedValues))
+	_ = v.Str("ghcr_pull_token")
 }`
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "bad.go", src, parser.SkipObjectResolution)
@@ -134,7 +142,9 @@ func (b *boot) bad() {
 	for _, n := range byPathUses(file) {
 		lines = append(lines, fset.Position(n.Pos()).Line)
 	}
-	if len(lines) != 2 || lines[0] != 3 || lines[1] != 7 {
-		t.Errorf("refused lines %v, want [3 7]", lines)
+	// Lines 8 and 9 read the seed and the release registry's token by path:
+	// the reads the login's composition must make through the handle.
+	if fmt.Sprint(lines) != "[3 7 8 9]" {
+		t.Errorf("refused lines %v, want [3 7 8 9]", lines)
 	}
 }
