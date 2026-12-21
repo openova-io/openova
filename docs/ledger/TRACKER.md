@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T14:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-21T14:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -308,6 +308,8 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-21T12:54 | [#11239](https://github.com/openova-io/openova/pull/11239) | #7087 | docs(ledger): plan update |
+| 2026-12-21T14:16 | [#11236](https://github.com/openova-io/openova/pull/11236) | #11221 | fix(aws): the third cloud's pack names what the cloud stores |
+| 2026-12-21T14:15 | [#11230](https://github.com/openova-io/openova/pull/11230) | fix(catalyst-api): the parent wires the site tunnel and wait |  |
 | 2026-12-21T12:47 | [#11229](https://github.com/openova-io/openova/pull/11229) | #11212 | fix(release): the flight is its own dispatch, and the gate c |
 | 2026-12-21T12:20 | [#11227](https://github.com/openova-io/openova/pull/11227) | fix: the image list and the warm-up copy handle every form o |  |
 | 2026-12-21T12:21 | [#11226](https://github.com/openova-io/openova/pull/11226) | #11216 | fix(provisioner): the engine provisions per provider group:  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-20T20:17 | [#11204](https://github.com/openova-io/openova/pull/11204) | #7087 | docs(ledger): plan update |
 | 2026-12-21T01:55 | [#11203](https://github.com/openova-io/openova/pull/11203) | #7936 | feat: AWS profile, adapter and overlay (CLD-202) |
 | 2026-12-20T19:50 | [#11202](https://github.com/openova-io/openova/pull/11202) | #7087 | docs(ledger): plan update |
-| 2026-12-20T20:06 | [#11201](https://github.com/openova-io/openova/pull/11201) | #11120 | fix(ci): the image-tag freshness check judges the pin the ne |
-| 2026-12-20T19:04 | [#11200](https://github.com/openova-io/openova/pull/11200) | #7087 | docs(ledger): plan update |
 
 ---
 
