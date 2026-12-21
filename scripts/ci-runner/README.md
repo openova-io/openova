@@ -67,7 +67,14 @@ not started yet to it.
 sets none, or an expression) is ended by `ownci watch`: its status becomes `error` "timed out on
 the runner", the run of its workflow is stopped and its other unfinished jobs get `error` too;
 the logs stay. `end-run.sh <pid> <sha> <description>` ends a run by hand, by its own process
-tree.
+tree. A whole run of one workflow ends after the machine's limit (`OWNCI_WORKFLOW_TIMEOUT`,
+4 hours when unset); in push mode a line of `push-run.txt` may state its workflow's own limit as
+a second field, `<workflow> timeout=<n><s|m|h|d>` (`ownci timeout`), in place of the machine's
+for that workflow only, at most 12 hours (`maxTimeout`: a flight is hours, not days). A limit of
+zero, above the bound, not a whole number or in another unit, or any other malformed line or a
+workflow listed twice, refuses the run and fails `ownci publishes`: both read the list with the
+one parser, `parseRunList`. A workflow whose line states none, and every pull-request run, keeps
+the machine's limit.
 
 ## Registry caches (`regcache.sh`)
 
@@ -241,6 +248,24 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `ownci secrets` (for `run-workflow.sh`) and `ownci publishes` read the list with one parser
   (`parseSecrets`). The leak check runs on every
   workflow's output: a token by its first 8 characters, a key file by each line of its body.
+- **Variables (`push-vars.txt`).** A push or dispatch run gets `vars.<NAME>` values from one
+  root-owned file on the machine, `/etc/ownci/vars` (`NAME=value` lines, not secret, not writable
+  by group or others), only the names its workflow's line names (one line per workflow, never
+  `*`); `ownci vars` hands them to act as `--var NAME=value`. A pull-request run gets none, and
+  act always gets `/dev/null` as its secret, env, variable and input file, so a run cannot supply
+  its own. A missing file or a missing named variable stops the run before any job and names it.
+- **Flight store (`ownci flight`).** The small facts a flight hands to the gate dispatch after
+  it are kept on the machine, in `/dev/shm/ownci-train/flight` (a folder only its owner reads,
+  each fact mode `0400`, in a folder no one else can write). The store belongs to one run:
+  `begin -run <id>` makes it and records the run's id and the time (`.run`); `put -run <id> -name
+  <fact> -from <file|->` keeps a fact only in a store that run began; `get -run <id> -name <fact>
+  -to <file>` (never to the output) takes one only from the store of the run it was told to follow;
+  `end` overwrites and removes every fact. A store already there when a run begins is refused,
+  never reused and never removed: a run that did not finish left it, the message names the store,
+  the run that began it and when, and `ownci flight end -store <store>` removes it once a person
+  has read it. `scripts/sovereign-lifecycle.sh` `store`/`stored` use it in place of the artifacts
+  API when `OWNCI_FLIGHT_STORE` names the store, as the run `OWNCI_FLIGHT_RUN` names. Only a job
+  that runs on the machine itself (a host job) reaches that folder.
 - **Signing.** There is no Actions identity token, so `sign-and-attest` signs and attests with
   the release key only and verifies both against `keys/release-cosign.pub`. Until `main` has
   the rotated public half and that action, the runner puts them in each push run's checkout and

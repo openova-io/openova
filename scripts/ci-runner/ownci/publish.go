@@ -460,26 +460,28 @@ func checkPublishers(repo, list, secrets, notRunPath, jobDropPath string) ([]pub
 	return rows, problems, nil
 }
 
-// readRunList reads push-run.txt: the run lines in their order, and the reasoned lines
-// "# <workflow> <reason>" (a comment whose second word is a workflow file).
+// readRunList reads push-run.txt with the parser of `ownci timeout` (parseRunList, runlist.go),
+// so the check and the runner read every line, its timeout= word included, the same way: the run
+// lines in their order, and the reasoned lines "# <workflow> <reason>" of known workflows.
 func readRunList(path string, known map[string]bool) (map[string]bool, map[string]string, []string, error) {
 	b, err := os.ReadFile(path) //nolint:gosec // G304: a file the caller names
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	l, err := parseRunList(strings.NewReader(string(b)), filepath.Base(path))
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	run := map[string]bool{}
 	reason := map[string]string{}
 	var order []string
-	for _, l := range strings.Split(string(b), "\n") {
-		f := strings.Fields(l)
-		switch {
-		case len(f) == 0:
-		case f[0] == "#" && len(f) >= 3 && known[f[1]]:
-			reason[f[1]] = strings.Join(f[2:], " ")
-		case strings.HasPrefix(f[0], "#"):
-		default:
-			run[f[0]] = true
-			order = append(order, f[0])
+	for _, r := range l.runs {
+		run[r.workflow] = true
+		order = append(order, r.workflow)
+	}
+	for w, why := range l.reasons {
+		if known[w] {
+			reason[w] = why
 		}
 	}
 	return run, reason, order, nil

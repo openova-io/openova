@@ -594,11 +594,18 @@ flight_verify() {
 # kept variables document of PREV_ID, sealed (vars.sealed), and the signature of both (flight.sig, flight_sign). A
 # resume fires that body after its own sweep.
 store() {
-  local dir="${1:-}"
+  local dir="${1:-}" f
   case "${PREV_ID:-}" in ''|*[!A-Za-z0-9-]*) echo "usage: PREV_ID=<the id to wipe> FIRE_BODY=<body file> $0 store <dir>"; return 2 ;; esac
   [ -n "$dir" ] && [ -s "${FIRE_BODY:-}" ] || { echo "usage: PREV_ID=<the id to wipe> FIRE_BODY=<body file> $0 store <dir>"; return 2; }
   mkdir -p "$dir" && cp "$FIRE_BODY" "$dir/body.json" && seal "${FLIGHT_DIR}/${PREV_ID}-vars.json" "$dir/vars.sealed" && flight_sign "$dir" \
     || { echo "STORE FAIL: the artifact of the flight that wipes ${PREV_ID} is not written — nothing wiped"; return 1; }
+  # OWNCI_FLIGHT_STORE: the three files go into the runner's local flight store too (ownci flight, in /dev/shm), which this
+  # run (OWNCI_FLIGHT_RUN) begins: a store that a run which did not finish left is refused, never reused nor removed.
+  [ -z "${OWNCI_FLIGHT_STORE:-}" ] || ownci flight begin -store "$OWNCI_FLIGHT_STORE" -run "${OWNCI_FLIGHT_RUN:-}" > /dev/null \
+    || { echo "STORE FAIL: run '${OWNCI_FLIGHT_RUN:-}' cannot begin the flight store ${OWNCI_FLIGHT_STORE} — nothing wiped"; return 1; }
+  for f in body.json vars.sealed flight.sig; do [ -z "${OWNCI_FLIGHT_STORE:-}" ] \
+    || ownci flight put -store "$OWNCI_FLIGHT_STORE" -run "${OWNCI_FLIGHT_RUN:-}" -name "flight-${PREV_ID}.$f" -from "$dir/$f" > /dev/null \
+    || { echo "STORE FAIL: ${f} of the flight that wipes ${PREV_ID} is not in the flight store — nothing wiped"; return 1; }; done
   echo "stored the fire body and the sealed variables document of ${PREV_ID}, signed, in ${dir}"
 }
 
@@ -606,10 +613,21 @@ store() {
 # flight that wiped <id>), with gh (GH_TOKEN; GITHUB_REPOSITORY). Only an artifact of a run on main of this repository
 # (not of a fork's pull request, not of another branch) is taken, and only from a dispatch of release-train.yaml.
 # Exit 3 when none is found, its run cannot be read or it cannot be downloaded; 1 when its run is another workflow's.
+# With OWNCI_FLIGHT_STORE, the three files come from the runner's local flight store instead (store put them there),
+# only when the run this one follows (OWNCI_FLIGHT_RUN, the id it was handed) began it; another run's store refuses (1).
 stored() {
-  local id="${1:-}" dir="${2:-}" repo="${GITHUB_REPOSITORY:-openova-io/openova}" wf=".github/workflows/release-train.yaml" run r
+  local id="${1:-}" dir="${2:-}" repo="${GITHUB_REPOSITORY:-openova-io/openova}" wf=".github/workflows/release-train.yaml" run r f
   case "$id" in ''|*[!A-Za-z0-9-]*) echo "usage: $0 stored <wiped deployment id> <dir>"; return 2 ;; esac
   [ -n "$dir" ] || { echo "usage: $0 stored <wiped deployment id> <dir>"; return 2; }
+  if [ -n "${OWNCI_FLIGHT_STORE:-}" ]; then # the runner's local flight store in place of the artifacts API
+    mkdir -p "$dir" || return 1
+    for f in body.json vars.sealed flight.sig; do
+      ownci flight get -store "$OWNCI_FLIGHT_STORE" -run "${OWNCI_FLIGHT_RUN:-}" -name "flight-${id}.$f" -to "$dir/$f"; r=$?
+      [ "$r" = 3 ] && { echo "STORED NOT FOUND: ${f} of flight-${id} is not in the flight store"; return 3; }
+      [ "$r" = 0 ] || { echo "STORED REFUSED: the flight store does not give ${f} of flight-${id}"; return 1; }
+    done
+    echo "took flight-${id} from the flight store"; return 0
+  fi
   run="$(gh api "repos/${repo}/actions/artifacts?name=flight-${id}&per_page=100" 2>/dev/null \
     | jq -er '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main"
         and (.workflow_run.repository_id | type) == "number" and .workflow_run.head_repository_id == .workflow_run.repository_id)]
@@ -759,7 +777,13 @@ self_test() {
     'run:*) [ -n "${STUB_GH_DIR:-}" ] || exit 1; while [ "$1" != -D ]; do shift; done; mkdir -p "$2"; cp "$STUB_GH_DIR"/* "$2"/ ;; *) exit 1 ;; esac' > "$d/bin/gh"
   printf '%s\n' '#!/bin/sh' 'exit 1' > "$d/bin/go"
   printf '%s\n' '#!/bin/sh' 'echo "$*" > "$STUB_PLAN.ops"; exit "${STUB_OPS:-0}"' > "$d/bin/sovereign-ops"
-  chmod +x "$d/bin/curl" "$d/bin/kubectl" "$d/bin/gh" "$d/bin/go" "$d/bin/sovereign-ops"
+  # ownci: "flight begin -store <s> -run <r>" makes <s> for run <r> and refuses (2) one already there; "put|get -store <s>
+  # -run <r> -name <n> -from|-to <f>" copies into or out of the store of run <r> (another run's: 2); an absent fact exits 3.
+  printf '%s\n' '#!/bin/sh' 'v="$2"; shift 2; while [ $# -gt 1 ]; do case "$1" in -store) s="$2" ;; -run) r="$2" ;; -name) n="$2" ;; *) f="$2" ;; esac; shift 2; done' \
+    'case "$v" in begin) [ ! -e "$s" ] && [ -n "$r" ] && mkdir -p "$s" && echo "$r" > "$s/.run" || exit 2 ;;' \
+    'put) [ -n "$r" ] && [ "$(cat "$s/.run" 2>/dev/null)" = "$r" ] || exit 2; cp "$f" "$s/$n" ;;' \
+    'get) [ -d "$s" ] || exit 3; [ "$(cat "$s/.run")" = "$r" ] || exit 2; [ -f "$s/$n" ] || exit 3; cp "$s/$n" "$f" ;; *) exit 2 ;; esac' > "$d/bin/ownci"
+  chmod +x "$d/bin/curl" "$d/bin/kubectl" "$d/bin/gh" "$d/bin/go" "$d/bin/sovereign-ops" "$d/bin/ownci"
   _tok() { echo stand-in; }
   for s in wiping wiped ready provisioning failed; do printf '{"status":"%s","lastWipeReport":{"tofuDestroyed":true}}\n' "$s" > "$d/$s"; done
   printf '{"deployments":[{"id":"aa11","status":"ready","sovereignFQDN":"t1.omani.works","startedAt":"2026-11-20T10:00:00Z"},{"id":"bb22","status":"wiped"},{"id":"cc33","status":"failed"}]}\n' > "$d/list"
@@ -998,6 +1022,20 @@ self_test() {
   STUB_GH_RUN="$d/run-ok" STUB_GH_DIR="$d/st" case_ "stored: a newer artifact that a run on another branch uploaded is not taken" 0 "" st22 "$d/arts-branch" "$d/dl5"
   STUB_GH="$d/arts" STUB_GH_RUN="$d/run-wf" STUB_GH_DIR="$d/st" case_ "stored: an artifact that another workflow stored is refused" 1 "" stored aa11 "$d/dl6"
   STUB_GH="$d/arts" STUB_GH_RUN="$d/run-ev" STUB_GH_DIR="$d/st" case_ "stored: an artifact of a run that is no dispatch is refused" 1 "" stored aa11 "$d/dl7"
+  # The runner's local flight store in place of the artifacts API: store puts the three files there, stored takes them back without gh.
+  rm -rf "$d/fl" "$d/fs" "$d/arts.args"; mkdir -p "$d/fl"; cp "$d/doc.json" "$d/fl/aa11-vars.json"; : > "$d/fs-file"
+  OWNCI_FLIGHT_RUN=run1 OWNCI_FLIGHT_STORE="$d/fs" PREV_ID=aa11 FLIGHT_DIR="$d/fl" FIRE_BODY="$d/body.json" KEY="$d/key1" case_ "store: with a flight store, the three files are put in it" 0 "" store "$d/st4"
+  OWNCI_FLIGHT_RUN=run1 OWNCI_FLIGHT_STORE="$d/fs-file" PREV_ID=aa11 FLIGHT_DIR="$d/fl" FIRE_BODY="$d/body.json" KEY="$d/key1" case_ "store: a flight store that cannot keep them fails" 1 "" store "$d/st5"
+  OWNCI_FLIGHT_STORE="$d/fs2" PREV_ID=aa11 FLIGHT_DIR="$d/fl" FIRE_BODY="$d/body.json" KEY="$d/key1" case_ "store: a flight store without the run it belongs to fails" 1 "" store "$d/st6"
+  for fr in run2 run1; do OWNCI_FLIGHT_RUN=$fr OWNCI_FLIGHT_STORE="$d/fs" PREV_ID=aa11 FLIGHT_DIR="$d/fl" FIRE_BODY="$d/body.json" KEY="$d/key1" \
+    case_ "store: a flight store a run that did not finish left is refused ($fr)" 1 "" store "$d/st7"; done
+  OWNCI_FLIGHT_RUN=run2 OWNCI_FLIGHT_STORE="$d/fs" case_ "stored: the flight store of another run is refused" 1 "" stored aa11 "$d/dl10"
+  OWNCI_FLIGHT_RUN=run1 OWNCI_FLIGHT_STORE="$d/fs" STUB_GH="$d/arts" STUB_GH_RUN="$d/run-ok" STUB_GH_DIR="$d/st" case_ "stored: with a flight store, the flight is taken from it" 0 "" stored aa11 "$d/dl8"
+  OWNCI_FLIGHT_RUN=run1 OWNCI_FLIGHT_STORE="$d/fs-none" STUB_GH="$d/arts" STUB_GH_RUN="$d/run-ok" STUB_GH_DIR="$d/st" case_ "stored: a flight store without the flight is not found" 3 "" stored aa11 "$d/dl9"
+  [ ! -e "$d/arts.args" ] && cmp -s "$d/dl8/body.json" "$d/body.json" && cmp -s "$d/dl8/vars.sealed" "$d/st4/vars.sealed" && cmp -s "$d/dl8/flight.sig" "$d/st4/flight.sig" \
+    && echo "ok   stored: the flight store's files, and no call of the artifacts API" || { echo "FAIL stored from the flight store"; failed=1; }
+  rm -rf "$d/fl"; mkdir -p "$d/fl"
+  PREV_ID=aa11 FLIGHT_DIR="$d/fl" KEY="$d/key1" case_ "resume-check: the flight taken from the flight store passes" 0 "" resume_check "$d/dl8" 20261124T100000Z-2222222
   # The fire after the wipe: the clean sweep of PREV_ID, the pre-flight on its document, and the POST of the stored body.
   rm -rf "$d/fl"; mkdir -p "$d/fl"; cp "$d/doc.json" "$d/fl/aa11-vars.json"
   printf '{"id":"ff66"}\n' > "$d/created"

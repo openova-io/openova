@@ -13,6 +13,9 @@
 //	ownci publishes  which workflows publish what a Sovereign pulls; fails when push-run.txt or
 //	                 push-secrets.txt does not cover one (publish.go)
 //	ownci secrets  which secrets a workflow receives and from which file (run-workflow.sh; exit 2: a file is missing)
+//	ownci vars     the variables a workflow receives on a push or dispatch run, and their values (run-workflow.sh; vars.go)
+//	ownci timeout  how long one run of a workflow may take: push-run.txt's timeout=, else the machine's (timeout.go)
+//	ownci flight   the local flight store in /dev/shm: put, get, end (sovereign-lifecycle.sh; flight.go)
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
 package main
@@ -25,7 +28,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes|secrets [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -58,6 +61,12 @@ func main() {
 		err = runPublishes(os.Args[2:])
 	case "secrets":
 		os.Exit(runSecrets(os.Args[2:], os.Stdout, os.Stderr))
+	case "vars":
+		os.Exit(runVars(os.Args[2:], os.Stdout, os.Stderr))
+	case "timeout":
+		os.Exit(runTimeout(os.Args[2:], os.Stdout, os.Stderr))
+	case "flight":
+		os.Exit(runFlight(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
