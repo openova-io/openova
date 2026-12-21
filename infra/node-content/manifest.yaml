@@ -100,9 +100,10 @@ capturePackages:
   - unattended-upgrades
   - apt-listchanges
 
-# The published artifact. On main the workflow writes the digest of the signed artifact here,
-# on the pending-release branch.
+# The published artifact. On main the workflow records the digest of the signed artifact and
+# the contentVersion above as the values provisioner.nodeContentDigest and
+# provisioner.nodeContentVersion of the parent's chart (products/catalyst/chart/values.yaml),
+# on the pending-release branch; the release cut applies them.
 artifact:
   image: ghcr.io/openova-io/openova/node-content
   versionFile: /etc/node-content/version
-  artifactDigest: ""

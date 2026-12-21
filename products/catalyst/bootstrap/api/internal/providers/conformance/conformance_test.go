@@ -1926,6 +1926,42 @@ func TestProviderPacks(t *testing.T) {
 			// provider-identity answers mint, rotate and revoke of any other
 			// adapter with exit code 4, and ownership-pivot then cannot install
 			// a key of the Sovereign's own.
+			t.Run("control plane needs node content", func(t *testing.T) {
+				if !profile.Spec.Bootstrap.ControlPlaneNeedsNodeContent {
+					return
+				}
+				dir, err := os.Getwd()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for {
+					if _, err := os.Stat(filepath.Join(dir, "infra", "providers", name, "variables.tf")); err == nil {
+						dir = filepath.Join(dir, "infra", "providers", name)
+						break
+					}
+					parent := filepath.Dir(dir)
+					if parent == dir {
+						t.Fatalf("the module of %s cannot be found", name)
+					}
+					dir = parent
+				}
+				roles, err := rolesNotOffered(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if slices.Contains(roles, "control-plane") {
+					t.Fatalf("spec.bootstrap.controlPlaneNeedsNodeContent is true, but pack.yaml does not offer the control plane")
+				}
+				vars, err := os.ReadFile(filepath.Join(dir, "variables.tf")) // #nosec G304 -- a file of a pack folder of the repository
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, v := range []string{"node_content_digest", "node_content_version"} {
+					if !strings.Contains(string(vars), "variable \""+v+"\"") {
+						t.Fatalf("spec.bootstrap.controlPlaneNeedsNodeContent is true, but the module does not declare the input %s", v)
+					}
+				}
+			})
 			t.Run("identity mode", func(t *testing.T) {
 				p, err := providers.Get(name)
 				if err != nil {

@@ -333,6 +333,11 @@ type Registry struct {
 // Bootstrap holds limits of the boot data.
 type Bootstrap struct {
 	UserDataLimitBytes int `json:"userDataLimitBytes"`
+	// ControlPlaneNeedsNodeContent: the pack's control plane boots only from
+	// the machine image of the parent's pinned node content (the image form of
+	// first boot); the parent's admission refuses a control plane on the pack
+	// while that pin is not set. Absent: false.
+	ControlPlaneNeedsNodeContent bool `json:"controlPlaneNeedsNodeContent,omitempty"`
 }
 
 // Naming holds the words a pack writes into what it gives the cloud: the

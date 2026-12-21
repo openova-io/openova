@@ -11,8 +11,8 @@
 # entry, every other refusal reads only well-formed ones), so removing any one
 # refusal fails its run. A paired region's mesh runs at the tunnel's
 # MTU, one setting: CILIUM_MTU in the first-boot file equals siteTunnel.mtu;
-# one provider group writes no CILIUM_MTU; in the image form (a content
-# version set) the same line reaches the node in provider_substitutes_yaml of
+# one provider group writes no CILIUM_MTU; in the image form (the pinned node
+# content set) the same line reaches the node in provider_substitutes_yaml of
 # the values file and one provider group hands none; the size guard measures
 # every region with the paired line (its stand-in equals it). The mocks are those of
 # peers.tftest.hcl, plus a fixed seal key so the first-boot file is known.
@@ -115,15 +115,17 @@ variables {
   gitops_repo_url       = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).gitops_repo_url
   catalyst_api_url      = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).catalyst_api_url
   default_storage_class = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).default_storage_class
-  regions               = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
+  regions               = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
   variables             = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables
+  node_content_digest   = ""
+  node_content_version  = ""
 }
 
 run "one_provider_group_plans_nothing_new" {
   command = plan
 
   variables {
-    regions = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
+    regions = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
   }
 
   assert {
@@ -180,6 +182,7 @@ run "paired_region_image_form_hands_the_mtu_to_the_node" {
 
   variables {
     region_count_total   = 2
+    node_content_digest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     node_content_version = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   }
 
@@ -198,7 +201,8 @@ run "one_provider_group_image_form_hands_no_mtu" {
   command = plan
 
   variables {
-    regions              = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
+    regions              = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
+    node_content_digest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     node_content_version = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   }
 
@@ -242,7 +246,7 @@ run "peer_admitted_and_routed_to_the_gateway" {
 
   assert {
     condition     = length(aws_route.site_tunnel) == 0 && length(aws_instance.cp) == 0
-    error_message = "While a control plane on this cloud is refused no route towards a gateway is planned."
+    error_message = "Without a control plane in the region no route towards a gateway is planned."
   }
 }
 
@@ -250,7 +254,7 @@ run "tunnel_address_is_never_a_control_plane_address" {
   command = plan
 
   variables {
-    regions            = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
+    regions            = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
     region_count_total = 3
   }
 
@@ -301,7 +305,7 @@ run "two_regions_of_one_pack_counted_in_the_total_no_site_tunnel" {
   command = plan
 
   variables {
-    regions            = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
+    regions            = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
     region_count_total = 2
   }
 

@@ -290,7 +290,7 @@ locals {
     # NET-131 — no peers: this pack brings its own mesh layer
     # (local.mesh_self_patch), so the shared template sets no mesh key.
     mesh_peers_json            = ""
-    node_content_version       = var.node_content_version
+    node_content_version       = var.node_content_digest == "" ? var.node_content_version : ""
     parent_defaults_from_image = var.parent_defaults_from_image
     firstboot_sources = {
       registry_host          = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")

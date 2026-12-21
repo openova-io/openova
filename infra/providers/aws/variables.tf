@@ -93,14 +93,17 @@ variable "regions" {
     error_message = "regions[].worker_count must be a whole number from 0 to 9."
   }
   # The architect's decision of 20 December: the control-plane user data is
-  # the rendered file itself, and its worst case (27,182 to 28,272 bytes,
-  # measured by tools/guards/cmd/first-boot-size) is larger than the 16384
-  # bytes EC2 takes. Part of that render (the Elastic IPs, the generated
-  # tokens) is known only after apply, so the plan cannot measure it: this
-  # validation refuses the whole plan on the size instead, before anything is
-  # created. pack.yaml says so to the shared contract test (rolesNotOffered).
+  # the rendered file itself, and the worst case of the shell first boot
+  # (27,182 to 28,272 bytes, measured by tools/guards/cmd/first-boot-size) is
+  # larger than the 16384 bytes EC2 takes. Part of that render (the Elastic
+  # IPs, the generated tokens) is known only after apply, so the plan cannot
+  # measure it: this validation refuses the whole plan on the size instead,
+  # before anything is created. The refusal stands while the parent passes no
+  # pinned node content (node_content_digest and node_content_version both
+  # empty); both set boot the control plane from the image of that content
+  # (main.tf), whose user data fits, and lift it.
   validation {
-    condition     = alltrue([for r in var.regions : r.control_plane_size == ""])
+    condition     = (var.node_content_digest != "" && var.node_content_version != "") || alltrue([for r in var.regions : r.control_plane_size == ""])
     error_message = "The control-plane user data is larger than the 16384 bytes this cloud takes: a control plane on this cloud is refused until first boot is smaller (its worst case measures 27,182 to 28,272 bytes). Every regions[].control_plane_size must be empty, which plans the network and the workers only; the plan is refused before anything is created."
   }
 }
@@ -237,7 +240,7 @@ variable "enable_fail2ban" {
 
 variable "node_content_version" {
   type        = string
-  description = "Content version of the machine image that carries the first-boot program. Empty renders the shell first boot; set, the control plane's user data carries only the values of this installation and one call of the program."
+  description = "Content version of the pinned node content, which the parent passes together with node_content_digest (both set or both empty). Empty renders the shell first boot; set, a control plane boots from the machine image of that content and its user data carries only the values of this installation and one call of the first-boot program."
   default     = ""
 
   validation {
@@ -246,9 +249,25 @@ variable "node_content_version" {
   }
 }
 
+variable "node_content_digest" {
+  type        = string
+  description = "Digest of the pinned node content, which the parent passes together with node_content_version (both set or both empty). Set, a control plane boots from the machine image of this account whose tag <tag prefix>/content-digest equals it and whose name carries the content version; no such image fails the plan by name and nothing falls back. Empty keeps the control plane refused (the validation of regions)."
+  default     = ""
+
+  validation {
+    condition     = var.node_content_digest == "" || can(regex("^sha256:[0-9a-f]{64}$", var.node_content_digest))
+    error_message = "node_content_digest is empty or sha256: followed by 64 lowercase hexadecimal digits."
+  }
+
+  validation {
+    condition     = (var.node_content_digest == "") == (var.node_content_version == "")
+    error_message = "node_content_digest and node_content_version are the pinned node content together: both set or both empty, never one without the other."
+  }
+}
+
 variable "parent_defaults_from_image" {
   type        = bool
-  description = "With node_content_version set: true leaves the parent's six constants out of the user data (its API address, the origin registry's host, the pull user, the GitOps repository's address and the two registry paths of the charts and the release), because the machine image carries them in its defaults file. False carries them in the user data. No effect on the shell first boot."
+  description = "With node_content_version set: true leaves the parent's six constants out of the user data (its API address, the origin registry's host, the pull user, the GitOps repository's address and the two registry paths of the charts and the release), because the machine image carries them in its defaults file. False carries them in the user data. No effect on the shell first boot. The pinned node content (node_content_digest and node_content_version set) leaves them out."
   default     = false
 }
 

@@ -808,6 +808,13 @@ type Request struct {
 	// 0o600.
 	GHCRPullToken string `json:"-"`
 
+	// NodeContentDigest and NodeContentVersion are the pinned node content
+	// (node_content.go), stamped from the parent's own settings in
+	// Provision() before writeTfvars(). json:"-": the wizard payload never
+	// sets them.
+	NodeContentDigest  string `json:"-"`
+	NodeContentVersion string `json:"-"`
+
 	// HarborRobotToken — central Harbor proxy-cache robot account secret
 	// (issue #557). Stamped server-side from Provisioner.HarborRobotToken
 	// (env CATALYST_HARBOR_ROBOT_TOKEN). Interpolated by
@@ -2212,6 +2219,11 @@ type Provisioner struct {
 	// authenticate either. Stamped onto every Request before tfvars.
 	HarborRobotToken string
 
+	// NodeContent is the pinned node content, read once at New() from
+	// CATALYST_NODE_CONTENT_DIGEST and CATALYST_NODE_CONTENT_VERSION
+	// (node_content.go). Stamped onto every Request before tfvars.
+	NodeContent NodeContent
+
 	// OperatorCredentials — per provider name, the credentials of the
 	// operator's own cloud account by credential key, read once at New()
 	// (ReadOperatorCredentials). The handler stamps the same values onto
@@ -2302,6 +2314,7 @@ func New() *Provisioner {
 		TofuPluginCacheDir: env("CATALYST_TF_PLUGIN_CACHE_DIR", "/var/lib/catalyst/tofu-plugin-cache"),
 		GHCRPullToken:      os.Getenv("CATALYST_GHCR_PULL_TOKEN"),
 		HarborRobotToken:   os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN"),
+		NodeContent:        nodeContentFromEnv(),
 		// #3716 — the operator credentials backstop (see field docs).
 		OperatorCredentials: operatorCredentials(),
 	}
@@ -2479,6 +2492,7 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	if strings.TrimSpace(req.HarborRobotToken) == "" {
 		req.HarborRobotToken = p.HarborRobotToken
 	}
+	stampNodeContent(&req, p.NodeContent)
 	// #3716 — backstop the operator credentials of the request's provider
 	// (loaded once at New()) onto the Request, mirroring the GHCR/Harbor
 	// pattern above: every key the request leaves empty is filled, so the
@@ -3868,6 +3882,17 @@ func variablesDocument(req Request, place *groupPlace) ([]byte, error) {
 	// empty list every module declares.
 	if cidrs := profile.Spec.Network.APICIDRs; len(cidrs) > 0 {
 		vars["provider_api_cidrs"] = append([]string{}, cidrs...)
+	}
+
+	// The pinned node content (module contract: node_content_digest,
+	// node_content_version; node_content.go), from the parent's own settings.
+	// Written only when the parent's chart pins it; unset leaves both to their
+	// default in the module contract, the empty string every module declares,
+	// so an unpinned deployment's variables document is main's byte for byte.
+	// One set without the other is written as it is: the module refuses it.
+	if req.NodeContentDigest != "" || req.NodeContentVersion != "" {
+		vars["node_content_digest"] = req.NodeContentDigest
+		vars["node_content_version"] = req.NodeContentVersion
 	}
 
 	// Wave 5.139 — initial value for the retry-loop salt; the catalyst-

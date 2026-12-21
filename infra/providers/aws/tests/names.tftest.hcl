@@ -6,8 +6,8 @@
 # (var.resource_name_prefix, var.tag_key_prefix), else from the profile's
 # spec.naming. The user data of the workers is read before the provider
 # hashes it (local.worker_user_data). The control plane's render is not
-# scanned: it holds values known only at apply, and no control plane boots
-# on this cloud while its refusal stands (rolesNotOffered).
+# scanned here: it holds values known only at apply; tests/pinned.tftest.hcl
+# reads the control plane's render with the pinned node content set.
 
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
@@ -99,8 +99,10 @@ variables {
   gitops_repo_url       = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).gitops_repo_url
   catalyst_api_url      = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).catalyst_api_url
   default_storage_class = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).default_storage_class
-  regions               = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
+  regions               = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
   variables             = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables
+  node_content_digest   = ""
+  node_content_version  = ""
 
   # The two words, written once: lower case, compared with lower(text).
   scan_words = ["openova", "catalyst"]
@@ -152,7 +154,7 @@ run "two_regions_carry_no_word_of_ours" {
   command = plan
 
   variables {
-    regions = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
+    regions = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
   }
 
   assert {
@@ -194,7 +196,7 @@ run "three_regions_and_a_peer_carry_no_word_of_ours" {
   command = plan
 
   variables {
-    regions            = concat([for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })], [merge([for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })][1], { code = "region-c" })])
+    regions            = concat([for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })], [merge([for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })][1], { code = "region-c" })])
     peer_registry_json = jsonencode([{ code = "region-x", egressAddresses = ["198.18.0.10"] }])
   }
 

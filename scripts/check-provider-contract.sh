@@ -177,7 +177,14 @@ self_test() {
   expect fail "rule 10: a pack that lists control-plane as not offered without the not-offered test fails"
 
   copy
-  sed -i '/expect_failures = \[var.regions\]/d' "$tmp"/p/[!_]*/tests/not-offered.tftest.hcl
+  # The case builds its own pack that does not offer the control plane, so it
+  # does not depend on a real pack doing so: the first pack lists control-plane
+  # as not offered and holds the shared not-offered body after the marker line;
+  # it passes, then loses the expected refusal and fails.
+  printf '  rolesNotOffered: [control-plane]\n' >> "$tmp/p/$first/pack.yaml"
+  { printf '# --- contract body ---\n'; cat "$tmp/p/_contract/not-offered.tftest.body.hcl"; } > "$tmp/p/$first/tests/not-offered.tftest.hcl"
+  expect pass "rule 10: a pack that lists control-plane as not offered with the not-offered test passes"
+  sed -i '/expect_failures = \[var.regions\]/d' "$tmp/p/$first/tests/not-offered.tftest.hcl"
   expect fail "rule 10: a not-offered test without the expected refusal fails"
 
   copy

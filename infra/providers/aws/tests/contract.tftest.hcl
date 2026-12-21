@@ -89,6 +89,38 @@ override_resource {
   }
 }
 
+# The body sets the pinned node content, so the control plane is planned and
+# its machine image is looked up by name and digest: one image of this
+# account answers, as tests/pinned.tftest.hcl shows in full.
+override_data {
+  target = data.aws_caller_identity.node_image
+  values = {
+    account_id = "000000000000"
+  }
+}
+
+override_data {
+  target = data.aws_ami_ids.node
+  values = {
+    ids = ["ami-0fedcba9876543210"]
+  }
+}
+
+override_data {
+  target = data.aws_ami.node
+  values = {
+    id       = "ami-0fedcba9876543210"
+    owner_id = "000000000000"
+    public   = false
+    block_device_mappings = [{
+      device_name  = "/dev/sda1"
+      ebs          = { encrypted = "true" }
+      no_device    = ""
+      virtual_name = ""
+    }]
+  }
+}
+
 # --- contract body ---
 # Contract version 1: the shared body of every module's tests/contract.tftest.hcl.
 # A module's file holds its own mock_provider and override blocks, then the
@@ -96,7 +128,10 @@ override_resource {
 # The fixtures differ only in "regions". Paths are relative to the module.
 # A pack whose pack.yaml lists control-plane in spec.rolesNotOffered is
 # planned with control_plane_size empty in every region: its module plans
-# the network and the workers only.
+# the network and the workers only. The pinned node content the parent
+# passes (node_content_digest, node_content_version) is set to a test value:
+# a pack that boots its control plane from that content plans it, every
+# other pack accepts the pair and ignores it.
 
 variables {
   deployment_id         = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).deployment_id
@@ -109,6 +144,8 @@ variables {
   default_storage_class = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).default_storage_class
   regions               = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
   variables             = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables
+  node_content_digest   = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  node_content_version  = "v9.99.0-k3s1-1"
 }
 
 run "contract_single_region" {

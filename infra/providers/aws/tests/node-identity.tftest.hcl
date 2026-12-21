@@ -1,15 +1,9 @@
 # The cloud identity of the machines: every machine of the module carries the
 # one instance profile, its role holds the EBS CSI driver's policy byte for
 # byte and the cloud controller's read-only policy, and no name or
-# description of that identity names the company or the product. The mocks
-# are those of tests/not-offered.tftest.hcl, with the identity's names.
-
-# Roles-not-offered test of the AWS module: the mocks of this module, the
-# marker line, then infra/providers/_contract/not-offered.tftest.body.hcl
-# byte for byte. pack.yaml lists control-plane in spec.rolesNotOffered, so
-# the plan that asks for a control plane must fail on the validation of
-# var.regions. The run plans no resource; the mocked provider keeps a plan
-# that does not stop from calling the cloud.
+# description of that identity names the company or the product. The runs
+# plan workers only, with the pinned node content left empty; the mocked
+# provider keeps a plan that does not stop from calling the cloud.
 
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
@@ -89,6 +83,8 @@ variables {
   default_storage_class = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).default_storage_class
   regions               = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
   variables             = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables
+  node_content_digest   = ""
+  node_content_version  = ""
 }
 
 run "node_identity" {

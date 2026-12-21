@@ -1469,7 +1469,7 @@ locals {
       mesh_peers_json = local.mesh_peers_json_by_region[r.code]
       # The content version of the image form of the template; "" renders the
       # shell form.
-      node_content_version       = var.node_content_version
+      node_content_version       = var.node_content_digest == "" ? var.node_content_version : ""
       parent_defaults_from_image = var.parent_defaults_from_image
       firstboot_sources = {
         registry_host               = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")

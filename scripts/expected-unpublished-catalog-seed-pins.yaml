@@ -38,5 +38,13 @@
 #
 # Refs #5559 #4432 #960
 
-# Empty since SVC-162: the two charts it named were scaffolds, and their Blueprints are deleted.
-unpublished: []
+unpublished:
+  # platform/site-tunnel/chart is a new chart at 0.1.0. A new chart is published by the next cut of a
+  # release candidate: blueprint-release.yaml answers "is released by the next cut" for it and
+  # publishes nothing before. So from its merge until that cut its seed pin has no tag behind it and
+  # this gate is red on every pull request it runs for. Its seed entry is unlisted. Delete this row
+  # once the cut has published 0.1.0: the gate then fails with "stale register entry" until it is gone.
+  - chart: bp-site-tunnel
+    version: "0.1.0"
+    issue: 11252
+    reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"

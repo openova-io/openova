@@ -19,12 +19,15 @@
 #
 # EC2 takes at most 16384 bytes of user data, and the user data of every
 # machine is the rendered file itself: no second-stage download. The
-# control-plane render of the shared template does not fit yet, so the
-# validation of regions refuses at plan, before anything is created, a region
-# whose control_plane_size is not empty, until first boot is smaller; empty
-# sizes plan the network and the workers, whose render fits (pack.yaml lists
-# control-plane in spec.rolesNotOffered). A precondition on each machine still
-# refuses a render that does not fit.
+# control-plane render of the shell first boot does not fit, so while the
+# parent passes no pinned node content (the inputs node_content_digest and
+# node_content_version both empty) the validation of regions refuses at plan,
+# before anything is created, a region whose control_plane_size is not empty;
+# empty sizes plan the network and the workers, whose render fits. With both
+# inputs set the control plane boots from the machine image that holds that
+# content and its user data is the image form, which fits; the refusal is
+# lifted. A precondition on each machine still refuses a render that does not
+# fit.
 
 data "aws_availability_zones" "available" {
   state = "available"
@@ -48,13 +51,69 @@ data "aws_ami" "ubuntu" {
   }
 }
 
-# The node image a control-plane machine boots from, when var.node_image_version
-# is set and var.image_id is not: the newest image named
-# noble-k3s-node-<version> that node-image/ captured in this account. Only an
-# image of this account, all of its volumes encrypted, is taken; none found
-# fails the plan. Workers stay on the stock image.
+# The pinned node content is two inputs the parent passes, like every other
+# deployment-wide input: node_content_digest and node_content_version (the
+# digest and the content version the node content's build recorded; the
+# release cut applies them to the parent's chart). The pack reads no file of
+# the repository for them. One set without the other is refused by name
+# (variables.tf).
+#
+# Not pinned (both empty, as on main): the shell first boot, the refusal of a
+# control plane (variables.tf, regions), and the node image only when
+# var.node_image_version asks for one, taken as before: the newest image named
+# noble-k3s-node-<version> that node-image/ captured in this account.
+#
+# Pinned (both set): a planned control plane boots from the image of this
+# account named noble-k3s-node-<node_content_version> AND tagged
+# <tag prefix>/content-digest with node_content_digest, the digest the
+# node-image module verified and baked. The
+# name stays readable by version; the identity is the digest. No image with
+# that digest fails the plan by name: it never falls back to another image of
+# the same name, an older one, var.image_id or the stock one. Of two images
+# with the digest the newest is taken. The user data is the image form of
+# that version, without the parent's six constants, which the image carries.
+#
+# Either way only an image of this account, private, all of its volumes
+# encrypted, is taken, and workers stay on the stock image (or var.image_id).
 locals {
-  node_image_lookup = var.image_id == "" && var.node_image_version != ""
+  node_content_pinned        = var.node_content_digest != "" && var.node_content_version != ""
+  parent_defaults_from_image = local.node_content_pinned || var.parent_defaults_from_image
+  node_image_version         = local.node_content_pinned ? var.node_content_version : var.node_image_version
+  node_image_lookup          = local.node_content_pinned ? length(local.control_plane_regions) > 0 : var.image_id == "" && var.node_image_version != ""
+}
+
+# Pinned only: every image of this account that holds the pinned content. It
+# is read first so that none found fails the plan with the pinned digest in
+# the message, before the image below is read.
+data "aws_ami_ids" "node" {
+  count  = local.node_content_pinned && local.node_image_lookup ? 1 : 0
+  owners = [var.node_image_owner]
+
+  filter {
+    name   = "name"
+    values = ["noble-k3s-node-${local.node_image_version}"]
+  }
+
+  filter {
+    name   = "tag:${local.tag_key_prefix}/content-digest"
+    values = [var.node_content_digest]
+  }
+
+  filter {
+    name   = "architecture"
+    values = ["x86_64"]
+  }
+
+  lifecycle {
+    precondition {
+      condition     = contains(["", var.node_content_version], var.node_image_version)
+      error_message = "The node content is pinned at ${var.node_content_version}: node_image_version must be empty or that version, because node_content_version is the one source of the version."
+    }
+    postcondition {
+      condition     = length(self.ids) > 0
+      error_message = "no machine image holds the pinned node content ${var.node_content_digest}: build it with the node-image module"
+    }
+  }
 }
 
 data "aws_caller_identity" "node_image" {
@@ -68,13 +127,23 @@ data "aws_ami" "node" {
 
   filter {
     name   = "name"
-    values = ["noble-k3s-node-${var.node_image_version}"]
+    values = ["noble-k3s-node-${local.node_image_version}"]
+  }
+
+  dynamic "filter" {
+    for_each = local.node_content_pinned ? [var.node_content_digest] : []
+    content {
+      name   = "tag:${local.tag_key_prefix}/content-digest"
+      values = [filter.value]
+    }
   }
 
   filter {
     name   = "architecture"
     values = ["x86_64"]
   }
+
+  depends_on = [data.aws_ami_ids.node]
 
   lifecycle {
     postcondition {
@@ -123,7 +192,7 @@ locals {
   region_label   = { for r in var.regions : r.code => "aws-${r.code}-rtz-prod" }
   image_id       = var.image_id != "" ? var.image_id : one(data.aws_ami.ubuntu[*].id)
   # The image of a control-plane machine: the node image when one is asked
-  # for, else the image of every machine.
+  # for or the node content is pinned, else the image of every machine.
   control_plane_image_id = local.node_image_lookup ? one(data.aws_ami.node[*].id) : local.image_id
 
   # Zone A of a region is its availability_zone, or the zones of the cloud
@@ -646,7 +715,7 @@ locals {
     }), local.site_tunnel_substitutes])
     mesh_peers_json            = local.mesh_peers_json[r.code]
     node_content_version       = var.node_content_version
-    parent_defaults_from_image = var.parent_defaults_from_image
+    parent_defaults_from_image = local.parent_defaults_from_image
     firstboot_sources = {
       registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
       registry_pull_user           = "robot$openova-bot"
@@ -787,8 +856,9 @@ resource "aws_instance" "cp" {
       error_message = "The control-plane render of the shared template is empty."
     }
 
-    # The render is the user data itself; it does not fit yet, and the
-    # validation of regions refuses the plan before this machine is planned.
+    # The render is the user data itself. The shell form does not fit, and
+    # while the node content is not pinned the validation of regions refuses
+    # the plan before this machine is planned; the image form fits.
     precondition {
       condition     = length(local.control_plane_render[each.key]) <= local.user_data_limit_bytes
       error_message = "The control-plane user data is larger than the 16384 bytes this cloud takes: a control plane on this cloud is refused until first boot is smaller."
