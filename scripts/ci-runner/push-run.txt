@@ -39,6 +39,7 @@ build-continuum-controller.yaml
 build-k8s-ws-proxy.yaml
 build-capability-probe.yaml
 build-bp-wordpress-tenant-pg.yaml
+build-site-tunnel.yaml
 # The images below had no line until 20 December 2026, so a push to their paths ended "not run
 # here" and the runner rebuilt none of them (it even called access-controller-build.yaml "a
 # check": its first job, test, writes nothing; its second, build, pushes). `ownci publishes`
