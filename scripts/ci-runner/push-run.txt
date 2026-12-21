@@ -76,8 +76,17 @@ cut-release-candidate.yaml
 # Started only by `run-push.sh -dispatch ... commit=<sha>` (on GitHub a workflow_run after
 # services-build, which the runner does not start): pins the meter image of bp-model-gateway.
 build-bp-model-gateway.yaml
-# release-train.yaml it wipes and installs a Sovereign with the mothership's key and the acceptance kubeconfigs of its environment gate, which the runner does not hold; docs/RUNBOOKS.md 0.8 starts it with gh workflow run
-# foundation-gate.yaml it runs the gate's tests against a Sovereign (release-train calls it), with kubeconfigs the runner does not hold
+# release-train.yaml it cuts, builds, stages and publishes a release; it installs nothing, and the flight and the gate are the two dispatches below (docs/RUNBOOKS.md 0.8)
+# foundation-gate.yaml it runs the gate's tests against a Sovereign; release-gate.yaml below calls it, with the kubeconfigs that dispatch's lines of push-secrets.txt give
+# Started only by `run-push.sh -dispatch release-gate.yaml flight_run=<run> env=<label> ...` (the line a flight prints, or
+# a gate alone): the gate of an installation that runs (host-jobs.txt bind). Past 12 hours the run is killed and its last
+# job, which shreds the parent kubeconfig, would not run: it bounds the gate's job live to 540 minutes to end inside them.
+release-gate.yaml timeout=12h
+# Started only by `run-push.sh -dispatch release-flight.yaml wipe_existing=<id> candidate_id=<id> ...` (docs/RUNBOOKS.md 0.8):
+# the flight wipes the installation and installs the candidate (host-jobs.txt bind); only with confirm_wipe=<the id it wipes>;
+# any other dispatch is a rehearsal: it does every read and check and stops before the wipe. Its jobs end inside 640 minutes (rules 90, flight 240, ready 300, end 10), so
+# the 12 hours never kill its last job, which shreds the keys.
+release-flight.yaml timeout=12h
 # Started by `run-push.sh -dispatch warmup-bastion-harbor.yaml ref=<ref>` (no push trigger; the
 # cut's commit carries [skip ci]) and run as the job warmup-bastion-harbor of catalyst-build and
 # blueprint-release: it copies every first-party image the ref pins from ghcr into the parent

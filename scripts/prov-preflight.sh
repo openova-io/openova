@@ -389,7 +389,7 @@ fi
 #    zombies queue forever) — it is not progressing and cannot merge/roll
 #    catalyst-api mid-prov, so it must NOT fail the gate; surface it as a
 #    ⚠ info line (id + age) instead. gh/API errors stay fail-closed (unknown -> ❌).
-#    The run that fires (GITHUB_RUN_ID: a run of .github/workflows/release-train.yaml) is not counted.
+#    The run that fires (GITHUB_RUN_ID: a run of .github/workflows/release-flight.yaml) is not counted.
 ci5=$(gh run list --repo openova-io/openova --limit 12 --json databaseId,name,status,createdAt 2>/dev/null | jq -c --arg r "${GITHUB_RUN_ID:-}" 'map(select((.databaseId | tostring) != $r))' 2>/dev/null | NOW="$(date -u +%s)" python3 -c '
 import sys,json,os,datetime
 now=int(os.environ["NOW"])

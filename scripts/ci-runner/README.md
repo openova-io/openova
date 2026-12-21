@@ -205,8 +205,16 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   rotation of the release key, `docs/RUNBOOKS.md` 2.16). So do `cut-release-candidate.yaml`
   (the cut of a release candidate; `dry_run=true` checks and pushes nothing) and
   `build-bp-model-gateway.yaml` (`commit=<sha>`; on GitHub a `workflow_run` the runner does not
-  start). `release-train.yaml` and `foundation-gate.yaml` are not run here: they need a
-  Sovereign's kubeconfigs. `warmup-bastion-harbor.yaml` copies every first-party image a ref pins
+  start). So do `release-flight.yaml` (the flight: `wipe_existing=<id> candidate_id=<id>
+  confirm_wipe=<the id of the deployment it wipes>` is the real flight; anything else, no
+  `confirm_wipe` or any other value, is a rehearsal that runs every read and check up to the
+  wipe, says in one line why it stopped, wipes nothing and ends green) and
+  `release-gate.yaml` (the gate of an installation that runs, with or without a flight before
+  it: `flight_run=<run> env=<label>`; it refuses a flight store another run began, and a store
+  of another flight), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
+  `release-train.yaml` and `foundation-gate.yaml` are not run here by themselves: the first
+  pushes releases and installs nothing, the second needs a Sovereign's kubeconfigs from a caller
+  (`release-gate.yaml` calls it). `warmup-bastion-harbor.yaml` copies every first-party image a ref pins
   from ghcr.io into the parent cluster's Harbor (project `openova-io`), from which the nodes of a
   fresh Sovereign pull. It runs by `-dispatch warmup-bastion-harbor.yaml ref=<ref>` (the cut's
   commit carries `[skip ci]`, so the cut needs it between its two dispatches) and as the job

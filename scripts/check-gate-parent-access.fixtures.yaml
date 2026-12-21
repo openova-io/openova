@@ -44,3 +44,15 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps: [{run: echo hi}]
+--- # fixture CALLER
+# A workflow of the list that calls the gate and hands it the secret by name, as release-gate.yaml does.
+on:
+  workflow_dispatch: {}
+permissions: {contents: read}
+jobs:
+  gate:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    permissions: {actions: read, contents: read, packages: write, pull-requests: read}
+    uses: ./.github/workflows/foundation-gate.yaml
+    secrets:
+      ACCEPTANCE_PARENT_KUBECONFIG: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
