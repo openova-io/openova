@@ -42,6 +42,7 @@ Format: lightweight ADR (Status / Context / Decision / Consequences / Shipped-vi
 | [0037](0037-managed-cluster-class-on-the-reference-cloud.md) | Managed cluster class on the reference cloud: Cilium owned by the platform replaces the network plug-in of the managed Kubernetes service, for the workloads of an Organization in one region, with no node port | Accepted |
 | [0038](0038-firewall-mechanism.md) | Firewall mechanism: Coraza in the Envoy of Cilium through a listener the platform writes, the native firewall as the second implementation, and the packages of epic NET-250 | Accepted |
 | [0039](0039-environment-objects-one-writer.md) | Environment objects have one writer: Flux applies them from files that the API of the Sovereign commits; CTL-182 moves the two writers of today and CTL-213 moves their lock stage to deny | Accepted |
+| [0040](0040-one-recorded-exception-to-the-one-kernel-component-rule.md) | One recorded exception to the one-kernel-component rule of ADR-0022: the first candidate after rc/20261128T193956Z-2a14ae1 may carry the four kernel moves of the coding phase, once, proven by a fresh install; the cut reads the exception from the record | Accepted |
 
 > **Numbering note:** numbers 0005–0008 were reserved for records that were never written (see the ADR-0009 header). They are never used. Record 0019, allocated below, closes them.
 
@@ -85,7 +86,9 @@ A record from 0016 on begins, directly under its title, with plain lines of the 
 - `Supersedes: ADR-NNNN` names a record that the new one replaces. When only a part is replaced, text after the number says which part.
 - `Unfreezes: <entry id>` names an entry of the stability register (`docs/ledger/stability.yaml`, which package FND-040 adds) whose frozen paths the decision allows to change.
 - `Retires-Check: <check id>` names a gate check of `docs/ledger/gates.yaml` that the decision removes.
-- The last three are optional and may repeat, one on a line. Other fields, such as `Date:`, may follow.
+- `Allows-Kernel-Moves-After: rc/<id>` names the newest release candidate before one transition that may carry more than one kernel move, against the rule of ADR-0022 that allows one. At most one such line in a record.
+- `Allows-Kernel-Move: <component> (<from> -> <to>)` names one kernel move of that transition, exactly as `scripts/release-candidate.sh cut` prints it; one line for each component that moved. The cut asks `tools/guards/cmd/kernel-exception`, which allows it only when exactly one accepted record names that candidate and exactly the components that moved, each with its versions (ADR-0040).
+- `Supersedes:`, `Unfreezes:` and `Retires-Check:` are optional and may repeat, one on a line. The two kernel lines are optional and go together. Other fields, such as `Date:`, may follow.
 
 A tool matches these lines exactly, at the start of a line. Records 0001 to 0015 are older than this form and are not changed to it. None of them carries an `Unfreezes:` or a `Retires-Check:` line, so none of them permits a change to a frozen path or the removal of a gate check.
 

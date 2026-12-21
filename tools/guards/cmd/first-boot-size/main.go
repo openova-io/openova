@@ -93,6 +93,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/decisionrecord"
 )
 
 const (
@@ -100,7 +102,7 @@ const (
 	providersDir  = "infra/providers"
 	worstCase     = "user_data_worst_case.py"
 	worstCaseJSON = "user_data_worst_case.json"
-	adrDir        = "docs/adr"
+	adrDir        = decisionrecord.Dir
 	unfreezeID    = "first-boot-size"
 	newMargin     = 1000
 	grow          = "first boot may not grow: move content out (to Git, to the secret store, to a chart) in the same change; the ceiling is lowered when content leaves and is never raised"
@@ -844,36 +846,18 @@ func decision(body string, adr func(num string) ([][]string, error)) ([]string, 
 	return out, nil
 }
 
-func holds(lines []string, want string) bool {
-	for _, l := range lines {
-		if l == want {
-			return true
-		}
-	}
-	return false
-}
+func holds(lines []string, want string) bool { return decisionrecord.Holds(lines, want) }
 
 // adrRecords: the lines (each with its trailing space removed) of every file
-// docs/adr/<num>-*.md at rev.
+// docs/adr/<num>-*.md at rev, read by the shared reader of decision records.
 func adrRecords(root, rev, num string) ([][]string, error) {
-	list, err := git(root, "ls-tree", "--name-only", rev, adrDir+"/")
+	records, err := decisionrecord.At(root, rev, num)
 	if err != nil {
 		return nil, err
 	}
 	var out [][]string
-	for _, p := range strings.Split(strings.TrimSpace(list), "\n") {
-		if !strings.HasPrefix(p, adrDir+"/"+num+"-") || !strings.HasSuffix(p, ".md") {
-			continue
-		}
-		text, err := git(root, "show", rev+":"+p)
-		if err != nil {
-			return nil, err
-		}
-		var lines []string
-		for _, l := range strings.Split(text, "\n") {
-			lines = append(lines, strings.TrimRight(l, " \t\r\n\v\f"))
-		}
-		out = append(out, lines)
+	for _, r := range records {
+		out = append(out, r.Lines)
 	}
 	return out, nil
 }

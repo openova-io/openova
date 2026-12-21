@@ -7,6 +7,8 @@
 # after its version was set (exit 6, scripts/check-chart-content-after-version.py, #7922). The
 # section after it proves that the kernel rule reads upstream versions only: a file:// library
 # dependency is no move, any other file:// dependency of a kernel chart is refused (exit 4).
+# There, two moves are refused without a decision record and pass with an accepted one that
+# names them (ADR-0040), not with a third move, a record not accepted or a later candidate.
 # The batch section ends with the cut of the workflow's dry step in that step's environment, the
 # registry's two reads answered by stubs on PATH.
 # Exit 0: every case passed. Exit 1: a case failed (named).
@@ -281,10 +283,28 @@ dry 2 "kernel: (c) two upstream versions moved"
 says "kernel: (c) says two moved" "refused: 2 kernel components moved since rc/$K1"
 says "kernel: (c) names openbao" "  openbao (openbao=1.0.0 -> openbao=1.0.1)"
 lacks "kernel: (c) a library dependency is never a move" "kube-access-lib=0.1.0"
+says "kernel: (c) says no decision record allows it" "no decision record in docs/adr allows kernel moves"
+# One accepted decision record may allow exactly one transition (ADR-0040): the earlier candidate,
+# the components that moved and their versions, read at the commit that is cut.
+mkdir -p "$W/seed/docs/adr"
+printf '# ADR-0040 - a test record\n\nStatus: Accepted\nAllows-Kernel-Moves-After: rc/%s\nAllows-Kernel-Move: cilium (cilium=1.0.1 -> cilium=1.0.2)\nAllows-Kernel-Move: openbao (openbao=1.0.0 -> openbao=1.0.1)\n' "$K1" > "$W/seed/docs/adr/0040-kernel.md"
+commit "kernel: a decision record allows the two moves"
+dry 0 "kernel: (f) an accepted decision record allows exactly these two moves"
+says "kernel: (f) names the record" "allowed by ADR-0040 (docs/adr/0040-kernel.md): the 2 kernel moves since rc/$K1"
+kchart kyverno 1.0.1 "$L"; commit "kernel: a third move the record does not name"
+dry 2 "kernel: (f) a third move is refused"
+says "kernel: (f) names the move the record does not allow" "kyverno (kyverno=1.0.0 -> kyverno=1.0.1) moved, and docs/adr/0040-kernel.md does not allow it"
+kchart kyverno 1.0.0 "$L"; sed -i 's/^Status: Accepted$/Status: Proposed/' "$W/seed/docs/adr/0040-kernel.md"; commit "kernel: the record is not accepted"
+dry 2 "kernel: (f) a record that is not accepted allows nothing"
+says "kernel: (f) says the record is not accepted" "docs/adr/0040-kernel.md allows kernel moves but does not hold the line 'Status: Accepted'"
+sed -i 's/^Status: Proposed$/Status: Accepted/' "$W/seed/docs/adr/0040-kernel.md"
 kchart cilium 1.0.1 "$L"; kchart openbao 1.0.0 "$L"; commit "kernel: the upstream versions of rc/$K1 again"
 RC_COHERENCE_CMD=true RC_CUT_TIME=29990302T000000Z run 0 "kernel: a candidate whose kernel charts have the library" cut
 K2="$(cat "$W/out")"
 says "kernel: a cut with the library added says none moved" "kernel components moved since rc/$K1: none"
+kchart cilium 1.0.2 "$L"; kchart openbao 1.0.1 "$L"; commit "kernel: the same two moves after the next candidate"
+dry 2 "kernel: (g) the record allows its transition once: not after the next candidate"
+says "kernel: (g) says the record names another earlier candidate" "docs/adr/0040-kernel.md allows the kernel moves after rc/$K1, not after rc/$K2"
 for c in cilium:1.0.1 flux:2.0.0 crossplane:1.0.0 openbao:1.0.0 kyverno:1.0.0 cnpg:1.0.0 cert-manager:1.0.0; do kchart "${c%%:*}" "${c#*:}"; done
 commit "kernel: every kernel chart drops the library"
 dry 0 "kernel: the library dependency goes, no upstream version moved"

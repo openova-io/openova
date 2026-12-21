@@ -292,9 +292,12 @@ jobs:
           set -euo pipefail
           git worktree add --detach -q "$RUNNER_TEMP/candidate" "$COMMIT"
           # The check is this workflow's commit (the script and the program it runs, which find the tree they measure
-          # beside themselves); the tree it measures is the candidate's.
+          # beside themselves); the tree it measures is the candidate's. The program's reader of decision records
+          # (tools/guards/internal/decisionrecord) goes with it: a candidate cut before the reader existed lacks it.
           cp scripts/cloudinit-size-check.sh scripts/cloudinit-size-check.py "$RUNNER_TEMP/candidate/scripts/"
           cp -r tools/guards/cmd/first-boot-size "$RUNNER_TEMP/candidate/tools/guards/cmd/"
+          mkdir -p "$RUNNER_TEMP/candidate/tools/guards/internal"
+          cp -r tools/guards/internal/decisionrecord "$RUNNER_TEMP/candidate/tools/guards/internal/"
           rc=0
           ( cd "$RUNNER_TEMP/candidate" && NO_COLOR=1 bash scripts/cloudinit-size-check.sh both ) > "$RUNNER_TEMP/size.log" 2>&1 || rc=$?
           worst="$(grep -E '^ +(PASS|WARN|FAIL) .+ \(worst case\): [0-9]+ bytes, limit [0-9]+' "$RUNNER_TEMP/size.log")" || rc="$rc, no worst-case line"

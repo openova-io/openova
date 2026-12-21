@@ -2,7 +2,8 @@
 #
 # The rules are in scripts/release-candidate.sh. A pull request that changes the tool, its
 # test, the chart-content check it calls (scripts/check-chart-content-after-version.py and its
-# allow list) or this file runs the test only. A run started by hand runs the test, then
+# allow list), the reader of the kernel exception it asks (tools/guards/cmd/kernel-exception,
+# ADR-0040) or this file runs the test only. A run started by hand runs the test, then
 # "release-candidate.sh cut", and writes the candidate into the job summary. The cut needs the
 # whole history of main (fetch-depth: 0): the chart-content check reads it.
 #
@@ -52,6 +53,9 @@ on:
       - '.github/workflows/cut-release-candidate.yaml'
       - 'platform/flux/chart/**'
       - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/cmd/kernel-exception/**'
+      - 'tools/guards/internal/decisionrecord/**'
+      - 'docs/adr/**'
       - 'tools/guards/go.mod'
 
 permissions:

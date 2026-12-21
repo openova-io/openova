@@ -33,7 +33,9 @@
 #     Exit 1: the pins are not coherent (the coherence output names the pin), or the commit
 #             of the cut was refused (a line of release/pending that is not a version, or a
 #             release guard that failed on the commit).
-#     Exit 2: more than one kernel component moved (named on stderr).
+#     Exit 2: more than one kernel component moved (named on stderr), unless one accepted
+#             decision record of docs/adr allows exactly that transition (ADR-0040, asked
+#             through tools/guards/cmd/kernel-exception, which names the record or the reason).
 #     Exit 3: the ref rc/<id> exists.
 #     Exit 4: the tool could not run (argument, commit not on origin/main, unreadable
 #             input, a shallow history, failed fetch or push), or a kernel chart at the
@@ -241,7 +243,7 @@ python3 scripts/check-release-lockstep-writer.py --scratch-dir "$(mktemp -d)"
 KIT_RENDER_DIR="$(mktemp -d)" bash scripts/check-freshprov-image-registry.sh --list-images >/dev/null'
 
 cmd_cut() {
-  local commit="" dry=0 sha t id prev rc moved n old new cut pushed=1
+  local commit="" dry=0 sha t id prev rc moved n old new cut pushed=1 bin why
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --commit) [ "$#" -ge 2 ] || die "--commit needs a value"; commit="$2"; shift 2 ;;
@@ -303,9 +305,18 @@ cmd_cut() {
       <(printf '%s\n' "$old") <(printf '%s\n' "$new"))"
     n="$(printf '%s' "$moved" | grep -c . || true)"
     if [ "$n" -gt 1 ]; then
-      say "refused: $n kernel components moved since rc/$prev, at most one may:"
-      printf '%s\n' "$moved" | sed 's/^/  /' >&2
-      exit 2
+      # One accepted decision record at the commit may allow exactly this transition (ADR-0040).
+      bin="$(mktemp -d)"; rc=0; why=""
+      (cd "$HERE/../tools/guards" && go build -o "$bin/kernel-exception" ./cmd/kernel-exception) >&2 || rc=2
+      [ "$rc" -ne 0 ] || why="$(printf '%s\n' "$moved" | "$bin/kernel-exception" -root "$ROOT" -rev "$sha" -after "rc/$prev")" || rc=$?
+      rm -rf "$bin"
+      if [ "$rc" -ne 0 ]; then
+        say "refused: $n kernel components moved since rc/$prev, at most one may:"
+        printf '%s\n' "$moved" | sed 's/^/  /' >&2
+        [ -z "$why" ] || printf '%s\n' "$why" | sed 's/^/  /' >&2
+        exit 2
+      fi
+      say "$why"
     fi
     say "kernel components moved since rc/$prev: ${moved:-none}"
   fi

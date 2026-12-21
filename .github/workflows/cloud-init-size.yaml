@@ -46,6 +46,7 @@ on:
       - 'scripts/cloudinit-size-check.sh'
       - 'scripts/cloudinit-size-check.py'
       - 'tools/guards/cmd/first-boot-size/**'
+      - 'tools/guards/internal/decisionrecord/**'
       - '.github/workflows/cloud-init-size.yaml'
   pull_request:
     paths:
