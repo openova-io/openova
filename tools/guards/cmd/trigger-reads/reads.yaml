@@ -309,14 +309,6 @@ accepted:
     path: core/services/domain/store/store.go
     reason: not changed in 30 days; owed (read by
       products/catalyst/bootstrap/api/internal/handler/chroot_parent_domains_seed_test.go:78)
-  - workflow: .github/workflows/build-site-tunnel.yaml
-    path: products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json
-    reason: the parent's golden file of the site tunnel's values; a change to
-      it starts test-bootstrap-api.yaml, whose
-      TestRun_TwoRegionPairMatchesTheGoldenFile holds it to the parent's real
-      output; the agent's parser test reads it again on the next change under
-      core/cmd/site-tunnel; owed: the path joins this workflow's trigger in the
-      chart's change to the workflow (where the build writes its pin)
   - workflow: .github/workflows/test-bootstrap-api.yaml
     path: scripts/check-cutover-version-floor.py
     reason: not changed in 30 days; owed (read by

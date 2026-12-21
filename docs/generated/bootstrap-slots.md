@@ -66,6 +66,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 25 | 25-grafana.yaml | bp-grafana | grafana | grafana | bp-grafana | bp-cnpg, bp-loki, bp-mimir, bp-tempo, bp-keycloak, bp-gateway-api, bp-external-secrets, bp-postgres-shared-b, bp-secrets-store-csi | - | same |
 | 26 | 26-network-policies.yaml | bp-network-policies | network-policies | catalyst-system | bp-network-policies | bp-cilium | `values.enabled=true` | same |
 | 26b | 26b-bp-plane-isolation.yaml | bp-plane-isolation | plane-isolation | catalyst-system | bp-plane-isolation | bp-cilium, bp-network-policies | - | same |
+| 26c | 26c-bp-site-tunnel.yaml | bp-site-tunnel | site-tunnel | kube-system | bp-site-tunnel | bp-cilium | `values.enabled=${SITE_TUNNEL_ENABLED:=false}` | same |
 | 27 | 27-kyverno.yaml | bp-kyverno | kyverno | kyverno | bp-kyverno | bp-cilium, bp-cert-manager | - | same |
 | 27a | 27a-kyverno-policies.yaml | bp-kyverno-policies | kyverno-policies | kyverno | bp-kyverno-policies | bp-kyverno | - | same |
 | 28 | 28-reloader.yaml | bp-reloader | reloader | reloader | bp-reloader | - | - | same |

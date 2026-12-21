@@ -549,6 +549,14 @@ slots:
     # baseline this tightens per-component).
     depends_on: [bp-cilium, bp-network-policies]
     wave: W2.K3
+  - slot: 26c
+    name: bp-site-tunnel
+    # The site tunnel: a WireGuard link between the gateway node of this
+    # region and the gateway node of the paired region on the other cloud.
+    # The DaemonSet sets the link and its routes on the node beside the CNI,
+    # so it waits for bp-cilium only. One provider renders nothing.
+    depends_on: [bp-cilium]
+    wave: W2.K3
   # ---- Tier 7: security + policy (W2.K3, slots 27-34) -----------------------
   - slot: 27
     name: bp-kyverno

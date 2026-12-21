@@ -70,6 +70,7 @@ resources:
   - ../../../../bootstrap-kit/25-grafana.yaml
   - ../../../../bootstrap-kit/26-network-policies.yaml
   - ../../../../bootstrap-kit/26b-bp-plane-isolation.yaml
+  - ../../../../bootstrap-kit/26c-bp-site-tunnel.yaml
   - ../../../../bootstrap-kit/27-kyverno.yaml
   - ../../../../bootstrap-kit/27a-kyverno-policies.yaml
   - ../../../../bootstrap-kit/28-reloader.yaml

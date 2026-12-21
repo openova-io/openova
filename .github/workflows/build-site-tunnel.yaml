@@ -6,9 +6,10 @@
 # build step that is not reproducible is caught before anything is published. The build reads
 # only public sources and needs no secret: a pull-request run tests, builds and compares,
 # publishes nothing and is given no secret. Only on main the registry login runs, the second
-# build is pushed, signed through the shared signing action, and its digest is recorded in
-# core/cmd/site-tunnel/image.yaml on the pending-release branch, the way build-node-content
-# records its artifact digest.
+# build is pushed, signed through the shared signing action, and its digest is written into
+# image.digest of platform/site-tunnel/chart/values.yaml on the pending-release branch, the way
+# services-build.yaml writes the image digests of the chart platform/mimir/chart; the next cut
+# of a release candidate applies it to main and publishes bp-site-tunnel with that digest.
 name: Build site-tunnel
 
 on:
@@ -17,10 +18,20 @@ on:
     paths:
       - 'core/cmd/site-tunnel/**'
       - '.github/workflows/build-site-tunnel.yaml'
+      # The agent's parser test reads the parent's golden file of the
+      # tunnel's values; the parent's package writes the output it pins.
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/**'
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json'
   pull_request:
     paths:
       - 'core/cmd/site-tunnel/**'
       - '.github/workflows/build-site-tunnel.yaml'
+      # The agent's parser test reads the parent's golden file of the
+      # tunnel's values; the parent's package writes the output it pins.
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/**'
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json'
+      # The step that checks the image name reads the chart values.
+      - 'platform/site-tunnel/chart/values.yaml'
   workflow_dispatch:
 
 permissions:
@@ -57,14 +68,14 @@ jobs:
           go vet ./...
           go test -count=1 -race ./...
 
-      # The image file names the image this workflow publishes; a different name fails here,
-      # before a build.
+      # The chart values name the image this workflow publishes and hold its one digest line; a
+      # different name fails here, before a build.
       - name: Check the image file names this image
         run: |
           set -euo pipefail
-          f=core/cmd/site-tunnel/image.yaml
-          grep -qx "image: ${IMAGE}" "$f"
-          test "$(grep -c '^digest: ' "$f")" = 1
+          f=platform/site-tunnel/chart/values.yaml
+          test "$(yq '.image.repository' "$f")" = "${IMAGE}"
+          test "$(grep -c '^  digest: ' "$f")" = 1
 
       - name: Compute short SHA
         id: vars
@@ -122,17 +133,28 @@ jobs:
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
 
-      # The image file holds exactly one digest line; the digest of the signed image replaces it.
+      # The chart values hold exactly one digest line, image.digest; the digest of the signed
+      # image replaces it and nothing else changes. A digest equal to the one pinned writes
+      # nothing.
       - name: Record the image digest
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          f=core/cmd/site-tunnel/image.yaml
-          test "$(grep -c '^digest: ' "$f")" = 1
-          sed -i -E "s|^digest: .*\$|digest: \"${DIGEST}\"|" "$f"
-          grep -qx "digest: \"${DIGEST}\"" "$f"
+          f=platform/site-tunnel/chart/values.yaml
+          test "$(grep -c '^  digest: ' "$f")" = 1
+          sed -i -E "/^image:/,/^[a-z]/ s|^  digest: .*\$|  digest: \"${DIGEST}\"|" "$f"
+          if [ "$(yq '.image.digest' "$f")" != "${DIGEST}" ]; then
+            echo "::error::$f: the write did not set image.digest to ${DIGEST}"
+            exit 1
+          fi
+          changed="$(git diff --numstat -- "$f")"
+          if [ -n "${changed}" ] && [ "${changed}" != "$(printf '1\t1\t%s' "$f")" ]; then
+            echo "::error::$f: the write changed more than the line image.digest"
+            git diff -- "$f"
+            exit 1
+          fi
           git diff -- "$f"
 
       - name: Push the image pin
@@ -140,7 +162,7 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
-          paths: core/cmd/site-tunnel/image.yaml
+          paths: platform/site-tunnel/chart/values.yaml
           commit-message: "deploy: pin site-tunnel image ${{ steps.build.outputs.digest }} (built from ${{ steps.vars.outputs.sha_short }})"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 

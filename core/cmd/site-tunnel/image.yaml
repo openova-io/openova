@@ -1,7 +1,0 @@
-# The image of the site-tunnel agent and the digest of its last signed build.
-# .github/workflows/build-site-tunnel.yaml replaces the digest line on main
-# after it signed the build and holds this file on the pending-release branch
-# through the deploy-bump action; the next release cut applies it. The chart
-# of the agent reads the digest from here.
-image: ghcr.io/openova-io/openova/site-tunnel
-digest: ""

@@ -156,6 +156,7 @@ on:
       - 'products/catalyst/bootstrap/api/internal/modelkeys/modelkeys.go'
       - 'products/catalyst/bootstrap/api/internal/providers/**'
       - 'products/catalyst/bootstrap/api/internal/secretfile/secretfile.go'
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json'
       - 'products/chargeback/README.md'
       - 'products/chargeback/cmd/chargeback/database.go'
       - 'products/ops-records/internal/judge/fixer.go'
