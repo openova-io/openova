@@ -79,10 +79,10 @@ def worst_case(c, limit, n=2):
             "k3s_agent_token": {code: {"result": c.filler("k3s-agent-" + code, c.TOKENS["k3s"], c.ALNUM)} for code in codes}, "keycloak_client_secret_salt": {"result": c.filler("keycloak-salt", 48, c.ALNUM)},
         },
     }
-    # The workers' join address: the DHCP address of the region's first control
-    # plane (huaweicloud_compute_instance.control_plane[...].access_ip_v4), of
-    # the longest form in its /24.
-    standins = {"cp_primary_private_ip_by_region": {code: f"10.{247 - i}.1.254" for i, code in enumerate(codes)}}
+    # The workers' join address: the DHCP address of the region's first control plane (huaweicloud_compute_instance.control_plane[...].access_ip_v4), of the
+    # longest form in its /24. site_tunnel_enabled: every region is measured as a region paired with a peer of another provider group (main.tf), whose control
+    # plane gains the substitute CILIUM_MTU, the larger first boot; the aws pack measures its paired line the same way (its stand-in site_tunnel_substitutes).
+    standins = {"cp_primary_private_ip_by_region": {code: f"10.{247 - i}.1.254" for i, code in enumerate(codes)}, "site_tunnel_enabled": True}
     roots = ["cp_cloud_init_by_region", "worker_cloud_init_by_region"]
 
     def surfaces(out):  # the primary and the last secondary

@@ -115,7 +115,7 @@ The network registry is the record of every address, cluster name and cluster id
 | Field | Type | Meaning |
 |---|---|---|
 | `podSupernet` | IPv4 CIDR | One range that holds every `podCIDR`: `10.42.0.0/15` for one or two regions, `10.40.0.0/13` for three to six, counted over the whole Sovereign (`region_count_total`, at least the module's own regions) |
-| `mtu` | integer, 1280 to 9000 | The MTU given to Cilium (cilium-config `mtu`): the MTU of the node interface, `local.node_interface_mtu` of the module (1500 on Huawei and local, 1450 on Hetzner), never a value with an overhead taken off; Cilium takes the WireGuard overhead (80) off itself, so the pods get `mtu` - 80 |
+| `mtu` | integer, 1280 to 9000 | The MTU given to Cilium (cilium-config `mtu`): the MTU of the node interface, `local.node_interface_mtu` of the module (1500 on Huawei and local, 1450 on Hetzner), never a value with an overhead taken off; Cilium takes the WireGuard overhead (80) off itself, so the pods get `mtu` - 80. In a region that publishes `siteTunnel` (section 2.3) it is the site tunnel's MTU instead, `local.site_tunnel_mtu` (1420 on Huawei), which the pack also writes to the first boot as the substitute `CILIUM_MTU`, so Cilium has it from the first pod |
 | `regionSeparation` | `none`, `zone` or `site` | `site` when every region has a different `cloudRegion`; `zone` when cloud regions repeat but every pair of `cloudRegion` and `az` is different; `none` otherwise and for one region |
 | `controlPlaneAccess.adminCIDRs`, `controlPlaneAccess.provisionerCIDRs` | list of CIDR, may be empty | Sources of the API port: the sovereign-admin source list and the provisioner source list. Empty until the module has these lists |
 | `regions` | list, 1 to 6 entries | One entry per region, in the module's region order |
@@ -128,12 +128,13 @@ The network registry is the record of every address, cluster name and cluster id
 | `regions[].meshEndpoint` | object `{ips, port}` | Present when there is more than one region: the addresses peers dial and the dial port |
 | `regions[].edgeAddress` | IPv4 address | The public address clients reach in the region |
 | `regions[].egressAddresses` | list of IPv4 address, at least one | Source addresses of traffic that leaves the region's nodes and pods |
+| `regions[].siteTunnel` | object of the five fields of section 2.3 | Present only when the Sovereign has regions in another module (`region_count_total` greater than the module's own regions): how a peer reaches the region through the site tunnel (section 2.3) |
 
 The rules. A violation prints one line that starts with the rule name.
 
 | Rule | A document passes when |
 |---|---|
-| `document-shape` | every field above is present with its type and range, `meshEndpoint` is the only optional field, and no other field exists |
+| `document-shape` | every field above is present with its type and range, `meshEndpoint` and `siteTunnel` are the only optional fields, and no other field exists |
 | `unique-cluster-id` | no two regions share `clusterID` |
 | `unique-cluster-name` | no two regions share `clusterName` |
 | `unique-ranges` | no two of all `nodeCIDR`, `podCIDR` and `serviceCIDR` values overlap |
@@ -159,6 +160,27 @@ The rules. A violation prints one line that starts with the rule name.
 | `name_prefix` | The prefix of the module's resource names | Refused |
 
 A per-region fact has one entry for every region code. The post-hand-over step writes, in the cluster of each region, the key `facts.auto.tfvars.json` of ConfigMap `catalyst-infra/infrastructure-facts`: these keys as the module gives them, plus `region_code` (the code of the region whose cluster holds the ConfigMap: the one region of `network_registry` whose `clusterName` and `clusterID` are the cluster's own `CLUSTER_MESH_NAME` and `CLUSTER_MESH_ID`), `sovereign_fqdn` (the cluster's `SOVEREIGN_FQDN`) and `deployment_id`. It refuses a region whose code is not found exactly once, a per-region fact without an entry for that code, and a module that gives one of those three keys itself. The join token of the node pools is not a fact: first boot writes it into Secret `catalyst-infra/k3s-join`, key `token`.
+
+### 2.3 The site tunnel (`siteTunnel`)
+
+When the regions of one Sovereign are built by modules of different clouds, the node addresses of each region stay private and the mesh is unchanged; the regions reach each other through ONE WireGuard tunnel between the control-plane node of each region, on the public address that node already has. A module whose regions are all of the Sovereign (`region_count_total` not greater than its own regions) publishes no `siteTunnel` and plans no resource for it. Otherwise each of its regions publishes `siteTunnel` in the network registry. It is one shape for every pack, an object of exactly these fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `endpoint` | string, an IPv4 address | The public address of the region's control-plane node, the region's tunnel gateway |
+| `port` | number, an integer | The WireGuard port of the gateway, 51820 |
+| `gatewayAddress` | string, an IPv4 address | The private node address of the gateway, the next hop of the peer's routes to the region |
+| `tunnelAddress` | string, an IPv4 address | The region's own address inside the tunnel, an address of the region's network outside its node subnet |
+| `mtu` | number, an integer | The tunnel's MTU. The pack takes it from the one setting that also writes the substitute `CILIUM_MTU` (`local.site_tunnel_mtu`, 1420 in the packs `aws` and `huawei`), so it equals the registry's `mtu` (section 2.1). The two regions of a pair publish the same value |
+
+How a pack builds the resources below (with `for_each` over its peers or in another form) is the pack's own. For every peer entry of `peer_registry_json` that carries `siteTunnel` the module plans, in each of its regions:
+
+- one firewall rule that admits 51820/udp from the peer's `endpoint` only, written as a `/32`; the module refuses an endpoint that is a range;
+- routes of the peer's `nodeCIDR`, `podCIDR` and `tunnelAddress` (as a `/32`) through the region's control-plane node; at plan time the module refuses, each by name, a peer range that is not an IPv4 range, a default route (prefix length 0), and a peer range that overlaps the node, pod or service range of one of its regions, the rest of that region's network (where its own `tunnelAddress` is), or the `nodeCIDR` or `podCIDR` of a peer (the same peer's other range included);
+- firewall rules that admit TCP, UDP and ICMP from the peer's `nodeCIDR` and `podCIDR`;
+- the source and destination check of the node stays off, so the node forwards what it does not own.
+
+A peer entry without `siteTunnel` adds none of these. First boot: a module whose regions are all of the Sovereign renders it unchanged, byte for byte; in a region that publishes `siteTunnel` the control-plane node's first boot gains exactly one value, the substitute `CILIUM_MTU` (section 2.1, `mtu`), 31 bytes in the measured worst case of the pack `huawei` (30558 to 30589), under the existing first-boot ceilings. The boot data does not bring the tunnel up. The pack `huawei` carries it in `site-tunnel.tf`; its `tests/site-tunnel.tftest.hcl` holds the counts above, that `siteTunnel.mtu` of every region equals the value written as `CILIUM_MTU`, and that a module of one cloud plans no resource and no field. A pack that offers the site tunnel has that test file, and `TestProviderPacks` (sub-test `site tunnel`) holds the field, its fields and their types, and the file together.
 
 ### 3. Names, tags and labels
 
@@ -205,6 +227,7 @@ Every module renders the control-plane boot data with the one shared template, `
 2. Each module has `tests/contract.tftest.hcl`. Its body is the same in every module (`infra/providers/_contract/contract.tftest.body.hcl`). It plans the module for one region and for two regions and asserts `contract_version` and the keys of `control_plane_ips_per_region`. A module's own required variables, such as its credentials, come from `tests/contract.auto.tfvars.json`.
 3. CI finds the modules by directory. No workflow holds a list of provider names.
 4. `TestProviderPacks` checks the seal hook of contract C8 (`docs/contracts/c8-seal-provider.md`) in every pack (added by CLD-092). The directory `seal/` declares exactly the inputs and the outputs of the contract, with their types, defaults and sensitive flags. Its output `kind` is a literal `static-node-file` or `cloud-key-service` and equals `spec.seal.kind` of the pack's profile, which the profile schema requires. The module calls the hook once as `module "seal"` with `source = "./seal"`, emits `seal_kind` as `module.seal.kind`, and declares `random_password.k3s_server_token` and `random_password.k3s_agent_token`, each with `for_each`, `length = 64` and `special = false`.
+5. `TestProviderPacks` (sub-test `site tunnel`) checks section 2.3 in every pack: a pack has `tests/site-tunnel.tftest.hcl` exactly when its network registry names `siteTunnel`; the object holds exactly the fields of the table of section 2.3, and no field holds a value whose type the source fixes as another type than the table's; and this document names `siteTunnel`. It reads none of the resources a pack builds for the tunnel.
 
 ### 7. What the two modules do today
 

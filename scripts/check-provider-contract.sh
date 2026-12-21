@@ -61,6 +61,10 @@
 #  20  The module admits the peers of var.peer_registry_json, one address
 #      each, validates that input, and tests/peers.tftest.hcl refuses a peer
 #      given as a range.
+#  21  A pack has tests/site-tunnel.tftest.hcl exactly when its network
+#      registry names siteTunnel, the object holds exactly the fields of the
+#      table of section 2.3, none of another type, and PROVIDER-INTERFACE.md
+#      names the field; how a pack builds the tunnel's resources is not read.
 # The other half of gate check CLD-G03, `tofu test` in every module, needs
 # OpenTofu and runs in the workflows catalyst-build, infra-hetzner-tofu,
 # infra-huawei-tofu and infra-local-tofu.
@@ -78,7 +82,7 @@ run_check() {
   (cd "$API" && go test -count=1 "${PKGS[@]}")
 }
 
-# run_on <dir>: the file rules (1 to 20) against a copy of infra/providers.
+# run_on <dir>: the file rules (1 to 21) against a copy of infra/providers.
 run_on() {
   (cd "$API" && CLOUDPROFILE_PROVIDERS_DIR="$1" CONFORMANCE_PROVIDERS_DIR="$1" go test -count=1 -run '^(TestPackFiles|TestContractFile|TestProviderPacks)$' "${PKGS[@]}") >/dev/null 2>&1
 }
@@ -91,6 +95,7 @@ self_test() {
     rm -rf "$tmp/p"
     mkdir -p "$tmp/p"
     cp -R "$ROOT/infra/providers/_contract" "$tmp/p/_contract"
+    cp "$ROOT/infra/providers/PROVIDER-INTERFACE.md" "$tmp/p/"
     local d n
     for d in "$ROOT"/infra/providers/*/; do
       n="$(basename "$d")"
@@ -100,6 +105,7 @@ self_test() {
       cp "$d/tests/contract.tftest.hcl" "$tmp/p/$n/tests/"
       if [ -f "$d/tests/not-offered.tftest.hcl" ]; then cp "$d/tests/not-offered.tftest.hcl" "$tmp/p/$n/tests/"; fi
       if [ -f "$d/tests/peers.tftest.hcl" ]; then cp "$d/tests/peers.tftest.hcl" "$tmp/p/$n/tests/"; fi
+      if [ -f "$d/tests/site-tunnel.tftest.hcl" ]; then cp "$d/tests/site-tunnel.tftest.hcl" "$tmp/p/$n/tests/"; fi
       if [ -d "$d/seal" ]; then cp -R "$d/seal" "$tmp/p/$n/seal"; fi
       if [ -d "$d/day2" ]; then cp -R "$d/day2" "$tmp/p/$n/day2"; fi
     done
@@ -328,6 +334,14 @@ self_test() {
   copy
   rm "$tmp/p/$first/tests/peers.tftest.hcl"
   expect fail "rule 20: a pack without the test that refuses a peer given as a range fails"
+
+  copy
+  rm -f "$tmp/p"/*/tests/site-tunnel.tftest.hcl
+  expect fail "rule 21: a pack that publishes siteTunnel without its test fails"
+
+  copy
+  sed -i 's/siteTunnel/siteTunnelRenamed/g' "$tmp/p/PROVIDER-INTERFACE.md"
+  expect fail "rule 21: a contract document that does not name siteTunnel fails"
 
   [ "$failed" = 0 ] || { echo "provider-contract self-test: FAILED"; return 1; }
   echo "provider-contract self-test: ok"

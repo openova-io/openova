@@ -22,7 +22,16 @@
 //	registry     an attribute mtu of the module (the network registry, which
 //	             gate check NET-G08 compares with cilium-config mtu) is not
 //	             local.node_interface_mtu, or the module has none
-//	pack         the substitute CILIUM_MTU the pack writes (a line
+//	tunnel       the registry mtu is local.cilium_mtu (a region with a site
+//	             tunnel, a peer region in another provider group, gives
+//	             Cilium the tunnel's MTU) but the module does not state
+//	             cilium_mtu once as local.site_tunnel_enabled ?
+//	             local.site_tunnel_mtu : local.node_interface_mtu, does not
+//	             state site_tunnel_mtu once as a plain integer from 1280 to
+//	             9000, or does not state cilium_mtu_substitute (the first-boot
+//	             CILIUM_MTU of such a region) once as tunnelSubstitute, which
+//	             takes the number from ${local.site_tunnel_mtu}, never a literal
+//	pack        the substitute CILIUM_MTU the pack writes (a line
 //	             CILIUM_MTU: "<n>" of provider-substitutes.yaml.tftpl, or a
 //	             map entry CILIUM_MTU = ... of main.tf) is not the interface
 //	             MTU, is written twice, or is not a plain integer (main.tf may
@@ -69,12 +78,23 @@ const (
 	minMTU        = 1280
 	maxMTU        = 9000
 	kitSubstitute = "CILIUM_MTU"
+	// A region with a site tunnel (a peer region in another provider group)
+	// gives Cilium the tunnel's MTU, one plain integer: the registry then
+	// reads local.cilium_mtu, which must be exactly tunnelChoice.
+	tunnelRef    = "local.cilium_mtu"
+	tunnelChoice = "local.site_tunnel_enabled ? local.site_tunnel_mtu : local.node_interface_mtu"
+	// The first-boot CILIUM_MTU of such a region: the same number, read from
+	// site_tunnel_mtu, so the boot value and the registry cannot differ.
+	tunnelSubstitute = `local.site_tunnel_enabled ? "CILIUM_MTU: \"${local.site_tunnel_mtu}\"\n" : ""`
 )
 
 var (
 	reInterface  = regexp.MustCompile(`^node_interface_mtu\s*=\s*(.*)$`)
 	reRegistry   = regexp.MustCompile(`^mtu\s*=\s*(.*)$`)
-	rePackHCL    = regexp.MustCompile(`^"?CILIUM_MTU"?\s*=\s*(.*)$`)
+	reTunnelMTU  = regexp.MustCompile(`^site_tunnel_mtu\s*=\s*(.*)$`)
+	reCiliumMTU  = regexp.MustCompile(`^cilium_mtu\s*=\s*(.*)$`)
+	reSubstitute = regexp.MustCompile(`^cilium_mtu_substitute\s*=\s*(.*)$`)
+	rePackHCL   = regexp.MustCompile(`^"?CILIUM_MTU"?\s*=\s*(.*)$`)
 	rePackYAML   = regexp.MustCompile(`^CILIUM_MTU\s*:\s*(.*)$`)
 	reYAMLMTU    = regexp.MustCompile(`^MTU\s*:\s*(.*)$`)
 	reKitValue   = regexp.MustCompile(`^\$\{CILIUM_MTU:[=-](.*)\}$`)
@@ -101,6 +121,9 @@ type pack struct {
 	cilium   []statement
 	registry []statement
 	ifaceAt  []statement
+	tunnel   []statement // site_tunnel_mtu
+	choice   []statement // cilium_mtu
+	subst    []statement // cilium_mtu_substitute
 }
 
 type report struct {
@@ -153,7 +176,7 @@ func run(args []string, out, errw io.Writer) int {
 		say(out, "cilium-mtu: %d finding(s). The MTU given to Cilium is the MTU of the node interface of the provider (local.node_interface_mtu); Cilium takes the WireGuard overhead off itself.\n", r.findings)
 		return 1
 	}
-	say(out, "cilium-mtu: every pack, the kit default and the chart default give Cilium the node interface MTU\n")
+	say(out, "cilium-mtu: every pack, the kit default and the chart default give Cilium the node interface MTU (a region with a site tunnel: the tunnel's MTU)\n")
 	return 0
 }
 
@@ -194,6 +217,15 @@ func readPacks(tree fs.FS) ([]pack, error) {
 			}
 			if m := rePackHCL.FindStringSubmatch(body); m != nil {
 				p.cilium = append(p.cilium, s(m))
+			}
+			if m := reTunnelMTU.FindStringSubmatch(body); m != nil {
+				p.tunnel = append(p.tunnel, s(m))
+			}
+			if m := reCiliumMTU.FindStringSubmatch(body); m != nil {
+				p.choice = append(p.choice, s(m))
+			}
+			if m := reSubstitute.FindStringSubmatch(body); m != nil {
+				p.subst = append(p.subst, s(m))
 			}
 		}
 		subs := path.Join(providersDir, e.Name(), substitutes)
@@ -319,6 +351,10 @@ func judgePack(r *report, p *pack) {
 		if s.value == localRef {
 			continue
 		}
+		if s.value == tunnelRef {
+			judgeTunnel(r, p, s)
+			continue
+		}
 		if _, why := integer(s.value); why == "subtraction" {
 			r.fail("subtraction", s.at(), "mtu is written as a subtraction (%s); it is %s", s.value, localRef)
 			continue
@@ -347,6 +383,41 @@ func judgePack(r *report, p *pack) {
 	}
 	if p.ifaceOK {
 		say(r.out, "OK interface %s: node interface MTU %d\n", p.name, p.iface)
+	}
+}
+
+// judgeTunnel judges a registry mtu of local.cilium_mtu: the module states
+// cilium_mtu once, exactly as tunnelChoice, cilium_mtu_substitute once,
+// exactly as tunnelSubstitute, and site_tunnel_mtu once, as a plain integer
+// from 1280 to 9000.
+func judgeTunnel(r *report, p *pack, s statement) {
+	if len(p.choice) != 1 || p.choice[0].value != tunnelChoice {
+		r.fail("tunnel", s.at(), "mtu is %s, but the module does not state cilium_mtu once as %q", tunnelRef, tunnelChoice)
+		return
+	}
+	if len(p.subst) != 1 || p.subst[0].value != tunnelSubstitute {
+		at := s.at()
+		if len(p.subst) == 1 {
+			at = p.subst[0].at()
+		}
+		r.fail("tunnel", at, "mtu is %s, but the module does not state cilium_mtu_substitute once as %s (the first-boot CILIUM_MTU takes the number from site_tunnel_mtu, never a literal)", tunnelRef, tunnelSubstitute)
+		return
+	}
+	if len(p.tunnel) != 1 {
+		r.fail("tunnel", s.at(), "mtu is %s, but the module states site_tunnel_mtu %d times; state it once", tunnelRef, len(p.tunnel))
+		return
+	}
+	t := p.tunnel[0]
+	n, why := integer(t.value)
+	switch {
+	case why == "subtraction":
+		r.fail("subtraction", t.at(), "site_tunnel_mtu is written as a subtraction (%s); state the tunnel's MTU itself", t.value)
+	case why != "":
+		r.fail("tunnel", t.at(), "site_tunnel_mtu is %q, not a plain integer", t.value)
+	case n < minMTU || n > maxMTU:
+		r.fail("tunnel", t.at(), "site_tunnel_mtu %d is not from %d to %d", n, minMTU, maxMTU)
+	default:
+		say(r.out, "OK tunnel %s: a region with a site tunnel gives Cilium the tunnel's MTU %d\n", p.name, n)
 	}
 }
 

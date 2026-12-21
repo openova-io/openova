@@ -1586,6 +1586,253 @@ func TestPeersCheckFindsEachBreach(t *testing.T) {
 	}
 }
 
+// siteTunnelFields are the fields of regions[].siteTunnel of the network
+// registry and the type of each: the one shape of the entry that every pack
+// declaring the site tunnel publishes (PROVIDER-INTERFACE.md section 2.3).
+var siteTunnelFields = map[string]string{
+	"endpoint":       "string",
+	"gatewayAddress": "string",
+	"mtu":            "number",
+	"port":           "number",
+	"tunnelAddress":  "string",
+}
+
+// checkSiteTunnel (rule 21): a pack offers the site tunnel to the regions of
+// another pack when an object of its *.tf files has the key siteTunnel (the
+// entry of regions[] in the network registry). Such a pack carries
+// tests/site-tunnel.tftest.hcl, and a pack without the key carries no such
+// file; the object holds exactly the fields of siteTunnelFields, and no field
+// holds a value the source fixes as another type than the field's; and
+// document, the text of PROVIDER-INTERFACE.md, names `siteTunnel`. How a pack
+// builds the tunnel's resources is the pack's own business: nothing here
+// reads them.
+func checkSiteTunnel(m *module, document []byte) []string {
+	locals := map[string]hclsyntax.Expression{}
+	variables := map[string]string{}
+	var entries []hclsyntax.Expression
+	for _, body := range m.bodies {
+		for _, b := range body.Blocks {
+			switch {
+			case b.Type == "locals":
+				for name, attr := range b.Body.Attributes {
+					locals[name] = attr.Expr
+				}
+			case b.Type == "variable" && len(b.Labels) == 1 && b.Body.Attributes["type"] != nil:
+				variables[b.Labels[0]] = hcl.ExprAsKeyword(b.Body.Attributes["type"].Expr)
+			}
+		}
+		_ = hclsyntax.VisitAll(body, func(n hclsyntax.Node) hcl.Diagnostics {
+			if object, isObject := n.(*hclsyntax.ObjectConsExpr); isObject {
+				for _, item := range object.Items {
+					if objectKey(item.KeyExpr) == "siteTunnel" {
+						entries = append(entries, item.ValueExpr)
+					}
+				}
+			}
+			return nil
+		})
+	}
+	_, statErr := os.Stat(filepath.Join(m.dir, "tests", "site-tunnel.tftest.hcl"))
+	tested := statErr == nil
+	switch {
+	case len(entries) == 0 && !tested:
+		return nil
+	case len(entries) == 0:
+		return []string{"tests/site-tunnel.tftest.hcl exists and no object of the module has the key siteTunnel: the network registry publishes no site tunnel"}
+	}
+	var problems []string
+	if !tested {
+		problems = append(problems, "the network registry names siteTunnel and tests/site-tunnel.tftest.hcl does not exist: nothing holds the site tunnel's resources, nor that a module of one cloud plans none")
+	}
+	var fields []string
+	for field := range siteTunnelFields {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	for _, entry := range entries {
+		object := resolveObject(entry, locals, 0)
+		if object == nil {
+			problems = append(problems, "regions[].siteTunnel is not an object of literal keys, directly or through a local value")
+			continue
+		}
+		var keys []string
+		for _, item := range object.Items {
+			key := objectKey(item.KeyExpr)
+			keys = append(keys, key)
+			want, isField := siteTunnelFields[key]
+			if got := valueType(item.ValueExpr, locals, variables, 0); isField && got != "" && got != want {
+				problems = append(problems, fmt.Sprintf("regions[].siteTunnel.%s is a %s, not a %s", key, got, want))
+			}
+		}
+		sort.Strings(keys)
+		if strings.Join(keys, ",") != strings.Join(fields, ",") {
+			problems = append(problems, fmt.Sprintf("regions[].siteTunnel holds the keys %q, not exactly the fields %q", keys, fields))
+		}
+	}
+	if !strings.Contains(string(document), "`siteTunnel`") {
+		problems = append(problems, "PROVIDER-INTERFACE.md does not name `siteTunnel`: the field is not part of the contract")
+	}
+	return problems
+}
+
+// objectKey is the name of a key of an object constructor: a bare word or a
+// literal string; "" for any other key.
+func objectKey(expr hclsyntax.Expression) string {
+	if key, isKey := expr.(*hclsyntax.ObjectConsKeyExpr); isKey {
+		if word := hcl.ExprAsKeyword(key.Wrapped); word != "" {
+			return word
+		}
+		expr = key.Wrapped
+	}
+	val, diags := expr.Value(nil)
+	if diags.HasErrors() || !val.IsKnown() || val.IsNull() || val.Type() != cty.String {
+		return ""
+	}
+	return val.AsString()
+}
+
+// resolveObject follows expr through parentheses, an index, the value of a
+// for expression and a local value to the object constructor it yields, or
+// nil.
+func resolveObject(expr hclsyntax.Expression, locals map[string]hclsyntax.Expression, depth int) *hclsyntax.ObjectConsExpr {
+	if depth > 8 {
+		return nil
+	}
+	switch e := expr.(type) {
+	case *hclsyntax.ObjectConsExpr:
+		return e
+	case *hclsyntax.ParenthesesExpr:
+		return resolveObject(e.Expression, locals, depth+1)
+	case *hclsyntax.IndexExpr:
+		return resolveObject(e.Collection, locals, depth+1)
+	case *hclsyntax.ForExpr:
+		return resolveObject(e.ValExpr, locals, depth+1)
+	case *hclsyntax.ScopeTraversalExpr:
+		if e.Traversal.RootName() != "local" || len(e.Traversal) < 2 {
+			return nil
+		}
+		step, isAttr := e.Traversal[1].(hcl.TraverseAttr)
+		if !isAttr || locals[step.Name] == nil {
+			return nil
+		}
+		return resolveObject(locals[step.Name], locals, depth+1)
+	}
+	return nil
+}
+
+// valueType is the type, "string", "number" or "bool", that the source fixes
+// for expr: a literal, a template, an arithmetic or comparing operation, a
+// function that returns one type, a variable of a declared primitive type,
+// or a local value or conditional that comes to one of those. It is "" when
+// the source does not fix the type, as for an attribute of a resource or an
+// element of a collection.
+func valueType(expr hclsyntax.Expression, locals map[string]hclsyntax.Expression, variables map[string]string, depth int) string {
+	if expr == nil || depth > 8 {
+		return ""
+	}
+	switch e := expr.(type) {
+	case *hclsyntax.LiteralValueExpr:
+		switch e.Val.Type() {
+		case cty.String:
+			return "string"
+		case cty.Number:
+			return "number"
+		case cty.Bool:
+			return "bool"
+		}
+	case *hclsyntax.TemplateExpr:
+		return "string"
+	case *hclsyntax.TemplateWrapExpr:
+		return valueType(e.Wrapped, locals, variables, depth+1)
+	case *hclsyntax.ParenthesesExpr:
+		return valueType(e.Expression, locals, variables, depth+1)
+	case *hclsyntax.BinaryOpExpr:
+		switch e.Op {
+		case hclsyntax.OpAdd, hclsyntax.OpSubtract, hclsyntax.OpMultiply, hclsyntax.OpDivide, hclsyntax.OpModulo:
+			return "number"
+		}
+		return "bool"
+	case *hclsyntax.ConditionalExpr:
+		if t := valueType(e.TrueResult, locals, variables, depth+1); t == valueType(e.FalseResult, locals, variables, depth+1) {
+			return t
+		}
+	case *hclsyntax.FunctionCallExpr:
+		switch e.Name {
+		case "tostring", "cidrhost", "format", "join", "lower", "upper", "trimspace":
+			return "string"
+		case "tonumber", "parseint", "floor", "ceil", "max", "min", "abs":
+			return "number"
+		}
+	case *hclsyntax.ScopeTraversalExpr:
+		if len(e.Traversal) != 2 {
+			return ""
+		}
+		step, isAttr := e.Traversal[1].(hcl.TraverseAttr)
+		switch {
+		case !isAttr:
+			return ""
+		case e.Traversal.RootName() == "local":
+			return valueType(locals[step.Name], locals, variables, depth+1)
+		case e.Traversal.RootName() == "var":
+			return variables[step.Name]
+		}
+	}
+	return ""
+}
+
+// TestSiteTunnelCheckFindsEachBreach: a pack that publishes siteTunnel
+// without its test, carries the test without the field, publishes other
+// fields, gives a field a value of another type, or is not named by the
+// interface document, fails; a pack with neither passes, and so does a pack
+// that publishes the entry and builds no resource of any given form.
+func TestSiteTunnelCheckFindsEachBreach(t *testing.T) {
+	registry := "locals {\n  tunnel_by_region = {\n    for c in local.region_keys : c => {\n      endpoint       = \"203.0.113.10\"\n      port           = 51820\n      gatewayAddress = \"10.20.1.10\"\n      tunnelAddress  = \"10.191.255.1\"\n      mtu            = local.tunnel_mtu\n    }\n  }\n  tunnel_mtu = 1420\n}\n\noutput \"network_registry\" {\n  value = jsonencode({ regions = [for c in local.region_keys : merge({ code = c }, { siteTunnel = local.tunnel_by_region[c] })] })\n}\n"
+	document := "### 2.3 The site tunnel (`siteTunnel`)\n"
+	cases := []struct {
+		name, main, document string
+		test                 bool
+		want                 string // "" = no problem; otherwise a part of the one problem
+	}{
+		{"publishes the site tunnel, carries its test and builds no resource of a given form", registry, document, true, ""},
+		{"offers no site tunnel", "resource \"example_rule\" \"peer\" {}\n", document, false, ""},
+		{"publishes the site tunnel without its test", registry, document, false, "does not exist"},
+		{"carries the test without the field", "resource \"example_rule\" \"peer\" {}\n", document, true, "no object of the module"},
+		{"publishes a field too few", strings.Replace(registry, "      tunnelAddress  = \"10.191.255.1\"\n", "", 1), document, true, "not exactly"},
+		{"publishes a field too many", strings.Replace(registry, "      port           = 51820\n", "      port           = 51820\n      peers          = []\n", 1), document, true, "not exactly"},
+		{"publishes a value that is no object", strings.Replace(registry, "{ siteTunnel = local.tunnel_by_region[c] }", "{ siteTunnel = c }", 1), document, true, "not an object"},
+		{"publishes the port as a string", strings.Replace(registry, "port           = 51820", "port           = \"51820\"", 1), document, true, "siteTunnel.port is a string, not a number"},
+		{"publishes the mtu from a variable of another type", strings.Replace(registry, "local.tunnel_mtu\n", "var.tunnel_mtu\n", 1) + "variable \"tunnel_mtu\" {\n  type = string\n}\n", document, true, "siteTunnel.mtu is a string, not a number"},
+		{"is not named by the interface document", registry, "| `regions[].meshEndpoint` | object | The mesh |\n", true, "does not name"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte(c.main), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.test {
+				if err := os.MkdirAll(filepath.Join(dir, "tests"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "tests", "site-tunnel.tftest.hcl"), []byte("run \"paired_region\" {\n  command = plan\n}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m, ok, err := parseModule(dir)
+			if err != nil || !ok {
+				t.Fatalf("parseModule: ok %v, err %v", ok, err)
+			}
+			problems := checkSiteTunnel(m, []byte(c.document))
+			switch {
+			case c.want == "" && len(problems) != 0:
+				t.Errorf("want no problem, got %q", problems)
+			case c.want != "" && (len(problems) != 1 || !strings.Contains(problems[0], c.want)):
+				t.Errorf("want one problem with %q, got %q", c.want, problems)
+			}
+		})
+	}
+}
+
 // TestProviderPacks checks every pack below providersDir() against module
 // contract version 1.
 func TestProviderPacks(t *testing.T) {
@@ -1809,6 +2056,14 @@ func TestProviderPacks(t *testing.T) {
 			// Rule 20: the peers of the Sovereign, one address each.
 			t.Run("peers", func(t *testing.T) {
 				report(t, checkPeers(m))
+			})
+			// Rule 21: the site tunnel to the regions of another pack.
+			t.Run("site tunnel", func(t *testing.T) {
+				document, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "PROVIDER-INTERFACE.md")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				report(t, checkSiteTunnel(m, document))
 			})
 		})
 	}
