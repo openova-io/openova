@@ -9122,6 +9122,7 @@ packages:
   - clusters/_template/bootstrap-kit/kustomization.yaml
   - clusters/_template/root/base-primary/provider-pack.yaml
   - tests/e2e/bootstrap-kit/provider_pack_cld144_test.go
+  - tools/guards/cmd/installation-literals/register.yaml
   resources: []
   flips: []
   implements: []
@@ -9140,8 +9141,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 7
-    lines: 150
+    files: 8
+    lines: 200
   repeatable: false
   ticket_rev: 1
   dropped: false
