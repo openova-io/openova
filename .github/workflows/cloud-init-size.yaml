@@ -30,7 +30,8 @@ name: cloud-init-size
 # worker (the EC2 user-data limit). The aws control plane is not admitted:
 # its render is larger than 16384 bytes, the module's input
 # regions refuses a control-plane plan (a non-empty control_plane_size), and the Go guard (worst-case -provider aws) renders and
-# judges the aws worker surfaces only (CLD-201).
+# judges the aws worker surfaces and the control plane's image form (the
+# first-boot steps in the machine image, node_content_version set) (CLD-201).
 #
 # Per CLAUDE.md "every workflow MUST be event-driven, NEVER scheduled": this is
 # pull-request-on-touch + push-on-merge; ad-hoc reruns go through
@@ -213,9 +214,10 @@ jobs:
             echo 'applied the same comment-strip the provider applies to `user_data`,'
             echo 'and asserted each surface is within the limit a real installation'
             echo 'meets (huawei 32768; hetzner 32576 primary, 32256 secondary, 30720'
-            echo 'worker; aws 16384 worker). The aws control plane is not admitted:'
-            echo 'its render is larger than 16384 bytes and the module refuses a'
-            echo 'control-plane plan, so only the aws worker surfaces are judged.'
+            echo 'worker; aws 16384 worker). The aws shell-form control plane is not'
+            echo 'admitted: its render is larger than 16384 bytes and the module refuses'
+            echo 'a control-plane plan, so the aws workers and the image form of the'
+            echo 'control plane (node_content_version set) are judged.'
             echo 'A surface over its limit fails this required check; a'
             echo 'surface within 1024 B of it emits a low-margin warning.'
           } >> "$GITHUB_STEP_SUMMARY" 2>&1 || true

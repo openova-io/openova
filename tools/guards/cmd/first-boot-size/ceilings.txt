@@ -43,11 +43,19 @@ ceiling	huawei	worker, secondary region, 6 regions (worst case)	8100	32768
 # decision of 20 December): it measures about 27,200 bytes, larger than the
 # 16384 bytes this cloud takes, so the validation of the module's input regions
 # (infra/providers/aws/variables.tf) refuses a control-plane plan until first
-# boot is smaller, and this guard refuses a control-plane row.
+# boot is smaller, and this guard refuses a control-plane row of that shell
+# form. The image form of the control plane (node_content_version set: the
+# image carries the first-boot steps as the program sovereign-ops firstboot,
+# the user data carries the values, the secret-bearing files and one call)
+# has its own rows; no pack sets that input yet, so the refusal stands.
 ceiling	aws	worker, primary region (worst case)	4500	16384
 ceiling	aws	worker, secondary region (worst case)	4500	16384
 ceiling	aws	worker, primary region, 6 regions (worst case)	4500	16384
 ceiling	aws	worker, secondary region, 6 regions (worst case)	4500	16384
+ceiling	aws	control-plane image form, primary region (worst case)	11500	16384
+ceiling	aws	control-plane image form, secondary region (worst case)	11500	16384
+ceiling	aws	control-plane image form, primary region, 6 regions (worst case)	12600	16384
+ceiling	aws	control-plane image form, secondary region, 6 regions (worst case)	12600	16384
 #
 # Plain: every write_files entry has no encoding or text/plain, and no command
 # decodes inline data. The exceptions, each with its reason:

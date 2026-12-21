@@ -360,6 +360,17 @@ variable "enable_fail2ban" {
   default     = true
 }
 
+variable "node_content_version" {
+  type        = string
+  description = "Content version of the machine image that carries the first-boot program. Empty renders the shell first boot; set, the control plane's user data carries only the values of this installation and one call of the program."
+  default     = ""
+
+  validation {
+    condition     = var.node_content_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.node_content_version))
+    error_message = "node_content_version is empty or 1 to 64 letters, digits, dots, underscores and hyphens, starting with a letter or digit."
+  }
+}
+
 # ── Wave 5.34 (Refs #2208): Sovereign-side Secret seeds ─────────────────
 # Mirror Hetzner cloud-init pattern. Provisioner (provisioner.go) writes
 # these into tofu.auto.tfvars.json regardless of provider; without these

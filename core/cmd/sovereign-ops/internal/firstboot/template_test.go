@@ -26,6 +26,15 @@ type cloudConfig struct {
 	} `json:"write_files"`
 }
 
+// oldFormInputs are the template's inputs that are not values of the program,
+// with the values that select the template's old form, the one the goldens
+// are cut from: an empty node_content_version, and no sources of the new form
+// (the template reads them only in its new form).
+var oldFormInputs = map[string]any{
+	"node_content_version": "",
+	"firstboot_sources":    map[string]any{},
+}
+
 // tofuRender renders the template for every set of values the way the packs
 // do (templatefile, then the comment lines removed) and returns the files
 // each render writes, by path.
@@ -45,7 +54,13 @@ func tofuRender(t *testing.T, vals map[string]Values) map[string]map[string]stri
 	dir := t.TempDir()
 	var main strings.Builder
 	for name, v := range vals {
-		data, err := json.Marshal(v)
+		in := maps.Clone(v)
+		for k, x := range oldFormInputs {
+			if _, ok := in[k]; !ok {
+				in[k] = x
+			}
+		}
+		data, err := json.Marshal(in)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +108,8 @@ func tofuRender(t *testing.T, vals map[string]Values) map[string]map[string]stri
 }
 
 // TestTemplateStillWritesWhatTheProgramRenders renders today's template for
-// every golden layout, and for flags flipped on two of them, and holds both
+// every golden layout, for flags flipped on two of them and for an AWS region
+// paired with another provider group, and holds both
 // the program and the committed goldens to it: a template change the program
 // does not follow fails here. FIRSTBOOT_WRITE_GOLDENS=1 rewrites the goldens
 // from the template.
@@ -128,7 +144,17 @@ func TestTemplateStillWritesWhatTheProgramRenders(t *testing.T) {
 	if variants == 0 {
 		t.Fatal("none of the flags to flip is in the values")
 	}
+	// An AWS region paired with another provider group: the pack appends the
+	// site tunnel's MTU to its substitutes (infra/providers/aws/site-tunnel.tf),
+	// and the kit file of the layout must hold that line.
+	const paired, mtuLine = "aws-2-primary-paired", `CILIUM_MTU: "1420"`
+	pv := maps.Clone(vals["aws-2-primary"])
+	pv["provider_substitutes_yaml"] = pv.Str("provider_substitutes_yaml") + mtuLine + "\n"
+	vals[paired] = pv
 	got := tofuRender(t, vals)
+	if kit := got[paired]["/var/lib/catalyst/flux-bootstrap.yaml"]; strings.Count(kit, "\n      "+mtuLine+"\n") != 1 || strings.Count(kit, "CILIUM_MTU") != 1 {
+		t.Errorf("%s: the kit file must hold the line %s once:\n%s", paired, mtuLine, kit)
+	}
 	write := os.Getenv("FIRSTBOOT_WRITE_GOLDENS") == "1"
 	names := make([]string, 0, len(vals))
 	for name := range vals {

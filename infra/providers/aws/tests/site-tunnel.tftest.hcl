@@ -11,8 +11,10 @@
 # entry, every other refusal reads only well-formed ones), so removing any one
 # refusal fails its run. A paired region's mesh runs at the tunnel's
 # MTU, one setting: CILIUM_MTU in the first-boot file equals siteTunnel.mtu;
-# one provider group writes no CILIUM_MTU; the size guard measures every
-# region with the paired line (its stand-in equals it). The mocks are those of
+# one provider group writes no CILIUM_MTU; in the image form (a content
+# version set) the same line reaches the node in provider_substitutes_yaml of
+# the values file and one provider group hands none; the size guard measures
+# every region with the paired line (its stand-in equals it). The mocks are those of
 # peers.tftest.hcl, plus a fixed seal key so the first-boot file is known.
 
 mock_provider "aws" {
@@ -170,6 +172,44 @@ run "paired_region_states_its_site_tunnel" {
   assert {
     condition     = length(aws_vpc_security_group_ingress_rule.site_tunnel) + length(aws_vpc_security_group_ingress_rule.site_tunnel_inside) + length(aws_route.site_tunnel) == 0
     error_message = "With no peer no resource of the site tunnel is planned."
+  }
+}
+
+run "paired_region_image_form_hands_the_mtu_to_the_node" {
+  command = plan
+
+  variables {
+    region_count_total   = 2
+    node_content_version = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition     = length(local.control_plane_render) == 1 && alltrue([for c, r in local.control_plane_render : length([for f in yamldecode(r).write_files : f if f.path == "/var/lib/catalyst/firstboot/values.json"]) == 1 && !strcontains(r, "/var/lib/catalyst/flux-bootstrap.yaml")])
+    error_message = "With a content version a paired region must render the image form: one values file and no kit file."
+  }
+
+  assert {
+    condition     = alltrue([for c, r in local.control_plane_render : alltrue([for f in yamldecode(r).write_files : length(regexall("(?m)^CILIUM_MTU: \"1420\"$", jsondecode(f.content).provider_substitutes_yaml)) == 1 && regex("(?m)^CILIUM_MTU: \"([0-9]+)\"$", jsondecode(f.content).provider_substitutes_yaml)[0] == tostring(local.site_tunnel_mtu) if f.path == "/var/lib/catalyst/firstboot/values.json"]) && length(regexall("CILIUM_MTU", r)) == 1])
+    error_message = "In the image form a paired region must hand the node the one line CILIUM_MTU \"1420\", the tunnel's MTU, in provider_substitutes_yaml of its values file, and nowhere else."
+  }
+}
+
+run "one_provider_group_image_form_hands_no_mtu" {
+  command = plan
+
+  variables {
+    regions              = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
+    node_content_version = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+
+  assert {
+    condition     = length(local.control_plane_render) == 2 && alltrue([for c, r in local.control_plane_render : length([for f in yamldecode(r).write_files : f if f.path == "/var/lib/catalyst/firstboot/values.json"]) == 1])
+    error_message = "With a content version each region must render the image form with one values file."
+  }
+
+  assert {
+    condition     = alltrue([for c, r in local.control_plane_render : alltrue([for f in yamldecode(r).write_files : !strcontains(jsondecode(f.content).provider_substitutes_yaml, "CILIUM_MTU") if f.path == "/var/lib/catalyst/firstboot/values.json"]) && !strcontains(r, "CILIUM_MTU")])
+    error_message = "In the image form a region without a peer must hand the node no CILIUM_MTU."
   }
 }
 

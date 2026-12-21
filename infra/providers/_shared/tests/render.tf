@@ -120,7 +120,7 @@ locals {
   # hook (contract C8). The huawei fixture names a seal volume and the hetzner
   # fixture none, so the two renders cover both forms of the volume step; the
   # key is 32 ASCII bytes, so that the test can decode it.
-  rendered_raw_by_fixture = { for fixture in ["hetzner", "huawei"] : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", {
+  template_vars_by_fixture = { for fixture in ["hetzner", "huawei"] : fixture => {
     provider                          = fixture
     cp_private_ip                     = "10.0.1.2"
     cluster_cidr                      = "10.42.0.0/16"
@@ -227,7 +227,25 @@ locals {
     })
     # NET-131 — one region: no mesh peers, so the render sets no mesh key.
     mesh_peers_json = ""
-  }) }
+  } }
+
+  # The shell form (no content version), which the golden hashes pin, and
+  # the image form of the same inputs, rendered with a content version of the
+  # longest form the packs accept (64 characters).
+  image_content_version = "2026.12.21-${join("", [for i in range(53) : "a"])}"
+  # The sources the pack gives the image form (firstboot_sources).
+  image_sources = {
+    registry_host           = "harbor.example.test"
+    registry_pull_user      = "robot$openova-bot"
+    registry_pull_password  = "render-test-harbor-token"
+    kubeconfig_put_url      = "https://console.example.test/api/v1/deployments/x/kubeconfig?region=b"
+    kubeconfig_region_key   = "b"
+    k3s_node_region         = "fsn1"
+    k3s_node_zone           = "fsn1-a"
+    k3s_control_plane_taint = true
+  }
+  rendered_raw_by_fixture   = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = "", firstboot_sources = {} })) }
+  rendered_image_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources })) }
 
   rendered_raw = local.rendered_raw_by_fixture[var.provider_name]
 
@@ -408,6 +426,67 @@ locals {
     dir        = local.kit_dir
     slot_files = length([for f in local.kit_files : f if startswith(f, "bootstrap-kit/")])
   }
+
+  # The image form of the selected fixture (node_content_version set), with
+  # the comment lines stripped as the module strips them, against the shell
+  # form of the same inputs. A file of the shell form that holds a secret or
+  # a value of this installation is kept: the same path, mode, encoding and
+  # content. Each old step is named by a text only that step writes.
+  image_cloud_init = replace(local.rendered_image_by_fixture[var.provider_name], "/(?m)^[ ]*#( |$).*\n/", "")
+  image_doc        = yamldecode(local.image_cloud_init)
+  shell_doc        = yamldecode(local.rendered_cloud_init)
+  image_entries    = { for f in local.image_doc.write_files : f.path => { mode = try(f.permissions, ""), encoding = try(f.encoding, ""), content = f.content } }
+  shell_entries    = { for f in local.shell_doc.write_files : f.path => { mode = try(f.permissions, ""), encoding = try(f.encoding, ""), content = f.content } }
+  kept_paths = concat([
+    "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml",
+    "/var/lib/catalyst/bootstrap-seed.env",
+    "/var/lib/catalyst/cloud-credentials-secret.yaml",
+    "/var/lib/catalyst/k3s-join.yaml",
+    "/var/lib/catalyst/oci_fetch",
+    "/var/lib/catalyst/sovereign-seal-profile.yaml",
+  ], [for p in sort(keys(local.shell_entries)) : p if startswith(p, "/run/catalyst-seal-stage/")])
+  old_step_markers = [
+    "/etc/rancher/k3s/registries.yaml", "cilium-values.yaml",
+    "flux-bootstrap.yaml", "kind: OCIRepository", "DNSStubListener",
+    "swapoff", "sysctl --system", "k3s-install", "packages:", "iptables-legacy", "gwapi",
+    "flux-install", "cloud-init.disabled", "99-catalyst-inotify.conf", "99-catalyst-hardening.conf",
+    "cloud-init-complete", "helm upgrade",
+  ]
+  image_form = {
+    paths            = sort(keys(local.image_entries))
+    kept_paths       = local.kept_paths
+    kept_unchanged   = [for p in local.kept_paths : p if contains(keys(local.image_entries), p) && try(local.image_entries[p] == local.shell_entries[p], false)]
+    markers_in_shell = [for m in local.old_step_markers : m if strcontains(local.rendered_cloud_init, m)]
+    markers_in_image = [for m in local.old_step_markers : m if strcontains(local.image_cloud_init, m)]
+    values_mode      = local.image_entries["/var/lib/catalyst/firstboot/values.json"].mode
+    values           = jsondecode(local.image_entries["/var/lib/catalyst/firstboot/values.json"].content)
+    sources_carried  = alltrue([for k, v in local.image_sources : try(jsondecode(local.image_entries["/var/lib/catalyst/firstboot/values.json"].content)[k] == v, false)])
+    runcmd           = local.image_doc.runcmd
+    seal_steps       = [for c in local.shell_doc.runcmd : c if try(strcontains(c, "/run/catalyst-seal-stage"), false)]
+    want             = local.image_content_version
+    agent_token_uses = length(regexall(base64encode("render-test-agent-token"), local.image_cloud_init))
+    keys_other_than  = setsubtract(keys(local.image_doc), ["write_files", "runcmd"])
+  }
+
+  # Every field the values contract of the first-boot program marks required,
+  # read from the copy of its names kept as test data (the file names its
+  # source), against the values file of the image form of every fixture.
+  firstboot_required = [for l in split("\n", file("${path.module}/firstboot-required-fields.txt")) : trimspace(l) if trimspace(l) != "" && !startswith(trimspace(l), "#")]
+  firstboot_required_missing = { for fixture, raw in local.rendered_image_by_fixture : fixture => [
+    for k in local.firstboot_required : k
+    if try(jsondecode([for f in yamldecode(replace(raw, "/(?m)^[ ]*#( |$).*\n/", "")).write_files : f.content if f.path == "/var/lib/catalyst/firstboot/values.json"][0])[k], null) == null
+  ] }
+}
+
+output "firstboot_required" {
+  value = {
+    names   = local.firstboot_required
+    missing = local.firstboot_required_missing
+  }
+}
+
+output "image_form" {
+  value = local.image_form
 }
 
 output "kit_reads" {

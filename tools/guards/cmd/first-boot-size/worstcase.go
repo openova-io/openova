@@ -569,6 +569,9 @@ type packSurface struct {
 	Key     any    `json:"key"`
 	Label   string `json:"label"`
 	Refused string `json:"refused"`
+	// With is inputs the surface is rendered with over the pack's own: the
+	// surfaces with the same inputs share one render of their own.
+	With map[string]any `json:"with"`
 }
 
 func decodePack(text []byte) (packWorstCase, error) {
@@ -941,11 +944,25 @@ func renderPack(root, pack string, wc packWorstCase, tofu tofuRunner) ([]surface
 		}
 		env[p.Var] = v
 	}
-	var roots []string
-	for _, s := range wc.Surfaces {
-		if !slices.Contains(roots, s.Local) {
-			roots = append(roots, s.Local)
+	// The surfaces with the same added inputs are one render: sets[i] is the
+	// added inputs of render i, roots[i] its locals and of[j] the render of
+	// surface j.
+	var sets []string
+	var roots [][]string
+	of := make([]int, len(wc.Surfaces))
+	for j, s := range wc.Surfaces {
+		set, err := jsonText(s.With)
+		if err != nil {
+			return nil, fmt.Errorf("the %s worst case: %w", pack, err)
 		}
+		i := slices.Index(sets, set)
+		if i < 0 {
+			sets, roots, i = append(sets, set), append(roots, nil), len(sets)
+		}
+		if !slices.Contains(roots[i], s.Local) {
+			roots[i] = append(roots[i], s.Local)
+		}
+		of[j] = i
 	}
 	var out []surface
 	for k, n := range wc.RegionCounts {
@@ -966,25 +983,36 @@ func renderPack(root, pack string, wc packWorstCase, tofu tofuRunner) ([]surface
 		}
 		sub := maps.Clone(env)
 		sub["regions"], sub["codes"], sub["seal"] = regions, codes, hook
-		job := renderJob{provider: pack, roots: roots}
-		if job.variables, err = sub.evalMap(wc.Variables); err == nil {
-			if job.res, err = sub.evalMap(wc.Res); err == nil {
-				job.standins, err = sub.evalMap(wc.Standins)
+		base := renderJob{provider: pack}
+		if base.variables, err = sub.evalMap(wc.Variables); err == nil {
+			if base.res, err = sub.evalMap(wc.Res); err == nil {
+				base.standins, err = sub.evalMap(wc.Standins)
 			}
 		}
 		if err != nil {
 			return nil, fmt.Errorf("the %s worst case: %w", pack, err)
 		}
-		values, err := job.run(root, tofu)
-		if err != nil {
-			return nil, err
+		rendered := make([]map[string]json.RawMessage, len(sets))
+		for i := range sets {
+			job := base
+			job.roots = roots[i]
+			job.variables = maps.Clone(base.variables)
+			with, err := sub.evalMap(wc.Surfaces[slices.Index(of, i)].With)
+			if err != nil {
+				return nil, fmt.Errorf("the %s worst case: %w", pack, err)
+			}
+			maps.Copy(job.variables, with)
+			if rendered[i], err = job.run(root, tofu); err != nil {
+				return nil, err
+			}
 		}
 		at := ""
 		if k > 0 {
 			at = fmt.Sprintf(", %d regions", n)
 		}
 		ends := []struct{ role, code string }{{"primary", codes[0]}, {"secondary", codes[n-1]}}
-		for _, s := range wc.Surfaces {
+		for j, s := range wc.Surfaces {
+			values := rendered[of[j]]
 			var texts map[string]string
 			if err := json.Unmarshal(values[s.Local], &texts); err != nil {
 				return nil, fmt.Errorf("the %s render of %s: %w", pack, s.Local, err)

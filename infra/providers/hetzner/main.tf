@@ -985,6 +985,18 @@ locals {
     render_region_kustomization = false
     gateway_host_network        = false
     provider_overlay_path       = "./clusters/_template/providers/hetzner"
+    node_content_version        = var.node_content_version
+    firstboot_sources = {
+      registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+      registry_pull_user           = "robot$openova-bot"
+      registry_pull_password       = var.harbor_robot_token
+      kubeconfig_put_url           = "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig"
+      kubeconfig_retries           = 60
+      kubeconfig_retry_seconds     = 10
+      k3s_oidc                     = true
+      k3s_disable_cloud_controller = true
+      k3s_control_plane_taint      = var.worker_count > 0
+    }
   }), "/(?m)^[ ]*#( |$).*\n/", "")
 }
 
@@ -1616,6 +1628,20 @@ locals {
             --data-binary @- \
             "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
       PUT
+      node_content_version = var.node_content_version
+      firstboot_sources = {
+        registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+        registry_pull_user           = "robot$openova-bot"
+        registry_pull_password       = var.harbor_robot_token
+        kubeconfig_put_url           = "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig?region=${k}"
+        kubeconfig_channel           = "always"
+        kubeconfig_region_key        = k
+        kubeconfig_retries           = 60
+        kubeconfig_retry_seconds     = 10
+        k3s_oidc                     = true
+        k3s_disable_cloud_controller = true
+        k3s_control_plane_taint      = r.worker_count > 0
+      }
     }), "/(?m)^[ ]*#( |$).*\n/", "")
   }
 
