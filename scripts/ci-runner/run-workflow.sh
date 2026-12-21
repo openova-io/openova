@@ -191,8 +191,17 @@ play() {
   copts="--label $label"
   if [ "$EVENT" != pull_request ]; then
     # gh workflow run is recorded here for the runner (image/gh-dispatch.sh).
-    set -- "$@" --env OWNCI_DISPATCH_DIR=/ownci-dispatch
-    copts="$copts -v $run/dispatch:/ownci-dispatch"
+    if [ "$onhost" = true ]; then
+      # On the machine the same shim records into the run's folder: a link named gh to it, in a
+      # folder first on the steps' PATH (act's --env wins over the machine's own environment), so
+      # a gh of the machine is never reached.
+      mkdir -p "$run/gh-shim"
+      ln -sf "$here/image/gh-dispatch.sh" "$run/gh-shim/gh"
+      set -- "$@" --env "OWNCI_DISPATCH_DIR=$run/dispatch" --env "PATH=$run/gh-shim:$PATH"
+    else
+      set -- "$@" --env OWNCI_DISPATCH_DIR=/ownci-dispatch
+      copts="$copts -v $run/dispatch:/ownci-dispatch"
+    fi
   fi
   if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
     set -- "$@" --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
