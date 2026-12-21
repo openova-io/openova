@@ -28,11 +28,13 @@ type cloudConfig struct {
 
 // oldFormInputs are the template's inputs that are not values of the program,
 // with the values that select the template's old form, the one the goldens
-// are cut from: an empty node_content_version, and no sources of the new form
-// (the template reads them only in its new form).
+// are cut from: an empty node_content_version, no sources of the new form and
+// parent_defaults_from_image false (the template reads both only in its new
+// form).
 var oldFormInputs = map[string]any{
-	"node_content_version": "",
-	"firstboot_sources":    map[string]any{},
+	"node_content_version":       "",
+	"firstboot_sources":          map[string]any{},
+	"parent_defaults_from_image": false,
 }
 
 // tofuRender renders the template for every set of values the way the packs

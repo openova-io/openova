@@ -23,9 +23,12 @@
 //	table      a row that is not "ceiling", "allow-encoding" or "allow-decoder"
 //	           with its fields, a ceiling or a limit that is not a positive
 //	           integer, a ceiling that is not a multiple of 100 or is above its
-//	           limit, a row written twice, an exception without its reason, a
-//	           provider with no worst case, such a provider with no ceiling, or
-//	           a row of a surface the worst-case data refuses
+//	           limit, an allow-encoding row without the paths of its files (one
+//	           or more absolute path globs) and the most bytes they carry in one
+//	           render (a positive integer), a row written twice, an exception
+//	           without its reason, a provider with no worst case, such a
+//	           provider with no ceiling, or a row of a surface the worst-case
+//	           data refuses
 //
 // worst-case -provider P -dir D [-root R] renders the worst case the data file
 // of P states (OpenTofu evaluates the module's own locals), writes each admitted
@@ -45,7 +48,9 @@
 //	           measured size, or that was not measured
 //	plain      a write_files entry whose encoding is not absent or text/plain
 //	           (b64, base64, gz, gzip, gz+b64, b64+gzip and the like), unless an
-//	           allow-encoding row names the encoding and a prefix of its path
+//	           allow-encoding row names the encoding and a glob its whole path
+//	           matches; an entry a row covers carries its content on one line,
+//	           and the entries a row covers carry at most its bytes in one render
 //	decoder    a command that decodes data (base64 -d, gunzip, zcat, gzip -d,
 //	           openssl enc -d, b64decode, xzcat and the like) outside the exact
 //	           fragments the allow-decoder rows name
@@ -55,19 +60,27 @@
 //
 //	ratchet    a ceiling raised, a hard limit raised, a row removed, a new
 //	           surface above its hard limit less 1,000 bytes, or a new
-//	           exception, unless the body F carries a line "Decision: ADR-NNNN"
+//	           exception (more allow-encoding rows of an encoding, a path glob
+//	           or more bytes for an encoding, a new allow-decoder fragment),
+//	           unless the body F carries a line "Decision: ADR-NNNN"
 //	           naming a decision record of B (docs/adr/NNNN-*.md) that holds the
 //	           line "Status: Accepted" and the line "Unfreezes: first-boot-size"
 //	           (rule 2 of scripts/check-frozen-paths.py, the frozen-paths guard)
 //
-// A ceiling lowered or an exception removed is free. When the merge base has no
-// table (the change that brings it) only the validity of the table of H holds.
+// A ceiling lowered, an exception removed, a path glob removed or a byte cap
+// lowered is free. An allow-encoding row of the earlier shape (a path prefix and
+// no byte cap, which covered any bytes under the prefix) takes its globs and
+// its cap without a decision record: the cap is new, and the count of rows
+// still holds; the table of H may not keep a row of that shape. When the merge
+// base has no table (the change that brings it) only the validity of the table
+// of H holds.
 //
 // Known limits: the renders are read as text, not as YAML: a write_files entry
 // starts at a dash at the indent of the first entry, and its keys are read on
-// the dash line and at the column of its first key; a flow entry {...} is read
-// on its line only. The decoder patterns are the decoders a shell on the image
-// has; a decoder the patterns do not know is not found.
+// the dash line and at the column of its first key; a line of the entry deeper
+// than its keys, under the key content, is a content that spans lines; a flow
+// entry {...} is read on its line only. The decoder patterns are the decoders a
+// shell on the image has; a decoder the patterns do not know is not found.
 //
 // Usage, from tools/guards:
 //
@@ -88,6 +101,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -113,6 +127,7 @@ var (
 	reKey      = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:(?:[ \t]+(.*))?$`)
 	reFlowEnc  = regexp.MustCompile(`(?:^|[{,\s])encoding[ \t]*:[ \t]*("[^"]*"|'[^']*'|[^,}]*)`)
 	reFlowPath = regexp.MustCompile(`(?:^|[{,\s])path[ \t]*:[ \t]*("[^"]*"|'[^']*'|[^,}]*)`)
+	reFlowBody = regexp.MustCompile(`(?:^|[{,\s])content[ \t]*:[ \t]*("[^"]*"|'[^']*'|[^,}]*)`)
 	decoders   = []*regexp.Regexp{
 		regexp.MustCompile(`\bbase(?:64|32)\b[^|;&\n]*?\s(?:-[a-zA-Z]*[dD][a-zA-Z]*|--decode)\b`),
 		regexp.MustCompile(`\bb(?:64|32|16)decode\b`),
@@ -135,10 +150,15 @@ type ceiling struct {
 
 func (c ceiling) key() string { return c.provider + "\t" + c.label }
 
-// allow is one exception to plain: an encoding under a path prefix
-// (allow-encoding), or an exact command fragment (allow-decoder).
+// allow is one exception to plain: an encoding for the files whose paths match
+// its globs, at most cap bytes of content in one render (allow-encoding), or an
+// exact command fragment (allow-decoder). A row of the earlier allow-encoding
+// shape (scope a path prefix, no byte cap) has cap -1: it is read so that the
+// table of a merge base parses, is refused by validate and covers no entry.
 type allow struct {
 	kind, value, scope, reason string
+	globs                      []string
+	cap                        int
 	line                       int
 }
 
@@ -292,11 +312,26 @@ func parseTable(text string) (table, []string) {
 			}
 			t.ceilings = append(t.ceilings, ceiling{provider: f[1], label: f[2], bytes: b, limit: l, line: n})
 		case "allow-encoding":
-			if len(f) != 4 || f[1] == "" || f[2] == "" {
-				problems = append(problems, fmt.Sprintf("line %d: an allow-encoding row has 4 fields (allow-encoding, encoding, path prefix, reason), not %q", n, line))
+			if len(f) == 4 && f[1] != "" && f[2] != "" {
+				// The earlier shape, read for the table of a merge base; validate refuses it.
+				t.allows = append(t.allows, allow{kind: f[0], value: strings.ToLower(f[1]), scope: f[2], cap: -1, reason: strings.TrimSpace(f[3]), line: n})
 				continue
 			}
-			t.allows = append(t.allows, allow{kind: f[0], value: strings.ToLower(f[1]), scope: f[2], reason: strings.TrimSpace(f[3]), line: n})
+			if len(f) != 5 || f[1] == "" {
+				problems = append(problems, fmt.Sprintf("line %d: an allow-encoding row has 5 fields (allow-encoding, encoding, path globs, most bytes in one render, reason), not %q", n, line))
+				continue
+			}
+			globs, why := pathGlobs(f[2])
+			c, errC := strconv.Atoi(f[3])
+			switch {
+			case why != "":
+				problems = append(problems, fmt.Sprintf("line %d: the path globs of an allow-encoding row: %s", n, why))
+				continue
+			case errC != nil || c <= 0:
+				problems = append(problems, fmt.Sprintf("line %d: the most bytes an allow-encoding row covers in one render is a positive integer, not %q", n, f[3]))
+				continue
+			}
+			t.allows = append(t.allows, allow{kind: f[0], value: strings.ToLower(f[1]), scope: f[2], globs: globs, cap: c, reason: strings.TrimSpace(f[4]), line: n})
 		case "allow-decoder":
 			if len(f) != 3 || f[1] == "" {
 				problems = append(problems, fmt.Sprintf("line %d: an allow-decoder row has 3 fields (allow-decoder, fragment, reason), not %q", n, line))
@@ -308,6 +343,47 @@ func parseTable(text string) (table, []string) {
 		}
 	}
 	return t, problems
+}
+
+// pathGlobs reads the paths of the files an allow-encoding row covers: globs
+// of path.Match separated by spaces, each a clean absolute path whose last
+// element names files (not wildcards alone), none written twice.
+func pathGlobs(field string) ([]string, string) {
+	globs := strings.Fields(field)
+	if len(globs) == 0 {
+		return nil, "none is written"
+	}
+	seen := map[string]bool{}
+	for _, g := range globs {
+		if _, err := path.Match(g, ""); err != nil {
+			return nil, fmt.Sprintf("%q is not a glob (%v)", g, err)
+		}
+		if !strings.HasPrefix(g, "/") || path.Clean(g) != g {
+			return nil, fmt.Sprintf("%q is not a clean absolute path", g)
+		}
+		if strings.Trim(path.Base(g), "*?") == "" {
+			return nil, fmt.Sprintf("%q names every file of a folder: name the files", g)
+		}
+		if seen[g] {
+			return nil, fmt.Sprintf("%q is written twice", g)
+		}
+		seen[g] = true
+	}
+	return globs, ""
+}
+
+// covers: the row is an allow-encoding row of the encoding enc whose globs
+// match the whole path p.
+func (a allow) covers(enc, p string) bool {
+	if a.kind != "allow-encoding" || a.cap < 0 || a.value != enc {
+		return false
+	}
+	for _, g := range a.globs {
+		if ok, _ := path.Match(g, p); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // validate holds the rows to their own rules; measured is the providers with
@@ -341,6 +417,9 @@ func validate(t table, measured map[string]refusals) []string {
 		at := fmt.Sprintf("line %d (%s %q)", a.line, a.kind, a.value)
 		if a.reason == "" {
 			out = append(out, fmt.Sprintf("%s: an exception states its reason", at))
+		}
+		if a.kind == "allow-encoding" && a.cap < 0 {
+			out = append(out, fmt.Sprintf("%s: the row names a path prefix and no byte cap: an allow-encoding row names the paths of its files (globs) and the most bytes they carry in one render (5 fields)", at))
 		}
 		if first, dup := seen[a.key()]; dup {
 			out = append(out, fmt.Sprintf("%s: the exception has a row already, on line %d", at, first))
@@ -508,31 +587,57 @@ type finding struct {
 	text string
 }
 
-// entry is one write_files entry: its path and its encoding, as written.
+// entry is one write_files entry: its path, its encoding and its content, as
+// written. contentRaw is the value on the key line (a block indicator such as
+// "|" included); contentSpans is a content that goes on under its key line.
 type entry struct {
-	line           int
-	path, encoding string
-	hasEncoding    bool
+	line                         int
+	path, encoding               string
+	content, contentRaw, lastKey string
+	hasEncoding, contentSpans    bool
+}
+
+// oneLine: the content is a plain scalar on its key line.
+func (e entry) oneLine() bool {
+	return e.content != "" && !e.contentSpans && !strings.ContainsAny(e.contentRaw[:1], "|>&*!")
 }
 
 // plainFindings: every write_files entry with an encoding, and every command
-// that decodes, the exceptions aside.
+// that decodes, the exceptions aside. An entry an allow-encoding row covers
+// carries its content on one line, and the entries one row covers carry at
+// most the row's bytes in this render.
 func plainFindings(text string, allows []allow) []finding {
 	var out []finding
 	lines := strings.Split(text, "\n")
+	carried := make([]int, len(allows))
+	first := make([]int, len(allows))
 	for _, e := range writeFiles(lines, &out) {
 		enc := strings.ToLower(e.encoding)
 		if !e.hasEncoding || enc == "text/plain" {
 			continue
 		}
-		allowed := false
-		for _, a := range allows {
-			if a.kind == "allow-encoding" && a.value == enc && strings.HasPrefix(e.path, a.scope) {
-				allowed = true
+		row := -1
+		for i, a := range allows {
+			if a.covers(enc, e.path) {
+				row = i
+				break
 			}
 		}
-		if !allowed {
+		switch {
+		case row < 0:
 			out = append(out, finding{"plain", e.line, fmt.Sprintf("the write_files entry %q has the encoding %q: first boot is written plain (no encoding, or text/plain); move the content out, never pack it", e.path, e.encoding)})
+		case !e.oneLine():
+			out = append(out, finding{"plain", e.line, fmt.Sprintf("the write_files entry %q has the encoding %q and its content is not one line: the exception of line %d covers a content on its key line only", e.path, e.encoding, allows[row].line)})
+		default:
+			if carried[row] == 0 {
+				first[row] = e.line
+			}
+			carried[row] += len(e.content)
+		}
+	}
+	for i, a := range allows {
+		if carried[i] > a.cap && a.cap >= 0 {
+			out = append(out, finding{"plain", first[i], fmt.Sprintf("the entries the exception of line %d covers (%s %s) carry %d bytes of content in this render, above its %d: first boot is written plain; move the content out, never pack it", a.line, a.value, a.scope, carried[i], a.cap)})
 		}
 	}
 	for i, raw := range lines {
@@ -599,6 +704,11 @@ func writeFiles(lines []string, out *[]finding) []entry {
 				if m := reFlowPath.FindStringSubmatch(rest); m != nil {
 					e.path = unquote(m[1])
 				}
+				if m := reFlowBody.FindStringSubmatch(rest); m != nil {
+					e.content, e.contentRaw = unquote(m[1]), strings.TrimSpace(m[1])
+					// A flow entry not closed on its line goes on under it.
+					e.contentSpans = !strings.HasSuffix(unquote(rest), "}")
+				}
 			} else {
 				readKey(&e, rest, i+1)
 			}
@@ -611,8 +721,11 @@ func writeFiles(lines []string, out *[]finding) []entry {
 		if keyCol < 0 && indent > itemIndent {
 			keyCol = indent
 		}
+		last := &entries[len(entries)-1]
 		if indent == keyCol {
-			readKey(&entries[len(entries)-1], trimmed, i+1)
+			readKey(last, trimmed, i+1)
+		} else if keyCol >= 0 && indent > keyCol && last.lastKey == "content" {
+			last.contentSpans = true
 		}
 	}
 	return entries
@@ -621,14 +734,18 @@ func writeFiles(lines []string, out *[]finding) []entry {
 func readKey(e *entry, text string, line int) {
 	m := reKey.FindStringSubmatch(text)
 	if m == nil {
+		e.lastKey = ""
 		return
 	}
+	e.lastKey = m[1]
 	switch m[1] {
 	case "path":
 		e.path = unquote(m[2])
 	case "encoding":
 		e.encoding, e.hasEncoding = unquote(m[2]), true
 		e.line = line
+	case "content":
+		e.content, e.contentRaw = unquote(m[2]), strings.TrimSpace(m[2])
 	}
 }
 
@@ -782,13 +899,83 @@ func loosenings(base, head table, baseExists bool) []string {
 			out = append(out, fmt.Sprintf("the new surface %s %q enters at %d, above %d (its hard limit %d less %d)", h.provider, h.label, h.bytes, h.limit-newMargin, h.limit, newMargin))
 		}
 	}
-	allowed := map[string]bool{}
+	decoders := map[string]bool{}
 	for _, a := range base.allows {
-		allowed[a.key()] = true
+		if a.kind == "allow-decoder" {
+			decoders[a.key()] = true
+		}
 	}
 	for _, a := range head.allows {
-		if !allowed[a.key()] {
+		if a.kind == "allow-decoder" && !decoders[a.key()] {
 			out = append(out, fmt.Sprintf("a new exception %s %q is added", a.kind, a.value))
+		}
+	}
+	return append(out, encodingLoosenings(base.allows, head.allows)...)
+}
+
+// exceptions is what the allow-encoding rows of one encoding let through.
+type exceptions struct {
+	rows, capped, bytes int
+	globs, prefixes     map[string]bool
+}
+
+func readExceptions(rows []allow) map[string]*exceptions {
+	m := map[string]*exceptions{}
+	for _, a := range rows {
+		if a.kind != "allow-encoding" {
+			continue
+		}
+		s := m[a.value]
+		if s == nil {
+			s = &exceptions{globs: map[string]bool{}, prefixes: map[string]bool{}}
+			m[a.value] = s
+		}
+		s.rows++
+		if a.cap < 0 {
+			s.prefixes[a.scope] = true
+			continue
+		}
+		s.capped++
+		s.bytes += a.cap
+		for _, g := range a.globs {
+			s.globs[g] = true
+		}
+	}
+	return m
+}
+
+// encodingLoosenings compares the allow-encoding rows one encoding at a time.
+// More rows is a new exception. Against bounded base rows, more bytes per
+// render or a path glob the base does not name lets more through. Base rows of
+// the earlier shape (a path prefix, no byte cap) give way to bounded rows
+// without a decision, once, so long as the rows are not more: a bounded row
+// lets through less than a prefix with no cap.
+func encodingLoosenings(base, head []allow) []string {
+	b, h := readExceptions(base), readExceptions(head)
+	var out []string
+	for _, enc := range sortedKeys(h) {
+		hs, bs := h[enc], b[enc]
+		if bs == nil {
+			bs = &exceptions{globs: map[string]bool{}, prefixes: map[string]bool{}}
+		}
+		if hs.rows > bs.rows {
+			out = append(out, fmt.Sprintf("a new exception allow-encoding %q is added (%d rows, the base has %d)", enc, hs.rows, bs.rows))
+		}
+		for _, p := range sortedKeys(hs.prefixes) {
+			if !bs.prefixes[p] {
+				out = append(out, fmt.Sprintf("the exception allow-encoding %q names the path prefix %q with no byte cap", enc, p))
+			}
+		}
+		if bs.capped == 0 {
+			continue
+		}
+		if hs.bytes > bs.bytes {
+			out = append(out, fmt.Sprintf("the exceptions allow-encoding %q let %d bytes per render through, the base %d", enc, hs.bytes, bs.bytes))
+		}
+		for _, g := range sortedKeys(hs.globs) {
+			if !bs.globs[g] {
+				out = append(out, fmt.Sprintf("the exception allow-encoding %q names the path %q, which the base does not", enc, g))
+			}
 		}
 	}
 	return out

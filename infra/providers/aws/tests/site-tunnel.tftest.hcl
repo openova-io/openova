@@ -184,12 +184,12 @@ run "paired_region_image_form_hands_the_mtu_to_the_node" {
   }
 
   assert {
-    condition     = length(local.control_plane_render) == 1 && alltrue([for c, r in local.control_plane_render : length([for f in yamldecode(r).write_files : f if f.path == "/var/lib/catalyst/firstboot/values.json"]) == 1 && !strcontains(r, "/var/lib/catalyst/flux-bootstrap.yaml")])
+    condition     = length(local.control_plane_render) == 1 && alltrue([for c, r in local.control_plane_render : length([for f in yamldecode(r).write_files : f if f.path == "/var/lib/node-firstboot/values.json"]) == 1 && !strcontains(r, "/var/lib/catalyst/flux-bootstrap.yaml")])
     error_message = "With a content version a paired region must render the image form: one values file and no kit file."
   }
 
   assert {
-    condition     = alltrue([for c, r in local.control_plane_render : alltrue([for f in yamldecode(r).write_files : length(regexall("(?m)^CILIUM_MTU: \"1420\"$", jsondecode(f.content).provider_substitutes_yaml)) == 1 && regex("(?m)^CILIUM_MTU: \"([0-9]+)\"$", jsondecode(f.content).provider_substitutes_yaml)[0] == tostring(local.site_tunnel_mtu) if f.path == "/var/lib/catalyst/firstboot/values.json"]) && length(regexall("CILIUM_MTU", r)) == 1])
+    condition     = alltrue([for c, r in local.control_plane_render : alltrue([for f in yamldecode(r).write_files : length(regexall("(?m)^CILIUM_MTU: \"1420\"$", jsondecode(f.content).provider_substitutes_yaml)) == 1 && regex("(?m)^CILIUM_MTU: \"([0-9]+)\"$", jsondecode(f.content).provider_substitutes_yaml)[0] == tostring(local.site_tunnel_mtu) if f.path == "/var/lib/node-firstboot/values.json"]) && length(regexall("CILIUM_MTU", r)) == 1])
     error_message = "In the image form a paired region must hand the node the one line CILIUM_MTU \"1420\", the tunnel's MTU, in provider_substitutes_yaml of its values file, and nowhere else."
   }
 }
@@ -203,12 +203,12 @@ run "one_provider_group_image_form_hands_no_mtu" {
   }
 
   assert {
-    condition     = length(local.control_plane_render) == 2 && alltrue([for c, r in local.control_plane_render : length([for f in yamldecode(r).write_files : f if f.path == "/var/lib/catalyst/firstboot/values.json"]) == 1])
+    condition     = length(local.control_plane_render) == 2 && alltrue([for c, r in local.control_plane_render : length([for f in yamldecode(r).write_files : f if f.path == "/var/lib/node-firstboot/values.json"]) == 1])
     error_message = "With a content version each region must render the image form with one values file."
   }
 
   assert {
-    condition     = alltrue([for c, r in local.control_plane_render : alltrue([for f in yamldecode(r).write_files : !strcontains(jsondecode(f.content).provider_substitutes_yaml, "CILIUM_MTU") if f.path == "/var/lib/catalyst/firstboot/values.json"]) && !strcontains(r, "CILIUM_MTU")])
+    condition     = alltrue([for c, r in local.control_plane_render : alltrue([for f in yamldecode(r).write_files : !strcontains(jsondecode(f.content).provider_substitutes_yaml, "CILIUM_MTU") if f.path == "/var/lib/node-firstboot/values.json"]) && !strcontains(r, "CILIUM_MTU")])
     error_message = "In the image form a region without a peer must hand the node no CILIUM_MTU."
   }
 }

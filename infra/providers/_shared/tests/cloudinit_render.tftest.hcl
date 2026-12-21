@@ -811,8 +811,19 @@ run "first_boot_has_no_dead_lines" {
 # image carries the first-boot program, so the user data holds only the values
 # of this installation, the files that carry a secret or a value of this
 # installation and the companion files the program reads (oci_fetch), each
-# the same path, mode, encoding and content as in the shell form, the content
-# version and one call of the program. No step of the shell
+# with the mode, encoding and content of the shell form, the content
+# version and one call of the program. Each such file is written into the one
+# staging folder of the values contract, /var/lib/node-firstboot (the seal key
+# into the program's seal folder /run/node-firstboot/seal, on memory as the
+# shell form's stage), and the program places it at the path of the shell
+# form; oci_fetch differs by its one line that reads variables.env from the
+# folder it runs in. The join file is not written: the program renders it from
+# k3s_agent_token in the values, the seal install is the program's and not a
+# step of the user data, and no command for the failure mark is passed. With
+# the parent's constants left to the image's defaults file
+# (parent_defaults_from_image), the values file drops exactly those six and
+# carries the pull token, the seed drops GHCR_PULL_DOCKERCONFIGJSON (its
+# account name is such a constant), and nothing else changes. No step of the shell
 # form is in it: each old step is named by a text only that step writes, and
 # the shell form of the same inputs must still carry every one of them, so a
 # marker that stops naming a step fails here instead of passing for nothing.
@@ -829,35 +840,48 @@ run "image_form_hetzner" {
   }
 
   assert {
-    condition     = jsonencode(output.image_form.kept_unchanged) == jsonencode(output.image_form.kept_paths) && length(output.image_form.kept_paths) == 7
-    error_message = "Every file of the shell form that carries a secret or a value of this installation must stay in the image form with the same path, mode, encoding and content: kept ${jsonencode(output.image_form.kept_unchanged)} of ${jsonencode(output.image_form.kept_paths)}."
+    condition     = jsonencode(output.image_form.kept_unchanged) == jsonencode(output.image_form.kept_paths) && length(output.image_form.kept_paths) == 6 && length([for p in output.image_form.kept_paths : p if startswith(p, "/var/lib/node-firstboot/") || startswith(p, "/run/node-firstboot/seal/")]) == 5 && length([for p in output.image_form.kept_paths : p if startswith(p, "/run/node-firstboot/seal/")]) == 1 && contains(output.image_form.kept_paths, "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml") && length(output.image_form.join_file) == 0
+    error_message = "Every file of the shell form that carries a secret or a value of this installation must stay in the image form, in the staging folder (the seal key in /run/node-firstboot/seal), with the same mode, encoding and content, and the join file must not be written (found ${jsonencode(output.image_form.join_file)}): kept ${jsonencode(output.image_form.kept_unchanged)} of ${jsonencode(output.image_form.kept_paths)}."
   }
 
   assert {
-    condition     = jsonencode(output.image_form.paths) == jsonencode(sort(concat(output.image_form.kept_paths, ["/var/lib/catalyst/firstboot/values.json"]))) && output.image_form.values_mode == "0600" && length(output.image_form.keys_other_than) == 0 && output.image_form.agent_token_uses == 1
-    error_message = "The image form must write only the kept files and /var/lib/catalyst/firstboot/values.json (mode 0600), carry no cloud-init key but write_files and runcmd, and carry the agent token once; got paths ${jsonencode(output.image_form.paths)}, keys ${jsonencode(output.image_form.keys_other_than)}, token uses ${output.image_form.agent_token_uses}."
+    condition     = jsonencode(output.image_form.oci_fetch_reads) == jsonencode([true, true]) && output.image_form.oci_fetch_lines[0] == output.image_form.oci_fetch_lines[1]
+    error_message = "oci_fetch of the image form must be the one of the shell form but for the line that reads variables.env from its own folder; reads ${jsonencode(output.image_form.oci_fetch_reads)}, lines ${jsonencode(output.image_form.oci_fetch_lines)}."
   }
 
   assert {
-    condition     = jsonencode(sort(keys(output.image_form.values))) == jsonencode(["bcp_topology", "catalyst_api_url", "cluster_cidr", "cluster_mesh_id", "cluster_mesh_name", "console_isolation_enabled", "console_load_balancer_ipv4", "continuum_enabled", "crossplane_provider_yaml", "deployment_id", "enable_hot_standby", "enable_shared_pg", "fail_mark_cmd", "gateway_host_network", "k3s_agent_token", "k3s_control_plane_taint", "k3s_node_region", "k3s_node_zone", "k3s_server_token", "k3s_version", "kubeconfig_bearer_token", "kubeconfig_put_url", "kubeconfig_region_key", "load_balancer_ipv4", "marketplace_enabled", "mesh_peers_json", "node_external_ip_cmd", "node_ip_cmd", "object_storage_bucket_name", "object_storage_endpoint", "object_storage_region", "org_email", "org_name", "parent_domains_yaml", "pod_supernet", "primary_region_canonical_label", "provider", "provider_api_cidrs_yaml", "provider_id_cmd", "provider_overlay_path", "provider_prelude", "provider_substitutes_yaml", "qa_fixtures_enabled", "region_canonical_label", "registry_host", "registry_pull_password", "registry_pull_user", "render_region_kustomization", "replica_region_canonical_label", "service_cidr", "sovereign_cnpg_instances", "sovereign_configured_regions_yaml", "sovereign_fqdn", "sovereign_fqdn_slug", "sovereign_region_key", "sovereign_region_role", "sovereign_regions_json", "variables", "wildcard_cert_issuer"])
-    error_message = "/var/lib/catalyst/firstboot/values.json must carry every value the first-boot program reads and the sources of the pack, and no other; got ${jsonencode(sort(keys(output.image_form.values)))}."
+    condition     = output.image_form.values_path == "/var/lib/node-firstboot/values.json" && jsonencode(output.image_form.paths) == jsonencode(sort(concat(output.image_form.kept_paths, [output.image_form.values_path]))) && output.image_form.values_mode == "0600" && length(output.image_form.keys_other_than) == 0 && jsonencode(output.image_form.agent_token_uses) == jsonencode([0, 1])
+    error_message = "The image form must write only the kept files and /var/lib/node-firstboot/values.json (mode 0600), carry no cloud-init key but write_files and runcmd, and carry the agent token once, in the values file, never encoded; got paths ${jsonencode(output.image_form.paths)}, keys ${jsonencode(output.image_form.keys_other_than)}, token uses (encoded, clear) ${jsonencode(output.image_form.agent_token_uses)}."
+  }
+
+  assert {
+    condition     = output.image_form_defaults.others_equal && output.image_form_defaults.runcmd_equal && output.image_form_defaults.values_equal && output.image_form_defaults.variables_equal && jsonencode(output.image_form_defaults.keys_left_out) == jsonencode(["catalyst_api_url", "registry_pull_user"]) && jsonencode(output.image_form_defaults.keys_added) == jsonencode(["ghcr_pull_token"]) && output.image_form_defaults.ghcr_token && jsonencode(output.image_form_defaults.ghcr_in_seed) == jsonencode([1, 0]) && jsonencode(output.image_form_defaults.variables_left) == jsonencode(["GITOPS_REPO_URL", "ORIGIN_REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"]) && length(output.image_form_defaults.variables_added) == 0
+    error_message = "With parent_defaults_from_image the values file must leave out exactly catalyst_api_url, registry_pull_user and variables ORIGIN_REGISTRY_HOST, GITOPS_REPO_URL, REGISTRY_PATH_CHARTS and REGISTRY_PATH_RELEASE, add only ghcr_pull_token (the pull token), and the seed must lose only its GHCR_PULL_DOCKERCONFIGJSON line, whose account name is the parent's constant; nothing else changes; got ${jsonencode(output.image_form_defaults)}."
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(output.image_form.values))) == jsonencode(["bcp_topology", "catalyst_api_url", "cluster_cidr", "cluster_mesh_id", "cluster_mesh_name", "console_isolation_enabled", "console_load_balancer_ipv4", "continuum_enabled", "crossplane_provider_yaml", "deployment_id", "enable_hot_standby", "enable_shared_pg", "gateway_host_network", "k3s_agent_token", "k3s_control_plane_taint", "k3s_node_region", "k3s_node_zone", "k3s_server_token", "k3s_version", "kubeconfig_bearer_token", "kubeconfig_put_url", "kubeconfig_region_key", "load_balancer_ipv4", "marketplace_enabled", "mesh_peers_json", "node_external_ip_cmd", "node_ip_cmd", "object_storage_bucket_name", "object_storage_endpoint", "object_storage_region", "org_email", "org_name", "parent_domains_yaml", "pod_supernet", "primary_region_canonical_label", "provider", "provider_api_cidrs_yaml", "provider_id_cmd", "provider_overlay_path", "provider_prelude", "provider_substitutes_yaml", "qa_fixtures_enabled", "region_canonical_label", "registry_host", "registry_pull_password", "registry_pull_user", "render_region_kustomization", "replica_region_canonical_label", "seal_files", "seal_volume_device", "service_cidr", "sovereign_cnpg_instances", "sovereign_configured_regions_yaml", "sovereign_fqdn", "sovereign_fqdn_slug", "sovereign_region_key", "sovereign_region_role", "sovereign_regions_json", "variables", "wildcard_cert_issuer"])
+    error_message = "/var/lib/node-firstboot/values.json must carry every value the first-boot program reads and the sources of the pack, and no other; got ${jsonencode(sort(keys(output.image_form.values)))}."
   }
 
   assert {
     condition     = output.image_form.sources_carried && output.image_form.values.provider == "hetzner" && output.image_form.values.catalyst_api_url == "https://console.example.test" && output.image_form.values.deployment_id == "deadbeefdeadbeef" && output.image_form.values.k3s_server_token == "render-test-server-token" && output.image_form.values.kubeconfig_bearer_token == "render-test-bearer" && output.image_form.values.sovereign_fqdn == "render-test.example.test" && output.image_form.values.k3s_agent_token == "render-test-agent-token"
-    error_message = "/var/lib/catalyst/firstboot/values.json must carry this installation's values as the template receives them."
+    error_message = "/var/lib/node-firstboot/values.json must carry this installation's values as the template receives them."
   }
 
   assert {
-    condition     = length(output.image_form.seal_steps) == 1 && jsonencode(output.image_form.runcmd) == jsonencode(concat(output.image_form.seal_steps, [["sovereign-ops", "firstboot", "run", "--want=${output.image_form.want}"]]))
-    error_message = "The image form's runcmd must be the seal install of the shell form, then one call of the first-boot program with the content version; got ${jsonencode(output.image_form.runcmd)}."
+    condition     = length(output.image_form.seal_steps) == 1 && jsonencode(output.image_form.runcmd) == jsonencode([["sovereign-ops", "firstboot", "run", "--want=${output.image_form.want}"]]) && jsonencode(sort([for f in output.image_form.values.seal_files : "/run/node-firstboot/seal/${f.name}"])) == jsonencode([for p in output.image_form.kept_paths : p if startswith(p, "/run/node-firstboot/seal/")]) && alltrue([for f in output.image_form.values.seal_files : f.permissions == "0400" && f.owner == "100:1000"])
+    error_message = "The image form's runcmd must be one call of the first-boot program with the content version (the seal install, a step of the shell form, is the program's), and seal_files must name the staged seal key files with the owner and mode they are installed with; got ${jsonencode(output.image_form.runcmd)}, seal_files ${jsonencode(output.image_form.values.seal_files)}."
   }
 }
 
 # Every field the values contract of the first-boot program marks required is
 # in the values file of the image form of every fixture. The names come from
 # firstboot-required-fields.txt, a copy of the contract's required rows (the
-# file names its source); a list that loses names fails on its count.
+# file names its source); a list that loses names fails on its count. With the
+# parent's constants left to the image, a required field is in the values file
+# or among the keys of the image's defaults file (firstboot-image-defaults.txt),
+# and only catalyst_api_url is supplied that way.
 run "image_form_required_fields" {
   command = plan
 
@@ -867,7 +891,12 @@ run "image_form_required_fields" {
 
   assert {
     condition     = length(output.firstboot_required.names) == 22 && length(distinct(output.firstboot_required.names)) == 22 && jsonencode(sort(keys(output.firstboot_required.missing))) == jsonencode(["hetzner", "huawei"]) && alltrue([for fixture, missing in output.firstboot_required.missing : length(missing) == 0])
-    error_message = "Every required field of the values contract must be in /var/lib/catalyst/firstboot/values.json of every fixture; ${length(output.firstboot_required.names)} names read, missing ${jsonencode(output.firstboot_required.missing)}."
+    error_message = "Every required field of the values contract must be in /var/lib/node-firstboot/values.json of every fixture; ${length(output.firstboot_required.names)} names read, missing ${jsonencode(output.firstboot_required.missing)}."
+  }
+
+  assert {
+    condition     = jsonencode(output.firstboot_required.image_defaults) == jsonencode(["catalyst_api_url", "registry_pull_user", "variables.ORIGIN_REGISTRY_HOST", "variables.GITOPS_REPO_URL", "variables.REGISTRY_PATH_CHARTS", "variables.REGISTRY_PATH_RELEASE"]) && jsonencode(sort(keys(output.firstboot_required.missing_with_defaults))) == jsonencode(["hetzner", "huawei"]) && alltrue([for fixture, missing in output.firstboot_required.missing_with_defaults : length(missing) == 0]) && alltrue([for fixture, supplied in output.firstboot_required.supplied_from_defaults : jsonencode(supplied) == jsonencode(["catalyst_api_url"])])
+    error_message = "With parent_defaults_from_image every required field must be in the values file or among the image's defaults; missing ${jsonencode(output.firstboot_required.missing_with_defaults)}, supplied by the defaults ${jsonencode(output.firstboot_required.supplied_from_defaults)}."
   }
 }
 
@@ -884,22 +913,32 @@ run "image_form_huawei" {
   }
 
   assert {
-    condition     = jsonencode(output.image_form.kept_unchanged) == jsonencode(output.image_form.kept_paths) && length(output.image_form.kept_paths) == 7
-    error_message = "Every file of the shell form that carries a secret or a value of this installation must stay in the image form with the same path, mode, encoding and content: kept ${jsonencode(output.image_form.kept_unchanged)} of ${jsonencode(output.image_form.kept_paths)}."
+    condition     = jsonencode(output.image_form.kept_unchanged) == jsonencode(output.image_form.kept_paths) && length(output.image_form.kept_paths) == 6 && length([for p in output.image_form.kept_paths : p if startswith(p, "/var/lib/node-firstboot/") || startswith(p, "/run/node-firstboot/seal/")]) == 5 && length([for p in output.image_form.kept_paths : p if startswith(p, "/run/node-firstboot/seal/")]) == 1 && contains(output.image_form.kept_paths, "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml") && length(output.image_form.join_file) == 0
+    error_message = "Every file of the shell form that carries a secret or a value of this installation must stay in the image form, in the staging folder (the seal key in /run/node-firstboot/seal), with the same mode, encoding and content, and the join file must not be written (found ${jsonencode(output.image_form.join_file)}): kept ${jsonencode(output.image_form.kept_unchanged)} of ${jsonencode(output.image_form.kept_paths)}."
   }
 
   assert {
-    condition     = jsonencode(output.image_form.paths) == jsonencode(sort(concat(output.image_form.kept_paths, ["/var/lib/catalyst/firstboot/values.json"]))) && output.image_form.values_mode == "0600" && length(output.image_form.keys_other_than) == 0 && output.image_form.agent_token_uses == 1
-    error_message = "The image form must write only the kept files and /var/lib/catalyst/firstboot/values.json (mode 0600), carry no cloud-init key but write_files and runcmd, and carry the agent token once; got paths ${jsonencode(output.image_form.paths)}, keys ${jsonencode(output.image_form.keys_other_than)}, token uses ${output.image_form.agent_token_uses}."
+    condition     = jsonencode(output.image_form.oci_fetch_reads) == jsonencode([true, true]) && output.image_form.oci_fetch_lines[0] == output.image_form.oci_fetch_lines[1]
+    error_message = "oci_fetch of the image form must be the one of the shell form but for the line that reads variables.env from its own folder; reads ${jsonencode(output.image_form.oci_fetch_reads)}, lines ${jsonencode(output.image_form.oci_fetch_lines)}."
   }
 
   assert {
-    condition     = output.image_form.sources_carried && output.image_form.values.provider == "huawei" && output.image_form.values.catalyst_api_url == "https://console.example.test" && output.image_form.values.deployment_id == "deadbeefdeadbeef" && output.image_form.values.k3s_server_token == "render-test-server-token" && output.image_form.values.kubeconfig_bearer_token == "render-test-bearer" && output.image_form.values.sovereign_fqdn == "render-test.example.test" && length(output.image_form.values) == 59
-    error_message = "/var/lib/catalyst/firstboot/values.json must carry this installation's values as the template receives them."
+    condition     = output.image_form.values_path == "/var/lib/node-firstboot/values.json" && jsonencode(output.image_form.paths) == jsonencode(sort(concat(output.image_form.kept_paths, [output.image_form.values_path]))) && output.image_form.values_mode == "0600" && length(output.image_form.keys_other_than) == 0 && jsonencode(output.image_form.agent_token_uses) == jsonencode([0, 1])
+    error_message = "The image form must write only the kept files and /var/lib/node-firstboot/values.json (mode 0600), carry no cloud-init key but write_files and runcmd, and carry the agent token once, in the values file, never encoded; got paths ${jsonencode(output.image_form.paths)}, keys ${jsonencode(output.image_form.keys_other_than)}, token uses (encoded, clear) ${jsonencode(output.image_form.agent_token_uses)}."
   }
 
   assert {
-    condition     = length(output.image_form.seal_steps) == 1 && jsonencode(output.image_form.runcmd) == jsonencode(concat(output.image_form.seal_steps, [["sovereign-ops", "firstboot", "run", "--want=${output.image_form.want}"]]))
-    error_message = "The image form's runcmd must be the seal install of the shell form, then one call of the first-boot program with the content version; got ${jsonencode(output.image_form.runcmd)}."
+    condition     = output.image_form_defaults.others_equal && output.image_form_defaults.runcmd_equal && output.image_form_defaults.values_equal && output.image_form_defaults.variables_equal && jsonencode(output.image_form_defaults.keys_left_out) == jsonencode(["catalyst_api_url", "registry_pull_user"]) && jsonencode(output.image_form_defaults.keys_added) == jsonencode(["ghcr_pull_token"]) && output.image_form_defaults.ghcr_token && jsonencode(output.image_form_defaults.ghcr_in_seed) == jsonencode([1, 0]) && jsonencode(output.image_form_defaults.variables_left) == jsonencode(["GITOPS_REPO_URL", "ORIGIN_REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"]) && length(output.image_form_defaults.variables_added) == 0
+    error_message = "With parent_defaults_from_image the values file must leave out exactly catalyst_api_url, registry_pull_user and variables ORIGIN_REGISTRY_HOST, GITOPS_REPO_URL, REGISTRY_PATH_CHARTS and REGISTRY_PATH_RELEASE, add only ghcr_pull_token (the pull token), and the seed must lose only its GHCR_PULL_DOCKERCONFIGJSON line, whose account name is the parent's constant; nothing else changes; got ${jsonencode(output.image_form_defaults)}."
+  }
+
+  assert {
+    condition     = output.image_form.sources_carried && output.image_form.values.provider == "huawei" && output.image_form.values.catalyst_api_url == "https://console.example.test" && output.image_form.values.deployment_id == "deadbeefdeadbeef" && output.image_form.values.k3s_server_token == "render-test-server-token" && output.image_form.values.kubeconfig_bearer_token == "render-test-bearer" && output.image_form.values.sovereign_fqdn == "render-test.example.test" && length(output.image_form.values) == 60
+    error_message = "/var/lib/node-firstboot/values.json must carry this installation's values as the template receives them."
+  }
+
+  assert {
+    condition     = length(output.image_form.seal_steps) == 1 && jsonencode(output.image_form.runcmd) == jsonencode([["sovereign-ops", "firstboot", "run", "--want=${output.image_form.want}"]]) && jsonencode(sort([for f in output.image_form.values.seal_files : "/run/node-firstboot/seal/${f.name}"])) == jsonencode([for p in output.image_form.kept_paths : p if startswith(p, "/run/node-firstboot/seal/")]) && alltrue([for f in output.image_form.values.seal_files : f.permissions == "0400" && f.owner == "100:1000"])
+    error_message = "The image form's runcmd must be one call of the first-boot program with the content version (the seal install, a step of the shell form, is the program's), and seal_files must name the staged seal key files with the owner and mode they are installed with; got ${jsonencode(output.image_form.runcmd)}, seal_files ${jsonencode(output.image_form.values.seal_files)}."
   }
 }

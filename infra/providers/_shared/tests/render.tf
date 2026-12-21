@@ -244,8 +244,11 @@ locals {
     k3s_node_zone           = "fsn1-a"
     k3s_control_plane_taint = true
   }
-  rendered_raw_by_fixture   = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = "", firstboot_sources = {} })) }
-  rendered_image_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources })) }
+  rendered_raw_by_fixture   = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = "", firstboot_sources = {}, parent_defaults_from_image = false })) }
+  rendered_image_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = false })) }
+  # The image form again, with the parent's constants left to the image's
+  # defaults file (parent_defaults_from_image = true).
+  rendered_image_defaults_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = true })) }
 
   rendered_raw = local.rendered_raw_by_fixture[var.provider_name]
 
@@ -431,7 +434,8 @@ locals {
   # the comment lines stripped as the module strips them, against the shell
   # form of the same inputs. A file of the shell form that holds a secret or
   # a value of this installation is kept: the same path, mode, encoding and
-  # content. Each old step is named by a text only that step writes.
+  # content. Each old step is named by a text only that step writes. The join
+  # file is the shell form's alone: the program renders it from the values.
   image_cloud_init = replace(local.rendered_image_by_fixture[var.provider_name], "/(?m)^[ ]*#( |$).*\n/", "")
   image_doc        = yamldecode(local.image_cloud_init)
   shell_doc        = yamldecode(local.rendered_cloud_init)
@@ -441,7 +445,6 @@ locals {
     "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml",
     "/var/lib/catalyst/bootstrap-seed.env",
     "/var/lib/catalyst/cloud-credentials-secret.yaml",
-    "/var/lib/catalyst/k3s-join.yaml",
     "/var/lib/catalyst/oci_fetch",
     "/var/lib/catalyst/sovereign-seal-profile.yaml",
   ], [for p in sort(keys(local.shell_entries)) : p if startswith(p, "/run/catalyst-seal-stage/")])
@@ -452,37 +455,103 @@ locals {
     "flux-install", "cloud-init.disabled", "99-catalyst-inotify.conf", "99-catalyst-hardening.conf",
     "cloud-init-complete", "helm upgrade",
   ]
+  # The image form writes each kept file into the one staging folder of the
+  # values contract, and the seal key into the program's seal folder under
+  # /run, on memory as the shell form's stage; the program places each file at
+  # the path of the shell form. The object-storage file keeps its path.
+  # oci_fetch differs by one line: it reads variables.env from the folder it
+  # runs in, where the program writes that file.
+  image_values_path = "/var/lib/node-firstboot/values.json"
+  # (replace treats a search text that starts and ends with a slash as a
+  # pattern, so the folder names are given without their closing slash.)
+  staged_path = { for p in local.kept_paths : p => replace(replace(p, "/var/lib/catalyst", "/var/lib/node-firstboot"), "/run/catalyst-seal-stage", "/run/node-firstboot/seal") }
+  oci_fetch_read = {
+    shell = "v() { sed -n \"s/^$1=//p\" /var/lib/catalyst/variables.env; }"
+    image = "v() { sed -n \"s/^$1=//p\" \"$(dirname \"$0\")/variables.env\"; }"
+  }
+  shell_entries_staged = { for p in local.kept_paths : local.staged_path[p] => {
+    mode     = try(local.shell_entries[p].mode, "")
+    encoding = try(local.shell_entries[p].encoding, "")
+    content  = replace(try(local.shell_entries[p].content, ""), local.oci_fetch_read.shell, local.oci_fetch_read.image)
+  } }
   image_form = {
     paths            = sort(keys(local.image_entries))
-    kept_paths       = local.kept_paths
-    kept_unchanged   = [for p in local.kept_paths : p if contains(keys(local.image_entries), p) && try(local.image_entries[p] == local.shell_entries[p], false)]
+    kept_paths       = sort([for p in local.kept_paths : local.staged_path[p]])
+    kept_unchanged   = sort([for p in local.kept_paths : local.staged_path[p] if contains(keys(local.image_entries), local.staged_path[p]) && try(local.image_entries[local.staged_path[p]] == local.shell_entries_staged[local.staged_path[p]], false)])
+    oci_fetch_lines  = [for e in [try(local.shell_entries["/var/lib/catalyst/oci_fetch"].content, ""), try(local.image_entries["/var/lib/node-firstboot/oci_fetch"].content, "")] : length(split("\n", e))]
+    oci_fetch_reads  = [strcontains(try(local.shell_entries["/var/lib/catalyst/oci_fetch"].content, ""), local.oci_fetch_read.shell), strcontains(try(local.image_entries["/var/lib/node-firstboot/oci_fetch"].content, ""), local.oci_fetch_read.image)]
     markers_in_shell = [for m in local.old_step_markers : m if strcontains(local.rendered_cloud_init, m)]
     markers_in_image = [for m in local.old_step_markers : m if strcontains(local.image_cloud_init, m)]
-    values_mode      = local.image_entries["/var/lib/catalyst/firstboot/values.json"].mode
-    values           = jsondecode(local.image_entries["/var/lib/catalyst/firstboot/values.json"].content)
-    sources_carried  = alltrue([for k, v in local.image_sources : try(jsondecode(local.image_entries["/var/lib/catalyst/firstboot/values.json"].content)[k] == v, false)])
+    values_path      = local.image_values_path
+    values_mode      = local.image_entries[local.image_values_path].mode
+    values           = jsondecode(local.image_entries[local.image_values_path].content)
+    sources_carried  = alltrue([for k, v in local.image_sources : try(jsondecode(local.image_entries[local.image_values_path].content)[k] == v, false)])
     runcmd           = local.image_doc.runcmd
     seal_steps       = [for c in local.shell_doc.runcmd : c if try(strcontains(c, "/run/catalyst-seal-stage"), false)]
     want             = local.image_content_version
-    agent_token_uses = length(regexall(base64encode("render-test-agent-token"), local.image_cloud_init))
+    agent_token_uses = [length(regexall(base64encode("render-test-agent-token"), local.image_cloud_init)), length(regexall("render-test-agent-token", local.image_cloud_init))]
+    join_file        = [for p in keys(local.image_entries) : p if strcontains(p, "k3s-join")]
     keys_other_than  = setsubtract(keys(local.image_doc), ["write_files", "runcmd"])
+  }
+
+  # The same image form with the parent's constants left to the image's
+  # defaults file: every other file, every step and every other value is the
+  # one of image_form.
+  image_defaults_cloud_init = replace(local.rendered_image_defaults_by_fixture[var.provider_name], "/(?m)^[ ]*#( |$).*\n/", "")
+  image_defaults_doc        = yamldecode(local.image_defaults_cloud_init)
+  image_defaults_entries    = { for f in local.image_defaults_doc.write_files : f.path => { mode = try(f.permissions, ""), encoding = try(f.encoding, ""), content = f.content } }
+  image_defaults_values     = jsondecode(local.image_defaults_entries[local.image_values_path].content)
+  # The seed differs by one line only: GHCR_PULL_DOCKERCONFIGJSON, whose
+  # account name is a constant of the parent, is left out, and the token, its
+  # part that differs per installation, is in the values file instead.
+  image_seed_path = "/var/lib/node-firstboot/bootstrap-seed.env"
+  image_form_defaults = {
+    others_equal    = { for p, e in local.image_defaults_entries : p => e if p != local.image_values_path } == { for p, e in local.image_entries : p => (p == local.image_seed_path ? merge(e, { content = replace(e.content, "/(?m)^GHCR_PULL_DOCKERCONFIGJSON=.*\n/", "") }) : e) if p != local.image_values_path }
+    ghcr_in_seed    = [for c in [local.image_entries[local.image_seed_path].content, local.image_defaults_entries[local.image_seed_path].content] : length(regexall("(?m)^GHCR_PULL_DOCKERCONFIGJSON=", c))]
+    ghcr_token      = try(local.image_defaults_values.ghcr_pull_token, "") == "render-test-token"
+    runcmd_equal    = local.image_defaults_doc.runcmd == local.image_doc.runcmd
+    keys_left_out   = sort(setsubtract(keys(local.image_form.values), keys(local.image_defaults_values)))
+    keys_added      = sort(setsubtract(keys(local.image_defaults_values), keys(local.image_form.values)))
+    variables_left  = sort(setsubtract(keys(local.image_form.values.variables), keys(local.image_defaults_values.variables)))
+    variables_added = sort(setsubtract(keys(local.image_defaults_values.variables), keys(local.image_form.values.variables)))
+    values_equal    = { for k, v in local.image_defaults_values : k => v if !contains(["variables", "ghcr_pull_token"], k) } == { for k, v in local.image_form.values : k => v if !contains(["variables", "catalyst_api_url", "registry_pull_user"], k) }
+    variables_equal = local.image_defaults_values.variables == { for k, v in local.image_form.values.variables : k => v if !contains(["GITOPS_REPO_URL", "ORIGIN_REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"], k) }
   }
 
   # Every field the values contract of the first-boot program marks required,
   # read from the copy of its names kept as test data (the file names its
-  # source), against the values file of the image form of every fixture.
-  firstboot_required = [for l in split("\n", file("${path.module}/firstboot-required-fields.txt")) : trimspace(l) if trimspace(l) != "" && !startswith(trimspace(l), "#")]
+  # source), against the values file of the image form of every fixture. With
+  # the parent's constants left to the image, a field the image's defaults
+  # file provides (its keys, kept as test data too) counts as present, as the
+  # program counts it.
+  firstboot_required       = [for l in split("\n", file("${path.module}/firstboot-required-fields.txt")) : trimspace(l) if trimspace(l) != "" && !startswith(trimspace(l), "#")]
+  firstboot_image_defaults = [for l in split("\n", file("${path.module}/firstboot-image-defaults.txt")) : trimspace(l) if trimspace(l) != "" && !startswith(trimspace(l), "#")]
   firstboot_required_missing = { for fixture, raw in local.rendered_image_by_fixture : fixture => [
     for k in local.firstboot_required : k
-    if try(jsondecode([for f in yamldecode(replace(raw, "/(?m)^[ ]*#( |$).*\n/", "")).write_files : f.content if f.path == "/var/lib/catalyst/firstboot/values.json"][0])[k], null) == null
+    if try(jsondecode([for f in yamldecode(replace(raw, "/(?m)^[ ]*#( |$).*\n/", "")).write_files : f.content if f.path == local.image_values_path][0])[k], null) == null
+  ] }
+  firstboot_required_missing_defaults = { for fixture, raw in local.rendered_image_defaults_by_fixture : fixture => [
+    for k in local.firstboot_required : k
+    if !contains(local.firstboot_image_defaults, k) && try(jsondecode([for f in yamldecode(replace(raw, "/(?m)^[ ]*#( |$).*\n/", "")).write_files : f.content if f.path == local.image_values_path][0])[k], null) == null
+  ] }
+  firstboot_required_from_defaults = { for fixture, raw in local.rendered_image_defaults_by_fixture : fixture => [
+    for k in local.firstboot_required : k
+    if contains(local.firstboot_image_defaults, k) && try(jsondecode([for f in yamldecode(replace(raw, "/(?m)^[ ]*#( |$).*\n/", "")).write_files : f.content if f.path == local.image_values_path][0])[k], null) == null
   ] }
 }
 
 output "firstboot_required" {
   value = {
-    names   = local.firstboot_required
-    missing = local.firstboot_required_missing
+    names                  = local.firstboot_required
+    image_defaults         = local.firstboot_image_defaults
+    missing                = local.firstboot_required_missing
+    missing_with_defaults  = local.firstboot_required_missing_defaults
+    supplied_from_defaults = local.firstboot_required_from_defaults
   }
+}
+
+output "image_form_defaults" {
+  value = local.image_form_defaults
 }
 
 output "image_form" {
