@@ -479,6 +479,8 @@ locals {
             }
           } : k => v if length(var.regions) > 1
         },
+        # The site tunnel to a peer of another provider group (site-tunnel.tf).
+        { for k, v in { siteTunnel = { endpoint = aws_eip.cp[c].public_ip, port = local.site_tunnel_port, gatewayAddress = local.control_plane_ip[c], tunnelAddress = local.site_tunnel_address[c], mtu = local.site_tunnel_mtu } } : k => v if local.site_tunnel_paired },
       )
     ]
   }
@@ -635,12 +637,13 @@ locals {
     gateway_host_network        = true
     provider_overlay_path       = "./clusters/_template/providers/aws"
 
-    # CLD-131 — the pack substitutes.
-    provider_substitutes_yaml = templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
+    # CLD-131 — the pack substitutes; a paired region adds the site tunnel's
+    # CILIUM_MTU (site-tunnel.tf).
+    provider_substitutes_yaml = join("", [templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
       default_storage_class  = var.default_storage_class
       clustermesh_proxy_port = var.clustermesh_proxy_port
       node_external_ip_value = aws_eip.cp[r.code].public_ip
-    })
+    }), local.site_tunnel_substitutes])
     mesh_peers_json = local.mesh_peers_json[r.code]
   }) }
 
@@ -737,6 +740,7 @@ resource "aws_instance" "cp" {
   instance_type               = each.value.control_plane_size
   subnet_id                   = aws_subnet.a[each.key].id
   private_ip                  = local.control_plane_ip[each.key]
+  secondary_private_ips       = local.site_tunnel_paired ? [local.site_tunnel_address[each.key]] : null
   vpc_security_group_ids      = [aws_security_group.region[each.key].id]
   key_name                    = aws_key_pair.main.key_name
   associate_public_ip_address = true
