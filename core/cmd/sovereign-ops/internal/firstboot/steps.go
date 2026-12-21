@@ -26,6 +26,10 @@ const (
 	k3sKubeconfig  = "/etc/rancher/k3s/k3s.yaml"
 	catalystDir    = "/var/lib/catalyst"
 	nodeLog        = "/var/log/cloud-init-output.log"
+	// failMarkDir holds the marks of a failed or completed first boot when
+	// user data names no mark command: today's path on disk, a constant of
+	// the program, so the new form of user data leaves fail_mark_cmd out.
+	failMarkDir = catalystDir
 )
 
 // boot is one run of the first boot against a root folder ("/" on a node).
@@ -44,6 +48,17 @@ type boot struct {
 	// stageOwner is the user the staging folder and its entries must
 	// belong to: root (0) on a node; a test sets its own user.
 	stageOwner uint32
+	// blockDevice tells whether a path is a block device and chown gives
+	// a file its owner; nil on a node (the system's own), a test sets both.
+	blockDevice func(path string) bool
+	chown       func(path string, uid, gid int) error
+	// memoryFS tells whether an open folder is on a memory file system
+	// (tmpfs); nil on a node (the system's own), a test sets it.
+	memoryFS func(fd int) (bool, error)
+	// sealStage is the seal staging folder, opened once per run by the
+	// first check that needs it and closed by the run.
+	sealStage  *stageDir
+	sealOpened bool
 
 	nodeIP, nodeExternalIP string
 }
@@ -59,6 +74,7 @@ var steps = []step{
 	{"render", (*boot).render},
 	{"resolver", (*boot).resolver},
 	{"prelude", (*boot).prelude},
+	{"seal", (*boot).seal},
 	{"k3s", (*boot).k3s},
 	{"healthz", (*boot).healthz},
 	{"kubeconfig", (*boot).kubeconfig},
@@ -129,14 +145,15 @@ func (b *boot) fail(ctx context.Context, name string, cause error) error {
 	return fmt.Errorf("%s: %w", name, cause)
 }
 
-// mark records name through the pack's mark command, else as a file.
+// mark records name through the pack's mark command, else as a file under
+// failMarkDir.
 func (b *boot) mark(ctx context.Context, name string) {
 	if cmd := b.v.Str("fail_mark_cmd"); cmd != "" {
 		if _, err := b.script(ctx, "mark", cmd+name, false); err == nil {
 			return
 		}
 	}
-	if err := touch(b.path(filepath.Join(catalystDir, name))); err != nil {
+	if err := touch(b.path(filepath.Join(failMarkDir, name))); err != nil {
 		b.logf("mark %s: %v", name, err)
 	}
 }
@@ -624,7 +641,7 @@ func (b *boot) cloudShred(_ context.Context) error {
 }
 
 func (b *boot) complete(ctx context.Context) error {
-	if err := touch(b.path(catalystDir + "/cloud-init-complete")); err != nil {
+	if err := touch(b.path(failMarkDir + "/cloud-init-complete")); err != nil {
 		return err
 	}
 	if cmd := b.v.Str("fail_mark_cmd"); cmd != "" {

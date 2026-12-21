@@ -28,6 +28,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,20 +123,34 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 	if _, err := os.Stat(b.path(doneDir + "/complete")); err == nil {
 		return []string{"first boot already complete"}, nil
 	}
-	staged := b.staged()
+	// The staging folder is opened once, its path checked on the handles,
+	// and every staged file is reached through it; a folder or values file
+	// not root's alone is refused before the values are read.
+	d, err := b.openStage(stagingDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		b.logf("FATAL: %v", err)
+		return nil, err
+	}
+	if d != nil && !d.has("values.json") {
+		d.close()
+		d = nil
+	}
+	staged := d != nil
+	defer b.closeSeal()
 	if staged {
-		// Before the values are read from it: a folder or values file not
-		// root's alone is refused, and nothing is read through a link.
-		if err := b.checkStagingDir(); err != nil {
+		defer d.close()
+		if err := d.refuse([]string{"values.json"}, nil); err != nil {
 			b.logf("FATAL: %v", err)
 			return nil, err
 		}
 	}
-	src := b.values
-	if _, err := os.Stat(b.path(placedMark)); staged && err != nil {
-		src = b.path(stagedValues)
+	var v Values
+	var sources []string
+	if _, perr := os.Stat(b.path(placedMark)); staged && perr != nil {
+		v, sources, err = b.loadStaged(d)
+	} else {
+		v, sources, err = loadWithDefaults(b.root, b.values)
 	}
-	v, sources, err := loadWithDefaults(b.root, src)
 	if err != nil {
 		return nil, err
 	}
@@ -158,7 +173,7 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 		return nil, err
 	}
 	if staged {
-		if err := b.checkStaged(); err != nil {
+		if err := b.checkStaged(d); err != nil {
 			b.logf("FATAL: %v", err)
 			pushNow()
 			return nil, err
@@ -170,7 +185,7 @@ func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 		return nil, err
 	}
 	if staged {
-		if err := b.place(); err != nil {
+		if err := b.place(d); err != nil {
 			err = b.fail(ctx, "staging-FAILED", err)
 			pushNow()
 			return nil, err

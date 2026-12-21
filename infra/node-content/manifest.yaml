@@ -62,8 +62,9 @@ program:
   builderImage: docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb
   path: /usr/local/bin/sovereign-ops
 
-# The defaults of first boot: the three constants of the parent, in the format of the values
-# file. The program reads them before the user-data values; a key in user data overrides its
+# The defaults of first boot: the constants of the parent (its address, the pull user, the
+# origin registry, the GitOps repository's address and the release source), in the format of
+# the values file. The program reads them before the user-data values; a key in user data overrides its
 # default, so user data need not carry them. The build generates the file with the program
 # (`sovereign-ops firstboot defaults`) from the sources named here, and from nothing else; a
 # source that no longer holds its value, or packs that disagree on the pull user, fail the
@@ -78,9 +79,13 @@ firstbootDefaults:
     - catalyst_api_url
     - registry_pull_user
     - variables.ORIGIN_REGISTRY_HOST
+    - variables.GITOPS_REPO_URL
+    - variables.REGISTRY_PATH_CHARTS
+    - variables.REGISTRY_PATH_RELEASE
   sources:
     - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
     - infra/providers/
+    - core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json
 
 # The operating-system packages the first boot installs today. They are installed on the
 # build VM when the disk image is captured (a later step), from the distribution archive;

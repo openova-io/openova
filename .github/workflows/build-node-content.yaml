@@ -25,9 +25,11 @@ on:
       - 'core/controllers/go.sum'
       - 'core/controllers/pkg/**'
       # The sources of the first-boot defaults (manifest.yaml firstbootDefaults): the
-      # provisioner, and the Terraform files of every pack in the packs' folder.
+      # provisioner, the Terraform files of every pack in the packs' folder, and the
+      # variables schema.
       - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
       - 'infra/providers/**/*.tf'
+      - 'core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json'
   pull_request:
     paths:
       - 'infra/node-content/**'
@@ -38,6 +40,7 @@ on:
       - 'core/controllers/pkg/**'
       - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
       - 'infra/providers/**/*.tf'
+      - 'core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json'
   workflow_dispatch:
 
 permissions:
@@ -168,7 +171,7 @@ jobs:
           echo "digest=${second}" >> "$GITHUB_OUTPUT"
           echo "both builds are ${second}"
 
-      # The artifact's defaults file holds exactly the three constants of the parent, with the
+      # The artifact's defaults file holds exactly the constants of the parent, with the
       # values of the tree of the run: the program the artifact carries checks the file the
       # artifact carries against this checkout. The build reads public sources only.
       - name: Check the artifact's defaults against the repository

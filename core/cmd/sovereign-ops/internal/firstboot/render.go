@@ -24,6 +24,11 @@ func LoadValues(path string) (Values, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read values: %w", err)
 	}
+	return parseValues(path, data)
+}
+
+// parseValues decodes the values file's bytes; path names it in an error.
+func parseValues(path string, data []byte) (Values, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var v Values
