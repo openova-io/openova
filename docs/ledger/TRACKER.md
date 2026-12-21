@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-21T22:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-21T22:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-21T22:10 | [#11247](https://github.com/openova-io/openova/pull/11247) | fix(ci): the runner records a dispatch from a job that runs  |  |
 | 2026-12-21T19:23 | [#11244](https://github.com/openova-io/openova/pull/11244) | #11230 | fix(site-tunnel): the site tunnel's values have one named sh |
 | 2026-12-21T18:34 | [#11243](https://github.com/openova-io/openova/pull/11243) | #11240 | fix(first-boot): the program renders the join file, installs |
 | 2026-12-21T20:34 | [#11241](https://github.com/openova-io/openova/pull/11241) | #11230 | fix(provisioner): a request that names two clouds is accepte |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T06:52 | [#11214](https://github.com/openova-io/openova/pull/11214) | #693 | fix(ui): run the FlowCanvasOrganic distribution test's simul |
 | 2026-12-21T04:37 | [#11213](https://github.com/openova-io/openova/pull/11213) | fix(release): the cut reads one recorded exception to the on |  |
 | 2026-12-21T07:17 | [#11212](https://github.com/openova-io/openova/pull/11212) | fix(ci-runner): the runner tool can run a flight: variables, |  |
-| 2026-12-21T03:15 | [#11211](https://github.com/openova-io/openova/pull/11211) | #7087 | docs(ledger): plan update |
 
 ---
 
