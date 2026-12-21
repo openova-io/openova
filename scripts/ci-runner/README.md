@@ -226,10 +226,18 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   robot its check 5 reads the bastion's Harbor with. Only the two registry and API names are
   given to every workflow (`*`); a signing name is given per workflow, to those whose file names
   it (`secrets.<NAME>`), and `ownci publishes` fails on a `*` signing line or on a name given to
-  a workflow whose file does not declare it. A line may end with `unless-dry-run`: a dispatch
-  whose input `dry_run` is `true` is then not handed that secret and its file is not needed, so
-  a dry run of the cut, whose lines carry it, starts on a runner that holds none of the cut's
-  files. Any other run without a listed file stops before it starts ("is missing").
+  a workflow whose file does not declare it. A line of `cut-release-candidate.yaml` (the one
+  workflow with a `dry_run` input) may end with `unless-dry-run`: a dispatch whose input
+  `dry_run` is `true` is then not handed that secret and its file is not needed, so a dry run of
+  the cut, whose lines carry it, starts on a runner that holds none of the cut's own files. The
+  mark on any other line, a build's or a `*` line, refuses the list: an event with `dry_run` true
+  would start that workflow without the secret and never check its file. A workflow's own line
+  for a name stands in for the `*` line of that name, which is how the cut's marked
+  `GITHUB_TOKEN` line keeps the API token from a dry cut. A dry cut is handed
+  `OWNCI_REGISTRY_TOKEN` and nothing else: its chart registry login reads the versions the
+  registry holds, and every step that pushes, signs or writes a branch is skipped by its own
+  `!inputs.dry_run` condition. A read-only registry credential for dry runs is owed. Any other
+  run without a listed file stops before it starts ("is missing").
   `ownci secrets` (for `run-workflow.sh`) and `ownci publishes` read the list with one parser
   (`parseSecrets`). The leak check runs on every
   workflow's output: a token by its first 8 characters, a key file by each line of its body.

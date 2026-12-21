@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-const cutWorkflow = "cut-release-candidate.yaml"
-
 func readSecretsList(t *testing.T, name string) []secretLine {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("..", name)) //nolint:gosec // G304: a list of this folder
@@ -55,27 +53,38 @@ func TestPushSecretsOfTheCut(t *testing.T) {
 	}
 }
 
-// A dry run of the cut starts on a runner that holds none of the cut's files and receives none
-// of its secrets; GITHUB_TOKEN is the runner's own API token, whose file run-workflow.sh reads.
-func TestDryRunOfTheCutNeedsNoSecretFile(t *testing.T) {
+// A dry run of the cut is planned with exactly one secret, the registry credential its chart
+// registry login reads the registry's versions with, and needs no other file: not the API
+// token, the release writer's key, the signing key, its password or the robot's token.
+func TestDryRunOfTheCutGetsTheRegistryTokenOnly(t *testing.T) {
 	lines := readSecretsList(t, "push-secrets.txt")
-	none := func(string) bool { return false }
-	plan, left, err := planSecrets(lines, cutWorkflow, true, none)
-	if err != nil {
-		t.Fatalf("a dry run with no secret file is refused: %v", err)
+	var registry string
+	for _, l := range lines {
+		if l.workflow == "*" && l.name == "OWNCI_REGISTRY_TOKEN" {
+			registry = l.file
+		}
 	}
-	if got := strings.Join(plannedNames(plan), " "); got != "GITHUB_TOKEN" {
-		t.Fatalf("a dry run receives %q, want GITHUB_TOKEN only", got)
+	if registry == "" {
+		t.Fatal("push-secrets.txt has no \"*\" line for OWNCI_REGISTRY_TOKEN")
+	}
+	onlyRegistry := func(f string) bool { return f == registry }
+	plan, left, err := planSecrets(lines, cutWorkflow, true, onlyRegistry)
+	if err != nil {
+		t.Fatalf("a dry run with only the registry credential's file is refused: %v", err)
+	}
+	if got := strings.Join(plannedNames(plan), " "); got != "OWNCI_REGISTRY_TOKEN" {
+		t.Fatalf("a dry run receives %q, want OWNCI_REGISTRY_TOKEN only", got)
 	}
 	sort.Strings(left)
-	want := "BASTION_HARBOR_ROBOT_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_COSIGN_KEY RELEASE_COSIGN_PASSWORD RELEASE_WRITER_KEY"
+	want := "BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN RELEASE_COSIGN_KEY RELEASE_COSIGN_PASSWORD RELEASE_WRITER_KEY"
 	if got := strings.Join(left, " "); got != want {
 		t.Fatalf("a dry run is not handed %q, want %q", got, want)
 	}
 }
 
-// Through the command, with the files on disk: a dry run with no file is planned to run and
-// receives none; a real cut with one file missing is refused with that file's name.
+// Through the command, with the files on disk: a dry run is planned with exactly one secret,
+// the registry credential, and is refused while that file is missing; a real cut is planned
+// with all six of its names and is refused, by name, while any one file is missing.
 func TestSecretsCommandDryRunAndRealCut(t *testing.T) {
 	dir := t.TempDir()
 	file := func(name string) string { return filepath.Join(dir, name) }
@@ -83,8 +92,11 @@ func TestSecretsCommandDryRunAndRealCut(t *testing.T) {
 	writeFile(t, list, strings.Join([]string{
 		"# a comment",
 		"* GITHUB_TOKEN " + file("api.token"),
+		"* OWNCI_REGISTRY_TOKEN " + file("registry.token"),
+		cutWorkflow + " GITHUB_TOKEN " + file("api.token") + " unless-dry-run",
 		cutWorkflow + " RELEASE_WRITER_KEY " + file("release-writer") + " unless-dry-run",
 		cutWorkflow + " RELEASE_COSIGN_KEY " + file("release-cosign.key") + " unless-dry-run",
+		cutWorkflow + " RELEASE_COSIGN_PASSWORD " + file("release-cosign.password") + " unless-dry-run",
 		cutWorkflow + " BASTION_HARBOR_ROBOT_TOKEN " + file("robot.token") + " unless-dry-run",
 		"",
 	}, "\n"))
@@ -92,20 +104,30 @@ func TestSecretsCommandDryRunAndRealCut(t *testing.T) {
 	writeFile(t, dry, `{"inputs":{"commit":"","dry_run":"true"}}`)
 	writeFile(t, real, `{"inputs":{"commit":"","dry_run":"false"}}`)
 
+	// A dry run needs the registry credential's file: without it the run is refused.
 	var out, errOut bytes.Buffer
-	if rc := runSecrets([]string{"-file", list, "-workflow", cutWorkflow, "-event", dry}, &out, &errOut); rc != 0 {
-		t.Fatalf("dry run with no secret file: exit %d, %s", rc, errOut.String())
+	rc := runSecrets([]string{"-file", list, "-workflow", cutWorkflow, "-event", dry}, &out, &errOut)
+	want := "run-workflow: the secret OWNCI_REGISTRY_TOKEN of " + cutWorkflow + ": " + file("registry.token") + " is missing\n"
+	if rc != 2 || errOut.String() != want || out.Len() != 0 {
+		t.Fatalf("dry run with no registry file: exit %d, stderr %q, stdout %q; want exit 2 and %q", rc, errOut.String(), out.String(), want)
 	}
-	if got, want := out.String(), "GITHUB_TOKEN "+file("api.token")+"\n"; got != want {
+	writeFile(t, file("registry.token"), "r")
+	out.Reset()
+	errOut.Reset()
+	if rc := runSecrets([]string{"-file", list, "-workflow", cutWorkflow, "-event", dry}, &out, &errOut); rc != 0 {
+		t.Fatalf("dry run with the registry file only: exit %d, %s", rc, errOut.String())
+	}
+	if got, want := out.String(), "OWNCI_REGISTRY_TOKEN "+file("registry.token")+"\n"; got != want {
 		t.Fatalf("dry run receives %q, want %q", got, want)
 	}
 
 	writeFile(t, file("release-writer"), "k")
 	writeFile(t, file("release-cosign.key"), "k")
+	writeFile(t, file("release-cosign.password"), "p")
 	out.Reset()
 	errOut.Reset()
-	rc := runSecrets([]string{"-file", list, "-workflow", cutWorkflow, "-event", real}, &out, &errOut)
-	want := "run-workflow: the secret BASTION_HARBOR_ROBOT_TOKEN of " + cutWorkflow + ": " + file("robot.token") + " is missing\n"
+	rc = runSecrets([]string{"-file", list, "-workflow", cutWorkflow, "-event", real}, &out, &errOut)
+	want = "run-workflow: the secret BASTION_HARBOR_ROBOT_TOKEN of " + cutWorkflow + ": " + file("robot.token") + " is missing\n"
 	if rc != 2 || errOut.String() != want || out.Len() != 0 {
 		t.Fatalf("real cut with one file missing: exit %d, stderr %q, stdout %q; want exit 2 and %q", rc, errOut.String(), out.String(), want)
 	}
@@ -123,8 +145,81 @@ func TestSecretsCommandDryRunAndRealCut(t *testing.T) {
 	if rc := runSecrets([]string{"-file", list, "-workflow", cutWorkflow, "-event", real}, &out, &errOut); rc != 0 {
 		t.Fatalf("real cut with every file: exit %d, %s", rc, errOut.String())
 	}
-	if n := strings.Count(out.String(), "\n"); n != 4 {
-		t.Fatalf("real cut receives %q, want 4 secrets", out.String())
+	n := strings.Count(out.String(), "\n")
+	m := strings.Count(out.String(), "OWNCI_REGISTRY_TOKEN ")
+	g := strings.Count(out.String(), "GITHUB_TOKEN ")
+	if n != 6 || m != 1 || g != 1 {
+		t.Fatalf("real cut receives %q, want 6 secrets, the registry credential and the API token once each", out.String())
+	}
+}
+
+// The mark on a line that is not the cut's is refused by the parser both commands use (the
+// finding of the review of pull request 11199): on a build's line, an event with dry_run true
+// started the build without its signing key and never checked the key's file.
+func TestTheMarkIsRefusedOffTheCutsLines(t *testing.T) {
+	for _, line := range []string{
+		"build-bp-guacamole.yaml SIGN_KEY /c unless-dry-run",
+		"* OWNCI_REGISTRY_TOKEN /b unless-dry-run",
+		"* GITHUB_TOKEN /a unless-dry-run",
+	} {
+		_, err := parseSecrets(strings.NewReader("# a comment\n"+line+"\n"), "push-secrets.txt")
+		if err == nil || !strings.Contains(err.Error(), "line 2 of push-secrets.txt marks ") || !strings.Contains(err.Error(), "only a line of "+cutWorkflow) {
+			t.Errorf("%q: %v", line, err)
+		}
+	}
+	if _, err := parseSecrets(strings.NewReader(cutWorkflow+" SIGN_KEY /c unless-dry-run\n"), "push-secrets.txt"); err != nil {
+		t.Errorf("the cut's marked line is refused: %v", err)
+	}
+
+	// Through the runner: a build dispatched with dry_run true and its key's file absent is
+	// refused before it starts, where it used to start without the key.
+	dir := t.TempDir()
+	list, dry := filepath.Join(dir, "push-secrets.txt"), filepath.Join(dir, "dry.json")
+	writeFile(t, list, "* GITHUB_TOKEN /a\nbuild-bp-guacamole.yaml SIGN_KEY "+filepath.Join(dir, "absent.key")+" unless-dry-run\n")
+	writeFile(t, dry, `{"inputs":{"dry_run":"true"}}`)
+	var out, errOut bytes.Buffer
+	rc := runSecrets([]string{"-file", list, "-workflow", "build-bp-guacamole.yaml", "-event", dry}, &out, &errOut)
+	if rc != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "run-workflow: line 2 of push-secrets.txt marks SIGN_KEY of build-bp-guacamole.yaml unless-dry-run") {
+		t.Fatalf("a marked build line through the runner: exit %d, stdout %q, stderr %q", rc, out.String(), errOut.String())
+	}
+}
+
+// A workflow's own line for a name stands in for the "*" line of that name: the cut's marked
+// GITHUB_TOKEN line keeps the API token from a dry cut, and a real cut is given it once. Every
+// other workflow is given it by "*", whatever its event says of dry_run. The registry credential
+// goes to every workflow once, a dry cut included: it is the one secret a dry cut receives.
+func TestTheCutsOwnTokenLineStandsInForTheStarLine(t *testing.T) {
+	lines := readSecretsList(t, "push-secrets.txt")
+	all := func(string) bool { return true }
+	count := func(plan []plannedSecret, name string) int {
+		n := 0
+		for _, p := range plan {
+			if p.name == name {
+				n++
+			}
+		}
+		return n
+	}
+	for _, c := range []struct {
+		wf   string
+		dry  bool
+		want int
+	}{
+		{cutWorkflow, false, 1},
+		{cutWorkflow, true, 0},
+		{"build-bp-guacamole.yaml", false, 1},
+		{"build-bp-guacamole.yaml", true, 1},
+	} {
+		plan, _, err := planSecrets(lines, c.wf, c.dry, all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := count(plan, "GITHUB_TOKEN"); got != c.want {
+			t.Errorf("%s dry %v is given GITHUB_TOKEN %d times, want %d", c.wf, c.dry, got, c.want)
+		}
+		if got := count(plan, "OWNCI_REGISTRY_TOKEN"); got != 1 {
+			t.Errorf("%s dry %v is given OWNCI_REGISTRY_TOKEN %d times, want 1", c.wf, c.dry, got)
+		}
 	}
 }
 
@@ -179,20 +274,32 @@ func TestNoSigningNameToABuildThatDoesNotDeclareIt(t *testing.T) {
 }
 
 // `ownci publishes` reads the list through parseSecrets: a line marked unless-dry-run is the
-// same line to the check as to the runner, the mark excuses none of the check's rules, and a
-// fourth word that is not the mark is refused by both.
+// same line to the check as to the runner, the mark excuses none of the check's rules, a fourth
+// word that is not the mark is refused by both, and so is the mark on a line that is not the
+// cut's.
 func TestPublishesReadsTheListWithTheRunnersParser(t *testing.T) {
-	repo := writeTree(t, pubFixtures)
-	const run = "test-then-build.yaml\nsecond.yaml\naction-push.yaml\nlocal-action.yaml\n" +
+	files := map[string]string{
+		".github/workflows/" + cutWorkflow: "name: cut\non:\n  workflow_dispatch:\n    inputs:\n      dry_run:\n        type: boolean\njobs:\n" +
+			"  cut:\n    runs-on: ubuntu-latest\n    permissions:\n      packages: write\n    steps:\n      - run: echo ${{ secrets.SIGN_KEY }}\n",
+	}
+	for k, v := range pubFixtures {
+		files[k] = v
+	}
+	repo := writeTree(t, files)
+	const run = cutWorkflow + "\ntest-then-build.yaml\nsecond.yaml\naction-push.yaml\nlocal-action.yaml\n" +
 		"# skopeo.yaml it copies to a registry the runner never writes to\n" +
 		"# calls.yaml it calls skopeo.yaml\n# write-all.yaml it is a fixture\n"
-	const marked = "* GITHUB_TOKEN /a\n* OWNCI_REGISTRY_TOKEN /b unless-dry-run\n" +
-		"test-then-build.yaml SIGN_KEY /c unless-dry-run\nsecond.yaml SIGN_KEY /c\n"
+	const marked = "* OWNCI_REGISTRY_TOKEN /b\n* GITHUB_TOKEN /a\n" + cutWorkflow + " GITHUB_TOKEN /a unless-dry-run\n" +
+		cutWorkflow + " SIGN_KEY /c unless-dry-run\ntest-then-build.yaml SIGN_KEY /c\nsecond.yaml SIGN_KEY /c\n"
 	lists := writeTree(t, map[string]string{
-		"push-run.txt":     run,
-		"push-secrets.txt": marked,
-		"unrun-line.txt":   marked + "skopeo.yaml SIGN_KEY /c unless-dry-run\n",
-		"bad.txt":          strings.Replace(marked, "unless-dry-run", "if-dry-run", 1),
+		"push-run.txt":         run,
+		"push-secrets.txt":     marked,
+		"unrun-line.txt":       marked + "skopeo.yaml SIGN_KEY /c\n",
+		"bad.txt":              strings.Replace(marked, "unless-dry-run", "if-dry-run", 1),
+		"build-marked.txt":     strings.Replace(marked, "test-then-build.yaml SIGN_KEY /c\n", "test-then-build.yaml SIGN_KEY /c unless-dry-run\n", 1),
+		"star-marked.txt":      strings.Replace(marked, "* GITHUB_TOKEN /a\n", "* GITHUB_TOKEN /a unless-dry-run\n", 1),
+		"star-registry-marked": strings.Replace(marked, "* OWNCI_REGISTRY_TOKEN /b\n", "* OWNCI_REGISTRY_TOKEN /b unless-dry-run\n", 1),
+		"second-marked.txt":    strings.Replace(marked, "second.yaml SIGN_KEY /c\n", "second.yaml SIGN_KEY /c unless-dry-run\n", 1),
 	})
 	check := func(secrets string) ([]string, error) {
 		_, problems, err := checkPublishers(repo, filepath.Join(lists, "push-run.txt"), filepath.Join(lists, secrets), "", "")
@@ -201,12 +308,23 @@ func TestPublishesReadsTheListWithTheRunnersParser(t *testing.T) {
 	if problems, err := check("push-secrets.txt"); err != nil || len(problems) > 0 {
 		t.Fatalf("a marked list: %v, %q", err, problems)
 	}
-	if problems, err := check("unrun-line.txt"); err != nil || !hasProblem(problems, "line 5 gives SIGN_KEY to skopeo.yaml, which push-run.txt does not run") {
-		t.Fatalf("a marked line for a workflow the list does not run: %v, %q", err, problems)
+	if problems, err := check("unrun-line.txt"); err != nil || !hasProblem(problems, "line 7 gives SIGN_KEY to skopeo.yaml, which push-run.txt does not run") {
+		t.Fatalf("a line for a workflow the list does not run: %v, %q", err, problems)
 	}
 	_, err := check("bad.txt")
-	if err == nil || !strings.Contains(err.Error(), `bad line 2 of `) {
+	if err == nil || !strings.Contains(err.Error(), `bad line 3 of `) {
 		t.Fatalf("publishes reads a fourth word that is not the mark: %v", err)
+	}
+	for _, c := range []struct{ list, want string }{
+		{"build-marked.txt", "line 5 of "},
+		{"star-marked.txt", "line 2 of "},
+		{"star-registry-marked", "line 1 of "},
+		{"second-marked.txt", "line 6 of "},
+	} {
+		_, err := check(c.list)
+		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "only a line of "+cutWorkflow) {
+			t.Errorf("publishes reads %s, the mark off the cut's lines: %v", c.list, err)
+		}
 	}
 	if _, err := parseSecrets(strings.NewReader(strings.Replace(marked, "unless-dry-run", "if-dry-run", 1)), "bad.txt"); err == nil {
 		t.Fatal("the runner reads a fourth word that is not the mark")

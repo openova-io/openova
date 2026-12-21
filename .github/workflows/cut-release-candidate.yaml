@@ -9,13 +9,17 @@
 # The cut pushes rc/<id> with the release-writer deploy key (the secret RELEASE_WRITER_KEY,
 # through .github/actions/use-release-writer), never with the workflow token: the ruleset
 # .github/rulesets/rc.json lets only a deploy key create a ref under rc/. A run with dry_run
-# set to true runs every check of the cut and pushes nothing.
+# set to true runs every check of the cut and pushes nothing: every step that pushes, signs or
+# writes a branch has !inputs.dry_run in its own condition, and the dry run has its own steps.
 #
 # Check 5 of the coherence script reads the origin's hosted project (every first-party image the
 # kit pins must be there with the digest ghcr has) as the warmup's robot, robot$openova-warmup
 # (the secret BASTION_HARBOR_ROBOT_TOKEN, the same one .github/workflows/warmup-bastion-harbor.yaml
 # pushes with), and ghcr with the workflow token. Without them the cut is "could not be measured".
-# A dry run receives neither, nor the signing key: it needs no secret to start. Its check 5 then
+# A dry run receives the registry credential and nothing else: the chart registry login, so that
+# it reads the versions the registry holds. It never receives the API token, the release
+# writer's key, the signing key or its password, or the robot's token (scripts/ci-runner/
+# push-secrets.txt marks each of them "unless-dry-run" on the cut's lines). Its check 5 then
 # reads only when its commit is already on main, and ends "could not be measured" (exit 5).
 name: cut-release-candidate
 
@@ -122,11 +126,15 @@ jobs:
         uses: anchore/sbom-action/download-syft@v0
         with:
           syft-version: v1.43.0
+      # A login publishes nothing, so a dry run logs in too: it reads the registry's versions with
+      # this login. The self-hosted runner points this login at the registry credential
+      # (scripts/ci-runner/run-workflow.sh rewrites secrets.GITHUB_TOKEN in the env of a step that
+      # runs "helm registry login"), the one secret a dry cut is handed; on GitHub
+      # secrets.GITHUB_TOKEN is the workflow token.
       - name: Log in to the chart registry
-        if: ${{ !inputs.dry_run }}
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
@@ -138,10 +146,9 @@ jobs:
         with:
           key: ${{ secrets.RELEASE_WRITER_KEY }}
       - name: Drop a line of release/pending (the repair a refused cut names)
-        if: ${{ inputs.drop_line != '' }}
+        if: ${{ inputs.drop_line != '' && !inputs.dry_run }}
         env:
           DROP_LINE: ${{ inputs.drop_line }}
-          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           read -r n hash rest <<< "$DROP_LINE"
@@ -149,43 +156,71 @@ jobs:
             echo "drop_line is '$DROP_LINE'; want '<n> <hash>' as the cut's report prints it" >&2
             exit 2
           fi
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "Dry run: line $n ($hash) of release/pending is not dropped." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
           bin="$(mktemp -d)"
           (cd tools/guards && go build -o "$bin/release-cut" ./cmd/release-cut)
           "$bin/release-cut" pending drop-line -repo . "$n" "$hash"
-      - name: Cut
-        if: ${{ inputs.drop_line == '' }}
+      - name: Drop a line of release/pending, dry run (reads the repair, writes nothing)
+        if: ${{ inputs.drop_line != '' && inputs.dry_run }}
         env:
-          # A dry run receives no credential (the runner does not even read their files then:
-          # "unless-dry-run" in scripts/ci-runner/push-secrets.txt). ORIGIN_TOKEN stays one
-          # ${{ secrets.<NAME> }}, as tools/guards/cmd/coherence-credential holds every caller of
-          # the coherence check: the runner leaves it empty on a dry run, and the run unsets it.
-          GH_TOKEN: ${{ !inputs.dry_run && github.token || '' }}
+          DROP_LINE: ${{ inputs.drop_line }}
+        run: |
+          set -euo pipefail
+          read -r n hash rest <<< "$DROP_LINE"
+          if [ -z "${hash:-}" ] || [ -n "${rest:-}" ]; then
+            echo "drop_line is '$DROP_LINE'; want '<n> <hash>' as the cut's report prints it" >&2
+            exit 2
+          fi
+          echo "Dry run: line $n ($hash) of release/pending is not dropped." >> "$GITHUB_STEP_SUMMARY"
+      - name: Cut
+        if: ${{ inputs.drop_line == '' && !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
           ORIGIN_USER: 'robot$openova-warmup'
           ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
           COMMIT: ${{ inputs.commit }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          # release-candidate.sh cut releases the charts of its commit here; a dry run reads
-          # the registry's versions and publishes nothing.
+          # release-candidate.sh cut releases and signs the charts of its commit here.
           RC_REGISTRY: oci://ghcr.io/${{ github.repository_owner }}
           RC_SIGN_KEY: env://RELEASE_KEY
-          RELEASE_KEY: ${{ !inputs.dry_run && secrets.RELEASE_COSIGN_KEY || '' }}
-          COSIGN_PASSWORD: ${{ !inputs.dry_run && secrets.RELEASE_COSIGN_PASSWORD || '' }}
+          RELEASE_KEY: ${{ secrets.RELEASE_COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
         run: |
           set -euo pipefail
           args=(cut)
           if [ -n "$COMMIT" ]; then args+=(--commit "$COMMIT"); fi
-          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); unset ORIGIN_TOKEN; fi
           rc=0
           id="$(bash scripts/release-candidate.sh "${args[@]}")" || rc=$?
           if [ "$rc" -ne 0 ]; then
             echo "No candidate: release-candidate.sh cut exited $rc. The log of this step says why." >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$DRY_RUN" = "true" ]; then
-            echo "Dry run: rc/$id would be cut. Nothing was pushed." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Candidate: rc/$id" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+      - name: Cut, dry run (reads the registry, pushes and signs nothing)
+        if: ${{ inputs.drop_line == '' && inputs.dry_run }}
+        env:
+          # No API token, signing key or password here. ORIGIN_TOKEN stays one
+          # ${{ secrets.<NAME> }}, as tools/guards/cmd/coherence-credential holds every caller of
+          # the coherence check: the runner does not hand it to a dry run ("unless-dry-run" in
+          # scripts/ci-runner/push-secrets.txt), and the run unsets it.
+          ORIGIN_USER: 'robot$openova-warmup'
+          ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+          COMMIT: ${{ inputs.commit }}
+          # release-candidate.sh cut --dry-run reads the registry's versions (with the login
+          # above) and publishes and signs nothing: release-cut takes no signing key on a dry run.
+          # scripts/test-release-candidate.sh runs this cut with this step's environment, the two
+          # reads (gh api of the versions, helm show) answered by stubs.
+          RC_REGISTRY: oci://ghcr.io/${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          unset ORIGIN_TOKEN
+          args=(cut)
+          if [ -n "$COMMIT" ]; then args+=(--commit "$COMMIT"); fi
+          args+=(--dry-run)
+          rc=0
+          id="$(bash scripts/release-candidate.sh "${args[@]}")" || rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "No candidate: release-candidate.sh cut --dry-run exited $rc. The log of this step says why." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Dry run: rc/$id would be cut. Nothing was pushed." >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$rc"
