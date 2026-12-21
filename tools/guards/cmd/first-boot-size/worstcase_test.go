@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -16,8 +15,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/openova-io/openova/tools/guards/internal/namescan"
 )
 
 // The values of the worst case are the size check's own
@@ -387,138 +386,10 @@ func TestTheAWSWorstCaseOfTheTreeHoldsItsCeilings(t *testing.T) {
 	}
 }
 
-// The two words a user data may not carry on a cloud where nothing the cloud
-// can show may name the company or the product: the words of the names guard
-// of the AWS pack (infra/providers/aws/tests/names.tftest.hcl, its scan_words,
-// pull request 11236), compared in any letter case.
-// A hyphen, an underscore, a dot or a blank between the two halves of a word
-// still names it.
-var namedWords = []string{"open[-_. ]?ova", "cata[-_. ]?lyst"}
-
-// reNamed finds each run of text around one of the two words, up to a blank,
-// a quote, an equals sign or a comma: the occurrence as it reads.
-var reNamed = regexp.MustCompile(`(?i)[^\s"'=,]*(?:` + strings.Join(namedWords, "|") + `)[^\s"'=,]*`)
-
-// The scan decodes before it searches: a value that is base64 (or gzip in
-// base64) of printable text is decoded and searched too, and so is what it
-// decodes to, down to decodeDepth encodings: an encoded file of the
-// cloud-config, a value of an env file, a data value of a manifest, the auth
-// string inside a decoded registry login.
-const decodeDepth = 4
-
-var (
-	// A run of the standard base64 alphabet and a run of the URL one; each run
-	// is one candidate value, its padding included.
-	reStdRun = regexp.MustCompile(`[A-Za-z0-9+/]{8,}={0,2}`)
-	reURLRun = regexp.MustCompile(`[A-Za-z0-9_-]{8,}={0,2}`)
-	// A content key that opens a block, the encoded file's content when it is
-	// folded over lines.
-	reBlockOpen = regexp.MustCompile(`^( *)(?:- )?content: *[|>][-+]?[ ]*$`)
-)
-
-// namedOccurrences counts each occurrence of the two words in the text, plain
-// or inside encoded values; an occurrence found inside encodings is marked
-// with how many it was under.
-func namedOccurrences(text string) map[string]int {
-	found := map[string]int{}
-	scanNamed(text, 0, found)
-	return found
-}
-
-func scanNamed(text string, depth int, found map[string]int) {
-	mark := ""
-	if depth > 0 {
-		mark = fmt.Sprintf(" (under %d encodings)", depth)
-	}
-	for _, m := range reNamed.FindAllString(text, -1) {
-		found[m+mark]++
-	}
-	if depth == decodeDepth {
-		return
-	}
-	seen := map[string]bool{}
-	for _, v := range encodedValues(text) {
-		if seen[v] {
-			continue
-		}
-		seen[v] = true
-		if d, ok := decodeValue(v); ok {
-			scanNamed(d, depth+1, found)
-		}
-	}
-}
-
-// encodedValues lists the candidate encoded values of a text: each literal
-// block of a content key whose lines join to a value that decodes (its lines
-// are then not candidates of their own, so nothing counts twice), and each run
-// of either base64 alphabet in the rest.
-func encodedValues(text string) []string {
-	lines := strings.Split(text, "\n")
-	var values, rest []string
-	for i := 0; i < len(lines); i++ {
-		rest = append(rest, lines[i])
-		open := reBlockOpen.FindStringSubmatch(lines[i])
-		if open == nil {
-			continue
-		}
-		indent := len(open[1])
-		end, joined := i+1, ""
-		for ; end < len(lines); end++ {
-			l := lines[end]
-			if strings.TrimSpace(l) != "" && len(l)-len(strings.TrimLeft(l, " ")) <= indent {
-				break
-			}
-			joined += strings.TrimSpace(l)
-		}
-		if _, ok := decodeValue(joined); ok {
-			values = append(values, joined)
-			i = end - 1
-		}
-	}
-	body := strings.Join(rest, "\n")
-	values = append(values, reStdRun.FindAllString(body, -1)...)
-	return append(values, reURLRun.FindAllString(body, -1)...)
-}
-
-// decodeValue decodes one value of either base64 alphabet, and the gzip it
-// holds if it holds one; it answers only for printable text.
-func decodeValue(v string) (string, bool) {
-	v = strings.TrimRight(v, "=")
-	if len(v) < 8 || len(v)%4 == 1 {
-		return "", false
-	}
-	enc := base64.RawStdEncoding
-	if strings.ContainsAny(v, "-_") {
-		enc = base64.RawURLEncoding
-	}
-	b, err := enc.DecodeString(v)
-	if err != nil {
-		return "", false
-	}
-	if bytes.HasPrefix(b, []byte{0x1f, 0x8b}) {
-		r, err := gzip.NewReader(bytes.NewReader(b))
-		if err != nil {
-			return "", false
-		}
-		if b, err = io.ReadAll(io.LimitReader(r, 1<<20)); err != nil {
-			return "", false
-		}
-	}
-	if !utf8.Valid(b) {
-		return "", false
-	}
-	for _, r := range string(b) {
-		if !unicode.IsPrint(r) && r != '\n' && r != '\r' && r != '\t' {
-			return "", false
-		}
-	}
-	return string(b), true
-}
-
 // nameFindings is the verdict of the names scan on one rendered user data:
 // one line for each occurrence, decoded or not; none is a pass.
 func nameFindings(layout, text string) (map[string]int, []string) {
-	found := namedOccurrences(reStrip.ReplaceAllString(text, ""))
+	found := namescan.Occurrences(reStrip.ReplaceAllString(text, ""))
 	words := make([]string, 0, len(found))
 	for m := range found {
 		words = append(words, m)

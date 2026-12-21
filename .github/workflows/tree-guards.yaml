@@ -703,7 +703,7 @@ jobs:
         run: cd tools/guards && go run ./cmd/setup-go-no-cache
       - name: 'first-boot-size | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        run: cd tools/guards && go test -count=1 ./cmd/first-boot-size
+        run: cd tools/guards && go test -count=1 ./cmd/first-boot-size ./internal/namescan
       - name: 'first-boot-size | The table of first-boot ceilings is valid: every ceiling is a multiple of 100 at most its hard limit, every pack with a worst-case module has ceilings, every exception states its reason (the renders are held in cloud-init-size, the ratchet in work-package)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/first-boot-size

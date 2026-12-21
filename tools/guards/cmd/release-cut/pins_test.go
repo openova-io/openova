@@ -411,13 +411,64 @@ func TestDirectPinClassOnMain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The tag line is found in the file by its place (the `tag:` key beside the
+	// conformance image's `repository:`), never by its value: every release
+	// re-pins it (9521dc3da6 moved 3cdd10a to 1945456), so a tag written here
+	// goes stale on main by itself.
 	lines := strings.Split(string(text), "\n")
-	marked := pinLines(lines)
-	found := false
+	repoAt, tagAt := conformanceTagLine(t, lines)
+	t.Logf("the conformance tag on main: %s", lines[tagAt])
+	if !pinLines(lines)[tagAt] {
+		t.Errorf("the tag line of 99-bp-conformance.yaml (%q) is not a pin line of the class", lines[tagAt])
+	}
+	// Known answer: the same file with the image named in another registry has
+	// no pin on that line, so the check above can fail.
+	other := append([]string(nil), lines...)
+	other[repoAt] = strings.Replace(other[repoAt], "ghcr.io/openova-io/", "docker.io/elsewhere/", 1)
+	if pinLines(other)[tagAt] {
+		t.Errorf("the tag line beside another registry's image is a pin line: %q", other[tagAt])
+	}
+}
+
+// conformanceTagLine finds, in 99-bp-conformance.yaml, the one `repository:`
+// line naming the conformance image and the one `tag:` key of the same
+// mapping (same indentation, no shallower line between). A file of another
+// shape fails the test rather than passing it with nothing compared.
+func conformanceTagLine(t *testing.T, lines []string) (repoAt, tagAt int) {
+	t.Helper()
+	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+	repoAt, tagAt = -1, -1
 	for i, l := range lines {
-		found = found || marked[i] && strings.Contains(l, "tag: \"3cdd10a\"")
+		if s := strings.TrimSpace(l); strings.HasPrefix(s, "repository:") && strings.HasSuffix(s, "/conformance") {
+			if repoAt >= 0 {
+				t.Fatalf("two repository lines of the conformance image: %d and %d", repoAt+1, i+1)
+			}
+			repoAt = i
+		}
 	}
-	if !found {
-		t.Error("the tag line of 99-bp-conformance.yaml is not a pin line of the class")
+	if repoAt < 0 {
+		t.Fatal("99-bp-conformance.yaml names no conformance image repository")
 	}
+	in := indent(lines[repoAt])
+	for _, step := range []int{-1, 1} {
+		for i := repoAt + step; i >= 0 && i < len(lines); i += step {
+			s := strings.TrimSpace(lines[i])
+			if s == "" || strings.HasPrefix(s, "#") {
+				continue
+			}
+			if indent(lines[i]) < in {
+				break
+			}
+			if indent(lines[i]) == in && strings.HasPrefix(s, "tag:") {
+				if tagAt >= 0 {
+					t.Fatalf("two tag keys beside the conformance image: %d and %d", tagAt+1, i+1)
+				}
+				tagAt = i
+			}
+		}
+	}
+	if tagAt < 0 || strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[tagAt]), "tag:")), `"'`) == "" {
+		t.Fatal("99-bp-conformance.yaml has no tag value beside the conformance image")
+	}
+	return repoAt, tagAt
 }

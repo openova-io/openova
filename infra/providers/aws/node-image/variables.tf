@@ -48,7 +48,7 @@ variable "content_version" {
 
 variable "content_path" {
   type        = string
-  description = "Local path of the node-content archive the engine uploads to the content location: the file tree of the node-content image (infra/node-content/Containerfile) as a gzipped tar, laid onto the root of the build machine."
+  description = "Local path of the node-content archive the engine uploads to the content location: the only layer of the signed node-content artifact (infra/node-content/Containerfile), a gzipped tar of its file tree, laid onto the root of the build machine."
 }
 
 variable "content_sha256" {
@@ -59,6 +59,31 @@ variable "content_sha256" {
     condition     = can(regex("^[a-f0-9]{64}$", var.content_sha256))
     error_message = "content_sha256 is 64 lower-case hexadecimal characters."
   }
+}
+
+variable "content_image" {
+  type        = string
+  description = "Registry repository of the signed node-content artifact, without tag or digest. Read only by the signature check on the applying machine; it never reaches the cloud."
+
+  validation {
+    condition     = can(regex("^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$", var.content_image))
+    error_message = "content_image is a registry repository: host[:port]/path, lower case, without tag or digest."
+  }
+}
+
+variable "content_digest" {
+  type        = string
+  description = "Digest of the signed node-content artifact's manifest: the signature is checked for it, and the archive must be its only layer."
+
+  validation {
+    condition     = can(regex("^sha256:[a-f0-9]{64}$", var.content_digest))
+    error_message = "content_digest is sha256: and 64 lower-case hexadecimal characters."
+  }
+}
+
+variable "content_manifest_path" {
+  type        = string
+  description = "Local path of the artifact's manifest, as the registry served it for content_digest: it names the archive as the only layer."
 }
 
 variable "base_image_id" {
