@@ -158,6 +158,17 @@ if [ "$token_src" != - ]; then
   leak_pairs="$leak_pairs GITHUB_TOKEN=$token_src"
 fi
 
+# The variables of this workflow (vars.NAME) on a push or dispatch run: push-vars.txt names them
+# per workflow, the machine's variables file holds the values (ownci vars). A pull request gets
+# none: ownci vars prints nothing for its event. A workflow that names one refuses to start when
+# the file or the value is missing (exit 2). act gets each as one --var NAME=value argument.
+vars_plan="$(ownci vars -list "$here/push-vars.txt" -file "${OWNCI_VARS_FILE:-/etc/ownci/vars}" -workflow "$wf" -event-name "$EVENT")" || exit 2
+
+# How long the whole run may take before timeout(1) ends it: the machine's limit
+# (OWNCI_WORKFLOW_TIMEOUT, 4h), or on a push or dispatch run the timeout=<n><s|m|h|d> that
+# push-run.txt states on this workflow's line (ownci timeout), for this workflow only.
+wf_timeout="$(ownci timeout -list "$here/push-run.txt" -workflow "$wf" -event-name "$EVENT" -default "${OWNCI_WORKFLOW_TIMEOUT:-4h}")" || exit 2
+
 # The time each job may run (ownci watch ends the run past it, with error "timed out on the
 # runner"): its timeout-minutes, or 90 minutes when it sets none or an expression.
 yq -r '.jobs | to_entries[] | .key + " " + ((.value."timeout-minutes" // "") | tostring)' "$file" > "$run/timeouts-$stem.txt" 2> /dev/null || : > "$run/timeouts-$stem.txt"
@@ -186,14 +197,20 @@ play() {
   if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
     set -- "$@" --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
   fi
+  while IFS= read -r v; do
+    [ -z "$v" ] || set -- "$@" --var "$v"
+  done <<EOF
+$vars_plan
+EOF
   mkdir -p "$run/artifacts/$stem"
   cd "$run"
   # The files act reads from its working folder (.env, .secrets, .vars, .input, .actrc) are
-  # named explicitly, so that a pull request cannot hand act its own. --verbose: act logs its
+  # named explicitly, so that a pull request cannot hand act its own (the variables a push run
+  # receives come as --var from ownci vars above, never from a file). --verbose: act logs its
   # decision to skip a job (its if is false) only at debug level; ownci watch keeps that line,
   # the one evidence of a skip, and drops the rest of the debug log.
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
-  timeout --kill-after=60 "${OWNCI_WORKFLOW_TIMEOUT:-4h}" \
+  timeout --kill-after=60 "$wf_timeout" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
     -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" -- \
     act "$EVENT" \
