@@ -1869,6 +1869,13 @@ type Result struct {
 	// renders a non-empty Error as a hard failure (the #4486 NB), and this
 	// condition is non-fatal by design.
 	ConsoleDegradedDetail string `json:"consoleDegradedDetail,omitempty"`
+
+	// Groups — the provider groups of a deployment of more than one provider
+	// (ProviderGroups), in their order of provisioning: each with its regions,
+	// the name of its working directory, whether its module was applied and
+	// the error that stopped it (GroupStatus). Empty for a deployment of one
+	// provider.
+	Groups []GroupStatus `json:"groups,omitempty"`
 }
 
 // Clone returns a copy of r that shares no map, slice or time pointer with r,
@@ -1890,6 +1897,7 @@ func (r *Result) Clone() *Result {
 	c.PreCreated = slices.Clone(r.PreCreated)
 	c.Regions = slices.Clone(r.Regions)
 	c.SecondaryFluxCRDAbsentRegions = slices.Clone(r.SecondaryFluxCRDAbsentRegions)
+	c.Groups = cloneGroups(r.Groups)
 	return &c
 }
 
@@ -1934,9 +1942,23 @@ type PartialRegionMaterialisationError struct {
 	// broken — but the data is useful for the operator-console
 	// PartialFailure render.
 	Result *Result
+	// Cause — for a deployment of more than one provider, what stopped it
+	// half way: the error of the provider group whose regions are missing,
+	// or the peer rules that were not applied (provisionGroups). Nil when
+	// every module was applied and the readback found a region missing.
+	Cause error
 }
 
 func (e *PartialRegionMaterialisationError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf(
+			"partial failure: declared %d regions %v, %d materialised %v (missing: %v): %v. "+
+				"Nothing was destroyed: a retry continues from the provider group that did not finish.",
+			len(e.DeclaredRegions), e.DeclaredRegions,
+			len(e.MaterializedRegions), e.MaterializedRegions,
+			e.MissingRegions, e.Cause,
+		)
+	}
 	return fmt.Sprintf(
 		"partial-region materialisation: declared %d regions %v, only %d materialised %v (missing: %v) — "+
 			"likely HCS Common.0021 / quota cascade. Sovereign violates Pillar 2 (multi-region BCP) + Pillar 3 "+
@@ -1947,6 +1969,10 @@ func (e *PartialRegionMaterialisationError) Error() string {
 		e.MissingRegions,
 	)
 }
+
+// Unwrap returns Cause, so errors.Is and errors.As reach the error of the
+// provider group that stopped the deployment.
+func (e *PartialRegionMaterialisationError) Unwrap() error { return e.Cause }
 
 // detectPartialRegionMaterialisation compares the operator's declared
 // regions (the region code of each req.Regions[] entry, regionCode) against
@@ -2225,6 +2251,17 @@ type Provisioner struct {
 
 	// IdentityRun runs provider-identity; nil runs identityCommand (SOV-405).
 	IdentityRun func(ctx context.Context, verb, provider string, stdin []byte) ([]byte, error)
+
+	// tofu runs the tofu commands of a deployment; nil runs the tofu binary.
+	tofu tofuRunner
+}
+
+// tofuRunner runs a tofu command in a working folder. Run streams the
+// command's output through emit (phase, level, message) the way runTofu does;
+// Output returns what the command printed on its standard output.
+type tofuRunner interface {
+	Run(ctx context.Context, dir string, args []string, emit func(phase, level, msg string)) error
+	Output(ctx context.Context, dir string, args []string) ([]byte, error)
 }
 
 // New returns a Provisioner with paths read from environment.
@@ -2480,6 +2517,15 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		}
 	}
 
+	// The provider groups of the request (ProviderGroups): one for a
+	// deployment of one provider, which runs the sequence below unchanged; a
+	// deployment of several runs it once per group (provisionGroups). A
+	// minted identity is one provider's: with several groups it is refused.
+	groups := ProviderGroups(&req)
+	if len(groups) > 1 && req.CloudCredentialMode == CredentialModeMinted {
+		return nil, &providers.FieldError{Field: "cloudCredentialMode", Message: "a minted identity serves one provider; a deployment of more than one takes the credentials it is given"}
+	}
+
 	// SOV-405, mode minted: mint first, revoke on a failure; no text holds a secret.
 	minted, err := p.mintIdentity(ctx, req, events)
 	if minted != nil {
@@ -2491,205 +2537,24 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		return nil, err
 	}
 
-	// Per-deployment workdir keyed by Sovereign FQDN — re-running with the
-	// same FQDN is idempotent (tofu apply on existing state).
-	deployDir := filepath.Join(p.WorkDir, req.workdirKey())
-	if err := os.MkdirAll(deployDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create workdir: %w", err)
-	}
-
-	// Stage the module by symlinking — keeps state isolated per deployment
-	// while sharing the canonical module source.
-	//
-	// Wave 4 (#2140): the per-Request Provider field selects the per-cloud
-	// tofu module under infra/providers/<provider>/. The Provisioner's
-	// ModulePath default ("/infra/providers/hetzner") covers the
-	// back-compat path when Provider is empty/hetzner; a non-hetzner
-	// Provider swaps to the matching directory under the same root.
-	// Validate() guarantees req.Provider is one of the registered names
-	// at this point.
-	modulePath := p.resolveModulePath(req.Provider)
-	if err := stageModule(modulePath, deployDir); err != nil {
-		return nil, fmt.Errorf("stage tofu module: %w", err)
-	}
-	// CLD-176: the pack's bootstrap units, read before any tofu command so a
-	// wrong pack declaration stops the prov before a cloud resource exists.
-	units, err := bootstrapUnits(modulePath)
-	if err != nil {
-		return nil, err
-	}
-
-	// AIP-321: the virtual key of this Sovereign's model gateway for the new
-	// one, before the variables file that hands it down is written.
-	if req.ModelUpstreamKey, err = modelUpstreamKey(ctx, deployDir, req); err != nil {
-		return nil, err
-	}
-
-	// Write tofu.auto.tfvars.json — OpenTofu auto-loads any *.auto.tfvars.json
-	// in the working directory at apply time.
-	// Mode minted: from the child request, refused if they hold an account value.
-	if err := writeTfvars(deployDir, minted.child(req)); err != nil {
-		return nil, fmt.Errorf("write tfvars: %w", err)
-	}
-	if err := minted.guard(deployDir); err != nil {
-		return nil, err
-	}
-
-	// The adapter's checks before `tofu init` (providers.Preflighter): a limit
-	// of the cloud that cannot be raised from code is refused here, before any
-	// resource exists, instead of minutes into `tofu apply`. ProtectedIDs holds
-	// every live deployment (#4614, reclaimProtectSet), so an in-band reclaim
-	// never touches a live Sovereign. The objects the adapter creates for the
-	// plan are imported after `tofu init` (precreated.go).
-	inState, err := stateAddresses(deployDir)
-	if err != nil {
-		return nil, err
-	}
+	// The outputs of the module: of its one working directory
+	// (provisionOne), or of every group's, merged into one (provisionGroups),
+	// with each group's status. A group that failed after an earlier group
+	// was applied is a PartialRegionMaterialisationError with its Result.
+	var out *tofuOutputs
 	var preCreated []providers.StateImport
-	if pf, ok, _ := providers.As[providers.Preflighter](req.Provider); ok {
-		in := providers.PreflightInput{
-			Spec:         capabilitySpec(req),
-			ProtectedIDs: reclaimProtectSet(req.DeploymentID),
-			InState:      inState,
-			Progress:     func(msg string) { emit("tofu-init", "info", msg) },
-		}
-		res, err := pf.Preflight(ctx, in)
-		if err != nil {
-			return nil, err
-		}
-		preCreated = res.Imports
+	var statuses []GroupStatus
+	if len(groups) > 1 {
+		out, preCreated, statuses, err = p.provisionGroups(ctx, req, groups, emit)
+	} else {
+		out, preCreated, err = p.provisionOne(ctx, req, minted, emit)
 	}
-
-	emit("tofu-init", "info", "Initialising OpenTofu working directory")
-	if err := p.runTofuInitWithRetry(ctx, deployDir, emit); err != nil {
-		return nil, fmt.Errorf("tofu init: %w", err)
-	}
-	preCreated, err = p.importPreCreated(ctx, deployDir, preCreated, inState, emit)
 	if err != nil {
+		var partial *PartialRegionMaterialisationError
+		if errors.As(err, &partial) {
+			return partial.Result, err
+		}
 		return nil, err
-	}
-
-	emit("tofu-plan", "info", "Planning cloud resources (network, firewall, servers, load balancers, DNS)")
-	if err := p.runTofu(ctx, deployDir, []string{"plan", "-input=false", "-no-color", "-out=tfplan"}, emit); err != nil {
-		return nil, fmt.Errorf("tofu plan: %w", err)
-	}
-
-	emit("tofu-apply", "info", "Applying — this provisions real cloud resources, please wait")
-	// Wave 5.129 (hw30 fix-forward 2026-05-27): cap tofu parallelism at 2.
-	// Default 10 fanned out 8+ worker ECS creates simultaneously, which
-	// overloaded the HCS scheduler's CollectInfoTask and returned
-	// `Common.0021: CollectInfoTask-fail: Sub job fail!` on 4 of 8
-	// workers on hw30 #4.
-	//
-	// Wave 5.141 (hw30 #17) experimented with parallelism=1. Wave 5.142
-	// REVERTED to parallelism=2 — empirical data on hw30 #18
-	// (02fe531cb7ab20e0) showed parallelism=1 made things WORSE: 0 ECSs
-	// created across 4 attempts because the CP itself hit Common.0021
-	// every time when scheduled alone. Under parallelism=2 the CP +
-	// first worker create together and the CP reliably succeeds (then
-	// 5 of 8 workers ACTIVE, only odd-numbered worker indices fail).
-	// Net: parallelism=2 is the sweet spot.
-	applyArgs := []string{"apply", "-input=false", "-no-color", "-auto-approve", "-parallelism=2", "tfplan"}
-	// Wave 5.132 (hw30 fix-forward 2026-05-27): retry up to 3 times on
-	// transient HCS scheduler failures (Common.0021 CollectInfoTask-fail).
-	// This error fires when HCS's per-worker metadata-collection step
-	// times out — independent of tofu parallelism. The workers get
-	// scheduled and create the ECS instance, but the post-create info
-	// task fails before tofu can record state. Re-plan + re-apply is
-	// idempotent (the failed workers will be re-created with same names)
-	// and reliably succeeds on the next attempt.
-	// Wave 5.133 (hw30 fix-forward 2026-05-27): bumped retry count 3→6
-	// and initial backoff 30s→90s with exponential growth (90s, 180s,
-	// 360s, 720s, 1440s, 2880s). Observed on hw30 #7 that the SAME
-	// worker indices (w3, w4, w5, w6) repeatedly hit Common.0021 across
-	// 3 retries with 30s backoff. HCS scheduler cell-health appears to
-	// recover on minutes-scale, not seconds. Total max wait is ~95 min
-	// worst-case (6 retries × exponential), but most provs settle by
-	// retry #3 (~10 min). The 30m wipe-min-life-protection threshold
-	// (handler/wipe.go) is bumped via env override per #914 if needed.
-	const maxApplyRetries = 6
-	const baseBackoff = 90 * time.Second
-	var lastErr error
-	// Wave 5.145 (hw30 #21 fix-forward 2026-05-27): the consecutive failures
-	// of each resource address (applyFailures), so a prov whose address keeps
-	// failing despite the per-retry name salt stops after the third attempt
-	// instead of spending the remaining backoffs.
-	failed := applyFailures{}
-	for attempt := 1; attempt <= maxApplyRetries; attempt++ {
-		err := p.runTofu(ctx, deployDir, applyArgs, emit)
-		if err == nil {
-			lastErr = nil
-			break
-		}
-		lastErr = err
-		// Only a failure that providers.ApplyErrorClassifier (or OpenTofu's own
-		// read-after-create text, classifyApplyError) calls transient is
-		// retried; a configuration error does not fix itself on retry.
-		errStr := err.Error()
-		class := classifyApplyError(req.Provider, errStr)
-		if attempt < maxApplyRetries && class.Retryable {
-			// Wave 5.145 — stop early when the same resource address keeps
-			// failing despite the per-retry name salt: the cloud's capacity for
-			// it is unhealthy, and the remaining backoffs would be spent on a
-			// doomed prov.
-			if stuck := failed.record(class); len(stuck) > 0 {
-				return nil, fmt.Errorf("%s: %d resource address(es) failed in 3 or more consecutive attempts despite the per-retry name salt — %v. The cloud's capacity for that zone and flavor is unhealthy. Retry later, or try another zone or flavor (deployment_id=%s)", class.Reason, len(stuck), stuck, req.DeploymentID)
-			}
-			backoff := baseBackoff * time.Duration(1<<(attempt-1))
-			emit("tofu-apply", "warn", fmt.Sprintf("%s — attempt %d/%d, re-planning + retrying in %s", class.Reason, attempt, maxApplyRetries, backoff))
-			time.Sleep(backoff)
-			// Wave 5.139 — bump the retry_attempt salt so any worker
-			// NOT yet in state (i.e. the ones the prior attempt hit
-			// Common.0021 on) gets a NEW name on this retry's plan.
-			// HCS scheduler picks a fresh cell for the new name,
-			// dodging the bad cell. Existing ACTIVE workers are
-			// protected by lifecycle.ignore_changes=[name] in the
-			// huawei worker resource block.
-			if berr := bumpRetryAttempt(deployDir, attempt); berr != nil {
-				emit("tofu-apply", "warn", fmt.Sprintf("retry_attempt bump failed (continuing without name-salt rotation): %v", berr))
-			}
-			// Re-plan so the next attempt builds a fresh tfplan
-			// that captures any state mutations from the partial apply.
-			if perr := p.runTofu(ctx, deployDir, []string{"plan", "-input=false", "-no-color", "-out=tfplan"}, emit); perr != nil {
-				return nil, fmt.Errorf("tofu plan (retry): %w", perr)
-			}
-			continue
-		}
-		return nil, fmt.Errorf("tofu apply: %w", err)
-	}
-	if lastErr != nil {
-		return nil, fmt.Errorf("tofu apply: %w", lastErr)
-	}
-
-	// The adapter's step after a successful `tofu apply` (providers.PostApplier),
-	// before cloud-init needs the network. An error fails the prov; a step that
-	// may fail without harm reports through Progress and returns nil.
-	if pa, ok, _ := providers.As[providers.PostApplier](req.Provider); ok {
-		res, err := pa.PostApply(ctx, providers.PostApplyInput{
-			Spec:     capabilitySpec(req),
-			Progress: func(msg string) { emit("post-apply", "info", msg) },
-		})
-		if err != nil {
-			return nil, fmt.Errorf("post-apply: %w", err)
-		}
-		if res.ReapplyNeeded {
-			emit("tofu-apply", "info", "Applying once more, as the cloud adapter asked after its post-apply step")
-			if err := p.runTofu(ctx, deployDir, []string{"apply", "-input=false", "-no-color", "-auto-approve", "-parallelism=2"}, emit); err != nil {
-				return nil, fmt.Errorf("tofu apply (after post-apply): %w", err)
-			}
-		}
-	}
-
-	// CLD-176: the bootstrap units, right after the bootstrap module, each
-	// with its own state (applyBootstrapUnits).
-	if err := p.applyBootstrapUnits(ctx, modulePath, deployDir, units, emit); err != nil {
-		return nil, err
-	}
-
-	emit("tofu-output", "info", "Reading OpenTofu outputs")
-	out, err := p.readOutputs(ctx, deployDir)
-	if err != nil {
-		return nil, fmt.Errorf("read tofu outputs: %w", err)
 	}
 
 	emit("flux-bootstrap", "info", "Cloud-init has bootstrapped Flux + Crossplane in the new cluster — Flux will now reconcile clusters/"+req.SovereignFQDN+"/ from the public OpenOva monorepo, installing the 11-component bootstrap kit and bp-catalyst-platform umbrella in dependency order. The wizard's progress page will poll Flux Kustomizations on the new cluster for steady-state.")
@@ -2758,6 +2623,7 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		MaterializedRegions:   materialised,
 		NameServers:           nameServers,
 		PreCreated:            preCreated,
+		Groups:                cloneGroups(statuses), // nil for one provider
 	}
 
 	// Only enforce when the operator declared >=2 regions AND the
@@ -2782,6 +2648,239 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	}
 
 	return result, nil
+}
+
+// provisionOne provisions a deployment of one provider in its one working
+// directory and returns the outputs of its module.
+func (p *Provisioner) provisionOne(ctx context.Context, req Request, minted *mintedIdentity, emit func(phase, level, msg string)) (*tofuOutputs, []providers.StateImport, error) {
+	// Per-deployment workdir keyed by Sovereign FQDN — re-running with the
+	// same FQDN is idempotent (tofu apply on existing state).
+	deployDir := filepath.Join(p.WorkDir, req.workdirKey())
+	modulePath, units, err := p.prepareDir(req, deployDir)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// AIP-321: the virtual key of this Sovereign's model gateway for the new
+	// one, before the variables file that hands it down is written.
+	if req.ModelUpstreamKey, err = modelUpstreamKey(ctx, deployDir, req); err != nil {
+		return nil, nil, err
+	}
+
+	// Write tofu.auto.tfvars.json — OpenTofu auto-loads any *.auto.tfvars.json
+	// in the working directory at apply time.
+	// Mode minted: from the child request, refused if they hold an account value.
+	if err := writeTfvars(deployDir, minted.child(req)); err != nil {
+		return nil, nil, fmt.Errorf("write tfvars: %w", err)
+	}
+	if err := minted.guard(deployDir); err != nil {
+		return nil, nil, err
+	}
+
+	inState, preCreated, err := p.preflightDir(ctx, req, deployDir, emit)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p.applyDir(ctx, req, deployDir, modulePath, units, inState, preCreated, emit)
+}
+
+// prepareDir makes the working directory dir of req, stages req's provider
+// module into it and returns the module's path and its bootstrap units.
+func (p *Provisioner) prepareDir(req Request, deployDir string) (string, []string, error) {
+	if err := os.MkdirAll(deployDir, 0o700); err != nil {
+		return "", nil, fmt.Errorf("create workdir: %w", err)
+	}
+
+	// Stage the module by symlinking — keeps state isolated per deployment
+	// while sharing the canonical module source.
+	//
+	// Wave 4 (#2140): the per-Request Provider field selects the per-cloud
+	// tofu module under infra/providers/<provider>/. The Provisioner's
+	// ModulePath default ("/infra/providers/hetzner") covers the
+	// back-compat path when Provider is empty/hetzner; a non-hetzner
+	// Provider swaps to the matching directory under the same root.
+	// Validate() guarantees req.Provider is one of the registered names
+	// at this point.
+	modulePath := p.resolveModulePath(req.Provider)
+	if err := stageModule(modulePath, deployDir); err != nil {
+		return "", nil, fmt.Errorf("stage tofu module: %w", err)
+	}
+	// CLD-176: the pack's bootstrap units, read before any tofu command so a
+	// wrong pack declaration stops the prov before a cloud resource exists.
+	units, err := bootstrapUnits(modulePath)
+	if err != nil {
+		return "", nil, err
+	}
+	return modulePath, units, nil
+}
+
+// preflightDir reads the addresses already in the state of deployDir and runs
+// the checks of req's provider adapter before `tofu init`; it returns the
+// addresses and the objects the adapter created for the plan.
+func (p *Provisioner) preflightDir(ctx context.Context, req Request, deployDir string, emit func(string, string, string)) (map[string]bool, []providers.StateImport, error) {
+	// The adapter's checks before `tofu init` (providers.Preflighter): a limit
+	// of the cloud that cannot be raised from code is refused here, before any
+	// resource exists, instead of minutes into `tofu apply`. ProtectedIDs holds
+	// every live deployment (#4614, reclaimProtectSet), so an in-band reclaim
+	// never touches a live Sovereign. The objects the adapter creates for the
+	// plan are imported after `tofu init` (precreated.go).
+	inState, err := stateAddresses(deployDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	var preCreated []providers.StateImport
+	if pf, ok, _ := providers.As[providers.Preflighter](req.Provider); ok {
+		in := providers.PreflightInput{
+			Spec:         capabilitySpec(req),
+			ProtectedIDs: reclaimProtectSet(req.DeploymentID),
+			InState:      inState,
+			Progress:     func(msg string) { emit("tofu-init", "info", msg) },
+		}
+		res, err := pf.Preflight(ctx, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		preCreated = res.Imports
+	}
+	return inState, preCreated, nil
+}
+
+// applyDir runs init, the imports of preCreated, plan, apply with its retries,
+// the adapter's post-apply step and the bootstrap units in deployDir, the
+// working directory of req, and reads the outputs.
+func (p *Provisioner) applyDir(ctx context.Context, req Request, deployDir, modulePath string, units []string, inState map[string]bool, preCreated []providers.StateImport, emit func(string, string, string)) (*tofuOutputs, []providers.StateImport, error) {
+	emit("tofu-init", "info", "Initialising OpenTofu working directory")
+	if err := p.runTofuInitWithRetry(ctx, deployDir, emit); err != nil {
+		return nil, nil, fmt.Errorf("tofu init: %w", err)
+	}
+	preCreated, err := p.importPreCreated(ctx, deployDir, preCreated, inState, emit)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	emit("tofu-plan", "info", "Planning cloud resources (network, firewall, servers, load balancers, DNS)")
+	if err := p.runTofu(ctx, deployDir, []string{"plan", "-input=false", "-no-color", "-out=tfplan"}, emit); err != nil {
+		return nil, nil, fmt.Errorf("tofu plan: %w", err)
+	}
+
+	emit("tofu-apply", "info", "Applying — this provisions real cloud resources, please wait")
+	// Wave 5.129 (hw30 fix-forward 2026-05-27): cap tofu parallelism at 2.
+	// Default 10 fanned out 8+ worker ECS creates simultaneously, which
+	// overloaded the HCS scheduler's CollectInfoTask and returned
+	// `Common.0021: CollectInfoTask-fail: Sub job fail!` on 4 of 8
+	// workers on hw30 #4.
+	//
+	// Wave 5.141 (hw30 #17) experimented with parallelism=1. Wave 5.142
+	// REVERTED to parallelism=2 — empirical data on hw30 #18
+	// (02fe531cb7ab20e0) showed parallelism=1 made things WORSE: 0 ECSs
+	// created across 4 attempts because the CP itself hit Common.0021
+	// every time when scheduled alone. Under parallelism=2 the CP +
+	// first worker create together and the CP reliably succeeds (then
+	// 5 of 8 workers ACTIVE, only odd-numbered worker indices fail).
+	// Net: parallelism=2 is the sweet spot.
+	applyArgs := []string{"apply", "-input=false", "-no-color", "-auto-approve", "-parallelism=2", "tfplan"}
+	// Wave 5.132 (hw30 fix-forward 2026-05-27): retry up to 3 times on
+	// transient HCS scheduler failures (Common.0021 CollectInfoTask-fail).
+	// This error fires when HCS's per-worker metadata-collection step
+	// times out — independent of tofu parallelism. The workers get
+	// scheduled and create the ECS instance, but the post-create info
+	// task fails before tofu can record state. Re-plan + re-apply is
+	// idempotent (the failed workers will be re-created with same names)
+	// and reliably succeeds on the next attempt.
+	// Wave 5.133 (hw30 fix-forward 2026-05-27): bumped retry count 3→6
+	// and initial backoff 30s→90s with exponential growth (90s, 180s,
+	// 360s, 720s, 1440s, 2880s). Observed on hw30 #7 that the SAME
+	// worker indices (w3, w4, w5, w6) repeatedly hit Common.0021 across
+	// 3 retries with 30s backoff. HCS scheduler cell-health appears to
+	// recover on minutes-scale, not seconds. Total max wait is ~95 min
+	// worst-case (6 retries × exponential), but most provs settle by
+	// retry #3 (~10 min). The 30m wipe-min-life-protection threshold
+	// (handler/wipe.go) is bumped via env override per #914 if needed.
+	const maxApplyRetries = 6
+	const baseBackoff = 90 * time.Second
+	var lastErr error
+	// Wave 5.145 (hw30 #21 fix-forward 2026-05-27): the consecutive failures
+	// of each resource address (applyFailures), so a prov whose address keeps
+	// failing despite the per-retry name salt stops after the third attempt
+	// instead of spending the remaining backoffs.
+	failed := applyFailures{}
+	for attempt := 1; attempt <= maxApplyRetries; attempt++ {
+		err := p.runTofu(ctx, deployDir, applyArgs, emit)
+		if err == nil {
+			lastErr = nil
+			break
+		}
+		lastErr = err
+		// Only a failure that providers.ApplyErrorClassifier (or OpenTofu's own
+		// read-after-create text, classifyApplyError) calls transient is
+		// retried; a configuration error does not fix itself on retry.
+		errStr := err.Error()
+		class := classifyApplyError(req.Provider, errStr)
+		if attempt < maxApplyRetries && class.Retryable {
+			// Wave 5.145 — stop early when the same resource address keeps
+			// failing despite the per-retry name salt: the cloud's capacity for
+			// it is unhealthy, and the remaining backoffs would be spent on a
+			// doomed prov.
+			if stuck := failed.record(class); len(stuck) > 0 {
+				return nil, nil, fmt.Errorf("%s: %d resource address(es) failed in 3 or more consecutive attempts despite the per-retry name salt — %v. The cloud's capacity for that zone and flavor is unhealthy. Retry later, or try another zone or flavor (deployment_id=%s)", class.Reason, len(stuck), stuck, req.DeploymentID)
+			}
+			backoff := baseBackoff * time.Duration(1<<(attempt-1))
+			emit("tofu-apply", "warn", fmt.Sprintf("%s — attempt %d/%d, re-planning + retrying in %s", class.Reason, attempt, maxApplyRetries, backoff))
+			time.Sleep(backoff)
+			// Wave 5.139 — bump the retry_attempt salt so any worker
+			// NOT yet in state (i.e. the ones the prior attempt hit
+			// Common.0021 on) gets a NEW name on this retry's plan.
+			// HCS scheduler picks a fresh cell for the new name,
+			// dodging the bad cell. Existing ACTIVE workers are
+			// protected by lifecycle.ignore_changes=[name] in the
+			// huawei worker resource block.
+			if berr := bumpRetryAttempt(deployDir, attempt); berr != nil {
+				emit("tofu-apply", "warn", fmt.Sprintf("retry_attempt bump failed (continuing without name-salt rotation): %v", berr))
+			}
+			// Re-plan so the next attempt builds a fresh tfplan
+			// that captures any state mutations from the partial apply.
+			if perr := p.runTofu(ctx, deployDir, []string{"plan", "-input=false", "-no-color", "-out=tfplan"}, emit); perr != nil {
+				return nil, nil, fmt.Errorf("tofu plan (retry): %w", perr)
+			}
+			continue
+		}
+		return nil, nil, fmt.Errorf("tofu apply: %w", err)
+	}
+	if lastErr != nil {
+		return nil, nil, fmt.Errorf("tofu apply: %w", lastErr)
+	}
+
+	// The adapter's step after a successful `tofu apply` (providers.PostApplier),
+	// before cloud-init needs the network. An error fails the prov; a step that
+	// may fail without harm reports through Progress and returns nil.
+	if pa, ok, _ := providers.As[providers.PostApplier](req.Provider); ok {
+		res, err := pa.PostApply(ctx, providers.PostApplyInput{
+			Spec:     capabilitySpec(req),
+			Progress: func(msg string) { emit("post-apply", "info", msg) },
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("post-apply: %w", err)
+		}
+		if res.ReapplyNeeded {
+			emit("tofu-apply", "info", "Applying once more, as the cloud adapter asked after its post-apply step")
+			if err := p.runTofu(ctx, deployDir, []string{"apply", "-input=false", "-no-color", "-auto-approve", "-parallelism=2"}, emit); err != nil {
+				return nil, nil, fmt.Errorf("tofu apply (after post-apply): %w", err)
+			}
+		}
+	}
+
+	// CLD-176: the bootstrap units, right after the bootstrap module, each
+	// with its own state (applyBootstrapUnits).
+	if err := p.applyBootstrapUnits(ctx, modulePath, deployDir, units, emit); err != nil {
+		return nil, nil, err
+	}
+
+	emit("tofu-output", "info", "Reading OpenTofu outputs")
+	out, err := p.readOutputs(ctx, deployDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read tofu outputs: %w", err)
+	}
+	return out, preCreated, nil
 }
 
 // Destroy runs `tofu destroy -auto-approve` against the per-deployment
@@ -2825,8 +2924,19 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		return err
 	}
 
-	deployDir := filepath.Join(p.WorkDir, req.workdirKey())
+	// A request of more than one provider group destroys each group's
+	// working directory, the last group first (destroyGroups).
+	if groups := ProviderGroups(&req); len(groups) > 1 {
+		return p.destroyGroups(ctx, req, groups, emit)
+	}
+	return p.destroyDir(ctx, req, filepath.Join(p.WorkDir, req.workdirKey()), nil, emit)
+}
 
+// destroyDir destroys what the tofu working directory deployDir holds for
+// req and removes the directory once the destroy succeeded. place is the
+// group place of req's variables document (writeVariables), nil for a
+// deployment of one provider.
+func (p *Provisioner) destroyDir(ctx context.Context, req Request, deployDir string, place *groupPlace, emit func(phase, level, msg string)) error {
 	// If the workdir doesn't exist, there's no tofu state to destroy —
 	// either the deployment never made it past CreateDeployment, or it
 	// was already cleaned up. Nothing to do; let the caller continue
@@ -2880,7 +2990,7 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		if err := RegenerateInstallationVariables(tfvarsPath, req); err != nil {
 			return fmt.Errorf("add installation values to tfvars: %w", err)
 		}
-	} else if err := writeTfvars(deployDir, req); err != nil {
+	} else if err := writeVariables(deployDir, req, place); err != nil {
 		return fmt.Errorf("write tfvars: %w", err)
 	}
 
@@ -3142,6 +3252,9 @@ func (p *Provisioner) runTofu(ctx context.Context, deployDir string, args []stri
 	if cliConfig != "" {
 		cmd.Env = append(cmd.Env, cliConfig)
 	}
+	if p.tofu != nil {
+		return p.tofu.Run(ctx, deployDir, args, emit)
+	}
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -3258,23 +3371,36 @@ type tofuOutputs struct {
 	// on 53/UDP and 53/TCP carry the zone's name server (NET-186). Nil for a
 	// module that does not emit it.
 	EdgeAddresses map[string]string `json:"edge_addresses"`
+	// NetworkRegistry — the contract's output network_registry: a JSON
+	// document of the network the module built ("" when it emits none). The
+	// engine reads it only when a deployment spans more than one provider.
+	NetworkRegistry string `json:"network_registry"`
 }
 
 func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuOutputs, error) {
-	cmd := exec.CommandContext(ctx, "tofu", "output", "-json", "-no-color")
+	out, err := p.tofuOutput(ctx, deployDir, "output", "-json", "-no-color")
+	if err != nil {
+		return nil, err
+	}
+	return parseOutputs(out)
+}
+
+// tofuOutput runs `tofu <args>` in deployDir and returns its standard output,
+// with the mothership's own CLI configuration when it has one (SOV-810).
+func (p *Provisioner) tofuOutput(ctx context.Context, deployDir string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "tofu", args...)
 	cmd.Dir = deployDir
 	cliConfig, err := tofuCLIConfigEnv(p.ownDoc, p.ownDocFound, deployDir)
 	if err != nil {
 		return nil, err
 	}
+	if p.tofu != nil {
+		return p.tofu.Output(ctx, deployDir, args)
+	}
 	if cliConfig != "" {
 		cmd.Env = append(os.Environ(), cliConfig)
 	}
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
-	return parseOutputs(out)
+	return cmd.Output()
 }
 
 // parseOutputs decodes the document of `tofu output -json`. The values of
@@ -3331,6 +3457,7 @@ func parseOutputs(out []byte) (*tofuOutputs, error) {
 		ConsoleLoadBalancerIP:    asString("console_load_balancer_ip"), // #4053 — "" when module pre-dates #4053
 		ControlPlaneIPsPerRegion: asStringMap("control_plane_ips_per_region", false),
 		EdgeAddresses:            asStringMap("edge_addresses", true),
+		NetworkRegistry:          asString("network_registry"),
 	}, nil
 }
 
@@ -3338,26 +3465,43 @@ func parseOutputs(out []byte) (*tofuOutputs, error) {
 // module's variables.tf declares every key here; the JSON format is auto-
 // loaded by tofu without any -var-file flag.
 func writeTfvars(deployDir string, req Request) error {
-	gitopsBranch, err := resolveGitopsBranch(req)
+	return writeVariables(deployDir, req, nil)
+}
+
+// writeVariables is writeTfvars for the request of one provider group of a
+// deployment of several (place non-nil): each region then carries its global
+// position, and the document carries the total and the peers' registry
+// (groupPlace). A nil place writes the document of a one-group deployment.
+func writeVariables(deployDir string, req Request, place *groupPlace) error {
+	raw, err := variablesDocument(req, place)
 	if err != nil {
 		return err
 	}
+	return os.WriteFile(filepath.Join(deployDir, "tofu.auto.tfvars.json"), raw, 0o600)
+}
+
+// variablesDocument is the document writeVariables writes for req and place.
+func variablesDocument(req Request, place *groupPlace) ([]byte, error) {
+	gitopsBranch, err := resolveGitopsBranch(req)
+	if err != nil {
+		return nil, err
+	}
 	defaultStorageClass, err := storageClass(req)
 	if err != nil {
-		return fmt.Errorf("default storage class: %w", err)
+		return nil, fmt.Errorf("default storage class: %w", err)
 	}
 	apiURL := parentAPIURL()
 	doc, err := childVariables(req, apiURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// `regions` in the shape of module contract version 1 (CLD-090), each
 	// region placed by the adapter (moduleSpec).
 	adapter, profile, spec, err := moduleSpec(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	regions := contractRegions(req, spec)
+	regions := contractRegions(req, spec, place)
 	vars := map[string]any{
 		// Identity
 		"sovereign_fqdn":      req.SovereignFQDN,
@@ -3725,21 +3869,25 @@ func writeTfvars(deployDir string, req Request) error {
 	// Common.0021 on the prior attempt.
 	vars["retry_attempt"] = 0
 
+	// A group of a deployment of several providers: the number of regions of
+	// the whole deployment and the registry entries of the other groups'
+	// regions (module contract: region_count_total, peer_registry_json).
+	if place != nil {
+		vars["region_count_total"] = place.total
+		vars["peer_registry_json"] = place.peers
+	}
+
 	// The adapter's own variables (class 3 of module contract version 1):
 	// the engine writes no variable that belongs to one cloud.
 	own, err := adapter.TfVars(spec, profile)
 	if err != nil {
-		return fmt.Errorf("%s variables: %w", req.Provider, err)
+		return nil, fmt.Errorf("%s variables: %w", req.Provider, err)
 	}
 	if err := mergeAdapterVariables(vars, own); err != nil {
-		return err
+		return nil, err
 	}
 
-	raw, err := json.MarshalIndent(vars, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(deployDir, "tofu.auto.tfvars.json"), raw, 0o600)
+	return json.MarshalIndent(vars, "", "  ")
 }
 
 // moduleK3sVersion is the default of variable k3s_version in both provider
@@ -4871,7 +5019,12 @@ const cloudRegionVariable = "huawei_region"
 // the adapter's Normalize gave spec (moduleSpec): a cloud that names its
 // region once for the whole Sovereign sets it there. The sizes and the count
 // are the request's, which Validate set from the same Normalize.
-func contractRegions(req Request, spec providers.ProvisionSpec) []map[string]any {
+//
+// With a group place (a deployment of several providers, groupPlace) each
+// entry also carries index, its position in the regions of the whole
+// deployment, and the role is "primary" only at global position 0. A nil
+// place writes no index, the document of a one-group deployment.
+func contractRegions(req Request, spec providers.ProvisionSpec, gp *groupPlace) []map[string]any {
 	regions := req.Regions
 	if len(regions) == 0 {
 		regions = []RegionSpec{{
@@ -4891,7 +5044,7 @@ func contractRegions(req Request, spec providers.ProvisionSpec) []map[string]any
 		if i < len(spec.Regions) {
 			place = spec.Regions[i]
 		}
-		out = append(out, map[string]any{
+		entry := map[string]any{
 			"code":               place.Code,
 			"cloud_region":       place.CloudRegion,
 			"availability_zone":  place.Zone,
@@ -4899,7 +5052,17 @@ func contractRegions(req Request, spec providers.ProvisionSpec) []map[string]any
 			"control_plane_size": r.ControlPlaneSize,
 			"worker_size":        r.WorkerSize,
 			"worker_count":       r.WorkerCount,
-		})
+		}
+		if gp != nil {
+			index := gp.position(i)
+			entry["index"] = index
+			if index == 0 {
+				entry["role"] = "primary"
+			} else {
+				entry["role"] = "secondary"
+			}
+		}
+		out = append(out, entry)
 	}
 	return out
 }
