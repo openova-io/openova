@@ -134,6 +134,8 @@ type fakeTofu struct {
 	calls  []string
 	fail   string
 	noNine bool
+	// versions is the node_content_version of each render, in order.
+	versions []string
 }
 
 var reOutput = regexp.MustCompile(`output "(\w+)"`)
@@ -158,15 +160,20 @@ func (f *fakeTofu) run(dir string, args ...string) ([]byte, error) {
 		Regions []struct {
 			Code string `json:"code"`
 		} `json:"regions"`
+		Version string `json:"node_content_version"`
 	}
 	if err := json.Unmarshal(vars, &v); err != nil {
 		return nil, err
 	}
+	f.versions = append(f.versions, v.Version)
 	outputs := map[string]any{}
 	for _, m := range reOutput.FindAllStringSubmatch(string(main), -1) {
 		value := map[string]string{}
 		for _, r := range v.Regions {
 			value[r.Code] = strings.Repeat("c", 20000)
+			if v.Version != "" {
+				value[r.Code] = "#cloud-config\nwant: " + v.Version + "\n"
+			}
 			if !f.noNine {
 				value[r.Code+"-w9"] = "#cloud-config\n# a comment\nworker: " + r.Code + "\n"
 			}
@@ -187,8 +194,12 @@ func TestTheAWSWorstCaseAdmitsTheWorkersAndRefusesTheControlPlane(t *testing.T) 
 	if code := worstCaseWith([]string{"-root", repo, "-provider", "aws", "-dir", dir}, &out, &errw, f.run); code != 0 {
 		t.Fatalf("exit %d, want 0\n%s", code, errw.String())
 	}
-	want := "worker, primary region (worst case)\t37\t16384\n" +
+	want := "control-plane image form, primary region (worst case)\t85\t16384\n" +
+		"control-plane image form, secondary region (worst case)\t85\t16384\n" +
+		"worker, primary region (worst case)\t37\t16384\n" +
 		"worker, secondary region (worst case)\t37\t16384\n" +
+		"control-plane image form, primary region, 6 regions (worst case)\t85\t16384\n" +
+		"control-plane image form, secondary region, 6 regions (worst case)\t85\t16384\n" +
 		"worker, primary region, 6 regions (worst case)\t37\t16384\n" +
 		"worker, secondary region, 6 regions (worst case)\t37\t16384\n"
 	if out.String() != want {
@@ -216,8 +227,15 @@ func TestTheAWSWorstCaseAdmitsTheWorkersAndRefusesTheControlPlane(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 4 {
-		t.Errorf("%d files written, want the 4 workers", len(files))
+	if len(files) != 8 {
+		t.Errorf("%d files written, want the 4 workers and the 4 control planes of the image form", len(files))
+	}
+	if _, ok := refused.of("control-plane image form, secondary region, 6 regions (worst case)"); ok {
+		t.Error("the image form of the control plane is refused with the shell form")
+	}
+	version := filler("node-content-version", 64, alnum)
+	if got := strings.Join(f.versions, ","); got != ",,"+version+",,"+version {
+		t.Errorf("the content version of each render is %q: none for the registry and the shell form, the longest for the image form", got)
 	}
 	last, err := os.ReadFile(filepath.Clean(filepath.Join(dir, renderName("aws", "worker, secondary region, 6 regions (worst case)"))))
 	if err != nil {
@@ -226,8 +244,8 @@ func TestTheAWSWorstCaseAdmitsTheWorkersAndRefusesTheControlPlane(t *testing.T) 
 	if string(last) != "#cloud-config\nworker: me-central-1-f\n" {
 		t.Errorf("the six-region secondary worker is %q: the comment is stripped and the region is the sixth", last)
 	}
-	if got := strings.Join(f.calls, " "); got != "init apply output init apply output init apply output" {
-		t.Errorf("the calls of OpenTofu are %q: the registry, two regions, six regions", got)
+	if got := strings.Join(f.calls, " "); got != strings.TrimSpace(strings.Repeat("init apply output ", 5)) {
+		t.Errorf("the calls of OpenTofu are %q: the registry, then the shell form and the image form at two and at six regions", got)
 	}
 }
 
@@ -337,5 +355,90 @@ func TestTheAWSWorstCaseOfTheTreeHoldsItsCeilings(t *testing.T) {
 	}
 	if strings.Count(errw.String(), "not admitted: aws control-plane") != 4 {
 		t.Errorf("the four control-plane surfaces are not stated as not admitted:\n%s", errw.String())
+	}
+	names, checked := requiredFieldNames(t), 0
+	for name, text := range files {
+		if !strings.Contains(name, "_image_form_") {
+			continue
+		}
+		checked++
+		if missing, err := missingValues(text, names); err != nil || len(missing) != 0 {
+			t.Errorf("%s: the values file lacks required fields %v (%v)", name, missing, err)
+		}
+	}
+	if checked != 4 {
+		t.Errorf("%d image-form layouts checked for the required fields, want the 4 of the AWS control plane", checked)
+	}
+}
+
+// The values file of the image form of the first boot.
+const valuesPath = "/var/lib/catalyst/firstboot/values.json"
+
+// The names of the fields the values contract of the first-boot program marks
+// required, read from infra/providers/_shared/tests/firstboot-required-fields.txt,
+// a copy of the contract's required rows that names its source.
+func requiredFieldNames(t *testing.T) []string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Clean(filepath.Join(repo, "infra", "providers", "_shared", "tests", "firstboot-required-fields.txt")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, line := range strings.Split(string(text), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			names = append(names, line)
+		}
+	}
+	return names
+}
+
+// missingValues reads the values file of an image-form first boot (one JSON
+// line under its content key) and returns the names it does not carry or
+// carries as null.
+func missingValues(userData []byte, names []string) ([]string, error) {
+	lines := strings.Split(string(userData), "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "- path: "+valuesPath {
+			continue
+		}
+		for j := i + 1; j+1 < len(lines) && j < i+4; j++ {
+			if strings.TrimSpace(lines[j]) != "content: |" {
+				continue
+			}
+			var values map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(strings.TrimSpace(lines[j+1])), &values); err != nil {
+				return nil, err
+			}
+			var missing []string
+			for _, n := range names {
+				if v, ok := values[n]; !ok || string(v) == "null" {
+					missing = append(missing, n)
+				}
+			}
+			return missing, nil
+		}
+		return nil, errors.New("the values file has no content line")
+	}
+	return nil, errors.New("no " + valuesPath + " in the user data")
+}
+
+// The list of required fields is the contract's 22 names, and a value that is
+// absent or null is reported missing, so the check of the AWS layouts can fail.
+func TestTheRequiredFieldsAreReadFromTheValuesFile(t *testing.T) {
+	names := requiredFieldNames(t)
+	seen := map[string]bool{}
+	for _, n := range names {
+		seen[n] = true
+	}
+	if len(names) != 22 || len(seen) != 22 {
+		t.Errorf("%d required names (%d distinct), want the contract's 22", len(names), len(seen))
+	}
+	doc := "#cloud-config\nwrite_files:\n  - path: " + valuesPath + "\n    permissions: '0600'\n    content: |\n      {\"deployment_id\":\"x\",\"provider\":null}\nruncmd: []\n"
+	missing, err := missingValues([]byte(doc), []string{"deployment_id", "provider", "org_name"})
+	if err != nil || strings.Join(missing, " ") != "provider org_name" {
+		t.Errorf("missing %v (%v), want provider and org_name", missing, err)
+	}
+	if _, err := missingValues([]byte("#cloud-config\nwrite_files: []\n"), names); err == nil {
+		t.Error("user data without the values file passes")
 	}
 }

@@ -1467,6 +1467,28 @@ locals {
       # NET-131 — this region's mesh peers for the mesh layer, from the
       # network registry; "" with one region (no mesh key is set).
       mesh_peers_json = local.mesh_peers_json_by_region[r.code]
+      # The content version of the image form of the template; "" renders the
+      # shell form.
+      node_content_version = var.node_content_version
+      firstboot_sources = {
+        registry_host               = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+        registry_pull_user          = "robot$openova-bot"
+        registry_pull_password      = var.harbor_robot_token
+        registry_hosted_rewrite     = true
+        kubeconfig_put_url          = idx == 0 ? "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig" : ""
+        kubeconfig_channel          = idx == 0 ? "fallback" : "always"
+        kubeconfig_region_key       = idx == 0 ? local.region_keys[0] : "${r.code}-${idx}"
+        kubeconfig_server_ip        = huaweicloud_vpc_eip.cp[idx == 0 ? local.region_keys[0] : r.code].publicip.0.ip_address
+        kubeconfig_primary_host     = "${local.name_prefix}-${local.region_keys[0]}-cp1-${substr(sha256("${var.deployment_id}-${local.region_keys[0]}-cp0-${var.retry_attempt}"), 0, 6)}"
+        kubeconfig_channel_node_ip  = true
+        kubeconfig_insecure_tls     = true
+        kubeconfig_retries          = 12
+        kubeconfig_retry_seconds    = 30
+        k3s_node_region             = r.code
+        k3s_provider_label          = true
+        k3s_small_watch_cache       = true
+        k3s_etcd_snapshot_retention = 5
+      }
       # node PRIVATE IP — HCS DHCP is non-deterministic (Wave 5.29 #2163:
       # cidrhost(subnet,2) is wrong), so detect the real eth0 address at
       # runtime. Used for k3s --node-ip + cilium k8sServiceHost substitution.

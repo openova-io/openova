@@ -644,7 +644,22 @@ locals {
       clustermesh_proxy_port = var.clustermesh_proxy_port
       node_external_ip_value = aws_eip.cp[r.code].public_ip
     }), local.site_tunnel_substitutes])
-    mesh_peers_json = local.mesh_peers_json[r.code]
+    mesh_peers_json      = local.mesh_peers_json[r.code]
+    node_content_version = var.node_content_version
+    firstboot_sources = {
+      registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+      registry_pull_user           = "robot$openova-bot"
+      registry_pull_password       = var.harbor_robot_token
+      registry_hosted_rewrite      = true
+      kubeconfig_put_url           = "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig${r.code == local.region_keys[0] ? "" : "?region=${r.code}"}"
+      kubeconfig_retries           = 60
+      kubeconfig_retry_seconds     = 10
+      k3s_oidc                     = true
+      k3s_disable_cloud_controller = true
+      k3s_node_region              = r.code
+      k3s_node_zone                = local.zone_a[r.code]
+      k3s_edge_role                = true
+    }
   }) }
 
   control_plane_render = { for code, raw in local.control_plane_render_raw : code => replace(raw, "/(?m)^[ ]*#( |$).*\n/", "") }
