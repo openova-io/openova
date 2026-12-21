@@ -344,14 +344,15 @@ report_shape() {
 # deployment: per kind, used minus the leftovers of the deployment the flight wipes, against what the fire's check 3
 # of scripts/prov-preflight.sh then requires: networks at most quota PREFLIGHT_VPC_QUOTA (5) less 2 (3c), volumes at
 # most PREFLIGHT_EVS_QUOTA (400) less PREFLIGHT_EVS_HEADROOM (120) (3d), buckets at most PREFLIGHT_OBS_QUOTA (100) less
-# PREFLIGHT_OBS_HEADROOM (3) (3e), addresses at most 1, the bastion's (3f). Exit 0: every kind fits; 1: one does not;
-# 3: the report names a kind not once, or without its count.
+# PREFLIGHT_OBS_HEADROOM (3) (3e), addresses at most 1, the bastion's, and one per address of PREFLIGHT_KEEP_EIPS (3f).
+# Exit 0: every kind fits; 1: one does not; 3: the report names a kind not once, or without its count.
 headroom() {
-  local f="${1:-}" line k max why after bad=0
+  local f="${1:-}" line k max why after bad=0 kept
+  kept="$(jq -nr --arg k "${PREFLIGHT_KEEP_EIPS:-}" '[$k | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != "")] | unique | length')"
   for line in "networks $((${PREFLIGHT_VPC_QUOTA:-5} - 2)) 3c, two networks free" \
       "volumes $((${PREFLIGHT_EVS_QUOTA:-400} - ${PREFLIGHT_EVS_HEADROOM:-120})) 3d, the volume headroom free" \
       "buckets $((${PREFLIGHT_OBS_QUOTA:-100} - ${PREFLIGHT_OBS_HEADROOM:-3})) 3e, the bucket headroom free" \
-      "addresses 1 3f, only the bastion's address"; do
+      "addresses $((1 + kept)) 3f, only the bastion's address${PREFLIGHT_KEEP_EIPS:+ and the kept ${PREFLIGHT_KEEP_EIPS}}"; do
     read -r k max why <<< "$line"
     after="$(jq -er --arg k "$k" '[.kinds[] | select(.kind == $k)] | if length == 1 and (.[0].used | type) == "number"
       and (.[0].leftovers | type) == "array" then .[0].used - (.[0].leftovers | length) else error("") end' "$f" 2>/dev/null)" \
@@ -860,11 +861,13 @@ self_test() {
   tin="$(date -u -d 2026-11-24T18:30:00Z +%s)"; tout="$(date -u -d 2026-11-24T10:00:00Z +%s)"
   late="$(date -u -d "@$((tin - 3 * 86400))" +%FT%TZ)"; old="$(date -u -d "@$((tin - 8 * 86400))" +%FT%TZ)"
   # Reports of one listing: the live deployment's resources (the headroom fits), one whose addresses leave more than the
-  # bastion's, one whose count is not the sum of its leftovers, one without addresses, and the clean one after a wipe.
+  # bastion's, one whose addresses leave the bastion's and three more, one whose count is not the sum of its leftovers,
+  # one without addresses, and the clean one after a wipe.
   printf '%s\n' '{"leftoverCount":13,"kinds":[{"kind":"servers","used":7,"leftovers":["s1","s2"]},{"kind":"networks","used":3,"leftovers":["n1","n2"]},' \
     '{"kind":"volumes","used":20,"leftovers":[]},{"kind":"addresses","used":7,"leftovers":["e1","e2","e3","e4","e5","e6"]},' \
     '{"kind":"buckets","used":50,"leftovers":["b1"]},{"kind":"dns_records","asked":3,"leftovers":["a","b"]}]}' > "$d/live.json"
   jq -c '(.kinds[] | select(.kind == "addresses") | .used) = 8' "$d/live.json" > "$d/full.json"
+  jq -c '(.kinds[] | select(.kind == "addresses") | .used) = 10' "$d/live.json" > "$d/kept.json"
   jq -c '.leftoverCount = 12' "$d/live.json" > "$d/badcount.json"; jq -c '.kinds |= map(select(.kind != "addresses")) | .leftoverCount = 7' "$d/live.json" > "$d/noaddr.json"
   jq -c '.kinds |= map(.leftovers = []) | .leftoverCount = 0' "$d/live.json" > "$d/clean.json"
   # The owner's list for certs: the standing deployment 8 days old (outside the budget), or two installs inside it.
@@ -930,6 +933,9 @@ self_test() {
   case_ "report shape: leftovers of null, not a list, fail" 1 "" report_shape "$d/null.json"
   case_ "headroom: the live deployment's resources leave the headroom the fire's check 3 needs passes" 0 "" headroom "$d/live.json"
   case_ "headroom: addresses beyond the bastion's after the wipe fail" 1 "" headroom "$d/full.json"
+  case_ "headroom: three addresses beyond the bastion's that PREFLIGHT_KEEP_EIPS does not keep fail" 1 "" headroom "$d/kept.json"
+  PREFLIGHT_KEEP_EIPS=192.0.2.10,198.51.100.7,203.0.113.5 case_ "headroom: the three addresses PREFLIGHT_KEEP_EIPS keeps pass" 0 "" headroom "$d/kept.json"
+  PREFLIGHT_KEEP_EIPS="192.0.2.10, 198.51.100.7,192.0.2.10" case_ "headroom: an address beyond the bastion's and the two PREFLIGHT_KEEP_EIPS keeps (one listed twice) fails" 1 "" headroom "$d/kept.json"
   case_ "headroom: a report without addresses is not measured" 3 "" headroom "$d/noaddr.json"
   PREFLIGHT_EVS_QUOTA=130 case_ "headroom: volumes beyond the quota less the headroom fail" 1 "" headroom "$d/live.json"
   # The certificate budget of the body's FQDN (two regions, two certificates; five for one name set in seven days).
