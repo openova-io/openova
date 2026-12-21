@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/openova-io/openova/core/controllers v0.0.0-00010101000000-000000000000
+	golang.org/x/sys v0.51.0
 	sigs.k8s.io/yaml v1.4.0
 )
 
@@ -33,7 +34,6 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.34.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.3.0 // indirect

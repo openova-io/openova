@@ -71,7 +71,9 @@ func stageBoot(t *testing.T, srvURL string, change func(Values)) (*boot, *fakeRu
 	if !ok {
 		t.Fatal("no owner in the staging folder's status")
 	}
-	b.stageOwner = st.Uid // the test's own user stands for root
+	b.stageOwner = st.Uid                                     // the test's own user stands for root
+	b.memoryFS = func(int) (bool, error) { return true, nil } // the fake root's /run stands for memory
+	b.blockDevice = func(string) bool { return true }         // and its seal volume for a block device
 	return b, f, log
 }
 
@@ -195,6 +197,22 @@ func TestStagedEntryNotRootsRegularFileRefusedBeforeAnyChange(t *testing.T) {
 			b.stageOwner++
 			return func(*testing.T) {}
 		}, folder + " is not owned by root"},
+		"parent a link": {func(t *testing.T, b *boot) func(t *testing.T) {
+			moved := filepath.Join(t.TempDir(), "moved")
+			parent := filepath.Join(b.root, "var/lib")
+			if err := os.Rename(parent, moved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(moved, parent); err != nil {
+				t.Fatal(err)
+			}
+			before := tree(t, moved)
+			return func(t *testing.T) {
+				if after := tree(t, moved); !maps.Equal(before, after) {
+					t.Errorf("the link's target folder changed: %d entries before, %d after", len(before), len(after))
+				}
+			}
+		}, folder + ": /var/lib is a symbolic link"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -228,17 +246,20 @@ func TestShredNeverReachesAFileThroughALink(t *testing.T) {
 	if err := os.WriteFile(target, []byte("precious"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(dir, "k3s-join.yaml")
-	if err := os.Symlink(target, link); err != nil {
+	b, _, _ := stageBoot(t, "https://console.example.test", nil)
+	relink(t, b, "k3s-join.yaml", target)
+	d, err := b.openStage(stagingDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := shredStaged(link); err == nil {
+	defer d.close()
+	if err := d.shred("k3s-join.yaml"); err == nil {
 		t.Error("the shred followed a link")
 	}
 	if data, err := os.ReadFile(filepath.Clean(target)); err != nil || string(data) != "precious" {
 		t.Errorf("the link's target changed: %q %v", data, err)
 	}
-	if _, err := readStaged(link); err == nil {
+	if _, err := d.read("k3s-join.yaml"); err == nil {
 		t.Error("the read followed a link")
 	}
 }
@@ -251,14 +272,23 @@ func TestShredNeverReachesAFileThroughAHardLink(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("precious"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	name := filepath.Join(t.TempDir(), "k3s-join.yaml")
+	b, _, _ := stageBoot(t, "https://console.example.test", nil)
+	name := filepath.Join(b.root, stagingDir, "k3s-join.yaml")
+	if err := os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Link(outside, name); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readStaged(name); err == nil || !strings.Contains(err.Error(), "more than one link") {
+	d, err := b.openStage(stagingDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.close()
+	if _, err := d.read("k3s-join.yaml"); err == nil || !strings.Contains(err.Error(), "more than one link") {
 		t.Errorf("the read took a hard link: %v", err)
 	}
-	if err := shredStaged(name); err == nil || !strings.Contains(err.Error(), "more than one link") {
+	if err := d.shred("k3s-join.yaml"); err == nil || !strings.Contains(err.Error(), "more than one link") {
 		t.Errorf("the shred took a hard link: %v", err)
 	}
 	if data, err := os.ReadFile(filepath.Clean(outside)); err != nil || string(data) != "precious" {
@@ -288,13 +318,18 @@ func TestStagedFilesLandAtTodaysPathsWithTodaysModes(t *testing.T) {
 	if len(staged) != len(stagedFiles) {
 		t.Fatalf("%d files staged, want %d", len(staged), len(stagedFiles))
 	}
-	if b.v, err = LoadValues(filepath.Join(b.root, stagedValues)); err != nil {
+	d, err := b.openStage(stagingDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.checkStaged(); err != nil {
+	defer d.close()
+	if b.v, _, err = b.loadStaged(d); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.place(); err != nil {
+	if err := b.checkStaged(d); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.place(d); err != nil {
 		t.Fatal(err)
 	}
 	modes := templateModes(t)
@@ -325,7 +360,7 @@ func TestStagedFilesLandAtTodaysPathsWithTodaysModes(t *testing.T) {
 		t.Error("the placement is not marked")
 	}
 	// A second placement finds the mark and removes nothing more.
-	if err := b.place(); err != nil {
+	if err := b.place(d); err != nil {
 		t.Errorf("second placement: %v", err)
 	}
 }
@@ -371,13 +406,13 @@ func TestWholeBootFromTheStagingFolder(t *testing.T) {
 func TestMissingStagedFileRefusedByNameBeforeAnyChange(t *testing.T) {
 	srv := newLogServer(t, http.StatusOK)
 	b, f, log := stageBoot(t, srv.URL, func(v Values) { v["crossplane_provider_yaml"] = "kind: Provider\n" })
-	if err := os.Remove(filepath.Join(b.root, stagingDir, "k3s-join.yaml")); err != nil {
+	if err := os.Remove(filepath.Join(b.root, stagingDir, "bootstrap-seed.env")); err != nil {
 		t.Fatal(err)
 	}
 	put(t, b.root, contentVersion, "v0\n")
 	before := tree(t, b.root)
 	_, err := runBoot(context.Background(), b, "v1")
-	const want = "staging folder /var/lib/node-firstboot: missing files: k3s-join.yaml, crossplane-provider.yaml"
+	const want = "staging folder /var/lib/node-firstboot: missing files: bootstrap-seed.env, crossplane-provider.yaml"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v, want %q", err, want)
 	}

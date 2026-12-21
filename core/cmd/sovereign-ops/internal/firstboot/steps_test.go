@@ -281,6 +281,37 @@ func TestFailUsesThePacksMarkCommand(t *testing.T) {
 	}
 }
 
+// TestFailMarkIsTheProgramsPathWithoutTheCommand: user data of the new form
+// names no mark command; a failure and the completion leave their marks at
+// today's path on disk, and no mark script runs.
+func TestFailMarkIsTheProgramsPathWithoutTheCommand(t *testing.T) {
+	if failMarkDir != "/var/lib/catalyst" {
+		t.Fatalf("the marks' folder is %s, want today's /var/lib/catalyst", failMarkDir)
+	}
+	srv := newLogServer(t, http.StatusOK)
+	drop := func(v Values) { delete(v, "fail_mark_cmd") }
+	b, f, _ := newTestBoot(t, srv.URL, drop)
+	f.fail["k3s-install.sh"] = -1
+	if _, err := runBoot(context.Background(), b, "v1"); err == nil || !strings.Contains(err.Error(), "k3s-install-FAILED") {
+		t.Fatalf("got %v", err)
+	}
+	if !exists(b.root, "/var/lib/catalyst/k3s-install-FAILED") {
+		t.Error("no failure mark at /var/lib/catalyst/k3s-install-FAILED")
+	}
+	b, f, log := newTestBoot(t, srv.URL, drop)
+	if _, err := runBoot(context.Background(), b, "v1"); err != nil {
+		t.Fatalf("run: %v\n%s", err, log)
+	}
+	if !exists(b.root, "/var/lib/catalyst/cloud-init-complete") {
+		t.Error("no completion mark at /var/lib/catalyst/cloud-init-complete")
+	}
+	for _, s := range f.scripts {
+		if strings.Contains(s, "FAILED") || strings.Contains(s, "cloud-init-complete") {
+			t.Errorf("a mark script ran without a mark command: %q", s)
+		}
+	}
+}
+
 func TestContentMismatchIsRefusedBeforeAnyChange(t *testing.T) {
 	srv := newLogServer(t, http.StatusOK)
 	b, f, _ := newTestBoot(t, srv.URL, nil)

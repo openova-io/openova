@@ -14,16 +14,23 @@ import (
 )
 
 // defaultsFile is the file of the parent's constants the node content
-// carries: the parent's API address, the origin registry's host and the pull
-// user's name. Every installation of one parent has the same three, so they
-// come from the image; user data names one only to override it. The file has
-// the format of the values file and holds nothing secret. A node without the
-// file reads its values exactly as before.
+// carries: the parent's API address, the origin registry's host, the pull
+// user's name, the GitOps repository's address and the release source's
+// paths. Every installation of one parent has the same values, so they come
+// from the image; user data names one only to override it. The file has the
+// format of the values file and holds nothing secret. A node without the file
+// reads its values exactly as before.
 const defaultsFile = "/etc/node-content/firstboot-defaults.json"
+
+// schemaVariables are the variables whose default the defaults file carries
+// from the variables schema: the GitOps repository's address and the release
+// source (the charts' project and the release's repository).
+var schemaVariables = []string{"GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"}
 
 // defaultKeys are the keys the defaults file holds, the only ones it may
 // hold. A name "variables.<KEY>" is a key of the variables object.
-var defaultKeys = []string{"catalyst_api_url", "registry_pull_user", "variables.ORIGIN_REGISTRY_HOST"}
+var defaultKeys = []string{"catalyst_api_url", "registry_pull_user", "variables.ORIGIN_REGISTRY_HOST",
+	"variables.GITOPS_REPO_URL", "variables.REGISTRY_PATH_CHARTS", "variables.REGISTRY_PATH_RELEASE"}
 
 // loadDefaults reads the defaults file of the image under root. No file is
 // no defaults; a key outside defaultKeys is refused by name.
@@ -113,7 +120,7 @@ func loadWithDefaults(root, path string) (Values, []string, error) {
 }
 
 // The sources of the defaults file, relative to the repository's root: where
-// the parent's three constants are defined today for the first boot.
+// the parent's constants are defined today for the first boot.
 const (
 	// parentSource holds the parent's API address (parentAPIURL) and the
 	// origin registry's address (legacyOriginRegistry), which the parent
@@ -125,6 +132,9 @@ const (
 	// every Terraform file of a pack that writes the node registry login to
 	// the origin registry names the pull user, and they must agree.
 	packsDir = "infra/providers"
+	// schemaSource is the variables schema: the parent fills every variable
+	// it does not set from the schema's default, schemaVariables among them.
+	schemaSource = "core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json"
 )
 
 var (
@@ -223,15 +233,45 @@ func GenerateDefaults(repo string) ([]byte, error) {
 	if user != defaultPullUser {
 		return nil, errors.New("the packs' pull user differs from the program's default pull user")
 	}
+	vars, err := schemaDefaults(repo)
+	if err != nil {
+		return nil, err
+	}
+	vars["ORIGIN_REGISTRY_HOST"] = string(origin[1])
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
 	err = enc.Encode(map[string]any{
 		"catalyst_api_url":   string(api[1]),
 		"registry_pull_user": user,
-		"variables":          map[string]string{"ORIGIN_REGISTRY_HOST": string(origin[1])},
+		"variables":          vars,
 	})
 	return out.Bytes(), err
+}
+
+// schemaDefaults reads the default of each of schemaVariables from the
+// variables schema of the repository at repo. A variable without a default
+// (or with one that is not a string) stops the generation, naming it.
+func schemaDefaults(repo string) (map[string]string, error) {
+	data, err := os.ReadFile(filepath.Join(repo, schemaSource)) // #nosec G304 -- a source file of the repository the build names
+	if err != nil {
+		return nil, err
+	}
+	var schema struct {
+		Properties map[string]map[string]any `json:"properties"`
+	}
+	if err := json.Unmarshal(data, &schema); err != nil {
+		return nil, fmt.Errorf("%s: %w", schemaSource, err)
+	}
+	vars := map[string]string{}
+	for _, k := range schemaVariables {
+		d, ok := schema.Properties[k]["default"].(string)
+		if !ok {
+			return nil, fmt.Errorf("%s: %s has no default", schemaSource, k)
+		}
+		vars[k] = d
+	}
+	return vars, nil
 }
 
 // defaultsAction writes the defaults file (out) or checks one (check) against
@@ -266,7 +306,7 @@ func defaultsAction(repo, out, check string) ([]string, error) {
 		}
 	}
 	if len(differ) == 0 {
-		return nil, fmt.Errorf("%s differs from the repository's defaults in its bytes, not in the three keys", check)
+		return nil, fmt.Errorf("%s differs from the repository's defaults in its bytes, not in its keys", check)
 	}
 	return nil, fmt.Errorf("%s differs from the repository's defaults: %s", check, strings.Join(differ, ", "))
 }
