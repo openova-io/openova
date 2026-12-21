@@ -81,7 +81,10 @@ override_resource {
 # The fixtures differ only in "regions". Paths are relative to the module.
 # A pack whose pack.yaml lists control-plane in spec.rolesNotOffered is
 # planned with control_plane_size empty in every region: its module plans
-# the network and the workers only.
+# the network and the workers only. The pinned node content the parent
+# passes (node_content_digest, node_content_version) is set to a test value:
+# a pack that boots its control plane from that content plans it, every
+# other pack accepts the pair and ignores it.
 
 variables {
   deployment_id         = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).deployment_id
@@ -94,6 +97,8 @@ variables {
   default_storage_class = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).default_storage_class
   regions               = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size })]
   variables             = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables
+  node_content_digest   = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  node_content_version  = "v9.99.0-k3s1-1"
 }
 
 run "contract_single_region" {

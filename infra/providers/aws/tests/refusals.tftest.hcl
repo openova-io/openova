@@ -94,8 +94,10 @@ variables {
   default_storage_class = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).default_storage_class
   # Every run but refuse_a_control_plane plans the network and the workers:
   # no region names a control-plane size.
-  regions   = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
-  variables = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables
+  regions              = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
+  variables            = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables
+  node_content_digest  = ""
+  node_content_version = ""
 }
 
 # The pack runs every Sovereign region in the cloud region of regions[0]:
@@ -225,8 +227,8 @@ run "a_comment_line_does_not_count_against_the_ec2_cap" {
 # only after apply, so the validation of regions refuses the whole plan when
 # a region names a control-plane size, before anything is created: the first
 # plan of a deployment with a control plane fails here, not half-way through
-# an apply. The shared contract plans this pack with no control plane because
-# pack.yaml lists control-plane in spec.rolesNotOffered.
+# an apply. This run leaves the pinned node content empty (the file-level
+# inputs above); tests/pinned.tftest.hcl plans the control plane with it set.
 run "refuse_a_control_plane" {
   command = plan
 

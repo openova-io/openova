@@ -141,8 +141,9 @@ type fakeTofu struct {
 	calls  []string
 	fail   string
 	noNine bool
-	// versions is the node_content_version of each render, in order.
-	versions []string
+	// versions and digests are the node_content_version and the
+	// node_content_digest of each render, in order.
+	versions, digests []string
 }
 
 var reOutput = regexp.MustCompile(`output "(\w+)"`)
@@ -168,11 +169,13 @@ func (f *fakeTofu) run(dir string, args ...string) ([]byte, error) {
 			Code string `json:"code"`
 		} `json:"regions"`
 		Version string `json:"node_content_version"`
+		Digest  string `json:"node_content_digest"`
 	}
 	if err := json.Unmarshal(vars, &v); err != nil {
 		return nil, err
 	}
 	f.versions = append(f.versions, v.Version)
+	f.digests = append(f.digests, v.Digest)
 	outputs := map[string]any{}
 	for _, m := range reOutput.FindAllStringSubmatch(string(main), -1) {
 		value := map[string]string{}
@@ -243,6 +246,10 @@ func TestTheAWSWorstCaseAdmitsTheWorkersAndRefusesTheControlPlane(t *testing.T) 
 	version := filler("node-content-version", 64, alnum)
 	if got := strings.Join(f.versions, ","); got != ",,"+version+",,"+version {
 		t.Errorf("the content version of each render is %q: none for the registry and the shell form, the longest for the image form", got)
+	}
+	digest := "sha256:" + filler("node-content-digest", 64, hexDigits)
+	if got := strings.Join(f.digests, ","); got != ",,"+digest+",,"+digest {
+		t.Errorf("the content digest of each render is %q: none for the registry and the shell form, a digest with the version for the image form (the pinned node content sets both)", got)
 	}
 	last, err := os.ReadFile(filepath.Clean(filepath.Join(dir, renderName("aws", "worker, secondary region, 6 regions (worst case)"))))
 	if err != nil {
@@ -476,8 +483,9 @@ func TestTheNamesScanDecodesBeforeItSearches(t *testing.T) {
 }
 
 // With OpenTofu on the machine, the image form of the AWS control plane is
-// rendered for every layout with the parent's constants taken from the image
-// (the input parent_defaults_from_image): it carries no occurrence of the two
+// rendered for every layout with the pack's real inputs, the pinned node
+// content (node_content_digest and node_content_version set), which takes the
+// parent's constants from the image: it carries no occurrence of the two
 // words at all, plain or inside an encoded value (the scan decodes before it
 // searches), each name of plantedNames put into that clean render is found,
 // and every required field of the values contract is in its
@@ -499,28 +507,44 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The pinned node content (both inputs set) leaves the constants to the
+	// image whatever parent_defaults_from_image says (main.tf, the local
+	// parent_defaults_from_image), so the pack's inputs give no image form with
+	// them carried: that render stands the local in as false, a render of its
+	// own, only to show the scan sees the words the image form takes out.
 	const carriedMark = ", constants carried"
-	var image []packSurface
+	var image, carriedOnes []packSurface
 	for _, s := range wc.Surfaces {
 		if _, ok := s.With["node_content_version"]; !ok {
 			continue
 		}
+		if _, ok := s.With["node_content_digest"]; !ok {
+			t.Fatalf("the image-form surface %s sets node_content_version without node_content_digest: the pinned node content sets both", s.Label)
+		}
 		carried, fromImage := s, s
 		carried.Label += carriedMark
-		carried.With = maps.Clone(s.With)
-		carried.With["parent_defaults_from_image"] = false
 		fromImage.With = maps.Clone(s.With)
 		fromImage.With["parent_defaults_from_image"] = true
-		image = append(image, fromImage, carried)
+		image = append(image, fromImage)
+		carriedOnes = append(carriedOnes, carried)
 	}
-	if len(image) != 2 {
-		t.Fatalf("%d image-form surfaces in the AWS worst case, want the one of the control plane", len(image)/2)
+	if len(image) != 1 {
+		t.Fatalf("%d image-form surfaces in the AWS worst case, want the one of the control plane", len(image))
 	}
+	carriedPack := wc
+	carriedPack.Surfaces = carriedOnes
+	carriedPack.Standins = maps.Clone(wc.Standins)
+	carriedPack.Standins["parent_defaults_from_image"] = false
 	wc.Surfaces = image
 	surfaces, err := renderPack(repo, "aws", wc, execTofu)
 	if err != nil {
 		t.Fatal(err)
 	}
+	carriedSurfaces, err := renderPack(repo, "aws", carriedPack, execTofu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	surfaces = append(surfaces, carriedSurfaces...)
 	names, defaults := requiredFieldNames(t), imageDefaultNames(t)
 	totals := map[string][2]int{}
 	planted := 0

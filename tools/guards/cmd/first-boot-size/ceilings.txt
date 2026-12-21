@@ -48,12 +48,14 @@ ceiling	huawei	worker, secondary region, 6 regions (worst case)	8100	32768
 # 16384 bytes this cloud takes, so the validation of the module's input regions
 # (infra/providers/aws/variables.tf) refuses a control-plane plan until first
 # boot is smaller, and this guard refuses a control-plane row of that shell
-# form. The image form of the control plane (node_content_version set: the
-# image carries the first-boot steps as the program sovereign-ops firstboot,
-# the user data carries the values, the secret-bearing files and one call)
-# has its own rows; no pack sets that input yet, so the refusal stands. Its
-# rows are measured with parent_defaults_from_image true: the parent's six
-# constants are left to the defaults file of the machine image.
+# form. The image form of the control plane (the pinned node content,
+# node_content_digest and node_content_version set: the image carries the
+# first-boot steps as the program sovereign-ops firstboot, the user data
+# carries the values, the secret-bearing files and one call) has its own rows;
+# the pack renders it when the parent pins the node content, and the refusal
+# stands while it does not. Its rows are measured with
+# parent_defaults_from_image true: the parent's six constants are left to the
+# defaults file of the machine image.
 ceiling	aws	worker, primary region (worst case)	4500	16384
 ceiling	aws	worker, secondary region (worst case)	4500	16384
 ceiling	aws	worker, primary region, 6 regions (worst case)	4500	16384

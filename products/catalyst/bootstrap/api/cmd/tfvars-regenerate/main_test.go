@@ -108,7 +108,8 @@ func request(provider string) provisioner.Request {
 		ConsoleIsolationEnabled: &off, FireCutoverOnHandover: &off,
 		ClusterMeshName: "mesh-custom", ClusterMeshID: 9, GitopsBranch: "rc/20260102T030405Z-0123abc", ReleaseVersion: "20260102T030405Z-0123abc",
 		KitKeys: map[string]string{"SOVEREIGN_CNPG_INSTANCES": "3"}, RingsDisabled: []string{"ai"}, ZoneDelegation: provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works."},
-		OrgNames: provisioner.OrgNames{Local: true, PoolZones: []string{"omani.homes"}, Delegated: []string{"omani.homes"}},
+		OrgNames:          provisioner.OrgNames{Local: true, PoolZones: []string{"omani.homes"}, Delegated: []string{"omani.homes"}},
+		NodeContentDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", NodeContentVersion: "v9.99.0-k3s1-1",
 	}
 	r.CloudCredentialMode, r.CloudIdentity = provisioner.CredentialModeSupplied, provisioner.CloudIdentity{Identity: "sov-rg", KeyID: "key-rg", Revoked: true} // SOV-405
 	switch provider {

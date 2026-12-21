@@ -371,6 +371,12 @@ variable "node_content_version" {
   }
 }
 
+variable "node_content_digest" {
+  type        = string
+  description = "The digest of the pinned node content the parent passes with node_content_version (both set or both empty). This pack does not boot from it: a digest set makes the pack ignore the pair and render the shell first boot, as with both empty."
+  default     = ""
+}
+
 variable "parent_defaults_from_image" {
   type        = bool
   description = "With node_content_version set: true leaves the parent's six constants out of the user data (its API address, the origin registry's host, the pull user, the GitOps repository's address and the two registry paths of the charts and the release), because the machine image carries them in its defaults file. False carries them in the user data. No effect on the shell first boot."

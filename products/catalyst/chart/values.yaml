@@ -1190,9 +1190,23 @@ agentTokens:
 # Each entry is an IPv4 network in CIDR form, such as 192.0.2.10/32; never
 # 0.0.0.0/0. The template joins each list with commas into the env vars
 # CATALYST_EGRESS_CIDRS and CATALYST_DEFAULT_ADMIN_CIDRS.
+#
+# The pinned node content, passed to every deployment as the module inputs
+# node_content_digest and node_content_version (env vars
+# CATALYST_NODE_CONTENT_DIGEST and CATALYST_NODE_CONTENT_VERSION):
+#   nodeContentDigest     the digest of the node content that
+#                         .github/workflows/build-node-content.yaml published.
+#   nodeContentVersion    the content version it built: the contentVersion of
+#                         infra/node-content/manifest.yaml.
+# The build's pin step records both, held on the pending-release branch; the
+# release cut applies them here. Both empty: every module renders the shell
+# first boot and a module that boots its control plane only from that content
+# refuses the control plane by name before anything is created.
 provisioner:
   egressCIDRs: []
   defaultAdminCIDRs: []
+  nodeContentDigest: ""
+  nodeContentVersion: ""
 
 # ─── catalyst-api runtime config ──────────────────────────────────────────
 # Knobs the api-deployment.yaml template threads as env vars. Empty values

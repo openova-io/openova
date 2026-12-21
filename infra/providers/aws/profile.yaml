@@ -41,7 +41,7 @@ spec:
   network:
     loadBalancer: {mode: external-hostport}
   seal: {kind: static-node-file}
-  bootstrap: {userDataLimitBytes: 16384}
+  bootstrap: {userDataLimitBytes: 16384, controlPlaneNeedsNodeContent: true}
   # The words the pack writes into names, tag keys and node label keys this
   # cloud stores: generic. An installation may set its own.
   naming: {resourceNamePrefix: plat, tagKeyPrefix: plat}
