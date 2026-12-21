@@ -59,6 +59,41 @@ the birth Job of `platform/secrets-lib` for, so the mount succeeds, the Pod
 becomes Ready, and `/stats` reports `absent` until the real document is
 stored. Every step then answers 503 `simulation_credential_invalid`.
 
+## The login pool
+
+One Axon can serve several logins. For each new run it picks one, by the login's own
+usage meter (`GET https://api.anthropic.com/api/oauth/usage`: the five-hour and the
+seven-day window), read at start and every `AXON_USAGE_POLL_MS`.
+
+| Strategy (`AXON_POOL_STRATEGY`) | A new run goes to |
+|---|---|
+| `least-utilized` (default) | the login with the most room: the fuller of its two windows, each against its cap; between equals, the one with fewer runs since its meter was read |
+| `fill-first` | the first login of `AXON_POOL_ORDER` below both caps, so one login is used up before the next |
+| `round-robin` | the next usable login in turn |
+
+A login at or above `AXON_POOL_CAP_FIVE_HOUR` (95) or `AXON_POOL_CAP_WEEK` (98)
+gets no new run. A run that ends with 429 rests its login and has its meter read
+again; a 401 sets that token aside until the login's credential changes. A new run
+that fails either way before anything reached the caller is started again on
+another login, at most once per login. When every login is at its limit the answer
+is 429 with `Retry-After` set to the first reset; with no valid credential, 503.
+`POST /pool/strategy` on the admin port (`{"strategy": "fill-first"}`) changes the
+strategy while running; `GET /stats` reports each login (state, usage, resets,
+whether it is usable and why not), never a token.
+
+A login is **owned** or **followed**:
+
+- **Owned** (the default, every Sovereign): the one OpenBao credential above. Axon is
+  its only refresher.
+- **Followed** (`AXON_LOGINS_DIR`, a lab host): each folder of that directory holding a
+  `.credentials.json` is a login, one per account. Another party renews these files
+  (the host's own sign-in tooling); Axon only reads them when they change and never
+  refreshes them, so two parties never race on one refresh token. `AXON_LOGIN_FILES`
+  (such as the host's live sign-in) join the login of the account they hold, and the
+  newest document of an account is used. `AXON_LOGINS_EXCLUDE` leaves folders out.
+  Bind such a host's listeners to the loopback with `AXON_HOST=127.0.0.1`: Axon has no
+  caller keys.
+
 ## Configuration
 
 | Value | Default | Meaning |

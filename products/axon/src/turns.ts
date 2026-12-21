@@ -77,6 +77,18 @@ export interface TurnsOptions {
   stepTimeoutMs?: number;
   /** The access token passed to each run; empty until the credential owner sets it. */
   accessToken?: () => string;
+  /**
+   * The pool of logins (src/pool.ts): the login and access token of each new run, and the
+   * upstream errors of its runs. A new run that fails with 429 or a rejected credential before
+   * anything reached the caller is started again on another login, up to once per login.
+   */
+  logins?: Logins;
+}
+
+export interface Logins {
+  readonly size: number;
+  acquire(): { name: string; token: string };
+  failed(name: string, token: string, status?: number): void;
 }
 
 export const DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant.";
@@ -111,6 +123,10 @@ interface Chain {
   /** Tool calls not returned; answered on resume with NOT_EXECUTED. */
   internal: string[];
   timer?: ReturnType<typeof setTimeout>;
+  /** The login of the pool the run uses. */
+  login?: { name: string; token: string };
+  /** Something of this chain reached the caller's stream. */
+  sent?: boolean;
 }
 
 const EFFORTS = new Set(["low", "medium", "high"]);
@@ -262,21 +278,36 @@ export class Turns implements TurnManager {
     if (this.stopping) throw shuttingDown();
     const { model, tools, images } = this.validate(req);
     let chain = this.resume(req, organization);
+    const fresh = !chain;
     if (chain) {
       this.count.resumed++;
     } else {
       // An image reaches a run only as part of its first message; a transcript cannot carry one.
       if (images > 0 && replays(req.messages)) throw unsupported("an image is supported only in a request that is one user message");
-      await this.slot(signal);
+      chain = await this.open(req, model, tools, organization, signal);
+    }
+    for (let attempt = 1; ; attempt++) {
       try {
-        if (this.stopping) throw shuttingDown();
-        chain = this.start(req, model, tools, organization);
+        return await this.read(chain, req, emulatedOf(req), sink, signal);
       } catch (err) {
-        this.release();
-        throw err;
+        // another login takes over a new run that its login could not serve, while the caller saw nothing
+        const loginError = err instanceof HttpError && (err.status === 429 || err.code === "simulation_credential_invalid");
+        if (!fresh || !loginError || chain.sent || !chain.login || attempt >= (this.o.logins?.size ?? 1)) throw err;
+        chain = await this.open(req, model, tools, organization, signal);
       }
     }
-    return this.read(chain, req, emulatedOf(req), sink, signal);
+  }
+
+  /** A slot and a new chain in it. */
+  private async open(req: ChatCompletionRequest, model: string, tools: UpstreamTool[], organization: string, signal?: AbortSignal): Promise<Chain> {
+    await this.slot(signal);
+    try {
+      if (this.stopping) throw shuttingDown();
+      return this.start(req, model, tools, organization);
+    } catch (err) {
+      this.release();
+      throw err;
+    }
   }
 
   stats(): { active: number; parked: number; queued: number } {
@@ -409,6 +440,7 @@ export class Turns implements TurnManager {
   private start(req: ChatCompletionRequest, model: string, tools: UpstreamTool[], organization: string): Chain {
     const effort = req.reasoning_effort;
     const outputSchema = outputSchemaOf(req, tools.length > 0);
+    const login = this.o.logins?.acquire();
     const run = this.o.upstream.start({
       model,
       systemPrompt: systemPrompt(req, tools.length > 0),
@@ -416,18 +448,19 @@ export class Turns implements TurnManager {
       tools,
       effort: effort && EFFORTS.has(effort) ? (effort as "low" | "medium" | "high") : undefined,
       ...(outputSchema ? { outputSchema } : {}),
-      accessToken: this.o.accessToken?.() ?? "",
+      accessToken: login?.token ?? this.o.accessToken?.() ?? "",
     });
     if (replays(req.messages)) this.count.replayed++;
-    const chain: Chain = { run, organization, structured: outputSchema !== undefined, state: "active", pending: [], internal: [] };
+    const chain: Chain = { run, organization, structured: outputSchema !== undefined, state: "active", pending: [], internal: [], login };
     this.chains.add(chain);
     return chain;
   }
 
   /** Rule 8, counted; a run closed by the shutdown is not an upstream error. */
-  private failed(error?: { status?: number; message: string }): HttpError {
+  private failed(error?: { status?: number; message: string }, chain?: Chain): HttpError {
     if (this.stopping) return shuttingDown();
     this.count.upstreamErrors++;
+    if (chain?.login && (error?.status === 429 || error?.status === 401)) this.o.logins?.failed(chain.login.name, chain.login.token, error.status);
     return upstreamError(error);
   }
 
@@ -484,6 +517,7 @@ export class Turns implements TurnManager {
     const open = () => {
       if (sink && !opened) {
         opened = true;
+        chain.sent = true;
         sink.role();
       }
     };
@@ -510,7 +544,7 @@ export class Turns implements TurnManager {
         }
       } else if (e.kind === "run_end") {
         void this.close(chain);
-        if (!chain.structured || e.error) throw this.failed(e.error);
+        if (!chain.structured || e.error) throw this.failed(e.error, chain);
         if (e.structured === undefined) throw this.failed({ message: "the run ended without a structured result" });
         const content = JSON.stringify(e.structured);
         open();
@@ -545,7 +579,7 @@ export class Turns implements TurnManager {
           while (end.kind !== "run_end") end = await this.next(chain, deadline, signal);
           if (end.error) {
             void this.close(chain);
-            throw this.failed(end.error);
+            throw this.failed(end.error, chain);
           }
         }
         void this.close(chain);

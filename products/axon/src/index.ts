@@ -6,6 +6,7 @@ import { Turns, type TurnManager } from "./turns.js";
 import { modelsRoute } from "./routes/models.js";
 import { chatCompletionsRoute } from "./routes/chat-completions.js";
 import { Credential, guarded, type CredentialReport } from "./credential.js";
+import { followedLogins, OwnedLogin, Pool, type Login, type PoolReport } from "./pool.js";
 
 /** The longest a SIGTERM may take before the process exits anyway. */
 export const SHUTDOWN_GRACE_MS = 10000;
@@ -17,7 +18,10 @@ export interface Servers { model: FastifyInstance; admin: FastifyInstance; liste
 export interface CredentialView { state(): CredentialReport }
 const NO_OWNER: CredentialView = { state: () => ({ state: "absent" }) };
 
-export async function servers(config: Config, turns: TurnManager, logger = false, credential = NO_OWNER): Promise<Servers> {
+/** What the admin listener reads and changes of the pool. */
+export interface PoolView { report(): PoolReport; setStrategy(strategy: string): string }
+
+export async function servers(config: Config, turns: TurnManager, logger = false, credential = NO_OWNER, pool?: PoolView): Promise<Servers> {
   const model = Fastify({ logger });
   const admin = Fastify({ logger });
   let up = false;
@@ -35,7 +39,19 @@ export async function servers(config: Config, turns: TurnManager, logger = false
     credential: credential.state(),
     turns: { ...turns.stats(), maxActive: config.maxActive, maxParked: config.maxParked },
     counters: turns.counters(),
+    ...(pool ? { pool: pool.report() } : {}),
   }));
+
+  // The balancing rule of the pool, changed while running: {"strategy": "least-utilized" | "fill-first" | "round-robin"}.
+  admin.post("/pool/strategy", async (request, reply) => {
+    if (!pool) return reply.code(404).send({ error: { message: "no pool", type: "not_found", code: "not_found" } });
+    try {
+      return { strategy: pool.setStrategy(String((request.body as { strategy?: unknown } | null)?.strategy ?? "")) };
+    } catch (err) {
+      const e = err as { status?: number; code?: string; message: string };
+      return reply.code(e.status ?? 400).send({ error: { message: e.message, type: "invalid_request_error", code: e.code ?? "invalid_request" } });
+    }
+  });
 
   // No caller keys: the network policy in front of Axon is the fence.
   await modelsRoute(model, config.modelMap);
@@ -78,27 +94,42 @@ export async function stop(
 
 async function main(): Promise<void> {
   const config = loadConfig();
-  // The one refresher of the credential; each run gets the access token alone.
-  const credential = new Credential({ ...config.credential, log: (line) => console.log(`[credential] ${line}`) });
-  credential.load();
-  const turns = new Turns({ ...config, upstream: new KitUpstream(), accessToken: () => credential.accessToken() });
-  const s = await servers(config, guarded(turns, credential), true, credential);
+  const say = (tag: string) => (line: string) => console.log(`[${tag}] ${line}`);
+  // Owned: the one refresher of its credential. Followed: renewed by another party, only read here.
+  const owned: Credential[] = [];
+  let logins: Login[];
+  if (config.pool.loginsDir) {
+    logins = followedLogins(config.pool.loginsDir, config.pool.loginFiles, config.pool.exclude);
+    if (logins.length === 0) throw new Error(`no login in ${config.pool.loginsDir}`);
+  } else {
+    const credential = new Credential({ ...config.credential, log: say("credential") });
+    credential.load();
+    owned.push(credential);
+    logins = [new OwnedLogin("e1", credential)];
+  }
+  const pool = new Pool(logins, { ...config.pool, log: say("pool") });
+  // Each run gets the access token of the login the pool picks, alone.
+  const turns = new Turns({ ...config, upstream: new KitUpstream(), logins: pool });
+  const s = await servers(config, guarded(turns, { accessToken: () => (pool.check(), "") }), true, { state: () => pool.credentialSummary() }, pool);
   const log = s.model.log;
   log.info(`Models: ${Object.keys(config.modelMap).join(", ")}`);
-  void credential.start();
+  log.info(`Logins: ${pool.report().order.join(", ")} (${config.pool.loginsDir ? "followed" : "owned"}), strategy ${config.pool.strategy}`);
+  for (const c of owned) void c.start();
+  void pool.start();
 
   let stopping = false;
   const shutdown = () => {
     if (stopping) return;
     stopping = true;
-    credential.stop();
+    for (const c of owned) c.stop();
+    pool.stop();
     void stop(s, turns, (code) => process.exit(code));
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
 
   try {
-    await s.listen("0.0.0.0");
+    await s.listen(config.host);
     log.info(`Axon listening on port ${config.port} (models) and ${config.adminPort} (admin)`);
   } catch (err) {
     log.error(err);
