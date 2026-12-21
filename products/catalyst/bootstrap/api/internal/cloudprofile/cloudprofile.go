@@ -106,6 +106,7 @@ var installationFields = map[string]bool{
 	"spec.compute.defaults": true,
 	"spec.network.apiCIDRs": true,
 	"spec.registry":         true,
+	"spec.naming":           true,
 	"spec.services":         true,
 }
 
@@ -144,6 +145,7 @@ type Spec struct {
 	Identity             Identity      `json:"identity"`
 	Registry             *Registry     `json:"registry,omitempty"`
 	Bootstrap            Bootstrap     `json:"bootstrap"`
+	Naming               *Naming       `json:"naming,omitempty"`
 	Capabilities         Capabilities  `json:"capabilities"`
 	Services             *Services     `json:"services,omitempty"`
 	Machines             *Machines     `json:"machines,omitempty"`
@@ -331,6 +333,14 @@ type Registry struct {
 // Bootstrap holds limits of the boot data.
 type Bootstrap struct {
 	UserDataLimitBytes int `json:"userDataLimitBytes"`
+}
+
+// Naming holds the words a pack writes into what it gives the cloud: the
+// first word of every resource name and the prefix of every tag key and node
+// label key. An installation may set its own.
+type Naming struct {
+	ResourceNamePrefix string `json:"resourceNamePrefix"`
+	TagKeyPrefix       string `json:"tagKeyPrefix"`
 }
 
 // Capabilities is the closed list of flags code may branch on.

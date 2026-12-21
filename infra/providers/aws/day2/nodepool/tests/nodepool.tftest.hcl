@@ -22,9 +22,9 @@ variables {
   subnet_ids_json         = "{\"region-a\":\"subnet-a-0001\",\"region-b\":\"subnet-b-0002\"}"
   security_group_ids_json = "{\"region-a\":\"sg-a-0001\",\"region-b\":\"sg-b-0002\"}"
   k3s_server_url          = "{\"region-a\":\"https://10.40.1.2:6443\",\"region-b\":\"https://10.41.1.2:6443\"}"
-  keypair_name            = "catalyst-t01-omani-works-0123abcd-key"
+  keypair_name            = "plat-t01-omani-works-0123abcd-key"
   image_ref               = "ami-0123456789abcdef0"
-  name_prefix             = "catalyst-t01-omani-works-0123abcd"
+  name_prefix             = "plat-t01-omani-works-0123abcd"
 
   # The entries as the bootstrap module's inputs hold them: the attributes
   # this module does not read are dropped.
@@ -48,7 +48,7 @@ run "three_replicas" {
   command = plan
 
   assert {
-    condition     = output.node_names == ["catalyst-t01-omani-works-0123abcd-gpu-0", "catalyst-t01-omani-works-0123abcd-gpu-1", "catalyst-t01-omani-works-0123abcd-gpu-2"]
+    condition     = output.node_names == ["plat-t01-omani-works-0123abcd-gpu-0", "plat-t01-omani-works-0123abcd-gpu-1", "plat-t01-omani-works-0123abcd-gpu-2"]
     error_message = "The instances are not named <name_prefix>-<pool_name>-<index>."
   }
   assert {
@@ -64,7 +64,7 @@ run "three_replicas" {
     error_message = "An instance is not on the region's subnet of the facts with the source check off."
   }
   assert {
-    condition     = alltrue([for n in aws_instance.node : n.instance_type == "m7i.xlarge" && n.key_name == "catalyst-t01-omani-works-0123abcd-key"])
+    condition     = alltrue([for n in aws_instance.node : n.instance_type == "m7i.xlarge" && n.key_name == "plat-t01-omani-works-0123abcd-key"])
     error_message = "An instance does not have the pool's flavor m7i.xlarge and the key pair of the facts."
   }
   assert {
@@ -94,7 +94,7 @@ run "labels_and_taints_at_join" {
     condition = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))) == jsonencode({
       server      = "https://10.40.1.2:6443"
       token       = "agenttoken0123456789"
-      node-label  = ["catalyst.openova.io/role=worker", "topology.kubernetes.io/region=region-a", "topology.kubernetes.io/zone=eu-central-1b", "catalyst.openova.io/pool=gpu", "catalyst.openova.io/provider=aws", "gpu.example.com/kind=a100", "node.kubernetes.io/exclude-from-external-load-balancers=", "openova.io/region=aws-region-a-rtz-prod"]
+      node-label  = ["plat/role=worker", "topology.kubernetes.io/region=region-a", "topology.kubernetes.io/zone=eu-central-1b", "gpu.example.com/kind=a100", "node.kubernetes.io/exclude-from-external-load-balancers=", "plat/pool=gpu", "plat/provider=aws", "plat/region=aws-region-a-rtz-prod"]
       node-taint  = ["dedicated=gpu:NoSchedule", "spot:PreferNoSchedule"]
       kubelet-arg = ["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
     })
@@ -258,7 +258,7 @@ run "second_region" {
     condition = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))) == jsonencode({
       server      = "https://10.41.1.2:6443"
       token       = "agenttoken0123456789"
-      node-label  = ["catalyst.openova.io/role=worker", "topology.kubernetes.io/region=region-b", "topology.kubernetes.io/zone=eu-central-1c", "catalyst.openova.io/pool=gpu", "catalyst.openova.io/provider=aws", "openova.io/region=aws-region-b-rtz-prod"]
+      node-label  = ["plat/role=worker", "topology.kubernetes.io/region=region-b", "topology.kubernetes.io/zone=eu-central-1c", "plat/pool=gpu", "plat/provider=aws", "plat/region=aws-region-b-rtz-prod"]
       kubelet-arg = ["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
     })
     error_message = "The node of region region-b does not join that region's server with that region's and its subnet's labels."
@@ -341,7 +341,7 @@ run "region_without_server_refused" {
 run "long_node_name_refused" {
   command = plan
   variables {
-    name_prefix = "catalyst-a-very-long-sovereign-name-example-works-0123abcd"
+    name_prefix = "platform-a-very-long-sovereign-name-example-works-0123abcd"
     pool_name   = "gpu-pool-number-one"
     replicas    = 10
   }
@@ -387,14 +387,47 @@ run "bad_taint_effect_refused" {
 
 run "provider_label_key_refused" {
   command = plan
-  variables { node_labels = { "catalyst.openova.io/provider" = "other" } }
-  expect_failures = [var.node_labels]
+  variables { node_labels = { "plat/provider" = "other" } }
+  expect_failures = [aws_instance.node]
 }
 
 run "region_label_key_refused" {
   command = plan
-  variables { node_labels = { "openova.io/region" = "other" } }
-  expect_failures = [var.node_labels]
+  variables { node_labels = { "plat/region" = "other" } }
+  expect_failures = [aws_instance.node]
+}
+
+# The installation's prefixes reach the label keys this module sets, the keys
+# it refuses, the tags on every instance and the marks directory; the user
+# data carries neither of the pack's own defaults then.
+run "installation_prefixes_reach_labels_tags_and_marks" {
+  command = plan
+  variables {
+    replicas             = 1
+    tag_key_prefix       = "example.org"
+    resource_name_prefix = "acme"
+  }
+  assert {
+    condition     = local.default_tags == { "example.org/deployment" = var.deployment_id, "example.org/sovereign" = var.sovereign_fqdn }
+    error_message = "The tags on every instance are not keyed under the installation's tag-key prefix."
+  }
+  assert {
+    condition     = contains(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["node-label"], "example.org/pool=gpu") && contains(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["node-label"], "example.org/role=worker")
+    error_message = "The pool and role label keys are not under the installation's tag-key prefix."
+  }
+  assert {
+    condition     = strcontains(aws_instance.node[0].user_data, "touch /var/lib/acme/cloud-init-complete") && !strcontains(aws_instance.node[0].user_data, "plat/") && !strcontains(aws_instance.node[0].user_data, "/var/lib/plat")
+    error_message = "The marks directory is not the installation's, or the pack's default words remain in the user data."
+  }
+}
+
+run "installation_prefix_label_key_refused" {
+  command = plan
+  variables {
+    tag_key_prefix = "example.org"
+    node_labels    = { "example.org/pool" = "other" }
+  }
+  expect_failures = [aws_instance.node]
 }
 
 run "kubernetes_io_label_key_refused" {

@@ -1,0 +1,19 @@
+# The kit keys this cloud's pack gives every region of an AWS Sovereign, read
+# by the kit as the optional ConfigMap flux-system/pack-substitutes.
+#   CLOUD_API_DOMAIN         every endpoint host of this cloud ends in it
+#                            (infra/providers/aws/main.tf s3.<region>.amazonaws.com);
+#                            the shared kit turns it into the cloud's API names.
+#   UPSTREAM_RESOLVERS_YAML  the resolvers CoreDNS forwards to: the cloud's
+#                            resolver at the base of each region's network plus
+#                            two, inside the default node range 172.20.0.0/16
+#                            (infra/providers/aws/variables.tf node_cidr), and
+#                            its link-local address 169.254.169.253. A Sovereign
+#                            that sets another node_cidr sets the same range here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pack-substitutes
+  namespace: flux-system
+data:
+  CLOUD_API_DOMAIN: amazonaws.com
+  UPSTREAM_RESOLVERS_YAML: '["172.20.0.0/16", "169.254.169.253/32"]'

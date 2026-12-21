@@ -1,0 +1,21 @@
+#cloud-config
+# The build machine of the node image (main.tf aws_instance.build). It installs
+# nothing whose sha256 differs from the one the engine gave, and powers off
+# only when every step succeeded; the capture waits for that stop.
+write_files:
+  - path: /var/tmp/node-content/content.sha256
+    permissions: "0600"
+    content: |
+      ${content_sha256}  /var/tmp/node-content/content.tar.gz
+runcmd:
+  - set -e
+  - [curl, --fail, --silent, --show-error, --retry, "5", --output, /var/tmp/node-content/content.tar.gz, "${content_url}"]
+  - [sha256sum, --check, --strict, /var/tmp/node-content/content.sha256]
+  - [tar, -xzf, /var/tmp/node-content/content.tar.gz, -C, /]
+  - [install, -d, -m, "0755", /etc/node-content]
+  - [sh, -c, "printf '%s\\n' '${content_version}' > /etc/node-content/version"]
+  - [rm, -rf, /var/tmp/node-content]
+  - [cloud-init, clean, --logs]
+  - [truncate, -s, "0", /etc/machine-id]
+  - [sh, -c, "rm -f /etc/ssh/ssh_host_*"]
+  - [poweroff]
