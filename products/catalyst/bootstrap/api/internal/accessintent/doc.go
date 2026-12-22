@@ -33,9 +33,12 @@
 // catalyst-<tier>; an Organization session at its tier (org-admin as admin)
 // and sees only the namespaces labelled with its Organization (caller.go:101
 // sees). In catalyst-api the Organization guard of the session group
-// (handler.OrgScopeGuard) refuses an Organization session before these
-// routes (its refusal org-scoped-forbidden); the rows below hold all the same,
-// so no route returns another Organization's objects. "Tier X" is atLeast
+// (handler.OrgScopeGuard) runs before these routes: it lets an Organization
+// session through to GET /targets and GET /grants alone, and refuses it every
+// other route here (its refusal org-scoped-forbidden). It refuses any other
+// session on the console host of an Organization, those two included, since
+// these routes read the session and not the host. The rows below hold all the
+// same, so no route returns another Organization's objects. "Tier X" is atLeast
 // (caller.go:78); "Sovereign" is sovereign (caller.go:92); a decision's rules
 // are approverOf (grants.go:344) and undecided (state.go:109). A route's path
 // is relative to Base.
