@@ -2,14 +2,8 @@
 // the three strategies, the caps, rate-limited and rejected logins, and the retry of a new run.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import Fastify from "fastify";
-import { loadConfig } from "../src/config.js";
-import { DOCUMENT_KEY } from "../src/credential.js";
-import { servers } from "../src/index.js";
-import { followedLogins, FollowedLogin, Pool, USAGE_URL, type FileSystem, type Login } from "../src/pool.js";
-import { chatCompletionsRoute } from "../src/routes/chat-completions.js";
-import { Turns } from "../src/turns.js";
-import { FakeUpstream } from "./fake-upstream.js";
+import { DOCUMENT_KEY, USAGE_URL } from "../src/credential.js";
+import { followedLogins, FollowedLogin, Pool, STICKY_RUNS, type FileSystem, type Login } from "../src/pool.js";
 
 const T0 = Date.parse("2026-12-21T10:00:00Z");
 const HOUR = 3600000;
@@ -156,44 +150,443 @@ test("the meter is read with each login's own token, and a login without a valid
   assert.ok(!JSON.stringify(p.report()).includes("tok-"), "the report carries no token");
 });
 
-test("a new run that hits the rate limit before any output is run again on another login, and the caller gets the answer", async () => {
-  const { fetch } = meters({ "tok-a": { week: 1 }, "tok-b": { week: 2 } });
+// ---- What a run says, and where it goes
+
+const free = (p: Pool, o?: Parameters<Pool["acquire"]>[0]) => {
+  const l = p.acquire(o);
+  p.release(l.name);
+  return l.name;
+};
+const row = (p: Pool, name: string) => p.report().logins.find((l) => l.name === name)!;
+const none = meters({}).fetch;
+
+test("the preferred login is taken while it is usable and not tried; a tried one is never given", async () => {
+  const { fetch } = meters({ "tok-a": { five: 0 }, "tok-b": { five: 90 } });
   const p = pool([fixed("a"), fixed("b")], "least-utilized", fetch);
   await p.poll();
-  const upstream = new FakeUpstream([{ steps: [], error: { status: 429, message: "limit" } }, { steps: [{ text: "hello" }] }]);
-  const turns = new Turns({ upstream, modelMap: { "sim-fast": "claude-haiku-4-5" }, parkTtlMs: 600000, logins: p });
-  const app = Fastify();
-  await chatCompletionsRoute(app, turns);
-  const res = await app.inject({ method: "POST", url: "/v1/chat/completions", payload: { model: "sim-fast", messages: [{ role: "user", content: "hi" }] } });
-  assert.equal(res.statusCode, 200);
-  assert.equal(res.json().choices[0].message.content, "hello");
-  assert.deepEqual(upstream.runs.map((r) => r.options.accessToken), ["tok-a", "tok-b"]);
-  assert.equal(p.report().logins[0].rateLimited, 1);
+  assert.equal(free(p, { prefer: "b" }), "b");
+  assert.equal(free(p, { prefer: "b", exclude: new Set(["b"]) }), "a");
+  assert.equal(free(p, { prefer: "unknown" }), "a");
+  p.failed("b", "tok-b", 429);
+  assert.equal(free(p, { prefer: "b" }), "a");
+  assert.throws(() => p.acquire({ exclude: new Set(["a"]) }), (e: { status: number; retryAfter: number }) => e.status === 429 && e.retryAfter === 60);
 });
 
-test("the rate limit of the last login reaches the caller as 429", async () => {
-  const { fetch } = meters({ "tok-a": { week: 1 } });
-  const p = pool([fixed("a")], "least-utilized", fetch);
+test("a loose preference holds only while its login is level with the others", async () => {
+  const { fetch } = meters({ "tok-a": { week: 90 }, "tok-b": { week: 0 }, "tok-c": { week: 0 } });
+  const p = pool([fixed("a"), fixed("b"), fixed("c")], "least-utilized", fetch);
   await p.poll();
-  const upstream = new FakeUpstream([{ steps: [], error: { status: 429, message: "limit" } }]);
-  const turns = new Turns({ upstream, modelMap: { "sim-fast": "claude-haiku-4-5" }, parkTtlMs: 600000, logins: p });
-  const app = Fastify();
-  await chatCompletionsRoute(app, turns);
-  const res = await app.inject({ method: "POST", url: "/v1/chat/completions", payload: { model: "sim-fast", messages: [{ role: "user", content: "hi" }] } });
-  assert.equal(res.statusCode, 429);
+  assert.equal(free(p, { prefer: "a" }), "a");
+  assert.notEqual(free(p, { prefer: "a", loose: true }), "a", "it is nearly full");
+  assert.equal(free(p, { prefer: "c", loose: true }), "c");
+  assert.equal(p.acquire({ prefer: "c", loose: true }).name, "c");
+  assert.equal(p.acquire({ prefer: "c", loose: true }).name, "b", "it is busy");
+  p.release("c");
+  p.release("b");
+  // one after the other, all with the same key: it moves on as its login fills
+  let home = "c";
+  const names = Array.from({ length: 300 }, () => (home = free(p, { prefer: home, loose: true })));
+  const share = names.filter((n) => n === "b").length;
+  assert.ok(share > 100 && share < 200, `${share} of 300`);
 });
 
-test("the admin listener reports the pool and changes its strategy", async () => {
-  const { fetch } = meters({ "tok-a": { five: 12, week: 34 } });
-  const p = pool([fixed("a")], "least-utilized", fetch);
+test("a login taken for its cache does not move the turn of round-robin", () => {
+  const p = pool([fixed("a"), fixed("b"), fixed("c")], "round-robin", none);
+  assert.deepEqual([free(p), free(p, { prefer: "a" }), free(p, { prefer: "c" }), free(p), free(p), free(p)], ["a", "a", "c", "b", "c", "a"]);
+});
+
+test("within two points of pressure the runs in flight decide, then the runs; beyond, the pressure alone", async () => {
+  const { fetch } = meters({ "tok-a": { week: 10 }, "tok-b": { week: 11 }, "tok-c": { week: 20 } });
+  const p = pool([fixed("a"), fixed("b"), fixed("c")], "least-utilized", fetch);
   await p.poll();
-  const turns = new Turns({ upstream: new FakeUpstream([]), modelMap: { "sim-fast": "x" }, parkTtlMs: 600000, logins: p });
-  const s = await servers(loadConfig({}), turns, false, { state: () => p.credentialSummary() }, p);
-  const stats = (await s.admin.inject({ method: "GET", url: "/stats" })).json();
-  assert.equal(stats.credential.state, "valid");
-  assert.deepEqual([stats.pool.strategy, stats.pool.logins[0].name, stats.pool.logins[0].fiveHour, stats.pool.logins[0].week, stats.pool.logins[0].usable], ["least-utilized", "a", 12, 34, true]);
-  const ok = await s.admin.inject({ method: "POST", url: "/pool/strategy", payload: { strategy: "round-robin" } });
-  assert.deepEqual([ok.statusCode, ok.json()], [200, { strategy: "round-robin" }]);
-  const bad = await s.admin.inject({ method: "POST", url: "/pool/strategy", payload: { strategy: "random" } });
-  assert.equal(bad.statusCode, 400);
+  assert.deepEqual([p.acquire().name, p.acquire().name, p.acquire().name], ["a", "b", "a"]);
+  p.release("a");
+  p.release("a");
+  assert.equal(p.acquire().name, "a"); // nothing in flight, though more runs
+  assert.deepEqual([row(p, "a").inflight, row(p, "b").inflight, row(p, "c").inflight], [1, 1, 0]);
+  p.release("a");
+  p.release("a");
+  p.release("nobody");
+  assert.equal(row(p, "a").inflight, 0);
+});
+
+test("a rejected window rests the login until the provider's reset, and a 429 after it does not shorten that", () => {
+  let now = T0;
+  const p = pool([fixed("a"), fixed("b")], "fill-first", none, { now: () => now });
+  p.observe("a", { window: "five_hour", utilization: 1, resetsAt: (T0 + HOUR) / 1000, rejected: true });
+  p.failed("a", "tok-a", 429);
+  assert.equal(row(p, "a").coolingUntil, new Date(T0 + HOUR).toISOString());
+  assert.equal(row(p, "a").fiveHour, 100);
+  assert.equal(free(p), "b");
+  now = T0 + HOUR - 1;
+  assert.equal(free(p), "b");
+  now = T0 + HOUR;
+  assert.equal(free(p), "a");
+  assert.equal(row(p, "a").fiveHour, 0);
+});
+
+test("an observed use counts at once, and a window whose reset has passed counts as empty", () => {
+  let now = T0;
+  const p = pool([fixed("a"), fixed("b")], "least-utilized", none, { now: () => now });
+  p.observe("a", { window: "seven_day", utilization: 0.99, resetsAt: T0 + HOUR, rejected: false });
+  assert.equal(row(p, "a").reason, "week at 99%");
+  assert.throws(() => p.acquire({ exclude: new Set(["b"]) }), (e: { retryAfter: number }) => e.retryAfter === 3600);
+  now = T0 + HOUR + 1;
+  assert.equal(row(p, "a").usable, true);
+  // a new reset time without a use must not bring the old use back
+  p.observe("a", { window: "seven_day", resetsAt: now + 48 * HOUR, rejected: false });
+  assert.equal(row(p, "a").week, 0);
+});
+
+test("senseless limits do no harm", () => {
+  const p = pool([fixed("a")], "least-utilized", none);
+  p.observe("a", { window: "five_hour", utilization: NaN, resetsAt: Infinity, rejected: false });
+  p.observe("a", { window: "five_hour", utilization: -4, resetsAt: -1, rejected: false });
+  assert.equal(row(p, "a").usable, true);
+  p.observe("a", { window: "five_hour", resetsAt: T0 * 1000, rejected: true });
+  assert.equal(row(p, "a").coolingUntil, new Date(T0 + 5 * HOUR).toISOString());
+  const q = pool([fixed("a")], "least-utilized", none);
+  q.observe("a", { window: "seven_day", resetsAt: 1, rejected: true });
+  assert.equal(row(q, "a").coolingUntil, new Date(T0 + 60000).toISOString());
+  q.observe("nobody", { window: "seven_day", rejected: true });
+  q.failed("nobody", "x", 429);
+});
+
+test("a refusal with 403 sets the token aside for a while, one with 401 until it changes", () => {
+  let now = T0;
+  const p = pool([fixed("a"), fixed("b")], "fill-first", none, { now: () => now });
+  p.failed("a", "tok-a", 403);
+  assert.equal(free(p), "b");
+  p.failed("b", "tok-b", 401);
+  assert.throws(() => p.acquire(), (e: { status: number }) => e.status === 503);
+  now += 300000;
+  assert.equal(free(p), "a");
+  now += 1000 * HOUR;
+  assert.equal(row(p, "b").reason, "credential rejected");
+});
+
+test("a token in its last minute gets no new run while another login can take it", () => {
+  const ending: Login = { ...fixed("a"), state: () => ({ state: "valid", expiresAt: new Date(T0 + 59000).toISOString() }) };
+  const p = pool([ending, fixed("b")], "fill-first", none);
+  assert.equal(free(p), "b");
+  assert.equal(free(p, { prefer: "a" }), "b");
+  p.failed("b", "tok-b", 429);
+  assert.equal(free(p), "a");
+});
+
+test("a failed meter read keeps the last values, and the usage endpoint's own 429 is backed off", async () => {
+  let now = T0;
+  let answer = () => new Response(JSON.stringify({ five_hour: { utilization: 42, resets_at: new Date(T0 + 40 * HOUR).toISOString() }, seven_day: null }));
+  let calls = 0;
+  const fetch = (async () => (calls++, answer())) as unknown as typeof globalThis.fetch;
+  const p = pool([fixed("a")], "least-utilized", fetch, { now: () => now });
+  await p.poll();
+  for (const [bad, error] of [
+    [() => new Response("oops", { status: 500 }), "HTTP 500"],
+    [() => new Response("null"), "the meter answered something else"],
+    [() => new Response("<html>"), "the meter answered something else"],
+    [() => new Response("[]"), "the meter answered something else"],
+    [() => { throw new Error("ECONNREFUSED"); }, "the meter was not reached"],
+    [() => new Response("{}", { status: 429, headers: { "retry-after": "120" } }), "HTTP 429"],
+  ] as [() => Response, string][]) {
+    answer = bad;
+    await p.poll();
+    assert.deepEqual([row(p, "a").fiveHour, row(p, "a").meterError], [42, error]);
+  }
+  const asked = async (at: number) => {
+    now = at;
+    const before = calls;
+    await p.poll();
+    return calls > before;
+  };
+  assert.equal(await asked(T0 + 119000), false);
+  answer = () => new Response("{}", { status: 429 });
+  const t = T0 + 120000;
+  assert.equal(await asked(t), true); // refused again without a time: 5 minutes, then 10
+  assert.equal(await asked(t + 299000), false);
+  assert.equal(await asked(t + 300000), true);
+  assert.equal(await asked(t + 899000), false);
+  assert.equal(await asked(t + 900000), true);
+});
+
+test("a folder added to the store joins at the next poll, and a removed one leaves, without losing what is known", async () => {
+  const fs = store({ "/s/a/.credentials.json": doc("tok-a", T0 + 9 * HOUR, "ua"), "/s/b/.credentials.json": doc("tok-b", T0 + 9 * HOUR, "ub") });
+  const { fetch } = meters({ "tok-a": { five: 10 }, "tok-b": { five: 20 }, "tok-c": { five: 5 } });
+  const source = () => followedLogins("/s", [], [], fs, () => T0);
+  const p = pool(source(), "least-utilized", fetch, { source });
+  await p.poll();
+  p.failed("b", "tok-b", 429);
+  const running = p.acquire().name;
+  assert.equal(running, "a");
+  fs.files["/s/c/.credentials.json"] = doc("tok-c", T0 + 9 * HOUR, "uc");
+  await p.poll();
+  assert.deepEqual([p.size, free(p), row(p, "b").reason, row(p, "a").inflight], [3, "c", "rate limited", 1]);
+  // a file caught in the middle of a write: out of use, not forgotten
+  fs.files["/s/b/.credentials.json"] = "{";
+  await p.poll();
+  assert.equal(row(p, "b").reason, "credential absent");
+  fs.files["/s/b/.credentials.json"] = doc("tok-b", T0 + 9 * HOUR, "ub");
+  await p.poll();
+  assert.equal(row(p, "b").rateLimited, 1);
+  // removed while a run is on it: it leaves when the run has ended
+  delete fs.files["/s/a/.credentials.json"];
+  await p.poll();
+  await p.poll();
+  assert.deepEqual([row(p, "a").usable, row(p, "a").inflight], [false, 1]);
+  p.release("a");
+  await p.poll();
+  assert.deepEqual(p.report().order, ["b", "c"]);
+});
+
+test("a login found under another name keeps its state and its runs; a folder with a new account starts anew", async () => {
+  let list = [{ ...fixed("old", "tok-a"), account: () => "ua" }];
+  const { fetch } = meters({ "tok-a": { five: 10 }, "tok-z": { five: 1 } });
+  const p = pool(list, "least-utilized", fetch, { source: () => list });
+  p.acquire();
+  p.failed("old", "tok-a", 429);
+  list = [{ ...fixed("new", "tok-a"), account: () => "ua" }];
+  await p.poll();
+  assert.deepEqual([p.size, row(p, "new").reason, row(p, "new").inflight], [1, "rate limited", 1]);
+  p.release("old");
+  assert.equal(row(p, "new").inflight, 0);
+  list = [{ ...fixed("new", "tok-z"), account: () => "uz" }];
+  await p.poll();
+  assert.deepEqual([row(p, "new").usable, row(p, "new").fiveHour], [true, 1]);
+});
+
+test("a source that throws keeps the known logins; an empty pool with a source answers 503 until one appears", async () => {
+  const p = pool([fixed("a")], "fill-first", none, { source: () => { throw new Error("EACCES"); } });
+  await p.poll();
+  assert.equal(p.size, 1);
+  let list: Login[] = [];
+  const q = pool([], "fill-first", none, { source: () => list });
+  assert.throws(() => q.acquire(), (e: { status: number }) => e.status === 503);
+  assert.equal(q.credentialSummary().state, "absent");
+  list = [fixed("a")];
+  await q.poll();
+  assert.equal(free(q), "a");
+  assert.throws(() => pool([], "fill-first", none), /at least one login/);
+});
+
+test("nothing the pool logs or reports holds a token", async () => {
+  const lines: string[] = [];
+  const { fetch } = meters({ "tok-a": { five: 10 } });
+  const p = pool([fixed("a"), fixed("b")], "fill-first", fetch, { log: (l: string) => lines.push(l), source: () => [fixed("a"), fixed("c")] });
+  await p.poll();
+  for (const s of [401, 403, 429]) p.failed("a", "tok-a", s);
+  p.observe("a", { window: "seven_day", rejected: true });
+  assert.ok(lines.length > 4);
+  assert.ok(!(lines.join("\n") + JSON.stringify(p.report())).includes("tok-"));
+});
+
+// ---- The promised distribution: 200 requests, 10 at a time, each using half a point of the five-hour window
+
+async function simulate(strategy: "least-utilized" | "fill-first" | "round-robin", start: Record<string, number>, reject?: string) {
+  const by = Object.fromEntries(Object.entries(start).map(([n, five]) => [`tok-${n}`, { five }]));
+  const { fetch } = meters(by);
+  const p = pool(Object.keys(start).map((n) => fixed(n)), strategy, fetch);
+  await p.poll();
+  const served: string[] = [];
+  let running: string[] = [];
+  for (let i = 0; i < 200; i++) {
+    let l = p.acquire();
+    if (l.name === reject) {
+      p.failed(l.name, l.token, 429);
+      p.release(l.name);
+      l = p.acquire({ exclude: new Set([reject]) });
+      assert.notEqual(l.name, reject);
+    }
+    served.push(l.name);
+    by[l.token].five += 0.5;
+    running.push(l.name);
+    if (running.length === 10) {
+      running.forEach((n) => p.release(n));
+      running = [];
+      await p.poll();
+    }
+  }
+  const count = (n: string) => served.filter((s) => s === n).length;
+  assert.ok(p.report().logins.every((l) => l.inflight === 0));
+  return { served, by, count };
+}
+
+test("200 requests: round-robin shares them evenly", async () => {
+  const { count } = await simulate("round-robin", { a: 0, b: 30, c: 0, d: 10 });
+  assert.deepEqual(["a", "b", "c", "d"].map(count), [50, 50, 50, 50]);
+});
+
+test("200 requests: fill-first keeps to the first until its cap, then the next", async () => {
+  const { served } = await simulate("fill-first", { a: 45, b: 20, c: 0 });
+  // a: 50 points to the cap of 95 are 100 runs; b: the other 100
+  assert.ok(served.slice(0, 100).every((n) => n === "a"));
+  assert.ok(served.slice(100).every((n) => n === "b"));
+});
+
+test("200 requests: least-utilized levels the meters", async () => {
+  const { by } = await simulate("least-utilized", { a: 40, b: 0, c: 20 });
+  // 60 points and 100 more over three logins: 53 each
+  for (const m of Object.values(by)) assert.ok(Math.abs(m.five - 160 / 3) <= 5, JSON.stringify(by));
+});
+
+test("200 requests: every strategy goes on without a login that is refused", async () => {
+  for (const strategy of ["least-utilized", "fill-first", "round-robin"] as const) {
+    const { count } = await simulate(strategy, { a: 0, b: 0, c: 0 }, "a");
+    assert.equal(count("a"), 0);
+    assert.equal(count("b") + count("c"), 200);
+  }
+});
+
+// ---- Load, stickiness and rests
+
+const at = (now: { t: number }, fetch: typeof globalThis.fetch, names: string[], strategy: "least-utilized" | "fill-first" | "round-robin" = "least-utilized") =>
+  pool(names.map((n) => fixed(n)), strategy, fetch, { now: () => now.t });
+const tally = (names: string[]) => Object.fromEntries([...new Set(names)].sort().map((n) => [n, names.filter((x) => x === n).length]));
+
+test("a login whose meter cannot be read is not taken for an empty one", async () => {
+  const { fetch } = meters({ "tok-a": { status: 403 }, "tok-b": { five: 10 }, "tok-c": { five: 10 } });
+  const p = pool([fixed("a"), fixed("b"), fixed("c")], "least-utilized", fetch);
+  const served: string[] = [];
+  for (let i = 0; i < 90; i++) {
+    if (i % 30 === 0) await p.poll();
+    served.push(free(p));
+  }
+  const n = tally(served);
+  assert.ok(n.a >= 20 && n.a <= 40, JSON.stringify(n));
+});
+
+test("a login whose window has ended while its meter fails is not taken for an empty one", async () => {
+  const now = { t: T0 };
+  const by: Record<string, { five: number; status?: number }> = { "tok-a": { five: 40 }, "tok-b": { five: 40 } };
+  const { fetch } = meters(by);
+  const p = at(now, fetch, ["a", "b"]);
+  await p.poll();
+  by["tok-a"].status = 500;
+  now.t = T0 + HOUR;
+  await p.poll();
+  // the window of a ends; b, still read, has 40% of its new one
+  now.t = T0 + 2 * HOUR;
+  p.observe("b", { window: "five_hour", utilization: 0.4, resetsAt: T0 + 7 * HOUR, rejected: false });
+  const n = tally(Array.from({ length: 20 }, () => free(p)));
+  assert.ok(n.a <= 12 && n.b >= 8, JSON.stringify(n));
+});
+
+test("the runs since the meter was read count: one interval does not go to a single login", async () => {
+  const by = { "tok-a": { five: 10 }, "tok-b": { five: 14 }, "tok-c": { five: 14 } };
+  const p = pool([fixed("a"), fixed("b"), fixed("c")], "least-utilized", meters(by).fetch);
+  const going: string[] = [];
+  for (let interval = 0; interval < 4; interval++) {
+    await p.poll();
+    const served: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      if (going.length === 20) p.release(going.shift()!);
+      const l = p.acquire();
+      going.push(l.name);
+      served.push(l.name);
+      by[l.token as keyof typeof by].five += 0.3;
+    }
+    const n = tally(served);
+    assert.ok(["a", "b", "c"].every((x) => n[x] >= 8 && n[x] <= 36), `${interval} ${JSON.stringify(n)}`);
+  }
+});
+
+test("runs still going at a poll stay counted", async () => {
+  const p = pool([fixed("a"), fixed("b")], "least-utilized", meters({ "tok-a": {}, "tok-b": {} }).fetch);
+  p.acquire();
+  free(p);
+  await p.poll();
+  assert.deepEqual([row(p, "a").runs, row(p, "b").runs], [1, 0]);
+});
+
+test("a login back from a rate limit does not get all the traffic", async () => {
+  const now = { t: T0 };
+  const p = at(now, meters({ "tok-a": { five: 10 }, "tok-b": { five: 10 }, "tok-c": { five: 10 } }).fetch, ["a", "b", "c"]);
+  await p.poll();
+  for (let i = 0; i < 90; i++) free(p);
+  p.failed("a", "tok-a", 429);
+  await new Promise((r) => setImmediate(r)); // its meter is read again
+  now.t += 61000;
+  assert.deepEqual(tally(Array.from({ length: 30 }, () => free(p))), { a: 10, b: 10, c: 10 });
+});
+
+test("a preferred login is kept until it is far busier than the others", () => {
+  for (const strategy of ["least-utilized", "round-robin"] as const) {
+    const p = pool([fixed("a"), fixed("b"), fixed("c")], strategy, none);
+    const names = Array.from({ length: 30 }, () => p.acquire({ prefer: "a" }).name);
+    assert.deepEqual(names.slice(0, STICKY_RUNS), Array(STICKY_RUNS).fill("a"));
+    const n = tally(names);
+    assert.ok(n.a - Math.min(n.b, n.c) <= STICKY_RUNS, JSON.stringify(n));
+  }
+  // nobody else can take it: it stays
+  const p = pool([fixed("a"), fixed("b")], "least-utilized", none);
+  p.failed("b", "tok-b", 401);
+  assert.deepEqual(tally(Array.from({ length: 9 }, () => p.acquire({ prefer: "a" }).name)), { a: 9 });
+});
+
+test("the used-up week of one model family rests the login for its models alone", async () => {
+  const now = { t: T0 };
+  const by: Record<string, object> = {};
+  const fetch = (async () => new Response(JSON.stringify({ five_hour: null, seven_day: { utilization: 5 }, ...by }))) as unknown as typeof globalThis.fetch;
+  const p = at(now, fetch, ["a", "b"], "fill-first");
+  await p.poll();
+  p.observe("a", { window: "seven_day", family: "opus", utilization: 0.9, resetsAt: T0 + 9 * HOUR, rejected: false });
+  assert.equal(free(p, { model: "claude-opus-5-6" }), "a");
+  p.observe("a", { window: "seven_day", family: "opus", utilization: 1, resetsAt: T0 + 50 * HOUR, rejected: true });
+  p.failed("a", "tok-a", 429, "claude-opus-5-6");
+  assert.equal(free(p, { model: "claude-opus-5-6", prefer: "a" }), "b");
+  assert.equal(free(p, { model: "claude-sonnet-5-5" }), "a");
+  assert.deepEqual([row(p, "a").usable, row(p, "a").week, row(p, "a").families], [true, 5, { opus: new Date(T0 + 50 * HOUR).toISOString() }]);
+  assert.throws(() => p.acquire({ model: "claude-opus-5-6", exclude: new Set(["b"]) }), (e: { status: number; retryAfter: number }) => e.status === 429 && e.retryAfter === 50 * 3600);
+  // a later meter says the family has room again
+  by.seven_day_opus = { utilization: 3 };
+  now.t += HOUR;
+  await p.poll();
+  assert.equal(free(p, { model: "claude-opus-5-6" }), "a");
+});
+
+test("a dated rest ends when a later meter shows room in its window; a fresh or an undated one stands", async () => {
+  const now = { t: T0 };
+  const by = { "tok-a": { five: 5, week: 99 } };
+  const p = at(now, meters(by).fetch, ["a"]);
+  p.observe("a", { window: "seven_day", utilization: 1, resetsAt: T0 + 120 * HOUR, rejected: true });
+  now.t += HOUR;
+  await p.poll();
+  assert.equal(row(p, "a").reason, "rate limited"); // the meter agrees
+  by["tok-a"].week = 20;
+  await p.poll();
+  assert.equal(row(p, "a").usable, true);
+  p.observe("a", { window: "seven_day", resetsAt: now.t + 9 * HOUR, rejected: true });
+  await p.poll();
+  assert.equal(row(p, "a").reason, "rate limited"); // the meter may lag
+  now.t += 10 * HOUR;
+  p.failed("a", "tok-a", 429);
+  await p.poll();
+  assert.equal(row(p, "a").reason, "rate limited");
+});
+
+test("folders that swap their accounts during a run: the count and the failure stay with the account", async () => {
+  const acct = (name: string, id: string): Login => ({ ...fixed(name, `tok-${id}`), account: () => id });
+  let list = [acct("e1", "A"), acct("e2", "B")];
+  const p = pool(list, "fill-first", meters({ "tok-A": {}, "tok-B": {} }).fetch, { source: () => list });
+  await p.poll();
+  const run = p.acquire();
+  assert.deepEqual(run, { name: "e1", token: "tok-A" });
+  list = [acct("e1", "B"), acct("e2", "A")];
+  await p.poll();
+  p.observe("e1", { window: "five_hour", utilization: 0.5, rejected: false });
+  p.failed("e1", "tok-A", 429);
+  p.release("e1");
+  assert.deepEqual([row(p, "e2").inflight, row(p, "e1").inflight], [0, 0]);
+  assert.deepEqual([row(p, "e2").reason, row(p, "e2").fiveHour, row(p, "e1").usable], ["rate limited", 50, true]);
+});
+
+test("a token that ends between two looks is never handed out", () => {
+  for (let good = 0; good < 5; good++) {
+    let looks = 0;
+    const p = pool([{ ...fixed("a"), token: () => (looks++ < good ? "tok-a" : undefined) }], "fill-first", none);
+    try {
+      assert.equal(p.acquire().token, "tok-a");
+    } catch (e) {
+      assert.ok([429, 503].includes((e as { status: number }).status), String(e));
+    }
+  }
 });

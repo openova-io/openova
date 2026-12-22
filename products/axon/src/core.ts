@@ -1,0 +1,148 @@
+// The seams of Axon. A route turns an OpenAI-shaped request into a Generation, the engine runs
+// it on a login of the pool, and the upstream is one child of the agent kit that makes exactly one
+// request to the provider. Nothing here holds a conversation: every request carries its own.
+
+/** An error in the OpenAI shape. */
+export class HttpError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public retryAfter?: number,
+    /** The request field at fault, as OpenAI's `param`. */
+    public param: string | null = null,
+  ) {
+    super(message);
+  }
+}
+
+/** The caller went away; nothing is answered. */
+export class Disconnected extends Error {
+  constructor() {
+    super("the caller closed the connection");
+  }
+}
+
+export interface Usage { input: number; cacheRead: number; cacheWrite: number; output: number; reasoning: number }
+
+export type CacheTtl = "5m" | "1h";
+
+/** The provider's request body fields Axon sets (merged over the kit's own body). Its system text is separate. */
+export interface ProviderBody {
+  messages: ProviderMessage[];
+  max_tokens: number;
+  tools?: Record<string, unknown>[];
+  tool_choice?: Record<string, unknown>;
+  thinking?: Record<string, unknown>;
+  output_config?: Record<string, unknown>;
+  stop_sequences?: string[];
+  temperature?: number;
+  top_p?: number;
+  top_k?: number;
+}
+/** "system" is an instruction of the operator that comes later; only some models take it. */
+export interface ProviderMessage { role: "user" | "assistant" | "system"; content: Record<string, unknown>[] }
+
+/** One provider request. */
+export interface RunSpec { model: string; system: string; body: ProviderBody; cacheTtl: CacheTtl }
+
+/**
+ * The provider's own word on a login's windows, from the kit's rate-limit messages. With `family`
+ * ("opus") it is about the models of that family alone: those whose name contains it.
+ */
+export interface LimitInfo { window: "five_hour" | "seven_day"; family?: string; utilization?: number; resetsAt?: number; rejected: boolean }
+
+export type RunEvent =
+  | { kind: "text"; text: string }
+  | { kind: "reasoning"; text: string }
+  | { kind: "tool_start"; index: number; id: string; name: string }
+  | { kind: "tool_args"; index: number; json: string }
+  | { kind: "limit"; info: LimitInfo }
+  /** The prompt's exact counts, before the answer: what is known of a run that is cut or aborted. No delta. */
+  | { kind: "usage"; usage: Usage }
+  /** Exactly one of end / error comes last. */
+  | { kind: "end"; stopReason: string; stopSequence: string | null; usage: Usage }
+  | { kind: "error"; status?: number; message: string };
+
+export interface Upstream {
+  /** One provider request on the given access token; ends the child when iteration ends or signal aborts. */
+  run(spec: RunSpec, token: string, signal: AbortSignal): AsyncIterable<RunEvent>;
+  stats(): { warm: number; warmHits: number; coldStarts: number };
+  close(): Promise<void>;
+}
+
+/** What a route asks of the engine. */
+export interface Generation {
+  /** The real model name (already mapped from the served name). */
+  spec: RunSpec;
+  /** How many independent answers (OpenAI n). */
+  n: number;
+  /**
+   * Keys of the conversation, longest prefix first: the login that last served one of them holds
+   * its cache. `remember` is recorded for the login that serves this request.
+   */
+  affinity: string[];
+  /** The one of the keys that many conversations may share (prompt_cache_key): it asks for a login only while that is no busier. */
+  loose?: string;
+  remember: string[];
+  /** Stop strings the provider cannot take (white space only, or past its limit); cut by the engine. */
+  localStops: string[];
+  includeStop: boolean;
+  /** "fences": strip a Markdown fence around the whole answer; "choice": the answer is {"choice": x}, answer x. */
+  unwrap?: "fences" | "choice";
+  /** Fields honoured only in part, or not at all; named in response header x-openova-emulated / x-openova-ignored. */
+  emulated: string[];
+  ignored: string[];
+}
+
+export interface AnswerToolCall { id: string; name: string; arguments: string }
+
+export interface Answer {
+  text: string;
+  reasoning: string;
+  toolCalls: AnswerToolCall[];
+  finishReason: "stop" | "length" | "tool_calls" | "content_filter";
+  /** The stop string that ended the answer, when one did (vLLM stop_reason). */
+  stopReason: string | null;
+  usage: Usage;
+}
+
+/** Receives deltas of answer `choice` as they arrive. Nothing is called before the first real delta. */
+export interface Sink {
+  text(choice: number, delta: string): void;
+  reasoning(choice: number, delta: string): void;
+  toolStart(choice: number, index: number, id: string, name: string): void;
+  toolArgs(choice: number, index: number, json: string): void;
+  /** Answer `choice` is complete. */
+  done(choice: number, answer: Answer): void;
+}
+
+export interface EngineStats {
+  active: number; queued: number; maxActive: number;
+  warm: number; warmHits: number; coldStarts: number;
+  requests: number; answered: number; rejected429: number; upstreamErrors: number; failovers: number;
+  affinityHits: number; affinityMisses: number;
+  tokens: Usage;
+}
+
+export interface Engine {
+  /** Answers one generation, all n answers; throws HttpError or Disconnected. */
+  generate(g: Generation, sink?: Sink, signal?: AbortSignal): Promise<Answer[]>;
+  stats(): EngineStats;
+  shutdown(): Promise<void>;
+}
+
+/** The pool as the engine sees it. */
+export interface Logins {
+  readonly size: number;
+  /**
+   * prefer: the login holding the conversation's cache; taken while it is usable and not far busier
+   * than the others; with loose, only while its load is level with theirs. exclude: logins already tried. model: passes over logins whose limit for it is used up.
+   */
+  acquire(o?: { prefer?: string; loose?: boolean; exclude?: ReadonlySet<string>; model?: string }): { name: string; token: string };
+  /** One run of a login ended (whatever the outcome). */
+  release(name: string): void;
+  /** A run showed that the login itself cannot serve (401, 403, 429), not only this request. */
+  failed(name: string, token: string, status?: number, model?: string): void;
+  observe(name: string, info: LimitInfo): void;
+}

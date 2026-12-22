@@ -1,150 +1,261 @@
 # Axon
 
-The simulation back end of the model plane: until a Sovereign runs its own
-models, Axon answers the model contract by running the agent kit of one
-subscription login. Blueprint `bp-axon` (chart `products/axon/chart`).
+An OpenAI and vLLM compatible API in front of a pool of subscription logins.
+Until a Sovereign runs its own models, Axon is the simulation back end of the
+model plane. Blueprint `bp-axon` (chart `products/axon/chart`).
 
-## Role in Catalyst
+A caller uses it as it would use OpenAI or vLLM: change the base URL, nothing
+else. What the provider cannot do is refused with a clear error or named in a
+response header, never passed over in silence.
 
-Control-plane plumbing, never a user surface and never installed from the
-catalogue. Kit slot 82 and the Blueprint file (visibility `unlisted`) follow
-the chart's first release, because a slot or a catalogue pin may only name a
-published chart version. The slot installs it in every
-region of a Sovereign: one replica in the primary region, zero in every other,
-where the Service stays and reaches the primary region's Axon through the mesh.
-There is one Axon per login, because Axon is the only party that refreshes
-that login's credential.
+## How it works
 
-Its one caller is the meter of the model gateway; the gateway is the model
-plane's front door (decision record
-[`docs/adr/0030-model-plane.md`](../../docs/adr/0030-model-plane.md), M5).
+```
+request -> translate -> engine (queue, affinity, failover) -> pool (login) -> one child of the agent kit -> one provider request
+```
 
-## Contract
+- **Nothing is held between requests.** Each request carries its conversation;
+  any earlier turn, tool calls included, becomes a real turn at the provider.
+- **One request, one provider request.** The child process is ended as soon as
+  the answer is complete. A caller's tools come back as tool calls and never run
+  in Axon.
+- **The provider's prompt cache is used on every turn** (below).
+- **Warm children** wait for the next request of the same system text, model and
+  login, so that a request does not wait for a process to start.
 
-Axon serves the HTTP interface of
-[`docs/contracts/model-contract.md`](../../docs/contracts/model-contract.md)
-section 1 on port 3000, for the upstream model names of `axon.modelMap`
-(`sim-default`, `sim-fast`). A name outside the map gets 404
-`model_not_found`. A caller's tools come back as tool calls and never run in
-Axon; tool results are accepted in later turns.
+## Endpoints
 
-Port 3001 serves the admin routes:
+Port 3000, the model port:
+
+| Route | Notes |
+|---|---|
+| `POST /v1/chat/completions` | streamed or not |
+| `POST /v1/responses`, `GET` and `DELETE /v1/responses/{id}`, `GET /v1/responses/{id}/input_items` | typed events when streamed; `previous_response_id` and `store` |
+| `POST /v1/completions` | the legacy text route, emulated by an instruction |
+| `GET /v1/models`, `GET /v1/models/{id}` | the names of the model map; the real model behind a name is not told |
+| `GET /health`, `/ping`, `/version`, `/metrics` | as vLLM; no key needed |
+
+Embeddings, rerank, score, audio, images, moderations, files, batches and
+tokenize answer 404 `unsupported_endpoint`.
+
+Port 3001, the admin port:
 
 | Route | Answer |
 |---|---|
 | `GET /healthz` | 200 while the event loop runs (liveness) |
 | `GET /health` | 200 once both listeners are up, whatever the credential state (readiness) |
-| `GET /stats` | the credential state (`absent`, `valid`, `expired`, `rejected` or `conflict`), the runs active, parked and queued, and the counters |
+| `GET /stats` | the credential state (`valid` while any login is valid, else that of the first login; `absent`, `valid`, `expired`, `rejected` or `conflict`), the counters, and each login: state, usage, resets, runs in flight, whether it is usable and why not. Never a token |
+| `GET /metrics` | the Prometheus text of the model port: `vllm:*` names, and `axon_*` for the pool, the cache and the warm children |
+| `POST /pool/strategy` | `{"strategy": "fill-first"}` changes the strategy until the next start |
 
-Axon has no caller keys. The chart's `CiliumNetworkPolicy` is the fence:
-port 3000 admits only pods `app.kubernetes.io/name=model-meter` of namespace
-`model-gateway`, port 3001 only `catalyst-api` of namespace `catalyst-system`,
-each from any region of the mesh (`io.cilium.k8s.policy.cluster` Exists).
-Egress is cluster DNS, OpenBao on 8200, and the two hosts of `egress.hosts`
-on 443. The Service is ClusterIP; there is no route and no node port.
+## What each field does
 
-## The credential
+**Native**: as OpenAI or vLLM specify. **Emulated**: honoured by other means;
+named in the response header `x-openova-emulated`. **Ignored**: accepted without
+effect; named in `x-openova-ignored` unless the value is the neutral one.
+**Refused**: 400 with the field in `param`. A field unknown to both APIs is
+accepted silently, as vLLM does. A wrong type or range of a field that is honoured
+is always a 400; of an ignored or unused field it may be accepted.
 
-The credential document lives in OpenBao only, at
-`mounted/data/axon/sa/axon/model-credential/e1`, key `document`. The Secrets
-Store CSI driver mounts it as `/var/run/secrets/openova/model-credential`
-(`SecretProviderClass` `axon`, role `workload`); the chart renders no Secret
-object. Axon reads it once at start, refreshes it before it expires, and
-writes each refreshed document back with check-and-set, logging in with its
-projected token of audience `openbao` as role `axon-credential`. A child
-process receives the access token alone.
+| Field | Result |
+|---|---|
+| `messages`: `system`, `developer`, `user`, `assistant`, `tool` | native. A system message after the first user turn stays in the conversation, so that the cache survives. Opus 4.8 and later, and the models after 5.5, get it as a system message behind the user turn it stands in; for the others it is an `<operator-message>` block of the user turn, with an id that a fixed note in the system text vouches for and that is taken out of the text of users and tools |
+| text, `image_url` (`data:` or `https:`), `file` (a PDF in `file_data`, or an `https:` `file_url`) | native; at most 16 images, each up to 5 MiB of base64 |
+| `input_audio`, `file_id`, `http:` image URLs | refused, `unsupported_content` |
+| a last message of role `assistant`, `continue_final_message` | emulated (`assistant_last`): the model is asked to go on |
+| `tools` (functions), `parallel_tool_calls` | native; names of 1 to 64 letters, digits, `_`, `-`. `strict` is native, but emulated by an instruction for a schema with free keys or recursion, and where the request is over the provider's limits for strict schemas |
+| `tool_choice` `auto`, `none`, `required`, a named function | native; emulated by an instruction on models that take no forced choice |
+| `tool_choice` `allowed_tools` | native for all the tools, or for one with mode `required`; otherwise refused |
+| `functions`, `function_call`, other tool types | refused |
+| `stream`, `stream_options` (`include_usage`, `continuous_usage_stats`) | native |
+| `n` up to 8 | native: one run each |
+| `max_tokens`, `max_completion_tokens` | native; default `AXON_DEFAULT_MAX_TOKENS`. Emulated beside reasoning on a model with a token budget, where the limit is not above the budget: the budget is added to it. `/v1/completions` defaults to 16, and to 1024 on a model that always thinks (emulated) |
+| `stop`, `include_stop_str_in_output` | native, up to 16 strings; those beyond the provider's limit are cut by Axon |
+| `response_format` `json_schema`; vLLM `guided_json`, `structured_outputs.json`, `guided_choice`, `structured_outputs.choice` | native: constrained decoding. Keywords the grammar lacks (such as `pattern` and `maxLength`) move into the description, which guides and does not guarantee; a schema with free keys or recursion, or over the provider's limits, is emulated by an instruction |
+| `response_format` `json_object` | emulated by an instruction |
+| `guided_regex`, `guided_grammar`, `structural_tag` | refused |
+| `reasoning_effort`; vLLM `chat_template_kwargs.enable_thinking` or `.thinking` | native on models with effort levels, a token budget on others; the reasoning comes back as `reasoning_content` and `reasoning`. Ignored beside a forced tool choice, and, on a model with a token budget (`sim-fast`), in a request that ends with a tool result; there each switch makes the provider read the messages uncached, so leave it out to keep the cache. Emulated where a model lacks the level or cannot stop thinking |
+| `temperature`, `top_p`, `top_k` | native where the model takes them, else ignored. A `temperature` above 1 becomes 1 (emulated); `top_p` beside `temperature`, and all three beside reasoning, are ignored |
+| `seed`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `min_p`, `logit_bias`, `min_tokens`, `ignore_eos`, `stop_token_ids`, `length_penalty`, `typical_p`, `priority`, `prediction`, `verbosity`, `service_tier`, `moderation`, `prompt_cache_options`, `truncate_prompt_tokens`, `bad_words`, `allowed_token_ids`, `logits_processors`, `return_token_ids`, `return_tokens_as_token_ids`, `chat_template`, `documents`, `store` (chat), the `name` of a message, a `detail` of an image other than `auto` | ignored |
+| `prompt_cache_key`, `prompt_cache_retention` | native: a hint for the login, and the cache lifetime (`in_memory` 5 minutes, `24h` 1 hour, the longest there is) |
+| `user`, `metadata`, `safety_identifier` | accepted, not used |
+| `logprobs`, `top_logprobs`, `prompt_logprobs`, `echo` (chat), `use_beam_search`, `audio`, audio `modalities`, `web_search_options` | refused |
+| Completions: `prompt` as token arrays, `suffix`, `logprobs`, `best_of` other than `n` | refused |
+| Responses: `background`, built-in tools, streaming a kept response | refused; `truncation: auto` is ignored, and a `reasoning.summary` other than `auto` is emulated |
 
-On a fresh install the path holds an empty placeholder that kit slot 82 asks
-the birth Job of `platform/secrets-lib` for, so the mount succeeds, the Pod
-becomes Ready, and `/stats` reports `absent` until the real document is
-stored. Every step then answers 503 `simulation_credential_invalid`.
+A model may refuse a field that this table calls native. Axon then leaves the
+field out for that model, tries again before anything has reached the caller, and
+names it in `x-openova-ignored`.
+
+**Answers.** Usage is the provider's own count. `prompt_tokens_details` has
+`cached_tokens` and `cache_write_tokens`; `completion_tokens_details` has
+`reasoning_tokens`. `finish_reason` is `stop`, `length`, `tool_calls` or
+`content_filter`, and vLLM's `stop_reason` names the stop string. Errors have
+OpenAI's body (`message`, `type`, `param`, `code`); section 1.5 of the
+[model contract](../../docs/contracts/model-contract.md) lists the codes of the chat
+route. Beyond those: 401 `invalid_api_key`; 404 `unknown_url`,
+`unsupported_endpoint`, `response_not_found`, `item_not_found`; 400
+`previous_response_not_found`; 405 `method_not_supported`. An error after a stream
+has begun is a last `data: {"error": ...}` without `[DONE]`.
+
+## The prompt cache
+
+The translation is byte-deterministic: the provider's messages of one turn are
+the beginning of those of the next, so each turn reads what the turn before
+wrote and writes only what is new. The provider keeps a cache per account, so
+Axon remembers which login served a conversation and sends the next turn there
+while that login is usable. `AXON_CACHE_TTL` or `prompt_cache_retention` sets
+its lifetime. To profit, a caller keeps the system text, the tools and the
+earlier messages as they were.
+
+- **Stickiness is bounded.** A login keeps its conversations until it has 3 runs more
+  in flight than the least busy usable login; then the strategy picks, and the prefix
+  is written once more.
+- **A shared prefix is written once per login.** New conversations are spread over
+  the logins. Send the same `prompt_cache_key` with those that share a large system
+  text, to keep them together while their login is no busier and no fuller than the
+  others; the key moves on as it fills.
+- **Organizations do not share a cache.** For a request with the header
+  `x-openova-organization`, the system text opens with one constant line,
+  `[tenant <digest>]`, and the first tool carries it too, so that no Organization
+  can test by the cache counts what another one sent.
 
 ## The login pool
 
-One Axon can serve several logins. For each new run it picks one, by the login's own
-usage meter (`GET https://api.anthropic.com/api/oauth/usage`: the five-hour and the
-seven-day window), read at start and every `AXON_USAGE_POLL_MS`.
+For each request that is not bound to a login by its cache, the strategy picks:
 
-| Strategy (`AXON_POOL_STRATEGY`) | A new run goes to |
+| Strategy (`AXON_POOL_STRATEGY`) | A new conversation goes to |
 |---|---|
-| `least-utilized` (default) | the login with the most room: the fuller of its two windows, each against its cap; between equals, the one with fewer runs since its meter was read |
-| `fill-first` | the first login of `AXON_POOL_ORDER` below both caps, so one login is used up before the next |
+| `least-utilized` (default) | the login with the most room: the fuller of its two windows, each against its cap; between nearly equal ones, the one with fewer runs in flight, then the one longest without a run. A meter not read yet counts as the mean of the others |
+| `fill-first` | the first login of the order below both caps, so that one is used up before the next |
 | `round-robin` | the next usable login in turn |
 
-A login at or above `AXON_POOL_CAP_FIVE_HOUR` (95) or `AXON_POOL_CAP_WEEK` (98)
-gets no new run. A run that ends with 429 rests its login and has its meter read
-again; a 401 sets that token aside until the login's credential changes. A new run
-that fails either way before anything reached the caller is started again on
-another login, at most once per login. When every login is at its limit the answer
-is 429 with `Retry-After` set to the first reset; with no valid credential, 503.
-`POST /pool/strategy` on the admin port (`{"strategy": "fill-first"}`) changes the
-strategy while running; `GET /stats` reports each login (state, usage, resets,
-whether it is usable and why not), never a token.
+- **Meter.** The use of the five-hour and the seven-day window is read from the
+  provider at start and every `AXON_USAGE_POLL_MS`, and corrected by what the
+  provider says with each answer. A window whose reset has passed counts as empty.
+- **Caps.** A login at `AXON_POOL_CAP_FIVE_HOUR` or `AXON_POOL_CAP_WEEK` takes no
+  new run.
+- **Failover.** A 429 rests the login until the reset the provider names, else
+  60 seconds; a used-up week of one model family rests the login for that family
+  alone; a 401 sets its token aside until its credential changes. A refusal that
+  concerns the request and not the login rests no login. While nothing has reached
+  the caller, the request is run again on another login. When every login is at its
+  limit the answer is 429 with `Retry-After`; with no valid credential, 503.
 
 A login is **owned** or **followed**:
 
-- **Owned** (the default, every Sovereign): the one OpenBao credential above. Axon is
-  its only refresher.
-- **Followed** (`AXON_LOGINS_DIR`, a lab host): each folder of that directory holding a
-  `.credentials.json` is a login, one per account. Another party renews these files
-  (the host's own sign-in tooling); Axon only reads them when they change and never
-  refreshes them, so two parties never race on one refresh token. `AXON_LOGIN_FILES`
-  (such as the host's live sign-in) join the login of the account they hold, and the
-  newest document of an account is used. `AXON_LOGINS_EXCLUDE` leaves folders out.
-  Bind such a host's listeners to the loopback with `AXON_HOST=127.0.0.1`: Axon has no
-  caller keys.
+- **Owned** (a Sovereign): a document in OpenBao that this Axon alone refreshes.
+  `AXON_CREDENTIAL_LOGINS` (`e1,e2`) lists them, each another account.
+- **Followed** (`AXON_LOGINS_DIR`, a lab host): each folder of that directory
+  holding a `.credentials.json` is a login, one per account. Another party renews
+  the files; Axon only reads them, so two parties never race on one refresh token.
+  A folder added or removed joins or leaves the pool without a restart.
+  `AXON_LOGIN_FILES` (such as the host's live sign-in) join the login of the account
+  they hold, and the newest document of an account is used.
 
 ## Configuration
 
+A wrong value stops the start with the name of its variable.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AXON_HOST`, `AXON_PORT`, `AXON_ADMIN_PORT` | `0.0.0.0`, `3000`, `3001` | the listeners |
+| `AXON_API_KEYS`, `AXON_API_KEYS_FILE` | none | caller keys (`Authorization: Bearer`) of `/v1/*`: a comma list, and a file with one per line. None: open. A source that is set but holds no key stops the start |
+| `AXON_MODEL_MAP` | `sim-default`, `sim-fast` | JSON: served name to the provider's model |
+| `AXON_DEFAULT_MAX_TOKENS` | `32000` | the output limit of a request that names none |
+| `AXON_CACHE_TTL` | `5m` | `5m` or `1h` |
+| `AXON_AFFINITY_MAX` | `10000` | conversation keys remembered with their login |
+| `AXON_MAX_ACTIVE` | `4` | answers generated at once |
+| `AXON_QUEUE_MAX`, `AXON_QUEUE_WAIT_MS` | `16`, `30000` | requests waiting for a slot, and how long; beyond either, 429 |
+| `AXON_MAX_BUFFER_MB` | `256` | request bodies, and the stored conversations they name, held at once, counted by what they take in memory once parsed; beyond it, 429, and 413 for one request alone. The chart sets 128 |
+| `AXON_STEP_TIMEOUT_MS` | `1800000` | the longest answer; beyond it, 504 |
+| `AXON_WARM_MAX`, `AXON_WARM_IDLE_MS` | `2`, `300000` | children kept warm (0: none), and how long an unused one lives |
+| `AXON_STATE_DIR` | none | folder of the stored responses; none: memory, lost at a restart |
+| `AXON_RESPONSE_TTL_MS`, `AXON_RESPONSE_STORE_MB` | `86400000`, `64` | how long a response is kept, and how much memory they may take |
+| `AXON_POOL_STRATEGY`, `AXON_POOL_ORDER` | `least-utilized`, the logins as listed | above |
+| `AXON_POOL_CAP_FIVE_HOUR`, `AXON_POOL_CAP_WEEK` | `95`, `98` | percent |
+| `AXON_USAGE_POLL_MS` | `180000` | how often the meters are read |
+| `AXON_LOGINS_DIR`, `AXON_LOGIN_FILES`, `AXON_LOGINS_EXCLUDE` | none | followed logins; they exclude `AXON_CREDENTIAL_LOGINS` |
+| `AXON_CREDENTIAL_LOGINS` | `e1` | owned logins |
+| `AXON_CREDENTIAL_FILE`, `AXON_CREDENTIAL_KV_PATH` | the mount and path of `e1` | another login has `-<name>` after the file, and its name as the last part of the path |
+| `AXON_CREDENTIAL_ROLE`, `OPENBAO_ADDR`, `AXON_REFRESH_MARGIN_MS` | `axon-credential`, this region's OpenBao, `600000` | the write-back, and how long before its expiry a token is refreshed |
+
+A lab host binds `AXON_HOST=127.0.0.1` or sets keys.
+
+Chart values:
+
 | Value | Default | Meaning |
 |---|---|---|
-| `secondary` | `false` | `true` in every region but the primary: zero replicas. Kit slot 82 sets it from `SECONDARY_HR_SUSPEND`. A boolean |
-| `image.repository`, `image.digest` | the published image | the image by digest; `axon-build.yaml` writes the digest of each image it pushes from `main` |
-| `imagePullSecrets` | `ghcr-pull` | the login the Pod pulls its image with; after the cutover the Sovereign's private project `openova-io` needs it |
-| `axon.maxActive`, `axon.maxParked` | `4`, `8` | runs generating at once, and runs waiting for tool results |
-| `axon.modelMap` | `sim-default`, `sim-fast` | upstream model name to the agent kit's model |
-| `axon.rssActiveMi`, `axon.rssParkedMi` | `223`, `243.1` | resident memory of one child process (spike AIP-020); the memory limit is 512Mi plus each times its count, rounded up (3349Mi at the defaults) |
-| `openbao.address` | `http://openbao.openbao.svc.cluster.local:8200` | OpenBao, for the mount and the write-back |
+| `secondary` | `false` | `true` in every region but the primary: zero replicas. Kit slot 82 sets it from `SECONDARY_HR_SUSPEND` |
+| `image.repository`, `image.digest` | the published image | by digest; `axon-build.yaml` writes the digest of each image it pushes from `main` |
+| `imagePullSecrets` | `ghcr-pull` | the login the Pod pulls its image with |
+| `axon.logins` | `[e1]` | the owned logins, `e1`, `e2` and so on, in the order of `fill-first` |
+| `axon.pool.strategy`, `.capFiveHour`, `.capWeek` | `least-utilized`, `95`, `98` | the pool |
+| `axon.modelMap`, `axon.cacheTtl` | `sim-default`, `sim-fast`; `5m` | as the variables |
+| `axon.maxActive`, `axon.warmMax`, `axon.warmIdleMs` | `4`, `2`, `300000` | as the variables |
+| `axon.rssActiveMi`, `axon.rssWarmMi` | `223`, `200` | memory of one child. The limit is 512Mi + `rssActiveMi` x `maxActive` + `rssWarmMi` x `warmMax`: 1804Mi at the defaults |
+| `openbao.address` | empty | empty: this region's OpenBao at the stage of `global.openbaoListenerStage`. With https the Pod trusts the CA of its listener |
 | `egress.hosts` | the provider's API host and token host | the only hosts outside the cluster that Axon reaches |
 | `generatedSecrets` | `{}` | values for the birth Job of `secrets-lib`; kit slot 82 lists the placeholder |
 
-## Operations
+## In a Sovereign
 
-- **Storing the credential**: write the document to key `document` of its
-  OpenBao path as an identity that may update it there (bp-openbao grants that
-  to its producer `catalyst-api` and to Axon's own role). Axon reads the file
-  at start, so restart the Deployment `axon/axon` after the first store. The
-  strategy is `Recreate`: two Axons would be two refreshers of one login.
-- **State `conflict`**: another writer changed the document; Axon stopped
-  refreshing. Store a fresh document and restart Axon.
-- **Multi-region**: each region's birth Job creates its own placeholder; only
-  the primary region runs Axon. A region with zero replicas keeps the Service.
-- **Backups**: none. Axon keeps nothing but parked runs in memory; the
-  credential is in OpenBao.
+Control-plane plumbing, never a user surface and never installed from the
+catalogue (visibility `unlisted`). Kit slot 82 installs it in every region: one
+replica in the primary, zero in every other, where the Service stays and reaches
+the primary's Axon through the mesh. Two Axons would be two refreshers of one
+login, so the update strategy is `Recreate`.
 
-## Limits of the simulation
+**Who may call.** The gateway of the model plane is its front door (decision
+record [0030](../../docs/adr/0030-model-plane.md), M5); it offers the routes of
+the model contract, which are fewer than Axon's. The chart sets no caller keys: its
+`CiliumNetworkPolicy` is the fence. Port 3000 admits only the meter
+(`model-meter` of namespace `model-gateway`), port 3001 only `catalyst-api`, each
+from any region of the mesh. Egress is cluster DNS, OpenBao, and `egress.hosts` on
+443. The Service is ClusterIP, with no route and no node port. No scraper is
+admitted, so `/metrics` is read from inside or on a lab host.
 
-These are limits of the back end, not defects:
+**The credential.** Login `eN` is key `document` of
+`mounted/data/axon/sa/axon/model-credential/eN` in OpenBao, mounted by the Secrets
+Store CSI driver as a file (`model-credential` for `e1`, `model-credential-eN` for
+another). The chart renders no Secret object. Axon reads each document once at
+start, refreshes it before it expires and writes it back with check-and-set as
+role `axon-credential`. A child receives the access token alone.
 
-1. **Sampling.** `temperature`, `top_p`, `seed`, penalties, `logit_bias` and
-   `logprobs` are accepted and ignored; `n` above 1 is refused.
-2. **Output ceiling.** `max_tokens` is not enforced by the model; a caller
-   cannot bound the cost of one answer.
-3. **Forced tool choice.** `tool_choice: required` or a named function becomes
-   an instruction; `strict` argument schemas are not guaranteed.
-4. **Token counts.** They are the upstream model's real counts, including the
-   agent kit's own overhead; prices and budgets calibrated here do not carry
-   over to the Sovereign's own models. An abandoned stream has no usage block.
-5. **Model behaviour.** The alias hides another model family than the one that
-   will be self-hosted; agent quality measured here is an upper bound.
-6. **Throughput.** Each run in flight or parked holds one child process, and
-   the login has rate limits that are not published: concurrency is a small
-   fixed number.
-7. **History after a restart.** When a parked run is lost, earlier tool calls
-   reach the model as text.
-8. **Context window, reasoning text, stop sequences.** The window is the
-   upstream model's; reasoning text is not returned; stop sequences are
-   applied by cutting the output.
+**Adding a login.** Set `axon.logins: [e1, e2]` in slot 82 of that Sovereign. A
+mount fails whole when one path is missing, so each path must exist first: from the
+one placeholder of `generatedSecrets` the chart makes a birth Job per login that
+creates an empty document, and never replaces a stored one. Then store the
+document of the second account at its path and restart `axon/axon`. Until then
+the login is passed over. The route of catalyst-api stores `e1` only; another
+login's document is written by an identity that may update its path. That route
+shows the summary of `/stats` beside the stored version of `e1`; the state of each
+login is under `pool` in `/stats`.
+
+**Operations.**
+
+- With no document stored, `/stats` reports `absent` and every answer is 503
+  `simulation_credential_invalid`.
+- State `conflict`: another writer changed the document, and Axon stopped
+  refreshing it. Store a fresh document and restart Axon.
+- State `rejected`: the provider refused the refresh. Sign in again, store the
+  document and restart. The other logins go on.
+- Backups: none. Stored responses are in memory unless `AXON_STATE_DIR` is set.
+
+## Limits
+
+1. The model behind a name is of another family than the one that will be
+   self-hosted: quality measured here is an upper bound, and token counts, prices
+   and budgets do not carry over.
+2. No log probabilities, embeddings, audio, seeds or penalties: the provider has
+   none.
+3. The counts include the small system text of the agent kit.
+4. The logins have rate limits that are not published, and each answer holds one
+   child process: concurrency is a small fixed number.
+5. The completion tokens of an answer cut by a stop string that Axon matches itself
+   are an estimate, and an abandoned stream has no usage block.
+6. A request body has at most 32 MiB; a larger one gets 413 `request_too_large`,
+   and one that takes more than two minutes to arrive gets 408.
 
 ## Development
 
@@ -152,4 +263,5 @@ These are limits of the back end, not defects:
 cd products/axon
 npm ci && npm run build && npm test
 bash chart/tests/render.sh chart      # needs helm and yq
+AXON_HOST=127.0.0.1 AXON_LOGINS_DIR=/path/to/logins npm run dev
 ```
