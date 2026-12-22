@@ -1,0 +1,50 @@
+{{- /*
+The direct pod shell of the console is opened as the signed-in owner
+(products/catalyst/bootstrap/api/internal/execdial): catalyst-api dials the
+Sovereign's own cluster with its ServiceAccount and impersonates the owner's
+apiserver user, "oidc:<e-mail>". What the shell may enter is then what the
+owner's own UserAccess grant allows (ClusterRole openova:tier-owner, bound by
+the useraccess-controller), and the audit log of the apiserver names the owner.
+
+The grant is one user by name, the registered owner of the Sovereign. RBAC
+matches resourceNames exactly and has no prefix form, so a rule without names,
+or one on groups or serviceaccounts, would let catalyst-api act as any identity
+of the cluster, system:masters included. So: no such rule here, and with no
+registered owner nothing is rendered (an empty name list means every name).
+tests/exec-impersonate-rbac.sh holds this.
+
+Helm only, like clusterrolebinding-cutover-driver.yaml: the subject's namespace
+is the release namespace. The parent dials each Sovereign with that Sovereign's
+kubeconfig and needs no such right.
+*/ -}}
+{{- $owner := trim (default "" .Values.sovereign.orgEmail) }}
+{{- if $owner }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: catalyst-api-exec-impersonate
+  labels:
+    app.kubernetes.io/name: catalyst-api
+    app.kubernetes.io/component: exec-impersonate-rbac
+rules:
+  - apiGroups: [""]
+    resources: ["users"]
+    verbs: ["impersonate"]
+    resourceNames: [{{ printf "oidc:%s" $owner | quote }}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: catalyst-api-exec-impersonate
+  labels:
+    app.kubernetes.io/name: catalyst-api
+    app.kubernetes.io/component: exec-impersonate-rbac
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: catalyst-api-exec-impersonate
+subjects:
+  - kind: ServiceAccount
+    name: catalyst-api-cutover-driver
+    namespace: {{ .Release.Namespace }}
+{{- end }}

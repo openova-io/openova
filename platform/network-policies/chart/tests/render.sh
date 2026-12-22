@@ -39,11 +39,21 @@
 #       app.kubernetes.io/component operations and inventory), and no other
 #       pod of machine-ops, out to the OpenBao server on 8200 and 8202, and the
 #       inventory controller alone besides to the migration controller of
-#       catalyst-infra on 8080, and the operations controller alone besides to
+#       vm-migration-system on 8080, and the operations controller alone besides to
 #       the bus of nats-system on 4222; each rule is judged with its own port. The
 #       file openbao.yaml admits machine-ops on 8200 and 8202 alone, in one rule, and
 #       the file nats-system.yaml the operations controller of machine-ops
-#       alone, by its labels, on 4222 alone.
+#       alone and the migration controller of vm-migration-system alone, each
+#       by its labels, on 4222 alone. The file guacamole.yaml lets the
+#       access controller out to the S3 gateway of seaweedfs on 8333, as the
+#       frame renderer, and the file seaweedfs.yaml admits those two pods of
+#       guacamole and no other. The files trivy-system.yaml and
+#       machine-ops.yaml let their pods out to the host registryHost by its
+#       name and through the gateway (the entities ingress, host and
+#       remote-node), on 443, and with registryHost empty to neither. The
+#       file chargeback.yaml admits to the database instances of chargeback
+#       the OpenBao server alone, on 5432, and the file openbao.yaml lets
+#       that server out to them.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
@@ -672,8 +682,10 @@ check_chart() {
     fi
   fi
   # The frame renderer of guacamole (ACC-205): in, the access controller as
-  # its one endpoint on 8090; out, the S3 gateway of seaweedfs on 8333, which
-  # admits that one pod of guacamole and not the namespace.
+  # its one endpoint on 8090; out, the S3 gateway of seaweedfs on 8333. The
+  # access controller, which writes and seals the recordings, is let out there
+  # too, and the gateway admits those two pods of guacamole and not the
+  # namespace.
   local renderer='        app.kubernetes.io/name: access-frame-renderer'
   if [ -e "$chart/templates/allow/guacamole.yaml" ] && [ -e "$chart/templates/allow/seaweedfs.yaml" ]; then
     if ! render "$chart" "$w/frame.yaml" --skip-tests --set 'enforcedNamespaces={guacamole,seaweedfs}'; then
@@ -696,16 +708,77 @@ check_chart() {
         echo "R4: the frame renderer of guacamole is not let out to the S3 gateway of seaweedfs on 8333 alone"
         bad=1
       fi
-      if ! grep -q -x -F '          app.kubernetes.io/name: access-frame-renderer' "$w/frame-swfs.yaml" \
-        || [ "$(grep -c -x -F '          io.kubernetes.pod.namespace: guacamole' "$w/frame-swfs.yaml")" != 1 ]; then
-        echo "R4: seaweedfs does not admit the frame renderer of guacamole, or admits another pod of guacamole"
+      podspec "$w/frame-guac.yaml" '        app.kubernetes.io/name: access-controller' "$w/frame-ctl.yaml"
+      sed -n '/^    egress:$/,$p' "$w/frame-ctl.yaml" > "$w/frame-ctl-out.yaml"
+      case " $(peerports "$w/frame-ctl-out.yaml")" in
+        *' seaweedfs "8333" '*) ;;
+        *)
+          echo "R4: the access controller of guacamole is not let out to the S3 gateway of seaweedfs on 8333 alone: $(peerports "$w/frame-ctl-out.yaml")"
+          bad=1
+          ;;
+      esac
+      if [ "$(grep -A1 -x -F '          app.kubernetes.io/name: access-frame-renderer' "$w/frame-swfs.yaml" | grep -c -x -F '          io.kubernetes.pod.namespace: guacamole')" != 1 ] \
+        || [ "$(grep -A1 -x -F '          app.kubernetes.io/name: access-controller' "$w/frame-swfs.yaml" | grep -c -x -F '          io.kubernetes.pod.namespace: guacamole')" != 1 ] \
+        || [ "$(grep -c -x -F '          io.kubernetes.pod.namespace: guacamole' "$w/frame-swfs.yaml")" != 2 ]; then
+        echo "R4: seaweedfs does not admit exactly the access controller and the frame renderer of guacamole"
         bad=1
       fi
     fi
   fi
+  # The database of chargeback (SEC-300): its instance pods, chosen by the label
+  # of CNPG, admit the OpenBao server on 5432 and no other peer, and the server
+  # is let out to them: without that login the billing engine has no user.
+  if [ -e "$chart/templates/allow/chargeback.yaml" ] && [ -e "$chart/templates/allow/openbao.yaml" ]; then
+    if ! render "$chart" "$w/bill.yaml" --skip-tests --set 'enforcedNamespaces={chargeback,openbao}'; then
+      echo "R4: the render of chargeback and openbao failed: $(tr '\n' ' ' < "$w/bill.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/bill.yaml" allow-chargeback "$w/bill-obj.yaml"
+      object "$w/bill.yaml" allow-openbao "$w/bill-bao.yaml"
+      podspec "$w/bill-obj.yaml" '        cnpg.io/podRole: instance' "$w/bill-db.yaml"
+      podspec "$w/bill-bao.yaml" '        component: server' "$w/bill-srv.yaml"
+      if [ "$(peerports "$w/bill-db.yaml")" != 'openbao "5432" ' ] \
+        || ! grep -q -x -F '            app.kubernetes.io/name: openbao' "$w/bill-db.yaml" \
+        || ! grep -q -x -F '            component: server' "$w/bill-db.yaml" \
+        || [ "$(grep -c -F 'port: "5432"' "$w/bill-obj.yaml")" != 1 ]; then
+        echo "R4: the database instances of chargeback do not admit exactly the OpenBao server on 5432: $(peerports "$w/bill-db.yaml")"
+        bad=1
+      fi
+      if ! grep -B1 -x -F '            io.kubernetes.pod.namespace: chargeback' "$w/bill-srv.yaml" | grep -q -x -F '            cnpg.io/podRole: instance'; then
+        echo "R4: the OpenBao server is not let out to the database instances of chargeback"
+        bad=1
+      fi
+    fi
+  fi
+  # The Sovereign's own registry (registryHost), which the scan Jobs of
+  # trivy-system and the match Jobs of machine-ops dial on 443: by its name, and
+  # by the entities ingress, host and remote-node, since the cutover pins the
+  # name to the Gateway's Service, which a rule by name does not select.
+  local gw="$w/reg-gw.txt"
+  printf '%s\n' '    - toEntities:' '      - ingress' '      - host' '      - remote-node' '      toPorts:' '      - ports:' '        - port: "443"' '          protocol: TCP' > "$gw"
+  for ns in trivy-system machine-ops; do
+    [ -e "$chart/templates/allow/$ns.yaml" ] || continue
+    if ! render "$chart" "$w/reg-on.yaml" --skip-tests --set "enforcedNamespaces={$ns}" --set registryHost=registry.example.test \
+      || ! render "$chart" "$w/reg-off.yaml" --skip-tests --set "enforcedNamespaces={$ns}" --set registryHost=; then
+      echo "R4: the render of $ns with registryHost failed: $(cat "$w/reg-on.yaml.err" "$w/reg-off.yaml.err" | tr '\n' ' ' | cut -c1-200)"
+      bad=1
+      continue
+    fi
+    object "$w/reg-on.yaml" "allow-$ns" "$w/reg-on-obj.yaml"
+    object "$w/reg-off.yaml" "allow-$ns" "$w/reg-off-obj.yaml"
+    grep -B1 -A6 -x -F '      - ingress' "$w/reg-on-obj.yaml" > "$w/reg-on-gw.txt" || true
+    if ! grep -q -x -F '      - matchName: registry.example.test' "$w/reg-on-obj.yaml" || ! cmp -s "$w/reg-on-gw.txt" "$gw"; then
+      echo "R4: $ns is not let out to registryHost on 443 by its name and by the entities ingress, host and remote-node"
+      bad=1
+    fi
+    if [ ! -s "$w/reg-off-obj.yaml" ] || grep -q -x -F '      - ingress' "$w/reg-off-obj.yaml"; then
+      echo "R4: with registryHost empty, $ns is let out to the gateway, or has no allow object"
+      bad=1
+    fi
+  done
   # The two controllers of machine-ops: each, chosen by its own labels, is let
   # out to the OpenBao server on 8200 and 8202 (INF-460, SEC-330), and the inventory controller
-  # alone besides to the migration controller of catalyst-infra on 8080, for a
+  # alone besides to the migration controller of vm-migration-system on 8080, for a
   # source of type hypervisor (INF-930), and the operations controller alone
   # besides to the bus of nats-system on 4222, for the phases of the migrated
   # machines (INF-495); the namespace's own rules, which every
@@ -720,7 +793,7 @@ check_chart() {
       for flag in operations inventory; do
         podspec "$w/mops-obj.yaml" "        app.kubernetes.io/component: $flag" "$w/mops-$flag.yaml"
         want='nats-system "4222" openbao "8200""8202" '
-        [ "$flag" = inventory ] && want='catalyst-infra "8080" openbao "8200""8202" '
+        [ "$flag" = inventory ] && want='openbao "8200""8202" vm-migration-system "8080" '
         if ! grep -q -x -F '        app.kubernetes.io/name: bp-machine-operations' "$w/mops-$flag.yaml" \
           || [ "$(peerports "$w/mops-$flag.yaml")" != "$want" ] \
           || ! grep -q -x -F '            app.kubernetes.io/name: openbao' "$w/mops-$flag.yaml" \
@@ -731,12 +804,12 @@ check_chart() {
       done
       if ! grep -q -x -F '            app.kubernetes.io/name: bp-vm-migration' "$w/mops-inventory.yaml" \
         || ! grep -q -x -F '            app.kubernetes.io/component: controller' "$w/mops-inventory.yaml"; then
-        echo "R4: the inventory controller of machine-ops is not let out to the migration controller of catalyst-infra"
+        echo "R4: the inventory controller of machine-ops is not let out to the migration controller of vm-migration-system"
         bad=1
       fi
       sed -n '/^spec:$/,/^specs:$/p' "$w/mops-obj.yaml" > "$w/mops-ns.yaml"
       if [ "$(grep -c -x -F '  - endpointSelector:' "$w/mops-obj.yaml")" != 2 ] \
-        || [ ! -s "$w/mops-ns.yaml" ] || grep -q -F -e 'openbao' -e 'catalyst-infra' -e 'nats-system' "$w/mops-ns.yaml" \
+        || [ ! -s "$w/mops-ns.yaml" ] || grep -q -F -e 'openbao' -e 'vm-migration-system' -e 'nats-system' "$w/mops-ns.yaml" \
         || [ "$(grep -c -F 'io.kubernetes.pod.namespace: openbao' "$w/mops-obj.yaml")" != 2 ] \
         || [ "$(grep -c -F 'port: "8080"' "$w/mops-obj.yaml")" != 1 ] \
         || [ "$(grep -c -F 'io.kubernetes.pod.namespace: nats-system' "$w/mops-obj.yaml")" != 1 ]; then
@@ -805,6 +878,11 @@ check_chart() {
       if [ "$(grep -c -F 'io.kubernetes.pod.namespace:machine-ops' "$w/nats-in.txt")" != 1 ] \
         || ! grep -q -x -F '"4222" app.kubernetes.io/component:operations app.kubernetes.io/name:bp-machine-operations io.kubernetes.pod.namespace:machine-ops' "$w/nats-in.txt"; then
         echo "R4: nats-system does not admit the operations controller of machine-ops alone on 4222 alone: $(tr '\n' '|' < "$w/nats-in.txt" | cut -c1-300)"
+        bad=1
+      fi
+      if [ "$(grep -c -F 'io.kubernetes.pod.namespace:vm-migration-system' "$w/nats-in.txt")" != 1 ] \
+        || ! grep -q -x -F '"4222" app.kubernetes.io/component:controller app.kubernetes.io/name:bp-vm-migration io.kubernetes.pod.namespace:vm-migration-system' "$w/nats-in.txt"; then
+        echo "R4: nats-system does not admit the migration controller of vm-migration-system alone on 4222 alone: $(tr '\n' '|' < "$w/nats-in.txt" | cut -c1-300)"
         bad=1
       fi
     fi

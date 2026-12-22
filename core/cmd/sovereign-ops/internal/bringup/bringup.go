@@ -681,9 +681,14 @@ func (c reader) rolled(ctx context.Context, changed time.Time) (lag string, roll
 		}
 	}
 	if found == 0 {
-		return "no Deployment or DaemonSet of namespace " + ns + " reads the Secret " + c.r.Secret, rolledAt, nil
+		return c.noWorkload(), rolledAt, nil
 	}
 	return strings.Join(lags, "; "), rolledAt, nil
+}
+
+// noWorkload is the lag of a rendered Secret that no workload reads.
+func (c reader) noWorkload() string {
+	return "no Deployment or DaemonSet of namespace " + c.r.Namespace + " reads the Secret " + c.r.Secret
 }
 
 // podObj is the part of a Pod this package reads.

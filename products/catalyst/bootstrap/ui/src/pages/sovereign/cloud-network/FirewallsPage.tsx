@@ -13,6 +13,10 @@
  * reason the object's status gives (an implementation that needs a listener
  * the kit does not open says so there) is shown beside ready.
  *
+ * The dialog offers only the implementations the write route answers it would
+ * take for the Gateway, and shows the reason of each other one. Without one to
+ * offer, or without that answer, nothing can be saved.
+ *
  * A row's Add, Change and Remove open a dialog that commits the
  * sovereign-admin's choice through the firewall write route (./firewall): one
  * commit per call, never a write to the cluster. The page keeps, per Gateway,
@@ -23,14 +27,15 @@
  */
 
 import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useCloud } from '../CloudPage'
 import { useLiveQuery } from '@/lib/useLiveQuery'
 import {
   choiceOf,
   choiceText,
   fetchFirewalls,
+  fetchOptions,
   FIREWALL_KINDS,
-  IMPLEMENTATIONS,
   implementationOf,
   joinRows,
   lastProofText,
@@ -203,13 +208,26 @@ function FirewallDialog({ sovereignId, row, remove, base, onBase, onClose }: Dia
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const options = useQuery({
+    queryKey: ['firewall-options', sovereignId, ns, name],
+    queryFn: () => fetchOptions(sovereignId, ns, name),
+    enabled: !remove,
+    retry: false,
+    gcTime: 0,
+  })
+  const offered = (options.data ?? []).filter((o) => o.available)
+  const refused = (options.data ?? []).filter((o) => !o.available)
+  // A firewall whose implementation is not offered is never moved to another
+  // one unasked: the select stays empty until the sovereign-admin chooses.
+  const wanted = choice.implementation || offered[0]?.name
+  const implementation = offered.find((o) => o.name === wanted)?.name ?? ''
 
   async function submit() {
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      const res = await writeFirewall(sovereignId, ns, name, base, remove ? null : choice)
+      const res = await writeFirewall(sovereignId, ns, name, base, remove ? null : { ...choice, implementation })
       if (res.ok) {
         onBase(res.base)
         onClose()
@@ -243,14 +261,25 @@ function FirewallDialog({ sovereignId, row, remove, base, onBase, onClose }: Dia
           <div className="grid gap-3 text-sm text-[var(--color-text)]">
             <label>
               Implementation
-              <select className={select} data-testid="fw-implementation" value={choice.implementation} onChange={(e) => setChoice({ ...choice, implementation: e.target.value })}>
-                {IMPLEMENTATIONS.map((v) => (
-                  <option key={v} value={v}>
-                    {v}
+              <select className={select} data-testid="fw-implementation" value={implementation} disabled={offered.length === 0} onChange={(e) => setChoice({ ...choice, implementation: e.target.value })}>
+                {implementation === '' ? <option value="">{options.isPending ? 'loading…' : offered.length === 0 ? 'none available' : 'choose one'}</option> : null}
+                {offered.map((o) => (
+                  <option key={o.name} value={o.name}>
+                    {o.name}
                   </option>
                 ))}
               </select>
             </label>
+            {options.error ? (
+              <div className="text-[var(--color-danger)]" role="alert" data-testid="fw-options-error">
+                The implementations cannot be read: {options.error.message}
+              </div>
+            ) : null}
+            {refused.map((o) => (
+              <p key={o.name} className="text-xs text-[var(--color-text-dim)]" data-testid={`fw-unavailable-${o.name}`}>
+                {o.name} is not available here: {o.reason}
+              </p>
+            ))}
             <label>
               Mode
               <select className={select} data-testid="fw-mode" value={choice.mode} onChange={(e) => setChoice({ ...choice, mode: e.target.value })}>
@@ -287,7 +316,7 @@ function FirewallDialog({ sovereignId, row, remove, base, onBase, onClose }: Dia
           <button type="button" className={button} onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="button" className={button} data-testid="fw-submit" onClick={() => void submit()} disabled={busy}>
+          <button type="button" className={button} data-testid="fw-submit" onClick={() => void submit()} disabled={busy || (!remove && implementation === '')}>
             {remove ? 'Remove' : 'Save'}
           </button>
         </div>

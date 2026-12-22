@@ -9,13 +9,32 @@
   "standardFlowEnabled": true,
   "implicitFlowEnabled": false,
   "directAccessGrantsEnabled": false,
-  "serviceAccountsEnabled": false,
+  "serviceAccountsEnabled": true,
   "fullScopeAllowed": false,
   "redirectUris": ["https://pay.acme.example/cb", "https://pay.acme.example/cb2"],
   "webOrigins": [],
   "clientAuthenticatorType": "client-x509",
   "defaultClientScopes": ["basic"],
-  "optionalClientScopes": [],
+  "optionalClientScopes": ["accounts", "payments", "fundsconfirmations"],
+  "protocolMappers": [
+    {
+      "name": "fingate audience",
+      "protocol": "openid-connect",
+      "protocolMapper": "oidc-audience-mapper",
+      "config": {
+        "included.custom.audience": "https://fingate.bank-one.example",
+        "access.token.claim": "true",
+        "id.token.claim": "false",
+        "introspection.token.claim": "true"
+      }
+    },
+    {
+      "name": "open-banking consent",
+      "protocol": "openid-connect",
+      "protocolMapper": "fapi-consent-claim",
+      "config": {"access.token.claim": "true", "id.token.claim": "true"}
+    }
+  ],
   "attributes": {
     "tls.client.certificate.bound.access.tokens": "true",
     "pkce.code.challenge.method": "S256",

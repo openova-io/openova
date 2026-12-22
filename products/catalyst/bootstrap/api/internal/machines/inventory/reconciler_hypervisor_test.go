@@ -21,8 +21,9 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/source"
 )
 
-// hvKey is a hypervisor source in an Organization's namespace.
-var hvKey = types.NamespacedName{Namespace: "org-acme", Name: "vsphere"}
+// hvKey is a hypervisor source in the platform's namespace, the only one the
+// controller accepts it in.
+var hvKey = types.NamespacedName{Namespace: ns, Name: "vsphere"}
 
 func hypervisorSpec(provider string) map[string]interface{} {
 	return map[string]interface{}{"type": "hypervisor", "hypervisor": map[string]interface{}{"provider": provider}}
@@ -67,7 +68,7 @@ func vmOf(id string, on bool) map[string]interface{} {
 }
 
 // newHypervisorWorld is a sources world whose hypervisor sources call fake and
-// read a token file; seen records the namespace and provider each source got.
+// read a token file; seen records the provider each source got.
 func newHypervisorWorld(t *testing.T, spec map[string]interface{}) (*sourcesWorld, *fakeMigration, *[]string) {
 	t.Helper()
 	fake := &fakeMigration{}
@@ -81,7 +82,7 @@ func newHypervisorWorld(t *testing.T, spec map[string]interface{}) (*sourcesWorl
 	w.key = hvKey
 	seen := &[]string{}
 	w.r.hypervisorHook = func(h *source.Hypervisor) {
-		*seen = append(*seen, h.Namespace+"/"+h.Provider)
+		*seen = append(*seen, h.Provider)
 		h.BaseURL, h.TokenFile = srv.URL, tok
 	}
 	return w, fake, seen
@@ -89,7 +90,7 @@ func newHypervisorWorld(t *testing.T, spec map[string]interface{}) (*sourcesWorl
 
 func TestSourceForHypervisor(t *testing.T) {
 	r := &Reconciler{}
-	ms := &v1alpha1.MachineSource{ObjectMeta: metav1.ObjectMeta{Namespace: "org-acme", Name: "vsphere"},
+	ms := &v1alpha1.MachineSource{ObjectMeta: metav1.ObjectMeta{Namespace: hvKey.Namespace, Name: hvKey.Name},
 		Spec: v1alpha1.MachineSourceSpec{Type: "hypervisor", Hypervisor: &v1alpha1.HypervisorSource{Provider: "vcenter-a"}}}
 	src, err := r.SourceFor(ms)
 	if err != nil {
@@ -99,8 +100,8 @@ func TestSourceForHypervisor(t *testing.T) {
 	if !ok {
 		t.Fatalf("source %T, want *source.Hypervisor", src)
 	}
-	if h.Type() != v1alpha1.SourceTypeHypervisor || h.Namespace != "org-acme" || h.Provider != "vcenter-a" || h.BaseURL != "" || h.TokenFile != "" {
-		t.Errorf("source %+v, want the object's namespace and provider vcenter-a with the mounted defaults", h)
+	if h.Type() != v1alpha1.SourceTypeHypervisor || h.Provider != "vcenter-a" || h.BaseURL != "" || h.TokenFile != "" {
+		t.Errorf("source %+v, want provider vcenter-a with the mounted defaults", h)
 	}
 	for _, spec := range []v1alpha1.MachineSourceSpec{
 		{Type: "hypervisor"},
@@ -110,6 +111,12 @@ func TestSourceForHypervisor(t *testing.T) {
 		if _, err := r.SourceFor(&v1alpha1.MachineSource{Spec: spec}); err == nil || !strings.Contains(err.Error(), "spec.hypervisor.provider") {
 			t.Errorf("spec %+v: error %v, want one naming spec.hypervisor.provider", spec, err)
 		}
+	}
+	// Every SourceProvider is the platform's: a source of another namespace
+	// would list the platform's hypervisors into that namespace.
+	ms.Namespace = "org-acme"
+	if src, err := r.SourceFor(ms); err == nil || !strings.Contains(err.Error(), "namespace "+ns) {
+		t.Errorf("a source of namespace org-acme: %+v, error %v, want a refusal naming %s", src, err, ns)
 	}
 }
 
@@ -127,8 +134,8 @@ func TestReconcileHypervisorListsWithParent(t *testing.T) {
 			t.Errorf("%s: %+v, want parent vcenter-a, %s, Active", id, m, power)
 		}
 	}
-	if strings.Join(*seen, ",") != "org-acme/vcenter-a" {
-		t.Errorf("sources %v, want the object's own namespace", *seen)
+	if strings.Join(*seen, ",") != "vcenter-a" {
+		t.Errorf("sources %v, want vcenter-a once", *seen)
 	}
 	if len(fake.paths) != 1 || fake.paths[0] != "/internal/v1/providers/vcenter-a/machines" || fake.auths[0] != "Bearer projected-token" {
 		t.Errorf("calls %v %v", fake.paths, fake.auths)

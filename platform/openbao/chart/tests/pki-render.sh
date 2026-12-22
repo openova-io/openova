@@ -320,7 +320,7 @@ mkdir -p "$tmp/off" "$tmp/def"
 helm template openbao "$chart_dir" --namespace openbao --set engines.ssh=null > "$tmp/off/render.yaml"
 desired "$tmp/off"
 n="$(grep -c pki "$tmp/off/manifest" || true)"; m="$(policy_of "$tmp/off" openbao-config-admin | grep -c pki || true)"
-j="$(yq ea '[select(.kind == "Job")] | length' "$tmp/off/render.yaml")"
+j="$(yq ea '[select(.kind == "Job" and .metadata.name != "openbao-listener-ca")] | length' "$tmp/off/render.yaml")"
 [ "$n" = 0 ] && [ "$m" = 0 ] && [ "$j" = 0 ] && pass "pki and engines.ssh off: no PKI op, grant or Job" || fail "pki and engines.ssh off: $n PKI ops, $m grant lines, $j Jobs"
 helm template openbao "$chart_dir" --namespace openbao > "$tmp/def/render.yaml"
 desired "$tmp/def"
@@ -348,8 +348,8 @@ fi
 
 echo "[bp-openbao] P4: the bootstrap Job of the primary region"
 d="$tmp/primary"
-yq ea -N 'select(.kind == "Job")' "$d/render.yaml" > "$d/job.yaml"
-name="$(yq ea -N 'select(.kind == "Job") | .metadata.name' "$d/render.yaml")"
+yq ea -N 'select(.kind == "Job" and .metadata.name != "openbao-listener-ca")' "$d/render.yaml" > "$d/job.yaml"
+name="$(yq ea -N 'select(.kind == "Job" and .metadata.name != "openbao-listener-ca") | .metadata.name' "$d/render.yaml")"
 [[ $name =~ ^openbao-pki-bootstrap-[0-9a-f]{10}$ ]] && pass "one Job, $name" || fail "the Jobs are named: $name"
 img="$(yq '.openbao.server.image.registry + "/" + .openbao.server.image.repository + ":" + .openbao.server.image.tag' "$chart_dir/values.yaml")"
 got="$(yq '.spec.template.spec.serviceAccountName + " " + .spec.template.spec.containers[0].image + " " + .spec.template.spec.volumes[1].projected.sources[0].serviceAccountToken.audience' "$d/job.yaml")"
@@ -362,10 +362,10 @@ for kv in "DOMAIN=$domain" "REGION=$region" "BAO_ROLE=pki-bootstrap" "BAO_K8S_AU
   "BAO_ADDR=http://openbao.openbao.svc.cluster.local:8200" "BAO_CACERT=/etc/openbao-listener/ca.crt" "ROOT_TTL=87600h" "INTERMEDIATE_TTL=8760h" "BAO_CLI_NO_COLOR=1"; do
   grep -qxF "$kv" "$d/env" && pass "env $kv" || fail "env $kv missing: $(tr '\n' ' ' < "$d/env")"
 done
-tlsaddr="$(helm template openbao "$chart_dir" --namespace openbao -f "$d/values.yaml" --set listenerStage=tls | yq ea -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "BAO_ADDR") | .value')"
+tlsaddr="$(helm template openbao "$chart_dir" --namespace openbao -f "$d/values.yaml" --set listenerStage=tls | yq ea -N 'select(.kind == "Job" and .metadata.name != "openbao-listener-ca") | .spec.template.spec.containers[0].env[] | select(.name == "BAO_ADDR") | .value')"
 [ "$tlsaddr" = "https://openbao.openbao.svc.cluster.local:8202" ] && pass "at stage tls the Job dials $tlsaddr" || fail "at stage tls the Job dials '$tlsaddr', want https 8202"
-other="$(helm template openbao "$chart_dir" --namespace openbao -f "$d/values.yaml" --set pki.domain=other.example.test | yq ea -N 'select(.kind == "Job") | .metadata.name')"
-again="$(helm template openbao "$chart_dir" --namespace openbao -f "$d/values.yaml" | yq ea -N 'select(.kind == "Job") | .metadata.name')"
+other="$(helm template openbao "$chart_dir" --namespace openbao -f "$d/values.yaml" --set pki.domain=other.example.test | yq ea -N 'select(.kind == "Job" and .metadata.name != "openbao-listener-ca") | .metadata.name')"
+again="$(helm template openbao "$chart_dir" --namespace openbao -f "$d/values.yaml" | yq ea -N 'select(.kind == "Job" and .metadata.name != "openbao-listener-ca") | .metadata.name')"
 [ "$other" != "$name" ] && [ "$again" = "$name" ] && pass "another domain renames the Job, the same inputs keep its name" || fail "names: $name, again $again, other domain $other"
 # SEC-163: gate check SEC-G03 admits no Job in namespace openbao but those of the
 # two CronJobs; on the Sovereign the finished Job stayed (no time to live, no hook).
@@ -621,15 +621,15 @@ for r in primary primary2 secondary def; do
   before "$d" "write sys/policies/acl/pki-bootstrap" "write auth/kubernetes/role/pki-bootstrap" "$r: policy pki-bootstrap before role pki-bootstrap"
   got="$(policy_of "$d" openbao-config-admin | grep -F ssh || true)"
   [ "$got" = "$SSH_GRANT" ] && pass "$r: the reconciler's grant on ssh/ is the mount and its roles, never the authority" || fail "$r: the reconciler's grant on ssh/ is: $got"
-  n="$(yq ea '[select(.kind == "Job")] | length' "$d/render.yaml")"
+  n="$(yq ea '[select(.kind == "Job" and .metadata.name != "openbao-listener-ca")] | length' "$d/render.yaml")"
   [ "$n" = 1 ] && pass "$r: one Job" || fail "$r: $n Jobs"
 done
 n="$(grep -c ssh "$tmp/off/manifest" || true)"; m="$(policy_of "$tmp/off" openbao-config-admin | grep -c ssh || true)"
 [ -s "$tmp/off/manifest" ] && [ "$n" = 0 ] && [ "$m" = 0 ] && pass "engines.ssh off: no op or grant names ssh" || fail "engines.ssh off: $n ops and $m grant lines name ssh"
-n="$(helm template openbao "$chart_dir" --namespace openbao --set kubernetesAuth.enabled=false | yq ea '[select(.kind == "Job")] | length')"
+n="$(helm template openbao "$chart_dir" --namespace openbao --set kubernetesAuth.enabled=false | yq ea '[select(.kind == "Job" and .metadata.name != "openbao-listener-ca")] | length')"
 [ "$n" = 0 ] && pass "kubernetesAuth off: no Job (it could not log in)" || fail "kubernetesAuth off: $n Jobs"
 # The secondary's script, with the secondary's Job environment.
-yq ea -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | .name + "=" + .value' "$tmp/secondary/render.yaml" > "$tmp/secondary/env"
+yq ea -N 'select(.kind == "Job" and .metadata.name != "openbao-listener-ca") | .spec.template.spec.containers[0].env[] | .name + "=" + .value' "$tmp/secondary/render.yaml" > "$tmp/secondary/env"
 mapfile -t jobenv < "$tmp/secondary/env"
 script_file="$tmp/secondary/bootstrap.sh"
 fresh sh1; run h1
@@ -734,11 +734,11 @@ REMOTE_POLICY+='path "identity/oidc/token/openbao-pki" {'$'\n''  capabilities = 
   || fail "secondary: policy pki-bootstrap is: $(policy_of "$d" pki-bootstrap)"
 n="$(grep -cE 'jwt-pki|pki-root' "$d/manifest" || true)"
 [ -s "$d/manifest" ] && [ "$n" = 0 ] && pass "secondary: no line names jwt-pki or pki-root" || fail "secondary: $n lines name jwt-pki or pki-root"
-yq ea -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | .name + "=" + .value' "$d/render.yaml" > "$d/env"
+yq ea -N 'select(.kind == "Job" and .metadata.name != "openbao-listener-ca") | .spec.template.spec.containers[0].env[] | .name + "=" + .value' "$d/render.yaml" > "$d/env"
 for kv in "PRIMARY_ADDR=https://bao-primary.$domain" "DOMAIN=$domain" "REGION=secondary" "INTERMEDIATE_TTL=8760h"; do
   grep -qxF "$kv" "$d/env" && pass "secondary: the Job has $kv" || fail "secondary: the Job has no $kv: $(tr '\n' ' ' < "$d/env")"
 done
-n="$(yq ea '[select(.kind == "Job")] | length' "$d/render.yaml")"
+n="$(yq ea '[select(.kind == "Job" and .metadata.name != "openbao-listener-ca")] | length' "$d/render.yaml")"
 r="$(grep -c '^ROOT_TTL=' "$d/env" || true)"
 [ "$n" = 1 ] && [ "$r" = 0 ] && pass "secondary: one Job, with no root lifetime" || fail "secondary: $n Jobs, $r root lifetimes"
 # The secondary's script against the stand-in; the primary region answers at PRIMARY_ADDR.

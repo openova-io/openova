@@ -154,7 +154,7 @@ test.describe('Organization-tier RBAC (issue #802)', () => {
     await expect(page.getByTestId('org-roles-table')).toBeVisible()
     // Spot-check three rows from the locked mapping.
     await expect(page.getByTestId('org-role-wp-admins')).toBeVisible()
-    await expect(page.getByTestId('org-role-openclaw-users')).toBeVisible()
+    await expect(page.getByTestId('org-role-stalwart-users')).toBeVisible()
     await expect(page.getByTestId('org-role-stalwart-postmasters')).toBeVisible()
 
     await page.screenshot({

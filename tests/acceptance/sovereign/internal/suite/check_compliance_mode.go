@@ -17,7 +17,8 @@ import (
 // policy object of the engine carries in the first region: the region the API
 // runs in. The engine object is the legacy ClusterPolicy of that name, or the
 // ValidatingPolicy of that name when there is no ClusterPolicy, or the
-// MutatingPolicy of that name when there is neither. A policy the route names
+// MutatingPolicy of that name when there is neither, or else the
+// ImageValidatingPolicy of that name. A policy the route names
 // <namespace>/<name> (the engine reports a namespaced policy so) is the
 // legacy Policy of that name in that namespace, or the
 // NamespacedValidatingPolicy, or the NamespacedMutatingPolicy, in that order.
@@ -32,6 +33,7 @@ const (
 	legacyPolicies     = "clusterpolicies.kyverno.io"
 	validatingPolicies = "validatingpolicies.policies.kyverno.io"
 	mutatingPolicies   = "mutatingpolicies.policies.kyverno.io"
+	imagePolicies      = "imagevalidatingpolicies.policies.kyverno.io"
 	legacyNsPolicies   = "policies.kyverno.io"
 	validatingNsPolicy = "namespacedvalidatingpolicies.policies.kyverno.io"
 	mutatingNsPolicy   = "namespacedmutatingpolicies.policies.kyverno.io"
@@ -51,7 +53,8 @@ func init() { RegisterCheck(complianceModeCheck{kubectl: kube.Region.Run}) }
 func (complianceModeCheck) ID() string { return complianceModeID }
 
 // engineMode is the mode that a policy object of the engine carries. A
-// ValidatingPolicy enforces when spec.validationActions holds Deny. A legacy
+// ValidatingPolicy or an ImageValidatingPolicy enforces when
+// spec.validationActions holds Deny. A legacy
 // ClusterPolicy enforces when spec.validationFailureAction is Enforce, or when
 // validate.failureAction of one of its rules is. Every other policy audits.
 // Upper and lower case are the same.
@@ -124,7 +127,7 @@ func (c complianceModeCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 	var listed struct {
 		Items []struct{ Name, Mode, Source string } `json:"items"`
 	}
-	var legacy, validating, mutating map[string]kube.Object
+	var legacy, validating, mutating, images map[string]kube.Object
 	namespaced := make([]map[string]kube.Object, len(namespacedPolicyKinds))
 
 	if !checkStep(rec, complianceModeID, 1, "the API lists the policies (GET /api/v1/sovereigns/{id}/compliance/policies)", func(ev Evidence) error {
@@ -138,7 +141,7 @@ func (c complianceModeCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 		return nil
 	}
 	if !checkStep(rec, complianceModeID, 2, "the policy objects of the engine are read in region "+region.ID, func(ev Evidence) error {
-		var servedLegacy, servedValidating, servedMutating bool
+		var servedLegacy, servedValidating, servedMutating, servedImages bool
 		var err error
 		if legacy, servedLegacy, err = c.policyObjects(ctx, region, legacyPolicies, false); err != nil {
 			return err
@@ -149,15 +152,18 @@ func (c complianceModeCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 		if mutating, servedMutating, err = c.policyObjects(ctx, region, mutatingPolicies, false); err != nil {
 			return err
 		}
-		ev[legacyPolicies], ev[validatingPolicies], ev[mutatingPolicies] = len(legacy), len(validating), len(mutating)
+		if images, servedImages, err = c.policyObjects(ctx, region, imagePolicies, false); err != nil {
+			return err
+		}
+		ev[legacyPolicies], ev[validatingPolicies], ev[mutatingPolicies], ev[imagePolicies] = len(legacy), len(validating), len(mutating), len(images)
 		for i, resource := range namespacedPolicyKinds { // a kind not served holds no object
 			if namespaced[i], _, err = c.policyObjects(ctx, region, resource, true); err != nil {
 				return err
 			}
 			ev[resource] = len(namespaced[i])
 		}
-		if !servedLegacy && !servedValidating && !servedMutating {
-			return errors.New("the cluster serves none of " + legacyPolicies + ", " + validatingPolicies + " and " + mutatingPolicies)
+		if !servedLegacy && !servedValidating && !servedMutating && !servedImages {
+			return errors.New("the cluster serves none of " + legacyPolicies + ", " + validatingPolicies + ", " + mutatingPolicies + " and " + imagePolicies)
 		}
 		return nil
 	}) {
@@ -169,7 +175,7 @@ func (c complianceModeCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 		for _, p := range listed.Items {
 			listedNames[p.Name] = true
 		}
-		for _, byName := range append([]map[string]kube.Object{legacy, validating, mutating}, namespaced...) {
+		for _, byName := range append([]map[string]kube.Object{legacy, validating, mutating, images}, namespaced...) {
 			for name := range byName { // two kinds hold one name during an in-place rewrite: listed once
 				if !listedNames[name] && !slices.Contains(unlisted, name) {
 					unlisted = append(unlisted, name)
@@ -177,7 +183,7 @@ func (c complianceModeCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 			}
 		}
 		for _, p := range listed.Items {
-			kinds := []map[string]kube.Object{legacy, validating, mutating}
+			kinds := []map[string]kube.Object{legacy, validating, mutating, images}
 			if strings.Contains(p.Name, "/") { // <namespace>/<name>: no cluster-scoped object has a slash in its name
 				kinds = namespaced
 			}

@@ -9,8 +9,7 @@
 // The handler upgrades the request to a WebSocket and proxies the
 // kube-apiserver `pods/exec` subresource. Bytes flow bidirectionally —
 // stdout+stderr from the apiserver to the browser, stdin from the
-// browser to the apiserver. The xterm.js client maintains the terminal
-// state-machine.
+// browser to the apiserver. The xterm.js client keeps the terminal state.
 //
 // The route sits behind `auth.RequireSession` (same group as
 // /k8s/logs), and the handler itself refuses a request that carries no
@@ -32,6 +31,7 @@ import (
 
 	catauth "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/execaccess"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/execdial"
 )
 
 // k8sExecUpgrader is the WebSocket upgrader of the exec route.
@@ -240,7 +240,7 @@ func pumpExecStream(ctx context.Context, conn *websocket.Conn, stream io.ReadWri
 			}
 			_ = conn.WriteControl(
 				websocket.CloseMessage,
-				websocket.FormatCloseMessage(websocket.CloseInternalServerErr, err.Error()),
+				websocket.FormatCloseMessage(websocket.CloseInternalServerErr, execdial.CloseReason(err)),
 				time.Now().Add(time.Second),
 			)
 			return

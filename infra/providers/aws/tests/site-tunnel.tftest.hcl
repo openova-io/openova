@@ -10,8 +10,9 @@
 # field and trips that refusal alone (the shape refusals own a malformed
 # entry, every other refusal reads only well-formed ones), so removing any one
 # refusal fails its run. A paired region's mesh runs at the tunnel's
-# MTU, one setting: CILIUM_MTU in the first-boot file equals siteTunnel.mtu;
-# one provider group writes no CILIUM_MTU; in the image form (the pinned node
+# MTU, one setting: CILIUM_MTU in the first-boot file equals siteTunnel.mtu
+# and the registry's mtu; one provider group writes no CILIUM_MTU and
+# publishes the MTU of the node interface; in the image form (the pinned node
 # content set) the same line reaches the node in provider_substitutes_yaml of
 # the values file and one provider group hands none; the size guard measures
 # every region with the paired line (its stand-in equals it). The mocks are those of
@@ -142,6 +143,11 @@ run "one_provider_group_plans_nothing_new" {
     condition     = local.site_tunnel_substitutes == "" && length(local.control_plane_render) == 2 && alltrue([for c, r in local.control_plane_render : !strcontains(r, "CILIUM_MTU")])
     error_message = "One provider group must write no CILIUM_MTU into the first-boot file."
   }
+
+  assert {
+    condition     = jsondecode(output.network_registry).mtu == 1500
+    error_message = "One provider group must publish the MTU of the node interface as the registry's mtu: Cilium runs with it."
+  }
 }
 
 run "paired_region_states_its_site_tunnel" {
@@ -149,6 +155,7 @@ run "paired_region_states_its_site_tunnel" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
   }
 
   assert {
@@ -167,6 +174,11 @@ run "paired_region_states_its_site_tunnel" {
   }
 
   assert {
+    condition     = jsondecode(output.network_registry).mtu == 1420 && alltrue([for c, r in local.control_plane_render : regex("CILIUM_MTU: \"([0-9]+)\"", r)[0] == tostring(jsondecode(output.network_registry).mtu)])
+    error_message = "A paired region must publish the tunnel's MTU as the registry's mtu, the number its first boot gives Cilium."
+  }
+
+  assert {
     condition     = jsondecode(file("${path.module}/user_data_worst_case.json")).standins.site_tunnel_substitutes == local.site_tunnel_substitutes
     error_message = "The size guard's stand-in site_tunnel_substitutes must be the line a paired region writes."
   }
@@ -182,6 +194,7 @@ run "paired_region_image_form_hands_the_mtu_to_the_node" {
 
   variables {
     region_count_total   = 2
+    regions_total_json   = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     node_content_digest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     node_content_version = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   }
@@ -222,6 +235,7 @@ run "peer_admitted_and_routed_to_the_gateway" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([
       { code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "10.43.0.0/16", egressAddresses = ["198.18.0.20"], siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } },
       { code = "region-a", nodeCIDR = "172.20.0.0/20", podCIDR = "10.42.0.0/16", siteTunnel = { endpoint = "198.18.0.9", port = 51820, gatewayAddress = "172.20.0.10", tunnelAddress = "172.20.7.254" } },
@@ -256,6 +270,7 @@ run "tunnel_address_is_never_a_control_plane_address" {
   variables {
     regions            = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
     region_count_total = 3
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "aws", cloudRegion = "aws-region-b-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-c-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
   }
 
   assert {
@@ -284,6 +299,7 @@ run "peer_endpoint_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.0/24", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } }])
   }
 
@@ -295,6 +311,7 @@ run "peer_tunnel_address_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.0/24" } }])
   }
 
@@ -310,8 +327,13 @@ run "two_regions_of_one_pack_counted_in_the_total_no_site_tunnel" {
   }
 
   assert {
-    condition     = length(var.regions) == 2 && !local.site_tunnel_paired && local.site_tunnel_substitutes == ""
+    condition     = length(var.regions) == 2 && !local.site_tunnel_enabled && local.site_tunnel_substitutes == ""
     error_message = "A region count total equal to this pack's regions is one provider group: no CILIUM_MTU substitute."
+  }
+
+  assert {
+    condition     = jsondecode(output.network_registry).mtu == 1500
+    error_message = "A region count total equal to this pack's regions must publish the MTU of the node interface as the registry's mtu."
   }
 
   assert {
@@ -330,6 +352,7 @@ run "peer_range_equal_to_a_private_block_admitted" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "192.168.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } }])
   }
 
@@ -344,6 +367,7 @@ run "peer_range_overlapping_the_own_node_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.0.0/16", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } }])
   }
 
@@ -355,6 +379,7 @@ run "peer_node_range_overlaps_own_pod_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "10.42.16.0/20", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "10.42.16.10", tunnelAddress = "10.42.31.254" } }])
   }
 
@@ -366,6 +391,7 @@ run "peer_range_inside_the_own_pod_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "10.42.128.0/17", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } }])
   }
 
@@ -377,6 +403,7 @@ run "peer_pod_range_overlaps_own_node_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "172.20.8.0/21", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } }])
   }
 
@@ -388,6 +415,7 @@ run "two_peer_ranges_overlapping_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "10.43.16.0/20", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "10.43.16.10", tunnelAddress = "10.43.31.254" } }])
   }
 
@@ -399,6 +427,7 @@ run "peer_node_and_pod_ranges_equal_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "10.43.0.0/16", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "10.43.16.10", tunnelAddress = "10.43.31.254" } }])
   }
 
@@ -410,6 +439,7 @@ run "peer_default_route_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "0.0.0.0/0", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } }])
   }
 
@@ -421,6 +451,7 @@ run "peer_public_node_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "198.51.100.0/24", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "198.51.100.10", tunnelAddress = "198.51.100.254" } }])
   }
 
@@ -432,6 +463,7 @@ run "peer_public_pod_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "192.168.0.0/15", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } }])
   }
 
@@ -443,6 +475,7 @@ run "peer_carrier_grade_pod_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "100.64.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } }])
   }
 
@@ -454,6 +487,7 @@ run "peer_range_holding_its_endpoint_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "172.20.16.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } }])
   }
 
@@ -465,6 +499,7 @@ run "peer_tunnel_address_outside_its_node_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "8.8.8.8" } }])
   }
 
@@ -476,6 +511,7 @@ run "peer_tunnel_address_equal_to_its_gateway_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.16.10" } }])
   }
 
@@ -487,6 +523,7 @@ run "peer_tunnel_address_inside_own_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.7.254" } }])
   }
 
@@ -498,6 +535,7 @@ run "peer_range_not_canonical_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([{ code = "region-b", nodeCIDR = "172.20.17.0/20", podCIDR = "10.43.0.0/16", siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } }])
   }
 

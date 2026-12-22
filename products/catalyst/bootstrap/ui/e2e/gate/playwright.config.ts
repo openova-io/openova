@@ -3,7 +3,8 @@
  *
  * One project per gate check whose implementation is a folder of
  * specifications (e2e/gate/checks.ts), named by the check id, with the
- * folder as its testDir. Run it through e2e/gate/run.sh, which names the
+ * folder as its testDir; in a folder that several checks name, a project runs
+ * only the files of its own check (specMatch). Run it through e2e/gate/run.sh, which names the
  * checks on its command line. Inputs: e2e/gate/env.ts, and
  *
  *   GATE_MANIFEST  the JSON export of the gate manifest (acceptance-gate.py export)
@@ -17,7 +18,7 @@
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, devices } from '@playwright/test'
-import { browserChecks, readManifest, selectChecks } from './checks.ts'
+import { browserChecks, readManifest, selectChecks, specMatch } from './checks.ts'
 import { consoleURL } from './env.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -59,7 +60,7 @@ export default defineConfig({
   projects: checks.map((c) => ({
     name: c.id,
     testDir: join(repoRoot, c.folder),
-    testMatch: '**/*.spec.ts',
+    testMatch: specMatch(c, repoRoot),
     use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } },
   })),
 })

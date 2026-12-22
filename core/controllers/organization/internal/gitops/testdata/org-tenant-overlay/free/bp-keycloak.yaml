@@ -183,10 +183,6 @@ spec:
             publicClient: false
             redirectURIs:
               - https://wordpress.acme.omani.homes/*
-          - id: openclaw
-            publicClient: false
-            redirectURIs:
-              - https://openclaw.acme.omani.homes/*
           - id: stalwart
             publicClient: false
             redirectURIs:

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
@@ -11,7 +13,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/openova-io/openova/products/fingate/internal/definitions"
+	"github.com/openova-io/openova/products/fingate/internal/profile"
 	"github.com/openova-io/openova/products/fingate/internal/registrar"
+	"github.com/openova-io/openova/products/fingate/internal/registrar/registrartest"
 )
 
 // adminStore is a store on an empty schema with the registrar's tables, and a connection to the
@@ -141,6 +146,142 @@ func TestStoreDecidesOnce(t *testing.T) {
 	}
 	if all, err = s.All(ctx); err != nil || all[0].Registrar.Certificate != "issued" || all[0].Registrar.CertificatePEM != "PEM" {
 		t.Fatalf("after the registrar issued: %+v, %v", all[0].Registrar, err)
+	}
+}
+
+// TestApprovalFilesTheCertificateRequest runs the portal's store and the registrar on one
+// database: an approval files the certificate request once, in the transaction of the decision,
+// and the registrar signs it for a client that is ready. A decline and a submission with a
+// certificate of its own file nothing.
+func TestApprovalFilesTheCertificateRequest(t *testing.T) {
+	ctx := context.Background()
+	address := schemaURL(t)
+	reg, err := registrar.Open(ctx, address, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reg.Close)
+	s, err := Open(ctx, address, func() time.Time { return at })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	conn, err := pgx.Connect(ctx, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	filed := func() (n int) {
+		t.Helper()
+		if err := conn.QueryRow(ctx, `SELECT count(*) FROM registrar_certificate_requests`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	submit := func(change func(*Submission)) (Submission, int64) {
+		t.Helper()
+		sub := good(t)
+		change(&sub)
+		if broken := sub.Check(at); len(broken) != 0 {
+			t.Fatal(broken)
+		}
+		r, err := s.Create(ctx, "user-1", sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub, r.ID
+	}
+
+	_, declined := submit(func(*Submission) {})
+	if err := s.Decide(ctx, declined, "declined", "admin-1"); err != nil {
+		t.Fatal(err)
+	}
+	_, own := submit(func(sub *Submission) {
+		sub.Application.CertificateRequest = ""
+		sub.Application.Certificate, _ = certificate(t, at.Add(365*24*time.Hour))
+	})
+	if err := s.Decide(ctx, own, "approved", "admin-1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := filed(); n != 0 {
+		t.Fatalf("a decline and a certificate of its own filed %d certificate request(s)", n)
+	}
+
+	// While the certificate request cannot be filed, the request is not approved either.
+	sub, id := submit(func(*Submission) {})
+	if _, err := conn.Exec(ctx, `ALTER TABLE registrar_certificate_requests RENAME TO away`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Decide(ctx, id, "approved", "admin-1"); err == nil {
+		t.Fatal("an approval whose certificate request is not filed was recorded")
+	}
+	var state string
+	if err := conn.QueryRow(ctx, `SELECT state FROM onboarding_request WHERE id = $1`, id).Scan(&state); err != nil || state != "submitted" {
+		t.Fatalf("after the failed approval the request is %q, %v", state, err)
+	}
+	if _, err := conn.Exec(ctx, `ALTER TABLE away RENAME TO registrar_certificate_requests`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Four admins approve at once: one row, pending, of the partner's application.
+	var wg sync.WaitGroup
+	answers := make([]error, 4)
+	for i := range answers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answers[i] = s.Decide(ctx, id, "approved", "admin-"+strconv.Itoa(i))
+		}()
+	}
+	wg.Wait()
+	if err := errors.Join(answers...); err != nil {
+		t.Fatal(err)
+	}
+	if n := filed(); n != 1 {
+		t.Fatalf("one approval filed %d certificate requests, want 1", n)
+	}
+	var partner, application, text string
+	if err := conn.QueryRow(ctx, `SELECT partner_id, application_id, request, state FROM registrar_certificate_requests`).
+		Scan(&partner, &application, &text, &state); err != nil {
+		t.Fatal(err)
+	}
+	if partner != "acme" || application != "payroll" || state != "pending" || text != sub.Application.CertificateRequest {
+		t.Fatalf("filed %s.%s %s %q", partner, application, state, text)
+	}
+
+	// The registrar signs the filed row once the definitions hold the application and its client
+	// is ready, and the portal shows the certificate.
+	const namespace, role, jwt = "org-acme", "fingate-registrar", "sa-token"
+	if _, err := conn.Exec(ctx, `INSERT INTO registrar_clients (client_id, partner_id, application_id, redirect_uris, desired, state, message, updated_at)
+		VALUES ($1, 'acme', 'payroll', '{}', 'active', 'ready', '', now())`, registrar.ClientID(namespace, "acme", "payroll")); err != nil {
+		t.Fatal(err)
+	}
+	bao := registrartest.NewBao(t, false, role, jwt, namespace)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(jwt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	holder := &definitions.Holder{}
+	holder.Set(&definitions.Definitions{Profile: "rw-4.0.0", Partners: []definitions.Partner{{ID: "acme", State: "approved",
+		Applications: []definitions.Application{{ID: "payroll", ClientAuth: "tls_client_auth"}}}}})
+	w := &registrar.Worker{Definitions: holder, Namespace: namespace, Tables: reg, Logf: t.Logf,
+		Security: func(string) (profile.Security, error) {
+			return profile.Security{ClientAuth: []string{"tls_client_auth"}, SigningAlgorithms: []string{"PS256"}}, nil
+		},
+		PKI: &registrar.PKI{Namespace: namespace, TTL: "2h",
+			OpenBao: &registrar.OpenBao{URL: bao.URL, Role: role, TokenFile: tokenFile, HTTP: bao.Client()}}}
+	if err := w.Requests(ctx); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.All(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := all[0].Registrar; all[0].ID != id || g == nil || g.Certificate != "issued" || g.CertificatePEM == "" {
+		t.Fatalf("after the registrar's pass: request %d, %+v", all[0].ID, g)
+	}
+	if n := len(bao.Requests()); n != 1 {
+		t.Fatalf("the PKI was asked %d times, want 1", n)
 	}
 }
 

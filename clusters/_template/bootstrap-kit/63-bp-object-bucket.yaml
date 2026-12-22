@@ -15,7 +15,9 @@
 # makes the bucket in that region's SeaweedFS and writes the binding to that
 # region's OpenBao. The entries: the evidence bucket of bp-machine-operations
 # (slot 64, INF-160); the recordings bucket of bp-guacamole (slot 52,
-# ACC-111), versioned, as each object of a recording is locked.
+# ACC-111), versioned and with object lock, as its writer puts each object
+# of a recording with a compliance lock. The lock is given when the bucket
+# is made: one made without it must be deleted and made again.
 #
 # Ring operations, not foundation: the chart ships no function test, and
 # check SVC-G06 judges every HelmRelease of the foundation ring by its
@@ -94,3 +96,4 @@ spec:
         binding:
           path: mounted/data/guacamole/shared/binding-recordings/e1
         versioning: true
+        objectLock: true

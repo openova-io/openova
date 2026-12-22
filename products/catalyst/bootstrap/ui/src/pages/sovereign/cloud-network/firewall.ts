@@ -15,6 +15,10 @@
  * only from an answer of the write route, a success or a conflict, never from
  * the live read.
  *
+ * What the page offers is what the same route's GET answers for the Gateway:
+ * each implementation, whether the primary region can run it and why not. The
+ * page holds no list of its own.
+ *
  * Ready, reason and lastProofAt are written by the hourly proof alone; the
  * page shows them as read and never works ready out from anything else.
  */
@@ -26,7 +30,6 @@ export const FIREWALL_KINDS = ['gateway', 'webapplicationfirewall'] as const
 /** The annotation the intent writer puts on every object of a commit (catalyst-api internal/intent). */
 export const CHANGE_ID_ANNOTATION = 'catalyst.openova.io/change-id'
 /** The values the WebApplicationFirewall definition allows. */
-export const IMPLEMENTATIONS = ['coraza', 'native'] as const
 export const MODES = ['detect', 'block'] as const
 export const LEVELS = [1, 2, 3, 4] as const
 /** The If-Match of a write the page has no base for: a create. */
@@ -173,15 +176,38 @@ export function readyText(f: K8sObject | undefined): string {
 
 export const lastProofText = (f: K8sObject | undefined) => f?.status?.lastProofAt || NOT_PROVEN
 
-/** The choice a live firewall holds, the start of an edit when the page has no base. */
+/**
+ * The choice a live firewall holds, the start of an edit when the page has no
+ * base. The implementation is empty where there is no firewall yet: the dialog
+ * takes the first one the route offers.
+ */
 export function choiceOf(f: K8sObject | undefined, base: Base | undefined): Choice {
   if (base?.committed) return base.committed
-  const impl = f ? implementationOf(f) : ''
   return {
-    implementation: (IMPLEMENTATIONS as readonly string[]).includes(impl) ? impl : 'coraza',
+    implementation: f ? implementationOf(f) : '',
     mode: f?.spec?.mode || 'detect',
     level: typeof f?.spec?.level === 'number' ? f.spec.level : 1,
   }
+}
+
+/** One implementation as the firewall route lists it: a reason where the region cannot run it. */
+export interface Option {
+  name: string
+  available: boolean
+  reason?: string
+}
+
+const routeOf = (sovereignId: string, ns: string, name: string) =>
+  `${API_BASE}/v1/sovereigns/${encodeURIComponent(sovereignId)}/gateways/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/firewall`
+
+/** The implementations of the definition with what a write would answer for each on Gateway ns/name. */
+export async function fetchOptions(sovereignId: string, ns: string, name: string): Promise<Option[]> {
+  const r = await authedFetch(routeOf(sovereignId, ns, name), { headers: { Accept: 'application/json' } })
+  const text = await r.text()
+  if (!r.ok) throw new Error(`HTTP ${r.status} ${text.trim()}`)
+  const body = JSON.parse(text) as { implementations?: Option[] }
+  if (!Array.isArray(body.implementations)) throw new Error('the answer lists no implementations')
+  return body.implementations
 }
 
 export type WriteResult =
@@ -208,7 +234,7 @@ interface Answer {
  * file gives.
  */
 export async function writeFirewall(sovereignId: string, ns: string, name: string, base: Base | undefined, choice: Choice | null): Promise<WriteResult> {
-  const url = `${API_BASE}/v1/sovereigns/${encodeURIComponent(sovereignId)}/gateways/${encodeURIComponent(ns)}/${encodeURIComponent(name)}/firewall`
+  const url = routeOf(sovereignId, ns, name)
   const headers: Record<string, string> = { Accept: 'application/json', 'If-Match': `"${base?.revision || ABSENT}"` }
   if (choice) headers['Content-Type'] = 'application/json'
   const r = await authedFetch(url, { method: choice ? 'PUT' : 'DELETE', headers, body: choice ? JSON.stringify(choice) : undefined })

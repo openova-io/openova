@@ -155,8 +155,8 @@ spec:
     # of two or three instances, were back in 20 to 29 s. With two, CNPG
     # switches the primary over to the replica before the drain evicts it
     # (CNPG 1.29, Kubernetes upgrade and maintenance) and keeps its budgets.
-    # The chart's default spread for two or more is topology.kubernetes.io/
-    # region, which spreads nothing here: this release lives in ONE regional
+    # A spread by topology.kubernetes.io/region (the default of the older
+    # chart releases) separates nothing here: this release lives in ONE regional
     # cluster whose nodes all carry the same region label (the fallacy seen on a test Sovereign,
     # platform/postgres/chart/templates/cluster.yaml), so both instances could
     # share the node a drain empties. They are spread by node instead.

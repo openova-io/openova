@@ -310,6 +310,22 @@ spec:
         - ports:
             - port: "8081"
               protocol: TCP
+    # 3f. The migration controller of namespace vm-migration-system
+    #     (bp-vm-migration), on its internal port 8080 only, of this region's
+    #     cluster: catalyst-api lists the machines of a migration source there
+    #     (internal/migration/machines.go). Rule 4 does not name that
+    #     namespace, so without this rule the call is dropped. The
+    #     controller's side admits catalyst-api on that port
+    #     (templates/networkpolicy.yaml of bp-vm-migration).
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: vm-migration-system
+            k8s:app.kubernetes.io/name: bp-vm-migration
+            k8s:app.kubernetes.io/component: controller
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
     # 4. Platform namespaces — operator-tunable list. Defaults cover
     #    every namespace catalyst-system legitimately reaches in a
     #    canonical Sovereign install.

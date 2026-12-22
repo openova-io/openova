@@ -28,6 +28,9 @@
 #    api's transit key, names events.financialId (else signing.issuer) as the bank, links each event
 #    under https://<public host><the basePath of the profile>, the basePath of each profile folder,
 #    and no Service selects it.
+#    OpenBao (B14): the mounts and the three programs dial the address of the listener stage
+#    (global.openbaoListenerStage), and each program trusts the listener by ca.crt of the ConfigMap
+#    x-openbao-listener-ca, the reflector's copy of openbao/openbao-listener-ca.
 # R  The render refuses an alias the Blueprint does not require, a wrong contract, a path or mount
 #    path elsewhere, an empty tag, an http or missing issuer, no endpoint api, an endpoint host that
 #    is not a name, a definitions.host other than the endpoint's, a host whose second label is not
@@ -37,7 +40,8 @@
 #    not a deployment id; and signing (R17) set in part, with a setting it has not, a key that is not
 #    a key name, a version that is not a whole number from 1, a kid that is not one and an issuer or
 #    trust anchor with a space; and the relay (R18) a setting events has not, a financial id with a
-#    space or over 200 characters and a profile without a known base path.
+#    space or over 200 characters and a profile without a known base path; and an unknown listener
+#    stage (R19).
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
 CAPS=$CHART/../../../platform/_capabilities
@@ -63,7 +67,7 @@ check "U1 only the three ServiceAccounts render, the API's and the registrar's m
 echo "B  bound"
 helm template x "$CHART" -f "$CI" >"$TMP/on.yaml"
 check "B1 the kinds of one Application" \
-  test "$(kinds "$TMP/on.yaml")" = "ConfigMap ConfigMap Deployment Deployment Deployment HTTPRoute Role Role RoleBinding RoleBinding SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount TLSRoute"
+  test "$(kinds "$TMP/on.yaml")" = "ConfigMap ConfigMap ConfigMap Deployment Deployment Deployment HTTPRoute Role Role RoleBinding RoleBinding SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount TLSRoute"
 want=$(yq '.spec.contracts[] | select(.version == "v1") | .keys[].name' "$CAPS/postgres.yaml" | tr '\n' ' ')
 q 'select(.kind == "SecretProviderClass" and .metadata.name == "x-db") | .spec.parameters.objects' "$TMP/on.yaml" >"$TMP/db.yaml"
 check "B2 db: the objects are the keys of postgres v1 in the contract file's order" \
@@ -94,11 +98,11 @@ args() { q "select(.kind == \"Deployment\" and .metadata.name == \"$1\") | .spec
 API="/fingate-api --listen=:8443 --authz-listen=:8081 --health-listen=:8080 --cert-file=/tls/tls.crt --key-file=/tls/tls.key --client-ca-file=/tls/ca.crt --ledger-ca-file=/tls/ca.crt --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --issuer=https://auth.t01.omani.works/realms/acme --jwks-url=https://auth.t01.omani.works/realms/acme/protocol/openid-connect/certs"
 check "B6 fingate-api's arguments, no OpenBao argument without signing" test "$(args x-api)" = "$API"
 check "B6 the registrar's arguments" \
-  test "$(args x-registrar)" = "/fingate-registrar --health-listen=:8080 --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --openbao-url=https://openbao.openbao.svc.cluster.local:8202 --openbao-role=fingate-registrar --openbao-token-file=/var/run/secrets/openbao/token"
+  test "$(args x-registrar)" = "/fingate-registrar --health-listen=:8080 --database-dir=/bindings/db --namespace=default --profiles-dir=/profiles --openbao-url=https://openbao.openbao.svc.cluster.local:8202 --openbao-ca-file=/etc/openbao-listener-ca/ca.crt --openbao-role=fingate-registrar --openbao-token-file=/var/run/secrets/openbao/token"
 check "B6 each Deployment runs as its own ServiceAccount, Recreate, one replica" \
   test "$(q 'select(.kind == "Deployment") | .metadata.name + ":" + .spec.template.spec.serviceAccountName + "/" + .spec.strategy.type + "/" + (.spec.replicas | tostring)' "$TMP/on.yaml" | sort | tr '\n' ' ')" = "x-api:fingate-api/Recreate/1 x-portal:fingate-portal/Recreate/1 x-registrar:fingate-registrar/Recreate/1 "
-check "B6 the mounts: the API the binding and the certificate, the registrar the binding and its OpenBao token, the portal the binding alone" \
-  test "$(q 'select(.kind == "Deployment") | .metadata.name + ":" + (.spec.template.spec.containers[0].volumeMounts | map(.name + "=" + .mountPath) | join(","))' "$TMP/on.yaml" | sort | tr '\n' ' ')" = "x-api:binding-db=/bindings/db,tls=/tls x-portal:binding-db=/bindings/db x-registrar:binding-db=/bindings/db,openbao-token=/var/run/secrets/openbao "
+check "B6 the mounts: the API the binding and the certificate, the registrar the binding, its OpenBao token and the listener's CA, the portal the binding alone" \
+  test "$(q 'select(.kind == "Deployment") | .metadata.name + ":" + (.spec.template.spec.containers[0].volumeMounts | map(.name + "=" + .mountPath) | join(","))' "$TMP/on.yaml" | sort | tr '\n' ' ')" = "x-api:binding-db=/bindings/db,tls=/tls x-portal:binding-db=/bindings/db x-registrar:binding-db=/bindings/db,openbao-token=/var/run/secrets/openbao,openbao-listener-ca=/etc/openbao-listener-ca "
 check "B6 the registrar's OpenBao token is a projected token of audience openbao" \
   test "$(q 'select(.metadata.name == "x-registrar") | .spec.template.spec.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken | .audience + "/" + (.expirationSeconds | tostring)' "$TMP/on.yaml")" = "openbao/600"
 check "B7 every container has /healthz liveness and /readyz readiness on port health" \
@@ -154,12 +158,12 @@ helm template x "$CHART" -f "$CI" --set portal.clientId=acme-devs --set openova.
 check "B11 portal.clientId and the issuer's realm name the client, its audience, its realm and the portal's arguments" \
   test "$(q "$reg" "$TMP/cid.yaml") $(q 'select(.metadata.name == "x-portal-sso-registration") | .data."client.json"' "$TMP/cid.yaml" | yq -p=json -oy '.clientId + ":" + .protocolMappers[0].config."included.client.audience"') $(args x-portal "$TMP/cid.yaml" | tr ' ' '\n' | grep -E '^--(client-id|issuer)=' | tr '\n' ' ')" = "acme-devs/bank-two/bank-two acme-devs:acme-devs --issuer=https://auth.t01.omani.works/realms/bank-two --client-id=acme-devs "
 SIGN=(--set signing.key=answers --set signing.version=3 --set signing.kid=acme-2026.1 --set signing.issuer=https://fingate.default.omani.homes --set signing.trustAnchor=omani.homes)
-SIGNED="$API --openbao-url=https://openbao.openbao.svc.cluster.local:8202 --openbao-role=workload --openbao-token-file=/var/run/secrets/openbao/token --signing-key=default.fingate-api.answers --signing-key-version=3 --signing-kid=acme-2026.1 --signing-issuer=https://fingate.default.omani.homes --trust-anchor=omani.homes"
+SIGNED="$API --openbao-url=https://openbao.openbao.svc.cluster.local:8202 --openbao-ca-file=/etc/openbao-listener-ca/ca.crt --openbao-role=workload --openbao-token-file=/var/run/secrets/openbao/token --signing-key=default.fingate-api.answers --signing-key-version=3 --signing-kid=acme-2026.1 --signing-issuer=https://fingate.default.omani.homes --trust-anchor=omani.homes"
 helm template x "$CHART" -f "$CI" "${SIGN[@]}" >"$TMP/sign.yaml"
 check "B12 signing gives fingate-api OpenBao, the role openbao.role and transit key <namespace>.fingate-api.<key> with its version, kid, issuer and trust anchor" \
   test "$(args x-api "$TMP/sign.yaml")" = "$SIGNED"
 check "B12 signing mounts the OpenBao token in fingate-api, a projected token of audience openbao" \
-  test "$(q 'select(.metadata.name == "x-api") | .spec.template.spec | (.containers[0].volumeMounts | map(.name + "=" + .mountPath + "=" + (.readOnly | tostring)) | join(",")) + " " + (.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken | .audience + "/" + (.expirationSeconds | tostring) + "/" + .path)' "$TMP/sign.yaml")" = "binding-db=/bindings/db=true,tls=/tls=true,openbao-token=/var/run/secrets/openbao=true openbao/600/token"
+  test "$(q 'select(.metadata.name == "x-api") | .spec.template.spec | (.containers[0].volumeMounts | map(.name + "=" + .mountPath + "=" + (.readOnly | tostring)) | join(",")) + " " + (.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken | .audience + "/" + (.expirationSeconds | tostring) + "/" + .path)' "$TMP/sign.yaml")" = "binding-db=/bindings/db=true,tls=/tls=true,openbao-token=/var/run/secrets/openbao=true,openbao-listener-ca=/etc/openbao-listener-ca=true openbao/600/token"
 check "B12 a version given as a JSON number signs alike" \
   test "$(args x-api <(helm template x "$CHART" -f "$CI" --set-json 'signing={"key":"answers","version":3,"kid":"acme-2026.1","issuer":"https://fingate.default.omani.homes","trustAnchor":"omani.homes"}'))" = "$SIGNED"
 printf 'signing:\n  key: answers\n  version: 3\n  kid: acme-2026.1\n  issuer: https://fingate.default.omani.homes\n  trustAnchor: omani.homes\n' >"$TMP/sign-values.yaml"
@@ -168,17 +172,30 @@ check "B12 an issuer with a hash and a colon is one argument" \
   test "$(q 'select(.metadata.name == "x-api") | .spec.template.spec.containers[0].args[] | select(test("^--signing-issuer="))' <(helm template x "$CHART" -f "$CI" "${SIGN[@]}" --set 'signing.issuer=acme:bank#1'))" = "--signing-issuer=acme:bank#1"
 EV=(--set-json 'definitions.products=["accounts","events"]')
 helm template x "$CHART" -f "$CI" "${SIGN[@]}" "${EV[@]}" >"$TMP/relay.yaml"
-RELAY="/fingate-relay --health-listen=:8080 --database-dir=/bindings/db --openbao-url=https://openbao.openbao.svc.cluster.local:8202 --openbao-role=workload --openbao-token-file=/var/run/secrets/openbao/token --signing-key=default.fingate-api.answers --signing-key-version=3 --signing-kid=acme-2026.1 --signing-issuer=https://fingate.default.omani.homes --financial-id=https://fingate.default.omani.homes --api-base=https://fingate.default.omani.homes/open-banking/v4.0"
+RELAY="/fingate-relay --health-listen=:8080 --database-dir=/bindings/db --openbao-url=https://openbao.openbao.svc.cluster.local:8202 --openbao-ca-file=/etc/openbao-listener-ca/ca.crt --openbao-role=workload --openbao-token-file=/var/run/secrets/openbao/token --signing-key=default.fingate-api.answers --signing-key-version=3 --signing-kid=acme-2026.1 --signing-issuer=https://fingate.default.omani.homes --financial-id=https://fingate.default.omani.homes --api-base=https://fingate.default.omani.homes/open-banking/v4.0"
 check "B13 with signing and events served, the relay signs with the api's transit key, names the issuer as the bank and links under the public host and the profile's base path" \
   test "$(args x-relay "$TMP/relay.yaml")" = "$RELAY"
 check "B13 the relay adds one Deployment and nothing else" \
-  test "$(kinds "$TMP/relay.yaml")" = "ConfigMap ConfigMap Deployment Deployment Deployment Deployment HTTPRoute Role Role RoleBinding RoleBinding SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount TLSRoute"
+  test "$(kinds "$TMP/relay.yaml")" = "ConfigMap ConfigMap ConfigMap Deployment Deployment Deployment Deployment HTTPRoute Role Role RoleBinding RoleBinding SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount TLSRoute"
 check "B13 the relay runs as fingate-api, rolling, one replica, with no API token and a health port alone" \
   test "$(q 'select(.metadata.name == "x-relay") | .spec | .template.spec.serviceAccountName + "/" + (.strategy | .type + ":" + (.rollingUpdate.maxUnavailable | tostring)) + "/" + (.replicas | tostring) + "/" + (.template.spec.automountServiceAccountToken | tostring) + "/" + (.template.spec.containers[0].ports | map(.name + ":" + (.containerPort | tostring)) | join(","))' "$TMP/relay.yaml")" = "fingate-api/RollingUpdate:1/1/false/health:8080"
 check "B13 the relay mounts the binding and its OpenBao token, a projected token of audience openbao" \
-  test "$(q 'select(.metadata.name == "x-relay") | .spec.template.spec | (.containers[0].volumeMounts | map(.name + "=" + .mountPath + "=" + (.readOnly | tostring)) | join(",")) + " " + (.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken | .audience + "/" + (.expirationSeconds | tostring) + "/" + .path)' "$TMP/relay.yaml")" = "binding-db=/bindings/db=true,openbao-token=/var/run/secrets/openbao=true openbao/600/token"
+  test "$(q 'select(.metadata.name == "x-relay") | .spec.template.spec | (.containers[0].volumeMounts | map(.name + "=" + .mountPath + "=" + (.readOnly | tostring)) | join(",")) + " " + (.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken | .audience + "/" + (.expirationSeconds | tostring) + "/" + .path)' "$TMP/relay.yaml")" = "binding-db=/bindings/db=true,openbao-token=/var/run/secrets/openbao=true,openbao-listener-ca=/etc/openbao-listener-ca=true openbao/600/token"
 check "B13 the relay has the probes and the security context of the other processes" \
   test "$(q 'select(.metadata.name == "x-relay") | .spec.template.spec.containers[0] | .livenessProbe.httpGet.path + .readinessProbe.httpGet.path + .readinessProbe.httpGet.port + " " + (.securityContext | (.runAsNonRoot | tostring) + "/" + (.readOnlyRootFilesystem | tostring) + "/" + (.allowPrivilegeEscalation | tostring))' "$TMP/relay.yaml")" = "/healthz/readyzhealth true/true/false"
+# B14: OpenBao's address follows the listener stage, and each program trusts its TLS listener.
+BAO=openbao.openbao.svc.cluster.local PLAIN=8200
+check "B14 the CA of the listener is the reflector's copy of openbao/openbao-listener-ca in the release namespace, without data" \
+  test "$(q 'select(.metadata.name == "x-openbao-listener-ca") | .kind + " " + .metadata.namespace + " " + .metadata.annotations."reflector.v1.k8s.emberstack.com/reflects" + " " + (has("data") | tostring)' "$TMP/relay.yaml")" = "ConfigMap default openbao/openbao-listener-ca false"
+check "B14 fingate-api, the registrar and the relay wait for the key ca.crt of that ConfigMap, the portal mounts none" \
+  test "$(q 'select(.kind == "Deployment") | .metadata.name + ":" + ([.spec.template.spec.volumes[] | select(.name == "openbao-listener-ca") | .configMap | .name + "/" + .items[0].key + ">" + .items[0].path + "/" + (has("optional") | tostring)] | join(","))' "$TMP/relay.yaml" | sort | tr '\n' ' ')" = "x-api:x-openbao-listener-ca/ca.crt>ca.crt/false x-portal: x-registrar:x-openbao-listener-ca/ca.crt>ca.crt/false x-relay:x-openbao-listener-ca/ca.crt>ca.crt/false "
+addrs() { q '(select(.kind == "SecretProviderClass") | .spec.parameters.openbaoAddress), (select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--openbao-url=")) | sub("^--openbao-url="; ""))' "$1" | sort | uniq -c | awk '{print $1, $2}'; }
+for at in "=https://$BAO:8202" "tls=https://$BAO:8202" "both-clients-tls=https://$BAO:8202" "both-clients-plain=http://$BAO:$PLAIN"; do
+  check "B14 at the listener stage '${at%%=*}' the two mounts and the three programs dial ${at#*=}" \
+    test "$(addrs <(helm template x "$CHART" -f "$CI" "${SIGN[@]}" "${EV[@]}" --set "global.openbaoListenerStage=${at%%=*}"))" = "5 ${at#*=}"
+done
+check "B14 openbao.addr, when given, is the address of all five" \
+  test "$(addrs <(helm template x "$CHART" -f "$CI" "${SIGN[@]}" "${EV[@]}" --set openbao.addr=https://bao.example:8202))" = "5 https://bao.example:8202"
 misses() {  # misses <service> <deployment> <render>: the Service's selector asks a label the pods lack
   local sel pods
   sel=$(q "select(.kind == \"Service\" and .metadata.name == \"$1\") | .spec.selector | to_entries | .[] | .key + \"=\" + .value" "$3" | sort)
@@ -241,6 +258,7 @@ check "R18 a setting events has not, even with no relay" refused "events.url is 
 check "R18 a financial id with a space" refused 'events.financialId "acme bank" has a space or is longer than 200' "${SIGN[@]}" "${EV[@]}" --set 'events.financialId=acme bank'
 check "R18 a financial id over 200 characters" refused "has a space or is longer than 200" "${SIGN[@]}" "${EV[@]}" --set "events.financialId=$(printf 'a%.0s' $(seq 201))"
 check "R18 a profile without a known base path" refused 'the profile "rw-9.9.9" has no base path the chart knows (rw-4.0.0)' "${SIGN[@]}" "${EV[@]}" --set definitions.profile=rw-9.9.9
+check "R19 a listener stage that is not one" refused 'global.openbaoListenerStage "plain"' --set global.openbaoListenerStage=plain
 
 [ "$FAIL" = 0 ] || { echo "render: FAILED" >&2; exit 1; }
 echo "render: all checks passed"

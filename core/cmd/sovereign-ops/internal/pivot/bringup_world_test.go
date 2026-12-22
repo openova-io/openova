@@ -33,6 +33,36 @@ type upRegion struct {
 	// key the cloud controller reports the cloud refuses.
 	report    map[string]string
 	refusedAK string
+	// registryStuck leaves the registry's Pods as they are when its Secret changes.
+	registryStuck bool
+	registryAt    time.Time
+	// providerStuck does the same for the OpenTofu provider's Pod.
+	providerStuck bool
+	absent        string // a Secret the region does not have
+	// The region's control-plane nodes, by name, with the mark that says which
+	// key pair the k3s file of their etcd snapshots holds ("" none, as first
+	// boot leaves them). The file follows the seed, as if a step rewrote it on
+	// each node, unless firstBoot leaves the nodes as they are.
+	cpNodes   map[string]string
+	firstBoot bool
+}
+
+// nodeList is the API's list of the nodes, each with its mark.
+func nodeList(nodes map[string]string) map[string]interface{} {
+	items := []interface{}{}
+	for name, mark := range nodes {
+		meta := map[string]interface{}{"name": name}
+		if mark != "" {
+			meta["annotations"] = map[string]string{"catalyst.openova.io/etcd-snapshot-key": mark}
+		}
+		items = append(items, map[string]interface{}{"metadata": meta})
+	}
+	return map[string]interface{}{"items": items}
+}
+
+// pairMark is the mark of a node whose file holds the key pair of creds.
+func pairMark(creds map[string]string) string {
+	return bringup.Fingerprint(map[string]string{bringup.StorageAccessKey: creds["access_key"], bringup.StorageSecretKey: creds["secret_key"]})
 }
 
 // The huawei pack's readers: Secret and the key of the access key in it.
@@ -42,6 +72,7 @@ func newUpRegion(name string, clock *time.Time, log *[]string) *upRegion {
 	u := &upRegion{name: name, clock: clock, log: log, changed: map[string]time.Time{}, podsAt: clock.Add(-time.Hour),
 		data: map[string]map[string]string{bringUpSecret: {"huawei-ak": bootKey["access_key"], "huawei-sk": bootKey["secret_key"], "huawei-project-id": bootKey["project_id"], "huawei-region": "r"}}}
 	u.render()
+	u.setSeed(bootKey["access_key"], bootKey["secret_key"])
 	return u
 }
 
@@ -60,6 +91,53 @@ func (u *upRegion) render() {
 	}
 	b, _ := json.Marshal(report)
 	u.report = map[string]string{"gateway": string(b), "console": string(b)}
+}
+
+// The object storage of a region: the seed first boot wrote, the Secret Flux
+// renders from it, the two the kit's releases render from that one, and the two
+// copies of the reflector.
+const (
+	seedObject   = "flux-system/bootstrap-seed"
+	bucketCopy   = "flux-system/object-storage"
+	registryCopy = "harbor/harbor-objectstorage-credentials"
+	backupCopy   = "velero/velero-objectstorage-credentials"
+	stateCopy    = "crossplane-system/object-storage"
+	vaultCopy    = "openbao/object-storage"
+)
+
+// setSeed puts a key pair into the seed, as first boot does, and renders it.
+func (u *upRegion) setSeed(ak, sk string) {
+	b := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	u.data[seedObject] = map[string]string{"HARBOR_ROBOT_TOKEN": b("robot"), "OBJECT_STORAGE_ACCESS_KEY": b(ak), "OBJECT_STORAGE_SECRET_KEY": b(sk)}
+	u.renderStorage()
+}
+
+// renderStorage is Flux and helm-controller after a change of the seed: each
+// Secret down the chain, then Reloader's roll of the registry.
+func (u *upRegion) renderStorage() {
+	d := func(k string) string {
+		b, _ := base64.StdEncoding.DecodeString(u.data[seedObject][k])
+		return string(b)
+	}
+	ak, sk := d("OBJECT_STORAGE_ACCESS_KEY"), d("OBJECT_STORAGE_SECRET_KEY")
+	u.data[bucketCopy] = map[string]string{"s3-access-key": ak, "s3-secret-key": sk, "access-key": ak, "secret-key": sk}
+	u.data[registryCopy] = map[string]string{"REGISTRY_STORAGE_S3_ACCESSKEY": ak, "REGISTRY_STORAGE_S3_SECRETKEY": sk}
+	u.data[backupCopy] = map[string]string{"cloud": "[default]\naws_access_key_id=" + ak + "\naws_secret_access_key=" + sk + "\n"}
+	u.data[stateCopy], u.data[vaultCopy] = u.data[bucketCopy], u.data[bucketCopy]
+	u.changed[registryCopy], u.changed[stateCopy] = *u.clock, *u.clock
+	if !u.firstBoot {
+		u.cpNodes = map[string]string{u.name + "-cp1": pairMark(map[string]string{"access_key": ak, "secret_key": sk})}
+	}
+	if !u.registryStuck {
+		u.registryAt = u.clock.Add(time.Second)
+	}
+}
+
+// storageOn names the access key each Secret of the object storage holds.
+func (u *upRegion) storageOn() string {
+	_, ak, _ := strings.Cut(u.data[backupCopy]["cloud"], "aws_access_key_id=")
+	ak, _, _ = strings.Cut(ak, "\n")
+	return u.data[bucketCopy]["s3-access-key"] + " " + u.data[registryCopy]["REGISTRY_STORAGE_S3_ACCESSKEY"] + " " + ak
 }
 
 func (u *upRegion) secretJSON(id string) map[string]interface{} {
@@ -81,14 +159,20 @@ func (u *upRegion) Get(_ context.Context, path string) (int, []byte, error) {
 	parts := strings.Split(strings.Trim(p, "/"), "/")
 	var out interface{}
 	switch {
+	case len(parts) == 6 && parts[4] == "secrets" && u.data[parts[3]+"/"+parts[5]] == nil:
+		return http.StatusNotFound, nil, nil
 	case len(parts) == 6 && parts[4] == "secrets":
 		out = u.secretJSON(parts[3] + "/" + parts[5])
 	case len(parts) == 5 && parts[4] == "secrets":
 		v, _ := url.ParseQuery(q)
-		out = map[string]interface{}{"items": []interface{}{u.secretJSON(parts[3] + "/" + strings.TrimPrefix(v.Get("fieldSelector"), "metadata.name="))}}
+		items := []interface{}{}
+		if id := parts[3] + "/" + strings.TrimPrefix(v.Get("fieldSelector"), "metadata.name="); u.data[id] != nil && id != u.absent {
+			items = append(items, u.secretJSON(id))
+		}
+		out = map[string]interface{}{"items": items}
 	case len(parts) == 6 && parts[5] == "deployments":
 		var items []interface{}
-		for id := range upReaders {
+		for _, id := range []string{"huawei-evs-csi/cloud-config", "kube-system/vpc-podcidr-route-reconciler-credentials", registryCopy, stateCopy} {
 			if ns, name, _ := strings.Cut(id, "/"); ns == parts[4] {
 				items = append(items, map[string]interface{}{"metadata": map[string]interface{}{"name": "d", "generation": 1},
 					"spec":   map[string]interface{}{"replicas": 1, "selector": map[string]interface{}{"matchLabels": map[string]string{"app": "d"}}, "template": map[string]interface{}{"spec": map[string]interface{}{"volumes": []interface{}{map[string]interface{}{"secret": map[string]string{"secretName": name}}}}}},
@@ -100,6 +184,14 @@ func (u *upRegion) Get(_ context.Context, path string) (int, []byte, error) {
 		out = map[string]interface{}{"data": u.report}
 	case len(parts) == 6 && parts[5] == "daemonsets":
 		out = map[string]interface{}{"items": []interface{}{}}
+	case path == "/api/v1/nodes?labelSelector=node-role.kubernetes.io%2Fcontrol-plane%3Dtrue":
+		out = nodeList(u.cpNodes)
+	case len(parts) == 5 && parts[4] == "pods" && (parts[3] == "harbor" || parts[3] == "crossplane-system"):
+		at := u.registryAt
+		if parts[3] == "harbor" && u.registryStuck || parts[3] != "harbor" && u.providerStuck {
+			at = u.changed[registryCopy].Add(-time.Hour)
+		}
+		out = map[string]interface{}{"items": []interface{}{map[string]interface{}{"metadata": map[string]interface{}{"name": "d-1", "creationTimestamp": at.UTC().Format(time.RFC3339)}}}}
 	case len(parts) == 5 && parts[4] == "pods":
 		out = map[string]interface{}{"items": []interface{}{map[string]interface{}{"metadata": map[string]interface{}{"name": "d-1", "creationTimestamp": u.podsAt.UTC().Format(time.RFC3339)}}}}
 	default:
@@ -117,13 +209,25 @@ func (u *upRegion) Put(_ context.Context, path string, body []byte) (int, []byte
 		}
 		Data map[string][]byte
 	}
-	if err := json.Unmarshal(body, &o); err != nil || path != "/api/v1/namespaces/flux-system/secrets/cloud-credentials" {
+	if err := json.Unmarshal(body, &o); err != nil ||
+		path != "/api/v1/namespaces/flux-system/secrets/cloud-credentials" && path != "/api/v1/namespaces/flux-system/secrets/bootstrap-seed" {
 		return http.StatusBadRequest, nil, nil
 	}
 	if o.Metadata.ResourceVersion != strconv.Itoa(u.rv+1) {
 		return http.StatusConflict, nil, nil
 	}
 	u.rv++
+	if strings.HasSuffix(path, "bootstrap-seed") {
+		u.data[seedObject] = map[string]string{}
+		for k, v := range o.Data {
+			u.data[seedObject][k] = string(v)
+		}
+		*u.log = append(*u.log, u.name+" seed")
+		if !u.frozen {
+			u.renderStorage()
+		}
+		return http.StatusOK, body, nil
+	}
 	u.labels = o.Metadata.Labels
 	u.data[bringUpSecret] = map[string]string{}
 	for k, v := range o.Data {
@@ -197,5 +301,81 @@ func TestRotationRollsBringUpBeforeRevoke(t *testing.T) {
 	_, _, err = w.rotate(id, c, "credential-rotation-a")
 	if err == nil || !strings.Contains(err.Error(), "region "+selfFix+": Secret huawei-evs-csi/cloud-config and the workloads that read it") || strings.Contains(strings.Join(id.calls, " "), "revoke") {
 		t.Errorf("a region that does not render: %v, calls %v", err, id.calls)
+	}
+}
+
+// TestRotationMovesTheObjectStorage: where the object storage signs with the
+// cloud key, a rotation gives the new key to it in both regions of the one
+// cloud: the seed, object-storage, the registry and the backups hold it, and the
+// registry has rolled, before the old key is revoked. A registry that does not
+// roll holds the revoke back, and a refused new key puts the old one back.
+func TestRotationMovesTheObjectStorage(t *testing.T) {
+	want := func(k map[string]string) string {
+		return k["access_key"] + " " + k["access_key"] + " " + k["access_key"]
+	}
+	w, id, c := newRotWorld(t, "minted")
+	ev, _, err := w.rotate(id, c, "credential-rotation-a")
+	must(t, err)
+	if len(w.up) != 2 {
+		t.Fatalf("the rotation reached %d regions", len(w.up))
+	}
+	for name, u := range w.up {
+		if u.storageOn() != want(newKeyFix) {
+			t.Errorf("region %s: object-storage, the registry and the backups hold %s, not the new key", name, u.storageOn())
+		}
+		if b, _ := base64.StdEncoding.DecodeString(u.data[seedObject]["HARBOR_ROBOT_TOKEN"]); string(b) != "robot" {
+			t.Errorf("region %s: another value of the seed changed: %q", name, b)
+		}
+	}
+	log := strings.Join(w.upLog, "|")
+	if strings.Count(log, " seed") != 2 || strings.Index(log, "revoke (") < strings.LastIndex(log, " seed") {
+		t.Errorf("the order of the writes and the revoke: %q", log)
+	}
+	if !strings.Contains(strings.Join(ev, "\n"), "the object storage has the new key in 2 regions, written in 2") {
+		t.Errorf("evidence %q", ev)
+	}
+
+	w, id, c = newRotWorld(t, "minted")
+	_, _ = w.upRegions(&w.upLog)(context.Background(), nil, kit{self: selfFix, regions: []string{selfFix, peerID}})
+	w.up[peerID].registryStuck = true
+	_, _, err = w.rotate(id, c, "credential-rotation-a")
+	if err == nil || !strings.Contains(err.Error(), "region "+peerID+": Secret harbor/harbor-objectstorage-credentials and the workloads that read it") ||
+		strings.Contains(strings.Join(id.calls, " "), "revoke") {
+		t.Errorf("a registry that does not roll: %v, calls %v", err, id.calls)
+	}
+
+	// The OpenTofu provider's Pod takes the pair as environment too: one that
+	// does not roll, or a copy of the pair that is not there, holds the revoke
+	// back until the limit, and nothing is revoked.
+	for name, c := range map[string]struct {
+		break_ func(*upRegion)
+		want   string
+	}{
+		"the provider's Pod does not roll": {func(u *upRegion) { u.providerStuck = true },
+			"region " + peerID + ": Secret crossplane-system/object-storage and the workloads that read it (Deployment crossplane-system/d has 1 of 1 Pods that started before the Secret object-storage changed"},
+		"the provider's copy is not there": {func(u *upRegion) { u.absent = stateCopy },
+			"region " + peerID + ": Secret crossplane-system/object-storage and the workloads that read it (the rendered Secret crossplane-system/object-storage does not exist)"},
+		"the backups' copy is not there": {func(u *upRegion) { u.absent = backupCopy },
+			"region " + peerID + ": Secret " + backupCopy + " (the rendered Secret " + backupCopy + " does not exist)"},
+	} {
+		w, id, clock := newRotWorld(t, "minted")
+		_, _ = w.upRegions(&w.upLog)(context.Background(), nil, kit{self: selfFix, regions: []string{selfFix, peerID}})
+		c.break_(w.up[peerID])
+		_, code, err := w.rotate(id, clock, "credential-rotation-a")
+		if code != 75 || !strings.Contains(err.Error(), c.want) || strings.Contains(strings.Join(id.calls, " "), "revoke") {
+			t.Errorf("%s: exit code %d, %v, calls %v", name, code, err, id.calls)
+		}
+	}
+
+	w, id, c = newRotWorld(t, "minted")
+	_, _ = w.upRegions(&w.upLog)(context.Background(), nil, kit{self: selfFix, regions: []string{selfFix, peerID}})
+	w.up[peerID].refusedAK = newKeyFix["access_key"]
+	if _, _, err = w.rotate(id, c, "credential-rotation-a"); err == nil || !strings.Contains(err.Error(), "CredentialRefused") {
+		t.Fatalf("a refused key: %v", err)
+	}
+	for name, u := range w.up {
+		if u.storageOn() != want(ownKeyFix) {
+			t.Errorf("region %s after the rollback: the object storage holds %s", name, u.storageOn())
+		}
 	}
 }

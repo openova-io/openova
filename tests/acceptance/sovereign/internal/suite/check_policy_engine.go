@@ -20,7 +20,7 @@ import (
 //     the ClusterPolicy cosign-verified whose every rule only verifies images
 //     (the one legacy rule that SEC-272 keeps).
 //  2. Every ValidatingPolicy and MutatingPolicy, of the cluster and of every
-//     namespace, has status.conditionStatus.ready true, and the image verifier
+//     namespace, and every ImageValidatingPolicy of the cluster has status.conditionStatus.ready true, and the image verifier
 //     the condition Ready True. A region with no ValidatingPolicy fails.
 //  3. The ComplianceModel default holds a check of source kyverno. A check
 //     whose every report result is error fails, and so does a region where
@@ -72,7 +72,7 @@ func (c policyEngineCheck) Run(ctx context.Context, cc *CheckContext, rec StepRe
 			verifier, err = c.legacy(ctx, r, ev)
 			return err
 		})
-		step("every ValidatingPolicy and MutatingPolicy of region "+r.ID+" is ready", func(ev Evidence) (err error) {
+		step("every ValidatingPolicy, MutatingPolicy and ImageValidatingPolicy of region "+r.ID+" is ready", func(ev Evidence) (err error) {
 			validating, err = c.ready(ctx, r, verifier, ev)
 			return err
 		})
@@ -171,15 +171,16 @@ func policyReady(o kube.Object, legacy bool) string {
 	return ""
 }
 
-// ready reads the ValidatingPolicy and MutatingPolicy objects of the region and
+// ready reads the ValidatingPolicy, MutatingPolicy and ImageValidatingPolicy
+// objects of the region and
 // fails unless each is ready, as is the image verifier when there is one. It
 // returns the cluster's ValidatingPolicy objects by name once they were read.
 func (c policyEngineCheck) ready(ctx context.Context, r kube.Region, verifier kube.Object, ev Evidence) (map[string]kube.Object, error) {
 	engine := complianceModeCheck(c)
 	var validating map[string]kube.Object
 	notReady := []string{}
-	for i, resource := range []string{validatingPolicies, mutatingPolicies, validatingNsPolicy, mutatingNsPolicy} {
-		objects, served, err := engine.policyObjects(ctx, r, resource, i >= 2)
+	for i, resource := range []string{validatingPolicies, mutatingPolicies, imagePolicies, validatingNsPolicy, mutatingNsPolicy} {
+		objects, served, err := engine.policyObjects(ctx, r, resource, i >= 3)
 		if err != nil {
 			return validating, err
 		}

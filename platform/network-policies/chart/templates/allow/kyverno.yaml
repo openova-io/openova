@@ -7,10 +7,16 @@ audit run is its proof (platform/network-policies/audit/README.md).
 In, on 9443: the API server calls the admission and cleanup webhooks
 (values.yaml of kyverno 3.9.2, admissionController.webhookServer.port line
 1135, cleanupController.server.port line 1852), and the kubelet probes the
-controllers there. Port 8000 (metering) has no scraper and no rule. No
-policy verifies an image signature (cosignVerified.enabled false in
-bp-kyverno-policies values.yaml), so no controller dials a registry.
-Out: the API server only.
+controllers there. Port 8000 (metering) has no scraper and no rule.
+Out: the API server only. Left denied, and to be admitted before the namespace
+joins enforcedNamespaces: the policy cosign-verified (imageVerification.enabled
+true in bp-kyverno-policies values.yaml, templates/baseline/
+26-image-signature.yaml) verifies the signature of the platform's images, and
+the admission controller reads each image and its signature from the registry
+that holds it on 443: ghcr.io, and after the cutover the Sovereign's own
+registry through the gateway. Enforced without that egress, every such read
+fails, and in its Deny action the policy refuses the workload (a row of
+audit/intended-denials.yaml).
 */ -}}
 {{- define "allow.kyverno.rules" }}
 ingress:

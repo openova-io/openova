@@ -67,7 +67,7 @@ address, with the reason as `error_description`:
 | `customer-unknown` | the customer call answered 404 |
 | `ledger-unavailable` | the customer call answered 502 |
 | `account-not-owned` | the decision call answered 422 |
-| `authorisation-unavailable` | any other answer, no answer, or the options below are not set |
+| `authorisation-unavailable` | any other answer, no answer, or the settings below are missing |
 
 Each call carries a bearer token that the extension signs with the realm's active PS256 key:
 issuer the realm, audience `fingate-authz`, subject and authorised party `fapi-consent`, valid
@@ -80,14 +80,24 @@ HTTP 401 and `invalid_request`; RFC 6749 section 5.2 requires `invalid_client`. 
 26.8.2 and its main branch have the same code, so no upgrade removes the need. `FapiParEndpoint`
 changes that one answer and nothing else.
 
-## Options
+## Settings
 
-Two options of the authenticator's SPI scope, set when Keycloak starts:
+Two settings, the configuration of the step `fapi-consent` in the realm's browser flow:
 
-| Option | Command-line form | Meaning |
-|---|---|---|
-| `authz-url` | `--spi-authenticator-fapi-consent-authz-url=<url>` | Base address of the internal authorisation API, for example the `:8081` listener of `fingate-api`. |
-| `identity-scheme` | `--spi-authenticator-fapi-consent-identity-scheme=<scheme>` | The scheme under which the API resolves the user name to a customer; the ledger adapter defines the schemes it knows. |
+| Setting | Meaning |
+|---|---|
+| `authz-url` | Base address of the internal authorisation API, for example the `:8081` listener of `fingate-api`. |
+| `identity-scheme` | The scheme under which the API resolves the user name to a customer; the ledger adapter defines the schemes it knows. |
+
+Each Organization has its own realm and its own `fingate-api`, so the organization controller
+(`core/controllers/organization`) writes them into the flow of each realm that holds the realm
+profile. The address comes from the Organization's release of bp-fingate, the scheme from the
+annotation `orgs.openova.io/identity-scheme` of the Organization.
+
+A step without a configuration takes both from the options Keycloak starts with
+(`--spi-authenticator-fapi-consent-authz-url=<url>`,
+`--spi-authenticator-fapi-consent-identity-scheme=<scheme>`), which serve one open-banking realm
+only. They never complete a configuration that lacks one of the two.
 
 Without both, Keycloak starts and every realm works; a login that carries a consent ends with
 `authorisation-unavailable`.
@@ -95,7 +105,7 @@ Without both, Keycloak starts and every realm works; a login that carries a cons
 ## What the realm needs
 
 These are realm settings, not part of this extension: the step `fapi-consent` (REQUIRED) after
-the flow that identifies the customer, in the browser flow; the mapper `fapi-consent-claim` on
+the flow that identifies the customer, in the browser flow, with its two settings; the mapper `fapi-consent-claim` on
 each third party's client, with "add to access token" and "add to ID token"; no built-in
 claims-parameter mapper on those clients; an active PS256 key. `test/realm.json` is a working
 example; `test/integration.sh` fills in its client secret and user password, made up for each run.

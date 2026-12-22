@@ -13,12 +13,16 @@ Organization's realm on every reconcile, correcting drift:
                         the global profile fapi-1-advanced and the realm
                         profile above to every client that holds the client
                         role open-banking-third-party.
+  client-scopes.json    the client scopes a partner's client asks for, by the
+                        names the API's documents use: accounts, payments and
+                        fundsconfirmations.
   browser-flow.json     the browser flow, bound as the realm's browser flow:
                         identify the customer (cookie, or user name and
                         password), then the consent step fapi-consent of the
                         provider archive that fapi-init-container.yaml copies
                         in. A step names an authenticator or a sub-flow with
-                        its own steps.
+                        its own steps. The controller adds the configuration
+                        of the consent step, which differs per Organization.
 
 The organization controller reads this ConfigMap by name through a Role in
 this namespace (products/catalyst/chart/templates/controllers/
@@ -57,6 +61,29 @@ data:
             {"condition": "client-roles", "configuration": {"roles": ["open-banking-third-party"]}}
           ],
           "profiles": ["fapi-1-advanced", "open-banking"]
+        }
+      ]
+    }
+  client-scopes.json: |
+    {
+      "clientScopes": [
+        {
+          "name": "accounts",
+          "description": "Read the accounts a customer consented to",
+          "protocol": "openid-connect",
+          "attributes": {"include.in.token.scope": "true", "display.on.consent.screen": "false"}
+        },
+        {
+          "name": "payments",
+          "description": "Make the payments a customer consented to",
+          "protocol": "openid-connect",
+          "attributes": {"include.in.token.scope": "true", "display.on.consent.screen": "false"}
+        },
+        {
+          "name": "fundsconfirmations",
+          "description": "Confirm the funds of an account a customer consented to",
+          "protocol": "openid-connect",
+          "attributes": {"include.in.token.scope": "true", "display.on.consent.screen": "false"}
         }
       ]
     }

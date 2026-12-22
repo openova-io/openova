@@ -17,15 +17,17 @@
 # isolation the primary region gets a second balancer that forwards 443 and
 # 80 to the console gateway's host ports 8443 and 8080.
 #
-# EC2 takes at most 16384 bytes of user data, and the user data of every
-# machine is the rendered file itself: no second-stage download. The
+# EC2 takes at most 16384 bytes of user data. A worker's user data is the
+# rendered file itself. A control plane's names the object that holds its
+# rendered file (first-boot.tf), because that file names the company and the
+# product and this cloud may store neither word in user data. The
 # control-plane render of the shell first boot does not fit, so while the
 # parent passes no pinned node content (the inputs node_content_digest and
 # node_content_version both empty) the validation of regions refuses at plan,
 # before anything is created, a region whose control_plane_size is not empty;
 # empty sizes plan the network and the workers, whose render fits. With both
 # inputs set the control plane boots from the machine image that holds that
-# content and its user data is the image form, which fits; the refusal is
+# content and its document is the image form; the refusal is
 # lifted. A precondition on each machine still refuses a render that does not
 # fit.
 
@@ -72,6 +74,10 @@ data "aws_ami" "ubuntu" {
 # the same name, an older one, var.image_id or the stock one. Of two images
 # with the digest the newest is taken. The user data is the image form of
 # that version, without the parent's six constants, which the image carries.
+# A content version older than node_content_document_since is refused at plan:
+# its first-boot program does not know the object the user data names
+# (first-boot.tf) and stops at its first command, which the parent sees only
+# as silence.
 #
 # Either way only an image of this account, private, all of its volumes
 # encrypted, is taken, and workers stay on the stock image (or var.image_id).
@@ -79,7 +85,15 @@ locals {
   node_content_pinned        = var.node_content_digest != "" && var.node_content_version != ""
   parent_defaults_from_image = local.node_content_pinned || var.parent_defaults_from_image
   node_image_version         = local.node_content_pinned ? var.node_content_version : var.node_image_version
-  node_image_lookup          = local.node_content_pinned ? length(local.control_plane_regions) > 0 : var.image_id == "" && var.node_image_version != ""
+  # The first content version whose program reads its document from an object:
+  # program.readsDocumentSince of infra/node-content/manifest.yaml, which the
+  # parent's copy of the packs does not carry (tests/pinned.tftest.hcl holds the
+  # two equal). A version is v<major>.<minor>.<patch>-<name>-<number>; its
+  # numbers are compared in order, and one of another form is not taken.
+  node_content_document_since = "v1.35.10-k3s1-2"
+  node_content_order          = [for v in [local.node_content_document_since, var.node_content_version] : join(".", [for n in regexall("[0-9]+", v) : format("%010d", tonumber(n))])]
+  node_content_reads_document = can(regex("^v[0-9]{1,9}[.][0-9]{1,9}[.][0-9]{1,9}-[a-z][a-z0-9]{0,30}-[0-9]{1,9}$", var.node_content_version)) && sort(local.node_content_order)[0] == local.node_content_order[0]
+  node_image_lookup           = local.node_content_pinned ? length(local.control_plane_regions) > 0 : var.image_id == "" && var.node_image_version != ""
 }
 
 # Pinned only: every image of this account that holds the pinned content. It
@@ -108,6 +122,10 @@ data "aws_ami_ids" "node" {
     precondition {
       condition     = contains(["", var.node_content_version], var.node_image_version)
       error_message = "The node content is pinned at ${var.node_content_version}: node_image_version must be empty or that version, because node_content_version is the one source of the version."
+    }
+    precondition {
+      condition     = local.node_content_reads_document
+      error_message = "The machine image of node content ${var.node_content_version} cannot boot a control plane on this cloud: its first-boot program does not read the document the user data names. Needed: node content ${local.node_content_document_since} or newer. Build that node content and its machine image (the node-image module), and pin its digest and version in the parent (node_content_digest, node_content_version)."
     }
     postcondition {
       condition     = length(self.ids) > 0
@@ -217,6 +235,19 @@ locals {
   # provider-substitutes.yaml.tftpl states the same number.
   node_interface_mtu = 1500
 
+  # The MTU given to Cilium, published as the registry's mtu
+  # (PROVIDER-INTERFACE.md sections 2.1 and 2.3). A region has a site tunnel
+  # (site-tunnel.tf) when the deployment has a region in another provider
+  # group. site_tunnel_mtu is then ONE setting: the MTU of the tunnel device
+  # (siteTunnel.mtu), the substitute CILIUM_MTU of the first boot and the
+  # registry's mtu, so the three cannot differ. With 1420 the rehearsal
+  # measured pods at 1325 and no fragments. The four stand here, not in
+  # site-tunnel.tf, because tools/guards/cmd/cilium-mtu reads this file.
+  site_tunnel_enabled   = var.region_count_total > length(var.regions)
+  site_tunnel_mtu       = 1420
+  cilium_mtu            = local.site_tunnel_enabled ? local.site_tunnel_mtu : local.node_interface_mtu
+  cilium_mtu_substitute = local.site_tunnel_enabled ? "CILIUM_MTU: \"${local.site_tunnel_mtu}\"\n" : ""
+
   primary_mesh_id = var.cluster_mesh_id > 0 ? var.cluster_mesh_id : 1
   mesh_name       = { for r in var.regions : r.code => local.region_position[r.code] == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name : trim(substr(lower("${local.first_label}-${r.code}"), 0, 32), "-") }
   mesh_id         = { for r in var.regions : r.code => local.primary_mesh_id + local.region_position[r.code] }
@@ -225,6 +256,28 @@ locals {
     region = r.code
     ip     = cidrhost(local.subnet_b_cidr[r.code], 20 + i)
   } }]...)
+
+  # The cluster id of each region's cloud controller. The controller reads it
+  # from the tag kubernetes.io/cluster/<id> of the machine it runs on, finds
+  # only the machines that carry it, and writes each node's pod route into
+  # the one route table that carries it: the public table, the one of the
+  # control plane's subnet. The workers are on one link (subnet b) and reach
+  # each other directly; the control plane is in another zone and reaches
+  # their pods only through these routes.
+  cloud_cluster_id = { for r in var.regions : r.code => "${local.name_prefix}-${r.code}" }
+
+  # The public table holds its own routes (the local route, the internet
+  # route, the object storage endpoint's route, one route to each peer region
+  # and the site tunnel's routes) and, in a region with a control plane, one
+  # route per node that the cloud controller writes: the control plane and
+  # each worker. A region without a control plane runs no cloud controller.
+  # The account holds a table to var.route_table_route_quota routes; the
+  # table's precondition refuses a plan above it.
+  public_table_fixed_routes = { for r in var.regions : r.code => 3
+    + length([for k, v in local.peer_routes : k if v.from == r.code])
+    + length([for k, v in local.site_tunnel_routes : k if v.region == r.code && v.table == "public" && contains(keys(local.control_plane_regions), v.region)])
+  }
+  public_table_routes = { for r in var.regions : r.code => local.public_table_fixed_routes[r.code] + (r.control_plane_size != "" ? 1 + r.worker_count : 0) }
 
   ghcr_pull_username  = "openova-bot"
   ghcr_pull_auth_b64  = base64encode("${local.ghcr_pull_username}:${var.ghcr_pull_token}")
@@ -364,7 +417,19 @@ resource "aws_nat_gateway" "region" {
 resource "aws_route_table" "public" {
   for_each = local.region_by_code
   vpc_id   = aws_vpc.region[each.key].id
-  tags     = { Name = "${local.name_prefix}-${each.key}-public" }
+  # The cluster tag makes it the table of the cloud controller's routes
+  # (cloud_cluster_id); the private table never carries it.
+  tags = {
+    Name                                                        = "${local.name_prefix}-${each.key}-public"
+    "kubernetes.io/cluster/${local.cloud_cluster_id[each.key]}" = "owned"
+  }
+
+  lifecycle {
+    precondition {
+      condition     = local.public_table_routes[each.key] <= var.route_table_route_quota
+      error_message = "The public route table of ${each.key} would hold ${local.public_table_routes[each.key]} routes, above the ${var.route_table_route_quota} the cloud account holds in one table (its quota Routes per route table, route_table_route_quota): ${local.public_table_fixed_routes[each.key]} of its own (local, internet, object storage endpoint, peer regions, site tunnel) and ${local.public_table_routes[each.key] - local.public_table_fixed_routes[each.key]} the cloud controller writes, one per node (the control plane and ${each.value.worker_count} workers). The region takes at most ${max(0, var.route_table_route_quota - local.public_table_fixed_routes[each.key] - 1)} workers unless the account's quota is raised and route_table_route_quota with it."
+    }
+  }
 }
 
 resource "aws_route_table" "private" {
@@ -520,7 +585,7 @@ locals {
   network_registry_separation = length(var.regions) > 1 && length(distinct(values(local.zone_a))) == length(var.regions) ? "zone" : "none"
   network_registry = {
     podSupernet      = local.pod_supernet
-    mtu              = local.node_interface_mtu
+    mtu              = local.cilium_mtu
     regionSeparation = local.network_registry_separation
     controlPlaneAccess = {
       adminCIDRs       = var.admin_cidrs
@@ -546,10 +611,10 @@ locals {
               ips  = [local.control_plane_ip[c]]
               port = var.clustermesh_proxy_port
             }
-          } : k => v if length(var.regions) > 1
+          } : k => v if local.region_total > 1
         },
         # The site tunnel to a peer of another provider group (site-tunnel.tf).
-        { for k, v in { siteTunnel = { endpoint = aws_eip.cp[c].public_ip, port = local.site_tunnel_port, gatewayAddress = local.control_plane_ip[c], tunnelAddress = local.site_tunnel_address[c], mtu = local.site_tunnel_mtu } } : k => v if local.site_tunnel_paired },
+        { for k, v in { siteTunnel = { endpoint = aws_eip.cp[c].public_ip, port = local.site_tunnel_port, gatewayAddress = local.control_plane_ip[c], tunnelAddress = local.site_tunnel_address[c], mtu = local.site_tunnel_mtu } } : k => v if local.site_tunnel_enabled },
       )
     ]
   }
@@ -566,9 +631,12 @@ locals {
     } if p != c
   ]) : "" }
 
-  # The kubeconfig PUT-back of every region: the primary at the deployment,
-  # the others with ?region=<code>.
-  kubeconfig_put_block = { for c in local.region_keys : c => <<-EOT
+  # The kubeconfig post-back of every region, by its position in the whole
+  # Sovereign (not its place in this group): the region at position 0 PUTs at
+  # the deployment; every other region posts on the per-region channel with
+  # the parent's region key <code>-<position>, its peer kubeconfig and its node
+  # address, as a region of the other pack in the same place does.
+  kubeconfig_put_block = { for c in local.region_keys : c => local.region_position[c] == 0 ? <<-EOT
     - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig'
     - |
       curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
@@ -576,7 +644,21 @@ locals {
         -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" \
         -H "Content-Type: application/x-yaml" \
         --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig \
-        "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig${c == local.region_keys[0] ? "" : "?region=${c}"}"
+        "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig"
+  EOT
+    : <<-EOT
+    - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig'
+    - |
+      jq -n --arg r '${c}-${local.region_position[c]}' --arg ip "$${NODE_IP}" \
+        --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig \
+        --rawfile pk /var/lib/catalyst/handover-peer.kubeconfig \
+        '{deploymentId:"${var.deployment_id}",regionKey:$r,kubeconfigYaml:$kc,peerKubeconfig:$pk,nodeInternalIp:$ip}' \
+      | curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
+        -X POST \
+        -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" \
+        -H "Content-Type: application/json" \
+        --data-binary @- \
+        "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
   EOT
   }
 
@@ -633,29 +715,26 @@ locals {
     # SEC-060: the salt of the derived Keycloak client secrets.
     keycloak_client_secret_salt = random_password.keycloak_client_secret_salt.result
 
-    region_canonical_label         = local.region_label[r.code]
-    primary_region_canonical_label = local.region_label[local.region_keys[0]]
-    replica_region_canonical_label = length(var.regions) > 1 ? local.region_label[local.region_keys[1]] : ""
+    region_canonical_label = local.region_label[r.code]
+    # The primary and the replica are positions 0 and 1 of the whole
+    # Sovereign (local.regions_total), which another pack may build.
+    primary_region_canonical_label = local.regions_total[0].cloudRegion
+    replica_region_canonical_label = length(local.regions_total) > 1 ? local.regions_total[1].cloudRegion : ""
 
     provider_api_cidrs_yaml = jsonencode(var.provider_api_cidrs)
     gitops_repo_url         = var.gitops_repo_url
     gitops_branch           = var.gitops_branch
     parent_domains_yaml     = local.parent_domains_yaml
-    sovereign_regions_json = jsonencode([for rr in var.regions : {
-      provider         = "aws"
-      cloudRegion      = local.region_label[rr.code]
-      controlPlaneSize = rr.control_plane_size
-      workerSize       = rr.worker_size
-      workerCount      = rr.worker_count
-    }])
-    sovereign_configured_regions_yaml = jsonencode([for rr in var.regions : local.region_label[rr.code]])
+    # Every region of the Sovereign, not only this pack's.
+    sovereign_regions_json            = jsonencode(local.regions_total)
+    sovereign_configured_regions_yaml = jsonencode([for e in local.regions_total : e.cloudRegion])
 
     bcp_topology             = var.bcp_topology
     enable_hot_standby       = var.enable_hot_standby
     enable_shared_pg         = var.enable_shared_pg
     default_storage_class    = var.default_storage_class
-    sovereign_cnpg_instances = length(var.regions) > 1 ? "2" : "1"
-    continuum_enabled        = length(var.regions) > 1 ? "true" : "false"
+    sovereign_cnpg_instances = local.region_total > 1 ? "2" : "1"
+    continuum_enabled        = local.region_total > 1 ? "true" : "false"
     marketplace_enabled      = var.marketplace_enabled
     qa_fixtures_enabled      = var.qa_fixtures_enabled
     # The variables document of the region (contract C5); the template reads
@@ -707,12 +786,17 @@ locals {
     provider_overlay_path       = "./clusters/_template/providers/aws"
 
     # CLD-131 — the pack substitutes; a paired region adds the site tunnel's
-    # CILIUM_MTU (site-tunnel.tf).
+    # CILIUM_MTU (site-tunnel.tf). REGION_POD_CIDR is the region's own pod
+    # range, the --cluster-cidr of the cloud controller's route controller
+    # (slot 55e): it owns the routes inside it and no peer region's.
+    # REGION_CLOUD_ROUTES turns that controller on; it comes with the range
+    # and with the cluster tags of this module, so an installation built
+    # before either keeps the controller off (slot 55e's default).
     provider_substitutes_yaml = join("", [templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
       default_storage_class  = var.default_storage_class
       clustermesh_proxy_port = var.clustermesh_proxy_port
       node_external_ip_value = aws_eip.cp[r.code].public_ip
-    }), local.site_tunnel_substitutes])
+    }), local.site_tunnel_substitutes, "REGION_POD_CIDR: \"${local.region_pod_cidr[r.code]}\"\nREGION_CLOUD_ROUTES: \"true\"\n"])
     mesh_peers_json            = local.mesh_peers_json[r.code]
     node_content_version       = var.node_content_version
     parent_defaults_from_image = local.parent_defaults_from_image
@@ -721,7 +805,10 @@ locals {
       registry_pull_user           = "robot$openova-bot"
       registry_pull_password       = var.harbor_robot_token
       registry_hosted_rewrite      = true
-      kubeconfig_put_url           = "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig${r.code == local.region_keys[0] ? "" : "?region=${r.code}"}"
+      kubeconfig_put_url           = local.region_position[r.code] == 0 ? "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig" : ""
+      kubeconfig_channel           = local.region_position[r.code] == 0 ? "fallback" : "always"
+      kubeconfig_region_key        = local.region_position[r.code] == 0 ? r.code : "${r.code}-${local.region_position[r.code]}"
+      kubeconfig_channel_node_ip   = true
       kubeconfig_retries           = 60
       kubeconfig_retry_seconds     = 10
       k3s_oidc                     = true
@@ -733,6 +820,17 @@ locals {
   }) }
 
   control_plane_render = { for code, raw in local.control_plane_render_raw : code => replace(raw, "/(?m)^[ ]*#( |$).*\n/", "") }
+
+  # The user data of a control plane: the one call that reads the document
+  # above from the bucket of first-boot.tf. Every value is this module's or
+  # the cloud's own (the cloud names the bucket), none is the parent's.
+  first_boot_key = { for r in var.regions : r.code => "control-plane/${local.region_position[r.code]}" }
+  control_plane_user_data = { for code, doc in local.control_plane_render : code => "#cloud-config\nruncmd:\n  - ${jsonencode([
+    "sovereign-ops", "firstboot", "run",
+    "--document=https://${aws_s3_bucket.boot.bucket_regional_domain_name}/${local.first_boot_key[code]}",
+    "--document-region=${aws_s3_bucket.boot.region}",
+    "--document-sha256=${sha256(doc)}",
+  ])}\n" }
 
   # The comment lines leave the worker render as they leave the control plane's,
   # so the bytes EC2 receives are the bytes the size guard measures.
@@ -825,14 +923,14 @@ resource "aws_instance" "cp" {
   instance_type               = each.value.control_plane_size
   subnet_id                   = aws_subnet.a[each.key].id
   private_ip                  = local.control_plane_ip[each.key]
-  secondary_private_ips       = local.site_tunnel_paired ? [local.site_tunnel_address[each.key]] : null
+  secondary_private_ips       = local.site_tunnel_enabled ? [local.site_tunnel_address[each.key]] : null
   vpc_security_group_ids      = [aws_security_group.region[each.key].id]
   key_name                    = aws_key_pair.main.key_name
-  iam_instance_profile        = aws_iam_instance_profile.node.name
+  iam_instance_profile        = aws_iam_instance_profile.control_plane[each.key].name
   associate_public_ip_address = true
   # The gateway and the Cilium tunnel carry addresses of other machines.
   source_dest_check = false
-  user_data         = local.control_plane_render[each.key]
+  user_data         = local.control_plane_user_data[each.key]
 
   metadata_options {
     http_endpoint               = "enabled"
@@ -846,7 +944,10 @@ resource "aws_instance" "cp" {
     encrypted   = true
   }
 
-  tags = { Name = "${local.name_prefix}-${each.key}-cp" }
+  tags = {
+    Name                                                        = "${local.name_prefix}-${each.key}-cp"
+    "kubernetes.io/cluster/${local.cloud_cluster_id[each.key]}" = "owned"
+  }
 
   lifecycle {
     ignore_changes = [ami, user_data]
@@ -856,16 +957,14 @@ resource "aws_instance" "cp" {
       error_message = "The control-plane render of the shared template is empty."
     }
 
-    # The render is the user data itself. The shell form does not fit, and
-    # while the node content is not pinned the validation of regions refuses
-    # the plan before this machine is planned; the image form fits.
     precondition {
-      condition     = length(local.control_plane_render[each.key]) <= local.user_data_limit_bytes
-      error_message = "The control-plane user data is larger than the 16384 bytes this cloud takes: a control plane on this cloud is refused until first boot is smaller."
+      condition     = length(local.control_plane_user_data[each.key]) <= local.user_data_limit_bytes
+      error_message = "The control-plane user data is larger than the 16384 bytes this cloud takes."
     }
   }
 
-  depends_on = [aws_route.public_internet, aws_route_table_association.a]
+  # The document and the right to read it are there before the machine asks.
+  depends_on = [aws_route.public_internet, aws_route_table_association.a, aws_s3_object.boot, aws_iam_role_policy.first_boot, aws_iam_role_policy.control_plane]
 }
 
 resource "aws_eip_association" "cp" {
@@ -898,7 +997,10 @@ resource "aws_instance" "worker" {
     encrypted   = true
   }
 
-  tags = { Name = "${local.name_prefix}-${each.key}" }
+  tags = {
+    Name                                                                 = "${local.name_prefix}-${each.key}"
+    "kubernetes.io/cluster/${local.cloud_cluster_id[each.value.region]}" = "owned"
+  }
 
   lifecycle {
     ignore_changes = [ami, user_data]
@@ -1022,6 +1124,18 @@ resource "aws_lb_listener" "console" {
 locals {
   region_position = { for i, r in var.regions : r.code => r.index >= 0 ? r.index : i }
   region_total    = max(var.region_count_total, length(var.regions), [for p in values(local.region_position) : p + 1]...)
+  # Every region of the whole Sovereign in the order of its position, in the
+  # RegionSpec shape of SOVEREIGN_REGIONS_JSON. The engine passes it when more
+  # than one pack builds the Sovereign; empty means this pack's own regions.
+  regions_total = jsondecode(var.regions_total_json != "" ? var.regions_total_json : jsonencode([
+    for rr in var.regions : {
+      provider         = "aws"
+      cloudRegion      = local.region_label[rr.code]
+      controlPlaneSize = rr.control_plane_size
+      workerSize       = rr.worker_size
+      workerCount      = rr.worker_count
+    }
+  ]))
 }
 
 # ── The peers of the Sovereign (var.peer_registry_json) ─────────────────

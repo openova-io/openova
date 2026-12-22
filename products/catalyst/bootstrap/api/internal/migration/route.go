@@ -64,12 +64,13 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/decisions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/migration/endpoint"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 )
 
 const (
 	// Namespace is the namespace of every migration object.
-	Namespace = "vm-migration-system"
+	Namespace = endpoint.Namespace
 	// APIVersion is the API version of every migration object.
 	APIVersion = "migration.openova.io/v1alpha1"
 	// RequestedBy is the annotation that names the e-mail address of the

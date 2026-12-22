@@ -63,10 +63,8 @@ spec:
       # controller watches).
       # 1.1.4 (Fix #158): kubectlImage switched from bitnami/kubectl:1.31
       # (deleted from Docker Hub 2025-08) to bitnamilegacy/kubectl:1.31.4.
-      # 1.2.0 (ADR-0011 / #4002): adds the cloud-agnostic XCloudAdoption XRD
-      # + opentofu-cloud-adoption Composition — the OpenTofu→Crossplane
-      # adoption seam. Crossplane now OBSERVES the Phase-0 cloud resources
-      # (ELB / nodes / VPC) by external-name on BOTH Hetzner and Huawei.
+      # 1.2.0 (ADR-0011 / #4002) added the kind XCloudAdoption and its
+      # Composition; both are deleted (SOV-450), and the chart renders neither.
       # 1.3.0 (Refs #4773): UserAccess de-coupled from Crossplane — the
       # XRD/Claim (which spawned XUserAccess composites that could never
       # bind, an unbounded leak that starved the shared Crossplane reconcile
@@ -74,10 +72,8 @@ spec:
       # is replaced by a plain namespaced CRD reconciled by the
       # catalyst-useraccess-controller. Removes the retired legacy
       # Composition + the `userAccess.compositionEnabled` toggle.
-      # 1.3.4 (#5270): cloudadoption Huawei endpoint hosts use the real HCS
-      # region — the kom4dc 2-VPC-mimic pseudo-region suffix (-a/-b) is
-      # stripped for the API host only (the me-east-215-a/-b hosts are
-      # NXDOMAIN; 16/24 adoptions never Observed on hw278).
+      # No value is set below: the default Compositions are the chart's
+      # (defaults of its values.yaml), the same in every region.
       version: 1.3.22
       sourceRef:
         kind: HelmRepository

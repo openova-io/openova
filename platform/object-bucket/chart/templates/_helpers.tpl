@@ -30,9 +30,11 @@ merged: the two lists are concatenated, and a Context listed in both is refused 
 {{- /*
 objectBucket.contexts: the checked Contexts of objectBucket.entries as a JSON list. Each element:
 key (<consumer namespace>/<name>/<alias>), name, alias, namespace, path, bucket, user, versioning,
-retentionDays. The render fails on an entry that is not a Context of object-storage v1, on a
-binding path that is not the consumer's own, on a Context listed twice and on a retentionDays above
-255, which the in-cluster implementation does not offer. The bucket name is the
+objectLock, retentionDays. The render fails on an entry that is not a Context of object-storage v1,
+on a binding path that is not the consumer's own, on a Context listed twice and on a retentionDays
+above 255, which the in-cluster implementation does not offer. An objectLock that is no boolean or
+has no versioning is refused by the Context's own Job, so it stops no other Context of the release.
+The bucket name is the
 entry name and a digest of the key, so two consumers of one name never share a bucket; the
 SeaweedFS identity of the key has the bucket's name.
 */ -}}
@@ -79,7 +81,7 @@ SeaweedFS identity of the key has the bucket's name.
 {{- if hasKey $seen $key }}{{ fail (printf "%s: the Context %s is listed twice" $at $key) }}{{ end }}
 {{- $_ := set $seen $key true }}
 {{- $bucket := printf "%s-%s" (trunc 54 $name | trimSuffix "-") (sha256sum $key | trunc 8) }}
-{{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "bucket" $bucket "user" $bucket "versioning" $versioning "retentionDays" $days) }}
+{{- $out = append $out (dict "key" $key "name" $name "alias" $alias "namespace" $ns "path" $path "bucket" $bucket "user" $bucket "versioning" $versioning "objectLock" ($e.objectLock | default false) "retentionDays" $days) }}
 {{- end }}
 {{- if and $out (ne .Release.Namespace .Values.seaweedfs.namespace) }}
 {{- fail (printf "bp-object-bucket: a release with Contexts runs in namespace %s (seaweedfs.namespace), not %s" .Values.seaweedfs.namespace .Release.Namespace) }}
@@ -148,6 +150,7 @@ spec:
             - {name: USER_NAME, value: {{ $ctx.user | quote }}}
             - {name: BINDING_PATH, value: {{ $ctx.path | quote }}}
             - {name: VERSIONING, value: {{ $ctx.versioning | toString | quote }}}
+            - {name: OBJECT_LOCK, value: {{ $ctx.objectLock | default false | toString | quote }}}
             - {name: RETENTION_DAYS, value: {{ $ctx.retentionDays | int64 | toString | quote }}}
             - {name: SEAWEEDFS_MASTER, value: {{ $root.Values.seaweedfs.master | quote }}}
             - {name: SEAWEEDFS_FILER, value: {{ $root.Values.seaweedfs.filer | quote }}}

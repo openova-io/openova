@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/migration/endpoint"
 )
 
 // TypeHypervisor is the source type of the virtual machines a hypervisor
@@ -30,17 +32,14 @@ const HypervisorPageSize = 500
 
 // Hypervisor lists the virtual machines of one SourceProvider through the
 // migration controller's internal route
-// GET /internal/v1/providers/{name}/machines. The route resolves the provider
-// in the migration controller's own namespace; Namespace is the MachineSource's
-// own namespace, taken from the object, so the controller reached and the
-// provider named are always those of the source's namespace.
+// GET /internal/v1/providers/{name}/machines. The controller asked is the one
+// bp-vm-migration installs, at endpoint.ControllerURL whatever the namespace of
+// the MachineSource; the route resolves the provider in the controller's own
+// namespace.
 type Hypervisor struct {
-	// Namespace is the MachineSource's namespace: the migration controller of
-	// that namespace is the one asked.
-	Namespace string
 	// Provider is the name of the SourceProvider whose machines are listed.
 	Provider string
-	// BaseURL overrides the migration controller's address, for tests.
+	// BaseURL overrides endpoint.ControllerURL, for tests.
 	BaseURL string
 	// TokenFile overrides MigrationTokenFile, for tests.
 	TokenFile string
@@ -104,10 +103,7 @@ func (h *Hypervisor) Enumerate(ctx context.Context) (Enumeration, error) {
 func (h *Hypervisor) list(ctx context.Context) ([]hypervisorMachine, error) {
 	base := h.BaseURL
 	if base == "" {
-		if h.Namespace == "" {
-			return nil, errors.New("no namespace")
-		}
-		base = "http://vm-migration-controller." + h.Namespace + ".svc:8080"
+		base = endpoint.ControllerURL
 	}
 	path := h.TokenFile
 	if path == "" {

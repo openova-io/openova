@@ -116,7 +116,7 @@ func newPolicyEnv(t *testing.T) *policyEnv {
 	t.Cleanup(f.wg.Wait)
 	l := syncedCache()
 	rt := newRoutes(t, l)
-	rt.avail = cloudOffers{}
+	rt.avail = fixed(cloudOffers{})
 	d := intent.Deps{Git: f, Cache: c, ClusterID: testCluster, FQDN: testFQDN, SyncWait: 3 * time.Second}
 	rt.deps = func() (intent.Deps, error) { return d, nil }
 	return &policyEnv{rt: rt, git: f, cache: c, list: l}

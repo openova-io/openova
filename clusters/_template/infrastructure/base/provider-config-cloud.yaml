@@ -27,6 +27,16 @@
 # mounts from ConfigMap crossplane-system/opentofu-cli-config: one oci_mirror,
 # no other method, so no provider comes from the public registry.
 #
+# The credential .git-credentials is the login of the Git server from which a
+# Remote Workspace takes its module (the private repository
+# openova/provider-pack). provider-opentofu writes it to a folder of its own and
+# git's credential helper reads it there (spike CLD-050, E4). Its source is a
+# file the provider pod always has: empty from ConfigMap
+# crossplane-system/opentofu-git-login, and the login once Secret
+# crossplane-system/provider-pack-git exists. An absent file would fail every
+# Workspace of this object, the state canary included; an empty one fails only
+# the fetch from the private repository.
+#
 # The cloud credential is not part of this object, and no story adds it: a
 # credentials entry here is read for every Workspace of it, the state canary
 # included, so the canary would fail before the hand-over, and always on a
@@ -46,6 +56,10 @@ spec:
       source: Filesystem
       fs:
         path: /etc/opentofu/cli/.tofurc
+    - filename: .git-credentials
+      source: Filesystem
+      fs:
+        path: /var/run/secrets/openova/provider-pack/.git-credentials
   configuration: |
     terraform {
       backend "s3" {

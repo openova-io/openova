@@ -606,3 +606,55 @@ func TestOrgScopeGuard_SovereignAdminKeepsItsReach(t *testing.T) {
 		}
 	}
 }
+
+// TestOrgScopeGuard_AccessReads: an Organization session reads the access
+// targets and grants, whose routes confine it to its own Organization by its
+// claims (internal/accessintent caller.go); it writes neither, and no sibling
+// path opens. Those routes read the claims and not the host, so any other
+// session on the console host of an Organization stays refused: it would read
+// the rows of every Organization there.
+func TestOrgScopeGuard_AccessReads(t *testing.T) {
+	reg, err := newTestTenantIndex(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seedIndex(reg, store.TenantRegistration{Host: "console.acme.example.org", TenantID: "t1", TenantKind: store.TenantKindOrg}); err != nil {
+		t.Fatal(err)
+	}
+	guard := (&Handler{log: quietLog(), tenants: reg}).OrgScopeGuard(http.HandlerFunc(orgScopeGuardTestHandler))
+	org := &auth.Claims{Email: "ana@example.org", Tier: orgScopedTier, Org: "acme"}
+	admin := &auth.Claims{Email: "admin@example.org", Tier: "admin"}
+	const own, sov, base = "console.acme.example.org", "console.example.org", "/api/v1/sovereigns/s1"
+	for _, c := range []struct {
+		name         string
+		who          *auth.Claims
+		host         string
+		method, path string
+		want         int
+	}{
+		{"targets", org, sov, http.MethodGet, "/access/targets", http.StatusOK},
+		{"grants", org, sov, http.MethodGet, "/access/grants", http.StatusOK},
+		{"targets on its own host", org, own, http.MethodGet, "/access/targets", http.StatusOK},
+		{"a request", org, sov, http.MethodPost, "/access/grants", http.StatusForbidden},
+		{"a withdrawal", org, sov, http.MethodDelete, "/access/grants/shop/g1", http.StatusForbidden},
+		{"an approval", org, sov, http.MethodPost, "/access/grants/shop/g1/approvals", http.StatusForbidden},
+		{"a target written", org, sov, http.MethodPut, "/access/targets/shop/db", http.StatusForbidden},
+		{"a target deleted", org, sov, http.MethodDelete, "/access/targets/shop/db", http.StatusForbidden},
+		{"a write on the list of targets", org, sov, http.MethodPost, "/access/targets", http.StatusForbidden},
+		{"a path under targets", org, sov, http.MethodGet, "/access/targets/shop/db", http.StatusForbidden},
+		{"a sibling path", org, sov, http.MethodGet, "/access/sessions", http.StatusForbidden},
+		{"a path that only starts alike", org, sov, http.MethodGet, "/access/grants-all", http.StatusForbidden},
+		{"the generic list of the kind", org, sov, http.MethodGet, "/k8s/accesstarget", http.StatusForbidden},
+		{"a session of the Sovereign on the host of an Organization", admin, own, http.MethodGet, "/access/targets", http.StatusForbidden},
+		{"the same for grants", admin, own, http.MethodGet, "/access/grants", http.StatusForbidden},
+		{"a session of the Sovereign on its own host", admin, sov, http.MethodGet, "/access/targets", http.StatusOK},
+	} {
+		req := httptest.NewRequest(c.method, base+c.path, nil)
+		req.Header.Set("X-Forwarded-Host", c.host)
+		rec := httptest.NewRecorder()
+		guard.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, c.who)))
+		if rec.Code != c.want {
+			t.Errorf("%s: %s %s on %s = %d %s, want %d", c.name, c.method, c.path, c.host, rec.Code, rec.Body.String(), c.want)
+		}
+	}
+}

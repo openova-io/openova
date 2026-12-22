@@ -161,11 +161,12 @@ variable "sovereign_fqdn" {
 
 variable "regions" {
   type = list(object({
-    code              = string
-    cloud_region      = string
-    availability_zone = optional(string, "")
+    code               = string
+    cloud_region       = string
+    availability_zone  = optional(string, "")
+    control_plane_size = optional(string)
   }))
-  description = "The regions of the Sovereign, as in the bootstrap module; this module reads only the code and the cloud region of each, and the other attributes of an entry are dropped."
+  description = "The regions of the Sovereign, as in the bootstrap module; this module reads only the code, the cloud region and the control plane size of each (empty: a region without a control plane, whose table no cloud controller writes), and the other attributes of an entry are dropped."
   validation {
     condition     = length(var.regions) >= 1
     error_message = "regions must have at least one entry."
@@ -173,6 +174,19 @@ variable "regions" {
   validation {
     condition     = length(distinct([for r in var.regions : r.cloud_region])) == 1
     error_message = "Every regions[].cloud_region must be the same: this cloud cannot span cloud regions."
+  }
+}
+
+# The region's cloud controller writes one route per node, the pool's
+# included, into the one route table that carries the region's cluster tag
+# (main.tf reads its present routes); a pool the table cannot hold is refused.
+variable "route_table_route_quota" {
+  type        = number
+  default     = 50
+  description = "The cloud account's quota Routes per route table (Service Quotas code L-93826ACB): 50 unless the account's quota is raised, at most 1000. A pool whose nodes would take the region's routed table above it is refused."
+  validation {
+    condition     = var.route_table_route_quota >= 1 && var.route_table_route_quota <= 1000 && floor(var.route_table_route_quota) == var.route_table_route_quota
+    error_message = "route_table_route_quota must be a whole number from 1 to 1000 (the cloud account's quota Routes per route table)."
   }
 }
 

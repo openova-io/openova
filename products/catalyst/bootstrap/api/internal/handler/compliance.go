@@ -534,6 +534,7 @@ func (c *ComplianceHandler) Start(ctx context.Context) {
 		return
 	}
 	go c.runWatch(ctx)
+	compliance.ExportPolicyModes(c.k8sCache.Clusters, c.policyModes)
 	// Rule R reads the stream of the API's own cluster, which only a Sovereign has
 	// (chrootClusterID): elsewhere its answer stays not known, and nothing waits.
 	if c.cfg.RuntimeNATSURL != "" && strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) != "" {
@@ -628,7 +629,7 @@ func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 }
 
 // policyMetaFrom reads the per-policy metadata of a policy object of the
-// engine (a ClusterPolicy, Policy, ValidatingPolicy or MutatingPolicy) so the
+// engine (an object of any kind of adapters.PolicyMode.Kinds) so the
 // per-policy drill-down (TC-026, slice U4) can render Severity + Rule list
 // off in-memory state without the apiserver round-trip. Reads:
 //
@@ -1385,10 +1386,9 @@ var (
 		Help:      "Current weighted compliance score (0..100) per (scope, id, environment, sovereign).",
 	}, []string{"scope", "id", "environment", "sovereign"})
 
-	// catalyst_compliance_violations_total — running total of
-	// per-policy fail observations. Mimir's recording rule
-	// `catalyst:compliance_violations:by_policy:5m_rate` reads
-	// the rate of this counter for the trend dashboard.
+	// catalyst_compliance_violations_total — running total of per-policy fail
+	// observations. Mimir's `catalyst:compliance_violations:by_policy:5m_rate`
+	// reads the rate of this counter for the trend dashboard.
 	metricComplianceViolations = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "catalyst",
 		Subsystem: "compliance",

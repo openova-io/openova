@@ -48,12 +48,20 @@ type Committed struct {
 	Body    []byte
 }
 
+// IsDefault reports whether the cluster holds the platform's default offer:
+// version 0, which catalyst-api commits while no offer was ever published.
+// There is nothing to import: the engine takes its own default offer and
+// publishes version 1.
+func (c Committed) IsDefault() bool { return c.Version == 0 }
+
 // CommittedFrom reads the committed offer from the ConfigMap's annotations and
-// data; false when it holds none (no or no positive version, no hash, no
-// document).
+// data; false when it holds none (no version or a negative one, no hash, no
+// document). Version 0 is the default offer (IsDefault) only when the document
+// is version 0 too and is the one hashed: a published document under a wrong
+// annotation is not read as an offer never published.
 func CommittedFrom(annotations, data map[string]string) (Committed, bool) {
 	v, err := strconv.ParseInt(strings.TrimSpace(annotations[VersionAnnotation]), 10, 64)
-	if err != nil || v <= 0 {
+	if err != nil || v < 0 {
 		return Committed{}, false
 	}
 	h := strings.TrimSpace(annotations[HashAnnotation])
@@ -61,7 +69,23 @@ func CommittedFrom(annotations, data map[string]string) (Committed, bool) {
 	if h == "" || strings.TrimSpace(body) == "" {
 		return Committed{}, false
 	}
-	return Committed{Version: v, Hash: h, Body: []byte(body)}, true
+	c := Committed{Version: v, Hash: h, Body: []byte(body)}
+	if c.IsDefault() && !holdsVersionZero(c) {
+		return Committed{}, false
+	}
+	return c, true
+}
+
+// holdsVersionZero reports whether c's document says version 0 and hashes to
+// c's hash.
+func holdsVersionZero(c Committed) bool {
+	if h, err := hashOf(c.Body); err != nil || h != c.Hash {
+		return false
+	}
+	var head struct {
+		Version *int64 `json:"version"`
+	}
+	return json.Unmarshal(c.Body, &head) == nil && head.Version != nil && *head.Version == 0
 }
 
 // OfferOf reads the committed document back into the offer the store writes,

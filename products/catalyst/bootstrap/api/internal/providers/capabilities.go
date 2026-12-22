@@ -10,6 +10,7 @@ package providers
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // Preflighter runs before `tofu plan`. Replaces VPCQuotaHook and VPCReclaimHook.
@@ -81,6 +82,22 @@ type ApplyErrorClass struct {
 	// StopOnRepeat stops the retries when an address of this failure has now
 	// failed three consecutive times: more attempts cannot help.
 	StopOnRepeat bool
+}
+
+// RegionLabeler states the region label the provider's module derives, which
+// every module of a deployment of more than one provider is told.
+type RegionLabeler interface {
+	// RegionLabel is the label of the region of code and cloudRegion, "" when
+	// the part it is made of is empty.
+	RegionLabel(code, cloudRegion string) string
+}
+
+// RegionLabelOf is the label <prefix>-<word>-rtz-prod, "" for an empty word.
+func RegionLabelOf(prefix, word string) string {
+	if strings.TrimSpace(word) == "" {
+		return ""
+	}
+	return prefix + "-" + word + "-rtz-prod"
 }
 
 // OrphanSweeper replaces the five SweepOrphan* methods.

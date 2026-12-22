@@ -42,6 +42,14 @@ mock_provider "huaweicloud" {
       id = "kp-mock-1"
     }
   }
+  # The virtual IP of the tunnel address: a free address of the node subnet
+  # 10.191.1.0/24 of the fixture, as the cloud picks it.
+  mock_resource "huaweicloud_networking_vip" {
+    defaults = {
+      id         = "vip-mock-1"
+      ip_address = "10.191.1.254"
+    }
+  }
   mock_resource "huaweicloud_obs_bucket" {
     defaults = {
       id = "catalyst-test-bucket"
@@ -204,11 +212,12 @@ run "regions_in_another_pack_publish_the_site_tunnel" {
 
   variables {
     region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
   }
 
   assert {
-    condition     = jsonencode(jsondecode(output.network_registry).regions[0].siteTunnel) == jsonencode({ endpoint = "203.0.113.10", gatewayAddress = "10.20.1.10", mtu = 1420, port = 51820, tunnelAddress = "10.191.255.1" })
-    error_message = "The registry must carry the control-plane public address, port 51820, the control-plane private address and the last-but-one /24's first address of the VPC range as siteTunnel."
+    condition     = jsonencode(jsondecode(output.network_registry).regions[0].siteTunnel) == jsonencode({ endpoint = "203.0.113.10", gatewayAddress = "10.20.1.10", mtu = 1420, port = 51820, tunnelAddress = "10.191.1.254" })
+    error_message = "The registry must carry the control-plane public address, port 51820, the control-plane private address and the address of the region's virtual IP in its node subnet as siteTunnel."
   }
 
   assert {
@@ -231,6 +240,7 @@ run "paired_region" {
 
   variables {
     region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
     peer_registry_json = jsonencode([
       { code = "region-x", nodeCIDR = "10.211.1.0/24", podCIDR = "10.43.0.0/16", egressAddresses = ["198.18.0.11"], siteTunnel = { endpoint = "198.18.0.21", port = 51820, gatewayAddress = "10.211.1.10", tunnelAddress = "10.211.255.1" } },
       { code = "region-y", nodeCIDR = "10.221.1.0/24", podCIDR = "10.44.0.0/16", egressAddresses = ["198.18.0.13"] },
@@ -253,8 +263,19 @@ run "paired_region" {
   }
 
   assert {
-    condition     = length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_tcp) == 2 && length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_udp) == 2 && length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_icmp) == 2
-    error_message = "The peer's node range and pod range must be admitted once per protocol."
+    condition     = length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_tcp) == 4 && length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_udp) == 4 && length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_icmp) == 4
+    error_message = "The peer's node range and pod range must be admitted once per protocol on each of the two groups of the region's nodes, the region group and the edge group."
+  }
+
+  # A rule of the region group keeps the key "<region>|<range>" it had before
+  # the edge group got its rules, so that a region built before keeps its
+  # rules in place; a rule of the edge group has "<region>|edge|<range>".
+  assert {
+    condition = alltrue([
+      for rules in [huaweicloud_networking_secgroup_rule.site_tunnel_inside_tcp, huaweicloud_networking_secgroup_rule.site_tunnel_inside_udp, huaweicloud_networking_secgroup_rule.site_tunnel_inside_icmp] :
+      jsonencode(sort(keys(rules))) == jsonencode(sort(flatten([for k in local.region_keys : ["${k}|10.211.1.0/24", "${k}|10.43.0.0/16", "${k}|edge|10.211.1.0/24", "${k}|edge|10.43.0.0/16"]])))
+    ])
+    error_message = "The inside rules of the region group must keep the keys \"<region>|<range>\" and those of the edge group must have the keys \"<region>|edge|<range>\"."
   }
 
   assert {
@@ -263,8 +284,39 @@ run "paired_region" {
   }
 
   assert {
-    condition     = jsonencode(jsondecode(output.network_registry).regions[0].siteTunnel) == jsonencode({ endpoint = "203.0.113.10", gatewayAddress = "10.20.1.10", mtu = 1420, port = 51820, tunnelAddress = "10.191.255.1" })
+    condition     = jsonencode(jsondecode(output.network_registry).regions[0].siteTunnel) == jsonencode({ endpoint = "203.0.113.10", gatewayAddress = "10.20.1.10", mtu = 1420, port = 51820, tunnelAddress = "10.191.1.254" })
     error_message = "A peer must not change the region's own siteTunnel."
+  }
+}
+
+# The tunnel address a region publishes lies inside its own node range and
+# is no node's address: the AWS pack refuses a peer whose tunnelAddress is
+# outside the peer's nodeCIDR (tunnel_off_node) or equal to its gatewayAddress
+# (tunnel_on_node), the parent refuses such an entry, and the site-tunnel
+# agent admits the peer's node range as the peer's own range. The address is
+# the one the cloud holds for the region in its node subnet as a virtual IP,
+# so DHCP never gives it to a network interface.
+run "the_tunnel_address_is_inside_the_node_range_and_no_node_holds_it" {
+  command = plan
+
+  variables {
+    region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
+  }
+
+  assert {
+    condition     = alltrue([for r in jsondecode(output.network_registry).regions : cidrcontains(r.nodeCIDR, r.siteTunnel.tunnelAddress) && r.siteTunnel.tunnelAddress != r.siteTunnel.gatewayAddress])
+    error_message = "Every region's siteTunnel.tunnelAddress must lie inside its nodeCIDR and differ from its gatewayAddress."
+  }
+
+  assert {
+    condition     = length(huaweicloud_networking_vip.site_tunnel) == 1 && alltrue([for v in values(huaweicloud_networking_vip.site_tunnel) : v.network_id == "subnet-mock-1" && startswith(v.name, "catalyst-")])
+    error_message = "Each region must hold its tunnel address as one virtual IP of its node subnet."
+  }
+
+  assert {
+    condition     = jsondecode(output.network_registry).regions[0].siteTunnel.tunnelAddress == "10.191.1.254"
+    error_message = "The published tunnelAddress must be the address of the region's virtual IP."
   }
 }
 
@@ -278,6 +330,7 @@ run "peer_range_overlapping_the_own_node_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
     peer_registry_json = jsonencode([
       { code = "region-x", nodeCIDR = "10.191.1.0/24", podCIDR = "10.43.0.0/16", egressAddresses = ["198.18.0.11"], siteTunnel = { endpoint = "198.18.0.21", port = 51820, gatewayAddress = "10.191.1.10", tunnelAddress = "10.211.255.1" } },
     ])
@@ -291,6 +344,7 @@ run "peer_range_overlapping_the_own_vpc_range_outside_the_node_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
     peer_registry_json = jsonencode([
       { code = "region-x", nodeCIDR = "10.191.255.0/24", podCIDR = "10.43.0.0/16", egressAddresses = ["198.18.0.11"], siteTunnel = { endpoint = "198.18.0.21", port = 51820, gatewayAddress = "10.191.255.10", tunnelAddress = "10.211.255.1" } },
     ])
@@ -304,6 +358,7 @@ run "peer_range_inside_the_own_pod_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
     peer_registry_json = jsonencode([
       { code = "region-x", nodeCIDR = "10.211.1.0/24", podCIDR = "10.42.128.0/17", egressAddresses = ["198.18.0.11"], siteTunnel = { endpoint = "198.18.0.21", port = 51820, gatewayAddress = "10.211.1.10", tunnelAddress = "10.211.255.1" } },
     ])
@@ -319,6 +374,7 @@ run "peer_range_containing_the_own_pod_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
     peer_registry_json = jsonencode([
       { code = "region-x", nodeCIDR = "10.211.1.0/24", podCIDR = "10.40.0.0/13", egressAddresses = ["198.18.0.11"], siteTunnel = { endpoint = "198.18.0.21", port = 51820, gatewayAddress = "10.211.1.10", tunnelAddress = "10.211.255.1" } },
     ])
@@ -332,6 +388,7 @@ run "peer_range_overlapping_the_own_service_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
     peer_registry_json = jsonencode([
       { code = "region-x", nodeCIDR = "10.211.1.0/24", podCIDR = "10.96.0.0/17", egressAddresses = ["198.18.0.11"], siteTunnel = { endpoint = "198.18.0.21", port = 51820, gatewayAddress = "10.211.1.10", tunnelAddress = "10.211.255.1" } },
     ])
@@ -345,6 +402,7 @@ run "two_peer_ranges_overlapping_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
     peer_registry_json = jsonencode([
       { code = "region-x", nodeCIDR = "10.211.1.0/24", podCIDR = "10.211.0.0/16", egressAddresses = ["198.18.0.11"], siteTunnel = { endpoint = "198.18.0.21", port = 51820, gatewayAddress = "10.211.1.10", tunnelAddress = "10.212.255.1" } },
     ])
@@ -358,6 +416,7 @@ run "peer_default_route_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
     peer_registry_json = jsonencode([
       { code = "region-x", nodeCIDR = "10.211.1.0/24", podCIDR = "0.0.0.0/0", egressAddresses = ["198.18.0.11"], siteTunnel = { endpoint = "198.18.0.21", port = 51820, gatewayAddress = "10.211.1.10", tunnelAddress = "10.211.255.1" } },
     ])
@@ -371,6 +430,7 @@ run "peer_endpoint_range_refused" {
 
   variables {
     region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
     peer_registry_json = jsonencode([
       { code = "region-x", nodeCIDR = "10.211.1.0/24", podCIDR = "10.43.0.0/16", egressAddresses = ["198.18.0.11"], siteTunnel = { endpoint = "198.18.0.0/24", port = 51820, gatewayAddress = "10.211.1.10", tunnelAddress = "10.211.255.1" } },
     ])

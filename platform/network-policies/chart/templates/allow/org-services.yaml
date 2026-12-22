@@ -19,7 +19,10 @@ namespace valkey on 6379 (VALKEY_ADDR); Gitea of namespace gitea on 3000 (the
 provisioning service, GITEA_INTERNAL_URL and GITHUB_API_URL); the billing
 engine of namespace chargeback on 8080 (CHARGEBACK_PUBLIC_URL of billing),
 which runs in the primary region only, so by the key
-io.cilium.k8s.policy.cluster; OpenBao on 8200 (the birth Job); the API
+io.cilium.k8s.policy.cluster; the shared database of namespace shared-data on
+5432, of either region (POSTGRES_HOST of templates/org-services/configmap.yaml
+and the FerretDB back end, once orgPostgres.externalHost of slot 13 names
+shared-pg-c in place of org-pg); OpenBao on 8200 (the birth Job); the API
 server (billing's TokenReview, the birth Job, the CNPG instances); the
 Sovereign's mail relay mail.<sovereignFQDN> on 587 (SMTP_HOST of auth and
 notification, which bp-stalwart-sovereign writes), by its DNS name and as
@@ -69,6 +72,8 @@ egress:
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: chargeback}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
     toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - toEntities: [kube-apiserver]

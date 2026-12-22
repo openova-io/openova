@@ -201,13 +201,8 @@ func (r ociRegistry) deleteProbes(stamp int64) (found bool, err error) {
 	return found, err
 }
 
-// List is every version tag of the chart; the highest carries the content hash it was published
-// with (the only one a cut can use again: a cut publishes above every version listed).
-func (r ociRegistry) List(worktree, dir string) ([]published, error) {
-	name, err := chartName(worktree, dir)
-	if err != nil {
-		return nil, err
-	}
+// tags are the tags of the chart's package, none when it was never published.
+func (r ociRegistry) tags(name string) ([]string, error) {
 	out, err := r.run("", "gh", "api", "/orgs/"+r.org+"/packages/container/"+name+"/versions",
 		"--paginate", "--jq", ".[].metadata.container.tags[]?")
 	if err != nil {
@@ -216,9 +211,60 @@ func (r ociRegistry) List(worktree, dir string) ([]published, error) {
 		}
 		return nil, err
 	}
+	return strings.Fields(out), nil
+}
+
+// Holds reads the version as an installation pulls it. The registry says "not found" for a version
+// of a package it has; for a package it has never held it may refuse the login instead, and then
+// the list of the package's tags tells the two apart. Any other failure is an error, never "absent".
+//
+// A version a cut published (it carries the content hash) is unsigned while the signature or the
+// attestation of its digest is not among the package's tags: the cut stopped between its push and
+// them. A version without the hash is none of a cut's: the cut does not vouch for it.
+func (r ociRegistry) Holds(name, version string) (held, error) {
+	out, err := r.run("", "helm", "show", "chart", r.repo+"/"+name, "--version", version)
+	if err == nil {
+		h := held{there: true}
+		m := hashLine.FindStringSubmatch(out)
+		if m == nil {
+			return h, nil
+		}
+		h.hash = m[1]
+		digest := digestLine.FindStringSubmatch(out)
+		if digest == nil {
+			return held{}, fmt.Errorf("helm show chart %s %s printed no digest, so whether it is signed cannot be read", name, version)
+		}
+		tags, err := r.tags(name)
+		if err != nil {
+			return held{}, err
+		}
+		sig, att := signedTags(digest[1])
+		h.unsigned = !contains(tags, sig) || !contains(tags, att)
+		return h, nil
+	}
+	if strings.Contains(out, "/"+name+":"+version+": not found") {
+		return held{}, nil
+	}
+	if tags, terr := r.tags(name); terr == nil && len(tags) == 0 {
+		return held{}, nil
+	}
+	return held{}, err
+}
+
+// List is every version tag of the chart; the highest carries the content hash it was published
+// with (the only one a cut can use again: a cut publishes above every version listed).
+func (r ociRegistry) List(worktree, dir string) ([]published, error) {
+	name, err := chartName(worktree, dir)
+	if err != nil {
+		return nil, err
+	}
+	tags, err := r.tags(name)
+	if err != nil {
+		return nil, err
+	}
 	var list []published
 	top := -1
-	for _, tag := range strings.Fields(out) {
+	for _, tag := range tags {
 		if !semverTag.MatchString(tag) {
 			continue // a signature or attestation tag
 		}
@@ -305,7 +351,9 @@ func keepTracked(worktree, dir string) (func() error, error) {
 }
 
 // Publish packages the chart folder of the checkout with the content-hash annotation, pushes it,
-// signs it and attests its SBOM. The checkout is left as it was.
+// signs it and attests its SBOM. The checkout is left as it was. Right before the push the registry
+// is read for that very version: one it holds with this content is signed and not pushed again, and
+// one it holds with any other content refuses the cut (a push would replace it under its tag).
 func (r ociRegistry) Publish(worktree, dir, version, hash string) (err error) {
 	file := filepath.Join(worktree, dir, "Chart.yaml")
 	orig, err := os.ReadFile(filepath.Clean(file))
@@ -349,6 +397,16 @@ func (r ociRegistry) Publish(worktree, dir, version, hash string) (err error) {
 	if _, err := os.Stat(tgz); err != nil {
 		return fmt.Errorf("helm package wrote no %s: %w", tgz, err)
 	}
+	h, err := r.Holds(string(name[1]), version)
+	if err != nil {
+		return fmt.Errorf("whether the registry holds %s %s could not be read before its push: %w", name[1], version, err)
+	}
+	if h.there {
+		if h.hash != hash {
+			return heldTwice(string(name[1]), version, h.hash, hash)
+		}
+		return r.Sign(string(name[1]), version)
+	}
 	out, err := r.run(worktree, "helm", "push", tgz, r.repo)
 	if err != nil {
 		return err
@@ -363,11 +421,7 @@ func (r ociRegistry) Publish(worktree, dir, version, hash string) (err error) {
 // Sign signs again a version the registry holds and a cut uses again: a cut that stopped between
 // the push and the signature leaves no chart unsigned once it runs again (a second signature of a
 // signed chart is harmless).
-func (r ociRegistry) Sign(worktree, dir, version string) error {
-	name, err := chartName(worktree, dir)
-	if err != nil {
-		return err
-	}
+func (r ociRegistry) Sign(name, version string) error {
 	out, err := r.run("", "helm", "pull", r.repo+"/"+name, "--version", version, "--destination", r.tmp)
 	if err != nil {
 		return err

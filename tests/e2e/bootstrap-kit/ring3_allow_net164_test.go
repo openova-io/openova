@@ -173,6 +173,7 @@ var n164Edges = []n164Edge{
 	{from: "harbor", to: "shared-data", port: 5432, peer: true},
 	{from: "grafana", to: "shared-data", port: 5432, peer: true},
 	{from: "powerdns-admin", to: "shared-data", port: 5432, peer: true},
+	{from: "org-services", to: "shared-data", port: 5432, peer: true},
 	{from: "shared-data", to: "shared-data", port: 5432, peer: true},
 	// The database engine of the region's OpenBao server logs in to the
 	// instances and rotates the static roles of the consumers (SEC-292).
@@ -257,6 +258,12 @@ var n164Edges = []n164Edge{
 	// ACC-204: catalyst-api alone forwards the disposition of a finding to the
 	// access controller of this region's cluster, on its internal port.
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8081},
+	// catalyst-api alone and the pods of ops-records: the console port one way,
+	// the agent token of the judge the other.
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "ops-records/app.kubernetes.io/name=ops-records", port: 8081},
+	{from: "ops-records/app.kubernetes.io/name=ops-records", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	// catalyst-api alone lists a source's machines at the migration controller.
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "vm-migration-system/app.kubernetes.io/name=bp-vm-migration,app.kubernetes.io/component=controller", port: 8080},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "catalyst-system", to: "entity:remote-node", port: 6443},
@@ -331,9 +338,11 @@ var n164EgressOnly = []n164Edge{
 // cluster alone reaches it from outside guacamole); a pod
 // of the sign-on gate but the guacamole ones, to the access controller, the
 // gate of a region's own host from the peer region, and a peer gate of another
-// name (ACC-250: only the gate of another region's host crosses the mesh); and
-// the plain pods of catalyst, to the stores of OpenBao, and the pods of step
-// ownership-pivot, to a pod of openbao that is not a server and to the
+// name (ACC-250: only the gate of another region's host crosses the mesh);
+// the other pods of catalyst-system, to ops-records and the migration
+// controller, and a pod of ops-records without the program's label or to
+// another pod than catalyst-api; and the plain pods of catalyst, to the stores
+// of OpenBao, and the pods of step ownership-pivot, to a pod of openbao that is not a server and to the
 // cluster port of a server (SOV-420: the step alone, on the API port alone).
 var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
@@ -350,7 +359,6 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst-system", to: "opentelemetry", port: 4317},
 	{from: "catalyst-system", to: "opentelemetry", port: 4318},
 	{from: "catalyst-system", to: "cnpg", port: 5432},
-	{from: "org-services", to: "shared-data", port: 5432},
 	{from: "gitea", to: "shared-data", port: 5432},
 	{from: "newapi", to: "shared-data", port: 5432},
 	{from: "powerdns", to: "shared-data", port: 5432},
@@ -377,6 +385,10 @@ var n164Unconfigured = []n164Edge{
 	{from: "default", to: "catalyst-system", port: 8080},
 	{from: "default", to: "org-services", port: 8080},
 	{from: "default", to: "reflector", port: 25080},
+	{from: "catalyst-system", to: "ops-records/app.kubernetes.io/name=ops-records", port: 8081},
+	{from: "ops-records", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	{from: "ops-records/app.kubernetes.io/name=ops-records", to: "catalyst-system", port: 8080},
+	{from: "catalyst-system", to: "vm-migration-system/app.kubernetes.io/name=bp-vm-migration,app.kubernetes.io/component=controller", port: 8080},
 	{from: "catalyst", to: "dns:github.com", port: 443},
 	{from: "catalyst", to: "dns:ghcr.io", port: 443},
 	{from: "catalyst", to: "dns:harbor.openova.io", port: 443},
@@ -1294,8 +1306,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 			dynamic = append(dynamic, n164Edge{from: "catalyst/" + pod, to: "entity:remote-node", port: 6443})
 		}
 	}
-	if follower != 5 {
-		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps harbor-prewarm, upstream-flip, parent-release and egress-block-test and the release do", follower)
+	if follower != 6 {
+		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps harbor-prewarm, upstream-flip, ownership-pivot, parent-release and egress-block-test and the release do", follower)
 	}
 	// The front door the test Job samples, and the hosts of the hold, which
 	// it must find closed.

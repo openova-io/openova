@@ -8,7 +8,8 @@
 # this place; a run writes one result file per check, PASS for the check whose tests all pass and FAIL (with the
 # error of the failed test, a skipped test as SKIP) for the other; the run's user, a named identity and a further
 # context are signed in; a second host opens under the same sign-on; keys reach a canvas; regionKubectl runs
-# kubectl with each region's kubeconfig; a named check that the harness cannot run stops the run.
+# kubectl with each region's kubeconfig; a named check that the harness cannot run stops the run; of a folder that
+# several checks name, each check runs its own specification, and a check without one is FAIL.
 set -euo pipefail
 export KUBECONFIG=/dev/null
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -19,7 +20,7 @@ fail() { echo "SELF-TEST FAILED: $1"; exit 1; }
 
 listed="$(node --experimental-strip-types e2e/gate/checks.ts e2e/gate/self-test/manifest.json cloud 2>/dev/null | tr '\n' ' ')"
 [ "$listed" = "SELF-G01 SELF-G02 " ] || fail "checks.ts lists '$listed', not 'SELF-G01 SELF-G02 '"
-echo "  PASS  the selector lists the two checks the harness runs, and none of the five it does not"
+echo "  PASS  the selector lists the two checks the harness runs, and none of the eight it does not"
 
 for who in run second viewer; do printf 'session-of-%s\n' "$who" > "$work/$who"; done
 export GATE_SELF_TEST=1 GATE_FQDN=self-test.invalid GATE_SCHEME=http GATE_PORT="${GATE_PORT:-47961}" GATE_RUN_IN=cloud
@@ -70,4 +71,20 @@ set -e
 [ "$rc" != 0 ] || fail "a run that names the not-built check SELF-G03 passed"
 grep -q 'SELF-G03 is not a check the harness runs' "$work/log" || fail "the run that names SELF-G03 does not say why it stopped"
 echo "  PASS  a named check that the harness cannot run stops the run"
+# SELF-G08, SELF-G09 and SELF-G10 name one folder, which holds a specification of the first two only.
+rm -rf "$work/results"
+set +e
+GATE_RUN_IN=shared bash e2e/gate/run.sh > "$work/log" 2>&1
+rc=$?
+set -e
+[ "$rc" = 1 ] || { sed 's/^/    | /' "$work/log"; fail "the run of the shared folder exited $rc, not 1 (SELF-G09 fails on purpose)"; }
+node -e '
+  const fs = require("fs"), dir = process.argv[1];
+  const line = (id) => { const r = JSON.parse(fs.readFileSync(dir + "/" + id + ".json", "utf8")); return r.status + " " + r.steps.map((s) => s.id + ":" + (s.error || "")).join(" "); };
+  const want = { "SELF-G08": /^PASS SELF-G08:$/, "SELF-G09": /^FAIL SELF-G09:[^:]*(: )?the self-test fails here on purpose$/, "SELF-G10": /^FAIL -:no test of the check ran$/ };
+  for (const id of Object.keys(want)) if (!want[id].test(line(id))) { console.error("SELF-TEST FAILED: " + id + " is " + line(id)); process.exit(1); }
+' "$work/results" || { sed 's/^/    | /' "$work/log"; exit 1; }
+rm -rf "$work/results"
+GATE_RUN_IN=shared bash e2e/gate/run.sh SELF-G08 > "$work/log" 2>&1 || { sed 's/^/    | /' "$work/log"; fail "SELF-G08 alone does not pass: it ran a specification of another check"; }
+echo "  PASS  each check of a shared folder runs its own specification, and the check without one is FAIL"
 echo "SELF-TEST OK"

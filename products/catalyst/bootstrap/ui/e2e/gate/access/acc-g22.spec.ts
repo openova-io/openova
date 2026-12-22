@@ -71,7 +71,7 @@ test('ACC-G22 A graphical database tool: a target of kind database that names th
   await kubectl(REGION, ['create', 'namespace', ns])
   try {
     // The tier from which OpenBao is reached on 8200 and to which it sends on 5432 (platform/network-policies).
-    await kubectl(REGION, ['label', 'namespace', ns, 'openova.io/tier=org'])
+    await kubectl(REGION, [FLUX, 'label', 'namespace', ns, 'openova.io/tier=org'])
     await kubectl(REGION, [FLUX, 'apply', '--server-side', '--field-manager=acc-g22', '-l', 'acc-g08/part=database', '-f', file])
     await expect.poll(async () => [
       await jsonpath('helmrelease', CLUSTER, '.status.conditions[?(@.type=="Ready")].status'),

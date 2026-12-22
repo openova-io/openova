@@ -1,8 +1,9 @@
 // Package gatewayfirewall serves the write of the web application firewall of
 // one Gateway (NET-259, ADR-0038 WF6): PUT adds or changes the
-// WebApplicationFirewall of the Gateway, DELETE removes it. Each call is one
-// commit to the fleet repository through package intent (ADR-0021); the
-// routes never write the cluster. A change and a removal carry If-Match with
+// WebApplicationFirewall of the Gateway, DELETE removes it. Each of the two is
+// one commit to the fleet repository through package intent (ADR-0021); the
+// routes never write the cluster. GET lists the implementations with what PUT
+// would answer for each: {"implementations": [{name, available, reason}]}. A change and a removal carry If-Match with
 // the blob of the committed file, the "revision" of the previous answer, never
 // a value read from the cluster; a create carries none (or "absent") and is
 // refused when the file exists.
@@ -23,8 +24,9 @@
 //	404 gateway-not-found       {namespace} or {name} is not a DNS label
 //	400 invalid-body            PUT: not a JSON object of implementation, mode and level
 //	422 schema-invalid          PUT: a value the definition does not allow; fields[].path names it
-//	404 gateway-not-found       PUT: the primary region holds no such Gateway
+//	404 gateway-not-found       GET, PUT: the primary region holds no such Gateway
 //	409 firewall-not-in-git     a WebApplicationFirewall of the Gateway runs without a file (written by hand)
+//	409 implementation-unavailable PUT: the primary region cannot run the chosen implementation (unavailable)
 //	428 if-match-required       DELETE of a committed file without If-Match (or with "absent"); without a
 //	                            file it commits nothing and answers the removal
 //	409 conflict                If-Match is not the blob of the committed file, a create finds a file, or a
@@ -41,6 +43,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -73,6 +76,7 @@ type Routes struct {
 
 // Register registers the routes on r.
 func (rt *Routes) Register(r chi.Router) {
+	r.Get(Base, rt.options)
 	r.Put(Base, rt.put)
 	r.Delete(Base, rt.remove)
 }
@@ -236,6 +240,47 @@ func readChoice(w http.ResponseWriter, r *http.Request) (intent.FirewallChoice, 
 	return c, nil, intent.CheckFirewall(c)
 }
 
+// gatewayExists answers 404 gateway-not-found when the primary region holds no
+// such Gateway, and returns whether it holds one.
+func gatewayExists(w http.ResponseWriter, c call) bool {
+	if c.d.Cache.Get(c.d.ClusterID, kindGateway, c.ns, c.gw) != nil {
+		return true
+	}
+	(&refusal{http.StatusNotFound, "gateway-not-found", "the primary region holds no Gateway " + c.ns + "/" + c.gw}).write(w)
+	return false
+}
+
+// option is one implementation as GET lists it.
+type option struct {
+	Name      string `json:"name"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// options lists every implementation of the definition with the answer of the
+// check put makes: what the console may offer for the Gateway, and why not.
+func (rt *Routes) options(w http.ResponseWriter, r *http.Request) {
+	c, ok := rt.begin(w, r)
+	if !ok || !gatewayExists(w, c) {
+		return
+	}
+	names, err := intent.FirewallImplementations()
+	if err != nil {
+		intent.WriteRefusal(w, err)
+		return
+	}
+	out := make([]option, 0, len(names))
+	for _, n := range names {
+		why, ref := rt.unavailable(c, n)
+		if ref != nil {
+			ref.write(w)
+			return
+		}
+		out = append(out, option{Name: n, Available: why == "", Reason: why})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"implementations": out})
+}
+
 // put adds or changes the firewall of the Gateway.
 func (rt *Routes) put(w http.ResponseWriter, r *http.Request) {
 	c, ok := rt.begin(w, r)
@@ -251,11 +296,18 @@ func (rt *Routes) put(w http.ResponseWriter, r *http.Request) {
 		intent.WriteRefusal(w, err)
 		return
 	}
-	if c.d.Cache.Get(c.d.ClusterID, kindGateway, c.ns, c.gw) == nil {
-		(&refusal{http.StatusNotFound, "gateway-not-found", "the primary region holds no Gateway " + c.ns + "/" + c.gw}).write(w)
+	if !gatewayExists(w, c) {
 		return
 	}
 	if rt.handWritten(w, c) {
+		return
+	}
+	why, ref := rt.unavailable(c, choice.Implementation)
+	if ref == nil && why != "" {
+		ref = &refusal{http.StatusConflict, "implementation-unavailable", why}
+	}
+	if ref != nil {
+		ref.write(w)
 		return
 	}
 	o, err := intent.SetFirewall(r.Context(), c.d, c.ns, c.gw, choice, ifMatch(r), intent.Author(c.email), gitwrite.ViaAPI)
@@ -265,6 +317,77 @@ func (rt *Routes) put(w http.ResponseWriter, r *http.Request) {
 	}
 	cp := choice
 	answer(w, o, &cp, o.ETag)
+}
+
+// unavailable says why the primary region cannot run implementation; "" when
+// nothing the cache shows stands against it. A cache that cannot answer is a
+// refusal.
+//
+// The front listener of waf-coraza binds the host ports 443 and 80 of the edge
+// nodes, where every Gateway of the region binds its own listeners. A write
+// here is the firewall object alone and moves no listener, so coraza needs
+// every Gateway off both ports first.
+//
+// The Workspace of waf-native is composed in the Gateway's namespace and reads
+// its variable files there (nativeInputs), so native needs each of them in
+// that namespace. An implementation without a rule here is refused.
+func (rt *Routes) unavailable(c call, implementation string) (string, *refusal) {
+	switch implementation {
+	case "coraza":
+		return rt.corazaUnavailable(c)
+	case "native":
+		return rt.nativeUnavailable(c)
+	}
+	return "this installation does not know what " + implementation + " needs", nil
+}
+
+// nativeInputs are the variable files of the Workspace that the Composition
+// waf-native composes (varFiles of
+// clusters/_template/providers/<pack>/compositions/waf-native.yaml), by the
+// cache's kind name.
+var nativeInputs = []struct{ kind, name string }{
+	{"configmap", "infrastructure-facts"},
+	{"secret", "sovereign-base-secret-inputs"},
+	{"configmap", "sovereign-base-inputs"},
+}
+
+func (rt *Routes) nativeUnavailable(c call) (string, *refusal) {
+	var missing []string
+	for _, in := range nativeInputs {
+		if !rt.Synced(c.d.ClusterID, in.kind) {
+			return "", &refusal{http.StatusServiceUnavailable, "cache-not-synced", "the cache has not listed the " + in.kind + " objects of the primary region yet"}
+		}
+		if c.d.Cache.Get(c.d.ClusterID, in.kind, c.ns, in.name) == nil {
+			missing = append(missing, in.kind+" "+in.name)
+		}
+	}
+	if len(missing) == 0 {
+		return "", nil
+	}
+	return "native reads its inputs in the Gateway's namespace " + c.ns + ", which does not hold " + strings.Join(missing, ", "), nil
+}
+
+func (rt *Routes) corazaUnavailable(c call) (string, *refusal) {
+	gateways, err := rt.List(c.d.ClusterID, kindGateway)
+	if err != nil {
+		return "", &refusal{http.StatusServiceUnavailable, "cache-not-synced", "the cache cannot list the Gateway objects of the primary region: " + err.Error()}
+	}
+	var held []string
+	for _, g := range gateways {
+		listeners, _, _ := unstructured.NestedSlice(g.Object, "spec", "listeners")
+		for _, l := range listeners {
+			m, _ := l.(map[string]interface{})
+			port := fmt.Sprint(m["port"])
+			if port == "443" || port == "80" {
+				held = append(held, "Gateway "+g.GetNamespace()+"/"+g.GetName()+" listens on port "+port)
+			}
+		}
+	}
+	if len(held) == 0 {
+		return "", nil
+	}
+	slices.Sort(held)
+	return "coraza needs the public ports 443 and 80 of the edge nodes for its own listener: " + strings.Join(slices.Compact(held), ", "), nil
 }
 
 // remove removes the firewall of the Gateway.

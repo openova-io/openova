@@ -507,6 +507,41 @@ describe('Targets', () => {
   })
 })
 
+describe('The account of a request', () => {
+  it('asks for one of the accounts a target offers, sends it, and asks again when the target changes', async () => {
+    routes['GET /access/targets'] = ok({
+      items: [
+        { ...DB, name: 'vm', displayName: '', kind: 'ssh', accounts: ['ops', 'reader'] },
+        { ...DB, name: 'host', displayName: '', kind: 'ssh', accounts: ['ops'] },
+        { ...DB, name: 'web', displayName: '', accounts: [] },
+      ],
+    })
+    routes['POST /access/grants'] = applied({ grant: grant({ message: 'requested, 0 of 1 approvals given' }) })
+    renderAt('/access/mine')
+    await screen.findByTestId('access-mine-empty')
+    await waitFor(() => expect((screen.getByTestId('access-mine-request') as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByTestId('access-mine-request'))
+    const send = () => screen.getByTestId('infrastructure-modal-access-request-primary') as HTMLButtonElement
+    const pick = (id: string, value: string) => fireEvent.change(screen.getByTestId(id), { target: { value } })
+    pick('access-request-reason', 'restore the orders table')
+    expect(optionsOf('access-request-account')).toEqual(['Choose an account', 'ops', 'reader'])
+    expect(send().disabled).toBe(true)
+    pick('access-request-account', 'ops')
+    expect(send().disabled).toBe(false)
+    pick('access-request-target', 'shop/host')
+    expect((screen.getByTestId('access-request-account') as HTMLSelectElement).value).toBe('')
+    expect(send().disabled).toBe(true)
+    pick('access-request-target', 'shop/web')
+    expect(screen.queryByTestId('access-request-account')).toBeNull()
+    expect(send().disabled).toBe(false)
+    pick('access-request-target', 'shop/vm')
+    pick('access-request-account', 'reader')
+    fireEvent.click(send())
+    await screen.findByTestId('access-request-sent')
+    expect(writes()[0].body).toMatchObject({ namespace: 'shop', target: 'vm', account: 'reader' })
+  })
+})
+
 describe('Requests', () => {
   it('approves the request of another person', async () => {
     routes['GET /access/grants'] = ok({ items: [grant({})] })

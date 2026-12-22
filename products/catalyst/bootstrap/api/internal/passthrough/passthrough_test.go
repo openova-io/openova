@@ -193,6 +193,46 @@ func TestInstallCommitsTheLabelOnceBeforeTheApplication(t *testing.T) {
 	}
 }
 
+// TestInstallAsksForTheOpenBankingRealmProfile: the commit that lists the open-banking product's
+// label asks for the realm profile its partner clients and its consent step need, and keeps the
+// other annotations. An Organization that listed the label before gets the request with its next
+// install; one that asks already takes no commit, and another product's host asks for nothing.
+func TestInstallAsksForTheOpenBankingRealmProfile(t *testing.T) {
+	w, deps := fixture(t)
+	ctx, author := context.Background(), gitwrite.Identity{Name: "owner", Email: "owner@acme.example"}
+	listed := organization("listed", "omani.homes", "fingate")
+	listed.SetAnnotations(map[string]string{"example.org/kept": "yes"})
+	b, err := intent.Serialize(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Put(intent.OfferRepo, intent.OrganizationPath(fqdn, "listed"), b)
+	for _, c := range []struct {
+		org, label string
+		commits    int
+		want       string
+	}{
+		{"acme", "other", 1, ""},
+		{"acme", "fingate", 2, "open-banking"},
+		{"acme", "fingate", 2, "open-banking"},
+		{"listed", "fingate", 3, "open-banking"},
+	} {
+		if err := Write(ctx, deps, c.org, []string{c.label}, author); err != nil {
+			t.Fatalf("%s %s: %v", c.org, c.label, err)
+		}
+		if got := file(t, w, c.org).GetAnnotations()["orgs.openova.io/realm-profile"]; got != c.want || len(w.Commits()) != c.commits {
+			t.Errorf("%s %s: realm profile %q after %d commits, want %q after %d", c.org, c.label, got, len(w.Commits()), c.want, c.commits)
+		}
+	}
+	after := file(t, w, "listed")
+	if after.GetAnnotations()["example.org/kept"] != "yes" {
+		t.Errorf("the write lost an annotation: %v", after.GetAnnotations())
+	}
+	if hosts, _, _ := unstructured.NestedStringSlice(after.Object, "spec", "tenantPublic", "passthroughHosts"); !reflect.DeepEqual(hosts, []string{"fingate"}) {
+		t.Errorf("passthroughHosts %v, want [fingate]", hosts)
+	}
+}
+
 // TestInstallRefuses refuses, without a commit and without the Application's commit, an
 // Organization without a domain of its own and one that lists four labels already (422), and one
 // without a file (404).

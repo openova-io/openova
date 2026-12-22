@@ -162,20 +162,6 @@ func TestFinalizerPatch_EveryWriteIsMetadataOnly(t *testing.T) {
 			want: []string{holdFinalizer, TenantNetworkingFinalizer},
 		},
 		{
-			// The tenant-networking finalizer is seeded: when the Organization
-			// engages tenant networking, its add comes first.
-			name: "add agent-space",
-			seed: []string{holdFinalizer, TenantNetworkingFinalizer},
-			wire: func(r *Reconciler) { r.AgentSpaces = &AgentSpaceWriter{} },
-			want: []string{holdFinalizer, TenantNetworkingFinalizer, AgentSpaceFinalizer},
-		},
-		{
-			name:   "remove agent-space",
-			delete: true,
-			seed:   []string{holdFinalizer, AgentSpaceFinalizer},
-			want:   []string{holdFinalizer},
-		},
-		{
 			name:   "remove tenant-networking",
 			delete: true,
 			seed:   []string{holdFinalizer, TenantNetworkingFinalizer},
@@ -296,7 +282,6 @@ func TestReconcileWithoutIdentity_ReachesProvisioning(t *testing.T) {
 	registerTeardownKinds(r)
 	r.IacBootstrapGitea, r.IacBootstrapTokens = newFakeIacGitea(), newFakeIacTokenStore()
 	r.PerOrgRealmEnabled = true
-	r.AgentSpaces = newAgentSpaceFixture(t).w
 	seen := refuseSpecWrites(t, r)
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}
@@ -316,14 +301,14 @@ func TestReconcileWithoutIdentity_ReachesProvisioning(t *testing.T) {
 			t.Errorf("an Organization write other than a patch: %+v", w)
 		}
 	}
-	if len(writes) != 4 {
-		t.Errorf("want 4 finalizer patches, got %d: %+v", len(writes), writes)
+	if len(writes) != 3 {
+		t.Errorf("want 3 finalizer patches, got %d: %+v", len(writes), writes)
 	}
 	var stored orgapi.Organization
 	if err := r.Get(context.Background(), req.NamespacedName, &stored); err != nil {
 		t.Fatalf("read the Organization back: %v", err)
 	}
-	for _, f := range []string{IacBootstrapFinalizer, PerOrgRealmFinalizer, TenantNetworkingFinalizer, AgentSpaceFinalizer} {
+	for _, f := range []string{IacBootstrapFinalizer, PerOrgRealmFinalizer, TenantNetworkingFinalizer} {
 		if !containsFinalizer(stored.Finalizers, f) {
 			t.Errorf("finalizer %s missing: %v", f, stored.Finalizers)
 		}

@@ -25,15 +25,15 @@ const (
 )
 
 // PolicyMode reads the mode of the engine's policy objects: the two legacy
-// kinds and the two new kinds. It keeps no state and never calls an API server.
+// kinds and the new kinds. It keeps no state and never calls an API server.
 type PolicyMode struct{}
 
 // Kinds returns the informer kinds of the policy objects: the two legacy
-// kinds first (ClusterPolicy, then the namespaced Policy), then the two new
-// cluster-scoped kinds, then their two namespaced kinds.
+// kinds first (ClusterPolicy, then the namespaced Policy), then the three new
+// cluster-scoped kinds, then the two namespaced kinds of the same group.
 func (PolicyMode) Kinds() []string {
 	return []string{"clusterpolicy", k8scache.KindPolicy, k8scache.KindValidatingPolicy, k8scache.KindMutatingPolicy,
-		k8scache.KindNamespacedValidatingPolicy, k8scache.KindNamespacedMutatingPolicy}
+		k8scache.KindImageValidatingPolicy, k8scache.KindNamespacedValidatingPolicy, k8scache.KindNamespacedMutatingPolicy}
 }
 
 // PolicyName is the name the engine's reports give a policy object, and so
@@ -47,13 +47,13 @@ func PolicyName(obj *unstructured.Unstructured) string {
 }
 
 // Mode returns the mode of one policy object, "enforce" or "audit", and false
-// for an object of any other kind. A ValidatingPolicy or a MutatingPolicy of
-// group policies.kyverno.io, or one of their namespaced kinds, enforces when
-// spec.validationActions holds Deny.
+// for an object of any other kind. A ValidatingPolicy, a MutatingPolicy or an
+// ImageValidatingPolicy of group policies.kyverno.io, or an object of one of
+// the two namespaced kinds, enforces when spec.validationActions holds Deny.
 // A ClusterPolicy or a Policy of group kyverno.io enforces when
 // spec.validationFailureAction is Enforce, or when validate.failureAction of
 // one of its rules is. Each kind is read only by its own fields; every other
-// policy of the six kinds audits. Upper and lower case are the same.
+// policy of the seven kinds audits. Upper and lower case are the same.
 func (PolicyMode) Mode(obj *unstructured.Unstructured) (string, bool) {
 	if obj == nil {
 		return "", false
@@ -63,7 +63,7 @@ func (PolicyMode) Mode(obj *unstructured.Unstructured) (string, bool) {
 		return "", false
 	}
 	switch {
-	case gv.Group == PolicyGroup && slices.Contains([]string{"ValidatingPolicy", "MutatingPolicy", "NamespacedValidatingPolicy", "NamespacedMutatingPolicy"}, obj.GetKind()):
+	case gv.Group == PolicyGroup && slices.Contains([]string{"ValidatingPolicy", "MutatingPolicy", "ImageValidatingPolicy", "NamespacedValidatingPolicy", "NamespacedMutatingPolicy"}, obj.GetKind()):
 		return newKindMode(obj), true
 	case gv.Group == LegacyPolicyGroup && (obj.GetKind() == "ClusterPolicy" || obj.GetKind() == "Policy"):
 		return legacyKindMode(obj), true

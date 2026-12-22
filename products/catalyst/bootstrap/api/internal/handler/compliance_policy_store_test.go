@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -297,4 +298,42 @@ func TestCompliance_PoliciesModeFromEvents_NamespacedPolicy(t *testing.T) {
 	if got, want := modes(), map[string]string{"org-b/org-platform-scope": "permissive"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the delete in org-a the route lists %v; want %v", got, want)
 	}
+}
+
+// The metrics endpoint exports one series catalyst_compliance_policy_mode per
+// policy, with the mode the store holds and the cluster id the violations
+// counter carries as sovereign. A policy that flips to enforce leaves no
+// series of its old mode: the alert on an enforcing policy joins on it.
+func TestCompliance_PolicyModeMetricFollowsTheStore(t *testing.T) {
+	f, dyn, _ := storeFactory(t, 0, mkValidatingPolicy("flux-managed", "Audit"), mkValidatingPolicy("probes-present", "Deny"))
+	startStoreHandler(t, f, nil)
+	series := func() map[string]float64 {
+		families, err := prometheus.DefaultGatherer.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]float64{}
+		for _, fam := range families {
+			if fam.GetName() != "catalyst_compliance_policy_mode" {
+				continue
+			}
+			for _, m := range fam.GetMetric() {
+				l := map[string]string{}
+				for _, p := range m.GetLabel() {
+					l[p.GetName()] = p.GetValue()
+				}
+				out[l["sovereign"]+"/"+l["policy"]+"/"+l["mode"]] = m.GetGauge().GetValue()
+			}
+		}
+		return out
+	}
+	want := map[string]float64{"acme/flux-managed/permissive": 1, "acme/probes-present/enforcing": 1}
+	if got := series(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the metric holds %v; want %v", got, want)
+	}
+	if _, err := dyn.Resource(storeValidatingGVR).Update(context.Background(), mkValidatingPolicy("flux-managed", "Deny"), metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	want = map[string]float64{"acme/flux-managed/enforcing": 1, "acme/probes-present/enforcing": 1}
+	waitFor(t, 5*time.Second, func() bool { return reflect.DeepEqual(series(), want) })
 }

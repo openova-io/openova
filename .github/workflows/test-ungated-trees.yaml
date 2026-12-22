@@ -76,6 +76,7 @@ on:
       - 'platform/*-csi/chart/**'
       - 'platform/openbao/chart/**'
       - 'platform/powerdns/chart/**'
+      - 'platform/secrets-lib/chart/**'
       - 'platform/velero/chart/**'
   push:
     branches: [main]

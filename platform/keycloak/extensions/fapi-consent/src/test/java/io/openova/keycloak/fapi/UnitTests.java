@@ -2,6 +2,7 @@ package io.openova.keycloak.fapi;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -22,6 +23,7 @@ public final class UnitTests {
         pathSegment();
         chosen();
         acrAndTime();
+        settings();
         System.err.printf("unit tests: %d cases, %d failed%n", cases, failures);
         System.exit(failures == 0 ? 0 : 1);
     }
@@ -76,6 +78,20 @@ public final class UnitTests {
         eq("acr after a reused session", "0", Decision.acr(true));
         eq("RFC 3339 time", "2026-11-14T10:20:30Z", Decision.rfc3339(1794651630L));
         eq("RFC 3339 epoch", "1970-01-01T00:00:00Z", Decision.rfc3339(0L));
+    }
+
+    private static void settings() {
+        ConsentSettings server = new ConsentSettings("https://server.example:8081", "server");
+        ConsentSettings none = new ConsentSettings(null, " ");
+        Map<String, String> step = Map.of("authz-url", "https://one.example:8081", "identity-scheme", "one");
+        eq("a step's configuration wins over the server's options",
+                new ConsentSettings("https://one.example:8081", "one"), ConsentSettings.of(step, server));
+        eq("a step's configuration needs no server option", true, ConsentSettings.of(step, none).complete());
+        eq("a step without a configuration takes the server's options", server, ConsentSettings.of(null, server));
+        eq("an empty configuration takes the server's options", server, ConsentSettings.of(Map.of(), server));
+        eq("the server's options never complete a configuration", false,
+                ConsentSettings.of(Map.of("authz-url", "https://one.example:8081"), server).complete());
+        eq("no setting at all", false, ConsentSettings.of(null, none).complete());
     }
 
     private static void eq(String name, Object want, Object got) {

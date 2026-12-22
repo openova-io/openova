@@ -1803,7 +1803,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-k8s-ws-proxy",
     "slug": "k8s-ws-proxy",
     "title": "k8s-ws-proxy",
-    "summary": "Per-node WebSocket exec proxy bridging HMAC-signed callers (catalyst-api, Guacamole) onto the local kube-apiserver pods/exec stream. DaemonSet with node-local internalTrafficPolicy.",
+    "summary": "Per-node WebSocket exec proxy bridging callers holding an access certificate onto the local kube-apiserver pods/exec stream. DaemonSet with node-local internalTrafficPolicy.",
     "icon": "k8s-ws-proxy.svg",
     "tagline": null,
     "tags": [],
@@ -2311,35 +2311,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,

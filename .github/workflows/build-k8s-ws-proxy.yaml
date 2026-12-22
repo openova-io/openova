@@ -1,7 +1,8 @@
 name: Build k8s-ws-proxy
 
-# k8s-ws-proxy — Catalyst-built Go binary that bridges HMAC-signed
-# WebSocket exec sessions onto the local kube-apiserver. Per
+# k8s-ws-proxy — Catalyst-built Go binary that bridges WebSocket exec
+# sessions of callers holding an access certificate onto the local
+# kube-apiserver. Per
 # docs/PRINCIPLES.md #4a (GitHub Actions is the only build
 # path) every image that runs on OpenOva infra MUST be produced by a
 # CI workflow from a committed git SHA.
@@ -97,7 +98,7 @@ jobs:
             org.opencontainers.image.source=https://github.com/openova-io/openova
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.title=k8s-ws-proxy
-            org.opencontainers.image.description=Per-node HMAC-signed WebSocket exec proxy onto the local kube-apiserver (qa-loop iter-7 Fix #39)
+            org.opencontainers.image.description=Per-node WebSocket exec proxy onto the local kube-apiserver for callers holding an access certificate
           # provenance=false: containerd 1.7.x on k3s cannot pull multi-arch
           # images that include an attestation manifest. SBOM attestation is
           # handled by cosign attest below.

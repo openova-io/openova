@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -179,10 +181,33 @@ func TestPostBackTLS(t *testing.T) {
 	}
 }
 
+// refusingURL is an address that refuses every connection for the whole test:
+// a socket that is bound and never listens. The port of a server that was
+// closed is free again, and a server of another test can take it and answer.
+func refusingURL(t *testing.T) string {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(fd) })
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	sa, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in4, ok := sa.(*syscall.SockaddrInet4)
+	if !ok {
+		t.Fatalf("the socket's address is a %T", sa)
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", in4.Port)
+}
+
 func TestUnreachablePostBackNeverFailsTheBoot(t *testing.T) {
-	gone := httptest.NewServer(http.NotFoundHandler())
-	gone.Close()
-	b, _, log := newTestBoot(t, gone.URL, func(v Values) { v["kubeconfig_put_url"] = gone.URL + "/put" })
+	gone := refusingURL(t)
+	b, _, log := newTestBoot(t, gone, func(v Values) { v["kubeconfig_put_url"] = gone + "/put" })
 	v, err := LoadValues(b.values)
 	if err != nil {
 		t.Fatal(err)

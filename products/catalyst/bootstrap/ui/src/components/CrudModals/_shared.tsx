@@ -9,7 +9,7 @@
  */
 
 import type { ReactNode } from 'react'
-import { useEffect } from 'react'
+import { useLayoutEffect } from 'react'
 
 export interface ModalShellProps {
   /** Stable testid suffix — `infrastructure-modal-<id>` is the root. */
@@ -43,7 +43,11 @@ export function ModalShell({
   secondary,
   children,
 }: ModalShellProps) {
-  useEffect(() => {
+  // Attached with the commit, not after it: what Escape does is always what
+  // the dialog on the screen says. In a passive effect the listener of the
+  // render before stays for a moment, and a dialog that has just stopped being
+  // busy still ignored the key.
+  useLayoutEffect(() => {
     if (!open) return
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose()

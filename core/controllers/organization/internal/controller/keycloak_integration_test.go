@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,7 +27,7 @@ const partnerClientKeycloakGolden = "testdata/partner-client/keycloak.golden.jso
 
 // TestIntegrationPartnerClient runs against the Keycloak version the Keycloak chart pins (in CI
 // the workflow build-organization-controller starts it). In a fresh realm holding the chart's
-// realm profile it holds that:
+// realm profile, its consent step configured, it holds that:
 //   - the realm's client registration service is closed: a registration with no token and one
 //     with a made-up token are refused, at both registration providers;
 //   - the client the reconciler makes from a request that carries extra fields (a service
@@ -71,8 +72,24 @@ func TestIntegrationPartnerClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := k.ApplyRealmProfile(ctx, realm, p); err != nil {
-		t.Fatal(err)
+	// The consent step is configured with the flow, and a changed address is corrected in place.
+	for _, address := range []string{"https://banking.acme.svc:8081", "https://banking-2.acme.svc:8081"} {
+		want := map[string]string{"authz-url": address, "identity-scheme": "bank"}
+		p.BrowserFlow.Steps = configureStep(p.BrowserFlow.Steps, "fapi-consent", want)
+		if err := k.ApplyRealmProfile(ctx, realm, p); err != nil {
+			t.Fatal(err)
+		}
+		var execs []struct{ ProviderID, AuthenticationConfig string }
+		a.get("authentication/flows/"+url.PathEscape(p.BrowserFlow.Alias)+"/executions", &execs)
+		var got struct{ Config map[string]string }
+		for _, e := range execs {
+			if e.ProviderID == "fapi-consent" {
+				a.get("authentication/config/"+e.AuthenticationConfig, &got)
+			}
+		}
+		if !maps.Equal(got.Config, want) {
+			t.Fatalf("the consent step holds the configuration %v, want %v", got.Config, want)
+		}
 	}
 	before := a.realmState(consoleID, userID, sa.ID)
 
@@ -159,6 +176,18 @@ func TestIntegrationPartnerClient(t *testing.T) {
 		t.Errorf("the client's roles are %v, want [%s]", roles, PartnerClientRole)
 	}
 
+	// A token of the client passes the audience and the scope rule of fingate-api, and names only
+	// the scope asked for.
+	var example struct {
+		Audience any    `json:"aud"`
+		Scope    string `json:"scope"`
+	}
+	a.get("clients/"+payID+"/evaluate-scopes/generate-example-access-token?scope=openid%20accounts&userId="+userID, &example)
+	if s := strings.Fields(example.Scope); !strings.Contains(fmt.Sprint(example.Audience), "https://fingate.bank-one.example") ||
+		!slices.Contains(s, "accounts") || slices.Contains(s, "payments") {
+		t.Errorf("a token asked with the scope accounts has the audience %v and the scope %q", example.Audience, example.Scope)
+	}
+
 	// Suspension disables the client; deletion removes it and leaves the unmarked one.
 	if err := r.Get(ctx, clientKey("acme-pay"), &pay); err != nil {
 		t.Fatal(err)
@@ -195,11 +224,25 @@ func TestIntegrationPartnerClient(t *testing.T) {
 }
 
 // itVolatile replaces the values the server chooses on each creation; the keys stay compared.
+// The order in which it lists a client's scopes and mappers says nothing: they are sorted.
 func itVolatile(c map[string]any) {
 	for _, k := range []string{"id", "secret"} {
 		if _, ok := c[k]; ok {
 			c[k] = "<server-chosen>"
 		}
+	}
+	for _, k := range []string{"defaultClientScopes", "optionalClientScopes"} {
+		if l, ok := c[k].([]any); ok {
+			slices.SortFunc(l, func(x, y any) int { return strings.Compare(fmt.Sprint(x), fmt.Sprint(y)) })
+		}
+	}
+	if l, ok := c["protocolMappers"].([]any); ok {
+		for _, m := range l {
+			m.(map[string]any)["id"] = "<server-chosen>"
+		}
+		slices.SortFunc(l, func(x, y any) int {
+			return strings.Compare(fmt.Sprint(x.(map[string]any)["name"]), fmt.Sprint(y.(map[string]any)["name"]))
+		})
 	}
 	if attrs, ok := c["attributes"].(map[string]any); ok {
 		if _, ok := attrs["client.secret.creation.time"]; ok {

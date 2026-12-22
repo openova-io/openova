@@ -135,6 +135,29 @@ func CheckFirewall(c FirewallChoice) error {
 	return nil
 }
 
+// FirewallImplementations lists the implementations the definition of
+// WebApplicationFirewall allows, in its order: the enum of
+// status.implementation, which CheckFirewall holds a choice to.
+func FirewallImplementations() ([]string, error) {
+	all, err := loadSchemas()
+	if err != nil {
+		return nil, err
+	}
+	s, ok := all["compose.openova.io/v1alpha1/"+FirewallKind]
+	if !ok {
+		return nil, fmt.Errorf("%w: no schema is embedded for %s", ErrInvalid, FirewallKind)
+	}
+	at := schemaAt(s, "status", "implementation")
+	if at == nil || len(at.Enum) == 0 {
+		return nil, fmt.Errorf("%w: the definition gives implementation no values", ErrInvalid)
+	}
+	out := make([]string, 0, len(at.Enum))
+	for _, e := range at.Enum {
+		out = append(out, fmt.Sprint(e))
+	}
+	return out, nil
+}
+
 func schemaAt(s *spec.Schema, path ...string) *spec.Schema {
 	for _, p := range path {
 		next, ok := s.Properties[p]

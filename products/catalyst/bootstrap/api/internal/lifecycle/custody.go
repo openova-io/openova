@@ -12,6 +12,8 @@
 //	tofuWorkdir       <Tofu>/<id>/                                removes the directory
 //	stateFile         <Tofu>/<id>/terraform.tfstate               (with it)
 //	variablesFile     <Tofu>/<id>/tofu.auto.tfvars.json           (with it)
+//	                  each of the three also in <Tofu>/<id>~r<n>/,
+//	                  the directory of a further provider group
 //	kubeconfigs       <id>.yaml, <id>-<region>.yaml in each       removes each file
 //	                  kubeconfig directory
 //	peerTokens        <id>.peer, <id>-<region>.peer in each one   removes each file
@@ -77,6 +79,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -398,6 +401,29 @@ func kubeconfigDirs(p Places) []string {
 	return out
 }
 
+// tofuDirs returns the names of the child's OpenTofu work directories in tofu:
+// <id>, and <id>~r<n> of each further provider group. They are read from the
+// disk, so a directory is found whatever the record still says of the regions.
+func tofuDirs(tofu, id string) ([]string, error) {
+	if strings.TrimSpace(tofu) == "" {
+		return nil, errNotConfigured
+	}
+	entries, err := os.ReadDir(tofu)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if providergroup.DeploymentIDOfWorkdir(e.Name()) == id {
+			out = append(out, e.Name())
+		}
+	}
+	return out, nil
+}
+
 func kindOf(name string) string {
 	switch {
 	case strings.HasSuffix(name, ".yaml"):
@@ -497,24 +523,21 @@ func (s *scanner) count(place string, n int, err error) *int {
 func (c *Custody) scan(id string, child Child) Report {
 	p := c.Store.Places()
 	var s scanner
-	work := filepath.Join(p.Tofu, id)
-	if strings.TrimSpace(p.Tofu) == "" {
-		work = ""
-	}
+	works, worksErr := tofuDirs(p.Tofu, id)
 	for _, f := range []struct {
 		place string
-		path  string
+		file  string // below a work directory; "" is the directory itself
 		into  **bool
 	}{
-		{"tofuWorkdir", work, &s.holds.TofuWorkdir},
-		{"stateFile", filepath.Join(work, "terraform.tfstate"), &s.holds.StateFile},
-		{"variablesFile", filepath.Join(work, "tofu.auto.tfvars.json"), &s.holds.VariablesFile},
+		{"tofuWorkdir", "", &s.holds.TofuWorkdir},
+		{"stateFile", "terraform.tfstate", &s.holds.StateFile},
+		{"variablesFile", "tofu.auto.tfvars.json", &s.holds.VariablesFile},
 	} {
-		if work == "" {
-			s.unknown(f.place, errNotConfigured)
-			continue
+		held, err := false, worksErr
+		for _, work := range works {
+			has, readErr := exists(filepath.Join(p.Tofu, work, f.file))
+			held, err = held || has, errors.Join(err, readErr)
 		}
-		held, err := exists(f.path)
 		*f.into = s.flag(f.place, held, err)
 	}
 
@@ -625,13 +648,23 @@ func (c *Custody) child(id string) (Child, bool) {
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // finaliseBody is the body of a release: the serial and lineage of the
-// OpenTofu state the child holds, and that the child revoked the parent's
-// bootstrap access and cloud credential.
+// OpenTofu state the child holds, the same of the state of each further
+// provider group, and that the child revoked the parent's bootstrap access and
+// cloud credential.
 type finaliseBody struct {
-	StateSerial            *int64  `json:"stateSerial"`
-	StateLineage           *string `json:"stateLineage"`
-	BootstrapAccessRevoked *bool   `json:"bootstrapAccessRevoked"`
-	CloudCredentialRevoked *bool   `json:"cloudCredentialRevoked"`
+	StateSerial            *int64            `json:"stateSerial"`
+	StateLineage           *string           `json:"stateLineage"`
+	GroupStates            []childGroupState `json:"groupStates"`
+	BootstrapAccessRevoked *bool             `json:"bootstrapAccessRevoked"`
+	CloudCredentialRevoked *bool             `json:"cloudCredentialRevoked"`
+}
+
+// childGroupState is the state the child holds of a further provider group,
+// named by the group's work directory on the parent, <id>~r<n>.
+type childGroupState struct {
+	Workdir string  `json:"workdir"`
+	Serial  *int64  `json:"stateSerial"`
+	Lineage *string `json:"stateLineage"`
 }
 
 func decodeFinalise(r io.Reader) (finaliseBody, error) {
@@ -649,17 +682,62 @@ func decodeFinalise(r io.Reader) (finaliseBody, error) {
 	case b.BootstrapAccessRevoked == nil || b.CloudCredentialRevoked == nil:
 		return b, errors.New("bootstrapAccessRevoked and cloudCredentialRevoked are required")
 	}
+	named := map[string]bool{}
+	for _, g := range b.GroupStates {
+		switch {
+		case providergroup.DeploymentIDOfWorkdir(g.Workdir) == g.Workdir || named[g.Workdir]:
+			return b, errors.New("each workdir of groupStates must be <id>~r<n>, named once")
+		case g.Serial == nil || *g.Serial < 0 || g.Lineage == nil || !uuid.MatchString(*g.Lineage):
+			return b, errors.New("each entry of groupStates needs a stateSerial of 0 or more and a stateLineage that is a UUID")
+		}
+		named[g.Workdir] = true
+	}
 	return b, nil
 }
 
-// stateRefusal compares the parent's OpenTofu state of the child, when it
-// still holds one, with the state the child says it holds: the same lineage
-// and a serial not lower. It returns the reason of a refusal, or "".
-func stateRefusal(tofu, id string, serial int64, lineage string) string {
+// statesRefusal compares the parent's state in each work directory of the
+// child with the state the child names for that directory, so no provider
+// group's state is purged on the word of another group's. It returns the
+// reason of a refusal, or "".
+func statesRefusal(tofu, id string, b finaliseBody) string {
+	if why := stateRefusal(tofu, id, *b.StateSerial, *b.StateLineage); why != "" {
+		return why
+	}
+	dirs, err := tofuDirs(tofu, id)
+	if errors.Is(err, errNotConfigured) {
+		return ""
+	}
+	if err != nil {
+		return "the parent's OpenTofu work directories cannot be read, so the parent cannot tell that the child holds their states: " + err.Error()
+	}
+	for _, dir := range dirs {
+		if dir == id {
+			continue
+		}
+		i := slices.IndexFunc(b.GroupStates, func(g childGroupState) bool { return g.Workdir == dir })
+		if i < 0 {
+			held, err := exists(filepath.Join(tofu, dir, "terraform.tfstate"))
+			if err != nil || held {
+				return "the parent holds the OpenTofu state of the provider group " + dir + ", and the child names no state it holds of that group"
+			}
+			continue
+		}
+		if why := stateRefusal(tofu, dir, *b.GroupStates[i].Serial, *b.GroupStates[i].Lineage); why != "" {
+			return "provider group " + dir + ": " + why
+		}
+	}
+	return ""
+}
+
+// stateRefusal compares the parent's OpenTofu state in the work directory dir
+// of the child, when it still holds one, with the state the child says it
+// holds: the same lineage and a serial not lower. It returns the reason of a
+// refusal, or "".
+func stateRefusal(tofu, dir string, serial int64, lineage string) string {
 	if strings.TrimSpace(tofu) == "" {
 		return ""
 	}
-	raw, err := fs.ReadFile(os.DirFS(tofu), id+"/terraform.tfstate")
+	raw, err := fs.ReadFile(os.DirFS(tofu), dir+"/terraform.tfstate")
 	if errors.Is(err, fs.ErrNotExist) {
 		return ""
 	}
@@ -688,9 +766,13 @@ func stateRefusal(tofu, id string, serial int64, lineage string) string {
 //	409 not-handed-over  the hand-over of the child is not complete
 //	400 bad-body         not {"stateSerial":int>=0,"stateLineage":"<uuid>",
 //	                     "bootstrapAccessRevoked":bool,"cloudCredentialRevoked":bool}
+//	                     and, for a child of several provider groups,
+//	                     "groupStates":[{"workdir":"<id>~r<n>",
+//	                     "stateSerial":int>=0,"stateLineage":"<uuid>"}]
 //	409 flag-not-true    a flag of the body is false (detail names it)
 //	409 state-not-held   the parent's OpenTofu state of the child is not the
-//	                     one the body names (lineage), or newer (serial)
+//	                     one the body names (lineage), or newer (serial), or
+//	                     the body names none for a further provider group
 //	500 the report       a place still holds something or is not known after
 //	                     the purge; failed names each place not purged; the
 //	                     child is NOT released and keeps its token
@@ -737,7 +819,7 @@ func (c *Custody) Finalise(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	places := c.Store.Places()
-	if why := stateRefusal(places.Tofu, id, *body.StateSerial, *body.StateLineage); why != "" {
+	if why := statesRefusal(places.Tofu, id, body); why != "" {
 		refuse(w, http.StatusConflict, "state-not-held", why)
 		return
 	}
@@ -784,7 +866,7 @@ func (c *Custody) incomplete(w http.ResponseWriter, id string, rep Report, faile
 // purge removes what the parent holds of the child at every place, in order:
 // the watchers and loops stop, the kubeconfig files go before the cluster
 // cache's clients (its rescan reads them), then the snapshots, the job
-// records, the OpenTofu work directory and the temporary files of the
+// records, the OpenTofu work directories and the temporary files of the
 // record. It returns each place it could not purge. It does not wait for the
 // loops: one that still runs when the scan reads it leaves the release not
 // complete, and the repeat finds it ended.
@@ -816,7 +898,11 @@ func (c *Custody) purge(id string, p Places) []string {
 		fail("jobRecords", p.Jobs, c.rm(filepath.Join(p.Jobs, id)))
 	}
 	if strings.TrimSpace(p.Tofu) != "" {
-		fail("tofuWorkdir", p.Tofu, c.rm(filepath.Join(p.Tofu, id)))
+		dirs, err := tofuDirs(p.Tofu, id)
+		fail("tofuWorkdir", p.Tofu, err)
+		for _, dir := range dirs {
+			fail("tofuWorkdir", filepath.Join(p.Tofu, dir), c.rm(filepath.Join(p.Tofu, dir)))
+		}
 	}
 	if names, err := childNames(p.Records, id); err == nil {
 		for _, n := range names {

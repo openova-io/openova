@@ -36,9 +36,11 @@ import (
 //
 // Per region the check records one step that starts the dial Pods, one step
 // per row, and one step that deletes the Pods it created, also when a step
-// failed. It creates Pods only, one per source (namespace and labels), named
-// pol-dial-<run>-<n>, and deletes them; it creates no namespace, because the
-// policies select pods by their namespace.
+// failed. A source whose Pod cannot be created or is not Ready (its namespace
+// does not exist, for one) fails the first step and the rows of that source;
+// every other row is dialed. The check creates Pods only, one per source
+// (namespace and labels), named pol-dial-<run>-<n>, and deletes them; it
+// creates no namespace, because the policies select pods by their namespace.
 //
 // The Dialer is exported for the checks of other areas that dial from a Pod:
 // Start, Dial, ReadyEndpoints and Stop, with the image of sec_probe.go.
@@ -51,12 +53,15 @@ const (
 	// DialLabel is the label that marks a dial Pod; its value is the run.
 	DialLabel = "acceptance.openova.io/policy-dial"
 
-	dialWait        = "180s" // the longest wait for a dial Pod to be Ready
 	dialPodLife     = "3600" // seconds a dial Pod lives if Stop never runs: longer than the dials of a large table
 	dialSeconds     = "3"    // nc -w: the longest wait for a connection
 	dialControlHost = "kube-dns.kube-system.svc.cluster.local"
 	dialControlPort = 53
 )
+
+// dialWait is the longest that Start waits for its dial Pods to be Ready, all
+// of them together.
+const dialWait = 180 * time.Second
 
 // The outcomes of one dial.
 const (
@@ -258,6 +263,8 @@ type Dialer struct {
 	Run     string // lower-case identifier of the run; part of every Pod name and the value of DialLabel
 	pods    map[string]dialPod
 	order   []string
+	failed  map[string]error // by source: why the last Start gave it no Ready Pod
+	tries   int              // the Pods Start tried to create; the number in the name of the last one
 
 	// HostNetwork starts the dial Pods on the host network of their node, with
 	// the cluster DNS: they dial as the node, not as a Pod of their namespace.
@@ -267,35 +274,57 @@ type Dialer struct {
 type dialPod struct{ namespace, name string }
 
 // Start creates one dial Pod for each source that has none yet and waits until
-// every Pod it created is Ready. A Pod it created is deleted by Stop, also when
+// every Pod it created is Ready. One source that fails does not stop the
+// others: Start goes on with the rest, keeps the reason per source (Failed) and
+// returns every reason together. A Pod it created is deleted by Stop, also when
 // Start fails.
 func (d *Dialer) Start(ctx context.Context, sources []DialSource) error {
 	if d.pods == nil {
-		d.pods = map[string]dialPod{}
+		d.pods, d.failed = map[string]dialPod{}, map[string]error{}
 	}
-	created := []dialPod{}
+	var errs []error
+	fail := func(key string, err error) {
+		d.failed[key] = err
+		errs = append(errs, err)
+	}
+	created, tried := []string{}, map[string]bool{}
 	for _, s := range sources {
-		if _, ok := d.pods[s.key()]; ok {
+		key := s.key()
+		if _, ok := d.pods[key]; ok || tried[key] {
 			continue
 		}
-		p := dialPod{namespace: s.Namespace, name: "pol-dial-" + d.Run + "-" + strconv.Itoa(len(d.order)+1)}
+		tried[key] = true
+		d.tries++
+		p := dialPod{namespace: s.Namespace, name: "pol-dial-" + d.Run + "-" + strconv.Itoa(d.tries)}
 		pod, err := dialPodObject(p, s, d.Run, d.HostNetwork)
 		if err != nil {
-			return err
+			fail(key, err)
+			continue
 		}
 		if _, err := d.Kubectl(d.Region, ctx, bytes.NewReader(pod), "-n", p.namespace, "create", "-f", "-"); err != nil {
-			return fmt.Errorf("create the dial Pod %s/%s: %v", p.namespace, p.name, err)
+			fail(key, fmt.Errorf("create the dial Pod %s/%s: %v", p.namespace, p.name, err))
+			continue
 		}
-		d.pods[s.key()] = p
-		d.order = append(d.order, s.key())
-		created = append(created, p)
+		delete(d.failed, key)
+		d.pods[key] = p
+		d.order = append(d.order, key)
+		created = append(created, key)
 	}
-	for _, p := range created {
-		if _, err := d.Kubectl(d.Region, ctx, nil, "-n", p.namespace, "wait", "--for=condition=Ready", "pod/"+p.name, "--timeout="+dialWait); err != nil {
-			return fmt.Errorf("the dial Pod %s/%s is not Ready: %v", p.namespace, p.name, err)
+	deadline := time.Now().Add(dialWait)
+	for _, key := range created {
+		// The Pods start side by side, so they share one wait; a Pod after its end is asked once more.
+		p, left := d.pods[key], max(time.Until(deadline).Round(time.Second), time.Second)
+		if _, err := d.Kubectl(d.Region, ctx, nil, "-n", p.namespace, "wait", "--for=condition=Ready", "pod/"+p.name,
+			"--timeout="+strconv.Itoa(int(left.Seconds()))+"s"); err != nil {
+			fail(key, fmt.Errorf("the dial Pod %s/%s is not Ready: %v", p.namespace, p.name, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// Failed is why Start gave the source no Ready dial Pod; nil when it did.
+func (d *Dialer) Failed(from DialSource) error {
+	return d.failed[from.key()]
 }
 
 // ReadyEndpoints counts the ready endpoints of the Service that to names, from
@@ -486,19 +515,19 @@ func (c policyDialsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 	for _, region := range cc.Regions {
 		d := &Dialer{Kubectl: c.kubectl, Region: region, Run: run}
 		n++
-		started := checkStep(rec, policyDialsID, n, "POL: a dial Pod is Ready for every source of the dial table in region "+region.ID, func(ev Evidence) error {
+		checkStep(rec, policyDialsID, n, "POL: a dial Pod is Ready for every source of the dial table in region "+region.ID, func(ev Evidence) error {
 			err := d.Start(ctx, sources)
 			ev["block"], ev["region"], ev["rows"], ev["pods"] = "POL", region.ID, len(rows), d.Pods()
 			return err
 		})
 		for _, r := range rows {
-			if !started {
-				break // no row is dialed when a Pod is not Ready; the step above failed
-			}
 			n++
 			name := fmt.Sprintf("POL %s in region %s: %s to %s is %s", r.Name, region.ID, r.From.Namespace, r.To, r.Expect)
 			checkStep(rec, policyDialsID, n, name, func(ev Evidence) error {
 				ev["block"], ev["row"], ev["region"], ev["from"], ev["to"], ev["expect"] = "POL", r.Name, region.ID, r.From.key(), r.To.String(), r.Expect
+				if err := d.Failed(r.From); err != nil {
+					return fmt.Errorf("the row was not dialed: %w", err)
+				}
 				if r.Expect == "deny" && r.To.Service != "" {
 					ready, err := d.ReadyEndpoints(ctx, r.To)
 					if err != nil {

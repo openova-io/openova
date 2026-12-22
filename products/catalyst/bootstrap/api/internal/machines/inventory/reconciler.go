@@ -168,6 +168,10 @@ func RefreshAsked() predicate.Funcs {
 	}
 }
 
+// hypervisorNamespace is the platform's namespace, the one the console writes
+// the machine sources in.
+const hypervisorNamespace = AccessNamespace
+
 // SourceFor returns the Source that reads a MachineSource.
 func (r *Reconciler) SourceFor(ms *v1alpha1.MachineSource) (source.Source, error) {
 	switch ms.Spec.Type {
@@ -188,9 +192,13 @@ func (r *Reconciler) SourceFor(ms *v1alpha1.MachineSource) (source.Source, error
 		if ms.Spec.Hypervisor == nil || ms.Spec.Hypervisor.Provider == "" {
 			return nil, errors.New("a source of type hypervisor needs spec.hypervisor.provider")
 		}
-		// The namespace is the object's own: the source may name only a
-		// SourceProvider of its own namespace.
-		hv := &source.Hypervisor{Namespace: ms.Namespace, Provider: ms.Spec.Hypervisor.Provider, Now: r.Now}
+		// Every SourceProvider is the platform's, in the one namespace of the
+		// migration controller. A source of another namespace would list the
+		// platform's hypervisors into that namespace, so it is refused.
+		if ms.Namespace != hypervisorNamespace {
+			return nil, fmt.Errorf("a source of type hypervisor is accepted in the namespace %s only", hypervisorNamespace)
+		}
+		hv := &source.Hypervisor{Provider: ms.Spec.Hypervisor.Provider, Now: r.Now}
 		if r.hypervisorHook != nil {
 			r.hypervisorHook(hv)
 		}

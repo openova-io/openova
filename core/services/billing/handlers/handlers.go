@@ -219,6 +219,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	// Voucher codes are stored in upper case; the preview reads them the same.
+	req.PromoCode = strings.ToUpper(strings.TrimSpace(req.PromoCode))
 	if req.PlanID == "" || req.TenantID == "" {
 		respond.Error(w, http.StatusBadRequest, "plan_id and tenant_id are required")
 		return
@@ -591,6 +593,8 @@ func (h *Handler) AdminUpsertPromo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// One spelling per code: the preview and the checkout look it up in upper case.
+	p.Code = strings.ToUpper(p.Code)
 	if err := h.Store.UpsertPromoCode(r.Context(), &p); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to save promo")
 		return
@@ -608,7 +612,7 @@ func (h *Handler) AdminDeletePromo(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "code path parameter is required")
 		return
 	}
-	if err := h.Store.DeletePromoCode(r.Context(), code); err != nil {
+	if err := h.Store.DeletePromoCode(r.Context(), strings.ToUpper(code)); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			respond.Error(w, http.StatusNotFound, "promo code not found")
 			return
@@ -740,7 +744,7 @@ type pricingRequest struct {
 // pricedOrder is an order with every amount settled, in thousandths.
 type pricedOrder struct {
 	Currency string
-	// Decimals is the currency's decimals per the offer: the Stripe scale.
+	// Decimals is the currency's decimals per the offer.
 	Decimals int
 	// PriceSource is "offer:<version>"; OfferVersion is that version.
 	PriceSource   string
@@ -767,18 +771,6 @@ type pricedOrder struct {
 	// capped at TotalBaisa — never the topology price. BSS credits it on the
 	// Organization's first statement (spec.commerce.prepaidAmount).
 	PrepaidBaisa int64
-}
-
-// stripeUnitAmount rescales from the storage scale to the currency's
-// decimals; the offer states no finer price, so no digit of money drops.
-func stripeUnitAmount(minor int64, decimals int) int64 {
-	for d := packages.StorageDecimals; d < decimals; d++ {
-		minor *= 10
-	}
-	for d := decimals; d < packages.StorageDecimals; d++ {
-		minor /= 10
-	}
-	return minor
 }
 
 // growCeilingJSON is the resolved ceiling as the orders.grow_ceiling JSONB
@@ -1115,29 +1107,8 @@ func priceFromOffer(doc *packages.Document, req pricingRequest, ov overageReques
 	for _, l := range p.Lines {
 		p.TotalBaisa += l.AmountBaisa
 	}
-	if err := stripeTakes(p); err != nil {
-		return nil, err
-	}
 	p.PrepaidBaisa = prepaidBaisa(p)
 	return p, nil
-}
-
-// stripeThreeDecimal are the currencies Stripe takes only in multiples of
-// 10 minor units: the last of the three decimals must be 0. Source to be
-// confirmed in the validation phase: Stripe's page "Supported currencies"
-// (https://docs.stripe.com/currencies), as served to the build host on
-// 2026-12-10, has no section on three-decimal currencies.
-var stripeThreeDecimal = map[string]bool{"BHD": true, "JOD": true, "KWD": true, "OMR": true, "TND": true}
-
-// stripeTakes refuses at the quote a total Stripe cannot charge (4.495
-// OMR), before any customer row, promo or payment.
-func stripeTakes(p *pricedOrder) error {
-	if !stripeThreeDecimal[strings.ToUpper(p.Currency)] || stripeUnitAmount(p.TotalBaisa, p.Decimals)%10 == 0 {
-		return nil
-	}
-	return packages.Refused(p.PackageSKU, "", fmt.Sprintf(
-		"the order total %s %s cannot be charged: Stripe takes %s only in multiples of 10 minor units (the last of the three decimals must be 0)",
-		packages.FormatMinor(p.TotalBaisa, packages.StorageDecimals), p.Currency, p.Currency))
 }
 
 // drTopologyBaisa is what active-passive adds on package pkg, read from its

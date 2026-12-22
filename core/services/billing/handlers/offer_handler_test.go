@@ -1,8 +1,7 @@
 package handlers
 
 // offer_handler_test.go — GET /billing/offer serves the committed offer billing
-// prices from, byte for byte, with its hash as ETag; and an amount is written
-// in minor units at the offer currency's decimals.
+// prices from, byte for byte, with its hash as ETag.
 
 import (
 	"bytes"
@@ -123,23 +122,6 @@ func TestOffer_Unreadable_503(t *testing.T) {
 		}
 		if rec.Header().Get("ETag") != "" {
 			t.Errorf("%s: an unavailable offer carries an ETag %q", name, rec.Header().Get("ETag"))
-		}
-	}
-}
-
-func TestStripeUnitAmount(t *testing.T) {
-	for _, tc := range []struct {
-		minor    int64
-		decimals int
-		want     int64
-	}{
-		{5990, 3, 5990},
-		{5990, 2, 599},
-		{4490, 0, 4},
-		{5990, 4, 59900},
-	} {
-		if got := stripeUnitAmount(tc.minor, tc.decimals); got != tc.want {
-			t.Errorf("stripeUnitAmount(%d, %d) = %d, want %d", tc.minor, tc.decimals, got, tc.want)
 		}
 	}
 }

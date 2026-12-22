@@ -7,8 +7,8 @@ package lifecycle
 // the requested release, its url taken from that region's own document the way
 // first boot takes it, its verify block as it is, and an annotation naming the
 // release that ran before. Flux applies it; no Job and no program patches a
-// Flux object. A move is refused unless every moving region has a maintenance
-// window open now, the last move converged everywhere, and each region's
+// Flux object. A move is refused unless a maintenance window is open now
+// (windowsOpen), the last move converged everywhere, and each region's
 // registry holds the release signed by that region's release key. A rollback
 // goes back to the recorded previous release while the move has not converged.
 //
@@ -296,39 +296,59 @@ func (rt *ReleaseRoute) planMove(ctx context.Context, w http.ResponseWriter, cs 
 	return files, true
 }
 
-// windowsOpen refuses unless every moving region's base Workspace holds a
-// maintenance window that ends after now.
+// windowsOpen refuses unless the maintenance window of a move is open: in each
+// moving region that holds a base Workspace, or, when none of them holds one,
+// in the regions of the Sovereign that do. The hand-over commits that file only
+// in the region it takes over, and the window route opens a window only where
+// the file is. It refuses when no region holds one.
 func (rt *ReleaseRoute) windowsOpen(ctx context.Context, w http.ResponseWriter, scope gitwrite.Scope, moves []*regionMove) bool {
-	now := rt.now()
-	for _, m := range moves {
-		if !m.moving {
-			continue
+	for _, moving := range []bool{true, false} {
+		held := false
+		for _, m := range moves {
+			if m.moving != moving {
+				continue
+			}
+			holds, ok := rt.windowOpenIn(ctx, w, scope, m.doc.id)
+			if !ok {
+				return false
+			}
+			held = held || holds
 		}
-		p := "clusters/" + rt.FQDN + "/regions/" + m.doc.id + "/" + BaseWorkspaceFile
-		content, _, err := rt.Git.Read(ctx, scope, FleetRepo, p)
-		if errors.Is(err, gitwrite.ErrNotFound) {
-			refuse(w, http.StatusConflict, "window-closed", "region "+m.doc.id+" holds no "+BaseWorkspaceFile+", so no maintenance window can be open there; nothing was committed")
-			return false
-		} else if err != nil {
-			gitRefuse(w, "read "+p, err)
-			return false
-		}
-		doc, err := readBaseWorkspace(content)
-		if err != nil {
-			refuse(w, http.StatusConflict, "bad-document", p+": "+err.Error())
-			return false
-		}
-		end, ok := windowUntil(doc)
-		switch {
-		case !ok:
-			refuse(w, http.StatusConflict, "window-closed", "region "+m.doc.id+" has no maintenance window open: open one with POST /api/v1/sovereign/infrastructure/base/window first; nothing was committed")
-			return false
-		case !end.After(now):
-			refuse(w, http.StatusConflict, "window-closed", "the maintenance window of region "+m.doc.id+" ended at "+end.UTC().Format(time.RFC3339)+"; nothing was committed")
-			return false
+		if held {
+			return true
 		}
 	}
-	return true
+	refuse(w, http.StatusConflict, "window-closed", "no region of "+rt.FQDN+" holds "+BaseWorkspaceFile+", so no maintenance window can be open; nothing was committed")
+	return false
+}
+
+// windowOpenIn reports whether the region holds a base Workspace, and refuses
+// on w (ok false) when it holds one without a window that ends after now or
+// when it cannot be read.
+func (rt *ReleaseRoute) windowOpenIn(ctx context.Context, w http.ResponseWriter, scope gitwrite.Scope, region string) (holds, ok bool) {
+	p := "clusters/" + rt.FQDN + "/regions/" + region + "/" + BaseWorkspaceFile
+	content, _, err := rt.Git.Read(ctx, scope, FleetRepo, p)
+	if errors.Is(err, gitwrite.ErrNotFound) {
+		return false, true
+	} else if err != nil {
+		gitRefuse(w, "read "+p, err)
+		return false, false
+	}
+	doc, err := readBaseWorkspace(content)
+	if err != nil {
+		refuse(w, http.StatusConflict, "bad-document", p+": "+err.Error())
+		return true, false
+	}
+	end, dated := windowUntil(doc)
+	switch {
+	case !dated:
+		refuse(w, http.StatusConflict, "window-closed", "region "+region+" has no maintenance window open: open one with POST /api/v1/sovereign/infrastructure/base/window first; nothing was committed")
+		return true, false
+	case !end.After(rt.now()):
+		refuse(w, http.StatusConflict, "window-closed", "the maintenance window of region "+region+" ended at "+end.UTC().Format(time.RFC3339)+"; nothing was committed")
+		return true, false
+	}
+	return true, true
 }
 
 // fluxState is a Flux object's readiness as a person reads it.

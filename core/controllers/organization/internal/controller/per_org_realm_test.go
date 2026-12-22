@@ -15,6 +15,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,8 +55,8 @@ func chartRealmProfileData(t *testing.T) map[string]string {
 		t.Fatalf("the chart renders the ConfigMap %s/%s, the controller reads %s/%s",
 			cm.Namespace, cm.Name, realmProfileNamespace, realmProfileConfigMapPrefix+"open-banking")
 	}
-	if len(cm.Data) != 3 {
-		t.Fatalf("the chart's realm profile holds %d keys, want 3: %v", len(cm.Data), cm.Data)
+	if len(cm.Data) != 4 {
+		t.Fatalf("the chart's realm profile holds %d keys, want 4: %v", len(cm.Data), cm.Data)
 	}
 	return cm.Data
 }
@@ -75,6 +76,7 @@ func TestParseRealmProfile_ChartProfile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the chart's realm profile: %v", err)
 	}
+	inToken := map[string]string{"include.in.token.scope": "true", "display.on.consent.screen": "false"}
 	want := RealmProfile{
 		Name: "open-banking",
 		ClientProfiles: []KCClientProfile{{
@@ -93,6 +95,11 @@ func TestParseRealmProfile_ChartProfile(t *testing.T) {
 			}},
 			Profiles: []string{"fapi-1-advanced", "open-banking"},
 		}},
+		ClientScopes: []KCClientScope{
+			{Name: "accounts", Description: "Read the accounts a customer consented to", Protocol: "openid-connect", Attributes: inToken},
+			{Name: "payments", Description: "Make the payments a customer consented to", Protocol: "openid-connect", Attributes: inToken},
+			{Name: "fundsconfirmations", Description: "Confirm the funds of an account a customer consented to", Protocol: "openid-connect", Attributes: inToken},
+		},
 		BrowserFlow: KCFlow{
 			Alias:       "fapi browser",
 			Description: "Identify the customer, then the consent step",
@@ -111,6 +118,14 @@ func TestParseRealmProfile_ChartProfile(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the chart's realm profile parsed into\n%+v\nwant\n%+v", got, want)
+	}
+	// They are the scopes a partner's client names.
+	names := []string{}
+	for _, s := range got.ClientScopes {
+		names = append(names, s.Name)
+	}
+	if !reflect.DeepEqual(names, partnerProductScopes) {
+		t.Errorf("the profile holds the client scopes %v, a partner's client names %v", names, partnerProductScopes)
 	}
 }
 
@@ -135,6 +150,10 @@ func TestParseRealmProfile(t *testing.T) {
 			want: "the realm profile open-banking holds no key client-profiles.json"},
 		{name: "no client policies", key: "client-policies.json", val: "-",
 			want: "the realm profile open-banking holds no key client-policies.json"},
+		{name: "no client scopes", key: "client-scopes.json", val: "-",
+			want: "the realm profile open-banking holds no key client-scopes.json"},
+		{name: "no list of client scopes", key: "client-scopes.json", val: `{}`,
+			want: "the realm profile open-banking: client-scopes.json holds no list clientScopes"},
 		{name: "no browser flow", key: "browser-flow.json", val: "-",
 			want: "the realm profile open-banking holds no key browser-flow.json"},
 		{name: "not JSON", key: "client-profiles.json", val: `{"profiles": [`,
@@ -304,6 +323,26 @@ func askingOrg(profile string) *orgapi.Organization {
 	return org
 }
 
+// fingateRelease is a HelmRelease of bp-fingate as the application controller
+// renders it; installed names the release Helm made of it, "" for none yet.
+func fingateRelease(namespace, name, installed string) *unstructured.Unstructured {
+	hr := watchObject(helmReleaseGVK)
+	hr.SetNamespace(namespace)
+	hr.SetName(name)
+	hr.Object["spec"] = map[string]any{"chart": map[string]any{"spec": map[string]any{"chart": "bp-fingate"}}}
+	if installed != "" {
+		hr.Object["status"] = map[string]any{"history": []any{map[string]any{"name": installed, "namespace": namespace, "version": int64(1)}}}
+	}
+	return hr
+}
+
+// bankingOrg asks for the open-banking profile and names its identity scheme.
+func bankingOrg() *orgapi.Organization {
+	org := askingOrg("open-banking")
+	org.Annotations[IdentitySchemeAnnotation] = "bank"
+	return org
+}
+
 func reconcileOnce(t *testing.T, r *Reconciler) ctrl.Result {
 	t.Helper()
 	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}})
@@ -361,7 +400,8 @@ func TestReconcile_RealmProfile_NotAsked(t *testing.T) {
 // reconcile, and reports it.
 func TestReconcile_RealmProfile_Applied(t *testing.T) {
 	t.Parallel()
-	r, _, kc := makeReconciler(t, askingOrg("open-banking"), chartRealmProfileConfigMap(t))
+	r, _, kc := makeReconciler(t, bankingOrg(), chartRealmProfileConfigMap(t),
+		fingateRelease("acme", "banking-rtz-a", "banking-rtz-a"), fingateRelease("other", "banking-rtz-a", "banking-rtz-a"))
 	r.PerOrgRealmEnabled = true
 
 	reconcileTwice(t, r, "acme")
@@ -379,8 +419,11 @@ func TestReconcile_RealmProfile_Applied(t *testing.T) {
 	if got.Status.Conditions[0].Reason == "RealmProfileFailed" {
 		t.Errorf("Ready: %+v", got.Status.Conditions[0])
 	}
-	if !reflect.DeepEqual(kc.profiles["acme"], testRealmProfile(t)) {
-		t.Errorf("the realm acme was given %+v, want the chart's profile", kc.profiles["acme"])
+	// The chart's profile, its consent step configured for this Organization.
+	want := testRealmProfile(t)
+	want.BrowserFlow.Steps[1].Config = map[string]string{"authz-url": "https://banking-rtz-a.acme.svc:8081", "identity-scheme": "bank"}
+	if !reflect.DeepEqual(kc.profiles["acme"], want) {
+		t.Errorf("the realm acme was given %+v, want %+v", kc.profiles["acme"], want)
 	}
 	if len(kc.profiles) != 1 {
 		t.Errorf("profiles were applied to the realms %v, want only acme", kc.profiles)
@@ -393,6 +436,42 @@ func TestReconcile_RealmProfile_Applied(t *testing.T) {
 	if kc.profileApplyCalls != calls+1 {
 		t.Errorf("a reconcile applied the profile %d times, want once: the profile is applied on every reconcile",
 			kc.profileApplyCalls-calls)
+	}
+}
+
+// While the address or the scheme of the consent step is not known, the rest
+// of the profile is applied and the condition says what is missing: the
+// profile is not reported as applied.
+func TestReconcile_RealmProfile_ConsentStepNotConfigured(t *testing.T) {
+	t.Parallel()
+	const prefix = "the realm acme holds the realm profile open-banking, but its consent step is not configured: "
+	for name, c := range map[string]struct {
+		org  *orgapi.Organization
+		objs []client.Object
+		want string
+	}{
+		"no identity scheme": {askingOrg("open-banking"), []client.Object{fingateRelease("acme", "banking", "banking")},
+			"the Organization has no annotation orgs.openova.io/identity-scheme"},
+		"no release": {bankingOrg(), nil, "no release of bp-fingate is installed in acme"},
+		"a release not installed yet": {bankingOrg(), []client.Object{fingateRelease("acme", "banking", "")},
+			"no release of bp-fingate is installed in acme"},
+		"two releases": {bankingOrg(), []client.Object{fingateRelease("acme", "banking", "banking"), fingateRelease("acme", "second", "second")},
+			"acme holds 2 releases of bp-fingate, one is expected"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, _, kc := makeReconciler(t, append(c.objs, c.org, chartRealmProfileConfigMap(t))...)
+			r.PerOrgRealmEnabled = true
+			reconcileTwice(t, r, "acme")
+			got := getAcme(t, r)
+			cond := got.Status.Conditions[len(got.Status.Conditions)-1]
+			if cond.Type != "RealmProfileApplied" || cond.Status != "False" || cond.Reason != "ConsentStepNotConfigured" || cond.Message != prefix+c.want {
+				t.Errorf("condition %+v, want RealmProfileApplied=False/ConsentStepNotConfigured %q", cond, prefix+c.want)
+			}
+			if !reflect.DeepEqual(kc.profiles["acme"], testRealmProfile(t)) {
+				t.Errorf("the realm was given %+v, want the chart's profile without a configuration", kc.profiles["acme"])
+			}
+		})
 	}
 }
 

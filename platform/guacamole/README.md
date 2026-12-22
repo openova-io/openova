@@ -177,50 +177,39 @@ values land in a ConfigMap.
   the box. That is the reason 0.2.40 adds a second target rather than calling
   row 115 done at 0.2.38.
 
-### `cluster-shell` — the target that authenticates on click (0.2.40)
+### A shell into a Pod — one access certificate for each session
 
-`cluster-shell` is guacd's `kubernetes` protocol pointed at **bp-k8s-ws-proxy's
-mTLS listener**, and it is the one seeded connection whose credential the
-platform holds end to end.
+A session on a target of kind `pod` is guacd's `kubernetes` protocol pointed at
+the TLS listener of **bp-k8s-ws-proxy** (port 8443), the only listener the proxy
+has.
 
-- **Why mTLS at all.** guacd cannot present the proxy's `X-Catalyst-HMAC`
-  credential: its `kubernetes` protocol builds the WebSocket upgrade through
-  libwebsockets with no hook for custom HTTP headers, and builds the path with a
-  literal `snprintf` (guacamole-server 1.5.5,
-  `src/protocols/kubernetes/{kubernetes,url}.c`). The only credential it *can*
-  present is a TLS client certificate — `client-cert` / `client-key` / `ca-cert`,
-  read as in-memory PEM in `src/protocols/kubernetes/ssl.c`. So `bp-k8s-ws-proxy`
-  0.1.17 gained an mTLS listener that accepts a client certificate as an
-  alternative to the HMAC pair, and serves the apiserver-shaped path guacd emits.
-  The HMAC contract is untouched.
-- **Where the certificate comes from.** `bp-k8s-ws-proxy` mints it from a private
-  CA it owns (that CA signs two leaves — the proxy's server cert and this client
-  cert — and nothing else), allowlists exactly that one subject, and mirrors the
-  Secret into the `guacamole` namespace via reflector. The seeder reads
-  `tls.crt` / `tls.key` / `ca.crt` from the read-only mount at run time and writes
-  them as guacd's `client-cert` / `client-key` / `ca-cert`. **That rename is
-  load-bearing**: written through unrenamed, guacd receives no client certificate
-  and every click 401s with nothing in the row to explain it.
+- **The credential is an access certificate.** The proxy accepts callers holding
+  an access certificate and no other credential. guacd can present one: its
+  `kubernetes` protocol has no hook for custom HTTP headers, but it reads
+  `client-cert` / `client-key` / `ca-cert` as in-memory PEM (guacamole-server
+  1.5.5, `src/protocols/kubernetes/{kubernetes,ssl}.c`).
+- **Where the certificate comes from.** OpenBao issues it for one session, for
+  five minutes, at `pki/issue/access-exec`. The access controller plans it
+  (`core/controllers/access/internal/kinds/pod.go`) and the session pod mounts
+  it; it is stored in no connection row and mirrored into no Secret.
+- **The certificate is the scope.** Its URI name
+  `urn:openova:access:exec:<namespace>:<pod>:<container>` names one container.
+  Another namespace, pod or container is a 403, no certificate a 401. The pod
+  segment is a literal Pod name: the controller resolves the target's labels to
+  a running Pod before the certificate is issued.
+- **Two authorities, two directions.** The proxy verifies the caller by the
+  access authority. guacd verifies the proxy by the proxy's own authority, whose
+  public `ca.crt` bp-k8s-ws-proxy publishes to the `guacamole` namespace; that
+  authority opens nothing on the listener.
 - **Why not the kube-apiserver directly**, which guacd also supports: an
   apiserver-trusted client certificate needs CSR **approve** on the
   `kubernetes.io/kube-apiserver-client` signer, which is not scopeable by CN and
-  is therefore cluster-admin-equivalent escalation shipped default-on in a public
-  chart. The proxy is our own service with its own CA and its own allowlist, so
-  the same wire costs none of that.
-- **`pod` names a WORKLOAD, not a Pod.** A connection is a row written once and
-  read on every click, so a literal Deployment/DaemonSet pod name would 404 after
-  the first rollout. The proxy resolves the segment against its
-  `POD_ALIAS_LABEL`, trying the literal Pod name first and failing hard (404) when
-  a workload name matches nothing. The default target is the proxy's own
-  node-local DaemonSet Pod.
-- **Reachability is part of the fix.** guacd dials the proxy itself, and the
-  Sovereign applies a namespace-wide default-deny (`bp-plane-isolation`), so
-  `chart/templates/networkpolicy.yaml` gained a `guacd-egress` policy for DNS +
-  the proxy's mTLS port. Without it the connection renders in the list and hangs
-  on click. NetworkPolicies are additive, so it only grants.
+  is therefore equivalent to cluster-admin.
 
-The browser shell into a Pod is unchanged and still the console's
-`/shells/issue` → k8s-ws-proxy → xterm.js path over HMAC.
+See `core/cmd/k8s-ws-proxy/DESIGN.md` for the wire contract. The shell of the
+console's resource pages does not use the proxy: catalyst-api streams
+`/api/v1/sovereigns/{id}/k8s/exec/{ns}/{pod}/{container}` from the
+kube-apiserver itself.
 
 Tests: `chart/tests/connection-seed-render.sh` (render + the empty-set control +
 the credential guard) and `chart/tests/connection-seed-sql.sh`, which executes

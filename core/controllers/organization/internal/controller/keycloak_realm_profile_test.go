@@ -22,6 +22,9 @@ import (
 // simExec is one execution of a flow: an authenticator, or a sub-flow.
 type simExec struct {
 	id, provider, subFlow, requirement string
+
+	configID, configAlias string
+	config                map[string]any
 }
 
 type simFlow struct {
@@ -40,6 +43,7 @@ type simRealmKC struct {
 	mu       sync.Mutex
 	profiles []any
 	policies []any
+	scopes   []map[string]any
 	flows    map[string]*simFlow // by alias
 	browser  string
 	nextID   int
@@ -57,7 +61,9 @@ type simRealmKC struct {
 var globalClientProfiles = []string{"fapi-1-baseline", "fapi-1-advanced", "fapi-ciba", "fapi-2-security-profile"}
 
 func newSimRealmKC(t *testing.T) *simRealmKC {
-	s := &simRealmKC{t: t, profiles: []any{}, policies: []any{}, flows: map[string]*simFlow{}, browser: "browser"}
+	// The scope Keycloak gives every realm: the profile leaves it as it is.
+	basic := map[string]any{"id": "scope-basic", "name": "basic", "protocol": "openid-connect"}
+	s := &simRealmKC{t: t, profiles: []any{}, policies: []any{}, scopes: []map[string]any{basic}, flows: map[string]*simFlow{}, browser: "browser"}
 	s.addFlow("browser", true, true)
 	s.flows["browser"].execs = []*simExec{{id: "builtin-cookie", provider: "auth-cookie", requirement: "ALTERNATIVE"}}
 	return s
@@ -164,6 +170,21 @@ func (s *simRealmKC) route(method, rest string, in map[string]any, w http.Respon
 		}
 		s.policies = policies
 		return http.StatusNoContent
+	case rest == "/client-scopes" && method == http.MethodGet:
+		_ = json.NewEncoder(w).Encode(s.scopes)
+	case rest == "/client-scopes" && method == http.MethodPost:
+		s.nextID++
+		in["id"] = fmt.Sprintf("scope-%d", s.nextID)
+		s.scopes = append(s.scopes, in)
+		return http.StatusCreated
+	case strings.HasPrefix(rest, "/client-scopes/") && method == http.MethodPut:
+		for i, c := range s.scopes {
+			if rest == "/client-scopes/"+c["id"].(string) {
+				s.scopes[i] = in
+				return http.StatusNoContent
+			}
+		}
+		return http.StatusNotFound
 	case rest == "/authentication/flows" && method == http.MethodGet:
 		list := []map[string]any{}
 		for _, f := range s.flows {
@@ -179,6 +200,8 @@ func (s *simRealmKC) route(method, rest string, in map[string]any, w http.Respon
 		}
 		s.addFlow(alias, true, false)
 		return http.StatusCreated
+	case strings.HasPrefix(rest, "/authentication/config/"), strings.HasPrefix(rest, "/authentication/executions/"):
+		return s.routeConfig(method, strings.Split(strings.TrimPrefix(rest, "/authentication/"), "/"), in, w)
 	case strings.HasPrefix(rest, flowsPrefix):
 		return s.routeFlow(method, strings.Split(strings.TrimPrefix(rest, flowsPrefix), "/"), in, w)
 	default:
@@ -186,6 +209,31 @@ func (s *simRealmKC) route(method, rest string, in map[string]any, w http.Respon
 		return http.StatusNotFound
 	}
 	return http.StatusOK
+}
+
+// routeConfig serves the configuration of an execution: created on the
+// execution, then read and replaced by the id Keycloak gave it.
+func (s *simRealmKC) routeConfig(method string, parts []string, in map[string]any, w http.ResponseWriter) int {
+	for _, f := range s.flows {
+		for _, e := range f.execs {
+			config, _ := in["config"].(map[string]any)
+			alias, _ := in["alias"].(string)
+			switch {
+			case parts[0] == "executions" && len(parts) == 3 && parts[2] == "config" && method == http.MethodPost && e.id == parts[1]:
+				s.nextID++
+				e.configID, e.configAlias, e.config = fmt.Sprintf("config-%d", s.nextID), alias, config
+				return http.StatusCreated
+			case parts[0] == "config" && e.configID != "" && e.configID == parts[1] && method == http.MethodGet:
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": e.configID, "alias": e.configAlias, "config": e.config})
+				return http.StatusOK
+			case parts[0] == "config" && e.configID != "" && e.configID == parts[1] && method == http.MethodPut:
+				e.configAlias, e.config = alias, config
+				return http.StatusNoContent
+			}
+		}
+	}
+	s.t.Errorf("unexpected configuration request %s %v", method, parts)
+	return http.StatusNotFound
 }
 
 func (s *simRealmKC) routeFlow(method string, parts []string, in map[string]any, w http.ResponseWriter) int {
@@ -268,6 +316,9 @@ func (s *simRealmKC) render(f *simFlow, level int, out []map[string]any) []map[s
 			continue
 		}
 		m["providerId"] = e.provider
+		if e.configID != "" {
+			m["authenticationConfig"] = e.configID
+		}
 		m["displayName"] = "The authenticator " + e.provider
 		out = append(out, m)
 	}
@@ -343,6 +394,9 @@ func wantShape(sfx string) []string {
 	}
 }
 
+// scopeWrite adds one of the profile's client scopes to the realm.
+const scopeWrite = "POST /client-scopes"
+
 // buildWrites are the writes that build the chart's browser flow in the slot
 // whose flow aliases end in sfx: the flow, its steps depth first, then the
 // requirement of each step.
@@ -379,6 +433,18 @@ func assertRealmHolds(t *testing.T, s *simRealmKC, p RealmProfile) {
 			t.Errorf("the realm's %s: got %v, want %v", part.name, part.observed, want)
 		}
 	}
+	scopes := map[string]bool{}
+	for _, c := range s.scopes {
+		scopes[c["name"].(string)] = true
+		for _, want := range p.ClientScopes {
+			if v, _ := jsonValue(want); c["name"] == want.Name && !covers(v, c) {
+				t.Errorf("the client scope %s: got %v, want %v", want.Name, c, want)
+			}
+		}
+	}
+	if len(s.scopes) != 4 || !scopes["basic"] || !scopes["accounts"] || !scopes["payments"] || !scopes["fundsconfirmations"] {
+		t.Errorf("the realm's client scopes: %v", scopes)
+	}
 	sfx, ok := map[string]string{"fapi browser": "", "fapi browser 2": " 2"}[s.browser]
 	if !ok {
 		t.Errorf("the realm's browser flow: got %q, want fapi browser or fapi browser 2", s.browser)
@@ -408,7 +474,7 @@ func TestApplyRealmProfile_FreshRealmThenSteadyState(t *testing.T) {
 		t.Fatalf("apply to a fresh realm: %v", err)
 	}
 	assertRealmHolds(t, s, p)
-	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies"}, buildWrites("")...)
+	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies", scopeWrite, scopeWrite, scopeWrite}, buildWrites("")...)
 	want = append(want, "PUT realm browserFlow=fapi browser")
 	if !slices.Equal(s.writes, want) {
 		t.Errorf("writes to a fresh realm:\n got %q\nwant %q", s.writes, want)
@@ -418,8 +484,8 @@ func TestApplyRealmProfile_FreshRealmThenSteadyState(t *testing.T) {
 	if err := kc.ApplyRealmProfile(context.Background(), "acme", p); err != nil {
 		t.Fatalf("apply to a realm that holds the profile: %v", err)
 	}
-	if len(s.writes) != 0 || s.requests != 6 {
-		t.Errorf("a realm that holds the profile: %d requests (want 6: token, profiles, policies, flows, realm, executions), writes %q",
+	if len(s.writes) != 0 || s.requests != 7 {
+		t.Errorf("a realm that holds the profile: %d requests (want 7: token, profiles, policies, client scopes, flows, realm, executions), writes %q",
 			s.requests, s.writes)
 	}
 	assertRealmHolds(t, s, p)
@@ -450,6 +516,12 @@ func TestApplyRealmProfile_CorrectsDrift(t *testing.T) {
 		{"the policy lost a profile", func(s *simRealmKC) {
 			s.policies[0].(map[string]any)["profiles"] = []any{"fapi-1-advanced"}
 		}, []string{"PUT /client-policies/policies"}},
+		{"a client scope no longer written into the token", func(s *simRealmKC) {
+			s.scopes[1]["attributes"].(map[string]any)["include.in.token.scope"] = "false"
+		}, []string{"PUT /client-scopes/scope-2"}},
+		{"a client scope removed", func(s *simRealmKC) {
+			s.scopes = s.scopes[:3]
+		}, []string{scopeWrite}},
 		{"the realm bound back to the built-in flow", func(s *simRealmKC) {
 			s.browser = "browser"
 		}, []string{"PUT realm browserFlow=fapi browser"}},
@@ -527,7 +599,7 @@ func TestApplyRealmProfile_KeycloakRefuses(t *testing.T) {
 		{"GET /client-policies/profiles", "keycloak: GET acme/client-policies/profiles: HTTP 403", nil},
 		{"PUT /client-policies/policies", "keycloak: PUT acme/client-policies/policies: HTTP 403", []string{"PUT /client-policies/profiles"}},
 		{"POST /authentication/flows", "keycloak: POST acme/authentication/flows: HTTP 403",
-			[]string{"PUT /client-policies/profiles", "PUT /client-policies/policies"}},
+			[]string{"PUT /client-policies/profiles", "PUT /client-policies/policies", scopeWrite, scopeWrite, scopeWrite}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.refuse, func(t *testing.T) {
@@ -557,7 +629,7 @@ func TestApplyRealmProfile_FlowBuiltShort(t *testing.T) {
 	if err == nil || err.Error() != wantErr {
 		t.Fatalf("error: got %v, want %q", err, wantErr)
 	}
-	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies"}, buildWrites("")[:6]...)
+	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies", scopeWrite, scopeWrite, scopeWrite}, buildWrites("")[:6]...)
 	if !slices.Equal(s.writes, want) {
 		t.Errorf("writes:\n got %q\nwant %q", s.writes, want)
 	}
@@ -577,7 +649,7 @@ func TestApplyRealmProfile_RequirementNotKept(t *testing.T) {
 	if err == nil || err.Error() != wantErr {
 		t.Fatalf("error: got %v, want %q", err, wantErr)
 	}
-	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies"}, buildWrites("")...)
+	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies", scopeWrite, scopeWrite, scopeWrite}, buildWrites("")...)
 	if !slices.Equal(s.writes, want) {
 		t.Errorf("writes:\n got %q\nwant %q", s.writes, want)
 	}
@@ -706,6 +778,9 @@ func convergeWrites(s *simRealmKC, from, to string) []string {
 	if len(s.policies) == 0 {
 		w = append(w, "PUT /client-policies/policies")
 	}
+	for i := len(s.scopes); i < 4; i++ {
+		w = append(w, scopeWrite)
+	}
 	sfx := strings.TrimPrefix(to, "fapi browser")
 	if s.browser != to {
 		switch f := s.flows[to]; {
@@ -720,6 +795,64 @@ func convergeWrites(s *simRealmKC, from, to string) []string {
 		w = append(w, "DELETE /authentication/flows/"+f.id)
 	}
 	return w
+}
+
+// TestApplyRealmProfile_ConfiguresTheConsentStep: the consent step of the
+// realm's flow holds the configuration of the Organization. It is written
+// before the realm is bound to a new flow, corrected in place on the bound
+// one, and a realm that holds it takes no write.
+func TestApplyRealmProfile_ConfiguresTheConsentStep(t *testing.T) {
+	configured := func(address string) RealmProfile {
+		p := testRealmProfile(t)
+		p.BrowserFlow.Steps = configureStep(p.BrowserFlow.Steps, "fapi-consent", map[string]string{"authz-url": address, "identity-scheme": "bank"})
+		return p
+	}
+	const one, two = "https://fingate-rtz-a.acme.svc:8081", "https://other.acme.svc:8081"
+	s := newSimRealmKC(t)
+	kc := s.start()
+	step := func() *simExec {
+		f := s.flows[s.browser]
+		return f.execs[len(f.execs)-1]
+	}
+	apply := func(what, address string, want ...string) {
+		t.Helper()
+		s.writes = nil
+		p := configured(address)
+		if err := kc.ApplyRealmProfile(context.Background(), "acme", p); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if !slices.Equal(s.writes, want) {
+			t.Errorf("%s: writes\n got %q\nwant %q", what, s.writes, want)
+		}
+		assertRealmHolds(t, s, p)
+		e := step()
+		if e.provider != "fapi-consent" || !reflect.DeepEqual(e.config, map[string]any{"authz-url": address, "identity-scheme": "bank"}) ||
+			e.configAlias != s.browser+" fapi-consent" {
+			t.Errorf("%s: the step %s holds %v under the alias %q", what, e.provider, e.config, e.configAlias)
+		}
+	}
+	consentOf := func(alias string) string { f := s.flows[alias]; return f.execs[len(f.execs)-1].id }
+
+	s.writes = nil
+	if err := kc.ApplyRealmProfile(context.Background(), "acme", testRealmProfile(t)); err != nil {
+		t.Fatal(err)
+	}
+	apply("the bound flow has no configuration", one, "POST /authentication/executions/"+consentOf("fapi browser")+"/config")
+	apply("the realm holds it", one)
+	apply("the address changed", two, "PUT /authentication/config/"+step().configID)
+
+	// The bound flow drifted: its replacement is configured before the switch.
+	step().requirement = "DISABLED"
+	s.writes = nil
+	if err := kc.ApplyRealmProfile(context.Background(), "acme", configured(two)); err != nil {
+		t.Fatal(err)
+	}
+	config := slices.Index(s.writes, "POST /authentication/executions/"+consentOf("fapi browser 2")+"/config")
+	bind := slices.Index(s.writes, "PUT realm browserFlow=fapi browser 2")
+	if config < 0 || bind < 0 || config > bind {
+		t.Errorf("the replacement is configured by write %d and bound by write %d: %q", config, bind, s.writes)
+	}
+	apply("the realm bound to the replacement", two)
 }
 
 func TestApplyRealmProfile_EmptyRealm(t *testing.T) {

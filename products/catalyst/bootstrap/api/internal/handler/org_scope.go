@@ -339,14 +339,10 @@ var orgSafeExactReadPaths = []string{
 // only — a sibling path or a write on the same path stays denied.
 //
 //   - /api/v1/sovereigns/{id}/console-ui/sidebar-entries — the MERGED
-//     console left-menu (EPIC #6723 lane C). Blueprint-sourced entries
-//     (bp-agenity's spec.consoleUI) are not Organization-specific and the
-//     Org console renders them exactly as the former static Agenity row;
-//     HandleConsoleUISidebarEntries FORCES an Org-scoped session to
-//     source=blueprint, so the Sovereign-level Application candidates
-//     (app:<name>, which name Applications from every Organization) never
-//     reach it. The sibling …/sidebar-overrides (the sovereign-admin's
-//     mapping store) is NOT matched by this pattern and stays denied.
+//     console left-menu (EPIC #6723 lane C). HandleConsoleUISidebarEntries
+//     FORCES an Org-scoped session to source=blueprint, so no app:<name>
+//     entry of another Organization reaches it. The sibling
+//     …/sidebar-overrides (the sovereign-admin's store) stays denied.
 //   - /api/v1/refs/{organizations,organizations/{org}/environments,regions}
 //     — the install dialog's option lists (ADR-0015 D4). The handlers
 //     confine an Org-scoped session to its OWN Organization (list filter /
@@ -355,6 +351,10 @@ var orgSafeReadPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`^/api/v1/sovereigns/[^/]+/console-ui/sidebar-entries$`),
 	regexp.MustCompile(`^/api/v1/refs/(organizations|organizations/[^/]+/environments|regions)$`),
 }
+
+// orgSessionReads are confined by the session's claims (accessintent caller.go), not by the
+// host: open to a session of an Organization alone, not to every session on an Org host.
+var orgSessionReads = regexp.MustCompile(`^/api/v1/sovereigns/[^/]+/access/(targets|grants)$`)
 
 // requestIsOrgSafe is the guard's verdict for one request. The method-blind
 // prefix allowlist is consulted first and unchanged; the exact-path and
@@ -408,7 +408,7 @@ func (h *Handler) OrgScopeGuard(next http.Handler) http.Handler {
 			return
 		}
 		// Org-scoped customer session: deny-by-default outside the allowlist.
-		if requestIsOrgSafe(r.Method, r.URL.Path) {
+		if requestIsOrgSafe(r.Method, r.URL.Path) || (r.Method == http.MethodGet && claimsAreOrgScoped(auth.ClaimsFromContext(r.Context())) && orgSessionReads.MatchString(r.URL.Path)) {
 			next.ServeHTTP(w, r)
 			return
 		}

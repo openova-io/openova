@@ -107,7 +107,7 @@ run "node_identity" {
 
   assert {
     condition     = alltrue([for a in jsondecode(aws_iam_role_policy.cloud_controller.policy).Statement[0].Action : startswith(a, "ec2:Describe")])
-    error_message = "The cloud controller's policy only reads; nothing of it creates a cloud load balancer or changes a machine."
+    error_message = "The cloud controller's first statement only reads; nothing of the policy creates a cloud load balancer (its writes are routes and the source/destination check, cloud-routes.tftest.hcl)."
   }
 
   assert {

@@ -31,6 +31,8 @@ var orgTenantGolden embed.FS
 // removed it (same Organization, same relay smtp.relay.alpha.example.org:2525).
 // The one deliberate difference is the chart version: the overlay floated on
 // "*", the controller pins the bootstrap kit's bp-keycloak version (pin).
+// The retired openclaw product is out of the golden too: its identity client and
+// its name in the own-domain Certificate.
 func orgTenantParityInputs(pin string) map[string]Inputs {
 	base := func(slug string, t OrgTenantInputs) Inputs {
 		in := liveShapedInputs()

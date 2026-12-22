@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -341,4 +342,55 @@ func (b *boot) onMemory(d *stageDir) error {
 		return fmt.Errorf("staging folder %s is not on a memory file system (tmpfs)", d.name)
 	}
 	return nil
+}
+
+// stagedPlace splits the path of a file user data hands the program into its
+// staging folder and its name there: a file of stagedFiles, or a file of the
+// seal folder. ok is false for any other path.
+func stagedPlace(p string) (dir, name string, ok bool) {
+	if name, ok = strings.CutPrefix(p, stagingDir+"/"); ok {
+		return stagingDir, name, slices.ContainsFunc(stagedFiles, func(f stagedFile) bool { return f.name == name })
+	}
+	if name, ok = strings.CutPrefix(p, sealStaged+"/"); ok {
+		return sealStaged, name, name != "" && name != "." && name != ".." && !strings.Contains(name, "/")
+	}
+	return "", "", false
+}
+
+// makeStage creates the staging folder dir where it is missing and opens it
+// with the checks of openStage. The seal folder is taken only on a memory
+// file system, before a key is written to it.
+func (b *boot) makeStage(dir string) (*stageDir, error) {
+	if err := os.MkdirAll(b.path(dir), 0o700); err != nil {
+		return nil, err
+	}
+	d, err := b.openStage(dir)
+	if err == nil && dir == sealStaged {
+		if err = b.onMemory(d); err != nil {
+			d.close()
+			return nil, err
+		}
+	}
+	return d, err
+}
+
+// write makes a new entry with exactly mode through the folder's handle; an
+// entry of that name is replaced, never written through.
+func (d *stageDir) write(name string, data []byte, mode os.FileMode) error {
+	if err := d.remove(name); err != nil {
+		return err
+	}
+	fd, err := unix.Openat(d.fd(), name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|fileFlags, 0o600)
+	if err != nil {
+		return d.pathErr("create", name, err)
+	}
+	f := os.NewFile(uintptr(fd), d.name+"/"+name)
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

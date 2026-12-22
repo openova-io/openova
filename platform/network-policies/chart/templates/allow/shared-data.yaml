@@ -3,19 +3,20 @@ shared-data: bp-postgres (kit slots 16a, 16c and 16d; SOVEREIGN_ENABLE_SHARED_PG
 off by default). The Clusters shared-pg, shared-pg-b and shared-pg-c of CNPG
 (PostgreSQL 5432, status 8000), each with a ClusterMesh-global writable
 Service (shared-pg-mesh-rw and its siblings) under two regions, the
-dr-promoter and dr-failback Deployments, the replica-hub sentinel and the
-seed Jobs of the role passwords. Written from the charts, not yet from a
+replica-hub sentinel and the seed Jobs of the role passwords. Written from the charts, not yet from a
 measured flow report: the 24-hour audit run is its proof
 (platform/network-policies/audit/README.md).
 In, on 5432, from either region (the key io.cilium.k8s.policy.cluster: the
 writable side may run in the peer region): Keycloak of namespace keycloak
 (externalDatabase.host of slot 09, SOVEREIGN_KEYCLOAK_PG_HOST), Harbor of
 namespace harbor (SOVEREIGN_HARBOR_PG_HOST of slot 19), Grafana of namespace
-grafana (GF_DATABASE_HOST of grafana-database-env, slot 16c) and
+grafana (GF_DATABASE_HOST of grafana-database-env, slot 16c),
 PowerDNS-Admin of namespace powerdns-admin (pda-shared-database-secret, slot
-11a), the consumers whose slot points them at an instance of this namespace;
+11a) and the Organization services of namespace org-services
+(orgPostgres.externalHost of slot 13, SOVEREIGN_ORG_PG_HOST, shared-pg-c of
+slot 16d), the consumers whose slot points them at an instance of this namespace;
 the pods of this namespace in the peer region (the replica streams from the
-primary, the dr-promoter and dr-failback probe the peer's mesh Services).
+primary).
 The CNPG operator reads the status of each instance on 8000; the kubelet
 probes 8000. The OpenBao server of this region (labels
 app.kubernetes.io/name=openbao, component=server) dials the instance pods
@@ -27,13 +28,13 @@ platform/secrets-lib/chart/templates/_db-binder.tpl lines 606 and 607,
 SEC-292); the pods entry admits that one flow and nothing else of namespace
 openbao.
 Out: the same pods of the peer region on 5432; OpenBao on 8200 (the seed
-Jobs); the API server (the dr-promoter and dr-failback, the seed Jobs, the
+Jobs); the API server (the replica-hub sentinel, the seed Jobs, the
 retire gate Job of slot 16c, templates/retire-gate.yaml of bp-postgres, the
 CNPG instances).
 */ -}}
 {{- define "allow.shared-data.rules" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: harbor}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: grafana}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: harbor}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: grafana}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: org-services}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]

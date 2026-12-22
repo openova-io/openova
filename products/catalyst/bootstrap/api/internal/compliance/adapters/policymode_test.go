@@ -41,6 +41,9 @@ func TestPolicyModeReadsBothKinds(t *testing.T) {
 		{"new kind read by its own fields only", policyObj("policies.kyverno.io/v1", "ValidatingPolicy", map[string]any{"validationFailureAction": "Enforce", "rules": []any{rule("Enforce")}}), "audit", true},
 		{"mutating kind, Deny", policyObj("policies.kyverno.io/v1", "MutatingPolicy", map[string]any{"validationActions": []any{"Deny"}}), "enforce", true},
 		{"mutating kind, no actions", policyObj("policies.kyverno.io/v1", "MutatingPolicy", map[string]any{}), "audit", true},
+		{"image kind, Deny", policyObj("policies.kyverno.io/v1", "ImageValidatingPolicy", map[string]any{"validationActions": []any{"Deny"}}), "enforce", true},
+		{"image kind, Audit", policyObj("policies.kyverno.io/v1", "ImageValidatingPolicy", map[string]any{"validationActions": []any{"Audit"}}), "audit", true},
+		{"image kind name in the legacy group", policyObj("kyverno.io/v1", "ImageValidatingPolicy", map[string]any{"validationActions": []any{"Deny"}}), "", false},
 		{"namespaced new kind, Deny", policyObj("policies.kyverno.io/v1", "NamespacedValidatingPolicy", map[string]any{"validationActions": []any{"Deny"}}), "enforce", true},
 		{"namespaced new kind, Audit", policyObj("policies.kyverno.io/v1", "NamespacedValidatingPolicy", map[string]any{"validationActions": []any{"Audit"}}), "audit", true},
 		{"namespaced mutating kind, no actions", policyObj("policies.kyverno.io/v1", "NamespacedMutatingPolicy", map[string]any{}), "audit", true},
@@ -69,7 +72,7 @@ func TestPolicyModeReadsBothKinds(t *testing.T) {
 
 // TestPolicyModeKindsAreRegistered: every informer kind the adapter reads is
 // in the default registry with the GVR of its group and its scope; the two
-// new kinds at version v1 (spike CMP-S1) and Optional, ClusterPolicy not, the
+// new kinds and the image kind at version v1 (spike CMP-S1) and Optional, ClusterPolicy not, the
 // namespaced legacy kind Policy namespaced and Optional (CMP-024).
 func TestPolicyModeKindsAreRegistered(t *testing.T) {
 	want := map[string]struct {
@@ -80,6 +83,7 @@ func TestPolicyModeKindsAreRegistered(t *testing.T) {
 		"policy":                     {schema.GroupVersionResource{Group: "kyverno.io", Version: "v1", Resource: "policies"}, true, true},
 		"validatingpolicy":           {schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "validatingpolicies"}, false, true},
 		"mutatingpolicy":             {schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "mutatingpolicies"}, false, true},
+		"imagevalidatingpolicy":      {schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "imagevalidatingpolicies"}, false, true},
 		"namespacedvalidatingpolicy": {schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "namespacedvalidatingpolicies"}, true, true},
 		"namespacedmutatingpolicy":   {schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "namespacedmutatingpolicies"}, true, true},
 	}
@@ -158,6 +162,9 @@ func TestPolicyObjectsReadTheStore(t *testing.T) {
 			named("flux-managed", policyObj("policies.kyverno.io/v1", "ValidatingPolicy", deny)),
 			named("unread", policyObj("policies.kyverno.io/v1", "ValidatingPolicy", deny)),
 		},
+		"imagevalidatingpolicy": {
+			named("cosign-verified", policyObj("policies.kyverno.io/v1", "ImageValidatingPolicy", deny)),
+		},
 		// The platform scope of an Organization on the current kinds; in org-a
 		// the legacy Policy of the same name is still there and gives the entry.
 		"namespacedmutatingpolicy": {
@@ -169,7 +176,7 @@ func TestPolicyObjectsReadTheStore(t *testing.T) {
 		},
 	}
 	got, held := PolicyObjects(store, "acme", PolicyMode{}.Mode)
-	want := map[string]string{"moved": "audit", "forbid-nodeport-service": "enforce", "flux-managed": "enforce", "unread": "enforce",
+	want := map[string]string{"moved": "audit", "forbid-nodeport-service": "enforce", "flux-managed": "enforce", "unread": "enforce", "cosign-verified": "enforce",
 		"org-a/org-platform-scope": "enforce", "org-b/org-platform-scope": "audit", "org-a/moved": "enforce",
 		"org-c/org-platform-scope": "audit", "org-c/org-platform-scope-synced-pods": "enforce"}
 	if !held || !reflect.DeepEqual(got, want) {

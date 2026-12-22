@@ -105,7 +105,9 @@ func main() {
 	// publication follows the cluster's version. An offer that cannot be read
 	// or imported never stops the process: the engine starts without
 	// packages, records why (not imported), and the watch imports the offer
-	// once the cluster holds it.
+	// once the cluster holds it. A cluster that holds the platform's default
+	// offer (version 0, never published) has nothing to import: the engine
+	// takes the default offer below, at start or when the watch observes it.
 	//
 	// DESIGN.md §22.12 — the default offer. Before the API serves and before
 	// the adapter creates the plans book: a plans book with no offer gets the
@@ -328,8 +330,9 @@ func main() {
 			go platform.Run(ctx)
 			// BSS-107 — the store learns which published version the
 			// cluster holds (committed_at); one left open is reported; an
-			// engine that waits for the committed offer imports it here.
-			go (&openova.OfferWatch{Client: clientset, Repo: st, Metrics: reg, Import: importWhenWanted(st)}).Run(ctx)
+			// engine that waits for the committed offer imports it here,
+			// or takes the default offer when that is what the cluster holds.
+			go (&openova.OfferWatch{Client: clientset, Repo: st, Metrics: reg, Import: importWhenWanted(cfg.DefaultOffer, st, deps.Offer)}).Run(ctx)
 			slog.Info("openova adapter started", "reason", why)
 		}
 	} else {
@@ -622,10 +625,12 @@ func startOffer(ctx context.Context, cfg config.Config, adapterOn bool, st *stor
 }
 
 // settleOffer runs the committed-offer import, then the default offer when
-// defaultOn. An engine is in one of three states, decided here: the adapter
+// defaultOn. An engine is in one of four states, decided here: the adapter
 // off (no committed offer exists, the default offer is taken as before); the
-// adapter on and the committed offer read (the one-time import); the adapter
-// on and the offer absent or unreadable (the engine waits: not imported and
+// adapter on and a published offer read (the one-time import); the adapter on
+// and the platform's default offer read (version 0: none was ever published,
+// the default offer is taken and published as version 1); the adapter on and
+// the offer absent or unreadable (the engine waits: not imported and
 // why, no package setting, no plan price, the default offer stays out with
 // store.ErrOfferImportPending, the watch imports the offer when it appears).
 // It returns only an error the engine cannot start without: the database, or
@@ -634,6 +639,13 @@ func settleOffer(ctx context.Context, defaultOn, adapterOn bool, st *store.Store
 	if err := adoptCommittedOffer(ctx, adapterOn, st, newClient); err != nil {
 		return fmt.Errorf("committed offer: %w", err)
 	}
+	return ensureDefaultOffer(ctx, defaultOn, st)
+}
+
+// ensureDefaultOffer writes the default offer when defaultOn and the store
+// holds no decision, and finishes the writes of an earlier call that died; an
+// engine that waits for the committed offer is left waiting.
+func ensureDefaultOffer(ctx context.Context, defaultOn bool, st *store.Store) error {
 	if !defaultOn {
 		return nil
 	}
@@ -664,9 +676,11 @@ var offerReadWithin, offerReadEvery = time.Minute, 5 * time.Second
 // wants it (no package settings and no decision, or an import pending). With
 // the adapter off no committed offer exists by configuration: a wait an
 // earlier start recorded is released and the default offer is taken as
-// before. With the adapter on, an offer that is absent or that it cannot read
-// or import is recorded as not imported with the reason (notImported) and the
-// engine starts and waits for it. It returns only the store's error.
+// before; the same when the cluster holds the platform's default offer, never
+// published (offerpub.Committed.IsDefault). With the adapter on, an offer that
+// is absent or that it cannot read or import is recorded as not imported with
+// the reason (notImported) and the engine starts and waits for it. It returns
+// only the store's error.
 // newClient is called only when the store wants the offer and the adapter is
 // on.
 func adoptCommittedOffer(ctx context.Context, adapterOn bool, st *store.Store, newClient func() (kubernetes.Interface, error)) error {
@@ -692,6 +706,10 @@ func adoptCommittedOffer(ctx context.Context, adapterOn bool, st *store.Store, n
 	}
 	if !ok {
 		return notImported(ctx, st, "the cluster holds no committed offer")
+	}
+	if c.IsDefault() {
+		slog.Info("committed offer: the cluster holds the default offer, never published; nothing to import")
+		return st.ReleaseOfferWait(offerCtx)
 	}
 	res, err := offerpub.Import(offerCtx, st, c, "system:committed-offer")
 	if err != nil {
@@ -723,11 +741,18 @@ func notImported(ctx context.Context, st *store.Store, reason string) error {
 // wants the committed offer (an import pending), the offer the cluster now
 // holds is imported; one that fails is recorded as not imported, and the
 // next observation tries again. An engine whose offer is settled only reads
-// its decision.
-func importWhenWanted(st *store.Store) func(context.Context, offerpub.Committed) {
+// its decision. The platform's default offer, never published, is taken
+// instead of imported (takeDefaultOffer).
+func importWhenWanted(defaultOn bool, st *store.Store, p api.OfferPublisher) func(context.Context, offerpub.Committed) {
 	return func(ctx context.Context, c offerpub.Committed) {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
+		if c.IsDefault() {
+			if err := takeDefaultOffer(ctx, defaultOn, st, p); err != nil {
+				slog.Warn("default offer: not taken; the next observation of the committed offer tries again", "error", err)
+			}
+			return
+		}
 		wanted, err := st.OfferImportWanted(ctx)
 		if err != nil {
 			slog.Warn("committed offer: reading whether it is wanted failed; the watch continues", "error", err)
@@ -745,6 +770,25 @@ func importWhenWanted(st *store.Store) func(context.Context, offerpub.Committed)
 		}
 		slog.Info("committed offer: imported by the watch", "version", c.Version, "state", res.State, "wrote", res.Wrote, "detail", res.Detail)
 	}
+}
+
+// takeDefaultOffer does in a running engine what a start does on a cluster
+// that holds the platform's default offer: it ends the wait for a committed
+// offer, writes the default offer when defaultOn, and publishes (p is nil
+// while the bus is off). Every step changes nothing once it is done, so each
+// observation may repeat it and one that failed is finished by the next.
+func takeDefaultOffer(ctx context.Context, defaultOn bool, st *store.Store, p api.OfferPublisher) error {
+	if err := st.ReleaseOfferWait(ctx); err != nil {
+		return err
+	}
+	if err := ensureDefaultOffer(ctx, defaultOn, st); err != nil {
+		return err
+	}
+	if p == nil {
+		return nil
+	}
+	_, err := p.PublishIfChanged(ctx)
+	return err
 }
 
 // runOffer publishes the offer now and then at every nextOfferTick until ctx

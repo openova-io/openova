@@ -67,12 +67,13 @@ func (f *g13Cluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader, 
 		}
 		return []byte(`{"items": [` + strings.Join(items, ",") + `]}`), nil
 	case args[0] == "get" && args[1] == "deployment":
-		return []byte(`{"status": {"readyReplicas": 1}}`), nil
-	case args[0] == "get" && args[1] == "pods":
-		if f.defect == "a controller pod in region b" && r.ID == "region-b" {
-			return []byte(`{"items": [{"metadata": {"name": "access-controller-7d9f"}}]}`), nil
+		switch f.defect + " in " + r.ID {
+		case "no ready controller in region-a", "no ready controller b in region-b":
+			return []byte(`{"status": {"replicas": 1}}`), nil
+		case "no controller b in region-b":
+			return nil, errors.New(`deployments.apps "access-controller" not found`)
 		}
-		return []byte(`{"items": []}`), nil
+		return []byte(`{"status": {"readyReplicas": 1}}`), nil
 	}
 	return nil, nil // create namespace, delete namespace
 }
@@ -102,14 +103,16 @@ func TestAccG13Check(t *testing.T) {
 	}
 	root := filepath.Join("..", "..", "..", "..", "..") // the fixtures of this repository
 	for defect, want := range map[string]string{
-		"":                             "",
-		"target not ready":             "ACC-G13.1: the target is not Ready after 30s",
-		"self-approval accepted":       "ACC-G13.2: grant g13-self was accepted",
-		"no writer lock":               "ACC-G13.3: grant g13-admin was accepted",
-		"a slow controller":            "ACC-G13.4: grant g13-active was Active 15 seconds after",
-		"no Scheduled phase":           "ACC-G13.6: grant g13-scheduled went through [Active], want Scheduled and then Active",
-		"a late expiry":                "ACC-G13.7: grant g13-expiring was Expired 1",
-		"a controller pod in region b": "ACC-G13.8: region region-b, not the primary, runs pods of the controller: [access-controller-7d9f]",
+		"":                       "",
+		"target not ready":       "ACC-G13.1: the target is not Ready after 30s",
+		"self-approval accepted": "ACC-G13.2: grant g13-self was accepted",
+		"no writer lock":         "ACC-G13.3: grant g13-admin was accepted",
+		"a slow controller":      "ACC-G13.4: grant g13-active was Active 15 seconds after",
+		"no Scheduled phase":     "ACC-G13.6: grant g13-scheduled went through [Active], want Scheduled and then Active",
+		"a late expiry":          "ACC-G13.7: grant g13-expiring was Expired 1",
+		"no ready controller":    "ACC-G13.8: region region-a has no ready replica of Deployment guacamole/access-controller",
+		"no ready controller b":  "ACC-G13.8: region region-b has no ready replica of Deployment guacamole/access-controller",
+		"no controller b":        "ACC-G13.8: read deployment access-controller -n guacamole in region region-b: ",
 	} {
 		f := &g13Cluster{now: time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC), defect: defect, grants: map[string]string{}}
 		c := accG13Check{kubectl: f.kubectl, now: func() time.Time { return f.now },
@@ -129,6 +132,14 @@ func TestAccG13Check(t *testing.T) {
 			t.Errorf("%s: want a failed step %q, got %s: %v", defect, want, got.Status, failed)
 		case !strings.Contains(calls, "region-a: delete namespace acc-g13-"):
 			t.Errorf("%s: the namespace of the check is not deleted: %s", defect, calls)
+		}
+		if ready, ok := r.run.Steps[len(r.run.Steps)-1].Evidence["readyReplicas"].(map[string]int); want == "" || strings.HasPrefix(want, "ACC-G13.8") {
+			// Each region that has the Deployment records its own count, also when another region fails.
+			counts := map[string]map[string]int{"no ready controller": {"region-a": 0, "region-b": 1}, "no ready controller b": {"region-a": 1, "region-b": 0},
+				"no controller b": {"region-a": 1}, "": {"region-a": 1, "region-b": 1}}[defect]
+			if !ok || !maps.Equal(ready, counts) {
+				t.Errorf("%q: step 8 records the ready replicas %v, want %v", defect, ready, counts)
+			}
 		}
 		if defect == "" {
 			// The windows the check gives: 60 seconds ahead for the scheduled grant, 90 seconds long for the expiring one.

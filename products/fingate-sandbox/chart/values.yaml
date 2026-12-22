@@ -10,9 +10,10 @@ imagePullSecrets:
   - name: ghcr-pull
 
 openbao:
-  # The mount driver's address and the role whose policy issues the serving certificate
-  # (pki-partner/issue/fingate-server, names <release>.<namespace>.svc).
-  addr: https://openbao.openbao.svc.cluster.local:8202
+  # The mount driver's address, empty for the address of the store at the listener stage,
+  # global.openbaoListenerStage, which the application controller writes; and the role whose policy
+  # issues the serving certificate (pki-partner/issue/fingate-server, names <release>.<namespace>.svc).
+  addr: ""
   serverRole: fingate-server
 
 resources:

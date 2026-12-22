@@ -19,6 +19,10 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 )
 
+// errWorkspacesNotRead: the cluster did not answer the list of the Workspaces,
+// so nothing is known of the plan.
+var errWorkspacesNotRead = errors.New("the Workspaces were not read")
+
 var workspaceGVR = schema.GroupVersionResource{Group: "opentofu.m.upbound.io", Version: "v1beta1", Resource: "workspaces"}
 
 // Adoption serves the routes that adopt an unmanaged machine of a cloud
@@ -137,7 +141,10 @@ func (rt *Adoption) promote(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusConflict, "not-adopted", fmt.Sprintf("the Machine %s/%s: %v", m.Namespace, m.Name, err))
 		return
 	}
-	if err := rt.planned(r.Context(), c, req.Name); err != nil {
+	if err := rt.planned(r.Context(), c, req.Name); errors.Is(err, errWorkspacesNotRead) {
+		refuse(w, http.StatusServiceUnavailable, "plan-not-read", fmt.Sprintf("the Application %s/%s is not promoted: %v", req.Organization, req.Name, err))
+		return
+	} else if err != nil {
 		refuse(w, http.StatusConflict, "plan-has-changes", fmt.Sprintf("the Application %s/%s is not promoted: %v", req.Organization, req.Name, err))
 		return
 	}
@@ -154,11 +161,12 @@ func (rt *Adoption) promote(w http.ResponseWriter, r *http.Request) {
 }
 
 // planned returns nil when exactly one Workspace is composed for the
-// VirtualMachine named app and its last plan had zero changes.
+// VirtualMachine named app and its last plan had zero changes, and
+// errWorkspacesNotRead when the cluster fails the list.
 func (rt *Adoption) planned(ctx context.Context, c *call, app string) error {
 	list, err := c.dyn.Resource(workspaceGVR).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{LabelSelector: "crossplane.io/composite=" + app})
 	if err != nil {
-		return fmt.Errorf("%w: %v", adoption.ErrPlanUnknown, err)
+		return fmt.Errorf("%w: %w", errWorkspacesNotRead, err)
 	}
 	if len(list.Items) != 1 {
 		return fmt.Errorf("%w: %d Workspaces are composed for %s, want 1", adoption.ErrPlanUnknown, len(list.Items), app)

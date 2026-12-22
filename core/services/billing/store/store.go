@@ -393,7 +393,61 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("store: migrate: %w", err)
 		}
 	}
+	if err := s.upperCasePromoCodes(ctx); err != nil {
+		return fmt.Errorf("store: migrate: upper-case promo codes: %w", err)
+	}
 	return nil
+}
+
+// upperCasePromoCodes brings the promo codes an older service stored as typed
+// to the upper-case spelling every lookup uses, with their redemptions and
+// orders, in one transaction. Rows that differ only in case become one:
+//   - an upper-case row keeps its terms and its state, retired included: it
+//     is the row the voucher preview has answered for every spelling;
+//   - without one, the live row's terms stand, the newest first;
+//   - the redemption counters add up, so no cap opens again;
+//   - a customer who redeemed two spellings keeps one redemption row (both
+//     grants stay in the credit ledger).
+//
+// A database without such a row is left untouched.
+func (s *Store) upperCasePromoCodes(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// A redemption locks its promo row first (redeemPromoTx), so none can
+	// land on a row between these statements.
+	res, err := tx.ExecContext(ctx, `SELECT 1 FROM promo_codes WHERE code <> upper(code) ORDER BY code FOR UPDATE`)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	for _, q := range []string{
+		`INSERT INTO promo_codes (code, credit_omr, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at)
+		 SELECT DISTINCT ON (upper(code)) upper(code), credit_omr, description, plan_tier, active, max_redemptions,
+		        sum(times_redeemed) OVER (PARTITION BY upper(code)), created_at, deleted_at
+		   FROM promo_codes WHERE code <> upper(code)
+		  ORDER BY upper(code), deleted_at IS NOT NULL, created_at DESC, code
+		 ON CONFLICT (code) DO UPDATE
+		 SET times_redeemed = promo_codes.times_redeemed + EXCLUDED.times_redeemed`,
+		// Of one customer's redemptions of one code, the upper-case row
+		// stays, else the first spelling; the others go.
+		`DELETE FROM promo_redemptions r USING promo_redemptions k
+		  WHERE r.customer_id = k.customer_id AND upper(r.code) = upper(k.code)
+		    AND r.code <> upper(r.code) AND (k.code = upper(k.code) OR k.code < r.code)`,
+		`UPDATE promo_redemptions SET code = upper(code) WHERE code <> upper(code)`,
+		`UPDATE orders SET promo_code = upper(promo_code) WHERE promo_code <> upper(promo_code)`,
+		`DELETE FROM promo_codes WHERE code <> upper(code)`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // ---------------------------------------------------------------------------

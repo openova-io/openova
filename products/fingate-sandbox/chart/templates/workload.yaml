@@ -27,7 +27,7 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: {{ .Values.openbao.addr | quote }}
+    openbaoAddress: {{ .Values.openbao.addr | default (include "openova.openbao.address" .) | quote }}
     roleName: {{ .Values.openbao.serverRole | quote }}
     audience: openbao
     objects: |

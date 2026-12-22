@@ -211,6 +211,32 @@ app.kubernetes.io/component: {{ .component }}
 {{- end }}
 {{- end }}
 
+{{- /* fingate.openbaoAddr: openbao.addr, else this region's OpenBao at the listener stage. */ -}}
+{{- define "fingate.openbaoAddr" -}}
+{{- .Values.openbao.addr | default (include "openova.openbao.address" .) -}}
+{{- end }}
+
+{{- /*
+fingate.openbaoCAVolume: the CA of the OpenBao listener, key ca.crt of the ConfigMap the reflector
+fills. The key is named and not optional, so a pod waits for the CA and never starts without it.
+*/ -}}
+{{- define "fingate.openbaoCAName" -}}
+{{ .Release.Name }}-openbao-listener-ca
+{{- end }}
+
+{{- define "fingate.openbaoCAVolume" -}}
+- name: openbao-listener-ca
+  configMap:
+    name: {{ include "fingate.openbaoCAName" . }}
+    items: [{key: ca.crt, path: ca.crt}]
+{{- end }}
+
+{{- define "fingate.openbaoCAMount" -}}
+- name: openbao-listener-ca
+  mountPath: /etc/openbao-listener-ca
+  readOnly: true
+{{- end }}
+
 {{- define "fingate.securityContext" -}}
 allowPrivilegeEscalation: false
 readOnlyRootFilesystem: true

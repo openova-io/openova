@@ -16,5 +16,4 @@ spec:
   dnsNames:
     - console.beta.example
     - wordpress.beta.example
-    - openclaw.beta.example
     - mail.beta.example

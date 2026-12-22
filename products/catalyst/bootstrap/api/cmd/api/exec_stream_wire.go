@@ -13,7 +13,8 @@
 // This file plugs the gap: `newExecStreamFactory` returns the
 // `handler.ExecStreamFactory` closure the handler layer expects. Each
 // call resolves the Sovereign cluster's *rest.Config via the
-// k8scache.Factory accessor introduced in the same PR, builds a
+// k8scache.Factory accessor introduced in the same PR, as the signed-in
+// person on the Sovereign's own cluster (package execdial), builds a
 // `remotecommand.NewSPDYExecutor` against the apiserver's
 // /api/v1/namespaces/{ns}/pods/{pod}/exec subresource, and wires the
 // SPDY duplex stream into a single `io.ReadWriteCloser` the handler
@@ -38,9 +39,14 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
+	"os"
+	"sync/atomic"
 
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/execdial"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
@@ -65,7 +71,7 @@ func newExecStreamFactory(factory *k8scache.Factory, log *slog.Logger) handler.E
 			return nil, fmt.Errorf("exec stream: cluster id missing from request context")
 		}
 
-		restCfg, err := factory.RestConfigFor(clusterID)
+		restCfg, err := execdial.Config(factory, clusterID, auth.ClaimsFromContext(ctx), os.Getenv("OPERATOR_EMAIL"), rest.InClusterConfig)
 		if err != nil {
 			return nil, fmt.Errorf("exec stream: %w", err)
 		}
@@ -107,7 +113,6 @@ func newExecStreamFactory(factory *k8scache.Factory, log *slog.Logger) handler.E
 
 		go func() {
 			defer close(sp.done)
-			defer stdoutW.Close()
 			defer stdinR.Close()
 			opts := remotecommand.StreamOptions{
 				Stdin:  stdinR,
@@ -120,15 +125,27 @@ func newExecStreamFactory(factory *k8scache.Factory, log *slog.Logger) handler.E
 				Stderr: stdoutW,
 				Tty:    true,
 			}
-			if err := execu.StreamWithContext(ctx, opts); err != nil && log != nil {
-				log.Info("k8s exec: SPDY stream ended",
+			err := execu.StreamWithContext(ctx, opts)
+			failure := execdial.Failure(err)
+			if err != nil && log != nil {
+				// A refused or broken stream is a warning. A shell that
+				// ended with an exit code, or that the browser left, is not.
+				level := slog.LevelInfo
+				if failure != nil && !sp.closed.Load() {
+					level = slog.LevelWarn
+				}
+				log.Log(ctx, level, "k8s exec: SPDY stream ended",
 					"cluster", clusterID,
 					"ns", ns,
 					"pod", pod,
 					"container", container,
+					"as", restCfg.Impersonate.UserName,
 					"err", err,
 				)
 			}
+			// The pump reads the failure and sends it to the browser as the
+			// reason of the close frame; without one it reads io.EOF.
+			_ = stdoutW.CloseWithError(failure)
 		}()
 
 		return sp, nil
@@ -143,11 +160,13 @@ type streamPipe struct {
 	stdinW  *io.PipeWriter
 	stdoutR *io.PipeReader
 	done    chan struct{}
+	closed  atomic.Bool // the pump is gone: what the stream ends with now is no fault
 }
 
 func (s *streamPipe) Read(p []byte) (int, error)  { return s.stdoutR.Read(p) }
 func (s *streamPipe) Write(p []byte) (int, error) { return s.stdinW.Write(p) }
 func (s *streamPipe) Close() error {
+	s.closed.Store(true)
 	_ = s.stdinW.Close()
 	_ = s.stdoutR.Close()
 	select {
