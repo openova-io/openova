@@ -2,13 +2,20 @@
 // It lists every kind the module infra/providers/huawei creates, in the whole
 // project, and names what the wiped deployment left. It never deletes.
 //
-// A leftover is a resource named with the name prefix of main.tf
-// (catalyst-<fqdn, dots as dashes>-<first 8 characters of the deployment id>,
-// alone or followed by a dash), an address that is DOWN with no port and not
-// the bastion's, or a detached CSI volume (pvc-*, available, no attachment).
+// A leftover is a resource that carries the deployment's identity in its name
+// (deployment_scope.go), or a detached CSI volume (pvc-*, available, no
+// attachment) whose metadata does not name another deployment. An address
+// that is DOWN with no port and carries no name of the deployment belongs to
+// somebody else: the wipe never releases it, so it is named apart
+// (LeftoverKind.NotCounted) and never counted. The bastion's is not named.
+// Paging: a kind whose call takes a page size is read page by page to the end
+// of its list. A kind asked without one says in its note that the list may be
+// cut, unless the answer counts its own items.
 // Fail closed: a transport error, a status other than 200, an answer without
-// its list or that does not decode, or a "count" above the length of the list
-// ends the call with an error and no report.
+// its list or that does not decode, a "count" above the number of items read,
+// or a page that repeats an item ends the call with an error and no report.
+// The one exception is a cloud that publishes no identity API
+// (noIdentityAPI): it has no IAM user to list, which is a note.
 // Credentials: huawei_access_key, huawei_secret_key, huawei_project_id and
 // huawei_region (the variables document), or access_key, secret_key,
 // project_id and region; and the settings the engine stamps from the
@@ -23,7 +30,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/minio/minio-go/v7"
@@ -41,12 +50,55 @@ var obsEndpointFor = func(region, domain string) string {
 	return fmt.Sprintf("obs.%s.%s", region, domain)
 }
 
+// verdict is what a listed resource is to the wiped deployment.
+type verdict int
+
+const (
+	otherUse     verdict = iota // not the deployment's, or in use: not named
+	leftover                    // the deployment's: counted
+	notCountedAs                // abandoned by somebody else: named apart
+)
+
+// paging is how a listing call takes the start of the next page.
+type paging int
+
+const (
+	onePage  paging = iota // the call is asked without a page size
+	byMarker               // marker = the id of the last item read
+	byPage                 // offset = the page number, the first is 1
+	byOffset               // offset = the number of items read
+)
+
+// leftoverPageSize is the page size asked of every call that takes one.
+const leftoverPageSize = 200
+
+const (
+	noIdentityNote = "this cloud has no identity API: nothing to list"
+	mayBeCutNote   = "asked without a page size: the list may be cut"
+)
+
+// sweepScope is the wiped deployment as the sweep knows it: by the scope of
+// its names, and by the first 8 characters of its id, which the metadata of a
+// CSI volume carries in the cluster's name.
+type sweepScope struct {
+	deploymentScope
+	dep8 string
+}
+
+// own reports whether a name is the deployment's. The scope never selects a
+// name that holds "bastion", so that no call deletes one; the sweep deletes
+// nothing and counts it.
+func (s sweepScope) own(name string) bool {
+	return s.owns(name) || name == s.prefix || strings.HasPrefix(name, s.prefix+"-")
+}
+
 // leftoverListing is one listing call: the report kind, the service, the
-// path ({p} is the project id), the key of the list in the answer, and the
-// rule that returns an item's label and whether it is a leftover.
+// path ({p} is the project id), the key of the list in the answer, how it
+// pages, and the rule that returns an item's label and its verdict.
 type leftoverListing struct {
 	kind, service, path, key string
-	pick                     func(item map[string]any, own func(string) bool) (string, bool)
+	paging                   paging
+	pick                     func(item map[string]any, of sweepScope) (string, verdict)
 }
 
 func itemString(item map[string]any, key string) string {
@@ -54,62 +106,168 @@ func itemString(item map[string]any, key string) string {
 	return s
 }
 
-func leftoverByName(item map[string]any, own func(string) bool) (string, bool) {
-	return itemString(item, "name"), own(itemString(item, "name"))
+func leftoverByName(item map[string]any, of sweepScope) (string, verdict) {
+	name := itemString(item, "name")
+	if of.own(name) {
+		return name, leftover
+	}
+	return name, otherUse
+}
+
+// leftoverVolume counts a detached CSI volume unless its metadata names only
+// other deployments: a volume that names none may be this deployment's.
+func leftoverVolume(it map[string]any, of sweepScope) (string, verdict) {
+	name := itemString(it, "name")
+	if of.own(name) {
+		return name, leftover
+	}
+	att, _ := it["attachments"].([]any)
+	if !strings.HasPrefix(name, "pvc-") || itemString(it, "status") != "available" || len(att) != 0 {
+		return name, otherUse
+	}
+	meta, _ := it["metadata"].(map[string]any)
+	v := leftover
+	for key := range meta {
+		value := itemString(meta, key)
+		if strings.Contains(value, of.dep8) {
+			return name, leftover
+		}
+		if strings.HasPrefix(value, "catalyst-") {
+			v = notCountedAs
+		}
+	}
+	return name, v
+}
+
+func leftoverAddress(it map[string]any, of sweepScope) (string, verdict) {
+	e := rawPublicIP{Address: itemString(it, "public_ip_address"), BandwidthName: itemString(it, "bandwidth_name")}
+	switch {
+	case of.own(e.BandwidthName):
+		return e.Address, leftover
+	case itemString(it, "status") != "DOWN" || itemString(it, "port_id") != "" || isProtectedBastionEIP(e):
+		return e.Address, otherUse
+	case e.BandwidthName == "":
+		return e.Address + " (no bandwidth name)", notCountedAs
+	default:
+		return fmt.Sprintf("%s (bandwidth %q)", e.Address, e.BandwidthName), notCountedAs
+	}
 }
 
 var leftoverListings = []leftoverListing{
-	{"servers", "ecs", "/v1/{p}/cloudservers/detail", "servers", leftoverByName},
-	{"volumes", "evs", "/v2/{p}/cloudvolumes/detail", "volumes", func(it map[string]any, own func(string) bool) (string, bool) {
-		name := itemString(it, "name")
-		att, _ := it["attachments"].([]any)
-		detached := strings.HasPrefix(name, "pvc-") && itemString(it, "status") == "available" && len(att) == 0
-		return name, own(name) || detached
-	}},
-	{"addresses", "vpc", "/v1/{p}/publicips", "publicips", func(it map[string]any, own func(string) bool) (string, bool) {
-		e := rawPublicIP{Address: itemString(it, "public_ip_address"), BandwidthName: itemString(it, "bandwidth_name")}
-		unbound := itemString(it, "status") == "DOWN" && itemString(it, "port_id") == "" && !isProtectedBastionEIP(e)
-		return e.Address, own(e.BandwidthName) || unbound
-	}},
-	{"load_balancers", "elb", "/v3/{p}/elb/loadbalancers", "loadbalancers", leftoverByName},
-	{"nat_gateways", "nat", "/v2/{p}/nat_gateways", "nat_gateways", leftoverByName},
-	{"networks", "vpc", "/v1/{p}/vpcs", "vpcs", leftoverByName},
-	{"security_groups", "vpc", "/v1/{p}/security-groups", "security_groups", leftoverByName},
-	{"keypairs", "ecs", "/v2/{p}/os-keypairs", "keypairs", func(it map[string]any, own func(string) bool) (string, bool) {
+	{"servers", "ecs", "/v1/{p}/cloudservers/detail", "servers", byPage, leftoverByName},
+	{"volumes", "evs", "/v2/{p}/cloudvolumes/detail", "volumes", byOffset, leftoverVolume},
+	{"addresses", "vpc", "/v1/{p}/publicips", "publicips", byMarker, leftoverAddress},
+	{"load_balancers", "elb", "/v3/{p}/elb/loadbalancers", "loadbalancers", byMarker, leftoverByName},
+	{"nat_gateways", "nat", "/v2/{p}/nat_gateways", "nat_gateways", byMarker, leftoverByName},
+	{"networks", "vpc", "/v1/{p}/vpcs", "vpcs", byMarker, leftoverByName},
+	{"security_groups", "vpc", "/v1/{p}/security-groups", "security_groups", onePage, leftoverByName},
+	{"keypairs", "ecs", "/v2/{p}/os-keypairs", "keypairs", onePage, func(it map[string]any, of sweepScope) (string, verdict) {
 		kp, _ := it["keypair"].(map[string]any)
-		return itemString(kp, "name"), own(itemString(kp, "name"))
+		return leftoverByName(kp, of)
 	}},
-	{"peerings", "vpc", "/v2.0/vpc/peerings", "peerings", leftoverByName},
+	{"peerings", "vpc", "/v2.0/vpc/peerings", "peerings", onePage, leftoverByName},
 	// The IAM users of the ObjectBucket module's buckets.
-	{"iam_users", "iam", "/v3/users", "users", leftoverByName},
+	{"iam_users", "iam", "/v3/users", "users", onePage, leftoverByName},
 }
 
-// listItems runs one listing call and returns its items, failing closed.
-func listItems(client *http.Client, hw hwCreds, url, key string) ([]map[string]any, error) {
+// noIdentityAPI reports whether an answer of the identity service is the
+// gateway's "this API is not published" (404, error code APIGW.0101): the
+// cloud has no identity API, so there is no user to list
+// (docs/ledger/plan/spikes/SOV-070.md). Any other failure is a failure.
+func noIdentityAPI(status int, body []byte) bool {
+	var answer struct {
+		ErrorCode string `json:"error_code"`
+	}
+	return status == http.StatusNotFound && json.Unmarshal(body, &answer) == nil && answer.ErrorCode == "APIGW.0101"
+}
+
+// listPage runs one listing call and returns its items and the answer's own
+// count, -1 when it gives none. A cloud without an identity API answers the
+// iam service with errNoIdentityAPI.
+func listPage(client *http.Client, hw hwCreds, service, url, key string) ([]map[string]any, int, error) {
 	body, status, err := doSignedRequest(client, hw, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+	if service == "iam" && noIdentityAPI(status, body) {
+		return nil, 0, errNoIdentityAPI
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("status %d: %s", status, snippet(body, 240))
+		return nil, 0, fmt.Errorf("status %d: %s", status, snippet(body, 240))
 	}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(body, &top); err != nil {
-		return nil, fmt.Errorf("decode the answer: %w", err)
+		return nil, 0, fmt.Errorf("decode the answer: %w", err)
 	}
 	list, ok := top[key]
 	if !ok {
-		return nil, fmt.Errorf("the answer has no %q list", key)
+		return nil, 0, fmt.Errorf("the answer has no %q list", key)
 	}
 	var items []map[string]any
 	if err := json.Unmarshal(list, &items); err != nil {
-		return nil, fmt.Errorf("decode %q: %w", key, err)
+		return nil, 0, fmt.Errorf("decode %q: %w", key, err)
 	}
-	var count int
-	if c, ok := top["count"]; ok && json.Unmarshal(c, &count) == nil && count > len(items) {
-		return nil, fmt.Errorf("the answer counts %d but lists %d", count, len(items))
+	count := -1
+	if c, ok := top["count"]; ok && json.Unmarshal(c, &count) != nil {
+		count = -1
 	}
-	return items, nil
+	return items, count, nil
+}
+
+var errNoIdentityAPI = errors.New(noIdentityNote)
+
+// listItems reads the whole list of one kind, failing closed, and returns its
+// items and the note of the report.
+func listItems(ctx context.Context, client *http.Client, hw hwCreds, l leftoverListing) ([]map[string]any, string, error) {
+	base := endpointFor(l.service, hw.Region, hw.Domain) + strings.ReplaceAll(l.path, "{p}", hw.ProjectID)
+	var all []map[string]any
+	seen := map[string]bool{}
+	query := url.Values{"limit": {strconv.Itoa(leftoverPageSize)}}
+	for page := 1; ; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		call := base
+		if l.paging != onePage {
+			call += "?" + query.Encode()
+		}
+		items, count, err := listPage(client, hw, l.service, call, l.key)
+		if errors.Is(err, errNoIdentityAPI) {
+			return nil, noIdentityNote, nil
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		last := ""
+		for _, it := range items {
+			last = itemString(it, "id")
+			if last != "" && seen[last] {
+				return nil, "", fmt.Errorf("page %d repeats the item %s: the list cannot be read to its end", page, last)
+			}
+			seen[last] = true
+		}
+		all = append(all, items...)
+		if l.paging == onePage || len(items) < leftoverPageSize {
+			if count > len(all) {
+				return nil, "", fmt.Errorf("the answer counts %d but lists %d", count, len(all))
+			}
+			if l.paging == onePage && count < 0 {
+				return all, mayBeCutNote, nil
+			}
+			return all, "", nil
+		}
+		if last == "" {
+			return nil, "", fmt.Errorf("page %d is full and its last item has no id: the list cannot be read to its end", page)
+		}
+		switch l.paging {
+		case byMarker:
+			query.Set("marker", last)
+		case byPage:
+			query.Set("offset", strconv.Itoa(page+1))
+		default:
+			query.Set("offset", strconv.Itoa(len(all)))
+		}
+	}
 }
 
 // listBuckets lists every bucket of the account as items with a name.
@@ -146,45 +304,38 @@ func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpe
 	if err := callSettings(&hw, first(provisioner.CloudAPIInsecureTLSKey)); err != nil {
 		return nil, fmt.Errorf("huawei leftovers: %w", err)
 	}
-	region := hw.Region
-	fqdn, dep := strings.TrimSpace(spec.SovereignFQDN), strings.TrimSpace(spec.DeploymentID)
-	if fqdn == "" || len(dep) < 8 {
-		return nil, errors.New("huawei leftovers: the Sovereign FQDN and a deployment id of at least 8 characters are required")
-	}
-	prefix := "catalyst-" + strings.ReplaceAll(fqdn, ".", "-") + "-" + dep[:8]
-	scope, err := newDeploymentScope(fqdn, dep)
+	scope, err := newDeploymentScope(spec.SovereignFQDN, spec.DeploymentID)
 	if err != nil {
 		return nil, fmt.Errorf("huawei leftovers: %w", err)
 	}
-	// The ObjectBucket module's buckets of the hashed prefix and its IAM users
-	// carry the deployment's identity in a form the plain prefix does not
-	// select.
-	own := func(name string) bool {
-		return name == prefix || strings.HasPrefix(name, prefix+"-") || scope.ownsObjectBucket(name)
-	}
-	report := &providers.LeftoverReport{NamePrefix: prefix}
-	collect := func(l leftoverListing, items []map[string]any) {
-		labels := []string{}
+	of := sweepScope{deploymentScope: scope, dep8: strings.TrimSpace(spec.DeploymentID)[:8]}
+	report := &providers.LeftoverReport{NamePrefix: scope.prefix}
+	collect := func(l leftoverListing, items []map[string]any, note string) {
+		k := providers.LeftoverKind{Kind: l.kind, Used: len(items), Leftovers: []string{}, Note: note}
 		for _, it := range items {
-			if label, left := l.pick(it, own); left {
-				labels = append(labels, label)
+			switch label, v := l.pick(it, of); v {
+			case leftover:
+				k.Leftovers = append(k.Leftovers, label)
+			case notCountedAs:
+				k.NotCounted = append(k.NotCounted, label)
 			}
 		}
-		sort.Strings(labels)
-		report.Kinds = append(report.Kinds, providers.LeftoverKind{Kind: l.kind, Used: len(items), Leftovers: labels})
+		sort.Strings(k.Leftovers)
+		sort.Strings(k.NotCounted)
+		report.Kinds = append(report.Kinds, k)
 	}
 	client := httpClientFor(hw)
 	for _, l := range leftoverListings {
-		items, err := listItems(client, hw, endpointFor(l.service, region, hw.Domain)+strings.ReplaceAll(l.path, "{p}", hw.ProjectID), l.key)
+		items, note, err := listItems(ctx, client, hw, l)
 		if err != nil {
 			return nil, fmt.Errorf("huawei leftovers: list %s: %w", l.kind, err)
 		}
-		collect(l, items)
+		collect(l, items, note)
 	}
-	items, err := listBuckets(ctx, client.Transport, hw, region)
+	items, err := listBuckets(ctx, client.Transport, hw, hw.Region)
 	if err != nil {
 		return nil, fmt.Errorf("huawei leftovers: list buckets: %w", err)
 	}
-	collect(leftoverListing{kind: "buckets", pick: leftoverByName}, items)
+	collect(leftoverListing{kind: "buckets", pick: leftoverByName}, items, "")
 	return report, nil
 }
