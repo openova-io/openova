@@ -29,7 +29,7 @@ Commands for one pull request. They never fetch: they read the commits they are 
 
     python3 scripts/plan.py check-pr --base B --head H --body-file F [--branch R] [--author A]   the scope fence and the dependency gate
     python3 scripts/plan.py precondition --id ID       runs the precondition of a package in this checkout
-    python3 scripts/plan.py accept --id ID             runs the acceptance commands of a package in this checkout, in order
+    python3 scripts/plan.py accept --id ID             runs the acceptance commands of a package in order, each in a fresh worktree of HEAD and the uncommitted work
     python3 scripts/plan.py checks --pr N [--wait]     the checks on the head commit of pull request N
 
 check-pr needs no pull request: before the push it is run with --base origin/main --head HEAD and the body in a file.
@@ -969,14 +969,14 @@ def run_precondition(p, root, say=print):
 
 
 def run_acceptance(p, root, say=print, out=None):
-    """Runs the acceptance commands in order with bash -euo pipefail. 1 at the first that does not exit 0, and when there is none."""
+    """Runs the acceptance commands in order, each in its own fresh worktree of HEAD with the uncommitted work of root (scripts/accept-clean-tree.sh). 1 at the first that does not exit 0, and when there is none."""
     if not p["acceptance"]:
         say("%s has no acceptance command in the plan, so nothing proves the work" % p["id"])
         return 1
     for a in p["acceptance"]:
         say("%s $ %s" % (a["id"], a["run"]))
         sys.stdout.flush()
-        code = subprocess.run(["bash", "-euo", "pipefail", "-c", a["run"]], cwd=root, stdout=out, stderr=out).returncode
+        code = subprocess.run(["bash", os.path.join(os.path.dirname(os.path.abspath(__file__)), "accept-clean-tree.sh"), a["run"]], cwd=root, stdout=out, stderr=out).returncode
         if code != 0:
             say("%s failed: exit code %d" % (a["id"], code))
             return 1
@@ -1867,11 +1867,11 @@ def test_run(t):
         open(os.path.join(tmp, "marker"), "w").close()
         t.ok(run_precondition(p, tmp, quiet) == 1, "precondition: another output than expect can fail")
         t.ok(run_precondition(t_pkg("AAA-001", precondition=None), tmp, quiet) == 1, "precondition: a package without a precondition can fail")
-        ran = os.path.join(tmp, "ran-a3")
-        t.ok(run_acceptance(p, tmp, quiet, subprocess.DEVNULL) == 1 and not os.path.exists(ran), "accept: a failure inside a pipe stops the run at that command; the rule can fail")
-        p["acceptance"].pop(1)
-        t.ok(run_acceptance(p, tmp, quiet, subprocess.DEVNULL) == 0 and os.path.exists(ran), "accept: every command exits 0")
-        t.ok(run_acceptance(t_pkg("AAA-001", acceptance=[]), tmp, quiet, subprocess.DEVNULL) == 1, "accept: a package without acceptance commands can fail")
+        (work, run), said = t_repo(tmp)[:2], []                             # accept runs each command in a fresh worktree of HEAD
+        run("commit", "-q", "--allow-empty", "-m", "base")
+        t.ok(run_acceptance(p, work, said.append, subprocess.DEVNULL) == 1 and "A3 $ touch ran-a3" not in said, "accept: a failure inside a pipe stops the run at that command; the rule can fail")
+        t.ok(run_acceptance(dict(p, acceptance=[p["acceptance"][0], p["acceptance"][2]]), work, said.append, subprocess.DEVNULL) == 0 and "ran-a3" not in os.listdir(work), "accept: every command exits 0; a file it writes stays out of the checkout; can fail")
+        t.ok(run_acceptance(t_pkg("AAA-001", acceptance=[]), work, quiet, subprocess.DEVNULL) == 1, "accept: a package without acceptance commands can fail")
     green = [("scope", "completed", "success"), ("acceptance", "completed", "skipped"), ("lint", "completed", "neutral")]
     t.ok(code(page(*green[:2]) + "\n" + page(green[2])) == 0, "checks: success, skipped and neutral, on two pages, are green: exit 0")
     for bad in ("failure", "cancelled", "timed_out", "action_required"):
