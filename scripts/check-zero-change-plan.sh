@@ -25,6 +25,10 @@
 #                     names of the keys that changed;
 #         init        tofu init, with the engine's provider plugin cache (at most 15 minutes);
 #         plan        tofu plan -detailed-exitcode -lock=false (at most 30 minutes).
+#       A deployment on two clouds has one working directory per provider group, <id> and
+#       <id>~r<i>, as the engine keeps them. Each is copied and staged with the module of its
+#       own provider, and init and plan run for each; the steps of another group carry its name
+#       (init-r1, plan-r1). A group without a working directory or without a plan is a FAIL.
 #       The state and the working directory are never written: every step works on the copy, and
 #       the copy is removed at the end. Only the step markers, the changed key names, the error
 #       summaries and the plan's action lines (address and action, no value) leave the Pod, and
@@ -36,8 +40,9 @@
 #       The transcript is judged into the result file (below). Exit 0 PASS, 1 FAIL, 2 usage error.
 # judge Reads a transcript and writes the result file that
 #       scripts/acceptance-gate.py merge-check --check CLD-G12 adds to a gate record:
-#       {"id": "CLD-G12", "status": "PASS" or "FAIL", "steps": [...]}. PASS needs all four steps
-#       to end with exit code 0 and the plan to print "No changes.". A plan with changes (exit
+#       {"id": "CLD-G12", "status": "PASS" or "FAIL", "steps": [...]}. PASS needs all four steps,
+#       and init and plan of every other provider group, to end with exit code 0 and each plan
+#       to print "No changes.". A plan with changes (exit
 #       code 2) is a FAIL that names the counts and lists every planned action; nothing is
 #       subtracted or ignored. A step that did not start or did not finish is a FAIL, and so is a
 #       transcript without any step: a missing measurement is never a pass.
@@ -53,7 +58,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The part that runs inside the engine Pod: POSIX sh, busybox tools. $1 is the deployment id;
-# standard input is a tar of module/, _shared/, providers/ (the provider contract and the cloud
+# standard input is a tar of module/ (the first provider's), modules/<provider>/ (each other
+# provider's), _shared/, providers/ (the provider contract and the cloud
 # profiles, see pack_providers) and bin/tfvars-regenerate.
 read -r -d '' REMOTE <<'SH' || true
 set -u
@@ -93,45 +99,82 @@ drift() {
   '
 }
 limit() { if command -v timeout > /dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi; }
-begin copy
-t="$(mktemp -d "${TMPDIR:-/tmp}/cld-g12.XXXXXX")" || { echo "no temporary directory" | lines; finish 1; exit 0; }
-# The copy holds the state and the credentials: it goes on every way out. A dropped exec stream
-# reaches this shell as HUP, or as PIPE at its next write.
-trap 'rm -rf "$t"' EXIT
-trap 'rm -rf "$t"; exit 1' HUP INT PIPE TERM
-src="$work/$id"
-dst="$t/w/$id"
-rc=0
-if [ ! -f "$src/tofu.auto.tfvars.json" ]; then
-  echo "the working directory $src holds no tofu.auto.tfvars.json" | lines; rc=1
-elif [ ! -f "$recs/$id.json" ]; then
-  echo "the deployment record $recs/$id.json does not exist" | lines; rc=1
-elif ! mkdir -p "$t/in" "$dst" "$t/w/_shared" || ! tar -xf - -C "$t/in"; then
-  echo "the files of the commit under test could not be unpacked" | lines; rc=1
-else
+# stage <suffix> <module>: copy the working directory of one provider group and stage the module
+# of its provider in the copy.
+stage() {
+  src="$work/$id$1"; dst="$t/w/$id$1"; mod="$2"
+  if [ ! -f "$src/tofu.auto.tfvars.json" ]; then
+    echo "the working directory $src holds no tofu.auto.tfvars.json" | lines; rc=1; return
+  fi
+  mkdir -p "$dst" || { rc=1; return; }
   for f in "$src"/* "$src"/.[!.]*; do
     [ -e "$f" ] || continue
     [ "${f##*/}" = .terraform ] && continue
     cp -a "$f" "$dst/" || { echo "${f##*/} could not be copied" | lines; rc=1; }
   done
   rm -f "$dst"/*.tf "$dst"/*.tftpl "$dst"/seal/*.tf "$dst"/seal/*.tftpl
-  for f in "$t/in/module"/*.tf "$t/in/module"/*.tftpl; do
+  for f in "$mod"/*.tf "$mod"/*.tftpl; do
     [ -e "$f" ] && { cp "$f" "$dst/" || rc=1; }
   done
-  if [ -d "$t/in/module/seal" ]; then
+  if [ -d "$mod/seal" ]; then
     mkdir -p "$dst/seal" || rc=1
-    for f in "$t/in/module/seal"/*.tf "$t/in/module/seal"/*.tftpl; do
+    for f in "$mod/seal"/*.tf "$mod/seal"/*.tftpl; do
       [ -e "$f" ] && { cp "$f" "$dst/seal/" || rc=1; }
     done
   fi
+  [ -f "$dst/main.tf" ] || { echo "the module of the commit under test has no main.tf" | lines; rc=1; }
+}
+# check_plan <suffix>: init and plan in the copy of one provider group.
+check_plan() {
+  name="${1:+-${1#?}}"
+  begin "init$name"
+  cd "$t/w/$id$1" || { finish 1; return; }
+  limit 900 tofu init -input=false -no-color > "$t/out" 2>&1
+  rc=$?
+  errors "$t/out"
+  finish "$rc"
+  [ "$rc" = 0 ] || return
+  begin "plan$name"
+  limit 1800 tofu plan -detailed-exitcode -lock=false -input=false -no-color > "$t/out" 2>&1
+  rc=$?
+  grep -E '^  # .* (will|must) be ' "$t/out" | head -400 | lines
+  drift < "$t/out" | head -100 | lines
+  grep -E '^Plan: |^No changes\.' "$t/out" | head -1 | lines
+  errors "$t/out"
+  finish "$rc"
+}
+begin copy
+t="$(mktemp -d "${TMPDIR:-/tmp}/cld-g12.XXXXXX")" || { echo "no temporary directory" | lines; finish 1; exit 0; }
+# The copy holds the state and the credentials: it goes on every way out. A dropped exec stream
+# reaches this shell as HUP, or as PIPE at its next write.
+trap 'rm -rf "$t"' EXIT
+trap 'rm -rf "$t"; exit 1' HUP INT PIPE TERM
+rc=0
+if [ ! -f "$work/$id/tofu.auto.tfvars.json" ]; then
+  echo "the working directory $work/$id holds no tofu.auto.tfvars.json" | lines; rc=1
+elif [ ! -f "$recs/$id.json" ]; then
+  echo "the deployment record $recs/$id.json does not exist" | lines; rc=1
+elif ! mkdir -p "$t/in" "$t/w/_shared" || ! tar -xf - -C "$t/in"; then
+  echo "the files of the commit under test could not be unpacked" | lines; rc=1
+elif ! "$t/in/bin/tfvars-regenerate" -record "$recs/$id.json" -groups > "$t/groups" 2> "$t/out" || [ ! -s "$t/groups" ]; then
+  echo "the provider groups of the deployment record could not be read" | lines; lines < "$t/out"; rc=1
+else
+  while read -r suffix provider; do
+    if [ "$suffix" = - ]; then
+      stage "" "$t/in/module"
+    else
+      say "group ${suffix#?} $provider"
+      stage "$suffix" "$t/in/modules/$provider"
+    fi
+  done < "$t/groups"
   for f in "$t/in/_shared"/*.tf "$t/in/_shared"/*.tftpl; do
     [ -e "$f" ] && { cp "$f" "$t/w/_shared/" || rc=1; }
   done
-  [ -f "$dst/main.tf" ] || { echo "the module of the commit under test has no main.tf" | lines; rc=1; }
 fi
 finish "$rc"
 [ "$rc" = 0 ] || exit 0
 begin regenerate
+dst="$t/w/$id"
 if [ -f "$t/in/providers/_contract/cloudprofile.schema.json" ]; then
   "$t/in/bin/tfvars-regenerate" -record "$recs/$id.json" -dir "$dst" -providers "$t/in/providers" > "$t/out" 2>&1
 else
@@ -141,23 +184,13 @@ rc=$?
 lines < "$t/out"
 finish "$rc"
 [ "$rc" = 0 ] || exit 0
-begin init
-cd "$dst" || { finish 1; exit 0; }
 export TF_INPUT=false TF_IN_AUTOMATION=true
 if [ -d "$cache" ]; then export TF_PLUGIN_CACHE_DIR="$cache"; fi
-limit 900 tofu init -input=false -no-color > "$t/out" 2>&1
-rc=$?
-errors "$t/out"
-finish "$rc"
-[ "$rc" = 0 ] || exit 0
-begin plan
-limit 1800 tofu plan -detailed-exitcode -lock=false -input=false -no-color > "$t/out" 2>&1
-rc=$?
-grep -E '^  # .* (will|must) be ' "$t/out" | head -400 | lines
-drift < "$t/out" | head -100 | lines
-grep -E '^Plan: |^No changes\.' "$t/out" | head -1 | lines
-errors "$t/out"
-finish "$rc"
+# The list is read from another descriptor: tofu must not read it as its standard input.
+while read -r suffix provider <&3; do
+  [ "$suffix" = - ] && suffix=
+  check_plan "$suffix"
+done 3< "$t/groups"
 SH
 
 # judge <transcript> <result file>
@@ -179,9 +212,21 @@ try:
     text = open(transcript, encoding="utf-8", errors="replace").read().splitlines()
 except OSError as e:
     text = ["CLD-G12 abort the transcript could not be read: %s" % e]
+# The steps of each provider group: the first group's are ORDER, another group states itself.
+chains = [ORDER]
+cloud = {}
+for raw in text:
+    m = re.match(r"^CLD-G12 group (r[0-9]+) ([a-z0-9-]+)$", raw)
+    if m and m.group(1) not in cloud.values():
+        ids = ["init-" + m.group(1), "plan-" + m.group(1)]
+        chains.append(ids)
+        for sid in ids:
+            cloud[sid] = m.group(2)
+            NAMES[sid] = "%s, provider group %s (%s)" % (NAMES[sid.split("-")[0]], m.group(1), m.group(2))
+KNOWN = [sid for chain in chains for sid in chain]
 began, ended, said, other, aborts = {}, {}, {}, [], []
 for raw in text:
-    m = re.match(r"^CLD-G12 (begin|end|line|abort) ?(.*)$", raw)
+    m = re.match(r"^CLD-G12 (begin|end|line|abort|group) ?(.*)$", raw)
     if not m:
         if raw.strip():
             other.append(raw.strip())
@@ -191,15 +236,15 @@ for raw in text:
         aborts.append(rest)
     elif kind == "begin":
         p = rest.split(" ")
-        if len(p) == 2 and p[0] in ORDER:
+        if len(p) == 2 and p[0] in KNOWN:
             began[p[0]] = p[1]
     elif kind == "end":
         p = rest.split(" ")
-        if len(p) == 3 and p[0] in ORDER and re.match(r"^[0-9]+$", p[1]):
+        if len(p) == 3 and p[0] in KNOWN and re.match(r"^[0-9]+$", p[1]):
             ended[p[0]] = (int(p[1]), p[2])
-    else:
+    elif kind == "line":
         p = rest.split(" ", 1)
-        if p[0] in ORDER:
+        if p[0] in KNOWN:
             said.setdefault(p[0], []).append(p[1] if len(p) > 1 else "")
 
 def ms(a, b):
@@ -225,23 +270,30 @@ def add(sid, status, start, finish, error=None, evidence=None):
 if not began:
     why = "; ".join(aborts + other[-5:]) or "the transcript holds no step"
     add("reach", "FAIL", now, now, "no step of the check ran: " + why)
-for sid in ORDER:
+reached = {}  # the last step judged of each group
+for sid in KNOWN:
+    chain = next(i for i, c in enumerate(chains) if sid in c)
+    # A failed step ends its group; a failed copy or regenerate ends every group.
+    if reached.get(chain) == "FAIL" or any(s["status"] == "FAIL" and s["id"] in ("reach", "copy", "regenerate") for s in steps):
+        continue
     if sid not in began:
-        if steps and steps[-1]["status"] == "PASS":
+        if steps:
             add(sid, "FAIL", now, now, "the step did not start")
-        break
+        reached[chain] = "FAIL"
+        continue
     start = began[sid]
     lines = said.get(sid, [])
     if sid not in ended:
         add(sid, "FAIL", start, now, "the step did not finish" + (": " + "; ".join(lines[-5:]) if lines else ""))
-        break
+        reached[chain] = "FAIL"
+        continue
     rc, finish = ended[sid]
-    if sid == "plan":
+    if sid.split("-")[0] == "plan":
         actions = [l.strip() for l in lines if l.startswith("  # ")]
         summary = [l for l in lines if l.startswith("Plan: ")]
         errs = [l for l in lines if l.startswith("Error: ")]
         if rc == 0 and "No changes." in [l.split(" Your")[0] for l in lines]:
-            add(sid, "PASS", start, finish, evidence={"plan": "No changes."})
+            add(sid, "PASS", start, finish, evidence=dict({"plan": "No changes."}, **({"provider": cloud[sid]} if sid in cloud else {})))
         elif rc == 0:
             add(sid, "FAIL", start, finish, "tofu plan exited 0 without the line No changes.")
         elif rc == 2:
@@ -253,10 +305,10 @@ for sid in ORDER:
         add(sid, "PASS", start, finish, evidence={"keys": lines} if sid == "regenerate" and lines else None)
     else:
         add(sid, "FAIL", start, finish, "exit code %d: %s" % (rc, "; ".join(lines) or "nothing was printed"))
-    if steps[-1]["status"] != "PASS":
-        break
+    reached[chain] = steps[-1]["status"]
 
-status = "PASS" if steps and all(s["status"] == "PASS" for s in steps) and steps[-1]["id"] == "plan" else "FAIL"
+passed = [s["id"] for s in steps if s["status"] == "PASS"]
+status = "PASS" if len(passed) == len(steps) and all(c[-1] in passed for c in chains) else "FAIL"
 with open(out, "w", encoding="utf-8") as fh:
     json.dump({"id": "CLD-G12", "status": status, "steps": steps}, fh, indent=2)
     fh.write("\n")
@@ -327,22 +379,33 @@ run_check() {
   if [ -n "$goarch" ]; then
     # The record holds no credential: every one is redacted before it is stored.
     provider="$(kubectl "${kargs[@]}" exec "$target" -- sh -c 'cat "${CATALYST_DEPLOYMENTS_DIR:-/var/lib/catalyst/deployments}/$1.json"' sh "$id" 2>>"$transcript" \
-      | python3 -c 'import json, sys; print(((json.load(sys.stdin).get("request") or {}).get("provider") or "").strip())' 2>>"$transcript")" \
+      | python3 -c 'import json, sys; r = json.load(sys.stdin).get("request") or {}
+first = (r.get("provider") or "").strip()
+print(" ".join(dict.fromkeys([first] + [(g.get("provider") or "").strip() or first for g in r.get("regions") or []])) if first else "")' 2>>"$transcript")" \
       || { abort "the deployment record of $id could not be read"; provider=""; }
-    if [ -n "$provider" ] && [[ ! "$provider" =~ ^[a-z0-9-]+$ ]]; then abort "the deployment record gives the provider $provider"; provider=""; fi
+    if [ -n "$provider" ] && [[ ! "$provider" =~ ^[a-z0-9-]+(\ [a-z0-9-]+)*$ ]]; then abort "the deployment record gives the provider $provider"; provider=""; fi
     [ -n "$provider" ] || abort "the deployment record of $id names no provider"
   fi
   if [ -n "$provider" ]; then
-    local pack="$work/pack" mod="$cand/infra/providers/$provider"
-    mkdir -p "$pack/module" "$pack/_shared" "$pack/bin"
-    if [ ! -f "$mod/main.tf" ]; then
-      abort "the commit under test has no module infra/providers/$provider"; provider=""
-    else
-      find "$mod" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tftpl' \) -exec cp {} "$pack/module/" \;
-      if [ -d "$mod/seal" ]; then
-        mkdir -p "$pack/module/seal"
-        find "$mod/seal" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tftpl' \) -exec cp {} "$pack/module/seal/" \;
+    # The first provider's module is module/, each other provider's modules/<provider>/.
+    local pack="$work/pack" mod out p missing=""
+    mkdir -p "$pack/_shared" "$pack/bin"
+    for p in $provider; do
+      if [ "$p" = "${provider%% *}" ]; then out="$pack/module"; else out="$pack/modules/$p"; fi
+      mod="$cand/infra/providers/$p"
+      if [ ! -f "$mod/main.tf" ]; then
+        abort "the commit under test has no module infra/providers/$p"; missing=yes; break
       fi
+      mkdir -p "$out"
+      find "$mod" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tftpl' \) -exec cp {} "$out/" \;
+      if [ -d "$mod/seal" ]; then
+        mkdir -p "$out/seal"
+        find "$mod/seal" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tftpl' \) -exec cp {} "$out/seal/" \;
+      fi
+    done
+    if [ -n "$missing" ]; then
+      provider=""
+    else
       if [ -d "$cand/infra/providers/_shared" ]; then
         find "$cand/infra/providers/_shared" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tftpl' \) -exec cp {} "$pack/_shared/" \;
       fi
@@ -386,12 +449,16 @@ self_test() {
   echo 'metadata: {name: fakecloud}' > "$cand/infra/providers/fakecloud/profile.yaml"
   cat > "$t/regen" <<'EOF'
 #!/bin/sh
+if [ "$1" = -record ] && [ -f "$2" ] && [ "$3" = -groups ]; then
+  echo "- fakecloud"; [ -z "${FAKE_PAIR:-}" ] || echo "~r1 othercloud"; exit 0
+fi
 [ "$1" = -record ] && [ -f "$2" ] && [ "$3" = -dir ] && [ -f "$4/tofu.auto.tfvars.json" ] || { echo "bad arguments $*"; exit 2; }
 [ "$5" = -providers ] && [ -f "$6/_contract/cloudprofile.schema.json" ] && [ -f "$6/_contract/contract.json" ] \
   && [ -f "$6/fakecloud/profile.yaml" ] \
   || { echo "the engine refuses the request of the record: no cloud profiles of the commit under test"; exit 3; }
 [ "${FAKE_REGEN:-ok}" = ok ] || { echo "the engine refuses the request of the record: x is required"; exit 3; }
 echo '{"provider": "fakecloud", "regenerated": true}' > "$4/tofu.auto.tfvars.json"
+[ -z "${FAKE_PAIR:-}" ] || echo '{"provider": "othercloud", "regenerated": true}' > "$4~r1/tofu.auto.tfvars.json"
 echo "changed regions"
 EOF
   cat > "$t/bin/tofu" <<'EOF'
@@ -407,6 +474,10 @@ case "$1" in
     done
     [ ! -e stale.tf ] && [ ! -e README.md ] && [ ! -e .terraform ] && [ -f terraform.tfstate ] || { echo "Error: the copy is not staged"; exit 1; }
     grep -q regenerated tofu.auto.tfvars.json || { echo "Error: the variables file of the copy is not the regenerated one"; exit 1; }
+    case "$PWD" in
+      *~r1) [ -f other.tf ] || { echo "Error: the second group has not its own module"; exit 1; }; FAKE_PLAN="${FAKE_PLAN_R1:-none}" ;;
+      *) [ ! -e other.tf ] || { echo "Error: the first group has the other module"; exit 1; } ;;
+    esac
     case "${FAKE_PLAN:-none}" in
       none) echo "No changes. Your infrastructure matches the configuration."; exit 0 ;;
       silent) exit 0 ;;
@@ -540,6 +611,22 @@ EOF
   case_run 1 "rule finish: a step that did not finish is FAIL" 'the step did not finish' FAKE_PLAN=hang
   case_run 1 "rule init: a failed init is FAIL with its error" 'Error: Failed to query available provider packages' FAKE_INIT=fail
   case_run 1 "rule regenerate: a record the engine refuses is FAIL" 'exit code 3: the engine refuses' FAKE_REGEN=fail
+  # A deployment on two clouds: a second provider group with its own directory and module.
+  local r1="$eng/tofu/$id~r1" other="$cand/infra/providers/othercloud"
+  cp -R "$eng/tofu/$id" "$r1"; cp -R "$cand/infra/providers/fakecloud" "$other"; echo new > "$other/other.tf"
+  cp "$eng/deployments/$id.json" "$t/one.json"
+  echo '{"id": "'"$id"'", "request": {"provider": "fakecloud", "regions": [{"provider": "fakecloud"}, {"provider": "othercloud"}]}}' > "$eng/deployments/$id.json"
+  case_run 0 "pair: no change in either provider group is PASS, with a result for each" '"id": "plan-r1"' FAKE_PAIR=1
+  [ "$(grep -c '"plan": "No changes."' "$t/result.json")" = 2 ] && grep -q '"provider": "othercloud"' "$t/result.json"
+  ok $? "pair: the evidence holds the plan of both groups and names the second one's provider"
+  case_run 1 "pair: a change in the second provider group alone is FAIL" 'the plan shows changes: Plan: 1 to add' FAKE_PAIR=1 FAKE_PLAN_R1=change
+  case_run 1 "pair: a change in the first provider group is FAIL and the second is still planned" '"id": "plan-r1"' FAKE_PAIR=1 FAKE_PLAN=change
+  case_run 1 "pair: a stream dropped during the second plan is FAIL" 'the step did not finish' FAKE_PAIR=1 FAKE_PLAN_R1=HUP
+  mv "$r1" "$t/kept-r1"
+  case_run 1 "pair: a second provider group without a working directory is FAIL" '~r1 holds no tofu.auto.tfvars.json' FAKE_PAIR=1
+  mv "$t/kept-r1" "$r1"; mv "$other" "$t/other"
+  case_run 1 "pair: a commit without the second provider's module is FAIL" 'has no module infra/providers/othercloud' FAKE_PAIR=1
+  rm -rf "$t/other" "$r1"; mv "$t/one.json" "$eng/deployments/$id.json"
   mv "$cand/infra/providers/_contract" "$t/contract"
   case_run 1 "run: the cloud profiles of the commit under test reach tfvars-regenerate" 'no cloud profiles of the commit under test'
   mv "$t/contract" "$cand/infra/providers/_contract"
@@ -559,6 +646,15 @@ EOF
   judge "$t/tr" "$t/r.json" > /dev/null
   grep -q '"id": "regenerate"' "$t/r.json" && grep -q 'the step did not start' "$t/r.json" && grep -q '"status": "FAIL"' "$t/r.json"
   ok $? "rule start: a transcript that ends after a passing step is FAIL"
+  { for s in copy regenerate init plan; do
+      printf 'CLD-G12 begin %s 2026-11-18T10:00:00Z\n' "$s"
+      [ "$s" != copy ] || echo 'CLD-G12 group r1 othercloud'
+      [ "$s" != plan ] || echo 'CLD-G12 line plan No changes.'
+      printf 'CLD-G12 end %s 0 2026-11-18T10:00:01Z\n' "$s"
+    done; } > "$t/tr"
+  judge "$t/tr" "$t/r.json" > /dev/null
+  grep -q '"id": "init-r1"' "$t/r.json" && grep -q 'the step did not start' "$t/r.json" && grep -q '^  "status": "FAIL"' "$t/r.json"
+  ok $? "rule start: a stated provider group without a plan is FAIL"
   : > "$t/tr"
   judge "$t/tr" "$t/r.json" > /dev/null
   grep -q 'the transcript holds no step' "$t/r.json"
