@@ -1,15 +1,18 @@
 {{/*
-The node roll (CLD-167): each node Pod of csi-evs-node is replaced on its own
-node at that node's drain, and a node Pod that runs an older template is
-reported.
+The node roll (CLD-167): each node Pod of csi-evs-node that runs an older
+template is replaced on its own node and reported.
 
 csi-evs-node updates OnDelete (node-daemonset.yaml): a chart upgrade changes its
-template and replaces no Pod, because a replaced Pod drops the stage mount of
-every EVS volume attached to its node. The Deployment below runs
-files/node-roll.sh, which watches the Nodes and the DaemonSet and deletes an
-outdated node Pod only when its node is cordoned, Ready and holds no volume of
-the driver (no VolumeAttachment, nothing in status.volumesInUse or
-volumesAttached), one node at a time. Its report is the ConfigMap
+template and replaces no Pod. A node Pod of an older template without the label
+csi.openova.io/stage-mount=host staged in its own mount namespace, so replacing
+it drops the stage mount of every EVS volume attached to its node. The
+Deployment below runs files/node-roll.sh, which watches the Nodes and the
+DaemonSet, one node at a time and only while every other node Pod is Ready. An
+outdated node Pod that carries the label, under a template that carries it too,
+stages on the host and is deleted once its node is Ready. Any other outdated
+node Pod is deleted only when its node is cordoned, Ready and holds no volume
+of the driver (no VolumeAttachment, nothing in status.volumesInUse or
+volumesAttached), that is at the node's drain. Its report is the ConfigMap
 csi-evs-node-roll, which the script writes (not rendered here, so an upgrade
 never resets it), and the Events OutdatedTemplate and NodePodReplaced. One
 replica with the Recreate strategy: two instances could each replace a Pod in

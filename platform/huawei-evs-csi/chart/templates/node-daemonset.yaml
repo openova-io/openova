@@ -5,15 +5,23 @@ Runs the EVS plugin in node mode (format + mount the attached EVS device into
 the Pod's volume path) + the node-driver-registrar sidecar (registers the CSI
 socket with the kubelet) + a liveness probe. Mirrors the upstream
 deploy/evs-csi-plugin/kubernetes/csi-evs-node.yaml, with the CCE-specific
-pods-mount path (/mnt/paas/kubernetes/kubelet) replaced by the k3s default
-(<kubeletDir>/pods) — CRITICAL for k3s, else volumes can't mount into Pods.
+kubelet path (/mnt/paas/kubernetes/kubelet) replaced by the k3s default
+(<kubeletDir>) — CRITICAL for k3s, else volumes can't mount into Pods.
+
+The plugin mounts the whole kubelet folder of the host with Bidirectional
+propagation, as the first cloud's disk driver (hcloud-csi) does. The kubelet
+asks for the stage mount (NodeStage, its globalmount under
+<kubeletDir>/plugins/kubernetes.io/csi/) and for the publish mount
+(NodePublish, under <kubeletDir>/pods/) inside that folder, so both are host
+mounts and outlive a replaced plugin Pod. The template carries the label
+csi.openova.io/stage-mount: host for it; the node roll reads that label.
 
 The node plugin self-discovers THIS node's ECS server-id from the OpenStack
 metadata service (http://169.254.169.254/openstack/latest/meta_data.json →
-uuid), verified reachable on the live kom4dc nodes — so NO cloud-controller-
-manager / providerID is required (the --nodeid flag is deprecated and ignored;
-verified in cmd/evs-csi-plugin/main.go). It mounts the cloud-config for the
-EVS attach-status queries.
+uuid), verified reachable on the live nodes of the second cloud — so NO
+cloud-controller-manager / providerID is required (the --nodeid flag is
+deprecated and ignored; verified in cmd/evs-csi-plugin/main.go). It mounts the
+cloud-config for the EVS attach-status queries.
 
 Privileged (bidirectional mount propagation, host /dev + kubelet dir). Gated
 on .Values.enabled.
@@ -37,15 +45,18 @@ spec:
     matchLabels:
       app.kubernetes.io/name: bp-huawei-evs-csi
       app.kubernetes.io/component: node
-  # OnDelete: an upgrade changes the template and replaces NO Pod. The plugin
-  # stages each EVS volume (NodeStage, the kubelet's globalmount) in its own
-  # mount namespace, so a replaced Pod drops the globalmount of every volume
-  # attached to its node, and an EVS-backed Pod that restarts there stays
-  # ContainerCreating ("globalmount does not exist", exit 32; hw251, hw271)
-  # until the volume detaches. A node takes the new template when its Pod is
-  # deleted after the node is drained: the node roll (node-roll.yaml) does it
-  # one node at a time and reports each Pod that runs an older template
-  # (README "Upgrading the node plugin"); a new node gets it at once.
+  # OnDelete: an upgrade changes the template and replaces NO Pod. A Pod of
+  # an older template that mounts only <kubeletDir>/pods (no stage-mount
+  # label) staged each EVS volume (NodeStage, the kubelet's globalmount) in
+  # its own mount namespace, so replacing it drops the globalmount of every
+  # volume attached to its node, and an EVS-backed Pod that restarts there
+  # stays ContainerCreating ("globalmount does not exist", exit 32; measured
+  # on two earlier Sovereigns) until the volume detaches. The node roll
+  # (node-roll.yaml) replaces such a Pod only after its node is drained, one
+  # node at a time. A Pod that carries the stage-mount label, while the
+  # current template carries it too, it replaces at once: its stage mounts
+  # live on the host. It reports each Pod that runs an older template (README
+  # "Upgrading the node plugin"); a new node gets the current one at once.
   updateStrategy:
     type: OnDelete
   template:
@@ -53,6 +64,10 @@ spec:
       labels:
         app.kubernetes.io/name: bp-huawei-evs-csi
         app.kubernetes.io/component: node
+        # The stage mount lives on the host (kubelet-dir below). The node roll
+        # replaces an outdated Pod without a drain only when the Pod and the
+        # current template both carry this label.
+        csi.openova.io/stage-mount: host
     spec:
       {{- with .Values.imagePullSecrets }}
       # Private driver image (ghcr.io/openova-io/openova/evs-csi-plugin) needs the
@@ -200,8 +215,11 @@ spec:
           volumeMounts:
             - name: plugin-dir
               mountPath: /csi
-            - name: pods-mount-dir
-              mountPath: {{ $kubelet }}/pods
+            # The whole kubelet folder, so the stage mount (globalmount under
+            # plugins/kubernetes.io/csi/) and the publish mount (under pods/)
+            # are made on the host and survive a replaced plugin Pod.
+            - name: kubelet-dir
+              mountPath: {{ $kubelet }}
               mountPropagation: Bidirectional
             - name: device-dir
               mountPath: /dev
@@ -226,9 +244,9 @@ spec:
           hostPath:
             path: {{ $kubelet }}/plugins/evs.csi.huaweicloud.com/
             type: DirectoryOrCreate
-        - name: pods-mount-dir
+        - name: kubelet-dir
           hostPath:
-            path: {{ $kubelet }}/pods
+            path: {{ $kubelet }}
             type: Directory
         - name: device-dir
           hostPath:
