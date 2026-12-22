@@ -342,7 +342,7 @@ func (d Delegator) whenAnswering(ctx context.Context, zone string, servers []Nam
 		if err != nil {
 			text = fmt.Sprintf("the delegation of %s was not written, it is written again: %v", zone, err)
 		}
-		if text != said {
+		if text != said && (ctx.Err() == nil || said == "") { // an answer cut by the end of ctx is no answer
 			emit("warn", text)
 			said = text
 		}
@@ -559,9 +559,15 @@ func canonicalZone(name string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), ".")) + "."
 }
 
-// DelegationDeadline bounds the wait of one delegation for the Sovereign's
-// name servers: the child creates its zone late in the install of its kit.
+// DelegationDeadline is how long a delegation waits for the Sovereign's name
+// servers after its deployment was last being installed: the child creates its
+// zone late in the install of its kit, so the wait has no end during it
+// (DelegationHolder.Installing).
 var DelegationDeadline = 2 * time.Hour
+
+// DelegationEvery is the pause between two rounds of a delegation that runs in
+// the background; 0 is 15 s. The tests shorten it.
+var DelegationEvery time.Duration
 
 // DelegationProbe asks a name server for the zone; nil is ProbeNameServer.
 // The tests of this package and of the handler replace it.
@@ -569,7 +575,7 @@ var DelegationProbe NameServerProbe
 
 // delegationRun is one running delegation of a zone, until its goroutine ends.
 type delegationRun struct {
-	cancel context.CancelFunc
+	cancel func()
 	done   chan struct{}
 }
 
@@ -586,7 +592,9 @@ var (
 // and not completed) when decision, the deployment's Request.ZoneDelegation,
 // is to delegate: it ends a run of the same zone, finds the zone of the
 // parent's PowerDNS that encloses the Sovereign's FQDN, runs Delegate there
-// until DelegationDeadline and gives that zone to written (nil: not kept).
+// and gives that zone to written (nil: not kept). It goes on while holder is
+// being installed and for DelegationDeadline after that; when it then stops,
+// the reason is kept by holder and is an error Event.
 // Every wait, write and failure is an Event of phase dns-delegation given to
 // emit (nil: discarded). A parent that hosts no enclosing zone writes nothing
 // and warns with the name servers and addresses its owner must delegate to.
@@ -597,7 +605,7 @@ var (
 // delegation that never comes and the Sovereign gets no certificate; and warn
 // without a client of the parent's PowerDNS (zones nil): that start is parked
 // until WireDelegationZones.
-func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Result, emit func(Event), written func(zone string)) {
+func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Result, holder DelegationHolder, emit func(Event), written func(zone string)) {
 	if emit == nil {
 		emit = func(Event) {} // the events are discarded; the delegation still runs
 	}
@@ -622,24 +630,22 @@ func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Res
 	case zones == nil:
 		say("warn", "the delegation of "+fqdn+" waits: no client of the parent's PowerDNS that writes and deletes zones is wired yet; it starts when one is (WireDelegationZones)")
 		delegationRunsMu.Lock()
-		parkedDelegations[canonicalZone(fqdn)] = func(z DelegationZones) { StartDelegation(z, decision, result, emit, written) }
+		parkedDelegations[canonicalZone(fqdn)] = func(z DelegationZones) { StartDelegation(z, decision, result, holder, emit, written) }
 		delegationRunsMu.Unlock()
 		return
 	}
 	key := canonicalZone(fqdn)
-	probe := DelegationProbe // read before the run, so a test that replaces it never races the run
-	startDelegationRun(key, func(ctx context.Context) {
-		d := Delegator{Zones: zones, Probe: probe, Emit: say}
-		parent, err := d.ParentZone(ctx, fqdn)
+	// Read before the run, so a test that replaces them never races the run.
+	d := Delegator{Zones: zones, Probe: DelegationProbe, Every: DelegationEvery, Emit: say}
+	startDelegationRun(key, holder, func(ctx context.Context) {
+		parent, err := d.parentZoneAnswering(ctx, fqdn)
 		switch {
 		case err != nil:
-			say("error", "the delegation of "+fqdn+" is not written: "+err.Error())
+			holder.ended(ctx, fqdn, err, say)
 		case parent == "":
 			say("warn", "the parent's PowerDNS holds no zone that encloses "+fqdn+": nothing is written, its owner must delegate "+key+" to "+nameServerList(servers)+" (the NS set and the glue in the zone above it), or the Sovereign's install waits for that delegation and fails at its deadline")
 		default:
-			if err := d.Delegate(ctx, parent, fqdn, servers); err != nil {
-				say("error", err.Error())
-			} else if written != nil {
+			if err := d.Delegate(ctx, parent, fqdn, servers); holder.ended(ctx, fqdn, err, say) && written != nil {
 				written(parent)
 			}
 		}
@@ -647,16 +653,18 @@ func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Res
 }
 
 // startDelegationRun runs body in the background as the one run of key until
-// DelegationDeadline: a run of the same key ends first, StopDelegation(key)
-// ends this one.
-func startDelegationRun(key string, body func(ctx context.Context)) {
-	ctx, cancel := context.WithTimeout(context.Background(), DelegationDeadline)
-	run := &delegationRun{cancel: cancel, done: make(chan struct{})}
+// holder has not been installing for DelegationDeadline: a run of the same key
+// ends first, StopDelegation(key) ends this one.
+func startDelegationRun(key string, holder DelegationHolder, body func(ctx context.Context)) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	deadline := DelegationDeadline
+	run := &delegationRun{cancel: func() { cancel(nil) }, done: make(chan struct{})}
 	delegationRunsMu.Lock()
 	previous := delegationRuns[key]
 	delegationRuns[key] = run
 	delegationRunsMu.Unlock()
 	previous.end() // a run of the same zone ends before this one starts
+	go holder.watch(ctx, cancel, deadline)
 	go func() {
 		defer func() {
 			delegationRunsMu.Lock()
@@ -664,7 +672,7 @@ func startDelegationRun(key string, body func(ctx context.Context)) {
 				delete(delegationRuns, key)
 			}
 			delegationRunsMu.Unlock()
-			cancel()
+			cancel(nil)
 			close(run.done)
 		}()
 		body(ctx)

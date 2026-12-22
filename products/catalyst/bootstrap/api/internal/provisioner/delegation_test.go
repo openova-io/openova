@@ -168,12 +168,18 @@ type fakeZones struct {
 	calls    []string
 	patched  map[string][]powerdns.RRSet
 	patchErr []error // returned by the first PatchRRSets calls, in order
+	existErr []error // returned by the first ZoneExists calls, in order
 }
 
 func (z *fakeZones) ZoneExists(_ context.Context, name string) (bool, error) {
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	z.calls = append(z.calls, "exists "+name)
+	if len(z.existErr) > 0 {
+		err := z.existErr[0]
+		z.existErr = z.existErr[1:]
+		return false, err
+	}
 	return z.hosted[name], nil
 }
 
@@ -478,7 +484,7 @@ func startEvents(t *testing.T, zones DelegationZones, result *Result, n int) ([]
 	t.Helper()
 	var mu sync.Mutex
 	got, kept := []string{}, []string{}
-	StartDelegation(zones, delegate, result, func(ev Event) {
+	StartDelegation(zones, delegate, result, DelegationHolder{}, func(ev Event) {
 		mu.Lock()
 		defer mu.Unlock()
 		if ev.Phase != "dns-delegation" || ev.Time == "" {
@@ -569,7 +575,7 @@ func TestStartDelegationWritesTheNSSetAndGlueIntoTheParentsZone(t *testing.T) {
 	}
 	// Without emit and written it still delegates: only its events are discarded.
 	z2 := &fakeZones{hosted: map[string]bool{"omani.works.": true}}
-	StartDelegation(z2, delegate, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, nil, nil)
+	StartDelegation(z2, delegate, &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}, DelegationHolder{}, nil, nil)
 	waitForNoRun(t, "t1.omani.works")
 	z2.mu.Lock()
 	defer z2.mu.Unlock()
@@ -615,8 +621,8 @@ func TestStartDelegationEndsTheRunningDelegationOfTheSameZone(t *testing.T) {
 	t.Cleanup(func() { DelegationProbe = saved })
 	z := &fakeZones{hosted: map[string]bool{"omani.works.": true}}
 	result := &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}
-	StartDelegation(z, delegate, result, nil, nil)
-	StartDelegation(z, delegate, result, nil, nil)
+	StartDelegation(z, delegate, result, DelegationHolder{}, nil, nil)
+	StartDelegation(z, delegate, result, DelegationHolder{}, nil, nil)
 	mu.Lock()
 	first := len(ended)
 	mu.Unlock()
@@ -643,7 +649,7 @@ func TestStartDelegationParkedUntilTheClientIsWired(t *testing.T) {
 	answeringProbe(t)
 	result := &Result{SovereignFQDN: "t1.omani.works", NameServers: startServers()}
 	kept := make(chan string, 1)
-	StartDelegation(nil, delegate, result, nil, func(zone string) { kept <- zone })
+	StartDelegation(nil, delegate, result, DelegationHolder{}, nil, func(zone string) { kept <- zone })
 	z := &fakeZones{hosted: map[string]bool{"omani.works.": true}}
 	WireDelegationZones(z)
 	select {
@@ -655,7 +661,7 @@ func TestStartDelegationParkedUntilTheClientIsWired(t *testing.T) {
 		t.Fatal("the parked start did not run when the client was wired")
 	}
 	waitForNoRun(t, "t1.omani.works")
-	StartDelegation(nil, delegate, result, nil, func(string) { t.Error("a stopped parked start ran") })
+	StartDelegation(nil, delegate, result, DelegationHolder{}, nil, func(string) { t.Error("a stopped parked start ran") })
 	StopDelegation("t1.omani.works")
 	z2 := &fakeZones{hosted: map[string]bool{"omani.works.": true}}
 	WireDelegationZones(z2)
@@ -825,7 +831,7 @@ func TestStartDelegationSaysWhyItStartsNothing(t *testing.T) {
 		"no result":            {z, delegate, nil, "error", "the delegation is not written: the provisioning gave no result"},
 	} {
 		got := []Event{}
-		StartDelegation(c.zones, c.decision, c.result, func(ev Event) { got = append(got, ev) }, func(string) { t.Errorf("%s: written was called", name) })
+		StartDelegation(c.zones, c.decision, c.result, DelegationHolder{}, func(ev Event) { got = append(got, ev) }, func(string) { t.Errorf("%s: written was called", name) })
 		if len(got) != 1 || got[0].Phase != "dns-delegation" || got[0].Level != c.level || got[0].Time == "" || got[0].Message != c.why {
 			t.Errorf("%s: events %+v, want one %s event %q", name, got, c.level, c.why)
 		}
@@ -921,11 +927,14 @@ func TestDelegationIsWiredIntoTheDeploymentFlow(t *testing.T) {
 		{"../handler/deployments.go", "CreateDeployment", "dep.Request.ZoneDelegation = decided.ZoneDelegation"},
 		{"../handler/deployments.go", "runProvisioning", start},
 		{"../handler/retry.go", "runProvisioningRetry", start},
-		{"../handler/deployments.go", "startDelegation", "provisioner.StartDelegation(provisioner.DelegationZonesOf(h.powerdnsZoneClient), dep.Request.ZoneDelegation, result, (func(ev provisioner.Event) literal), (func(zone string) literal))"},
-		{"../handler/deployments.go", "startDelegation", "dep.Request.ZoneDelegation.MarkWritten(zone, result.NameServers)"},
+		{"../handler/deployments.go", "startDelegation", "provisioner.StartDelegation(provisioner.DelegationZonesOf(h.powerdnsZoneClient), decision, result, delegationHolder(h, dep), (func(ev provisioner.Event) literal), (func(zone string) literal))"},
+		{"../handler/deployments.go", "startDelegation", "cur.Request.ZoneDelegation.MarkWritten(zone, result.NameServers)"},
 		{"../handler/deployments.go", "CreateDeployment", "Request: provisioner.ForNewDeployment(req)"},
-		{"../handler/deployments.go", "restoreFromStore", `if provisioner.DelegationOwed(dep.Request.ZoneDelegation, dep.Result) && dep.Status != "wiping" && dep.Status != "wiped"`},
-		{"../handler/deployments.go", "restoreFromStore", "startDelegation(h, dep, dep.Result)"},
+		{"../handler/deployments.go", "restoreFromStore", `if dep.Status != "wiping" && dep.Status != "wiped"`},
+		{"../handler/deployments.go", "restoreFromStore", "takeUpDelegation(h, dep)"},
+		{"../handler/deployments.go", "takeUpDelegation", start},
+		{"../handler/retry.go", "retryPhase1Rewatch", "takeUpDelegation(h, dep)"},
+		{"../handler/kubeconfig.go", "PutKubeconfig", "takeUpDelegation(h, dep)"},
 		{"../handler/handler.go", "SetPowerDNSZoneClient", "provisioner.WireDelegationZones(provisioner.DelegationZonesOf(c))"},
 		{"../handler/wipe.go", "runWipePurge", "err = provisioner.RemoveDelegation(dnsCtx, provisioner.DelegationZonesOf(h.powerdnsZoneClient), fqdn, dep.Request.ZoneDelegation, dep.Result, (func(level, msg string) literal))"},
 		{"provisioner.go", "Provision", "if req.ZoneDelegation.Delegated()"},
