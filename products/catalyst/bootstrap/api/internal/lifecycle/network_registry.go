@@ -7,6 +7,14 @@
 // the output into the ConfigMap flux-system/sovereign-network-registry of each
 // region of the deployment that the parent's cluster cache (k8scache) holds:
 // the cluster <deploymentID> (the primary) and every <deploymentID>-<regionKey>.
+//
+// A deployment of several regions gets it before that (DeliverRegistryWhile),
+// as soon as its primary region is installed and while the parent waits for
+// the regions to be meshed: the names bao-<region>.<zone> come from the
+// registry, over them the primary region signs the other regions' certificate
+// authorities, and those issue the certificates of the mesh the parent waits
+// for. The registry written at the hand-over alone closes a circle.
+//
 // The cache's dynamic client is the parent's one channel to a child cluster,
 // so this file builds no client of its own.
 // The writer of the Sovereign object, `sovereign-ops sovereign-object`, runs
@@ -34,6 +42,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"sort"
 	"strings"
@@ -71,6 +80,10 @@ var ErrNoRegionCluster = errors.New("the cluster cache holds no cluster of deplo
 // networkRegistryRegionTimeout bounds the read and the write in one region, so
 // a region that does not answer does not hold up the next one.
 const networkRegistryRegionTimeout = 30 * time.Second
+
+// earlyRegistryRetry is the pause between two passes of DeliverRegistryWhile
+// (a variable for its test).
+var earlyRegistryRetry = 15 * time.Second
 
 var configMapsGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 
@@ -235,6 +248,37 @@ func ReconcileNetworkRegistry(ctx context.Context, state []byte, deploymentID st
 		out = append(out, res)
 	}
 	return rev, out, nil
+}
+
+// DeliverRegistryWhile returns the step that makes every region of the
+// deployment rec carry the network registry, from the states in stateDir
+// (NetworkRegistry.reconcile). It runs passes while waiting reports true and ends at the first pass that
+// finds or writes the registry in as many clusters as the request names
+// regions: a region's kubeconfig may reach the cluster cache late, and a call
+// may fail. A state without the registry ends it at once: no later pass finds
+// one. One log line per outcome that differs from the last.
+func DeliverRegistryWhile(log *slog.Logger, stateDir string, rec DeploymentRecord, clusters Clusters, waiting func() bool) func() {
+	n := &NetworkRegistry{StateDir: func() string { return stateDir }}
+	return func() {
+		ctx, last := context.Background(), ""
+		for waiting() {
+			rev, regions, err := n.reconcile(ctx, rec, clusters)
+			have := 0
+			for _, region := range regions {
+				if region.Error == "" {
+					have++
+				}
+			}
+			if line := fmt.Sprintf("%d of %d regions hold the registry: %+v, error %v", have, len(rec.Request.Regions), regions, err); line != last {
+				log.Info("network-registry", "id", rec.ID, "trigger", "before-mesh", "revision", rev, "result", line)
+				last = line
+			}
+			if errors.Is(err, ErrNoNetworkRegistry) || (err == nil && have >= len(rec.Request.Regions)) {
+				return
+			}
+			_ = Wait(ctx, earlyRegistryRetry, nil)
+		}
+	}
 }
 
 // EnsureNetworkRegistryConfigMap reads the ConfigMap of cm with dyn and writes

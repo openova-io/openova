@@ -97,7 +97,8 @@ spec:
       containers:
         - name: reconcile
           # The curl image (not an official image, so no `library/`): every call
-          # checks the listener against BAO_CACERT (SEC-330).
+          # checks the listener against BAO_CACERT (SEC-330); a probe of a public
+          # name checks the image's own roots.
           image: {{ $c.image | default "harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1" | quote }}
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh"]
