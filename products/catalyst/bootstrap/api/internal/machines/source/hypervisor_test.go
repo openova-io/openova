@@ -35,7 +35,7 @@ func TestHypervisorEnumerate(t *testing.T) {
 	}))
 	defer srv.Close()
 	t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	h := &Hypervisor{Namespace: "org-acme", Provider: "vcenter-a", BaseURL: srv.URL, TokenFile: tokenFile(t), Now: func() time.Time { return t0 }}
+	h := &Hypervisor{Provider: "vcenter-a", BaseURL: srv.URL, TokenFile: tokenFile(t), Now: func() time.Time { return t0 }}
 	e, err := h.Enumerate(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +71,7 @@ func TestHypervisorWithoutProviderCallsNothing(t *testing.T) {
 		called = true
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"machines":[]}`)), Request: r}, nil
 	})}
-	e, err := (&Hypervisor{Namespace: "n", TokenFile: tokenFile(t), Client: c}).Enumerate(context.Background())
+	e, err := (&Hypervisor{TokenFile: tokenFile(t), Client: c}).Enumerate(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "no provider named") || called || e.Complete || len(e.Scopes) != 0 {
 		t.Errorf("enumeration %+v, error %v, called %v: want an error and no call", e, err, called)
 	}
@@ -85,7 +85,7 @@ func TestHypervisorBodyOverTheCapIsAnError(t *testing.T) {
 		_, _ = w.Write([]byte(`{"machines":[` + pad + `]}`))
 	}))
 	defer srv.Close()
-	e, err := (&Hypervisor{Namespace: "n", Provider: "p", BaseURL: srv.URL, TokenFile: tokenFile(t)}).Enumerate(context.Background())
+	e, err := (&Hypervisor{Provider: "p", BaseURL: srv.URL, TokenFile: tokenFile(t)}).Enumerate(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "decode") || e.Complete {
 		t.Errorf("enumeration complete %v, error %v: want a decode error", e.Complete, err)
 	}
@@ -106,35 +106,27 @@ func TestHypervisorPageLessOneIsComplete(t *testing.T) {
 		_, _ = w.Write([]byte(b.String()))
 	}))
 	defer srv.Close()
-	e, err := (&Hypervisor{Namespace: "n", Provider: "p", BaseURL: srv.URL, TokenFile: tokenFile(t)}).Enumerate(context.Background())
+	e, err := (&Hypervisor{Provider: "p", BaseURL: srv.URL, TokenFile: tokenFile(t)}).Enumerate(context.Background())
 	if err != nil || !e.Complete || len(e.Sightings) != HypervisorPageSize-1 {
 		t.Errorf("complete %v with %d sightings, err %v: want a complete listing of %d", e.Complete, len(e.Sightings), err, HypervisorPageSize-1)
 	}
 }
 
-// The controller asked is the one of the source's own namespace, and the
-// provider is one escaped path segment: no text of the spec reaches another
-// namespace's controller or another route.
-func TestHypervisorAddressesItsOwnNamespace(t *testing.T) {
+// The controller asked is the one bp-vm-migration installs, in its fixed
+// namespace, and the provider is one escaped path segment: no text of the spec
+// reaches another controller or another route.
+func TestHypervisorAddressesTheMigrationController(t *testing.T) {
 	var got string
 	c := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		got = r.URL.Host + r.URL.EscapedPath()
 		return nil, errors.New("stop")
 	})}
-	h := &Hypervisor{Namespace: "org-acme", Provider: "other/../x", TokenFile: tokenFile(t), Client: c}
+	h := &Hypervisor{Provider: "other/../x", TokenFile: tokenFile(t), Client: c}
 	if _, err := h.Enumerate(context.Background()); err == nil {
 		t.Fatal("a transport failure gave no error")
 	}
-	if got != "vm-migration-controller.org-acme.svc:8080/internal/v1/providers/other%2F..%2Fx/machines" {
+	if got != "vm-migration-controller.vm-migration-system.svc:8080/internal/v1/providers/other%2F..%2Fx/machines" {
 		t.Errorf("called %q", got)
-	}
-	called := false
-	ok := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
-		called = true
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"machines":[]}`)), Request: r}, nil
-	})}
-	if _, err := (&Hypervisor{Provider: "p", TokenFile: tokenFile(t), Client: ok}).Enumerate(context.Background()); err == nil || !strings.Contains(err.Error(), "no namespace") || called {
-		t.Errorf("a source without a namespace: error %v, called %v", err, called)
 	}
 }
 
@@ -163,7 +155,7 @@ func TestHypervisorFailuresAreErrors(t *testing.T) {
 			if c.noToken {
 				tok = filepath.Join(t.TempDir(), "absent")
 			}
-			e, err := (&Hypervisor{Namespace: "n", Provider: "p", BaseURL: srv.URL, TokenFile: tok}).Enumerate(context.Background())
+			e, err := (&Hypervisor{Provider: "p", BaseURL: srv.URL, TokenFile: tok}).Enumerate(context.Background())
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("error %v, want %q", err, c.want)
 			}
@@ -179,7 +171,7 @@ func TestHypervisorEmptyListingIsComplete(t *testing.T) {
 		_, _ = w.Write([]byte(`{"machines":[]}`))
 	}))
 	defer srv.Close()
-	e, err := (&Hypervisor{Namespace: "n", Provider: "p", BaseURL: srv.URL, TokenFile: tokenFile(t)}).Enumerate(context.Background())
+	e, err := (&Hypervisor{Provider: "p", BaseURL: srv.URL, TokenFile: tokenFile(t)}).Enumerate(context.Background())
 	if err != nil || !e.Complete || len(e.Sightings) != 0 || len(e.Scopes) != 1 || !e.Scopes[0].Readable {
 		t.Errorf("enumeration %+v %v, want a complete empty listing", e, err)
 	}
@@ -199,7 +191,7 @@ func TestHypervisorFullPageIsIncomplete(t *testing.T) {
 		_, _ = w.Write([]byte(b.String()))
 	}))
 	defer srv.Close()
-	e, err := (&Hypervisor{Namespace: "n", Provider: "p", BaseURL: srv.URL, TokenFile: tokenFile(t)}).Enumerate(context.Background())
+	e, err := (&Hypervisor{Provider: "p", BaseURL: srv.URL, TokenFile: tokenFile(t)}).Enumerate(context.Background())
 	if err != nil || e.Complete || len(e.Sightings) != HypervisorPageSize {
 		t.Errorf("complete %v with %d sightings, err %v: want an incomplete full page", e.Complete, len(e.Sightings), err)
 	}

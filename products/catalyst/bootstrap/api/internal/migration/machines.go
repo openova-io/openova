@@ -11,11 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/migration/endpoint"
 )
 
 const (
 	// ControllerURL is the in-cluster address of the vm-migration controller.
-	ControllerURL = "http://vm-migration-controller.vm-migration-system.svc:8080"
+	ControllerURL = endpoint.ControllerURL
 	// IdentityFile is the projected ServiceAccount token, of audience
 	// vm-migration, that the controller's internal routes require.
 	IdentityFile = "/var/run/secrets/vm-migration/token"
