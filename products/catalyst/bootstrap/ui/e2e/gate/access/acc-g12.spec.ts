@@ -126,7 +126,7 @@ test('ACC-G12 An RDP session that checks out one directory account: the target o
   await kubectl(REGION, ['delete', 'namespace', ns, '--ignore-not-found', '--wait=true', '--timeout=600s'])
   await kubectl(REGION, ['create', 'namespace', ns])
   try {
-    await kubectl(REGION, ['label', 'namespace', ns, 'openova.io/tier=org'])
+    await kubectl(REGION, [FLUX, 'label', 'namespace', ns, 'openova.io/tier=org'])
     await setList(null)
     await kubectl(REGION, ['apply', '--server-side', '--field-manager=acc-g12', '-l', 'acc-g12/part=machine', '-f', file])
     await expect.poll(async () => jsonpath('pod', MACHINE, '.status.conditions[?(@.type=="Ready")].status'),
