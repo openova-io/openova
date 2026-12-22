@@ -491,7 +491,7 @@ func TestChildUsageIsNoOrganizationEvent(t *testing.T) {
 	if rec, ok := rg.handler.Ring().Get("req-0000001"); !ok || rec.Status != StatusOK || rec.Published || rec.Event != nil {
 		t.Fatalf("the child's ring entry = %+v, %v; want status ok, not published, no event", rec, ok)
 	}
-	_, metrics := adminGet(t, NewAdmin(rg.handler, &SpoolPublisher{SpoolDir: t.TempDir()}), "/metrics")
+	_, metrics := adminGet(t, NewAdmin(rg.handler, &SpoolPublisher{SpoolDir: t.TempDir()}, listed), "/metrics")
 	for _, line := range []string{
 		`model_meter_requests_total{organization="` + child + `",alias="agent-default",backend="simulation",status="ok"} 1`,
 		`model_meter_tokens_total{organization="` + child + `",alias="agent-default",principal="child-sovereign",class="input"} 304`,
