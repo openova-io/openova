@@ -64,6 +64,10 @@ var laterDefinitions = []laterDefinition{{
 	FromChart: "products/catalyst/chart",
 }}
 
+// ldwActions are the two parts of a HelmRelease's spec that set the wait. They
+// are field names: this file runs no Helm command and renders no chart.
+var ldwActions = [2]string{"install", "upgrade"}
+
 // ldwCarries tells whether a chart has a YAML file naming the definition. A
 // packed subchart is not read: a definition there would be the chart's own.
 func ldwCarries(dir, name string) (bool, error) {
@@ -127,7 +131,7 @@ func ldwJudge(hr, later map[string]any, from string) []string {
 			out = append(out, fmt.Sprintf("L2 it depends on %s, which waits for the definition: the entry is stale, remove it", from))
 		}
 	}
-	for _, a := range []string{"install", "upgrade"} {
+	for _, a := range ldwActions {
 		if ftbDig(hr, "spec", a, "disableWait") == true {
 			out = append(out, fmt.Sprintf("L3 spec.%s.disableWait is true: the release is Ready with a workload that never came up", a))
 		}
