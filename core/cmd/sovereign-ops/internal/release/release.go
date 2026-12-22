@@ -6,9 +6,11 @@
 //
 //	credential-revoke  the bootstrap cloud key is recorded in the own store,
 //	                   the own key is written into the bootstrap Secret of
-//	                   every region (store), and the step waits until every
-//	                   bring-up driver of every region runs on it (propagate,
-//	                   package bringup); only then is the bootstrap key
+//	                   every region of its provider and, where the object
+//	                   storage signs with the cloud key, given to the
+//	                   object storage (store), and the step waits until every
+//	                   bring-up driver, the registry and the backups of those
+//	                   regions run on it (propagate, package bringup); only then is the bootstrap key
 //	                   revoked with the own key as signer (mode minted) and a
 //	                   probe with it rejected (both modes); revoke runs only
 //	                   after verify-new;
@@ -57,6 +59,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storetls"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -168,6 +171,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 type kit struct {
 	provider, deploymentID, mode, parentURL, self, fqdn string
 	regions                                             []string
+	providers                                           map[string]string // the provider of each region, as SOVEREIGN_REGIONS_JSON names it
 }
 
 var (
@@ -218,6 +222,9 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 			return kit{}, fmt.Errorf("SOVEREIGN_REGIONS_JSON: %w", err)
 		}
 		k.regions = reg.IDs()
+		if k.providers, err = pivot.RegionProviders(raw); err != nil {
+			return kit{}, fmt.Errorf("SOVEREIGN_REGIONS_JSON: %w", err)
+		}
 	}
 	found := false
 	for _, id := range k.regions {

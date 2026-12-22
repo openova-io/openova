@@ -14,6 +14,11 @@ kind: Secret
 metadata:
   name: object-storage
   namespace: flux-system
+  labels:
+    # helm-controller renders the releases that read this Secret with
+    # valuesFrom (slots 19 and 34) as soon as it changes: a hand-over or a
+    # rotation of the cloud key writes a new pair into the seed.
+    reconcile.fluxcd.io/watch: Enabled
   annotations:
     reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
     reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "openbao,crossplane-system"

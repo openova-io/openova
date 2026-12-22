@@ -302,6 +302,20 @@ spec:
                   rollingUpdate:
                     maxUnavailable: 0
                     maxSurge: 1
+          # The registry takes the object storage's key pair as environment,
+          # fixed at its start: Reloader (kit slot 28) rolls it when a
+          # hand-over or a rotation changes the pair, and sovereign-ops
+          # (package bringup) waits for the roll before the old key is revoked.
+          - target:
+              kind: Deployment
+              name: harbor-registry
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-registry
+                annotations:
+                  secret.reloader.stakater.com/reload: harbor-objectstorage-credentials
           # SEC-292: on the shared database (SOVEREIGN_HARBOR_PG_OWN_CLUSTER
           # false) the core logs in as the static role harbor_app of OpenBao's
           # database engine (kit slot 16a, databaseCredentials.static), with
