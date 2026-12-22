@@ -110,6 +110,8 @@ type dialFake struct {
 	t                *testing.T
 	answers          map[string]string // <host>:<port> -> outcome
 	waitErr          error
+	refuse           string            // a namespace that does not exist: create fails in it
+	notReady         string            // a namespace whose Pods are never Ready
 	ready            map[string]int    // <namespace>/<service> -> ready endpoints; a Service not listed has 1
 	readyErr         error             // the error of get endpointslices
 	created, deleted []string          // <namespace>/<name> of the Pods
@@ -140,6 +142,9 @@ func (f *dialFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, ar
 		b, _ := io.ReadAll(stdin)
 		if err := json.Unmarshal(b, &o); err != nil || o.Namespace() != ns || o.Str("kind") != "Pod" {
 			f.t.Fatalf("create -f - got another object than a Pod of %s: %s", ns, b)
+		}
+		if ns == f.refuse {
+			return nil, errors.New(`namespaces "` + ns + `" not found`)
 		}
 		c := o.Objects("spec", "containers")[0]
 		if c.Str("image") != secProbeImage || o.Get("spec", "hostNetwork") != nil || o.Get("spec", "automountServiceAccountToken") != false ||
@@ -181,6 +186,9 @@ func (f *dialFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, ar
 		}
 		return []byte(`{"items": [{"endpoints": [` + strings.Join(eps, ", ") + `]}]}`), nil
 	case "wait":
+		if ns == f.notReady {
+			return nil, errors.New("timed out waiting for the condition")
+		}
 		return nil, f.waitErr
 	case "exec":
 		at := 0
@@ -288,8 +296,9 @@ func TestPolicyDialsCheck(t *testing.T) {
 func TestPolicyDialsCheck_Faults(t *testing.T) {
 	root := storesTable(t)
 	f := &dialFake{t: t, waitErr: errors.New("timed out waiting for the condition")}
-	if r := dialRun(t, f, root, "is not Ready: timed out waiting for the condition"); len(r.run.Steps) != 4 || len(f.deleted) != 2 {
-		t.Errorf("Pods that are not Ready: want no row step and both Pods deleted, got %d steps and %v", len(r.run.Steps), f.deleted)
+	if r := dialRun(t, f, root, "is not Ready: timed out waiting for the condition"); len(r.run.Steps) != 10 || len(f.deleted) != 2 ||
+		!strings.HasPrefix(r.run.Steps[1].Error, "the row was not dialed: the dial Pod default/pol-dial-") || r.run.Steps[1].Evidence["observed"] != nil {
+		t.Errorf("Pods that are not Ready: want every row failed without a dial and both Pods deleted, got %d steps, the first row %+v and %v", len(r.run.Steps), r.run.Steps[1], f.deleted)
 	}
 	f = &dialFake{t: t}
 	if r := dialRun(t, f, t.TempDir(), "policy-dials.yaml"); len(f.created) != 0 || len(r.run.Steps) != 1 {
@@ -349,6 +358,50 @@ func TestPolicyDialsCheck_AllowRows(t *testing.T) {
 	f := &dialFake{t: t, answers: map[string]string{control: "connected", db: "connected", metadata: "timed-out"}, readyErr: errors.New("forbidden")}
 	if r := dialRun(t, f, root, "read the EndpointSlices of the Service shared-data/shared-pg-rw: forbidden"); len(r.run.Steps) != 10 {
 		t.Errorf("an EndpointSlice read that fails: want the row to fail and every step recorded, got %d steps", len(r.run.Steps))
+	}
+}
+
+// TestPolicyDialsCheck_FailsPerSource: a source whose namespace does not exist,
+// or whose Pod is never Ready, fails its own rows only, wherever it stands in
+// the table; every other row of the region is dialed and judged.
+func TestPolicyDialsCheck_FailsPerSource(t *testing.T) {
+	root := t.TempDir()
+	hostFile(t, root, policyDialsTable, 0o600, []byte(`{"schema": "openova.io/policy-dials/v1", "dials": [
+  {"name": "absent-to-db", "from": {"namespace": "absent"}, "to": {"namespace": "shared-data", "service": "shared-pg-rw", "port": 5432}, "expect": "deny"},
+  {"name": "web-to-db", "from": {"namespace": "gitea"}, "to": {"namespace": "shared-data", "service": "shared-pg-rw", "port": 5432}, "expect": "allow"},
+  {"name": "absent-to-metadata", "from": {"namespace": "absent"}, "to": {"address": "169.254.169.254", "port": 80}, "expect": "deny"},
+  {"name": "default-to-metadata", "from": {"namespace": "default"}, "to": {"address": "169.254.169.254", "port": 80}, "expect": "deny"}
+]}
+`))
+	for name, c := range map[string]struct {
+		fake dialFake
+		pods int // the Pods created and deleted, both regions
+		want string
+	}{
+		"no namespace": {dialFake{refuse: "absent"}, 4, `the row was not dialed: create the dial Pod absent/pol-dial-`},
+		"not Ready":    {dialFake{notReady: "absent"}, 6, `the row was not dialed: the dial Pod absent/pol-dial-`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := c.fake
+			f.t, f.answers = t, map[string]string{dialControlHost + ":53": "connected", "shared-pg-rw.shared-data.svc.cluster.local:5432": "connected", "169.254.169.254:80": "timed-out"}
+			r := dialRun(t, &f, root, "absent/pol-dial-")
+			if len(r.run.Steps) != 12 || len(f.created) != c.pods {
+				t.Fatalf("want per region a start step, four row steps and a delete step, and %d Pods; got %d steps and Pods %v", c.pods, len(r.run.Steps), f.created)
+			}
+			for i, s := range r.run.Steps {
+				row, _ := s.Evidence["row"].(string)
+				switch {
+				case strings.HasPrefix(row, "absent-"):
+					if s.Status != Fail || !strings.HasPrefix(s.Error, c.want) {
+						t.Errorf("the row %s: want it failed with %q, got %s %q", row, c.want, s.Status, s.Error)
+					}
+				case row != "" && (s.Status != Pass || s.Evidence["observed"] == nil):
+					t.Errorf("the row %s of another source: want it dialed and passed, got %s %q", row, s.Status, s.Error)
+				case i%6 == 0 && s.Status != Fail:
+					t.Errorf("the start step of a region with a failed source: want it failed, got %s", s.Status)
+				}
+			}
+		})
 	}
 }
 
