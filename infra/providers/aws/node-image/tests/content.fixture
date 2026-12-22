@@ -1,0 +1,1 @@
+Stands in for the node-content archive in tests/node_image.tftest.hcl: the layer of tests/manifest.fixture.json is this file's sha256.

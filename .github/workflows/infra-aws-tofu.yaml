@@ -20,12 +20,16 @@ on:
       # The contract file, its fixtures and the shared body of
       # tests/contract.tftest.hcl.
       - 'infra/providers/_contract/**'
+      # The node-image capture verifies the node content with a copy of this
+      # key; its test keeps that copy byte-equal, so a rotation re-runs it.
+      - 'keys/release-cosign.pub'
       - '.github/workflows/infra-aws-tofu.yaml'
   pull_request:
     paths:
       - 'infra/providers/aws/**'
       - 'infra/providers/_shared/**'
       - 'infra/providers/_contract/**'
+      - 'keys/release-cosign.pub'
       - '.github/workflows/infra-aws-tofu.yaml'
   workflow_dispatch:
 

@@ -9,6 +9,16 @@ output "image_name" {
 }
 
 output "build_instance_id" {
-  description = "The build machine; the engine applies the capture stage once it has stopped."
+  description = "The build machine; the capture stage is applied once it has stopped and its built mark is there (README.md step 2)."
   value       = one(aws_instance.build[*].id)
+}
+
+output "content_bucket" {
+  description = "The content location; it holds the built mark of the build machine (README.md step 2)."
+  value       = local.content_bucket
+}
+
+output "built_mark_key" {
+  description = "The key of the built mark the capture stage reads: node-content/<version>/<build machine id>.built."
+  value       = local.built_key
 }

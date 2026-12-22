@@ -899,6 +899,7 @@ A rotation replaces the release key pair of [`SECURITY.md`](SECURITY.md) §11.5 
 
 - `keys/release-cosign.pub`, the public half;
 - `platform/kyverno-policies/chart/files/release-cosign.pub`, the copy of the image-signature policy, once that file exists: a guard keeps it byte-equal to `keys/release-cosign.pub`;
+- `infra/providers/aws/node-image/release-cosign.pub`, the copy the node-image capture verifies the signed node content with before it bakes a machine image: its test (`tests/node_image.tftest.hcl`) keeps it byte-equal to `keys/release-cosign.pub`;
 - the line `Release key in use:` of [`SECURITY.md`](SECURITY.md) §11.5, which holds the SHA-256 of the public half;
 - the repository secrets `RELEASE_COSIGN_KEY` and `RELEASE_COSIGN_PASSWORD`.
 
@@ -906,7 +907,7 @@ A rotation replaces the release key pair of [`SECURITY.md`](SECURITY.md) §11.5 
 
 A rotation is not a work package. Its branch is `release-key-rotation/<YYYY-MM-DD>`, and its body has no line `Work-Package:`. The steps named `release-key | ...` of the job `pull-request-guards` judge it instead.
 
-1. Open the rotation pull request. It changes `keys/release-cosign.pub` to the new `cosign.pub`, the copy of the policy (once it exists) to the same bytes, and the SHA-256 of the line `Release key in use:` in [`SECURITY.md`](SECURITY.md) §11.5. When the new pair was made by the custody procedure, it also replaces the paragraph after that line: the date, and that the key has two recovery copies. Its body has this line, with the SHA-256 of the new public half:
+1. Open the rotation pull request. It changes `keys/release-cosign.pub` to the new `cosign.pub`, the copy of the policy (once it exists) and the node-image copy to the same bytes, and the SHA-256 of the line `Release key in use:` in [`SECURITY.md`](SECURITY.md) §11.5. When the new pair was made by the custody procedure, it also replaces the paragraph after that line: the date, and that the key has two recovery copies. Its body has this line, with the SHA-256 of the new public half:
    ```
    Release-Key-Rotation: sha256:<64 hex>
    ```
