@@ -10520,7 +10520,7 @@ packages:
     expect: "not-built"
   acceptance:
   - id: A1
-    run: "set -o pipefail && cd tests/acceptance/sovereign && go vet ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestSingleRegion(Refusals|Discover|Journeys)|TestCLDG1[46](|Registered|Gate))$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: (TestSingleRegion(Refusals|Discover|Journeys)|TestCLDG1[46](|Registered|Gate)) ' <<<\"$out\")\" = 9"
+    run: "set -o pipefail && cd tests/acceptance/sovereign && go vet ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestSingleRegion(Refusals|Discover|Journeys)|TestCLDG1[46](|Registered|Gate)|TestCLDG14Evidence)$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: (TestSingleRegion(Refusals|Discover|Journeys)|TestCLDG1[46](|Registered|Gate)|TestCLDG14Evidence) ' <<<\"$out\")\" = 10"
   - id: A2
     run: "test \"$(awk '/^- id: CLD-G16$/{f=1; next} f && /^- id: /{exit} f && /^  (state: expected-fail|implementation: tests\\/acceptance\\/sovereign\\/internal\\/suite\\/check_cld_g16\\.go)$/{n++} END{print n+0}' docs/ledger/gates.yaml)\" = 2"
   - id: A3
@@ -49609,9 +49609,9 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "test \"$(grep -c '^- \\[§15 ' docs/RUNBOOKS.md)\" = 1 && awk '/^## /{f=0} /^## §15 /{f=1; s=1} f{if(/SourceProvider/)k[\"a\"]; if(/NetworkMap/)k[\"b\"]; if(/StorageMap/)k[\"c\"]; if(/MigrationPlan/)k[\"d\"]; if(/MigrationWave/)k[\"e\"]; if(/`Migration`/)k[\"f\"]; if(/No migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are required\\./)p=1} END{exit !(s && length(k)==6 && p)}' docs/RUNBOOKS.md"
+    run: "test \"$(grep -c '^- \\[§15 ' docs/RUNBOOKS.md)\" = 1 && awk '/^## /{f=0} /^## §15 /{f=1; s=1} f{if(/SourceProvider/)k[\"a\"]; if(/NetworkMap/)k[\"b\"]; if(/StorageMap/)k[\"c\"]; if(/MigrationPlan/)k[\"d\"]; if(/MigrationWave/)k[\"e\"]; if(/`Migration`/)k[\"f\"]; if(/Target, not built\\./)t=1; if(/No migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are required\\./)p=1} END{exit !(s && length(k)==6 && t && p)}' docs/RUNBOOKS.md"
   - id: A2
-    run: "awk '/no folder `products\\/vm-migration\\/`/{old=1} /products\\/vm-migration\\//{n=1} /No migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are required\\./{p=1} END{exit !(n && p && !old)}' docs/STATUS.md"
+    run: "awk '/no folder `products\\/vm-migration\\/`/{old=1} /^Target, not built\\..*`products\\/vm-migration\\/`/{n=1} /No migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are required\\./{p=1} END{exit !(n && p && !old)}' docs/STATUS.md"
   rollback: revert
   adr: null
   due: null
@@ -49621,7 +49621,7 @@ packages:
   repeatable: false
   ticket_rev: 1
   dropped: false
-  delivers: "A runbook section for the migration of virtual machines, and a status line that says what is built and that nothing is proven until the three gate checks of decision record 0032 are required."
+  delivers: "A runbook section for the migration of virtual machines, and a status entry that keeps the mark target, not built, names the code that exists next to it and says that nothing is proven until the three gate checks of decision record 0032 are required."
 - id: MIG-201
   title: Blueprint of the reference migrator
   area: MIG
