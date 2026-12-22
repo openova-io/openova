@@ -202,6 +202,12 @@ spec:
                 - name: openbao-token
                   mountPath: /var/run/secrets/openova/openbao
                   readOnly: true
+                # The login of the Git server of the provider pack, the file
+                # .git-credentials (the credential of that name of the
+                # ClusterProviderConfig cloud).
+                - name: opentofu-git-login
+                  mountPath: /var/run/secrets/openova/provider-pack
+                  readOnly: true
               # #4739: resources.requests are MANDATORY. The host-ns Kyverno
               # `resource-requests` + `resource-limits` Enforce policies DENY any
               # pod that omits both cpu+memory requests. Without this the
@@ -310,3 +316,32 @@ spec:
                       audience: openbao
                       expirationSeconds: 3600
                       path: token
+            # The file .git-credentials exists from the pod's first start: empty
+            # from the ConfigMap below, the login from the key of the same name
+            # of Secret provider-pack-git once that exists. The kubelet lays the
+            # sources over each other in this order and the last one wins, so
+            # the Secret stays second, and neither source lists items: the API
+            # server refuses one path named by the items of two sources. The
+            # Secret's one key is .git-credentials, one line
+            # http://<user>:<token>@<Git server>, a token that only reads
+            # openova/provider-pack. The kubelet writes it into the running pod.
+            - name: opentofu-git-login
+              projected:
+                sources:
+                  - configMap:
+                      name: opentofu-git-login
+                  - secret:
+                      name: provider-pack-git
+                      optional: true
+---
+# The empty .git-credentials of the volume opentofu-git-login above. It never
+# holds a login.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opentofu-git-login
+  namespace: crossplane-system
+  labels:
+    catalyst.openova.io/component: crossplane
+data:
+  .git-credentials: ""
