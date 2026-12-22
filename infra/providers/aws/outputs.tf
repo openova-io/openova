@@ -30,6 +30,19 @@ output "control_plane_ips_per_region" {
 output "network_registry" {
   description = "Network registry (JSON): pod supernet, MTU, region separation, control-plane access lists, and per region the cluster name and identifier, node, pod and service ranges, mesh endpoint, edge address and egress addresses."
   value       = jsonencode(local.network_registry)
+
+  # The first boot of every control plane reads the Sovereign's region list
+  # from local.regions_total; a list without this pack's regions at their
+  # positions is refused in every plan (the control plane itself is planned
+  # only once the node content is pinned). No list is this pack's own regions
+  # as the whole Sovereign: refused when the Sovereign has more regions than
+  # this pack builds, which would boot it as its own primary with no replica.
+  precondition {
+    condition = var.regions_total_json == "" ? local.region_total <= length(var.regions) : (length(local.regions_total) == local.region_total && alltrue([
+      for c, p in local.region_position : try(local.regions_total[p].cloudRegion, "") == local.region_label[c]
+    ]))
+    error_message = "regions_total_json must list every region of the Sovereign (region_count_total of them) with each region of this pack at its position, labelled aws-<code>-rtz-prod; it may be empty only when this pack builds every region of the Sovereign."
+  }
 }
 
 # Contract C8 (docs/contracts/c8-seal-provider.md): the kind of the seal hook

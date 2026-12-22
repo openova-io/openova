@@ -502,3 +502,16 @@ variable "peer_registry_json" {
     error_message = "peer_registry_json must be empty or a JSON list of registry entries whose egressAddresses and meshEndpoint.ips are single IPv4 addresses, never a range."
   }
 }
+
+variable "regions_total_json" {
+  type        = string
+  description = "Every region of the whole Sovereign in the order of its position, a JSON list of {provider, cloudRegion, controlPlaneSize, workerSize, workerCount}; cloudRegion is the region's canonical label. A pack that builds only some of the regions takes the primary and replica labels and the Sovereign's region list from it. Empty: the list of this pack's own regions."
+  default     = ""
+  validation {
+    condition = var.regions_total_json == "" || try(length(jsondecode(var.regions_total_json)) > 0 && alltrue([
+      for e in jsondecode(var.regions_total_json) :
+      length(setsubtract(["provider", "cloudRegion", "controlPlaneSize", "workerSize", "workerCount"], keys(e))) == 0 && e.cloudRegion != ""
+    ]), false)
+    error_message = "regions_total_json must be empty or a non-empty JSON list of {provider, cloudRegion, controlPlaneSize, workerSize, workerCount} entries, each with a cloudRegion."
+  }
+}

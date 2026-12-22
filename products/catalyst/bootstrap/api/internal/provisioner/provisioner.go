@@ -3905,10 +3905,12 @@ func variablesDocument(req Request, place *groupPlace) ([]byte, error) {
 	vars["retry_attempt"] = 0
 
 	// A group of a deployment of several providers: the number of regions of
-	// the whole deployment and the registry entries of the other groups'
-	// regions (module contract: region_count_total, peer_registry_json).
+	// the whole deployment, every region of it in the order of its position
+	// and the registry entries of the other groups' regions (module contract:
+	// region_count_total, regions_total_json, peer_registry_json).
 	if place != nil {
 		vars["region_count_total"] = place.total
+		vars["regions_total_json"] = place.regions
 		vars["peer_registry_json"] = place.peers
 	}
 
