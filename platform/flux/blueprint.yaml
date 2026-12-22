@@ -5,7 +5,7 @@ metadata:
 spec:
   # 1.2.7 (#3735): proxy all 6 Flux controller images + flux-cli onto Harbor
   # proxy-ghcr/fluxcd; RollingUpdate(maxUnavailable:0) post-render patch on
-  # source-controller eliminates the Recreate serving-gap (Ready 26→7 on hw157).
+  # source-controller eliminates the Recreate serving-gap (measured: Ready 26→7).
   version: 1.2.13
   card:
     title: Flux

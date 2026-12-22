@@ -99,7 +99,7 @@ spec:
       # shim that 302'd into `/ui/vault/auth/oidc/oidc/callback`) lands on a
       # top-level callback where `window.opener` is null →
       # "Cannot read properties of null (reading 'postMessage')" and the token
-      # form, never signed-in (measured live hw133 #3374 + hw146 #3626).
+      # form, never signed-in (measured live twice: #3374 and #3626).
       #
       # The fix (#3374): point the launch at the on-origin SSO landing page
       # `/sso/landing` (chart templates/sso-landing.yaml), which runs the OIDC
