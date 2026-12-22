@@ -34,6 +34,9 @@ type runner struct {
 	noJourney bool
 	// reach holds the retry policies of the discovery (reach.go).
 	reach *reach
+	// providersRequested is the value of --providers-requested, nil when it was
+	// not given (provision.go).
+	providersRequested map[string]string
 
 	app app
 }
@@ -101,6 +104,10 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
+	providersRequested, err := parseProvidersRequested(cfg.ProvidersRequested)
+	if err != nil {
+		return nil, err
+	}
 	previousID, previousOrphans, err := parsePreviousWipe(cfg.PreviousDeploymentID, cfg.PreviousWipeOrphans)
 	if err != nil {
 		return nil, err
@@ -123,7 +130,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	}
 	now := time.Now().UTC()
 	r := &runner{
-		cfg: cfg, out: out,
+		cfg: cfg, out: out, providersRequested: providersRequested,
 		api: api.New(cfg.Console, cfg.Session),
 		run: &Run{Schema: SchemaVersion, RunID: NewRunID(now), Env: cfg.Env, Console: cfg.Console, Mode: mode,
 			StartedAt: now, Subject: Evidence{}, SuiteGitSHA: gitSHA(),

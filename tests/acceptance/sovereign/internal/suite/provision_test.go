@@ -75,6 +75,7 @@ func init() {
 	fakeAnswers["provision-chain-absent"] = with(map[string]string{"a configmaps catalyst": kubeList()})
 	fakeAnswers["provision-chain-no-time"] = with(map[string]string{"a configmaps catalyst": fakeHandover(obj{"cutoverComplete": "true"})})
 	fakeAnswers["provision-two-providers"] = with(map[string]string{"b configmaps flux-system": kubeList(fakeVariables("hetzner", "region-b"))})
+	fakeAnswers["provision-pair"] = with(map[string]string{"b configmaps flux-system": kubeList(fakeVariables("aws", "region-b"))})
 	fakeAnswers["provision-no-provider"] = with(map[string]string{"b configmaps flux-system": kubeList(fakeVariables("", ""))})
 	fakeAnswers["provision-no-variables"] = with(map[string]string{"b configmaps flux-system": kubeList()})
 	fakeAnswers["provision-bad-birth"] = with(map[string]string{"b namespaces": fakeKubeSystem("yesterday")})
@@ -88,13 +89,24 @@ const freshCandidate = "20261120T060000Z-4be7a11" // cut at 06:00; the installat
 // the provision in scenario. It returns the installation and step D0.11.
 func measureScenario(t *testing.T, scenario, start, end, candidate string) (*Installation, *Step) {
 	t.Helper()
+	return measureStated(t, scenario, start, end, candidate, "")
+}
+
+// measureStated is measureScenario of a run that is given --providers-requested.
+func measureStated(t *testing.T, scenario, start, end, candidate, providers string) (*Installation, *Step) {
+	t.Helper()
+	stated, err := parseProvidersRequested(providers)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var prior []*Step
 	if start != "" || end != "" {
 		prior = zeroTouchRun(t, start, end).run.Steps
 	}
 	t.Setenv(fakeKubectlEnv, scenario)
 	regions := fakeRegions(t)
-	r := &runner{out: io.Discard, run: &Run{Mode: "run", Steps: prior, Candidate: Candidate{ID: candidate}}, A: regions[0], B: regions[1]}
+	r := &runner{out: io.Discard, run: &Run{Mode: "run", Steps: prior, Candidate: Candidate{ID: candidate}}, A: regions[0], B: regions[1],
+		providersRequested: stated}
 	r.measureProvision(context.Background(), map[string]int{"region-a": 3, "region-b": 2})
 	last := r.run.Steps[len(r.run.Steps)-1]
 	if last.Journey != "D0" || last.ID != provisionStepID {
@@ -111,7 +123,8 @@ func rfc3339(s string) time.Time {
 func TestProvisionFreshAndStanding(t *testing.T) {
 	inst, step := measureScenario(t, "provision-installed", "zero-touch-clean", "zero-touch-clean", freshCandidate)
 	want := Installation{Provider: "huawei", CreatedAt: rfc3339("2026-11-20T06:20:00Z"), ReadyAt: rfc3339("2026-11-20T08:05:00Z"), Fresh: true,
-		Regions: []ProvisionRegion{{ID: "region-a", NodesRequested: 3, NodesReady: 3}, {ID: "region-b", NodesRequested: 2, NodesReady: 1}}}
+		Regions: []ProvisionRegion{{ID: "region-a", Provider: "huawei", NodesRequested: 3, NodesReady: 3},
+			{ID: "region-b", Provider: "huawei", NodesRequested: 2, NodesReady: 1}}}
 	if step.Status != Pass || inst.Provider != want.Provider || !inst.CreatedAt.Equal(want.CreatedAt) || !inst.ReadyAt.Equal(want.ReadyAt) ||
 		!inst.Fresh || len(inst.Regions) != 2 || inst.Regions[0] != want.Regions[0] || inst.Regions[1] != want.Regions[1] {
 		t.Fatalf("a fresh installation: got %s %q %+v, want %+v", step.Status, step.Error, *inst, want)
@@ -148,6 +161,47 @@ func TestProvisionFreshOnlyWhenEveryConditionHolds(t *testing.T) {
 	for want, steps := range map[string][]*Step{"at the start": onlyEnd, "at the end": onlyStart} {
 		if held, why := zeroTouchHeld(steps, fakeRegions(t)); held || !strings.Contains(why, "region region-a "+want) {
 			t.Errorf("no look %s: held=%v %q", want, held, why)
+		}
+	}
+}
+
+// Each region is compared with the provider requested for that region. A run
+// that states none is of a one-cloud installation.
+func TestProvisionComparesEachRegionWithItsRequestedProvider(t *testing.T) {
+	const pair = "region-a=huawei,region-b=aws"
+	for name, c := range map[string]struct{ scenario, stated, second, want string }{
+		"a pair as requested":                      {"provision-pair", pair, "aws", ""},
+		"a pair whose second region is huawei":     {"provision-installed", pair, "huawei", "provider: region region-b reports huawei and aws was requested for it"},
+		"a pair whose clouds are exchanged":        {"provision-pair", "region-a=aws,region-b=huawei", "aws", "provider: region region-a reports huawei and aws was requested for it"},
+		"one cloud, stated":                        {"provision-installed", "region-a=huawei,region-b=huawei", "huawei", ""},
+		"one cloud whose second region is aws":     {"provision-pair", "region-a=huawei,region-b=huawei", "aws", "provider: region region-b reports aws and huawei was requested for it"},
+		"a pair that its run does not state":       {"provision-pair", "", "aws", "provider: region region-b reports aws and region region-a reports huawei"},
+		"a region the request does not name":       {"provision-pair", "region-a=huawei", "aws", "provider: --providers-requested names no provider for region region-b"},
+		"a requested region the run does not have": {"provision-pair", pair + ",region-c=aws", "aws", "provider: aws was requested for region region-c and the run has no kubeconfig for it"},
+		"a pair with a region without a provider":  {"provision-no-provider", pair, "", "provider: the bootstrap variables of region region-b (ConfigMap flux-system/sovereign-variables) have no PROVIDER"},
+	} {
+		inst, step := measureStated(t, c.scenario, "zero-touch-clean", "zero-touch-clean", freshCandidate, c.stated)
+		if (c.want == "") != (step.Status == Pass) || !strings.Contains(step.Error, c.want) {
+			t.Errorf("%s: want an error naming %q, got %s %q", name, c.want, step.Status, step.Error)
+		}
+		if inst.Provider != "huawei" || len(inst.Regions) != 2 || inst.Regions[0].Provider != "huawei" || inst.Regions[1].Provider != c.second {
+			t.Errorf("%s: want the provider of each region as it reports it, got %+v", name, *inst)
+		}
+	}
+}
+
+func TestParseProvidersRequested(t *testing.T) {
+	if got, err := parseProvidersRequested(" , "); got != nil || err != nil {
+		t.Errorf("an empty value: got %v %v, want nil", got, err)
+	}
+	got, err := parseProvidersRequested(" region-a = huawei , region-b=aws")
+	if err != nil || len(got) != 2 || got["region-a"] != "huawei" || got["region-b"] != "aws" {
+		t.Errorf("two regions: got %v %v", got, err)
+	}
+	for value, want := range map[string]string{"region-a": "is not <region id>=<provider>", "=aws": "is not <region id>=<provider>",
+		"region-a=": "is not <region id>=<provider>", "a=b=c": "is not <region id>=<provider>", "a=aws,a=huawei": "region a is named twice"} {
+		if _, err := parseProvidersRequested(value); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: want an error naming %q, got %v", value, want, err)
 		}
 	}
 }

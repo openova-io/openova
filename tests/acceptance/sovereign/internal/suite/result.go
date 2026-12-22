@@ -151,7 +151,10 @@ type Installation struct {
 
 // ProvisionRegion is one region of the installation.
 type ProvisionRegion struct {
-	ID             string `json:"id"`
+	ID string `json:"id"`
+	// Provider is the PROVIDER this region reports; it is left out when it was
+	// not read, and in records written before it was measured per region.
+	Provider       string `json:"provider,omitempty"`
 	NodesRequested int    `json:"nodes_requested"`
 	NodesReady     int    `json:"nodes_ready"`
 }

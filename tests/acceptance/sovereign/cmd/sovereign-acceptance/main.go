@@ -148,6 +148,7 @@ func run(mode string, args []string) int {
 	fs.StringVar(&cfg.RepoRoot, "repo-root", env("ACCEPT_REPO_ROOT", "."), "checkout of the commit under test; its HEAD is the record's candidate.commit")
 	fs.StringVar(&cfg.Capabilities, "capabilities", env("ACCEPT_CAPABILITIES", ""), "comma list of capability flags this run declares, e.g. multi-region")
 	fs.StringVar(&cfg.NodesRequested, "nodes-requested", env("ACCEPT_NODES_REQUESTED", ""), "nodes the deployment request asked for, per region id: '<regionA>=6,<regionB>=6' (empty: checks FND-G03 and CLD-G14 fail)")
+	fs.StringVar(&cfg.ProvidersRequested, "providers-requested", env("ACCEPT_PROVIDERS_REQUESTED", ""), "provider the deployment request names, per region id: '<regionA>=huawei,<regionB>=aws' (empty: every region must report the provider of the first; an installation in two clouds must state it)")
 	fs.StringVar(&cfg.PreviousDeploymentID, "previous-deployment-id", env("ACCEPT_PREVIOUS_DEPLOYMENT_ID", ""), "the deployment whose wipe this fire follows; give it with --previous-wipe-orphans (checks FND-G13 and CLD-G14)")
 	fs.StringVar(&cfg.PreviousWipeOrphans, "previous-wipe-orphans", env("ACCEPT_PREVIOUS_WIPE_ORPHANS", ""), "resources of that deployment that a listing of the cloud account still found after the wipe (checks FND-G13 and CLD-G14 pass on 0)")
 	fs.StringVar(&cfg.Preflight, "preflight", env("ACCEPT_PREFLIGHT", ""), "what the flight checklist counted before the fire: '<UTC time>;<kind>=<used>/<allowed>/<left>,...', a number or - (check FND-G13)")

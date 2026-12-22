@@ -184,7 +184,7 @@ RECORD = {
                         "run_id": (False, "str"), "run_attempt": (False, "int"),
                         "job": (False, {"namespace": (True, "str"), "name": (True, "str"), "uid": (True, "str")})}),
     "provision": (False, {"provider": (True, "str"), "created_at": (True, "time"), "ready_at": (True, "time"),
-                          "regions": (True, ("list", {"id": (True, "str"), "nodes_requested": (True, "int"),
+                          "regions": (True, ("list", {"id": (True, "str"), "provider": (False, "str"), "nodes_requested": (True, "int"),
                                                       "nodes_ready": (True, "int")})),
                           "fresh": (True, "bool"),
                           # The wipe that the fire follows. The suite writes them from its flags; check FND-G13 reads them.
@@ -1346,6 +1346,13 @@ def self_test():
     check("record: a capability outside the closed list is refused", has(r, "capabilities[0]"), r)
     r = validate_record({k: x for k, x in valid.items() if k != "provision"}, mv)
     check("record: a cloud record without provision is refused", has(r, "provision: required"), r)
+    def in_clouds(*providers):
+        regions = [{"id": f"region-{i}", "provider": p, "nodes_requested": 3, "nodes_ready": 3} for i, p in enumerate(providers)]
+        return dict(valid, provision=dict(valid["provision"], regions=regions))
+    r = validate_record(in_clouds("huawei", "aws"), mv)
+    check("CONTROL: a record with the provider of each region is valid (the valid record above has none)", r == [], r)
+    r = validate_record(in_clouds("huawei", 2), mv)
+    check("record: a provider of a region that is not a text is refused", has(r, "provision.regions[1].provider"), r)
     wiped = dict(valid, provision=dict(valid["provision"], previous_deployment_id="deployment-0", previous_wipe_orphans=0))
     r = validate_record(wiped, mv)
     check("CONTROL: a record with the wipe before the fire is valid", r == [], r)
