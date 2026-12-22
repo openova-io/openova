@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T21:45:04Z` |
+| Last refreshed | `2026-12-22T22:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-22T19:59 | [#11288](https://github.com/openova-io/openova/pull/11288) | #7087 | docs(ledger): plan update |
 | 2026-12-22T19:32 | [#11287](https://github.com/openova-io/openova/pull/11287) | fix(catalog): six Blueprint cards name no installation in th |  |
 | 2026-12-22T18:20 | [#11286](https://github.com/openova-io/openova/pull/11286) | fix: two install stoppers of a pair in two clouds (pull secr |  |
+| 2026-12-22T21:58 | [#11285](https://github.com/openova-io/openova/pull/11285) | fix(pki): a new pair of regions joins without waiting for it |  |
 | 2026-12-22T18:09 | [#11284](https://github.com/openova-io/openova/pull/11284) | fix(release-cut): a cut is carried over a main that moved on |  |
 | 2026-12-22T18:12 | [#11283](https://github.com/openova-io/openova/pull/11283) | #7087 | docs(ledger): plan update |
 | 2026-12-22T17:41 | [#11282](https://github.com/openova-io/openova/pull/11282) | #7670 | docs(ledger): record the topology soak fix as done (FND-900) |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T18:34 | [#11243](https://github.com/openova-io/openova/pull/11243) | #11240 | fix(first-boot): the program renders the join file, installs |
 | 2026-12-21T22:22 | [#11242](https://github.com/openova-io/openova/pull/11242) | #11231 | fix(first-boot): the new form's user data names no product o |
 | 2026-12-21T20:34 | [#11241](https://github.com/openova-io/openova/pull/11241) | #11230 | fix(provisioner): a request that names two clouds is accepte |
-| 2026-12-21T17:33 | [#11240](https://github.com/openova-io/openova/pull/11240) | #11223 | fix(firstboot): the parent's constants come from the image |
 
 ---
 
