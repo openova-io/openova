@@ -148,9 +148,10 @@ openbao:
   address: ""
 
 # The function test (templates/tests/function-test.yaml). timeoutSeconds is the
-# bound T of docs/RUNBOOKS.md section 4.5; the kit slot states it.
+# bound T of docs/RUNBOOKS.md section 4.5; the kit slot states it. image is the
+# path and tag on the registry host of proxy.image.registry.
 functionTest:
-  image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
+  image: proxy-dockerhub/alpine/k8s:1.31.4
   timeoutSeconds: 300
 
 # The cluster's OpenTelemetry collector (bp-opentelemetry, OTLP over gRPC) the
