@@ -71,14 +71,15 @@ func TestSovereignRegionLabels_AreThoseThePacksCheck(t *testing.T) {
 }
 
 // TestRegionLabel_OfEachPack holds the label of each provider module: the
-// Huawei, AWS and local modules label a region by its code, the Hetzner module
+// Huawei, AWS and local modules label a region by its code, digits kept (the
+// Huawei and AWS codes here carry some, as real ones do), the Hetzner module
 // by its cloud region without digits; a provider with no module label is
 // refused, never given a made-up label.
 func TestRegionLabel_OfEachPack(t *testing.T) {
 	for _, c := range []struct {
 		provider, code, cloudRegion, want string
 	}{
-		{"huawei", "region-a", "cloud-region-1", "hw-region-a-rtz-prod"},
+		{"huawei", "region-1a", "cloud-region-1", "hw-region-1a-rtz-prod"},
 		{"aws", "eu-west-1a", "eu-west-1", "aws-eu-west-1a-rtz-prod"},
 		{"local", "region-a", "cloud-region-1", "local-region-a-rtz-prod"},
 		{"hetzner", "fsn1", "fsn1", "hz-fsn-rtz-prod"},
