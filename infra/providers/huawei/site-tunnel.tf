@@ -17,7 +17,10 @@
 #   - the routes of the peer's node range, pod range and tunnel address to
 #     the control-plane node of each region of this pack;
 #   - the inside rules: the packets of the peer's node and pod ranges arrive
-#     decrypted through the gateway with their original source address.
+#     decrypted through the gateway with their original source address, and
+#     go on to any node of the region, so both groups of its nodes admit
+#     those ranges: the region group (control-plane and worker nodes) and the
+#     edge group (the edge nodes, which sit in it alone).
 #
 # The source/destination check is already off on every node of this pack
 # (source_dest_check = false on the control-plane, worker and edge nodes in
@@ -89,14 +92,28 @@ locals {
   ])...)
 
   # The ranges a peer's packets come from once the gateway has decrypted
-  # them, and one inside rule per region of this pack and range.
+  # them, and one inside rule per region of this pack, group and range. From
+  # the control-plane node the packets go on to any node of the region, and
+  # the nodes of a region sit in two groups (main.tf): the control-plane and
+  # worker nodes in the region group, the edge nodes in the edge group alone.
+  # So both groups admit the ranges. A rule of the region group keeps the
+  # key it had before the edge group got its rules, "<region>|<range>", so
+  # that a region built before keeps its rules in place instead of deleting
+  # and creating each of them again. A rule of the edge group has the key
+  # "<region>|edge|<range>".
   site_tunnel_ranges = sort(distinct(flatten([
     for p in local.site_tunnel_peers : [try(tostring(p.nodeCIDR), ""), try(tostring(p.podCIDR), "")]
   ])))
-  site_tunnel_inside = {
-    for t in setproduct(local.region_keys, local.site_tunnel_ranges) :
-    "${t[0]}|${t[1]}" => { region = t[0], cidr = t[1] }
-  }
+  site_tunnel_inside = merge(
+    {
+      for t in setproduct(local.region_keys, local.site_tunnel_ranges) :
+      "${t[0]}|${t[1]}" => { region = t[0], cidr = t[1], group_id = huaweicloud_networking_secgroup.region[t[0]].id }
+    },
+    {
+      for t in setproduct(local.region_keys, local.site_tunnel_ranges) :
+      "${t[0]}|edge|${t[1]}" => { region = t[0], cidr = t[1], group_id = huaweicloud_networking_secgroup.edge[t[0]].id }
+    },
+  )
 
   # The ranges a route of the site tunnel must stay apart from, each by name:
   # the node, pod, service and VPC ranges of each region of this pack and,
@@ -216,11 +233,12 @@ resource "huaweicloud_vpc_route" "site_tunnel" {
 }
 
 # The inside rules, in the form of ingress_pod_cidr_tcp/udp/icmp in main.tf
-# (the cloud refuses the protocol "any", so one rule per protocol).
+# (the cloud refuses the protocol "any", so one rule per protocol), on the
+# region group and on the edge group of each region (local.site_tunnel_inside).
 resource "huaweicloud_networking_secgroup_rule" "site_tunnel_inside_tcp" {
   for_each = local.site_tunnel_inside
 
-  security_group_id = huaweicloud_networking_secgroup.region[each.value.region].id
+  security_group_id = each.value.group_id
   direction         = "ingress"
   ethertype         = "IPv4"
   protocol          = "tcp"
@@ -230,7 +248,7 @@ resource "huaweicloud_networking_secgroup_rule" "site_tunnel_inside_tcp" {
 resource "huaweicloud_networking_secgroup_rule" "site_tunnel_inside_udp" {
   for_each = local.site_tunnel_inside
 
-  security_group_id = huaweicloud_networking_secgroup.region[each.value.region].id
+  security_group_id = each.value.group_id
   direction         = "ingress"
   ethertype         = "IPv4"
   protocol          = "udp"
@@ -240,7 +258,7 @@ resource "huaweicloud_networking_secgroup_rule" "site_tunnel_inside_udp" {
 resource "huaweicloud_networking_secgroup_rule" "site_tunnel_inside_icmp" {
   for_each = local.site_tunnel_inside
 
-  security_group_id = huaweicloud_networking_secgroup.region[each.value.region].id
+  security_group_id = each.value.group_id
   direction         = "ingress"
   ethertype         = "IPv4"
   protocol          = "icmp"
