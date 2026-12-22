@@ -90,7 +90,10 @@ spec:
           securityContext:
             {{- toYaml .Values.webmail.containerSecurityContext | nindent 12 }}
           ports:
-            - name: http
+            # Named webmail, not http: this Pod carries the mail server's selector
+            # labels, so Services -web and -headless (targetPort http) select it
+            # too and would send it the calls meant for the mail server.
+            - name: webmail
               containerPort: {{ .Values.webmail.containerPort }}
               protocol: TCP
           resources:
@@ -100,7 +103,7 @@ spec:
               mountPath: /var/lib/snappymail
           livenessProbe:
             tcpSocket:
-              port: http
+              port: webmail
             initialDelaySeconds: {{ .Values.webmail.probes.liveness.initialDelaySeconds }}
             periodSeconds: {{ .Values.webmail.probes.liveness.periodSeconds }}
             timeoutSeconds: {{ .Values.webmail.probes.liveness.timeoutSeconds }}
@@ -108,7 +111,7 @@ spec:
           readinessProbe:
             httpGet:
               path: /
-              port: http
+              port: webmail
             initialDelaySeconds: {{ .Values.webmail.probes.readiness.initialDelaySeconds }}
             periodSeconds: {{ .Values.webmail.probes.readiness.periodSeconds }}
             timeoutSeconds: {{ .Values.webmail.probes.readiness.timeoutSeconds }}

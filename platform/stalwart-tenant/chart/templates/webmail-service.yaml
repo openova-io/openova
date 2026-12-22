@@ -20,6 +20,6 @@ spec:
   ports:
     - name: http
       port: {{ .Values.webmail.containerPort }}
-      targetPort: http
+      targetPort: webmail
       protocol: TCP
 {{- end }}
