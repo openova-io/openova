@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T18:00:03Z` |
+| Last refreshed | `2026-12-22T18:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-22T18:09 | [#11284](https://github.com/openova-io/openova/pull/11284) | fix(release-cut): a cut is carried over a main that moved on |  |
+| 2026-12-22T18:12 | [#11283](https://github.com/openova-io/openova/pull/11283) | #7087 | docs(ledger): plan update |
 | 2026-12-22T17:41 | [#11282](https://github.com/openova-io/openova/pull/11282) | #7670 | docs(ledger): record the topology soak fix as done (FND-900) |
 | 2026-12-22T17:59 | [#11281](https://github.com/openova-io/openova/pull/11281) | fix(continuum): the catalogue card is at v1, as the service  |  |
 | 2026-12-22T17:10 | [#11280](https://github.com/openova-io/openova/pull/11280) | fix(test): the encrypted-path check counts only after it saw |  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-22T00:49 | [#11237](https://github.com/openova-io/openova/pull/11237) | feat(site-tunnel): the chart bp-site-tunnel and kit slot 26c |  |
 | 2026-12-21T14:16 | [#11236](https://github.com/openova-io/openova/pull/11236) | #11221 | fix(aws): the third cloud's pack names what the cloud stores |
 | 2026-12-21T15:59 | [#11235](https://github.com/openova-io/openova/pull/11235) | #11221 | fix(providers): the second cloud's pack publishes the site t |
-| 2026-12-21T15:53 | [#11232](https://github.com/openova-io/openova/pull/11232) | fix(site-tunnel): an agent keeps the gateway node's WireGuar |  |
-| 2026-12-21T18:37 | [#11231](https://github.com/openova-io/openova/pull/11231) | #11223 | fix(infra): the first-boot template has two forms; the image |
 
 ---
 
