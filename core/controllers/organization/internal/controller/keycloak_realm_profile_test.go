@@ -22,6 +22,9 @@ import (
 // simExec is one execution of a flow: an authenticator, or a sub-flow.
 type simExec struct {
 	id, provider, subFlow, requirement string
+
+	configID, configAlias string
+	config                map[string]any
 }
 
 type simFlow struct {
@@ -179,6 +182,8 @@ func (s *simRealmKC) route(method, rest string, in map[string]any, w http.Respon
 		}
 		s.addFlow(alias, true, false)
 		return http.StatusCreated
+	case strings.HasPrefix(rest, "/authentication/config/"), strings.HasPrefix(rest, "/authentication/executions/"):
+		return s.routeConfig(method, strings.Split(strings.TrimPrefix(rest, "/authentication/"), "/"), in, w)
 	case strings.HasPrefix(rest, flowsPrefix):
 		return s.routeFlow(method, strings.Split(strings.TrimPrefix(rest, flowsPrefix), "/"), in, w)
 	default:
@@ -186,6 +191,31 @@ func (s *simRealmKC) route(method, rest string, in map[string]any, w http.Respon
 		return http.StatusNotFound
 	}
 	return http.StatusOK
+}
+
+// routeConfig serves the configuration of an execution: created on the
+// execution, then read and replaced by the id Keycloak gave it.
+func (s *simRealmKC) routeConfig(method string, parts []string, in map[string]any, w http.ResponseWriter) int {
+	for _, f := range s.flows {
+		for _, e := range f.execs {
+			config, _ := in["config"].(map[string]any)
+			alias, _ := in["alias"].(string)
+			switch {
+			case parts[0] == "executions" && len(parts) == 3 && parts[2] == "config" && method == http.MethodPost && e.id == parts[1]:
+				s.nextID++
+				e.configID, e.configAlias, e.config = fmt.Sprintf("config-%d", s.nextID), alias, config
+				return http.StatusCreated
+			case parts[0] == "config" && e.configID != "" && e.configID == parts[1] && method == http.MethodGet:
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": e.configID, "alias": e.configAlias, "config": e.config})
+				return http.StatusOK
+			case parts[0] == "config" && e.configID != "" && e.configID == parts[1] && method == http.MethodPut:
+				e.configAlias, e.config = alias, config
+				return http.StatusNoContent
+			}
+		}
+	}
+	s.t.Errorf("unexpected configuration request %s %v", method, parts)
+	return http.StatusNotFound
 }
 
 func (s *simRealmKC) routeFlow(method string, parts []string, in map[string]any, w http.ResponseWriter) int {
@@ -268,6 +298,9 @@ func (s *simRealmKC) render(f *simFlow, level int, out []map[string]any) []map[s
 			continue
 		}
 		m["providerId"] = e.provider
+		if e.configID != "" {
+			m["authenticationConfig"] = e.configID
+		}
 		m["displayName"] = "The authenticator " + e.provider
 		out = append(out, m)
 	}
@@ -720,6 +753,64 @@ func convergeWrites(s *simRealmKC, from, to string) []string {
 		w = append(w, "DELETE /authentication/flows/"+f.id)
 	}
 	return w
+}
+
+// TestApplyRealmProfile_ConfiguresTheConsentStep: the consent step of the
+// realm's flow holds the configuration of the Organization. It is written
+// before the realm is bound to a new flow, corrected in place on the bound
+// one, and a realm that holds it takes no write.
+func TestApplyRealmProfile_ConfiguresTheConsentStep(t *testing.T) {
+	configured := func(address string) RealmProfile {
+		p := testRealmProfile(t)
+		p.BrowserFlow.Steps = configureStep(p.BrowserFlow.Steps, "fapi-consent", map[string]string{"authz-url": address, "identity-scheme": "bank"})
+		return p
+	}
+	const one, two = "https://fingate-rtz-a.acme.svc:8081", "https://other.acme.svc:8081"
+	s := newSimRealmKC(t)
+	kc := s.start()
+	step := func() *simExec {
+		f := s.flows[s.browser]
+		return f.execs[len(f.execs)-1]
+	}
+	apply := func(what, address string, want ...string) {
+		t.Helper()
+		s.writes = nil
+		p := configured(address)
+		if err := kc.ApplyRealmProfile(context.Background(), "acme", p); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if !slices.Equal(s.writes, want) {
+			t.Errorf("%s: writes\n got %q\nwant %q", what, s.writes, want)
+		}
+		assertRealmHolds(t, s, p)
+		e := step()
+		if e.provider != "fapi-consent" || !reflect.DeepEqual(e.config, map[string]any{"authz-url": address, "identity-scheme": "bank"}) ||
+			e.configAlias != s.browser+" fapi-consent" {
+			t.Errorf("%s: the step %s holds %v under the alias %q", what, e.provider, e.config, e.configAlias)
+		}
+	}
+	consentOf := func(alias string) string { f := s.flows[alias]; return f.execs[len(f.execs)-1].id }
+
+	s.writes = nil
+	if err := kc.ApplyRealmProfile(context.Background(), "acme", testRealmProfile(t)); err != nil {
+		t.Fatal(err)
+	}
+	apply("the bound flow has no configuration", one, "POST /authentication/executions/"+consentOf("fapi browser")+"/config")
+	apply("the realm holds it", one)
+	apply("the address changed", two, "PUT /authentication/config/"+step().configID)
+
+	// The bound flow drifted: its replacement is configured before the switch.
+	step().requirement = "DISABLED"
+	s.writes = nil
+	if err := kc.ApplyRealmProfile(context.Background(), "acme", configured(two)); err != nil {
+		t.Fatal(err)
+	}
+	config := slices.Index(s.writes, "POST /authentication/executions/"+consentOf("fapi browser 2")+"/config")
+	bind := slices.Index(s.writes, "PUT realm browserFlow=fapi browser 2")
+	if config < 0 || bind < 0 || config > bind {
+		t.Errorf("the replacement is configured by write %d and bound by write %d: %q", config, bind, s.writes)
+	}
+	apply("the realm bound to the replacement", two)
 }
 
 func TestApplyRealmProfile_EmptyRealm(t *testing.T) {

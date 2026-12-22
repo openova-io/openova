@@ -13,32 +13,28 @@ import java.util.List;
 /**
  * Registers the consent step as the authenticator {@value #ID}.
  *
- * <p>It reads two options of its SPI scope: {@code authz-url}, the base address of the internal
- * authorisation API, and {@code identity-scheme}, the scheme under which the API resolves the
- * signed-in user's name to a customer. Without both, Keycloak still starts and every other realm
- * works; a login that carries a consent then ends with {@code authorisation-unavailable}.
+ * <p>The step takes two settings from its configuration in the realm's flow: {@code authz-url},
+ * the base address of the internal authorisation API, and {@code identity-scheme}, the scheme
+ * under which the API resolves the signed-in user's name to a customer. A step without a
+ * configuration takes them from the options of the same names of the SPI scope. Without both,
+ * Keycloak still starts and every other realm works; a login that carries a consent then ends with
+ * {@code authorisation-unavailable}.
  */
 public final class FapiConsentAuthenticatorFactory implements AuthenticatorFactory {
 
     /** The provider identifier of the consent step. */
     public static final String ID = "fapi-consent";
 
-    private String authzUrl;
-    private String identityScheme;
+    private ConsentSettings server;
 
     @Override
     public void init(Config.Scope config) {
-        authzUrl = blankToNull(config.get("authz-url"));
-        identityScheme = blankToNull(config.get("identity-scheme"));
-    }
-
-    private static String blankToNull(String s) {
-        return s == null || s.isBlank() ? null : s.trim();
+        server = new ConsentSettings(config.get(ConsentSettings.AUTHZ_URL), config.get(ConsentSettings.IDENTITY_SCHEME));
     }
 
     @Override
     public Authenticator create(KeycloakSession session) {
-        return new FapiConsentAuthenticator(authzUrl, identityScheme);
+        return new FapiConsentAuthenticator(server);
     }
 
     @Override
@@ -58,7 +54,7 @@ public final class FapiConsentAuthenticatorFactory implements AuthenticatorFacto
 
     @Override
     public boolean isConfigurable() {
-        return false;
+        return true;
     }
 
     @Override
@@ -81,7 +77,13 @@ public final class FapiConsentAuthenticatorFactory implements AuthenticatorFacto
 
     @Override
     public List<ProviderConfigProperty> getConfigProperties() {
-        return List.of();
+        return List.of(
+                new ProviderConfigProperty(ConsentSettings.AUTHZ_URL, "Authorisation API",
+                        "The base address of the open-banking product's internal authorisation API.",
+                        ProviderConfigProperty.STRING_TYPE, null),
+                new ProviderConfigProperty(ConsentSettings.IDENTITY_SCHEME, "Identity scheme",
+                        "The scheme under which the API resolves the user name to a customer.",
+                        ProviderConfigProperty.STRING_TYPE, null));
     }
 
     @Override

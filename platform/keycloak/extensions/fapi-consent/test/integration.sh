@@ -5,7 +5,8 @@
 #
 # Starts the stand-in authorisation API (stub_authz.py) and Keycloak in development mode with the
 # provider archive and the test realm (realm.json), both on the loopback address of the host,
-# then runs drive.py against them. Ports 18080 (Keycloak) and 18091 (the stand-in) must be free.
+# then runs drive.py against them. The realm's flow configures the consent step (the stand-in's
+# address and the scheme test-bank); Keycloak starts without the server-wide options. Ports 18080 (Keycloak) and 18091 (the stand-in) must be free.
 # The test client's secret and the test user's password are made up for each run, written into a
 # copy of the realm, and handed to drive.py in the environment; the repository holds neither.
 # The container engine is docker; set CONTAINER_ENGINE=podman to use podman.
@@ -48,9 +49,7 @@ stub_pid=$!
 "$engine" run -d --name "$name" --network host \
   -v "${archive}:/opt/keycloak/providers/fapi-consent.jar:ro" \
   -v "${work}/realm.json:/opt/keycloak/data/import/realm.json:ro" \
-  "$image" start-dev --http-port "$kc_port" --import-realm \
-  --spi-authenticator-fapi-consent-authz-url="http://127.0.0.1:${stub_port}" \
-  --spi-authenticator-fapi-consent-identity-scheme=test-bank >/dev/null
+  "$image" start-dev --http-port "$kc_port" --import-realm >/dev/null
 
 echo "integration: waiting for Keycloak (at most 300 s)"
 deadline=$((SECONDS + 300))

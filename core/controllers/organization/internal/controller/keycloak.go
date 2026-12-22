@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -1171,12 +1172,16 @@ type KCFlow struct {
 }
 
 // KCFlowStep is one step of a flow: an authenticator, or a sub-flow with
-// steps of its own.
+// steps of its own. Config is the authenticator's configuration, which differs
+// per Organization: the controller sets it, the profile's document never holds
+// one.
 type KCFlowStep struct {
 	Flow          string       `json:"flow,omitempty"`
 	Authenticator string       `json:"authenticator,omitempty"`
 	Requirement   string       `json:"requirement"`
 	Steps         []KCFlowStep `json:"steps,omitempty"`
+
+	Config map[string]string `json:"-"`
 }
 
 // ApplyRealmProfile gives the realm the profile's client profiles, then its
@@ -1398,6 +1403,9 @@ func (k *LiveKeycloak) syncBrowserFlow(ctx context.Context, tok, base string, f 
 			return err
 		}
 		if whole {
+			if err := k.syncStepConfigs(ctx, tok, base, slots[bound]); err != nil {
+				return err
+			}
 			// The other slot is left from a switch whose delete failed.
 			return k.deleteFlowID(ctx, tok, flows, ids[slots[1-bound].Alias])
 		}
@@ -1430,10 +1438,76 @@ func (k *LiveKeycloak) syncBrowserFlow(ctx context.Context, tok, base string, f 
 			return err
 		}
 	}
+	if err := k.syncStepConfigs(ctx, tok, base, slots[target]); err != nil {
+		return err
+	}
 	if _, err := k.adminDo(ctx, tok, http.MethodPut, base, map[string]string{"browserFlow": slots[target].Alias}); err != nil {
 		return err
 	}
 	return k.deleteFlowID(ctx, tok, flows, ids[slots[1-target].Alias])
+}
+
+// stepConfigs collects the configurations of the steps, at every depth, by
+// the authenticator they belong to.
+func stepConfigs(steps []KCFlowStep, out map[string]map[string]string) map[string]map[string]string {
+	for _, s := range steps {
+		if s.Flow == "" && len(s.Config) > 0 {
+			out[s.Authenticator] = s.Config
+		}
+		out = stepConfigs(s.Steps, out)
+	}
+	return out
+}
+
+// syncStepConfigs gives each step of the flow the configuration the profile
+// holds for it, in place: one call changes a configuration, so a login never
+// meets half of it. A step without a configuration in the profile is left as
+// it is, and a flow without any sends nothing.
+func (k *LiveKeycloak) syncStepConfigs(ctx context.Context, tok, base string, f KCFlow) error {
+	want := stepConfigs(f.Steps, map[string]map[string]string{})
+	if len(want) == 0 {
+		return nil
+	}
+	execs, err := k.flowExecutions(ctx, tok, base+"/authentication/flows/"+url.PathEscape(f.Alias)+"/executions")
+	if err != nil {
+		return err
+	}
+	for _, e := range execs {
+		provider, _ := e["providerId"].(string)
+		config, ok := want[provider]
+		if !ok {
+			continue
+		}
+		// Keycloak finds a configuration by its alias too: one per flow and step.
+		rep := map[string]any{"alias": f.Alias + " " + provider, "config": config}
+		id, _ := e["authenticationConfig"].(string)
+		if id == "" {
+			execID, _ := e["id"].(string)
+			if _, err := k.adminDo(ctx, tok, http.MethodPost, base+"/authentication/executions/"+url.PathEscape(execID)+"/config", rep); err != nil {
+				return err
+			}
+			continue
+		}
+		path := base + "/authentication/config/" + url.PathEscape(id)
+		body, err := k.adminDo(ctx, tok, http.MethodGet, path, nil)
+		if err != nil {
+			return err
+		}
+		var observed struct {
+			Config map[string]string `json:"config"`
+		}
+		if err := json.Unmarshal(body, &observed); err != nil {
+			return fmt.Errorf("keycloak: decode %s: %w", path, err)
+		}
+		if maps.Equal(observed.Config, config) {
+			continue
+		}
+		rep["id"] = id
+		if _, err := k.adminDo(ctx, tok, http.MethodPut, path, rep); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // topLevelFlowIDs returns the ids of the realm's top-level flows by alias.

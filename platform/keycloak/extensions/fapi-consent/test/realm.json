@@ -62,6 +62,12 @@
       "credentials": [{"type": "password", "value": "@USER_PASSWORD@", "temporary": false}]
     }
   ],
+  "authenticatorConfig": [
+    {
+      "alias": "fapi browser fapi-consent",
+      "config": {"authz-url": "http://127.0.0.1:18091", "identity-scheme": "test-bank"}
+    }
+  ],
   "authenticationFlows": [
     {
       "alias": "fapi browser",
@@ -70,7 +76,7 @@
       "builtIn": false,
       "authenticationExecutions": [
         {"authenticatorFlow": true, "flowAlias": "fapi identify", "requirement": "REQUIRED", "priority": 10, "userSetupAllowed": false},
-        {"authenticator": "fapi-consent", "authenticatorFlow": false, "requirement": "REQUIRED", "priority": 20, "userSetupAllowed": false}
+        {"authenticator": "fapi-consent", "authenticatorConfig": "fapi browser fapi-consent", "authenticatorFlow": false, "requirement": "REQUIRED", "priority": 20, "userSetupAllowed": false}
       ]
     },
     {

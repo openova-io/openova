@@ -7,6 +7,7 @@ import org.jboss.logging.Logger;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.Authenticator;
 import org.keycloak.common.util.Time;
+import org.keycloak.models.AuthenticatorConfigModel;
 import org.keycloak.models.ClientModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
@@ -50,12 +51,16 @@ public final class FapiConsentAuthenticator implements Authenticator {
     private static final String NOTE_CUSTOMER = "fapi-consent.customer";
     private static final String NOTE_VIEW = "fapi-consent.view";
 
-    private final String authzUrl;
-    private final String identityScheme;
+    private final ConsentSettings server;
 
-    public FapiConsentAuthenticator(String authzUrl, String identityScheme) {
-        this.authzUrl = authzUrl;
-        this.identityScheme = identityScheme;
+    /** {@code server} holds the options Keycloak started with, for a step without a configuration. */
+    public FapiConsentAuthenticator(ConsentSettings server) {
+        this.server = server;
+    }
+
+    private ConsentSettings settings(AuthenticationFlowContext context) {
+        AuthenticatorConfigModel step = context.getAuthenticatorConfig();
+        return ConsentSettings.of(step == null ? null : step.getConfig(), server);
     }
 
     @Override
@@ -68,15 +73,17 @@ public final class FapiConsentAuthenticator implements Authenticator {
             context.success();
             return;
         }
-        if (authzUrl == null || identityScheme == null) {
-            LOG.error("fapi-consent: the options authz-url and identity-scheme must both be set");
+        ConsentSettings settings = settings(context);
+        if (!settings.complete()) {
+            LOG.errorf("fapi-consent: the consent step of realm %s has no authz-url and identity-scheme",
+                    context.getRealm().getName());
             deny(context, AuthzClient.UNAVAILABLE);
             return;
         }
-        AuthzClient client = new AuthzClient(context.getSession(), authzUrl);
+        AuthzClient client = new AuthzClient(context.getSession(), settings.authzUrl());
         try {
             AuthzClient.Authorisation authorisation = client.authorisation(consentId, auth.getClient().getClientId());
-            AuthzClient.Customer customer = client.customer(consentId, identityScheme, context.getUser().getUsername());
+            AuthzClient.Customer customer = client.customer(consentId, settings.identityScheme(), context.getUser().getUsername());
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("family", authorisation.family());
             view.put("expiresAt", authorisation.expiresAt());
@@ -113,14 +120,15 @@ public final class FapiConsentAuthenticator implements Authenticator {
         } catch (IOException | RuntimeException e) {
             view = null;
         }
-        if (consentId == null || customerId == null || view == null) {
+        ConsentSettings settings = settings(context);
+        if (consentId == null || customerId == null || view == null || !settings.complete()) {
             deny(context, AuthzClient.UNAVAILABLE);
             return;
         }
         MultivaluedMap<String, String> form = context.getHttpRequest().getDecodedFormParameters();
         String acr = Decision.acr("true".equals(auth.getAuthNote(AuthenticationManager.SSO_AUTH)));
         String authTime = Decision.rfc3339(authTime(auth));
-        AuthzClient client = new AuthzClient(context.getSession(), authzUrl);
+        AuthzClient client = new AuthzClient(context.getSession(), settings.authzUrl());
         if (!Decision.AUTHORISE.equals(form.getFirst("decision"))) {
             try {
                 client.decide(consentId, customerId, Decision.REJECT, List.of(), acr, authTime);

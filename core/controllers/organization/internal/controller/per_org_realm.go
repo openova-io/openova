@@ -47,11 +47,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -211,6 +213,32 @@ const (
 	// since the error itself names the Keycloak answer and goes to the log.
 	realmProfileUnreadable = "the realm profile the Organization asks for cannot be read: see the controller log"
 	realmProfileRefused    = "Keycloak refused the realm profile: see the controller log"
+	consentStepUnreadable  = "the open-banking release of the Organization cannot be read: see the controller log"
+)
+
+// IdentitySchemeAnnotation names, on an Organization that asks for the
+// open-banking realm profile, the scheme under which the Organization's ledger
+// resolves the user name of its realm to a customer. The ledger's adapter
+// defines the schemes it knows (products/fingate/api/ledger/v1/ledger.proto,
+// ResolveCustomer), so no other object of the platform holds the value and
+// none is assumed for it.
+const IdentitySchemeAnnotation = "orgs.openova.io/identity-scheme"
+
+const (
+	// consentAuthenticator is the consent step of the profile's browser flow;
+	// consentAuthzURL and consentIdentityScheme are the keys of its
+	// configuration (platform/keycloak/extensions/fapi-consent,
+	// ConsentSettings.java).
+	consentAuthenticator  = "fapi-consent"
+	consentAuthzURL       = "authz-url"
+	consentIdentityScheme = "identity-scheme"
+
+	// fingateChart is the chart whose release serves the authorisation API the
+	// consent step dials, on fingateAuthzPort of the Service named as the
+	// release (products/fingate/chart/templates/workload.yaml). Its serving
+	// certificate carries the name <release>.<namespace>.svc.
+	fingateChart     = "bp-fingate"
+	fingateAuthzPort = "8081"
 )
 
 // flowRequirements are the requirements Keycloak accepts for a flow step.
@@ -221,7 +249,10 @@ var flowRequirements = map[string]bool{"REQUIRED": true, "ALTERNATIVE": true, "D
 // Organization carries no RealmProfileAnnotation. A non-empty failure is the
 // message of a failed reconcile: the profile cannot be read or Keycloak
 // refused it. With per-Organization realms disabled the step reports
-// RealmDisabled and the reconcile goes on.
+// RealmDisabled and the reconcile goes on. The consent step of the profile's
+// flow is configured for this Organization; while its address or its scheme is
+// not known the rest of the profile is applied and the step reports
+// ConsentStepNotConfigured, since a login that carries a consent is denied.
 func (r *Reconciler) reconcileRealmProfile(ctx context.Context, org *orgapi.Organization, realm string) (cond orgapi.Condition, asked bool, failure string) {
 	name, asked := org.Annotations[RealmProfileAnnotation]
 	if !asked {
@@ -236,11 +267,84 @@ func (r *Reconciler) reconcileRealmProfile(ctx context.Context, org *orgapi.Orga
 		r.Log.Error(err, "realm profile not read", "organization", org.Name, "profile", name)
 		return orgapi.Condition{}, true, realmProfileUnreadable
 	}
+	missing := ""
+	if hasStep(p.BrowserFlow.Steps, consentAuthenticator) {
+		var config map[string]string
+		if config, missing, err = r.consentStepConfig(ctx, org); err != nil {
+			r.Log.Error(err, "consent step not configured", "organization", org.Name, "profile", name)
+			return orgapi.Condition{}, true, consentStepUnreadable
+		}
+		p.BrowserFlow.Steps = configureStep(p.BrowserFlow.Steps, consentAuthenticator, config)
+	}
 	if err := r.Keycloak.ApplyRealmProfile(ctx, realm, p); err != nil {
 		r.Log.Error(err, "realm profile not applied", "organization", org.Name, "profile", name, "realm", realm)
 		return orgapi.Condition{}, true, realmProfileRefused
 	}
+	if missing != "" {
+		return realmProfileCondition("False", "ConsentStepNotConfigured",
+			"the realm "+realm+" holds the realm profile "+name+", but its consent step is not configured: "+missing), true, ""
+	}
 	return realmProfileCondition("True", "ProfileApplied", "the realm "+realm+" holds the realm profile "+name), true, ""
+}
+
+// consentStepConfig is the configuration of the consent step for the
+// Organization: the address of its own authorisation API and its identity
+// scheme. missing says in words which of the two is not known yet; the
+// configuration is then nil.
+func (r *Reconciler) consentStepConfig(ctx context.Context, org *orgapi.Organization) (config map[string]string, missing string, err error) {
+	scheme := strings.TrimSpace(org.Annotations[IdentitySchemeAnnotation])
+	if scheme == "" {
+		return nil, "the Organization has no annotation " + IdentitySchemeAnnotation, nil
+	}
+	releases := &unstructured.UnstructuredList{}
+	releases.SetGroupVersionKind(helmReleaseGVK.GroupVersion().WithKind(helmReleaseGVK.Kind + "List"))
+	if err := r.List(ctx, releases, client.InNamespace(org.Spec.Slug)); err != nil {
+		return nil, "", fmt.Errorf("list the HelmReleases of %s: %w", org.Spec.Slug, err)
+	}
+	var addresses []string
+	for i := range releases.Items {
+		if chart, _, _ := unstructured.NestedString(releases.Items[i].Object, "spec", "chart", "spec", "chart"); chart != fingateChart {
+			continue
+		}
+		// Flux records the name Helm gave the release: it shortens a long one.
+		history, _, _ := unstructured.NestedSlice(releases.Items[i].Object, "status", "history")
+		if len(history) == 0 {
+			continue
+		}
+		latest, _ := history[0].(map[string]any)
+		name, _ := latest["name"].(string)
+		namespace, _ := latest["namespace"].(string)
+		if name != "" && namespace != "" {
+			addresses = append(addresses, "https://"+name+"."+namespace+".svc:"+fingateAuthzPort)
+		}
+	}
+	switch len(addresses) {
+	case 0:
+		return nil, "no release of " + fingateChart + " is installed in " + org.Spec.Slug, nil
+	case 1:
+		return map[string]string{consentAuthzURL: addresses[0], consentIdentityScheme: scheme}, "", nil
+	}
+	return nil, fmt.Sprintf("%s holds %d releases of %s, one is expected", org.Spec.Slug, len(addresses), fingateChart), nil
+}
+
+// hasStep reports whether the steps hold the authenticator, at any depth.
+func hasStep(steps []KCFlowStep, authenticator string) bool {
+	return slices.ContainsFunc(steps, func(s KCFlowStep) bool {
+		return s.Authenticator == authenticator || hasStep(s.Steps, authenticator)
+	})
+}
+
+// configureStep returns the steps with config on each step of the
+// authenticator, at every depth.
+func configureStep(steps []KCFlowStep, authenticator string, config map[string]string) []KCFlowStep {
+	out := slices.Clone(steps)
+	for i := range out {
+		if out[i].Authenticator == authenticator {
+			out[i].Config = config
+		}
+		out[i].Steps = configureStep(out[i].Steps, authenticator, config)
+	}
+	return out
 }
 
 // loadRealmProfile reads the ConfigMap realm-profile-<name> in the keycloak

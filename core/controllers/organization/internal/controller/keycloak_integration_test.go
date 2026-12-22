@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,7 +27,7 @@ const partnerClientKeycloakGolden = "testdata/partner-client/keycloak.golden.jso
 
 // TestIntegrationPartnerClient runs against the Keycloak version the Keycloak chart pins (in CI
 // the workflow build-organization-controller starts it). In a fresh realm holding the chart's
-// realm profile it holds that:
+// realm profile, its consent step configured, it holds that:
 //   - the realm's client registration service is closed: a registration with no token and one
 //     with a made-up token are refused, at both registration providers;
 //   - the client the reconciler makes from a request that carries extra fields (a service
@@ -71,8 +72,24 @@ func TestIntegrationPartnerClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := k.ApplyRealmProfile(ctx, realm, p); err != nil {
-		t.Fatal(err)
+	// The consent step is configured with the flow, and a changed address is corrected in place.
+	for _, address := range []string{"https://banking.acme.svc:8081", "https://banking-2.acme.svc:8081"} {
+		want := map[string]string{"authz-url": address, "identity-scheme": "bank"}
+		p.BrowserFlow.Steps = configureStep(p.BrowserFlow.Steps, "fapi-consent", want)
+		if err := k.ApplyRealmProfile(ctx, realm, p); err != nil {
+			t.Fatal(err)
+		}
+		var execs []struct{ ProviderID, AuthenticationConfig string }
+		a.get("authentication/flows/"+url.PathEscape(p.BrowserFlow.Alias)+"/executions", &execs)
+		var got struct{ Config map[string]string }
+		for _, e := range execs {
+			if e.ProviderID == "fapi-consent" {
+				a.get("authentication/config/"+e.AuthenticationConfig, &got)
+			}
+		}
+		if !maps.Equal(got.Config, want) {
+			t.Fatalf("the consent step holds the configuration %v, want %v", got.Config, want)
+		}
 	}
 	before := a.realmState(consoleID, userID, sa.ID)
 
