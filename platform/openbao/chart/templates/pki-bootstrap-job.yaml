@@ -35,14 +35,9 @@ with this region's identity token (role openbao-pki, 5 minutes, read with
 policy pki-bootstrap), and has the root sign the request with the token that
 login gives (policy pki-sign-intermediate-<this region>, one use, 5 minutes);
 it sets the signed certificate as the mount's issuer. The signing is tried
-again without an end, with the last error in the log every minute, until the
-reconcilers of both regions bind the login and the primary holds its root: how
-late the primary region is, this region cannot know, and a Job that gives up is
-not made again. The token of this region (15 minutes) is renewed by a new login
-meanwhile. The signing request is made once and kept in WORK_DIR, which a
-restart of the container keeps (restartPolicy OnFailure): each request made
-leaves a key in the mount. No token of this region is sent to the primary. It
-also holds step 3 (with engines.ssh), done before the signing.
+again for at most WAIT_SECONDS, until the reconcilers of both regions bind the
+login and the primary holds its root; no token of this region is sent to the
+primary. It also holds step 3 (with engines.ssh).
 A mount is empty only when `bao list <mount>/issuers` exits 2 with the line
 "No value found at <mount>/issuers", the answer of the OpenBao 2.7.2 command
 to an empty list: the PKI engine lists no key, the server answers 404 with
@@ -100,11 +95,8 @@ PARTNER_CN="${DOMAIN} ${REGION} partner intermediate"
 {{- end }}
 
 # 1. Log in; the configuration reconciler binds role ${BAO_ROLE} on its first ticks.
-login() {
-  BAO_TOKEN="$(BAO_TOKEN='' bao write -field=token "auth/${BAO_K8S_AUTH_PATH}/login" role="${BAO_ROLE}" jwt=@"${SA_DIR}/token" 2> "${WORK_DIR}/login.err")" && [ -n "${BAO_TOKEN}" ]
-}
 waited=0
-until login; do
+until BAO_TOKEN="$(bao write -field=token "auth/${BAO_K8S_AUTH_PATH}/login" role="${BAO_ROLE}" jwt=@"${SA_DIR}/token" 2> "${WORK_DIR}/login.err")" && [ -n "${BAO_TOKEN}" ]; do
   [ "${waited}" -lt "${WAIT_SECONDS}" ] || die "login as ${BAO_ROLE} on auth/${BAO_K8S_AUTH_PATH} refused for ${WAIT_SECONDS} seconds: $(cat "${WORK_DIR}/login.err")"
   sleep 10
   waited=$((waited + 10))
@@ -154,56 +146,25 @@ else
   say "set the intermediate \"${PARTNER_CN}\" in pki-partner/, signed by the root"
 fi
 {{- end }}
-{{- if .ssh }}
-
-# has_ssh_ca: 0 when ssh/config/ca answers; 1 when the command exits 2 with
-# the exact two lines bao prints for a mount with no default issuer; any other
-# answer ends the Job, because a second write would replace the authority.
-has_ssh_ca() {
-  rc=0
-  bao read -field=public_key ssh/config/ca > "${WORK_DIR}/ca.out" 2>&1 || rc=$?
-  [ "${rc}" -ne 0 ] || return 0
-  if [ "${rc}" -eq 2 ] && grep -qxF "Code: 400. Errors:" "${WORK_DIR}/ca.out" && grep -qxF "* no default issuer currently configured" "${WORK_DIR}/ca.out"; then return 1; fi
-  die "reading ssh/config/ca failed (exit ${rc}): $(cat "${WORK_DIR}/ca.out")"
-}
-
-# This region's SSH authority, once: its key stays in ssh/. Before the signing
-# at the primary region, which it does not need and which may wait for long.
-if has_ssh_ca; then
-  say "ssh/ holds its authority"
-else
-  bao write ssh/config/ca generate_signing_key=true > /dev/null
-  say "generated this region's SSH authority in ssh/"
-fi
-{{- end }}
 {{- if .remote }}
 
-# identity_token: this region's identity token, into id.jwt.
-identity_token() {
-  bao read -field=token identity/oidc/token/openbao-pki > "${WORK_DIR}/id.jwt" 2> "${WORK_DIR}/sign.err"
-}
 # primary_sign <name> <file prefix> (SEC-252): one try: this region's identity
-# token (a refused read is tried once more after a new login here, because the
-# token of the first login lives 15 minutes); the login on jwt-pki-${REGION} at
-# ${PRIMARY_ADDR} with it alone (no token of this region is sent); the root's
-# signature, with the token of one use that login gives.
+# token; the login on jwt-pki-${REGION} at ${PRIMARY_ADDR} with it alone (no
+# token of this region is sent); the root's signature, with the token of one
+# use that login gives.
 primary_sign() {
-  identity_token || { login && identity_token; } || return 1
+  bao read -field=token identity/oidc/token/openbao-pki > "${WORK_DIR}/id.jwt" 2> "${WORK_DIR}/sign.err" || return 1
   SIGN="$(BAO_ADDR="${PRIMARY_ADDR}" BAO_CACERT= BAO_TOKEN= bao write -field=token "auth/jwt-pki-${REGION}/login" role=pki-sign jwt=@"${WORK_DIR}/id.jwt" 2> "${WORK_DIR}/sign.err")" && [ -n "${SIGN}" ] || return 1
   BAO_ADDR="${PRIMARY_ADDR}" BAO_CACERT= BAO_TOKEN="${SIGN}" bao write -field=certificate pki-root/root/sign-intermediate csr=@"${WORK_DIR}/$2csr.pem" common_name="$1" ttl="${INTERMEDIATE_TTL}" > "${WORK_DIR}/$2cert.pem" 2> "${WORK_DIR}/sign.err"
 }
 # remote_sign <mount> <name> <file prefix>: the key and signing request in
 # <mount>, signed by the primary region's root (tried again until the primary
-# binds the login and holds its root, with the last error every minute), set as
-# the mount's issuer. A request a stopped container left is the one used.
+# binds the login and holds its root), set as the mount's issuer.
 remote_sign() {
-  if [ ! -s "${WORK_DIR}/$3csr.pem" ]; then
-    bao write -field=csr "$1/intermediate/generate/internal" common_name="$2" key_type=ec key_bits=256 > "${WORK_DIR}/$3csr.new"
-    mv "${WORK_DIR}/$3csr.new" "${WORK_DIR}/$3csr.pem"
-  fi
+  bao write -field=csr "$1/intermediate/generate/internal" common_name="$2" key_type=ec key_bits=256 > "${WORK_DIR}/$3csr.pem"
   waited=0
   until primary_sign "$2" "$3"; do
-    [ "$((waited % 60))" -ne 0 ] || say "${PRIMARY_ADDR} has not signed \"$2\" for ${waited} seconds, trying on: $(cat "${WORK_DIR}/sign.err")"
+    [ "${waited}" -lt "${WAIT_SECONDS}" ] || die "signing \"$2\" at ${PRIMARY_ADDR} refused for ${WAIT_SECONDS} seconds: $(cat "${WORK_DIR}/sign.err")"
     sleep 10
     waited=$((waited + 10))
   done
@@ -227,6 +188,27 @@ else
   [ -n "${id}" ] || die "importing the listener CA into pki/ returned no issuer"
   bao write pki/issuer/"${id}" issuer_name=openbao-listener > /dev/null
   say "imported the listener CA into pki/ as issuer openbao-listener"
+fi
+{{- end }}
+{{- if .ssh }}
+
+# has_ssh_ca: 0 when ssh/config/ca answers; 1 when the command exits 2 with
+# the exact two lines bao prints for a mount with no default issuer; any other
+# answer ends the Job, because a second write would replace the authority.
+has_ssh_ca() {
+  rc=0
+  bao read -field=public_key ssh/config/ca > "${WORK_DIR}/ca.out" 2>&1 || rc=$?
+  [ "${rc}" -ne 0 ] || return 0
+  if [ "${rc}" -eq 2 ] && grep -qxF "Code: 400. Errors:" "${WORK_DIR}/ca.out" && grep -qxF "* no default issuer currently configured" "${WORK_DIR}/ca.out"; then return 1; fi
+  die "reading ssh/config/ca failed (exit ${rc}): $(cat "${WORK_DIR}/ca.out")"
+}
+
+# This region's SSH authority, once: its key stays in ssh/.
+if has_ssh_ca; then
+  say "ssh/ holds its authority"
+else
+  bao write ssh/config/ca generate_signing_key=true > /dev/null
+  say "generated this region's SSH authority in ssh/"
 fi
 {{- end }}
 bao token revoke -self > /dev/null 2>&1 || true
@@ -302,9 +284,7 @@ spec:
         catalyst.openova.io/blueprint: bp-openbao
         app.kubernetes.io/name: openbao-pki-bootstrap
     spec:
-      # OnFailure: the container starts again in the same pod, so WORK_DIR and the
-      # signing request in it are kept.
-      restartPolicy: OnFailure
+      restartPolicy: Never
       serviceAccountName: openbao-pki-bootstrap
       automountServiceAccountToken: false
       securityContext:

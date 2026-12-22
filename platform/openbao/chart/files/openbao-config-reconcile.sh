@@ -22,10 +22,7 @@
 #   does not answer — a peer region not reachable yet never blocks the rest.
 # - The login token is reused while auth/token/lookup-self accepts it.
 # POSIX sh + curl (the curl image; the tests too); every call to the store
-# checks its listener against BAO_CACERT (SEC-330). A probe checks an in-cluster
-# name against BAO_CACERT too, and every other name against the system roots:
-# the gateway serves bao-<region>.<domain> with a public certificate, which the
-# private CA of the listener never signed.
+# checks its listener against BAO_CACERT (SEC-330).
 set -u
 : "${BAO_ADDR:?}" "${BAO_K8S_AUTH_PATH:?}" "${BAO_ROLE:?}" "${INTERVAL_SECONDS:?}" "${BAO_CACERT:?}"
 D="${CONFIG_DIR:-/etc/openbao-config/desired}"
@@ -40,13 +37,6 @@ get() { curl -sf --cacert "${BAO_CACERT}" -H "X-Vault-Token: ${BAO_TOKEN}" "${BA
 post() {
   curl -sf --cacert "${BAO_CACERT}" -H "X-Vault-Token: ${BAO_TOKEN}" -H 'Content-Type: application/json' \
     --data-binary @"$2" "${BAO_ADDR%/}/v1/$1" >/dev/null 2>&1
-}
-probe_answers() {
-  h="${1#*://}"; h="${h%%[/:]*}"
-  case "${h}" in
-    *.svc|*.svc.cluster.local) curl -sf --cacert "${BAO_CACERT}" "$1" >/dev/null 2>&1 ;;
-    *) curl -sf "$1" >/dev/null 2>&1 ;;
-  esac
 }
 login() {
   if [ -n "${BAO_TOKEN}" ] && get auth/token/lookup-self >/dev/null; then return 0; fi
@@ -76,7 +66,7 @@ tick() {
   while read -r kind path probe; do
     case "${kind}" in ''|'#'*) continue ;; esac
     key="${D}/$(printf '%s' "${path}" | tr / .).json"
-    if [ -n "${probe:-}" ] && ! probe_answers "${probe}"; then
+    if [ -n "${probe:-}" ] && ! curl -sf --cacert "${BAO_CACERT}" "${probe}" >/dev/null 2>&1; then
       log "pending ${path}: ${probe} does not answer yet"; pending=1; continue
     fi
     if grep -q AUTH_ACCESSOR_ "${key}" 2>/dev/null; then

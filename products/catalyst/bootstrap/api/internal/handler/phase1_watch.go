@@ -449,7 +449,6 @@ func (h *Handler) everyRegionInstalled(dep *Deployment) bool {
 	dep.mu.Unlock()
 	h.setPhase1Substate(dep, crossregion.SubstateEveryRegion)
 	h.spawnPostHandoverHook(func() { h.runAutoEstablishClusterMesh(dep) }) // it used to start after `ready`
-	h.spawnPostHandoverHook(lifecycle.DeliverRegistryWhile(h.log, provisioner.New().WorkDir, lifecycle.DeploymentRecord{ID: dep.ID, Request: dep.Request}, h.k8sCache, func() bool { return dep.meshLoopStatus() == statusEveryRegionGate }))
 	primaryPath, _ := h.resolvePrimaryKubeconfigPath(dep)
 	v := crossregion.Gate{
 		PrimaryLabel: primaryRegionKey(&dep.Request), PrimaryPath: primaryPath, Followers: followers,
@@ -1658,8 +1657,9 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// the watchers as soon as markPhase1Done returns.
 		h.runHandoverJobSweep(dep)
 
-		// Deliver the network registry (again, idempotent) and the infrastructure facts
-		// from the workdir's state. Background: a failure logs, never fails the hand-over.
+		// Deliver the network registry and the infrastructure facts from the
+		// deploy workdir's state. Background: it must NOT block the terminate
+		// path, and a failure logs but never fails the hand-over.
 		h.spawnPostHandoverHook(func() { h.runPostHandoverStateDelivery(dep) })
 
 		// #4212 Seam 3 (folds #3829): enroll the DR-capable bootstrap spine

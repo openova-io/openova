@@ -106,12 +106,9 @@
 #       primary that is not a peer, neither side has any of it. Its script against the
 #       stand-in: CSR here, login at the primary with the identity token and
 #       no token, the root signs with the one-use token, set-signed here, for
-#       both mounts, the SSH authority made before the first try; a second run
-#       writes nothing; a login refused throughout or a primary without its
-#       root is tried on past WAIT_SECONDS with no set-signed, the last error
-#       in the log once a minute, on one request; a container started again on
-#       the same work folder uses the request it left; an expired token of this
-#       region is renewed; a login refused twice is retried and succeeds.
+#       both mounts; a second run writes nothing; a login refused throughout
+#       or a primary without its root ends it with no set-signed; a login
+#       refused twice is retried and succeeds.
 #   P11 a login at the primary that answers no token is a refusal: the Job
 #       never asks the root to sign without the token of one use (SEC-252).
 #
@@ -372,8 +369,6 @@ again="$(helm template openbao "$chart_dir" --namespace openbao -f "$d/values.ya
 [ "$other" != "$name" ] && [ "$again" = "$name" ] && pass "another domain renames the Job, the same inputs keep its name" || fail "names: $name, again $again, other domain $other"
 # SEC-163: gate check SEC-G03 admits no Job in namespace openbao but those of the
 # two CronJobs; on the Sovereign the finished Job stayed (no time to live, no hook).
-rp="$(yq '.spec.template.spec.restartPolicy' "$d/job.yaml")"
-[ "$rp" = OnFailure ] && pass "a failed container starts again in its pod, so the work folder is kept" || fail "restartPolicy is $rp, want OnFailure"
 ttl="$(yq '.spec.ttlSecondsAfterFinished' "$d/job.yaml")"; hook="$(yq '.metadata.annotations["helm.sh/hook"]' "$d/job.yaml")"
 [ "$ttl" = 0 ] && [ "$hook" = null ] && pass "the Job is deleted as soon as it finishes and stays in the release (ttlSecondsAfterFinished $ttl, no hook)" \
   || fail "ttlSecondsAfterFinished is $ttl and helm.sh/hook is $hook, want 0 and none"
@@ -406,11 +401,7 @@ if [ "$BAO_ADDR" = "${PRIMARY_ADDR:-}" ]; then
   exit 0
 fi
 case "$1 $2" in
-  "read -field=token") [ "$3" = identity/oidc/token/openbao-pki ] && [ "$BAO_TOKEN" = s.fake ] || exit 2
-    # EXPIRES_AFTER=<n>: the token of the first login is refused from the read after the n-th on.
-    n=$(($(cat "$ST/id-reads" 2>/dev/null || echo 0) + 1)); echo "$n" > "$ST/id-reads"
-    if [ -n "$EXPIRES_AFTER" ] && [ "$n" -gt "$EXPIRES_AFTER" ] && [ "$(cat "$ST/logins")" = 1 ]; then echo "Error reading identity/oidc/token/openbao-pki: Code: 403. Errors: * permission denied" >&2; exit 2; fi
-    echo "id-jwt-$REGION" ;;
+  "read -field=token") [ "$3" = identity/oidc/token/openbao-pki ] && [ "$BAO_TOKEN" = s.fake ] || exit 2; echo "id-jwt-$REGION" ;;
   "write -field=token")
     n=$(($(cat "$ST/logins" 2>/dev/null || echo 0) + 1)); echo "$n" > "$ST/logins"
     [ "$(K=jwt arg "$@")" = the-jwt ] || { echo "Error writing data: no jwt" >&2; exit 2; }
@@ -445,12 +436,7 @@ case "$1 $2" in
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac
 EOF
-# MAX_SLEEPS stops a script that waits without an end: that sleep ends the script, as a stopped container.
-cat > "$tmp/bin/sleep" <<'EOF'
-#!/bin/sh
-echo "sleep $*" >> "$ST/calls"
-[ -z "$MAX_SLEEPS" ] || [ "$(grep -c '^sleep' "$ST/calls")" -lt "$MAX_SLEEPS" ] || kill "$PPID"
-EOF
+printf '#!/bin/sh\necho "sleep $*" >> "$ST/calls"\n' > "$tmp/bin/sleep"
 chmod +x "$tmp/bin/bao" "$tmp/bin/sleep"
 mkdir -p "$tmp/sa"
 printf 'the-jwt' > "$tmp/sa/token"
@@ -464,7 +450,7 @@ run() {
   mkdir -p "$w/work"
   set +e
   env -i PATH="$tmp/bin:/usr/bin:/bin" "${jobenv[@]}" SA_DIR="$tmp/sa" BAO_CACERT="$tmp/sa/listener-ca.crt" WORK_DIR="$w/work" HOME="$w/work" \
-    ST="$STATE" LOGIN_FAILS=0 SIGN_FAILS=0 SIGN_EMPTY="" LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 CA_ODD_OUT="" CA_ODD_RC=2 MAX_SLEEPS="" EXPIRES_AFTER="" "$@" sh "$script_file" > "$w/out" 2>&1
+    ST="$STATE" LOGIN_FAILS=0 SIGN_FAILS=0 SIGN_EMPTY="" LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 CA_ODD_OUT="" CA_ODD_RC=2 "$@" sh "$script_file" > "$w/out" 2>&1
   echo $? > "$w/rc"
   set -e
 }
@@ -485,11 +471,11 @@ token=s.fake [list] [pki-partner/issuers]
 token=s.fake [write] [-field=csr] [pki-partner/intermediate/generate/internal] [common_name=$domain $region partner intermediate] [key_type=ec] [key_bits=256]
 token=s.fake [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$tmp/run-s1/work/partner-csr.pem] [common_name=$domain $region partner intermediate] [ttl=8760h]
 token=s.fake [write] [pki-partner/intermediate/set-signed] [certificate=@$tmp/run-s1/work/partner-cert.pem]
-token=s.fake [read] [-field=public_key] [ssh/config/ca]
-token=s.fake [write] [ssh/config/ca] [generate_signing_key=true]
 token=s.fake [read] [-field=issuer_id] [pki/issuer/openbao-listener]
 token=s.fake [write] [-field=imported_issuers] [pki/issuers/import/cert] [pem_bundle=@$tmp/sa/listener-ca.crt]
 token=s.fake [write] [pki/issuer/0a1b2c] [issuer_name=openbao-listener]
+token=s.fake [read] [-field=public_key] [ssh/config/ca]
+token=s.fake [write] [ssh/config/ca] [generate_signing_key=true]
 token=s.fake [token] [revoke] [-self]
 EOF
 if [ "$(cat "$tmp/run-s1/rc")" = 0 ] && diff "$tmp/want1" "$STATE/calls" > "$tmp/diff1"; then pass "empty store: root, intermediate, signed by the root, set, then the SSH authority"; else fail "empty store: exit $(cat "$tmp/run-s1/rc"); $(cat "$tmp/diff1" "$tmp/run-s1/out")"; fi
@@ -505,7 +491,7 @@ grep -oE '^path "[^"]+"' <<<"$pol" | sed -e 's/^path "//' -e 's/"$//' | sort > "
 diff "$tmp/granted" "$tmp/written" > /dev/null && pass "policy pki-bootstrap grants no path the script does not write" || fail "granted and written differ: $(diff "$tmp/granted" "$tmp/written" | tr '\n' ' ')"
 n="$(grep -c -E '^token=s\.fake \[list\] \[(pki|pki-root|pki-partner)/issuers\]$' "$STATE/calls" || true)"
 r="$(grep -F '[read]' "$STATE/calls" | tr '\n' '|' || true)"
-[ "$n" = 3 ] && [ "$r" = "token=s.fake [read] [-field=public_key] [ssh/config/ca]|token=s.fake [read] [-field=issuer_id] [pki/issuer/openbao-listener]|" ] \
+[ "$n" = 3 ] && [ "$r" = "token=s.fake [read] [-field=issuer_id] [pki/issuer/openbao-listener]|token=s.fake [read] [-field=public_key] [ssh/config/ca]|" ] \
   && [ "$(grants "$pol" ssh/config/ca read)" = yes ] && [ "$(grants "$pol" pki/issuer/openbao-listener read)" = yes ] \
   && pass "the script lists only the issuers/ lists, which need no grant, and reads only the listener issuer's id and ssh/config/ca, which the policy grants" \
   || fail "the script lists $n times issuers/ and reads: ${r:-nothing}; calls: $(grep -E '\[(list|read)\]' "$STATE/calls" | tr '\n' ' ')"
@@ -765,8 +751,6 @@ W="$tmp/run-r1/work"
 fresh sr1; touch "$STATE/primary.root"; run r1
 cat > "$tmp/wantr1" <<EOF
 $LOGIN
-token=s.fake [read] [-field=public_key] [ssh/config/ca]
-token=s.fake [write] [ssh/config/ca] [generate_signing_key=true]
 token=s.fake [list] [pki/issuers]
 token=s.fake [write] [-field=csr] [pki/intermediate/generate/internal] [common_name=$CN2] [key_type=ec] [key_bits=256]
 token=s.fake [read] [-field=token] [identity/oidc/token/openbao-pki]
@@ -782,6 +766,8 @@ token=s.fake [write] [pki-partner/intermediate/set-signed] [certificate=@$W/part
 token=s.fake [read] [-field=issuer_id] [pki/issuer/openbao-listener]
 token=s.fake [write] [-field=imported_issuers] [pki/issuers/import/cert] [pem_bundle=@$tmp/sa/listener-ca.crt]
 token=s.fake [write] [pki/issuer/0a1b2c] [issuer_name=openbao-listener]
+token=s.fake [read] [-field=public_key] [ssh/config/ca]
+token=s.fake [write] [ssh/config/ca] [generate_signing_key=true]
 token=s.fake [token] [revoke] [-self]
 EOF
 if [ "$(cat "$tmp/run-r1/rc")" = 0 ] && diff "$tmp/wantr1" "$STATE/calls" > "$tmp/diffr1"; then
@@ -804,38 +790,27 @@ cut -d' ' -f2 "$tmp/used-r1" | issuer_path | sort -u > "$tmp/usedp-r1"
 : > "$STATE/calls"; run r2
 n="$(grep -c '^@primary' "$STATE/calls" || true)"
 [ "$(cat "$tmp/run-r2/rc")" = 0 ] && [ "$(writes)" = 0 ] && [ "$n" = 0 ] && pass "secondary: a second run writes nothing and calls no primary" || fail "secondary, second run: exit $(cat "$tmp/run-r2/rc"), $(writes) writes, $n calls at the primary"
-fresh sr3; touch "$STATE/primary.root"; run r3 SIGN_FAILS=all WAIT_SECONDS=20 MAX_SLEEPS=13
+fresh sr3; touch "$STATE/primary.root"; run r3 SIGN_FAILS=all WAIT_SECONDS=20
 n="$(grep -c 'sign-intermediate' "$STATE/calls" || true)"
-l="$(grep -cF "https://bao-primary.$domain has not signed \"$CN2\" for " "$tmp/run-r3/out" || true)"
-if [ "$(cat "$tmp/run-r3/rc")" != 0 ] && [ "$l" = 3 ] && grep -qF "for 120 seconds, trying on: Error writing data to auth/jwt-pki-secondary/login" "$tmp/run-r3/out" \
-  && [ ! -e "$STATE/set-signed" ] && [ "$n" = 0 ] && [ "$(cat "$STATE/sign-logins")" = 13 ] && [ -f "$STATE/ssh.ca" ]; then
-  pass "secondary: a login refused for 130 seconds is tried on past WAIT_SECONDS until the container is stopped, its error in the log once a minute, nothing signed or set, the SSH authority there"
+if [ "$(cat "$tmp/run-r3/rc")" = 1 ] && grep -qF "signing \"$CN2\" at https://bao-primary.$domain refused for 20 seconds: Error writing data to auth/jwt-pki-secondary/login" "$tmp/run-r3/out" \
+  && [ ! -e "$STATE/set-signed" ] && [ "$n" = 0 ] && [ "$(cat "$STATE/sign-logins")" = 3 ]; then
+  pass "secondary: a login refused for WAIT_SECONDS is tried 3 times, then ends the Job with its error, nothing signed or set"
 else
   fail "secondary, login refused: exit $(cat "$tmp/run-r3/rc"), $n signs, $(cat "$STATE/sign-logins" 2>/dev/null) logins; $(cat "$tmp/run-r3/out")"
 fi
-# The container starts again in the same pod: the same work folder, the primary bound by now.
-run r3
-n="$(grep -c 'pki/intermediate/generate' "$STATE/calls" || true)"
-[ "$(cat "$tmp/run-r3/rc")" = 0 ] && [ "$n" = 1 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-1)" ] \
-  && pass "secondary: a container started again signs the one request the stopped one left" \
-  || fail "secondary, started again: exit $(cat "$tmp/run-r3/rc"), $n requests, set-signed $(cat "$STATE/set-signed" 2>/dev/null); $(cat "$tmp/run-r3/out")"
-fresh sr7; touch "$STATE/primary.root"; run r7 SIGN_FAILS=3 EXPIRES_AFTER=2 MAX_SLEEPS=20
-[ "$(cat "$tmp/run-r7/rc")" = 0 ] && [ "$(cat "$STATE/logins")" = 2 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-1)" ] \
-  && pass "secondary: the token of this region expired during the wait, one new login goes on" \
-  || fail "secondary, expired token: exit $(cat "$tmp/run-r7/rc"), $(cat "$STATE/logins") logins; $(cat "$tmp/run-r7/out")"
 fresh sr4; touch "$STATE/primary.root"; run r4 SIGN_FAILS=2
 n="$(grep -c 'pki/intermediate/generate' "$STATE/calls" || true)"
 [ "$(cat "$tmp/run-r4/rc")" = 0 ] && [ "$n" = 1 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-1)" ] && [ "$(cat "$STATE/sign-logins")" = 4 ] \
   && pass "secondary: a login refused twice (the primary not bound yet) is tried again, on the one request" \
   || fail "secondary, login refused twice: exit $(cat "$tmp/run-r4/rc"), $n requests, $(cat "$STATE/sign-logins" 2>/dev/null) logins; $(cat "$tmp/run-r4/out")"
-fresh sr5; run r5 WAIT_SECONDS=20 MAX_SLEEPS=3
-[ "$(cat "$tmp/run-r5/rc")" != 0 ] && grep -qF "https://bao-primary.$domain has not signed \"$CN2\" for 0 seconds, trying on: Error writing data: permission denied" "$tmp/run-r5/out" && [ ! -e "$STATE/set-signed" ] \
-  && pass "secondary: a primary without its root is waited for, nothing set" || fail "secondary, primary without root: exit $(cat "$tmp/run-r5/rc"); $(cat "$tmp/run-r5/out")"
+fresh sr5; run r5 WAIT_SECONDS=20
+[ "$(cat "$tmp/run-r5/rc")" = 1 ] && grep -qF "signing \"$CN2\" at https://bao-primary.$domain refused for 20 seconds: Error writing data: permission denied" "$tmp/run-r5/out" && [ ! -e "$STATE/set-signed" ] \
+  && pass "secondary: a primary without its root ends the Job, nothing set" || fail "secondary, primary without root: exit $(cat "$tmp/run-r5/rc"); $(cat "$tmp/run-r5/out")"
 
 echo "[bp-openbao] P11: a login at the primary that answers no token is a refusal (SEC-252)"
-fresh sr6; touch "$STATE/primary.root"; run r6 SIGN_EMPTY=1 WAIT_SECONDS=20 MAX_SLEEPS=3
+fresh sr6; touch "$STATE/primary.root"; run r6 SIGN_EMPTY=1 WAIT_SECONDS=20
 n="$(grep -c 'sign-intermediate' "$STATE/calls" || true)"
-if [ "$(cat "$tmp/run-r6/rc")" != 0 ] && grep -qF "https://bao-primary.$domain has not signed \"$CN2\" for 0 seconds, trying on: " "$tmp/run-r6/out" \
+if [ "$(cat "$tmp/run-r6/rc")" = 1 ] && grep -qF "signing \"$CN2\" at https://bao-primary.$domain refused for 20 seconds" "$tmp/run-r6/out" \
   && [ ! -e "$STATE/set-signed" ] && [ "$n" = 0 ] && [ "$(cat "$STATE/sign-logins")" = 3 ]; then
   pass "secondary: a login that exits 0 with no token is tried 3 times, the root never asked to sign, nothing set"
 else
