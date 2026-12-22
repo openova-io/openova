@@ -3837,6 +3837,49 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-site-tunnel",
+    "slug": "site-tunnel",
+    "title": "Site tunnel",
+    "summary": "A WireGuard link between the gateway node of a region and the gateway node of its paired region on another cloud. One provider renders nothing.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-cilium"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-sovereign-tls-vars",
     "slug": "sovereign-tls-vars",
     "title": "Sovereign TLS Vars",
@@ -4911,6 +4954,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/seaweedfs/blueprint.yaml",
   "platform/secrets-store-csi/blueprint.yaml",
   "platform/self-sovereign-cutover/blueprint.yaml",
+  "platform/site-tunnel/blueprint.yaml",
   "platform/sovereign-tls-vars/blueprint.yaml",
   "platform/speech/blueprint.yaml",
   "platform/sso-bridge/blueprint.yaml",

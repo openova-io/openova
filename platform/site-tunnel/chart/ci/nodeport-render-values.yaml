@@ -1,0 +1,25 @@
+# Read by scripts/check-no-nodeports.sh and chart/tests/site-tunnel-render.sh
+# (case 16). At its defaults this chart renders nothing (enabled false: a
+# region of one provider has no tunnel), so the guard renders it a second time
+# with these values, which switch it on for one region of a pair with a tunnel
+# in the one shape the parent writes into SITE_TUNNEL_JSON and the agent reads:
+# the values of the golden fixture
+# products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json
+# (region A), addresses from the documentation and private ranges. The image
+# is the chart's own pin (values.yaml, image.digest).
+enabled: true
+tunnel:
+  - nodeAddress: 10.10.0.2
+    tunnelAddress: 10.10.255.1/32
+    listenPort: 51820
+    mtu: 1420
+    routeMTU: 0
+    peers:
+      - name: pair-b
+        publicKey: "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws="
+        endpoint: 198.51.100.20:51820
+        nodeCIDR: 10.20.0.0/16
+        podCIDR: 10.43.0.0/16
+        tunnelAddress: 10.20.255.1/32
+        gatewayAddress: 10.20.0.10
+        keepalive: 25

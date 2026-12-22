@@ -257,6 +257,11 @@ resources:
   # tightens per-component). The micro-segmentation that replaces the
   # whole-plane vCluster NetworkPolicy.
   - 26b-bp-plane-isolation.yaml
+  # bp-site-tunnel (slot 26c) — the WireGuard link between the gateway node
+  # of this region and the gateway node of the paired region. dependsOn
+  # bp-cilium. One provider renders nothing: SITE_TUNNEL_ENABLED and
+  # SITE_TUNNEL_JSON default to false and [] when the parent writes neither.
+  - 26c-bp-site-tunnel.yaml
   - 27-kyverno.yaml
   - 27a-kyverno-policies.yaml
   - 28-reloader.yaml
