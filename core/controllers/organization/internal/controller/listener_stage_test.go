@@ -331,10 +331,6 @@ spec:
             publicClient: false
             redirectURIs:
               - https://wordpress.acme.sovereign.example/*
-          - id: openclaw
-            publicClient: false
-            redirectURIs:
-              - https://openclaw.acme.sovereign.example/*
           - id: stalwart
             publicClient: false
             redirectURIs:

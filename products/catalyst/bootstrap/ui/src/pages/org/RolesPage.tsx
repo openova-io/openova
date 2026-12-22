@@ -10,8 +10,6 @@
  *   ─────────────────────────────────────────
  *   wp-admins             → wordpress:admin
  *   wp-editors            → wordpress:editor
- *   openclaw-users        → openclaw:user
- *   openclaw-managers     → openclaw:manager
  *   stalwart-users        → stalwart:user
  *   stalwart-postmasters  → stalwart:postmaster
  *   org-admins            → rbac:admin
@@ -34,8 +32,6 @@ interface RoleRow {
 const DEFAULT_ROLE_MAP: readonly RoleRow[] = [
   { group: 'wp-admins', appRole: 'wordpress:admin', description: 'Full WordPress admin' },
   { group: 'wp-editors', appRole: 'wordpress:editor', description: 'Edit posts, pages' },
-  { group: 'openclaw-users', appRole: 'openclaw:user', description: 'Use OpenClaw workspace' },
-  { group: 'openclaw-managers', appRole: 'openclaw:manager', description: 'Manage OpenClaw workspaces' },
   { group: 'stalwart-users', appRole: 'stalwart:user', description: 'Mailbox + send' },
   { group: 'stalwart-postmasters', appRole: 'stalwart:postmaster', description: 'Stalwart admin' },
   { group: 'org-admins', appRole: 'rbac:admin', description: 'Manage users + roles' },

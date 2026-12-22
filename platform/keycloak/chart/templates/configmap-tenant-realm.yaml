@@ -11,8 +11,6 @@ SSO works end-to-end:
   - wordpress  (confidential client; auth-code flow; redirect URI to the
                  openid-connect-generic plugin's admin-ajax.php callback
                  plus /wp-login.php fallback)
-  - openclaw   (confidential client; auth-code flow; redirect URI to
-                 https://openclaw.<host>/oauth/callback)
   - stalwart   (confidential client; client_credentials AND auth-code
                  enabled — Stalwart's `directory.keycloak` of type=oidc
                  uses client_credentials to introspect IMAP/SMTP tokens,
@@ -31,13 +29,12 @@ configmap-sovereign-realm.yaml.
 
 Per-app client secrets — persistence + zero-touch
 ─────────────────────────────────────────────────
-Each of wordpress / openclaw / stalwart needs a confidential client
+Each of wordpress / stalwart needs a confidential client
 secret that is:
   1. registered in the realm JSON imported by keycloak-config-cli, AND
   2. materialised as a K8s Secret in the tenant Namespace so the per-
      app Helm chart can mount it (bp-wordpress-tenant references
-     `wordpress-oidc-client-secret`, bp-openclaw references
-     `openclaw-oidc-client-secret`, bp-stalwart-tenant references
+     `wordpress-oidc-client-secret`, bp-stalwart-tenant references
      `stalwart-oidc-client-secret`).
 
 Resolution order (first match wins) — same pattern as
@@ -49,8 +46,8 @@ configmap-sovereign-realm.yaml's catalyst-api-server secret:
      the downstream app never sees a rotation)
   3. fresh randAlphaNum 32 (zero-touch on first install)
 
-This template emits all three Secrets PLUS the realm-config ConfigMap in
-ONE template scope so the same `$wpSecret`/`$ocSecret`/`$swSecret`
+This template emits both Secrets PLUS the realm-config ConfigMap in
+ONE template scope so the same `$wpSecret`/`$swSecret`
 variables flow into both the realm JSON and the K8s Secrets — the
 secrets cannot drift because one render produces both.
 
@@ -91,11 +88,9 @@ Canonical seam: platform/keycloak/chart/templates/configmap-tenant-realm.yaml
 {{- end -}}
 {{- $consoleHost = $consoleHost | default (printf "console.%s" $defaultZone) -}}
 {{- $wpHost := $t.wordpress.host | default (printf "wordpress.%s" $defaultZone) -}}
-{{- $ocHost := $t.openclaw.host  | default (printf "openclaw.%s"  $defaultZone) -}}
 {{- $swHost := $t.stalwart.host  | default (printf "mail.%s"      $defaultZone) -}}
 {{- /* ── Resolve per-app client secrets via lookup-or-generate ─────────── */}}
 {{- $wpSecretName := $t.wordpress.clientSecretName | default "wordpress-oidc-client-secret" -}}
-{{- $ocSecretName := $t.openclaw.clientSecretName  | default "openclaw-oidc-client-secret" -}}
 {{- $swSecretName := $t.stalwart.clientSecretName  | default "stalwart-oidc-client-secret" -}}
 {{- $wpSecret := $t.wordpress.clientSecret -}}
 {{- if not $wpSecret -}}
@@ -104,15 +99,6 @@ Canonical seam: platform/keycloak/chart/templates/configmap-tenant-realm.yaml
     {{- $wpSecret = index $existing.data "client-secret" | b64dec -}}
   {{- else -}}
     {{- $wpSecret = randAlphaNum 32 -}}
-  {{- end -}}
-{{- end -}}
-{{- $ocSecret := $t.openclaw.clientSecret -}}
-{{- if not $ocSecret -}}
-  {{- $existing := lookup "v1" "Secret" .Release.Namespace $ocSecretName -}}
-  {{- if and $existing $existing.data (index $existing.data "client-secret") -}}
-    {{- $ocSecret = index $existing.data "client-secret" | b64dec -}}
-  {{- else -}}
-    {{- $ocSecret = randAlphaNum 32 -}}
   {{- end -}}
 {{- end -}}
 {{- $swSecret := $t.stalwart.clientSecret -}}
@@ -135,13 +121,6 @@ Canonical seam: platform/keycloak/chart/templates/configmap-tenant-realm.yaml
         (printf "https://%s/wp-login.php" $wpHost)
         (printf "https://%s/openid-connect-authorize" $wpHost)
         (printf "https://%s/*" $wpHost) -}}
-{{- end -}}
-{{- $ocRedirects := $t.openclaw.redirectURIs -}}
-{{- if not $ocRedirects -}}
-  {{- /* OpenClaw OIDC redirect URI per #915 spec: /oauth/callback. */ -}}
-  {{- $ocRedirects = list
-        (printf "https://%s/oauth/callback" $ocHost)
-        (printf "https://%s/*" $ocHost) -}}
 {{- end -}}
 {{- $swRedirects := $t.stalwart.redirectURIs -}}
 {{- if not $swRedirects -}}
@@ -368,47 +347,6 @@ data:
           }
         },
         {
-          "clientId": {{ ($t.openclaw.clientID | default "openclaw") | quote }},
-          "name": "OpenClaw (Organization tenant — Claude UI)",
-          "description": "Confidential OIDC client for the Organization tenant's OpenClaw deployment. Auth-code flow; redirect URI per #915 spec is /oauth/callback.",
-          "enabled": true,
-          "publicClient": false,
-          "standardFlowEnabled": true,
-          "directAccessGrantsEnabled": false,
-          "implicitFlowEnabled": false,
-          "serviceAccountsEnabled": false,
-          "secret": {{ $ocSecret | quote }},
-          "redirectUris": [
-            {{- range $i, $u := $ocRedirects }}
-            {{- if $i }},{{ end }}
-            {{ $u | quote }}
-            {{- end }}
-          ],
-          "webOrigins": [
-            {{ printf "https://%s" $ocHost | quote }}
-          ],
-          "defaultClientScopes": [
-            "web-origins",
-            "acr",
-            "profile",
-            "roles",
-            "email",
-            "groups",
-            "org"
-          ],
-          "optionalClientScopes": [
-            "address",
-            "phone",
-            "offline_access",
-            "microprofile-jwt"
-          ],
-          "attributes": {
-            "pkce.code.challenge.method": "S256",
-            "access.token.lifespan": "900",
-            "post.logout.redirect.uris": {{ printf "https://%s/*" $ocHost | quote }}
-          }
-        },
-        {
           "clientId": {{ ($t.stalwart.clientID | default "stalwart") | quote }},
           "name": "Stalwart (Organization tenant — mail server OIDC)",
           "description": "Confidential OIDC client for Organization tenant Stalwart mail (client_credentials for IMAP/SMTP introspect + auth-code for webmail).",
@@ -574,35 +512,6 @@ spec:
           remoteKey: {{ printf "openova/apps/%s/oidc/%s" .Release.Namespace ($t.wordpress.clientID | default "wordpress") | quote }}
           property: client-secret
 {{- end }}
-{{- /* ── openclaw-oidc-client-secret ─────────────────────────────────── */}}
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ $ocSecretName }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    catalyst.openova.io/blueprint: bp-keycloak
-    catalyst.openova.io/component: tenant-oidc-client-secret
-    catalyst.openova.io/oidc-client: openclaw
-    catalyst.openova.io/tenant-realm: {{ $t.realmName | quote }}
-  annotations:
-    catalyst.openova.io/comment: |
-      Per-tenant Keycloak OIDC client secret for the `openclaw` client
-      registered in realm `{{ $t.realmName }}`. The bp-openclaw chart
-      consumes this Secret via .Values.keycloak.clientSecretName
-      (default `openclaw-oidc-client-secret`); the controller Deployment's
-      secretKeyRef reads key `OIDC_CLIENT_SECRET` (chart default
-      bp-openclaw.oidc.clientSecretKey), so that key MUST be present —
-      emitting only `client-secret` left the per-Org bp-openclaw Pod in
-      CreateContainerConfigError "couldn't find key OIDC_CLIENT_SECRET"
-      (#4246). Emit BOTH keys (mirrors the stalwart Secret below). Bytes
-      persist across `helm upgrade` via lookup-or-generate (issue #915 / C1).
-    helm.sh/resource-policy: keep
-type: Opaque
-stringData:
-  client-secret: {{ $ocSecret | quote }}
-  OIDC_CLIENT_SECRET: {{ $ocSecret | quote }}
 {{- /* ── stalwart-oidc-client-secret ─────────────────────────────────── */}}
 ---
 apiVersion: v1

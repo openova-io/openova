@@ -14,9 +14,9 @@
 #      - realmConfig.tenant.enabled=true
 #      - configmap-sovereign-realm.yaml SKIPS (mutual exclusion)
 #      - configmap-tenant-realm.yaml renders the tenant realm with
-#        wordpress / openclaw / stalwart OIDC clients pre-registered
+#        wordpress / stalwart OIDC clients pre-registered
 #        and emits per-app `*-oidc-client-secret` Secrets the downstream
-#        bp-wordpress-tenant / bp-openclaw / bp-stalwart-tenant charts
+#        bp-wordpress-tenant / bp-stalwart-tenant charts
 #        consume
 #      - The keycloak-config-cli post-install Job mounts the SAME
 #        ConfigMap name (`<release>-sovereign-realm-config`) so no
@@ -69,7 +69,6 @@ fi
 # Tenant-mode artefacts MUST NOT leak into Sovereign render.
 for forbidden in \
   "wordpress-oidc-client-secret" \
-  "openclaw-oidc-client-secret" \
   "stalwart-oidc-client-secret" \
   "catalyst.openova.io/realm-mode: tenant"; do
   if grep -q "$forbidden" "$TMP/sov.yaml"; then
@@ -148,7 +147,7 @@ if grep -q "^kind: PushSecret" "$TMP/tenant.yaml"; then
 fi
 echo "  PASS"
 
-echo "[tenant-realm] Case 3: Tenant realm JSON parses + 3 OIDC clients with correct shape"
+echo "[tenant-realm] Case 3: Tenant realm JSON parses + 2 OIDC app clients with correct shape"
 "$PYTHON" - <<'PY' "$TMP/tenant.yaml" "$TMP"
 import sys, yaml, json, pathlib
 
@@ -167,11 +166,11 @@ assert realm['displayName'] == 'Acme SME', f"displayName mismatch: {realm['displ
 clients = {c['clientId']: c for c in realm['clients']}
 # catalyst-ui is REQUIRED in the tenant realm — the per-Org operator
 # console (console.<slug>.<pool-zone>) redirects with client_id=catalyst-ui
-# (Refs #4054 #4070 #3374). wordpress/openclaw/stalwart per #915.
-required = {'catalyst-ui', 'wordpress', 'openclaw', 'stalwart'}
+# (Refs #4054 #4070 #3374). wordpress/stalwart per #915.
+required = {'catalyst-ui', 'wordpress', 'stalwart'}
 missing = required - clients.keys()
 assert not missing, f"missing OIDC clients: {missing}"
-assert len(clients) == 4, f"expected exactly 4 clients, got {sorted(clients)}"
+assert len(clients) == 3, f"expected exactly 3 clients, got {sorted(clients)}"
 
 # catalyst-ui — per-Org operator console (public PKCE SPA).
 cu = clients['catalyst-ui']
@@ -195,14 +194,6 @@ assert any('wp-login.php' in u for u in wp_uris), \
 assert any('admin-ajax.php' in u and 'openid-connect-authorize' in u for u in wp_uris), \
     f"wordpress redirect missing openid-connect-generic plugin callback: {wp_uris}"
 assert wp['secret'], "wordpress client secret must be present in realm JSON"
-
-oc = clients['openclaw']
-assert oc['publicClient'] is False, "openclaw must be confidential"
-assert oc['standardFlowEnabled'] is True, "openclaw needs auth-code flow"
-oc_uris = oc['redirectUris']
-assert any(u.endswith('/oauth/callback') for u in oc_uris), \
-    f"openclaw redirect missing /oauth/callback per #915 spec: {oc_uris}"
-assert oc['secret'], "openclaw client secret must be present in realm JSON"
 
 sw = clients['stalwart']
 assert sw['publicClient'] is False, "stalwart must be confidential"
@@ -237,7 +228,6 @@ secrets = {d['metadata']['name']: d for d in docs
            and d['metadata']['name'].endswith('-oidc-client-secret')}
 assert set(secrets) == {
     'wordpress-oidc-client-secret',
-    'openclaw-oidc-client-secret',
     'stalwart-oidc-client-secret',
 }, f"per-app secrets missing: {sorted(secrets)}"
 
@@ -247,16 +237,6 @@ sw_secret = secrets['stalwart-oidc-client-secret']
 sw_data = sw_secret.get('stringData') or sw_secret.get('data') or {}
 assert 'client-secret' in sw_data, "stalwart secret missing client-secret key"
 assert 'OIDC_CLIENT_SECRET' in sw_data, "stalwart secret missing OIDC_CLIENT_SECRET key"
-
-# #4246 — OpenClaw Secret MUST likewise carry BOTH keys. The bp-openclaw
-# controller Deployment's secretKeyRef reads key OIDC_CLIENT_SECRET (chart
-# default bp-openclaw.oidc.clientSecretKey); emitting only client-secret left
-# the per-Org Pod in CreateContainerConfigError "couldn't find key
-# OIDC_CLIENT_SECRET".
-oc_secret = secrets['openclaw-oidc-client-secret']
-oc_data = oc_secret.get('stringData') or oc_secret.get('data') or {}
-assert 'client-secret' in oc_data, "openclaw secret missing client-secret key"
-assert 'OIDC_CLIENT_SECRET' in oc_data, "openclaw secret missing OIDC_CLIENT_SECRET key (#4246)"
 
 # Realm secrets must match Secret bytes (single-template-scope invariant).
 def _val(s, key):
@@ -271,8 +251,6 @@ def _val(s, key):
 
 assert _val(secrets['wordpress-oidc-client-secret'], 'client-secret') == wp['secret'], \
     "wordpress realm-JSON secret != K8s Secret bytes (template-scope drift)"
-assert _val(secrets['openclaw-oidc-client-secret'], 'client-secret') == oc['secret'], \
-    "openclaw realm-JSON secret != K8s Secret bytes (template-scope drift)"
 assert _val(secrets['stalwart-oidc-client-secret'], 'client-secret') == sw['secret'], \
     "stalwart realm-JSON secret != K8s Secret bytes (template-scope drift)"
 
@@ -325,7 +303,6 @@ helm template smoke-kc . \
   --set realmConfig.tenant.parentDomain=omantel.omani.works \
   --set realmConfig.tenant.subdomain=acme \
   --set realmConfig.tenant.wordpress.clientSecret="OPERATOR_WP_SECRET_VAL" \
-  --set realmConfig.tenant.openclaw.clientSecret="OPERATOR_OC_SECRET_VAL" \
   --set realmConfig.tenant.stalwart.clientSecret="OPERATOR_SW_SECRET_VAL" \
   --set sovereignFQDN=acme.omantel.omani.works \
   --set gateway.host=keycloak.acme.omantel.omani.works \
@@ -334,10 +311,6 @@ helm template smoke-kc . \
 # Realm JSON should carry the operator-supplied values verbatim.
 if ! grep -q '"secret": "OPERATOR_WP_SECRET_VAL"' "$TMP/operator-override.yaml"; then
   echo "FAIL: operator-supplied wordpress.clientSecret did not flow into realm JSON." >&2
-  exit 1
-fi
-if ! grep -q '"secret": "OPERATOR_OC_SECRET_VAL"' "$TMP/operator-override.yaml"; then
-  echo "FAIL: operator-supplied openclaw.clientSecret did not flow into realm JSON." >&2
   exit 1
 fi
 if ! grep -q '"secret": "OPERATOR_SW_SECRET_VAL"' "$TMP/operator-override.yaml"; then

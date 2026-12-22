@@ -99,7 +99,6 @@ type orgTenantView struct {
 	Namespace     string
 	ConsoleHost   string
 	WordPressHost string
-	OpenClawHost  string
 	MailHost      string
 	IsBYO         bool
 }
@@ -124,7 +123,6 @@ func newOrgTenantView(slug string, t OrgTenantInputs) (*orgTenantView, error) {
 		v.ConsoleHost = "console." + t.OwnDomain
 	}
 	v.WordPressHost = strings.Replace(v.ConsoleHost, "console.", "wordpress.", 1)
-	v.OpenClawHost = strings.Replace(v.ConsoleHost, "console.", "openclaw.", 1)
 	v.MailHost = strings.Replace(v.ConsoleHost, "console.", "mail.", 1)
 	return v, nil
 }
@@ -275,10 +273,6 @@ spec:
             publicClient: false
             redirectURIs:
               - https://{{ .Tenant.WordPressHost }}/*
-          - id: openclaw
-            publicClient: false
-            redirectURIs:
-              - https://{{ .Tenant.OpenClawHost }}/*
           - id: stalwart
             publicClient: false
             redirectURIs:
@@ -312,7 +306,6 @@ spec:
   dnsNames:
     - {{ .Tenant.ConsoleHost }}
     - {{ .Tenant.WordPressHost }}
-    - {{ .Tenant.OpenClawHost }}
     - {{ .Tenant.MailHost }}
 {{- else }}
 # A free subdomain: the parent zone's wildcard certificate covers every host.
