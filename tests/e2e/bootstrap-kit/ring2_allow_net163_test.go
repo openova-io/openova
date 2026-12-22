@@ -609,6 +609,16 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 			t.Error("the ingress of allow-seaweedfs admits every pod of namespace guacamole on 8333; only the access controller and the frame renderer reach the S3 gateway")
 		}
 	}
+	// Of namespace crossplane-system the provider pod alone, by the label
+	// Crossplane gives it, fetches the modules of the Workspaces from Gitea.
+	if p, ok := allow["gitea"]; ok {
+		if !n163LabelAdmits(p.Spec.Ingress, 3000, "crossplane-system", map[string]string{"pkg.crossplane.io/provider": "provider-opentofu"}) {
+			t.Error("the ingress of allow-gitea does not admit the pods of provider-opentofu of namespace crossplane-system on 3000; no Remote Workspace fetches its module")
+		}
+		if n163LabelAdmits(p.Spec.Ingress, 3000, "crossplane-system", nil) {
+			t.Error("the ingress of allow-gitea admits every pod of namespace crossplane-system on 3000; only provider-opentofu fetches from it")
+		}
+	}
 	// The edge is a flow of the tree: slot 13f turns the adapter on and sets
 	// nats.url to the bus of namespace nats-system on 4222.
 	raw13f, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", "13f-bp-chargeback.yaml")) //nolint:gosec // G304: a file of this repository

@@ -39,6 +39,10 @@ slot 19 line 434), nginx on 8080 of namespace harbor, which allow-harbor
 admits from the gateway: so the provider pod reaches it by its DNS name and
 through the gateway, the entities ingress, host and remote-node on 443, as
 ring 3 writes it for the cutover's Jobs (catalyst.yaml lines 65 to 69).
+The module of a Remote Workspace is git::<GITOPS_REPO_URL>//infra/providers/...
+(clusters/_template/infrastructure/admission/workspace-module-policy.yaml), a
+repository of the region's Gitea at gitea-http.gitea.svc:3000: the provider pod
+fetches it there, and allow/gitea.yaml admits that pod by the same label.
 The Workspaces of the same pod that run the cloud's OpenTofu providers (once
 the CloudAdoption Workspaces, which SOV-450 deleted; now the Workspaces of the
 ClusterProviderConfig cloud, whose data lookups and resources call the
@@ -73,6 +77,8 @@ pods:
       {{- end }}
   - matchLabels: {pkg.crossplane.io/provider: provider-opentofu}
     egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}]
+        toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
       - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       - toEntities: [ingress, host, remote-node]
