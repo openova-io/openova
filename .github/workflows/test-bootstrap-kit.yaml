@@ -69,6 +69,9 @@ on:
       - 'products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts'
       - 'scripts/check-release-lockstep-writer.py'
       - 'scripts/lib/**'
+      - 'core/cmd/sovereign-ops/internal/firstboot/derive.go'
+      - 'core/cmd/sovereign-ops/internal/firstboot/testdata/aws-2-primary/flux-bootstrap.yaml'
+      - 'infra/providers/aws/main.tf'
   workflow_dispatch:
   # #4409 — periodic pin-propagation safety-net. The slot-pin auto-bump
   # runs in a SEPARATE async workflow (blueprint-release.yaml, TBD-A6)

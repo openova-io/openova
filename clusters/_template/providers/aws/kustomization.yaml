@@ -11,9 +11,8 @@
 # is one Composition of contract C6, named <contract>-<implementation> as
 # its file. A values/ entry is the document
 # provider-values-<release> that one release of the shared kit reads through
-# an optional valuesFrom entry. pack-substitutes.yaml is the ConfigMap of
-# the kit keys this cloud gives every region (the cloud's API domain, the
-# upstream resolvers). variables/ beside this file is
+# an optional valuesFrom entry. The kit keys this cloud gives every region
+# (the cloud's API domain among them) are in variables/ beside this file,
 # applied by the Kustomization provider-variables, never by this overlay;
 # overlay-check/ is the mark of an overlay (see the component of
 # provider-pack).
@@ -26,4 +25,3 @@ resources:
   - compositions/nodepool-native.yaml
   - compositions/waf-coraza.yaml
   - values/provider-values-bp-machine-operations.yaml
-  - pack-substitutes.yaml
