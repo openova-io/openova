@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -18,12 +16,12 @@ import (
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
-// Check CTL-G04, the lock holds. The check runs scripts/intent-lock-report.py
-// of the checkout at RepoRoot for every region and keeps each report of the
-// intent lock as evidence; the script is the rule of the report. A lock with no
-// stage at deny refuses nothing, and the check fails. For each kind at deny:
+// Check CTL-G04, the lock holds. The check builds the report of the intent lock
+// (lock_report.go) of every region and keeps each one as evidence. A lock with
+// no stage at deny refuses nothing, and the check fails. For each kind at deny:
 //   - its stage is at zero: no manager but Flux owns spec of one of its
-//     objects, and its audit count is 0 or null;
+//     objects, and its audit count is 0 or null. When only a part of the API
+//     servers was read the count is null, and what that part counted must be 0;
 //   - in every region that serves it, the lock refuses a create of a copy of a
 //     live object of it (a real create: a dry run is no proof). A kind with no
 //     live object in any region is judged by the sample the suite keeps of it,
@@ -36,7 +34,6 @@ import (
 //     service account may not create, update, patch or delete it.
 const (
 	ctlLockID      = "CTL-G04"
-	ctlLockScript  = "scripts/intent-lock-report.py"
 	ctlLockPolicy  = "catalyst-intent-lock"
 	ctlLockRefusal = "is owned by Git" // a part of the message of the policy
 )
@@ -61,41 +58,14 @@ func lockSample(kind string) (sample kube.Object, kept bool, err error) {
 	return sample, true, nil
 }
 
-type ctlLockCheck struct{ kubectl kubectlFunc }
+type ctlLockCheck struct {
+	kubectl kubectlFunc
+	forward forwardFunc
+}
 
-func init() { RegisterCheck(ctlLockCheck{kubectl: kube.Region.Run}) }
+func init() { RegisterCheck(ctlLockCheck{kubectl: kube.Region.Run, forward: portForward}) }
 
 func (ctlLockCheck) ID() string { return ctlLockID }
-
-// lockStage is one stage of the report.
-type lockStage struct {
-	Stage     string          `json:"stage"`
-	Action    string          `json:"action"`
-	Resources []string        `json:"resources"`
-	Managers  map[string]int  `json:"nonFluxSpecManagers"`
-	Audit     json.RawMessage `json:"auditCount"` // a number, or null
-}
-
-// report runs the script for one region. raw is the whole report.
-func (c ctlLockCheck) report(ctx context.Context, root string, region kube.Region) (raw any, stages []lockStage, err error) {
-	cmd := exec.CommandContext(ctx, "python3")
-	cmd.Args = append(cmd.Args, filepath.Join(root, filepath.FromSlash(ctlLockScript)), "--kubeconfig", region.Kubeconfig)
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return nil, nil, fmt.Errorf("%s for region %s: %v: %s", ctlLockScript, region.ID, err, lastLine(errb.String()))
-	}
-	var rep struct {
-		Stages []lockStage `json:"stages"`
-	}
-	if err = json.Unmarshal(out.Bytes(), &raw); err == nil {
-		err = json.Unmarshal(out.Bytes(), &rep)
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s for region %s printed no report: %v", ctlLockScript, region.ID, err)
-	}
-	return raw, rep.Stages, nil
-}
 
 func (c ctlLockCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
 	stages := map[string][]lockStage{} // region id -> its report
@@ -103,12 +73,12 @@ func (c ctlLockCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 		reports := Evidence{}
 		ev["reports"] = reports
 		for _, region := range cc.Regions {
-			raw, s, err := c.report(ctx, cc.RepoRoot, region)
+			rep, err := c.report(ctx, region)
 			if err != nil {
-				return err
+				return fmt.Errorf("the lock report of region %s: %w", region.ID, err)
 			}
-			reports[region.ID], stages[region.ID] = raw, s
-			if len(s) == 0 {
+			reports[region.ID], stages[region.ID] = rep, rep.Stages
+			if len(rep.Stages) == 0 {
 				return fmt.Errorf("region %s has no binding of the policy %s: the lock is not installed", region.ID, ctlLockPolicy)
 			}
 		}
@@ -125,7 +95,7 @@ func (c ctlLockCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 					continue
 				}
 				denied[region.ID], kinds = append(denied[region.ID], s.Resources...), append(kinds, s.Resources...)
-				if audit := string(s.Audit); len(s.Managers) > 0 || (audit != "0" && audit != "null") {
+				if audit, zero := s.audit(); len(s.Managers) > 0 || !zero {
 					faults = append(faults, fmt.Sprintf("region %s, stage %s: managers other than Flux own spec %v, audit count %s",
 						region.ID, s.Stage, s.Managers, audit))
 				}

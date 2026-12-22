@@ -178,8 +178,9 @@ var forwardRE = regexp.MustCompile(`^Forwarding from (127\.0\.0\.1:[0-9]+) -> `)
 // isoWaits are the longest waits of the check and the pause between two reads.
 type isoWaits struct{ org, app, gone, policy, every time.Duration }
 
-// forwardFunc forwards a local port to port of the Service in namespace,
-// through the kubeconfig of region. It returns the local address and a
+// forwardFunc forwards a local port to port of the Service in namespace, or of
+// the object a service of the form <kind>/<name> names, through the kubeconfig of
+// region. It returns the local address and a
 // function that ends the forward.
 type forwardFunc func(ctx context.Context, region kube.Region, namespace, service string, port int) (string, func(), error)
 
@@ -1307,13 +1308,17 @@ func (f *forwardProc) wait() string {
 }
 
 // startForward starts `kubectl port-forward service/<service> <ports>` on
-// 127.0.0.1 and waits until kubectl prints its local address.
+// 127.0.0.1 and waits until kubectl prints its local address. A service of the
+// form <kind>/<name> is forwarded to as it is.
 func startForward(ctx context.Context, region kube.Region, namespace, service, ports string) (*forwardProc, error) {
 	bin := region.Kubectl
 	if bin == "" {
 		bin = "kubectl"
 	}
-	args := []string{"-n", namespace, "port-forward", "--address", "127.0.0.1", "service/" + service, ports}
+	if !strings.Contains(service, "/") {
+		service = "service/" + service
+	}
+	args := []string{"-n", namespace, "port-forward", "--address", "127.0.0.1", service, ports}
 	if region.Kubeconfig != "" {
 		args = append([]string{"--kubeconfig", region.Kubeconfig}, args...)
 	}
