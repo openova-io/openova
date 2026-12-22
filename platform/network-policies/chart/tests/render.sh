@@ -39,11 +39,12 @@
 #       app.kubernetes.io/component operations and inventory), and no other
 #       pod of machine-ops, out to the OpenBao server on 8200 and 8202, and the
 #       inventory controller alone besides to the migration controller of
-#       catalyst-infra on 8080, and the operations controller alone besides to
+#       vm-migration-system on 8080, and the operations controller alone besides to
 #       the bus of nats-system on 4222; each rule is judged with its own port. The
 #       file openbao.yaml admits machine-ops on 8200 and 8202 alone, in one rule, and
 #       the file nats-system.yaml the operations controller of machine-ops
-#       alone, by its labels, on 4222 alone. The file guacamole.yaml lets the
+#       alone and the migration controller of vm-migration-system alone, each
+#       by its labels, on 4222 alone. The file guacamole.yaml lets the
 #       access controller out to the S3 gateway of seaweedfs on 8333, as the
 #       frame renderer, and the file seaweedfs.yaml admits those two pods of
 #       guacamole and no other. The files trivy-system.yaml and
@@ -777,7 +778,7 @@ check_chart() {
   done
   # The two controllers of machine-ops: each, chosen by its own labels, is let
   # out to the OpenBao server on 8200 and 8202 (INF-460, SEC-330), and the inventory controller
-  # alone besides to the migration controller of catalyst-infra on 8080, for a
+  # alone besides to the migration controller of vm-migration-system on 8080, for a
   # source of type hypervisor (INF-930), and the operations controller alone
   # besides to the bus of nats-system on 4222, for the phases of the migrated
   # machines (INF-495); the namespace's own rules, which every
@@ -792,7 +793,7 @@ check_chart() {
       for flag in operations inventory; do
         podspec "$w/mops-obj.yaml" "        app.kubernetes.io/component: $flag" "$w/mops-$flag.yaml"
         want='nats-system "4222" openbao "8200""8202" '
-        [ "$flag" = inventory ] && want='catalyst-infra "8080" openbao "8200""8202" '
+        [ "$flag" = inventory ] && want='openbao "8200""8202" vm-migration-system "8080" '
         if ! grep -q -x -F '        app.kubernetes.io/name: bp-machine-operations' "$w/mops-$flag.yaml" \
           || [ "$(peerports "$w/mops-$flag.yaml")" != "$want" ] \
           || ! grep -q -x -F '            app.kubernetes.io/name: openbao' "$w/mops-$flag.yaml" \
@@ -803,12 +804,12 @@ check_chart() {
       done
       if ! grep -q -x -F '            app.kubernetes.io/name: bp-vm-migration' "$w/mops-inventory.yaml" \
         || ! grep -q -x -F '            app.kubernetes.io/component: controller' "$w/mops-inventory.yaml"; then
-        echo "R4: the inventory controller of machine-ops is not let out to the migration controller of catalyst-infra"
+        echo "R4: the inventory controller of machine-ops is not let out to the migration controller of vm-migration-system"
         bad=1
       fi
       sed -n '/^spec:$/,/^specs:$/p' "$w/mops-obj.yaml" > "$w/mops-ns.yaml"
       if [ "$(grep -c -x -F '  - endpointSelector:' "$w/mops-obj.yaml")" != 2 ] \
-        || [ ! -s "$w/mops-ns.yaml" ] || grep -q -F -e 'openbao' -e 'catalyst-infra' -e 'nats-system' "$w/mops-ns.yaml" \
+        || [ ! -s "$w/mops-ns.yaml" ] || grep -q -F -e 'openbao' -e 'vm-migration-system' -e 'nats-system' "$w/mops-ns.yaml" \
         || [ "$(grep -c -F 'io.kubernetes.pod.namespace: openbao' "$w/mops-obj.yaml")" != 2 ] \
         || [ "$(grep -c -F 'port: "8080"' "$w/mops-obj.yaml")" != 1 ] \
         || [ "$(grep -c -F 'io.kubernetes.pod.namespace: nats-system' "$w/mops-obj.yaml")" != 1 ]; then
@@ -877,6 +878,11 @@ check_chart() {
       if [ "$(grep -c -F 'io.kubernetes.pod.namespace:machine-ops' "$w/nats-in.txt")" != 1 ] \
         || ! grep -q -x -F '"4222" app.kubernetes.io/component:operations app.kubernetes.io/name:bp-machine-operations io.kubernetes.pod.namespace:machine-ops' "$w/nats-in.txt"; then
         echo "R4: nats-system does not admit the operations controller of machine-ops alone on 4222 alone: $(tr '\n' '|' < "$w/nats-in.txt" | cut -c1-300)"
+        bad=1
+      fi
+      if [ "$(grep -c -F 'io.kubernetes.pod.namespace:vm-migration-system' "$w/nats-in.txt")" != 1 ] \
+        || ! grep -q -x -F '"4222" app.kubernetes.io/component:controller app.kubernetes.io/name:bp-vm-migration io.kubernetes.pod.namespace:vm-migration-system' "$w/nats-in.txt"; then
+        echo "R4: nats-system does not admit the migration controller of vm-migration-system alone on 4222 alone: $(tr '\n' '|' < "$w/nats-in.txt" | cut -c1-300)"
         bad=1
       fi
     fi
