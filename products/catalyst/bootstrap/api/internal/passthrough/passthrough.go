@@ -7,7 +7,8 @@
 // it (bp-fingate: the open-banking resource server terminates TLS itself, because it authenticates
 // partners by their client certificates). The label is written through the Organization's file in
 // Git, as every other change of an Organization's spec (intent.UpdateOrganization), never by a
-// patch of the live object.
+// patch of the live object. The same commit asks for the realm profile of the open-banking product
+// when the label is that product's.
 package passthrough
 
 import (
@@ -32,7 +33,20 @@ const MaxHosts = 4
 // labelRE is the item pattern of spec.tenantPublic.passthroughHosts.
 var labelRE = regexp.MustCompile(`^[a-z0-9]{1,63}$`)
 
-// errListed ends an update whose labels the Organization lists already.
+// openBankingLabel is the label of the open-banking product's host. The organization-controller
+// takes it as the Organization's declaration of that product (gitops.AuthzProductHost).
+const openBankingLabel = "fingate"
+
+// realmProfileAnnotation asks the organization-controller to give the Organization's realm the
+// realm profile it names (RealmProfileAnnotation of core/controllers/organization, which this
+// module cannot import). openBankingProfile is the one the partners' clients and the consent step
+// of the open-banking product need: without it the controller makes no partner client.
+const (
+	realmProfileAnnotation = "orgs.openova.io/realm-profile"
+	openBankingProfile     = "open-banking"
+)
+
+// errListed ends an update of an Organization that holds all it would write already.
 var errListed = errors.New("the Organization lists every passthrough label")
 
 // Port is the public port of the console Gateway's HTTPS listener, the only port its passthrough
@@ -70,7 +84,8 @@ func Labels(endpoints []Endpoint) []string {
 	return labels
 }
 
-// add adds labels to spec.tenantPublic.passthroughHosts of the Organization's file. The
+// add adds labels to spec.tenantPublic.passthroughHosts of the Organization's file, and the
+// annotation realmProfileAnnotation when the open-banking product's label is one of them. The
 // Organization must have a domain of its own (spec.tenantPublic.parentDomain): the listener serves
 // <label>.<subdomain>.<parentDomain>. More labels than the CRD allows is a refusal. Both refusals
 // are an *intent.SchemaError, which the install answers 422.
@@ -89,17 +104,26 @@ func add(obj *unstructured.Unstructured, labels []string) error {
 			next = append(next, l)
 		}
 	}
-	if len(next) == len(have) {
+	ann := obj.GetAnnotations()
+	ask := slices.Contains(labels, openBankingLabel) && ann[realmProfileAnnotation] != openBankingProfile
+	if len(next) == len(have) && !ask {
 		return errListed
 	}
 	if len(next) > MaxHosts {
 		return &intent.SchemaError{Kind: "Organization", Name: obj.GetName(), Errors: field.ErrorList{field.TooMany(field.NewPath("spec", "tenantPublic", "passthroughHosts"), len(next), MaxHosts)}}
 	}
+	if ask {
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		ann[realmProfileAnnotation] = openBankingProfile
+		obj.SetAnnotations(ann)
+	}
 	return unstructured.SetNestedStringSlice(obj.Object, next, "spec", "tenantPublic", "passthroughHosts")
 }
 
 // Write commits labels into the file of Organization org; nothing when labels is empty or the
-// file lists them already. A failure refuses the install: without the listener the host is not
+// file holds them and what they ask for already. A failure refuses the install: without the listener the host is not
 // served. An Organization without a file is gitwrite.ErrNotFound, which the install answers 404.
 func Write(ctx context.Context, orgDeps func(context.Context) (intent.Deps, error), org string, labels []string, author gitwrite.Identity) error {
 	if len(labels) == 0 {
