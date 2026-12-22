@@ -24,8 +24,11 @@ const defaultDeploymentsDir = "/var/lib/catalyst/deployments"
 // storeRecords reads the deployment store for the network registry (#7938).
 type storeRecords struct{ st *store.Store }
 
+// registryRecord is what the registry reads of a store record: id, status,
+// owner and the request as the handler restores it (fromRecord), whose regions
+// give the deployment's provider groups.
 func registryRecord(rec store.Record) lifecycle.DeploymentRecord {
-	return lifecycle.DeploymentRecord{ID: rec.ID, Status: rec.Status, OwnerEmail: rec.OwnerEmail}
+	return lifecycle.DeploymentRecord{ID: rec.ID, Status: rec.Status, OwnerEmail: rec.OwnerEmail, Request: rec.Request.ToProvisionerRequest()}
 }
 
 func (s storeRecords) Load(id string) (lifecycle.DeploymentRecord, error) {
