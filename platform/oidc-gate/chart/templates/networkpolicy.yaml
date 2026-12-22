@@ -34,13 +34,21 @@ An ipBlock/toCIDR rule matches neither an in-cluster pod identity (#4360)
 nor a ClusterMesh remote pod identity (#4656), so on a 2-region Sovereign a
 CIDR-shaped allow silently drops the region whose Keycloak backend is
 remote. Every rule below names identities.
+
+An identity rule reaches a peer region only when it also names the cluster:
+Cilium (policy-default-local-cluster) adds io.cilium.k8s.policy.cluster=<local>
+to every selector of a namespaced policy that does not carry that key. The
+Keycloak rule carries it with Exists, because Keycloak's Service is a
+ClusterMesh global Service whose backend is a pod of the peer region while
+this region has no ready Keycloak. DNS is local; the upstream reaches a peer
+only through rule 3b.
 */ -}}
 {{- $root := . -}}
 {{- $np := .Values.networkPolicy | default dict -}}
 {{- if and (ne (toString $np.enabled) "false") ($root.Capabilities.APIVersions.Has "cilium.io/v2") }}
 {{- $egressCfg := $np.egress | default dict -}}
 {{- /* #5358 — peer ClusterMesh cluster names; EMPTY (single-region) renders no
-     extra egress rule, so the policy stays byte-identical to 0.1.9. */ -}}
+     extra egress rule for the upstream. */ -}}
 {{- $peerClusters := (($root.Values.crossRegion | default dict).peerClusters | default list) -}}
 {{- $kcNamespace := $egressCfg.keycloakNamespace | default "keycloak" -}}
 {{- $kcPort := $egressCfg.keycloakPort | default 80 -}}
@@ -161,10 +169,16 @@ spec:
           rules:
             dns:
               - matchPattern: "*"
-    # 2. Keycloak backchannel — Service port AND Pod port 8080.
+    # 2. Keycloak backchannel — Service port AND Pod port 8080, in this cluster
+    #    or a peer one (the header says why the cluster key is here).
     - toEndpoints:
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: {{ $kcNamespace }}
+        - matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - {{ $kcNamespace | quote }}
       toPorts:
         - ports:
             - port: {{ $kcPort | quote }}

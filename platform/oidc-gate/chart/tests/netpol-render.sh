@@ -20,7 +20,9 @@
 #   2. the egress document allows 53/UDP AND 53/TCP to kube-system/kube-dns —
 #      asserted on the rule that names kube-dns, not on the document as a whole;
 #   3. it allows the Keycloak backchannel on the Service port AND the Pod port
-#      8080 (#4437's port trap: allowing only 80 drops it post-DNAT);
+#      8080 (#4437's port trap: allowing only 80 drops it post-DNAT), in every
+#      cluster of the mesh: Keycloak's Service is global, so its backend may be
+#      a pod of the peer region;
 #   4. it allows the instance's own upstream namespace + port, derived from the
 #      `upstream` URL so the policy cannot drift from what the proxy dials;
 #   5. NO toCIDR / ipBlock anywhere — a CIDR matches neither an in-cluster pod
@@ -58,6 +60,7 @@ cat >"$work/assert.py" <<'PY'
 """Structural assertions on a rendered policy document.
 
   assert.py rule   <render> <policy-name> <dest-namespace> <port> <protocol>
+  assert.py anycluster <render> <policy-name> <dest-namespace> <port> <protocol>
   assert.py absent <render> <policy-name> <substring>
   assert.py present <render> <policy-name> <substring>
 
@@ -91,6 +94,39 @@ if mode == "rule":
                 if str(p.get("port")) == port and str(p.get("protocol")) == proto:
                     sys.exit(0)
     print(f"FAIL: {name} has no egress rule allowing {port}/{proto} to namespace {ns}", file=sys.stderr)
+    print(body, file=sys.stderr)
+    sys.exit(1)
+
+if mode == "anycluster":
+    # Requires ONE egress rule with an endpoint selector that names the
+    # namespace AND carries the cluster key with Exists. A selector without
+    # that key matches the pods of the local cluster only.
+    ns, port, proto = sys.argv[4], sys.argv[5], sys.argv[6]
+
+    def any_cluster(ep):
+        exprs = ep.get("matchExpressions") or []
+        return any(
+            e.get("key") == "io.cilium.k8s.policy.cluster" and e.get("operator") == "Exists"
+            for e in exprs
+        ) and any(
+            e.get("key") == "k8s:io.kubernetes.pod.namespace"
+            and e.get("operator") == "In"
+            and e.get("values") == [ns]
+            for e in exprs
+        )
+
+    for rule in (doc.get("spec") or {}).get("egress") or []:
+        if not any(any_cluster(ep) for ep in rule.get("toEndpoints") or []):
+            continue
+        for tp in rule.get("toPorts") or []:
+            for p in tp.get("ports") or []:
+                if str(p.get("port")) == port and str(p.get("protocol")) == proto:
+                    sys.exit(0)
+    print(
+        f"FAIL: {name} has no egress rule allowing {port}/{proto} to namespace "
+        f"{ns} in every cluster of the mesh",
+        file=sys.stderr,
+    )
     print(body, file=sys.stderr)
     sys.exit(1)
 
@@ -129,9 +165,18 @@ if mode == "peerrule":
     sys.exit(1)
 
 if mode == "nopeer":
+    # No selector of the upstream's namespace may carry the cluster key. The
+    # Keycloak rule carries it with or without peers and is not looked at.
+    ns = sys.argv[4]
     for rule in (doc.get("spec") or {}).get("egress") or []:
         for ep in rule.get("toEndpoints") or []:
-            for e in ep.get("matchExpressions") or []:
+            exprs = ep.get("matchExpressions") or []
+            if not any(
+                e.get("key") == "k8s:io.kubernetes.pod.namespace" and ns in (e.get("values") or [])
+                for e in exprs
+            ):
+                continue
+            for e in exprs:
                 if e.get("key") == "io.cilium.k8s.policy.cluster":
                     print(f"FAIL: {name} rendered a peer-cluster rule with no peerClusters set", file=sys.stderr)
                     print(body, file=sys.stderr)
@@ -181,9 +226,12 @@ fi
 # 2. cluster DNS — both protocols, aimed at kube-system.
 assert rule "$work/on.yaml" "$egr" kube-system 53 UDP
 assert rule "$work/on.yaml" "$egr" kube-system 53 TCP
-# 3. Keycloak backchannel — Service port AND Pod port.
-assert rule "$work/on.yaml" "$egr" keycloak 80 TCP
-assert rule "$work/on.yaml" "$egr" keycloak 8080 TCP
+# 3. Keycloak backchannel — Service port AND Pod port, in every cluster of the
+#    mesh. While a region has no ready Keycloak its global Service resolves to a
+#    pod of the peer region, which a selector without the cluster key never
+#    matches: every sign-in through the gate then fails at the code exchange.
+assert anycluster "$work/on.yaml" "$egr" keycloak 80 TCP
+assert anycluster "$work/on.yaml" "$egr" keycloak 8080 TCP
 # 4. the instance's own upstream, taken from the upstream URL.
 assert rule "$work/on.yaml" "$egr" catalyst-system 8080 TCP
 echo "  PASS"
@@ -255,7 +303,7 @@ assert peerrule "$work/peer.yaml" "$gegr" peer-mesh-b guacamole 80 TCP
 assert peerrule "$work/peer.yaml" "$gegr" peer-mesh-b guacamole 8080 TCP
 # Vacuity in the other direction: with NO peers the rule must be absent, so a
 # green Case 6 cannot mean "the template always emits a peer rule".
-assert nopeer "$work/svcport-render.yaml" "$gegr"
+assert nopeer "$work/svcport-render.yaml" "$gegr" guacamole
 echo "  PASS"
 
 # ── Case 7: on a pair, every region serves every region's host (ACC-250) ────
