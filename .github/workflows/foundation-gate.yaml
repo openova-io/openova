@@ -200,7 +200,6 @@ on:
       - 'scripts/acceptance-sovereign.sh'
       - 'scripts/acceptance-gate.py'
       - 'scripts/acceptance_record.py'
-      - 'scripts/intent-lock-report.py'
       - 'scripts/gate-run-outcome.py'
       - 'scripts/gate-outside-dial.py'
       - 'scripts/check-zero-change-plan.sh'
