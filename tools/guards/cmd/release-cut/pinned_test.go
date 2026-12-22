@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -204,6 +206,105 @@ func TestCutPassesOverADeclaredCatalogueGap(t *testing.T) {
 	}
 	if got, want := f.atMain(t, unpublishedRegister), strings.TrimSpace("# The register.\nunpublished:\n"+row); got != want {
 		t.Errorf("the register on main:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// A chart the release pins with an empty tag or digest of an image of ours refuses the cut, a dry
+// run too, and names the chart, the file and the line; nothing is published and main does not move.
+func TestCutRefusesAPinnedChartWithAnEmptyImage(t *testing.T) {
+	needTools(t, "bash")
+	const values = "# new\nimage:\n  repository: ghcr.io/openova-io/openova/new\n  tag: \"\"\n"
+	want := "bp-new " + newDir + "/values.yaml:4 (image)"
+	inSeed := map[string]string{
+		newSlot:                       "",
+		seedFile:                      "---\nkind: Blueprint\nmetadata:\n  name: bp-new\nspec:\n  source:\n    chart: bp-new\n    version: 0.1.0\n",
+		"scripts/generate-catalog.py": "\n", // the stand-in would write the seed again
+	}
+	for _, c := range []struct {
+		name string
+		pr   map[string]string
+	}{{"a slot", nil}, {"the catalogue", inSeed}} {
+		for _, flags := range [][]string{{"-dry-run"}, {"-dry-run", "-registry", ""}, nil} {
+			t.Run(c.name+strings.Join(flags, ""), func(t *testing.T) {
+				pr := newChartPR(t)
+				pr[newDir+"/values.yaml"] = values
+				for file, text := range c.pr {
+					pr[file] = text
+				}
+				f, ft := cutFixture(t, pr, "1.0.0"), newFakeTools()
+				code, _, log := batchE2E(t, f, ft, flags...)
+				if code != 1 || !strings.Contains(log, want) {
+					t.Errorf("exit %d, want 1 and %q in the log", code, want)
+				}
+				if main := f.ref(t, "main"); main != f.p || len(ft.pushes) != 0 {
+					t.Errorf("main is %s (want %s), pushed %v", main, f.p, ft.pushes)
+				}
+			})
+		}
+	}
+}
+
+// The held pin of the image's first build fills the empty tag before the cut judges it.
+func TestCutTakesAnEmptyImageAHeldPinFills(t *testing.T) {
+	needTools(t, "bash")
+	pr := newChartPR(t)
+	pr[newDir+"/values.yaml"] = "image:\n  repository: ghcr.io/openova-io/openova/new\n  tag: \"\"\n"
+	f, ft := cutFixture(t, pr, "1.0.0"), newFakeTools()
+	writeFile(t, f.work, newDir+"/values.yaml", strings.Replace(pr[newDir+"/values.yaml"], `""`, `"abc1234"`, 1))
+	holdPins(t, f.work, "2026-12-18T01:00:00Z", "deploy: new abc1234", newDir+"/values.yaml")
+	if code, _, _ := batchE2E(t, f, ft); code != 0 {
+		t.Fatalf("exit %d, want 0", code)
+	}
+	if got := f.atMain(t, newDir+"/values.yaml"); !strings.Contains(got, `tag: "abc1234"`) {
+		t.Errorf("the values on main:\n%s", got)
+	}
+}
+
+func TestEmptyImages(t *testing.T) {
+	const ours = "repository: ghcr.io/openova-io/openova/a\n"
+	for _, c := range []struct {
+		name, values string
+		want         []emptyImage
+	}{
+		{"an empty tag with a comment", "a:\n  image:\n    " + ours + "    # pinned by its build\n    tag: \"\"  # a pin\n", []emptyImage{{"a.image", 5}}},
+		{"a null digest above the name", "image:\n  digest:\n  " + ours, []emptyImage{{"image", 2}}},
+		{"both empty", "image:\n  " + ours + "  tag: ''\n  digest: \"\"\n", []emptyImage{{"image", 3}}},
+		{"a name through a proxy, with a comment", "image:\n  repository: \"harbor.example.com/proxy-ghcr/openova-io/a\" # ours\n  tag: ~\n", []emptyImage{{"image", 3}}},
+		{"a name beside its registry", "image:\n  registry: ghcr.io\n  repository: openova-io/a\n  tag: \"\"\n", []emptyImage{{"image", 4}}},
+		{"the second item of a list", "l:\n  - tag: b1\n    image: ghcr.io/openova-io/a\n  - image: ghcr.io/openova-io/b\n    env:\n      - tag: b2\n    tag: \"\"\n", []emptyImage{{"l", 7}}},
+		{"a tag and no digest", "image:\n  " + ours + "  tag: abc1234\n  digest: \"\"\n", nil},
+		{"a digest and no tag", "image:\n  tag: \"\"\n  " + ours + "  digest: sha256:1\n", nil},
+		{"the version in the name", "image:\n  repository: ghcr.io/openova-io/a:abc1234\n  tag: \"\"\n", nil},
+		{"an image of another", "image:\n  repository: ghcr.io/example/a\n  tag: \"\"\n", nil},
+		{"the empty tag of a neighbour", "a:\n  " + ours + "  tag: abc1234\nb:\n  repository: example/b\n  tag: \"\"\n", nil},
+	} {
+		if got := emptyImages(c.values); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+// Every row of emptyByDesign names a chart this repository pins and an image that is empty there:
+// a row that outlives its image would let the next empty one through.
+func TestEmptyByDesignIsEmptyInThisRepository(t *testing.T) {
+	root := repoRoot(t)
+	pins, err := pinnedCharts(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folders, err := chartFolders(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range emptyByDesign {
+		values, err := readIfThere(filepath.Join(root, folders[d.chart], "values.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(pins, func(p chartPin) bool { return p.name == d.chart }) ||
+			!slices.ContainsFunc(emptyImages(values), func(e emptyImage) bool { return e.block == d.image }) || d.why == "" {
+			t.Errorf("%s %s: no pinned chart holds this image empty, or the row has no reason", d.chart, d.image)
+		}
 	}
 }
 

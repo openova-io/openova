@@ -138,6 +138,126 @@ func registered(register, name string) bool {
 	return false
 }
 
+// emptyByDesign are the images of ours whose tag and digest are empty in the values of a pinned
+// chart on purpose: the chart, the block of its values.yaml that names the image, and what names
+// the version instead. An image a build pins (tag: "" until its first pin) has no row here.
+var emptyByDesign = []struct{ chart, image, why string }{
+	{"bp-agenity", "image", "an empty tag is the chart's appVersion"},
+	{"bp-chargeback", "image", "an empty tag is the chart's appVersion"},
+	{"bp-conformance", "image", "bootstrap-kit slot 99 sets the tag and the digest; at its defaults the chart renders nothing"},
+	{"bp-openova-mcp", "image", "an empty tag is the chart's appVersion"},
+	{"bp-ops-records", "image", "an empty tag is the chart's appVersion"},
+}
+
+var (
+	// a key that names an image of ours without its version, from our registry or a proxy of it.
+	ownImageName = regexp.MustCompile(`^\s*(?:-\s+)?(?:image|repository):\s*["']?(?:[\w.:-]+/)*openova-io/[^\s"'@:]+["']?\s*$`)
+	versionKey   = regexp.MustCompile(`^\s*(?:-\s+)?(?:tag|digest):(.*)$`)
+)
+
+// emptyImage is an image of ours that values name without a version: the block that holds it
+// (capabilityBinding.image) and the number of its first empty line.
+type emptyImage struct {
+	block string
+	line  int
+}
+
+// emptyImages are the images of ours in the values whose tag and digest, as many of the two as the
+// block has, are all empty.
+func emptyImages(values string) []emptyImage {
+	lines := splitLines(values)
+	var found []emptyImage
+	for i := range lines {
+		if blankOrComment(lines[i]) || !ownImageName.MatchString(body(lines[i])) {
+			continue
+		}
+		first := 0
+		for _, j := range mappingLines(lines, i) {
+			m := versionKey.FindStringSubmatch(strings.TrimRight(lines[j], "\r\n"))
+			if m == nil {
+				continue
+			}
+			if v := scalar(m[1]); v != "" && v != "null" && v != "~" {
+				first = 0
+				break
+			}
+			if first == 0 {
+				first = j + 1
+			}
+		}
+		if first > 0 {
+			parents := strings.Split(lineKey(lines, i), " > ")
+			parents = parents[:len(parents)-1]
+			for k, p := range parents {
+				parents[k] = strings.TrimSuffix(p, ":")
+			}
+			found = append(found, emptyImage{strings.Join(parents, "."), first})
+		}
+	}
+	return found
+}
+
+// mappingLines are the lines that hold a key of the mapping line i is a key of, in file order.
+func mappingLines(lines []string, i int) []int {
+	col := keyColumn(lines[i])
+	opens := func(j int) bool { return indent(lines[j]) < col } // the list item that opens the mapping
+	from := i
+	for j := i - 1; j >= 0 && !opens(from); j-- {
+		if blankOrComment(lines[j]) || (indent(lines[j]) >= col && keyColumn(lines[j]) != col) {
+			continue // a value of a key above
+		}
+		if keyColumn(lines[j]) != col {
+			break // the parent
+		}
+		from = j
+	}
+	var keys []int
+	for j := from; j < len(lines); j++ {
+		if blankOrComment(lines[j]) {
+			continue
+		}
+		if j > from && opens(j) {
+			break // left of the mapping, or the next list item
+		}
+		if keyColumn(lines[j]) == col {
+			keys = append(keys, j)
+		}
+	}
+	return keys
+}
+
+// refuseEmptyImages refuses the pinned charts whose values name an image of ours without a
+// version, but for the images emptyByDesign declares. Such a chart renders nothing, or fails its
+// render, on every Sovereign that installs it, and the registry holds it as any other version.
+func refuseEmptyImages(worktree string, pins []chartPin, folders map[string]string) error {
+	declared := map[[2]string]bool{}
+	for _, d := range emptyByDesign {
+		declared[[2]string{d.chart, d.image}] = true
+	}
+	seen := map[string]bool{}
+	var empty []string
+	for _, p := range pins {
+		dir := folders[p.name]
+		if dir == "" || seen[p.name] {
+			continue
+		}
+		seen[p.name] = true
+		values, err := readIfThere(filepath.Join(worktree, dir, "values.yaml"))
+		if err != nil {
+			return err
+		}
+		for _, e := range emptyImages(values) {
+			if !declared[[2]string{p.name, e.block}] {
+				empty = append(empty, fmt.Sprintf("%s %s/values.yaml:%d (%s)", p.name, dir, e.line, e.block))
+			}
+		}
+	}
+	if len(empty) == 0 {
+		return nil
+	}
+	return refuse("the release pins %d image(s) of ours with an empty tag or digest, and no held pin fills them; run the build that pins each image, then cut again: %s", len(empty), strings.Join(empty, "; "))
+}
+
 // pinState is what the registry holds of the charts the tree pins.
 type pinState struct {
 	have     map[string]bool // "<name> <version>": in the registry, or published by this cut
@@ -156,16 +276,18 @@ func (s pinState) key(name, version string) string { return name + " " + version
 // a pin of it is behind that version: a new chart, or one whose version line a held pin moved,
 // neither of which is in the release set. A pin that no chart folder stands behind is refused
 // here: nothing can publish it. The one exception is a catalogue pin the register declares.
+// Before it asks anything it refuses a pinned chart with an empty image, on a cut without a
+// registry too: the held pins are in the tree, and no later step fills an image.
 func (s pinState) readPins(o cutOptions, w gitRepo) error {
-	if o.reg == nil {
-		return nil
-	}
 	pins, err := pinnedCharts(w.dir)
 	if err != nil {
 		return err
 	}
 	folders, err := chartFolders(w.dir)
 	if err != nil {
+		return err
+	}
+	if err := refuseEmptyImages(w.dir, pins, folders); err != nil || o.reg == nil {
 		return err
 	}
 	for _, p := range pins {
