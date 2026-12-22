@@ -6289,7 +6289,7 @@ packages:
     expect: "merged"
   acceptance:
   - id: A1
-    run: "grep -c -F '\"the name still answers: DNS for the app FQDN resolves only to the shared ingress or only to the addresses of \"+to.ID, func(ev Evidence) error {' tests/acceptance/sovereign/internal/suite/journeys.go | grep -qx 1"
+    run: "grep -c -F '\"the name follows the Primary: DNS for the app FQDN resolves only to the addresses of \"+to.ID, func(ev Evidence) error {' tests/acceptance/sovereign/internal/suite/journeys.go | grep -qx 1"
   - id: A2
     run: "! grep -q -F 'DNS for the app FQDN answers with' tests/acceptance/sovereign/internal/suite/journeys.go"
   - id: A3
@@ -6298,10 +6298,10 @@ packages:
   adr: null
   due: null
   budget: null
-  repeatable: true
-  ticket_rev: 2
+  repeatable: false
+  ticket_rev: 3
   dropped: false
-  delivers: The DNS step of each move in the acceptance suite is named for what it checks, so a record no longer claims that DNS moved to the new region when the name answered with the shared ingress.
+  delivers: The DNS step of each move in the acceptance suite is named for what it checks, so a record no longer claims that DNS moved to the new region when the name answered with the shared ingress. The fix merged on 19 November 2026; this revision records it as done.
 - id: FND-910
   title: Dependency updates (standing package)
   area: FND
@@ -10578,8 +10578,23 @@ packages:
   - .github/workflows/check-catalog-generated-drift.yaml
   - .github/workflows/check-vendor-coupling.yaml
   - .github/workflows/tree-guards.yaml
+  - clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml
+  - clusters/_template/bootstrap-kit/55-bp-hcloud-ccm-source.yaml
+  - clusters/_template/bootstrap-kit/55a-bp-hcloud-csi-source.yaml
+  - clusters/_template/bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml
+  - clusters/_template/bootstrap-kit/55c-bp-huawei-cloud-controller-source.yaml
+  - clusters/_template/bootstrap-kit/kustomization.yaml
+  - clusters/_template/bootstrap-kit/placement.yaml
+  - clusters/_template/providers/hetzner/kustomization.yaml
+  - clusters/_template/providers/hetzner/placement.yaml
+  - clusters/_template/providers/hetzner/sources/kustomization.yaml
+  - clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc/kustomization.yaml
+  - clusters/_template/providers/huawei/kustomization.yaml
+  - clusters/_template/providers/huawei/placement.yaml
+  - clusters/_template/providers/huawei/sources/kustomization.yaml
   - core/controllers/organization/internal/controller/provisioning_postconditions.go
   - core/controllers/organization/internal/controller/tenant_dns.go
+  - docs/generated/bootstrap-slots.md
   - docs/ledger/deleted-paths.txt
   - docs/ledger/plan/done/CLD-212.yaml
   - docs/ledger/plan/found/CLD-212.md
@@ -10591,6 +10606,7 @@ packages:
   - platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml
   - products/catalyst/bootstrap/api/cmd/catalyst-dns/main.go
   - products/catalyst/bootstrap/api/cmd/verify-purge/main.go
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/api/internal/cloudprofile/cloudprofile.go
   - products/catalyst/bootstrap/api/internal/cloudprofile/cloudprofile_test.go
   - products/catalyst/bootstrap/api/internal/cloudprofile/noderegion.go
@@ -10640,6 +10656,7 @@ packages:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/networking/NetworkingPage.tsx
   - products/catalyst/bootstrap/ui/src/pages/sovereign/resources/ResourcesListPage.test.tsx
   - products/catalyst/bootstrap/ui/src/pages/sovereign/resources/ResourcesListPage.tsx
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/bootstrap/ui/src/shared/constants/displayTerms.generated.ts
   - products/catalyst/bootstrap/ui/src/widgets/architecture-graph/k8sAdapter.test.ts
   - products/catalyst/bootstrap/ui/src/widgets/architecture-graph/k8sAdapter.ts
@@ -10647,10 +10664,16 @@ packages:
   - products/catalyst/bootstrap/ui/src/widgets/architecture-graph/useK8sCacheStream.ts
   - products/catalyst/bootstrap/ui/src/widgets/bootstrap-progress/BootstrapProgress.tsx
   - scripts/baselines/api-structure.json
+  - scripts/audit-placement-conformance.py
   - scripts/check-controller-workflow-uniformity.sh
+  - scripts/check-reserved-slugs.py
   - scripts/check-vendor-coupling.sh
   - scripts/network-guards-baseline.tsv
   - scripts/provider-leak-baseline.tsv
+  - scripts/render-slot-placement.py
+  - scripts/tests/render_slot_placement_hostbridge_test.py
+  - tests/e2e/bootstrap-kit/kit_profile_net327_test.go
+  - tests/e2e/bootstrap-kit/provider_pack_cld144_test.go
   - tools/guards/README.md
   - tools/guards/cmd/display-terms/main.go
   - tools/guards/cmd/display-terms/main_test.go
@@ -10673,16 +10696,18 @@ packages:
     run: "cd tools/guards && go run ./cmd/provider-hard-zero"
   - id: A3
     run: "test ! -e scripts/check-vendor-coupling.sh && test ! -e .github/workflows/check-vendor-coupling.yaml && cd tools/guards && go run ./cmd/trigger-reads"
+  - id: A4
+    run: "python3 scripts/check-provider-leaks.py --check"
   rollback: revert
   adr: null
   due: null
   budget:
-    files: 95
-    lines: 2600
+    files: 115
+    lines: 3200
   repeatable: false
-  ticket_rev: 6
+  ticket_rev: 7
   dropped: false
-  delivers: A Go guard in the module tools/guards holds seven shared directories at hard zero for the provider-leak scanner, so that no shared file under them may name a cloud provider, and the older vendor-coupling guard and its workflow are deleted.
+  delivers: A Go guard in the module tools/guards holds seven shared directories at hard zero for the provider-leak scanner, so that no shared file under them may name a cloud provider, the last provider names of the shared kit move into the provider packs, and the older vendor-coupling guard and its workflow are deleted.
 - id: CLD-221
   title: 'Object storage, native side: unit module day2/objectbucket and Composition objectbucket-native'
   area: CLD
@@ -13719,6 +13744,14 @@ packages:
   touches:
   - products/catalyst/chart/values.yaml
   - scripts/baselines/lock-stages.json
+  - core/controllers/application/internal/controller/application_controller.go
+  - core/controllers/application/internal/controller/application_controller*_test.go
+  - core/controllers/organization/internal/controller/per_org_flux.go
+  - core/controllers/organization/internal/controller/per_org_flux*_test.go
+  - products/catalyst/bootstrap/api/internal/handler/clustermesh.go
+  - products/catalyst/bootstrap/api/internal/handler/clustermesh*_test.go
+  - products/catalyst/bootstrap/api/internal/sitetunnel/sitetunnel.go
+  - products/catalyst/bootstrap/api/internal/sitetunnel/sitetunnel_test.go
   resources: []
   flips: []
   implements: []
@@ -13731,14 +13764,20 @@ packages:
     run: "grep -q -x -F '    flux: deny' products/catalyst/chart/values.yaml && bash products/catalyst/chart/tests/intent-lock.sh products/catalyst/chart"
   - id: A2
     run: "grep -q -x -F '    \"flux\": \"deny\",' scripts/baselines/lock-stages.json && python3 scripts/check-lock-stages.py"
+  - id: A3
+    run: "! grep -q -F 'func patchKustomization(' products/catalyst/bootstrap/api/internal/handler/clustermesh.go && cd products/catalyst/bootstrap/api && go test ./internal/sitetunnel/ -count=1 && go test ./internal/handler/ -run 'ClusterMesh' -count=1"
+  - id: A4
+    run: "! grep -q -F 'Delete(ctx, hrName, metav1.DeleteOptions{})' core/controllers/application/internal/controller/application_controller.go && ! grep -q -F 'Delete(ctx, objName, metav1.DeleteOptions{})' core/controllers/application/internal/controller/application_controller.go && ! grep -q -F '{fluxGitRepositoryGVK, gitRepoName},' core/controllers/organization/internal/controller/per_org_flux.go && cd core/controllers && go test ./application/... ./organization/... -count=1"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 25
+    lines: 1500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: Stage flux of the intent lock renders at deny with its baseline line at deny, and the writers outside Flux that the deny refuses are listed for the packages that remove them.
+  delivers: Stage flux of the intent lock renders at deny with its baseline line at deny, the three programs that still wrote Flux objects directly in every install (the cross-region wiring with its site tunnel, the removal of an Organization, the removal of an Application) reach the same result through Git, and the writers of legacy objects that the deny refuses are listed for the packages that remove them.
 - id: SOV-270
   title: The proof exercises certificate, mail, Organization and inbound
   area: SOV
@@ -26920,7 +26959,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: A managed cluster and a reference cluster of the same Sovereign are meshed over the private link, declared in Git like every other mesh of the platform. If the spike measured mesh.cilium false for the class, this task is dropped and the class file says single region only.
 - id: NET-327
   title: Bootstrap kit profile for a managed cluster
@@ -29938,7 +29977,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [SVC-130, SVC-135, SVC-170]
-  after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SOV-720, SEC-103, SEC-104, SEC-105, SEC-224, SEC-274, SEC-330, NET-040, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-183, AIP-184, AIP-203, AIP-204, AIP-226, AIP-228, AIP-243, AIP-244, AIP-245, AIP-291, AIP-293, INF-110, INF-160, INF-240, INF-260, INF-450, INF-465, MIG-102, MIG-152, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-301, PRD-302, PRD-303, PRD-304, PRD-305, PRD-306, PRD-507, PRD-604, PRD-606, PRD-703]
+  after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SOV-720, SEC-103, SEC-104, SEC-105, SEC-224, SEC-274, SEC-330, NET-040, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-183, AIP-184, AIP-203, AIP-204, AIP-226, AIP-228, AIP-243, AIP-244, AIP-245, AIP-291, INF-110, INF-160, INF-240, INF-260, INF-450, INF-465, MIG-102, MIG-152, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-301, PRD-302, PRD-303, PRD-304, PRD-305, PRD-306, PRD-507, PRD-604, PRD-606, PRD-703]
   touches:
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
@@ -48984,7 +49023,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: The controller pushes the list of moved addresses to the relays, resolves map entries that name an extension, and probes for a duplicate address before a machine starts.
 - id: MIG-144
   title: Extension gate checks
@@ -49014,7 +49053,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: The wiring from an extension to its relay is proven on the local pack of every pull request, a split subnet is proven on the reference cloud, and both checks are required.
 - id: MIG-145
   title: '`NetworkExtension` definition with two Compositions (outline)'
@@ -49280,7 +49319,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: The sovereign-admin console has an Extensions page that shows tunnel state and lets a person create an extension, move its gateway and read the source relay's start arguments.
 - id: MIG-156
   title: Intent round-trip check
