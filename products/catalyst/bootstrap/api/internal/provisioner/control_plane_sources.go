@@ -120,6 +120,12 @@ func AdmitRequest(req *Request) (int, error) {
 	if err := CheckControlPlaneSources(*req); err != nil {
 		return http.StatusUnprocessableEntity, err
 	}
+	// A control plane on a pack that boots only from the pinned node content
+	// is refused here while this parent holds no pin: before the release is
+	// read and before anything is created or spent.
+	if err := CheckNodeContentPin(*req, nodeContentFromEnv()); err != nil {
+		return http.StatusUnprocessableEntity, err
+	}
 	if err := AdmitRelease(context.Background(), req); err != nil {
 		return releaseAnswer(err)
 	}

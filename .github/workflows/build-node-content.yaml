@@ -8,8 +8,12 @@
 # (core/cmd/sovereign-ops), so a build reads only public sources and needs no secret: a
 # pull-request run builds and compares, publishes nothing and is given no secret. Only on
 # main the registry login runs, the second build is pushed, signed through the shared signing
-# action, and its digest is recorded as artifactDigest in the manifest on the pending-release
-# branch, the way build-sovereign-ops.yaml records its pins.
+# action, and its digest and the content version it built (contentVersion of the manifest) are
+# recorded as the values provisioner.nodeContentDigest and provisioner.nodeContentVersion of the
+# parent's chart (products/catalyst/chart/values.yaml) on the pending-release branch, the way
+# catalyst-build.yaml records the API's image tag there; the release cut applies them, and the
+# API passes them to every deployment as the module inputs node_content_digest and
+# node_content_version.
 name: Build node-content
 
 on:
@@ -195,18 +199,26 @@ jobs:
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
 
-      # The manifest holds exactly one artifactDigest line; the digest of the signed artifact
-      # replaces it.
+      # The parent's chart holds exactly one nodeContentDigest and one nodeContentVersion line;
+      # the digest of the signed artifact and the contentVersion of the manifest (the one source
+      # of the version) replace them, together.
       - name: Record the artifact digest in the manifest
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          f=infra/node-content/manifest.yaml
-          test "$(grep -c '^  artifactDigest: ' "$f")" = 1
-          sed -i -E "s|^  artifactDigest: .*\$|  artifactDigest: \"${DIGEST}\"|" "$f"
-          grep -qx "  artifactDigest: \"${DIGEST}\"" "$f"
+          m=infra/node-content/manifest.yaml
+          f=products/catalyst/chart/values.yaml
+          test "$(grep -c '^contentVersion: ' "$m")" = 1
+          VERSION="$(sed -n -E 's/^contentVersion: *"?([^"]*)"? *$/\1/p' "$m")"
+          test -n "${VERSION}"
+          test "$(grep -c '^  nodeContentDigest: ' "$f")" = 1
+          test "$(grep -c '^  nodeContentVersion: ' "$f")" = 1
+          sed -i -E "s|^  nodeContentDigest: .*\$|  nodeContentDigest: \"${DIGEST}\"|" "$f"
+          sed -i -E "s|^  nodeContentVersion: .*\$|  nodeContentVersion: \"${VERSION}\"|" "$f"
+          grep -qx "  nodeContentDigest: \"${DIGEST}\"" "$f"
+          grep -qx "  nodeContentVersion: \"${VERSION}\"" "$f"
           git diff -- "$f"
 
       - name: Push the artifact pin
@@ -214,7 +226,7 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
-          paths: infra/node-content/manifest.yaml
+          paths: products/catalyst/chart/values.yaml
           commit-message: "deploy: pin node-content artifact ${{ steps.build.outputs.digest }} (built from ${{ steps.vars.outputs.sha_short }})"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 

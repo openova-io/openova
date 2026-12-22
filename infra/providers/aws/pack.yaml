@@ -17,7 +17,8 @@ spec:
   # the reserved SSH principal 'ec2-user' is a fixed name in the access
   # controller and the guacamole CRD, not a dependency on this cloud.
   leakTokens: [amazonaws]
-  # The control-plane user data is larger than the 16384 bytes this cloud
-  # takes, so the module refuses a control plane at plan (variables.tf, the
-  # validation of regions): every region's control_plane_size is empty.
-  rolesNotOffered: [control-plane]
+  # Every role is offered. A control plane boots from the machine image of
+  # the pinned node content the parent passes (node_content_digest and
+  # node_content_version), whose user data fits the 16384 bytes this cloud
+  # takes; with both empty the module's validation of regions refuses a
+  # control plane by name at plan, before anything is created.

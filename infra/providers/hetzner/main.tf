@@ -985,7 +985,7 @@ locals {
     render_region_kustomization = false
     gateway_host_network        = false
     provider_overlay_path       = "./clusters/_template/providers/hetzner"
-    node_content_version        = var.node_content_version
+    node_content_version        = var.node_content_digest == "" ? var.node_content_version : ""
     parent_defaults_from_image  = var.parent_defaults_from_image
     firstboot_sources = {
       registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
@@ -1629,7 +1629,7 @@ locals {
             --data-binary @- \
             "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
       PUT
-      node_content_version       = var.node_content_version
+      node_content_version       = var.node_content_digest == "" ? var.node_content_version : ""
       parent_defaults_from_image = var.parent_defaults_from_image
       firstboot_sources = {
         registry_host                = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")

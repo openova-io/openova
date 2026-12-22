@@ -201,7 +201,8 @@
           "additionalProperties": false,
           "required": ["userDataLimitBytes"],
           "properties": {
-            "userDataLimitBytes": {"type": "integer", "minimum": 0, "description": "0: no limit. Reader: scripts/cloudinit-size-check.sh (CLD-132)."}
+            "userDataLimitBytes": {"type": "integer", "minimum": 0, "description": "0: no limit. Reader: scripts/cloudinit-size-check.sh (CLD-132)."},
+      "controlPlaneNeedsNodeContent": {"type": "boolean", "description": "true: the pack's control plane boots only from the machine image of the parent's pinned node content (the image form of first boot); the parent's admission refuses a request with a control plane on this pack while CATALYST_NODE_CONTENT_DIGEST and CATALYST_NODE_CONTENT_VERSION are not both set. Absent: false. Reader: products/catalyst/bootstrap/api/internal/provisioner/node_content_admission.go."}
           }
         },
         "naming": {

@@ -744,6 +744,17 @@ spec:
               value: {{ join "," .Values.provisioner.egressCIDRs | quote }}
             - name: CATALYST_DEFAULT_ADMIN_CIDRS
               value: {{ join "," .Values.provisioner.defaultAdminCIDRs | quote }}
+            # CATALYST_NODE_CONTENT_DIGEST / CATALYST_NODE_CONTENT_VERSION —
+            # the pinned node content (values provisioner.nodeContentDigest
+            # and provisioner.nodeContentVersion) that catalyst-api writes
+            # into every deployment as the module inputs node_content_digest
+            # and node_content_version. Both empty until the release cut
+            # applies the pin of the node content's build. The Kustomize twin
+            # reads the same names from ConfigMap catalyst-provisioner.
+            - name: CATALYST_NODE_CONTENT_DIGEST
+              value: {{ .Values.provisioner.nodeContentDigest | quote }}
+            - name: CATALYST_NODE_CONTENT_VERSION
+              value: {{ .Values.provisioner.nodeContentVersion | quote }}
             # CATALYST_POWERDNS_API_KEY — the key of the PowerDNS this Pod
             # runs beside (CATALYST_POWERDNS_API_URL below). On a parent it
             # is the parent's own key, for its pool zones and the delegation

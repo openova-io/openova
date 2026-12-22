@@ -17,6 +17,10 @@ moved	tag: "" # the build writes the commit	tag: "abc1234" # the build writes th
 moved	    tag: ""	    tag: "0123456789abcdef0123456789abcdef01234567"
 moved	  tag: ""	  tag: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 moved	tag: "abc1234"	tag: ""
+# The pin of the node content (build-node-content.yaml) on the parent's chart: the digest and the
+# contentVersion it built, both written by one step and applied by the cut.
+moved	  nodeContentDigest: ""	  nodeContentDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+moved	  nodeContentVersion: ""	  nodeContentVersion: "v1.35.10-k3s1-1"
 same	tag: ""	tag: ""
 same	tag: ""	tag: ''
 same	tag: ""	tag: "" # a comment

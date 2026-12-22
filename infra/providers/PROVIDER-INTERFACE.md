@@ -51,6 +51,8 @@ Every module declares all 33 with exactly this type. "none" in the default colum
 | `wildcard_cert_use_staging` | string | no | `"false"` | no | Switch to the staging certificate authority |
 | `region_count_total` | number | no | `0` | no | The number of regions of the whole Sovereign when more than one module builds its regions. 0 means the length of `regions`. It sizes the pod supernet |
 | `peer_registry_json` | string | no | `""` | no | The `network_registry` region entries (a JSON list) of the regions of the same Sovereign that other modules build. Section 2.1 states what the firewall admits |
+| `node_content_digest` | string | no | `""` | no | The digest of the pinned node content (`sha256:` and 64 hex digits). The parent passes it from its own configuration, with `node_content_version`: both set or both empty. A module that boots its control plane from the machine image of that content looks the image up by this digest; every other module accepts the pair and ignores it |
+| `node_content_version` | string | no | `""` | no | The content version of the pinned node content (the `contentVersion` of `infra/node-content/manifest.yaml` that the build pinned). Set with `node_content_digest` |
 
 The one `regions` type:
 
@@ -188,6 +190,8 @@ A peer entry without `siteTunnel` adds none of these. First boot: a module whose
 - Tags and labels are not part of contract version 1. No shared code reads a tag. A pack may tag its resources as it likes.
 
 ### 4. Shared bootstrap template (cloud-init contract)
+
+A pack whose control plane boots only from the machine image of the parent's pinned node content (the image form of first boot) declares `spec.bootstrap.controlPlaneNeedsNodeContent: true` in its `profile.yaml`; absent means false. The parent's admission then refuses a request with a control plane on that pack while `CATALYST_NODE_CONTENT_DIGEST` and `CATALYST_NODE_CONTENT_VERSION` are not both set, before anything is created or spent; the module's own refusal at plan stays as the second line of defence. The conformance test `TestProviderPacks` holds that such a pack offers the control plane and declares the inputs `node_content_digest` and `node_content_version`.
 
 Every module renders the control-plane boot data with the one shared template, `infra/providers/_shared/cloudinit-control-plane.tftpl`. The template has no test on the provider name. Each module passes these 19 inputs. The first eight exist today. The next six are new: later work packages of area CLD add them. The next four are the outputs of the module's seal hook for the region of the render (contract C8, `docs/contracts/c8-seal-provider.md`; SEC-152). The last is the region's peer list of the mesh layer (NET-131).
 

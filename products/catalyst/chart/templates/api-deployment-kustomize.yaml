@@ -538,6 +538,24 @@ spec:
                   name: catalyst-provisioner
                   key: default-admin-cidrs
                   optional: true
+            # CATALYST_NODE_CONTENT_DIGEST / CATALYST_NODE_CONTENT_VERSION —
+            # the pinned node content that catalyst-api writes into every
+            # deployment as the module inputs node_content_digest and
+            # node_content_version, from the keys node-content-digest and
+            # node-content-version of the same ConfigMap. Without them both
+            # inputs are empty.
+            - name: CATALYST_NODE_CONTENT_DIGEST
+              valueFrom:
+                configMapKeyRef:
+                  name: catalyst-provisioner
+                  key: node-content-digest
+                  optional: true
+            - name: CATALYST_NODE_CONTENT_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: catalyst-provisioner
+                  key: node-content-version
+                  optional: true
             # CATALYST_POWERDNS_API_KEY — contabo PowerDNS API key (PR
             # #681 followup). The value is interpolated into the new
             # Sovereign's `cert-manager/powerdns-api-credentials` Secret
