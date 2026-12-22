@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T05:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-22T06:00:02Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10677](https://github.com/openova-io/openova/issues/10677) | MIG-120 Package landing: the landing Workspace in Go | Other |
 | [#10680](https://github.com/openova-io/openova/issues/10680) | SOV-250 registry-pivot only removes the origin endpoint | Other |
 | [#10682](https://github.com/openova-io/openova/issues/10682) | PRD-605 Outbox relay and the events operations | Other |
 | [#10683](https://github.com/openova-io/openova/issues/10683) | SEC-273 Image verification denies; check SEC-G14 | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11195](https://github.com/openova-io/openova/issues/11195) | CLD-203 AWS unit module nodepool and its Composition | Other |
 | [#11233](https://github.com/openova-io/openova/issues/11233) | Axon: a pool of several logins, picked per run by usage (least-utilized, fill-fi | Other |
 | [#11252](https://github.com/openova-io/openova/issues/11252) | A new chart turns the catalogue pin check red on every later pull request until  | Other |
+| [#11255](https://github.com/openova-io/openova/issues/11255) | feat(axon): OpenAI/vLLM parity, cache-aware stateless turns, cache-affine login  | Other |
 
 ---
 
