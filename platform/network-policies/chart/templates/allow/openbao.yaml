@@ -10,7 +10,7 @@ In, on 8200, the callers the openbao entry of bp-plane-isolation names with
 their lines (platform/plane-isolation/chart/values.yaml lines 100 to 216),
 each of which has its egress rule in its own allow file or is not yet under
 default deny: catalyst-system, sso-bridge, cert-manager, org-services,
-seaweedfs, axon, powerdns, powerdns-admin, shared-data, crossplane-system
+seaweedfs, axon, powerdns-admin, shared-data, crossplane-system
 and machine-ops (the two controllers' erase and the runner Jobs' read of an
 enrolment credential, INF-460; the controllers' egress rule is in
 allow/machine-ops.yaml) of this region; guacamole of this region, which that
@@ -20,7 +20,8 @@ its egress rule is the controller's pods entry of allow/guacamole.yaml);
 external-secrets-system, the OpenBao pods of the peer region
 (templates/peer-trust.yaml lines 83 to 151) and the birth Jobs of chargeback,
 gitea, harbor and keycloak (peerTrust.birthNamespaces, slot 08 line 358),
-of either region; the Pods of the cutover's step ownership-pivot in namespace
+of either region; powerdns, of either region: the seed Job of the primary
+region logs in at every region's store for the zone-transfer key; the Pods of the cutover's step ownership-pivot in namespace
 catalyst (label cutover.openova.io/step=ownership-pivot; their egress rule is
 in allow/catalyst.yaml), which write the cloud's values into the store of
 every region (SOV-420; peer-trust.yaml lines 142 to 147 admit them from the
@@ -60,10 +61,10 @@ rule above covers their write of the two ConfigMaps.
 {{- define "allow.openbao.rules" }}
 {{- $both := dict "key" "io.cilium.k8s.policy.cluster" "operator" "Exists" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops}}]
     toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - fromEndpoints:
-      {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" }}
+      {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" "powerdns" }}
       - {matchLabels: {io.kubernetes.pod.namespace: {{ . }}}, matchExpressions: [{{ toJson $both }}]}
       {{- end }}
       - {matchLabels: {io.kubernetes.pod.namespace: catalyst, cutover.openova.io/step: ownership-pivot}, matchExpressions: [{{ toJson $both }}]}

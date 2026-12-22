@@ -35,6 +35,12 @@
 #       server (label k8s-app=clustermesh-apiserver) no egress of its own
 #       with meshPeers empty, and for one peer exactly the egress written
 #       out below: the peer's address and the entity remote-node on its port.
+#       The file powerdns.yaml names openbao of either region (the term
+#       io.cilium.k8s.policy.cluster Exists), as openbao.yaml names powerdns,
+#       and gives the PowerDNS server (label app.kubernetes.io/name=powerdns)
+#       exactly the egress written out below for a network registry, UDP and
+#       TCP 53 at each region's edge address and the entity remote-node, and
+#       none without one; chargeback.yaml names openbao of this region alone.
 #       The file machine-ops.yaml lets each of the two controllers (labels
 #       app.kubernetes.io/component operations and inventory), and no other
 #       pod of machine-ops, out to the OpenBao server on 8200 and 8202, and the
@@ -367,6 +373,32 @@ cat > "$TMP/expected-mesh.yaml" <<'EOF'
             protocol: TCP
 EOF
 
+# The egress of the PowerDNS server (label app.kubernetes.io/name=powerdns) for
+# a network registry of two regions: each region's edge address and, on the
+# same port, the entity remote-node, which a range does not select. A region
+# whose edge address is not known yet gives no range.
+EDGE_REGISTRY='{"regions":[{"cluster":"t99-zonea","edgeAddress":"198.51.100.7"},{"cluster":"t99-zoneb","edgeAddress":"2001:db8::7","meshEndpoint":{"ips":["203.0.113.9"]}},{"cluster":"t99-zonec"}]}'
+cat > "$TMP/expected-edge.yaml" <<'EOF'
+    egress:
+      - toCIDR:
+        - 198.51.100.7/32
+        - 2001:db8::7/128
+        toPorts:
+        - ports:
+          - port: "53"
+            protocol: UDP
+          - port: "53"
+            protocol: TCP
+      - toEntities:
+        - remote-node
+        toPorts:
+        - ports:
+          - port: "53"
+            protocol: UDP
+          - port: "53"
+            protocol: TCP
+EOF
+
 # The broken rules of R5: <name>|<what the helper must say>|<rules>. @P@ is
 # a valid port list, so that each case breaks one rule only.
 P='toPorts: [{ports: [{port: "443", protocol: TCP}]}]'
@@ -504,6 +536,21 @@ podspec() {
     inspec && $0 == want { keep = 1 }
     END { if (keep) printf "%s", buf }
   ' "$1" > "$3"
+}
+
+# eitherregion <namespace> <object>: "<k> of <n>", the n endpoint selectors of
+# an object that name the namespace by its label, and the k of them that hold
+# the term io.cilium.k8s.policy.cluster Exists, which selects the pods of
+# every region; without it a selector holds the pods of this region alone.
+eitherregion() {
+  awk -v want="io.kubernetes.pod.namespace: $1" '
+    function flush() { if (named) { n++; if (term && exists) k++ } named = term = exists = 0 }
+    /^ *- (matchExpressions|matchLabels):/ || /^ *(toPorts|endpointSelector):/ || /^ *- (from|to)[A-Z]/ { flush() }
+    index($0, want) && $2 == substr(want, index(want, " ") + 1) { named = 1 }
+    /key: io.cilium.k8s.policy.cluster$/ { term = 1 }
+    /operator: Exists$/ { exists = 1 }
+    END { flush(); printf "%d of %d", k, n }
+  ' "$2"
 }
 
 # peerports <entry>: one pair per rule of an entry of specs, the namespaces
@@ -667,6 +714,49 @@ check_chart() {
         bad=1
       elif ! cmp -s "$w/mesh-one-egress.yaml" "$TMP/expected-mesh.yaml"; then
         echo "R4: the egress of the mesh API server of kube-system for one peer of meshPeers is not exactly that of expected-mesh.yaml"
+        bad=1
+      fi
+    fi
+  fi
+  # The stores of a pair. The seed Job of powerdns logs in at the store of
+  # each region, so its egress names openbao of either region and the store
+  # admits powerdns of either region: a selector without the cluster key holds
+  # this region alone. The seed Job of chargeback writes its own region's store
+  # only, so its egress stays without the key.
+  if [ -e "$chart/templates/allow/powerdns.yaml" ] && [ -e "$chart/templates/allow/openbao.yaml" ] && [ -e "$chart/templates/allow/chargeback.yaml" ]; then
+    if ! render "$chart" "$w/edge-none.yaml" --skip-tests --set 'enforcedNamespaces={powerdns,openbao,chargeback}' \
+      || ! render "$chart" "$w/edge-two.yaml" --skip-tests --set 'enforcedNamespaces={powerdns,openbao,chargeback}' --set-json "networkRegistry=$(printf '%s' "$EDGE_REGISTRY" | jq -Rs .)"; then
+      echo "R4: the render of powerdns, openbao and chargeback failed: $(cat "$w/edge-none.yaml.err" "$w/edge-two.yaml.err" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+      bad=1
+    else
+      object "$w/edge-none.yaml" allow-powerdns "$w/edge-none-obj.yaml"
+      object "$w/edge-two.yaml" allow-powerdns "$w/edge-two-obj.yaml"
+      object "$w/edge-none.yaml" allow-openbao "$w/edge-store.yaml"
+      object "$w/edge-none.yaml" allow-chargeback "$w/edge-charge.yaml"
+      if [ "$(eitherregion openbao "$w/edge-none-obj.yaml")" != "1 of 1" ]; then
+        echo "R4: the egress of powerdns to openbao is not one selector that holds the cluster key, so the store of a peer region is closed to its seed Job"
+        bad=1
+      fi
+      if [ "$(eitherregion powerdns "$w/edge-store.yaml")" != "1 of 1" ]; then
+        echo "R4: openbao does not admit powerdns by one selector that holds the cluster key, so the seed Job of a peer region is refused"
+        bad=1
+      fi
+      if [ "$(eitherregion openbao "$w/edge-charge.yaml")" != "0 of 1" ]; then
+        echo "R4: the egress of chargeback to openbao is not one selector of this region alone"
+        bad=1
+      fi
+      # The PowerDNS server: no egress of its own without a registry, and
+      # with one exactly that of expected-edge.yaml.
+      local server='        app.kubernetes.io/name: powerdns'
+      podspec "$w/edge-none-obj.yaml" "$server" "$w/edge-none-pod.yaml"
+      podspec "$w/edge-two-obj.yaml" "$server" "$w/edge-two-pod.yaml"
+      sed -n '/^    egress:$/,$p' "$w/edge-two-pod.yaml" > "$w/edge-two-egress.yaml"
+      if [ -s "$w/edge-none-pod.yaml" ]; then
+        echo "R4: without a network registry the PowerDNS server has a rule list of its own"
+        bad=1
+      fi
+      if ! cmp -s "$w/edge-two-egress.yaml" "$TMP/expected-edge.yaml"; then
+        echo "R4: the egress of the PowerDNS server for a network registry of two edge addresses is not exactly that of expected-edge.yaml"
         bad=1
       fi
     fi
