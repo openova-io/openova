@@ -1,9 +1,30 @@
 # The constant kit keys of this pack (CLD-202), read first by bootstrap-kit.
 # A later source wins: a key in sovereign-variables keeps its value there.
+#
+# The pack builds its front doors on host ports (CLD-184; profile.yaml
+# spec.network.loadBalancer.mode external-hostport; main.tf
+# gateway_host_network = true): the load balancers main.tf declares forward to
+# the edge nodes, which are the control-plane machines. The kit's defaults for
+# these keys are off, 443 and 80, so each value the pack relies on is written
+# here. Every port below is a host port; none makes a Service of type NodePort
+# or LoadBalancer. The module's test front_doors_on_host_ports_of_edge_nodes
+# holds the ports equal to those the load balancers forward to.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: provider-variables
   namespace: flux-system
 data:
+  # 11-powerdns: dnsdist binds host port 53, on the edge nodes only: they are
+  # the members of the 53 services, and no worker listens on 53.
   POWERDNS_DNSDIST_HOSTPORT: "true"
+  POWERDNS_DNSDIST_EDGE_ONLY: "true"
+  # 01-cilium: the Gateways' Envoy listens on the host network of the edge nodes.
+  CILIUM_GATEWAY_HOSTNETWORK_ENABLED: "true"
+  # 12a and 13: the console Gateway shares the edge node with the sovereign
+  # Gateway, so it takes 8443 and 8080, the ports the console balancer targets.
+  CONSOLE_GATEWAY_HTTPS_PORT: "8443"
+  CONSOLE_GATEWAY_HTTP_PORT: "8080"
+  # 01-cilium: the sovereign Gateway's listeners.
+  SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
+  SOVEREIGN_GATEWAY_HTTP_PORT: "80"

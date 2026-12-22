@@ -31,10 +31,23 @@ import (
 // on, and the cloud's API domain, the same in every region of that cloud; it
 // leaves out CILIUM_LB_IPAM_ENABLED, which no slot reads (NET-186).
 var cld202Values = map[string]map[string]string{
-	"hetzner": {"POWERDNS_DNSDIST_HOSTPORT": "true"},
+	"hetzner": cld202HetznerPack,
 	"huawei":  cld202HostPortPack,
 	"local":   cld202HostPortPack,
 	"aws":     cld202AWSPack,
+}
+
+// cld202HetznerPack is the hostPort:53 switch first boot wrote before CLD-202
+// and the keys of the host-port front doors of CLD-184. The pack runs no
+// clustermesh proxy, so that key is absent.
+var cld202HetznerPack = map[string]string{
+	"POWERDNS_DNSDIST_HOSTPORT":          "true",
+	"POWERDNS_DNSDIST_EDGE_ONLY":         "true",
+	"CILIUM_GATEWAY_HOSTNETWORK_ENABLED": "true",
+	"CONSOLE_GATEWAY_HTTPS_PORT":         "8443",
+	"CONSOLE_GATEWAY_HTTP_PORT":          "8080",
+	"SOVEREIGN_GATEWAY_HTTPS_PORT":       "443",
+	"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
 }
 
 var cld202AWSPack = map[string]string{

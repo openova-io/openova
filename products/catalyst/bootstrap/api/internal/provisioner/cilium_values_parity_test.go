@@ -317,8 +317,9 @@ func TestCiliumValuesParity_GatewayHostNetworkLockstep(t *testing.T) {
 // ELB → node:443 hit the PRIMARY listener's vhost table → 404 on every console
 // host). This locks the console host ports (8443/8080) DISTINCT from the
 // primary (443/80) in the huawei cloud-init substitutes so the collision can
-// never re-ship silently. Hetzner is exempt (hostNetwork off — the two
-// Gateways get separate hcloud-ccm LB Services, no host-bind contention).
+// never re-ship silently. Since CLD-184 Hetzner serves both Gateways on host
+// ports too; infra/providers/hetzner/tests/multi_region.tftest.hcl (run
+// front_doors_on_host_ports_of_edge_nodes) holds its 8443/8080.
 func TestCiliumValuesParity_ConsolePortNoCollision(t *testing.T) {
 	tpl := readHuaweiSubstitutes(t)
 	for _, want := range []string{
