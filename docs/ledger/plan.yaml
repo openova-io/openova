@@ -52439,17 +52439,16 @@ packages:
   dropped: false
   delivers: 'Per task: pinned image and model with licence, digest, hardening and throughput, or ''not offered before GPUs''.'
 - id: PRD-090
-  title: 'Spike: GPU node on the National Cloud gate environment'
+  title: 'Spike: serve a chat model on one accelerator node of each cloud of the pair'
   area: PRD
   epic: null
   type: spike
   wave: W3
   size: M
-  lane: SPIKE
+  lane: GATE
   depends_on: [CLD-175]
   after: []
   touches:
-  - docs/ledger/plan/spikes/PRD-090-*.md
   - docs/ledger/plan/spikes/PRD-090.md
   resources: []
   flips: []
@@ -52460,7 +52459,9 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "test -s docs/ledger/plan/spikes/PRD-090.md && grep -q '^## Evidence' docs/ledger/plan/spikes/PRD-090.md"
+    run: "r=docs/ledger/plan/spikes/PRD-090.md && test -s \"$r\" && grep -q '^## Evidence$' \"$r\" && test \"$(grep -c -E '^- National Cloud: ((yes|no), measured|not measured)$' \"$r\")\" = 1 && test \"$(grep -c -E '^- second region: ((yes|no), measured|not measured)$' \"$r\")\" = 1 && grep -q -E '^- (National Cloud|second region): (yes|no), measured$' \"$r\""
+  - id: A2
+    run: "r=docs/ledger/plan/spikes/PRD-090.md && test -s \"$r\" && for c in 'National Cloud' 'second region'; do n=\"$(grep -c -E \"^- $c (driver route: (operator|preinstalled|none worked)|policy exceptions: (needed|none needed)|cold load: ([0-9]+ seconds|not reached)|tool-calling completion: (pass|fail|not reached))\\$\" \"$r\" || test $? = 1)\"; if grep -q -x -F -e \"- $c: not measured\" \"$r\"; then test \"$n\" = 0 || exit 1; else test \"$n\" = 4 || exit 1; if test \"$(grep -c -E \"^- $c (driver route: (operator|preinstalled)|policy exceptions: (needed|none needed)|cold load: [0-9]+ seconds|tool-calling completion: pass)\\$\" \"$r\")\" = 4; then grep -q -x -F -e \"- $c: yes, measured\" \"$r\" || exit 1; else grep -q -x -F -e \"- $c: no, measured\" \"$r\" || exit 1; fi; fi; done"
   rollback: revert
   adr: null
   due: null
@@ -52468,9 +52469,9 @@ packages:
     files: 5
     lines: 800
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Driver route, policy exceptions and cold load time for the GPU operator on the platform's node image, with a tool-calling completion.
+  delivers: "The spike record says for each cloud of the pair what was measured on one accelerator machine and what was not: the driver route, the policy exceptions, the cold load time of a chat model and a tool-calling completion. On the National Cloud the machine carries one Atlas 300I PRO card, on the second region one NVIDIA A10G card. A measured no is a result. A cloud that was not measured is a later revision of this ticket. PRD-401 starts from this record."
 - id: PRD-101
   title: Vendor the six public documents and write the profile
   area: PRD
