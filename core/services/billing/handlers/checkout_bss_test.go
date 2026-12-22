@@ -565,23 +565,40 @@ func (c touchCounter) Begin() (driver.Tx, error) {
 	return nil, errors.New("unexpected transaction")
 }
 
-// A total Stripe cannot take (4.495 OMR: three-decimal amounts are multiples
-// of 10 minor units) is refused at the quote, never at the payment step.
-func TestQuote_AmountStripeCannotTake_422AtTheQuote(t *testing.T) {
+// An order is settled from credit, exactly to the third decimal: a total of
+// 4.495 OMR is quoted, and the checkout debits it to the last unit.
+func TestCheckout_ThirdDecimalTotal_QuotedAndSettled(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer func() { _ = db.Close() }()
 	m := readOfferTree(t)
 	offerPackage(t, m, "plan.m")["price_month"] = "4.495"
-	h := &Handler{Packages: offerClient(t, m)}
+	h := &Handler{Store: store.New(db), Packages: offerClient(t, m)}
+
 	r := httptest.NewRequest(http.MethodPost, "/billing/quote", strings.NewReader(`{"package_sku":"plan.m"}`))
 	rec := httptest.NewRecorder()
 	h.Quote(rec, r)
-	if rec.Code != http.StatusUnprocessableEntity ||
-		!strings.Contains(rec.Body.String(), "4.495 OMR cannot be charged: Stripe takes OMR only in multiples of 10 minor units") {
-		t.Fatalf("want 422 with Stripe's rule, got %d (body=%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"amount_baisa":4495`) {
+		t.Fatalf("quote: want 200 with 4495, got %d (body=%s)", rec.Code, rec.Body.String())
 	}
-	r = httptest.NewRequest(http.MethodPost, "/billing/quote", strings.NewReader(`{"package_sku":"plan.s"}`))
-	rec = httptest.NewRecorder()
-	h.Quote(rec, r)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"amount_baisa":2490`) {
-		t.Fatalf("a total of whole hundredths is quoted: got %d (body=%s)", rec.Code, rec.Body.String())
+
+	expectCustomer(mock, "user-third", "cust-third", "org-third")
+	expectLockedBalance(mock, "cust-third", 4495000)
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-third", time.Now()))
+	mock.ExpectExec(regexp.QuoteMeta(
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
+	)).WithArgs("cust-third", int64(-4495000), "order-payment", "order-third").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	rec = postCheckout(t, h, checkoutRequest{PlanID: "m", PackageSKU: "plan.m", TenantID: "org-third"}, "user-third")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"paid_by_credit":true`) {
+		t.Fatalf("checkout: want 200 paid by credit, got %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unexpected store interactions: %v", err)
 	}
 }
