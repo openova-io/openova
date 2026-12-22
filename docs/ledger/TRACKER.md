@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T10:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-22T11:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-22T10:47 | [#11268](https://github.com/openova-io/openova/pull/11268) | #5762 | fix(marketplace): the storefront offers only credit and vouc |
 | 2026-12-22T10:09 | [#11260](https://github.com/openova-io/openova/pull/11260) | #915 | fix(organization): a new Organization's mail app reads the c |
 | 2026-12-22T09:56 | [#11258](https://github.com/openova-io/openova/pull/11258) | fix(catalyst-api): a restarted parent keeps every region's n |  |
 | 2026-12-22T10:25 | [#11257](https://github.com/openova-io/openova/pull/11257) | #4350 | fix(aws): the AWS overlay writes the kit keys its pack relie |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T21:16 | [#11228](https://github.com/openova-io/openova/pull/11228) | fix(aws): a region on the third cloud has storage and a clou |  |
 | 2026-12-21T12:20 | [#11227](https://github.com/openova-io/openova/pull/11227) | fix: the image list and the warm-up copy handle every form o |  |
 | 2026-12-21T12:21 | [#11226](https://github.com/openova-io/openova/pull/11226) | #11216 | fix(provisioner): the engine provisions per provider group:  |
-| 2026-12-21T12:12 | [#11225](https://github.com/openova-io/openova/pull/11225) | #11216 | fix(handlers): the wipe, the janitor, the hand-over, the exp |
 
 ---
 
