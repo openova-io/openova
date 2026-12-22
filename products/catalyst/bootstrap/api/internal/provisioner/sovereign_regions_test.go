@@ -66,7 +66,7 @@ func TestRegionLabel_OfEachPack(t *testing.T) {
 	for _, c := range []struct {
 		provider, code, cloudRegion, want string
 	}{
-		{"huawei", "me-east-215-a", "me-east-215", "hw-me-east-215-a-rtz-prod"},
+		{"huawei", "region-a", "cloud-region-1", "hw-region-a-rtz-prod"},
 		{"aws", "eu-west-1a", "eu-west-1", "aws-eu-west-1a-rtz-prod"},
 		{"local", "region-a", "cloud-region-1", "local-region-a-rtz-prod"},
 		{"hetzner", "fsn1", "fsn1", "hz-fsn-rtz-prod"},
