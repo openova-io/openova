@@ -767,6 +767,10 @@ resource "huaweicloud_networking_secgroup_rule" "ingress_ssh" {
 #   - TCP, UDP and ICMP from local.mesh_ingress_cidrs (every region's node
 #     subnet and pod range): the control plane, the other nodes and the
 #     cluster mesh
+#   - in a pair, TCP, UDP and ICMP from the peer pack's node and pod ranges,
+#     whose packets reach the region through the site tunnel with their own
+#     source (site_tunnel_inside_* in site-tunnel.tf, on this group and on
+#     the region group)
 # and nothing else: no 6443, no 22, no other port from outside the mesh. The
 # region group above already admits these nodes, whose addresses are in the
 # region's node subnet. Egress stays open (default Huawei behavior), as on the

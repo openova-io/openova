@@ -131,6 +131,15 @@ run "plans_with_the_aws_entry_as_its_peer" {
     peer_registry_json = jsonencode([jsondecode(file("../_shared/testdata/aws-entry.json"))])
   }
 
+  # The edge group gets an id of its own, so that a rule on the region group
+  # cannot stand in for a rule on the edge group.
+  override_resource {
+    target = huaweicloud_networking_secgroup.edge
+    values = {
+      id = "sg-edge-mock"
+    }
+  }
+
   assert {
     condition     = length(huaweicloud_vpc_route.site_tunnel) > 0 && alltrue([for d in [jsondecode(file("../_shared/testdata/aws-entry.json")).nodeCIDR, jsondecode(file("../_shared/testdata/aws-entry.json")).podCIDR] : contains([for k, r in huaweicloud_vpc_route.site_tunnel : r.destination], d)])
     error_message = "With the aws pack's entry as its peer this pack must route the peer's node range and pod range."
@@ -139,6 +148,22 @@ run "plans_with_the_aws_entry_as_its_peer" {
   assert {
     condition     = length(huaweicloud_networking_secgroup_rule.site_tunnel_endpoint) > 0 && alltrue([for k, r in huaweicloud_networking_secgroup_rule.site_tunnel_endpoint : r.remote_ip_prefix == "${jsondecode(file("../_shared/testdata/aws-entry.json")).siteTunnel.endpoint}/32"])
     error_message = "With the aws pack's entry as its peer this pack must admit the tunnel port from the peer's endpoint alone."
+  }
+
+  # The peer's packets leave the tunnel at the control-plane node with their
+  # own source, the peer's node range or pod range, and go on to any node of
+  # the region. So every group a node of this region sits in admits both
+  # ranges over TCP, UDP and ICMP: the region group (control-plane and worker
+  # nodes) and the edge group, the one group of the edge nodes (main.tf).
+  assert {
+    condition = alltrue([
+      for t in setproduct(
+        concat([for k, g in huaweicloud_networking_secgroup.region : g.id], [for k, g in huaweicloud_networking_secgroup.edge : g.id]),
+        [jsondecode(file("../_shared/testdata/aws-entry.json")).nodeCIDR, jsondecode(file("../_shared/testdata/aws-entry.json")).podCIDR],
+        ["tcp", "udp", "icmp"],
+      ) : contains([for r in concat(values(huaweicloud_networking_secgroup_rule.site_tunnel_inside_tcp), values(huaweicloud_networking_secgroup_rule.site_tunnel_inside_udp), values(huaweicloud_networking_secgroup_rule.site_tunnel_inside_icmp)) : "${r.security_group_id}|${r.remote_ip_prefix}|${r.protocol}" if r.direction == "ingress"], "${t[0]}|${t[1]}|${t[2]}")
+    ])
+    error_message = "With the aws pack's entry as its peer, the region group and the edge group of each region must each admit the peer's node range and pod range over TCP, UDP and ICMP; the edge nodes sit in the edge group alone."
   }
 
   assert {
