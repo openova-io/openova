@@ -117,10 +117,10 @@ generatedSecrets:
   # computed from the API key. One entry for every region, because a
   # transfer key must be equal on both sides: the primary region's birth
   # Job writes it into its own store and into each peer's (regions.json
-  # minus regions.self). No Secret holds it: the zone-bootstrap Job reads
-  # it as a file the CSI driver mounts (SecretProviderClass
-  # powerdns-zone-transfer). 64 letters and digits, no symbols: a valid
-  # base64 secret for hmac-sha256. A new key is a new epoch.
+  # minus regions.self). No Secret holds it: the Jobs powerdns-zone-writer
+  # and powerdns-zone-replica read it as a file the CSI driver mounts
+  # (SecretProviderClass powerdns-zone-transfer). 64 letters and digits, no
+  # symbols: a valid base64 secret for hmac-sha256. A new key is a new epoch.
   zone-transfer-key:
     delivery: mounted
     epoch: 1
@@ -754,6 +754,12 @@ zones: []
 # delegation (a name looked up before it stays NXDOMAIN in the resolvers for
 # the parent zone's negative TTL, docs/ledger/plan/spikes/SOV-090.md). On an
 # upgrade it reads the referral once and goes on without it.
+#
+# With two or more regions (regions below) the parent delegates only when the
+# name server of every region answers, so the install does not wait for the
+# referral: the Job powerdns-zone-writer does, without a deadline. A
+# certificate asked for before the delegation stays pending in cert-manager's
+# own DNS check until the zone answers.
 delegatedZone:
   issuer: ""
   name: ""
@@ -793,9 +799,13 @@ delegatedZone:
 # the release renders. The edgeAddress of the writer's entry (regions[0]
 # when `writer` names no region of `json`), the public address that serves
 # port 53, is the writer's address unless `writerAddress` is set, and every
-# regions[].edgeAddress is an entry address. A secondary rendered before the
-# registry exists has the Job powerdns-zone-replica, which waits for that
-# ConfigMap and holds the zones on its arrival.
+# regions[].edgeAddress is an entry address.
+# The zone-bootstrap Job, a Helm hook, waits for nothing of another region.
+# What needs one is an ordinary Job without a deadline: powerdns-zone-writer
+# in the writer region (the transfer key, the referral) and
+# powerdns-zone-replica in every other region (the registry when it was not
+# there at the render, the key, the transfer of each zone, which it reads
+# back from its own server).
 # One region (`json` empty or of one entry) renders exactly as before.
 regions:
   role: primary

@@ -306,7 +306,9 @@ spec:
     # glue of the parent's referral as the addresses of its name servers. On
     # an install it waits for that referral: slot 49 depends on this release,
     # so the certificate is asked for only after the parent's delegation
-    # (platform/powerdns/chart/values.yaml delegatedZone). Every other issuer
+    # (platform/powerdns/chart/values.yaml delegatedZone). With two or more
+    # regions the Job powerdns-zone-writer waits for it, not the install: the
+    # parent delegates only when every region answers. Every other issuer
     # keeps the central path: nothing of this is rendered.
     delegatedZone:
       issuer: "${WILDCARD_CERT_ISSUER:=}"
@@ -318,11 +320,12 @@ spec:
     # the others hold each zone as a Slave of the writer, whose address and
     # the regions' edge addresses come from the network registry
     # (flux-system/sovereign-network-registry, read where the release
-    # renders; the parent writes it once every region's address is known. A
-    # release rendered before that has a Job that waits for it: in a secondary
-    # region powerdns-zone-replica, which then holds the zones, in the writer
-    # region powerdns-region-names, which then writes the names
-    # bao-<region>). `self` names this region's
+    # renders; the parent writes it once every region's address is known). What
+    # needs another region is a Job beside the release, never the install:
+    # powerdns-zone-writer in the writer region, powerdns-zone-replica in
+    # every other one, and powerdns-region-names in a writer region rendered
+    # before the registry, which then writes the names bao-<region>. `self`
+    # names this region's
     # entry of `json`: the primary region's store writes the zone-transfer
     # key, one random entry, into its own store and each other region's
     # (slot 08 peerTrust.birthNamespaces lists powerdns). One region renders

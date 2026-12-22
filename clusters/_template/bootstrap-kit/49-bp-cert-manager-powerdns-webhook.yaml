@@ -36,7 +36,10 @@
 #                       delegates to it, that release is Ready only after
 #                       its zone-bootstrap Job has created the zone and seen
 #                       the parent's referral, so no certificate is asked
-#                       for before the delegation.
+#                       for before the delegation. With two or more regions
+#                       it is Ready once the zone exists; a certificate asked
+#                       for before the delegation stays pending until the
+#                       zone answers.
 #
 # The Sovereign's own zone (SOV-310, values ownZone below): a pair of
 # ClusterIssuers of its own, letsencrypt-dns01-{prod,staging}-own-zone,
