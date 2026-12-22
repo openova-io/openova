@@ -8,16 +8,17 @@ catalystBlueprint:
 # The default Composition of each definition of contract C6
 # (docs/contracts/c6-crossplane-conventions.md, section Compositions and
 # selection): defaults.<contract> is spec.defaultCompositionRef of the
-# definition. nodepool, virtualmachine and virtualmachinesnapshot name the
-# Composition every provider overlay installs
-# (clusters/_template/providers/<pack>/compositions/nodepool-native.yaml,
-# virtualmachine-native.yaml and virtualmachinesnapshot-native.yaml),
-# objectbucket and postgresinstance the one of
-# each pack whose day2 contracts list objectbucket or postgresinstance
-# (clusters/_template/providers/<pack>/compositions/objectbucket-native.yaml
-# and postgresinstance-native.yaml). waf names waf-coraza, the Composition every
-# overlay installs (clusters/_template/providers/<pack>/compositions/waf-coraza.yaml);
-# a pack that ships waf-native sets it to waf-native (ADR-0038, WF5).
+# definition. A provider overlay installs only the Compositions its
+# kustomization lists (clusters/_template/providers/<pack>/compositions):
+# waf-coraza in every pack; nodepool-native in the aws, huawei and local packs;
+# virtualmachine-native and virtualmachinesnapshot-native in huawei and local;
+# objectbucket-native, postgresinstance-native and waf-native in huawei alone.
+# Where the pack installs no such Composition, the default names one that is
+# absent and an object of that kind is not composed.
+# waf stays waf-coraza on every pack: waf-native cannot read its inputs in the
+# namespace of a Gateway yet. ADR-0038 (WF5) gives a pack that ships waf-native
+# that default; it then has to be set per region, since the regions of one
+# Sovereign can run different packs.
 # A value that is empty or not a DNS label refuses the render with a sentence.
 defaults:
   nodepool: nodepool-native
@@ -56,7 +57,7 @@ waf:
 # Composition (`cannot select Composition: no compatible Compositions
 # found`) and the per-Org producer's wholesale spec rewrite wiped the
 # claim's `spec.resourceRef` each reconcile, so the claim controller
-# re-spawned a fresh XR every loop — an unbounded leak (hw224: 5,726
+# re-spawned a fresh XR every loop — an unbounded leak (measured: 5,726
 # orphaned composites in ~10h, starving the shared Crossplane reconcile
 # queue and holding crossplane-adoption CloudAdoption CRs at
 # Ready=False). The XRD + Composition are now removed; UserAccess is a
