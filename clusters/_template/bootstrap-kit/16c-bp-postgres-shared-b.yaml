@@ -210,6 +210,8 @@ spec:
   # Ready (Flux 2.8 waits on them with kstatus). Why, in full: slot 16a. The
   # side is topology.side's below; the contract of valuesFrom names the same
   # side until a switchover, and by then every store holds every value.
+  # Nor does it wait on the Application that only mirrors this HelmRelease's
+  # own Ready: an upgrade would wait on itself (slot 16a, the third expression).
   healthCheckExprs:
     - apiVersion: external-secrets.io/v1alpha1
       kind: PushSecret
@@ -220,6 +222,11 @@ spec:
       kind: ExternalSecret
       current: >-
         '${SOVEREIGN_REGION_ROLE:-primary}' != 'primary'
+        || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+    - apiVersion: apps.openova.io/v1
+      kind: Application
+      current: >-
+        (spec.bootstrap == true && spec.helmRelease.name == 'bp-postgres-shared-b' && spec.helmRelease.namespace == 'flux-system')
         || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
   # ADR-0015 D8 — the ONE per-region delta, delivered from Git. The
   # application-controller writes the openova.topology contract

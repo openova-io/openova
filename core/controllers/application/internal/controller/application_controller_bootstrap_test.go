@@ -272,6 +272,48 @@ func TestReconcile_BootstrapOwnedAdoption_DegradedOnHRFailure(t *testing.T) {
 	}
 }
 
+// TestReconcile_BootstrapOwnedAdoption_FollowsTheGeneration — an upgrade of
+// the owning release changes the Application's spec (the chart version) while
+// the mirrored state stays the same: the HelmRelease is not Ready before and
+// after the change. status.observedGeneration must still follow, because a
+// reader that compares it with metadata.generation (kstatus, so the release
+// itself) takes the Application as not reconciled until it does. A reconcile
+// without any change still writes nothing.
+func TestReconcile_BootstrapOwnedAdoption_FollowsTheGeneration(t *testing.T) {
+	hr := makeSlotHR("flux-system", "bp-postgres-shared", "Unknown", "Running 'upgrade' action")
+	app := makeBootstrapOwnedApp("shared-data", "shared-pg", "bp-postgres-shared", "flux-system")
+	r := newReconciler(t, newFakeGitea(), app, hr)
+
+	observed := func(want int64) {
+		t.Helper()
+		reconcileFromCluster(t, r, "shared-data", "shared-pg")
+		got := readApp(t, r, "shared-data", "shared-pg")
+		if phase, _, _ := readPhaseAndReason(t, got); phase != PhaseProvisioning {
+			t.Fatalf("phase = %q, want %q", phase, PhaseProvisioning)
+		}
+		if og, _, _ := unstructured.NestedInt64(got.Object, "status", "observedGeneration"); og != want {
+			t.Fatalf("status.observedGeneration = %d, want %d", og, want)
+		}
+	}
+	observed(1)
+
+	cur := readApp(t, r, "shared-data", "shared-pg")
+	if err := unstructured.SetNestedField(cur.Object, "0.1.7", "spec", "blueprintRef", "version"); err != nil {
+		t.Fatal(err)
+	}
+	cur.SetGeneration(2)
+	if _, err := r.Dynamic.Resource(ApplicationGVR).Namespace("shared-data").Update(context.Background(), cur, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	observed(2)
+
+	same := readApp(t, r, "shared-data", "shared-pg")
+	if !bootstrapStatusUnchanged(same, PhaseProvisioning,
+		"adopted bootstrap install flux-system/bp-postgres-shared (no Ready condition yet)", "Unknown") {
+		t.Error("the churn guard no longer holds for a reconcile without any change: the adoption path would write on every event")
+	}
+}
+
 // TestReconcile_BootstrapOwnedAdoption_PendingWhenHRMissing — a CR
 // whose owning HR is gone (or not yet applied) surfaces Pending, no
 // error, no writes.
