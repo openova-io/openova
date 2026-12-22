@@ -7,16 +7,16 @@ page, the PKI bootstrap Job and the backup and restore-drill CronJobs.
 Ring 4; written from the charts, not yet from a measured flow report: the
 24-hour audit run is its proof (platform/network-policies/audit/README.md).
 In, on 8200, the callers the openbao entry of bp-plane-isolation names with
-their lines (platform/plane-isolation/chart/values.yaml lines 100 to 216),
+their reasons (platform/plane-isolation/chart/values.yaml, allowIngressFrom),
 each of which has its egress rule in its own allow file or is not yet under
 default deny: catalyst-system, sso-bridge, cert-manager, org-services,
-seaweedfs, axon, powerdns, powerdns-admin, shared-data, crossplane-system
-and machine-ops (the two controllers' erase and the runner Jobs' read of an
+seaweedfs, axon, powerdns, powerdns-admin, shared-data, crossplane-system,
+machine-ops (the two controllers' erase and the runner Jobs' read of an
 enrolment credential, INF-460; the controllers' egress rule is in
-allow/machine-ops.yaml) of this region; guacamole of this region, which that
-entry does not name (the
-access controller's login and SSH roles, bp-guacamole values.yaml line 131;
-its egress rule is the controller's pods entry of allow/guacamole.yaml);
+allow/machine-ops.yaml) and guacamole (the access controller's login, its
+signature of a recording's manifest, its SSH roles and its revocation of an
+ended session's token; its egress rule is the controller's pods entry of
+allow/guacamole.yaml) of this region;
 external-secrets-system, the OpenBao pods of the peer region
 (templates/peer-trust.yaml lines 83 to 151) and the birth Jobs of chargeback,
 gitea, harbor and keycloak (peerTrust.birthNamespaces, slot 08 line 358),

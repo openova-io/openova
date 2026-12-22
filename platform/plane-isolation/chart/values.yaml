@@ -223,6 +223,14 @@ components:
                                    # (role machine-runner). Without this carve-out the read is
                                    # dropped and the enrolment fails, and the erase is dropped
                                    # and the password stays held, on one region too.
+      - guacamole                  # ACC-111: the access controller of kit slot 52
+                                   # (bp-guacamole) logs in at openbao.openbao.svc:8200 (auth
+                                   # role access-binder): it signs the manifest of each sealed
+                                   # recording, writes the SSH roles of its targets and
+                                   # revokes the token of an ended session's pod. Without this
+                                   # carve-out no recording is sealed and a session's database
+                                   # user outlives the session, on one region too
+                                   # (tests/openbao-guacamole-ingress.sh).
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
       # the store as auth role org-birth-<tier> (bp-openbao values
