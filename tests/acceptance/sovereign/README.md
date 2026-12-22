@@ -25,8 +25,8 @@ ACCEPT_MINT=1 scripts/acceptance-sovereign.sh hw307 --record
 | `ACCEPT_KUBECONFIG_A` / `_B` | `~/.kube/sovereigns/<env>-a.yaml` / `-b.yaml` | A starts as Primary, B as Standby. |
 | `ACCEPT_CONSOLE` | `https://console.<env>.omani.works` | |
 | `ACCEPT_REGION_IPS` | each region's bootstrap-kit `CILIUM_LB_IPAM_CIDRS` (TEMPORARY) | `regionA=ip,ip;regionB=ip`. Used by the DNS assertion. |
-| `ACCEPT_ORG` / `ACCEPT_ENVIRONMENT` | discovered | Discovery picks the Sovereign's own (`kind=internal`) Org and that Org's only multi-region Environment. |
-| `ACCEPT_JOURNEYS` | `J1,J2,J3,J4,J5` | |
+| `ACCEPT_ORG` / `ACCEPT_ENVIRONMENT` | discovered | Discovery picks the Sovereign's own (`kind=internal`) Org and that Org's only multi-region Environment, or its only one-region Environment with the capability `single-region`. |
+| `ACCEPT_JOURNEYS` | `J1,J2,J3,J4,J5` | `J1,J2,J5` with the capability `single-region`. |
 | `ACCEPT_INSTALL_TIMEOUT` / `_MOVE_` / `_DELETE_` | `25m` / `20m` / `10m` | |
 | `ACCEPT_COMMIT_BUDGET` | `5s` | Maximum wall time for one WordPress write. |
 | `ACCEPT_KEEP_ON_FAIL=1` | off | Skips J5 cleanup after a failure, so the app stays up for debugging. |
@@ -38,6 +38,44 @@ Exit codes: `0` PASS, `1` an assertion failed, `2` usage error or a gate manifes
 In CI, use `.github/workflows/foundation-gate.yaml` (`workflow_dispatch` or
 `workflow_call`). It needs the `ACCEPTANCE_KUBECONFIG_A/B` secrets, and a
 runner that can reach the Sovereign apiservers.
+
+## A Sovereign with one region
+
+A cloud pack is first proven by a Sovereign with one region. The capability
+`single-region` tells the suite that the run is on one. The mode is declared and
+never guessed: without the word both kubeconfigs are required, so a two-region
+run that lost its second kubeconfig stops instead of passing as a one-region run.
+
+`scripts/acceptance-sovereign.sh` always passes two kubeconfigs, so call the
+binary, with the session in `CATALYST_SESSION`:
+
+```bash
+sovereign-acceptance run --env <env> --kubeconfig-a <file> \
+  --capabilities single-region,previous-wipe \
+  --deployment <id> --nodes-requested <region>=<count> \
+  --previous-deployment-id <wiped id> --previous-wipe-orphans <count> \
+  --run-in cloud --manifest <exported manifest> \
+  --candidate-id <id> --repo-root <candidate>
+```
+
+The manifest is the JSON export described in "Gate checks" below. Without it no
+gate check runs.
+
+In this mode the console topology must list exactly one region, J1 creates the
+Application with the topology `singleton`, and its placement holds one target, the
+Primary. The default journeys are J1, J2 and J5. D0.10 (the mesh) and J2.5 (the
+replica) need a second region: the record holds no step for them, and never
+counts them as passed.
+
+The run stops with exit code `3` before any step when it also has
+`--kubeconfig-b`, `--region-b`, the capability `multi-region`, or the journey J3
+or J4.
+
+Such a run is judged by CLD-G14 on Hetzner and by CLD-G16 on AWS. They are the
+same seven steps with another provider: the deployment is named and has one
+region, the provider is the expected one, the nodes asked for are Ready, the
+bootstrap kit is Ready, J1 passed, J5 passed, and the wipe of the previous
+deployment left no orphan.
 
 ## When the Sovereign cannot be reached
 
@@ -356,7 +394,7 @@ bought there until the end of the run (BSS-G01 removes its Organization then).
 |---|---|---|
 | `--manifest` (`ACCEPT_MANIFEST`) | empty | The manifest as JSON: the output of `python3 scripts/acceptance-gate.py export`. Empty: no check runs. |
 | `--run-in` (`ACCEPT_RUN_IN`) | `cloud` | `local`, `cloud` or `self`. A check is selected when its entry lists this value in `runs_in`. `self` is a Job inside a Sovereign; see "A run in self" below. |
-| `--capabilities` (`ACCEPT_CAPABILITIES`) | empty | Comma list of the capability flags this run declares, for example `multi-region`. |
+| `--capabilities` (`ACCEPT_CAPABILITIES`) | empty | Comma list of the capability flags this run declares, for example `multi-region`. `single-region` selects the one-region mode, see "A Sovereign with one region". |
 | `--candidate-id` (`ACCEPT_CANDIDATE_ID`) | empty | The candidate this run certifies. Empty: the record certifies nothing. |
 | `--repo-root` (`ACCEPT_REPO_ROOT`) | `.` | The checkout of the commit under test. Its `HEAD` is written as `candidate.commit`. |
 | `--nodes-requested` (`ACCEPT_NODES_REQUESTED`) | empty | What the deployment request asked for, per region id: `<regionA>=6,<regionB>=6`. Check FND-G03 compares it with the Ready nodes. Empty: FND-G03 fails. A value in another form stops the run with exit code `3`. |

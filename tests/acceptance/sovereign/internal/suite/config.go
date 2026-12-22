@@ -27,13 +27,13 @@ type Config struct {
 	// when it is empty no check is selected. Capabilities is a comma list.
 	RunIn, Manifest, CandidateID, RepoRoot, Capabilities string
 	// NodesRequested is what the deployment request asked for:
-	// "<region id>=<nodes>,<region id>=<nodes>". Checks FND-G03 and CLD-G14
-	// read it.
+	// "<region id>=<nodes>,<region id>=<nodes>". Checks FND-G03, CLD-G14
+	// and CLD-G16 read it.
 	NodesRequested string
 	// The wipe that this fire follows: the deployment that was wiped, and the
 	// number of its resources that a listing of the cloud account still found
-	// after the wipe. Both are given, or neither. Checks FND-G13 and CLD-G14
-	// read them.
+	// after the wipe. Both are given, or neither. Checks FND-G13, CLD-G14
+	// and CLD-G16 read them.
 	PreviousDeploymentID, PreviousWipeOrphans string
 	// Preflight is the numbers of the flight checklist, read before the fire:
 	// "<UTC time>;<kind>=<used>/<allowed>/<left>,..." (see parsePreflight).

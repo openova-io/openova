@@ -50,7 +50,7 @@ func (r *runner) measureProvision(ctx context.Context, requested map[string]int)
 	// Its reads are retried as reach.go says.
 	r.reaching(func() {
 		r.step("D0", provisionStepID, "the installation under test: provider, creation, readiness, nodes, and whether it is fresh", func(ev Evidence) error {
-			return measureInstallation(ctx, []kube.Region{r.A, r.B}, requested, r.run.Candidate.ID, prior, inst, ev)
+			return measureInstallation(ctx, r.regions(), requested, r.run.Candidate.ID, prior, inst, ev)
 		})
 	})
 }

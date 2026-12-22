@@ -61,8 +61,12 @@ func cldG14Passing() *cldG14World {
 
 // run runs the check against the world the way the runner does, with the
 // regions of the world and no other, and returns the runner.
-func (w *cldG14World) run() *runner {
+func (w *cldG14World) run() *runner { return w.runAs(cldG14ID, cldG14Provider) }
+
+// runAs is run for the gate id that proves the provider.
+func (w *cldG14World) runAs(id, provider string) *runner {
 	c := cldG14Check{
+		id: id, provider: provider,
 		get: func(r kube.Region, _ context.Context, resource, namespace string, _ ...string) ([]kube.Object, error) {
 			w.readings = append(w.readings, r.ID+" "+resource+" "+namespace)
 			if err := w.listErr[resource]; err != nil {
@@ -80,16 +84,19 @@ func (w *cldG14World) run() *runner {
 	}
 	cc := &CheckContext{Regions: w.regions, Deploy: w.deploy}
 	r := &runner{out: io.Discard, run: &Run{Mode: "run", Steps: w.prior}}
-	m := &Manifest{Checks: []ManifestCheck{entry(cldG14ID, StateExpectedFail, "cloud")}}
+	m := &Manifest{Checks: []ManifestCheck{entry(id, StateExpectedFail, "cloud")}}
 	r.runChecks(context.Background(), m, []Check{c}, cc, true)
 	return r
 }
 
 // cldG14Steps returns the steps the check recorded.
-func cldG14Steps(r *runner) []*Step {
+func cldG14Steps(r *runner) []*Step { return stepsOf(r, cldG14ID) }
+
+// stepsOf returns the steps that the check id recorded.
+func stepsOf(r *runner, id string) []*Step {
 	out := []*Step{}
 	for _, s := range r.run.Steps {
-		if s.Journey == cldG14ID {
+		if s.Journey == id {
 			out = append(out, s)
 		}
 	}

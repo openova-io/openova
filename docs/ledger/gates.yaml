@@ -806,12 +806,13 @@ checks:
 - id: CLD-G16
   title: The module gate passes on a new cloud
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: fresh
   asserts: The module gate passes on a new cloud
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g16.go
   delivered_by: CLD-204
 - id: CLD-G17
   title: 'provider-identity on the local pack: mint, probe accepted, rotate, revoke, probe rejected'

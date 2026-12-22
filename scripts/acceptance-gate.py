@@ -133,7 +133,7 @@ AREAS = ("ACC", "AIP", "BSS", "CLD", "CMP", "CTL", "FND", "INF", "MIG", "NET", "
 CAPABILITIES = ("multi-region", "upgrade-path", "previous-wipe", "model-simulation", "model-selfhosted",
                 "host-security-service", "nested-virtualization", "vsphere-lab", "windows-target",
                 "product-ai-hub", "model-transcription", "product-open-banking", "gpu", "node-reboot",
-                "disaster-recovery")
+                "disaster-recovery", "single-region")
 TITLE_MAX = 100
 CHECK_ID = re.compile(r"^[A-Z]{3}-G[0-9]{2}$")
 PACKAGE_ID = re.compile(r"^[A-Z]{3}-([0-9]{3}|S[0-9])$")
