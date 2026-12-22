@@ -28,7 +28,7 @@ func cleanAnswers() map[string]string {
 	return map[string]string{
 		"/cloudservers/detail": `{"count":2,"servers":[{"name":"bastion-openova"},{"name":"catalyst-t1-omani-works-0123abce-a-cp1"}]}`,
 		"/cloudvolumes/detail": `{"volumes":[{"name":"pvc-in-use","status":"in-use","attachments":[{"server_id":"s"}]}]}`,
-		"/publicips":           `{"publicips":[{"public_ip_address":"212.72.24.20","status":"DOWN","port_id":""},{"public_ip_address":"10.0.0.9","status":"ELB","port_id":""}]}`,
+		"/publicips":           `{"publicips":[{"public_ip_address":"` + bastionEIPAddress + `","status":"DOWN","port_id":""},{"public_ip_address":"10.0.0.9","status":"ELB","port_id":""}]}`,
 		"/elb/loadbalancers":   `{"loadbalancers":[]}`,
 		"/nat_gateways":        `{"nat_gateways":[]}`,
 		"/vpcs":                `{"vpcs":[{"name":"bastion-vpc"}]}`,
@@ -51,7 +51,11 @@ func buckets(names ...string) string {
 // fakeCloud answers by path suffix ("!<code> <body>" answers that status) and points both seams at it.
 func fakeCloud(t *testing.T, answers map[string]string) {
 	t.Helper()
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serveFakeCloud(t, fakeAnswers(t, answers))
+}
+
+func fakeAnswers(t *testing.T, answers map[string]string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("the lister sent %s %s; it may only read", r.Method, r.URL.Path)
 		}
@@ -67,7 +71,12 @@ func fakeCloud(t *testing.T, answers map[string]string) {
 			}
 		}
 		w.WriteHeader(http.StatusNotFound)
-	}))
+	}
+}
+
+func serveFakeCloud(t *testing.T, h http.Handler) {
+	t.Helper()
+	srv := httptest.NewTLSServer(h)
 	origAPI, origOBS := endpointFor, obsEndpointFor
 	endpointFor = func(string, string, string) string { return srv.URL }
 	obsEndpointFor = func(string, string) string { return strings.TrimPrefix(srv.URL, "https://") }
@@ -118,13 +127,16 @@ func TestListLeftoversNamesEveryKind(t *testing.T) {
 		got[k.Kind] = k.Leftovers
 	}
 	want := map[string][]string{
-		"servers": {lp + "-a-cp1-abc"}, "volumes": {lp + "-disk", "pvc-left"}, "addresses": {"10.0.0.1", "10.0.0.2"},
+		"servers": {lp + "-a-cp1-abc"}, "volumes": {lp + "-disk", "pvc-left"}, "addresses": {"10.0.0.1"},
 		"load_balancers": {lp + "-elb-primary"}, "nat_gateways": {lp + "-a-nat"}, "networks": {lp + "-a-vpc"},
 		"security_groups": {lp + "-a-sg"}, "keypairs": {lp + "-key"}, "peerings": {lp + "-peer-1"}, "buckets": {lp},
 		"iam_users": {"catalyst-0123abcd-ob-54ac6b0bf93"},
 	}
-	if !reflect.DeepEqual(got, want) || r.LeftoverCount() != 13 {
-		t.Fatalf("%d leftovers\n got %v\nwant %v (13)", r.LeftoverCount(), got, want)
+	if !reflect.DeepEqual(got, want) || r.LeftoverCount() != 12 {
+		t.Fatalf("%d leftovers\n got %v\nwant %v (12)", r.LeftoverCount(), got, want)
+	}
+	if n := r.Kinds[2].NotCounted; !reflect.DeepEqual(n, []string{"10.0.0.2 (no bandwidth name)"}) {
+		t.Errorf("addresses not counted: %v, want the unbound address that names no deployment", n)
 	}
 }
 

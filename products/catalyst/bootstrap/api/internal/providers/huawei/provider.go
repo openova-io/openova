@@ -408,7 +408,15 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// hard-protected throughout (verifyZeroOrphans + every list*ByName
 	// helper exclude it).
 	const maxPurgePasses = 6
+	// The report judges the last pass: what a pass could not list or delete,
+	// the next one asks again. Its errors go to the progress stream then, and
+	// the errors from before the passes stay.
+	beforePasses := len(out.Errors)
 	for pass := 1; pass <= maxPurgePasses; pass++ {
+		for _, e := range out.Errors[beforePasses:] {
+			progress(fmt.Sprintf("pass %d error, superseded by pass %d: %s", pass-1, pass, e))
+		}
+		out.Errors = out.Errors[:beforePasses]
 		if err := purgeHuaweiResources(ctx, client, hw, region, scope, spec.DeploymentID, progress, out); err != nil {
 			out.Errors = append(out.Errors, "huawei orphan purge: "+err.Error())
 		}
@@ -438,7 +446,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 			break
 		}
 		if pass < maxPurgePasses {
-			settle := time.Duration(20*pass) * time.Second
+			settle := purgeSettle(pass)
 			progress(fmt.Sprintf("post-wipe verify found %d residual orphan(s) across all kinds (incl. SG/server/LB/keypair, not just VPC/NAT/EIP) — re-purging pass %d/%d after %s async-teardown settle (#3065, #4046)", totalResidual, pass+1, maxPurgePasses, settle))
 			select {
 			case <-ctx.Done():
@@ -539,6 +547,11 @@ func dedupProviderPurge(out *providers.WipeResult) {
 		out.ProviderPurge[k] = uniq
 	}
 }
+
+// purgeSettle is the pause after purge pass `pass`, in which the cloud's
+// asynchronous teardown settles. A package variable only so tests can run the
+// passes without the pause.
+var purgeSettle = func(pass int) time.Duration { return time.Duration(20*pass) * time.Second }
 
 // wipeRetryShouldBreak decides whether the Wipe() purge-retry loop may
 // stop. #4046 (2026-06-21 live audit): it returns true ONLY when the
@@ -975,7 +988,10 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 	if err != nil {
 		out.Errors = append(out.Errors, "list EIP by tag: "+err.Error())
 	}
-	eipsByName, _ := listEIPsByNamePrefix(ctx, client, hw, region, scope)
+	eipsByName, err := listEIPsByNamePrefix(ctx, client, hw, region, scope)
+	if err != nil {
+		out.Errors = append(out.Errors, "list EIP by name-prefix: "+err.Error())
+	}
 	eipSeen := map[string]bool{}
 	for _, e := range eips {
 		eipSeen[e.ID] = true
@@ -2629,6 +2645,10 @@ func purgeIAMUsers(client *http.Client, hw hwCreds, region string, scope deploym
 	resp, status, err := doSignedRequest(client, hw, http.MethodGet, base, nil)
 	if err != nil {
 		out.Errors = append(out.Errors, "list IAM users: "+err.Error())
+		return
+	}
+	if noIdentityAPI(status, resp) {
+		progress(noIdentityNote)
 		return
 	}
 	if status != http.StatusOK {
