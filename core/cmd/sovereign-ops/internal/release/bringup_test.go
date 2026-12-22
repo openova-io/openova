@@ -32,6 +32,12 @@ func TestCredentialRevokeRollsBringUpBeforeRevoke(t *testing.T) {
 				t.Fatalf("run: %v", err)
 			}
 			log := *f.log
+			// The object storage of both regions gets the own key as well, before
+			// the bootstrap key it held is revoked.
+			if len(log) < 6 || log[3] != "r1 update "+seedPath || log[4] != "r2 update "+seedPath {
+				t.Fatalf("the object storage does not get the own key before the cloud calls: %q", log)
+			}
+			log = append(append([]string{}, log[:3]...), log[5:]...)
 			if len(log) < 4 || log[0] != "probe (r1 boot, r2 boot)" || log[1] != "r1"+updated || log[2] != "r2"+updated || log[3] != first+" (r1 own, r2 own)" {
 				t.Fatalf("the order of the own key's probe, the writes and the cloud calls: %q", log)
 			}
@@ -47,6 +53,11 @@ func TestCredentialRevokeRollsBringUpBeforeRevoke(t *testing.T) {
 			for _, c := range []*fakeCluster{f.own, f.peer} {
 				if got := c.data[bootPath]; !reflect.DeepEqual(got, map[string]string{"huawei-ak": "own-ak", "huawei-sk": "own-sk", "huawei-project-id": "p-1"}) {
 					t.Fatalf("region %s: the bootstrap Secret holds %v", c.name, got)
+				}
+			}
+			for _, c := range []*fakeCluster{f.own, f.peer} {
+				if c.data[storagePath]["s3-access-key"] != "own-ak" || !strings.Contains(c.data[veleroPath]["cloud"], "aws_secret_access_key=own-sk\n") {
+					t.Fatalf("region %s: the object storage and the backups hold %v %v", c.name, c.data[storagePath], c.data[veleroPath])
 				}
 			}
 			if f.status()[keyPropagatedAt] == "" {
@@ -72,7 +83,7 @@ func TestNoRevokeWhileAReaderLags(t *testing.T) {
 	f.peer.frozen = true
 	_, err := run(context.Background(), f.cfg, f.d)
 	if !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "credential-revoke: propagate: ") ||
-		!strings.Contains(err.Error(), "the bootstrap key stays valid and nothing is revoked: after 10m0s, 1 of 4 consumers") ||
+		!strings.Contains(err.Error(), "the bootstrap key stays valid and nothing is revoked: after 10m0s, 6 of 14 consumers") ||
 		!strings.Contains(err.Error(), "region r2: Secret kube-system/routes and the workloads that read it (holds another key)") {
 		t.Fatalf("run: %v", err)
 	}
@@ -93,6 +104,7 @@ func TestNoRevokeWhileAReaderLags(t *testing.T) {
 	}
 	// Once the region renders and rolls, the next run revokes.
 	f.peer.frozen = false
+	f.peer.renderStorage()
 	f.peer.data[bootPath]["huawei-ak"] = "x"
 	if _, err := run(context.Background(), f.cfg, f.d); err != nil || !f.identity.revoked {
 		t.Fatalf("the next run: %v %v", err, f.identity.calls)
@@ -171,5 +183,31 @@ func TestOldKeyStillValidSaysTheDriversMoved(t *testing.T) {
 	}
 	if f.status()[keyPropagatedAt] == "" {
 		t.Fatalf("status %v", f.status())
+	}
+}
+
+// TestCredentialRevokeLeavesARegionOfAnotherProvider: on a Sovereign of two
+// clouds the own key goes into the regions of its own provider alone. The aws
+// region keeps its bootstrap Secret and its object storage's own key pair, and
+// the step does not wait there for drivers of the huawei pack.
+func TestCredentialRevokeLeavesARegionOfAnotherProvider(t *testing.T) {
+	f := newFixture(t, "minted")
+	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = regionsFix("aws")
+	f.peer.data[bootPath] = map[string]string{"aws-access-key-id": "aws-ak", "huawei-ak": ""}
+	delete(f.peer.data, "kube-system/routes")
+	f.peer.setSeed("aws-bucket-ak", "aws-bucket-sk")
+	if _, err := run(context.Background(), f.cfg, f.d); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if strings.Contains(strings.Join(*f.log, "|"), "r2 update") || f.peer.data[storagePath]["s3-access-key"] != "aws-bucket-ak" || f.peer.data[bootPath]["huawei-ak"] != "" {
+		t.Fatalf("the aws region was written: %q, %v %v", *f.log, f.peer.data[bootPath], f.peer.data[storagePath])
+	}
+	if f.own.data[storagePath]["s3-access-key"] != "own-ak" || !f.identity.revoked {
+		t.Fatalf("the huawei region: %v, revoked %v", f.own.data[storagePath], f.identity.revoked)
+	}
+	f = newFixture(t, "minted")
+	f.own.cms["flux-system/sovereign-variables"]["SOVEREIGN_REGIONS_JSON"] = `["r1","r2"]`
+	if _, err := run(context.Background(), f.cfg, f.d); err == nil || !strings.Contains(err.Error(), "names no provider of region r2") || f.identity.revoked {
+		t.Fatalf("a region without a provider: %v", err)
 	}
 }

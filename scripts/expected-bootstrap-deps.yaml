@@ -594,9 +594,9 @@ slots:
     # retired in #384; Velero's BackupStorageLocation consumes the
     # flux-system/object-storage Secret (issues #371, #425) via Flux
     # valuesFrom, populated at HelmRelease apply time.
-    # bp-external-secrets-stores dep (SEC-247): the chart renders an
-    # ExternalSecret and a SecretStore for the credentials Secret.
-    depends_on: [bp-external-secrets-stores]
+    # No dependency: the release renders the credentials Secret itself, so
+    # nothing of bp-external-secrets or bp-openbao is needed first.
+    depends_on: []
     wave: W2.K3
 
   # ---- Tier 8 + 9: edge + apps + AI runtime (W2.K4, slots 35-48) ------------

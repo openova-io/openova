@@ -1,0 +1,23 @@
+{
+  "az": "cloud-region-1a",
+  "cloudRegion": "cloud-region-1",
+  "clusterID": 1,
+  "clusterName": "sov-region-a",
+  "code": "region-a",
+  "edgeAddress": "198.51.100.20",
+  "egressAddresses": ["198.51.100.20", "198.51.100.20"],
+  "meshEndpoint": {
+    "ips": ["198.51.100.20"],
+    "port": 12379
+  },
+  "nodeCIDR": "10.191.1.0/24",
+  "podCIDR": "10.42.0.0/16",
+  "serviceCIDR": "10.96.0.0/16",
+  "siteTunnel": {
+    "endpoint": "198.51.100.20",
+    "gatewayAddress": "10.191.1.10",
+    "mtu": 1420,
+    "port": 51820,
+    "tunnelAddress": "10.191.1.254"
+  }
+}

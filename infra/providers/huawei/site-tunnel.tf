@@ -17,7 +17,10 @@
 #   - the routes of the peer's node range, pod range and tunnel address to
 #     the control-plane node of each region of this pack;
 #   - the inside rules: the packets of the peer's node and pod ranges arrive
-#     decrypted through the gateway with their original source address.
+#     decrypted through the gateway with their original source address, and
+#     go on to any node of the region, so both groups of its nodes admit
+#     those ranges: the region group (control-plane and worker nodes) and the
+#     edge group (the edge nodes, which sit in it alone).
 #
 # The source/destination check is already off on every node of this pack
 # (source_dest_check = false on the control-plane, worker and edge nodes in
@@ -25,8 +28,9 @@
 # packets that are neither from nor to its own address. Nothing here changes
 # it.
 #
-# Only a peer that publishes siteTunnel gets a route or a rule. With no peer
-# in another pack there is no resource here at all
+# Only a peer that publishes siteTunnel gets a route or a rule. A region with
+# a site tunnel holds its tunnel address as one virtual IP of its node subnet.
+# With no region in another pack there is no resource here at all
 # (tests/site-tunnel.tftest.hcl holds it). No template of the boot data reads
 # a local of this file. The one first-boot change of a region with a site
 # tunnel is the substitute CILIUM_MTU, the tunnel's MTU, which main.tf writes
@@ -39,16 +43,22 @@ locals {
   # private address of the control-plane node, the next hop of the peer's
   # routes to this region (the cloud's DHCP gives no fixed .2 address, see
   # cp_primary_private_ip_by_region in main.tf). tunnelAddress is an address
-  # of the region's VPC range outside its node subnet, which the cloud never
-  # gives to a network interface. mtu is local.site_tunnel_mtu, the one
-  # setting that also writes CILIUM_MTU at first boot (main.tf), so the two
-  # cannot differ.
+  # of the region's node subnet that no network interface holds: the virtual
+  # IP huaweicloud_networking_vip.site_tunnel below, which the cloud keeps out
+  # of DHCP. Every reader of the entry requires the address inside the node
+  # range and different from gatewayAddress: the AWS pack (tunnel_off_node,
+  # tunnel_on_node in its site-tunnel.tf), the parent's check of an entry and
+  # the site-tunnel agent, which admits the peer's node range and puts its
+  # own tunnel address on its WireGuard link. The entry carries siteTunnel
+  # only when local.site_tunnel_enabled (main.tf), the one case with a
+  # virtual IP. mtu is local.site_tunnel_mtu, the one setting that also
+  # writes CILIUM_MTU at first boot (main.tf), so the two cannot differ.
   site_tunnel_by_region = {
     for c in local.region_keys : c => {
       endpoint       = huaweicloud_vpc_eip.cp[c].address
       port           = local.site_tunnel_port
       gatewayAddress = local.cp_primary_private_ip_by_region[c]
-      tunnelAddress  = cidrhost(local.region_vpc_cidr[c], -255)
+      tunnelAddress  = local.site_tunnel_enabled ? huaweicloud_networking_vip.site_tunnel[c].ip_address : null
       mtu            = local.site_tunnel_mtu
     }
   }
@@ -82,14 +92,28 @@ locals {
   ])...)
 
   # The ranges a peer's packets come from once the gateway has decrypted
-  # them, and one inside rule per region of this pack and range.
+  # them, and one inside rule per region of this pack, group and range. From
+  # the control-plane node the packets go on to any node of the region, and
+  # the nodes of a region sit in two groups (main.tf): the control-plane and
+  # worker nodes in the region group, the edge nodes in the edge group alone.
+  # So both groups admit the ranges. A rule of the region group keeps the
+  # key it had before the edge group got its rules, "<region>|<range>", so
+  # that a region built before keeps its rules in place instead of deleting
+  # and creating each of them again. A rule of the edge group has the key
+  # "<region>|edge|<range>".
   site_tunnel_ranges = sort(distinct(flatten([
     for p in local.site_tunnel_peers : [try(tostring(p.nodeCIDR), ""), try(tostring(p.podCIDR), "")]
   ])))
-  site_tunnel_inside = {
-    for t in setproduct(local.region_keys, local.site_tunnel_ranges) :
-    "${t[0]}|${t[1]}" => { region = t[0], cidr = t[1] }
-  }
+  site_tunnel_inside = merge(
+    {
+      for t in setproduct(local.region_keys, local.site_tunnel_ranges) :
+      "${t[0]}|${t[1]}" => { region = t[0], cidr = t[1], group_id = huaweicloud_networking_secgroup.region[t[0]].id }
+    },
+    {
+      for t in setproduct(local.region_keys, local.site_tunnel_ranges) :
+      "${t[0]}|edge|${t[1]}" => { region = t[0], cidr = t[1], group_id = huaweicloud_networking_secgroup.edge[t[0]].id }
+    },
+  )
 
   # The ranges a route of the site tunnel must stay apart from, each by name:
   # the node, pod, service and VPC ranges of each region of this pack and,
@@ -120,6 +144,21 @@ locals {
       if local.site_tunnel_route_prefix[k] > 0 && try(cidrcontains(o.cidr, cidrhost(r.destination, 0)) || cidrcontains(r.destination, cidrhost(o.cidr, 0)), true)
     ]
   }
+}
+
+# The tunnel address of each region with a site tunnel: a virtual IP of the
+# region's node subnet. The cloud picks a free address of the subnet and keeps
+# it as a port of its own, so DHCP never gives it to a network interface and
+# it is never the control-plane node's address (gatewayAddress). Nothing
+# associates it with a node: the site-tunnel agent puts the address on its
+# WireGuard link, and the peer reaches it through the peer's route to this
+# region's node range, which leads to the control-plane node
+# (tests/site-tunnel.tftest.hcl holds the address and the subnet).
+resource "huaweicloud_networking_vip" "site_tunnel" {
+  for_each = local.site_tunnel_enabled ? toset(local.region_keys) : toset([])
+
+  network_id = huaweicloud_vpc_subnet.region[each.key].id
+  name       = "${local.name_prefix}-${each.key}-site-tunnel"
 }
 
 resource "huaweicloud_networking_secgroup_rule" "site_tunnel_endpoint" {
@@ -158,9 +197,9 @@ resource "huaweicloud_vpc_route" "site_tunnel" {
   description = "Site tunnel to peer region ${each.value.peer} - ${each.value.kind} range"
 
   # One refusal per name (tests/site-tunnel.tftest.hcl holds each). The VPC
-  # refusal names the part of the VPC range outside the node range, where
-  # the region's own tunnel address is; an overlap of the node range is
-  # named as such.
+  # refusal names the part of the VPC range outside the node range, which the
+  # VPC keeps for its own subnets; an overlap of the node range is named as
+  # such.
   lifecycle {
     precondition {
       condition     = local.site_tunnel_route_prefix[each.key] >= 0
@@ -184,7 +223,7 @@ resource "huaweicloud_vpc_route" "site_tunnel" {
     }
     precondition {
       condition     = length([for o in local.site_tunnel_route_overlaps[each.key] : o if o.name == "vpc"]) == 0 || length([for o in local.site_tunnel_route_overlaps[each.key] : o if o.name == "node"]) > 0
-      error_message = "The ${each.value.kind} range \"${each.value.destination}\" of peer region ${each.value.peer} overlaps ${join("; ", [for o in local.site_tunnel_route_overlaps[each.key] : "${o.of} (${o.cidr})" if o.name == "vpc"])} outside its node range, where the region's own tunnel address is."
+      error_message = "The ${each.value.kind} range \"${each.value.destination}\" of peer region ${each.value.peer} overlaps ${join("; ", [for o in local.site_tunnel_route_overlaps[each.key] : "${o.of} (${o.cidr})" if o.name == "vpc"])} outside its node range, which the VPC keeps for its own subnets."
     }
     precondition {
       condition     = length([for o in local.site_tunnel_route_overlaps[each.key] : o if o.name == "peer"]) == 0
@@ -194,11 +233,12 @@ resource "huaweicloud_vpc_route" "site_tunnel" {
 }
 
 # The inside rules, in the form of ingress_pod_cidr_tcp/udp/icmp in main.tf
-# (the cloud refuses the protocol "any", so one rule per protocol).
+# (the cloud refuses the protocol "any", so one rule per protocol), on the
+# region group and on the edge group of each region (local.site_tunnel_inside).
 resource "huaweicloud_networking_secgroup_rule" "site_tunnel_inside_tcp" {
   for_each = local.site_tunnel_inside
 
-  security_group_id = huaweicloud_networking_secgroup.region[each.value.region].id
+  security_group_id = each.value.group_id
   direction         = "ingress"
   ethertype         = "IPv4"
   protocol          = "tcp"
@@ -208,7 +248,7 @@ resource "huaweicloud_networking_secgroup_rule" "site_tunnel_inside_tcp" {
 resource "huaweicloud_networking_secgroup_rule" "site_tunnel_inside_udp" {
   for_each = local.site_tunnel_inside
 
-  security_group_id = huaweicloud_networking_secgroup.region[each.value.region].id
+  security_group_id = each.value.group_id
   direction         = "ingress"
   ethertype         = "IPv4"
   protocol          = "udp"
@@ -218,7 +258,7 @@ resource "huaweicloud_networking_secgroup_rule" "site_tunnel_inside_udp" {
 resource "huaweicloud_networking_secgroup_rule" "site_tunnel_inside_icmp" {
   for_each = local.site_tunnel_inside
 
-  security_group_id = huaweicloud_networking_secgroup.region[each.value.region].id
+  security_group_id = each.value.group_id
   direction         = "ingress"
   ethertype         = "IPv4"
   protocol          = "icmp"

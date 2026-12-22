@@ -253,9 +253,9 @@ spec:
       mountedCopy: true
       skipExternalSecret: true
     # G87 #2634 (2026-06-01): multi-region Sovereigns default CNPG
-    # instances to 2 so the operator spreads across regions via
-    # topology.kubernetes.io/region antiAffinity. Single-region falls
-    # back to 1.
+    # instances to 2; single-region falls back to 1. Both instances run in
+    # this one regional cluster, so the chart spreads them by node
+    # (kubernetes.io/hostname).
     postgres:
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}

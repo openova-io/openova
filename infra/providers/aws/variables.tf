@@ -113,6 +113,23 @@ variable "regions" {
   }
 }
 
+# The cloud controller of a region with a control plane writes one route per
+# node into the region's public table (main.tf). The table holds at most this
+# many routes; a plan that needs more is refused at the table (main.tf), and
+# the day-2 node pool module takes the same value and refuses a pool the table
+# cannot hold. This limit stands beside the worker count rule above and does
+# not change it: a region of W workers and a control plane needs W + 1 routes
+# beside the table's own.
+variable "route_table_route_quota" {
+  type        = number
+  default     = 50
+  description = "The cloud account's quota Routes per route table (Service Quotas code L-93826ACB): 50 unless the account's quota is raised, at most 1000. A plan whose public route table would hold more routes (its own, the peer and site tunnel routes, and one per node the cloud controller routes) is refused."
+  validation {
+    condition     = var.route_table_route_quota >= 1 && var.route_table_route_quota <= 1000 && floor(var.route_table_route_quota) == var.route_table_route_quota
+    error_message = "route_table_route_quota must be a whole number from 1 to 1000 (the cloud account's quota Routes per route table)."
+  }
+}
+
 variable "parent_domains_yaml" {
   type        = string
   description = "Parent domains as a YAML inline list. Empty: one entry, the Sovereign's own name, with role primary."
@@ -500,5 +517,18 @@ variable "peer_registry_json" {
       !strcontains(a, "/") && cidrhost("${a}/32", 0) == a
     ]), false)
     error_message = "peer_registry_json must be empty or a JSON list of registry entries whose egressAddresses and meshEndpoint.ips are single IPv4 addresses, never a range."
+  }
+}
+
+variable "regions_total_json" {
+  type        = string
+  description = "Every region of the whole Sovereign in the order of its position, a JSON list of {provider, cloudRegion, controlPlaneSize, workerSize, workerCount}; cloudRegion is the region's canonical label. A pack that builds only some of the regions takes the primary and replica labels and the Sovereign's region list from it. Empty: the list of this pack's own regions."
+  default     = ""
+  validation {
+    condition = var.regions_total_json == "" || try(length(jsondecode(var.regions_total_json)) > 0 && alltrue([
+      for e in jsondecode(var.regions_total_json) :
+      length(setsubtract(["provider", "cloudRegion", "controlPlaneSize", "workerSize", "workerCount"], keys(e))) == 0 && e.cloudRegion != ""
+    ]), false)
+    error_message = "regions_total_json must be empty or a non-empty JSON list of {provider, cloudRegion, controlPlaneSize, workerSize, workerCount} entries, each with a cloudRegion."
   }
 }

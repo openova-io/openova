@@ -16,7 +16,8 @@
 // suspended release skipped; the chart rendered with its
 // dependencies, upstream sub-charts and their sidecars included, with the
 // release's name, target namespace and values (valuesFrom names objects of the
-// cluster and is not read); then the release's postRenderers (kustomize), where
+// cluster: their content is not read, a placeholder stands at the targetPath of
+// each entry that is not optional, internal/fluxvalues); then the release's postRenderers (kustomize), where
 // a patch that carries a target and selects no object stops the guard, naming
 // the slot and the target (kustomize would skip it in silence); then
 // helm-controller's origin labels; the release namespace on an object of a

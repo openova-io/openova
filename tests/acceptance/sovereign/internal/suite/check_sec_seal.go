@@ -16,7 +16,7 @@ import (
 // added by SEC-162. In every region OpenBao runs as pod openbao-0 of namespace
 // openbao (bootstrap-kit slot 08). It opens itself with a key file of its
 // control-plane node (contract docs/contracts/c8-seal-provider.md) and
-// initialises itself; no Secret holds a key and no Job runs.
+// initialises itself; no Secret holds a key and no init Job runs.
 //
 // The names of the unseal-key Secret and of the root-generation path are
 // written in parts, as scripts/secret-guards.py writes them: guard G7 counts
@@ -31,9 +31,10 @@ import (
 // does not start k3s without it (exit code 96 of the node start-up). Then, per
 // region: none of the four Secrets of the old init flow (secSealSecrets:
 // unseal keys, root token, init trace, recovery seed) and no Job exists in namespace
-// openbao but those of the CronJobs openbao-backup and openbao-restore-drill; `bao status` in openbao-0 reports initialised, unsealed and a seal
-// type other than shamir; a token-free PUT of the root-generation attempt from
-// inside the cluster is refused with a 4xx answer; and after `delete pod
+// openbao but those of the CronJobs openbao-backup, openbao-restore-drill and
+// openbao-listener-ca and the install hook openbao-listener-ca; `bao status`
+// in openbao-0 reports initialised, unsealed and a seal type other than shamir; a
+// token-free PUT of the root-generation attempt from inside the cluster is refused with a 4xx answer; and after `delete pod
 // openbao-0` the new pod is Ready and unsealed within 60 seconds. The
 // readiness probe of the server is `bao status`, which fails while sealed.
 //
@@ -60,9 +61,11 @@ const (
 var (
 	secSealSecrets  = []string{"openbao-unseal-" + "keys", "openbao-root-token", "openbao-init-trace", "openbao-recovery-seed"}
 	secGenerateRoot = "sys/generate-" + "root/attempt"
-	// The Jobs of the chart's CronJobs openbao-backup (SEC-180) and
-	// openbao-restore-drill (SEC-181) are no leftover of the old init flow.
-	secSealScheduledJob = regexp.MustCompile(`^job\.batch/(openbao-backup|openbao-restore-drill)-[0-9]+$`)
+	// The Jobs of the chart's CronJobs openbao-backup (SEC-180),
+	// openbao-restore-drill (SEC-181) and openbao-listener-ca (SEC-330), named
+	// <CronJob>-<digits>, and its post-install and post-upgrade hook Job, named
+	// openbao-listener-ca, are no leftover of the old init flow.
+	secSealChartJob = regexp.MustCompile(`^job\.batch/((openbao-backup|openbao-restore-drill|openbao-listener-ca)-[0-9]+|openbao-listener-ca)$`)
 )
 
 // secSealPod is the probe Pod of SEC-G03: the OpenBao user and group, no
@@ -191,7 +194,7 @@ func (c secSealCheck) noLeftovers(ctx context.Context, region kube.Region, ev Ev
 	}
 	secrets, found, scheduled := strings.Fields(string(out)), []string{}, []string{}
 	for _, j := range strings.Fields(string(jobs)) {
-		if secSealScheduledJob.MatchString(j) {
+		if secSealChartJob.MatchString(j) {
 			scheduled = append(scheduled, j)
 		} else {
 			found = append(found, j)

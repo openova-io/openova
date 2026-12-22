@@ -120,6 +120,34 @@ for forbidden in '"clientId": "kubectl"' '"clientId": "catalyst-api-server"'; do
 done
 echo "  PASS"
 
+echo "[tenant-realm] Case 2b: the wordpress client secret is published to every region (#5480)"
+# bp-wordpress-tenant reads this key in each region of a multi-region
+# Organization (platform/wordpress-tenant/chart/tests/sso-identity-7067.sh).
+helm template bp-keycloak . -n acme \
+  --api-versions external-secrets.io/v1alpha1 \
+  --set realmConfig.tenant.enabled=true \
+  --set realmConfig.tenant.realmName=org-acme \
+  --set realmConfig.tenant.parentDomain=example.works \
+  --set realmConfig.tenant.subdomain=acme \
+  --set gateway.host=keycloak.acme.example.works \
+  > "$TMP/tenant-push.yaml"
+got="$(yq ea -o=json -I=0 '[select(.kind == "PushSecret") | {"ns": .metadata.namespace, "policy": .spec.updatePolicy, "stores": .spec.secretStoreRefs, "from": .spec.selector.secret.name, "data": .spec.data}]' "$TMP/tenant-push.yaml")"
+want='[{"ns":"acme","policy":"Replace","stores":[{"kind":"SecretStore","name":"openbao"},{"kind":"ClusterSecretStore","labelSelector":{"matchLabels":{"catalyst.openova.io/store-scope":"peer-region"}}}],"from":"wordpress-oidc-client-secret","data":[{"match":{"secretKey":"client-secret","remoteRef":{"remoteKey":"openova/apps/acme/oidc/wordpress","property":"client-secret"}}}]}]'
+if [ "$got" != "$want" ]; then
+  echo "FAIL: the wordpress client secret is not published to this region's store and every peer region's: $got" >&2
+  exit 1
+fi
+# A peer region that is down must not hold the Organization's Keycloak.
+if [ "$(yq ea '[select(.kind == "PushSecret")] | .[0].metadata.annotations["helm.sh/hook"]' "$TMP/tenant-push.yaml")" != "post-install,post-upgrade,post-rollback" ]; then
+  echo "FAIL: the PushSecret is a release object Helm waits for." >&2
+  exit 1
+fi
+if grep -q "^kind: PushSecret" "$TMP/tenant.yaml"; then
+  echo "FAIL: a PushSecret renders on a cluster without External Secrets." >&2
+  exit 1
+fi
+echo "  PASS"
+
 echo "[tenant-realm] Case 3: Tenant realm JSON parses + 3 OIDC clients with correct shape"
 "$PYTHON" - <<'PY' "$TMP/tenant.yaml" "$TMP"
 import sys, yaml, json, pathlib

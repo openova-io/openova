@@ -1119,7 +1119,10 @@ egressTest:
     variablesName: sovereign-variables
     certNamespace: cert-manager
     certTimeout: 5m
-    apiURL: http://catalyst-api.catalyst.svc.cluster.local:8080
+    # catalyst-api is installed by kit slot 13 (release catalyst-platform) into
+    # the namespace catalyst-system; the cutover itself runs in catalyst (slot
+    # 06a), so the address names the API's own namespace explicitly.
+    apiURL: http://catalyst-api.catalyst-system.svc.cluster.local:8080
     planSlug: s
     orgTimeout: 10m
     pullSecretNamespace: flux-system

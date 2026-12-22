@@ -445,8 +445,7 @@ EOF
 # SEC-229: the blocks of the default handoverReaders, and the policy with them
 # after the hand-over inputs (C13); want-sovops.hcl is the policy without them.
 printf 'path "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\n' \
-  velero/velero-objectstorage-credentials velero/s3-secret-key cluster-autoscaler/cloud-credential \
-  machine-ops/cloud-credential > "$TMP/want-hr.hcl"
+  cluster-autoscaler/cloud-credential machine-ops/cloud-credential > "$TMP/want-hr.hcl"
 { head -n 9 "$TMP/want-sovops.hcl"; cat "$TMP/want-hr.hcl"; tail -n +10 "$TMP/want-sovops.hcl"; } > "$TMP/want-sovops-hr.hcl"
 # reaches <render> <path>: a path pattern of policy sovereign-ops covers the
 # path (a trailing * matches any rest, as OpenBao's glob; the policy has no +).
@@ -467,7 +466,7 @@ sovops_inputs_only() {  # $1 render: the inputs' name of catalyst-infra, and no 
 }
 "${R[@]}" --set-json 'stateKey.jobIdentities=[{"serviceAccount":"handover","namespace":"hand-over"},{"serviceAccount":"provider","namespace":"crossplane-system"}]' > "$TMP/sovops-first.yaml"
 "${R[@]}" --set-json 'stateKey.jobIdentities=[]' > "$TMP/sovops-none.yaml"
-check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/, catalyst/cloud/, the hand-over inputs of catalyst-infra (SEC-197) and the four default reader paths of handoverReaders (SEC-229), read of the hand-over archive, read + delete of its metadata, nothing else" \
+check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/, catalyst/cloud/, the hand-over inputs of catalyst-infra (SEC-197) and the two default reader paths of handoverReaders (SEC-229), read of the hand-over archive, read + delete of its metadata, nothing else" \
   same_policy "$TMP/default.yaml" sovereign-ops "$TMP/want-sovops-hr.hcl"
 check "C9 policy sovereign-ops reaches openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1 and no neighbouring name, metadata or namespace of it (SEC-197)" \
   sovops_inputs_only "$TMP/default.yaml"
@@ -630,7 +629,7 @@ A=secret/data/openova/apps
 # peers) and in policy sovereign-ops-peer (two peers).
 for cell in "$TMP/default.yaml sovereign-ops" "$TMP/hr-peers.yaml sovereign-ops-peer"; do
   r="${cell% *}"; pol="${cell##* }"
-  for e in velero/velero-objectstorage-credentials velero/s3-secret-key cluster-autoscaler/cloud-credential machine-ops/cloud-credential; do
+  for e in cluster-autoscaler/cloud-credential machine-ops/cloud-credential; do
     ns="${e%%/*}"; n="${e#*/}"
     check "C13 $pol reaches $e/e1" reaches_in "$r" "$pol" "$A/$e/e1"
     check "C13 $pol does not reach $ns/other/e1, another name of the namespace" misses_in "$r" "$pol" "$A/$ns/other/e1"
@@ -649,7 +648,7 @@ check "C13 no peers: no peer object of sovereign-ops (the default writes its pol
   test "$(ops_named "$TMP/default.yaml" sovereign-ops)$(paths_of "$TMP/default.yaml" sovereign-ops | grep -c -F identity/oidc)" = "$(printf 'write sys/policies/acl/sovereign-ops\nwrite auth/kubernetes/role/sovereign-ops')0"
 check "C13 with peers: policy sovereign-ops also mints identity token openbao-peer-sovereign-ops" \
   same_policy "$TMP/hr-peers.yaml" sovereign-ops "$TMP/want-sovops-hr-peers.hcl"
-check "C13 with peers: policy sovereign-ops-peer is the four blocks of handoverReaders and nothing else" \
+check "C13 with peers: policy sovereign-ops-peer is the two blocks of handoverReaders and nothing else" \
   same_policy "$TMP/hr-peers.yaml" sovereign-ops-peer "$TMP/want-hr.hcl"
 check "C13 with peers: identity role openbao-peer-sovereign-ops on key openbao-peer-push names this region, 15m, and the key allows its client" \
   test "$(desired "$TMP/hr-peers.yaml" identity.oidc.role.openbao-peer-sovereign-ops.json | jq -c -S .)$(desired "$TMP/hr-peers.yaml" identity.oidc.key.openbao-peer-push.json | jq -r '.allowed_client_ids | index("openbao-peer-sovereign-ops") != null')" \
@@ -696,11 +695,11 @@ for m in "$ROOT"/infra/providers/*/workspaces/cloud-values.yaml; do
 done
 check "C13 at least one provider pack holds workspaces/cloud-values.yaml (found $maps)" test "$maps" -gt 0
 printf 'variable "k" {\n  type      = string\n  sensitive = true\n}\nvariable "plain" {\n  type        = string\n  description = <<-EOT\n    sensitive = true\n  EOT\n}\n' > "$TMP/vars.tf"
-printf 'values:\n  - input: k\n    readers: [velero/s3-secret-key]\n' > "$TMP/map-good.yaml"
+printf 'values:\n  - input: k\n    readers: [machine-ops/cloud-credential]\n' > "$TMP/map-good.yaml"
 printf 'values:\n  - input: k\n    readers: [velero/other]\n' > "$TMP/map-outside.yaml"
-printf 'values:\n  - input: plain\n    readers: [velero/s3-secret-key]\n' > "$TMP/map-plain.yaml"
-printf 'values:\n  - input: nope\n    readers: [velero/s3-secret-key]\n' > "$TMP/map-undeclared.yaml"
-printf 'values:\n  - input: k\n    readers: [velero/s3-secret-key]\n  - input: k\n    readers: [velero/s3-secret-key]\n' > "$TMP/map-twice.yaml"
+printf 'values:\n  - input: plain\n    readers: [machine-ops/cloud-credential]\n' > "$TMP/map-plain.yaml"
+printf 'values:\n  - input: nope\n    readers: [machine-ops/cloud-credential]\n' > "$TMP/map-undeclared.yaml"
+printf 'values:\n  - input: k\n    readers: [machine-ops/cloud-credential]\n  - input: k\n    readers: [machine-ops/cloud-credential]\n' > "$TMP/map-twice.yaml"
 check "C13 vacuity: the map checker passes a map of one sensitive input to a default path" map_ok "$TMP/map-good.yaml" "$TMP/vars.tf" "$TMP/hr-default"
 map_refused() { ! map_ok "$@"; }
 for f in 'outside:a reader path outside the list' 'plain:an input not marked sensitive' 'undeclared:an input the variables do not declare' 'twice:a reader path written by two entries'; do

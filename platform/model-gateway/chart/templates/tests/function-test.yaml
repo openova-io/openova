@@ -1,0 +1,166 @@
+{{- /*
+Function test of bp-model-gateway (docs/RUNBOOKS.md section 4.5). `helm test`
+runs it. It renders where the gateway runs: the gateway part of the chart in
+the primary region.
+
+It asks the meter for GET /readyz, which answers 200 once the meter has listed
+the Organization objects and its spool takes a file, and then sends the gateway
+one chat request without a credential. It passes when the gateway answers 401:
+the gateway serves the route and its credential policy judges the request, and
+nothing reaches a back end. It sends no credential and writes nothing.
+
+The meter is ready only after bp-catalyst-platform has brought the definition
+of the Organization objects, so the test waits: it asks every 5 seconds until
+60 seconds before its bound T, and fails naming the address that did not
+answer. T is functionTest.timeoutSeconds, the Pod's activeDeadlineSeconds; the
+kit states the install timeout of its release there; without it T is 300. The
+script never writes two dollar signs in a row: Kubernetes turns them into one
+in a container's args before the shell reads them.
+
+Two CiliumNetworkPolicies go with it, hooks of the test like the Pod: one lets
+the test Pod reach cluster DNS, the gateway and the meter's admin port, one
+lets the meter admit it there. The gateway admits every Pod.
+*/ -}}
+{{- if and (not .Values.crdsAndController) (not .Values.secondary) }}
+{{- $ft := .Values.functionTest | default dict }}
+{{- $bound := int ($ft.timeoutSeconds | default 300) }}
+{{- $wait := sub $bound 60 }}
+{{- $test := printf "%s-function-test" .Release.Name }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $test }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway-function-test" "ctx" .) | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "model-gateway.selectorLabels" (dict "name" "model-gateway-function-test" "ctx" .) | nindent 6 }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            {{- include "model-gateway.proxyLabel" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            {{- include "model-gateway.selectorLabels" (dict "name" "model-meter" "ctx" .) | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "9090"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $test }}-meter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway-function-test" "ctx" .) | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "model-gateway.selectorLabels" (dict "name" "model-meter" "ctx" .) | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            {{- include "model-gateway.selectorLabels" (dict "name" "model-gateway-function-test" "ctx" .) | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "9090"
+              protocol: TCP
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $test }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway-function-test" "ctx" .) | nindent 4 }}
+    catalyst.openova.io/function-test: "true"
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: {{ $bound }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  containers:
+    - name: function-test
+      image: {{ printf "%s/%s" (splitList "/" .Values.proxy.image.registry | first) (required "functionTest.image is required" $ft.image) | quote }}
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+        seccompProfile:
+          type: RuntimeDefault
+      env:
+        - name: HOME
+          value: /tmp
+        - name: METER_URL
+          value: {{ printf "http://model-meter.%s.svc.cluster.local:9090/readyz" .Release.Namespace | quote }}
+        - name: GATEWAY_URL
+          value: {{ printf "http://model-gateway.%s.svc.cluster.local:8080/v1/chat/completions" .Release.Namespace | quote }}
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          set -u
+          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          step="the start"
+          trap 'fail "the bound of {{ $bound }} seconds ended during ${step}"' TERM
+          # answers <code> <url> [<curl argument>...]: asks until the url answers the code.
+          answers() {
+            local want=$1 url=$2 code=""
+            shift 2
+            step="the wait for ${url}"
+            while [ "${SECONDS}" -lt {{ $wait }} ]; do
+              code="$(curl -sS --max-time 10 -o /tmp/answer -w '%{http_code}' "$@" "${url}" 2>/tmp/error)" && [ "${code}" = "${want}" ] && return 0
+              sleep 5
+            done
+            fail "${url} did not answer ${want} within {{ $wait }} seconds (last: ${code:-none} $(cat /tmp/error /tmp/answer 2>/dev/null | tr '\n' ' ' | head -c 200))"
+          }
+          answers 200 "${METER_URL}"
+          answers 401 "${GATEWAY_URL}" -H 'Content-Type: application/json' -d '{"model":"conformance-echo","messages":[{"role":"user","content":"function test"}]}'
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} the meter is ready and the gateway refuses a request without a credential"
+  volumes:
+    - name: tmp
+      emptyDir:
+        sizeLimit: 16Mi
+{{- end }}

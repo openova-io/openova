@@ -24,19 +24,31 @@ aws-cloud-controller-manager:
   args:
     - --v=2
     - --cloud-provider=aws
-    # The node controller only. The service controller (which would create
-    # a cloud load balancer for a Service of type LoadBalancer) and the route
-    # controller are not in this list, so they never start; the platform's
-    # front doors are served directly and Cilium routes the pod network. The
-    # node-lifecycle controller is not in it either: it deletes a Node whose
-    # machine it cannot find, and until every node carries its provider ID
-    # from first boot it would have to look a node up by name.
-    - --controllers=cloud-node
-    - --configure-cloud-routes=false
-    # The machines carry no kubernetes.io/cluster/<id> tag (the pack tags a
-    # machine with its Name only); without this the controller exits. With
-    # the node controller alone, nothing filters shared cloud resources.
+    # The node controller and the route controller. The node controller gives
+    # each node its provider ID and addresses. The route controller writes
+    # one route per node (the node's pod range to its machine) into the route
+    # table tagged kubernetes.io/cluster/<id>: the AWS pack tags the public
+    # table, the one of the control plane's subnet, so the control plane's
+    # own traffic (webhooks, health checks, the gateway's backends) reaches
+    # pods on workers in another zone, which are not on its link. The service
+    # controller (which would create a cloud load balancer for a Service of
+    # type LoadBalancer) is not in this list, so it never starts: the
+    # platform's front doors are served directly. The node-lifecycle
+    # controller is not in it either: it deletes a Node whose machine it
+    # cannot find. The controller finds its cluster id in the tags of its own
+    # machine; the pack tags every machine and the public table with it. On a
+    # machine without that tag it runs without a cluster id instead of
+    # exiting; on a tagged machine this option is not read.
     - --allow-untagged-cloud=true
+    - --controllers=cloud-node,route
+    # The route controller writes routes only when the bootstrap kit turns it
+    # on together with --cluster-cidr: it owns the routes inside that range
+    # and deletes the others of its table that fall in it, so the range is
+    # the region's own pod range, never the supernet of every region (the
+    # site tunnel's routes to the peer region sit in the same table). Off, the
+    # controller manager skips it and never reads --cluster-cidr, so a region
+    # whose first boot carries no pod range still runs the node controller.
+    - --configure-cloud-routes=false
   # On the host network the controller reaches the machine's metadata
   # service (IMDSv2) for its region and the node's cloud identity, the
   # credentials of the instance profile the AWS provider pack attaches.
