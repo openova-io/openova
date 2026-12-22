@@ -449,8 +449,6 @@ stateKey:
 # Each provider pack maps its hand-over inputs to these paths in
 # infra/providers/<pack>/workspaces/cloud-values.yaml, which the ownership
 # step of the hand-over reads (SOV-420); no path names a cloud.
-#   velero/velero-objectstorage-credentials, velero/s3-secret-key
-#       the object-storage key pair of the backup tool
 #   cluster-autoscaler/cloud-credential
 #       the cloud token of the cluster autoscaler
 #   machine-ops/cloud-credential
@@ -459,8 +457,6 @@ stateKey:
 # object; an entry that is not <namespace>/<name>, or one listed twice,
 # fails the render.
 handoverReaders:
-  - velero/velero-objectstorage-credentials
-  - velero/s3-secret-key
   - cluster-autoscaler/cloud-credential
   - machine-ops/cloud-credential
 

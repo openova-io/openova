@@ -1295,6 +1295,15 @@ The wait is bounded by `stepTimeouts.parentReleasePropagateSeconds` of the cutov
 
 Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap. In mode supplied, delete the bootstrap key in the cloud's console only after that.
 
+**The etcd snapshots.** Where the object storage signs with the cloud key, each control-plane node uploads its etcd snapshots with the key pair that first boot wrote into `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`. No step rewrites that file. Once the old key is deleted, the snapshots stay on the nodes' own disks and none reaches the bucket. credential-revoke and rotate-credential name the nodes in their evidence and in the key `etcdSnapshots.warning` of the cutover's status ConfigMap. In mode supplied they go on, and the message about the old key says the same. In mode minted they do not revoke the old key while a node is named. To restore the upload, on one control-plane node after the other:
+
+1. Put the key pair of `secret/catalyst/cloud/<provider>/sovereign` into `etcd-s3-access-key` and `etcd-s3-secret-key` of the file.
+2. Restart k3s on the node.
+3. Prove the upload: take a snapshot by hand on the node with `k3s etcd-snapshot save`, and see it arrive under `etcd/<region>/` in the bucket. If it does not arrive, correct the file and start again at step 2. Do not go on to step 4: the annotation clears the warning, and in mode minted it lets the old key be revoked.
+4. Only then record the node with the `kubectl annotate node` command that the warning prints. The annotation `catalyst.openova.io/etcd-snapshot-key` holds a fingerprint of the key pair, never the key.
+
+The next run that finds every node recorded clears the warning.
+
 **A refused own key.** The step stops before it writes anything when the cloud rejects the own key. When a reader with a report (the cloud controller's `kube-system/cloud-controller-status`) answers the own key with one of its refusals after the roll, the step does four things:
 
 1. It records `release.bringUpRefused`.

@@ -317,7 +317,7 @@ func TestRotate(t *testing.T) {
 					t.Errorf("the secret inputs do not carry the new key alone")
 				}
 				for _, st := range []map[string]map[string]interface{}{w.kv, w.peer} {
-					if !strings.Contains(jsonOf(st[cloudvalues.ReaderPath("velero/s3-secret-key")]), newKeyFix["secret_key"]) {
+					if !strings.Contains(jsonOf(st[cloudvalues.ReaderPath("machine-ops/cloud-credential")]), newKeyFix["secret_key"]) {
 						t.Errorf("a region's reader does not carry the new key")
 					}
 				}

@@ -20,7 +20,6 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storetls"
-	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
 // The keys rotate-credential writes into the status ConfigMap.
@@ -57,7 +56,6 @@ type rotateOpts struct {
 	nonce, requestID, pod string
 	interval, deadline    time.Duration
 	clock                 rotation.Clock
-	kubeconfigDir         string // the peer regions' kubeconfigs, one <region>.yaml each
 }
 
 // bringUpSecret is the bootstrap Secret every region's first boot writes, which
@@ -75,7 +73,6 @@ func RotateMain(ctx context.Context, args []string, stderr io.Writer) ([]string,
 	fs.StringVar(&o.requestID, "request-id", "", "the name of the Job, the id of the request")
 	fs.DurationVar(&o.deadline, "propagate-deadline", 70*time.Minute, "how long the run waits for the consumers to carry the new key")
 	fs.DurationVar(&o.interval, "propagate-interval", 30*time.Second, "how often the run reads the consumers")
-	fs.StringVar(&o.kubeconfigDir, "kubeconfig-dir", "/secondary-kubeconfigs", "the folder of the peer regions' kubeconfigs, one <region>.yaml each, through which the run writes the new key into each peer's bootstrap Secret")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || o.nonce == "" || !requestIDRe.MatchString(o.requestID) {
 		return nil, errors.New(rotateUsage)
 	}
@@ -90,36 +87,16 @@ func RotateMain(ctx context.Context, args []string, stderr io.Writer) ([]string,
 		return nil, fmt.Errorf("the name of the run's Pod: %w", err)
 	}
 	cfg.statusNS = ns
-	return rotate(ctx, cfg, rotateDeps(cfg, c, storetls.New(30*time.Second, cfg.caFile, cfg.peerCAFile), *tofu, *identity, o.kubeconfigDir), o)
+	return rotate(ctx, cfg, rotateDeps(cfg, c, storetls.New(30*time.Second, cfg.caFile, cfg.peerCAFile), *tofu, *identity, cfg.kubeconfigDir), o)
 }
 
 // rotateDeps are the deps of a run in the Pod's cluster, whose API server
 // also holds the Lease of the rotations. A peer region is reached through its
-// kubeconfig of dir, with the token the Sovereign stored for it once the
-// hand-over re-issued it.
+// kubeconfig of dir (peerAPIs).
 func rotateDeps(cfg config, c *apiServer, hc *http.Client, tofu, identity, dir string) deps {
 	d := wire(cfg, c, hc, tofu, identity)
 	d.leases = c
-	d.bringUp = func(ctx context.Context, own store, k kit) ([]bringup.Region, error) {
-		out := []bringup.Region{{Name: k.self, API: c}}
-		ids := regions.Peers(k.self, k.regions)
-		peers, err := bringup.Peers(dir, ids)
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range ids {
-			h := peers[id]
-			rec, err := own.get(ctx, peerTokenPath+id)
-			if err != nil {
-				return nil, fmt.Errorf("read %s/%s%s: %w", kvMount, peerTokenPath, id, err)
-			}
-			if tok, _ := rec["token"].(string); strings.TrimSpace(tok) != "" {
-				h = h.WithToken(tok)
-			}
-			out = append(out, bringup.Region{Name: id, API: h})
-		}
-		return out, nil
-	}
+	d.bringUp = peerAPIs(c, dir)
 	return d
 }
 
@@ -275,6 +252,11 @@ type rotationRun struct {
 		regs      []bringup.Region
 		keys, old map[string]string
 		readers   []bringup.Reader
+		// The regions whose object storage the run gave the new key, and the
+		// old and the new key pair of it.
+		storageRegs []bringup.Region
+		storageOld  map[string]string
+		storageNext map[string]string
 	}
 }
 
@@ -661,7 +643,54 @@ func (r *rotationRun) store(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "stored the new key and the secret inputs at " + kvMount + "; " + ev + "; " + up, nil
+	storage, err := r.storeObjectStorage(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	return "stored the new key and the secret inputs at " + kvMount + "; " + ev + "; " + up + "; " + storage, nil
+}
+
+// storeObjectStorage gives the new key to the object storage of every region of
+// the rotated key's provider, where that storage signs with the key, and makes
+// the consumers for propagate: the registry, the backups and the state back end
+// run on the new key before the old one is revoked.
+func (r *rotationRun) storeObjectStorage(ctx context.Context, dir string) (string, error) {
+	fields, err := packObjectStorageFields(dir, r.kit.provider)
+	if err != nil {
+		return "", err
+	}
+	next, old := ObjectStoragePair(fields, r.next.creds), ObjectStoragePair(fields, r.old.creds)
+	if next == nil || old == nil {
+		return "the object storage has a key pair of its own, which this rotation does not replace", nil
+	}
+	if r.d.bringUp == nil {
+		return "", errors.New("the run has no access to the regions' object storage Secrets")
+	}
+	all, err := r.d.bringUp(ctx, r.kv, r.kit)
+	if err != nil {
+		return "", err
+	}
+	regs, foreign, err := r.ownProviderRegions(all)
+	if err != nil {
+		return "", err
+	}
+	r.up.storageRegs, r.up.storageOld, r.up.storageNext = regs, old, next
+	wrote := 0
+	for _, g := range regs {
+		w, err := bringup.WriteObjectStorage(ctx, g.API, next)
+		if err != nil {
+			return "", fmt.Errorf("region %s: %w", g.Name, err)
+		}
+		if w {
+			wrote++
+		}
+	}
+	r.bringUp = append(r.bringUp, bringup.Pinned(bringup.ObjectStorageConsumers(regs), bringup.Fingerprint(next))...)
+	ev := fmt.Sprintf("the object storage has the new key in %d regions, written in %d", len(regs), wrote)
+	if len(foreign) > 0 {
+		ev += fmt.Sprintf("; that of the %d regions of another provider is left", len(foreign))
+	}
+	return ev, nil
 }
 
 // writeInputs puts the key to in place of the key from in the base
@@ -701,28 +730,32 @@ func (r *rotationRun) writeInputs(ctx context.Context, from, to map[string]strin
 	if err != nil {
 		return "", err
 	}
-	if m == nil {
-		return "the pack has no map of cloud values", nil
-	}
-	vars, err := r.vars()
-	if err != nil {
-		return "", err
-	}
 	strs := map[string]string{}
-	for k, v := range vars {
-		if s, ok := v.(string); ok {
-			strs[k] = s
+	if m != nil {
+		vars, err := r.vars()
+		if err != nil {
+			return "", err
+		}
+		for k, v := range vars {
+			if s, ok := v.(string); ok {
+				strs[k] = s
+			}
 		}
 	}
-	stores, err := r.regionStores(ctx)
+	// The key rotated is the own provider's: a region of another provider
+	// holds its own provider's values, which this rotation does not write.
+	groups, notes, err := r.valueGroups(ctx, dir, m, strs, false)
 	if err != nil {
 		return "", err
 	}
-	written, kept, err := cloudvalues.Write(ctx, m, strs, stores)
+	if len(groups) == 0 {
+		return withNotes("the pack has no map of cloud values", notes), nil
+	}
+	n, written, kept, err := writeValues(ctx, groups)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("cloud values in %d regions: %d written, %d in place", len(stores), written, kept), nil
+	return withNotes(fmt.Sprintf("cloud values in %d regions: %d written, %d in place", n, written, kept), notes), nil
 }
 
 // storeBringUp writes the new key into the bootstrap Secret of every region,
@@ -755,7 +788,14 @@ func (r *rotationRun) storeBringUp(ctx context.Context, dir string) (string, err
 	if r.d.bringUp == nil {
 		return "", errors.New("the run has no access to the regions' bootstrap Secrets")
 	}
-	regs, err := r.d.bringUp(ctx, r.kv, r.kit)
+	all, err := r.d.bringUp(ctx, r.kv, r.kit)
+	if err != nil {
+		return "", err
+	}
+	// The bootstrap Secret of a region of another provider holds that
+	// provider's key: the own provider's new key is written into the regions
+	// of the own provider alone.
+	regs, foreign, err := r.ownProviderRegions(all)
 	if err != nil {
 		return "", err
 	}
@@ -798,7 +838,7 @@ func (r *rotationRun) storeBringUp(ctx context.Context, dir string) (string, err
 	}
 	r.bringUp = bringup.Pinned(cs, bringup.Fingerprint(next))
 	r.up.regs, r.up.keys, r.up.old, r.up.readers = regs, keys, old, readers
-	return fmt.Sprintf("the bootstrap Secret %s holds the new key in %d regions, written in %d", bringUpSecret, len(regs), wrote), nil
+	return withNotes(fmt.Sprintf("the bootstrap Secret %s holds the new key in %d regions, written in %d", bringUpSecret, len(regs), wrote), foreign), nil
 }
 
 // carries tells whether the secret inputs b hold a credential of the key to
@@ -913,10 +953,16 @@ func (r *rotationRun) rollBack(ctx context.Context, cause error) error {
 			return ops.Transient(fmt.Errorf("%w; writing the old key back failed in region %s: %v", cause, g.Name, err))
 		}
 	}
+	for _, g := range r.up.storageRegs {
+		if _, err := bringup.WriteObjectStorage(ctx, g.API, r.up.storageOld); err != nil {
+			return ops.Transient(fmt.Errorf("%w; giving the old key back to the object storage failed in region %s: %v", cause, g.Name, err))
+		}
+	}
 	cs, err := bringup.Consumers(r.up.regs, ns, name, r.up.keys, r.up.readers)
 	if err != nil {
 		return err
 	}
+	cs = append(cs, bringup.Pinned(bringup.ObjectStorageConsumers(r.up.storageRegs), bringup.Fingerprint(r.up.storageOld))...)
 	if _, err := rotation.Wait(ctx, cs, bringup.Fingerprint(r.up.old), r.o.clock, r.o.interval, r.o.deadline); err != nil {
 		return ops.Transient(fmt.Errorf("%w; the old key is back as the own key and in every region, and the drivers have not all rolled back yet: %v", cause, err))
 	}
@@ -965,7 +1011,32 @@ func (r *rotationRun) propagate(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", ops.Transient(err)
 	}
+	warn, err := r.etcdSnapshots(ctx)
+	if err != nil {
+		return "", err
+	}
+	if warn != "" {
+		ev += "; WARNING: " + warn
+	}
 	return ev, nil
+}
+
+// etcdSnapshots is bringup.SnapshotWarning of the regions whose object storage
+// has the new key, written to the status ConfigMap; a run that finds nothing to
+// warn of clears it there. A rotation that leaves the object storage's key pair
+// changes nothing.
+func (r *rotationRun) etcdSnapshots(ctx context.Context) (string, error) {
+	if r.up.storageNext == nil {
+		return "", nil
+	}
+	warn, err := bringup.SnapshotWarning(ctx, r.up.storageRegs, r.up.storageNext, kvMount+"/"+r.ownKeyPath())
+	if err != nil {
+		return "", err
+	}
+	if err := r.d.cluster.patchConfigMap(ctx, r.cfg.statusNS, r.cfg.statusName, map[string]string{bringup.StatusSnapshots: warn}); err != nil {
+		return "", fmt.Errorf("write the state of the etcd snapshots to the status ConfigMap %s/%s: %w", r.cfg.statusNS, r.cfg.statusName, err)
+	}
+	return warn, nil
 }
 
 // verifyNew plans the base Workspace with the new key: the old key is revoked
@@ -1008,7 +1079,16 @@ func (r *rotationRun) verifyNew(ctx context.Context) (string, error) {
 	return "the base Workspace plans with the new key: " + v.why, nil
 }
 
+// revokeOld revokes the old key, unless a control-plane node still uploads its
+// etcd snapshots with it: no person stands between this step and the loss.
 func (r *rotationRun) revokeOld(ctx context.Context) (string, error) {
+	warn, err := r.etcdSnapshots(ctx)
+	if err != nil {
+		return "", err
+	}
+	if warn != "" {
+		return "", ops.Transient(fmt.Errorf("the old key is not revoked and stays valid: %s; once every one of these nodes is recorded so, the next run revokes the old key", warn))
+	}
 	if err := r.revokeKey(ctx, r.next.creds, r.old.id); err != nil {
 		return "", err
 	}
@@ -1059,6 +1139,14 @@ func (r *rotationRun) verifyOldDead(ctx context.Context) (string, error) {
 		return "", ops.Transient(errors.New("provider-identity probe answered no verdict; whether the cloud rejects the old key is unknown"))
 	}
 	if *verdict.Accepted {
+		// In mode supplied a person deletes the old key, told what that ends.
+		warn, err := r.etcdSnapshots(ctx)
+		if err != nil {
+			return "", err
+		}
+		if warn != "" {
+			return "", ops.Transient(fmt.Errorf("%w; read this before the old key is deleted: %s", rotation.ErrOldCredentialStillValid, warn))
+		}
 		return "", ops.Transient(rotation.ErrOldCredentialStillValid)
 	}
 	return "the cloud rejects the old key", nil
