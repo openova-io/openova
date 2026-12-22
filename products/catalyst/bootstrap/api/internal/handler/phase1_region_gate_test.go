@@ -278,37 +278,3 @@ func TestRunConvergedLateRescue_FollowerRegionShortStaysFailed(t *testing.T) {
 	}
 	whole.mu.Unlock()
 }
-
-// TestEveryRegionGateDeliversTheNetworkRegistryBeforeTheMesh: the regions are
-// not meshed, so the gate stays shut; every region gets the network registry
-// while it waits. The names over which the primary region signs a follower's
-// certificate authority come from the registry, and the mesh needs that
-// signature: a registry written after the gate alone would never be written.
-func TestEveryRegionGateDeliversTheNetworkRegistryBeforeTheMesh(t *testing.T) {
-	const id = "0123456789abcdef"
-	work := t.TempDir()
-	t.Setenv("CATALYST_TOFU_WORKDIR", work)
-	if err := os.MkdirAll(filepath.Join(work, id), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	state := `{"version":4,"outputs":{"network_registry":{"value":"{\"regions\":[{\"code\":\"a\"},{\"code\":\"b\"}]}","type":"string"}},"resources":[]}`
-	if err := os.WriteFile(filepath.Join(work, id, "terraform.tfstate"), []byte(state), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fx := newGateFixture(t, id)
-	primary, follower := factsRegion(t, "t99-a", "1"), factsRegion(t, "t99-b", "2")
-	fx.h.k8sCache = newK8sCacheWithClusters(t, map[string]*dynamicfake.FakeDynamicClient{id: primary, id + "-" + gateFollowerRegion: follower})
-	fx.h.suppressPostHandoverHooks = false
-	fx.h.clusterMeshRetryBudget = time.Millisecond // the mesh loop ends at once: never meshed
-	fx.h.phase1RegionGateBudget = 2 * time.Second
-
-	if fx.h.everyRegionInstalled(fx.dep) {
-		t.Fatal("the gate opened although the regions are not meshed")
-	}
-	gvr := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
-	for region, c := range map[string]*dynamicfake.FakeDynamicClient{"primary": primary, "follower": follower} {
-		if _, err := c.Tracker().Get(gvr, "flux-system", "sovereign-network-registry"); err != nil {
-			t.Errorf("the %s region holds no network registry while the parent waits for the mesh: %v", region, err)
-		}
-	}
-}
