@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -26,6 +30,7 @@ import (
 
 const (
 	pcTestNamespace  = "bank-one"
+	pcTestHost       = "fingate.bank-one.example"
 	pcTestThumbprint = "Qk9VTkQtVEhVTUJQUklOVC1PRi1BLUNFUlRJRklDQVQ"
 )
 
@@ -104,12 +109,12 @@ func asJSON(t *testing.T, v any) any {
 // field, to the golden: every field outside it fails.
 func TestPartnerClientRepresentationGolden(t *testing.T) {
 	s := pcSpec()
-	rep := PartnerClientRepresentation(PartnerClientID(pcTestNamespace, s.PartnerID, s.ApplicationID), pcTestNamespace+"/acme-pay", &s)
+	rep := PartnerClientRepresentation(PartnerClientID(pcTestNamespace, s.PartnerID, s.ApplicationID), pcTestNamespace+"/acme-pay", pcTestHost, &s)
 	if d := fieldDiff(asJSON(t, rep), pcGolden(t)); len(d) > 0 {
 		t.Fatalf("the client differs from the golden:\n%s", strings.Join(d, "\n"))
 	}
 	s.State, s.CertificateThumbprint = pcapi.StateSuspended, ""
-	rep = PartnerClientRepresentation("acme.pay."+pcTestNamespace, pcTestNamespace+"/acme-pay", &s)
+	rep = PartnerClientRepresentation("acme.pay."+pcTestNamespace, pcTestNamespace+"/acme-pay", pcTestHost, &s)
 	if rep["enabled"] != false {
 		t.Fatalf("a suspended request: enabled %v", rep["enabled"])
 	}
@@ -143,7 +148,7 @@ func TestPartnerClientSpecIsTheWholeRequest(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &pc); err != nil {
 		t.Fatal(err)
 	}
-	rep := PartnerClientRepresentation(PartnerClientID(pc.Namespace, pc.Spec.PartnerID, pc.Spec.ApplicationID), pc.Namespace+"/"+pc.Name, &pc.Spec)
+	rep := PartnerClientRepresentation(PartnerClientID(pc.Namespace, pc.Spec.PartnerID, pc.Spec.ApplicationID), pc.Namespace+"/"+pc.Name, pcTestHost, &pc.Spec)
 	if d := fieldDiff(asJSON(t, rep), pcGolden(t)); len(d) > 0 {
 		t.Fatalf("the extra fields reached the client:\n%s", strings.Join(d, "\n"))
 	}
@@ -276,6 +281,7 @@ func pcScheme(t *testing.T) *runtime.Scheme {
 func pcOrganization(realm string) *orgapi.Organization {
 	return &orgapi.Organization{
 		ObjectMeta: metav1.ObjectMeta{Name: pcTestNamespace, Annotations: map[string]string{RealmProfileAnnotation: PartnerRealmProfile}},
+		Spec:       orgapi.OrganizationSpec{Slug: pcTestNamespace, TenantPublic: orgapi.OrganizationTenantPublic{ParentDomain: "example"}},
 		Status: orgapi.OrganizationStatus{
 			PerOrgRealm: orgapi.PerOrgRealmStatus{RealmName: realm},
 			Conditions:  []orgapi.Condition{{Type: realmProfileConditionType, Status: "True", Reason: "ProfileApplied"}},
@@ -294,7 +300,7 @@ func pcObjectIn(ns, name string, s pcapi.PartnerClientSpec) *pcapi.PartnerClient
 // pcOrgIn is pcOrganization for the Organization (and namespace) ns.
 func pcOrgIn(ns, realm string) *orgapi.Organization {
 	o := pcOrganization(realm)
-	o.Name = ns
+	o.Name, o.Spec.Slug = ns, ns
 	return o
 }
 
@@ -383,6 +389,8 @@ func TestPartnerClientRefusals(t *testing.T) {
 	noAnnotation := pcOrganization("bank-one")
 	noAnnotation.Annotations = nil
 	noRealm := pcOrganization("")
+	noDomain := pcOrganization("bank-one")
+	noDomain.Spec.TenantPublic.ParentDomain = ""
 	for name, c := range map[string]struct {
 		objs   []client.Object
 		reason string
@@ -391,6 +399,7 @@ func TestPartnerClientRefusals(t *testing.T) {
 		"no organization":       {[]client.Object{pcObject("acme-pay", pcSpec())}, pcapi.ReasonNoOrganization},
 		"profile not applied":   {[]client.Object{noProfile, pcObject("acme-pay", pcSpec())}, pcapi.ReasonProfileNotActive},
 		"profile not requested": {[]client.Object{noAnnotation, pcObject("acme-pay", pcSpec())}, pcapi.ReasonProfileNotActive},
+		"no domain":             {[]client.Object{noDomain, pcObject("acme-pay", pcSpec())}, pcapi.ReasonProfileNotActive},
 		"no realm":              {[]client.Object{noRealm, pcObject("acme-pay", pcSpec())}, pcapi.ReasonProfileNotActive},
 	} {
 		kc := &fakePartnerKC{}
@@ -404,6 +413,149 @@ func TestPartnerClientRefusals(t *testing.T) {
 		if len(kc.ensured)+len(kc.deleted) != 0 {
 			t.Errorf("%s: the refusal asked the sign-in service: %v %v", name, kc.ensured, kc.deleted)
 		}
+	}
+}
+
+// TestFingateHost: the host is the one the application controller resolves for the endpoint of
+// products/fingate/blueprint.yaml, fingate.<subdomain, else slug>.<parent domain>.
+func TestFingateHost(t *testing.T) {
+	for want, tp := range map[string]orgapi.OrganizationTenantPublic{
+		"":                       {Subdomain: "one"},
+		"fingate.acme.example":   {ParentDomain: "example"},
+		"fingate.bank.a.example": {ParentDomain: " A.example ", Subdomain: "Bank"},
+	} {
+		if got := fingateHost(&orgapi.Organization{Spec: orgapi.OrganizationSpec{Slug: "acme", TenantPublic: tp}}); got != want {
+			t.Errorf("%+v: host %q, want %q", tp, got, want)
+		}
+	}
+}
+
+// simClientKC is the Admin API of the realm bank for one client. It takes the mappers and the
+// scopes of a client from its creation alone, and drops a scope the realm lacks.
+type simClientKC struct {
+	t       *testing.T
+	scopes  []string // of the realm; a scope's id is "id-" and its name
+	client  map[string]any
+	mappers []map[string]any
+	lists   map[string][]string // the client's default and optional scopes
+	writes  []string
+}
+
+func (s *simClientKC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	if r.URL.Path == "/realms/sovereign/protocol/openid-connect/token" {
+		reply(map[string]string{"access_token": "t"})
+		return
+	}
+	var in map[string]any
+	if b, _ := io.ReadAll(r.Body); len(b) > 0 {
+		if err := json.Unmarshal(b, &in); err != nil {
+			s.t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
+		}
+	}
+	named := func(names []string) []map[string]any {
+		out := []map[string]any{}
+		for _, n := range names {
+			out = append(out, map[string]any{"id": "id-" + n, "name": n})
+		}
+		return out
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/admin/realms/bank/")
+	if r.Method != http.MethodGet {
+		s.writes = append(s.writes, r.Method+" "+path)
+	}
+	list, scope, _ := strings.Cut(strings.TrimPrefix(path, "clients/c1/"), "-client-scopes")
+	switch call := r.Method + " " + path; {
+	case call == "GET clients":
+		if s.client == nil {
+			reply([]any{})
+			return
+		}
+		reply([]any{s.client})
+	case call == "POST clients":
+		s.client = map[string]any{"id": "c1", "clientId": in["clientId"], "attributes": in["attributes"]}
+		for i, m := range in["protocolMappers"].([]any) {
+			m.(map[string]any)["id"] = fmt.Sprintf("m%d", i)
+			s.mappers = append(s.mappers, m.(map[string]any))
+		}
+		s.lists = map[string][]string{}
+		for kind, key := range map[string]string{"default": "defaultClientScopes", "optional": "optionalClientScopes"} {
+			for _, n := range in[key].([]any) {
+				if slices.Contains(s.scopes, n.(string)) {
+					s.lists[kind] = append(s.lists[kind], n.(string))
+				}
+			}
+		}
+		w.WriteHeader(http.StatusCreated)
+	case call == "PUT clients/c1", strings.HasPrefix(path, "clients/c1/roles"):
+		w.WriteHeader(http.StatusNoContent)
+	case call == "GET client-scopes":
+		reply(named(s.scopes))
+	case call == "GET clients/c1/protocol-mappers/models":
+		reply(s.mappers)
+	case call == "POST clients/c1/protocol-mappers/models":
+		in["id"] = "m-new"
+		s.mappers = append(s.mappers, in)
+		w.WriteHeader(http.StatusCreated)
+	case strings.HasPrefix(call, "PUT clients/c1/protocol-mappers/models/"):
+		for i, m := range s.mappers {
+			if strings.HasSuffix(path, "/"+m["id"].(string)) {
+				s.mappers[i] = in
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodGet && (list == "default" || list == "optional"):
+		reply(named(s.lists[list]))
+	case r.Method == http.MethodPut && (list == "default" || list == "optional"):
+		s.lists[list] = append(s.lists[list], strings.TrimPrefix(scope, "/id-"))
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		s.t.Errorf("unexpected request %s", call)
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// TestEnsurePartnerClientKeepsMappersAndScopes: a client that exists follows a changed host and
+// gets back a mapper or a scope it lacks, though an update of the client carries neither; a
+// client that holds them takes the one update of every reconcile. A scope the realm lacks is an
+// error.
+func TestEnsurePartnerClientKeepsMappersAndScopes(t *testing.T) {
+	s := &simClientKC{t: t, scopes: []string{"basic", "accounts", "payments", "fundsconfirmations"}}
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	k := NewLiveKeycloak(srv.URL, "sovereign", "org-controller", "secret")
+	spec := pcSpec()
+	const mark = "bank-one/acme-pay"
+	ensure := func(what, host string, want ...string) {
+		t.Helper()
+		s.writes = nil
+		rep := PartnerClientRepresentation("acme.pay.bank-one", mark, host, &spec)
+		if err := k.EnsurePartnerClient(context.Background(), "bank", mark, rep); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if !slices.Equal(s.writes, want) {
+			t.Errorf("%s: writes %q, want %q", what, s.writes, want)
+		}
+		if len(s.mappers) != 2 || !covers(asJSON(t, rep["protocolMappers"]), asJSON(t, s.mappers)) {
+			t.Errorf("%s: the client holds the mappers %v, want %v", what, s.mappers, rep["protocolMappers"])
+		}
+		slices.Sort(s.lists["optional"])
+		if !slices.Equal(s.lists["default"], []string{"basic"}) || !slices.Equal(s.lists["optional"], []string{"accounts", "fundsconfirmations", "payments"}) {
+			t.Errorf("%s: the client holds the scopes %v", what, s.lists)
+		}
+	}
+	ensure("a new client", "one.example", "POST clients")
+	ensure("the same client", "one.example", "PUT clients/c1")
+	ensure("another host", "two.example", "PUT clients/c1", "PUT clients/c1/protocol-mappers/models/m0")
+	s.mappers = s.mappers[:1]
+	ensure("a mapper is gone", "two.example", "PUT clients/c1", "POST clients/c1/protocol-mappers/models")
+	s.lists["optional"] = []string{"payments", "fundsconfirmations"}
+	ensure("a scope is gone", "two.example", "PUT clients/c1", "PUT clients/c1/optional-client-scopes/id-accounts")
+
+	s.scopes, s.lists["optional"] = []string{"basic"}, nil
+	err := k.EnsurePartnerClient(context.Background(), "bank", mark, PartnerClientRepresentation("acme.pay.bank-one", mark, "two.example", &spec))
+	if err == nil || !strings.Contains(err.Error(), "holds no client scope accounts") {
+		t.Errorf("a realm without the scope: %v", err)
 	}
 }
 

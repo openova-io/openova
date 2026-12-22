@@ -43,6 +43,7 @@ type simRealmKC struct {
 	mu       sync.Mutex
 	profiles []any
 	policies []any
+	scopes   []map[string]any
 	flows    map[string]*simFlow // by alias
 	browser  string
 	nextID   int
@@ -60,7 +61,9 @@ type simRealmKC struct {
 var globalClientProfiles = []string{"fapi-1-baseline", "fapi-1-advanced", "fapi-ciba", "fapi-2-security-profile"}
 
 func newSimRealmKC(t *testing.T) *simRealmKC {
-	s := &simRealmKC{t: t, profiles: []any{}, policies: []any{}, flows: map[string]*simFlow{}, browser: "browser"}
+	// The scope Keycloak gives every realm: the profile leaves it as it is.
+	basic := map[string]any{"id": "scope-basic", "name": "basic", "protocol": "openid-connect"}
+	s := &simRealmKC{t: t, profiles: []any{}, policies: []any{}, scopes: []map[string]any{basic}, flows: map[string]*simFlow{}, browser: "browser"}
 	s.addFlow("browser", true, true)
 	s.flows["browser"].execs = []*simExec{{id: "builtin-cookie", provider: "auth-cookie", requirement: "ALTERNATIVE"}}
 	return s
@@ -167,6 +170,21 @@ func (s *simRealmKC) route(method, rest string, in map[string]any, w http.Respon
 		}
 		s.policies = policies
 		return http.StatusNoContent
+	case rest == "/client-scopes" && method == http.MethodGet:
+		_ = json.NewEncoder(w).Encode(s.scopes)
+	case rest == "/client-scopes" && method == http.MethodPost:
+		s.nextID++
+		in["id"] = fmt.Sprintf("scope-%d", s.nextID)
+		s.scopes = append(s.scopes, in)
+		return http.StatusCreated
+	case strings.HasPrefix(rest, "/client-scopes/") && method == http.MethodPut:
+		for i, c := range s.scopes {
+			if rest == "/client-scopes/"+c["id"].(string) {
+				s.scopes[i] = in
+				return http.StatusNoContent
+			}
+		}
+		return http.StatusNotFound
 	case rest == "/authentication/flows" && method == http.MethodGet:
 		list := []map[string]any{}
 		for _, f := range s.flows {
@@ -376,6 +394,9 @@ func wantShape(sfx string) []string {
 	}
 }
 
+// scopeWrite adds one of the profile's client scopes to the realm.
+const scopeWrite = "POST /client-scopes"
+
 // buildWrites are the writes that build the chart's browser flow in the slot
 // whose flow aliases end in sfx: the flow, its steps depth first, then the
 // requirement of each step.
@@ -412,6 +433,18 @@ func assertRealmHolds(t *testing.T, s *simRealmKC, p RealmProfile) {
 			t.Errorf("the realm's %s: got %v, want %v", part.name, part.observed, want)
 		}
 	}
+	scopes := map[string]bool{}
+	for _, c := range s.scopes {
+		scopes[c["name"].(string)] = true
+		for _, want := range p.ClientScopes {
+			if v, _ := jsonValue(want); c["name"] == want.Name && !covers(v, c) {
+				t.Errorf("the client scope %s: got %v, want %v", want.Name, c, want)
+			}
+		}
+	}
+	if len(s.scopes) != 4 || !scopes["basic"] || !scopes["accounts"] || !scopes["payments"] || !scopes["fundsconfirmations"] {
+		t.Errorf("the realm's client scopes: %v", scopes)
+	}
 	sfx, ok := map[string]string{"fapi browser": "", "fapi browser 2": " 2"}[s.browser]
 	if !ok {
 		t.Errorf("the realm's browser flow: got %q, want fapi browser or fapi browser 2", s.browser)
@@ -441,7 +474,7 @@ func TestApplyRealmProfile_FreshRealmThenSteadyState(t *testing.T) {
 		t.Fatalf("apply to a fresh realm: %v", err)
 	}
 	assertRealmHolds(t, s, p)
-	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies"}, buildWrites("")...)
+	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies", scopeWrite, scopeWrite, scopeWrite}, buildWrites("")...)
 	want = append(want, "PUT realm browserFlow=fapi browser")
 	if !slices.Equal(s.writes, want) {
 		t.Errorf("writes to a fresh realm:\n got %q\nwant %q", s.writes, want)
@@ -451,8 +484,8 @@ func TestApplyRealmProfile_FreshRealmThenSteadyState(t *testing.T) {
 	if err := kc.ApplyRealmProfile(context.Background(), "acme", p); err != nil {
 		t.Fatalf("apply to a realm that holds the profile: %v", err)
 	}
-	if len(s.writes) != 0 || s.requests != 6 {
-		t.Errorf("a realm that holds the profile: %d requests (want 6: token, profiles, policies, flows, realm, executions), writes %q",
+	if len(s.writes) != 0 || s.requests != 7 {
+		t.Errorf("a realm that holds the profile: %d requests (want 7: token, profiles, policies, client scopes, flows, realm, executions), writes %q",
 			s.requests, s.writes)
 	}
 	assertRealmHolds(t, s, p)
@@ -483,6 +516,12 @@ func TestApplyRealmProfile_CorrectsDrift(t *testing.T) {
 		{"the policy lost a profile", func(s *simRealmKC) {
 			s.policies[0].(map[string]any)["profiles"] = []any{"fapi-1-advanced"}
 		}, []string{"PUT /client-policies/policies"}},
+		{"a client scope no longer written into the token", func(s *simRealmKC) {
+			s.scopes[1]["attributes"].(map[string]any)["include.in.token.scope"] = "false"
+		}, []string{"PUT /client-scopes/scope-2"}},
+		{"a client scope removed", func(s *simRealmKC) {
+			s.scopes = s.scopes[:3]
+		}, []string{scopeWrite}},
 		{"the realm bound back to the built-in flow", func(s *simRealmKC) {
 			s.browser = "browser"
 		}, []string{"PUT realm browserFlow=fapi browser"}},
@@ -560,7 +599,7 @@ func TestApplyRealmProfile_KeycloakRefuses(t *testing.T) {
 		{"GET /client-policies/profiles", "keycloak: GET acme/client-policies/profiles: HTTP 403", nil},
 		{"PUT /client-policies/policies", "keycloak: PUT acme/client-policies/policies: HTTP 403", []string{"PUT /client-policies/profiles"}},
 		{"POST /authentication/flows", "keycloak: POST acme/authentication/flows: HTTP 403",
-			[]string{"PUT /client-policies/profiles", "PUT /client-policies/policies"}},
+			[]string{"PUT /client-policies/profiles", "PUT /client-policies/policies", scopeWrite, scopeWrite, scopeWrite}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.refuse, func(t *testing.T) {
@@ -590,7 +629,7 @@ func TestApplyRealmProfile_FlowBuiltShort(t *testing.T) {
 	if err == nil || err.Error() != wantErr {
 		t.Fatalf("error: got %v, want %q", err, wantErr)
 	}
-	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies"}, buildWrites("")[:6]...)
+	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies", scopeWrite, scopeWrite, scopeWrite}, buildWrites("")[:6]...)
 	if !slices.Equal(s.writes, want) {
 		t.Errorf("writes:\n got %q\nwant %q", s.writes, want)
 	}
@@ -610,7 +649,7 @@ func TestApplyRealmProfile_RequirementNotKept(t *testing.T) {
 	if err == nil || err.Error() != wantErr {
 		t.Fatalf("error: got %v, want %q", err, wantErr)
 	}
-	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies"}, buildWrites("")...)
+	want := append([]string{"PUT /client-policies/profiles", "PUT /client-policies/policies", scopeWrite, scopeWrite, scopeWrite}, buildWrites("")...)
 	if !slices.Equal(s.writes, want) {
 		t.Errorf("writes:\n got %q\nwant %q", s.writes, want)
 	}
@@ -738,6 +777,9 @@ func convergeWrites(s *simRealmKC, from, to string) []string {
 	}
 	if len(s.policies) == 0 {
 		w = append(w, "PUT /client-policies/policies")
+	}
+	for i := len(s.scopes); i < 4; i++ {
+		w = append(w, scopeWrite)
 	}
 	sfx := strings.TrimPrefix(to, "fapi browser")
 	if s.browser != to {

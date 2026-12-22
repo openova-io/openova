@@ -108,7 +108,7 @@ type KeycloakClient interface {
 	DeregisterOrgConsoleRedirectURI(ctx context.Context, slug, poolTLD string) error
 
 	// ApplyRealmProfile gives the realm the client profiles, the client
-	// policies and the browser flow of a realm profile, and binds that flow as
+	// policies, the client scopes and the browser flow of a realm profile, and binds that flow as
 	// the realm's browser flow. A realm that already holds them takes no write;
 	// one that differs is corrected (per_org_realm.go reads the profile).
 	ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error
@@ -1128,14 +1128,25 @@ func mapperDrift(existing, desired KCIdentityProviderMapper) bool {
 }
 
 // RealmProfile is a named set of realm-level settings: the client profiles,
-// the client policies and the browser flow an Organization's realm is given
-// when its registration asks for the profile (per_org_realm.go reads it from
-// the ConfigMap realm-profile-<name> that the Keycloak chart renders).
+// the client policies, the client scopes and the browser flow an
+// Organization's realm is given when its registration asks for the profile
+// (per_org_realm.go reads it from the ConfigMap realm-profile-<name> that the
+// Keycloak chart renders).
 type RealmProfile struct {
 	Name           string
 	ClientProfiles []KCClientProfile
 	ClientPolicies []KCClientPolicy
+	ClientScopes   []KCClientScope
 	BrowserFlow    KCFlow
+}
+
+// KCClientScope is one client scope of the realm. A client asks for it by
+// name; the realm holds it, whether or not a client uses it.
+type KCClientScope struct {
+	Name        string            `json:"name"`
+	Description string            `json:"description,omitempty"`
+	Protocol    string            `json:"protocol"`
+	Attributes  map[string]string `json:"attributes,omitempty"`
 }
 
 // KCClientProfile is one client profile of the realm: executors, each with
@@ -1185,9 +1196,9 @@ type KCFlowStep struct {
 }
 
 // ApplyRealmProfile gives the realm the profile's client profiles, then its
-// client policies (which name those profiles), then its browser flow, bound
-// as the realm's browser flow. Each part is read first and written only when
-// it differs.
+// client policies (which name those profiles), then its client scopes, then
+// its browser flow, bound as the realm's browser flow. Each part is read first
+// and written only when it differs.
 func (k *LiveKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error {
 	if realm == "" {
 		return errors.New("keycloak.ApplyRealmProfile: empty realm")
@@ -1203,7 +1214,82 @@ func (k *LiveKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p Re
 	if err := k.syncPolicyList(ctx, tok, base+"/client-policies/policies", "policies", p.ClientPolicies); err != nil {
 		return err
 	}
+	if err := k.syncClientScopes(ctx, tok, base, p.ClientScopes); err != nil {
+		return err
+	}
 	return k.syncBrowserFlow(ctx, tok, base, p.BrowserFlow)
+}
+
+// jsonValue is v as encoding/json decodes it: the form covers compares.
+func jsonValue(v any) (any, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out any
+	return out, json.Unmarshal(b, &out)
+}
+
+// namedList reads the list at path, each entry whole, by its name.
+func (k *LiveKeycloak) namedList(ctx context.Context, tok, path string) (map[string]map[string]any, error) {
+	body, err := k.adminDo(ctx, tok, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(body, &list); err != nil {
+		return nil, fmt.Errorf("keycloak: decode %s: %w", path, err)
+	}
+	out := make(map[string]map[string]any, len(list))
+	for _, e := range list {
+		name, _ := e["name"].(string)
+		out[name] = e
+	}
+	return out, nil
+}
+
+// syncNamed gives the list at path the desired entries, each by its name: an
+// absent one is created, one that differs is replaced under its id, and an
+// entry the caller does not name is left as it is.
+func (k *LiveKeycloak) syncNamed(ctx context.Context, tok, path string, desired []any) error {
+	observed, err := k.namedList(ctx, tok, path)
+	if err != nil {
+		return err
+	}
+	for _, d := range desired {
+		v, err := jsonValue(d)
+		if err != nil {
+			return fmt.Errorf("keycloak: encode an entry of %s: %w", path, err)
+		}
+		want, _ := v.(map[string]any)
+		name, _ := want["name"].(string)
+		have, found := observed[name]
+		switch {
+		case !found:
+			_, err = k.adminDo(ctx, tok, http.MethodPost, path, want)
+		case !covers(want, have):
+			id, _ := have["id"].(string)
+			want["id"] = id
+			_, err = k.adminDo(ctx, tok, http.MethodPut, path+"/"+url.PathEscape(id), want)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncClientScopes gives the realm the profile's client scopes; a profile
+// without any sends nothing. The realm's other scopes are not touched.
+func (k *LiveKeycloak) syncClientScopes(ctx context.Context, tok, base string, scopes []KCClientScope) error {
+	if len(scopes) == 0 {
+		return nil
+	}
+	desired := make([]any, len(scopes))
+	for i := range scopes {
+		desired[i] = scopes[i]
+	}
+	return k.syncNamed(ctx, tok, base+"/client-scopes", desired)
 }
 
 // adminDo sends one Admin REST request to /admin/realms/<path> with the JSON

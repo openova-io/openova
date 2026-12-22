@@ -55,8 +55,8 @@ func chartRealmProfileData(t *testing.T) map[string]string {
 		t.Fatalf("the chart renders the ConfigMap %s/%s, the controller reads %s/%s",
 			cm.Namespace, cm.Name, realmProfileNamespace, realmProfileConfigMapPrefix+"open-banking")
 	}
-	if len(cm.Data) != 3 {
-		t.Fatalf("the chart's realm profile holds %d keys, want 3: %v", len(cm.Data), cm.Data)
+	if len(cm.Data) != 4 {
+		t.Fatalf("the chart's realm profile holds %d keys, want 4: %v", len(cm.Data), cm.Data)
 	}
 	return cm.Data
 }
@@ -76,6 +76,7 @@ func TestParseRealmProfile_ChartProfile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse the chart's realm profile: %v", err)
 	}
+	inToken := map[string]string{"include.in.token.scope": "true", "display.on.consent.screen": "false"}
 	want := RealmProfile{
 		Name: "open-banking",
 		ClientProfiles: []KCClientProfile{{
@@ -94,6 +95,11 @@ func TestParseRealmProfile_ChartProfile(t *testing.T) {
 			}},
 			Profiles: []string{"fapi-1-advanced", "open-banking"},
 		}},
+		ClientScopes: []KCClientScope{
+			{Name: "accounts", Description: "Read the accounts a customer consented to", Protocol: "openid-connect", Attributes: inToken},
+			{Name: "payments", Description: "Make the payments a customer consented to", Protocol: "openid-connect", Attributes: inToken},
+			{Name: "fundsconfirmations", Description: "Confirm the funds of an account a customer consented to", Protocol: "openid-connect", Attributes: inToken},
+		},
 		BrowserFlow: KCFlow{
 			Alias:       "fapi browser",
 			Description: "Identify the customer, then the consent step",
@@ -112,6 +118,14 @@ func TestParseRealmProfile_ChartProfile(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the chart's realm profile parsed into\n%+v\nwant\n%+v", got, want)
+	}
+	// They are the scopes a partner's client names.
+	names := []string{}
+	for _, s := range got.ClientScopes {
+		names = append(names, s.Name)
+	}
+	if !reflect.DeepEqual(names, partnerProductScopes) {
+		t.Errorf("the profile holds the client scopes %v, a partner's client names %v", names, partnerProductScopes)
 	}
 }
 
@@ -136,6 +150,10 @@ func TestParseRealmProfile(t *testing.T) {
 			want: "the realm profile open-banking holds no key client-profiles.json"},
 		{name: "no client policies", key: "client-policies.json", val: "-",
 			want: "the realm profile open-banking holds no key client-policies.json"},
+		{name: "no client scopes", key: "client-scopes.json", val: "-",
+			want: "the realm profile open-banking holds no key client-scopes.json"},
+		{name: "no list of client scopes", key: "client-scopes.json", val: `{}`,
+			want: "the realm profile open-banking: client-scopes.json holds no list clientScopes"},
 		{name: "no browser flow", key: "browser-flow.json", val: "-",
 			want: "the realm profile open-banking holds no key browser-flow.json"},
 		{name: "not JSON", key: "client-profiles.json", val: `{"profiles": [`,

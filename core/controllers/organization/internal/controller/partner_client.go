@@ -51,6 +51,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	pcapi "github.com/openova-io/openova/core/controllers/pkg/apis/partnerclient/v1alpha1"
 )
@@ -75,8 +76,14 @@ const (
 	partnerAccessTokenSeconds = 300
 )
 
-// partnerDefaultScopes is the profile's default client scope list, the whole of it.
-var partnerDefaultScopes = []string{"basic"}
+// partnerDefaultScopes are the scopes of every token of a partner. partnerProductScopes are
+// the scopes a partner asks for, one per kind of API (the security sections of the documents in
+// products/fingate/profiles/rw-4.0.0); the realm profile makes them. A token holds only those
+// asked for, and fingate-api checks at every call that the product is granted to the partner.
+var (
+	partnerDefaultScopes = []string{"basic"}
+	partnerProductScopes = []string{"accounts", "payments", "fundsconfirmations"}
+)
 
 // errClientNotMarked is the answer of the Keycloak side when a client of the derived id
 // exists without this reconciler's mark for the object.
@@ -140,7 +147,7 @@ func (r *PartnerClientReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	clientID := PartnerClientID(pc.Namespace, pc.Spec.PartnerID, pc.Spec.ApplicationID)
 	mark := pc.Namespace + "/" + pc.Name
-	realm, orgReason, err := r.realm(ctx, pc.Namespace)
+	realm, host, orgReason, err := r.realm(ctx, pc.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -195,7 +202,7 @@ func (r *PartnerClientReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, err
 		}
 	}
-	err = r.Keycloak.EnsurePartnerClient(ctx, realm, mark, PartnerClientRepresentation(clientID, mark, &pc.Spec))
+	err = r.Keycloak.EnsurePartnerClient(ctx, realm, mark, PartnerClientRepresentation(clientID, mark, host, &pc.Spec))
 	if errors.Is(err, errClientNotMarked) {
 		return ctrl.Result{}, r.setStatus(ctx, &pc, metav1.ConditionFalse, pcapi.ReasonClientNotMarked, errClientNotMarked.Error())
 	}
@@ -221,40 +228,57 @@ func countMarked(marks map[string]string, namespace, clientID string) int {
 	return n
 }
 
-// realm returns the realm of the Organization the namespace belongs to, and the refusal
-// reason when no partner client may be made there yet. An Organization's name is its
-// slug, which is also its namespace.
-func (r *PartnerClientReconciler) realm(ctx context.Context, namespace string) (string, string, error) {
+// realm returns the realm of the Organization the namespace belongs to, the public host of
+// its fingate-api, and the refusal reason when no partner client may be made there yet. An
+// Organization's name is its slug, which is also its namespace.
+func (r *PartnerClientReconciler) realm(ctx context.Context, namespace string) (realm, host, reason string, err error) {
 	var org orgapi.Organization
 	if err := r.Get(ctx, types.NamespacedName{Name: namespace}, &org); err != nil {
 		if apierrors.IsNotFound(err) {
-			return "", pcapi.ReasonNoOrganization, nil
+			return "", "", pcapi.ReasonNoOrganization, nil
 		}
-		return "", "", err
+		return "", "", "", err
 	}
 	if !org.DeletionTimestamp.IsZero() {
-		return org.Status.PerOrgRealm.RealmName, pcapi.ReasonNoOrganization, nil
+		return org.Status.PerOrgRealm.RealmName, "", pcapi.ReasonNoOrganization, nil
 	}
-	realm := org.Status.PerOrgRealm.RealmName
-	if realm == "" || org.Annotations[RealmProfileAnnotation] != PartnerRealmProfile {
-		return realm, pcapi.ReasonProfileNotActive, nil
+	realm = org.Status.PerOrgRealm.RealmName
+	host = fingateHost(&org)
+	if realm == "" || host == "" || org.Annotations[RealmProfileAnnotation] != PartnerRealmProfile {
+		return realm, host, pcapi.ReasonProfileNotActive, nil
 	}
 	for _, c := range org.Status.Conditions {
 		if c.Type == realmProfileConditionType {
 			if c.Status == "True" {
-				return realm, "", nil
+				return realm, host, "", nil
 			}
 			break
 		}
 	}
-	return realm, pcapi.ReasonProfileNotActive, nil
+	return realm, host, pcapi.ReasonProfileNotActive, nil
+}
+
+// fingateHost is the public host of the Organization's fingate-api, "" for an Organization
+// without a domain of its own, which cannot install the product: the hostnameTemplate
+// fingate.{{.OrgDomain}} of products/fingate/blueprint.yaml, whose label is the one the
+// Organization lists in its passthrough hosts.
+func fingateHost(org *orgapi.Organization) string {
+	tp := org.Spec.TenantPublic
+	if strings.TrimSpace(tp.ParentDomain) == "" {
+		return ""
+	}
+	subdomain := tp.Subdomain
+	if strings.TrimSpace(subdomain) == "" {
+		subdomain = org.Spec.Slug
+	}
+	return gitops.AuthzProductHost + "." + orgConsoleTLSNamesFor(subdomain, tp.ParentDomain).OrgZone
 }
 
 func orgMessage(reason string) string {
 	if reason == pcapi.ReasonNoOrganization {
 		return "no Organization owns this namespace"
 	}
-	return "the Organization's realm does not hold the realm profile " + PartnerRealmProfile
+	return "the Organization has no domain of its own, or its realm does not hold the realm profile " + PartnerRealmProfile + " in full"
 }
 
 // setStatus writes the Ready condition and observedGeneration, and writes nothing when
@@ -335,10 +359,14 @@ func redirectURIFault(raw string) string {
 
 // PartnerClientRepresentation is the whole client the reconciler writes. Every field is
 // a constant except the client id derived from the namespace, the partner and the
-// application, the validated redirect URIs, the mark and the enabled state. The token
-// endpoint authenticates the partner by x509.subjectdn, the certificate's name; the
-// request's thumbprint is the registrar's table's and is not written here.
-func PartnerClientRepresentation(clientID, mark string, s *pcapi.PartnerClientSpec) map[string]any {
+// application, the validated redirect URIs, the mark, the enabled state and host, the
+// Organization's fingate-api, which every access token names as its audience. The service
+// account is the client-credentials grant that opens a consent; it holds no role, since
+// fullScopeAllowed is false. The mapper fapi-consent-claim writes the consent authorised in the
+// login, so a client-credentials token carries none. The token endpoint authenticates the
+// partner by x509.subjectdn, the certificate's name; the request's thumbprint is the
+// registrar's table's and is not written here.
+func PartnerClientRepresentation(clientID, mark, host string, s *pcapi.PartnerClientSpec) map[string]any {
 	return map[string]any{
 		"clientId":                  clientID,
 		"name":                      clientID,
@@ -350,13 +378,20 @@ func PartnerClientRepresentation(clientID, mark string, s *pcapi.PartnerClientSp
 		"standardFlowEnabled":       true,
 		"implicitFlowEnabled":       false,
 		"directAccessGrantsEnabled": false,
-		"serviceAccountsEnabled":    false,
+		"serviceAccountsEnabled":    true,
 		"fullScopeAllowed":          false,
 		"redirectUris":              append([]string{}, s.RedirectURIs...),
 		"webOrigins":                []string{},
 		"clientAuthenticatorType":   "client-x509",
 		"defaultClientScopes":       append([]string{}, partnerDefaultScopes...),
-		"optionalClientScopes":      []string{},
+		"optionalClientScopes":      append([]string{}, partnerProductScopes...),
+		"protocolMappers": []any{
+			partnerMapper("fingate audience", "oidc-audience-mapper", map[string]string{
+				"included.custom.audience": "https://" + host, "access.token.claim": "true", "id.token.claim": "false",
+				"introspection.token.claim": "true"}),
+			partnerMapper("open-banking consent", "fapi-consent-claim", map[string]string{
+				"access.token.claim": "true", "id.token.claim": "true"}),
+		},
 		"attributes": map[string]string{
 			"tls.client.certificate.bound.access.tokens": "true",
 			"pkce.code.challenge.method":                 "S256",
@@ -373,6 +408,10 @@ func PartnerClientRepresentation(clientID, mark string, s *pcapi.PartnerClientSp
 			PartnerClientMarkAttribute:                   mark,
 		},
 	}
+}
+
+func partnerMapper(name, kind string, config map[string]string) map[string]any {
+	return map[string]any{"name": name, "protocol": "openid-connect", "protocolMapper": kind, "config": config}
 }
 
 // kcClientRef is the part of a client the reconciler reads back.
@@ -466,12 +505,54 @@ func (k *LiveKeycloak) EnsurePartnerClient(ctx context.Context, realm, mark stri
 			return err
 		}
 	}
-	rolePath := base + "/" + url.PathEscape(existing.ID) + "/roles"
+	// An update of the client is not relied on for its mappers and its scopes: each list has a
+	// resource of its own, compared here on every reconcile.
+	clientPath := base + "/" + url.PathEscape(existing.ID)
+	mappers, _ := rep["protocolMappers"].([]any)
+	if err := k.syncNamed(ctx, tok, clientPath+"/protocol-mappers/models", mappers); err != nil {
+		return err
+	}
+	for kind, key := range map[string]string{"default": "defaultClientScopes", "optional": "optionalClientScopes"} {
+		scopes, _ := rep[key].([]string)
+		if err := k.addClientScopes(ctx, tok, url.PathEscape(realm)+"/client-scopes", clientPath+"/"+kind+"-client-scopes", scopes); err != nil {
+			return err
+		}
+	}
+	rolePath := clientPath + "/roles"
 	_, err = k.adminDo(ctx, tok, http.MethodGet, rolePath+"/"+url.PathEscape(PartnerClientRole), nil)
 	if adminNotFound(err) {
 		_, err = k.adminDo(ctx, tok, http.MethodPost, rolePath, map[string]any{"name": PartnerClientRole})
 	}
 	return err
+}
+
+// addClientScopes gives the client's scope list at path the realm's scopes of the names it
+// lacks. A name the realm does not hold is an error: the client's tokens would lack the scope
+// without a word.
+func (k *LiveKeycloak) addClientScopes(ctx context.Context, tok, realmScopes, path string, names []string) error {
+	have, err := k.namedList(ctx, tok, path)
+	if err != nil {
+		return err
+	}
+	var offered map[string]map[string]any
+	for _, name := range names {
+		if _, ok := have[name]; ok {
+			continue
+		}
+		if offered == nil {
+			if offered, err = k.namedList(ctx, tok, realmScopes); err != nil {
+				return err
+			}
+		}
+		id, _ := offered[name]["id"].(string)
+		if id == "" {
+			return fmt.Errorf("keycloak: %s holds no client scope %s", realmScopes, name)
+		}
+		if _, err := k.adminDo(ctx, tok, http.MethodPut, path+"/"+url.PathEscape(id), nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeletePartnerClient implements PartnerKeycloak.

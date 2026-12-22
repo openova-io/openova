@@ -17,7 +17,7 @@
 #      with prepare-write-dirs' security context (a second render moves only
 #      prepare-write-dirs' user)
 #   5. on, the ConfigMap realm-profile-open-banking is in the release
-#      namespace and carries the three documents as JSON, the browser flow
+#      namespace and carries the four documents as JSON, the browser flow
 #      naming the consent step fapi-consent
 #   6. bootstrap-kit slot 09 sets keycloak.fapi.enabled to
 #      ${KEYCLOAK_OPEN_BANKING:=false}, and the key is a line of the kit-key
@@ -110,16 +110,17 @@ render "$chart_dir" --set keycloak.fapi.enabled=true \
 yq 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$tmp/on-bare.yaml" > "$tmp/sts-bare.yaml"
 [ "$(yq "[$ic[] | has(\"securityContext\") or has(\"resources\")] | join(\",\")" "$tmp/sts-bare.yaml")" = "false,false" ] || fail "with prepare-write-dirs' security context and resources off, the init containers render a security context or resources: '$(yq "[$ic[] | has(\"securityContext\") or has(\"resources\")] | join(\",\")" "$tmp/sts-bare.yaml")', want false,false"
 
-echo "[fapi] Case 5: on, the ConfigMap realm-profile-open-banking carries the three documents"
+echo "[fapi] Case 5: on, the ConfigMap realm-profile-open-banking carries the four documents"
 yq 'select(.kind == "ConfigMap" and .metadata.name == "realm-profile-open-banking")' "$tmp/on.yaml" > "$tmp/cm.yaml"
 [ "$(yq '.metadata.namespace' "$tmp/cm.yaml")" = "keycloak" ] || fail "on, no ConfigMap realm-profile-open-banking in the release namespace keycloak"
-[ "$(yq '.data | keys | sort | join(",")' "$tmp/cm.yaml")" = "browser-flow.json,client-policies.json,client-profiles.json" ] || fail "the ConfigMap carries '$(yq '.data | keys | sort | join(",")' "$tmp/cm.yaml")', want browser-flow.json,client-policies.json,client-profiles.json"
-for key in browser-flow.json client-policies.json client-profiles.json; do
+[ "$(yq '.data | keys | sort | join(",")' "$tmp/cm.yaml")" = "browser-flow.json,client-policies.json,client-profiles.json,client-scopes.json" ] || fail "the ConfigMap carries '$(yq '.data | keys | sort | join(",")' "$tmp/cm.yaml")', want browser-flow.json,client-policies.json,client-profiles.json,client-scopes.json"
+for key in browser-flow.json client-policies.json client-profiles.json client-scopes.json; do
   yq ".data[\"$key\"]" "$tmp/cm.yaml" > "$tmp/$key"
   yq -p=json -o=json '.' "$tmp/$key" > /dev/null 2>&1 || fail "$key in the ConfigMap is not JSON"
 done
 [ "$(yq -p=json -o=yaml '.steps[1].authenticator' "$tmp/browser-flow.json")" = "fapi-consent" ] || fail "the browser flow's second step is not the consent step fapi-consent"
 [ "$(yq -p=json -o=yaml '.policies[0].name' "$tmp/client-policies.json")" = "open-banking" ] || fail "the client policy open-banking is not the first policy"
+[ "$(yq -p=json -o=yaml '[.clientScopes[] | select(.attributes["include.in.token.scope"] == "true") | .name] | join(",")' "$tmp/client-scopes.json")" = "accounts,payments,fundsconfirmations" ] || fail "the client scopes written into a token are not accounts,payments,fundsconfirmations"
 
 echo "[fapi] Case 6: bootstrap-kit slot 09 sets keycloak.fapi.enabled from the kit key KEYCLOAK_OPEN_BANKING, default false"
 repo="$(cd "$chart_dir/../../.." && pwd)"

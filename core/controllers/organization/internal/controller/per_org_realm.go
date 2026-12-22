@@ -366,7 +366,7 @@ func (r *Reconciler) loadRealmProfile(ctx context.Context, name string) (RealmPr
 	return parseRealmProfile(name, cm.Data)
 }
 
-// parseRealmProfile decodes the three keys of a realm profile ConfigMap. Each
+// parseRealmProfile decodes the four keys of a realm profile ConfigMap. Each
 // key must be present and hold one JSON value with no field the profile does
 // not know, so a misspelt field is an error rather than a setting dropped.
 func parseRealmProfile(name string, data map[string]string) (RealmProfile, error) {
@@ -376,6 +376,9 @@ func parseRealmProfile(name string, data map[string]string) (RealmProfile, error
 	var policies struct {
 		Policies []KCClientPolicy `json:"policies"`
 	}
+	var scopes struct {
+		ClientScopes []KCClientScope `json:"clientScopes"`
+	}
 	p := RealmProfile{Name: name}
 	for _, part := range []struct {
 		key  string
@@ -383,6 +386,7 @@ func parseRealmProfile(name string, data map[string]string) (RealmProfile, error
 	}{
 		{"client-profiles.json", &profiles},
 		{"client-policies.json", &policies},
+		{"client-scopes.json", &scopes},
 		{"browser-flow.json", &p.BrowserFlow},
 	} {
 		raw, ok := data[part.key]
@@ -404,11 +408,15 @@ func parseRealmProfile(name string, data map[string]string) (RealmProfile, error
 	if policies.Policies == nil {
 		return RealmProfile{}, fmt.Errorf("the realm profile %s: client-policies.json holds no list policies", name)
 	}
+	if scopes.ClientScopes == nil {
+		return RealmProfile{}, fmt.Errorf("the realm profile %s: client-scopes.json holds no list clientScopes", name)
+	}
 	if err := validateFlow(p.BrowserFlow); err != nil {
 		return RealmProfile{}, fmt.Errorf("the realm profile %s: browser-flow.json: %w", name, err)
 	}
 	p.ClientProfiles = profiles.Profiles
 	p.ClientPolicies = policies.Policies
+	p.ClientScopes = scopes.ClientScopes
 	return p, nil
 }
 
