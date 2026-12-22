@@ -44,23 +44,31 @@ Step 4 runs `sovereign-ops ownership-pivot` under its own ServiceAccount
 `sovereign-ops` (end of `rbac.yaml`), which may read only the status
 ConfigMap (and patch it), the kit's two ConfigMaps in `flux-system`, the two
 Secrets of `flux-system` that hold the bucket's key pair and the bootstrap
-cloud key (Role `sovereign-ops-credentials`: get on exactly those two names,
+cloud key (Role `sovereign-ops-credentials`:
 `ownershipPivot.objectStorageSecretName` and
 `ownershipPivot.cloudCredentialsSecretName`; the step reads them through the
 API server into memory, since a Pod cannot mount a Secret of another
-namespace), the infrastructure facts and the Gitea token. The step fetches the
+namespace; the same Role lets `parent-release` and each rotation update the
+second one and `bootstrap-seed`, from which Flux renders the first), the infrastructure facts and the Gitea token. The step fetches the
 provider pack's private repository with that token as its login, written only
 to a file of its memory-backed work folder and removed at the end. The store
 of every region admits the step's Pods, namespace `catalyst` with the label
 `cutover.openova.io/step=ownership-pivot`, on 8200 only: the network
 policies' `allow/openbao.yaml` for either region, and, in a peer region,
 `openbao-allow-peer-region-ingress` (bp-openbao). Its last two sub-steps hand the base
-over: `base-inputs` writes the hand-over inputs once to the store and copies
+over: `base-inputs` writes the hand-over inputs once to the store, at
+`openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1`, and copies
 each cloud value named by the provider pack's `workspaces/cloud-values.yaml`
-to its reader paths in the store of every region, skipping a path that already
-holds the value; `base-commit` commits the base Workspace and its inputs to
-the Sovereign's Gitea. No value passes through an environment variable, an
-argument or a log.
+to its reader paths in the store of each region of that provider, skipping a
+path that already holds the value (a pack without that map writes nothing
+there; a region of another provider gets the values
+of its own pack, read from its own Secrets through its kubeconfig of
+`cutover-secondary-kubeconfigs`, the one Secret the step mounts, of its own
+namespace and absent on a Sovereign of one region); `base-commit` commits the
+base Workspace, its facts and its plain inputs to the Sovereign's Gitea. The
+keys of the bootstrap cloud key are those the pack's module writes, read from
+the fetched tree. No value passes through an environment variable, an argument
+or a log.
 
 Step 3 copies the release's closure with `sovereign-ops closure-copy`: every
 chart and image the release names, read from the release itself. It replaces

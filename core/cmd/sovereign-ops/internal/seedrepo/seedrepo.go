@@ -14,10 +14,21 @@
 // Git wins once the root is there: when platform/root/kustomization.yaml
 // exists, seed-repo commits nothing, so a commit made after the seed is
 // never overwritten. When the folder holds files but no kustomization.yaml,
-// it fails and names them. It also fails, and commits nothing, when a root
-// Kustomization carries an inline postBuild.substitute map or a key of the
-// ConfigMap names a secret value: no value reaches Git except through the
-// ConfigMap, and no secret at all.
+// it fails and names them. It also fails, and commits nothing, when a key of
+// the ConfigMap names a secret value.
+//
+// A root Kustomization may carry an inline postBuild.substitute map: the parent
+// writes the keys of the site tunnel, the mesh and the database pair there on
+// every paired region. It is committed unchanged, on the Kustomization that
+// holds it: an inline value wins over sovereign-variables for that
+// Kustomization alone, so moving it into the ConfigMap would change the others.
+// The run fails, and commits nothing, when an inline value is not a string or
+// an inline key names a secret value; the error names the key, never the value.
+//
+// The parent writes the tunnel in passes, the first with no peer, and the mesh
+// keys only when the tunnel answers in both directions. While bootstrap-kit has
+// the tunnel but not the mesh key, the run is transient and commits nothing:
+// Git would keep putting an unfinished tunnel back.
 //
 // SOV-510: with them it commits the catalogue source as the first boot created
 // it, the OCIRepository flux-system/catalog (source-catalog.yaml), which reads
@@ -218,13 +229,15 @@ func readRoot(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwr
 		if obj == nil {
 			continue
 		}
-		spec, _ := obj["spec"].(map[string]interface{})
-		postBuild, _ := spec["postBuild"].(map[string]interface{})
-		if _, inline := postBuild["substitute"]; inline {
-			return seedRoot{}, fmt.Errorf("the Kustomization flux-system/%s carries an inline postBuild.substitute map; nothing is committed", name)
+		if err := checkInline(name, obj); err != nil {
+			return seedRoot{}, err
 		}
 		out := clean(obj, changeID)
 		if name == "bootstrap-kit" {
+			if !tunnelFinished(obj) {
+				return seedRoot{}, ops.Transient(fmt.Errorf("the site tunnel of region %s is not finished: Kustomization flux-system/%s has the inline key %s but no %s; nothing is committed",
+					region, name, tunnelEnabledKey, meshPeersKey))
+			}
 			if err := applyRings(out, data); err != nil {
 				return seedRoot{}, err
 			}
@@ -238,6 +251,54 @@ func readRoot(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwr
 		return seedRoot{}, err
 	}
 	return built, nil
+}
+
+// checkInline refuses an inline postBuild.substitute of the root Kustomization
+// name that must not go into Git: one that is not a map of strings, or a key
+// that names a secret value. The error names the key and never prints a value.
+func checkInline(name string, obj map[string]interface{}) error {
+	spec, _ := obj["spec"].(map[string]interface{})
+	postBuild, _ := spec["postBuild"].(map[string]interface{})
+	raw, ok := postBuild["substitute"]
+	if !ok {
+		return nil
+	}
+	inline, ok := raw.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("the inline postBuild.substitute of Kustomization flux-system/%s is not a map; nothing is committed", name)
+	}
+	keys := make([]string, 0, len(inline))
+	for k := range inline {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if namesSecret(k) {
+			return fmt.Errorf("the inline substitute key %s of Kustomization flux-system/%s names a secret value; nothing is committed", k, name)
+		}
+		if _, ok := inline[k].(string); !ok {
+			return fmt.Errorf("the inline substitute key %s of Kustomization flux-system/%s is not a string; nothing is committed", k, name)
+		}
+	}
+	return nil
+}
+
+// The inline keys of bootstrap-kit that show how far the parent is with the site
+// tunnel (package sitetunnel of catalyst-api): it writes the first with the
+// tunnel's first pass, the second last, when the tunnel answers both ways.
+const (
+	tunnelEnabledKey = "SITE_TUNNEL_ENABLED"
+	meshPeersKey     = "CILIUM_MESH_PEERS_JSON"
+)
+
+// tunnelFinished reports whether the Kustomization bootstrap-kit has no site
+// tunnel, or one the parent has finished.
+func tunnelFinished(kit map[string]interface{}) bool {
+	spec, _ := kit["spec"].(map[string]interface{})
+	postBuild, _ := spec["postBuild"].(map[string]interface{})
+	inline, _ := postBuild["substitute"].(map[string]interface{})
+	peers, _ := inline[meshPeersKey].(string)
+	return inline[tunnelEnabledKey] != "true" || peers != ""
 }
 
 // namesSecret reports whether rule 5 of contract C5 refuses the key name.

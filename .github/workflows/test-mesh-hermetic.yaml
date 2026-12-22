@@ -57,6 +57,8 @@ on:
       - 'tests/acceptance/sovereign/**'
       - 'tests/hermetic/handover/fixtures/kit/**'
       - 'tests/hermetic/lib/kit-registry.sh'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
   push:
     branches: [main]
     paths:
@@ -144,6 +146,22 @@ jobs:
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v3.18.4
+
+      # FND-143 (C1, C4): between two cuts main's image pins name images older than main's
+      # code; the newer pins wait on release/pending and the cut releases with them. The Cilium
+      # chart of the tree runs one of those images (corazaFilter.placer), so Up packages it with
+      # the pending pin, as conformance-local.yaml does. The files the command prints are not
+      # added to --changed: this test takes only Cilium and Gateway API from the tree.
+      - name: Pending image pins (FND-143 C4)
+        run: |
+          set -euo pipefail
+          # The job checks out the head of a pull request: a head older than the command keeps its own pins.
+          if [ ! -f tools/guards/cmd/release-cut/pending.go ]; then
+            echo "::notice title=test-mesh-hermetic::This head predates release-cut pending-pins: the charts of the tree keep the image pins of this head. Bring the branch up to main for the pins the next cut releases."
+            exit 0
+          fi
+          (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"
 
       # The releases bp-cilium and bp-gateway-api come from the tree at the commit (--changed), so the
       # cases run the Cilium of this change; case D moves the first region back to the published chart.

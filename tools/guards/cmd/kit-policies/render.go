@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/fluxvalues"
 )
 
 // kitDir is the folder of the kit under the root of a tree.
@@ -253,7 +255,7 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 	if err := e.dependencies(dir); err != nil {
 		return r, fmt.Errorf("%s: the dependencies of %s cannot be built: %v", file, r.chart, err)
 	}
-	values, err := json.Marshal(orEmpty(dig(hr, "spec", "values")))
+	values, err := json.Marshal(fluxvalues.Of(hr))
 	if err != nil {
 		return r, err
 	}
@@ -306,13 +308,6 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 		}
 	}
 	return r, nil
-}
-
-func orEmpty(v any) any {
-	if v == nil {
-		return obj{}
-	}
-	return v
 }
 
 // testFiltered reports whether the release's spec.test.filters leave the test

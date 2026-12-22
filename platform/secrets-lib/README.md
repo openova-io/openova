@@ -339,7 +339,7 @@ generatedSecrets:
 
 ```yaml
 generatedSecrets:
-  velero-objectstorage-credentials:
+  object-store-credentials:
     delivery: synced
     source: external
     registerId: <register entry>

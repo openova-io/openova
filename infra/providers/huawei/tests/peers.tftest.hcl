@@ -162,6 +162,7 @@ run "global_position_of_a_second_pack" {
   variables {
     regions            = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = contains(try(yamldecode(file("pack.yaml")).spec.rolesNotOffered, []), "control-plane") ? "" : r.control_plane_size, role = "secondary", index = 2 })]
     region_count_total = 3
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-x-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "aws", cloudRegion = "aws-region-y-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-a-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
   }
 
   assert {

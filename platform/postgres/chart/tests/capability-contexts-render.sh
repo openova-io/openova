@@ -160,7 +160,8 @@ expect_fail() { # <reason> <expected text> <helm arguments...>
   grep -q -F -- "$text" "$TMP/f.err" || { cat "$TMP/f.err" >&2; fail "$why: the error does not say: $text"; }
 }
 V=(-f "$TMP/ctx.values.yaml")
-expect_fail "empty tag" "capabilityBinding.image.tag is empty" "${V[@]}"
+# The empty tag is set here: the chart's default is the pin the capability-probe build writes.
+expect_fail "empty tag" "capabilityBinding.image.tag is empty" "${V[@]}" --set capabilityBinding.image.tag=
 expect_fail "capability" 'databases[0]: capability "redis", want postgres' "${TAG[@]}" "${V[@]}" --set 'databases[0].capability=redis'
 expect_fail "contract" 'databases[0]: contract "v2", want v1' "${TAG[@]}" "${V[@]}" --set 'databases[0].contract=v2'
 expect_fail "alias" 'databases[0]: alias "Data" is not an alias' "${TAG[@]}" "${V[@]}" --set 'databases[0].alias=Data'

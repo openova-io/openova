@@ -36,9 +36,17 @@ type published struct{ Version, Hash string }
 // registry is where the cut publishes a chart (step (b)).
 type registry interface {
 	List(worktree, chartDir string) ([]published, error)
-	Publish(worktree, chartDir, version, hash string) error
-	Sign(worktree, chartDir, version string) error // a version used again
-	Check() (string, error)                        // a write to the scratch repository before the cut writes anything; a note to print
+	Holds(name, version string) (held, error)               // the version of the chart name, as an installation pulls it
+	Publish(worktree, chartDir, version, hash string) error // pushes and signs; never a version that is held
+	Sign(name, version string) error                        // a version the registry holds
+	Check() (string, error)                                 // a write to the scratch repository before the cut writes anything; a note to print
+}
+
+// held is what the registry holds of one version of a chart.
+type held struct {
+	there    bool
+	hash     string // the content hash of the cut that published it; "" when no cut did
+	unsigned bool   // a cut published it and stopped before its signature or attestation
 }
 
 // sitesWriter writes the lockstep sites of a chart at a version (step (b)).
@@ -78,7 +86,7 @@ func runBatch(args []string, stdout, stderr io.Writer) int {
 	repo := fs.String("repo", ".", "the checkout (its git config holds the signing key; the commits are the release writer's, releaseWriter)")
 	remote := fs.String("remote", "origin", "the remote that holds main and release/pending")
 	at := fs.String("time", time.Now().UTC().Format(timeLayout), "the time of the cut, "+timeLayout)
-	attempts := fs.Int("attempts", 3, "how often the cut starts again when main moved")
+	attempts := fs.Int("attempts", 3, "how many attempts the cut makes when main moves in a file it reads or writes")
 	check := fs.String("content-check", "", "the release-set check (default <repo>/scripts/check-chart-content-after-version.py)")
 	repository := fs.String("registry", "", "the chart registry, oci://ghcr.io/<org>; a cut that is pushed refuses to start without it (a dry run without it publishes nothing)")
 	signKey := fs.String("sign-key", "", "the cosign key the charts are signed with (env://RELEASE_KEY); keyless signing needs no key")
@@ -138,6 +146,9 @@ func runBatch(args []string, stdout, stderr io.Writer) int {
 		}
 		defer func() { _ = os.RemoveAll(tmp) }()
 		run := logRunner(tools(), stderr)
+		if err := checkTagReader(run); err != nil {
+			return exitCode(stderr, "batch", err)
+		}
 		reg, err := newOCIRegistry(*repository, *signKey, keyless, *dry, *syft, tmp, run)
 		if err != nil {
 			say(stderr, "batch: %v\n", err)
@@ -150,12 +161,7 @@ func runBatch(args []string, stdout, stderr io.Writer) int {
 	}
 	sha, err := cut(o)
 	if err != nil {
-		say(stderr, "batch: %v\n", err)
-		var r refusal
-		if errors.As(err, &r) {
-			return 1
-		}
-		return 2
+		return exitCode(stderr, "batch", err)
 	}
 	say(stdout, "%s\n", sha)
 	return 0
@@ -172,8 +178,8 @@ func (d dryRegistry) Publish(_, chartDir, version, _ string) error {
 	return nil
 }
 
-func (d dryRegistry) Sign(_, chartDir, version string) error {
-	say(d.w, "batch: dry run: %s %s would be signed again\n", chartDir, version)
+func (d dryRegistry) Sign(name, version string) error {
+	say(d.w, "batch: dry run: %s %s would be signed again\n", name, version)
 	return nil
 }
 
@@ -364,7 +370,9 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 
 	// A cut on main whose release is not whole is completed first, from its own tree: a cut is
 	// never done while a version it names is missing from the registry.
-	completed, err := complete(o, g, w, head, base)
+	p := &plan{}
+	pins := newPinState()
+	completed, err := complete(o, g, w, head, base, p, pins)
 	if err != nil {
 		return "", false, err
 	}
@@ -378,9 +386,29 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	if err := o.step("apply"); err != nil {
 		return "", false, err
 	}
-	released, err := release(o, w, head)
+	// Judged on the tree with the held pins in it, before anything else is asked: no later step
+	// changes the pair, and a release without it is of no use.
+	judged, _, err := snapshot(w, head)
 	if err != nil {
 		return "", false, err
+	}
+	if err := checkNodeContent(w, judged); err != nil {
+		return "", false, err
+	}
+	if err := pins.readPins(o, w); err != nil {
+		return "", false, err
+	}
+	if err := release(o, w, head, pins, p); err != nil {
+		return "", false, err
+	}
+	signed, err := pins.checkPins(o, w, p)
+	if err != nil {
+		return "", false, err
+	}
+	if o.reg != nil {
+		if err := dropRegistered(w.dir); err != nil {
+			return "", false, err
+		}
 	}
 	tree, changed, err := snapshot(w, head)
 	if err != nil {
@@ -388,6 +416,9 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	}
 	if !changed {
 		say(o.stderr, "batch: nothing to apply and nothing to release; the cut is at main %s\n", short(head))
+		if err := p.publish(o, w, head); err != nil {
+			return "", false, err
+		}
 		dropPins(o, g, read)
 		return head, false, nil
 	}
@@ -413,15 +444,20 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	section(fmt.Sprintf("Version lines applied from release/pending %s (%d held pin(s)):", short(pending), len(read)), applied)
 	section("Held pins skipped (reported, the cut applies the rest):", skipped)
 	section("Completed (published now for the earlier cut that named each):", completed)
-	section("Released:", released)
+	section("Signed (published by a cut that stopped before the signature):", signed)
+	section("Released:", p.released)
 	fmt.Fprintf(&body, "\nCandidate-Cut: %s\nPending-Applied: %s\n", o.time, applies)
-	ct := []string{tree, "-p", head, "-m", body.String()}
-	if o.sign {
-		ct = append(ct, "-S") // P4 knows a cut by the release writer's signature, not by its text
-	} else if o.dry {
+	if !o.sign && o.dry {
 		say(o.stderr, "batch: dry run: the cut's commit is not signed (a pushed cut signs it with the release writer's key)\n")
 	}
-	commit, err := w.commitTree(ct...)
+	commitOn := func(tree, parent string) (string, error) {
+		ct := []string{tree, "-p", parent, "-m", body.String()}
+		if o.sign {
+			ct = append(ct, "-S") // P4 knows a cut by the release writer's signature, not by its text
+		}
+		return w.commitTree(ct...)
+	}
+	commit, err := commitOn(tree, head)
 	if err != nil {
 		return "", false, err
 	}
@@ -436,24 +472,45 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	for _, guard := range o.guards {
 		say(o.stderr, "batch: guard on %s: %s\n", short(commit), guard)
 		if _, err := shell(wt, o.stderr, []string{"CUT_COMMIT=" + commit, "CUT_BASE=" + head}, guard); err != nil {
-			return "", false, refuse("the guard %q fails on the cut's commit %s (%v); nothing is pushed", guard, short(commit), err)
+			return "", false, refuse("the guard %q fails on the cut's commit %s (%v); nothing is published and nothing is pushed", guard, short(commit), err)
 		}
+	}
+	if !o.dry && len(p.jobs) > 0 {
+		// A main that moved while the guards ran refuses the push below: the cut looks now, before
+		// it publishes anything for a commit that cannot land.
+		var ok bool
+		if head, commit, ok, err = carry(o, g, head, commit, commitOn); err != nil || !ok {
+			return "", err == nil, err
+		}
+	}
+	if err := p.publish(o, w, commit); err != nil {
+		return "", false, err
 	}
 
 	if o.dry {
 		say(o.stderr, "batch: dry run: %s would be pushed to main over %s; release/pending is not reset\n", short(commit), short(head))
 		return commit, false, nil
 	}
-	if err := o.step("push"); err != nil {
-		return "", false, err
-	}
-	if _, perr := g.run("push", "--quiet", o.remote, commit+":refs/heads/main"); perr != nil {
-		// Only a main that moved is a race (the cut starts again); any other refusal is reported as
-		// it is, with the whole ref.
+	for try := 1; ; try++ {
+		if err := o.step("push"); err != nil {
+			return "", false, err
+		}
+		_, perr := g.run("push", "--quiet", o.remote, commit+":refs/heads/main")
+		if perr == nil {
+			break
+		}
+		// Only a main that moved is a race (the commit is carried over, or the cut starts again);
+		// any other refusal is reported as it is, with the whole ref.
 		if err := pushError(g, o.remote, "refs/heads/main", head, perr); err != nil {
 			return "", false, err
 		}
-		return "", true, nil
+		if try == pushTries {
+			return "", true, nil
+		}
+		var ok bool
+		if head, commit, ok, err = carry(o, g, head, commit, commitOn); err != nil || !ok {
+			return "", err == nil, err
+		}
 	}
 	dropPins(o, g, read)
 	return commit, false, nil
@@ -516,12 +573,12 @@ func cuts(g gitRepo, head, base string) ([]string, error) {
 	return list, nil
 }
 
-// complete publishes, from the tree of each cut on main since the newest candidate (cuts, oldest
-// first), each version its Released lines name that the registry does not hold (a cut that stopped
-// between its push and a publish, also when ordinary commits or later cuts landed on main after
-// it). It returns the versions it published, each with the cut that named it; the checkout w is
-// left at head.
-func complete(o cutOptions, g, w gitRepo, head, base string) (done []string, err error) {
+// complete plans the publish, from the tree of each cut on main since the newest candidate (cuts,
+// oldest first), of each version its Released lines name that the registry does not hold (a cut
+// that stopped between its push and a publish, also when ordinary commits or later cuts landed on
+// main after it), and the signature of each that has none. It returns the versions to publish, each
+// with the cut that named it; the checkout w is left at head.
+func complete(o cutOptions, g, w gitRepo, head, base string, p *plan, pins pinState) (done []string, err error) {
 	if o.reg == nil {
 		return nil, nil
 	}
@@ -535,7 +592,7 @@ func complete(o cutOptions, g, w gitRepo, head, base string) (done []string, err
 		}
 	}()
 	for _, c := range list {
-		got, err := completeCut(o, g, w, c)
+		got, err := completeCut(o, g, w, c, p, pins)
 		if err != nil {
 			return nil, err
 		}
@@ -544,9 +601,8 @@ func complete(o cutOptions, g, w gitRepo, head, base string) (done []string, err
 	return done, nil
 }
 
-// completeCut publishes, from the tree of the cut c (w is checked out there), each version its
-// Released lines name that the registry does not hold.
-func completeCut(o cutOptions, g, w gitRepo, c string) ([]string, error) {
+// completeCut is complete for the one cut c, whose tree w is checked out at.
+func completeCut(o cutOptions, g, w gitRepo, c string, p *plan, pins pinState) ([]string, error) {
 	msg, err := g.run("log", "-1", "--format=%B", c)
 	if err != nil {
 		return nil, err
@@ -557,28 +613,32 @@ func completeCut(o cutOptions, g, w gitRepo, c string) ([]string, error) {
 	var done []string
 	for _, r := range releasedLines(msg) {
 		dir, version := r[0], r[1]
-		list, err := o.reg.List(w.dir, dir)
+		name, err := chartName(w.dir, dir)
 		if err != nil {
 			return nil, err
 		}
-		held := false
-		for _, p := range list {
-			held = held || p.Version == version
+		key := pins.key(name, version)
+		h, err := o.reg.Holds(name, version)
+		if err != nil {
+			return nil, err
 		}
-		if held {
+		if h.there {
+			if h.unsigned && !p.has(key) {
+				say(o.stderr, "batch: the cut %s names %s %s, which has no signature; it is signed now\n", short(c), dir, version)
+				p.jobs = append(p.jobs, job{at: c, dir: dir, name: name, version: version, signOnly: true})
+			}
+			continue
+		}
+		if p.has(key) {
 			continue
 		}
 		hash, err := releasedHash(w, c, dir)
 		if err != nil {
 			return nil, err
 		}
-		if err := o.step("complete"); err != nil {
-			return nil, err
-		}
 		say(o.stderr, "batch: the cut %s names %s %s, which the registry does not hold; it is published now\n", short(c), dir, version)
-		if err := o.reg.Publish(w.dir, dir, version, hash); err != nil {
-			return nil, err
-		}
+		p.jobs = append(p.jobs, job{at: c, dir: dir, name: name, version: version, hash: hash})
+		pins.have[key] = true
 		done = append(done, dir+" "+version+" (the cut "+short(c)+")")
 	}
 	return done, nil
@@ -632,45 +692,57 @@ func snapshot(w gitRepo, head string) (string, bool, error) {
 	return tree, tree != was, err
 }
 
-// release is (b): the release set of the checkout, formed again until it is empty. It returns
-// `<chart dir> <version>` of each chart released.
-func release(o cutOptions, w gitRepo, head string) ([]string, error) {
-	var released []string
+// release is (b): the release set of the checkout, formed again until it is empty; the first round
+// also takes the charts pins keeps. Each chart gets its version and its lockstep sites here; its
+// publish is planned in p.
+func release(o cutOptions, w gitRepo, head string, pins pinState, p *plan) error {
 	for round := 1; round <= maxRounds; round++ {
 		tree, changed, err := snapshot(w, head)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		at := head
 		if changed {
 			if at, err = w.commitTree(tree, "-p", head, "-m", fmt.Sprintf("release-cut: round %d", round)); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		set, err := o.releaseSet(w.dir, at)
 		if err != nil {
-			return nil, err
+			return err
+		}
+		kept := map[string]bool{}
+		if round == 1 {
+			for dir := range pins.kept {
+				if !contains(set, dir) {
+					kept[dir] = true
+					set = append(set, dir)
+				}
+			}
 		}
 		if len(set) == 0 {
-			return released, nil
+			return nil
 		}
 		if o.reg == nil {
 			say(o.stderr, "batch: no registry: the release set %s is left to the cut's check\n", strings.Join(set, " "))
-			return released, nil
+			return nil
 		}
 		order, err := leavesFirst(w, at, set)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, dir := range order {
-			v, err := releaseChart(o, w, at, dir)
+			j, err := releaseChart(o, w, at, dir, kept[dir])
 			if err != nil {
-				return nil, err
+				return err
 			}
-			released = append(released, dir+" "+v)
+			if replaced := p.release(j); replaced != "" {
+				delete(pins.have, replaced) // never published now: asked again if a pin still names it
+			}
+			pins.have[j.key()] = true
 		}
 	}
-	return nil, refuse("the release set does not settle in %d rounds", maxRounds)
+	return refuse("the release set does not settle in %d rounds", maxRounds)
 }
 
 // chartFile reads <commit>:<dir>/Chart.yaml.
@@ -808,63 +880,111 @@ func incrementDigits(s string) string {
 	return strings.TrimLeft(string(b[:len(b)-1]), "0") + string(b[len(b)-1])
 }
 
-// releaseChart sets the chart's version, publishes it unless the registry holds its content, and
-// writes its lockstep sites.
-func releaseChart(o cutOptions, w gitRepo, at, dir string) (string, error) {
+// chooseKept is chooseVersion for a chart whose version line is already the version to release (a
+// new chart, or one a held pin moved): that version, unless the registry holds it with other files.
+func chooseKept(list []published, current, hash string) (string, bool) {
+	for _, p := range list {
+		if p.Version == current && p.Hash != hash {
+			return chooseVersion(list, current, hash)
+		}
+		if p.Version == current {
+			return current, true
+		}
+	}
+	return current, false
+}
+
+// releaseChart sets the chart's version (keep: leaves it) and writes its lockstep sites. The job it
+// returns publishes that version, or signs it when the registry holds it with this content.
+//
+// The version is new by the list of the chart's versions AND by a read of that very version. A list
+// that lacks a version the registry holds is not whole (a reader that stopped early): the version
+// chosen from it could be one that is published, so the cut is refused.
+func releaseChart(o cutOptions, w gitRepo, at, dir string, keep bool) (job, error) {
+	name, err := chartName(w.dir, dir)
+	if err != nil {
+		return job{}, err
+	}
 	text, err := chartFile(w, at, dir)
 	if err != nil {
-		return "", err
+		return job{}, err
 	}
 	m := topVersion.FindStringSubmatchIndex(text)
 	if m == nil {
-		return "", refuse("%s/Chart.yaml has no top-level version: line", dir)
+		return job{}, refuse("%s/Chart.yaml has no top-level version: line", dir)
 	}
 	// The hash is of the checkout as it is packaged: with the lockstep sites the charts released
 	// before this one wrote, before this chart's version is set.
 	now, _, err := snapshot(w, at)
 	if err != nil {
-		return "", err
+		return job{}, err
 	}
 	hash, err := contentHash(w, now, dir)
 	if err != nil {
-		return "", err
+		return job{}, err
 	}
 	list, err := o.reg.List(w.dir, dir)
 	if err != nil {
-		return "", err
+		return job{}, err
 	}
-	version, reused := chooseVersion(list, text[m[2]:m[3]], hash)
+	choose := chooseVersion
+	if keep {
+		choose = chooseKept
+	}
+	present := text[m[2]:m[3]]
+	if !lists(list, present) {
+		h, err := o.reg.Holds(name, present)
+		if err != nil {
+			return job{}, fmt.Errorf("whether the registry holds %s %s could not be read: %w", name, present, err)
+		}
+		if h.there {
+			return job{}, refuse("the list of the versions of %s is not whole: it lacks %s, which the registry holds, so a version chosen from it could be published twice; nothing is published", name, present)
+		}
+	}
+	version, reused := choose(list, present, hash)
+	if !reused {
+		h, err := o.reg.Holds(name, version)
+		if err != nil {
+			return job{}, fmt.Errorf("whether the registry holds %s %s could not be read: %w", name, version, err)
+		}
+		if h.there && h.hash != hash {
+			return job{}, heldTwice(name, version, h.hash, hash)
+		}
+		reused = h.there
+	}
 	file := filepath.Join(w.dir, dir, "Chart.yaml")
 	disk, err := os.ReadFile(filepath.Clean(file))
 	if err != nil {
-		return "", err
+		return job{}, err
 	}
 	d := topVersion.FindSubmatchIndex(disk)
 	if d == nil {
-		return "", refuse("%s/Chart.yaml has no top-level version: line", dir)
+		return job{}, refuse("%s/Chart.yaml has no top-level version: line", dir)
 	}
 	out := append(append(append([]byte(nil), disk[:d[2]]...), version...), disk[d[3]:]...)
 	if err := os.WriteFile(file, out, 0o600); err != nil {
-		return "", err
+		return job{}, err
 	}
 	if reused {
 		say(o.stderr, "batch: %s %s holds this content (%s); it is used again, nothing is published\n", dir, version, hash[:12])
-		if err := o.reg.Sign(w.dir, dir, version); err != nil {
-			return "", err
-		}
 	} else {
-		if err := o.step("publish"); err != nil {
-			return "", err
-		}
-		if err := o.reg.Publish(w.dir, dir, version, hash); err != nil {
-			return "", err
-		}
+		say(o.stderr, "batch: %s %s is released (%s), published once the guards pass\n", dir, version, hash[:12])
 	}
 	if err := o.step("sites"); err != nil {
-		return "", err
+		return job{}, err
 	}
 	if err := o.sites.Write(w.dir, dir, version); err != nil {
-		return "", err
+		return job{}, err
 	}
-	return version, nil
+	return job{dir: dir, name: name, version: version, hash: hash, signOnly: reused}, nil
+}
+
+// lists is whether the list of a chart's versions has the version.
+func lists(list []published, version string) bool {
+	for _, p := range list {
+		if p.Version == version {
+			return true
+		}
+	}
+	return false
 }

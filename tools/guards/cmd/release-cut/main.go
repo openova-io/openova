@@ -22,6 +22,9 @@
 //	    current tree: the newest entry of each line, found by its key (the line and its parents
 //	    with the values masked). A held pin whose file or line is no longer on main is reported
 //	    in the commit's summary and skipped; nothing on release/pending is a file of main.
+//	    The node content the result pins is then judged as the API judges it (nodecontent.go): a
+//	    provider's profile that needs it and a pair of values that is empty or incomplete refuse
+//	    the cut, named with the build that fills them.
 //	(b) the release set is what -content-check (scripts/check-chart-content-after-version.py)
 //	    lists on the result; leaves first, the umbrella products/catalyst/chart last. Each chart
 //	    gets the registry's highest version + 1 unless the registry holds a version whose content
@@ -30,16 +33,30 @@
 //	    cosign and syft, as blueprint-release did) lists, packages from the tree of the cut,
 //	    pushes and signs; the lockstep sites (sites.go) are then written in that tree. The set
 //	    is formed again until it is empty (a site written into the umbrella puts the umbrella in
-//	    it). -dry-run makes and judges the commit, prints it, and publishes, signs and pushes
-//	    nothing. A cut that is pushed refuses to start, before it writes anything, without what
-//	    a whole cut needs: -registry, -sign-key (or keyless signing), a -guard, and the SSH
-//	    signing key of the checkout (gpg.format ssh, user.signingkey).
+//	    it). A pinned chart (a bootstrap-kit slot, a source of the catalogue seed) whose version the
+//	    registry does not hold, or is ahead of its pin, is released too, at that version (pinned.go):
+//	    a new chart, or one whose version a held pin moved, is in no release set. The row of a
+//	    published chart leaves scripts/expected-unpublished-catalog-seed-pins.yaml. A pin that is
+//	    still without a chart refuses the cut, named, on a dry run as on a cut that is pushed; one
+//	    without a chart folder refuses it before anything is published. A version is published once:
+//	    the registry is read for it when it is chosen and again right before its push, and one it
+//	    holds with other content refuses the cut, as does a list of versions that lacks one the
+//	    registry holds. A pinned version that an earlier cut published and did not sign is signed.
+//	    -dry-run makes and judges the commit, prints it, and publishes, signs and pushes nothing.
+//	    A cut that is pushed refuses to start, before it writes anything, without what a whole cut
+//	    needs: -registry, -sign-key (or keyless signing), a -guard, and the SSH signing key of the
+//	    checkout (gpg.format ssh, user.signingkey). On the repository's own runner it also refuses
+//	    a job image whose gh does not say it reads every page of a chart's versions.
 //	(c) one commit, signed with that key, with the trailers `Candidate-Cut: <time>` and
 //	    `Pending-Applied: <commit of release/pending, or none>` and `[skip ci]` in its subject.
 //	    Each -guard runs as `bash -c <cmd>` in a checkout of that commit (CUT_COMMIT and CUT_BASE
-//	    in its environment) BEFORE the push; one that fails refuses the cut and nothing reaches
-//	    main. The push is fast-forward; if main moved, the cut starts again on its new head,
-//	    -attempts times at most.
+//	    in its environment) BEFORE the first chart is published; one that fails refuses the cut:
+//	    nothing is published and nothing reaches main. Then the charts are published and signed
+//	    (publish.go) in their order, each packaged from that commit, and the commit is pushed. The
+//	    push is fast-forward. If main moved only in files the cut neither reads nor writes
+//	    (carry.go lists them), the one commit is made again on the new head and the cut goes on;
+//	    after any other move it starts again there, -attempts attempts at most (a main that moved
+//	    while the guards ran is seen before the first publish).
 //	(e) the entries the cut applied are dropped from pins.jsonl by a compare-and-swap push; the
 //	    entries held since stay for the next cut, and one not dropped is applied again and moves
 //	    nothing.
@@ -48,6 +65,10 @@
 // `Candidate-Cut:` is a cut that may have stopped after its push: each version its `Released:`
 // lines name that the registry does not hold is published from that commit's tree first, so a
 // second run completes the release and never takes an incomplete one as done.
+//
+//	cd tools/guards && go run ./cmd/release-cut node-content [-repo <dir>] [-commit <commit>]
+//
+// judges the node content of one commit as batch does (release-candidate.sh cut --commit).
 //
 //	cd tools/guards && go run ./cmd/release-cut hold -repo <dir> -message <subject> [-remote origin] [-source HEAD] [-time <RFC 3339>] [-attempts 5] <path>...
 //
@@ -105,7 +126,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		say(stderr, "usage: release-cut since-candidate|batch|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
+		say(stderr, "usage: release-cut since-candidate|batch|node-content|hold|push-check|pending-pins|pending drop-line|direct-pins|sites [flags] (see the comment of the command)\n")
 		return 2
 	}
 	switch args[0] {
@@ -113,6 +134,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runSince(args[1:], stdout, stderr)
 	case "batch":
 		return runBatch(args[1:], stdout, stderr)
+	case "node-content":
+		return runNodeContent(args[1:], stderr)
 	case "push-check":
 		return runPushCheck(args[1:], stdout, stderr)
 	case "pending-pins":
@@ -126,7 +149,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "sites":
 		return runSites(stdout)
 	}
-	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
+	say(stderr, "release-cut: unknown subcommand %q (since-candidate, batch, node-content, hold, push-check, pending-pins, pending drop-line, direct-pins, sites)\n", args[0])
 	return 2
 }
 

@@ -3,11 +3,13 @@ name: bp-aws-cloud-controller
 version: 1.0.0
 description: |
   Catalyst Blueprint for the AWS cloud controller manager. It runs the node
-  controllers of the cloud only: the node controller keeps each node's
-  addresses from the machine it runs on and the node-lifecycle controller
-  removes the node of a machine that is gone. The service controller and the
-  route controller are off: no Service ever gets a cloud load balancer
-  through this chart (the platform's front doors are served directly). The
+  controller, which keeps each node's addresses from the machine it runs on,
+  and, when the release turns it on with the region's pod range, the route
+  controller, which writes each node's pod range into the route table the
+  pack tags with the cluster id (the control plane's), so the control plane
+  reaches pods on workers in another zone. The service
+  controller is off: no Service ever gets a cloud load balancer through
+  this chart (the platform's front doors are served directly). The
   controller works with the node's own cloud identity (the instance profile
   of the AWS provider pack), never with a static key.
 type: application

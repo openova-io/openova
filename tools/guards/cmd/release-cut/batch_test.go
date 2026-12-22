@@ -17,13 +17,14 @@ const (
 
 // fakeRegistry holds each version once, as an OCI registry with immutable tags does.
 type fakeRegistry struct {
-	versions map[string][]published
-	count    map[string]int
-	order    []string       // "<dir> <version>" of each publish, in the order they are made
-	signed   map[string]int // the versions signed again when used again
-	checkErr error          // what the start check's write returns
-	readOnly bool           // the token may read and not write: the start check's write fails
-	probes   int            // the start check's writes to the scratch repository
+	versions  map[string][]published
+	count     map[string]int
+	order     []string                   // "<dir> <version>" of each publish, in the order they are made
+	signed    map[string]int             // the versions signed again when used again
+	checkErr  error                      // what the start check's write returns
+	readOnly  bool                       // the token may read and not write: the start check's write fails
+	probes    int                        // the start check's writes to the scratch repository
+	onPublish func(worktree, dir string) // called before each publish
 }
 
 func (r *fakeRegistry) Check() (string, error) {
@@ -49,7 +50,15 @@ func (r *fakeRegistry) List(_, dir string) ([]published, error) {
 	return append([]published(nil), r.versions[dir]...), nil
 }
 
-func (r *fakeRegistry) Sign(_, dir, version string) error {
+var fakeDirs = map[string]string{"bp-app": appDir, "bp-catalyst-platform": umbrellaDir}
+
+func (r *fakeRegistry) Holds(name, version string) (held, error) {
+	h := r.hash(fakeDirs[name], version)
+	return held{there: h != "", hash: h}, nil
+}
+
+func (r *fakeRegistry) Sign(name, version string) error {
+	dir := fakeDirs[name]
 	if r.hash(dir, version) == "" {
 		return fmt.Errorf("%s %s is not published", dir, version)
 	}
@@ -57,7 +66,10 @@ func (r *fakeRegistry) Sign(_, dir, version string) error {
 	return nil
 }
 
-func (r *fakeRegistry) Publish(_, dir, version, hash string) error {
+func (r *fakeRegistry) Publish(worktree, dir, version, hash string) error {
+	if r.onPublish != nil {
+		r.onPublish(worktree, dir)
+	}
 	for _, p := range r.versions[dir] {
 		if p.Version == version {
 			return fmt.Errorf("%s %s is published already", dir, version)
@@ -115,6 +127,7 @@ func cutFixture(t *testing.T, pr map[string]string, appSeed string) *fixture {
 	t.Helper()
 	needTools(t, "python3")
 	setGitEnv(t)
+	t.Setenv(runnerPushMode, "") // these tests run on the repository's runner too
 	_, work := scratchRemote(t)
 	for name, text := range map[string]string{
 		appDir + "/Chart.yaml":                 "apiVersion: v2\nname: bp-app\nversion: 1.0.0\n",
@@ -481,6 +494,51 @@ func TestCutGuardFailureStopsBeforePush(t *testing.T) {
 	}
 	if pending := f.ref(t, "release/pending"); pending != f.d1 {
 		t.Errorf("release/pending is %s after a failing guard, want it untouched at %s", pending, f.d1)
+	}
+	if len(f.reg.order) != 0 {
+		t.Errorf("a refused cut published %v, want nothing", f.reg.order)
+	}
+}
+
+// The charts are published after the guards from a clean checkout of the commit: what a guard
+// leaves behind (built dependencies, a changed file) is in no package.
+func TestCutPublishesACleanCheckoutAfterTheGuards(t *testing.T) {
+	f := cutFixture(t, appPR, "1.0.0")
+	o := f.options(t)
+	o.guards = []string{"mkdir -p " + appDir + "/charts && echo x > " + appDir + "/charts/left.tgz && echo x >> " + appDir + "/values.yaml"}
+	seen := 0
+	f.reg.onPublish = func(worktree, dir string) {
+		seen++
+		if left := mustGit(t, worktree, "status", "--porcelain", "--ignored"); left != "" {
+			t.Errorf("%s is packaged from a checkout that is not the commit:\n%s", dir, left)
+		}
+	}
+	if _, err := cut(o); err != nil {
+		t.Fatal(err)
+	}
+	if seen != 2 {
+		t.Errorf("%d charts published, want 2", seen)
+	}
+}
+
+// A main that moved while the guards ran starts the cut again before anything is published: the
+// first attempt's commit could not have landed.
+func TestCutPublishesNothingForAMainThatMovedDuringTheGuards(t *testing.T) {
+	f := cutFixture(t, appPR, "1.0.0")
+	o := f.options(t)
+	moved := false
+	o.fail = func(step string) error {
+		if step == "guards" && !moved {
+			moved = true
+			f.onMain(t, "feat: merged during the guards", map[string]string{appDir + "/templates/app.yaml": "kind: ConfigMap\nmetadata: {name: two}\n"})
+		}
+		return nil
+	}
+	if _, err := cut(o); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{appDir + " 1.0.1", umbrellaDir + " 1.4.1"}; strings.Join(f.reg.order, ", ") != strings.Join(want, ", ") {
+		t.Errorf("published %q, want %q: nothing of the attempt that could not land", f.reg.order, want)
 	}
 }
 

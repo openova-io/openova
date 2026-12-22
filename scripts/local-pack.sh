@@ -109,7 +109,9 @@
 #            Flux applies anything. The kit charts of the change: first, with the plan of charts
 #            for --changed <file> (without it, every chart is the published one), up writes
 #            LOCAL_PACK_DIR/kit-charts.txt and LOCAL_PACK_DIR/tree-charts.tsv (the TREE releases).
-#            Those are packaged from <commit> into the registry of the run (tree_push), and the
+#            Those are packaged from <commit>, with the image pins that wait for the next cut
+#            when the caller wrote them onto this tree (tree_object), into the registry of the run
+#            (tree_push), and the
 #            kit artifact gives each its chart from there (kit_source, tree_patch); the wait
 #            above also waits until chart_judge finds each of them installed from the tree
 #            (Ready where the region's core needs it). The verdict of each, per region, is
@@ -1432,17 +1434,33 @@ kit_source() {
   fi
 }
 
+# tree_object <commit> <folder>...: prints the Git tree of <commit> with the edits this checkout holds
+# in the files Git tracks in those folders; no untracked file (a built charts/) is in it. The edits
+# are the image pins that wait for the next cut, which conformance-local.yaml and
+# test-mesh-hermetic.yaml write onto the checkout (release-cut pending-pins, FND-143 C4):
+# `git archive <commit>` alone left them out and the pack ran images older than its charts. The
+# index is a file of LOCAL_PACK_DIR, so the checkout's own index does not change.
+tree_object() {
+  local commit=$1
+  local -x GIT_INDEX_FILE="$DIR/tree-index"
+  shift
+  rm -f "$GIT_INDEX_FILE"
+  git -C "$ROOT" read-tree "$commit" && git -C "$ROOT" add -u -- "$@" && git -C "$ROOT" write-tree
+}
+
 # tree_push <commit> <registry>: packages the chart of every line of LOCAL_PACK_DIR/tree-charts.tsv
-# as it is at <commit> (its folder and the folders of its file:// dependencies, built with
+# as tree_object gives it (its folder and the folders of its file:// dependencies, built with
 # scripts/helm-dep.sh build) and pushes it to <registry>/TREE_CHARTS over plain HTTP. Exit 1
 # naming the chart that did not get there; its log is LOCAL_PACK_DIR/tree-pkg/<release>.log.
 tree_push() {
-  local rel ns chart ver kind name url origin folder because src="$DIR/tree-src" tgz log
+  local rel ns chart ver kind name url origin folder because src="$DIR/tree-src" tgz log tree
+  local -a folders
   rm -rf "$src" "$DIR/tree-pkg" && mkdir -p "$src" "$DIR/tree-pkg" || return 1
   while IFS=$'\t' read -r rel ns chart ver kind name url origin folder because; do
     log="$DIR/tree-pkg/$rel.log"
-    # shellcheck disable=SC2046
-    git -C "$ROOT" archive --format=tar "$1" "$folder" $(chart_deps "$ROOT" "$folder") | tar -x -C "$src" \
+    mapfile -t folders < <(echo "$folder"; chart_deps "$ROOT" "$folder")
+    tree=$(tree_object "$1" "${folders[@]}") \
+      && git -C "$ROOT" archive --format=tar "$tree" "${folders[@]}" | tar -x -C "$src" \
       && bash "$ROOT/scripts/helm-dep.sh" build "$src/$folder" > "$log" 2>&1 \
       && tgz=$(helm package "$src/$folder" -d "$DIR/tree-pkg" 2>> "$log" | sed -n 's/^Successfully packaged chart and saved it to: //p') && [ -n "$tgz" ] \
       && helm push "$tgz" "oci://$2/$TREE_CHARTS" --plain-http >> "$log" 2>&1 \
@@ -3279,6 +3297,24 @@ SH
   expect 0 "charts: a change of the image's paths installs the console release from the tree, and nothing else; a change of none keeps it published" ac_charts
   expect 0 "tree_commit: the commit the tree is checked out at" tree_commit "$(git -C "$ROOT" rev-parse HEAD)"
   expect 1 "tree_commit: any other commit is refused" tree_commit "$(printf 'a%.0s' $(seq 40))"
+  # to_case: on a checkout with one image pin rewritten in its work tree and one untracked file, the
+  # tree of tree_object holds the rewritten pin, not the untracked file, nor an edit of a folder it
+  # was not asked for; the checkout's own index stays as it was; without an edit it is the commit's tree.
+  to_case() { local r="$t/to-tree" c o i
+    mkdir -p "$r/platform/a/chart/charts" "$r/platform/b/chart" "$t/to-dir" && git init -q "$r" || return 1
+    printf 'tag: "aaaaaaa"\n' | tee "$r/platform/a/chart/values.yaml" > "$r/platform/b/chart/values.yaml"
+    git -C "$r" add -A && git -C "$r" -c user.name=t -c user.email=t@example.test -c commit.gpgsign=false commit -q -m t || return 1
+    c=$(git -C "$r" rev-parse HEAD)
+    o=$(DIR="$t/to-dir" ROOT="$r" tree_object "$c" platform/a/chart) && [ "$o" = "$(git -C "$r" rev-parse "$c^{tree}")" ] || return 1
+    printf 'tag: "bbbbbbb"\n' | tee "$r/platform/a/chart/values.yaml" > "$r/platform/b/chart/values.yaml"
+    echo x > "$r/platform/a/chart/charts/x.tgz"
+    i=$(git -C "$r" status --porcelain)
+    o=$(DIR="$t/to-dir" ROOT="$r" tree_object "$c" platform/a/chart) || return 1
+    [ "$(git -C "$r" show "$o:platform/a/chart/values.yaml")" = 'tag: "bbbbbbb"' ] \
+      && [ "$(git -C "$r" show "$o:platform/b/chart/values.yaml")" = 'tag: "aaaaaaa"' ] \
+      && ! git -C "$r" cat-file -e "$o:platform/a/chart/charts/x.tgz" 2> /dev/null \
+      && [ "$(git -C "$r" status --porcelain)" = "$i" ]; }
+  expect 0 "tree_object: a chart of the tree is packaged with the image pins written onto the checkout, and with nothing untracked" to_case
   # ac_console: the console release with its chart from the tree passes; published or missing is
   # refused, saying where its chart comes from.
   ac_console() { [ "$(api_console < "$t/ac-plan")" = "tree ./products/catalyst/chart" ] \

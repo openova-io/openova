@@ -43,10 +43,26 @@
 // others, is a release of the kit and not suspended: a missing one holds the
 // driver back for ever.
 //
-// Not seen: an object a postRenderer adds, a value of valuesFrom, a
-// SecretProviderClass that a controller or a Job writes at run time, and a Pod
+// The raw objects. A kit file may hold objects beside its HelmReleases (a
+// Namespace, a ConfigMap, a HelmRepository); Flux applies them with the kit in
+// one server-side dry-run, so one object of a kind that only a release of the
+// same kit installs fails the whole kit on a fresh cluster and no release of
+// any slot is created. On 24 May 2026 a Certificate in the kit did that
+// (cert-manager's definitions come from a kit release); on 22 December an
+// audit found a SecretProviderClass in slot 86 doing it again (the driver is
+// slot 15b of the same kit). Every raw object of a kind whose
+// CustomResourceDefinition a kit release renders (its templates and its crds/
+// folder), or of SecretProviderClass, is a finding, unless the kit itself
+// holds the definition, or the group is in beforeKit (on the cluster before
+// any kit applies).
+//
+// Not seen: an object a postRenderer adds, what an object of
+// valuesFrom holds (a placeholder stands for it, internal/fluxvalues), a
+// SecretProviderClass that a controller or a Job writes at run time, a Pod
 // that mounts a SecretProviderClass another release renders (the mount fails
-// at run time; the install does not).
+// at run time; the install does not), and a raw object of a kind whose
+// definition no kit release renders (a controller that creates it at run
+// time; a release suspended in the role, which is not rendered in it).
 //
 // Usage, from tools/guards:
 //
@@ -130,7 +146,7 @@ func run(args []string, out, errw io.Writer) int {
 	var findings []string
 	users, held := 0, map[string]bool{}
 	for _, u := range units {
-		rels, err := e.readKit(u.kit, u.vars)
+		rels, raws, err := e.readKit(u.kit, u.vars)
 		if err != nil {
 			say(errw, "kit-spc-depends: %s: %v\n", u, err)
 			return 2
@@ -142,10 +158,15 @@ func run(args []string, out, errw io.Writer) int {
 		}
 		notes, found, n := verdict(u.String(), rels)
 		users += n
+		rawNote, rawFound := rawVerdict(u.String(), rels, raws)
+		if rawNote != "" {
+			notes = append(notes, rawNote)
+		}
 		for _, l := range notes {
 			say(out, "%s\n", l)
 		}
 		findings = append(findings, found...)
+		findings = append(findings, rawFound...)
 	}
 	for id := range outsideTree {
 		if !held[id] {
@@ -244,6 +265,77 @@ func verdict(where string, rels []release) (notes, findings []string, users int)
 		notes = append(notes, fmt.Sprintf("kit-spc-depends: ok %s: %s, and waits for %s", where, what, d.id()))
 	}
 	return notes, findings, users
+}
+
+// beforeKit names the API groups whose CustomResourceDefinitions are on the
+// cluster before Flux applies any kit, each with the reason. A raw object of
+// such a group is not a finding, even when a kit release renders the
+// definitions too (bp-gateway-api does, to own their upgrades).
+var beforeKit = map[string]string{
+	"gateway.networking.k8s.io":   "the first boot applies the upstream Gateway API bundle and waits for it to be Established before it installs Flux (core/cmd/sovereign-ops/internal/firstboot/steps.go, step gateway-api)",
+	"source.toolkit.fluxcd.io":    "the first boot installs Flux, whose controllers apply the kit",
+	"kustomize.toolkit.fluxcd.io": "the first boot installs Flux, whose controllers apply the kit",
+}
+
+// rawVerdict judges the raw objects of one kit at one pack's values in one
+// role: an object Flux applies with the kit itself must be of a kind the
+// cluster serves before the kit applies. Flux applies a kit in one server-side
+// dry-run, so a single object of a kind whose CustomResourceDefinition only a
+// release of the kit installs fails the whole kit on a fresh cluster, and no
+// release of any slot is created. The kinds the kit's releases install are the
+// definitions their renders hold, and SecretProviderClass, which the driver's
+// release installs whatever its render shows (the upstream chart applies it in
+// a hook). A raw CustomResourceDefinition of the kit defines its kind for the
+// kit's own objects (Flux applies definitions first). It returns one line that
+// counts what was judged, and the findings.
+func rawVerdict(where string, rels []release, raws []raw) (note string, findings []string) {
+	installers := map[string][]string{}
+	add := func(kind, by string) {
+		if !contains(installers[kind], by) {
+			installers[kind] = append(installers[kind], by)
+		}
+	}
+	driverHeld := false
+	for _, r := range rels {
+		// A suspended driver counts too: it installs the kind later or
+		// never, and either way not before the kit's dry-run.
+		by := fmt.Sprintf("%s (%s, chart %s)", r.id(), r.file, r.chart)
+		if r.suspended {
+			by = fmt.Sprintf("%s (%s, chart %s, suspended in this role)", r.id(), r.file, r.chart)
+		}
+		for _, d := range r.crds {
+			add(d, by)
+		}
+		if r.chart == driverChart {
+			driverHeld = true
+			add(kindGroup+"/"+kindName, by)
+		}
+	}
+	if !driverHeld {
+		add(kindGroup+"/"+kindName, "the chart "+driverChart+", of which the kit holds no release,")
+	}
+	defined := map[string]bool{}
+	for _, o := range raws {
+		if o.defines != "" {
+			defined[o.defines] = true
+		}
+	}
+	for _, o := range raws {
+		kind := o.group + "/" + o.kind
+		by := installers[kind]
+		if len(by) == 0 || defined[kind] {
+			continue
+		}
+		if _, early := beforeKit[o.group]; early {
+			continue
+		}
+		findings = append(findings, fmt.Sprintf("kit-spc-depends: FINDING %s: %s holds the object %s %s (%s), whose CustomResourceDefinition only %s installs: on a cluster that does not serve the kind yet the kit's server-side dry-run fails, and Flux applies no object of the kit; render the object from a chart, or apply it from a Kustomization that waits for that release",
+			where, o.file, o.kind, o.id, o.group, strings.Join(by, " and ")))
+	}
+	if len(findings) > 0 {
+		return "", findings
+	}
+	return fmt.Sprintf("kit-spc-depends: ok %s: %d raw object(s) beside the releases, none of a kind that only a release of the kit installs (%d kind(s) its releases install)", where, len(raws), len(installers)), nil
 }
 
 func countUsers(rels []release) int {

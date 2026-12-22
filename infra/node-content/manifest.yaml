@@ -13,8 +13,9 @@
 # input: it is built from this tree.
 #
 # One k3s version per artifact: the one a Sovereign installs today (the providers' k3s_version
-# default). A new k3s version is a new content version and a new artifact.
-contentVersion: v1.35.10-k3s1-1
+# default). A new k3s version is a new content version and a new artifact. So is a first-boot
+# program that a pack calls in a new way: the last number rises.
+contentVersion: v1.35.10-k3s1-2
 k3sVersion: v1.35.10+k3s1
 
 # The image the build downloads and verifies the inputs in. A build tool only: nothing of it
@@ -61,6 +62,12 @@ program:
   source: core/cmd/sovereign-ops
   builderImage: docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb
   path: /usr/local/bin/sovereign-ops
+  # The first content version whose program reads its first-boot document from an object
+  # (sovereign-ops firstboot run --document). A pack that boots a node that way refuses an
+  # older version at plan, because the older program stops at that call. The same version is
+  # written in the pack (infra/providers/aws/main.tf, node_content_document_since); its tests
+  # hold the two equal and hold contentVersion above to it.
+  readsDocumentSince: v1.35.10-k3s1-2
 
 # The defaults of first boot: the constants of the parent (its address, the pull user, the
 # origin registry, the GitOps repository's address and the release source), in the format of

@@ -194,8 +194,10 @@ Step 03x (ownership-pivot, SOV-420) runs under its own ServiceAccount, whose
 token of audience openbao is also its OpenBao login. Its rights are the names
 sovereign-ops reads and writes, and no more: the cutover's status ConfigMap
 (get, patch), the kit's variables and release ConfigMaps in flux-system, the
-bucket's key pair (get) and the bootstrap cloud key (get, update: the hand-over
-and each rotation write the own key there, package bringup) in flux-system, the
+bucket's key pair (get), and the bootstrap cloud key and the seed Secret
+bootstrap-seed (get, update: the hand-over and each rotation write the own key
+there, package bringup; Flux renders object-storage from the seed, so a write of
+object-storage itself would be undone) in flux-system, the
 infrastructure facts in catalyst-infra, and the Gitea token, one Secret by
 name. It writes no other Secret and no other object.
 */}}
@@ -218,7 +220,7 @@ imagePullSecrets:
   (dict "ns" "flux-system" "suffix" "kit" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "sovereign-variables" "sovereign-release") "verbs" (list "get"))))
   (dict "ns" "flux-system" "suffix" "credentials" "rules" (list
-    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.ownershipPivot.objectStorageSecretName) "verbs" (list "get")) (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.ownershipPivot.cloudCredentialsSecretName) "verbs" (list "get" "update"))))
+    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.ownershipPivot.objectStorageSecretName) "verbs" (list "get")) (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.ownershipPivot.cloudCredentialsSecretName "bootstrap-seed") "verbs" (list "get" "update"))))
   (dict "ns" "catalyst-infra" "suffix" "facts" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "infrastructure-facts") "verbs" (list "get"))))
   (dict "ns" $.Values.gitRepositorySecretRef.patSourceNamespace "suffix" "gitea-token" "rules" (list
@@ -251,7 +253,9 @@ subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ $.Release.Na
 Step 07 (parent-release, SOV-435) runs under the same ServiceAccount: it deletes
 the parent's access (ServiceAccount and token by name above, ClusterRoleBinding
 by name here), lists Secrets, Deployments, DaemonSets and Pods and gets
-cloud-controller-status (custody proof, bring-up wait). In a peer region it acts
+cloud-controller-status (custody proof, bring-up wait), and lists the nodes (which
+control-plane node still uploads its etcd snapshots with the key that is
+replaced; a rotation does the same). In a peer region it acts
 with that region's own credential, not with these rights.
 */}}
 ---
@@ -264,6 +268,7 @@ metadata:
 rules:
   - {apiGroups: ["rbac.authorization.k8s.io"], resources: ["clusterrolebindings"], resourceNames: ["parent-bootstrap"], verbs: ["get", "delete"]}
   - {apiGroups: [""], resources: ["secrets", "pods"], verbs: ["list"]}
+  - {apiGroups: [""], resources: ["nodes"], verbs: ["list"]}
   - {apiGroups: ["apps"], resources: ["deployments", "daemonsets"], verbs: ["list"]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

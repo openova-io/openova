@@ -23,6 +23,7 @@ on:
       # The node-image capture verifies the node content with a copy of this
       # key; its test keeps that copy byte-equal, so a rotation re-runs it.
       - 'keys/release-cosign.pub'
+      - 'infra/node-content/manifest.yaml'
       - '.github/workflows/infra-aws-tofu.yaml'
   pull_request:
     paths:
@@ -30,6 +31,7 @@ on:
       - 'infra/providers/_shared/**'
       - 'infra/providers/_contract/**'
       - 'keys/release-cosign.pub'
+      - 'infra/node-content/manifest.yaml'
       - '.github/workflows/infra-aws-tofu.yaml'
   workflow_dispatch:
 

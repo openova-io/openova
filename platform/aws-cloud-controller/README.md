@@ -20,24 +20,65 @@
    |---|---|---|
    | `enabled` | `false` | Master gate; the release of slot 55e sets it true. |
 
-   The controller runs `--controllers=cloud-node`,
-   `--configure-cloud-routes=false` and `--allow-untagged-cloud=true` (the
-   machines carry no cluster tag): the service controller and the route
-   controller never start, so no Service gets a cloud load balancer through
-   it (the platform's front doors are served directly, never by a NodePort
-   or a load balancer a Service creates). The rules of its ClusterRole carry
+   The controller runs `--controllers=cloud-node,route` with
+   `--allow-untagged-cloud=true` and, by default,
+   `--configure-cloud-routes=false`. The release of slot 55e sets
+   `--configure-cloud-routes=${REGION_CLOUD_ROUTES:=false}` and
+   `--cluster-cidr=${REGION_POD_CIDR:=}`: the AWS pack writes both keys into
+   the values of the region's first boot, the region's own pod range and
+   `"true"` (the route controller deletes the routes of its table inside that
+   range that no node owns, so it is never the supernet of every region). A
+   region whose first boot carries neither key runs the node controller alone:
+   with the route controller off the controller manager never reads the empty
+   range. The AWS pack tags every machine and the region's public route table
+   with `kubernetes.io/cluster/<id>`; the route controller writes each node's
+   pod range there, so the control plane, whose subnet that table serves,
+   reaches pods on workers in another zone. On a tagged machine the
+   controller takes its cluster id from the tag and does not read
+   `--allow-untagged-cloud`; on an untagged one the option keeps the node
+   controller running instead of exiting. The service controller never
+   starts, so no Service gets a cloud load balancer through it (the
+   platform's front doors are served directly, never by a NodePort or a
+   load balancer a Service creates). The rules of its ClusterRole carry
    no grant on Services. The image is the upstream image of `registry.k8s.io`
    by tag and digest, served through the node's registry mirror.
 5. **Identity.** The controller runs on the host network and calls the cloud
    with the instance profile the AWS module gives every node
    (`infra/providers/aws/iam.tf`: `ec2:DescribeInstances`,
-   `ec2:DescribeRegions` and `ec2:DescribeAvailabilityZones` for it). No
-   access key is stored and no Secret is read.
+   `ec2:DescribeRegions`, `ec2:DescribeAvailabilityZones` and
+   `ec2:DescribeRouteTables` on every resource, as Describe calls take no
+   resource-level right; `ec2:CreateRoute` and `ec2:DeleteRoute` on the
+   public route tables only; `ec2:ModifyInstanceAttribute` only on machines
+   of that table's cloud region and account carrying the region's cluster
+   tag). No access key is stored and no Secret is read.
 6. **Nodes.** The AWS module gives every node its region and zone labels at
    first boot (the k3s node labels). The node controller sets the provider ID
    (`aws:///<zone>/<instance id>`) and the addresses of a node that k3s
    registers with the cloud provider's uninitialized taint. The node-lifecycle
    controller does not run: a node without a provider ID would be looked up
    by its node name, and a miss would remove a live node.
+   **Routes of gone machines.** OpenTofu never removes a route the
+   controller wrote (the public table has no inline routes); a wipe destroys
+   the table with them. When a machine is terminated, its route becomes a
+   blackhole: the controller lists it as such and deletes it at its next
+   pass (every 10 s), and it deletes a blackhole of the same range before it
+   writes a new route. Two cases stop its pass: a route to a machine the
+   cloud no longer knows (about an hour after termination) fails the one
+   DescribeInstances call of the listing, and a route to a live machine with
+   no Node fails the name lookup. Neither occurs while the controller runs
+   when the machine goes: the pack's workers are only replaced by a wipe, a
+   day-2 pool shrinks with the controller running, and k3s never deletes a
+   Node. A route written by another cluster in the table is outside
+   `--cluster-cidr` and never touched. The Node of a machine that is gone
+   keeps its pod range, so no other node is given that range; the
+   controller's route to it fails for that Node alone at each pass until
+   the Node is deleted, which is safe then, its route being gone.
+   **Route quota.** Every node takes one route of the public table beside
+   the table's own routes (local, internet, the S3 endpoint, peers, the
+   site tunnel). An account holds 50 routes in one table unless its quota
+   Routes per route table is raised (at most 1000). The AWS pack refuses a
+   region whose control plane and workers would take the table above
+   `route_table_route_quota`, and the day-2 node pool refuses a pool that
+   would, counting the routes the table holds when it plans.
 7. **Operations.** One DaemonSet on the control-plane node. Chart test:
    `go test ./tests/e2e/bootstrap-kit/ -run TestAwsCloudController`.

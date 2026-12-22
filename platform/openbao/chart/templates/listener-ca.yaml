@@ -20,6 +20,26 @@ trust SEC-252 decided for the peer path), and applies ConfigMap
 openbao-listener-peer-ca: ca.crt is this region's CA and every peer's, and
 <peer>.crt each peer's. A peer that does not answer keeps its last value.
 
+Job openbao-listener-ca, a post-install and post-upgrade hook, writes
+ConfigMap openbao-listener-ca once before the release is Ready. The stores
+of every slot after this one name it through a reflector pull mirror
+(secrets-lib openova.openbao.listenerTrust, the stores' own
+openbao-listener-trust), and reflector fills a pull mirror only if its
+source exists when the mirror is created: a mirror made before the source
+stays empty, and the stores that trust it are never Ready. A CronJob alone
+writes the source only at its first schedule, after the release is Ready
+(bp-openbao has disableWait), so the slots that depend on bp-openbao could
+make their mirrors first. Helm waits on a hook even under disableWait, so
+bp-openbao is Ready only once the source holds ca.crt, and every slot that
+trusts it reaches bp-openbao by dependsOn
+(tests/e2e/bootstrap-kit/listener_ca_order_test.go). The hook reads only
+what this release makes: its Pod waits for Secret openbao-listener-tls,
+which cert-manager issues from this release's Certificate; it is not given
+the peer regions, whose CA comes over the cluster mesh after the kit is
+Ready (the CronJob writes openbao-listener-peer-ca). A hook that cannot
+finish within activeDeadlineSeconds fails the install, and the Job stays
+for its events and log.
+
 Both ConfigMaps reach the client namespaces the way the kit copies its other
 trust bundles (platform/k8s-ws-proxy/chart/templates/certs.yaml): the
 reflector annotations, with the explicit list listenerTLS.reflectTo. A
@@ -39,6 +59,7 @@ ConfigMap carries certificates of an authority only, never a key.
 {{- $domain := (.Values.pki | default dict).domain | default "" | toString | trim -}}
 {{- $args := list "listener-ca" "--namespace" .Release.Namespace -}}
 {{- with $reflect }}{{ $args = concat $args (list "--reflect-to" (join "," .)) }}{{ end -}}
+{{- $installArgs := $args -}}
 {{- if and $pt.peers (ne $domain "") }}{{ $args = concat $args (list "--peers" (join "," $pt.peers) "--domain" $domain) }}{{ end }}
 ---
 apiVersion: v1
@@ -87,6 +108,29 @@ subjects:
     namespace: {{ .Release.Namespace }}
 ---
 apiVersion: batch/v1
+kind: Job
+metadata:
+  name: openbao-listener-ca
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    app.kubernetes.io/name: openbao-listener-ca
+    app.kubernetes.io/managed-by: flux
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: openbao-listener-ca
+        app.kubernetes.io/managed-by: flux
+    spec:
+      {{- include "openbao.listenerCA.pod" (dict "c" $c "img" $img "tag" $tag "args" $installArgs) | nindent 6 }}
+---
+apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: openbao-listener-ca
@@ -115,43 +159,46 @@ spec:
             app.kubernetes.io/name: openbao-listener-ca
             app.kubernetes.io/managed-by: flux
         spec:
-          serviceAccountName: openbao-listener-ca
-          automountServiceAccountToken: true
-          enableServiceLinks: false
-          restartPolicy: Never
-          {{- with $c.imagePullSecrets }}
-          imagePullSecrets:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 65534
-            runAsGroup: 65534
-            fsGroup: 65534
-            seccompProfile: {type: RuntimeDefault}
-          containers:
-            - name: listener-ca
-              image: {{ printf "%s:%s" (required "listenerCA.image.repository is required" $img.repository) $tag | quote }}
-              imagePullPolicy: IfNotPresent
-              args:
-                {{- range $args }}
-                - {{ . | quote }}
-                {{- end }}
-              securityContext:
-                allowPrivilegeEscalation: false
-                readOnlyRootFilesystem: true
-                capabilities: {drop: [ALL]}
-              resources:
-                {{- toYaml ($c.resources | default dict) | nindent 16 }}
-              volumeMounts:
-                - name: listener-tls
-                  mountPath: /etc/openbao-listener-tls
-                  readOnly: true
-          volumes:
-            # The listener certificate's CA only: the item list keeps the
-            # leaf's key out of the Pod.
-            - name: listener-tls
-              secret:
-                secretName: openbao-listener-tls
-                items:
-                  - {key: ca.crt, path: ca.crt}
+          {{- include "openbao.listenerCA.pod" (dict "c" $c "img" $img "tag" $tag "args" $args) | nindent 10 }}
+{{- define "openbao.listenerCA.pod" -}}
+serviceAccountName: openbao-listener-ca
+automountServiceAccountToken: true
+enableServiceLinks: false
+restartPolicy: Never
+{{- with .c.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  fsGroup: 65534
+  seccompProfile: {type: RuntimeDefault}
+containers:
+  - name: listener-ca
+    image: {{ printf "%s:%s" (required "listenerCA.image.repository is required" .img.repository) .tag | quote }}
+    imagePullPolicy: IfNotPresent
+    args:
+      {{- range .args }}
+      - {{ . | quote }}
+      {{- end }}
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities: {drop: [ALL]}
+    resources:
+      {{- toYaml (.c.resources | default dict) | nindent 6 }}
+    volumeMounts:
+      - name: listener-tls
+        mountPath: /etc/openbao-listener-tls
+        readOnly: true
+volumes:
+  # The listener certificate's CA only: the item list keeps the
+  # leaf's key out of the Pod.
+  - name: listener-tls
+    secret:
+      secretName: openbao-listener-tls
+      items:
+        - {key: ca.crt, path: ca.crt}
+{{- end -}}

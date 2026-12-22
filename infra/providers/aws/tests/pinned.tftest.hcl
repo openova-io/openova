@@ -326,6 +326,106 @@ run "pinned_a_second_version_given_is_refused" {
   expect_failures = [data.aws_ami_ids.node]
 }
 
+# ---- Both set: the program of the image must read the document ----
+
+# The control plane's user data only names the object that holds its document
+# (first-boot.tf). A first-boot program older than that source stops at its
+# first command and the parent sees only silence, so the pack refuses such a
+# content version at plan, before anything is created. In these runs AWS
+# answers with an image of the pinned digest, as in the runs above: the version
+# is the only difference between a refused run and an accepted one.
+
+run "pinned_the_version_before_the_document_is_refused" {
+  command = plan
+
+  variables {
+    node_content_version = "v1.35.10-k3s1-1"
+  }
+
+  expect_failures = [data.aws_ami_ids.node]
+}
+
+# The parts of a version are numbers: k3s 1.35.9 comes before 1.35.10.
+run "pinned_an_older_k3s_with_a_higher_last_number_is_refused" {
+  command = plan
+
+  variables {
+    node_content_version = "v1.35.9-k3s1-30"
+  }
+
+  expect_failures = [data.aws_ami_ids.node]
+}
+
+# A version the pack cannot order is not taken on trust.
+run "pinned_a_version_of_another_form_is_refused" {
+  command = plan
+
+  variables {
+    node_content_version = "latest"
+  }
+
+  expect_failures = [data.aws_ami_ids.node]
+}
+
+run "pinned_the_version_the_repository_builds_is_accepted" {
+  command = plan
+
+  variables {
+    node_content_version = yamldecode(file("../../node-content/manifest.yaml")).contentVersion
+  }
+
+  assert {
+    condition     = length(aws_instance.cp) == 1 && alltrue([for k, i in aws_instance.cp : i.ami == "ami-0fedcba9876543210"])
+    error_message = "The content version infra/node-content/manifest.yaml builds is not booted."
+  }
+
+  assert {
+    condition     = local.node_content_document_since == yamldecode(file("../../node-content/manifest.yaml")).program.readsDocumentSince
+    error_message = "The pack and infra/node-content/manifest.yaml (program.readsDocumentSince) name different first versions of the program that reads a document."
+  }
+}
+
+run "pinned_the_first_version_with_the_document_is_accepted" {
+  command = plan
+
+  variables {
+    node_content_version = yamldecode(file("../../node-content/manifest.yaml")).program.readsDocumentSince
+  }
+
+  assert {
+    condition     = length(aws_instance.cp) == 1
+    error_message = "The first content version whose program reads a document is not accepted."
+  }
+}
+
+run "pinned_the_first_build_of_a_newer_k3s_is_accepted" {
+  command = plan
+
+  variables {
+    node_content_version = "v1.36.0-k3s1-1"
+  }
+
+  assert {
+    condition     = length(aws_instance.cp) == 1
+    error_message = "The first build of a newer k3s is not accepted."
+  }
+}
+
+# With no control plane planned nothing boots the image: nothing is refused.
+run "pinned_workers_only_ask_for_no_version" {
+  command = plan
+
+  variables {
+    regions              = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
+    node_content_version = "v1.35.10-k3s1-1"
+  }
+
+  assert {
+    condition     = length(aws_instance.cp) == 0 && length(data.aws_ami_ids.node) == 0
+    error_message = "A plan of workers only looks an image up."
+  }
+}
+
 # ---- Both set, two regions: one per cloud ----
 
 # The fixture's region on this cloud and one peer region on another cloud with
@@ -338,6 +438,7 @@ run "pinned_two_regions_one_per_cloud" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([
       { code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "10.43.0.0/16", egressAddresses = ["198.18.0.20"], siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } },
     ])
@@ -361,5 +462,30 @@ run "pinned_two_regions_one_per_cloud" {
   assert {
     condition     = length(aws_route.site_tunnel) == 6 && jsonencode(sort(distinct([for k, r in aws_route.site_tunnel : r.destination_cidr_block]))) == jsonencode(["10.43.0.0/16", "172.20.16.0/20", "172.20.31.254/32"])
     error_message = "In a paired deployment both route tables must send the peer's node range, pod range and tunnel /32 to the control plane."
+  }
+}
+
+# The fixture's region as the second region of a Sovereign whose first region
+# is on another cloud: this pack applies it as the only region of its group,
+# so it is first in var.regions but second in the Sovereign. The primary's
+# kubeconfig is already at the deployment, so the control plane must not PUT
+# there. It posts on the per-region channel, as a region of the other pack in
+# the same place does: key <code>-<position> (the parent's region key), its
+# peer kubeconfig and its node address.
+run "pinned_a_follower_of_another_pack_posts_back_on_the_channel" {
+  command = plan
+
+  variables {
+    region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "huawei", cloudRegion = "hw-region-h-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }, { provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }])
+    regions            = [merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions[0], { role = "secondary", index = 1 })]
+    peer_registry_json = jsonencode([
+      { code = "region-h", nodeCIDR = "10.191.1.0/24", podCIDR = "10.42.0.0/16", egressAddresses = ["198.18.0.30"], siteTunnel = { endpoint = "198.18.0.30", port = 51820, gatewayAddress = "10.191.1.10", tunnelAddress = "10.191.1.254" } },
+    ])
+  }
+
+  assert {
+    condition     = length(local.control_plane_render) == 1 && alltrue([for c, r in local.control_plane_render : alltrue([for f in yamldecode(r).write_files : jsondecode(f.content).kubeconfig_put_url == "" && try(jsondecode(f.content).kubeconfig_channel, "") == "always" && try(jsondecode(f.content).kubeconfig_region_key, "") == "region-a-1" && try(jsondecode(f.content).kubeconfig_channel_node_ip, false) == true if f.path == "/var/lib/node-firstboot/values.json"])])
+    error_message = "A region after the first of the Sovereign must not PUT at the primary's kubeconfig; it posts on the channel with the key <code>-<position> and its node address."
   }
 }

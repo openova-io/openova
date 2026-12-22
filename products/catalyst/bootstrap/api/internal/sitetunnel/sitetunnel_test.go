@@ -506,6 +506,14 @@ func TestRun_ProbeGatesMesh(t *testing.T) {
 			}
 			e := newEnv(t, []Entry{entryA(), entryB()}, objs)
 			e.w.Budget = 60 * time.Millisecond
+			// The first run writes the tunnel keys, and a region written in a
+			// pass is reported until the next one. The budget is real time and
+			// can end inside that first pass on a busy machine, so the run that
+			// is judged is the second: it has nothing to write, and its first
+			// pass, which the budget never cuts, already says it all.
+			if err := e.w.Run(context.Background()); err == nil {
+				t.Fatal("the first Run wired the mesh through a tunnel that does not answer")
+			}
 			err := e.w.Run(context.Background())
 			if err == nil {
 				t.Fatal("Run wired the mesh through a tunnel that does not answer")
