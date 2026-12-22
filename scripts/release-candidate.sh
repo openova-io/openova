@@ -11,28 +11,33 @@
 #     tools/guards/cmd/release-cut batch: it refuses to start (exit 1, before it writes anything)
 #     without all a whole cut needs (RC_REGISTRY, a signing key, the release guards, helm, cosign,
 #     syft and the release writer's SSH signing key); it applies the held pins of
-#     release/pending:pins.jsonl, releases the charts whose files changed after their version,
-#     passes the release guards in a checkout of the commit, pushes it to main as a fast
-#     forward and drops the pins it applied from release/pending. A rerun that finds a cut's
+#     release/pending:pins.jsonl, releases the charts whose files changed after their version
+#     and the charts a kit slot or the catalogue pins at a version the registry does not hold,
+#     passes the release guards in a checkout of the commit BEFORE the first chart is published,
+#     publishes and signs the charts, pushes the commit to main as a fast forward and drops the pins it applied from release/pending. A rerun that finds a cut's
 #     commit whose release is incomplete completes it. With nothing to write it makes no commit and
 #     the cut takes origin/main. The commit carries "Candidate-Cut: <time>", and a rerun
 #     takes that time again, so it names the same rc/<id>. A refusal of that step is exit 1;
 #     the batch command names the line or the guard on stderr and nothing reaches main.
 #     With --commit no commit is made: the commit given is cut.
+#     Either way a commit whose node content is not pinned (or half pinned) while a provider's
+#     profile needs it is refused (exit 1), named with the build that fills the pin.
 #     Then it runs scripts/check-train-coherent.sh in a checkout of the
 #     commit, then scripts/check-chart-content-after-version.py (the copy beside this tool)
 #     on the history of the commit. Compares the upstream version of each kernel component
 #     with the newest earlier candidate. Creates and pushes rc/<id>. With --dry-run it pushes
-#     and publishes nothing: the commit of the cut is made and judged but not pushed, and
-#     the pins of an unpushed commit are not measured. A dry run signs nothing, so it needs
+#     and publishes nothing: the commit of the cut is made and judged but not pushed. Each pin
+#     whose chart it would not publish is read, and one the registry lacks is refused (exit 1);
+#     scripts/check-train-coherent.sh runs before the push without the registry and the origin,
+#     and whole once the commit is pushed. A dry run signs nothing, so it needs
 #     none of the signing key, its password, keyless signing, the release writer's SSH key,
 #     cosign, syft or a git identity; with RC_REGISTRY it reads the published versions for
 #     real and says each version it would publish and sign, and that the cut's commit is not
 #     signed and the start check (a signed scratch commit, a probe push) does not run.
 #     Exit 0: created (or, with --dry-run, would be created); <id> is the only line on stdout.
 #     Exit 1: the pins are not coherent (the coherence output names the pin), or the commit
-#             of the cut was refused (a line of release/pending that is not a version, or a
-#             release guard that failed on the commit).
+#             of the cut was refused (a line of release/pending that is not a version, no pinned
+#             node content where a provider needs it, or a release guard that failed on it).
 #     Exit 2: more than one kernel component moved (named on stderr), unless one accepted
 #             decision record of docs/adr allows exactly that transition (ADR-0040, asked
 #             through tools/guards/cmd/kernel-exception, which names the record or the reason).
@@ -234,13 +239,26 @@ batch() {
   return "$rc"
 }
 
-# The release guards the cut's commit passes in a checkout of it BEFORE its push, one a line: a
-# failing one refuses the cut and nothing reaches main.
+# node_content <commit>: the node content of a commit given with --commit (batch judges its own).
+node_content() {
+  local bin rc=0
+  bin="$(mktemp -d)"
+  (cd "$HERE/../tools/guards" && go build -o "$bin/release-cut" ./cmd/release-cut) >&2 || rc=2
+  [ "$rc" -ne 0 ] || "$bin/release-cut" node-content -repo "$ROOT" -commit "$1" || rc=$?
+  rm -rf "$bin"
+  return "$rc"
+}
+
+# The release guards the cut's commit passes in a checkout of it BEFORE its first chart is
+# published, one a line, the quick ones first: a failing one refuses the cut, nothing is published
+# and nothing reaches main. None may need a chart this cut publishes: what reads the registry for
+# them is the whole coherence check after the push.
 # shellcheck disable=SC2016
-CUT_GUARDS='cd tools/guards && go run ./cmd/release-push
-cd tools/guards && go run ./cmd/sovereign-ops-pin
-python3 scripts/check-release-lockstep-writer.py --scratch-dir "$(mktemp -d)"
-KIT_RENDER_DIR="$(mktemp -d)" bash scripts/check-freshprov-image-registry.sh --list-images >/dev/null'
+CUT_GUARDS='cd tools/guards && go run ./cmd/sovereign-ops-pin
+cd tools/guards && go run ./cmd/release-push
+bash scripts/check-train-coherent.sh --no-ghcr --no-fetch >&2
+KIT_RENDER_DIR="$(mktemp -d)" bash scripts/check-freshprov-image-registry.sh --list-images >/dev/null
+python3 scripts/check-release-lockstep-writer.py --scratch-dir "$(mktemp -d)"'
 
 cmd_cut() {
   local commit="" dry=0 sha t id prev rc moved n old new cut pushed=1 bin why
@@ -256,6 +274,9 @@ cmd_cut() {
   fetch || die "git fetch origin failed"
   if [ -n "$commit" ]; then
     sha="$(git rev-parse --verify --quiet "${commit}^{commit}")" || die "cannot resolve $commit"
+    rc=0; node_content "$sha" || rc=$?
+    if [ "$rc" -eq 1 ]; then say "refused: the node content of $sha (named above); nothing was cut"; exit 1; fi
+    [ "$rc" -eq 0 ] || die "the node content of $sha could not be judged (exit $rc)"
   else
     rc=0; sha="$(batch "$t" "$dry")" || rc=$?
     if [ "$rc" -eq 1 ]; then say "refused: the cut's commit (named above); nothing reached main"; exit 1; fi
@@ -275,7 +296,7 @@ cmd_cut() {
 
   rc=0
   if [ "$pushed" -eq 0 ]; then
-    say "dry run: the commit of the cut is not pushed, so the versions it would publish are not in the registry: the pins are measured when it is pushed"
+    say "dry run: the commit of the cut is not pushed, so the versions it would publish are not in the registry: each chart pin it does not publish was read above; the coherence checks that read the registry and the origin run when it is pushed"
   else
     coherence "$sha" || rc=$?
     [ "$COHERENCE_RAN" -eq 1 ] || die "the coherence command could not run at $sha"

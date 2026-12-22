@@ -1,73 +1,12 @@
 package main
 
 import (
-	"fmt"
+	"bytes"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
-
-// The pin of the node content is one pair on the parent's chart: build-node-content.yaml's step
-// "Record the artifact digest in the manifest" writes the digest of the artifact it built and the
-// contentVersion of infra/node-content/manifest.yaml (the one source of the version) to these two
-// values on release/pending, and the cut applies both, as it applies the API's image tag. The API
-// passes them to every deployment as the module inputs node_content_digest and
-// node_content_version.
-const (
-	nodeContentValues   = "products/catalyst/chart/values.yaml"
-	nodeContentManifest = "infra/node-content/manifest.yaml"
-)
-
-var (
-	nodeContentDigestLine  = regexp.MustCompile(`^  nodeContentDigest: *"([^"]*)" *(?:#.*)?$`)
-	nodeContentVersionLine = regexp.MustCompile(`^  nodeContentVersion: *"([^"]*)" *(?:#.*)?$`)
-	manifestVersionLine    = regexp.MustCompile(`^contentVersion: *"?([^"]*?)"? *$`)
-	nodeContentDigestShape = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-)
-
-// oneValue is the first group of the one line of text that re matches; not exactly one is an error.
-func oneValue(text, name string, re *regexp.Regexp) (string, error) {
-	var found []string
-	for _, line := range strings.Split(text, "\n") {
-		if m := re.FindStringSubmatch(line); m != nil {
-			found = append(found, m[1])
-		}
-	}
-	if len(found) != 1 {
-		return "", fmt.Errorf("%s holds %d lines of %s, the pin step needs exactly one", name, len(found), re)
-	}
-	return found[0], nil
-}
-
-// checkNodeContentPin holds the pair: both empty (unpinned: the module keeps the shell form and
-// its refusal), or the digest of the artifact with the contentVersion the manifest holds.
-func checkNodeContentPin(values, manifest string) error {
-	digest, err := oneValue(values, nodeContentValues, nodeContentDigestLine)
-	if err != nil {
-		return err
-	}
-	version, err := oneValue(values, nodeContentValues, nodeContentVersionLine)
-	if err != nil {
-		return err
-	}
-	want, err := oneValue(manifest, nodeContentManifest, manifestVersionLine)
-	if err != nil {
-		return err
-	}
-	switch {
-	case digest == "" && version == "":
-		return nil
-	case digest == "" || version == "":
-		return fmt.Errorf("%s pins nodeContentDigest %q and nodeContentVersion %q: both set or both empty, never one without the other", nodeContentValues, digest, version)
-	case !nodeContentDigestShape.MatchString(digest):
-		return fmt.Errorf("%s pins nodeContentDigest %q, not sha256: and 64 hex", nodeContentValues, digest)
-	case version != want:
-		return fmt.Errorf("%s pins nodeContentVersion %q while %s holds contentVersion %q: the pin step writes the version it built from the manifest", nodeContentValues, version, nodeContentManifest, want)
-	}
-	return nil
-}
 
 const fixtureDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
@@ -89,7 +28,7 @@ func TestNodeContentPinPair(t *testing.T) {
 		{"digest of another shape", nodeContentPinValues("sha256:abc", "v1.35.10-k3s1-1"), false},
 		{"no digest line", "provisioner:\n  nodeContentVersion: \"\"\n", false},
 	} {
-		err := checkNodeContentPin(tc.values, manifest)
+		err := checkNodeContentPin(tc.values, manifest, nil)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: error %v, want ok=%v", tc.name, err, tc.ok)
 		}
@@ -108,7 +47,7 @@ func TestNodeContentPinOnMain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkNodeContentPin(string(values), string(manifest)); err != nil {
+	if err := checkNodeContentPin(string(values), string(manifest), nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -127,5 +66,70 @@ func TestNodeContentPinIsHeldAndApplied(t *testing.T) {
 		if err != nil || got != pair[1] {
 			t.Errorf("the cut applies %q -> %q as %q (%v)", pair[0], pair[1], got, err)
 		}
+	}
+}
+
+const (
+	cloudProfile = "infra/providers/cloud/profile.yaml"
+	needsContent = "spec:\n  bootstrap: {userDataLimitBytes: 16384, controlPlaneNeedsNodeContent: true}\n"
+)
+
+// nodeContentPR is the pull request of the end-to-end cut on a tree with a provider's profile and
+// the pair of values.
+func nodeContentPR(t *testing.T, profile, digest, version string) map[string]string {
+	pr := e2ePR(t)
+	pr[cloudProfile] = profile
+	pr[nodeContentManifest] = "contentVersion: v1.35.10-k3s1-1\n"
+	pr[nodeContentValues] = "app: 1.0.0\n" + nodeContentPinValues(digest, version)
+	return pr
+}
+
+// A release whose tree has a provider that boots its control plane only from the pinned node
+// content, and no such content, is refused before anything is published, on a dry run too, and the
+// refusal names the build that fills the pin.
+func TestCutRefusesAReleaseWithoutTheNodeContentAProviderNeeds(t *testing.T) {
+	needTools(t, "bash")
+	for _, c := range []struct {
+		name, profile, digest, version string
+		want                           int
+	}{
+		{"needed and empty", needsContent, "", "", 1},
+		{"needed and half set", needsContent, fixtureDigest, "", 1},
+		{"needed and of another content version", needsContent, fixtureDigest, "v1.35.9-k3s1-1", 1},
+		{"needed and set", needsContent, fixtureDigest, "v1.35.10-k3s1-1", 0},
+		{"not needed and empty", "spec:\n  bootstrap: {controlPlaneNeedsNodeContent: false}\n  # controlPlaneNeedsNodeContent: true\n", "", "", 0},
+		{"not needed and half set: the API refuses every request", "spec: {}\n", fixtureDigest, "", 1},
+	} {
+		for _, flags := range [][]string{{"-dry-run"}, nil} {
+			t.Run(c.name+strings.Join(flags, ""), func(t *testing.T) {
+				f, ft := cutFixture(t, nodeContentPR(t, c.profile, c.digest, c.version), "1.0.0"), newFakeTools()
+				code, _, log := batchE2E(t, f, ft, flags...)
+				if code != c.want || (c.want == 1) != strings.Contains(log, nodeContentBuild) {
+					t.Errorf("exit %d, want %d, with %s named when refused", code, c.want, nodeContentBuild)
+				}
+				if c.want == 1 && (len(ft.pushes) != 0 || f.ref(t, "main") != f.p) {
+					t.Errorf("a refused cut published %v and left main at %s", ft.pushes, f.ref(t, "main"))
+				}
+				var out, errb bytes.Buffer
+				if got := run([]string{"node-content", "-repo", f.work, "-commit", f.p}, &out, &errb); got != c.want {
+					t.Errorf("node-content of the commit: exit %d, want %d: %s", got, c.want, errb.String())
+				}
+			})
+		}
+	}
+}
+
+// The profiles of this repository are read: were the word written another way, the cut would judge
+// nothing. The API's test of the packs holds that aws is the one that declares it.
+func TestThisRepositoryNeedsTheNodeContent(t *testing.T) {
+	text, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "providers", "aws", "profile.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if need, err := profileNeedsNodeContent(string(text)); err != nil || !need {
+		t.Errorf("infra/providers/aws/profile.yaml: need %v, %v; want true", need, err)
+	}
+	if _, err := profileNeedsNodeContent("bootstrap: {controlPlaneNeedsNodeContent: yes}"); err == nil {
+		t.Error("a value that is neither true nor false is read as absent")
 	}
 }
