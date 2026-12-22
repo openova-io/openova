@@ -9,9 +9,11 @@ fingate-relay pushes the events of the subscriptions that name a callback addres
 the same key as the api's poll, so it runs under the api's ServiceAccount; it has no listener but
 its health port. The registrar signs the partners' client certificates
 through OpenBao and keeps one PartnerClient per partner application, the only object a pod of
-this chart writes. All read the database binding, and the api the serving certificate, as files
-the Secrets Store CSI driver mounts from OpenBao: the chart creates no Secret and puts no credential
-in an environment value. The ServiceAccount, Role and ConfigMap names are fixed, because the
+this chart writes. The three dial OpenBao at the address of the listener stage and trust its TLS
+listener by the CA in the ConfigMap <release>-openbao-listener-ca, which the reflector fills. All
+read the database binding, and the api the serving certificate, as files the Secrets Store CSI
+driver mounts from OpenBao: the chart creates no Secret and puts no credential in an environment
+value. The ServiceAccount, Role and ConfigMap names are fixed, because the
 OpenBao roles and the processes name them, so one release serves one namespace. Unbound, only
 the ServiceAccounts render.
 */ -}}
@@ -32,6 +34,8 @@ automountServiceAccountToken: true
 {{- $issuer := include "fingate.issuer" . }}
 {{- $signing := include "fingate.signing" . | fromJson }}
 {{- $relay := include "fingate.relay" . | fromJson }}
+{{- include "openova.openbao.listenerTrust" (dict "name" (include "fingate.openbaoCAName" .) "namespace" .Release.Namespace) }}
+---
 {{- range $b := $bindings }}
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
@@ -43,7 +47,7 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: {{ $.Values.openbao.addr | quote }}
+    openbaoAddress: {{ include "fingate.openbaoAddr" $ | quote }}
     roleName: {{ $.Values.openbao.role | quote }}
     audience: openbao
     objects: |
@@ -70,7 +74,7 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: {{ .Values.openbao.addr | quote }}
+    openbaoAddress: {{ include "fingate.openbaoAddr" . | quote }}
     roleName: {{ .Values.openbao.serverRole | quote }}
     audience: openbao
     objects: |
@@ -212,7 +216,8 @@ spec:
             - --issuer={{ $issuer }}
             - --jwks-url={{ $issuer }}/protocol/openid-connect/certs
             {{- with $signing }}
-            - --openbao-url={{ $.Values.openbao.addr }}
+            - --openbao-url={{ include "fingate.openbaoAddr" $ }}
+            - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
             - --openbao-role={{ $.Values.openbao.role }}
             - --openbao-token-file=/var/run/secrets/openbao/token
             - --signing-key={{ $.Release.Namespace }}.fingate-api.{{ .key }}
@@ -244,6 +249,7 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openbao
               readOnly: true
+            {{- include "fingate.openbaoCAMount" . | nindent 12 }}
             {{- end }}
       volumes:
         {{- include "fingate.dbVolume" (dict "root" . "bindings" $bindings) | nindent 8 }}
@@ -261,6 +267,7 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: token
+        {{- include "fingate.openbaoCAVolume" . | nindent 8 }}
         {{- end }}
 ---
 apiVersion: apps/v1
@@ -298,7 +305,8 @@ spec:
             - --database-dir=/bindings/db
             - --namespace={{ .Release.Namespace }}
             - --profiles-dir=/profiles
-            - --openbao-url={{ .Values.openbao.addr }}
+            - --openbao-url={{ include "fingate.openbaoAddr" . }}
+            - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
             - --openbao-role={{ .Values.openbao.registrarRole }}
             - --openbao-token-file=/var/run/secrets/openbao/token
           ports:
@@ -318,8 +326,10 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openbao
               readOnly: true
+            {{- include "fingate.openbaoCAMount" . | nindent 12 }}
       volumes:
         {{- include "fingate.dbVolume" (dict "root" . "bindings" $bindings) | nindent 8 }}
+        {{- include "fingate.openbaoCAVolume" . | nindent 8 }}
         - name: openbao-token
           projected:
             sources:
@@ -370,7 +380,8 @@ spec:
           args:
             - --health-listen=:8080
             - --database-dir=/bindings/db
-            - --openbao-url={{ $.Values.openbao.addr }}
+            - --openbao-url={{ include "fingate.openbaoAddr" $ }}
+            - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
             - --openbao-role={{ $.Values.openbao.role }}
             - --openbao-token-file=/var/run/secrets/openbao/token
             - --signing-key={{ $.Release.Namespace }}.fingate-api.{{ $signing.key }}
@@ -396,8 +407,10 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openbao
               readOnly: true
+            {{- include "fingate.openbaoCAMount" $ | nindent 12 }}
       volumes:
         {{- include "fingate.dbVolume" (dict "root" $ "bindings" $bindings) | nindent 8 }}
+        {{- include "fingate.openbaoCAVolume" $ | nindent 8 }}
         - name: openbao-token
           projected:
             sources:

@@ -21,10 +21,12 @@ bindings: {}
 definitions: {}
 
 openbao:
-  # The platform's in-cluster address of OpenBao (platform/openbao/chart/values.yaml): the mount
-  # driver and the registrar both use it. The registrar accepts plain http only to a Service of the
-  # cluster (.svc, .svc.cluster.local) and https anywhere else.
-  addr: https://openbao.openbao.svc.cluster.local:8202
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage, which the
+  # application controller writes. The mount driver, fingate-api, the registrar and the relay all use
+  # it; the three programs accept plain http only to a Service of the cluster (.svc,
+  # .svc.cluster.local), and trust https by the listener's CA, the ConfigMap
+  # <release>-openbao-listener-ca of this chart.
+  addr: ""
   # The role of the database binding.
   role: workload
   # The role whose policy issues the serving certificate (pki-partner/issue/fingate-server).

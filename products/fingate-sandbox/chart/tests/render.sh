@@ -4,7 +4,8 @@
 # U  The chart's defaults (image tag empty, the source tree): the ServiceAccount alone.
 # P  The published chart (ci/render-values.yaml: the tag build-bp-fingate.yaml pins), in namespace
 #    org-acme: every kind once as listed; the serving certificate issued by
-#    pki-partner/issue/fingate-server for <release>.<namespace>.svc under the role fingate-server;
+#    pki-partner/issue/fingate-server for <release>.<namespace>.svc under the role fingate-server,
+#    asked at the OpenBao address of the listener stage (global.openbaoListenerStage);
 #    no Secret, no secretKeyRef, no env, no Role and no Job; exactly one Service, of type ClusterIP,
 #    labelled with the Blueprint, on 8443 to the ledger pods alone, and no NodePort; the ledger's
 #    command and arguments, the pinned image and the TCP probes of its port.
@@ -30,6 +31,11 @@ check "P1 every kind once as listed" \
   test "$(kinds "$TMP/on.yaml")" = "Deployment Pod SecretProviderClass Service ServiceAccount"
 check "P2 the serving certificate: three objects of one issue for fingate-sandbox.org-acme.svc under fingate-server" \
   test "$(echo "$SPC" | yq '.metadata.name + " " + .spec.parameters.roleName + " " + .spec.parameters.audience')|$(echo "$SPC" | yq '.spec.parameters.objects' | yq '[.[] | .objectName + "=" + .secretPath + ":" + .secretKey + ":" + .method + ":" + .secretArgs.common_name] | join(" ")')" = "fingate-sandbox-tls fingate-server openbao|tls.crt=pki-partner/issue/fingate-server:certificate:PUT:fingate-sandbox.org-acme.svc tls.key=pki-partner/issue/fingate-server:private_key:PUT:fingate-sandbox.org-acme.svc ca.crt=pki-partner/issue/fingate-server:issuing_ca:PUT:fingate-sandbox.org-acme.svc"
+BAO=openbao.openbao.svc.cluster.local PLAIN=8200
+for at in "=https://$BAO:8202" "tls=https://$BAO:8202" "both-clients-tls=https://$BAO:8202" "both-clients-plain=http://$BAO:$PLAIN"; do
+  check "P2 at the listener stage '${at%%=*}' the mount dials ${at#*=}" \
+    test "$(q 'select(.kind == "SecretProviderClass") | .spec.parameters.openbaoAddress' <(helm template fingate-sandbox "$CHART" -n org-acme -f "$CI" --set "global.openbaoListenerStage=${at%%=*}"))" = "${at#*=}"
+done
 check "P3 no Secret, no secretKeyRef, no secretObjects and no env" \
   test "$(grep -c -E 'kind: Secret$|secretKeyRef|secretObjects|^ *env:' "$TMP/on.yaml" || true)" = "0"
 check "P4 exactly one Service labelled with the Blueprint: ClusterIP on 8443 to the ledger pods, no NodePort" \
