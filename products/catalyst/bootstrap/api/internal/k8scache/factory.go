@@ -279,7 +279,7 @@ type Factory struct {
 	// launched — pre-#4000 AddCluster only BUILT the informers and relied
 	// on Start()'s one-time per-cluster `cs.factory.Start`, which had
 	// already run, so every runtime-added cluster's informers stayed dead
-	// and List() returned no pods. That is the second hw174 root cause:
+	// and List() returned no pods. That is the second root cause:
 	// region-b's delivered kubeconfig registered in Clusters() but its
 	// informers never synced → placement saw an empty region-b pod list →
 	// false `singleton`. Guarded by mu.
@@ -605,7 +605,7 @@ func (p *gvProbe) served(resource string) bool {
 // never the underlying TCP-connect timeout (minutes). This is the bounded
 // re-introduction of the gate removed in the comment above the AddCluster
 // informer loop: it closes the original startup-hang (the old probe had no
-// timeout) while stopping the reflector churn that leaked memory on hw288.
+// timeout) while stopping the reflector churn that leaked memory.
 //
 // The result channel is buffered (size 1) so the detached goroutine never
 // leaks even when we return on timeout — its eventual send simply lands in
@@ -725,7 +725,7 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 		// mothership + the region-b node + the chroot each re-POST the
 		// same bytes. Each POST reached the rebuild path below, tore down
 		// the previous clusterState and built a fresh set of 42 informers
-		// for the SAME cluster id — measured on hw292 at ~2 rebuilds per
+		// for the SAME cluster id — measured at ~2 rebuilds per
 		// 5-minute cycle, each replaying a full ADD sweep over region-b's
 		// entire object graph (the per-kind ADDED counters in
 		// catalyst_k8scache_informer_events_total doubled inside one
@@ -842,7 +842,7 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 	// original hang is closed by the per-GroupVersion context timeout;
 	// the reflector churn (an informer for a GVR the apiserver 404s
 	// hot-loops "Failed to watch → retry" forever, leaking memory
-	// until OOMKill — 62 restarts / 2.5d on hw288) is closed by
+	// until OOMKill — 62 restarts / 2.5d measured) is closed by
 	// skipping the informer when discovery reports the GVR absent.
 	// Non-optional kinds (namespace/pod/deployment/…) are universally
 	// present and register unconditionally with NO probe, preserving
@@ -926,7 +926,7 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 	// this cluster's objects. Pre-#4000 this was missing, so a delivered
 	// region-b kubeconfig registered in Clusters() but its informers never
 	// synced → the placement resolver saw an empty region-b pod list → every
-	// multi-region app collapsed to a false `singleton` (hw174). Clusters
+	// multi-region app collapsed to a false `singleton`. Clusters
 	// added by NewFactory before Start() are left for Start() to launch (the
 	// `!started` branch), preserving the new-then-start contract.
 	started := f.started
@@ -1305,8 +1305,8 @@ func (f *Factory) Start(ctx context.Context) error {
 // sync-watcher that flips cs.synced[kind] true once each informer's cache has
 // caught up. Extracted from Start (#4000) so AddCluster can run the SAME
 // startup for a cluster registered AFTER the factory started — the missing
-// piece that left every runtime-added cluster's informers dead (region-b on
-// hw174). Idempotent per dynamicinformer.Start contract (a second Start on an
+// piece that left every runtime-added cluster's informers dead (region-b
+// of a pair). Idempotent per dynamicinformer.Start contract (a second Start on an
 // already-running informer is a no-op).
 func (f *Factory) startClusterInformers(ctx context.Context, cs *clusterState) {
 	// Start with the per-cluster stop channel so RemoveCluster can tear down
@@ -1690,8 +1690,8 @@ func (f *Factory) RedactForKind(k Kind, u *unstructured.Unstructured) *unstructu
 // goroutines survived it. The closure captures `cs`, so ONE surviving
 // watcher pins the WHOLE superseded clusterState: all its informers, all
 // their Indexers, and therefore a full retained copy of that cluster's
-// object graph. That is the memory that was never reclaimed on hw292 (dep
-// 1c56518035a83e03): live heap +0.6 MB/s, RSS +1.26 MB/s, OOMKilled at
+// object graph. That is the memory that was never reclaimed, measured
+// on one Sovereign: live heap +0.6 MB/s, RSS +1.26 MB/s, OOMKilled at
 // the 4Gi limit on a ~60-minute metronome — restartCount 15 at filing, 22
 // on 2026-08-04, 66 by 2026-08-06.
 //
@@ -2139,7 +2139,7 @@ func buildChrootClusterRef(log *slog.Logger, sovereignFQDN string) (ClusterRef, 
 // HTTP transport force-refreshes the projected ServiceAccount token whenever
 // the apiserver answers 401 Unauthorized.
 //
-// Root cause (#5210, hw270 post-cutover): rest.InClusterConfig() returns a
+// Root cause (#5210, after the cutover): rest.InClusterConfig() returns a
 // config carrying BearerToken (the token file read ONCE at process start) plus
 // BearerTokenFile (the projected-token path). client-go's HasTokenAuth() branch
 // wraps that with a bearerAuthRoundTripper, which re-reads the token file on a
