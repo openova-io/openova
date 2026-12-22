@@ -75,6 +75,8 @@ on:
       - 'clusters/_template/bootstrap-kit/08-openbao.yaml'
       - '.github/workflows/test-bp-openbao-fresh-prov.yaml'
       - 'scripts/helm-dep.sh'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
     branches: [main]
   pull_request:
     paths:
@@ -86,6 +88,8 @@ on:
       - 'clusters/_template/bootstrap-kit/08-openbao.yaml'
       - '.github/workflows/test-bp-openbao-fresh-prov.yaml'
       - 'scripts/helm-dep.sh'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
   workflow_dispatch:
 
 permissions:
@@ -107,6 +111,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # FND-143 (C1, C4): between two cuts main's image pins name images older than main's
+      # code; the newer pins wait on release/pending and the cut releases with them. A Job of
+      # the chart runs one of those images (listenerCA.image), so the install below takes the
+      # pending pins, as chart-tests-pr.yaml does (release-cut pending-pins writes them onto
+      # this tree; no release/pending: main's pins).
+      - name: Go for release-cut (pending image pins)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Pending image pins (FND-143 C4)
+        run: |
+          set -euo pipefail
+          (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"
 
       - name: Tools (kind ${{ env.KIND_VERSION }}, kubectl, helm, yq, jq)
         timeout-minutes: 6
