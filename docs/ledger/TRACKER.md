@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T19:30:04Z` |
+| Last refreshed | `2026-12-22T19:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10680](https://github.com/openova-io/openova/issues/10680) | SOV-250 registry-pivot only removes the origin endpoint | Other |
 | [#10682](https://github.com/openova-io/openova/issues/10682) | PRD-605 Outbox relay and the events operations | Other |
 | [#10683](https://github.com/openova-io/openova/issues/10683) | SEC-273 Image verification denies; check SEC-G14 | Other |
 | [#10690](https://github.com/openova-io/openova/issues/10690) | MIG-122 Plan validation | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11233](https://github.com/openova-io/openova/issues/11233) | Axon: a pool of several logins, picked per run by usage (least-utilized, fill-fi | Other |
 | [#11252](https://github.com/openova-io/openova/issues/11252) | A new chart turns the catalogue pin check red on every later pull request until  | Other |
 | [#11255](https://github.com/openova-io/openova/issues/11255) | feat(axon): OpenAI/vLLM parity, cache-aware stateless turns, cache-affine login  | Other |
+| [#11289](https://github.com/openova-io/openova/issues/11289) | CMP-154 Secrets axis: the signals of the secrets area | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-22T19:32 | [#11287](https://github.com/openova-io/openova/pull/11287) | fix(catalog): six Blueprint cards name no installation in th |  |
 | 2026-12-22T18:20 | [#11286](https://github.com/openova-io/openova/pull/11286) | fix: two install stoppers of a pair in two clouds (pull secr |  |
 | 2026-12-22T18:09 | [#11284](https://github.com/openova-io/openova/pull/11284) | fix(release-cut): a cut is carried over a main that moved on |  |
 | 2026-12-22T18:12 | [#11283](https://github.com/openova-io/openova/pull/11283) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T12:54 | [#11239](https://github.com/openova-io/openova/pull/11239) | #7087 | docs(ledger): plan update |
 | 2026-12-21T14:51 | [#11238](https://github.com/openova-io/openova/pull/11238) | #11236 | fix(aws): a region paired with another provider group carrie |
 | 2026-12-22T00:49 | [#11237](https://github.com/openova-io/openova/pull/11237) | feat(site-tunnel): the chart bp-site-tunnel and kit slot 26c |  |
-| 2026-12-21T14:16 | [#11236](https://github.com/openova-io/openova/pull/11236) | #11221 | fix(aws): the third cloud's pack names what the cloud stores |
 
 ---
 
