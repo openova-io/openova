@@ -29,7 +29,7 @@ This file says what the tree defines. It does not say what a cluster has install
 | CSIDriverConfig | ate.dev | v1 | Cluster | csidriverconfigs | platform/kagent/chart/files/crds/ate.dev_csidriverconfigs.yaml | no |
 | SandboxConfig | ate.dev | v1 | Cluster | sandboxconfigs | platform/kagent/chart/files/crds/ate.dev_sandboxconfigs.yaml | no |
 | WorkerPool | ate.dev | v1 | Namespaced | workerpools | platform/kagent/chart/files/crds/ate.dev_workerpools.yaml | no |
-| Blueprint | catalyst.openova.io | v1alpha1, v1 (storage) | Cluster | blueprints | products/catalyst/chart/crds/blueprint.yaml | yes |
+| Blueprint | catalyst.openova.io | v1 | Cluster | blueprints | products/catalyst/chart/crds/blueprint.yaml | yes |
 | Environment | catalyst.openova.io | v1 | Cluster | environments | products/catalyst/chart/crds/environment.yaml | yes |
 | EnvironmentPolicy | catalyst.openova.io | v1 | Cluster | environmentpolicies | products/catalyst/chart/crds/environmentpolicy.yaml | yes |
 | Sovereign | catalyst.openova.io | v1alpha1 | Cluster | sovereigns | products/catalyst/chart/crds/sovereign.yaml | yes |
