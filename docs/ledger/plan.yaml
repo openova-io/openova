@@ -6329,7 +6329,7 @@ packages:
   budget: null
   repeatable: true
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: 'Not cut as a ticket. A pull request of the dependency bot is not a work package: the scope fence does not judge it, and its own lint, scan and test checks and the architect''s review decide it.'
 - id: CLD-010
   title: Provider-leak scanner with a falling baseline
@@ -10269,7 +10269,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: Hetzner pack and its charts, workflows and committed trees deleted. The value controller is removed from the schema.
 - id: CLD-201
   title: AWS bootstrap module
@@ -10503,27 +10503,38 @@ packages:
   epic: CLD-200
   type: test
   wave: W3
-  size: S
+  size: M
   lane: GATE
   depends_on: [CLD-203]
   after: [CLD-075, CLD-092, CLD-143, CLD-151, CLD-221, CLD-222, SEC-330, INF-230, INF-260, INF-470]
   touches:
-  - infra/providers/aws/profile.yaml
-  - docs/generated/providers.md
+  - tests/acceptance/sovereign/
+  - scripts/acceptance-gate.py
+  - docs/ledger/gates.yaml
   resources: []
   flips: [CLD-G16]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "awk '/^- id: CLD-G16$/{f=1; next} f && /^- id: /{exit} f && /^  state: /{print $2}' docs/ledger/gates.yaml"
+    expect: "not-built"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail && cd tests/acceptance/sovereign && go vet ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestSingleRegion(Refusals|Discover|Journeys)|TestCLDG1[46](|Registered|Gate)|TestCLDG14Evidence)$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: (TestSingleRegion(Refusals|Discover|Journeys)|TestCLDG1[46](|Registered|Gate)|TestCLDG14Evidence) ' <<<\"$out\")\" = 10"
+  - id: A2
+    run: "test \"$(awk '/^- id: CLD-G16$/{f=1; next} f && /^- id: /{exit} f && /^  (state: expected-fail|implementation: tests\\/acceptance\\/sovereign\\/internal\\/suite\\/check_cld_g16\\.go)$/{n++} END{print n+0}' docs/ledger/gates.yaml)\" = 2"
+  - id: A3
+    run: "test \"$(grep -c -F '\"single-region\"' scripts/acceptance-gate.py)\" -ge 1 && grep -q '^  lifecycle: unproven$' infra/providers/aws/profile.yaml"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 24
+    lines: 1800
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Single-region Sovereign on AWS walked through the module gate; list of contract defects found
+  delivers: "The acceptance suite runs on a Sovereign of one region, and the check CLD-G16 judges one on AWS by the seven steps of the check for the second provider. The walk itself is two fresh single-region installs on AWS, recorded by that check; until both records exist the check is expected to fail and the pack stays unproven."
 - id: CLD-211
   title: Pack tokens and the additive check
   area: CLD
@@ -16863,7 +16874,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: Sequencer behind the unchanged status ConfigMap and routes, driven by a controller-runtime reconciler; not started unless CTL schedules multi-replica
 - id: SOV-960
   title: The parent's provisioning watch moves to the same controller (conditional)
@@ -16891,7 +16902,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: Create route only records; reconciler runs provision, wait, hand-over; OpenTofu leaves the API image
 - id: SOV-970
   title: Add a region by Git commit
@@ -27040,14 +27051,14 @@ packages:
   dropped: false
   delivers: The sovereign-admin opens the cluster classes from the Clusters page, chooses what a region hosts and a class admitted on the cloud of the Sovereign, and reads every feature of the chosen class, a feature whose capability is false shown as not available with the reason.
 - id: NET-329
-  title: The managed class passes the acceptance suite on the National Cloud
+  title: The managed class passes the acceptance suite on the reference cloud
   area: NET
   epic: NET-320
   type: test
   wave: W3
   size: M
   lane: GATE
-  depends_on: [NET-325, NET-326, NET-327, NET-328]
+  depends_on: [NET-325, NET-327, NET-328, CLD-204]
   after: [FND-032, FND-033, FND-034, FND-035, FND-038, FND-039, FND-041, FND-075, FND-077, FND-131, FND-136, FND-142, FND-151, FND-152, FND-153, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-151, CLD-152, CLD-171, CLD-174, CLD-175, CLD-221, CLD-222, SOV-147, SOV-153, SOV-170, SOV-171, SOV-175, SOV-225, SOV-250, SOV-270, SOV-310, SOV-340, SOV-343, SOV-420, SOV-435, SOV-437, SOV-440, SOV-510, SOV-520, SOV-530, SOV-610, SOV-710, SOV-720, SOV-721, SOV-723, SOV-724, SOV-730, SOV-740, SOV-765, SOV-820, SOV-970, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-262, SEC-273, SEC-274, SEC-275, SEC-290, SEC-300, SEC-330, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-171, NET-172, NET-185, NET-186, NET-192, NET-200, NET-212, NET-255, NET-258, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, SVC-290, SVC-300, SVC-320, SVC-330, CTL-039, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-205, CTL-210, CTL-320, CTL-345, CTL-610, CTL-710, CTL-802, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-053, CMP-068, CMP-072, CMP-074, CMP-076, CMP-081, CMP-083, CMP-085, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-113, CMP-114, CMP-121, CMP-125, CMP-131, CMP-141, CMP-150, CMP-152, CMP-155, CMP-156, CMP-170, BSS-030, BSS-060, BSS-090, BSS-102, BSS-103, BSS-104, BSS-106, BSS-108, BSS-112, BSS-122, BSS-125, BSS-131, BSS-150, BSS-202, BSS-301, BSS-302, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-203, AIP-226, AIP-228, AIP-243, AIP-244, AIP-270, AIP-275, AIP-285, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, INF-220, INF-230, INF-240, INF-260, INF-320, INF-420, INF-430, INF-455, INF-460, INF-465, INF-470, INF-490, INF-515, INF-520, MIG-127, MIG-156, MIG-170, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, ACC-131, ACC-132, ACC-133, ACC-203, ACC-205, ACC-211, ACC-212, ACC-222, ACC-250, PRD-207, PRD-212, PRD-301, PRD-302, PRD-303, PRD-305, PRD-306, PRD-506, PRD-604, PRD-606, PRD-703]
   touches:
   - tests/acceptance/sovereign/
@@ -27055,16 +27066,24 @@ packages:
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "awk '/workload-class/{n++} END{print n+0}' tests/acceptance/sovereign/cmd/sovereign-acceptance/main.go"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail && cd tests/acceptance/sovereign && go vet ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestWorkloadRegion(Refusals|Class|Journeys)|TestClusterClassCheck_(Profile|WhatItCreates|NotApplicable|Refusals))$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: (TestWorkloadRegion(Refusals|Class|Journeys)|TestClusterClassCheck_(Profile|WhatItCreates|NotApplicable|Refusals)) ' <<<\"$out\")\" = 7"
+  - id: A2
+    run: "grep -q -F '\"workload-class\"' tests/acceptance/sovereign/cmd/sovereign-acceptance/main.go && grep -q '^mayHostControlPlane: false$' infra/providers/huawei/cluster-classes/cce-standard-vpc.yaml && awk '/^- id: NET-G17$/{f=1; next} /^- id: /{f=0} f && /^  state: required$/{ok=1} END{exit !ok}' docs/ledger/gates.yaml"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 16
+    lines: 1500
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'The acceptance suite runs against an installation whose workload region is a managed cluster: install, data, sign-in, an Application installed from the console, and, when the class has the mesh, a move between regions and back. The gate record names the class. Two records of one candidate agree.'
+  delivers: "The acceptance suite takes a workload region of a managed cluster class beside the regions of the control plane. NET-G17 judges that region against its own class file, and the journeys J1, J2 and J5 place their Application there. The two records of one candidate against a real workload region, the second after a node reboot, are owed and need an installation that has such a region."
 - id: NET-330
   title: 'Spike: a bridged secondary network for virtual machines (conditional, dropped until INF-810 is scheduled)'
   area: NET
@@ -37981,22 +38000,46 @@ packages:
   depends_on: [CMP-092, SEC-095]
   after: [FND-011, SOV-740, SEC-330, SVC-040, SVC-041, CMP-068, CMP-086, CMP-111, CMP-113, CMP-114, CMP-156]
   touches:
-  - platform/kyverno-policies/chart/model/checks.yaml
+  - .github/workflows/test-bootstrap-api.yaml
   - docs/ledger/gates.yaml
+  - products/catalyst/bootstrap/api/internal/compliance/producers.go
+  - products/catalyst/bootstrap/api/internal/compliance/routes.go
+  - products/catalyst/bootstrap/api/internal/compliance/secrets.go
+  - products/catalyst/bootstrap/api/internal/compliance/secrets_test.go
+  - products/catalyst/bootstrap/api/internal/compliance/testdata/static-secrets.yaml
+  - products/catalyst/bootstrap/api/internal/compliance/secret-object-register.yaml
+  - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
+  - products/catalyst/bootstrap/api/internal/k8scache/kinds_test.go
+  - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/api.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/ClustersTab.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/ClustersTab.test.tsx
+  - tests/acceptance/sovereign/internal/suite/check_secret_signals.go
+  - tests/acceptance/sovereign/internal/suite/check_secret_signals_test.go
   resources: []
   flips: [CMP-G29]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "awk '/^- id: CMP-G29$/{f=1; next} f && /^- id: /{exit} f && /^  state: /{print $2}' docs/ledger/gates.yaml"
+    expect: "not-built"
+  acceptance:
+  - id: A1
+    run: "cmp scripts/secret-guard-baselines/secret-object-register.yaml products/catalyst/bootstrap/api/internal/compliance/secret-object-register.yaml && test \"$(grep -c -F \"'scripts/secret-guard-baselines/**'\" .github/workflows/test-bootstrap-api.yaml)\" = 2 && test \"$(grep -c -E 'resources: \\[.*\"pushsecrets\".*\\]' products/catalyst/chart/templates/clusterrole-cutover-driver.yaml)\" = 1 && cd products/catalyst/bootstrap/api && grep -q -F 'generatorRef:' internal/compliance/testdata/static-secrets.yaml && grep -q -F 'type: kubernetes.io/basic-auth' internal/compliance/testdata/static-secrets.yaml && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^Test(EveryAnswerOfTheSecretSignals|TheSecretSignalsAreNeverScored|TheSecretRegisterCopyIsCurrent|TheKindsOfStaticSecretsInRenderedObjects)$' ./internal/compliance/)\" && test \"$(grep -c -E '^--- PASS: Test(EveryAnswerOfTheSecretSignals|TheSecretSignalsAreNeverScored|TheSecretRegisterCopyIsCurrent|TheKindsOfStaticSecretsInRenderedObjects) ' <<<\"$out\")\" = 4 && go test -count=1 ./internal/k8scache/"
+  - id: A2
+    run: "test \"$(awk '/^- id: CMP-G29$/{f=1; next} f && /^- id: /{exit} f && /^  (state: expected-fail|implementation: tests\\/acceptance\\/sovereign\\/internal\\/suite\\/check_secret_signals\\.go)$/{n++} END{print n+0}' docs/ledger/gates.yaml)\" = 2 && cd tests/acceptance/sovereign && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestSecretSignalsCheck$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: TestSecretSignalsCheck ' <<<\"$out\")\" = 1 && test \"$(grep -c -E '^ +--- PASS: TestSecretSignalsCheck/(gitea_token_pushed_from_a_generator|database_password_of_the_basic-auth_type) ' <<<\"$out\")\" = 2"
+  - id: A3
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/posture/ClustersTab.test.tsx --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/posture/ClustersTab\\.test\\.tsx > .*secrets signals' \"$out\")\" -ge 4"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 18
+    lines: 1900
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'Secrets axis: the signals of the secrets area.'
+  delivers: "The three secrets signals of each region on route R18 and on the Clusters view: Secret objects that the exception register does not name (limit: allowedUnmatched of the register), register entries past their review date (limit 0), and static secrets that the secrets library writes to the secret store and that are older than the rotation period the repository states for their kind (limit 0). A period of 90 days applies to the Gitea webhook token in every region and to a database password only where the library writes it, on the primary of several regions; a static secret of a kind with no stated period is numbered apart and not judged, and a value the library does not write to the store is not seen. Each signal is counted from the cache of the region and shown with its limit; none is scored. CMP-G29 compares them with the objects. A change of the register alone starts the test that holds the API's copy equal to it."
 - id: CMP-155
   title: Access signals on the posture hub
   area: CMP
@@ -47364,13 +47407,13 @@ packages:
   dropped: false
   delivers: Stage machine-ops of the intent lock renders at deny with its baseline line at deny, and the one write verb a role outside Flux keeps on a kind of the stage is recorded with the change that must remove it before the merge.
 - id: INF-610
-  title: 'Spike: bake by capture on the reference cloud and the local pack'
+  title: 'Spike: capture and boot an image on the reference cloud and the local pack'
   area: INF
   epic: INF-600
   type: spike
   wave: W3
   size: S
-  lane: SPIKE
+  lane: GATE
   depends_on: [INF-240]
   after: []
   touches:
@@ -47384,7 +47427,9 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "test -s docs/ledger/plan/spikes/INF-610.md && grep -q '^## Evidence' docs/ledger/plan/spikes/INF-610.md"
+    run: "r=docs/ledger/plan/spikes/INF-610.md && test -s \"$r\" && grep -q '^## Evidence$' \"$r\" && test \"$(grep -c -E '^- (huawei: (yes|no), measured|local: no, read from its profile|hetzner: not measured|aws: not measured)$' \"$r\")\" = 4 && test \"$(grep -c -E '^- huawei: ' \"$r\")\" = 1"
+  - id: A2
+    run: "r=docs/ledger/plan/spikes/INF-610.md && test \"$(grep -c -E '^- (marker: (found|not found|not read)|machine-id: (differs|same|not read)|host key: (differs|same|not read)|first-boot data: (ran|did not run|not read)|left over: none)$' \"$r\")\" = 5 && { grep -q -x -F -e '- huawei: no, measured' \"$r\" || test \"$(grep -c -x -F -e '- marker: found' -e '- machine-id: differs' -e '- host key: differs' -e '- first-boot data: ran' -e '- left over: none' \"$r\")\" = 5; }"
   rollback: revert
   adr: null
   due: null
@@ -47392,9 +47437,9 @@ packages:
     files: 5
     lines: 800
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'Per pack: can a prepared, generalised machine be captured and a new one booted from it'
+  delivers: "The spike record says per pack whether a prepared, generalised machine can be captured and a new one booted from it. For the reference cloud the answer is measured by one run on a Sovereign, through the platform's own objects: a VirtualMachine is prepared and generalised by its first-boot data, captured by a VirtualMachineSnapshot, and a second VirtualMachine boots from the captured image. For the local pack the answer is read from its profile. For every other pack the record says not measured. INF-620 starts from this record."
 - id: INF-620
   title: Kind MachineImage, capture module, catalogue commit
   area: INF
@@ -47977,7 +48022,7 @@ packages:
     lines: 800
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: A result record says whether addresses are preserved while a subnet is split on the reference cloud, and names the relay variant and the foreign-address mechanism that worked.
 - id: MIG-050
   title: 'Spike: hermetic conversion and boot on a standard CI runner'
@@ -49020,7 +49065,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: The relay agent keeps moved and unmoved machines of one split subnet reachable to each other over a tunnel, proven in network namespaces.
 - id: MIG-142
   title: Unit module `day2/networkextension` for the reference cloud (outline)
@@ -49175,7 +49220,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: The relay takes its configuration over a mutually authenticated control interface on the target side and forwards it to the source side, and its public image exists.
 - id: MIG-147
   title: Extension routes (outline)
@@ -49550,7 +49595,7 @@ packages:
   wave: W3
   size: S
   lane: CONTRACTS
-  depends_on: [MIG-133, MIG-144]
+  depends_on: [MIG-113, MIG-127, MIG-129, MIG-170]
   after: [CLD-076, CLD-143, SOV-010, SOV-153, SOV-311, SOV-440, SOV-530, SOV-540, SOV-723, SOV-724, SOV-910, SOV-920, SOV-930, SEC-110, SEC-126, SEC-170, SEC-180, SEC-181, SEC-330, NET-184, NET-186, SVC-137, SVC-162, CTL-207, CTL-610, CTL-620, CTL-815, BSS-020, AIP-184, INF-530, ACC-131, ACC-132, ACC-140]
   touches:
   - docs/RUNBOOKS.md
@@ -49559,16 +49604,24 @@ packages:
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "awk '/^## §15 /{n++} END{print n+0}' docs/RUNBOOKS.md"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "test \"$(grep -c '^- \\[§15 ' docs/RUNBOOKS.md)\" = 1 && awk '/^## /{f=0} /^## §15 /{f=1; s=1} f{if(/SourceProvider/)k[\"a\"]; if(/NetworkMap/)k[\"b\"]; if(/StorageMap/)k[\"c\"]; if(/MigrationPlan/)k[\"d\"]; if(/MigrationWave/)k[\"e\"]; if(/`Migration`/)k[\"f\"]; if(/Target, not built\\./)t=1; if(/No migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are required\\./)p=1} END{exit !(s && length(k)==6 && t && p)}' docs/RUNBOOKS.md"
+  - id: A2
+    run: "awk '/no folder `products\\/vm-migration\\/`/{old=1} /^Target, not built\\..*`products\\/vm-migration\\/`/{n=1} /No migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are required\\./{p=1} END{exit !(n && p && !old)}' docs/STATUS.md"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 2
+    lines: 250
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: The runbook tells a sovereign-admin how to migrate virtual machines step by step, and the status document says what the gate proves.
+  delivers: "A runbook section for the migration of virtual machines, and a status entry that keeps the mark target, not built, names the code that exists next to it and says that nothing is proven until the three gate checks of decision record 0032 are required."
 - id: MIG-201
   title: Blueprint of the reference migrator
   area: MIG
