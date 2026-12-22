@@ -53,8 +53,10 @@
 //	    in its environment) BEFORE the first chart is published; one that fails refuses the cut:
 //	    nothing is published and nothing reaches main. Then the charts are published and signed
 //	    (publish.go) in their order, each packaged from that commit, and the commit is pushed. The
-//	    push is fast-forward; if main moved, the cut starts again on its new head, -attempts times
-//	    at most (a main that moved while the guards ran is seen before the first publish).
+//	    push is fast-forward. If main moved only in files the cut neither reads nor writes
+//	    (carry.go lists them), the one commit is made again on the new head and the cut goes on;
+//	    after any other move it starts again there, -attempts attempts at most (a main that moved
+//	    while the guards ran is seen before the first publish).
 //	(e) the entries the cut applied are dropped from pins.jsonl by a compare-and-swap push; the
 //	    entries held since stay for the next cut, and one not dropped is applied again and moves
 //	    nothing.
