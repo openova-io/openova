@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/fluxvalues"
 )
 
 // env holds the tree under judgement, the tree the guard runs from (its own
@@ -283,7 +285,7 @@ func (e *env) render(file string, r release, hr obj, dir string) (rendered, erro
 	if target == "" {
 		target = r.namespace
 	}
-	values, err := json.Marshal(orEmpty(dig(hr, "spec", "values")))
+	values, err := json.Marshal(fluxvalues.Of(hr))
 	if err != nil {
 		return rendered{}, err
 	}
@@ -477,13 +479,6 @@ func missingLibraries(dir string, chartYAML []byte) []string {
 	}
 	flush()
 	return out
-}
-
-func orEmpty(v any) any {
-	if v == nil {
-		return obj{}
-	}
-	return v
 }
 
 // testFiltered reports whether the release's spec.test.filters leave the test
