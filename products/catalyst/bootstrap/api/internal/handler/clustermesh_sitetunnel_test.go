@@ -88,7 +88,7 @@ func clearRecordedCalls(fx *testFixture) {
 // (the factories must be installed).
 func fixtureSlots(t *testing.T, fx *testFixture) []regionSlot {
 	t.Helper()
-	slots := fx.handler.buildRegionSlots(fx.dep, fx.dep.Request.Regions, fx.primaryKubeconfigPath, fx.dep.secondaryKubeconfigPaths)
+	slots := fx.handler.buildRegionSlots(fx.dep, fx.dep.Request.Regions, fx.dep.Result.RegistryEntries(fx.dep.Request), fx.primaryKubeconfigPath, fx.dep.secondaryKubeconfigPaths)
 	if len(slots) != 2 {
 		t.Fatalf("slots = %d, want 2", len(slots))
 	}
