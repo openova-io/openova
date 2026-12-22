@@ -2933,8 +2933,15 @@ func placementValueEqual(want, got interface{}) bool {
 }
 
 // bootstrapStatusUnchanged reports whether the Application's current
-// status already carries the given adoption phase + Ready condition.
+// status already carries the given adoption phase + Ready condition for the
+// current generation. An upgrade of the adopted release changes the spec
+// (blueprintRef.version) but often neither phase nor message; a status left at
+// the old generation reads as "still in progress" to kstatus whatever its
+// conditions say, so the new generation is a change (one write per generation).
 func bootstrapStatusUnchanged(app *unstructured.Unstructured, phase, message, ready string) bool {
+	if observed, _, _ := unstructured.NestedInt64(app.Object, "status", "observedGeneration"); observed != app.GetGeneration() {
+		return false
+	}
 	curPhase, _, _ := unstructured.NestedString(app.Object, "status", "phase")
 	if curPhase != phase {
 		return false

@@ -299,14 +299,25 @@ spec:
   # over the cluster mesh, which the parent connects after the primary's kit
   # is Ready (phase1_watch.go everyRegionInstalled; the local pack does the
   # same), so the install waited on itself until it timed out, in both
-  # regions (pre-merge install on main, 3 December 2026). The two expressions
-  # take exactly those objects out of the wait; the region's own
+  # regions (pre-merge install on main, 3 December 2026). The first two
+  # expressions take exactly those objects out of the wait; the region's own
   # ExternalSecrets, the Cluster and every other object are still waited on.
   # External Secrets retries the push until the peer answers, and its state
   # stays on the PushSecret (Ready) and on the secondary's ExternalSecrets.
   # The side is the one topology.side below reads (anything but primary is
   # the replica side). Lockstep 16a/16c/16d; evaluated on the chart's render
   # by tests/e2e/bootstrap-kit/shared_pg_peer_wait_test.go.
+  #
+  # The third expression: nor does the wait wait on this release's own mirror.
+  # Once the Application API exists the chart renders the Application of
+  # values.bootstrapOwned, and the application-controller only copies THIS
+  # HelmRelease's Ready into it. During an upgrade the release is not Ready, so
+  # the Application is not either, and the upgrade waited on itself until it
+  # timed out (Application/shared-data/shared-pg status: 'InProgress'). The
+  # expression passes only the Application that names this HelmRelease; it says
+  # nothing the Cluster and the other objects do not say themselves, and those
+  # are still waited on. Lockstep 16a/16c/16d, each with its own name; evaluated
+  # by tests/e2e/bootstrap-kit/shared_pg_application_wait_test.go.
   healthCheckExprs:
     - apiVersion: external-secrets.io/v1alpha1
       kind: PushSecret
@@ -317,6 +328,11 @@ spec:
       kind: ExternalSecret
       current: >-
         '${SOVEREIGN_REGION_ROLE:-primary}' != 'primary'
+        || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+    - apiVersion: apps.openova.io/v1
+      kind: Application
+      current: >-
+        (spec.bootstrap == true && spec.helmRelease.name == 'bp-postgres-shared' && spec.helmRelease.namespace == 'flux-system')
         || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
   # ADR-0015 D8 + ADR-0027 R5 — the ONE per-region delta, delivered from Git,
   # as for shared-pg-b and shared-pg-c. shared-pg holds no Gitea database any
