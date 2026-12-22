@@ -1153,3 +1153,90 @@ func TestReleaseTokenMintAndMatch(t *testing.T) {
 		}
 	}
 }
+
+// TestTwoCloudChildIsReleasedGroupByGroup: the parent runs a child of two
+// clouds in <id> and <id>~r1. The report counts both directories, a release
+// that does not name the second cloud's state, or names another, purges
+// nothing, and one that names it purges both and keeps every other
+// deployment's directories.
+func TestTwoCloudChildIsReleasedGroupByGroup(t *testing.T) {
+	const second = "9c8b7a6d-0000-4000-8000-000000000a55"
+	dir := custID + "~r1"
+	groups := func(entries string) string {
+		return strings.TrimSuffix(custGood, "}") + `,"groupStates":[` + entries + `]}`
+	}
+	entry := func(workdir string, serial int, lineage string) string {
+		return fmt.Sprintf(`{"workdir":%q,"stateSerial":%d,"stateLineage":%q}`, workdir, serial, lineage)
+	}
+	good := groups(entry(dir, 5, second))
+	two := func(t *testing.T) *custFixture {
+		f := custNew(t)
+		for id, into := range map[string]*[]string{custID: nil, custOther: &f.keep} {
+			for name, body := range map[string]string{"terraform.tfstate": `{"serial":5,"lineage":"` + second + `"}`,
+				"tofu.auto.tfvars.json": `{"region":"second"}`} {
+				path := filepath.Join(f.p.Tofu, id+"~r1", name)
+				f.write(path, body)
+				if into != nil {
+					*into = append(*into, path)
+				}
+			}
+		}
+		f.planted[custID] = append(f.planted[custID], filepath.Join(f.p.Tofu, dir), filepath.Join(f.p.Tofu, dir, "terraform.tfstate"))
+		return f
+	}
+
+	for name, body := range map[string]string{
+		"not named":                    custGood,
+		"another group named":          groups(entry(custID+"~r2", 5, second)),
+		"the first group's lineage":    groups(entry(dir, 5, custLineage)),
+		"a serial older than parent's": groups(entry(dir, 4, second)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := two(t)
+			before := f.left(custID)
+			code, rep, raw := f.finalise(f.bearer(), body)
+			if code != http.StatusConflict || rep.Error != "state-not-held" || !strings.Contains(rep.Detail, dir) {
+				t.Errorf("answered %d %s", code, raw)
+			}
+			if released, _, _ := f.st.state(); released != 0 || !slices.Equal(before, f.left(custID)) {
+				t.Errorf("a refusal purged: released %d, left %v of %v", released, f.left(custID), before)
+			}
+		})
+	}
+	for name, body := range map[string]string{
+		"the first group's directory": groups(entry(custID, 5, second)),
+		"named twice":                 groups(entry(dir, 5, second) + "," + entry(dir, 5, second)),
+		"no lineage":                  groups(`{"workdir":"` + dir + `","stateSerial":5}`),
+		"a negative serial":           groups(entry(dir, -1, second)),
+	} {
+		f := two(t)
+		if code, rep, raw := f.finalise(f.bearer(), body); code != http.StatusBadRequest || rep.Error != "bad-body" {
+			t.Errorf("%s: %d %s", name, code, raw)
+		}
+	}
+
+	f := two(t)
+	f.c.remove = func(path string) error {
+		if path == filepath.Join(f.p.Tofu, dir) {
+			return errors.New("input/output error")
+		}
+		return os.RemoveAll(path)
+	}
+	code, rep, raw := f.finalise(f.bearer(), good)
+	if code != http.StatusInternalServerError || !slices.Equal(rep.Failed, []string{"tofuWorkdir"}) ||
+		!custSame(rep.Found, []string{"tofuWorkdir", "stateFile", "variablesFile", "releaseToken", "deploymentRecord"}) {
+		t.Fatalf("the second cloud's directory not purged: %d %s", code, raw)
+	}
+	f.c.remove = nil
+	code, rep, raw = f.finalise(f.bearer(), good)
+	if code != http.StatusOK || !rep.NothingHeld || rep.State != CustodyReleased || len(f.left(custID)) != 0 {
+		t.Fatalf("the release: %d %s, left %v", code, raw, f.left(custID))
+	}
+	f.kept()
+
+	// A directory left by a release made before is still found.
+	f.write(filepath.Join(f.p.Tofu, dir, "tofu.auto.tfvars.json"), "{}")
+	if _, rep, raw := f.report(); rep.NothingHeld || !custSame(rep.Found, []string{"tofuWorkdir", "variablesFile"}) {
+		t.Errorf("a directory left behind: %s", raw)
+	}
+}

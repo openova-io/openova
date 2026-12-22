@@ -949,8 +949,18 @@ func (r *releaser) releaseCall(ctx context.Context) (string, map[string]string, 
 	if err != nil || serial < 0 || r.status["pivot.stateLineage"] == "" {
 		return "", nil, errors.New("ownership-pivot recorded no state serial and lineage")
 	}
-	body, err := json.Marshal(map[string]interface{}{"stateSerial": serial, "stateLineage": r.status["pivot.stateLineage"],
-		"bootstrapAccessRevoked": true, "cloudCredentialRevoked": true})
+	call := map[string]interface{}{"stateSerial": serial, "stateLineage": r.status["pivot.stateLineage"],
+		"bootstrapAccessRevoked": true, "cloudCredentialRevoked": true}
+	// The parent purges the directory of every provider group: each further
+	// group's state is named by itself, never covered by the first group's.
+	groups, err := pivot.GroupStates(r.status, r.kit.deploymentID)
+	if err != nil {
+		return "", nil, err
+	}
+	if len(groups) > 0 {
+		call["groupStates"] = groups
+	}
+	body, err := json.Marshal(call)
 	if err != nil {
 		return "", nil, err
 	}

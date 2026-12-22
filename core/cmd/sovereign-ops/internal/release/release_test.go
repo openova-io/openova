@@ -1,6 +1,7 @@
 package release
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1215,3 +1217,60 @@ func TestLoadPeersReadsTheRegionKeyFiles(t *testing.T) {
 		t.Fatal("one kubeconfig was taken for two peer regions")
 	}
 }
+
+// TestReleaseCallNamesEachProviderGroupsState: the release call names the
+// state of each further provider group with its own serial and lineage; a
+// Sovereign of one provider sends the body it always sent, and a record that
+// does not hold what was moved stops the call before the token is used.
+func TestReleaseCallNamesEachProviderGroupsState(t *testing.T) {
+	call := func(t *testing.T, prep func(st map[string]string)) (map[string]interface{}, int, error) {
+		t.Helper()
+		f := newFixture(t, "supplied")
+		prep(f.status())
+		var body map[string]interface{}
+		r := f.releaser(t)
+		inner := r.d.http.Transport
+		r.d.http = &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+			raw, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				return nil, err
+			}
+			req.Body = io.NopCloser(bytes.NewReader(raw))
+			return inner.RoundTrip(req)
+		})}
+		_, _, err := r.releaseCall(context.Background())
+		return body, f.calls, err
+	}
+	const lineage = "9c8b7a6d-0000-4000-8000-000000000a55"
+	two := func(st map[string]string) {
+		st["pivot.groupStates"] = `["dep-1~r1/terraform.tfstate","dep-1~r1/tofu-state/network/terraform.tfstate"]`
+		st["pivot.group.r1.stateSerial"], st["pivot.group.r1.stateLineage"] = "6", lineage
+	}
+	body, _, err := call(t, two)
+	want := []interface{}{map[string]interface{}{"workdir": "dep-1~r1", "stateSerial": 6.0, "stateLineage": lineage}}
+	if err != nil || !reflect.DeepEqual(body["groupStates"], want) || body["stateSerial"] != 3.0 {
+		t.Errorf("two clouds: %v %v", body, err)
+	}
+	for name, prep := range map[string]func(map[string]string){
+		"no record": func(map[string]string) {}, "one cloud": func(st map[string]string) { st["pivot.groupStates"] = "[]" }} {
+		if body, _, err := call(t, prep); err != nil || len(body) != 4 {
+			t.Errorf("%s: %v %v", name, body, err)
+		}
+	}
+	for name, prep := range map[string]func(map[string]string){
+		"no lineage":         func(st map[string]string) { two(st); delete(st, "pivot.group.r1.stateLineage") },
+		"another deployment": func(st map[string]string) { st["pivot.groupStates"] = `["dep-2~r1/terraform.tfstate"]` },
+		"not a list":         func(st map[string]string) { st["pivot.groupStates"] = "x" },
+	} {
+		if _, calls, err := call(t, prep); err == nil || calls != 0 {
+			t.Errorf("%s: %d calls, error %v", name, calls, err)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
