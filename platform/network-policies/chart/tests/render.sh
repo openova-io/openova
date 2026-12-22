@@ -46,7 +46,10 @@
 #       alone, by its labels, on 4222 alone. The file guacamole.yaml lets the
 #       access controller out to the S3 gateway of seaweedfs on 8333, as the
 #       frame renderer, and the file seaweedfs.yaml admits those two pods of
-#       guacamole and no other.
+#       guacamole and no other. The files trivy-system.yaml and
+#       machine-ops.yaml let their pods out to the host registryHost by its
+#       name and through the gateway (the entities ingress, host and
+#       remote-node), on 443, and with registryHost empty to neither.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
@@ -718,6 +721,32 @@ check_chart() {
       fi
     fi
   fi
+  # The Sovereign's own registry (registryHost), which the scan Jobs of
+  # trivy-system and the match Jobs of machine-ops dial on 443: by its name, and
+  # by the entities ingress, host and remote-node, since the cutover pins the
+  # name to the Gateway's Service, which a rule by name does not select.
+  local gw="$w/reg-gw.txt"
+  printf '%s\n' '    - toEntities:' '      - ingress' '      - host' '      - remote-node' '      toPorts:' '      - ports:' '        - port: "443"' '          protocol: TCP' > "$gw"
+  for ns in trivy-system machine-ops; do
+    [ -e "$chart/templates/allow/$ns.yaml" ] || continue
+    if ! render "$chart" "$w/reg-on.yaml" --skip-tests --set "enforcedNamespaces={$ns}" --set registryHost=registry.example.test \
+      || ! render "$chart" "$w/reg-off.yaml" --skip-tests --set "enforcedNamespaces={$ns}" --set registryHost=; then
+      echo "R4: the render of $ns with registryHost failed: $(cat "$w/reg-on.yaml.err" "$w/reg-off.yaml.err" | tr '\n' ' ' | cut -c1-200)"
+      bad=1
+      continue
+    fi
+    object "$w/reg-on.yaml" "allow-$ns" "$w/reg-on-obj.yaml"
+    object "$w/reg-off.yaml" "allow-$ns" "$w/reg-off-obj.yaml"
+    grep -B1 -A6 -x -F '      - ingress' "$w/reg-on-obj.yaml" > "$w/reg-on-gw.txt" || true
+    if ! grep -q -x -F '      - matchName: registry.example.test' "$w/reg-on-obj.yaml" || ! cmp -s "$w/reg-on-gw.txt" "$gw"; then
+      echo "R4: $ns is not let out to registryHost on 443 by its name and by the entities ingress, host and remote-node"
+      bad=1
+    fi
+    if [ ! -s "$w/reg-off-obj.yaml" ] || grep -q -x -F '      - ingress' "$w/reg-off-obj.yaml"; then
+      echo "R4: with registryHost empty, $ns is let out to the gateway, or has no allow object"
+      bad=1
+    fi
+  done
   # The two controllers of machine-ops: each, chosen by its own labels, is let
   # out to the OpenBao server on 8200 and 8202 (INF-460, SEC-330), and the inventory controller
   # alone besides to the migration controller of catalyst-infra on 8080, for a

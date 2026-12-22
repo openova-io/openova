@@ -4,7 +4,10 @@ probes port 8081 of both controllers. Out: the API server (the controllers and
 the function test), the S3 gateway of SeaweedFS (the evidence bucket), and,
 while .Values.registryHost is set, that registry host on 443: the match Jobs
 fetch the vulnerability database there (vulnerabilityDb.repository of slot
-64). Two pods dial the OpenBao server on 8200 themselves, each chosen by its
+64), by its DNS name and by the entities ingress, host and remote-node,
+because step harbor-prewarm of the self-sovereign cutover pins the name of the
+Sovereign's own registry in the cluster DNS to the Gateway's Service, which a
+rule by name does not select, and the Gateway's own node may serve it. Two pods dial the OpenBao server on 8200 themselves, each chosen by its
 own labels and no other pod of the namespace: the operations controller
 destroys the enrolment credential of an ended enrol run (INF-460), and the
 inventory controller reads the access ConfigMap's credentials. The runner Jobs
@@ -32,6 +35,8 @@ egress:
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 {{- with .Values.registryHost }}
   - toFQDNs: [{matchName: {{ . | quote }}}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toEntities: [ingress, host, remote-node]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end }}
 pods:
