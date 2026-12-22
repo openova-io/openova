@@ -161,7 +161,7 @@ func TestAwsEbsCsiDefaultClassEncryptedWaitsForConsumer(t *testing.T) {
 func awsKitRender(t *testing.T, vars map[string]string) []map[string]any {
 	t.Helper()
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "clusters/_template/bootstrap-kit/55e-bp-aws-cloud-controller.yaml"))
+	raw, err := os.ReadFile("../../../clusters/_template/bootstrap-kit/55e-bp-aws-cloud-controller.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

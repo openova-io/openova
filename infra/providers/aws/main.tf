@@ -389,7 +389,7 @@ resource "aws_route_table" "public" {
   # The cluster tag makes it the table of the cloud controller's routes
   # (cloud_cluster_id); the private table never carries it.
   tags = {
-    Name                                                         = "${local.name_prefix}-${each.key}-public"
+    Name                                                        = "${local.name_prefix}-${each.key}-public"
     "kubernetes.io/cluster/${local.cloud_cluster_id[each.key]}" = "owned"
   }
 
@@ -903,7 +903,7 @@ resource "aws_instance" "cp" {
   }
 
   tags = {
-    Name                                                         = "${local.name_prefix}-${each.key}-cp"
+    Name                                                        = "${local.name_prefix}-${each.key}-cp"
     "kubernetes.io/cluster/${local.cloud_cluster_id[each.key]}" = "owned"
   }
 
@@ -958,7 +958,7 @@ resource "aws_instance" "worker" {
   }
 
   tags = {
-    Name                                                                = "${local.name_prefix}-${each.key}"
+    Name                                                                 = "${local.name_prefix}-${each.key}"
     "kubernetes.io/cluster/${local.cloud_cluster_id[each.value.region]}" = "owned"
   }
 
