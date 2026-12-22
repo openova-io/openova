@@ -636,7 +636,8 @@ fi
 grep -qF 'access.frameRenderer.image.digest is "latest", not sha256:<64 hex digits>' "$TMP/bad-frame.err" || fail "the renderer's digest latest failed for another reason: $(cat "$TMP/bad-frame.err")"
 echo "PASS: the renderer's digest latest fails the render"
 # Its network rules (bp-network-policies): the controller and the kubelet in on
-# 8090, out to the S3 gateway alone; the S3 gateway lets in this pod of guacamole.
+# 8090, out to the S3 gateway alone; the S3 gateway lets in the controller, which writes
+# and seals the recordings, and this pod of guacamole, and no other of its pods.
 helm template t "$repo_root/platform/network-policies/chart" --skip-tests --set "enforcedNamespaces={guacamole,seaweedfs}" > "$TMP/allow-frame.yaml" \
   || fail "the network policies did not render for guacamole and seaweedfs"
 same "the renderer's network rules" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-guacamole") | .specs[] |
@@ -646,7 +647,11 @@ same "the renderer's network rules" "$(yq -N -o=json -I=0 'select(.metadata.name
     '"egress":[{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"seaweedfs"}}],"toPorts":[{"ports":[{"port":"8333","protocol":"TCP"}]}]}]}')"
 same "who of guacamole reaches the S3 gateway" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-seaweedfs") | .spec.ingress[] |
   select(.fromEndpoints[]?.matchLabels["io.kubernetes.pod.namespace"] == "guacamole") | .fromEndpoints' "$TMP/allow-frame.yaml")" \
-  '[{"matchLabels":{"app.kubernetes.io/name":"access-frame-renderer","io.kubernetes.pod.namespace":"guacamole"}}]'
+  '[{"matchLabels":{"app.kubernetes.io/name":"access-controller","io.kubernetes.pod.namespace":"guacamole"}},{"matchLabels":{"app.kubernetes.io/name":"access-frame-renderer","io.kubernetes.pod.namespace":"guacamole"}}]'
+same "the controller's way to the S3 gateway" "$(yq -N -o=json -I=0 'select(.metadata.name == "allow-guacamole") | .specs[] |
+  select(.endpointSelector.matchLabels["app.kubernetes.io/name"] == "access-controller") | .egress[] |
+  select(.toEndpoints[]?.matchLabels["io.kubernetes.pod.namespace"] == "seaweedfs")' "$TMP/allow-frame.yaml")" \
+  '{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"seaweedfs"}}],"toPorts":[{"ports":[{"port":"8333","protocol":"TCP"}]}]}'
 
 # 14. The nodes of the cluster (ACC-240).
 targets() { yq -N 'select(.kind == "AccessTarget") | .metadata.namespace + "/" + .metadata.name' "$1"; }

@@ -43,7 +43,10 @@
 #       the bus of nats-system on 4222; each rule is judged with its own port. The
 #       file openbao.yaml admits machine-ops on 8200 and 8202 alone, in one rule, and
 #       the file nats-system.yaml the operations controller of machine-ops
-#       alone, by its labels, on 4222 alone.
+#       alone, by its labels, on 4222 alone. The file guacamole.yaml lets the
+#       access controller out to the S3 gateway of seaweedfs on 8333, as the
+#       frame renderer, and the file seaweedfs.yaml admits those two pods of
+#       guacamole and no other.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
@@ -672,8 +675,10 @@ check_chart() {
     fi
   fi
   # The frame renderer of guacamole (ACC-205): in, the access controller as
-  # its one endpoint on 8090; out, the S3 gateway of seaweedfs on 8333, which
-  # admits that one pod of guacamole and not the namespace.
+  # its one endpoint on 8090; out, the S3 gateway of seaweedfs on 8333. The
+  # access controller, which writes and seals the recordings, is let out there
+  # too, and the gateway admits those two pods of guacamole and not the
+  # namespace.
   local renderer='        app.kubernetes.io/name: access-frame-renderer'
   if [ -e "$chart/templates/allow/guacamole.yaml" ] && [ -e "$chart/templates/allow/seaweedfs.yaml" ]; then
     if ! render "$chart" "$w/frame.yaml" --skip-tests --set 'enforcedNamespaces={guacamole,seaweedfs}'; then
@@ -696,9 +701,19 @@ check_chart() {
         echo "R4: the frame renderer of guacamole is not let out to the S3 gateway of seaweedfs on 8333 alone"
         bad=1
       fi
-      if ! grep -q -x -F '          app.kubernetes.io/name: access-frame-renderer' "$w/frame-swfs.yaml" \
-        || [ "$(grep -c -x -F '          io.kubernetes.pod.namespace: guacamole' "$w/frame-swfs.yaml")" != 1 ]; then
-        echo "R4: seaweedfs does not admit the frame renderer of guacamole, or admits another pod of guacamole"
+      podspec "$w/frame-guac.yaml" '        app.kubernetes.io/name: access-controller' "$w/frame-ctl.yaml"
+      sed -n '/^    egress:$/,$p' "$w/frame-ctl.yaml" > "$w/frame-ctl-out.yaml"
+      case " $(peerports "$w/frame-ctl-out.yaml")" in
+        *' seaweedfs "8333" '*) ;;
+        *)
+          echo "R4: the access controller of guacamole is not let out to the S3 gateway of seaweedfs on 8333 alone: $(peerports "$w/frame-ctl-out.yaml")"
+          bad=1
+          ;;
+      esac
+      if [ "$(grep -A1 -x -F '          app.kubernetes.io/name: access-frame-renderer' "$w/frame-swfs.yaml" | grep -c -x -F '          io.kubernetes.pod.namespace: guacamole')" != 1 ] \
+        || [ "$(grep -A1 -x -F '          app.kubernetes.io/name: access-controller' "$w/frame-swfs.yaml" | grep -c -x -F '          io.kubernetes.pod.namespace: guacamole')" != 1 ] \
+        || [ "$(grep -c -x -F '          io.kubernetes.pod.namespace: guacamole' "$w/frame-swfs.yaml")" != 2 ]; then
+        echo "R4: seaweedfs does not admit exactly the access controller and the frame renderer of guacamole"
         bad=1
       fi
     fi
