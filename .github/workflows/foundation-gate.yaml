@@ -382,8 +382,16 @@ jobs:
         run: |
           set -e
           pip install --quiet pyyaml
-          sudo wget -q https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64 -O /usr/local/bin/yq
-          sudo chmod +x /usr/local/bin/yq
+          # Called by a workflow that runs on the machine itself, beside workflows that start yq:
+          # the program is never written in place ("Text file busy"), only renamed into place,
+          # and only when the machine does not have this version.
+          if ! yq --version 2> /dev/null | grep -E ' v4\.45\.1$' > /dev/null; then
+            d="$RUNNER_TEMP/yq-tool"
+            mkdir -p "$d"
+            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64
+            sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
+            sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
+          fi
           yq --version
           helm version --short
       # verify runs the coherence check, whose check 5 reads the origin's hosted project as the
