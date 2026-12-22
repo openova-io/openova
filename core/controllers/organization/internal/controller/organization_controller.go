@@ -149,6 +149,16 @@ type Reconciler struct {
 	// asks for a realm profile gets RealmProfileApplied=False, RealmDisabled.
 	PerOrgRealmEnabled bool
 
+	// AgentSpaceEnabled says whether the agent-space Deployment
+	// (AgentSpaceReconciler, AIP-204) is installed: the chart passes
+	// --agent-space-enabled=controllers.organization.agentSpace.enabled. On, that
+	// Deployment owns the finalizer AgentSpaceFinalizer and the delete path
+	// waits for it with condition Deleting, reason WaitingForAgentSpace. Off,
+	// nothing else removes the finalizer, so the delete path drops it after
+	// this reconciler's own teardown. The flag defaults to true; the zero
+	// value here (tests) is off.
+	AgentSpaceEnabled bool
+
 	// GiteaClient is the Gitea Admin client.
 	GiteaClient *gitea.Client
 
@@ -437,11 +447,6 @@ type Reconciler struct {
 	// keyed on the bridge Secret's resourceVersion. Lazily allocated.
 	regionClients *regionClientCache
 
-	// AgentSpaces writes the Organization's space on the agent platform of
-	// slot 86 and the grants of that space (agent_space.go, AIP-204). Nil
-	// when CATALYST_AGENT_SPACE_API_URL is unset: no space is written.
-	AgentSpaces *AgentSpaceWriter
-
 	// Offer is the committed offer an Organization's plan-quota is sized by
 	// (offer_source.go, BSS-103). SetupWithManager sets the informer of
 	// catalyst-system/commerce-offer when it is nil; nil in a test reads the
@@ -463,10 +468,12 @@ type httpDoer interface {
 // flux-system/org-tenants (CTL-208), and the committed offer
 // catalyst-system/commerce-offer, whose change enqueues every Organization
 // (offer_source.go, BSS-103).
+//
+// The Organization's space on the agent platform of kit slot 86 (AIP-204) is
+// not written here but by AgentSpaceReconciler in a Pod of its own
+// (agent_space_reconciler.go), so this reconciler starts and an Organization
+// is created whether that platform is installed, Ready or switched off.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if r.AgentSpaces == nil {
-		r.AgentSpaces = NewAgentSpaceWriterFromEnv(mgr.GetAPIReader(), mgr.GetClient())
-	}
 	b, err := r.watchCommittedOffer(mgr, r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
 		For(&orgapi.Organization{})))
 	if err != nil {
@@ -556,25 +563,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// parentDomain), best-effort + absent-as-success, so a re-reconcile is
 		// idempotent. Run before dropping the finalizers so the CR still holds
 		// while we clean up.
-		// The Organization's agent space (AIP-204): delete the space and the two
-		// grants in its namespace, retire the name and drop the space from the
-		// router's caller list and the injector's policy. The finalizer holds
-		// the CR until that is done; without a writer it is only dropped.
-		if containsFinalizer(org.Finalizers, AgentSpaceFinalizer) {
-			if r.AgentSpaces != nil {
-				// A failed teardown is retried by the manager's back-off.
-				if err := r.AgentSpaces.Teardown(ctx, &org); err != nil {
-					return ctrl.Result{}, fmt.Errorf("agent-space teardown: %w", err)
-				}
-			}
-			changed, uerr := r.writeFinalizers(ctx, &org, removeAgentSpaceFinalizer)
-			if uerr != nil {
-				return ctrl.Result{}, fmt.Errorf("remove agent-space finalizer: %w", uerr)
-			}
-			if changed {
-				return ctrl.Result{Requeue: true}, nil
-			}
-		}
 		if err := r.teardownTenantNetworking(ctx, &org); err != nil {
 			log.Error(err, "tenant-networking teardown")
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
@@ -621,6 +609,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			if _, uerr := r.writeFinalizers(ctx, &org, removePerOrgRealmFinalizer); uerr != nil {
 				return ctrl.Result{}, fmt.Errorf("remove per-org-realm finalizer: %w", uerr)
 			}
+		}
+		// The agent-space finalizer (AIP-204), last: its owner is declared by
+		// the chart (AgentSpaceEnabled).
+		if err := r.releaseAgentSpaceFinalizer(ctx, &org); err != nil {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
@@ -680,18 +673,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	// Add the agent-space finalizer before the space is written (AIP-204), so
-	// a delete always reaches the teardown of the space and its grants.
-	if r.AgentSpaces != nil {
-		changed, err := r.writeFinalizers(ctx, &org, ensureAgentSpaceFinalizer)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("add agent-space finalizer: %w", err)
-		}
-		if changed {
-			return ctrl.Result{Requeue: true}, nil
-		}
-	}
-
 	// ── Console-serving FIRST (issue #4999) ─────────────────────────────
 	// The per-Org customer console (console.<slug>.<parentDomain>) is HOW THE
 	// OWNER SIGNS IN — zero-click /auth/org-handover → catalyst_session cookie →
@@ -726,20 +707,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.fail(ctx, &org, reason, message, dnsCond, idCond, tlsCond)
 	}
 	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded || idDegraded || tlsDegraded
-
-	// 0. The Organization's agent space (AIP-204), before its install: the
-	// space on the agent platform, its agent controller as the space's editor,
-	// the router and injector entries, and the two grants in its namespace.
-	// Pending means the namespace is not there yet; the vCluster HelmRelease
-	// that arrives with it enqueues the Org again.
-	agentSpacePending := false
-	if r.AgentSpaces != nil {
-		pending, err := r.AgentSpaces.Ensure(ctx, &org)
-		if err != nil {
-			return fail("AgentSpaceFailed", err.Error())
-		}
-		agentSpacePending = pending
-	}
 
 	// 1. Keycloak group (in the Sovereign realm).
 	kcAttrs := map[string][]string{
@@ -1271,7 +1238,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
 	// applies enqueues the Organization (organization_watches.go).
-	if !vcReady || consoleServingDegraded || agentSpacePending ||
+	if !vcReady || consoleServingDegraded ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
 	}
@@ -1499,12 +1466,18 @@ func helmReleaseReady(hr *unstructured.Unstructured) bool {
 // outside Git (CTL-209). The resourceVersion keeps the conflict check of the
 // update it replaces: a patch on a stale copy fails and is retried.
 func (r *Reconciler) writeFinalizers(ctx context.Context, org *orgapi.Organization, change func(*orgapi.Organization) bool) (bool, error) {
+	return patchFinalizers(ctx, r.Client, org, change)
+}
+
+// patchFinalizers is writeFinalizers for any client: the agent-space
+// reconciler (agent_space_reconciler.go) writes its finalizer the same way.
+func patchFinalizers(ctx context.Context, c client.Client, org *orgapi.Organization, change func(*orgapi.Organization) bool) (bool, error) {
 	unpatched := &orgapi.Organization{}
 	org.DeepCopyInto(unpatched)
 	if !change(org) {
 		return false, nil
 	}
-	return true, r.Patch(ctx, org, client.MergeFromWithOptions(unpatched, client.MergeFromWithOptimisticLock{}))
+	return true, c.Patch(ctx, org, client.MergeFromWithOptions(unpatched, client.MergeFromWithOptimisticLock{}))
 }
 
 // fail records a Failed condition + non-zero observedGeneration so the

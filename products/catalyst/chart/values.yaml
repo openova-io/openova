@@ -679,6 +679,12 @@ controllers:
         memory: 128Mi
       limits:
         memory: 512Mi
+    # AIP-204: the agent-space Deployment (organization-agent-space-deployment.yaml)
+    # writes each Organization's space on the agent platform of kit slot 86.
+    # It is the only Pod that mounts the slot-86 Pod certificate, so the
+    # organization-controller starts and reconciles without slot 86.
+    agentSpace:
+      enabled: true
     # Optional Gitea base URL override. Empty = in-cluster default.
     giteaURL: ""
     # Namespace where per-Org UserAccess Claim CRs are written. Crossplane
@@ -2465,8 +2471,9 @@ security:
       # could not submit a code to it.
       - platform
       # AIP-204: catalyst-system → ate-system for the Organization controller,
-      # the bootstrap owner of the agent Substrate (bootstrap-kit slot 86); it
-      # creates each Organization's space on api.ate-system.svc:443.
+      # the bootstrap owner of the agent Substrate (bootstrap-kit slot 86); its
+      # agent-space Deployment (catalyst-organization-agent-space) creates each
+      # Organization's space on api.ate-system.svc:443.
       - ate-system
     # Adjacent namespaces whose Pods are allowed to INGRESS into
     # catalyst-system. Defaults cover:
