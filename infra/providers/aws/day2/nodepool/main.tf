@@ -150,7 +150,7 @@ resource "aws_instance" "node" {
   # controller finds only machines that carry it, and writes the node's pod
   # route into the region's public table.
   tags = {
-    Name                                                         = local.names[count.index]
+    Name                                                          = local.names[count.index]
     "kubernetes.io/cluster/${var.name_prefix}-${var.region_code}" = "owned"
   }
 
