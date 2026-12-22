@@ -94,7 +94,7 @@ func (rt *Routes) PutPolicy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reg, ok := rt.registry(w, idx)
+	reg, _, ok := rt.registry(w, r, idx)
 	if !ok {
 		return
 	}

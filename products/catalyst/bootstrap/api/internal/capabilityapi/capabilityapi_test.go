@@ -13,6 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
@@ -65,8 +67,9 @@ func fixtureBlueprints() []*unstructured.Unstructured {
 type fakeCache struct {
 	clusters []string
 	synced   map[string]map[string]bool
-	objects  map[string][]*unstructured.Unstructured // cluster → Blueprint objects
-	sovs     map[string][]*unstructured.Unstructured // cluster → Sovereign objects
+	objects  map[string][]*unstructured.Unstructured   // cluster → Blueprint objects
+	sovs     map[string][]*unstructured.Unstructured   // cluster → Sovereign objects
+	dyn      map[string]*dynamicfake.FakeDynamicClient // cluster → its client; none is an error
 	err      error
 }
 
@@ -82,13 +85,25 @@ func (f *fakeCache) List(cluster, kind string, _ labels.Selector) ([]*unstructur
 	return nil, 0, errors.New("unexpected kind " + kind)
 }
 
+func (f *fakeCache) DynamicClientFor(cluster string) (dynamic.Interface, error) {
+	if c := f.dyn[cluster]; c != nil {
+		return c, nil
+	}
+	return nil, errNoClient
+}
+
 // cloudOffers answers yes for every capability.
 type cloudOffers struct{}
 
 func (cloudOffers) Available(string) (bool, string) { return true, "" }
 
+// fixed is the test seam of Routes.avail: the same answer for every request.
+func fixed(a capability.Availability) func(context.Context, capability.Index, lister, string) capability.Availability {
+	return func(context.Context, capability.Index, lister, string) capability.Availability { return a }
+}
+
 // newRoutes: a Sovereign whose cache holds a secondary cluster and the home cluster
-// sovereign-t01.omani.works; only the home cluster has the fixture Blueprints.
+// testCluster; only the home cluster has the fixture Blueprints.
 func newRoutes(t *testing.T, cache lister) *Routes {
 	t.Helper()
 	idx, err := capability.LoadIndex([]byte(testIndex))
@@ -98,7 +113,7 @@ func newRoutes(t *testing.T, cache lister) *Routes {
 	return &Routes{
 		cache:       func() lister { return cache },
 		index:       func() (capability.Index, error) { return idx, nil },
-		avail:       capability.NoCloudProfile{},
+		avail:       fixed(capability.NoCloudProfile{}),
 		admin:       lifecycle.SovereignAdmin,
 		onSovereign: func() bool { return true },
 	}
@@ -194,7 +209,7 @@ func TestGetOne(t *testing.T) {
 // With a cloud that offers the composite kind, both implementations are offered and available.
 func TestGetTwoOffered(t *testing.T) {
 	rt := newRoutes(t, syncedCache())
-	rt.avail = cloudOffers{}
+	rt.avail = fixed(cloudOffers{})
 	assertBody(t, serve(rt, "/api/v1/catalog/capabilities/object-storage", viewer), http.StatusOK,
 		`{"name":"object-storage","title":"Object storage","contract":"v2","default":"bp-object-bucket","organizationChoice":"allowed","implementations":[`+
 			`{"blueprint":"bp-object-bucket","title":"Object storage (in-cluster)","implementation":"in-cluster","lifecycle":"experimental","offered":true,"available":true,"unavailableReason":""},`+

@@ -29,6 +29,7 @@
 package capabilityapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -41,11 +42,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
@@ -55,18 +58,20 @@ import (
 const BlueprintKind = "blueprint"
 
 // lister is the part of the informer cache this package reads.
-// *k8scache.Factory has these three methods.
+// *k8scache.Factory has these methods.
 type lister interface {
 	Clusters() []string
 	Synced() map[string]map[string]bool
 	List(clusterID, kindName string, sel labels.Selector) ([]*unstructured.Unstructured, time.Duration, error)
+	DynamicClientFor(clusterID string) (dynamic.Interface, error)
 }
 
 // Routes holds the route handlers.
 type Routes struct {
-	cache       func() lister
-	index       func() (capability.Index, error)
-	avail       capability.Availability
+	cache func() lister
+	index func() (capability.Index, error)
+	// avail returns, for one request, which cloud-native implementations the Sovereign's cloud offers.
+	avail       func(ctx context.Context, idx capability.Index, c lister, cluster string) capability.Availability
 	admin       func(*auth.Claims) bool
 	onSovereign func() bool
 	// deps returns what a commit needs: the commit library, the cache and the
@@ -80,9 +85,9 @@ var embeddedIndex = sync.OnceValues(func() (capability.Index, error) {
 })
 
 // New returns the routes. cache returns the informer cache of the process, or
-// nil while it is not set up; it is called on every request. No cloud-native
-// implementation is available until the cloud profile says which composite
-// kinds the Sovereign's cloud offers (capability.NoCloudProfile). deps is
+// nil while it is not set up; it is called on every request. Which cloud-native
+// implementations are available is read on every request from the Sovereign's
+// cloud profile, as the install route reads it (cloudServices). deps is
 // called by PUT /api/v1/catalog/policy only.
 func New(cache func() *k8scache.Factory, deps func() (intent.Deps, error)) *Routes {
 	return &Routes{
@@ -94,12 +99,25 @@ func New(cache func() *k8scache.Factory, deps func() (intent.Deps, error)) *Rout
 			return nil
 		},
 		index: embeddedIndex,
-		avail: capability.NoCloudProfile{},
+		avail: cloudServices,
 		admin: lifecycle.SovereignAdmin,
 		onSovereign: func() bool {
 			return strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) != ""
 		},
 	}
+}
+
+// cloudServices reads the effective cloud profile of this Sovereign as the install route does
+// (binding.Resolve): the packs below binding.ProvidersDir, with the installation document from the cluster
+// the Blueprint objects are read from. A cluster without a client is the reason no installation document can
+// be read.
+func cloudServices(ctx context.Context, idx capability.Index, c lister, cluster string) capability.Availability {
+	client, err := c.DynamicClientFor(cluster)
+	read := func(context.Context, string) ([]byte, error) { return nil, err }
+	if err == nil {
+		read = cloudprofile.InstallationFromCluster(client)
+	}
+	return capability.FromCloudProfile(ctx, idx, binding.ProvidersDir, read)
 }
 
 // Implementation is one Blueprint that provides the capability.
@@ -137,14 +155,14 @@ func (rt *Routes) List(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reg, ok := rt.registry(w, idx)
+	reg, avail, ok := rt.registry(w, r, idx)
 	if !ok {
 		return
 	}
 	admin := rt.admin(auth.ClaimsFromContext(r.Context()))
 	out := ItemList{Items: []Item{}}
 	for _, name := range idx.Capabilities() {
-		it, err := rt.item(idx, reg, name, admin)
+		it, err := rt.item(idx, reg, avail, name, admin)
 		if err != nil {
 			refuse(w, http.StatusInternalServerError, "capability-index-invalid", err.Error())
 			return
@@ -171,11 +189,11 @@ func (rt *Routes) Get(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusNotFound, "capability-not-found", fmt.Sprintf("no capability %q in the capability index", name))
 		return
 	}
-	reg, ok := rt.registry(w, idx)
+	reg, avail, ok := rt.registry(w, r, idx)
 	if !ok {
 		return
 	}
-	it, err := rt.item(idx, reg, name, rt.admin(auth.ClaimsFromContext(r.Context())))
+	it, err := rt.item(idx, reg, avail, name, rt.admin(auth.ClaimsFromContext(r.Context())))
 	if err != nil {
 		refuse(w, http.StatusInternalServerError, "capability-index-invalid", err.Error())
 		return
@@ -280,26 +298,28 @@ func (rt *Routes) loadIndex(w http.ResponseWriter) (capability.Index, bool) {
 }
 
 // registry builds the registry from the Blueprint objects and the catalogue
-// choices of the Sovereign object of the home cluster, or writes the refusal.
-func (rt *Routes) registry(w http.ResponseWriter, idx capability.Index) (capability.Registry, bool) {
+// choices of the Sovereign object of the home cluster, and returns it with the
+// Availability it was built with, or writes the refusal.
+func (rt *Routes) registry(w http.ResponseWriter, r *http.Request, idx capability.Index) (capability.Registry, capability.Availability, bool) {
 	c, cluster, ok := rt.home(w)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	bps, ok := list(w, c, cluster, BlueprintKind, "Blueprint")
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
 	sov, ok := rt.sovereign(w, c, cluster)
 	if !ok {
-		return nil, false
+		return nil, nil, false
 	}
-	return capability.NewRegistry(idx, bps, sov, rt.avail), true
+	avail := rt.avail(r.Context(), idx, c, cluster)
+	return capability.NewRegistry(idx, bps, sov, avail), avail, true
 }
 
 // item is the answer for one capability. Without admin, only the offered
 // implementations are listed.
-func (rt *Routes) item(idx capability.Index, reg capability.Registry, name string, admin bool) (Item, error) {
+func (rt *Routes) item(idx capability.Index, reg capability.Registry, avail capability.Availability, name string, admin bool) (Item, error) {
 	current, ok := idx.Current(name)
 	if !ok {
 		return Item{}, fmt.Errorf("capability %s has no contract with status current", name)
@@ -315,7 +335,7 @@ func (rt *Routes) item(idx capability.Index, reg capability.Registry, name strin
 		if !admin && !offered[im.Blueprint] {
 			continue
 		}
-		available, reason := rt.available(name, im)
+		available, reason := available(avail, name, im)
 		it.Implementations = append(it.Implementations, Implementation{
 			Blueprint: im.Blueprint, Title: im.Title, Implementation: im.Implementation, Lifecycle: im.Lifecycle,
 			Offered: offered[im.Blueprint], Available: available, UnavailableReason: reason,
@@ -326,12 +346,12 @@ func (rt *Routes) item(idx capability.Index, reg capability.Registry, name strin
 
 // available follows the registry's rule: an in-cluster implementation can
 // always be used, a cloud-native one when the Availability says so.
-func (rt *Routes) available(name string, im capability.Implementation) (bool, string) {
+func available(avail capability.Availability, name string, im capability.Implementation) (bool, string) {
 	switch im.Implementation {
 	case "in-cluster":
 		return true, ""
 	case "cloud-native":
-		return rt.avail.Available(name)
+		return avail.Available(name)
 	}
 	return false, fmt.Sprintf("unknown implementation kind %q", im.Implementation)
 }
