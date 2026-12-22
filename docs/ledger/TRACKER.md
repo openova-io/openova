@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T00:45:04Z` |
+| Last refreshed | `2026-12-22T01:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-22T00:35 | [#11250](https://github.com/openova-io/openova/pull/11250) | #11245 | fix(guards): the direct-pin test reads the tag from the tree |
+| 2026-12-22T00:58 | [#11248](https://github.com/openova-io/openova/pull/11248) | #9492 | fix(ci): the runner runs a job that calls a reusable workflo |
 | 2026-12-21T22:10 | [#11247](https://github.com/openova-io/openova/pull/11247) | fix(ci): the runner records a dispatch from a job that runs  |  |
 | 2026-12-21T22:19 | [#11246](https://github.com/openova-io/openova/pull/11246) | #11242 | fix(firstboot): the program composes the release registry's  |
 | 2026-12-22T00:32 | [#11245](https://github.com/openova-io/openova/pull/11245) | #11236 | fix(infra): the image capture takes only a stopped build mac |
@@ -318,6 +319,7 @@ flowchart LR
 | 2026-12-21T17:33 | [#11240](https://github.com/openova-io/openova/pull/11240) | #11223 | fix(firstboot): the parent's constants come from the image |
 | 2026-12-21T12:54 | [#11239](https://github.com/openova-io/openova/pull/11239) | #7087 | docs(ledger): plan update |
 | 2026-12-21T14:51 | [#11238](https://github.com/openova-io/openova/pull/11238) | #11236 | fix(aws): a region paired with another provider group carrie |
+| 2026-12-22T00:49 | [#11237](https://github.com/openova-io/openova/pull/11237) | feat(site-tunnel): the chart bp-site-tunnel and kit slot 26c |  |
 | 2026-12-21T14:16 | [#11236](https://github.com/openova-io/openova/pull/11236) | #11221 | fix(aws): the third cloud's pack names what the cloud stores |
 | 2026-12-21T15:59 | [#11235](https://github.com/openova-io/openova/pull/11235) | #11221 | fix(providers): the second cloud's pack publishes the site t |
 | 2026-12-21T15:53 | [#11232](https://github.com/openova-io/openova/pull/11232) | fix(site-tunnel): an agent keeps the gateway node's WireGuar |  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-21T11:32 | [#11220](https://github.com/openova-io/openova/pull/11220) | #11218 | fix(node-content): build the signed, reproducible artifact a |
 | 2026-12-21T09:04 | [#11219](https://github.com/openova-io/openova/pull/11219) | #11120 | fix(cnpg-pair): the database-engine render test lists the li |
 | 2026-12-21T09:13 | [#11218](https://github.com/openova-io/openova/pull/11218) | fix(ci-runner): our runner runs the warm-up again, so every  |  |
-| 2026-12-21T08:30 | [#11217](https://github.com/openova-io/openova/pull/11217) | #11196 | fix(ci): every build that publishes a pinned image holds its |
-| 2026-12-21T07:42 | [#11216](https://github.com/openova-io/openova/pull/11216) | #1 | fix(provisioner): each region names its provider and its cre |
 
 ---
 
