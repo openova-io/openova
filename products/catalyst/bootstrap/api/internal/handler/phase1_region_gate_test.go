@@ -292,7 +292,7 @@ func TestTheNetworkRegistryReachesEveryRegionBeforeThePrimaryIsInstalled(t *test
 	if err := os.MkdirAll(filepath.Join(work, id), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	state := `{"version":4,"outputs":{"network_registry":{"value":"{\"regions\":[{\"code\":\"a\"},{\"code\":\"b\"}]}","type":"string"}},"resources":[]}`
+	state := `{"version":4,"outputs":{"network_registry":{"value":"{\"regions\":[{\"code\":\"a\",\"edgeAddress\":\"192.0.2.20\"},{\"code\":\"b\",\"edgeAddress\":\"192.0.2.30\"}]}","type":"string"}},"resources":[]}`
 	if err := os.WriteFile(filepath.Join(work, id, "terraform.tfstate"), []byte(state), 0o600); err != nil {
 		t.Fatal(err)
 	}
