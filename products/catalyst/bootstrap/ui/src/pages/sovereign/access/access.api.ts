@@ -9,7 +9,7 @@
  *   PUT    /api/v1/sovereigns/{id}/access/targets/{ns}/{name}      {spec} (If-Match: absent when adding)
  *   DELETE /api/v1/sovereigns/{id}/access/targets/{ns}/{name}
  *   GET    /api/v1/sovereigns/{id}/access/grants
- *   POST   /api/v1/sovereigns/{id}/access/grants                   {namespace, target, reason, ticket?, notBefore, notAfter}
+ *   POST   /api/v1/sovereigns/{id}/access/grants                   {namespace, target, account?, reason, ticket?, notBefore, notAfter}
  *   POST   /api/v1/sovereigns/{id}/access/grants/{ns}/{name}/approvals
  *   DELETE /api/v1/sovereigns/{id}/access/grants/{ns}/{name}       (withdraw, reject or revoke)
  *   GET    /api/v1/sovereigns/{id}/k8s/accesssession
@@ -39,6 +39,8 @@ export interface AccessTargetRow {
   approverMinTier: string
   requesterMinTier: string
   maxDuration: string
+  /** The accounts a request names one of; empty or absent when the target offers none. */
+  accounts?: string[]
   ready: string
   mayRequest: boolean
   mayApprove: boolean
@@ -134,6 +136,8 @@ export interface AccessTargetSpec {
 export interface GrantRequest {
   namespace: string
   target: string
+  /** One of the target's accounts; absent when it offers none. */
+  account?: string
   reason: string
   ticket?: string
   notBefore?: string

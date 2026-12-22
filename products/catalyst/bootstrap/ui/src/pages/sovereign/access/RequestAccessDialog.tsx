@@ -1,8 +1,8 @@
 /**
  * RequestAccessDialog.tsx — asks for time-bound access to a target through
  * POST /access/grants. The window is chosen from fixed lengths no longer than
- * the target's longest window; the reason is 10 to 500 characters, as the
- * route requires.
+ * the target's longest window; the reason is 10 to 500 characters, and a
+ * target that offers accounts needs one of them named, as the route requires.
  */
 
 import { useState } from 'react'
@@ -78,6 +78,7 @@ export function RequestAccessDialog({
   const [key, setKey] = useState(fixed ? keyOf(fixed) : open[0] ? keyOf(open[0]) : '')
   const target = fixed ?? open.find((t) => keyOf(t) === key)
   const [windowMs, setWindowMs] = useState(() => defaultWindow(target))
+  const [account, setAccount] = useState('')
   const [reason, setReason] = useState('')
   const [ticket, setTicket] = useState('')
   const [busy, setBusy] = useState(false)
@@ -86,15 +87,18 @@ export function RequestAccessDialog({
 
   const allowed = windowsOf(target)
   const ms = allowed.some((w) => w.ms === windowMs) ? windowMs : defaultWindow(target)
+  const accounts = target?.accounts ?? []
+  const accountOK = accounts.length === 0 || accounts.includes(account)
   const trimmed = reason.trim()
   const reasonOK = trimmed.length >= 10 && trimmed.length <= 500
-  const ready = !!target && reasonOK && !busy && !sent
+  const ready = !!target && accountOK && reasonOK && !busy && !sent
 
   const submit = async () => {
-    if (!target || !reasonOK) return
+    if (!target || !accountOK || !reasonOK) return
     setBusy(true)
     setFailed('')
     const body: GrantRequest = { namespace: target.namespace, target: target.name, reason: trimmed, ...windowFrom(ms) }
+    if (accounts.length > 0) body.account = account
     if (ticket.trim()) body.ticket = ticket.trim()
     try {
       const out = (await requestGrant(id, body)) as { grant?: { message?: string }; message?: string }
@@ -136,6 +140,7 @@ export function RequestAccessDialog({
                 value={key}
                 onChange={(e) => {
                   setKey(e.target.value)
+                  setAccount('')
                   setWindowMs(defaultWindow(open.find((t) => keyOf(t) === e.target.value)))
                 }}
               >
@@ -147,6 +152,19 @@ export function RequestAccessDialog({
               </select>
             </label>
           )}
+          {accounts.length > 0 ? (
+            <label className="block">
+              <span className={label}>Account</span>
+              <select data-testid="access-request-account" required className={field} value={account} onChange={(e) => setAccount(e.target.value)}>
+                <option value="">Choose an account</option>
+                {accounts.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           <label className="block">
             <span className={label}>Reason (10 to 500 characters)</span>
             <textarea data-testid="access-request-reason" rows={3} maxLength={500} className={field} value={reason} onChange={(e) => setReason(e.target.value)} />

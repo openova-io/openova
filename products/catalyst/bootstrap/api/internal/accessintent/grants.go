@@ -189,8 +189,12 @@ func (rt *Routes) request(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case b.Account != "":
-		(&refusal{http.StatusUnprocessableEntity, "account-not-allowed", "a pod target is entered as the session's own account; account must be empty"}).write(w)
+	case !t.OffersAccount(b.Account):
+		text := "the target " + ns + "/" + tn + " offers no account; account must be empty"
+		if offered := accountsOf(t); len(offered) > 0 {
+			text = "account must name one of the accounts the target " + ns + "/" + tn + " offers: " + strings.Join(offered, ", ")
+		}
+		(&refusal{http.StatusUnprocessableEntity, "account-not-allowed", text}).write(w)
 		return
 	case !emailRE.MatchString(c.who.email) || len(c.who.email) > 254:
 		(&refusal{http.StatusUnprocessableEntity, "email-invalid", "the e-mail address of the session is not one a grant can name"}).write(w)
@@ -225,6 +229,9 @@ func (rt *Routes) request(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.Ticket != "" {
 		spec["ticket"] = b.Ticket
+	}
+	if b.Account != "" {
+		spec["account"] = b.Account
 	}
 	obj := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": apiVersion, "kind": kindGrant, "spec": spec}}
 	obj.SetNamespace(ns)

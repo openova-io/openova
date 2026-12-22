@@ -386,3 +386,60 @@ func TestRouteTable(t *testing.T) {
 		t.Errorf("doc.go cites %d places of the rules and names %d refusals, want the rules and refusals of every route", cites, codes)
 	}
 }
+
+// TestRequestNamesAnAccount: a request on a target that offers accounts (the
+// principals of kind ssh, the modes of kind database) names one of them and
+// the grant's file carries it; any other account, or none, is refused with
+// the accounts offered. A target that offers none takes no account. The row
+// of a target lists what it offers.
+func TestRequestNamesAnAccount(t *testing.T) {
+	e := newEnv(t)
+	policy := map[string]interface{}{"requesters": map[string]interface{}{"minTier": "developer"}, "maxDuration": "55m"}
+	for name, kind := range map[string]string{"vm": "ssh", "orders": "database", "desk": "rdp", "page": "web"} {
+		e.target("shop", name, map[string]interface{}{"kind": kind, kind: kindSpecs()[kind], "policy": policy})
+	}
+	for _, c := range []struct{ target, account, offered string }{
+		{"vm", "reader", ""},
+		{"orders", "rw", ""},
+		{"desk", "", ""},
+		{"page", "", ""},
+		{"open", "", ""},
+		{"vm", "", "ops, reader"},
+		{"vm", "root", "ops, reader"},
+		{"orders", "", "ro, rw"},
+		{"orders", "postgres", "ro, rw"},
+		{"desk", "svc-a", "offers no account"},
+		{"page", "me", "offers no account"},
+		{"open", "root", "offers no account"},
+	} {
+		b := ask("shop", c.target, 0, 30*time.Minute)
+		if c.account != "" {
+			b["account"] = c.account
+		}
+		status, _, body := e.do(dev, "POST", "/grants", b)
+		if c.offered != "" {
+			if status != 422 || body["error"] != "account-not-allowed" || !strings.Contains(message(body), c.offered) {
+				t.Errorf("%s as %q = %d %v, want 422 account-not-allowed with %q", c.target, c.account, status, body, c.offered)
+			}
+			continue
+		}
+		g, _ := body["grant"].(map[string]any)
+		if status != 202 || g == nil {
+			t.Errorf("%s as %q = %d %v, want 202", c.target, c.account, status, body)
+			continue
+		}
+		if got, _ := spec1(t, e, pluralGrants, g["name"].(string))["account"].(string); got != c.account {
+			t.Errorf("%s: the file names the account %q, want %q", c.target, got, c.account)
+		}
+	}
+	_, _, body := e.do(dev, "GET", "/targets", nil)
+	got := map[string]string{}
+	for _, it := range items(body) {
+		got[it["name"].(string)] = fmt.Sprint(it["accounts"])
+	}
+	for name, want := range map[string]string{"vm": "[ops reader]", "orders": "[ro rw]", "desk": "[]", "page": "[]", "open": "[]"} {
+		if got[name] != want {
+			t.Errorf("the row of %s offers %s, want %s", name, got[name], want)
+		}
+	}
+}

@@ -32,7 +32,8 @@ type targetRow struct {
 	ApproverMinTier  string            `json:"approverMinTier"`
 	RequesterMinTier string            `json:"requesterMinTier"`
 	MaxDuration      string            `json:"maxDuration"`
-	Ready            string            `json:"ready"` // the status of condition Ready; "" while the controller has written none
+	Accounts         []string          `json:"accounts"` // the accounts a grant names one of; empty when the target offers none
+	Ready            string            `json:"ready"`    // the status of condition Ready; "" while the controller has written none
 	MayRequest       bool              `json:"mayRequest"`
 	MayApprove       bool              `json:"mayApprove"`
 }
@@ -40,7 +41,7 @@ type targetRow struct {
 func (c call) targetRow(t *accessv1.AccessTarget) targetRow {
 	r := targetRow{Namespace: t.Namespace, Name: t.Name, DisplayName: t.Spec.DisplayName, Kind: t.Spec.Kind, Selector: map[string]string{},
 		ApprovalRequired: t.ApprovalRequired(), ApprovalCount: t.ApprovalCount(), ApproverMinTier: t.ApproverMinTier(),
-		RequesterMinTier: t.RequesterMinTier(), MaxDuration: t.Spec.Policy.MaxDuration}
+		RequesterMinTier: t.RequesterMinTier(), MaxDuration: t.Spec.Policy.MaxDuration, Accounts: accountsOf(t)}
 	if r.DisplayName == "" {
 		r.DisplayName = t.Name
 	}
@@ -58,6 +59,18 @@ func (c call) targetRow(t *accessv1.AccessTarget) targetRow {
 	r.MayRequest = c.who.atLeast(t.RequesterMinTier(), "") == nil
 	r.MayApprove = c.who.org == "" && c.who.atLeast(t.ApproverMinTier(), "") == nil
 	return r
+}
+
+// accountsOf is the accounts target t offers, as OffersAccount takes them:
+// the principals of kind ssh, the modes of kind database, none of any other.
+func accountsOf(t *accessv1.AccessTarget) []string {
+	switch {
+	case t.Spec.Kind == accessv1.KindSSH && t.Spec.SSH != nil:
+		return append([]string{}, t.Spec.SSH.Principals...)
+	case t.Spec.Kind == accessv1.KindDatabase && t.Spec.Database != nil:
+		return append([]string{}, t.Spec.Database.Modes...)
+	}
+	return []string{}
 }
 
 // GET /targets: the targets of the primary region the caller sees.
