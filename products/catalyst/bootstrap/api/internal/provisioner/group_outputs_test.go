@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,7 +55,16 @@ func registryJSON(t *testing.T, mtu int, entries ...map[string]any) string {
 // fails the packs' tests and this one together.
 func packEntry(t *testing.T, file string) map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(modulePath(t), "testdata", file))
+	var raw []byte
+	var err error
+	switch file {
+	case "huawei-entry.json":
+		raw, err = os.ReadFile("../../../../../../infra/providers/_shared/testdata/huawei-entry.json")
+	case "aws-entry.json":
+		raw, err = os.ReadFile("../../../../../../infra/providers/_shared/testdata/aws-entry.json")
+	default:
+		t.Fatalf("no pack publishes the entry %s", file)
+	}
 	if err != nil {
 		t.Fatalf("read the published entry: %v", err)
 	}
@@ -251,8 +259,12 @@ func TestMergeGroupOutputs_Refusals(t *testing.T) {
 }
 
 func TestCheckMergedRegistry(t *testing.T) {
-	a := func() map[string]any { return registryEntry("ra1", 1, "10.0.0.0/16", "10.128.0.0/16", "10.96.0.0/16", true) }
-	b := func() map[string]any { return registryEntry("rb1", 2, "10.1.0.0/16", "10.129.0.0/16", "10.97.0.0/16", true) }
+	a := func() map[string]any {
+		return registryEntry("ra1", 1, "10.0.0.0/16", "10.128.0.0/16", "10.96.0.0/16", true)
+	}
+	b := func() map[string]any {
+		return registryEntry("rb1", 2, "10.1.0.0/16", "10.129.0.0/16", "10.97.0.0/16", true)
+	}
 	cases := []struct {
 		name    string
 		entries func() []map[string]any
