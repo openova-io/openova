@@ -18,7 +18,8 @@ import (
 // and A21). In the primary region, in a namespace of its own (acc-g13-<run>),
 // it applies the target and the grants of tests/acceptance/sovereign/fixtures/access/g13
 // as the Flux account and reads their status once a second; each step names
-// what it asserts. The check deletes the namespace, and with it every object it
+// what it asserts. The last step reads every region, because the controller
+// runs in each (ACC-250). The check deletes the namespace, and with it every object it
 // applied; the service account access-session that the controller makes in
 // namespace guacamole for the targets of kind pod is the controller's own.
 const (
@@ -152,7 +153,7 @@ func (c accG13Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 		watched(func(ev Evidence) error { return accG13Order(scheduled, "Scheduled", "Active", scheduled.from, ev) }))
 	checkStep(rec, accG13ID, 7, "an approved grant with a window of 90 seconds is Expired within 10 seconds of notAfter",
 		watched(func(ev Evidence) error { return accG13Order(expiring, "Active", "Expired", expiring.to, ev) }))
-	checkStep(rec, accG13ID, 8, "the controller runs in the primary region only", func(ev Evidence) error {
+	checkStep(rec, accG13ID, 8, "the controller runs in every region", func(ev Evidence) error {
 		return c.placement(ctx, cc.Regions, ev)
 	})
 	return nil
@@ -286,30 +287,22 @@ func accG13Order(g *accG13Grant, a, b string, edge time.Time, ev Evidence) error
 	return nil
 }
 
-// placement wants the Deployment of the controller ready in the primary region
-// and no pod of the controller in any other.
+// placement wants a ready replica of the Deployment of the controller in every
+// region: kit slot 52 installs it on each control plane, and each controller
+// opens the sessions of its own region's targets (ACC-250). The count of every
+// region that has the Deployment is recorded, also when another region fails.
 func (c accG13Check) placement(ctx context.Context, regions []kube.Region, ev Evidence) error {
-	var d kube.Object
-	if err := c.get(ctx, regions[0], &d, "deployment", "access-controller", "-n", "guacamole"); err != nil {
-		return err
-	}
-	ready, others := d.Int("status", "readyReplicas"), map[string][]string{}
-	ev["primary"], ev["others"] = map[string]any{"region": regions[0].ID, "readyReplicas": ready}, others
-	if ready < 1 {
-		return fmt.Errorf("the primary region %s has no ready replica of Deployment guacamole/access-controller", regions[0].ID)
-	}
-	for _, r := range regions[1:] {
-		var list kube.List
-		if err := c.get(ctx, r, &list, "pods", "-n", "guacamole", "-l", "app.kubernetes.io/name=access-controller"); err != nil {
-			return err
+	ready, errs := map[string]int{}, []error{}
+	ev["readyReplicas"] = ready
+	for _, r := range regions {
+		var d kube.Object
+		if err := c.get(ctx, r, &d, "deployment", "access-controller", "-n", "guacamole"); err != nil {
+			errs = append(errs, err)
+			continue
 		}
-		others[r.ID] = []string{}
-		for _, p := range list.Items {
-			others[r.ID] = append(others[r.ID], p.Name())
-		}
-		if len(others[r.ID]) > 0 {
-			return fmt.Errorf("region %s, not the primary, runs pods of the controller: %v", r.ID, others[r.ID])
+		if ready[r.ID] = d.Int("status", "readyReplicas"); ready[r.ID] < 1 {
+			errs = append(errs, fmt.Errorf("region %s has no ready replica of Deployment guacamole/access-controller", r.ID))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
