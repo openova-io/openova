@@ -109,7 +109,7 @@ spec:
   enableServiceLinks: false
   containers:
     - name: function-test
-      image: {{ $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" | quote }}
+      image: {{ printf "%s/%s" (splitList "/" .Values.proxy.image.registry | first) (required "functionTest.image is required" $ft.image) | quote }}
       imagePullPolicy: IfNotPresent
       resources:
         requests:
