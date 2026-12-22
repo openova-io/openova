@@ -361,9 +361,10 @@ export class KitUpstream implements Upstream {
     if (this.closed || this.o.warmMax <= 0) return;
     const ready = this.warm.findIndex((c) => c.key === key && !c.killed);
     if (ready >= 0) return void this.warm.push(...this.warm.splice(ready, 1));
-    // a second one of the same prompt, on another login, does not push out another conversation's
+    // one of the same prompt, on another login, makes room before another conversation's does
     const prompt = key.split(" ")[0];
-    if (this.warm.length >= this.o.warmMax && this.warm.some((c) => !c.killed && c.key.startsWith(prompt))) return;
+    const twin = this.warm.length < this.o.warmMax ? undefined : this.warm.find((c) => !c.killed && c.key.startsWith(prompt));
+    if (twin) this.drop(twin);
     const child = this.start(key, spec, token);
     child.idle = setTimeout(() => this.drop(child), this.o.warmIdleMs);
     child.idle.unref();

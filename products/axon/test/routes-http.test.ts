@@ -116,7 +116,7 @@ test("API keys guard /v1, however the path is written, and nothing else", async 
 });
 
 test("the bodies held at once are bounded: 429 with Retry-After, and room again after an answer", async () => {
-  const b = await serve({ maxBufferBytes: 3000 });
+  const b = await serve({ maxBufferBytes: 4000 });
   try {
     const ask = (size: number) => b.post("/v1/chat/completions", { ...chat, user: "x".repeat(size) });
     // no declared length: chunked
@@ -158,6 +158,7 @@ test("a body counts by what it takes once parsed, not by its length", async () =
   try {
     const ask = (x: unknown) => b.post("/v1/chat/completions", { ...chat, x });
     await error(await ask(Array(20_000).fill({})), 413, "request_too_large", "invalid_request_error");
+    await error(await ask(Object.fromEntries(Array.from({ length: 20_000 }, (_, i) => [`k${i}`, 1]))), 413, "request_too_large", "invalid_request_error");
     assert.equal((await ask("x".repeat(60_000))).status, 200);
     assert.equal((await ask(Array(1000).fill({}))).status, 200, "the room is free again");
   } finally {
