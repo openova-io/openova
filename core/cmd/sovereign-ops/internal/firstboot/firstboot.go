@@ -14,8 +14,13 @@
 // values omit them; a key in the values overrides the default. User data may
 // hand the values file and its other files in one generic staging folder
 // (staging.go); the program places each at its final path before the steps.
+// Where a cloud may store no value of the installation in user data, user data
+// names an object instead, and the program reads the same files from it
+// (document.go).
 //
 //	sovereign-ops firstboot run --want <version>   the whole first boot
+//	sovereign-ops firstboot run --document <address> --document-region <region> --document-sha256 <sum>
+//	                                               the same, the files and the version from an object
 //	sovereign-ops firstboot render --values <file> --root <dir>
 //	sovereign-ops firstboot log-push               the boot log, every 30s
 //	sovereign-ops firstboot retry-apply --file <file>
@@ -35,7 +40,7 @@ import (
 	"time"
 )
 
-const usage = "usage: firstboot run --want <version> [--root <dir>] [--values <file>] | render --values <file> --root <dir> | log-push [--root <dir>] [--values <file>] | retry-apply --file <file> [--root <dir>] | defaults --repo <dir> (--out <file> | --check <file>)"
+const usage = "usage: firstboot run (--want <version> | --document <https address> --document-region <region> --document-sha256 <sum>) [--root <dir>] [--values <file>] | render --values <file> --root <dir> | log-push [--root <dir>] [--values <file>] | retry-apply --file <file> [--root <dir>] | defaults --repo <dir> (--out <file> | --check <file>)"
 
 // Main runs one action of the first boot.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -47,6 +52,9 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	root := fs.String("root", "/", "the root folder of the node")
 	values := fs.String("values", "", "the values file (default <root>"+defaultValues+")")
 	want := fs.String("want", "", "the node content version the values were written for")
+	docURL := fs.String("document", "", "the https address of the object that holds the first boot's document")
+	docRegion := fs.String("document-region", "", "the region of the object's store")
+	docSum := fs.String("document-sha256", "", "the sha256 of the object")
 	file := fs.String("file", "", "the manifest retry-apply applies")
 	interval := fs.Duration("every", 30*time.Second, "the wait between two tries")
 	times := fs.Int("times", 60, "how often log-push sends the log")
@@ -63,14 +71,22 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	}
 	switch args[0] {
 	case "run":
-		if *want == "" {
+		named := *docURL != "" || *docRegion != "" || *docSum != ""
+		if (*want == "") != named {
 			return nil, errors.New(usage)
+		}
+		var doc *document
+		if named {
+			var err error
+			if doc, err = newDocument(*docURL, *docRegion, *docSum); err != nil {
+				return nil, err
+			}
 		}
 		self, err := os.Executable()
 		if err != nil {
 			return nil, err
 		}
-		b := &boot{root: *root, values: vals, r: execRunner{log: stderr}, log: stderr, sleep: sleepCtx, self: self, hostname: os.Hostname}
+		b := &boot{root: *root, values: vals, doc: doc, r: execRunner{log: stderr}, log: stderr, sleep: sleepCtx, self: self, hostname: os.Hostname}
 		return runBoot(ctx, b, *want)
 	case "render":
 		if *values == "" || *root == "/" {
@@ -122,6 +138,13 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 func runBoot(ctx context.Context, b *boot, want string) ([]string, error) {
 	if _, err := os.Stat(b.path(doneDir + "/complete")); err == nil {
 		return []string{"first boot already complete"}, nil
+	}
+	if b.doc != nil {
+		version, err := b.placeDocument(ctx)
+		if err != nil {
+			return nil, b.fail(ctx, documentMark, err)
+		}
+		want = version
 	}
 	// The staging folder is opened once, its path checked on the handles,
 	// and every staged file is reached through it; a folder or values file

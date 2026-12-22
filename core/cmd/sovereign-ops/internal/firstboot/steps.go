@@ -36,6 +36,7 @@ const (
 type boot struct {
 	root   string
 	values string
+	doc    *document // the object the files come from; nil: user data wrote them
 	v      Values
 	r      Runner
 	log    io.Writer

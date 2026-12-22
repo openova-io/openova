@@ -156,7 +156,7 @@ variables {
   regions               = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
   variables             = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables
   node_content_digest   = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-  node_content_version  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  node_content_version  = "v9.99.0-k3s1-1"
 }
 
 run "the_cloud_controller_writes_pod_routes_into_the_control_planes_table" {

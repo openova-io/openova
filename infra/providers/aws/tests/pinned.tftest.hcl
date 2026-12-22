@@ -326,6 +326,106 @@ run "pinned_a_second_version_given_is_refused" {
   expect_failures = [data.aws_ami_ids.node]
 }
 
+# ---- Both set: the program of the image must read the document ----
+
+# The control plane's user data only names the object that holds its document
+# (first-boot.tf). A first-boot program older than that source stops at its
+# first command and the parent sees only silence, so the pack refuses such a
+# content version at plan, before anything is created. In these runs AWS
+# answers with an image of the pinned digest, as in the runs above: the version
+# is the only difference between a refused run and an accepted one.
+
+run "pinned_the_version_before_the_document_is_refused" {
+  command = plan
+
+  variables {
+    node_content_version = "v1.35.10-k3s1-1"
+  }
+
+  expect_failures = [data.aws_ami_ids.node]
+}
+
+# The parts of a version are numbers: k3s 1.35.9 comes before 1.35.10.
+run "pinned_an_older_k3s_with_a_higher_last_number_is_refused" {
+  command = plan
+
+  variables {
+    node_content_version = "v1.35.9-k3s1-30"
+  }
+
+  expect_failures = [data.aws_ami_ids.node]
+}
+
+# A version the pack cannot order is not taken on trust.
+run "pinned_a_version_of_another_form_is_refused" {
+  command = plan
+
+  variables {
+    node_content_version = "latest"
+  }
+
+  expect_failures = [data.aws_ami_ids.node]
+}
+
+run "pinned_the_version_the_repository_builds_is_accepted" {
+  command = plan
+
+  variables {
+    node_content_version = yamldecode(file("../../node-content/manifest.yaml")).contentVersion
+  }
+
+  assert {
+    condition     = length(aws_instance.cp) == 1 && alltrue([for k, i in aws_instance.cp : i.ami == "ami-0fedcba9876543210"])
+    error_message = "The content version infra/node-content/manifest.yaml builds is not booted."
+  }
+
+  assert {
+    condition     = local.node_content_document_since == yamldecode(file("../../node-content/manifest.yaml")).program.readsDocumentSince
+    error_message = "The pack and infra/node-content/manifest.yaml (program.readsDocumentSince) name different first versions of the program that reads a document."
+  }
+}
+
+run "pinned_the_first_version_with_the_document_is_accepted" {
+  command = plan
+
+  variables {
+    node_content_version = yamldecode(file("../../node-content/manifest.yaml")).program.readsDocumentSince
+  }
+
+  assert {
+    condition     = length(aws_instance.cp) == 1
+    error_message = "The first content version whose program reads a document is not accepted."
+  }
+}
+
+run "pinned_the_first_build_of_a_newer_k3s_is_accepted" {
+  command = plan
+
+  variables {
+    node_content_version = "v1.36.0-k3s1-1"
+  }
+
+  assert {
+    condition     = length(aws_instance.cp) == 1
+    error_message = "The first build of a newer k3s is not accepted."
+  }
+}
+
+# With no control plane planned nothing boots the image: nothing is refused.
+run "pinned_workers_only_ask_for_no_version" {
+  command = plan
+
+  variables {
+    regions              = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = "" })]
+    node_content_version = "v1.35.10-k3s1-1"
+  }
+
+  assert {
+    condition     = length(aws_instance.cp) == 0 && length(data.aws_ami_ids.node) == 0
+    error_message = "A plan of workers only looks an image up."
+  }
+}
+
 # ---- Both set, two regions: one per cloud ----
 
 # The fixture's region on this cloud and one peer region on another cloud with
