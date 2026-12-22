@@ -342,3 +342,50 @@ func TestSeedRegionsKeepsTheInlineSubstitutes(t *testing.T) {
 		}
 	}
 }
+
+// TestSeedRegionsWaitsForTheSiteTunnel: the parent writes the site tunnel in
+// passes, the first with no peer, and the mesh keys only when the tunnel
+// answers in both directions. Until bootstrap-kit carries the mesh key the run
+// is transient and commits nothing, not even the region that is finished: Git
+// would keep putting the unfinished tunnel back. The next run then seeds the
+// finished values.
+func TestSeedRegionsWaitsForTheSiteTunnel(t *testing.T) {
+	const finished = `[{"listenPort":51820,"peers":[{"name":"mesh-a","publicKey":"cHVibGlj"}]}]`
+	kit := func(tunnel string) map[string]interface{} {
+		return map[string]interface{}{"SITE_TUNNEL_ENABLED": "true", "SITE_TUNNEL_JSON": tunnel}
+	}
+	done := func() map[string]interface{} {
+		m := kit(finished)
+		m["CILIUM_MESH_PEERS_JSON"] = `[{"name":"mesh-a","port":2379,"ips":["192.0.2.10"]}]`
+		return m
+	}
+	for name, unfinished := range map[string]map[string]interface{}{
+		"no peer yet":                     kit(`[{"listenPort":51820,"peers":[]}]`),
+		"a peer that does not answer yet": kit(finished),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := fake.New()
+			defer w.Close()
+			a, b := regionCluster("a", "region-a"), regionCluster("b", "region-b")
+			setInline(a, "bootstrap-kit", done())
+			setInline(b, "bootstrap-kit", unfinished)
+			peers := []Peer{{Key: "b", Cluster: b}}
+			_, err := seedRegions(a, peers, w, "region-b")
+			if !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "the site tunnel of region region-b is not finished") {
+				t.Errorf("error = %v, want a transient one (exit 75, the Job retries) naming region-b", err)
+			}
+			if n := len(w.Commits()); n != 0 {
+				t.Fatalf("%d commits with an unfinished tunnel, want none", n)
+			}
+			setInline(b, "bootstrap-kit", done())
+			if _, err := seedRegions(a, peers, w, "region-b"); err != nil || len(w.Commits()) != 1 {
+				t.Fatalf("finished tunnel: error %v, %d commits, want one", err, len(w.Commits()))
+			}
+			file, _, err := w.Read(context.Background(), gitwrite.RegionPlatform(fqdn, []string{"root"}, []string{"region-b"}), repo,
+				"clusters/"+fqdn+"/regions/region-b/platform/root/bootstrap-kit.yaml")
+			if err != nil || !strings.Contains(string(file), "publicKey") {
+				t.Fatalf("region-b: error %v, committed bootstrap-kit.yaml without the peer:\n%s", err, file)
+			}
+		})
+	}
+}
