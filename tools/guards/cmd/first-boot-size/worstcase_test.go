@@ -138,9 +138,9 @@ func TestTheGeneratedModule(t *testing.T) {
 // fakeTofu answers like OpenTofu: the output of each root the generated
 // main.tf names, per region of the variables it was given.
 type fakeTofu struct {
-	calls  []string
-	fail   string
-	noNine bool
+	calls        []string
+	fail         string
+	noLastWorker bool
 	// versions and digests are the node_content_version and the
 	// node_content_digest of each render, in order.
 	versions, digests []string
@@ -184,8 +184,8 @@ func (f *fakeTofu) run(dir string, args ...string) ([]byte, error) {
 			if v.Version != "" {
 				value[r.Code] = "#cloud-config\nwant: " + v.Version + "\n"
 			}
-			if !f.noNine {
-				value[r.Code+"-w9"] = "#cloud-config\n# a comment\nworker: " + r.Code + "\n"
+			if !f.noLastWorker {
+				value[r.Code+"-w80"] = "#cloud-config\n# a comment\nworker: " + r.Code + "\n"
 			}
 		}
 		if m[1] == "registry_mirror_yaml_huawei" {
@@ -274,7 +274,7 @@ func TestTheWorstCaseRefusesWhatItCannotRender(t *testing.T) {
 		{"a provider with no worst-case data", []string{"-root", repo, "-dir", "x", "-provider", "huawei"}, fakeTofu{}, "needs -dir and -provider, one of aws"},
 		{"no folder", []string{"-root", repo, "-provider", "aws"}, fakeTofu{}, "needs -dir and -provider"},
 		{"OpenTofu fails", []string{"-root", repo, "-provider", "aws"}, fakeTofu{fail: "apply"}, "the huawei worst-case render: exit status 1"},
-		{"no ninth worker", []string{"-root", repo, "-provider", "aws"}, fakeTofu{noNine: true}, "the aws render of worker_user_data has no key me-central-1-a-w9"},
+		{"no last worker", []string{"-root", repo, "-provider", "aws"}, fakeTofu{noLastWorker: true}, "the aws render of worker_user_data has no key me-central-1-a-w80"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

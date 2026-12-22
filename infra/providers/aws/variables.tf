@@ -88,9 +88,14 @@ variable "regions" {
     condition     = length(distinct([for r in var.regions : r.cloud_region])) == 1
     error_message = "Every regions[].cloud_region must be the same: the aws pack runs every region in the cloud region of regions[0], each in its own network."
   }
+  # Worker i of a region takes offset 20 + i of its subnet B (local.workers):
+  # the workers 1 to 80 sit on the last octets 20 to 99 of its first /24, the
+  # length of address the worst case of the size guard measures
+  # (user_data_worst_case.json). With the control plane that is 81 of the 256
+  # node ranges of the region's pod /16, the rest left to the day-2 pools.
   validation {
-    condition     = alltrue([for r in var.regions : r.worker_count >= 0 && r.worker_count <= 9 && floor(r.worker_count) == r.worker_count])
-    error_message = "regions[].worker_count must be a whole number from 0 to 9."
+    condition     = alltrue([for r in var.regions : r.worker_count >= 0 && r.worker_count <= 80 && floor(r.worker_count) == r.worker_count])
+    error_message = "regions[].worker_count must be a whole number from 0 to 80."
   }
   # The architect's decision of 20 December: the control-plane user data is
   # the rendered file itself, and the worst case of the shell first boot
