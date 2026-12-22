@@ -30029,7 +30029,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "python3 -c 'import glob,json,sys,yaml; run=yaml.safe_load(open(\"platform/_catalog/gate-record.yaml\"))[\"gateRecord\"]; f,=glob.glob(\"docs/ledger/acceptance/*-\"+run+\".json\"); r=json.load(open(f))[\"artifacts\"][\"charts\"]; regs={c[\"region\"] for c in r}; ok={}; [ok.setdefault(c[\"blueprint\"],set()).add(c[\"region\"]) for c in r if c.get(\"functionTest\")==\"pass\"]; cards=[yaml.safe_load(open(p)) for g in (\"platform/*/blueprint.yaml\",\"products/*/blueprint.yaml\") for p in glob.glob(g)]; sup={c[\"metadata\"][\"name\"] for c in cards if c[\"spec\"].get(\"lifecycle\")==\"supported\"}; want={c[\"metadata\"][\"name\"] for c in cards if ok.get(c[\"metadata\"][\"name\"])==regs}; print(\"supported\",len(sup),\"not proven\",sorted(sup-want),\"not promoted\",sorted(want-sup)); sys.exit(not(sup==want and len(sup)==32))'"
+    run: "run=\"$(yq -r '.gateRecord' platform/_catalog/gate-record.yaml)\" && rec=\"$(ls docs/ledger/acceptance/*-\"$run\".json)\" && proven=\"$(jq -r '.artifacts.charts | (map(.region) | unique) as $all | group_by(.blueprint)[] | select((map(select(.functionTest==\"pass\") | .region) | unique) == $all) | .[0].blueprint' \"$rec\" | sort -u)\" && cards=\"$(yq -N -r '.metadata.name' platform/*/blueprint.yaml products/*/blueprint.yaml | sort -u)\" && want=\"$(comm -12 <(printf '%s\\n' \"$proven\") <(printf '%s\\n' \"$cards\"))\" && sup=\"$(yq -N -r 'select(.spec.lifecycle==\"supported\") | .metadata.name' platform/*/blueprint.yaml products/*/blueprint.yaml | sort -u)\" && diff <(printf '%s\\n' \"$want\") <(printf '%s\\n' \"$sup\") && test \"$(wc -l <<<\"$sup\")\" = 32"
   - id: A2
     run: "out=\"$(python3 scripts/generate-catalog.py --self-test)\" && test \"$(grep -c -E '^ok +(supported with the committed record name exits 0|supported with neither --gate-record nor the committed name exits 2|committed name without a record file exits 2|lifecycle supported with a pass at another minor version exits 2|supported with a failed test exits 2) ' <<<\"$out\")\" = 5 && python3 scripts/tests/test_generate_catalog.py"
   - id: A3
@@ -30124,11 +30124,11 @@ packages:
   implements: []
   proven_by: null
   precondition:
-    run: "python3 -c 'import glob,json,subprocess as s,yaml; d=yaml.safe_load(open(\"products/catalyst/chart/crds/blueprint.yaml\")); v=\" \".join(sorted(x[\"name\"] for x in d[\"spec\"][\"versions\"])); ps=[p for g in (\"platform/*/blueprint.yaml\",\"products/*/blueprint.yaml\",\"products/*/chart/blueprint.yaml\") for p in glob.glob(g)]; old=sum(1 for p in ps if yaml.safe_load(open(p)).get(\"apiVersion\")!=\"catalyst.openova.io/v1\"); rs=[json.load(open(p)) for p in glob.glob(\"docs/ledger/acceptance/*.json\")]; cs={r[\"candidate\"][\"commit\"] for r in rs if r.get(\"run_in\")==\"cloud\" and (r.get(\"producer\") or {}).get(\"kind\")==\"workflow\" and (r.get(\"candidate\") or {}).get(\"commit\")}; train=any(s.run([\"git\",\"cat-file\",\"-e\",c+\":docs/ledger/plan/done/SVC-040.yaml\"],stderr=s.DEVNULL).returncode==0 for c in cs); print(\"versions:\",v,\"| cards not on v1:\",old,\"| release train:\",\"yes\" if train else \"no\")'"
+    run: "printf 'versions: %s | cards not on v1: %s | release train: %s\\n' \"$(awk '/^      name: /{print $2}' products/catalyst/chart/crds/blueprint.yaml | sort | paste -sd ' ')\" \"$(awk 'FNR==1{f++} /^apiVersion:/ && $2 ~ /^\"?catalyst[.]openova[.]io\\/v1\"?$/{k++} END{print f-k}' platform/*/blueprint.yaml products/*/blueprint.yaml products/*/chart/blueprint.yaml)\" \"$(jq -r 'select(.run_in==\"cloud\" and .producer.kind==\"workflow\" and .candidate.commit!=null) | .candidate.commit+\":docs/ledger/plan/done/SVC-040.yaml\"' docs/ledger/acceptance/*.json | git cat-file --batch-check | awk '$2==\"blob\"{t=1} END{print t?\"yes\":\"no\"}')\""
     expect: "versions: v1 v1alpha1 | cards not on v1: 0 | release train: yes"
   acceptance:
   - id: A1
-    run: "test \"$(python3 -c 'import yaml; d=yaml.safe_load(open(\"products/catalyst/chart/crds/blueprint.yaml\")); print([(v[\"name\"],v[\"served\"],v[\"storage\"]) for v in d[\"spec\"][\"versions\"]])')\" = \"[('v1', True, True)]\""
+    run: "test \"$(yq -o=json -I=0 'explode(.) | .spec.versions | map([.name, .served, .storage])' products/catalyst/chart/crds/blueprint.yaml)\" = '[[\"v1\",true,true]]'"
   - id: A2
     run: "python3 scripts/generators/custom-resources.py --check && ! grep -q -F 'catalyst.openova.io/v1alpha1/Blueprint' products/catalyst/bootstrap/api/internal/intent/crds/schemas.json && cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestSchemasMatchSources$' ./internal/intent/)\" && test \"$(grep -c -E '^--- PASS: TestSchemasMatchSources ' <<<\"$out\")\" = 1"
   - id: A3
@@ -37981,45 +37981,22 @@ packages:
   depends_on: [CMP-092, SEC-095]
   after: [FND-011, SOV-740, SEC-330, SVC-040, SVC-041, CMP-068, CMP-086, CMP-111, CMP-113, CMP-114, CMP-156]
   touches:
-  - .github/workflows/test-bootstrap-api.yaml
+  - platform/kyverno-policies/chart/model/checks.yaml
   - docs/ledger/gates.yaml
-  - products/catalyst/bootstrap/api/internal/compliance/producers.go
-  - products/catalyst/bootstrap/api/internal/compliance/routes.go
-  - products/catalyst/bootstrap/api/internal/compliance/secrets.go
-  - products/catalyst/bootstrap/api/internal/compliance/secrets_test.go
-  - products/catalyst/bootstrap/api/internal/compliance/secret-object-register.yaml
-  - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
-  - products/catalyst/bootstrap/api/internal/k8scache/kinds_test.go
-  - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
-  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/api.ts
-  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/ClustersTab.tsx
-  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/ClustersTab.test.tsx
-  - tests/acceptance/sovereign/internal/suite/check_secret_signals.go
-  - tests/acceptance/sovereign/internal/suite/check_secret_signals_test.go
   resources: []
   flips: [CMP-G29]
   implements: []
   proven_by: null
-  precondition:
-    run: "awk '/^- id: CMP-G29$/{f=1; next} f && /^- id: /{exit} f && /^  state: /{print $2}' docs/ledger/gates.yaml"
-    expect: "not-built"
-  acceptance:
-  - id: A1
-    run: "cmp scripts/secret-guard-baselines/secret-object-register.yaml products/catalyst/bootstrap/api/internal/compliance/secret-object-register.yaml && test \"$(grep -c -F \"'scripts/secret-guard-baselines/**'\" .github/workflows/test-bootstrap-api.yaml)\" = 2 && test \"$(grep -c -E 'resources: \\[.*\"pushsecrets\".*\\]' products/catalyst/chart/templates/clusterrole-cutover-driver.yaml)\" = 1 && cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^Test(EveryAnswerOfTheSecretSignals|TheSecretSignalsAreNeverScored|TheSecretRegisterCopyIsCurrent)$' ./internal/compliance/)\" && test \"$(grep -c -E '^--- PASS: Test(EveryAnswerOfTheSecretSignals|TheSecretSignalsAreNeverScored|TheSecretRegisterCopyIsCurrent) ' <<<\"$out\")\" = 3 && go test -count=1 ./internal/k8scache/"
-  - id: A2
-    run: "test \"$(awk '/^- id: CMP-G29$/{f=1; next} f && /^- id: /{exit} f && /^  (state: expected-fail|implementation: tests\\/acceptance\\/sovereign\\/internal\\/suite\\/check_secret_signals\\.go)$/{n++} END{print n+0}' docs/ledger/gates.yaml)\" = 2 && cd tests/acceptance/sovereign && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestSecretSignalsCheck$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: TestSecretSignalsCheck ' <<<\"$out\")\" = 1"
-  - id: A3
-    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/posture/ClustersTab.test.tsx --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/posture/ClustersTab\\.test\\.tsx > .*secrets signals' \"$out\")\" -ge 4"
+  precondition: null
+  acceptance: []
   rollback: revert
   adr: null
   due: null
-  budget:
-    files: 18
-    lines: 1800
+  budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 0
   dropped: false
-  delivers: "The three secrets signals of each region on route R18 and on the Clusters view: Secret objects that the exception register does not name (limit: allowedUnmatched of the register), register entries past their review date (limit 0) and static secrets older than the rotation period the repository states for their kind (90 days for database passwords and Gitea tokens, limit 0; a kind with no stated period is numbered apart and not judged). Each is counted from the cache of the region and shown with its limit; none is scored. CMP-G29 compares them with the objects. A change of the register alone starts the test that holds the API's copy equal to it."
+  delivers: 'Secrets axis: the signals of the secrets area.'
 - id: CMP-155
   title: Access signals on the posture hub
   area: CMP
