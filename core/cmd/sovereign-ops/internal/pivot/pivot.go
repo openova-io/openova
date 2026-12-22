@@ -167,6 +167,67 @@ func BringUpReaders(status map[string]string) ([]bringup.Reader, error) {
 	return readers, nil
 }
 
+// KeyObjectStorageFields is the status key under which a run records, as JSON,
+// which credential fields of the pack's profile are the key pair of the
+// Sovereign's object storage (packObjectStorageFields). parent-release reads it
+// through ObjectStorageFields. {} is a pack whose object storage has a key pair
+// of its own, which no step that replaces the cloud key replaces.
+const KeyObjectStorageFields = "pivot.objectStorageFields"
+
+// ObjectStorageFields reads the record a run made under KeyObjectStorageFields:
+// bringup.StorageAccessKey and bringup.StorageSecretKey to credential field. No
+// record, or one that is not such a mapping, is an error.
+func ObjectStorageFields(status map[string]string) (map[string]string, error) {
+	raw := status[KeyObjectStorageFields]
+	if raw == "" {
+		return nil, fmt.Errorf("the status holds no %s: the ownership pivot has not recorded which key the object storage holds", KeyObjectStorageFields)
+	}
+	var fields map[string]string
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil || fields == nil ||
+		len(fields) != 0 && (len(fields) != 2 || fields[bringup.StorageAccessKey] == "" || fields[bringup.StorageSecretKey] == "") {
+		return nil, fmt.Errorf("the status's %s does not map the object storage's key pair to credential fields: %q", KeyObjectStorageFields, raw)
+	}
+	return fields, nil
+}
+
+// ObjectStoragePair is the key pair of the object storage that the credential
+// creds holds under fields; nil when the pack's object storage has a pair of
+// its own, or creds is a key without the pair.
+func ObjectStoragePair(fields, creds map[string]string) map[string]string {
+	pair := map[string]string{}
+	for part, f := range fields {
+		if creds[f] == "" {
+			return nil
+		}
+		pair[part] = creds[f]
+	}
+	if len(pair) == 0 {
+		return nil
+	}
+	return pair
+}
+
+// recordStorageFields records, under KeyObjectStorageFields, the fields the
+// pack folder dir names, unless the status holds that record already.
+func recordStorageFields(ctx context.Context, c cluster, cfg config, status map[string]string, dir, provider string) error {
+	fields, err := packObjectStorageFields(dir, provider)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	if status[KeyObjectStorageFields] == string(raw) {
+		return nil
+	}
+	if err := c.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, map[string]string{KeyObjectStorageFields: string(raw)}); err != nil {
+		return fmt.Errorf("record the fields of the object storage's key pair in the status ConfigMap %s/%s: %w", cfg.statusNS, cfg.statusName, err)
+	}
+	status[KeyObjectStorageFields] = string(raw)
+	return nil
+}
+
 // BootRecordPath is where the bootstrap key is recorded in the Sovereign's
 // own store, as {credentials, state: stored}, before the bootstrap Secret is
 // written with another key: from then on the steps read the bootstrap key
@@ -265,6 +326,7 @@ type config struct {
 	gitTokenSecret       string // namespace/name/key of the Gitea token
 	backend              string // replaces the s3 back end of the bucket; tests only
 	anyDisk              bool   // lets the work folder be on a disk; tests only
+	kubeconfigDir        string // the peer regions' kubeconfigs, one <region>.yaml each
 }
 
 // deps are what a run talks to.
@@ -290,7 +352,7 @@ type deps struct {
 }
 
 // usage is the error of a run with wrong flags.
-const usage = "usage: ownership-pivot [--status-configmap <name>] [--workdir <dir>] [--openbao-addr <url>] [--openbao-ca-file <file>] [--openbao-peer-ca-file <file>] [--openbao-role <role>] [--openbao-jwt <file>] [--bucket-credentials <dir>] [--bootstrap-credentials <dir>] [--bucket-credentials-secret <namespace/name>] [--bootstrap-credentials-secret <namespace/name>] [--tofu-cli-config <file>] [--git-url <url>] [--repo <owner/name>] [--git-token-secret <namespace/name/key>] [--tofu <bin>] [--provider-identity <bin>]"
+const usage = "usage: ownership-pivot [--status-configmap <name>] [--workdir <dir>] [--openbao-addr <url>] [--openbao-ca-file <file>] [--openbao-peer-ca-file <file>] [--openbao-role <role>] [--openbao-jwt <file>] [--bucket-credentials <dir>] [--bootstrap-credentials <dir>] [--bucket-credentials-secret <namespace/name>] [--bootstrap-credentials-secret <namespace/name>] [--tofu-cli-config <file>] [--git-url <url>] [--repo <owner/name>] [--git-token-secret <namespace/name/key>] [--kubeconfig-dir <dir>] [--tofu <bin>] [--provider-identity <bin>]"
 
 // Main parses the flags of ownership-pivot and runs it in the Pod's cluster.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -304,7 +366,35 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return nil, err
 	}
 	cfg.statusNS = ns
-	return run(ctx, cfg, wire(cfg, c, storetls.New(30*time.Second, cfg.caFile, cfg.peerCAFile), *tofu, *identity))
+	d := wire(cfg, c, storetls.New(30*time.Second, cfg.caFile, cfg.peerCAFile), *tofu, *identity)
+	d.bringUp = peerAPIs(c, cfg.kubeconfigDir)
+	return run(ctx, cfg, d)
+}
+
+// peerAPIs reaches the API of every region of k, the own one first: a peer
+// region through its kubeconfig of dir, with the token the Sovereign stored
+// for it once the hand-over re-issued it.
+func peerAPIs(c *apiServer, dir string) func(ctx context.Context, own store, k kit) ([]bringup.Region, error) {
+	return func(ctx context.Context, own store, k kit) ([]bringup.Region, error) {
+		out := []bringup.Region{{Name: k.self, API: c}}
+		ids := regions.Peers(k.self, k.regions)
+		peers, err := bringup.Peers(dir, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			h := peers[id]
+			rec, err := own.get(ctx, peerTokenPath+id)
+			if err != nil {
+				return nil, fmt.Errorf("read %s/%s%s: %w", kvMount, peerTokenPath, id, err)
+			}
+			if tok, _ := rec["token"].(string); strings.TrimSpace(tok) != "" {
+				h = h.WithToken(tok)
+			}
+			out = append(out, bringup.Region{Name: id, API: h})
+		}
+		return out, nil
+	}
 }
 
 // peerAddr is the address of the OpenBao Service of the peer region id, with
@@ -392,6 +482,7 @@ func flags(cfg *config, stderr io.Writer) (*flag.FlagSet, *string, *string) {
 	fs.StringVar(&cfg.gitURL, "git-url", "http://gitea-http.gitea.svc.cluster.local:3000", "the in-cluster Gitea the base Workspace is committed to and the pack's tree is fetched from, with the login of --git-token-secret")
 	fs.StringVar(&cfg.repo, "repo", "openova/sovereign-regions", "the repository of the regions, owner/name")
 	fs.StringVar(&cfg.gitTokenSecret, "git-token-secret", "catalyst-system/catalyst-gitea-token/token", "the Gitea token, namespace/name/key of a Secret")
+	fs.StringVar(&cfg.kubeconfigDir, "kubeconfig-dir", "/secondary-kubeconfigs", "the folder of the peer regions' kubeconfigs, one <region>.yaml each, through which a run reaches each peer's Secrets")
 	tofu := fs.String("tofu", "tofu", "the OpenTofu binary")
 	identity := fs.String("provider-identity", "provider-identity", "the provider-identity binary")
 	return fs, tofu, identity
@@ -402,8 +493,9 @@ type kit struct {
 	provider, deploymentID, fqdn, mode string
 	bucket, endpoint, region           string
 	repoURL, revision                  string
-	self                               string   // the own region; empty when the kit has none
-	regions                            []string // the regions of the Sovereign
+	self                               string            // the own region; empty when the kit has none
+	regions                            []string          // the regions of the Sovereign
+	providers                          map[string]string // the provider of each region, as SOVEREIGN_REGIONS_JSON names it
 }
 
 // kitKeys are the keys a run reads of each ConfigMap of flux-system
@@ -465,6 +557,12 @@ func readKit(ctx context.Context, c cluster) (kit, error) {
 		if id != "" && !packName.MatchString(id) {
 			return kit{}, fmt.Errorf("the region %q is not the name of a region", id)
 		}
+	}
+	if k.providers, err = RegionProviders(regionsJSON); err != nil {
+		return kit{}, fmt.Errorf("SOVEREIGN_REGIONS_JSON: %w", err)
+	}
+	if p := k.providers[self]; p != "" && p != k.provider {
+		return kit{}, fmt.Errorf("SOVEREIGN_REGIONS_JSON names provider %s for the own region %s, PROVIDER is %s", p, self, k.provider)
 	}
 	return k, nil
 }
@@ -546,6 +644,9 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 			return nil, err
 		}
 		if err := recordReaders(ctx, d.cluster, cfg, status, bootKeys, dir); err != nil {
+			return nil, err
+		}
+		if err := recordStorageFields(ctx, d.cluster, cfg, status, dir, k.provider); err != nil {
 			return nil, err
 		}
 	}
@@ -775,25 +876,9 @@ func secretDocs(tf string) []string {
 // Secret mode; one that writes a field to two keys is refused; one that writes
 // no field (a pack without a cloud key) maps none, and the run reads no key.
 func packSecretKeys(dir, provider string) (map[string]string, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "profile.yaml")) // #nosec G304 -- a file of the fetched tree
+	fields, err := profileFields(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read the pack's profile.yaml: %w", err)
-	}
-	var prof struct {
-		Spec struct {
-			Credentials struct {
-				Fields []struct {
-					Key string `json:"key"`
-				} `json:"fields"`
-			} `json:"credentials"`
-		} `json:"spec"`
-	}
-	if err := yaml.Unmarshal(raw, &prof); err != nil {
-		return nil, fmt.Errorf("read the pack's profile.yaml: %w", err)
-	}
-	fields := map[string]bool{}
-	for _, f := range prof.Spec.Credentials.Fields {
-		fields[f.Key] = true
+		return nil, err
 	}
 	tf, err := os.ReadFile(filepath.Join(dir, "main.tf")) // #nosec G304 -- a file of the fetched tree
 	if err != nil {
@@ -822,6 +907,77 @@ func packSecretKeys(dir, provider string) (map[string]string, error) {
 		}
 	}
 	return keys, nil
+}
+
+// storageLine is a line of a pack's main.tf that gives first boot a part of the
+// object storage's key pair, and storageVar one that gives it a variable.
+var (
+	storageLine = regexp.MustCompile(`(?m)^\s*object_storage_(access|secret)_key\s*=\s*(.*?)\s*$`)
+	storageVar  = regexp.MustCompile(`^var\.([a-z0-9_]+)$`)
+)
+
+// packObjectStorageFields reads, from the pack's bootstrap module dir of the
+// fetched tree, which credential fields of the pack's profile are the key pair
+// first boot writes into the object storage's Secret: the field the variable
+// names, itself or after the pack's name and "_". A pack that gives first boot
+// anything else, such as a key pair its module creates for the bucket alone,
+// maps none. One that takes only a part of the pair from the cloud key, or two
+// different keys, is refused.
+func packObjectStorageFields(dir, provider string) (map[string]string, error) {
+	fields, err := profileFields(dir)
+	if err != nil {
+		return nil, err
+	}
+	tf, err := os.ReadFile(filepath.Join(dir, "main.tf")) // #nosec G304 -- a file of the fetched tree
+	if err != nil {
+		return nil, fmt.Errorf("read the pack's main.tf: %w", err)
+	}
+	from, out := map[string]string{}, map[string]string{}
+	for _, m := range storageLine.FindAllStringSubmatch(string(tf), -1) {
+		part := m[1] + "-key"
+		if cur, ok := from[part]; ok && cur != m[2] {
+			return nil, fmt.Errorf("the pack's main.tf gives the object storage's %s as %s and as %s", part, cur, m[2])
+		}
+		from[part] = m[2]
+		v := storageVar.FindStringSubmatch(m[2])
+		if v == nil {
+			continue
+		}
+		for _, field := range []string{v[1], strings.TrimPrefix(v[1], provider+"_")} {
+			if fields[field] {
+				out[part] = field
+			}
+		}
+	}
+	if len(out) == 1 {
+		return nil, fmt.Errorf("the pack's main.tf takes one part of the object storage's key pair from the cloud key and not the other: %v", out)
+	}
+	return out, nil
+}
+
+// profileFields are the credential fields of the pack's profile.yaml.
+func profileFields(dir string) (map[string]bool, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "profile.yaml")) // #nosec G304 -- a file of the fetched tree
+	if err != nil {
+		return nil, fmt.Errorf("read the pack's profile.yaml: %w", err)
+	}
+	var prof struct {
+		Spec struct {
+			Credentials struct {
+				Fields []struct {
+					Key string `json:"key"`
+				} `json:"fields"`
+			} `json:"credentials"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &prof); err != nil {
+		return nil, fmt.Errorf("read the pack's profile.yaml: %w", err)
+	}
+	fields := map[string]bool{}
+	for _, f := range prof.Spec.Credentials.Fields {
+		fields[f.Key] = true
+	}
+	return fields, nil
 }
 
 // readCreds reads a credential into memory: with ref (namespace/name) the

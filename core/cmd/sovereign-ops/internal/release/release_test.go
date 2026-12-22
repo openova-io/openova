@@ -23,6 +23,7 @@ import (
 
 	sigyaml "sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
@@ -60,6 +61,12 @@ type fakeCluster struct {
 	frozen  bool
 	failPut int // the next writes refused as written by another writer
 	labels  map[string]map[string]string
+	// The region's control-plane nodes, by name, with the mark that says which
+	// key pair the k3s file of their etcd snapshots holds ("" none, as first
+	// boot leaves them). The file follows the seed, as if a step rewrote it on
+	// each node, unless firstBoot leaves the nodes as they are.
+	cpNodes   map[string]string
+	firstBoot bool
 	// refusedAK is an access key the region's cloud controller reports the
 	// cloud refuses, once rolled onto it.
 	refusedAK string
@@ -123,6 +130,17 @@ func (f *fakeCluster) Get(_ context.Context, path string) (int, []byte, error) {
 		return http.StatusOK, b, nil
 	case path == "/api/v1/namespaces/kube-system/pods?labelSelector=app%3Droutes":
 		return http.StatusOK, []byte(`{"items":[{"metadata":{"name":"routes-1","creationTimestamp":"` + f.podsAt.UTC().Format(time.RFC3339) + `"}}]}`), nil
+	case path == "/api/v1/nodes?labelSelector=node-role.kubernetes.io%2Fcontrol-plane%3Dtrue":
+		items := []interface{}{}
+		for name, mark := range f.cpNodes {
+			meta := map[string]interface{}{"name": name}
+			if mark != "" {
+				meta["annotations"] = map[string]string{"catalyst.openova.io/etcd-snapshot-key": mark}
+			}
+			items = append(items, map[string]interface{}{"metadata": meta})
+		}
+		b, _ := json.Marshal(map[string]interface{}{"items": items})
+		return http.StatusOK, b, nil
 	case len(parts) == 6 && parts[0] == "apis":
 		return http.StatusOK, []byte(`{"items":[]}`), nil
 	}
@@ -159,6 +177,9 @@ func (f *fakeCluster) Put(_ context.Context, path string, body []byte) (int, []b
 	}
 	f.changed[id] = *f.clock
 	*f.log = append(*f.log, f.name+" update "+id)
+	if id == seedPath && !f.frozen {
+		f.renderStorage()
+	}
 	if id == bootPath && !f.frozen {
 		f.data["kube-system/routes"] = map[string]string{"HW_AK": f.data[id]["huawei-ak"], "HW_SK": f.data[id]["huawei-sk"]}
 		f.changed["kube-system/routes"] = *f.clock
@@ -172,6 +193,42 @@ func (f *fakeCluster) Put(_ context.Context, path string, body []byte) (int, []b
 		f.cms["kube-system/cc-status"] = map[string]string{"gateway": string(b)}
 	}
 	return http.StatusOK, body, nil
+}
+
+const (
+	seedPath    = "flux-system/bootstrap-seed"
+	storagePath = "flux-system/object-storage"
+	veleroPath  = "velero/velero-objectstorage-credentials"
+)
+
+// regionsFix is SOVEREIGN_REGIONS_JSON of the regions r1, of huawei, and r2.
+func regionsFix(peer string) string {
+	return `[{"cloudRegion":"r1","provider":"huawei"},{"cloudRegion":"r2","provider":"` + peer + `"}]`
+}
+
+// setSeed puts a key pair of the object storage into the seed, as first boot
+// does, and renderStorage is Flux rendering it into object-storage, the
+// registry's and the backup's release that one into their own Secrets, and the
+// reflector its two copies.
+func (f *fakeCluster) setSeed(ak, sk string) {
+	b := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	f.data[seedPath] = map[string]string{"OBJECT_STORAGE_ACCESS_KEY": b(ak), "OBJECT_STORAGE_SECRET_KEY": b(sk)}
+	f.renderStorage()
+}
+
+func (f *fakeCluster) renderStorage() {
+	d := func(k string) string {
+		b, _ := base64.StdEncoding.DecodeString(f.data[seedPath][k])
+		return string(b)
+	}
+	ak, sk := d("OBJECT_STORAGE_ACCESS_KEY"), d("OBJECT_STORAGE_SECRET_KEY")
+	if !f.firstBoot {
+		f.cpNodes = map[string]string{f.name + "-cp1": bringup.Fingerprint(map[string]string{bringup.StorageAccessKey: ak, bringup.StorageSecretKey: sk})}
+	}
+	f.data[storagePath] = map[string]string{"s3-access-key": ak, "s3-secret-key": sk}
+	f.data["harbor/harbor-objectstorage-credentials"] = map[string]string{"REGISTRY_STORAGE_S3_ACCESSKEY": ak, "REGISTRY_STORAGE_S3_SECRETKEY": sk}
+	f.data["crossplane-system/object-storage"], f.data["openbao/object-storage"] = f.data[storagePath], f.data[storagePath]
+	f.data[veleroPath] = map[string]string{"cloud": "[default]\naws_access_key_id=" + ak + "\naws_secret_access_key=" + sk + "\n"}
 }
 
 // driversOn names the key the region's reader runs on: own when the rendered
@@ -391,10 +448,11 @@ func newFixture(t *testing.T, mode string) *fixture {
 	t.Cleanup(srv.Close)
 	f.own.cms["flux-system/sovereign-variables"] = map[string]string{"PROVIDER": "huawei", "SOVEREIGN_DEPLOYMENT_ID": "dep-1",
 		"CLOUD_CREDENTIAL_MODE": mode, "ORIGIN_PARENT_API_URL": srv.URL, "SOVEREIGN_REGION_CANONICAL_LABEL": "r1",
-		"SOVEREIGN_FQDN": "t1.omani.works"}
+		"SOVEREIGN_FQDN": "t1.omani.works", "SOVEREIGN_REGIONS_JSON": regionsFix("huawei")}
 	f.own.cms["flux-system/sovereign-release"] = map[string]string{"GITOPS_REVISION": "main"}
 	f.own.cms[statusKey] = map[string]string{"pivot.stateSerial": "3", "pivot.stateLineage": "lin-1", "pivot.plan-gate": "done",
-		pivot.KeyBootstrapSecretKeys: huaweiKeys, pivot.KeyBootstrapUnits: `["provisioner-access"]`, pivot.KeyBringUpReaders: readersRec}
+		pivot.KeyBootstrapSecretKeys: huaweiKeys, pivot.KeyBootstrapUnits: `["provisioner-access"]`, pivot.KeyBringUpReaders: readersRec,
+		pivot.KeyObjectStorageFields: `{"access-key":"access_key","secret-key":"secret_key"}`}
 	// Both regions: the bootstrap Secret with the bootstrap key, the reader
 	// rendered from it, its Pods started an hour before; one log, one clock.
 	clock := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
@@ -405,6 +463,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 		c.log, c.clock = f.log, &clock
 		c.data[bootPath] = map[string]string{"huawei-ak": "boot-ak", "huawei-sk": "boot-sk", "huawei-project-id": "p-1"}
 		c.data["kube-system/routes"] = map[string]string{"HW_AK": "boot-ak", "HW_SK": "boot-sk"}
+		c.setSeed("boot-ak", "boot-sk")
 		c.changed[bootPath], c.changed["kube-system/routes"] = clock.Add(-2*time.Hour), clock.Add(-2*time.Hour)
 		c.podsAt = clock.Add(-time.Hour)
 	}

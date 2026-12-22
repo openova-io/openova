@@ -386,8 +386,8 @@ func TestBaseStepsRunAgainWhenTheyNoLongerHold(t *testing.T) {
 	w.kv[baseSecretPath][cloudvalues.Key] = "changed"
 	step(false, "base-inputs: done before, but the store's secret inputs at "+baseSecretPath+" are not this run's; it runs again",
 		"base-inputs: wrote the secret inputs; cloud values in 2 regions: 0 written, 4 in place")
-	delete(w.peer, cloudvalues.ReaderPath("velero/velero-objectstorage-credentials"))
-	step(false, "base-inputs: done before, but region "+peerID+": "+cloudvalues.ReaderPath("velero/velero-objectstorage-credentials")+" lacks its cloud value; it runs again",
+	delete(w.peer, cloudvalues.ReaderPath("cluster-autoscaler/cloud-credential"))
+	step(false, "base-inputs: done before, but region "+peerID+": "+cloudvalues.ReaderPath("cluster-autoscaler/cloud-credential")+" lacks its cloud value; it runs again",
 		"base-inputs: the secret inputs were in place; cloud values in 2 regions: 1 written, 3 in place")
 	scope := gitwrite.RegionPlatform("t42.omani.works", []string{"root"}, []string{selfFix})
 	_, err := w.repo.Commit(ctx, gitwrite.Change{Scope: scope, Repo: repoFix, Summary: "test: delete the base Workspace",
