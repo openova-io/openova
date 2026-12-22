@@ -599,7 +599,7 @@ spec:
           namespace: kube-system
         tls:
           enabled: true
-          issuer: letsencrypt-prod
+          issuer: letsencrypt-dns01-prod-own-zone
     adminEmail: {{.AdminEmail}}
     # Keycloak OIDC SSO — same realm and the same Secret convention as
     # bp-wordpress-tenant above, so the Organization's apps sign on against

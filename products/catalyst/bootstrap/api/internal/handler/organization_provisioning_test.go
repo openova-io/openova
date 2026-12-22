@@ -883,6 +883,11 @@ func TestRenderOrganizationOverlay_StalwartEmitsKeycloakOIDC(t *testing.T) {
 	if !strings.Contains(body, "host: mail.acme.omantel.omani.works") {
 		t.Errorf("mail host missing in bp-stalwart-tenant.yaml")
 	}
+	// The issuer of the webmail host is the chart's own default. No chart creates a
+	// ClusterIssuer letsencrypt-prod, so a certificate that names it is never issued.
+	if !strings.Contains(body, "\n          issuer: letsencrypt-dns01-prod-own-zone\n") {
+		t.Errorf("the webmail host names no issuer the platform creates; got:\n%s", body)
+	}
 	// #4307 — the webmail HTTPRoute MUST parent the DEDICATED
 	// cilium-gateway-console (NOT the apps cilium-gateway), else
 	// mail.<slug>.<pool> matches no listener → NoMatchingListenerHostname →
