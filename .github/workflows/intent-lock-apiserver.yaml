@@ -44,6 +44,8 @@ on:
       - 'scripts/helm-dep.sh'
       - 'clusters/_template/**'
       - 'core/controllers/access/**'
+      - 'core/cmd/sovereign-ops/internal/firstboot/derive.go'
+      - 'core/cmd/sovereign-ops/internal/firstboot/testdata/aws-2-primary/flux-bootstrap.yaml'
       - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
       - 'infra/providers/*/day2/objectbucket/variables.tf'
       - 'infra/providers/*/day2/objectbucket/versions.tf'

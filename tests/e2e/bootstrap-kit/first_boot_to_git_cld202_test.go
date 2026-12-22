@@ -26,12 +26,27 @@ import (
 
 // cld202Values are the values each overlay's ConfigMap holds: the values the
 // pack's substitutes file wrote at first boot before CLD-202. The fourth
-// cloud wrote none of them, so its ConfigMap is empty.
+// cloud wrote none of them at first boot but builds the same host-port front
+// door, so its ConfigMap holds the switches and ports that front door relies
+// on, and the cloud's API domain, the same in every region of that cloud; it
+// leaves out CILIUM_LB_IPAM_ENABLED, which no slot reads (NET-186).
 var cld202Values = map[string]map[string]string{
 	"hetzner": {"POWERDNS_DNSDIST_HOSTPORT": "true"},
 	"huawei":  cld202HostPortPack,
 	"local":   cld202HostPortPack,
-	"aws":     {},
+	"aws":     cld202AWSPack,
+}
+
+var cld202AWSPack = map[string]string{
+	"CILIUM_CLUSTERMESH_PROXY_ENABLED":   "true",
+	"POWERDNS_DNSDIST_HOSTPORT":          "true",
+	"POWERDNS_DNSDIST_EDGE_ONLY":         "true",
+	"CILIUM_GATEWAY_HOSTNETWORK_ENABLED": "true",
+	"CONSOLE_GATEWAY_HTTPS_PORT":         "8443",
+	"CONSOLE_GATEWAY_HTTP_PORT":          "8080",
+	"SOVEREIGN_GATEWAY_HTTPS_PORT":       "443",
+	"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
+	"CLOUD_API_DOMAIN":                   "amazonaws.com",
 }
 
 var cld202HostPortPack = map[string]string{
@@ -107,9 +122,9 @@ func TestFirstBootToGitCLD202(t *testing.T) {
 
 	// (a) Every pack folder, rendered. (i) Its variables folder builds to the
 	// one ConfigMap flux-system/provider-variables. (iii) to (v) That ConfigMap
-	// holds exactly the values that left first boot: none for aws, the eight
-	// for huawei and local, and for hetzner its hostport key without
-	// CILIUM_MTU. (ii) The overlay itself, built with the components of
+	// holds exactly the values that left first boot: the eight for huawei and
+	// local, for hetzner its hostport key without CILIUM_MTU, and for aws the
+	// seven its host-port front door relies on. (ii) The overlay itself, built with the components of
 	// provider-pack, holds no object of that name.
 	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(ppProviders)))
 	if err != nil {

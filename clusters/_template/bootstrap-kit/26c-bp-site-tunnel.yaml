@@ -47,12 +47,21 @@ spec:
         kind: HelmRepository
         name: bp-flux
         namespace: flux-system
+  # disableWait, as in 01-cilium: the agent's Pod is Ready only when the
+  # peer answers through the tunnel (readinessProbe /site-tunnel probe,
+  # exit 1 with no peer), and the parent writes the tunnel in passes, the
+  # first with no peer yet. A wait on Ready would hold the install and each
+  # upgrade for the whole timeout, and the slots after it, until the other
+  # region is up. The parent reads the probe's own status ConfigMap, never
+  # this release's wait, so not waiting loses no signal.
   install:
     timeout: 10m
+    disableWait: true
     remediation:
       retries: -1
   upgrade:
     timeout: 10m
+    disableWait: true
     remediation:
       retries: 3
   values:

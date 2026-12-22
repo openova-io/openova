@@ -44,7 +44,11 @@ spec:
     defaultStorageClass: true
     catalystStorageClasses:
       - name: ${SOVEREIGN_CNPG_STORAGE_CLASS}
-        reclaimPolicy: Retain
+        # Delete, as the first cloud's default class (55b, #4350): with Retain
+        # every deleted claim left a Released volume that AWS still bills, and
+        # a wiped installation left them all behind. reclaimPolicy cannot be
+        # changed on an existing class, so it is set before the first install.
+        reclaimPolicy: Delete
         volumeBindingMode: WaitForFirstConsumer
         allowVolumeExpansion: true
         parameters:
