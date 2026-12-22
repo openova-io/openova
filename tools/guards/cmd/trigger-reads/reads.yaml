@@ -138,7 +138,7 @@ accepted:
       its module line only, and the workflow's merge_group trigger has no
       path filter (read by scripts/generators/provider-registry.py:45)
   - workflow: .github/workflows/check-catalog-generated-drift.yaml
-    path: products/catalyst/bootstrap/api/
+    path: products/catalyst/bootstrap/api
     reason: a folder prefix, not a read of every file under it; the generator
       joins it with go.mod (the entry above) and with internal/providers,
       where it looks for <adapter>/provider.go, a trigger path (read by
