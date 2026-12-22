@@ -263,8 +263,19 @@ run "paired_region" {
   }
 
   assert {
-    condition     = length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_tcp) == 2 && length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_udp) == 2 && length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_icmp) == 2
-    error_message = "The peer's node range and pod range must be admitted once per protocol."
+    condition     = length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_tcp) == 4 && length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_udp) == 4 && length(huaweicloud_networking_secgroup_rule.site_tunnel_inside_icmp) == 4
+    error_message = "The peer's node range and pod range must be admitted once per protocol on each of the two groups of the region's nodes, the region group and the edge group."
+  }
+
+  # A rule of the region group keeps the key "<region>|<range>" it had before
+  # the edge group got its rules, so that a region built before keeps its
+  # rules in place; a rule of the edge group has "<region>|edge|<range>".
+  assert {
+    condition = alltrue([
+      for rules in [huaweicloud_networking_secgroup_rule.site_tunnel_inside_tcp, huaweicloud_networking_secgroup_rule.site_tunnel_inside_udp, huaweicloud_networking_secgroup_rule.site_tunnel_inside_icmp] :
+      jsonencode(sort(keys(rules))) == jsonencode(sort(flatten([for k in local.region_keys : ["${k}|10.211.1.0/24", "${k}|10.43.0.0/16", "${k}|edge|10.211.1.0/24", "${k}|edge|10.43.0.0/16"]])))
+    ])
+    error_message = "The inside rules of the region group must keep the keys \"<region>|<range>\" and those of the edge group must have the keys \"<region>|edge|<range>\"."
   }
 
   assert {
