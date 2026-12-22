@@ -87,7 +87,7 @@ override_resource {
 # put the range on one of those four ranges, or past 247, when the pack
 # counted only its own regions. The rule over all 256 bytes, for one own
 # region and a Sovereign of two to six regions, is enumerated by
-# scripts/check-vpc-cidr-no-pod-overlap.py. Every run passes the Sovereign's
+# tools/guards/cmd/vpc-cidr-overlap. Every run passes the Sovereign's
 # region list (regions_total_json) with this pack's region at its position,
 # as the pack requires of a group of a pair.
 

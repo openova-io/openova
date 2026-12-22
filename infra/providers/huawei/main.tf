@@ -147,7 +147,7 @@ locals {
   #   87->89 (99).
   # Enumerated for every hash byte x T in 1..6 x every position 0..T-1 of a
   # region of this group by
-  # scripts/check-vpc-cidr-no-pod-overlap.py (CI: infra-huawei-tofu.yaml),
+  # tools/guards/cmd/vpc-cidr-overlap (CI: infra-huawei-tofu.yaml),
   # which also parses the 32/216/10/42/96 and 40/47/16 literals so drift is
   # caught.
   cidr_base_raw = 32 + (parseint(substr(sha256(var.deployment_id), 0, 2), 16) % (216 - (local.region_total - 1) * 10))
