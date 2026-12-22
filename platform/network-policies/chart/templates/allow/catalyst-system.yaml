@@ -5,7 +5,8 @@ Environment and user-access controllers (health 8081), the catalogue
 service (8080) and the chart's Jobs (the Gitea token, the catalogue and the
 Organization repositories, the Flux credentials, the secrets birth); the
 tool server of bp-openova-mcp (slot 13d, 8080); the WebSocket proxy of
-bp-k8s-ws-proxy (slot 51, 8080); the continuum controller of bp-continuum
+bp-k8s-ws-proxy (slot 51, 8443, to callers that hold a client certificate of
+the access authority); the continuum controller of bp-continuum
 (slot 62: health 8081, the peers' observations 8082). The projector of
 services/ is off. Written from the charts and the code, not yet from a
 measured flow report: the 24-hour audit run is its proof
@@ -37,7 +38,10 @@ org-services by its label app=org-provisioning: the Organization create, POST
 baseline-allow-provisioning-org-create); and the Organization gateway of
 namespace org-services by its label app=org-gateway: the state stream of an
 Organization, GET /api/v1/internal/organizations/{id}/stream (CTL-710; the
-chart's own carve-out baseline-allow-gateway-org-stream). The kubelet probes
+chart's own carve-out baseline-allow-gateway-org-stream); and the pods of
+ops-records of namespace ops-records (slot 83), which take the agent token of
+their judge and its key set there (catalystApi.url of the chart). The kubelet
+probes
 8080 and 8081.
 Out: Gitea of namespace gitea on 3000, of either region (CATALYST_GITEA_URL,
 CATALYST_GITOPS_REPO_URL, the controllers' giteaURL, the catalogue, the
@@ -71,7 +75,11 @@ asks (defaultResolvers of internal/handler/parent_domains.go lines 778 to
 784, dialled at line 850; CATALYST_DNS_PROPAGATION_RESOLVERS is set by no
 chart); catalyst-api alone (its pods entry) to the access controller of
 namespace guacamole on 8081, this region's (CATALYST_ACCESS_BROKER_URL, the
-disposition of a finding of a recorded access session, ACC-204).
+disposition of a finding of a recorded access session, ACC-204), to the pods
+of ops-records of namespace ops-records on 8081, their console port
+(internal/opsproxy/opsproxy.go, DefaultURL), and to the migration controller
+of namespace vm-migration-system on 8080 (internal/migration/machines.go,
+ControllerURL), whose own policy admits catalyst-api.
 Left denied: the parent's PowerDNS pdns.openova.io, since no workload of a
 Sovereign holds its key or endpoint any more (SOV-311); the cloud's API by
 its DNS name, on a cloud whose API has no
@@ -151,8 +159,14 @@ pods:
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-gateway}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: ops-records, app.kubernetes.io/name: ops-records}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}]
         toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: ops-records, app.kubernetes.io/name: ops-records}}]
+        toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: vm-migration-system, app.kubernetes.io/name: bp-vm-migration, app.kubernetes.io/component: controller}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

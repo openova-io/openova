@@ -257,6 +257,12 @@ var n164Edges = []n164Edge{
 	// ACC-204: catalyst-api alone forwards the disposition of a finding to the
 	// access controller of this region's cluster, on its internal port.
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8081},
+	// catalyst-api alone and the pods of ops-records: the console port one way,
+	// the agent token of the judge the other.
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "ops-records/app.kubernetes.io/name=ops-records", port: 8081},
+	{from: "ops-records/app.kubernetes.io/name=ops-records", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	// catalyst-api alone lists a source's machines at the migration controller.
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "vm-migration-system/app.kubernetes.io/name=bp-vm-migration,app.kubernetes.io/component=controller", port: 8080},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "catalyst-system", to: "entity:remote-node", port: 6443},
@@ -331,9 +337,11 @@ var n164EgressOnly = []n164Edge{
 // cluster alone reaches it from outside guacamole); a pod
 // of the sign-on gate but the guacamole ones, to the access controller, the
 // gate of a region's own host from the peer region, and a peer gate of another
-// name (ACC-250: only the gate of another region's host crosses the mesh); and
-// the plain pods of catalyst, to the stores of OpenBao, and the pods of step
-// ownership-pivot, to a pod of openbao that is not a server and to the
+// name (ACC-250: only the gate of another region's host crosses the mesh);
+// the other pods of catalyst-system, to ops-records and the migration
+// controller, and a pod of ops-records without the program's label or to
+// another pod than catalyst-api; and the plain pods of catalyst, to the stores
+// of OpenBao, and the pods of step ownership-pivot, to a pod of openbao that is not a server and to the
 // cluster port of a server (SOV-420: the step alone, on the API port alone).
 var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
@@ -377,6 +385,10 @@ var n164Unconfigured = []n164Edge{
 	{from: "default", to: "catalyst-system", port: 8080},
 	{from: "default", to: "org-services", port: 8080},
 	{from: "default", to: "reflector", port: 25080},
+	{from: "catalyst-system", to: "ops-records/app.kubernetes.io/name=ops-records", port: 8081},
+	{from: "ops-records", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	{from: "ops-records/app.kubernetes.io/name=ops-records", to: "catalyst-system", port: 8080},
+	{from: "catalyst-system", to: "vm-migration-system/app.kubernetes.io/name=bp-vm-migration,app.kubernetes.io/component=controller", port: 8080},
 	{from: "catalyst", to: "dns:github.com", port: 443},
 	{from: "catalyst", to: "dns:ghcr.io", port: 443},
 	{from: "catalyst", to: "dns:harbor.openova.io", port: 443},
