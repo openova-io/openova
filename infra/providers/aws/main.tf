@@ -17,15 +17,17 @@
 # isolation the primary region gets a second balancer that forwards 443 and
 # 80 to the console gateway's host ports 8443 and 8080.
 #
-# EC2 takes at most 16384 bytes of user data, and the user data of every
-# machine is the rendered file itself: no second-stage download. The
+# EC2 takes at most 16384 bytes of user data. A worker's user data is the
+# rendered file itself. A control plane's names the object that holds its
+# rendered file (first-boot.tf), because that file names the company and the
+# product and this cloud may store neither word in user data. The
 # control-plane render of the shell first boot does not fit, so while the
 # parent passes no pinned node content (the inputs node_content_digest and
 # node_content_version both empty) the validation of regions refuses at plan,
 # before anything is created, a region whose control_plane_size is not empty;
 # empty sizes plan the network and the workers, whose render fits. With both
 # inputs set the control plane boots from the machine image that holds that
-# content and its user data is the image form, which fits; the refusal is
+# content and its document is the image form; the refusal is
 # lifted. A precondition on each machine still refuses a render that does not
 # fit.
 
@@ -72,6 +74,10 @@ data "aws_ami" "ubuntu" {
 # the same name, an older one, var.image_id or the stock one. Of two images
 # with the digest the newest is taken. The user data is the image form of
 # that version, without the parent's six constants, which the image carries.
+# A content version older than node_content_document_since is refused at plan:
+# its first-boot program does not know the object the user data names
+# (first-boot.tf) and stops at its first command, which the parent sees only
+# as silence.
 #
 # Either way only an image of this account, private, all of its volumes
 # encrypted, is taken, and workers stay on the stock image (or var.image_id).
@@ -79,7 +85,15 @@ locals {
   node_content_pinned        = var.node_content_digest != "" && var.node_content_version != ""
   parent_defaults_from_image = local.node_content_pinned || var.parent_defaults_from_image
   node_image_version         = local.node_content_pinned ? var.node_content_version : var.node_image_version
-  node_image_lookup          = local.node_content_pinned ? length(local.control_plane_regions) > 0 : var.image_id == "" && var.node_image_version != ""
+  # The first content version whose program reads its document from an object:
+  # program.readsDocumentSince of infra/node-content/manifest.yaml, which the
+  # parent's copy of the packs does not carry (tests/pinned.tftest.hcl holds the
+  # two equal). A version is v<major>.<minor>.<patch>-<name>-<number>; its
+  # numbers are compared in order, and one of another form is not taken.
+  node_content_document_since = "v1.35.10-k3s1-2"
+  node_content_order          = [for v in [local.node_content_document_since, var.node_content_version] : join(".", [for n in regexall("[0-9]+", v) : format("%010d", tonumber(n))])]
+  node_content_reads_document = can(regex("^v[0-9]{1,9}[.][0-9]{1,9}[.][0-9]{1,9}-[a-z][a-z0-9]{0,30}-[0-9]{1,9}$", var.node_content_version)) && sort(local.node_content_order)[0] == local.node_content_order[0]
+  node_image_lookup           = local.node_content_pinned ? length(local.control_plane_regions) > 0 : var.image_id == "" && var.node_image_version != ""
 }
 
 # Pinned only: every image of this account that holds the pinned content. It
@@ -108,6 +122,10 @@ data "aws_ami_ids" "node" {
     precondition {
       condition     = contains(["", var.node_content_version], var.node_image_version)
       error_message = "The node content is pinned at ${var.node_content_version}: node_image_version must be empty or that version, because node_content_version is the one source of the version."
+    }
+    precondition {
+      condition     = local.node_content_reads_document
+      error_message = "The machine image of node content ${var.node_content_version} cannot boot a control plane on this cloud: its first-boot program does not read the document the user data names. Needed: node content ${local.node_content_document_since} or newer. Build that node content and its machine image (the node-image module), and pin its digest and version in the parent (node_content_digest, node_content_version)."
     }
     postcondition {
       condition     = length(self.ids) > 0
@@ -790,6 +808,17 @@ locals {
 
   control_plane_render = { for code, raw in local.control_plane_render_raw : code => replace(raw, "/(?m)^[ ]*#( |$).*\n/", "") }
 
+  # The user data of a control plane: the one call that reads the document
+  # above from the bucket of first-boot.tf. Every value is this module's or
+  # the cloud's own (the cloud names the bucket), none is the parent's.
+  first_boot_key = { for r in var.regions : r.code => "control-plane/${local.region_position[r.code]}" }
+  control_plane_user_data = { for code, doc in local.control_plane_render : code => "#cloud-config\nruncmd:\n  - ${jsonencode([
+    "sovereign-ops", "firstboot", "run",
+    "--document=https://${aws_s3_bucket.boot.bucket_regional_domain_name}/${local.first_boot_key[code]}",
+    "--document-region=${aws_s3_bucket.boot.region}",
+    "--document-sha256=${sha256(doc)}",
+  ])}\n" }
+
   # The comment lines leave the worker render as they leave the control plane's,
   # so the bytes EC2 receives are the bytes the size guard measures.
   worker_user_data = { for name, m in local.workers : name => replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
@@ -884,11 +913,11 @@ resource "aws_instance" "cp" {
   secondary_private_ips       = local.site_tunnel_paired ? [local.site_tunnel_address[each.key]] : null
   vpc_security_group_ids      = [aws_security_group.region[each.key].id]
   key_name                    = aws_key_pair.main.key_name
-  iam_instance_profile        = aws_iam_instance_profile.node.name
+  iam_instance_profile        = aws_iam_instance_profile.control_plane[each.key].name
   associate_public_ip_address = true
   # The gateway and the Cilium tunnel carry addresses of other machines.
   source_dest_check = false
-  user_data         = local.control_plane_render[each.key]
+  user_data         = local.control_plane_user_data[each.key]
 
   metadata_options {
     http_endpoint               = "enabled"
@@ -915,16 +944,14 @@ resource "aws_instance" "cp" {
       error_message = "The control-plane render of the shared template is empty."
     }
 
-    # The render is the user data itself. The shell form does not fit, and
-    # while the node content is not pinned the validation of regions refuses
-    # the plan before this machine is planned; the image form fits.
     precondition {
-      condition     = length(local.control_plane_render[each.key]) <= local.user_data_limit_bytes
-      error_message = "The control-plane user data is larger than the 16384 bytes this cloud takes: a control plane on this cloud is refused until first boot is smaller."
+      condition     = length(local.control_plane_user_data[each.key]) <= local.user_data_limit_bytes
+      error_message = "The control-plane user data is larger than the 16384 bytes this cloud takes."
     }
   }
 
-  depends_on = [aws_route.public_internet, aws_route_table_association.a]
+  # The document and the right to read it are there before the machine asks.
+  depends_on = [aws_route.public_internet, aws_route_table_association.a, aws_s3_object.boot, aws_iam_role_policy.first_boot, aws_iam_role_policy.control_plane]
 }
 
 resource "aws_eip_association" "cp" {
