@@ -42,7 +42,9 @@ func TestMain(m *testing.M) {
 }
 
 // fakeServer is OpenBao in dev mode: fakeBao on the -dev-listen-address,
-// with the root token of the environment, never of the command line.
+// with the root token of the environment, never of the command line. When it
+// cannot listen it says so in the words of OpenBao 2.7.2 (InitListeners and
+// its caller in internal/command/server.go), which the drill reads.
 func fakeServer(args []string) int {
 	token, addr := os.Getenv("BAO_DEV_ROOT_TOKEN_ID"), ""
 	for _, a := range args {
@@ -54,7 +56,9 @@ func fakeServer(args []string) int {
 		}
 	}
 	srv := &http.Server{Addr: addr, Handler: &fakeBao{token: token}, ReadHeaderTimeout: time.Second}
-	_ = srv.ListenAndServe()
+	err := srv.ListenAndServe()
+	fmt.Println("Error parsing listener configuration.")
+	fmt.Fprintln(os.Stderr, "Error initializing listener of type tcp:", err)
 	return 4
 }
 
@@ -696,7 +700,7 @@ func TestDrillReportsAnOpenBaoThatEnded(t *testing.T) {
 // started again on another port, a bounded number of times; an end for another
 // reason is not.
 func TestDrillStartsAgainWhenItsPortWasTaken(t *testing.T) {
-	const taken = "Error initializing listener: listen tcp 127.0.0.1:1: bind: address already in use\n"
+	const taken = "Error initializing listener of type tcp: listen tcp 127.0.0.1:1: bind: address already in use\n"
 	for _, tc := range []struct {
 		name string
 		logs []string
@@ -731,4 +735,34 @@ func TestDrillStartsAgainWhenItsPortWasTaken(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDrillStartsTheRealProcessAgainOnAFreePort: the process the drill starts
+// ends on an address another server holds, and the drill opens the state with
+// the one it starts next, on a free address. The holder answers, so a probe
+// that reaches it before the process has ended does not wait on it.
+func TestDrillStartsTheRealProcessAgainOnAFreePort(t *testing.T) {
+	holder := httptest.NewServer(http.NotFoundHandler())
+	defer holder.Close()
+	d := realDeps(fakeRunner{pull: `{"serial":3,"lineage":"l","resources":[{},{}]}`})
+	var given []string
+	d.listen = func() (string, error) {
+		addr := holder.Listener.Addr().String()
+		if len(given) > 0 {
+			var err error
+			if addr, err = loopback(); err != nil {
+				return "", err
+			}
+		}
+		given = append(given, addr)
+		return addr, nil
+	}
+	ev, err := unit(t, b64(key32(t)), 2, d)
+	if err != nil {
+		t.Fatalf("after %d starts, on %v: %v", len(given), given, err)
+	}
+	if len(given) < 2 || !strings.Contains(strings.Join(ev, "\n"), "answers on "+given[len(given)-1]+" after") {
+		t.Errorf("want an answer on the address given after the held one, got %v and %v", given, ev)
+	}
+	stopped(t, ev)
 }
