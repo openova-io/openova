@@ -267,7 +267,7 @@ type WipeResult struct {
 	//   - 0 EIPs (besides bastion)
 	//   - 0 NAT gateways (besides bastion)
 	//   - 0 ECSs (besides bastion)
-	//   - 0 keypairs (besides bastion-openova-kp)
+	//   - 0 keypairs (besides the bastion's)
 	//
 	// Providers that implement orphan verification populate this map;
 	// providers that don't leave it nil. The wipe handler logs any
