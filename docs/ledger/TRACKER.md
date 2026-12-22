@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T17:15:04Z` |
+| Last refreshed | `2026-12-22T17:30:10Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-22T17:10 | [#11280](https://github.com/openova-io/openova/pull/11280) | fix(test): the encrypted-path check counts only after it saw |  |
 | 2026-12-22T16:51 | [#11279](https://github.com/openova-io/openova/pull/11279) | #8285 | docs(ledger): plan update |
+| 2026-12-22T17:17 | [#11275](https://github.com/openova-io/openova/pull/11275) | #11257 | fix: everything the first two-cloud installation needs befor |
 | 2026-12-22T10:47 | [#11268](https://github.com/openova-io/openova/pull/11268) | #5762 | fix(marketplace): the storefront offers only credit and vouc |
 | 2026-12-22T10:09 | [#11260](https://github.com/openova-io/openova/pull/11260) | #915 | fix(organization): a new Organization's mail app reads the c |
 | 2026-12-22T09:56 | [#11258](https://github.com/openova-io/openova/pull/11258) | fix(catalyst-api): a restarted parent keeps every region's n |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T18:37 | [#11231](https://github.com/openova-io/openova/pull/11231) | #11223 | fix(infra): the first-boot template has two forms; the image |
 | 2026-12-21T14:15 | [#11230](https://github.com/openova-io/openova/pull/11230) | fix(catalyst-api): the parent wires the site tunnel and wait |  |
 | 2026-12-21T12:47 | [#11229](https://github.com/openova-io/openova/pull/11229) | #11212 | fix(release): the flight is its own dispatch, and the gate c |
-| 2026-12-21T21:16 | [#11228](https://github.com/openova-io/openova/pull/11228) | fix(aws): a region on the third cloud has storage and a clou |  |
 
 ---
 
