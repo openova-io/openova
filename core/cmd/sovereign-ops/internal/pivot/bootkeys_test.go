@@ -50,6 +50,9 @@ func TestPivotReadsBootFromRecord(t *testing.T) {
 	if err != nil || len(ev) != 5 {
 		t.Fatalf("a run with the bootstrap key recorded: %v %q", err, ev)
 	}
+	if f, err := ObjectStorageFields(w.status()); err != nil || f["access-key"] != "access_key" {
+		t.Errorf("the record of the object storage's key pair: %v %v", f, err)
+	}
 	readers, err := BringUpReaders(w.status())
 	if err != nil || len(readers) != 2 {
 		t.Fatalf("the run recorded the bring-up readers %v (%v)", readers, err)

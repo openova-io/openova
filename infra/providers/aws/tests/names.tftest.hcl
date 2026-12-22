@@ -5,9 +5,11 @@
 # marks of the pack come from two values of the installation
 # (var.resource_name_prefix, var.tag_key_prefix), else from the profile's
 # spec.naming. The user data of the workers is read before the provider
-# hashes it (local.worker_user_data). The control plane's render is not
-# scanned here: it holds values known only at apply; tests/pinned.tftest.hcl
-# reads the control plane's render with the pinned node content set.
+# hashes it (local.worker_user_data). The last runs plan control planes with
+# the pinned node content, in every layout, and hand the pack values shaped
+# like the parent's real ones, which carry both words: the document of first
+# boot carries them, the user data of the machine (local.control_plane_user_data)
+# and everything else this cloud stores must not.
 
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
@@ -48,7 +50,9 @@ mock_provider "aws" {
   }
   mock_resource "aws_s3_bucket" {
     defaults = {
-      arn = "arn:aws:s3:::contract-test-bucket"
+      arn                         = "arn:aws:s3:::contract-test-bucket"
+      bucket_regional_domain_name = "node-boot-0001.s3.cloud-region-1.amazonaws.com"
+      region                      = "cloud-region-1"
     }
   }
   mock_resource "aws_lb" {
@@ -90,6 +94,15 @@ override_resource {
   }
 }
 
+# A fixed seal key makes the control plane's document known at plan.
+override_resource {
+  target = module.seal.random_bytes.seal
+  values = {
+    base64 = "cGlubmVkLXRlc3Qtc2VhbC1rZXktMDEyMzQ1Njc4OWFiY2Q="
+    hex    = "00"
+  }
+}
+
 variables {
   deployment_id         = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).deployment_id
   sovereign_fqdn        = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).sovereign_fqdn
@@ -108,10 +121,8 @@ variables {
   scan_words = ["openova", "catalyst"]
 }
 
-# Each run scans four groups, one assert each: the tags; the names,
-# descriptions and the policy; the workers' user data; the control plane's
-# render (the control plane is refused on this cloud, so no machine boots it
-# yet).
+# Each run scans three groups, one assert each: the tags; the names,
+# descriptions and the policy; the workers' user data.
 run "one_region_carries_no_word_of_ours" {
   command = plan
 
@@ -257,5 +268,427 @@ run "installation_prefixes_reach_names_tags_and_marks" {
   assert {
     condition     = alltrue([for u in values(local.worker_user_data) : strcontains(u, "inst.example/role=worker") && strcontains(u, "/var/lib/inst/")])
     error_message = "The installation's prefixes do not reach the worker's label key and marks directory."
+  }
+}
+
+# ---- Control planes, with values shaped like the parent's real ones ----
+
+run "one_control_plane_carries_no_word_of_ours" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.node_image
+    values = { account_id = "000000000000" }
+  }
+
+  override_data {
+    target = data.aws_ami_ids.node
+    values = { ids = ["ami-0fedcba9876543210"] }
+  }
+
+  override_data {
+    target = data.aws_ami.node
+    values = {
+      id                    = "ami-0fedcba9876543210"
+      owner_id              = "000000000000"
+      public                = false
+      block_device_mappings = [{ device_name = "/dev/sda1", ebs = { encrypted = "true" }, no_device = "", virtual_name = "" }]
+    }
+  }
+
+  variables {
+    gitops_repo_url      = "https://git.openova.example/openova-io/openova"
+    catalyst_api_url     = "https://console.openova.example/sovereign/catalyst"
+    node_content_digest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    node_content_version = "v9.99.0-openova-1"
+    harbor_robot_token   = "robot-openova-secret"
+    ghcr_pull_token      = "ghcr-openova-secret"
+    provider_api_cidrs   = ["198.51.100.0/24"]
+    variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, {
+      ORIGIN_REGISTRY_HOST         = "registry.openova.example"
+      LOCAL_REGISTRY_HOST          = "registry.catalyst.example"
+      GITOPS_REPO_URL              = "https://git.openova.example/openova-io/openova"
+      REGISTRY_PATH_CHARTS         = "openova-io"
+      REGISTRY_PATH_RELEASE        = "openova-io/catalyst"
+      REGISTRY_PATH_PROVIDER_PACKS = "openova-io/catalyst-packs"
+    })
+    regions = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
+  }
+
+  assert {
+    condition     = length([for s in values(local.control_plane_user_data) : s if anytrue([for w in var.scan_words : strcontains(lower(s), w)])]) == 0
+    error_message = "A control plane's user data carries the company's or the product's name."
+  }
+
+  # The scan is not of nothing: the machines are planned, and each document,
+  # whose sha256 the user data names, carries the words it is spared.
+  assert {
+    condition     = length(aws_instance.cp) == 1 && length(local.control_plane_user_data) == 1 && alltrue([for code, u in local.control_plane_user_data : strcontains(u, sha256(aws_s3_object.boot[code].content)) && anytrue([for w in var.scan_words : strcontains(aws_s3_object.boot[code].content, w)])])
+    error_message = "The scan read no control plane, or its document does not hold the values the user data leaves out."
+  }
+
+  assert {
+    condition = length([for s in concat(
+      [aws_s3_bucket.boot.bucket_prefix, aws_s3_bucket_policy.boot.policy], [for o in aws_s3_object.boot : o.key],
+      flatten([for r in aws_iam_role.control_plane : [r.name_prefix, r.description, r.assume_role_policy]]),
+      flatten([for p in aws_iam_role_policy.control_plane : [p.name, p.policy]]), flatten([for p in aws_iam_role_policy.first_boot : [p.name, p.policy]]),
+      [for p in aws_iam_instance_profile.control_plane : p.name_prefix], [for v in values(local.worker_user_data) : v],
+      flatten([for m in concat([for r in aws_instance.cp : r.tags], [for o in aws_s3_object.boot : o.tags], [aws_s3_bucket.boot.tags]) : concat(try(keys(m), []), try(values(m), []))]),
+    ) : s if anytrue([for w in var.scan_words : strcontains(lower(s), w)])]) == 0
+    error_message = "A name, tag, description or policy around the control plane, or a worker's user data, carries the company's or the product's name."
+  }
+}
+
+run "two_control_planes_carry_no_word_of_ours" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.node_image
+    values = { account_id = "000000000000" }
+  }
+
+  override_data {
+    target = data.aws_ami_ids.node
+    values = { ids = ["ami-0fedcba9876543210"] }
+  }
+
+  override_data {
+    target = data.aws_ami.node
+    values = {
+      id                    = "ami-0fedcba9876543210"
+      owner_id              = "000000000000"
+      public                = false
+      block_device_mappings = [{ device_name = "/dev/sda1", ebs = { encrypted = "true" }, no_device = "", virtual_name = "" }]
+    }
+  }
+
+  variables {
+    gitops_repo_url      = "https://git.openova.example/openova-io/openova"
+    catalyst_api_url     = "https://console.openova.example/sovereign/catalyst"
+    node_content_digest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    node_content_version = "v9.99.0-openova-1"
+    harbor_robot_token   = "robot-openova-secret"
+    ghcr_pull_token      = "ghcr-openova-secret"
+    provider_api_cidrs   = ["198.51.100.0/24"]
+    variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, {
+      ORIGIN_REGISTRY_HOST         = "registry.openova.example"
+      LOCAL_REGISTRY_HOST          = "registry.catalyst.example"
+      GITOPS_REPO_URL              = "https://git.openova.example/openova-io/openova"
+      REGISTRY_PATH_CHARTS         = "openova-io"
+      REGISTRY_PATH_RELEASE        = "openova-io/catalyst"
+      REGISTRY_PATH_PROVIDER_PACKS = "openova-io/catalyst-packs"
+    })
+    regions = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions
+  }
+
+  assert {
+    condition     = length([for s in values(local.control_plane_user_data) : s if anytrue([for w in var.scan_words : strcontains(lower(s), w)])]) == 0
+    error_message = "A control plane's user data carries the company's or the product's name."
+  }
+
+  # The scan is not of nothing: the machines are planned, and each document,
+  # whose sha256 the user data names, carries the words it is spared.
+  assert {
+    condition     = length(aws_instance.cp) == 2 && length(local.control_plane_user_data) == 2 && alltrue([for code, u in local.control_plane_user_data : strcontains(u, sha256(aws_s3_object.boot[code].content)) && anytrue([for w in var.scan_words : strcontains(aws_s3_object.boot[code].content, w)])])
+    error_message = "The scan read no control plane, or its document does not hold the values the user data leaves out."
+  }
+
+  assert {
+    condition = length([for s in concat(
+      [aws_s3_bucket.boot.bucket_prefix, aws_s3_bucket_policy.boot.policy], [for o in aws_s3_object.boot : o.key],
+      flatten([for r in aws_iam_role.control_plane : [r.name_prefix, r.description, r.assume_role_policy]]),
+      flatten([for p in aws_iam_role_policy.control_plane : [p.name, p.policy]]), flatten([for p in aws_iam_role_policy.first_boot : [p.name, p.policy]]),
+      [for p in aws_iam_instance_profile.control_plane : p.name_prefix], [for v in values(local.worker_user_data) : v],
+      flatten([for m in concat([for r in aws_instance.cp : r.tags], [for o in aws_s3_object.boot : o.tags], [aws_s3_bucket.boot.tags]) : concat(try(keys(m), []), try(values(m), []))]),
+    ) : s if anytrue([for w in var.scan_words : strcontains(lower(s), w)])]) == 0
+    error_message = "A name, tag, description or policy around the control plane, or a worker's user data, carries the company's or the product's name."
+  }
+}
+
+run "three_control_planes_and_a_peer_carry_no_word_of_ours" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.node_image
+    values = { account_id = "000000000000" }
+  }
+
+  override_data {
+    target = data.aws_ami_ids.node
+    values = { ids = ["ami-0fedcba9876543210"] }
+  }
+
+  override_data {
+    target = data.aws_ami.node
+    values = {
+      id                    = "ami-0fedcba9876543210"
+      owner_id              = "000000000000"
+      public                = false
+      block_device_mappings = [{ device_name = "/dev/sda1", ebs = { encrypted = "true" }, no_device = "", virtual_name = "" }]
+    }
+  }
+
+  variables {
+    gitops_repo_url      = "https://git.openova.example/openova-io/openova"
+    catalyst_api_url     = "https://console.openova.example/sovereign/catalyst"
+    node_content_digest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    node_content_version = "v9.99.0-openova-1"
+    harbor_robot_token   = "robot-openova-secret"
+    ghcr_pull_token      = "ghcr-openova-secret"
+    provider_api_cidrs   = ["198.51.100.0/24"]
+    variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, {
+      ORIGIN_REGISTRY_HOST         = "registry.openova.example"
+      LOCAL_REGISTRY_HOST          = "registry.catalyst.example"
+      GITOPS_REPO_URL              = "https://git.openova.example/openova-io/openova"
+      REGISTRY_PATH_CHARTS         = "openova-io"
+      REGISTRY_PATH_RELEASE        = "openova-io/catalyst"
+      REGISTRY_PATH_PROVIDER_PACKS = "openova-io/catalyst-packs"
+    })
+    regions            = concat(jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions, [merge(jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions[1], { code = "region-c" })])
+    peer_registry_json = jsonencode([{ code = "region-x", egressAddresses = ["198.18.0.10"] }])
+  }
+
+  assert {
+    condition     = length([for s in values(local.control_plane_user_data) : s if anytrue([for w in var.scan_words : strcontains(lower(s), w)])]) == 0
+    error_message = "A control plane's user data carries the company's or the product's name."
+  }
+
+  # The scan is not of nothing: the machines are planned, and each document,
+  # whose sha256 the user data names, carries the words it is spared.
+  assert {
+    condition     = length(aws_instance.cp) == 3 && length(local.control_plane_user_data) == 3 && alltrue([for code, u in local.control_plane_user_data : strcontains(u, sha256(aws_s3_object.boot[code].content)) && anytrue([for w in var.scan_words : strcontains(aws_s3_object.boot[code].content, w)])])
+    error_message = "The scan read no control plane, or its document does not hold the values the user data leaves out."
+  }
+
+  assert {
+    condition = length([for s in concat(
+      [aws_s3_bucket.boot.bucket_prefix, aws_s3_bucket_policy.boot.policy], [for o in aws_s3_object.boot : o.key],
+      flatten([for r in aws_iam_role.control_plane : [r.name_prefix, r.description, r.assume_role_policy]]),
+      flatten([for p in aws_iam_role_policy.control_plane : [p.name, p.policy]]), flatten([for p in aws_iam_role_policy.first_boot : [p.name, p.policy]]),
+      [for p in aws_iam_instance_profile.control_plane : p.name_prefix], [for v in values(local.worker_user_data) : v],
+      flatten([for m in concat([for r in aws_instance.cp : r.tags], [for o in aws_s3_object.boot : o.tags], [aws_s3_bucket.boot.tags]) : concat(try(keys(m), []), try(values(m), []))]),
+    ) : s if anytrue([for w in var.scan_words : strcontains(lower(s), w)])]) == 0
+    error_message = "A name, tag, description or policy around the control plane, or a worker's user data, carries the company's or the product's name."
+  }
+}
+
+# The pair: this pack builds the second region, another pack the first.
+run "the_second_region_of_a_pair_carries_no_word_of_ours" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.node_image
+    values = { account_id = "000000000000" }
+  }
+
+  override_data {
+    target = data.aws_ami_ids.node
+    values = { ids = ["ami-0fedcba9876543210"] }
+  }
+
+  override_data {
+    target = data.aws_ami.node
+    values = {
+      id                    = "ami-0fedcba9876543210"
+      owner_id              = "000000000000"
+      public                = false
+      block_device_mappings = [{ device_name = "/dev/sda1", ebs = { encrypted = "true" }, no_device = "", virtual_name = "" }]
+    }
+  }
+
+  variables {
+    gitops_repo_url      = "https://git.openova.example/openova-io/openova"
+    catalyst_api_url     = "https://console.openova.example/sovereign/catalyst"
+    node_content_digest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    node_content_version = "v9.99.0-openova-1"
+    harbor_robot_token   = "robot-openova-secret"
+    ghcr_pull_token      = "ghcr-openova-secret"
+    provider_api_cidrs   = ["198.51.100.0/24"]
+    variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, {
+      ORIGIN_REGISTRY_HOST         = "registry.openova.example"
+      LOCAL_REGISTRY_HOST          = "registry.catalyst.example"
+      GITOPS_REPO_URL              = "https://git.openova.example/openova-io/openova"
+      REGISTRY_PATH_CHARTS         = "openova-io"
+      REGISTRY_PATH_RELEASE        = "openova-io/catalyst"
+      REGISTRY_PATH_PROVIDER_PACKS = "openova-io/catalyst-packs"
+    })
+    regions            = [merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions[0], { role = "secondary", index = 1 })]
+    region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "huawei", cloudRegion = "hw-region-h-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }, { provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }])
+    peer_registry_json = jsonencode([
+      { code = "region-h", nodeCIDR = "10.191.1.0/24", podCIDR = "10.42.0.0/16", egressAddresses = ["198.18.0.30"], siteTunnel = { endpoint = "198.18.0.30", port = 51820, gatewayAddress = "10.191.1.10", tunnelAddress = "10.191.1.254" } },
+    ])
+  }
+
+  assert {
+    condition     = length([for s in values(local.control_plane_user_data) : s if anytrue([for w in var.scan_words : strcontains(lower(s), w)])]) == 0
+    error_message = "A control plane's user data carries the company's or the product's name."
+  }
+
+  # The scan is not of nothing: the machines are planned, and each document,
+  # whose sha256 the user data names, carries the words it is spared.
+  assert {
+    condition     = length(aws_instance.cp) == 1 && length(local.control_plane_user_data) == 1 && alltrue([for code, u in local.control_plane_user_data : strcontains(u, sha256(aws_s3_object.boot[code].content)) && anytrue([for w in var.scan_words : strcontains(aws_s3_object.boot[code].content, w)])])
+    error_message = "The scan read no control plane, or its document does not hold the values the user data leaves out."
+  }
+
+  assert {
+    condition = length([for s in concat(
+      [aws_s3_bucket.boot.bucket_prefix, aws_s3_bucket_policy.boot.policy], [for o in aws_s3_object.boot : o.key],
+      flatten([for r in aws_iam_role.control_plane : [r.name_prefix, r.description, r.assume_role_policy]]),
+      flatten([for p in aws_iam_role_policy.control_plane : [p.name, p.policy]]), flatten([for p in aws_iam_role_policy.first_boot : [p.name, p.policy]]),
+      [for p in aws_iam_instance_profile.control_plane : p.name_prefix], [for v in values(local.worker_user_data) : v],
+      flatten([for m in concat([for r in aws_instance.cp : r.tags], [for o in aws_s3_object.boot : o.tags], [aws_s3_bucket.boot.tags]) : concat(try(keys(m), []), try(values(m), []))]),
+    ) : s if anytrue([for w in var.scan_words : strcontains(lower(s), w)])]) == 0
+    error_message = "A name, tag, description or policy around the control plane, or a worker's user data, carries the company's or the product's name."
+  }
+}
+
+# Even a domain name, an organization, a region code and a prefix that carry
+# the words (this pack would then name its resources by them) leave the user
+# data of the control plane clean: it holds no value of the parent.
+run "no_value_of_the_parent_reaches_the_user_data" {
+  command = plan
+
+  override_data {
+    target = data.aws_caller_identity.node_image
+    values = { account_id = "000000000000" }
+  }
+
+  override_data {
+    target = data.aws_ami_ids.node
+    values = { ids = ["ami-0fedcba9876543210"] }
+  }
+
+  override_data {
+    target = data.aws_ami.node
+    values = {
+      id                    = "ami-0fedcba9876543210"
+      owner_id              = "000000000000"
+      public                = false
+      block_device_mappings = [{ device_name = "/dev/sda1", ebs = { encrypted = "true" }, no_device = "", virtual_name = "" }]
+    }
+  }
+
+  variables {
+    gitops_repo_url      = "https://git.openova.example/openova-io/openova"
+    catalyst_api_url     = "https://console.openova.example/sovereign/catalyst"
+    node_content_digest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    node_content_version = "v9.99.0-openova-1"
+    harbor_robot_token   = "robot-openova-secret"
+    ghcr_pull_token      = "ghcr-openova-secret"
+    provider_api_cidrs   = ["198.51.100.0/24"]
+    variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, {
+      ORIGIN_REGISTRY_HOST         = "registry.openova.example"
+      LOCAL_REGISTRY_HOST          = "registry.catalyst.example"
+      GITOPS_REPO_URL              = "https://git.openova.example/openova-io/openova"
+      REGISTRY_PATH_CHARTS         = "openova-io"
+      REGISTRY_PATH_RELEASE        = "openova-io/catalyst"
+      REGISTRY_PATH_PROVIDER_PACKS = "openova-io/catalyst-packs"
+    })
+    regions              = [for r in jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions : merge(r, { code = "catalyst-${r.code}" })]
+    sovereign_fqdn       = "catalyst.openova.example"
+    org_name             = "OpenOva Catalyst"
+    org_email            = "admin@openova.example"
+    resource_name_prefix = "openova"
+    tag_key_prefix       = "catalyst.openova.x"
+  }
+
+  assert {
+    condition     = length([for s in values(local.control_plane_user_data) : s if anytrue([for w in var.scan_words : strcontains(lower(s), w)])]) == 0
+    error_message = "A control plane's user data carries the company's or the product's name."
+  }
+
+  # The scan is not of nothing: the machines are planned, and each document,
+  # whose sha256 the user data names, carries the words it is spared.
+  assert {
+    condition     = length(aws_instance.cp) == 2 && length(local.control_plane_user_data) == 2 && alltrue([for code, u in local.control_plane_user_data : strcontains(u, sha256(aws_s3_object.boot[code].content)) && anytrue([for w in var.scan_words : strcontains(aws_s3_object.boot[code].content, w)])])
+    error_message = "The scan read no control plane, or its document does not hold the values the user data leaves out."
+  }
+}
+
+# Each control plane reads its own document and nothing wider; a worker reads
+# none; the bucket is private and encrypted.
+run "each_control_plane_reads_only_its_own_document" {
+  command = plan
+
+  override_resource {
+    target = aws_iam_instance_profile.control_plane
+    values = { name = "control-plane-identity" }
+  }
+
+  override_resource {
+    target = aws_iam_instance_profile.node
+    values = { name = "worker-identity" }
+  }
+
+  override_data {
+    target = data.aws_caller_identity.node_image
+    values = { account_id = "000000000000" }
+  }
+
+  override_data {
+    target = data.aws_ami_ids.node
+    values = { ids = ["ami-0fedcba9876543210"] }
+  }
+
+  override_data {
+    target = data.aws_ami.node
+    values = {
+      id                    = "ami-0fedcba9876543210"
+      owner_id              = "000000000000"
+      public                = false
+      block_device_mappings = [{ device_name = "/dev/sda1", ebs = { encrypted = "true" }, no_device = "", virtual_name = "" }]
+    }
+  }
+
+  variables {
+    gitops_repo_url      = "https://git.openova.example/openova-io/openova"
+    catalyst_api_url     = "https://console.openova.example/sovereign/catalyst"
+    node_content_digest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    node_content_version = "v9.99.0-openova-1"
+    harbor_robot_token   = "robot-openova-secret"
+    ghcr_pull_token      = "ghcr-openova-secret"
+    provider_api_cidrs   = ["198.51.100.0/24"]
+    variables = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, {
+      ORIGIN_REGISTRY_HOST         = "registry.openova.example"
+      LOCAL_REGISTRY_HOST          = "registry.catalyst.example"
+      GITOPS_REPO_URL              = "https://git.openova.example/openova-io/openova"
+      REGISTRY_PATH_CHARTS         = "openova-io"
+      REGISTRY_PATH_RELEASE        = "openova-io/catalyst"
+      REGISTRY_PATH_PROVIDER_PACKS = "openova-io/catalyst-packs"
+    })
+    regions = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions
+  }
+
+  assert {
+    condition     = jsonencode({ for k, p in aws_iam_role_policy.first_boot : k => jsondecode(p.policy).Statement }) == jsonencode({ "region-a" = [{ Action = "s3:GetObject", Effect = "Allow", Resource = "arn:aws:s3:::contract-test-bucket/control-plane/0" }], "region-b" = [{ Action = "s3:GetObject", Effect = "Allow", Resource = "arn:aws:s3:::contract-test-bucket/control-plane/1" }] })
+    error_message = "A control plane's role reads more than its own document, or not its own."
+  }
+
+  assert {
+    condition     = strcontains(local.control_plane_user_data["region-a"], "/control-plane/0\"") && strcontains(local.control_plane_user_data["region-b"], "/control-plane/1\"") && aws_s3_object.boot["region-a"].key == "control-plane/0" && aws_s3_object.boot["region-b"].key == "control-plane/1"
+    error_message = "A control plane's user data does not name its own document."
+  }
+
+  assert {
+    condition     = length(aws_instance.cp) == 2 && alltrue([for m in aws_instance.cp : m.iam_instance_profile == "control-plane-identity"]) && length(aws_instance.worker) > 0 && alltrue([for m in aws_instance.worker : m.iam_instance_profile == "worker-identity"])
+    error_message = "A control plane does not carry its own identity, or a worker does not carry the shared one."
+  }
+
+  # The mock keeps the text; the provider itself keeps its sha1.
+  assert {
+    condition     = alltrue([for k, m in aws_instance.cp : m.user_data == local.control_plane_user_data[k]])
+    error_message = "A control plane does not boot the user data the scans read."
+  }
+
+  assert {
+    condition     = length(regexall("s3:", join(" ", [aws_iam_role_policy.ebs_csi.policy, aws_iam_role_policy.cloud_controller.policy]))) == 0 && alltrue([for k, p in aws_iam_role_policy.control_plane : p.policy == (endswith(k, "|ebs-csi-driver") ? aws_iam_role_policy.ebs_csi.policy : aws_iam_role_policy.cloud_controller.policy)]) && length(aws_iam_role_policy.control_plane) == 4
+    error_message = "The workers' identity reads an object, or a control plane does not hold the machines' two policies."
+  }
+
+  assert {
+    condition     = aws_s3_bucket_public_access_block.boot.block_public_acls && aws_s3_bucket_public_access_block.boot.block_public_policy && aws_s3_bucket_public_access_block.boot.ignore_public_acls && aws_s3_bucket_public_access_block.boot.restrict_public_buckets && alltrue([for o in aws_s3_object.boot : o.server_side_encryption == "AES256"]) && jsondecode(aws_s3_bucket_policy.boot.policy).Statement[0].Condition.Bool["aws:SecureTransport"] == "false"
+    error_message = "The bucket of the documents is not private, encrypted and read over TLS only."
   }
 }

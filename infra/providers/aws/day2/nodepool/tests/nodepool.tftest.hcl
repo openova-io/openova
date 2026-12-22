@@ -170,7 +170,8 @@ run "server_is_the_facts_address" {
 
 # The wrapped module: the instance is its one resource type, so it writes no
 # security-group rule, no address and no native resource of this cloud; the
-# subnet is only read.
+# subnet, the region's routed table and the pool's own machines are only read
+# (the table and the machines for the route quota).
 run "instance_is_the_one_resource_type" {
   command = plan
   variables { replicas = 0 }
@@ -180,8 +181,8 @@ run "instance_is_the_one_resource_type" {
     error_message = "The module declares a resource other than aws_instance."
   }
   assert {
-    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^data \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["aws_subnet"])
-    error_message = "The module reads a data source other than aws_subnet."
+    condition     = jsonencode(distinct(flatten([for f in sort(fileset(path.module, "*.tf")) : regexall("(?m)^data \"([a-z0-9_]+)\"", file("${path.module}/${f}"))]))) == jsonencode(["aws_subnet", "aws_route_tables", "aws_route_table", "aws_instances"])
+    error_message = "The module reads a data source other than aws_subnet, aws_route_tables, aws_route_table and aws_instances."
   }
 }
 
@@ -192,6 +193,18 @@ run "no_public_address" {
   assert {
     condition     = length(aws_instance.node) == 3 && alltrue([for n in aws_instance.node : n.associate_public_ip_address == false])
     error_message = "An instance asks for a public address."
+  }
+}
+
+# Every instance carries its region's cluster tag, as the bootstrap machines
+# do: the cloud controller finds only machines that carry it (it initialises
+# the node and writes the node's pod route into the region's public table).
+run "cluster_tag_of_the_region" {
+  command = plan
+
+  assert {
+    condition     = length(aws_instance.node) == 3 && alltrue([for n in aws_instance.node : lookup(n.tags, "kubernetes.io/cluster/plat-t01-omani-works-0123abcd-region-a", "") == "owned"])
+    error_message = "An instance does not carry the cluster tag kubernetes.io/cluster/<name_prefix>-<region_code> = owned."
   }
 }
 
@@ -473,5 +486,95 @@ run "user_data_within_the_profile_limit" {
   assert {
     condition     = length(aws_instance.node[0].user_data) <= yamldecode(file("${path.module}/../../profile.yaml")).spec.bootstrap.userDataLimitBytes
     error_message = "The user data of a node is larger than the profile's userDataLimitBytes."
+  }
+}
+
+# The region's cloud controller writes one route per node into the one route
+# table that carries the region's cluster tag (the public table). A pool
+# whose nodes would take that table past the account's quota Routes per
+# route table is refused before an instance is made. Here the account holds
+# a table to 6 routes; the table lists 2 routes of other machines and holds 2
+# more the cloud does not list (the local route and the object storage
+# endpoint's), and three replicas make 7. (Override values take no function
+# calls, so the lists are short and the quota low; the pack's own test holds
+# the default of 50.)
+run "a_pool_the_route_table_cannot_hold_is_refused" {
+  command = plan
+
+  variables { route_table_route_quota = 6 }
+
+  override_data {
+    target = data.aws_route_tables.cloud
+    values = { ids = ["rtb-0public"] }
+  }
+  override_data {
+    target = data.aws_route_table.cloud
+    values = {
+      routes = [
+        { cidr_block = "10.42.0.0/24", instance_id = "i-other0", carrier_gateway_id = "", core_network_arn = "", destination_prefix_list_id = "", egress_only_gateway_id = "", gateway_id = "", ipv6_cidr_block = "", local_gateway_id = "", nat_gateway_id = "", network_interface_id = "", transit_gateway_id = "", vpc_endpoint_id = "", vpc_peering_connection_id = "" },
+        { cidr_block = "10.42.1.0/24", instance_id = "i-other1", carrier_gateway_id = "", core_network_arn = "", destination_prefix_list_id = "", egress_only_gateway_id = "", gateway_id = "", ipv6_cidr_block = "", local_gateway_id = "", nat_gateway_id = "", network_interface_id = "", transit_gateway_id = "", vpc_endpoint_id = "", vpc_peering_connection_id = "" },
+      ]
+    }
+  }
+
+  expect_failures = [aws_instance.node]
+}
+
+# The same pool applied again: three of the 4 listed routes are its own
+# nodes' (found by their names), so the table ends at 4 + 2 - 3 + 3 = 6 and
+# the pool is planned.
+run "a_pool_re_applied_at_the_quota_is_planned" {
+  command = plan
+
+  variables { route_table_route_quota = 6 }
+
+  override_data {
+    target = data.aws_route_tables.cloud
+    values = { ids = ["rtb-0public"] }
+  }
+  override_data {
+    target = data.aws_route_table.cloud
+    values = {
+      routes = [
+        { cidr_block = "10.42.0.0/24", instance_id = "i-own0", carrier_gateway_id = "", core_network_arn = "", destination_prefix_list_id = "", egress_only_gateway_id = "", gateway_id = "", ipv6_cidr_block = "", local_gateway_id = "", nat_gateway_id = "", network_interface_id = "", transit_gateway_id = "", vpc_endpoint_id = "", vpc_peering_connection_id = "" },
+        { cidr_block = "10.42.1.0/24", instance_id = "i-own1", carrier_gateway_id = "", core_network_arn = "", destination_prefix_list_id = "", egress_only_gateway_id = "", gateway_id = "", ipv6_cidr_block = "", local_gateway_id = "", nat_gateway_id = "", network_interface_id = "", transit_gateway_id = "", vpc_endpoint_id = "", vpc_peering_connection_id = "" },
+        { cidr_block = "10.42.2.0/24", instance_id = "i-own2", carrier_gateway_id = "", core_network_arn = "", destination_prefix_list_id = "", egress_only_gateway_id = "", gateway_id = "", ipv6_cidr_block = "", local_gateway_id = "", nat_gateway_id = "", network_interface_id = "", transit_gateway_id = "", vpc_endpoint_id = "", vpc_peering_connection_id = "" },
+        { cidr_block = "10.42.3.0/24", instance_id = "i-other3", carrier_gateway_id = "", core_network_arn = "", destination_prefix_list_id = "", egress_only_gateway_id = "", gateway_id = "", ipv6_cidr_block = "", local_gateway_id = "", nat_gateway_id = "", network_interface_id = "", transit_gateway_id = "", vpc_endpoint_id = "", vpc_peering_connection_id = "" },
+      ]
+    }
+  }
+  override_data {
+    target = data.aws_instances.pool
+    values = { ids = ["i-own0", "i-own1", "i-own2"] }
+  }
+
+  assert {
+    condition     = length(aws_instance.node) == 3
+    error_message = "A pool whose own nodes' routes are already in the table is counted once: 6 routes in a table of 6 are planned."
+  }
+}
+
+# A region without a control plane runs no cloud controller: no route is
+# written for its nodes, its table is not read, and a pool larger than the
+# quota is planned.
+run "a_pool_of_a_region_without_a_control_plane_takes_no_route" {
+  command = plan
+
+  variables {
+    route_table_route_quota = 1
+    regions = [
+      { code = "region-a", cloud_region = "eu-central-1", availability_zone = "eu-central-1a", role = "primary", control_plane_size = "", worker_size = "m7i.xlarge", worker_count = 2 },
+      { code = "region-b", cloud_region = "eu-central-1", availability_zone = "eu-central-1a", role = "secondary", control_plane_size = "m7i.large", worker_size = "m7i.xlarge", worker_count = 2 },
+    ]
+  }
+
+  override_data {
+    target = data.aws_route_tables.cloud
+    values = { ids = ["rtb-0public"] }
+  }
+
+  assert {
+    condition     = length(aws_instance.node) == 3 && length(data.aws_route_table.cloud) == 0
+    error_message = "A pool of a region without a control plane is bounded by a route table no cloud controller writes."
   }
 }

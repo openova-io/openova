@@ -1208,13 +1208,11 @@ func TestAgentSpaceWriterFromEnvAndFinalizer(t *testing.T) {
 	}
 }
 
-// agentSpaceReconciler is the Organization reconciler with the agent-space
-// writer on a fake cluster whose RoleBinding deletes are refused when refuse
-// is true.
-func agentSpaceReconciler(t *testing.T, refuse bool, org *orgapi.Organization) (*Reconciler, client.Client) {
+// agentSpaceReconciler is the agent-space reconciler on a fake cluster whose
+// RoleBinding deletes are refused when refuse is true.
+func agentSpaceReconciler(t *testing.T, refuse bool, org *orgapi.Organization) (*AgentSpaceReconciler, client.Client) {
 	t.Helper()
-	r := &Reconciler{Log: logr.Discard()}
-	ensureTestRegionWiring(r)
+	r := &AgentSpaceReconciler{Log: logr.Discard()}
 	fx := newAgentSpaceFixture(t)
 	c := fake.NewClientBuilder().WithScheme(fluxScheme(t)).WithObjects(org,
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "atenet-router-agentgateway-config"},
@@ -1232,8 +1230,87 @@ func agentSpaceReconciler(t *testing.T, refuse bool, org *orgapi.Organization) (
 		},
 	}).Build()
 	fx.w.Reader, fx.w.Client = c, c
-	r.Client, r.AgentSpaces = c, fx.w
+	r.Client, r.Spaces = c, fx.w
 	return r, c
+}
+
+// TestOrganizationReconcilerLeavesTheAgentSpace: the Organization reconciler
+// never adds the agent-space finalizer and calls no agent platform, so an
+// Organization is created with the agent platform absent; on delete it leaves
+// the finalizer to the agent-space Deployment when that is on.
+func TestOrganizationReconcilerLeavesTheAgentSpace(t *testing.T) {
+	ctx := context.Background()
+	org := sampleOrg()
+	r, _, _ := makeReconciler(t, org)
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: org.Name}}
+	for pass := 0; pass < 6; pass++ {
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+	}
+	var got orgapi.Organization
+	if err := r.Get(ctx, req.NamespacedName, &got); err != nil {
+		t.Fatal(err)
+	}
+	if containsFinalizer(got.Finalizers, AgentSpaceFinalizer) {
+		t.Errorf("the Organization reconciler added %s: %v", AgentSpaceFinalizer, got.Finalizers)
+	}
+
+	// A removed Organization that holds the agent-space finalizer, with the
+	// agent-space Deployment on, keeps it: only that Deployment removes it,
+	// after the space's teardown. The wait is in the status, the same on
+	// every pass, which is what shows a Deployment that is crash-looping.
+	got, held := deleteWithAgentSpace(t, true)
+	if !held {
+		t.Fatal("the Organization went without its agent-space teardown while the agent-space Deployment is on")
+	}
+	if !reflect.DeepEqual(got.Finalizers, []string{AgentSpaceFinalizer}) {
+		t.Errorf("finalizers after the Organization reconciler's teardown = %v; want only %s", got.Finalizers, AgentSpaceFinalizer)
+	}
+	cond := teardownCondition(&got)
+	if cond == nil || cond.Status != "True" || cond.Reason != AgentSpaceWaitReason ||
+		!strings.Contains(cond.Message, "catalyst-organization-agent-space") || !strings.Contains(cond.Message, AgentSpaceFinalizer) {
+		t.Errorf("the status does not say the deletion waits for the agent-space Deployment: %+v", got.Status.Conditions)
+	}
+}
+
+// TestOrganizationReconcilerReleasesTheAgentSpaceFinalizerWhenSwitchedOff: with
+// the agent-space Deployment switched off (agentSpace.enabled=false) nothing
+// else removes its finalizer, so the Organization reconciler drops it after
+// its own teardown and the Organization goes.
+func TestOrganizationReconcilerReleasesTheAgentSpaceFinalizerWhenSwitchedOff(t *testing.T) {
+	if got, held := deleteWithAgentSpace(t, false); held {
+		t.Fatalf("a deleted Organization is held by %s with the agent-space Deployment switched off: finalizers %v, conditions %+v",
+			AgentSpaceFinalizer, got.Finalizers, got.Status.Conditions)
+	}
+}
+
+// deleteWithAgentSpace reconciles a deleted Organization that holds the
+// agent-space and tenant-networking finalizers, the agent-space Deployment on
+// or off, and returns the Organization and whether it is still there.
+func deleteWithAgentSpace(t *testing.T, enabled bool) (orgapi.Organization, bool) {
+	t.Helper()
+	ctx := context.Background()
+	gone := deletingOrg()
+	gone.Finalizers = []string{AgentSpaceFinalizer, TenantNetworkingFinalizer}
+	r, _, _ := makeReconciler(t, gone)
+	r.AgentSpaceEnabled = enabled
+	registerTeardownKinds(r)
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: gone.Name}}
+	for pass := 0; pass < 4; pass++ {
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatalf("enabled=%v, pass %d: %v", enabled, pass, err)
+		}
+	}
+	var got orgapi.Organization
+	err := r.Get(ctx, req.NamespacedName, &got)
+	if apierrors.IsNotFound(err) {
+		return got, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got, true
 }
 
 func TestReconcileAgentSpaceFinalizer(t *testing.T) {
@@ -1263,6 +1340,49 @@ func TestReconcileAgentSpaceFinalizer(t *testing.T) {
 		held := err == nil && containsFinalizer(got.Finalizers, AgentSpaceFinalizer)
 		if held != refuse || (rerr != nil) != refuse {
 			t.Errorf("refuse=%v: finalizer held=%v, reconcile error %v", refuse, held, rerr)
+		}
+	}
+}
+
+// TestAgentSpaceWaitsWithoutPolling: a space that cannot be written is an
+// error of the reconcile, so the controller's back-off tries it again; a space
+// whose namespace is not there yet asks for no timed run, and the namespace's
+// event names exactly the Organization of that slug.
+func TestAgentSpaceWaitsWithoutPolling(t *testing.T) {
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: statefulSlug}}
+
+	bad := newTestOrg(statefulSlug)
+	bad.Finalizers = append(bad.Finalizers, AgentSpaceFinalizer)
+	r, _ := agentSpaceReconciler(t, false, bad)
+	r.Spaces.Transport = func() (http.RoundTripper, error) { return nil, fmt.Errorf("the agent platform is absent") }
+	if res, err := r.Reconcile(ctx, req); err == nil || res != (ctrl.Result{}) {
+		t.Errorf("a space that cannot be written: Reconcile = %+v, %v; want an error and no timed run", res, err)
+	}
+
+	org := newTestOrg(statefulSlug)
+	org.Finalizers = append(org.Finalizers, AgentSpaceFinalizer)
+	r, c := agentSpaceReconciler(t, false, org)
+	if res, err := r.Reconcile(ctx, req); err != nil || res != (ctrl.Result{}) {
+		t.Errorf("no namespace yet: Reconcile = %+v, %v; want no error and no timed run", res, err)
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: org.Spec.Slug}}
+	if err := c.Create(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.organizationsOfNamespace(ctx, ns); !reflect.DeepEqual(got, []ctrl.Request{req}) {
+		t.Errorf("the namespace's event wakes %v; want %v", got, req)
+	}
+	other := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}}
+	if got := r.organizationsOfNamespace(ctx, other); len(got) != 0 {
+		t.Errorf("another namespace's event wakes %v; want nothing", got)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range agentSpaceRoleBindings(org.Spec.Slug) {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(want), &rbacv1.RoleBinding{}); err != nil {
+			t.Errorf("grant after the namespace's event: %v", err)
 		}
 	}
 }

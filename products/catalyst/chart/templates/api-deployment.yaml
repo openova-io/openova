@@ -1091,6 +1091,20 @@ spec:
             # Sovereign-only; empty on the mothership (never a cutover subject).
             - name: CATALYST_CUTOVER_ACK_TOLERANCE
               value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.cutoverAckTolerance }}{{ end }}'
+            # CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES (orgintake.CallersEnv) —
+            # the ServiceAccounts, besides the provisioning service, that the
+            # internal Organization routes admit (create, delete, applications;
+            # one TokenReview check for all three). The cutover's step 08
+            # independence proof creates and deletes an Organization through
+            # them as the cutover runner: the `<chartName>-runner` account of
+            # bp-self-sovereign-cutover in the cutover namespace, which kit
+            # slot 06a installs into `catalyst` (the same default the cutover
+            # trigger route admits, handler/internal_auth.go). Without it every
+            # proof answers 403 unauthorized-sa and origin-login-drop never
+            # runs. Sovereign-only; empty on the mothership (never a cutover
+            # subject).
+            - name: CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES
+              value: '{{ if .Values.global.sovereignFQDN }}system:serviceaccount:catalyst:bp-self-sovereign-cutover-runner{{ end }}'
             # CATALYST_POD_NAME (#6289) — the cutover engine's Lease holder
             # identity (coordination.k8s.io/Lease self-sovereign-cutover-engine
             # in the cutover namespace), recorded on the status ConfigMap as
@@ -1794,6 +1808,22 @@ spec:
           # the Service rotation but is NOT restarted. The kubeconfig
           # PUT endpoint reaches catalyst-api the moment cloud-init
           # calls it, breaking the deadlock.
+          #
+          # startupProbe — catalyst-api builds its informer factory (one
+          # AddCluster per region, each probing the Optional GroupVersions)
+          # BEFORE it listens. With one region's API server down that boot
+          # takes a probe timeout per unreachable region, and a restart then
+          # races the liveness window above (initialDelay 3 + 10 s x 3 = 33 s):
+          # the kubelet killed it mid-boot and the region-kill drill failed on
+          # the API of the surviving region. The startup probe holds liveness
+          # off until /healthz answers once (same endpoint, so a hung process
+          # is still caught), with a budget of 5 s x 36 = 180 s.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 36
           livenessProbe:
             httpGet:
               path: /healthz

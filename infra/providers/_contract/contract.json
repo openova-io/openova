@@ -34,6 +34,7 @@
     {"name": "wildcard_cert_use_staging", "type": "string", "required": false, "sensitive": false, "default": "false"},
     {"name": "region_count_total", "type": "number", "required": false, "sensitive": false, "default": 0},
     {"name": "peer_registry_json", "type": "string", "required": false, "sensitive": false, "default": ""},
+    {"name": "regions_total_json", "type": "string", "required": false, "sensitive": false, "default": ""},
     {"name": "node_content_digest", "type": "string", "required": false, "sensitive": false, "default": ""},
     {"name": "node_content_version", "type": "string", "required": false, "sensitive": false, "default": ""}
   ],

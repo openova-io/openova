@@ -158,7 +158,6 @@ scripts/check-provider-leaks.py	27
 scripts/check-region-local-volumes-declared.sh	2
 scripts/check-region-selector-fail-closed.sh	2
 scripts/check-region-vocabulary.sh	3
-scripts/check-vpc-cidr-no-pod-overlap.py	3
 scripts/cloudinit-size-check.sh	35
 scripts/expected-bootstrap-deps.yaml	5
 scripts/hw01-recover-secondary-kubeconfig.sh	1

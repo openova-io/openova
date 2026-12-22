@@ -177,7 +177,8 @@ run "eighty_workers_keep_two_digit_addresses" {
   command = plan
 
   variables {
-    regions = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = "m7i-flex.large", worker_size = "m7i-flex.large", worker_count = 80 })]
+    regions                 = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { control_plane_size = "m7i-flex.large", worker_size = "m7i-flex.large", worker_count = 80 })]
+    route_table_route_quota = 84
   }
 
   assert {

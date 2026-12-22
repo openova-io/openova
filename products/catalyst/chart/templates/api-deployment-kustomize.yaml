@@ -824,6 +824,12 @@ spec:
             # listener, and a store client trusts the system roots.
             - name: CATALYST_OPENBAO_CA_FILE
               value: ""
+            # CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES — empty, as the Helm
+            # twin renders it without global.sovereignFQDN: the mothership is
+            # never a cutover subject, so no independence proof calls the
+            # internal Organization route here.
+            - name: CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES
+              value: ""
             # SOVEREIGN_FQDN — Sovereign's public FQDN. The /auth/handover
             # validator (auth_handover.go) reads this to compute the expected
             # JWT audience claim ("https://console." + SOVEREIGN_FQDN). When

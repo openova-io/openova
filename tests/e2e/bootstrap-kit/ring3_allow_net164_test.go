@@ -1294,8 +1294,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 			dynamic = append(dynamic, n164Edge{from: "catalyst/" + pod, to: "entity:remote-node", port: 6443})
 		}
 	}
-	if follower != 5 {
-		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps harbor-prewarm, upstream-flip, parent-release and egress-block-test and the release do", follower)
+	if follower != 6 {
+		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps harbor-prewarm, upstream-flip, ownership-pivot, parent-release and egress-block-test and the release do", follower)
 	}
 	// The front door the test Job samples, and the hosts of the hold, which
 	// it must find closed.

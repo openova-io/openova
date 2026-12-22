@@ -51,19 +51,18 @@ ceiling	huawei	worker, secondary region, 6 regions (worst case)	8100	32768
 # form. The image form of the control plane (the pinned node content,
 # node_content_digest and node_content_version set: the image carries the
 # first-boot steps as the program sovereign-ops firstboot, the user data
-# carries the values, the secret-bearing files and one call) has its own rows;
+# carries one call of it, which names the object that holds the values and the
+# secret-bearing files) has its own rows;
 # the pack renders it when the parent pins the node content, and the refusal
-# stands while it does not. Its rows are measured with
-# parent_defaults_from_image true: the parent's six constants are left to the
-# defaults file of the machine image.
+# stands while it does not.
 ceiling	aws	worker, primary region (worst case)	4500	16384
 ceiling	aws	worker, secondary region (worst case)	4500	16384
 ceiling	aws	worker, primary region, 6 regions (worst case)	4500	16384
 ceiling	aws	worker, secondary region, 6 regions (worst case)	4500	16384
-ceiling	aws	control-plane image form, primary region (worst case)	10300	16384
-ceiling	aws	control-plane image form, secondary region (worst case)	10300	16384
-ceiling	aws	control-plane image form, primary region, 6 regions (worst case)	11300	16384
-ceiling	aws	control-plane image form, secondary region, 6 regions (worst case)	11400	16384
+ceiling	aws	control-plane image form, primary region (worst case)	400	16384
+ceiling	aws	control-plane image form, secondary region (worst case)	400	16384
+ceiling	aws	control-plane image form, primary region, 6 regions (worst case)	400	16384
+ceiling	aws	control-plane image form, secondary region, 6 regions (worst case)	400	16384
 #
 # Plain: every write_files entry has no encoding or text/plain, and no command
 # decodes inline data. The exceptions, each with its reason:

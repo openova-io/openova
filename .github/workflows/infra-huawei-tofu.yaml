@@ -23,7 +23,8 @@ on:
       # tests/contract.tftest.hcl.
       - 'infra/providers/_contract/**'
       - '.github/workflows/infra-huawei-tofu.yaml'
-      - 'scripts/check-vpc-cidr-no-pod-overlap.py'
+      - 'tools/guards/cmd/vpc-cidr-overlap/**'
+      - 'tools/guards/go.mod'
       - 'scripts/check-network-registry.py'
       - 'scripts/tests/check-network-registry/**'
   pull_request:
@@ -35,7 +36,8 @@ on:
       - 'infra/providers/_contract/**'
       - '.github/workflows/infra-huawei-tofu.yaml'
       - 'scripts/check-tofu-flux-envsubst.sh'
-      - 'scripts/check-vpc-cidr-no-pod-overlap.py'
+      - 'tools/guards/cmd/vpc-cidr-overlap/**'
+      - 'tools/guards/go.mod'
       - 'scripts/check-network-registry.py'
       - 'scripts/tests/check-network-registry/**'
   workflow_dispatch:
@@ -94,11 +96,16 @@ jobs:
       # literals out of main.tf and enumerates every hash byte x N=1..6
       # (NET-100: at most six regions; from three on the node base also
       # stays out of the pod supernet 10.40.0.0/13).
+      - name: Go for tools/guards
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
       - name: node-VPC CIDR never on the pod/service overlay (#6786)
-        working-directory: ${{ github.workspace }}
+        working-directory: ${{ github.workspace }}/tools/guards
         run: |
-          python3 scripts/check-vpc-cidr-no-pod-overlap.py --self-test
-          python3 scripts/check-vpc-cidr-no-pod-overlap.py
+          go test -count=1 ./cmd/vpc-cidr-overlap
+          go run ./cmd/vpc-cidr-overlap -main-tf ../../infra/providers/huawei/main.tf
 
       # NET-100: the module test compares output network_registry with the
       # documents under scripts/tests/check-network-registry/; this self-test

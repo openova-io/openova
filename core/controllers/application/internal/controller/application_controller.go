@@ -3528,7 +3528,8 @@ var wordpressTenantBlueprints = map[string]bool{
 // injectOrgDerivedParameters fills in the per-Org WordPress parameters the
 // console 'New instance' dialog + the marketplace funnel never collect —
 // orgDomain (the Org's public hostname) and adminUser.{email,displayName}
-// (the Org owner identity) — from the parent Organization CR (#4936).
+// (the Org owner identity) — from the parent Organization CR (#4936), and
+// oidc.issuerURL from the Organization's own Keycloak (deriveOrgKeycloakIssuer).
 //
 // It is a no-op unless the Blueprint is the per-Org WordPress chart, and it
 // never overwrites a value the operator supplied explicitly (operator
@@ -3573,7 +3574,49 @@ func injectOrgDerivedParameters(blueprintName string, org *unstructured.Unstruct
 	if len(admin) > 0 {
 		out["adminUser"] = admin
 	}
+
+	// oidc.issuerURL — the Organization's own Keycloak, when it has one and
+	// the parameters name no issuer.
+	if issuer := deriveOrgKeycloakIssuer(org); issuer != "" {
+		oidc, isMap := out["oidc"].(map[string]interface{})
+		if _, set := out["oidc"]; !set || isMap {
+			if v, _ := oidc["issuerURL"].(string); strings.TrimSpace(v) == "" {
+				merged := map[string]interface{}{"issuerURL": issuer}
+				for k, v := range oidc {
+					if k != "issuerURL" {
+						merged[k] = v
+					}
+				}
+				out["oidc"] = merged
+			}
+		}
+	}
 	return out
+}
+
+// deriveOrgKeycloakIssuer returns the issuer of the Keycloak the
+// organization-controller gives an Organization of the signup funnel (labels
+// openova.io/source and openova.io/tenant-id):
+// https://keycloak.<slug>.<pool>/realms/org-<slug>, the pool being
+// spec.tenantPublic.parentDomain, else spec.sovereignRef. It mirrors
+// orgTenantInputs and orgTenantKeycloakTemplate of that controller, and is the
+// issuer the funnel's own WordPress carries. "" for any other Organization: it
+// has no Keycloak of its own.
+func deriveOrgKeycloakIssuer(org *unstructured.Unstructured) string {
+	labels := org.GetLabels()
+	if labels["openova.io/source"] != "org-tenant-funnel" || strings.TrimSpace(labels["openova.io/tenant-id"]) == "" {
+		return ""
+	}
+	field := func(path ...string) string {
+		v, _, _ := unstructured.NestedString(org.Object, path...)
+		return strings.TrimSpace(v)
+	}
+	slug := field("spec", "slug")
+	pool := firstNonEmpty(field("spec", "tenantPublic", "parentDomain"), field("spec", "sovereignRef"))
+	if slug == "" || pool == "" {
+		return ""
+	}
+	return "https://keycloak." + slug + "." + pool + "/realms/org-" + slug
 }
 
 // deriveOrgDomain returns `<subdomain||slug>.<parentDomain>` from the

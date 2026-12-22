@@ -17,7 +17,6 @@ import (
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudvalues"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
-	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
 // The sub-steps that hand the base Workspace over to the Sovereign.
@@ -216,21 +215,21 @@ func (p *pivot) baseInputsHolds(ctx context.Context) (bool, string, error) {
 	if err != nil {
 		return false, "", err
 	}
-	if m == nil {
-		return true, "the inputs of revision " + p.kit.revision + " are in the store; the pack has no map of cloud values", nil
-	}
-	stores, err := p.regionStores(ctx)
+	groups, notes, err := p.valueGroups(ctx, in.dir, m, in.strings, true)
 	if err != nil {
 		return false, "", err
 	}
-	missing, err := cloudvalues.Check(ctx, m, in.strings, stores)
+	if len(groups) == 0 {
+		return true, withNotes("the inputs of revision "+p.kit.revision+" are in the store; the pack has no map of cloud values", notes), nil
+	}
+	n, missing, err := checkValues(ctx, groups)
 	if err != nil {
 		return false, "", err
 	}
 	if missing != "" {
 		return false, missing + " lacks its cloud value", nil
 	}
-	return true, fmt.Sprintf("the inputs of revision %s are in the store, the cloud values in %d regions", p.kit.revision, len(stores)), nil
+	return true, withNotes(fmt.Sprintf("the inputs of revision %s are in the store, the cloud values in %d regions", p.kit.revision, n), notes), nil
 }
 
 // baseInputs writes the secret inputs at the path the ExternalSecret reads,
@@ -257,36 +256,18 @@ func (p *pivot) baseInputs(ctx context.Context) (string, map[string]string, erro
 	if err != nil {
 		return "", nil, err
 	}
-	if m == nil {
-		return ev + "; the pack has no map of cloud values", facts, nil
-	}
-	stores, err := p.regionStores(ctx)
+	groups, notes, err := p.valueGroups(ctx, in.dir, m, in.strings, true)
 	if err != nil {
 		return "", nil, err
 	}
-	written, kept, err := cloudvalues.Write(ctx, m, in.strings, stores)
+	if len(groups) == 0 {
+		return withNotes(ev+"; the pack has no map of cloud values", notes), facts, nil
+	}
+	n, written, kept, err := writeValues(ctx, groups)
 	if err != nil {
 		return "", nil, err
 	}
-	return fmt.Sprintf("%s; cloud values in %d regions: %d written, %d in place", ev, len(stores), written, kept), facts, nil
-}
-
-// regionStores are the store of the own region and of each peer region.
-func (p *pivot) regionStores(ctx context.Context) ([]cloudvalues.Region, error) {
-	self, err := p.self()
-	if err != nil {
-		return nil, err
-	}
-	out := []cloudvalues.Region{{Name: self, Store: valueStore{p.kv}}}
-	for _, id := range regions.Peers(self, p.kit.regions) {
-		s, token, err := p.d.peer(ctx, p.kv, self, id)
-		p.red.add(token)
-		if err != nil {
-			return nil, fmt.Errorf("log in to the OpenBao of region %s: %w", id, err)
-		}
-		out = append(out, cloudvalues.Region{Name: id, Store: valueStore{s}})
-	}
-	return out, nil
+	return withNotes(fmt.Sprintf("%s; cloud values in %d regions: %d written, %d in place", ev, n, written, kept), notes), facts, nil
 }
 
 // valueStore is a store as cloudvalues uses it.

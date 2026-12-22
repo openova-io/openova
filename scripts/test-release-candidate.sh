@@ -21,7 +21,9 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$W/gitconfig"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 printf '[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n' > "$GIT_CONFIG_GLOBAL"
-unset RC_COHERENCE_CMD RC_CUT_TIME RC_CUT_GUARDS RC_REGISTRY RC_SIGN_KEY
+# OWNCI_DISPATCH_DIR: the runner's push mode, in which the cut first asks the job image's gh what it
+# can do; here gh is a stub (tools/guards/cmd/release-cut tests that question).
+unset RC_COHERENCE_CMD RC_CUT_TIME RC_CUT_GUARDS RC_REGISTRY RC_SIGN_KEY OWNCI_DISPATCH_DIR
 
 FAILED=0
 PASSED=0
@@ -335,6 +337,25 @@ RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000000Z run 0 "bat
 says "batch: a dry run says the pins of the unpushed commit are not measured" "dry run: the commit of the cut is not pushed"
 if [ "$(ref main)" = "$M0" ] && [ "$(ref release/pending)" = "$P1" ]; then ok "batch: a dry run pushes nothing"; else bad "batch: a dry run moved main or pending"; fi
 
+# A provider that boots its control plane only from the pinned node content, and a release without
+# that pin: refused, by a cut of main's head and by a cut of a commit given, before anything else.
+VALUES="$W/seed/products/catalyst/chart/values.yaml"
+content() { # content <digest> <version>: the pair on main
+  printf 'provisioner:\n  nodeContentDigest: "%s"\n  nodeContentVersion: "%s"\n' "$1" "$2" > "$VALUES"; commit "node content: '$1' '$2'"
+}
+mkdir -p "$W/seed/products/catalyst/chart" "$W/seed/infra/node-content"
+printf 'spec:\n  bootstrap: {controlPlaneNeedsNodeContent: true}\n' > "$W/seed/infra/providers/alpha/profile.yaml"
+echo 'contentVersion: v1' > "$W/seed/infra/node-content/manifest.yaml"
+content "" ""
+RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 1 "node content: a dry cut without the pin a provider needs is refused" cut --dry-run
+says "node content: the refusal names the profile" "infra/providers/alpha/profile.yaml declares controlPlaneNeedsNodeContent"
+says "node content: the refusal names the build that fills the pin" "Run .github/workflows/build-node-content.yaml"
+RC_COHERENCE_CMD=true run 1 "node content: a commit given with --commit is refused too" cut --dry-run --commit "$(ref main)"
+says "node content: names the build for a commit given" "Run .github/workflows/build-node-content.yaml"
+content "sha256:$(printf 'a%.0s' {1..64})" v1
+RC_COHERENCE_CMD=true RC_CUT_GUARDS=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair set, the dry cut passes" cut --dry-run
+RC_COHERENCE_CMD=true RC_CUT_TIME=29990402T000001Z run 0 "node content: the pair set, a commit given passes" cut --dry-run --commit "$(ref main)"
+
 # The step "Cut, dry run" of .github/workflows/cut-release-candidate.yaml runs this cut with the
 # registry and nothing else: no signing key or its password, no release writer's key, no git
 # identity, no API token. Each of those once stopped the dry cut before it read the registry
@@ -350,7 +371,8 @@ cat > "$W/stub/gh" <<STUB
 echo "\${0##*/} \$*" >> "$W/calls"
 case "\${0##*/} \$1 \$2" in
   "gh api /orgs/openova-io/packages/container/bp-app/versions") printf '0.1.3\nsha256-0123.sig\n' ;;
-  "helm show chart") printf 'apiVersion: v2\nname: bp-app\nversion: 0.1.3\n' ;;
+  "helm show chart") [ "\$5" = 0.1.3 ] || { echo "Error: \${3#oci://}:\$5: not found" >&2; exit 1; }
+    printf 'apiVersion: v2\nname: bp-app\nversion: 0.1.3\n' ;;
   *) echo "stub: \$* is not a read of the registry" >&2; exit 9 ;;
 esac
 STUB
@@ -373,7 +395,8 @@ says "batch: the dry step's cut says the start check does not run" "the start ch
 says "batch: the dry step's cut ends on its own line" "would point at"
 says "batch: the dry step's cut pushes nothing" "; nothing pushed"
 if ! grep -q -v -x -F -e 'gh api /orgs/openova-io/packages/container/bp-app/versions --paginate --jq .[].metadata.container.tags[]?' \
-  -e 'helm show chart oci://ghcr.io/openova-io/bp-app --version 0.1.3' "$W/calls" && grep -q '^helm show' "$W/calls"; then
+  -e 'helm show chart oci://ghcr.io/openova-io/bp-app --version 0.1.3' -e 'helm show chart oci://ghcr.io/openova-io/bp-app --version 0.1.4' "$W/calls" \
+  && grep -q '^helm show .* 0\.1\.4$' "$W/calls"; then
   ok "batch: the dry step's cut only reads the registry"
 else
   bad "batch: the dry step's cut called more than the two reads"; sed 's/^/     | /' "$W/calls"

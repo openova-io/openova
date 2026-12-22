@@ -393,7 +393,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	// retry. Best-effort: per-resource failures land in out.Errors but do
 	// not abort the remaining sweeps.
 	//
-	// Why the retry: the async NAT/port/subnet teardown on the second cloud (HCS) can
+	// Why the retry: the async NAT/port/subnet teardown on HCS can
 	// lag the first purge pass. A NAT gateway whose delete is still
 	// settling keeps a router/dhcp port bound in its subnet, so the
 	// subnet→VPC delete 409s ("Router contains subnets" / "Subnet used by
@@ -433,7 +433,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		// deleteSG while the region's ports were still settling. Because SGs
 		// are non-quota resources they fell outside the break sum, so the
 		// loop exited and ONE region's security group leaked on EVERY wipe
-		// (the forensics of three earlier Sovereigns). verifyZeroOrphans already records SG
+		// (seen on three wipes). verifyZeroOrphans already records SG
 		// residuals under out.ResidualOrphans["firewalls"] and sets
 		// VerifiedZeroOrphans=false whenever ANY kind survives, so gating the
 		// break on that flag keeps re-purging (with the per-pass SG retry
@@ -464,10 +464,10 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 
 	// #4046 (2026-06-21 live audit) — EIP-egress cooldown preflight.
 	//
-	// THE REAL region-a-never-bootstraps fix. The second cloud's small EIP free-pool +
+	// THE REAL region-a-never-bootstraps fix. The cloud's small EIP free-pool +
 	// rapid wipe→re-prov recycles RECENTLY-RELEASED EIPs back into the very
 	// next allocate(). A just-released EIP stays reputation-blocklisted for
-	// outbound to the origin registry / ghcr "for hours" after release, so when
+	// outbound to the image registries "for hours" after release, so when
 	// the immediate next prov's NAT SNAT draws it, that region's cloud-init
 	// image pull fails, the region never PUTs its kubeconfig, and the prov
 	// dies on the phase-1 15-minute watch timeout (region-a "created
@@ -1132,7 +1132,7 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 	// cascade. Huawei refuses `DELETE /vpcs/{id}` while a peering
 	// references the VPC, and #3307 creates a mesh peering on EVERY
 	// multi-VPC prov — so without this step every wipe leaks its full
-	// VPC pair (witnessed live: two test Sovereigns both left their pairs +
+	// VPC pair (witnessed live: two installations both left their pairs +
 	// ACTIVE peerings, wedging the project at 5/5 quota until a manual
 	// API cleanup). Matched by EITHER endpoint VPC belonging to this
 	// deployment OR the catalyst-<stem>- name prefix (union, same
@@ -1151,7 +1151,7 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 	}
 
 	// 9. Neutron-layer subnet+network leftovers (Wave 5.155).
-	// On HCS, the second cloud, VPC delete via v1 sometimes leaves the underlying
+	// On HCS, VPC delete via v1 sometimes leaves the underlying
 	// Neutron subnet+network as orphan records. Witnessed on hw29
 	// 2026-05-27: v1/vpcs returned 204 OK but v2.0/subnets and
 	// v2.0/networks still listed the catalyst-hw29-* entries until
@@ -1160,7 +1160,7 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 
 	// 10. Keypair sweep (Wave 5.155). ECS keypairs accumulate one per
 	// prov attempt — failed provs leave them stranded. Without this
-	// sweep we accumulated 68 orphan keypairs on one region of the second cloud across
+	// sweep we accumulated 68 orphan keypairs in one region across
 	// hw01-hw33 attempts. Match by `catalyst-<stem>-` prefix with HARD
 	// bastion-* protection.
 	sweepKeypairs(ctx, client, hw, region, scope, progress, out)
@@ -1168,7 +1168,7 @@ func purgeHuaweiResources(ctx context.Context, client *http.Client, hw hwCreds, 
 }
 
 // sweepNeutronOrphans removes Neutron-layer subnet+network records that
-// outlive the VPC delete on HCS, the second cloud, when their name carries the
+// outlive the VPC delete on HCS, when their name carries the
 // deployment's identity.
 func sweepNeutronOrphans(ctx context.Context, client *http.Client, hw hwCreds, region string, scope deploymentScope, progress func(msg string), out *providers.WipeResult) {
 	vpcNeutron := fmt.Sprintf("%s/v2.0", endpointFor("vpc", region, hw.Domain))
@@ -1381,15 +1381,15 @@ func listNATsByName(ctx context.Context, client *http.Client, hw hwCreds, region
 // itself. Without this, NAT delete returns VPC.2016 "Rule has not been
 // deleted" forever.
 //
-// Wave 5.154 (2026-05-27): HCS in one region of the second cloud does NOT publish the
+// Wave 5.154 (2026-05-27): HCS does NOT publish the
 // public Huawei spec DELETE /v2/{pid}/snat_rules/{rid} — that path
 // returns APIGW.0101 "method DELETE not found". The ONLY working delete
-// path on the second cloud is the nested form: DELETE /v2/{pid}/nat_gateways/
+// path on HCS is the nested form: DELETE /v2/{pid}/nat_gateways/
 // {nid}/snat_rules/{rid}. Verified empirically against hw29/hw30/hw31
 // stuck NATs that Wave 5.153 left behind. Same fix for dnat_rules.
 func cascadeDeleteNAT(ctx context.Context, client *http.Client, hw hwCreds, region, natID string) error {
 	base := fmt.Sprintf("%s/v2/%s", endpointFor("nat", region, hw.Domain), hw.ProjectID)
-	// snat_rules — nested delete path required by the second cloud
+	// snat_rules — nested delete path required by HCS
 	resp, _, _ := doSignedRequest(client, hw, http.MethodGet, base+"/snat_rules?nat_gateway_id="+natID, nil)
 	var snat struct {
 		Rules []struct {
@@ -1413,9 +1413,9 @@ func cascadeDeleteNAT(ctx context.Context, client *http.Client, hw hwCreds, regi
 			_, _, _ = doSignedRequest(client, hw, http.MethodDelete, base+"/nat_gateways/"+natID+"/dnat_rules/"+r.ID, nil)
 		}
 	}
-	// Wave 5.157 (2026-05-27): the second cloud's NAT delete returns VPC.2016
+	// Wave 5.157 (2026-05-27): HCS NAT delete returns VPC.2016
 	// "Rule has not been deleted" on the FIRST attempt even when
-	// snat_rule DELETE returned 204, because the second cloud has an
+	// snat_rule DELETE returned 204, because HCS has an
 	// eventual-consistency gap between the snat_rule control-plane
 	// commit and NAT-readable visibility. Witnessed live on hw34 wipe
 	// 2026-05-27T14:12:03Z: cascade looked correct but NAT delete 400'd;
@@ -1471,7 +1471,7 @@ func listEIPsByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, 
 	return out, nil
 }
 
-// cascadeDeleteVPC walks the full dependency tree of the second cloud (HCS) for a VPC:
+// cascadeDeleteVPC walks the full HCS dependency tree for a VPC:
 //
 //  0. Read back the servers in the VPC (vpcServers) and REFUSE, before any
 //     call that changes the cloud, when one of them does not carry the
@@ -1481,7 +1481,7 @@ func listEIPsByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, 
 //     down. The project-wide reclaim acts for no deployment (the zero
 //     scope), so it never deletes a server and never a VPC that holds one,
 //     whatever the engine remembers.
-//  1. List floating-IPs whose router_id matches this VPC (HCS on the second cloud
+//  1. List floating-IPs whose router_id matches this VPC (HCS
 //     uses the same UUID for VPC and its built-in router). Disassociate
 //     (PUT port_id=null) then DELETE each — otherwise router-interface
 //     removal returns "RouterInterfaceInUseByFloatingIP".
@@ -1489,12 +1489,18 @@ func listEIPsByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, 
 //     batch-delete endpoint with delete_publicip+delete_volume, and wait
 //     briefly for them to release their ports.
 //  3. For the router-interface port on each subnet, find the Neutron
-//     subnet_id from fixed_ips (the second cloud has TWO subnet IDs per subnet:
+//     subnet_id from fixed_ips (HCS has TWO subnet IDs per subnet:
 //     the VPC-layer ID and the underlying Neutron ID). Call
 //     PUT /v2.0/routers/{router_id}/remove_router_interface with the
 //     Neutron subnet_id — direct port DELETE returns VPC.2500
 //     "Port's device_owner is not empty and is not neutron:VIP_PORT".
-//  4. Delete the subnet, then the VPC.
+//  4. Delete the subnet's VIP ports (device_owner neutron:VIP_PORT, e.g.
+//     the site tunnel's VIP of infra/providers/huawei/site-tunnel.tf): the
+//     cloud refuses to delete a subnet that still holds a port, and the
+//     port DELETE is allowed for a VIP port (the VPC.2500 text of step 3).
+//  5. Delete the subnet, then the VPC. A VIP port or a subnet the cloud
+//     refuses to delete is the error returned, never skipped: the VPC
+//     delete could only fail on it.
 //
 // Wave 5.154 (2026-05-27) added the floating-IP, router-interface and
 // server steps; it deleted every non-bastion server in the VPC, which also
@@ -1544,7 +1550,7 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 		_, _, _ = doSignedRequest(client, hw, http.MethodPost, ecsBase+"/cloudservers/delete", delBody)
 	}
 	if len(servers) > 0 {
-		// Give the second cloud time to release the compute ports.
+		// Give the cloud time to release the compute ports.
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -1559,13 +1565,15 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 	}
 	var subnetList struct {
 		Subnets []struct {
-			ID    string `json:"id"`
-			Name  string `json:"name"`
-			VPCID string `json:"vpc_id"`
+			ID              string `json:"id"`
+			Name            string `json:"name"`
+			VPCID           string `json:"vpc_id"`
+			NeutronSubnetID string `json:"neutron_subnet_id"`
 		} `json:"subnets"`
 	}
 	_ = json.Unmarshal(resp, &subnetList)
 
+	var failed []error
 	for _, s := range subnetList.Subnets {
 		if s.VPCID != vpcID {
 			continue
@@ -1595,8 +1603,40 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 				vpcNeutron+"/routers/"+vpcID+"/remove_router_interface", rmBody)
 		}
 
-		// 4. Delete the subnet.
-		_, _, _ = doSignedRequest(client, hw, http.MethodDelete, vpcBase+"/vpcs/"+vpcID+"/subnets/"+s.ID, nil)
+		// 4. Delete the subnet's VIP ports (the site tunnel's
+		//    huaweicloud_networking_vip, infra/providers/huawei/site-tunnel.tf):
+		//    the cloud refuses to delete a subnet that still holds a port.
+		vipFailed := false
+		for _, p := range portList.Ports {
+			if p.DeviceOwner != "neutron:VIP_PORT" || !p.onSubnet(s.ID, s.NeutronSubnetID) {
+				continue
+			}
+			body, status, err := doSignedRequest(client, hw, http.MethodDelete, vpcBase+"/ports/"+p.ID, nil)
+			if err == nil && status >= 400 && status != http.StatusNotFound {
+				err = fmt.Errorf("status %d: %s", status, snippet(body, 240))
+			}
+			if err != nil {
+				failed = append(failed, fmt.Errorf("delete VIP port %s of subnet %s: %w", p.ID, s.ID, err))
+				vipFailed = true
+			}
+		}
+		if vipFailed {
+			continue
+		}
+
+		// 5. Delete the subnet.
+		body, status, err := doSignedRequest(client, hw, http.MethodDelete, vpcBase+"/vpcs/"+vpcID+"/subnets/"+s.ID, nil)
+		if err == nil && status >= 400 && status != http.StatusNotFound {
+			err = fmt.Errorf("status %d: %s", status, snippet(body, 240))
+		}
+		if err != nil {
+			failed = append(failed, fmt.Errorf("delete subnet %s of VPC %s: %w", s.ID, vpcID, err))
+		}
+	}
+	if len(failed) > 0 {
+		// The VPC delete could only fail on the subnets left; their own
+		// errors are the cause the caller reads.
+		return errors.Join(failed...)
 	}
 
 	// VPC itself.
@@ -1613,14 +1653,33 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 // vpcPorts is the projection of the project's port listing the cascade
 // reads.
 type vpcPorts struct {
-	Ports []struct {
-		ID          string `json:"id"`
-		DeviceOwner string `json:"device_owner"`
-		DeviceID    string `json:"device_id"`
-		FixedIPs    []struct {
-			SubnetID string `json:"subnet_id"`
-		} `json:"fixed_ips"`
-	} `json:"ports"`
+	Ports []vpcPort `json:"ports"`
+}
+
+// vpcPort is one port of the listing. Its network_id is the VPC layer's
+// subnet id, its fixed_ips carry the Neutron subnet id.
+type vpcPort struct {
+	ID          string `json:"id"`
+	DeviceOwner string `json:"device_owner"`
+	DeviceID    string `json:"device_id"`
+	NetworkID   string `json:"network_id"`
+	FixedIPs    []struct {
+		SubnetID string `json:"subnet_id"`
+	} `json:"fixed_ips"`
+}
+
+// onSubnet tells whether the port is on the subnet whose VPC layer id is
+// subnetID and whose Neutron id is neutronID (HCS keeps both).
+func (p vpcPort) onSubnet(subnetID, neutronID string) bool {
+	if p.NetworkID != "" && p.NetworkID == subnetID {
+		return true
+	}
+	for _, fi := range p.FixedIPs {
+		if neutronID != "" && fi.SubnetID == neutronID {
+			return true
+		}
+	}
+	return false
 }
 
 // vpcServer is one server found in a VPC.
@@ -1910,8 +1969,8 @@ func (p *Provider) SweepOrphanEIPs(ctx context.Context, hw hwCreds, region strin
 
 // SweepOrphanKeypairs lists all keypairs in the HCS project and deletes
 // catalyst-owned keypairs whose name carries no in-flight deployment-ID
-// prefix. Wave 5.155 RCA in
-// the recorded wipe-cascade quirks of the second cloud observed 68 orphan
+// prefix. The Wave 5.155 RCA of the
+// wipe cascade's quirks on HCS observed 68 orphan
 // keypairs accumulated across failed provs because keypairs are not
 // tagged on HCS — per-deployment Wipe.sweepKeypairs (line 912) finds
 // them only when their parent Sovereign FQDN survives in tfvars,
@@ -2022,13 +2081,13 @@ func (p *Provider) SweepOrphanKeypairs(ctx context.Context, hw hwCreds, region s
 // wipe whose VPC teardown lagged (the NAT→subnet→port→VPC chain 409s on
 // residual ports/routes, and a peering pinning the VPC blocks the delete
 // — see purgeVPCPeerings) leaves an orphaned catalyst-* VPC that counts
-// against the project quota forever. The HCS default in one region of the second cloud
+// against the project quota forever. The HCS default
 // VPC quota is 5 (publicIp 10), and the raise endpoint is NOT
 // tenant-facing (GET-only; PUT/POST return APIGW.0101 — memory
 // feedback_hcs_quota_raise_apigw_not_published). So the only way to keep
 // a fresh 2-region prov (needs 2 VPCs) from false-failing the G68
 // pre-flight at "project at 5/5 VPCs" is to RECLAIM the leaked orphans —
-// code cannot raise the wall. Witnessed live: four test Sovereigns each
+// code cannot raise the wall. Witnessed live: four installations each
 // left their VPC pair until a manual bastion cleanup.
 //
 // Match shape: VPC name prefix `catalyst-` (the renderer in
@@ -2204,7 +2263,7 @@ func isReclaimableOrphanEVS(name, status string, attachmentCount int, metadata m
 // evsDeleteSpacing throttles consecutive EVS DELETE calls in the orphan
 // sweep. The HCS EVS API rate-limits HARD — deletes fired faster than
 // ~0.8s apart trip 429 ("too many 429 error responses") and a large backlog
-// (the 332-volume heal of one Sovereign, #5028) fails wholesale. 900ms leaves margin
+// (the 332-volume heal, #5028) fails wholesale. 900ms leaves margin
 // over the observed ~0.8s floor. Package var so tests run instantly.
 var evsDeleteSpacing = 900 * time.Millisecond
 
@@ -2303,7 +2362,7 @@ func (p *Provider) SweepOrphanEVS(ctx context.Context, hw hwCreds, region string
 		// #5028 — THROTTLE. The HCS EVS API rate-limits HARD: firing DELETEs
 		// back-to-back on a large backlog trips 429 ("too many 429 error
 		// responses") and the reap fails wholesale (live: the 332-volume
-		// heal of one Sovereign could not run un-throttled). Space consecutive deletes
+		// heal could not run un-throttled). Space consecutive deletes
 		// ≥evsDeleteSpacing apart, ctx-interruptible so a wipe/janitor
 		// deadline still bounds the pass.
 		select {
@@ -2785,7 +2844,7 @@ func isNoSuchBucket(err error) bool {
 
 // isReclaimableOrphanOBSBucket is the pure match/protection predicate for the
 // project-wide OBS-bucket orphan sweep (#4872). OBS buckets carry NO usable
-// tags on the second cloud (Wave 5.4 disabled HCS tags), so — exactly like the EIP /
+// tags on HCS (Wave 5.4 disabled HCS tags), so — exactly like the EIP /
 // keypair / VPC / EVS sweeps — the reclaim decision is driven purely by the
 // deterministic `catalyst-<sovereign-dashed>-<dep-id-prefix>` naming
 // convention, never by a tag.

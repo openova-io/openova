@@ -52,6 +52,7 @@ on:
       - 'scripts/chart-content-after-version.allow'
       - '.github/workflows/cut-release-candidate.yaml'
       - 'platform/flux/chart/**'
+      - '.github/workflows/build-node-content.yaml'
       - 'tools/guards/cmd/release-cut/**'
       - 'tools/guards/cmd/kernel-exception/**'
       - 'tools/guards/internal/decisionrecord/**'
@@ -90,7 +91,17 @@ jobs:
     needs: test
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The worst case, from what was measured on 22 December 2026 and what is assumed:
+    #   set-up                                                              5 min  assumed
+    #   the release set, the versions, the pins (a dry cut)                12 min  7 measured
+    #   the guards, all before the first publish                           26 min  measured
+    #   65 charts published and signed, 45 s each                          49 min  3 to 18 s each
+    #     measured against a local registry with the release key; the rest is the network
+    #   the whole coherence check after the push                           10 min  assumed
+    # is 102 minutes. A main that moves once in between repeats the two middle lines (38 min) and
+    # signs the charts again (15 s each, 16 min): 156. A run ended by this limit leaves charts
+    # published and main not moved; the next cut uses them again.
+    timeout-minutes: 180
     # The cut is the release writer: it publishes and signs the charts of its commit
     # (packages: write, and id-token: write for the keyless signature), as
     # blueprint-release.yaml did at each merge.

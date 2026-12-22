@@ -857,12 +857,12 @@ cat > "$TMP/r15.v" <<'EOF'
 self: hw-a
 peers: [hw-b]
 primary: true
-namespace: velero
+namespace: backup-fx
 generatedSecrets:
-  velero-objectstorage-credentials:
+  object-store-credentials:
     delivery: synced
     source: external
-    registerId: velero-objectstorage-credentials
+    registerId: object-store-credentials
     writer: "the hand-over Job (SEC-229), as sovereign-ops"
     epoch: 1
     join: [s3-secret-key]
@@ -870,7 +870,7 @@ generatedSecrets:
       data:
         cloud: 'aws_access_key_id={{ .password }} aws_secret_access_key={{ index . "s3-secret-key" }}'
     copies:
-      - name: velero-cloud
+      - name: object-store-copy
   s3-secret-key:
     delivery: synced
     source: external
@@ -884,12 +884,12 @@ cat > "$TMP/r15.want" <<'EOF'
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
-  name: velero-objectstorage-credentials
-  namespace: "velero"
+  name: object-store-credentials
+  namespace: "backup-fx"
   labels:
     secrets.openova.io/library: secrets-lib
   annotations:
-    secrets.openova.io/register-id: "velero-objectstorage-credentials"
+    secrets.openova.io/register-id: "object-store-credentials"
     secrets.openova.io/writer: "the hand-over Job (SEC-229), as sovereign-ops"
 spec:
   refreshInterval: 1h
@@ -897,7 +897,7 @@ spec:
     kind: SecretStore
     name: openbao
   target:
-    name: velero-objectstorage-credentials
+    name: object-store-credentials
     creationPolicy: Owner
     template:
       engineVersion: v2
@@ -906,21 +906,21 @@ spec:
   data:
     - secretKey: password
       remoteRef:
-        key: openova/apps/velero/velero-objectstorage-credentials/e1
+        key: openova/apps/backup-fx/object-store-credentials/e1
         property: password
     - secretKey: s3-secret-key
       remoteRef:
-        key: openova/apps/velero/s3-secret-key/e2
+        key: openova/apps/backup-fx/s3-secret-key/e2
         property: password
 apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
-  name: "velero-cloud"
-  namespace: "velero"
+  name: "object-store-copy"
+  namespace: "backup-fx"
   labels:
     secrets.openova.io/library: secrets-lib
   annotations:
-    secrets.openova.io/register-id: "velero-objectstorage-credentials"
+    secrets.openova.io/register-id: "object-store-credentials"
     secrets.openova.io/writer: "the hand-over Job (SEC-229), as sovereign-ops"
 spec:
   refreshInterval: 1h
@@ -928,29 +928,29 @@ spec:
     kind: SecretStore
     name: openbao
   target:
-    name: "velero-cloud"
+    name: "object-store-copy"
     creationPolicy: Owner
   data:
     - secretKey: password
       remoteRef:
-        key: openova/apps/velero/velero-objectstorage-credentials/e1
+        key: openova/apps/backup-fx/object-store-credentials/e1
         property: password
     - secretKey: s3-secret-key
       remoteRef:
-        key: openova/apps/velero/s3-secret-key/e2
+        key: openova/apps/backup-fx/s3-secret-key/e2
         property: password
 EOF
 r15=""
 r "$TMP/r15.v" "$TMP/r15.yaml" || r15="$r15 render($(tr '\n' ' ' < "$TMP/r15.yaml.err"))"
-{ doc "$TMP/r15.yaml" ExternalSecret velero-objectstorage-credentials; doc "$TMP/r15.yaml" ExternalSecret '"velero-cloud"'; } > "$TMP/r15.got"
+{ doc "$TMP/r15.yaml" ExternalSecret object-store-credentials; doc "$TMP/r15.yaml" ExternalSecret '"object-store-copy"'; } > "$TMP/r15.got"
 diff -u "$TMP/r15.want" "$TMP/r15.got" || r15="$r15 external-secrets"
 # Exactly the two ExternalSecrets of the external values beside the generated
 # value's three objects: no Password, PushSecret or birth Job for them.
 K15="$(kinds "$TMP/r15.yaml" || true)"
 [ "$K15" = "ExternalSecret=3 Password=1 PushSecret=1 " ] || r15="$r15 kinds($K15)"
-[ "$(grep -c -E '^  name: (velero-objectstorage-credentials|s3-secret-key)-e[0-9]+$' "$TMP/r15.yaml")" = 0 ] || r15="$r15 external-value-born"
-# The generated value beside them renders as it does alone (R5, in velero).
-printf 'self: hw-a\npeers: [hw-b]\nprimary: true\nnamespace: velero\n' > "$TMP/r15a.v"
+[ "$(grep -c -E '^  name: (object-store-credentials|s3-secret-key)-e[0-9]+$' "$TMP/r15.yaml")" = 0 ] || r15="$r15 external-value-born"
+# The generated value beside them renders as it does alone (R5, in backup-fx).
+printf 'self: hw-a\npeers: [hw-b]\nprimary: true\nnamespace: backup-fx\n' > "$TMP/r15a.v"
 awk '/^  api-key:/ { on = 1 } /^generatedSecrets:/ || on' "$TMP/r15.v" >> "$TMP/r15a.v"
 r "$TMP/r15a.v" "$TMP/r15a.yaml" || r15="$r15 alone-render"
 for k in "Password api-key-e3" "PushSecret api-key-e3" "ExternalSecret api-key"; do
@@ -962,9 +962,9 @@ sed 's/^self: hw-a/self: hw-b/; s/^peers: \[hw-b\]/peers: [hw-a]/; s/^primary: t
 r "$TMP/r15b.v" "$TMP/r15b.yaml" || r15="$r15 b-render"
 K15B="$(kinds "$TMP/r15b.yaml" || true)"
 [ "$K15B" = "ExternalSecret=3 " ] || r15="$r15 b-kinds($K15B)"
-{ doc "$TMP/r15b.yaml" ExternalSecret velero-objectstorage-credentials; doc "$TMP/r15b.yaml" ExternalSecret '"velero-cloud"'; } > "$TMP/r15b.got"
+{ doc "$TMP/r15b.yaml" ExternalSecret object-store-credentials; doc "$TMP/r15b.yaml" ExternalSecret '"object-store-copy"'; } > "$TMP/r15b.got"
 diff -u "$TMP/r15.want" "$TMP/r15b.got" || r15="$r15 b-external-secrets"
-[ -z "$r15" ] && pass "R15 source external: ExternalSecrets velero-objectstorage-credentials and its copy read e1 and the joined s3-secret-key e2, annotated with the writer; no Password, PushSecret or Job in either region; the generated api-key renders as alone" || fail "R15:$r15"
+[ -z "$r15" ] && pass "R15 source external: ExternalSecrets object-store-credentials and its copy read e1 and the joined s3-secret-key e2, annotated with the writer; no Password, PushSecret or Job in either region; the generated api-key renders as alone" || fail "R15:$r15"
 
 # ── R16 ─────────────────────────────────────────────────────────────────
 awk '{ print } /^    delivery: synced$/ { print "    source: generated" }' "$TMP/r5.v" > "$TMP/r16.v"
