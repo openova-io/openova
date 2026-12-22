@@ -40,9 +40,12 @@
 #       store with a root gets only the two intermediates, a store with the root
 #       and pki/ only the partner intermediate; a listing
 #       refused, a listing that answers anything but the empty answer of the
-#       OpenBao 2.7.2 command, a login refused until the wait ends and an
-#       empty domain each end it with an error and no write; a login refused
-#       twice and then accepted goes on. The stand-in answers an empty list as
+#       OpenBao 2.7.2 command and a login refused are each asked again without
+#       an end (80 tries, longer than the 600 seconds after which the Job once
+#       gave up), each try says what it waits for, and nothing is written; a
+#       login or a listing refused twice (a sealed store) and then answered
+#       goes on in the same container; an empty domain ends it with an error
+#       and no write. The stand-in answers an empty list as
 #       `bao list` does (internal/command/list.go: exit 2 and the line
 #       "No value found at <path>", the path without its trailing slash).
 #       Policy pki-bootstrap grants exactly the paths the script writes (the
@@ -85,8 +88,8 @@
 #       ssh/config/ca generate_signing_key=true once and calls no PKI path; a
 #       second run writes nothing; a read refused (403), a mount not there
 #       (404, "No value found"), a 502 quoting the empty answer, the empty
-#       answer with exit 1, and a 400 with another error each end it with an
-#       error and no write. The stand-in answers an empty ssh/ as bao 2.7.2
+#       answer with exit 1, and a 400 with another error are each asked again
+#       with no write; a read refused twice and then answered goes on. The stand-in answers an empty ssh/ as bao 2.7.2
 #       does: exit 2, "Code: 400. Errors:" and "* no default issuer currently
 #       configured" (internal/builtin/logical/ssh/storage.go fetchDefaultIssuer,
 #       api/response.go ResponseError, internal/command/read.go). Policy
@@ -108,7 +111,7 @@
 #       no token, the root signs with the one-use token, set-signed here, for
 #       both mounts, the SSH authority made before the first try; a second run
 #       writes nothing; a login refused throughout or a primary without its
-#       root is tried on past WAIT_SECONDS with no set-signed, the last error
+#       root is tried on without an end with no set-signed, the last error
 #       in the log once a minute, on one request; a container started again on
 #       the same work folder uses the request it left; an expired token of this
 #       region is renewed; a login refused twice is retried and succeeds.
@@ -390,6 +393,7 @@ cat > "$tmp/bin/bao" <<'EOF'
 # Stand-in for bao: state in $ST (<mount>.issuer, logins), every call in $ST/calls.
 { [ "$BAO_ADDR" != "${PRIMARY_ADDR:-}" ] || printf '@primary '; printf 'token=%s' "${BAO_TOKEN:-none}"; for a in "$@"; do printf ' [%s]' "$a"; done; echo; } >> "$ST/calls"
 arg() { for a in "$@"; do case "$a" in "$K"=@*) cat "${a#*=@}"; return ;; esac; done; }
+odd() { o=$(($(cat "$ST/odd" 2>/dev/null || echo 0) + 1)); echo "$o" > "$ST/odd"; [ -z "$FAIL_FIRST" ] || [ "$o" -le "$FAIL_FIRST" ]; }
 # SEC-252: the primary region's OpenBao at PRIMARY_ADDR (its root in $ST/primary.root); a login on
 # jwt-pki-<region> takes only that region's identity token and no token, and gives a token of one use.
 if [ "$BAO_ADDR" = "${PRIMARY_ADDR:-}" ]; then
@@ -423,8 +427,9 @@ case "$1 $2" in
     echo s.fake ;;
   "list pki-root/issuers" | "list pki/issuers" | "list pki-partner/issuers")
     m="${2%/issuers}"
-    if [ "$LIST_ERR" = "$m" ]; then printf 'Error listing %s: Error making API request.\n\nURL: GET %s/v1/%s?list=true\nCode: 403. Errors:\n\n* permission denied\n' "$2" "$BAO_ADDR" "$2" >&2; exit 2; fi
-    if [ "$LIST_ODD" = "$m" ]; then echo "$ODD_OUT" >&2; exit "$ODD_RC"; fi
+    # FAIL_FIRST=<n>: only the first n of these answers are given, as by a store that is sealed and then opened.
+    if [ "$LIST_ERR" = "$m" ] && odd; then printf 'Error listing %s: Error making API request.\n\nURL: GET %s/v1/%s?list=true\nCode: 403. Errors:\n\n* permission denied\n' "$2" "$BAO_ADDR" "$2" >&2; exit 2; fi
+    if [ "$LIST_ODD" = "$m" ] && odd; then echo "$ODD_OUT" >&2; exit "$ODD_RC"; fi
     if [ -f "$ST/$m.issuer" ]; then printf 'Keys\n----\n0f1e2d\n'; else echo "No value found at $2" >&2; exit 2; fi ;;
   "write pki-root/root/generate/internal") touch "$ST/pki-root.issuer"; echo "certificate root" ;;
   "write -field=csr") echo "CSR-${3%%/*}-$(cat "$ST/logins")" ;;
@@ -434,7 +439,7 @@ case "$1 $2" in
   # SEC-310: ssh/ empty is the answer of bao 2.7.2 to HTTP 400 "no default issuer currently configured".
   "read -field=public_key")
     [ "$3" = ssh/config/ca ] || { echo "unexpected: $*" >&2; exit 2; }
-    if [ -n "$CA_ODD_OUT" ]; then printf '%s\n' "$CA_ODD_OUT" >&2; exit "$CA_ODD_RC"; fi
+    if [ -n "$CA_ODD_OUT" ] && odd; then printf '%s\n' "$CA_ODD_OUT" >&2; exit "$CA_ODD_RC"; fi
     if [ -f "$ST/ssh.ca" ]; then echo "ssh-rsa AAAAB3NzaC1yc2E-stand-in"; else
       printf 'Error reading ssh/config/ca: Error making API request.\n\nURL: GET %s/v1/ssh/config/ca\nCode: 400. Errors:\n\n* no default issuer currently configured\n' "$BAO_ADDR" >&2; exit 2; fi ;;
   "write ssh/config/ca") [ "$*" = "write ssh/config/ca generate_signing_key=true" ] || exit 2; touch "$ST/ssh.ca" ;;
@@ -471,7 +476,7 @@ run() {
   mkdir -p "$w/work"
   set +e
   env -i PATH="$tmp/bin:/usr/bin:/bin" "${jobenv[@]}" SA_DIR="$tmp/sa" BAO_CACERT="$tmp/sa/listener-ca.crt" WORK_DIR="$w/work" HOME="$w/work" \
-    ST="$STATE" LOGIN_FAILS=0 SIGN_FAILS=0 SIGN_EMPTY="" LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 CA_ODD_OUT="" CA_ODD_RC=2 MAX_SLEEPS="" EXPIRES_AFTER="" "$@" sh "$script_file" > "$w/out" 2>&1
+    ST="$STATE" LOGIN_FAILS=0 SIGN_FAILS=0 SIGN_EMPTY="" LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 CA_ODD_OUT="" CA_ODD_RC=2 MAX_SLEEPS="" EXPIRES_AFTER="" FAIL_FIRST="" "$@" sh "$script_file" > "$w/out" 2>&1
   echo $? > "$w/rc"
   set -e
 }
@@ -529,19 +534,31 @@ n="$(grep -c -E '\[write\] .*\[(pki-root/root/generate|pki/intermediate)' "$STAT
 refused() { # refused <case> <message> <label>: exit 1, the message, no write
   if [ "$(cat "$tmp/run-$1/rc")" = 1 ] && [ "$(writes)" = 0 ] && grep -qF "$2" "$tmp/run-$1/out"; then pass "$3"; else fail "$3: exit $(cat "$tmp/run-$1/rc"), $(writes) writes; $(cat "$tmp/run-$1/out")"; fi
 }
-fresh st4; run s4 LIST_ERR=pki-root
-refused s4 "listing pki-root/issuers failed" "a refused listing ends the Job before any write"
+# waits <case> <message> <last error> <label>: 80 tries, then only the stop of the container ends it; a line per
+# try that says what it waits for, the store's own answer in the log, no write.
+waits() {
+  local n
+  n="$(grep -cF "openbao-pki-bootstrap: waiting for the secrets store to $2" "$tmp/run-$1/out" || true)"
+  if [ "$(cat "$tmp/run-$1/rc")" -gt 128 ] && [ "$n" = 80 ] && [ "$(writes)" = 0 ] && grep -qF "$3" "$tmp/run-$1/out"; then pass "$4"; else fail "$4: exit $(cat "$tmp/run-$1/rc"), $n waiting lines, $(writes) writes; $(head -n 5 "$tmp/run-$1/out")"; fi
+}
+ROOT_LIST="answer which issuers pki-root/ holds, nothing is written before it does, next try in 10 seconds"
+fresh st4; run s4 LIST_ERR=pki-root MAX_SLEEPS=80
+waits s4 "$ROOT_LIST (exit 2)" "* permission denied" "a refused listing is asked again without an end, nothing written"
+fresh st12; run s12 LIST_ODD=pki-root ODD_OUT="Error listing pki-root/issuers: Code: 503. Errors: * Vault is sealed" FAIL_FIRST=2 MAX_SLEEPS=80
+n="$(grep -c 'root/generate' "$STATE/calls" || true)"
+[ "$(cat "$tmp/run-s12/rc")" = 0 ] && [ "$n" = 1 ] && [ -f "$STATE/pki.issuer" ] && [ "$(grep -cF "$ROOT_LIST" "$tmp/run-s12/out")" = 2 ] \
+  && pass "a store sealed for two tries of the listing and then open: the same container goes on and makes one root" || fail "sealed store: exit $(cat "$tmp/run-s12/rc"), $n roots; $(head -n 5 "$tmp/run-s12/out")"
 # The command's other answer with exit 2 (data but no keys), the empty answer quoted inside an error,
 # and the empty answer with an exit code the command does not give it: none is an empty mount.
-fresh st8; run s8 LIST_ODD=pki-root ODD_RC=2 ODD_OUT="No entries found at pki-root/issuers"
-refused s8 "listing pki-root/issuers failed (exit 2): No entries found at pki-root/issuers" "the answer 'No entries found' ends the Job before any write"
-fresh st9; run s9 LIST_ODD=pki-root ODD_RC=2 ODD_OUT="Error listing pki-root/issuers: Code: 502. Errors: * proxy: No value found at pki-root/issuers"
-refused s9 "listing pki-root/issuers failed (exit 2): Error listing pki-root/issuers: Code: 502." "an error that quotes the empty answer ends the Job before any write"
-fresh st10; run s10 LIST_ODD=pki-root ODD_RC=1 ODD_OUT="No value found at pki-root/issuers"
-refused s10 "listing pki-root/issuers failed (exit 1): No value found at pki-root/issuers" "the empty answer with exit code 1, not 2, ends the Job before any write"
-fresh st5; run s5 LOGIN_FAILS=all WAIT_SECONDS=20
-refused s5 "login as pki-bootstrap on auth/kubernetes refused for 20 seconds" "a login refused until the wait ends ends the Job"
-[ "$(cat "$STATE/logins")" = 3 ] && pass "it tried 3 times in 20 seconds" || fail "logins: $(cat "$STATE/logins")"
+fresh st8; run s8 MAX_SLEEPS=80 LIST_ODD=pki-root ODD_RC=2 ODD_OUT="No entries found at pki-root/issuers"
+waits s8 "$ROOT_LIST (exit 2)" "No entries found at pki-root/issuers" "the answer 'No entries found' is not an empty mount: asked again, nothing written"
+fresh st9; run s9 MAX_SLEEPS=80 LIST_ODD=pki-root ODD_RC=2 ODD_OUT="Error listing pki-root/issuers: Code: 502. Errors: * proxy: No value found at pki-root/issuers"
+waits s9 "$ROOT_LIST (exit 2)" "Error listing pki-root/issuers: Code: 502." "an error that quotes the empty answer is asked again, nothing written"
+fresh st10; run s10 MAX_SLEEPS=80 LIST_ODD=pki-root ODD_RC=1 ODD_OUT="No value found at pki-root/issuers"
+waits s10 "$ROOT_LIST (exit 1)" "No value found at pki-root/issuers" "the empty answer with exit code 1, not 2, is asked again, nothing written"
+fresh st5; run s5 LOGIN_FAILS=all MAX_SLEEPS=80
+waits s5 "accept role pki-bootstrap on auth/kubernetes, next try in 10 seconds" 'invalid role name "pki-bootstrap"' "a login refused is tried again without an end, nothing written"
+[ "$(cat "$STATE/logins")" = 80 ] && pass "one login a try" || fail "logins: $(cat "$STATE/logins")"
 fresh st6; run s6 DOMAIN=
 refused s6 "pki.domain is empty" "an empty domain ends the Job"
 [ ! -s "$STATE/calls" ] && pass "an empty domain calls no bao" || fail "an empty domain called: $(cat "$STATE/calls")"
@@ -679,16 +696,21 @@ cut -d' ' -f2 "$tmp/used-h1" | sort -u > "$tmp/usedp-h1"
   && pass "secondary: a second run reads the authority and writes nothing" || fail "secondary, second run: exit $(cat "$tmp/run-h2/rc"), $(writes) writes; $(cat "$tmp/run-h2/out")"
 EMPTY_LINES=$'Code: 400. Errors:\n\n* no default issuer currently configured'
 HEAD_LINES="Error reading ssh/config/ca: Error making API request."$'\n\n'"URL: GET https://openbao.openbao.svc.cluster.local:8202/v1/ssh/config/ca"
-fresh sh3; run h3 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 403. Errors:\n\n* permission denied'
-refused h3 "reading ssh/config/ca failed (exit 2)" "secondary: a refused read (403) ends the Job before any write"
-fresh sh4; run h4 CA_ODD_RC=2 CA_ODD_OUT="No value found at ssh/config/ca"
-refused h4 "reading ssh/config/ca failed (exit 2): No value found at ssh/config/ca" "secondary: ssh/ not mounted yet (404, no value) ends the Job before any write"
-fresh sh5; run h5 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 502. Raw Message:\n\n* no default issuer currently configured'
-refused h5 "reading ssh/config/ca failed (exit 2)" "secondary: a 502 that quotes the empty answer ends the Job before any write"
-fresh sh6; run h6 CA_ODD_RC=1 CA_ODD_OUT="$HEAD_LINES"$'\n'"$EMPTY_LINES"
-refused h6 "reading ssh/config/ca failed (exit 1)" "secondary: the empty answer with exit code 1, not 2, ends the Job before any write"
-fresh sh7; run h7 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 400. Errors:\n\n* proxy: no default issuer currently configured'
-refused h7 "reading ssh/config/ca failed (exit 2)" "secondary: a 400 with another error line ends the Job before any write"
+SSH_READ="answer whether ssh/ holds an authority, nothing is written before it does, next try in 10 seconds"
+fresh sh3; run h3 MAX_SLEEPS=80 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 403. Errors:\n\n* permission denied'
+waits h3 "$SSH_READ (exit 2)" "* permission denied" "secondary: a refused read (403) is asked again, nothing written"
+fresh sh4; run h4 MAX_SLEEPS=80 CA_ODD_RC=2 CA_ODD_OUT="No value found at ssh/config/ca"
+waits h4 "$SSH_READ (exit 2)" "No value found at ssh/config/ca" "secondary: ssh/ not mounted yet (404, no value) is asked again, nothing written"
+fresh sh5; run h5 MAX_SLEEPS=80 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 502. Raw Message:\n\n* no default issuer currently configured'
+waits h5 "$SSH_READ (exit 2)" "Code: 502. Raw Message:" "secondary: a 502 that quotes the empty answer is asked again, nothing written"
+fresh sh6; run h6 MAX_SLEEPS=80 CA_ODD_RC=1 CA_ODD_OUT="$HEAD_LINES"$'\n'"$EMPTY_LINES"
+waits h6 "$SSH_READ (exit 1)" "* no default issuer currently configured" "secondary: the empty answer with exit code 1, not 2, is asked again, nothing written"
+fresh sh7; run h7 MAX_SLEEPS=80 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 400. Errors:\n\n* proxy: no default issuer currently configured'
+waits h7 "$SSH_READ (exit 2)" "* proxy: no default issuer currently configured" "secondary: a 400 with another error line is asked again, nothing written"
+fresh sh9; run h9 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 503. Errors:\n\n* Vault is sealed' FAIL_FIRST=2 MAX_SLEEPS=80
+n="$(grep -c 'generate_signing_key' "$STATE/calls" || true)"
+[ "$(cat "$tmp/run-h9/rc")" = 0 ] && [ "$n" = 1 ] && [ "$(grep -cF "$SSH_READ" "$tmp/run-h9/out")" = 2 ] \
+  && pass "secondary: a store sealed for two tries of the read and then open: the same container goes on and makes one authority" || fail "secondary, sealed store: exit $(cat "$tmp/run-h9/rc"), $n authorities; $(head -n 5 "$tmp/run-h9/out")"
 fresh sh8; run h8 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\n'"$EMPTY_LINES"
 [ "$(cat "$tmp/run-h8/rc")" = 0 ] && [ -f "$STATE/ssh.ca" ] && pass "secondary: the stand-in's empty answer given through the same path is read as empty (the cases above differ only in the line they change)" \
   || fail "secondary: the exact empty answer was not read as empty: exit $(cat "$tmp/run-h8/rc"); $(cat "$tmp/run-h8/out")"
@@ -811,12 +833,12 @@ cut -d' ' -f2 "$tmp/used-r1" | issuer_path | sort -u > "$tmp/usedp-r1"
 : > "$STATE/calls"; run r2
 n="$(grep -c '^@primary' "$STATE/calls" || true)"
 [ "$(cat "$tmp/run-r2/rc")" = 0 ] && [ "$(writes)" = 0 ] && [ "$n" = 0 ] && pass "secondary: a second run writes nothing and calls no primary" || fail "secondary, second run: exit $(cat "$tmp/run-r2/rc"), $(writes) writes, $n calls at the primary"
-fresh sr3; touch "$STATE/primary.root"; run r3 SIGN_FAILS=all WAIT_SECONDS=20 MAX_SLEEPS=13
+fresh sr3; touch "$STATE/primary.root"; run r3 SIGN_FAILS=all MAX_SLEEPS=13
 n="$(grep -c 'sign-intermediate' "$STATE/calls" || true)"
 l="$(grep -cF "https://bao-primary.$domain has not signed \"$CN2\" for " "$tmp/run-r3/out" || true)"
 if [ "$(cat "$tmp/run-r3/rc")" != 0 ] && [ "$l" = 3 ] && grep -qF "for 120 seconds, trying on: Error writing data to auth/jwt-pki-secondary/login" "$tmp/run-r3/out" \
   && [ ! -e "$STATE/set-signed" ] && [ "$n" = 0 ] && [ "$(cat "$STATE/sign-logins")" = 13 ] && [ -f "$STATE/ssh.ca" ]; then
-  pass "secondary: a login refused for 130 seconds is tried on past WAIT_SECONDS until the container is stopped, its error in the log once a minute, nothing signed or set, the SSH authority there"
+  pass "secondary: a login refused for 130 seconds is tried on until the container is stopped, its error in the log once a minute, nothing signed or set, the SSH authority there"
 else
   fail "secondary, login refused: exit $(cat "$tmp/run-r3/rc"), $n signs, $(cat "$STATE/sign-logins" 2>/dev/null) logins; $(cat "$tmp/run-r3/out")"
 fi
@@ -835,7 +857,7 @@ n="$(grep -c 'pki/intermediate/generate' "$STATE/calls" || true)"
 [ "$(cat "$tmp/run-r4/rc")" = 0 ] && [ "$n" = 1 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-1)" ] && [ "$(cat "$STATE/sign-logins")" = 4 ] \
   && pass "secondary: a login refused twice (the primary not bound yet) is tried again, on the one request" \
   || fail "secondary, login refused twice: exit $(cat "$tmp/run-r4/rc"), $n requests, $(cat "$STATE/sign-logins" 2>/dev/null) logins; $(cat "$tmp/run-r4/out")"
-fresh sr5; run r5 WAIT_SECONDS=20 MAX_SLEEPS=3
+fresh sr5; run r5 MAX_SLEEPS=3
 [ "$(cat "$tmp/run-r5/rc")" != 0 ] && grep -qF "https://bao-primary.$domain has not signed \"$CN2\" for 0 seconds, trying on: Error writing data: permission denied" "$tmp/run-r5/out" && [ ! -e "$STATE/set-signed" ] \
   && pass "secondary: a primary without its root is waited for, nothing set" || fail "secondary, primary without root: exit $(cat "$tmp/run-r5/rc"); $(cat "$tmp/run-r5/out")"
 
@@ -852,7 +874,7 @@ for ended in "" 1; do
 done
 
 echo "[bp-openbao] P11: a login at the primary that answers no token is a refusal (SEC-252)"
-fresh sr6; touch "$STATE/primary.root"; run r6 SIGN_EMPTY=1 WAIT_SECONDS=20 MAX_SLEEPS=3
+fresh sr6; touch "$STATE/primary.root"; run r6 SIGN_EMPTY=1 MAX_SLEEPS=3
 n="$(grep -c 'sign-intermediate' "$STATE/calls" || true)"
 if [ "$(cat "$tmp/run-r6/rc")" != 0 ] && grep -qF "https://bao-primary.$domain has not signed \"$CN2\" for 0 seconds, trying on: " "$tmp/run-r6/out" \
   && [ ! -e "$STATE/set-signed" ] && [ "$n" = 0 ] && [ "$(cat "$STATE/sign-logins")" = 3 ]; then
