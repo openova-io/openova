@@ -40,7 +40,9 @@
 #       and gives the PowerDNS server (label app.kubernetes.io/name=powerdns)
 #       exactly the egress written out below for a network registry, UDP and
 #       TCP 53 at each region's edge address and the entity remote-node, and
-#       none without one; chargeback.yaml names openbao of this region alone.
+#       none without one, and in either case the ingress of the cert-manager
+#       controller on 5353, which cert-manager.yaml lets out to it; dnsdist
+#       admits the world and the entity remote-node; chargeback.yaml names openbao of this region alone.
 #       The file machine-ops.yaml lets each of the two controllers (labels
 #       app.kubernetes.io/component operations and inventory), and no other
 #       pod of machine-ops, out to the OpenBao server on 8200 and 8202, and the
@@ -399,6 +401,37 @@ cat > "$TMP/expected-edge.yaml" <<'EOF'
             protocol: TCP
 EOF
 
+# The egress of the cert-manager controller to that server.
+cat > "$TMP/expected-challenge-out.yaml" <<'EOF'
+      - toEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: powerdns
+            io.kubernetes.pod.namespace: powerdns
+        toPorts:
+        - ports:
+          - port: "5353"
+            protocol: UDP
+          - port: "5353"
+            protocol: TCP
+EOF
+
+# The ingress of the PowerDNS server: the controller of cert-manager, whose
+# solver in a region with copies of the zones sends signed updates.
+cat > "$TMP/expected-challenge-in.yaml" <<'EOF'
+    ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app.kubernetes.io/component: controller
+            app.kubernetes.io/name: cert-manager
+            io.kubernetes.pod.namespace: cert-manager
+        toPorts:
+        - ports:
+          - port: "5353"
+            protocol: UDP
+          - port: "5353"
+            protocol: TCP
+EOF
+
 # The broken rules of R5: <name>|<what the helper must say>|<rules>. @P@ is
 # a valid port list, so that each case breaks one rule only.
 P='toPorts: [{ports: [{port: "443", protocol: TCP}]}]'
@@ -746,17 +779,48 @@ check_chart() {
         bad=1
       fi
       # The PowerDNS server: no egress of its own without a registry, and
-      # with one exactly that of expected-edge.yaml.
+      # with one exactly that of expected-edge.yaml. With and without one it
+      # admits the controller of cert-manager on 5353, and dnsdist admits the
+      # nodes of a peer region beside the world.
       local server='        app.kubernetes.io/name: powerdns'
       podspec "$w/edge-none-obj.yaml" "$server" "$w/edge-none-pod.yaml"
       podspec "$w/edge-two-obj.yaml" "$server" "$w/edge-two-pod.yaml"
       sed -n '/^    egress:$/,$p' "$w/edge-two-pod.yaml" > "$w/edge-two-egress.yaml"
-      if [ -s "$w/edge-none-pod.yaml" ]; then
-        echo "R4: without a network registry the PowerDNS server has a rule list of its own"
+      if grep -q '^    egress:$' "$w/edge-none-pod.yaml"; then
+        echo "R4: without a network registry the PowerDNS server has an egress list of its own"
+        bad=1
+      fi
+      local which
+      for which in none two; do
+        sed -n '/^    ingress:$/,$p' "$w/edge-$which-pod.yaml" | sed '/^    egress:$/,$d' > "$w/edge-$which-ingress.yaml"
+        if ! cmp -s "$w/edge-$which-ingress.yaml" "$TMP/expected-challenge-in.yaml"; then
+          echo "R4: the ingress of the PowerDNS server (registry: $which) is not exactly that of expected-challenge-in.yaml, so a region with copies of the zones gets no certificate"
+          bad=1
+        fi
+      done
+      podspec "$w/edge-two-obj.yaml" '        app.kubernetes.io/name: dnsdist' "$w/edge-front.yaml"
+      if ! grep -q '^        - world$' "$w/edge-front.yaml" || ! grep -q '^        - remote-node$' "$w/edge-front.yaml"; then
+        echo "R4: dnsdist does not admit both the world and the nodes of a peer region"
         bad=1
       fi
       if ! cmp -s "$w/edge-two-egress.yaml" "$TMP/expected-edge.yaml"; then
         echo "R4: the egress of the PowerDNS server for a network registry of two edge addresses is not exactly that of expected-edge.yaml"
+        bad=1
+      fi
+    fi
+  fi
+  # The other side of the updates: the controller of cert-manager reaches the
+  # PowerDNS server on 5353, beside the resolvers of its self-check on 53.
+  if [ -e "$chart/templates/allow/cert-manager.yaml" ]; then
+    if ! render "$chart" "$w/challenge.yaml" --skip-tests --set 'enforcedNamespaces={cert-manager}'; then
+      echo "R4: the render of cert-manager failed: $(tr '\n' ' ' < "$w/challenge.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/challenge.yaml" allow-cert-manager "$w/challenge-obj.yaml"
+      podspec "$w/challenge-obj.yaml" '        app.kubernetes.io/component: controller' "$w/challenge-pod.yaml"
+      sed -n '/^      - toEndpoints:$/,$p' "$w/challenge-pod.yaml" > "$w/challenge-egress.yaml"
+      if ! cmp -s "$w/challenge-egress.yaml" "$TMP/expected-challenge-out.yaml"; then
+        echo "R4: the egress of the cert-manager controller to PowerDNS is not exactly that of expected-challenge-out.yaml"
         bad=1
       fi
     fi
