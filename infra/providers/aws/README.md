@@ -46,7 +46,37 @@ while the module's state lists it (an object that expired would be a planned
 create, which the hand-over's plan gate refuses), and destroying the region
 removes it. A pod that reaches the metadata service of a control-plane node
 (hop limit 2) can take the role's keys and read it, as it could read the user
-data itself.
+data itself. The module's state holds the whole document in clear (the
+content of `aws_s3_object.boot`), so whoever reads the state reads those
+credentials.
+
+The identity that applies the pack (`aws_access_key`) needs these API actions
+for the bucket (`node-boot-*`), the control planes' roles and their instance
+profiles (both `node-identity-cp-*`) of `first-boot.tf`, listed from the
+resources and what the provider calls to create, read back and delete them:
+
+- the bucket: `s3:CreateBucket`, `s3:DeleteBucket`, `s3:ListBucket`,
+  `s3:ListBucketVersions`, `s3:PutBucketTagging`, `s3:GetBucketTagging`,
+  `s3:PutBucketPublicAccessBlock`, `s3:GetBucketPublicAccessBlock`,
+  `s3:PutBucketOwnershipControls`, `s3:GetBucketOwnershipControls`,
+  `s3:PutEncryptionConfiguration`, `s3:GetEncryptionConfiguration`,
+  `s3:PutBucketPolicy`, `s3:GetBucketPolicy`, `s3:DeleteBucketPolicy`, and the
+  settings the provider reads of every bucket: `s3:GetBucketAcl`,
+  `s3:GetBucketCORS`, `s3:GetBucketWebsite`, `s3:GetBucketVersioning`,
+  `s3:GetBucketLogging`, `s3:GetBucketRequestPayment`,
+  `s3:GetAccelerateConfiguration`, `s3:GetLifecycleConfiguration`,
+  `s3:GetReplicationConfiguration`, `s3:GetBucketObjectLockConfiguration`;
+- its objects: `s3:PutObject`, `s3:GetObject`, `s3:PutObjectTagging`,
+  `s3:GetObjectTagging`, `s3:DeleteObject`, `s3:DeleteObjectVersion`;
+- the roles: `iam:CreateRole`, `iam:TagRole`, `iam:GetRole`, `iam:DeleteRole`,
+  `iam:PutRolePolicy`, `iam:GetRolePolicy`, `iam:DeleteRolePolicy`,
+  `iam:ListRolePolicies`, `iam:ListAttachedRolePolicies`,
+  `iam:ListInstanceProfilesForRole`, and `iam:PassRole` to put a role in its
+  profile and start the machine with it;
+- the instance profiles: `iam:CreateInstanceProfile`,
+  `iam:TagInstanceProfile`, `iam:GetInstanceProfile`,
+  `iam:AddRoleToInstanceProfile`, `iam:RemoveRoleFromInstanceProfile`,
+  `iam:DeleteInstanceProfile`.
 
 The pinned node content reaches the pack as two inputs of the
 provider contract, `node_content_digest` and `node_content_version`, which the

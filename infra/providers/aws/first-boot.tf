@@ -18,6 +18,14 @@
 # one of the control plane it is for. It stays as long as the module's state
 # lists it: an object that expired would be a planned create, which the
 # hand-over's plan gate refuses. Destroying the region removes it.
+#
+# The module's state holds the whole document in clear (the content of
+# aws_s3_object.boot), so whoever reads the state reads those credentials.
+#
+# The identity that applies the pack needs the rights to create, tag, read back
+# and delete this bucket with its settings and objects, the control planes'
+# roles with their inline policies and their instance profiles, and to pass
+# those roles to a machine (iam:PassRole): README.md lists the API actions.
 
 resource "aws_s3_bucket" "boot" {
   bucket_prefix = "node-boot-"
