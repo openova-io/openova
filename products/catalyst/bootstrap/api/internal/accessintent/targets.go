@@ -100,16 +100,33 @@ type targetBody struct {
 }
 
 // checkTarget makes the CEL checks of the definition, which the schema check of
-// package intent does not: spec.pod for kind pod only, maxDuration 5m..12h, checkReview.
+// package intent does not: the section of each kind for that kind only, maxDuration
+// 5m..12h and at most 55m for database and rdp (absent, it is the default 1h), checkReview.
 func checkTarget(s accessv1.AccessTargetSpec) *refusal {
-	if (s.Kind == accessv1.KindPod) != (s.Pod != nil) {
-		return &refusal{http.StatusUnprocessableEntity, "schema-invalid", "spec.pod is required when spec.kind is pod, and forbidden otherwise"}
+	for _, section := range []struct {
+		kind string
+		set  bool
+	}{
+		{accessv1.KindPod, s.Pod != nil},
+		{accessv1.KindSSH, s.SSH != nil},
+		{accessv1.KindDatabase, s.Database != nil},
+		{accessv1.KindRDP, s.RDP != nil},
+		{accessv1.KindWeb, s.Web != nil},
+	} {
+		if (s.Kind == section.kind) != section.set {
+			return &refusal{http.StatusUnprocessableEntity, "schema-invalid", "spec." + section.kind + " is required when spec.kind is " + section.kind + ", and forbidden otherwise"}
+		}
 	}
+	longest := time.Hour
 	if s.Policy.MaxDuration != "" {
 		d, err := time.ParseDuration(s.Policy.MaxDuration)
 		if err != nil || d < 5*time.Minute || d > 12*time.Hour {
 			return &refusal{http.StatusUnprocessableEntity, "schema-invalid", "spec.policy.maxDuration must be a duration from 5m to 12h"}
 		}
+		longest = d
+	}
+	if (s.Kind == accessv1.KindDatabase || s.Kind == accessv1.KindRDP) && longest > 55*time.Minute {
+		return &refusal{http.StatusUnprocessableEntity, "schema-invalid", "spec.policy.maxDuration must be at most 55m when spec.kind is " + s.Kind}
 	}
 	return checkReview(s.Policy)
 }
