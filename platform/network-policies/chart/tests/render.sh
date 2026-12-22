@@ -49,7 +49,10 @@
 #       guacamole and no other. The files trivy-system.yaml and
 #       machine-ops.yaml let their pods out to the host registryHost by its
 #       name and through the gateway (the entities ingress, host and
-#       remote-node), on 443, and with registryHost empty to neither.
+#       remote-node), on 443, and with registryHost empty to neither. The
+#       file chargeback.yaml admits to the database instances of chargeback
+#       the OpenBao server alone, on 5432, and the file openbao.yaml lets
+#       that server out to them.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
@@ -717,6 +720,31 @@ check_chart() {
         || [ "$(grep -A1 -x -F '          app.kubernetes.io/name: access-controller' "$w/frame-swfs.yaml" | grep -c -x -F '          io.kubernetes.pod.namespace: guacamole')" != 1 ] \
         || [ "$(grep -c -x -F '          io.kubernetes.pod.namespace: guacamole' "$w/frame-swfs.yaml")" != 2 ]; then
         echo "R4: seaweedfs does not admit exactly the access controller and the frame renderer of guacamole"
+        bad=1
+      fi
+    fi
+  fi
+  # The database of chargeback (SEC-300): its instance pods, chosen by the label
+  # of CNPG, admit the OpenBao server on 5432 and no other peer, and the server
+  # is let out to them: without that login the billing engine has no user.
+  if [ -e "$chart/templates/allow/chargeback.yaml" ] && [ -e "$chart/templates/allow/openbao.yaml" ]; then
+    if ! render "$chart" "$w/bill.yaml" --skip-tests --set 'enforcedNamespaces={chargeback,openbao}'; then
+      echo "R4: the render of chargeback and openbao failed: $(tr '\n' ' ' < "$w/bill.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/bill.yaml" allow-chargeback "$w/bill-obj.yaml"
+      object "$w/bill.yaml" allow-openbao "$w/bill-bao.yaml"
+      podspec "$w/bill-obj.yaml" '        cnpg.io/podRole: instance' "$w/bill-db.yaml"
+      podspec "$w/bill-bao.yaml" '        component: server' "$w/bill-srv.yaml"
+      if [ "$(peerports "$w/bill-db.yaml")" != 'openbao "5432" ' ] \
+        || ! grep -q -x -F '            app.kubernetes.io/name: openbao' "$w/bill-db.yaml" \
+        || ! grep -q -x -F '            component: server' "$w/bill-db.yaml" \
+        || [ "$(grep -c -F 'port: "5432"' "$w/bill-obj.yaml")" != 1 ]; then
+        echo "R4: the database instances of chargeback do not admit exactly the OpenBao server on 5432: $(peerports "$w/bill-db.yaml")"
+        bad=1
+      fi
+      if ! grep -B1 -x -F '            io.kubernetes.pod.namespace: chargeback' "$w/bill-srv.yaml" | grep -q -x -F '            cnpg.io/podRole: instance'; then
+        echo "R4: the OpenBao server is not let out to the database instances of chargeback"
         bad=1
       fi
     fi

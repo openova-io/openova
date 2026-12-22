@@ -16,7 +16,14 @@ chargeback.<sovereign FQDN> in every region and reaches the engine of the
 primary region across the mesh (platform/catalyst-edge-routes,
 service-chargeback.yaml), so by the key io.cilium.k8s.policy.cluster. The
 CNPG operator reads the status of chargeback-pg on 8000; the kubelet probes
-8080 and 8000.
+8080 and 8000. The OpenBao server of this region (labels
+app.kubernetes.io/name=openbao, component=server) dials the instance pods of
+chargeback-pg (label cnpg.io/podRole=instance) on 5432, a pods entry, as in
+shared-data.yaml: its database engine logs in as openbao_dbadmin, verifies the
+connection when the binder Job writes it and creates each user of the engine
+(platform/secrets-lib/chart/templates/_db-binder.tpl lines 613 to 616,
+templates/db-credentials.yaml of the chart). Without it the binder Job fails
+and the engine never gets a database user.
 Out: catalyst-api of namespace catalyst-system on 8080 (the enforcement and
 billing calls, PLATFORM_API_URL); the billing service of namespace
 org-services on 8085 (the billing hook: adapter.billingHook.url sets
@@ -53,5 +60,10 @@ egress:
     toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+pods:
+  - matchLabels: {cnpg.io/podRole: instance}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
+        toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

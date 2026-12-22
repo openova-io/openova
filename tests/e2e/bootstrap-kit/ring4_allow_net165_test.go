@@ -177,6 +177,8 @@ var n165Edges = []n164Edge{
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "entity:host", port: 443},
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "entity:remote-node", port: 443},
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "dns:auth." + n164FQDN, port: 443},
+	// The database engine creates the users of the billing engine (SEC-300).
+	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "chargeback/cnpg.io/podRole=instance", port: 5432},
 	// The pods of CronJob openbao-listener-ca read the listener CA of every
 	// peer region at https://bao-<peer>.<domain> (SEC-330).
 	{from: "openbao/app.kubernetes.io/name=openbao-listener-ca", to: "entity:ingress", port: 443},
@@ -296,6 +298,8 @@ var n165Unconfigured = []n164Edge{
 	{from: "kube-system", to: "entity:remote-node", port: n165PeerPort},
 	{from: "openbao", to: "dns:auth." + n164FQDN, port: 443},
 	{from: "openbao", to: "entity:ingress", port: 443},
+	{from: "openbao", to: "chargeback/cnpg.io/podRole=instance", port: 5432},
+	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "chargeback", port: 5432},
 	{from: "kube-system", to: "keycloak", port: 8080},
 	{from: "kube-system", to: "ip:" + n165Peer, port: n165PeerPort},
 	{from: "kube-system", to: "ip:" + n165Resolver, port: 53, proto: "UDP"},
