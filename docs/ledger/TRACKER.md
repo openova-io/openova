@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T17:30:10Z` |
+| Last refreshed | `2026-12-22T17:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-22T17:41 | [#11282](https://github.com/openova-io/openova/pull/11282) | #7670 | docs(ledger): record the topology soak fix as done (FND-900) |
 | 2026-12-22T17:10 | [#11280](https://github.com/openova-io/openova/pull/11280) | fix(test): the encrypted-path check counts only after it saw |  |
 | 2026-12-22T16:51 | [#11279](https://github.com/openova-io/openova/pull/11279) | #8285 | docs(ledger): plan update |
 | 2026-12-22T17:17 | [#11275](https://github.com/openova-io/openova/pull/11275) | #11257 | fix: everything the first two-cloud installation needs befor |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T15:53 | [#11232](https://github.com/openova-io/openova/pull/11232) | fix(site-tunnel): an agent keeps the gateway node's WireGuar |  |
 | 2026-12-21T18:37 | [#11231](https://github.com/openova-io/openova/pull/11231) | #11223 | fix(infra): the first-boot template has two forms; the image |
 | 2026-12-21T14:15 | [#11230](https://github.com/openova-io/openova/pull/11230) | fix(catalyst-api): the parent wires the site tunnel and wait |  |
-| 2026-12-21T12:47 | [#11229](https://github.com/openova-io/openova/pull/11229) | #11212 | fix(release): the flight is its own dispatch, and the gate c |
 
 ---
 
