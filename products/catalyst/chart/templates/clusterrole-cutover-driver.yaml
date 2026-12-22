@@ -471,6 +471,12 @@ rules:
     resources: ["workspaces"]
     resourceNames: ["sovereign-base"]
     verbs: ["get"]
+  # The promotion of an adopted machine lists, by label, the Workspace composed
+  # for it in the Organization's namespace and reads its last plan. A rule with
+  # resourceNames never grants such a list, so this one names no object. Read-only.
+  - apiGroups: ["opentofu.m.upbound.io"]
+    resources: ["workspaces"]
+    verbs: ["list"]
 
   # ───────────────────────────────────────────────────────────────
   # APPLICATION CRD — backs slice I (#1152) install-flow handler +

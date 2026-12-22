@@ -5,16 +5,21 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
@@ -223,5 +228,57 @@ func TestAdoptAnswersTheIntentRefusal(t *testing.T) {
 	}
 	if status, body := f.do(t, adBase+"web-2/adopt/promote", adPromote("web-2")); status != http.StatusServiceUnavailable || f.promoted != "" {
 		t.Fatalf("got %d %s, want 503 and nothing promoted", status, body)
+	}
+}
+
+// A list of the Workspaces the cluster refuses is not a plan with changes: it
+// has its own answer, which says that the plan was not read.
+func TestAdoptPromoteAnswersAFailedList(t *testing.T) {
+	f := adNew()
+	f.dyn.PrependReactor("list", "workspaces", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("workspaces is forbidden")
+	})
+	status, body := f.do(t, adBase+"web-2/adopt/promote", adPromote("web-2"))
+	if status != http.StatusServiceUnavailable || !strings.Contains(body, `"plan-not-read"`) || !strings.Contains(body, "workspaces is forbidden") || f.promoted != "" {
+		t.Fatalf("got %d %s promoted %q, want 503 plan-not-read with the cluster's reason and nothing promoted", status, body, f.promoted)
+	}
+}
+
+// The promote route lists the Workspaces of every namespace; the API server's
+// ClusterRole grants that list without resource names (a rule that names an
+// object never grants a list by label), and no rule lets it write one.
+func TestAdoptPromoteListIsGranted(t *testing.T) {
+	f := adNew()
+	if status, body := f.do(t, adBase+"web-2/adopt/promote", adPromote("web-2")); status/100 != 2 {
+		t.Fatalf("got %d %s, want the promotion", status, body)
+	}
+	raw, err := os.ReadFile("../../../../../chart/templates/clusterrole-cutover-driver.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role rbacv1.ClusterRole
+	if err := yaml.Unmarshal(raw, &role); err != nil || len(role.Rules) == 0 {
+		t.Fatalf("the ClusterRole holds %d rules: %v", len(role.Rules), err)
+	}
+	for _, r := range role.Rules {
+		if slices.Contains(r.APIGroups, workspaceGVR.Group) && slices.ContainsFunc(r.Verbs, func(v string) bool { return v != "get" && v != "list" }) {
+			t.Errorf("a rule grants %v on %v of %s: the API only reads Workspaces", r.Verbs, r.Resources, workspaceGVR.Group)
+		}
+	}
+	listed := 0
+	for _, a := range f.dyn.Actions() {
+		if a.GetResource().Resource != workspaceGVR.Resource {
+			continue
+		}
+		listed++
+		if !slices.ContainsFunc(role.Rules, func(r rbacv1.PolicyRule) bool {
+			return len(r.ResourceNames) == 0 && slices.Contains(r.APIGroups, workspaceGVR.Group) &&
+				slices.Contains(r.Resources, workspaceGVR.Resource) && slices.Contains(r.Verbs, a.GetVerb())
+		}) {
+			t.Errorf("the route calls %s on %s of %s in every namespace and the role grants it nowhere", a.GetVerb(), workspaceGVR.Resource, workspaceGVR.Group)
+		}
+	}
+	if listed == 0 {
+		t.Fatal("the promotion read no Workspace: nothing was compared")
 	}
 }
