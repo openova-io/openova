@@ -19,6 +19,7 @@
 // a certificate, both public, pass through the parent. A name is signed only
 // when the follower's own Services, the primary's list of peers and the
 // primary's root agree on it, so a follower never gets another region's name.
+// The lifetime and the login are the parent's own (terms), never the follower's.
 // The same three agree before a listener authority goes to a peer. The parent
 // writes no bundle: the region's own CronJob openbao-listener-ca owns it and
 // takes from the registry what it cannot fetch yet.
@@ -62,6 +63,17 @@ const (
 	caKey          = "ca.crt"
 	tokenSeconds   = int64(600)
 )
+
+// terms are the lifetime of a region's authority and the login of the Job.
+type terms struct{ ttl, authPath, role string }
+
+// chartTerms are the ones platform/openbao/chart renders in every region. The
+// parent signs and logs in with these alone: what a follower's Job states is
+// under the control of whoever controls the follower.
+var chartTerms = terms{ttl: "8760h", authPath: "kubernetes", role: "pki-bootstrap"}
+
+// authorityName is the common name of the authority a region issues with.
+func authorityName(domain, region string) string { return domain + " " + region + " intermediate" }
 
 // errNotYet marks a state that the installation itself still changes: it is
 // logged and left to the next pass, never shown as a warning.
@@ -193,8 +205,9 @@ func (x Exchange) member(ctx context.Context, r Region) (member, error) {
 }
 
 // vouch: the primary lists the follower as its peer, and the authority the
-// follower issues with is signed by the primary's root. A follower the primary's
-// root did not sign is not a region of this Sovereign, whatever name it gives.
+// follower issues with is signed by the primary's root for that very region, in
+// the domain of that root. A follower the primary's root did not sign is not a
+// region of this Sovereign, whatever name it gives.
 func (x Exchange) vouch(ctx context.Context, primary, f member) error {
 	if !slices.Contains(primary.peers, f.id) {
 		return fmt.Errorf("the primary region does not list the region as its peer: %w", errNotYet) // sign refuses it aloud
@@ -209,6 +222,10 @@ func (x Exchange) vouch(ctx context.Context, primary, f member) error {
 	}
 	if err := own.CheckSignatureFrom(root); err != nil {
 		return fmt.Errorf("the authority of the region is not of the primary region's root: %w: refused", err)
+	}
+	domain, ok := strings.CutSuffix(root.Subject.CommonName, " root")
+	if want := authorityName(domain, f.id); !ok || own.Subject.CommonName != want {
+		return fmt.Errorf("the authority of the region is %q, the root of the primary region is %q and the region is %q: refused", own.Subject.CommonName, root.Subject.CommonName, f.id)
 	}
 	return nil
 }
@@ -245,7 +262,10 @@ func (x Exchange) deliver(ctx context.Context, m member, vouched map[string]stri
 }
 
 // request is what the follower's waiting Job asks for.
-type request struct{ domain, region, ttl, authPath, role string }
+type request struct {
+	domain, region string
+	terms
+}
 
 // waiting reads the request from the follower's Job. The Job is deleted when
 // it ends, so a region without one waits for nothing.
@@ -261,7 +281,7 @@ func (x Exchange) waiting(ctx context.Context, f member) (request, bool, error) 
 		if env["PRIMARY_ADDR"] == "" || jobs.Items[i].DeletionTimestamp != nil {
 			continue
 		}
-		r := request{domain: env["DOMAIN"], region: env["REGION"], ttl: env["INTERMEDIATE_TTL"], authPath: env["BAO_K8S_AUTH_PATH"], role: env["BAO_ROLE"]}
+		r := request{domain: env["DOMAIN"], region: env["REGION"], terms: terms{ttl: env["INTERMEDIATE_TTL"], authPath: env["BAO_K8S_AUTH_PATH"], role: env["BAO_ROLE"]}}
 		if r.domain == "" || r.region == "" || r.ttl == "" || r.authPath == "" || r.role == "" {
 			return r, false, fmt.Errorf("the Job %s names no domain, region, lifetime or login", jobs.Items[i].Name)
 		}
@@ -288,8 +308,12 @@ func (x Exchange) sign(ctx context.Context, primary, f member) error {
 	if req.region != f.id || !slices.Contains(primary.peers, f.id) {
 		return fmt.Errorf("the Job asks for region %q, the cluster is region %q and the peers of the primary region are %v: refused", req.region, f.id, primary.peers)
 	}
+	if req.terms != chartTerms {
+		return fmt.Errorf("the Job asks for an authority of %s with the login %s/%s, the parent has one signed for %s with the login %s/%s only: refused",
+			req.ttl, req.authPath, req.role, chartTerms.ttl, chartTerms.authPath, chartTerms.role)
+	}
 	from, to := store{x, f.Client}, store{x, primary.Client}
-	names := map[string]string{"pki": req.domain + " " + req.region + " intermediate", "pki-partner": req.domain + " " + req.region + " partner intermediate"}
+	names := map[string]string{"pki": authorityName(req.domain, req.region), "pki-partner": req.domain + " " + req.region + " partner intermediate"}
 	var empty []string
 	for _, mount := range []string{"pki", "pki-partner"} {
 		has, err := from.hasIssuer(ctx, mount)
@@ -307,18 +331,18 @@ func (x Exchange) sign(ctx context.Context, primary, f member) error {
 	if err := to.isRootOf(ctx, req.domain); err != nil {
 		return err
 	}
-	signer, err := to.login(ctx, req)
+	signer, err := to.login(ctx)
 	if err != nil {
 		return fmt.Errorf("log in at the primary region: %w", err)
 	}
 	defer to.revoke(ctx, signer)
-	asker, err := from.login(ctx, req)
+	asker, err := from.login(ctx)
 	if err != nil {
 		return fmt.Errorf("log in at the region: %w", err)
 	}
 	defer from.revoke(ctx, asker)
 	for _, mount := range empty {
-		if err := signMount(ctx, from, to, asker, signer, mount, names[mount], req.ttl); err != nil {
+		if err := signMount(ctx, from, to, asker, signer, mount, names[mount]); err != nil {
 			return err
 		}
 		x.emit("info", fmt.Sprintf("Region trust: the primary region signed %q", names[mount]))
@@ -326,14 +350,14 @@ func (x Exchange) sign(ctx context.Context, primary, f member) error {
 	return nil
 }
 
-func signMount(ctx context.Context, from, to store, asker, signer, mount, name, ttl string) error {
+func signMount(ctx context.Context, from, to store, asker, signer, mount, name string) error {
 	csr, err := from.write(ctx, asker, mount+"/intermediate/generate/internal", "csr",
 		map[string]any{"common_name": name, "key_type": "ec", "key_bits": 256})
 	if err != nil {
 		return err
 	}
 	cert, err := to.write(ctx, signer, "pki-root/root/sign-intermediate", "certificate",
-		map[string]any{"csr": csr, "common_name": name, "ttl": ttl})
+		map[string]any{"csr": csr, "common_name": name, "ttl": chartTerms.ttl})
 	if err != nil {
 		return err
 	}
@@ -450,8 +474,8 @@ func (s store) isRootOf(ctx context.Context, domain string) error {
 }
 
 // login takes a token of the Job's own service account, for the audience of
-// OpenBao only, to the auth role of that Job.
-func (s store) login(ctx context.Context, req request) (string, error) {
+// OpenBao only, to the auth role the chart gives that Job.
+func (s store) login(ctx context.Context) (string, error) {
 	tctx, cancel := context.WithTimeout(ctx, s.x.CallTimeout)
 	defer cancel()
 	seconds := tokenSeconds
@@ -460,8 +484,8 @@ func (s store) login(ctx context.Context, req request) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("a token of service account %s: %w", bootstrapName, err)
 	}
-	path := "auth/" + req.authPath + "/login"
-	code, raw, err := s.call(ctx, http.MethodPost, path, "", false, map[string]any{"role": req.role, "jwt": tr.Status.Token})
+	path := "auth/" + chartTerms.authPath + "/login"
+	code, raw, err := s.call(ctx, http.MethodPost, path, "", false, map[string]any{"role": chartTerms.role, "jwt": tr.Status.Token})
 	if err != nil {
 		return "", err
 	}

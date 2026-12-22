@@ -57,6 +57,7 @@ type region struct {
 	peers     []string
 	jobDomain string // "" = no Job waits
 	jobRegion string
+	jobEnv    map[string]string // what the Job states otherwise than the chart
 	ca        string
 	registry  map[string]string // the network registry; nil = not delivered yet
 	rootPEM   string            // "" = the store holds no root
@@ -160,8 +161,10 @@ func (r *region) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	case p == "/apis/batch/v1/namespaces/openbao/jobs":
 		items := []obj{}
 		if r.jobDomain != "" {
+			stated := map[string]string{"PRIMARY_ADDR": "https://bao-one." + r.jobDomain, "DOMAIN": r.jobDomain, "REGION": r.jobRegion, "INTERMEDIATE_TTL": "8760h", "BAO_K8S_AUTH_PATH": "kubernetes", "BAO_ROLE": "pki-bootstrap"}
+			maps.Copy(stated, r.jobEnv)
 			env := []obj{}
-			for k, v := range map[string]string{"PRIMARY_ADDR": "https://bao-one." + r.jobDomain, "DOMAIN": r.jobDomain, "REGION": r.jobRegion, "INTERMEDIATE_TTL": "8760h", "BAO_K8S_AUTH_PATH": "kubernetes", "BAO_ROLE": "pki-bootstrap"} {
+			for k, v := range stated {
 				env = append(env, obj{"name": k, "value": v})
 			}
 			items = append(items, obj{"metadata": obj{"name": "openbao-pki-bootstrap-1"}, "spec": obj{"template": obj{"spec": obj{"containers": []obj{{"name": "bootstrap", "env": env}}}}}})
@@ -418,6 +421,55 @@ func TestAnAuthorityOfAnotherRootIsNotDelivered(t *testing.T) {
 	}
 	if got := one.authorities(); len(got) != 0 {
 		t.Errorf("delivered %v", got)
+	}
+}
+
+// What the primary signs, and the login it signs with, is not the follower's to
+// choose: a Job that states another lifetime or login gets no signature.
+func TestAFollowerDoesNotChooseTheLifetimeOrTheLogin(t *testing.T) {
+	for name, set := range map[string]struct{ key, value string }{
+		"a lifetime of ten years": {"INTERMEDIATE_TTL", "87600h"},
+		"another login path":      {"BAO_K8S_AUTH_PATH", "other"},
+		"another role":            {"BAO_ROLE", "openbao-config-admin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			one, two := pair(t)
+			two.jobEnv = map[string]string{set.key: set.value}
+			if w := pass(one, two); len(w) != 1 || !strings.Contains(w[0], "refused") || !strings.Contains(w[0], set.value) {
+				t.Errorf("warnings %v, want one refusal that names %q", w, set.value)
+			}
+			if one.made("POST") != 0 || two.made("POST") != 0 {
+				t.Error("a login or a request was made")
+			}
+			if len(one.authorities()) != 0 {
+				t.Error("the authority of a refused region was delivered")
+			}
+		})
+	}
+}
+
+// The primary's root also signs what is no region's authority of this name: the
+// signature alone does not say which region an authority is of.
+func TestAnAuthorityOfAnotherNameIsNotDelivered(t *testing.T) {
+	for _, name := range []string{domain + " three intermediate", domain + " two partner intermediate", "other.example two intermediate"} {
+		t.Run(name, func(t *testing.T) {
+			one, two := pair(t)
+			two.jobDomain = "" // the Job ended
+			_, own, key := authority(t, name)
+			der, err := x509.CreateCertificate(rand.Reader, own, one.root, key.Public(), one.rootKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if two.issuer["pki"], err = x509.ParseCertificate(der); err != nil {
+				t.Fatal(err)
+			}
+			if w := pass(one, two); len(w) != 1 || !strings.Contains(w[0], "refused") || !strings.Contains(w[0], name) {
+				t.Errorf("warnings %v, want one refusal that names %q", w, name)
+			}
+			if got := one.authorities(); len(got) != 0 {
+				t.Errorf("delivered %v", got)
+			}
+		})
 	}
 }
 

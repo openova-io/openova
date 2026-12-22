@@ -52,9 +52,9 @@ func TestDeliverRegistryWhile(t *testing.T) {
 	t.Cleanup(func() { earlyRegistryRetry = old })
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dir := t.TempDir()
-	writeGroupState(t, dir, routeDep, `{"mtu":1450,"regions":[{"code":"region-a"}]}`)
-	writeGroupState(t, dir, routeDep+"~r1", `{"mtu":1400,"regions":[{"code":"region-b"}]}`)
-	const both = `{"mtu":1400,"regions":[{"code":"region-a"},{"code":"region-b"}]}`
+	writeGroupState(t, dir, routeDep, `{"mtu":1450,"regions":[{"code":"region-a","edgeAddress":"192.0.2.20"}]}`)
+	writeGroupState(t, dir, routeDep+"~r1", `{"mtu":1400,"regions":[{"code":"region-b","edgeAddress":"192.0.2.30"}]}`)
+	const both = `{"mtu":1400,"regions":[{"code":"region-a","edgeAddress":"192.0.2.20"},{"code":"region-b","edgeAddress":"192.0.2.30"}]}`
 	// The status is the one of a deployment before the hand-over; the step does not read it.
 	rec := DeploymentRecord{ID: routeDep, Status: "phase1-watching", Request: provisioner.Request{Regions: []provisioner.RegionSpec{
 		{Provider: "huawei", CloudRegion: "region-1"}, {Provider: "aws", CloudRegion: "region-2"}}}}
@@ -88,8 +88,9 @@ func TestDeliverRegistryWhile(t *testing.T) {
 
 // TestDeliverRegistryWhileAnApplyRuns: the step starts with phase 1, when the
 // apply of the second provider group may still run: its state is absent, then
-// present without the output. No region gets a registry that lacks a region,
-// and the whole one is delivered once it is there.
+// present without the output, then names its region without an edge address. No
+// region gets a registry that lacks a region or an edge address, and the whole
+// one is delivered once it is there.
 func TestDeliverRegistryWhileAnApplyRuns(t *testing.T) {
 	old := earlyRegistryRetry
 	earlyRegistryRetry = time.Millisecond
@@ -112,7 +113,7 @@ func TestDeliverRegistryWhileAnApplyRuns(t *testing.T) {
 		switch pass {
 		case 3:
 			untouched("no state")
-			writeGroupState(t, dir, routeDep, `{"mtu":1450,"regions":[{"code":"region-a"}]}`)
+			writeGroupState(t, dir, routeDep, `{"mtu":1450,"regions":[{"code":"region-a","edgeAddress":"192.0.2.20"}]}`)
 		case 5:
 			untouched("the second state is absent")
 			if err := os.MkdirAll(filepath.Join(dir, routeDep+"~r1"), 0o750); err != nil {
@@ -124,11 +125,17 @@ func TestDeliverRegistryWhileAnApplyRuns(t *testing.T) {
 		case 7:
 			untouched("the second state has no output")
 			writeGroupState(t, dir, routeDep+"~r1", `{"mtu":1400,"regions":[{"code":"region-b"}]}`)
+		case 9:
+			untouched("the second region has no edge address")
+			writeGroupState(t, dir, routeDep+"~r1", `{"mtu":1400,"regions":[{"code":"region-b","edgeAddress":""}]}`)
+		case 11:
+			untouched("the edge address of the second region is empty")
+			writeGroupState(t, dir, routeDep+"~r1", `{"mtu":1400,"regions":[{"code":"region-b","edgeAddress":"192.0.2.30"}]}`)
 		}
 		return pass < 100
 	})()
 	for id, c := range cache.clients {
-		if d, _ := held(t, c); d != `{"mtu":1400,"regions":[{"code":"region-a"},{"code":"region-b"}]}` {
+		if d, _ := held(t, c); d != `{"mtu":1400,"regions":[{"code":"region-a","edgeAddress":"192.0.2.20"},{"code":"region-b","edgeAddress":"192.0.2.30"}]}` {
 			t.Errorf("%s holds %q after %d passes", id, d, pass)
 		}
 	}
