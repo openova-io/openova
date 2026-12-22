@@ -628,7 +628,7 @@ func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 }
 
 // policyMetaFrom reads the per-policy metadata of a policy object of the
-// engine (a ClusterPolicy, Policy, ValidatingPolicy or MutatingPolicy) so the
+// engine (an object of any kind of adapters.PolicyMode.Kinds) so the
 // per-policy drill-down (TC-026, slice U4) can render Severity + Rule list
 // off in-memory state without the apiserver round-trip. Reads:
 //

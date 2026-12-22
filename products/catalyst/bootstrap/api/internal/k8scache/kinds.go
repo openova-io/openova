@@ -89,13 +89,15 @@ type Kind struct {
 	Trim func(*unstructured.Unstructured)
 }
 
-// The informer kind names of the engine's two cluster-scoped policy kinds of
-// group policies.kyverno.io (CMP-061), and of the legacy namespaced kind
+// The informer kind names of the engine's three cluster-scoped policy kinds of
+// group policies.kyverno.io (CMP-061; the image kind holds the image signature
+// policy), and of the legacy namespaced kind
 // Policy of group kyverno.io (CMP-024), and of the two namespaced kinds of
 // group policies.kyverno.io that replace it.
 const (
 	KindValidatingPolicy           = "validatingpolicy"
 	KindMutatingPolicy             = "mutatingpolicy"
+	KindImageValidatingPolicy      = "imagevalidatingpolicy"
 	KindPolicy                     = "policy"
 	KindNamespacedValidatingPolicy = "namespacedvalidatingpolicy"
 	KindNamespacedMutatingPolicy   = "namespacedmutatingpolicy"
@@ -383,6 +385,9 @@ var DefaultKinds = []Kind{
 	// starts it when the definition arrives.
 	{Name: KindValidatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "validatingpolicies"}, Namespaced: false, Optional: true},
 	{Name: KindMutatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "mutatingpolicies"}, Namespaced: false, Optional: true},
+	// The image kind of the same group: the image signature policy of
+	// bp-kyverno-policies (cosign-verified) is an object of it.
+	{Name: KindImageValidatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "imagevalidatingpolicies"}, Namespaced: false, Optional: true},
 	// The namespaced kinds of the same group, which replace the legacy kind
 	// Policy: the per-Organization platform scope of the organization
 	// controller (org-platform-scope and org-platform-scope-synced-pods in

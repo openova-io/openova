@@ -217,6 +217,9 @@ func TestComplianceMode(t *testing.T) {
 	  {"metadata": {"name": "warns"}, "spec": {"validationActions": ["Warn"]}}]}`
 	const mutating = `{"items": [
 	  {"metadata": {"name": "mutates-new"}, "spec": {"mutations": [{"patchType": "ApplyConfiguration"}]}}]}`
+	const images = `{"items": [
+	  {"metadata": {"name": "signed"}, "spec": {"validationActions": ["Deny"]}},
+	  {"metadata": {"name": "signed-audit"}, "spec": {"validationActions": ["Audit"]}}]}`
 	// The per-Organization Policy of the kit: a mutate rule and a validate rule
 	// with failureAction Enforce; in org-b the same name audits.
 	const legacyNs = `{"items": [
@@ -258,7 +261,9 @@ func TestComplianceMode(t *testing.T) {
 	for name, tc := range map[string]struct {
 		policies                    []map[string]string
 		legacyErr, validErr, mutErr error
-		nsErr                       error // of the three namespaced kinds
+		nsErr                       error  // of the three namespaced kinds
+		image                       string // the ImageValidatingPolicy objects; empty: none
+		imageErr                    error
 		want                        string
 	}{
 		"every mode is the engine's":                 {policies: shown(every...)},
@@ -273,15 +278,21 @@ func TestComplianceMode(t *testing.T) {
 		"a policy without an engine object":          {policies: shown(append(with(), "ghost", "permissive")...), want: "1 of 14 policies differ: ghost:" + noObject},
 		"the API lists no policy":                    {want: "nothing was measured: the API lists no policy"},
 		"only a policy the API judges itself":        {policies: shown(), want: "nothing was measured: no listed policy has an engine object"},
-		"no kind is served":                          {policies: shown(old...), legacyErr: absent, validErr: absent, mutErr: absent, want: "the cluster serves none of"},
-		"the region cannot be read":                  {policies: shown(old...), legacyErr: refused, want: "connection refused"},
-		"the API shows audit, the Policy enforces":   {policies: shown(with("org-a/org-platform-scope", "permissive")...), want: `1 of 13 policies differ: org-a/org-platform-scope: the API shows "permissive" and the engine object carries enforce`},
-		"the API shows enforce, the Policy audits":   {policies: shown(with("org-b/org-platform-scope", "enforcing")...), want: `1 of 13 policies differ: org-b/org-platform-scope: the API shows "enforcing" and the engine object carries audit`},
-		"a Policy in a namespace without it":         {policies: shown(append(with(), "org-c/org-platform-scope", "permissive")...), want: "1 of 14 policies differ: org-c/org-platform-scope:" + noObject},
-		"a bare name is no namespaced object":        {policies: shown(append(with(), "org-platform-scope", "enforcing")...), want: "1 of 14 policies differ: org-platform-scope:" + noObject},
-		"a namespaced name is no cluster object":     {policies: shown(append(with(), "org-a/enforces", "enforcing")...), want: "1 of 14 policies differ: org-a/enforces:" + noObject},
-		"the namespaced kinds are not served":        {policies: shown(join(old, newKinds, []string{"org-a/org-platform-scope", "enforcing"})...), nsErr: absent, want: "1 of 10 policies differ: org-a/org-platform-scope:" + noObject},
-		"the namespaced kinds cannot be read":        {policies: shown(old...), nsErr: refused, want: "connection refused"},
+		"the image policy in its mode":               {policies: shown(append(with(), "signed", "enforcing", "signed-audit", "permissive")...), image: images},
+		"image policies are not served":              {policies: shown(every...), imageErr: absent},
+		"the image policies cannot be read":          {policies: shown(every...), imageErr: refused, want: "connection refused"},
+		"the API shows audit, the image policy denies": {policies: shown(append(with(), "signed", "permissive", "signed-audit", "permissive")...), image: images,
+			want: `1 of 15 policies differ: signed: the API shows "permissive" and the engine object carries enforce`},
+		"the API does not list an image policy":    {policies: shown(append(with(), "signed", "enforcing")...), image: images, want: "the API leaves out 1 of the engine's policy objects: signed-audit"},
+		"no kind is served":                        {policies: shown(old...), legacyErr: absent, validErr: absent, mutErr: absent, imageErr: absent, want: "the cluster serves none of"},
+		"the region cannot be read":                {policies: shown(old...), legacyErr: refused, want: "connection refused"},
+		"the API shows audit, the Policy enforces": {policies: shown(with("org-a/org-platform-scope", "permissive")...), want: `1 of 13 policies differ: org-a/org-platform-scope: the API shows "permissive" and the engine object carries enforce`},
+		"the API shows enforce, the Policy audits": {policies: shown(with("org-b/org-platform-scope", "enforcing")...), want: `1 of 13 policies differ: org-b/org-platform-scope: the API shows "enforcing" and the engine object carries audit`},
+		"a Policy in a namespace without it":       {policies: shown(append(with(), "org-c/org-platform-scope", "permissive")...), want: "1 of 14 policies differ: org-c/org-platform-scope:" + noObject},
+		"a bare name is no namespaced object":      {policies: shown(append(with(), "org-platform-scope", "enforcing")...), want: "1 of 14 policies differ: org-platform-scope:" + noObject},
+		"a namespaced name is no cluster object":   {policies: shown(append(with(), "org-a/enforces", "enforcing")...), want: "1 of 14 policies differ: org-a/enforces:" + noObject},
+		"the namespaced kinds are not served":      {policies: shown(join(old, newKinds, []string{"org-a/org-platform-scope", "enforcing"})...), nsErr: absent, want: "1 of 10 policies differ: org-a/org-platform-scope:" + noObject},
+		"the namespaced kinds cannot be read":      {policies: shown(old...), nsErr: refused, want: "connection refused"},
 		// CMP-024: the route leaves engine objects out. Before, the check
 		// compared only what the route listed and passed on the missing data.
 		"the API does not list a Policy":             {policies: shown(with("org-a/org-platform-scope", "")...), want: "the API leaves out 1 of the engine's policy objects: org-a/org-platform-scope"},
@@ -308,6 +319,11 @@ func TestComplianceMode(t *testing.T) {
 					return []byte(validating), tc.validErr
 				case args[1] == mutatingPolicies:
 					return []byte(mutating), tc.mutErr
+				case args[1] == "imagevalidatingpolicies.policies.kyverno.io":
+					if tc.image == "" {
+						return []byte(`{"items": []}`), tc.imageErr
+					}
+					return []byte(tc.image), tc.imageErr
 				case !allNamespaces:
 					return []byte(`{"items": []}`), tc.nsErr
 				case args[1] == "policies.kyverno.io": // the legacy kind Policy of group kyverno.io
