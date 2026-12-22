@@ -70,7 +70,9 @@ async function mockBackend(page: Page): Promise<void> {
       ? route.fulfill(json({ id: 'tenant-1', slug: 'demo-co', name: 'Demo Co', status: 'active' }, 201))
       : route.fulfill(json([])),
   )
-  await page.route('**/api/billing/balance', (route) => route.fulfill(json({ credit_baisa: 0, entries: [] })))
+  // Billing settles an order from credit only, so the customer holds enough
+  // credit for the order: with less, Purchase stays disabled.
+  await page.route('**/api/billing/balance', (route) => route.fulfill(json({ credit_baisa: 100000, entries: [] })))
   // The server's quote for whatever package the request names.
   await page.route('**/api/billing/quote', (route) => {
     const req = route.request().postDataJSON() as { package_sku?: string; plan_id?: string }
@@ -81,7 +83,7 @@ async function mockBackend(page: Page): Promise<void> {
     }))
   })
   await page.route('**/api/billing/checkout', (route) =>
-    route.fulfill(json({ order_id: 'order-1', paid_by_credit: true, session_url: null })),
+    route.fulfill(json({ order_id: 'order-1', paid_by_credit: true })),
   )
   // The walk ends at the order: provisioning answers an error, so the page
   // stays on /checkout instead of leaving for the console.

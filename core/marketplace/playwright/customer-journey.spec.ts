@@ -190,11 +190,13 @@ async function installMocks(page: Page): Promise<MockState> {
   })
 
   // /api/billing/balance — checkout queries this for available credit.
+  // Billing settles an order from credit only, so the customer holds enough
+  // credit for the 9.000 OMR order: with less, Purchase stays disabled.
   await page.route('**/api/billing/balance', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ credit_baisa: 0, entries: [] }),
+      body: JSON.stringify({ credit_baisa: 100000, entries: [] }),
     })
   )
 
@@ -228,7 +230,6 @@ async function installMocks(page: Page): Promise<MockState> {
       body: JSON.stringify({
         order_id: 'order-1',
         paid_by_credit: true,
-        session_url: null,
       }),
     })
   )
@@ -517,6 +518,48 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
     await expect(page.getByText(/demo@example.com/).first()).toBeVisible()
   })
 
+  test('11b a voucher smaller than the order: Purchase is held until one that covers it replaces the code', async ({ page }) => {
+    // Billing takes one voucher per order and rolls a short order back whole,
+    // so typing a second code replaces the first: the page must ask for the
+    // full 9.000, not for what the first code leaves open.
+    const worth: Record<string, number> = { HALF: 2, WHOLE: 9 }
+    await page.route('**/api/billing/balance', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ credit_baisa: 0, entries: [] }) })
+    )
+    await page.route('**/api/billing/vouchers/redeem-preview', (route) => {
+      const code = String(route.request().postDataJSON().code).toUpperCase()
+      if (!(code in worth)) return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'voucher not valid' }) })
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ code, credit_omr: worth[code], description: '', active: true, accepting_redemptions: true }),
+      })
+    })
+    await page.addInitScript(() => {
+      localStorage.setItem('org-token', 'mock-jwt-token')
+      localStorage.setItem('org-refresh-token', 'mock-refresh-token')
+    })
+    await seedCart(page)
+    await page.goto('/checkout')
+
+    const field = page.getByPlaceholder('e.g. OPENOVA-DEV-2026')
+    const notice = page.getByTestId('checkout-voucher-needed')
+    await field.pressSequentially('half')
+    await expect(notice).toHaveText(
+      'This voucher adds OMR 2.000, but OMR 7.000 is still missing. An order takes one voucher: enter the code of one worth at least OMR 9.000 in place of this one.',
+    )
+    await expect(page.getByRole('button', { name: /Purchase ·/ })).toBeDisabled()
+
+    await field.fill('bogus')
+    await expect(notice).toContainText('This voucher code is not valid')
+    await expect(page.getByRole('button', { name: /Purchase ·/ })).toBeDisabled()
+
+    await field.fill('whole')
+    await expect(page.getByRole('button', { name: 'Launch my Organization' })).toBeEnabled()
+    await expect(notice).toHaveCount(0)
+    await expect(page.getByText('✓ Credit covers this order — no card charge needed.')).toBeVisible()
+  })
+
   test('12-15 mocked status transitions (createTenant → createCheckout → startProvisioning → redirect)', async ({ page }) => {
     // The journey's "status transitions" in the current marketplace are the
     // API chain that fires after clicking Purchase, NOT a per-step
@@ -543,7 +586,7 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
       route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ order_id: 'order-1', paid_by_credit: true, session_url: null }),
+        body: JSON.stringify({ order_id: 'order-1', paid_by_credit: true }),
       })
     })
     await page.route('**/api/provisioning/start', (route) => {
@@ -630,7 +673,7 @@ test.describe('marketplace customer-journey (17-step regression gate)', () => {
       route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ order_id: 'order-1', paid_by_credit: true, session_url: null }),
+        body: JSON.stringify({ order_id: 'order-1', paid_by_credit: true }),
       })
     )
     await page.route('**/api/provisioning/start', (route) =>

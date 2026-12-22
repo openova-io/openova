@@ -162,16 +162,30 @@ describe('a throttled voucher preview does not masquerade as an invalid code', (
     expect(err.retryAfterSec).toBe(60);
   });
 
-  it('still resolves to null on a genuinely unknown code', async () => {
-    // 404/410 mean "this code does not apply" — unchanged, and deliberately NOT
-    // an error, so the cart shows no alarm for a typo.
-    mockFetch(res(404, JSON.stringify({ error: 'voucher not found' })));
-    await expect(redeemVoucherPreview('NOPE')).resolves.toBeNull();
+  // 404/410 are billing's answer about the code itself (vouchers.go,
+  // RedeemVoucherPreview): refused, with the reason, and never an error.
+  it('resolves to a refused code on 404 (unknown or retired)', async () => {
+    mockFetch(res(404, JSON.stringify({ error: 'voucher not valid' })));
+    await expect(redeemVoucherPreview('NOPE')).resolves.toEqual({ kind: 'refused', problem: 'unknown' });
   });
 
-  it('still resolves to null on a retired campaign', async () => {
-    mockFetch(res(410, JSON.stringify({ error: 'campaign ended' })));
-    await expect(redeemVoucherPreview('OLD')).resolves.toBeNull();
+  it.each([
+    ['inactive', { code: 'OLD', credit_omr: 5, description: '', active: false, accepting_redemptions: false }],
+    ['used-up', { code: 'OLD', credit_omr: 5, description: '', active: true, accepting_redemptions: false }],
+    ['other', { error: 'gone' }],
+  ])('resolves to a refused code on 410 (%s)', async (problem, body) => {
+    mockFetch(res(410, JSON.stringify(body)));
+    await expect(redeemVoucherPreview('OLD')).resolves.toEqual({ kind: 'refused', problem });
+  });
+
+  it('rejects when billing could not answer: a 503 says nothing about the code', async () => {
+    mockFetch(res(503, JSON.stringify({ error: 'unavailable' })));
+    await expect(redeemVoucherPreview('OMANI-WELCOME-25')).rejects.toThrow('503');
+  });
+
+  it('a usable code carries the code as billing stores it and its worth in baisa', async () => {
+    mockFetch(res(200, JSON.stringify({ code: 'WELCOME-25', credit_omr: 25, description: '', active: true, accepting_redemptions: true })));
+    await expect(redeemVoucherPreview('welcome-25')).resolves.toEqual({ kind: 'usable', code: 'WELCOME-25', creditBaisa: 25_000 });
   });
 });
 

@@ -183,7 +183,9 @@ describe('ReviewStep and CheckoutStep render their totals from the quote (#6971)
   });
 
   it('the checkout cannot be submitted before the quote answers', () => {
-    expect(CHECKOUT).toMatch(/disabled=\{checkoutLoading \|\| !cart\.packageSku \|\| cart\.apps\.length === 0 \|\| !quote\}/);
+    // `problem` (why billing would refuse the order) is the last condition; the
+    // rendered behaviour is asserted in components/checkoutPayment.test.ts.
+    expect(CHECKOUT).toMatch(/disabled=\{checkoutLoading \|\| !cart\.packageSku \|\| cart\.apps\.length === 0 \|\| !quote \|\| creditReading \|\| problem !== null\}/);
   });
 
   it('the checkout POST and the quote share the topology derivation', () => {
