@@ -30,10 +30,11 @@
 #     this cloud no route is planned (site_tunnel_routes still lists them);
 #   * the source/destination check of every machine is already off (main.tf,
 #     aws_instance.cp and aws_instance.worker; day2/nodepool);
-#   * the tunnel's MTU is one setting, site_tunnel_mtu: the registry entry
-#     publishes it as siteTunnel.mtu, and the mesh of a paired region runs
-#     with the same number from its first pod, so the provider substitutes of
-#     the region gain the kit's CILIUM_MTU (main.tf, provider_substitutes_yaml).
+#   * the tunnel's MTU is one setting, site_tunnel_mtu (main.tf): the registry
+#     entry publishes it as siteTunnel.mtu, and the mesh of a paired region
+#     runs with the same number from its first pod, so the registry's own mtu
+#     is that number too and the provider substitutes of the region gain the
+#     kit's CILIUM_MTU (main.tf, provider_substitutes_yaml).
 #     A route MTU on the peer ranges alone does not carry the pods' traffic.
 #
 # One provider group (region_count_total not larger than the regions): no
@@ -44,20 +45,14 @@
 # or a description.
 
 locals {
-  site_tunnel_paired = var.region_count_total > length(var.regions)
-  site_tunnel_port   = 51820
+  site_tunnel_port = 51820
 
-  # The ONE MTU of the tunnel device and of the mesh of a paired region: the
-  # registry publishes it (siteTunnel.mtu) and the substitutes below carry it,
-  # so the two cannot differ. With 1420 the rehearsal measured pods at 1325
-  # and no fragments.
-  site_tunnel_mtu = 1420
-
-  # Written among the provider substitutes of every region of a paired
-  # deployment, nothing otherwise. The size guard reads main.tf alone, so
-  # user_data_worst_case.json stands in this paired value (a test holds the
-  # two equal).
-  site_tunnel_substitutes = local.site_tunnel_paired ? "CILIUM_MTU: \"${local.site_tunnel_mtu}\"\n" : ""
+  # What the site tunnel adds to the provider substitutes of every region of a
+  # paired deployment: the one line of main.tf, nothing otherwise. It keeps a
+  # name of its own because user_data_worst_case.json stands in the paired
+  # value under it, so the size guard measures every region as a paired one
+  # (a test holds the two equal).
+  site_tunnel_substitutes = local.cilium_mtu_substitute
 
   # The tunnel's own /32 of each region: the second-last address of subnet A.
   site_tunnel_address = { for code, c in local.subnet_a_cidr : code => cidrhost(c, -2) }

@@ -10,8 +10,9 @@
 # field and trips that refusal alone (the shape refusals own a malformed
 # entry, every other refusal reads only well-formed ones), so removing any one
 # refusal fails its run. A paired region's mesh runs at the tunnel's
-# MTU, one setting: CILIUM_MTU in the first-boot file equals siteTunnel.mtu;
-# one provider group writes no CILIUM_MTU; in the image form (the pinned node
+# MTU, one setting: CILIUM_MTU in the first-boot file equals siteTunnel.mtu
+# and the registry's mtu; one provider group writes no CILIUM_MTU and
+# publishes the MTU of the node interface; in the image form (the pinned node
 # content set) the same line reaches the node in provider_substitutes_yaml of
 # the values file and one provider group hands none; the size guard measures
 # every region with the paired line (its stand-in equals it). The mocks are those of
@@ -142,6 +143,11 @@ run "one_provider_group_plans_nothing_new" {
     condition     = local.site_tunnel_substitutes == "" && length(local.control_plane_render) == 2 && alltrue([for c, r in local.control_plane_render : !strcontains(r, "CILIUM_MTU")])
     error_message = "One provider group must write no CILIUM_MTU into the first-boot file."
   }
+
+  assert {
+    condition     = jsondecode(output.network_registry).mtu == 1500
+    error_message = "One provider group must publish the MTU of the node interface as the registry's mtu: Cilium runs with it."
+  }
 }
 
 run "paired_region_states_its_site_tunnel" {
@@ -165,6 +171,11 @@ run "paired_region_states_its_site_tunnel" {
   assert {
     condition     = alltrue([for c, r in local.control_plane_render : regex("CILIUM_MTU: \"([0-9]+)\"", r)[0] == tostring(jsondecode(output.network_registry).regions[0].siteTunnel.mtu) && regex("CILIUM_MTU: \"([0-9]+)\"", r)[0] == tostring(local.site_tunnel_mtu)])
     error_message = "The mesh MTU of a paired region and the tunnel's MTU are one setting and cannot differ."
+  }
+
+  assert {
+    condition     = jsondecode(output.network_registry).mtu == 1420 && alltrue([for c, r in local.control_plane_render : regex("CILIUM_MTU: \"([0-9]+)\"", r)[0] == tostring(jsondecode(output.network_registry).mtu)])
+    error_message = "A paired region must publish the tunnel's MTU as the registry's mtu, the number its first boot gives Cilium."
   }
 
   assert {
@@ -316,8 +327,13 @@ run "two_regions_of_one_pack_counted_in_the_total_no_site_tunnel" {
   }
 
   assert {
-    condition     = length(var.regions) == 2 && !local.site_tunnel_paired && local.site_tunnel_substitutes == ""
+    condition     = length(var.regions) == 2 && !local.site_tunnel_enabled && local.site_tunnel_substitutes == ""
     error_message = "A region count total equal to this pack's regions is one provider group: no CILIUM_MTU substitute."
+  }
+
+  assert {
+    condition     = jsondecode(output.network_registry).mtu == 1500
+    error_message = "A region count total equal to this pack's regions must publish the MTU of the node interface as the registry's mtu."
   }
 
   assert {

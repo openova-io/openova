@@ -235,6 +235,19 @@ locals {
   # provider-substitutes.yaml.tftpl states the same number.
   node_interface_mtu = 1500
 
+  # The MTU given to Cilium, published as the registry's mtu
+  # (PROVIDER-INTERFACE.md sections 2.1 and 2.3). A region has a site tunnel
+  # (site-tunnel.tf) when the deployment has a region in another provider
+  # group. site_tunnel_mtu is then ONE setting: the MTU of the tunnel device
+  # (siteTunnel.mtu), the substitute CILIUM_MTU of the first boot and the
+  # registry's mtu, so the three cannot differ. With 1420 the rehearsal
+  # measured pods at 1325 and no fragments. The four stand here, not in
+  # site-tunnel.tf, because tools/guards/cmd/cilium-mtu reads this file.
+  site_tunnel_enabled   = var.region_count_total > length(var.regions)
+  site_tunnel_mtu       = 1420
+  cilium_mtu            = local.site_tunnel_enabled ? local.site_tunnel_mtu : local.node_interface_mtu
+  cilium_mtu_substitute = local.site_tunnel_enabled ? "CILIUM_MTU: \"${local.site_tunnel_mtu}\"\n" : ""
+
   primary_mesh_id = var.cluster_mesh_id > 0 ? var.cluster_mesh_id : 1
   mesh_name       = { for r in var.regions : r.code => local.region_position[r.code] == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name : trim(substr(lower("${local.first_label}-${r.code}"), 0, 32), "-") }
   mesh_id         = { for r in var.regions : r.code => local.primary_mesh_id + local.region_position[r.code] }
@@ -572,7 +585,7 @@ locals {
   network_registry_separation = length(var.regions) > 1 && length(distinct(values(local.zone_a))) == length(var.regions) ? "zone" : "none"
   network_registry = {
     podSupernet      = local.pod_supernet
-    mtu              = local.node_interface_mtu
+    mtu              = local.cilium_mtu
     regionSeparation = local.network_registry_separation
     controlPlaneAccess = {
       adminCIDRs       = var.admin_cidrs
@@ -601,7 +614,7 @@ locals {
           } : k => v if local.region_total > 1
         },
         # The site tunnel to a peer of another provider group (site-tunnel.tf).
-        { for k, v in { siteTunnel = { endpoint = aws_eip.cp[c].public_ip, port = local.site_tunnel_port, gatewayAddress = local.control_plane_ip[c], tunnelAddress = local.site_tunnel_address[c], mtu = local.site_tunnel_mtu } } : k => v if local.site_tunnel_paired },
+        { for k, v in { siteTunnel = { endpoint = aws_eip.cp[c].public_ip, port = local.site_tunnel_port, gatewayAddress = local.control_plane_ip[c], tunnelAddress = local.site_tunnel_address[c], mtu = local.site_tunnel_mtu } } : k => v if local.site_tunnel_enabled },
       )
     ]
   }
@@ -910,7 +923,7 @@ resource "aws_instance" "cp" {
   instance_type               = each.value.control_plane_size
   subnet_id                   = aws_subnet.a[each.key].id
   private_ip                  = local.control_plane_ip[each.key]
-  secondary_private_ips       = local.site_tunnel_paired ? [local.site_tunnel_address[each.key]] : null
+  secondary_private_ips       = local.site_tunnel_enabled ? [local.site_tunnel_address[each.key]] : null
   vpc_security_group_ids      = [aws_security_group.region[each.key].id]
   key_name                    = aws_key_pair.main.key_name
   iam_instance_profile        = aws_iam_instance_profile.control_plane[each.key].name
