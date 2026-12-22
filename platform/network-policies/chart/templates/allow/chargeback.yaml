@@ -27,7 +27,7 @@ and the engine never gets a database user.
 Out: catalyst-api of namespace catalyst-system on 8080 (the enforcement and
 billing calls, PLATFORM_API_URL); the billing service of namespace
 org-services on 8085 (the billing hook: adapter.billingHook.url sets
-BILLING_HOOK_URL, templates/deployment.yaml of the chart, off in slot 13f);
+BILLING_HOOK_URL, templates/deployment.yaml of the chart, on in slot 13f);
 OpenBao on 8200 (the engine's database credentials, OPENBAO_ADDR, and the
 birth Job); the API server (the adapter's ClusterRole, the Jobs, the CNPG
 instances); the bus of the region, nats-jetstream.nats-system.svc:4222, which
