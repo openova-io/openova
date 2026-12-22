@@ -18,6 +18,7 @@
 #      flags, an exec probe; no liveness or startup probe; no port anywhere.
 #   8. ci/nodeport-render-values.yaml (the render the no-nodeports guard
 #      scans) renders the five objects and no Service.
+#   9. The Pod names the pull Secret ghcr-pull.
 #
 # Usage: bash tests/site-tunnel-render.sh [chart-dir]
 set -euo pipefail
@@ -237,6 +238,10 @@ img=$(ds '.spec.template.spec.containers[0].image')
 [ "$(yq '.image | has("tag")' "$CHART_DIR/values.yaml")" = "false" ] || fail "values.yaml carries an image tag"
 case "${img%@*}" in *:*) fail "the image reference carries a tag: $img" ;; esac
 [ "$(yq eval-all -N 'select(.kind == "DaemonSet") | .spec.template.spec.containers[0].image' "$TMP/ci.yaml")" = "$img" ] || fail "the ci render runs another image"
+echo "  PASS"
+
+echo "[bp-site-tunnel] case 18: the Pod names the pull Secret ghcr-pull at the chart's defaults"
+[ "$(ds '.spec.template.spec.imagePullSecrets | to_json(0)')" = '[{"name":"ghcr-pull"}]' ] || fail "imagePullSecrets is not [ghcr-pull]"
 echo "  PASS"
 
 echo "All cases PASS"
