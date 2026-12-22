@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -43,14 +44,32 @@ func (s *Store) All(ctx context.Context) ([]AdminRequest, error) {
 
 // Decide records state on a submitted request, by the admin by. The update holds only while the
 // request is submitted, so of two admins deciding at once one records and the other reads the
-// state the first recorded.
+// state the first recorded. An approval files the request's certificate request for the registrar
+// in the same transaction, so an approved request has it filed exactly once or is not approved.
 func (s *Store) Decide(ctx context.Context, id int64, state, by string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE onboarding_request SET state = $2, decided_by = $3, decided_at = $4
-		WHERE id = $1 AND state = 'submitted'`, id, state, by, s.now().UTC().Truncate(time.Microsecond))
+	recorded := false
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var partnerID string
+		var application []byte
+		err := tx.QueryRow(ctx, `UPDATE onboarding_request SET state = $2, decided_by = $3, decided_at = $4
+			WHERE id = $1 AND state = 'submitted' RETURNING partner_id, application`,
+			id, state, by, s.now().UTC().Truncate(time.Microsecond)).Scan(&partnerID, &application)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		recorded = true
+		if state != "approved" {
+			return nil
+		}
+		return fileCertificateRequest(ctx, tx, partnerID, application)
+	})
 	if err != nil {
 		return fmt.Errorf("portal store: record the decision: %w", err)
 	}
-	if tag.RowsAffected() == 1 {
+	if recorded {
 		return nil
 	}
 	var held string
@@ -64,6 +83,25 @@ func (s *Store) Decide(ctx context.Context, id int64, state, by string) error {
 		return nil
 	}
 	return &StateError{State: held}
+}
+
+// fileCertificateRequest adds the certificate request of a stored submission to the registrar's
+// table as a pending row, which wakes the registrar at commit. A submission with a certificate of
+// its own has nothing to sign.
+func fileCertificateRequest(ctx context.Context, tx pgx.Tx, partnerID string, application []byte) error {
+	var sub Submission
+	if err := json.Unmarshal(application, &sub); err != nil {
+		return fmt.Errorf("read the stored submission: %w", err)
+	}
+	app := sub.Application
+	if app.CertificateRequest == "" || app.Certificate != "" {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO registrar_certificate_requests (partner_id, application_id, request)
+		VALUES ($1, $2, $3)`, partnerID, app.ID, app.CertificateRequest); err != nil {
+		return fmt.Errorf("file the certificate request: %w", err)
+	}
+	return nil
 }
 
 // Dead returns the latest MaxListed dead deliveries of the relay's log, newest first.
