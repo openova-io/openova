@@ -34,9 +34,16 @@ the name the gateway serves for that region), on mount jwt-pki-<this region>
 with this region's identity token (role openbao-pki, 5 minutes, read with
 policy pki-bootstrap), and has the root sign the request with the token that
 login gives (policy pki-sign-intermediate-<this region>, one use, 5 minutes);
-it sets the signed certificate as the mount's issuer. The signing is tried
-again without an end, with the last error in the log every minute, until the
-reconcilers of both regions bind the login and the primary holds its root: how
+it sets the signed certificate as the mount's issuer. On a first installation
+that road is closed: both names need public certificates, those need the
+delegated zone, and the zone needs the mesh this very authority signs for. So
+the parent that creates the Sovereign does the signing then: with this Job's
+service account and role, in both regions, it makes a request in the mount, has
+the root sign it under the same name and lifetime, and sets the certificate.
+The Job sees the issuer at its next try and goes on. The road over the public
+names is the one of a Sovereign without its parent (a region added later). The
+signing is tried again without an end, with the last error in the log every
+minute, until the reconcilers of both regions bind the login and the primary holds its root: how
 late the primary region is, this region cannot know, and a Job that gives up is
 not made again. The token of this region (15 minutes) is renewed by a new login
 meanwhile. The signing request is made once and kept in WORK_DIR, which a
@@ -195,7 +202,16 @@ primary_sign() {
 # remote_sign <mount> <name> <file prefix>: the key and signing request in
 # <mount>, signed by the primary region's root (tried again until the primary
 # binds the login and holds its root, with the last error every minute), set as
-# the mount's issuer. A request a stopped container left is the one used.
+# the mount's issuer. A request a stopped container left is the one used. It
+# ends as soon as the mount holds an issuer: the parent of a new Sovereign sets
+# it while the names of the regions have no certificate yet. This region's
+# token may have ended in that wait, so the mount is read after a login that a
+# refused lookup asks for.
+set_by_parent() {
+  bao token lookup > /dev/null 2>&1 || login || return 1
+  has_issuers "$1" || return 1
+  say "$1/ holds its intermediate, set by the parent of this Sovereign"
+}
 remote_sign() {
   if [ ! -s "${WORK_DIR}/$3csr.pem" ]; then
     bao write -field=csr "$1/intermediate/generate/internal" common_name="$2" key_type=ec key_bits=256 > "${WORK_DIR}/$3csr.new"
@@ -203,6 +219,7 @@ remote_sign() {
   fi
   waited=0
   until primary_sign "$2" "$3"; do
+    if set_by_parent "$1"; then return 0; fi
     [ "$((waited % 60))" -ne 0 ] || say "${PRIMARY_ADDR} has not signed \"$2\" for ${waited} seconds, trying on: $(cat "${WORK_DIR}/sign.err")"
     sleep 10
     waited=$((waited + 10))

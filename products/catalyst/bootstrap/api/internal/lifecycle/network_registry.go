@@ -9,11 +9,9 @@
 // the cluster <deploymentID> (the primary) and every <deploymentID>-<regionKey>.
 //
 // A deployment of several regions gets it before that (DeliverRegistryWhile),
-// as soon as its primary region is installed and while the parent waits for
-// the regions to be meshed: the names bao-<region>.<zone> come from the
-// registry, over them the primary region signs the other regions' certificate
-// authorities, and those issue the certificates of the mesh the parent waits
-// for. The registry written at the hand-over alone closes a circle.
+// from the start of phase 1: the zones of the other regions, and with them the
+// delegation the primary region's own install waits for, follow the address the
+// registry gives. The registry written after a region is ready closes a circle.
 //
 // The cache's dynamic client is the parent's one channel to a child cluster,
 // so this file builds no client of its own.
@@ -54,6 +52,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 )
 
 // The ConfigMap that carries the registry, and its two keys. Both key names
@@ -252,17 +252,21 @@ func ReconcileNetworkRegistry(ctx context.Context, state []byte, deploymentID st
 
 // DeliverRegistryWhile returns the step that makes every region of the
 // deployment rec carry the network registry, from the states in stateDir
-// (NetworkRegistry.reconcile). It runs passes while waiting reports true and ends at the first pass that
-// finds or writes the registry in as many clusters as the request names
-// regions: a region's kubeconfig may reach the cluster cache late, and a call
-// may fail. A state without the registry ends it at once: no later pass finds
-// one. One log line per outcome that differs from the last.
+// (wholeRegistryState). It runs passes while waiting reports true and ends at
+// the first pass that finds or writes the registry in as many clusters as the
+// request names regions: an apply may still run, a region's kubeconfig may
+// reach the cluster cache late, and a call may fail. One log line per outcome
+// that differs from the last.
 func DeliverRegistryWhile(log *slog.Logger, stateDir string, rec DeploymentRecord, clusters Clusters, waiting func() bool) func() {
-	n := &NetworkRegistry{StateDir: func() string { return stateDir }}
 	return func() {
 		ctx, last := context.Background(), ""
 		for waiting() {
-			rev, regions, err := n.reconcile(ctx, rec, clusters)
+			var rev string
+			var regions []RegionResult
+			state, err := wholeRegistryState(stateDir, rec)
+			if err == nil {
+				rev, regions, err = ReconcileNetworkRegistry(ctx, state, rec.ID, clusters)
+			}
 			have := 0
 			for _, region := range regions {
 				if region.Error == "" {
@@ -273,12 +277,37 @@ func DeliverRegistryWhile(log *slog.Logger, stateDir string, rec DeploymentRecor
 				log.Info("network-registry", "id", rec.ID, "trigger", "before-mesh", "revision", rev, "result", line)
 				last = line
 			}
-			if errors.Is(err, ErrNoNetworkRegistry) || (err == nil && have >= len(rec.Request.Regions)) {
+			if err == nil && have >= len(rec.Request.Regions) {
 				return
 			}
 			_ = Wait(ctx, earlyRegistryRetry, nil)
 		}
 	}
+}
+
+// wholeRegistryState returns the state of the deployment rec once its registry
+// names every region of the request. While the apply of one provider group
+// runs, the merged state holds the regions of the others alone; a chart that
+// renders with that registry takes a peer for absent.
+func wholeRegistryState(stateDir string, rec DeploymentRecord) ([]byte, error) {
+	state, _, err := providergroup.DeliveredState(stateDir, rec.ID, rec.Request)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errNoOpenTofuState, err)
+	}
+	registry, err := NetworkRegistryFromState(state)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Regions []json.RawMessage `json:"regions"`
+	}
+	if err := json.Unmarshal([]byte(registry), &doc); err != nil {
+		return nil, fmt.Errorf("regions of the network registry: %w", err)
+	}
+	if have, want := len(doc.Regions), len(rec.Request.Regions); have < want {
+		return nil, fmt.Errorf("the network registry names %d of %d regions", have, want)
+	}
+	return state, nil
 }
 
 // EnsureNetworkRegistryConfigMap reads the ConfigMap of cm with dyn and writes

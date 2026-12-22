@@ -393,10 +393,19 @@ func (h *Handler) runPhase1Watch(dep *Deployment) {
 	// typically race within ~10s of each other but not always).
 	stopSecondaries := h.spawnSecondaryRegionWatchers(dep)
 	defer stopSecondaries()
+	// What the regions need of each other starts with the watch of the
+	// primary region: that region's own releases wait for it.
+	if dep.markRegionGate(true); dep.meshLoopStatus() == statusEveryRegionGate {
+		h.spawnPostHandoverHook(func() { h.runAutoEstablishClusterMesh(dep) })
+		h.spawnPostHandoverHook(lifecycle.DeliverRegistryWhile(
+			h.log, provisioner.New().WorkDir,
+			lifecycle.DeploymentRecord{ID: dep.ID, Request: dep.Request}, h.k8sCache,
+			func() bool { return dep.meshLoopStatus() == statusEveryRegionGate }))
+	}
+	defer dep.markRegionGate(false)
 
-	// Use the background context so a finished HTTP request from the
-	// caller doesn't cancel a multi-minute Phase-1 watch. The watch
-	// has its own configured timeout via cfg.WatchTimeout.
+	// The background context: a finished HTTP request must not cancel the
+	// watch, which has its own timeout (cfg.WatchTimeout).
 	finalStates, watchErr := watcher.Watch(context.Background())
 	if watchErr != nil {
 		h.log.Error("phase 1 watch returned error",
@@ -404,12 +413,8 @@ func (h *Handler) runPhase1Watch(dep *Deployment) {
 			"err", watchErr,
 		)
 	}
-	// Read the watch's terminal classification BEFORE markPhase1Done
-	// — Outcome() must be called after Watch returns so the watcher
-	// has set its final value. The Sovereign Admin's wizard banner
-	// reads dep.Result.Phase1Outcome to render the right
-	// operator-actionable diagnostic (e.g. "Flux on the new cluster
-	// isn't reconciling the bootstrap-kit Kustomization").
+	// Outcome() has its final value once Watch returned. The wizard banner
+	// reads dep.Result.Phase1Outcome to render the diagnostic.
 	outcome := watcher.Outcome()
 	// #7902: ready means every region; a wait that ends short is a timeout.
 	if outcome == helmwatch.OutcomeReady && !h.everyRegionInstalled(dep) {
@@ -419,8 +424,15 @@ func (h *Handler) runPhase1Watch(dep *Deployment) {
 }
 
 // statusEveryRegionGate is what the cross-region loop reads as the status of
-// a deployment that is still `phase1-watching` while the #7902 gate waits.
+// a deployment of several regions that is still `phase1-watching`.
 const statusEveryRegionGate = "phase1-every-region"
+
+// markRegionGate notes whether a deployment of several regions waits for them.
+func (d *Deployment) markRegionGate(on bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.regionGateActive = on && len(d.Request.Regions) > 1
+}
 
 // meshLoopStatus is the status the cross-region loop judges by.
 func (d *Deployment) meshLoopStatus() string {
@@ -444,12 +456,7 @@ func (h *Handler) everyRegionInstalled(dep *Deployment) bool {
 	if !multi || len(followers) == 0 {
 		return true
 	}
-	dep.mu.Lock()
-	dep.regionGateActive = true
-	dep.mu.Unlock()
 	h.setPhase1Substate(dep, crossregion.SubstateEveryRegion)
-	h.spawnPostHandoverHook(func() { h.runAutoEstablishClusterMesh(dep) }) // it used to start after `ready`
-	h.spawnPostHandoverHook(lifecycle.DeliverRegistryWhile(h.log, provisioner.New().WorkDir, lifecycle.DeploymentRecord{ID: dep.ID, Request: dep.Request}, h.k8sCache, func() bool { return dep.meshLoopStatus() == statusEveryRegionGate }))
 	primaryPath, _ := h.resolvePrimaryKubeconfigPath(dep)
 	v := crossregion.Gate{
 		PrimaryLabel: primaryRegionKey(&dep.Request), PrimaryPath: primaryPath, Followers: followers,
@@ -2135,15 +2142,9 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 		fullyMeshed := countFullyMeshedRegions(statuses)
 		meshConverged := len(statuses) >= 2 && fullyMeshed == len(statuses)
 		// Convergence for a multi-region deployment requires BOTH the mesh
-		// fully established AND the #3236 cnpg-pair flip landed. The #3243 prov at
-		// 22:38 was mesh-fully-established (2/2) yet the flip correctly
-		// REFUSED because the primary's replica-auth Secrets weren't minted
-		// for another 10 minutes — the prior `fullyMeshed == regions` exit
-		// declared victory anyway and STOPPED, so nothing ever re-ran the
-		// copy+flip and a manual catalyst-api restart was needed. Treating
-		// "meshed but flip not landed" as NOT-converged keeps the loop
-		// retrying on the existing backoff until the flip lands (or the
-		// budget exhausts).
+		// fully established AND the #3236 cnpg-pair flip landed (#3243: the
+		// flip is refused until the primary's replica-auth Secrets are minted,
+		// and a loop that ended at "meshed" never re-ran it).
 		if err == nil && meshConverged && cnpgPairConverged {
 			h.emitClusterMeshProgress(dep, "info",
 				fmt.Sprintf("ClusterMesh reconcile: fully meshed (%d/%d regions) + cnpg-pair flip landed on attempt %d — reconcile loop complete", fullyMeshed, len(statuses), attempt))
@@ -2215,9 +2216,8 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 			)
 			return
 		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
+		if status != statusEveryRegionGate { // phase 1 waits for each pass: no longer pause
+			backoff = min(backoff*2, maxBackoff)
 		}
 	}
 }

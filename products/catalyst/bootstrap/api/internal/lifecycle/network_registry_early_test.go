@@ -3,6 +3,8 @@ package lifecycle
 import (
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -43,8 +45,7 @@ func (l *lateRegions) DynamicClientFor(id string) (dynamic.Interface, error) {
 // TestDeliverRegistryWhile: while the parent waits for the mesh every region
 // of a pair gets the registry of both provider groups; a region whose cluster
 // is not in the cache yet is waited for, and the step then ends by itself. It
-// ends when the parent stops waiting, and makes no second pass over states
-// without a registry.
+// ends when the parent stops waiting.
 func TestDeliverRegistryWhile(t *testing.T) {
 	old := earlyRegistryRetry
 	earlyRegistryRetry = time.Millisecond
@@ -81,6 +82,54 @@ func TestDeliverRegistryWhile(t *testing.T) {
 	for id, c := range none.clients {
 		if got := calls(c); len(got) != 0 {
 			t.Errorf("the parent does not wait, %s: calls %q", id, got)
+		}
+	}
+}
+
+// TestDeliverRegistryWhileAnApplyRuns: the step starts with phase 1, when the
+// apply of the second provider group may still run: its state is absent, then
+// present without the output. No region gets a registry that lacks a region,
+// and the whole one is delivered once it is there.
+func TestDeliverRegistryWhileAnApplyRuns(t *testing.T) {
+	old := earlyRegistryRetry
+	earlyRegistryRetry = time.Millisecond
+	t.Cleanup(func() { earlyRegistryRetry = old })
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dir := t.TempDir()
+	rec := DeploymentRecord{ID: routeDep, Status: "phase1-watching", Request: provisioner.Request{Regions: []provisioner.RegionSpec{
+		{Provider: "huawei", CloudRegion: "region-1"}, {Provider: "aws", CloudRegion: "region-2"}}}}
+	cache := &regions{clients: map[string]*dynamicfake.FakeDynamicClient{routeDep: applyingClient(), routeDep + "-region-b-1": applyingClient()}}
+	untouched := func(when string) {
+		for id, c := range cache.clients {
+			if got := calls(c); len(got) != 0 {
+				t.Errorf("%s, %s: calls %q", when, id, got)
+			}
+		}
+	}
+	pass := 0
+	DeliverRegistryWhile(log, dir, rec, cache, func() bool {
+		pass++
+		switch pass {
+		case 3:
+			untouched("no state")
+			writeGroupState(t, dir, routeDep, `{"mtu":1450,"regions":[{"code":"region-a"}]}`)
+		case 5:
+			untouched("the second state is absent")
+			if err := os.MkdirAll(filepath.Join(dir, routeDep+"~r1"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, routeDep+"~r1", "terraform.tfstate"), state(t, ""), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		case 7:
+			untouched("the second state has no output")
+			writeGroupState(t, dir, routeDep+"~r1", `{"mtu":1400,"regions":[{"code":"region-b"}]}`)
+		}
+		return pass < 100
+	})()
+	for id, c := range cache.clients {
+		if d, _ := held(t, c); d != `{"mtu":1400,"regions":[{"code":"region-a"},{"code":"region-b"}]}` {
+			t.Errorf("%s holds %q after %d passes", id, d, pass)
 		}
 	}
 }

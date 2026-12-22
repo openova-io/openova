@@ -41,12 +41,15 @@ post() {
   curl -sf --cacert "${BAO_CACERT}" -H "X-Vault-Token: ${BAO_TOKEN}" -H 'Content-Type: application/json' \
     --data-binary @"$2" "${BAO_ADDR%/}/v1/$1" >/dev/null 2>&1
 }
+# probe_rc: 60 only for a public name whose certificate the system roots refuse
+# (the exit code of curl); a peer inside the mesh is only ever "not yet".
 probe_answers() {
-  h="${1#*://}"; h="${h%%[/:]*}"
+  h="${1#*://}"; h="${h%%[/:]*}"; probe_rc=0
   case "${h}" in
-    *.svc|*.svc.cluster.local) curl -sf --cacert "${BAO_CACERT}" "$1" >/dev/null 2>&1 ;;
-    *) curl -sf "$1" >/dev/null 2>&1 ;;
+    *.svc|*.svc.cluster.local) curl -sf --cacert "${BAO_CACERT}" "$1" >/dev/null 2>&1 || probe_rc=1 ;;
+    *) curl -sf --max-time 20 "$1" >/dev/null 2>&1 || probe_rc=$? ;;
   esac
+  [ "${probe_rc}" -eq 0 ]
 }
 login() {
   if [ -n "${BAO_TOKEN}" ] && get auth/token/lookup-self >/dev/null; then return 0; fi
@@ -77,7 +80,12 @@ tick() {
     case "${kind}" in ''|'#'*) continue ;; esac
     key="${D}/$(printf '%s' "${path}" | tr / .).json"
     if [ -n "${probe:-}" ] && ! probe_answers "${probe}"; then
-      log "pending ${path}: ${probe} does not answer yet"; pending=1; continue
+      if [ "${probe_rc}" -eq 60 ]; then
+        log "pending ${path}: ${probe} answers with a certificate no public authority signed (a staging issuer?); this login is never made while it does"
+      else
+        log "pending ${path}: ${probe} does not answer yet"
+      fi
+      pending=1; continue
     fi
     if grep -q AUTH_ACCESSOR_ "${key}" 2>/dev/null; then
       cp "${key}" "${PAYLOAD}" || return 1
