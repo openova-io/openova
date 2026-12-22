@@ -21,6 +21,9 @@
  *   - A removal is its own committed state until the live read drops the
  *     object.
  *   - A 422 shows the field it names.
+ *   - The dialog offers only the implementations the route lists as
+ *     available, shows the reason of each other one, and saves nothing while
+ *     none is offered or the list cannot be read.
  *   - Every write goes to the firewall route of the Gateway; nothing is written
  *     to the cluster. A read that fails shows the error, never an empty list.
  *   - The kind catalogue holds the entry `firewalls` (network).
@@ -33,8 +36,8 @@ import { resetLiveStreams } from '@/lib/liveStream'
 
 const DEP = '0123456789abcdef'
 vi.mock('@/shared/lib/detectMode', () => ({
-  DETECTED_MODE: { mode: 'sovereign', sovereignFQDN: 'hw293.omantel.biz' },
-  detectMode: () => ({ mode: 'sovereign', sovereignFQDN: 'hw293.omantel.biz' }),
+  DETECTED_MODE: { mode: 'sovereign', sovereignFQDN: 'sovereign.example.test' },
+  detectMode: () => ({ mode: 'sovereign', sovereignFQDN: 'sovereign.example.test' }),
 }))
 vi.mock('@/shared/lib/useConsoleScope', () => ({ useConsoleScope: () => ({ orgScoped: false, org: null, loading: false }) }))
 vi.mock('../CloudPage', async (importOriginal) => ({ ...(await importOriginal<object>()), useCloud: () => ({ deploymentId: DEP }) }))
@@ -60,6 +63,8 @@ const apiWAF = () => waf('api', 'native', 'detect', 1, 'c0', { implementation: '
 let gateways: unknown[] = []
 let wafs: unknown[] = []
 let gatewayStatus = 200
+const AVAILABLE = [{ name: 'coraza', available: true }, { name: 'native', available: true }]
+let options: { status: number; body: object } = { status: 200, body: { implementations: AVAILABLE } }
 const answers: Array<{ status: number; body: object }> = []
 const writes: Array<{ method: string; path: string; ifMatch: string | null; body: unknown }> = []
 
@@ -74,6 +79,7 @@ function installFetch() {
         const a = answers.shift() ?? { status: 500, body: { error: 'no answer queued' } }
         return new Response(JSON.stringify(a.body), { status: a.status })
       }
+      if (url.pathname.endsWith('/firewall')) return new Response(JSON.stringify(options.body), { status: options.status })
       const kind = url.pathname.split(`/v1/sovereigns/${DEP}/k8s/`)[1] ?? ''
       const items = (list: unknown[]) => new Response(JSON.stringify({ kind, cluster: 'c1', items: list }), { status: 200 })
       if (kind === 'gateway') return gatewayStatus === 200 ? items(gateways) : new Response('k8scache: kind "gateway" not registered', { status: gatewayStatus })
@@ -106,7 +112,10 @@ async function stream(): Promise<FakeEventSource> {
   return es
 }
 
-const choose = (impl: string, mode: string, level: number) => {
+/** Waits until the dialog holds the implementations the route offers. */
+const offers = () => waitFor(() => expect((screen.getByTestId('fw-implementation') as HTMLSelectElement).disabled).toBe(false))
+const choose = async (impl: string, mode: string, level: number) => {
+  await offers()
   fireEvent.change(screen.getByTestId('fw-implementation'), { target: { value: impl } })
   fireEvent.change(screen.getByTestId('fw-mode'), { target: { value: mode } })
   fireEvent.change(screen.getByTestId('fw-level'), { target: { value: String(level) } })
@@ -116,6 +125,7 @@ let undo: () => void
 beforeEach(() => {
   undo = FakeEventSource.install()
   gatewayStatus = 200
+  options = { status: 200, body: { implementations: AVAILABLE } }
   answers.length = 0
   writes.length = 0
   gateways = [gateway('plain'), gateway('pending'), gateway('shop'), gateway('api')]
@@ -137,7 +147,7 @@ describe('FirewallsPage', () => {
     renderPage()
     await screen.findByTestId(`fw-row-${NS}-plain`)
     fireEvent.click(screen.getByTestId(`fw-edit-${NS}-pending`))
-    choose('coraza', 'block', 3)
+    await choose('coraza', 'block', 3)
     answers.push(ok('committed', 'c1', 'r1', { implementation: 'coraza', mode: 'block', level: 3 }))
     fireEvent.click(screen.getByTestId('fw-submit'))
     await waitFor(() => expect(screen.queryByTestId('fw-dialog')).toBeNull())
@@ -170,7 +180,7 @@ describe('FirewallsPage', () => {
 
     fireEvent.click(screen.getByTestId(`fw-edit-${NS}-pending`))
     expect((screen.getByTestId('fw-level') as HTMLSelectElement).value).toBe('1')
-    choose('coraza', 'block', 3)
+    await choose('coraza', 'block', 3)
     answers.push(ok('committed', 'c1', 'r1', { implementation: 'coraza', mode: 'block', level: 3 }))
     fireEvent.click(screen.getByTestId('fw-submit'))
     await waitFor(() => expect(screen.queryByTestId('fw-dialog')).toBeNull())
@@ -181,6 +191,7 @@ describe('FirewallsPage', () => {
     expect(cells('pending')).toEqual(['pending', NS, 'coraza', 'block', '3', 'committed, not applied yet', 'ready', PROOF, 'ChangeRemove'])
 
     fireEvent.click(screen.getByTestId(`fw-edit-${NS}-pending`))
+    await offers()
     // The edit starts from the committed document, not from the live read.
     expect((screen.getByTestId('fw-implementation') as HTMLSelectElement).value).toBe('coraza')
     expect((screen.getByTestId('fw-mode') as HTMLSelectElement).value).toBe('block')
@@ -205,7 +216,7 @@ describe('FirewallsPage', () => {
     renderPage()
     await screen.findByTestId(`fw-row-${NS}-shop`)
     fireEvent.click(screen.getByTestId(`fw-edit-${NS}-shop`))
-    choose('coraza', 'detect', 2)
+    await choose('coraza', 'detect', 2)
     answers.push({ status: 409, body: { error: 'conflict', currentRevision: 'r9', committed: { implementation: 'native', mode: 'block', level: 2 } } })
     fireEvent.click(screen.getByTestId('fw-submit'))
     expect((await screen.findByTestId('fw-notice')).textContent).toMatch(/native, block, level 2/)
@@ -254,12 +265,53 @@ describe('FirewallsPage', () => {
   it('shows the field a 422 names and keeps the dialog open', async () => {
     renderPage()
     fireEvent.click(await screen.findByTestId(`fw-edit-${NS}-plain`))
+    await offers()
     const message = 'intent: WebApplicationFirewall plain fails its schema: level: Invalid value: 1: must be at least 2'
     answers.push({ status: 422, body: { error: 'schema-invalid', message, fields: [{ path: 'level', message: 'Invalid value: 1: must be at least 2' }] } })
     fireEvent.click(screen.getByTestId('fw-submit'))
     expect((await screen.findByTestId('fw-write-error')).textContent).toBe(`${message} (level)`)
     expect(screen.getByTestId('fw-dialog')).toBeTruthy()
     expect(writes).toEqual([{ method: 'PUT', path: route('plain'), ifMatch: '"absent"', body: { implementation: 'coraza', mode: 'detect', level: 1 } }])
+  })
+
+  it('offers only what the route offers and shows why the others are not', async () => {
+    const reason = 'native reads its inputs in the namespace of the Gateway'
+    options.body = { implementations: [{ name: 'coraza', available: true }, { name: 'native', available: false, reason }] }
+    renderPage()
+    // A Gateway without a firewall starts on the implementation offered.
+    fireEvent.click(await screen.findByTestId(`fw-edit-${NS}-plain`))
+    await offers()
+    const select = () => screen.getByTestId('fw-implementation') as HTMLSelectElement
+    expect([...select().options].map((o) => o.value)).toEqual(['coraza'])
+    expect(select().value).toBe('coraza')
+    expect(screen.getByTestId('fw-unavailable-native').textContent).toContain(reason)
+    fireEvent.click(screen.getByText('Cancel'))
+    // A firewall whose implementation is not offered is not moved to another one unasked.
+    fireEvent.click(screen.getByTestId(`fw-edit-${NS}-api`))
+    await offers()
+    expect(select().value).toBe('')
+    expect((screen.getByTestId('fw-submit') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(select(), { target: { value: 'coraza' } })
+    expect((screen.getByTestId('fw-submit') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('saves nothing while no implementation is offered or the list cannot be read', async () => {
+    const disabled = () => (screen.getByTestId('fw-submit') as HTMLButtonElement).disabled
+    options.body = { implementations: AVAILABLE.map((o) => ({ ...o, available: false, reason: `no ${o.name}` })) }
+    renderPage()
+    fireEvent.click(await screen.findByTestId(`fw-edit-${NS}-plain`))
+    expect((await screen.findByTestId('fw-unavailable-coraza')).textContent).toContain('no coraza')
+    expect(disabled()).toBe(true)
+    fireEvent.click(screen.getByText('Cancel'))
+    options = { status: 503, body: { error: 'cache-not-synced' } }
+    fireEvent.click(screen.getByTestId(`fw-edit-${NS}-shop`))
+    expect((await screen.findByTestId('fw-options-error')).textContent).toContain('cache-not-synced')
+    expect(disabled()).toBe(true)
+    fireEvent.click(screen.getByText('Cancel'))
+    // A removal needs no implementation.
+    fireEvent.click(screen.getByTestId(`fw-remove-${NS}-shop`))
+    expect(disabled()).toBe(false)
+    expect(writes).toEqual([])
   })
 
   it('listens to the Gateways and the firewalls on the state stream', async () => {

@@ -461,3 +461,89 @@ func TestCorazaIsRefusedWhileAGatewayHoldsThePublicPorts(t *testing.T) {
 		t.Errorf("removal = %d %v, want 200", s, out)
 	}
 }
+
+// optionsOf reads the answer of GET: the reason by implementation, "" for an
+// available one.
+func optionsOf(t *testing.T, e *env) map[string]string {
+	t.Helper()
+	s, _, out := e.do(admin, http.MethodGet, gwNS, gwName, nil)
+	if s != http.StatusOK {
+		t.Fatalf("options = %d %v, want 200", s, out)
+	}
+	got := map[string]string{}
+	list, _ := out["implementations"].([]any)
+	for _, v := range list {
+		o, _ := v.(map[string]any)
+		name, _ := o["name"].(string)
+		reason, _ := o["reason"].(string)
+		if available, _ := o["available"].(bool); available != (reason == "") {
+			t.Fatalf("option %v: available and reason contradict each other", o)
+		}
+		got[name] = reason
+	}
+	return got
+}
+
+// TestNativeIsRefusedWithoutItsInputs: the Workspace of waf-native reads three
+// objects in the Gateway's namespace. Where one is absent, or lies in another
+// namespace, native is refused naming it and nothing is committed.
+func TestNativeIsRefusedWithoutItsInputs(t *testing.T) {
+	for _, in := range nativeInputs {
+		t.Run(in.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.cache.remove(in.kind, gwNS, in.name)
+			e.input(in.kind, "catalyst-infra", in.name)
+			s, _, out := e.do(admin, http.MethodPut, gwNS, gwName, choice("native", "block", 1))
+			if msg, _ := out["message"].(string); s != http.StatusConflict || out["error"] != "implementation-unavailable" || !strings.Contains(msg, in.name) || e.git.commits() != 0 {
+				t.Fatalf("native = %d %v with %d commits, want 409 implementation-unavailable naming %s and no commit", s, out, e.git.commits(), in.name)
+			}
+			if got := optionsOf(t, e); got["native"] == "" || got["coraza"] != "" {
+				t.Fatalf("options = %v, want coraza alone", got)
+			}
+		})
+	}
+	e := newEnv(t)
+	e.sync["secret"] = true
+	for _, m := range []string{http.MethodGet, http.MethodPut} {
+		var body any
+		if m == http.MethodPut {
+			body = choice("native", "block", 1)
+		}
+		if s, _, out := e.do(admin, m, gwNS, gwName, body); s != http.StatusServiceUnavailable || out["error"] != "cache-not-synced" {
+			t.Errorf("%s before the cache listed the Secrets = %d %v, want 503 cache-not-synced", m, s, out)
+		}
+	}
+}
+
+// TestOptionsAreWhatPutAllows: GET lists every implementation of the
+// definition with the answer PUT gives for it, commits nothing, and refuses
+// the callers and the Gateways PUT refuses.
+func TestOptionsAreWhatPutAllows(t *testing.T) {
+	e := newEnv(t)
+	names, err := intent.FirewallImplementations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := optionsOf(t, e)
+	if len(got) != len(names) || len(names) == 0 {
+		t.Fatalf("options = %v, want each of %v", got, names)
+	}
+	for _, n := range names {
+		if reason, ok := got[n]; !ok || reason != "" {
+			t.Errorf("%s: %q (listed %v), want available", n, reason, ok)
+		}
+	}
+	e.gatewayOn(gwNS, gwName, 443, 80)
+	if got := optionsOf(t, e); got["coraza"] == "" || got["native"] != "" {
+		t.Errorf("options on the public ports = %v, want native alone", got)
+	}
+	if s, _, out := e.do(orgOwner, http.MethodGet, gwNS, gwName, nil); s != http.StatusForbidden {
+		t.Errorf("an Organization session = %d %v, want 403", s, out)
+	}
+	if s, _, out := e.do(admin, http.MethodGet, gwNS, "absent", nil); s != http.StatusNotFound || out["error"] != "gateway-not-found" {
+		t.Errorf("no Gateway = %d %v, want 404 gateway-not-found", s, out)
+	}
+	if e.git.commits() != 0 {
+		t.Errorf("%d commits, want none", e.git.commits())
+	}
+}

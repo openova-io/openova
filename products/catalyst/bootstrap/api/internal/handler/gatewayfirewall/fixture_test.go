@@ -185,7 +185,18 @@ func newEnv(t *testing.T) *env {
 	rt.Register(r)
 	e.h = r
 	e.gateway(gwNS, gwName)
+	for _, in := range nativeInputs {
+		e.input(in.kind, gwNS, in.name)
+	}
 	return e
+}
+
+// input puts one variable file of waf-native in the primary region.
+func (e *env) input(kind, ns, name string) {
+	o := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "v1", "kind": map[string]string{"configmap": "ConfigMap", "secret": "Secret"}[kind]}}
+	o.SetNamespace(ns)
+	o.SetName(name)
+	e.cache.set(o)
 }
 
 // gateway puts a Gateway in the primary region whose listeners are off the
