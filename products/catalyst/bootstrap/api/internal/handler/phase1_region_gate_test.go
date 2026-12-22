@@ -279,12 +279,13 @@ func TestRunConvergedLateRescue_FollowerRegionShortStaysFailed(t *testing.T) {
 	whole.mu.Unlock()
 }
 
-// TestEveryRegionGateDeliversTheNetworkRegistryBeforeTheMesh: the regions are
-// not meshed, so the gate stays shut; every region gets the network registry
-// while it waits. The names over which the primary region signs a follower's
-// certificate authority come from the registry, and the mesh needs that
-// signature: a registry written after the gate alone would never be written.
-func TestEveryRegionGateDeliversTheNetworkRegistryBeforeTheMesh(t *testing.T) {
+// TestTheNetworkRegistryReachesEveryRegionBeforeThePrimaryIsInstalled: a
+// release of the primary region is still installing, and every region gets the
+// network registry all the same. The other regions' zones follow the registry,
+// the delegation needs their name servers, and the primary region's certificate
+// needs the delegation: a registry written once that region is ready would
+// never be written.
+func TestTheNetworkRegistryReachesEveryRegionBeforeThePrimaryIsInstalled(t *testing.T) {
 	const id = "0123456789abcdef"
 	work := t.TempDir()
 	t.Setenv("CATALYST_TOFU_WORKDIR", work)
@@ -300,15 +301,28 @@ func TestEveryRegionGateDeliversTheNetworkRegistryBeforeTheMesh(t *testing.T) {
 	fx.h.k8sCache = newK8sCacheWithClusters(t, map[string]*dynamicfake.FakeDynamicClient{id: primary, id + "-" + gateFollowerRegion: follower})
 	fx.h.suppressPostHandoverHooks = false
 	fx.h.clusterMeshRetryBudget = time.Millisecond // the mesh loop ends at once: never meshed
-	fx.h.phase1RegionGateBudget = 2 * time.Second
 
-	if fx.h.everyRegionInstalled(fx.dep) {
-		t.Fatal("the gate opened although the regions are not meshed")
+	// The primary region's own releases wait for what the registry brings, so
+	// it never becomes ready here and the gate behind its watch is not reached.
+	fx.h.dynamicFactory = func(string) (dynamic.Interface, error) {
+		return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(newFakeSchemeForHandler(),
+			map[schema.GroupVersionResource]string{helmwatch.HelmReleaseGVR: "HelmReleaseList"},
+			makeReadyHR("bp-cilium"), gateHR("bp-powerdns", "Unknown", "Progressing")), nil
+	}
+	fx.h.phase1WatchTimeout = 2 * time.Second
+
+	fx.h.runPhase1Watch(fx.dep)
+
+	fx.dep.mu.Lock()
+	status, active := fx.dep.Status, fx.dep.regionGateActive
+	fx.dep.mu.Unlock()
+	if status == "ready" || active {
+		t.Fatalf("status %q, cross-region marking %v after a watch whose primary region is not installed", status, active)
 	}
 	gvr := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 	for region, c := range map[string]*dynamicfake.FakeDynamicClient{"primary": primary, "follower": follower} {
 		if _, err := c.Tracker().Get(gvr, "flux-system", "sovereign-network-registry"); err != nil {
-			t.Errorf("the %s region holds no network registry while the parent waits for the mesh: %v", region, err)
+			t.Errorf("the %s region holds no network registry although the primary region waits for it: %v", region, err)
 		}
 	}
 }

@@ -190,6 +190,8 @@ assert not probed & set(s["state"]) and not any(l[0] == "mount" for l in s["log"
 assert plain == set(s["state"]), sorted(plain - set(s["state"]))
 PYEOF
   then pass "I3 unreachable peer: its 8 ops wait, every other op applied"; else bad "I3 unreachable peer handling"; fi
+  if grep -q 'does not answer yet' "$TMP/run.log" && ! grep -q 'no public authority signed' "$TMP/run.log"; then pass "I3 the wait names an answer that does not come"
+  else bad "I3 the wait of an unreachable peer is not named"; fi
 fi
 
 # I4
@@ -261,9 +263,9 @@ for p in public cluster rogue-public rogue-cluster; do echo '{"policy":""}' > "$
 cp "$TMP/listener-ca.crt" "$TMP/ca.crt"
 ctl '{}'
 if HOME="$TMP" CURL_CA_BUNDLE="$TMP/public-ca.crt" run "$TMP/desired-tls" 1; then bad "I8 a server the wrong authority signed must leave the tick pending"
-elif [ "$(grep -c 'does not answer yet' "$TMP/run.log")" = 2 ] && got="$(state | grep -oE 'sys/policies/acl/[a-z-]+":' | sort -u | tr '\n' ' ')" \
+elif [ "$(grep -c 'does not answer yet' "$TMP/run.log")" = 1 ] && [ "$(grep -c 'rogue.t1.sov.test.* no public authority signed' "$TMP/run.log")" = 1 ] && got="$(state | grep -oE 'sys/policies/acl/[a-z-]+":' | sort -u | tr '\n' ' ')" \
   && [ "$got" = 'sys/policies/acl/cluster": sys/policies/acl/public": ' ]; then
-  pass "I8 a public name is checked against the system roots, an in-cluster name against the listener CA, and neither against the other"
+  pass "I8 a public name is checked against the system roots, an in-cluster name against the listener CA, and neither against the other, and a certificate of no public authority is named as the cause"
 else bad "I8 applied: $(state | grep -oE 'sys/policies/acl/[a-z-]+' | sort -u | tr '\n' ' ')"; fi
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao config reconciler"; exit 1; fi

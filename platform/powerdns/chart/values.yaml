@@ -790,11 +790,12 @@ delegatedZone:
 # `writer` (SOVEREIGN_WRITER_REGION_ID). `registry`, a JSON document, empty
 # by default: the chart then reads the ConfigMap
 # flux-system/sovereign-network-registry (key NETWORK_REGISTRY_JSON) where
-# the release renders. The meshEndpoint.ips[0] of the writer's entry
-# (regions[0] when `writer` names no region of `json`) is the writer's
-# address unless `writerAddress` is set, and its regions[].edgeAddress are
-# the entry addresses. A secondary rendered before the registry exists skips
-# its zones and holds them at the next upgrade of the release.
+# the release renders. The edgeAddress of the writer's entry (regions[0]
+# when `writer` names no region of `json`), the public address that serves
+# port 53, is the writer's address unless `writerAddress` is set, and every
+# regions[].edgeAddress is an entry address. A secondary rendered before the
+# registry exists has the Job powerdns-zone-replica, which waits for that
+# ConfigMap and holds the zones on its arrival.
 # One region (`json` empty or of one entry) renders exactly as before.
 regions:
   role: primary

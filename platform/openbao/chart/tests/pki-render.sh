@@ -112,6 +112,9 @@
 #       in the log once a minute, on one request; a container started again on
 #       the same work folder uses the request it left; an expired token of this
 #       region is renewed; a login refused twice is retried and succeeds.
+#   P12 a secondary whose names no certificate covers yet: the wait at the
+#       primary ends when the parent of the Sovereign has set the issuers,
+#       also when this region's token ended meanwhile; nothing is set twice.
 #   P11 a login at the primary that answers no token is a refusal: the Job
 #       never asks the root to sign without the token of one use (SEC-252).
 #
@@ -393,6 +396,8 @@ if [ "$BAO_ADDR" = "${PRIMARY_ADDR:-}" ]; then
   case "$1 $2 $3" in
     "write -field=token auth/jwt-pki-$REGION/login")
       n=$(($(cat "$ST/sign-logins" 2>/dev/null || echo 0) + 1)); echo "$n" > "$ST/sign-logins"
+      # PARENT_SETS=<n>: the parent of the Sovereign sets both intermediates during the n-th try.
+      [ "$n" != "${PARENT_SETS:-}" ] || touch "$ST/pki.issuer" "$ST/pki-partner.issuer"
       [ -z "$BAO_TOKEN" ] && [ "$4" = role=pki-sign ] && [ "$(K=jwt arg "$@")" = "id-jwt-$REGION" ] || { echo "Error writing data: permission denied" >&2; exit 2; }
       if [ "$SIGN_FAILS" = all ] || [ "$n" -le "$SIGN_FAILS" ]; then echo "Error writing data to auth/jwt-pki-$REGION/login: Code: 400. Errors: * role \"pki-sign\" could not be found" >&2; exit 2; fi
       # SIGN_EMPTY=1: the login exits 0 and prints no token (the primary would then take an empty token).
@@ -442,6 +447,8 @@ case "$1 $2" in
     touch "$ST/listener.imported"; echo '[0a1b2c]' ;;
   "write pki/issuer/0a1b2c") [ "$3" = issuer_name=openbao-listener ] && [ -f "$ST/listener.imported" ] || exit 2; touch "$ST/listener.issuer" ;;
   "token revoke") ;;
+  # LOOKUP_ENDED=1: the token of the first login has ended by the time it is looked up.
+  "token lookup") [ "$BAO_TOKEN" = s.fake ] && { [ -z "${LOOKUP_ENDED:-}" ] || [ "$(cat "$ST/logins")" != 1 ]; } || { echo "Error looking up token: Code: 403" >&2; exit 2; } ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -831,6 +838,18 @@ n="$(grep -c 'pki/intermediate/generate' "$STATE/calls" || true)"
 fresh sr5; run r5 WAIT_SECONDS=20 MAX_SLEEPS=3
 [ "$(cat "$tmp/run-r5/rc")" != 0 ] && grep -qF "https://bao-primary.$domain has not signed \"$CN2\" for 0 seconds, trying on: Error writing data: permission denied" "$tmp/run-r5/out" && [ ! -e "$STATE/set-signed" ] \
   && pass "secondary: a primary without its root is waited for, nothing set" || fail "secondary, primary without root: exit $(cat "$tmp/run-r5/rc"); $(cat "$tmp/run-r5/out")"
+
+echo "[bp-openbao] P12: a secondary whose primary answers no login yet takes the intermediates its parent sets (SEC-252)"
+for ended in "" 1; do
+  fresh "sr8$ended"; run "r8$ended" SIGN_FAILS=all PARENT_SETS=2 LOOKUP_ENDED="$ended" MAX_SLEEPS=8
+  want=1; [ -z "$ended" ] || want=2
+  if [ "$(cat "$tmp/run-r8$ended/rc")" = 0 ] && [ "$(cat "$STATE/sign-logins")" = 2 ] && [ "$(cat "$STATE/logins")" = "$want" ] \
+    && [ ! -e "$STATE/set-signed" ] && [ ! -e "$STATE/partner-set-signed" ] && [ -f "$STATE/listener.issuer" ]; then
+    pass "secondary: the wait ends at the issuer the parent set, nothing set over it, the listener CA imported ($want login(s) here)"
+  else
+    fail "secondary, set by the parent: exit $(cat "$tmp/run-r8$ended/rc"), $(cat "$STATE/sign-logins" 2>/dev/null) tries, $(cat "$STATE/logins") logins; $(cat "$tmp/run-r8$ended/out")"
+  fi
+done
 
 echo "[bp-openbao] P11: a login at the primary that answers no token is a refusal (SEC-252)"
 fresh sr6; touch "$STATE/primary.root"; run r6 SIGN_EMPTY=1 WAIT_SECONDS=20 MAX_SLEEPS=3

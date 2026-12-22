@@ -55,7 +55,11 @@ random value the primary region's seed Job writes into every region's store
 SecretProviderClass powerdns-zone-transfer below, as platform/machine-operations
 mounts its keys; unlike the API key, no Secret and no env variable carries
 it. The writer serves transfers with it, a secondary requests them with
-it, and both install it with the PowerDNS API. The zones are
+it, and both install it with the PowerDNS API. The writer's address is its
+edge address, the one public address of a region that serves port 53. A
+secondary rendered before the network registry exists does not know it: the
+Job powerdns-zone-replica below, which is no hook, waits for the registry
+and holds the zones then. The zones are
 unsigned (a presigned secondary cannot answer LUA records). A dynamic update
 signed with that key, from a private range, reaches a secondary and is
 forwarded to the writer. When the registry holds two or more edge addresses
@@ -101,13 +105,17 @@ never loses its writer to a wrong value. */}}
 {{- $edges := list }}
 {{- $regionEdges := dict }}
 {{- range $i, $r := (default list $registry.regions) }}
-{{- if and (eq $i $writerIndex) (not $writerAddress) $r.meshEndpoint }}{{- $writerAddress = default "" (first (default (list "") $r.meshEndpoint.ips)) }}{{- end }}
+{{- if and (eq $i $writerIndex) (not $writerAddress) $r.edgeAddress }}{{- $writerAddress = toString $r.edgeAddress }}{{- end }}
 {{- if $r.edgeAddress }}
 {{- if eq $i $writerIndex }}{{- $edges = prepend $edges (printf "{'%s'}" $r.edgeAddress) }}{{- else }}{{- $edges = append $edges (printf "{'%s'}" $r.edgeAddress) }}{{- end }}
 {{- if lt $i (len $regionIds) }}{{- $_ := set $regionEdges (index $regionIds $i) $r.edgeAddress }}{{- end }}
 {{- end }}
 {{- end }}
 {{- $entry := and $multi (not $secondary) (gt (len $edges) 1) }}
+{{- /* A secondary whose render does not know the writer: the hook Job, which
+Helm waits for, leaves the zones to the Job powerdns-zone-replica. */}}
+{{- $await := and $secondary (not $writerAddress) (not $reg.registry) }}
+{{- $replicates := and $multi (not $await) }}
 {{- /*
 SEC-252: each region's own name bao-<region>.<zone> points at that region's
 edge address, so a secondary's OpenBao reaches the primary's root and the
@@ -338,7 +346,7 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 8Mi
-        {{- if $multi }}
+        {{- if $replicates }}
         # NET-200: the zone-transfer key as a file (SecretProviderClass above).
         - name: zone-transfer
           csi:
@@ -374,7 +382,7 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            {{- if $multi }}
+            {{- if $replicates }}
             - name: zone-transfer
               mountPath: /var/run/secrets/zone-transfer
               readOnly: true
@@ -419,7 +427,7 @@ spec:
             - name: JOB_DEADLINE_SECONDS
               value: {{ .Values.zoneBootstrap.activeDeadlineSeconds | default 300 | quote }}
             {{- end }}
-            {{- if $multi }}
+            {{- if $replicates }}
             # NET-200: two or more regions serve every zone, one writer.
             - name: ZONE_ROLE
               value: {{ ternary "secondary" "writer" $secondary | quote }}
@@ -602,53 +610,13 @@ spec:
                 esac
               }
 
-              {{- if $multi }}
-
-              # ─── Two or more regions: one writer, the others Slaves (NET-200)
-              # call <method> <path> [<body>]: one API call; 2xx and 409 pass.
-              call() {
-                code=$(curl --silent --show-error --output /tmp/zone-resp --write-out '%{http_code}' --max-time 10 \
-                  -X "$1" -H "X-API-Key: ${key}" -H "Content-Type: application/json" --data "${3:-}" \
-                  "${api}/api/v1/servers/localhost$2")
-                case "${code}" in
-                  2??|409) return 0 ;;
-                  *) echo "  [FAIL] $1 $2 HTTP ${code}:"; cat /tmp/zone-resp; return 1 ;;
-                esac
-              }
-              # The TSIG key of transfers and updates: its own store entry,
-              # the same in every region, mounted as the file TSIG_KEY_FILE.
-              tsig="${TSIG_KEY_NAME}"
-              tsecret="$(cat "${TSIG_KEY_FILE}")"
-              [ -n "${tsecret}" ] || { echo "  [FAIL] ${TSIG_KEY_FILE} is empty"; exit 1; }
-              tk="{\"name\":\"${tsig}\",\"algorithm\":\"hmac-sha256\",\"key\":\"${tsecret}\"}"
-              call POST /tsigkeys "${tk}"
-              call PUT "/tsigkeys/${tsig}." "${tk}"
-              # replicate <zone>: the writer serves the zone as its Master,
-              # unsigned; a secondary holds it as a Slave of WRITER_ADDRESS.
-              # Both accept updates signed with the key from UPDATE_FROM; a
-              # secondary forwards them to the writer.
-              replicate() {
-                z="$1."
-                if [ "${ZONE_ROLE}" = writer ]; then
-                  call PUT "/zones/${z}" "{\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"${tsig}.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}"
-                else
-                  if [ -z "${WRITER_ADDRESS}" ]; then
-                    echo "  [SKIP] ${z}: the writer's address is not known yet (regions.writerAddress or the network registry)"
-                    return 0
-                  fi
-                  slave="\"kind\":\"Slave\",\"masters\":[\"${WRITER_ADDRESS}:53\"],\"slave_tsig_key_ids\":[\"${tsig}.\"]"
-                  call POST /zones "{\"name\":\"${z}\",${slave},\"nameservers\":[]}"
-                  call PUT "/zones/${z}" "{${slave},\"dnssec\":false}"
-                fi
-                for m in "TSIG-ALLOW-DNSUPDATE:[\"${tsig}\"]" 'NOTIFY-DNSUPDATE:["1"]' "ALLOW-DNSUPDATE-FROM:${UPDATE_FROM}"; do
-                  call PUT "/zones/${z}/metadata/${m%%:*}" "{\"kind\":\"${m%%:*}\",\"metadata\":${m#*:}}"
-                done
-                [ "${ZONE_ROLE}" = writer ] || call PUT "/zones/${z}/axfr-retrieve"
-                echo "  [OK]  ${z} is replicated, this region is its ${ZONE_ROLE}"
-              }
+              {{- if $replicates }}
+              {{- include "bp-powerdns.replicateShell" . | nindent 14 }}
               {{- end }}
 
-              {{- if $secondary }}
+              {{- if $await }}
+              echo "  The writer's address is not known yet: the Job powerdns-zone-replica holds this region's zones once the network registry is there."
+              {{- else if $secondary }}
               replicate "${SOVEREIGN_ZONE%.}"
               {{- end }}
 
@@ -891,7 +859,7 @@ spec:
                 "true"
                 {{- end }}
               {{- end }}
-              {{- if $multi }}
+              {{- if $replicates }}
               replicate {{ $z.name | quote }}
               {{- end }}
               {{- end }}
@@ -912,11 +880,11 @@ spec:
 {{- /*
 The region names bao-<region>.<zone> on the arrival of the network registry.
 
-The parent writes ConfigMap flux-system/sovereign-network-registry minutes
-after this release is installed, once the primary region is Ready, and a
-release that is installed does not render again because a ConfigMap arrives.
-The hook Job above cannot wait for it: Helm waits for a hook, so this region
-would not become Ready, and the parent writes the registry only after that.
+The parent writes ConfigMap flux-system/sovereign-network-registry once the
+address of every region is known, which can be after this release is
+installed, and a release that is installed does not render again because a
+ConfigMap arrives. The hook Job above does not wait for it: Helm waits for a
+hook, and this release would stay unready for as long as another region needs.
 So the zone writer has this Job, which is no hook: it reads the registry at
 run time, waits without an end until it is there with one edge address per
 region of regions.json, writes each region's name and ends. The primary region
@@ -983,6 +951,72 @@ metadata:
 spec:
 {{ $namesSpec | indent 2 }}
 {{- end }}
+{{- if $await }}
+{{- /*
+A secondary's zones on the arrival of the network registry.
+
+The render did not know the writer's address and does not run again because
+the ConfigMap arrives; without this Job the region would hold no zone, answer
+for none, and the parent, which delegates the zone only when the name server
+of every region answers, would never delegate it: no region would get a
+public certificate. It waits, without an end, for the registry and (the
+kubelet does, at the mount) for the zone-transfer key, which the writer's
+region puts into this region's store once it can log in there. No hook, for
+the reason given above for the region names; its name carries its spec's hash
+for the same reason as there.
+
+It runs as the hook Job's service account because the store entry of the key
+belongs to that one. An upgrade recreates that account and ends its tokens:
+the Job then ends its pod and the next one gets a new token.
+*/}}
+{{- $zoneNames := list (trimSuffix "." (toString $dz.name)) }}
+{{- range .Values.zones }}{{- $zoneNames = append $zoneNames (trimSuffix "." (toString .name)) }}{{- end }}
+{{- $replicaSpec := include "bp-powerdns.zoneReplicaSpec" (dict "ctx" . "ids" $regionIds "writerIndex" $writerIndex "zones" (uniq $zoneNames)) }}
+---
+# The one ConfigMap of flux-system the Job reads.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: powerdns-zone-replica-registry
+  namespace: flux-system
+  labels:
+    {{- include "bp-powerdns.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["sovereign-network-registry"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: powerdns-zone-replica-registry
+  namespace: flux-system
+  labels:
+    {{- include "bp-powerdns.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: powerdns-zone-bootstrap
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: powerdns-zone-replica-registry
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "powerdns-zone-replica-%s" ($replicaSpec | sha256sum | trunc 10) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ include "bp-powerdns.fullname" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: flux
+    catalyst.openova.io/blueprint: bp-powerdns
+    catalyst.openova.io/component: zone-bootstrap
+spec:
+{{ $replicaSpec | indent 2 }}
+{{- end }}
 {{- end }}
 {{- define "bp-powerdns.regionNamesSpec" -}}
 {{- $zb := .ctx.Values.zoneBootstrap -}}
@@ -1047,22 +1081,12 @@ template:
           - -c
           - |
             set -eu
-            sa=/var/run/secrets/kubernetes.io/serviceaccount
+            {{- include "bp-powerdns.registryShell" . | nindent 12 }}
             # write_names: one pass. 0: every region's name is written; 1: not
             # yet, and why says what is missing.
             write_names() {
-              code=$(curl --silent --output /tmp/registry --write-out '%{http_code}' --max-time 10 --cacert "${sa}/ca.crt" \
-                -H "Authorization: Bearer $(cat "${sa}/token" 2>/dev/null)" \
-                https://kubernetes.default.svc/api/v1/namespaces/flux-system/configmaps/sovereign-network-registry) || true
-              why="ConfigMap flux-system/sovereign-network-registry is not read (HTTP ${code})"
-              [ "${code}" = 200 ] || return 1
-              # The document is a string of the answer, so its quotes are escaped.
-              edges=$(grep -o '\\"edgeAddress\\": *\\"[0-9.]*\\"' /tmp/registry | tr -dc '0-9.\n') || true
+              read_edges ${REGION_IDS} || return 1
               set -- ${edges}
-              n=$#
-              want=$(printf '%s\n' ${REGION_IDS} | wc -l)
-              why="the network registry holds ${n} edge addresses for the $((want)) regions ${REGION_IDS}"
-              [ "${n}" -eq "${want}" ] || return 1
               for id in ${REGION_IDS}; do
                 code=$(curl --silent --output /tmp/zone-resp --write-out '%{http_code}' --max-time 10 \
                   -X PATCH -H "X-API-Key: ${POWERDNS_API_KEY}" -H "Content-Type: application/json" \
@@ -1081,4 +1105,181 @@ template:
               sleep 10
             done
             echo "Every region's name is written."
+{{- end }}
+{{- define "bp-powerdns.registryShell" -}}
+sa=/var/run/secrets/kubernetes.io/serviceaccount
+# read_edges <region>...: reads the network registry once and sets edges, the
+# edge address of each region in the registry's order. 1: not there yet, or
+# not one address per region named; why says what is missing.
+read_edges() {
+  code=$(curl --silent --output /tmp/registry --write-out '%{http_code}' --max-time 10 --cacert "${sa}/ca.crt" \
+    -H "Authorization: Bearer $(cat "${sa}/token" 2>/dev/null)" \
+    https://kubernetes.default.svc/api/v1/namespaces/flux-system/configmaps/sovereign-network-registry) || true
+  why="ConfigMap flux-system/sovereign-network-registry is not read (HTTP ${code})"
+  [ "${code}" = 200 ] || return 1
+  # The document is a string of the answer, so its quotes are escaped.
+  edges=$(grep -o '\\"edgeAddress\\": *\\"[0-9.]*\\"' /tmp/registry | tr -dc '0-9.\n') || true
+  n=$(printf '%s' "${edges}" | grep -c .) || true
+  why="the network registry holds ${n} edge addresses for the $# regions $*"
+  [ "${n}" -eq $# ]
+}
+{{- end }}
+{{- define "bp-powerdns.replicateShell" -}}
+# ─── Two or more regions: one writer, the others Slaves (NET-200)
+# call <method> <path> [<body>]: one API call; 2xx and 409 pass.
+call() {
+  code=$(curl --silent --show-error --output /tmp/zone-resp --write-out '%{http_code}' --max-time 10 \
+    -X "$1" -H "X-API-Key: ${key}" -H "Content-Type: application/json" --data "${3:-}" \
+    "${api}/api/v1/servers/localhost$2")
+  case "${code}" in
+    2??|409) return 0 ;;
+    *) echo "  [FAIL] $1 $2 HTTP ${code}:"; cat /tmp/zone-resp; return 1 ;;
+  esac
+}
+# The TSIG key of transfers and updates: its own store entry,
+# the same in every region, mounted as the file TSIG_KEY_FILE.
+tsig="${TSIG_KEY_NAME}"
+tsecret="$(cat "${TSIG_KEY_FILE}")"
+[ -n "${tsecret}" ] || { echo "  [FAIL] ${TSIG_KEY_FILE} is empty"; exit 1; }
+tk="{\"name\":\"${tsig}\",\"algorithm\":\"hmac-sha256\",\"key\":\"${tsecret}\"}"
+call POST /tsigkeys "${tk}"
+call PUT "/tsigkeys/${tsig}." "${tk}"
+# replicate <zone>: the writer serves the zone as its Master,
+# unsigned; a secondary holds it as a Slave of WRITER_ADDRESS.
+# Both accept updates signed with the key from UPDATE_FROM; a
+# secondary forwards them to the writer.
+replicate() {
+  z="$1."
+  if [ "${ZONE_ROLE}" = writer ]; then
+    call PUT "/zones/${z}" "{\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"${tsig}.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}"
+  else
+    if [ -z "${WRITER_ADDRESS}" ]; then
+      echo "  [SKIP] ${z}: the writer's address is not known yet (regions.writerAddress or the network registry)"
+      return 0
+    fi
+    slave="\"kind\":\"Slave\",\"masters\":[\"${WRITER_ADDRESS}:53\"],\"slave_tsig_key_ids\":[\"${tsig}.\"]"
+    call POST /zones "{\"name\":\"${z}\",${slave},\"nameservers\":[]}"
+    call PUT "/zones/${z}" "{${slave},\"dnssec\":false}"
+  fi
+  for m in "TSIG-ALLOW-DNSUPDATE:[\"${tsig}\"]" 'NOTIFY-DNSUPDATE:["1"]' "ALLOW-DNSUPDATE-FROM:${UPDATE_FROM}"; do
+    call PUT "/zones/${z}/metadata/${m%%:*}" "{\"kind\":\"${m%%:*}\",\"metadata\":${m#*:}}"
+  done
+  [ "${ZONE_ROLE}" = writer ] || call PUT "/zones/${z}/axfr-retrieve"
+  echo "  [OK]  ${z} is replicated, this region is its ${ZONE_ROLE}"
+}
+{{- end }}
+{{- define "bp-powerdns.zoneReplicaSpec" -}}
+{{- $zb := .ctx.Values.zoneBootstrap -}}
+{{- $reg := .ctx.Values.regions -}}
+backoffLimit: {{ $zb.backoffLimit | default 6 }}
+template:
+  metadata:
+    labels:
+      app.kubernetes.io/name: {{ include "bp-powerdns.fullname" .ctx }}
+      app.kubernetes.io/instance: {{ .ctx.Release.Name }}
+      app.kubernetes.io/managed-by: flux
+      catalyst.openova.io/blueprint: bp-powerdns
+      catalyst.openova.io/component: zone-bootstrap
+  spec:
+    # Never: only a new pod gets a new token of the service account.
+    restartPolicy: Never
+    serviceAccountName: powerdns-zone-bootstrap
+    volumes:
+      - name: tmp
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Mi
+      - name: zone-transfer
+        csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: powerdns-zone-transfer
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      fsGroup: 65532
+      seccompProfile:
+        type: RuntimeDefault
+    containers:
+      - name: zone-replica
+        image: {{ printf "%s%s:%s" (default "" .ctx.Values.global.imageRegistry) $zb.image.repository $zb.image.tag | quote }}
+        imagePullPolicy: {{ $zb.image.pullPolicy | default "IfNotPresent" }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+          - name: tmp
+            mountPath: /tmp
+          - name: zone-transfer
+            mountPath: /var/run/secrets/zone-transfer
+            readOnly: true
+        resources:
+          {{- toYaml $zb.resources | nindent 10 }}
+        env:
+          - name: POWERDNS_API
+            value: "http://powerdns:8081"
+          - name: POWERDNS_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: powerdns-api-credentials
+                key: api-key
+          - name: ZONES
+            value: {{ join " " .zones | quote }}
+          # The regions, in the order of the network registry's regions, and
+          # how many of them come before the writer.
+          - name: REGION_IDS
+            value: {{ join " " .ids | quote }}
+          - name: BEFORE_WRITER
+            value: {{ .writerIndex | quote }}
+          - name: ZONE_ROLE
+            value: "secondary"
+          - name: TSIG_KEY_NAME
+            value: {{ default "zone-transfer" $reg.tsigKeyName | quote }}
+          - name: TSIG_KEY_FILE
+            value: /var/run/secrets/zone-transfer/key
+          - name: UPDATE_FROM
+            value: {{ toJson (default (list "10.0.0.0/8") $reg.updateFrom) | quote }}
+        command:
+          - /bin/sh
+          - -c
+          - |
+            set -eu
+            api="${POWERDNS_API}"
+            key="${POWERDNS_API_KEY}"
+            {{- include "bp-powerdns.registryShell" . | nindent 12 }}
+            said=""
+            until read_edges ${REGION_IDS}; do
+              [ "${why}" = "${said}" ] || echo "waiting: ${why}"
+              said="${why}"
+              # An upgrade recreated the service account: a new pod, a new token.
+              [ "${code}" != 401 ] || exit 1
+              sleep 10
+            done
+            set -- ${edges}
+            shift "${BEFORE_WRITER}"
+            WRITER_ADDRESS="$1"
+            echo "The writer of the zones is ${WRITER_ADDRESS}."
+            # One pass installs the key and holds every zone. A pass that fails
+            # (the name server is not up yet) says why and is done again. It is
+            # no condition of a loop, because there the shell ignores set -e.
+            while :; do
+              set +e
+              (
+                set -e
+                {{- include "bp-powerdns.replicateShell" . | nindent 16 }}
+                for zone in ${ZONES}; do replicate "${zone}"; done
+              )
+              rc=$?
+              set -e
+              [ "${rc}" != 0 ] || break
+              sleep 10
+            done
+            echo "Every zone is held."
 {{- end }}

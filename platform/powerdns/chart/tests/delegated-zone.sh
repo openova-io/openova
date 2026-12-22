@@ -44,10 +44,10 @@
 #      that key, updates signed with it, and the apex and *.<zone> a LUA
 #      record over the edges in region order.
 #   D10 two regions, a secondary: the same mounted key; each zone a Slave of
-#      the writer's address on port 53, the same update metadata, retrieved
-#      at once.
-#   D11 a secondary rendered before the network registry exists skips its
-#      zones and ends well.
+#      the writer's edge address, the one that serves port 53, on that port,
+#      the same update metadata, retrieved at once.
+#   D11 a secondary rendered before the network registry exists: its hook Job
+#      mounts no key, touches no zone and ends well (D18 holds the zones).
 #   D12 one region listed renders the Job as before.
 #   D13 two regions, the writer: bao-<region>.<zone> is an A record of that
 #      region's own edge address, one per region (SEC-252, the name OpenBao
@@ -70,6 +70,11 @@
 #      waits on while the registry holds fewer edge addresses than regions. It
 #      may read that one ConfigMap. No such Job in a secondary, with one
 #      region, or when the registry is a value.
+#   D18 a secondary rendered before the network registry exists: the Job
+#      powerdns-zone-replica, no hook, waits for the ConfigMap of the registry
+#      and then holds each zone as D10 does. It waits on while an edge address
+#      is missing and does a failed pass again. No such Job in the writer,
+#      with one region, or when the registry is a value.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -300,7 +305,7 @@ replicated() { # replicated <zone> <D>: the three metadata of updates
 
 # D9
 reply 128 yes
-[ "$(envof "$tmp/writer.yaml" NAME_SERVER_COUNT) $(envof "$tmp/writer.yaml" ZONE_ROLE) $(envof "$tmp/writer.yaml" WRITER_ADDRESS)" = "2 writer 10.1.0.5" ] \
+[ "$(envof "$tmp/writer.yaml" NAME_SERVER_COUNT) $(envof "$tmp/writer.yaml" ZONE_ROLE) $(envof "$tmp/writer.yaml" WRITER_ADDRESS)" = "2 writer 192.0.2.21" ] \
   || fail "D9 the writer's env: $(envof "$tmp/writer.yaml" NAME_SERVER_COUNT) $(envof "$tmp/writer.yaml" ZONE_ROLE) $(envof "$tmp/writer.yaml" WRITER_ADDRESS)"
 mounted "$tmp/writer.yaml" D9
 grep -qF 'powerdns/sa/powerdns-zone-bootstrap/zone-transfer-key/e1 64 0 - all' "$tmp/writer.yaml" \
@@ -327,7 +332,7 @@ run "$tmp/secondary.yaml" || fail "D10 the secondary's script failed: $(tail -5 
 has "POST $api/tsigkeys {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D10
 grep -qF '"kind":"Native"' "$tmp/calls" && fail "D10 a secondary creates a zone of its own: $(grep -F '"kind":"Native"' "$tmp/calls")"
 grep -q -e PATCH -e LUA "$tmp/calls" && fail "D10 a secondary writes records: $(grep -e PATCH -e LUA "$tmp/calls")"
-slave='"kind":"Slave","masters":["10.1.0.5:53"],"slave_tsig_key_ids":["zone-transfer."]'
+slave='"kind":"Slave","masters":["192.0.2.21:53"],"slave_tsig_key_ids":["zone-transfer."]'
 for z in t1.sov.test. sov.test.; do
   has "POST $api/zones {\"name\":\"$z\",$slave,\"nameservers\":[]}" "D10 $z"
   has "PUT $api/zones/$z {$slave,\"dnssec\":false}" "D10 $z"
@@ -338,9 +343,11 @@ pass "D10 two regions, a secondary: the primary's key from its mounted store fil
 
 # D11
 run "$tmp/lonely.yaml" || fail "D11 a secondary without the writer's address failed: $(tail -5 "$tmp/out")"
-grep -q -e '/zones ' -e '/zones/' "$tmp/calls" && fail "D11 a zone call without the writer's address: $(grep /zones "$tmp/calls")"
-[ "$(grep -c '\[SKIP\]' "$tmp/out")" = 2 ] || fail "D11 the skips are not said: $(cat "$tmp/out")"
-pass "D11 a secondary rendered before the network registry exists skips its zones and ends well"
+grep -q -e /tsigkeys -e /zones "$tmp/calls" && fail "D11 a zone or key call without the writer's address: $(cat "$tmp/calls")"
+[ -z "$(yq "$job | .spec.template.spec.volumes[] | select(.name == \"zone-transfer\") | .name" "$tmp/lonely.yaml")" ] \
+  || fail "D11 the hook Job, which Helm waits for, waits for the transfer key at its mount"
+grep -q 'the Job powerdns-zone-replica holds' "$tmp/out" || fail "D11 who holds the zones is not said: $(cat "$tmp/out")"
+pass "D11 a secondary rendered before the network registry exists: its hook Job needs no key, touches no zone and ends well"
 
 # D12
 "$helm" template powerdns "$chart_dir" -n powerdns -f "$tmp/values.yaml" --is-upgrade --set-file "regions.json=$tmp/one.json" \
@@ -376,7 +383,7 @@ pass "D13 two regions, the writer: bao-<region>.<zone> answers each region's own
 
 # D14: region b holds the writer value; its first-boot role says secondary.
 multi --set-file "regions.registry=$tmp/registry.json" --set regions.role=secondary --set regions.self=b --set regions.writer=b > "$tmp/promoted.yaml"
-[ "$(envof "$tmp/promoted.yaml" ZONE_ROLE) $(envof "$tmp/promoted.yaml" WRITER_ADDRESS) $(envof "$tmp/promoted.yaml" ENTRY_SETS)" = "writer 10.2.0.5 {'192.0.2.22'},{'192.0.2.21'}" ] \
+[ "$(envof "$tmp/promoted.yaml" ZONE_ROLE) $(envof "$tmp/promoted.yaml" WRITER_ADDRESS) $(envof "$tmp/promoted.yaml" ENTRY_SETS)" = "writer 192.0.2.22 {'192.0.2.22'},{'192.0.2.21'}" ] \
   || fail "D14 the promoted region's env: $(envof "$tmp/promoted.yaml" ZONE_ROLE) $(envof "$tmp/promoted.yaml" WRITER_ADDRESS) $(envof "$tmp/promoted.yaml" ENTRY_SETS)"
 run "$tmp/promoted.yaml" || fail "D14 the promoted region's script failed: $(tail -5 "$tmp/out")"
 for z in t1.sov.test. sov.test.; do
@@ -387,16 +394,16 @@ grep -qF "\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$
 grep -q 'axfr-retrieve' "$tmp/calls" && fail "D14 the promoted region retrieves a zone: $(grep axfr-retrieve "$tmp/calls")"
 # A writer value that names no listed region is ignored: the first-boot role decides.
 multi --set-file "regions.registry=$tmp/registry.json" --set regions.self=a --set regions.writer=gone > "$tmp/unknown.yaml"
-[ "$(envof "$tmp/unknown.yaml" ZONE_ROLE) $(envof "$tmp/unknown.yaml" WRITER_ADDRESS)" = "writer 10.1.0.5" ] \
+[ "$(envof "$tmp/unknown.yaml" ZONE_ROLE) $(envof "$tmp/unknown.yaml" WRITER_ADDRESS)" = "writer 192.0.2.21" ] \
   || fail "D14 a writer value naming no region: $(envof "$tmp/unknown.yaml" ZONE_ROLE) $(envof "$tmp/unknown.yaml" WRITER_ADDRESS)"
 pass "D14 the region the writer value names writes, its edge first, its zones Masters without masters"
 
 # D15: region a, first-boot role primary, after the writer value moved to b.
 multi --set-file "regions.registry=$tmp/registry.json" --set regions.self=a --set regions.writer=b > "$tmp/demoted.yaml"
-[ "$(envof "$tmp/demoted.yaml" ZONE_ROLE) $(envof "$tmp/demoted.yaml" WRITER_ADDRESS)" = "secondary 10.2.0.5" ] \
+[ "$(envof "$tmp/demoted.yaml" ZONE_ROLE) $(envof "$tmp/demoted.yaml" WRITER_ADDRESS)" = "secondary 192.0.2.22" ] \
   || fail "D15 the former writer's env: $(envof "$tmp/demoted.yaml" ZONE_ROLE) $(envof "$tmp/demoted.yaml" WRITER_ADDRESS)"
 run "$tmp/demoted.yaml" || fail "D15 the former writer's script failed: $(tail -5 "$tmp/out")"
-has "PUT $api/zones/t1.sov.test. {\"kind\":\"Slave\",\"masters\":[\"10.2.0.5:53\"],\"slave_tsig_key_ids\":[\"zone-transfer.\"],\"dnssec\":false}" D15
+has "PUT $api/zones/t1.sov.test. {\"kind\":\"Slave\",\"masters\":[\"192.0.2.22:53\"],\"slave_tsig_key_ids\":[\"zone-transfer.\"],\"dnssec\":false}" D15
 grep -q -e PATCH -e LUA "$tmp/calls" && fail "D15 a secondary writes records: $(grep -e PATCH -e LUA "$tmp/calls")"
 pass "D15 the writer value names another region: this region is a Slave of the writer's address"
 
@@ -425,7 +432,7 @@ pass "D16 the writer writes each item into the zone that holds it, its Primary f
 # D17: the registry is no value and no ConfigMap where the chart renders.
 multi --set regions.self=a > "$tmp/early.yaml"
 [ -n "$(envof "$tmp/early.yaml" ZONE_ROLE)" ] && [ -z "$(envof "$tmp/early.yaml" BAO_HOSTS)" ] || fail "D17 the hook Job of a render without a registry: role '$(envof "$tmp/early.yaml" ZONE_ROLE)', BAO_HOSTS '$(envof "$tmp/early.yaml" BAO_HOSTS)'"
-names='select(.kind == "Job" and .metadata.labels["catalyst.openova.io/component"] == "zone-bootstrap" and .metadata.name != "powerdns-zone-bootstrap")'
+names='select(.kind == "Job" and .metadata.labels["catalyst.openova.io/component"] == "zone-bootstrap" and (.metadata.name | test("^powerdns-region-names")))'
 name="$(yq "$names | .metadata.name" "$tmp/early.yaml")"
 grep -qE '^powerdns-region-names-[0-9a-f]{10}$' <<<"$name" || fail "D17 the writer rendered before the registry exists has no Job that waits for it: '$name'"
 [ "$(yq "$names | .metadata.annotations[\"helm.sh/hook\"]" "$tmp/early.yaml") $(yq "$names | .spec.activeDeadlineSeconds" "$tmp/early.yaml")" = "null null" ] \
@@ -460,3 +467,45 @@ for r in writer secondary lonely one upgrade; do
   [ -z "$(yq "$names | .metadata.name" "$tmp/$r.yaml")" ] || fail "D17 the render $r carries the Job that waits for the registry"
 done
 pass "D17 the writer rendered before the registry exists: a Job that is no hook waits for the registry and writes bao-<region>.<zone> for every region on its arrival"
+
+# D18: the same, a secondary.
+replica='select(.kind == "Job" and (.metadata.name | test("^powerdns-zone-replica")))'
+name="$(yq "$replica | .metadata.name" "$tmp/lonely.yaml")"
+grep -qE '^powerdns-zone-replica-[0-9a-f]{10}$' <<<"$name" || fail "D18 a secondary rendered before the registry exists has no Job that holds its zones on the arrival of the registry: '$name'"
+[ "$(yq "$replica | .metadata.annotations[\"helm.sh/hook\"]" "$tmp/lonely.yaml") $(yq "$replica | .spec.activeDeadlineSeconds" "$tmp/lonely.yaml")" = "null null" ] \
+  || fail "D18 the Job that waits is a hook or has a deadline"
+[ "$(yq "$replica | .spec.template.spec.serviceAccountName + \" \" + .spec.template.spec.restartPolicy" "$tmp/lonely.yaml")" = "powerdns-zone-bootstrap Never" ] \
+  || fail "D18 the Job does not run as the service account the key's store entry belongs to, or keeps a pod whose token ended"
+[ "$(yq "$replica | .spec.template.spec.volumes[] | select(.name == \"zone-transfer\") | .csi.volumeAttributes.secretProviderClass" "$tmp/lonely.yaml")" = powerdns-zone-transfer ] \
+  || fail "D18 the Job does not mount the transfer key"
+[ "$(yq 'select(.kind == "Role" and .metadata.name == "powerdns-zone-replica-registry") | .metadata.namespace + " " + .rules[0].resources[0] + " " + .rules[0].resourceNames[0] + " " + .rules[0].verbs[0] + " " + (.rules | length | tostring)' "$tmp/lonely.yaml")" = "flux-system configmaps sovereign-network-registry get 1" ] \
+  && [ "$(yq 'select(.kind == "RoleBinding" and .metadata.name == "powerdns-zone-replica-registry") | .metadata.namespace + " " + .roleRef.name + " " + .subjects[0].namespace + "/" + .subjects[0].name' "$tmp/lonely.yaml")" = "flux-system powerdns-zone-replica-registry powerdns/powerdns-zone-bootstrap" ] \
+  || fail "D18 the Job may not read exactly the ConfigMap of the registry"
+yq "$replica | .spec.template.spec.containers[0].command[2]" "$tmp/lonely.yaml" | sed "s#/tmp/#$tmp/#g" > "$tmp/replica.sh"
+mapfile -t replica_env < <(yq "$replica | .spec.template.spec.containers[0].env[] | select(.value != null) | .name + \"=\" + .value" "$tmp/lonely.yaml")
+hold() { # hold <reads without a registry> <seconds> [create status]: runs the Job's script with its env
+  : > "$tmp/calls"; : > "$tmp/reads"
+  timeout "$2" env -i PATH="$tmp/bin:$PATH" FAKE_CALLS="$tmp/calls" FAKE_READS="$tmp/reads" FAKE_LATE="$1" FAKE_REGISTRY="$tmp/registry-answer" FAKE_CREATE="${3:-201}" \
+    "${replica_env[@]}" TSIG_KEY_FILE="$tmp/tsig-key" POWERDNS_API_KEY=k sh "$tmp/replica.sh" > "$tmp/out" 2>&1
+}
+answer "$tmp/registry.json"
+hold 3 25 || fail "D18 the Job did not end on the arrival of the registry: $(tail -5 "$tmp/out")"
+has "POST $api/tsigkeys {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D18
+for z in t1.sov.test. sov.test.; do
+  has "POST $api/zones {\"name\":\"$z\",$slave,\"nameservers\":[]}" "D18 $z"
+  has "PUT $api/zones/$z {$slave,\"dnssec\":false}" "D18 $z"
+  replicated "$z" "D18 $z"
+  has "PUT $api/zones/$z/axfr-retrieve " "D18 $z"
+done
+[ "$(wc -l < "$tmp/reads") $(grep -c '^waiting: .*HTTP 404' "$tmp/out")" = "4 1" ] || fail "D18 reads and waiting lines: $(cat "$tmp/out")"
+rc=0; hold 0 3 500 || rc=$?
+[ "$rc" = 124 ] && [ "$(sort -u "$tmp/calls" | wc -l)" = 1 ] && [ "$(wc -l < "$tmp/calls")" -gt 1 ] && ! grep -q 'Every zone is held' "$tmp/out" \
+  || fail "D18 a name server that refuses the key: exit $rc, $(cat "$tmp/calls" "$tmp/out")"
+answer "$tmp/noedge.json"
+rc=0; hold 0 3 || rc=$?
+[ "$rc" = 124 ] && [ ! -s "$tmp/calls" ] && grep -q '^waiting: the network registry holds 1 edge addresses for the 2 regions a b$' "$tmp/out" \
+  || fail "D18 a registry without region b's edge address: exit $rc, $(cat "$tmp/calls" "$tmp/out")"
+for r in writer secondary early one upgrade; do
+  [ -z "$(yq "$replica | .metadata.name" "$tmp/$r.yaml")" ] || fail "D18 the render $r carries the Job of a secondary without the registry"
+done
+pass "D18 a secondary rendered before the registry exists: a Job that is no hook waits for the registry and holds every zone as a Slave of the writer on its arrival"
