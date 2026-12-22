@@ -178,7 +178,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	fs.StringVar(&c.CertNamespace, "cert-namespace", "cert-manager", "")
 	fs.DurationVar(&c.CertTimeout, "cert-timeout", 5*time.Minute, "")
 	fs.DurationVar(&c.MailTimeout, "mail-timeout", time.Minute, "")
-	fs.StringVar(&c.APIURL, "api-url", "http://catalyst-api.catalyst.svc.cluster.local:8080", "")
+	fs.StringVar(&c.APIURL, "api-url", "http://catalyst-api.catalyst-system.svc.cluster.local:8080", "")
 	fs.StringVar(&c.TokenFile, "token-file", "/var/run/secrets/kubernetes.io/serviceaccount/token", "")
 	fs.StringVar(&c.PlanSlug, "plan-slug", "s", "")
 	fs.DurationVar(&c.OrgTimeout, "org-timeout", 10*time.Minute, "")
