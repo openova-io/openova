@@ -25,6 +25,11 @@
 // The run fails, and commits nothing, when an inline value is not a string or
 // an inline key names a secret value; the error names the key, never the value.
 //
+// The parent writes the tunnel in passes, the first with no peer, and the mesh
+// keys only when the tunnel answers in both directions. While bootstrap-kit has
+// the tunnel but not the mesh key, the run is transient and commits nothing:
+// Git would keep putting an unfinished tunnel back.
+//
 // SOV-510: with them it commits the catalogue source as the first boot created
 // it, the OCIRepository flux-system/catalog (source-catalog.yaml), which reads
 // the kit artifact and verifies it with the Secret flux-system/release-signing-key.
@@ -229,6 +234,10 @@ func readRoot(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwr
 		}
 		out := clean(obj, changeID)
 		if name == "bootstrap-kit" {
+			if !tunnelFinished(obj) {
+				return seedRoot{}, ops.Transient(fmt.Errorf("the site tunnel of region %s is not finished: Kustomization flux-system/%s has the inline key %s but no %s; nothing is committed",
+					region, name, tunnelEnabledKey, meshPeersKey))
+			}
 			if err := applyRings(out, data); err != nil {
 				return seedRoot{}, err
 			}
@@ -272,6 +281,24 @@ func checkInline(name string, obj map[string]interface{}) error {
 		}
 	}
 	return nil
+}
+
+// The inline keys of bootstrap-kit that show how far the parent is with the site
+// tunnel (package sitetunnel of catalyst-api): it writes the first with the
+// tunnel's first pass, the second last, when the tunnel answers both ways.
+const (
+	tunnelEnabledKey = "SITE_TUNNEL_ENABLED"
+	meshPeersKey     = "CILIUM_MESH_PEERS_JSON"
+)
+
+// tunnelFinished reports whether the Kustomization bootstrap-kit has no site
+// tunnel, or one the parent has finished.
+func tunnelFinished(kit map[string]interface{}) bool {
+	spec, _ := kit["spec"].(map[string]interface{})
+	postBuild, _ := spec["postBuild"].(map[string]interface{})
+	inline, _ := postBuild["substitute"].(map[string]interface{})
+	peers, _ := inline[meshPeersKey].(string)
+	return inline[tunnelEnabledKey] != "true" || peers != ""
 }
 
 // namesSecret reports whether rule 5 of contract C5 refuses the key name.
