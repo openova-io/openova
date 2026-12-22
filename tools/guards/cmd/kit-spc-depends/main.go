@@ -56,7 +56,8 @@
 // holds the definition, or the group is in beforeKit (on the cluster before
 // any kit applies).
 //
-// Not seen: an object a postRenderer adds, a value of valuesFrom, a
+// Not seen: an object a postRenderer adds, what an object of
+// valuesFrom holds (a placeholder stands for it, internal/fluxvalues), a
 // SecretProviderClass that a controller or a Job writes at run time, a Pod
 // that mounts a SecretProviderClass another release renders (the mount fails
 // at run time; the install does not), and a raw object of a kind whose
