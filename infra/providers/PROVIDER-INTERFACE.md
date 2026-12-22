@@ -8,13 +8,13 @@ Two work packages made it real. CLD-080 published the contract as a machine-read
 
 A module receives three classes of variable.
 
-1. **Contract variables.** The 33 of section 1. Every module declares every one.
+1. **Contract variables.** The 36 of section 1. Every module declares every one.
 2. **Engine extras.** Neutral variables that the provisioning engine writes today and that not every module declares. OpenTofu accepts an undeclared variable in a variables file with a warning, and the engine relies on that. The list is closed: `domain_mode`, `dynadot_key`, `dynadot_secret`, `ha_enabled`, `pool_domain`, `sovereign_subdomain`, `sovereign_deployment_id`, `parent_domains`, `qa_fixtures_namespace`, `qa_organization`, `qa_test_session_enabled`, `provider`, `region`, `control_plane_size`, `worker_size`, `worker_count`, `retry_attempt`, `object_storage_region`, `object_storage_access_key`, `object_storage_secret_key`, `object_storage_bucket_name`. A module may declare any of them. No entry is added without a change of the contract. This class is not a place for new variables.
 3. **Adapter variables.** Variables whose name or meaning belongs to one cloud, such as `hcloud_token` or `huawei_access_key`. The Go adapter of that cloud supplies them.
 
 ### 1. Variables
 
-Every module declares all 33 with exactly this type. "none" in the default column means the variable is required. "module's" means the module chooses its default. Any other default is the same in every module.
+Every module declares all 36 with exactly this type. "none" in the default column means the variable is required. "module's" means the module chooses its default. Any other default is the same in every module.
 
 | Name | Type | Required | Contract default | Sensitive | Meaning |
 |---|---|---|---|---|---|
@@ -51,6 +51,7 @@ Every module declares all 33 with exactly this type. "none" in the default colum
 | `wildcard_cert_use_staging` | string | no | `"false"` | no | Switch to the staging certificate authority |
 | `region_count_total` | number | no | `0` | no | The number of regions of the whole Sovereign when more than one module builds its regions. 0 means the length of `regions`. It sizes the pod supernet |
 | `peer_registry_json` | string | no | `""` | no | The `network_registry` region entries (a JSON list) of the regions of the same Sovereign that other modules build. Section 2.1 states what the firewall admits |
+| `regions_total_json` | string | no | `""` | no | Every region of the whole Sovereign in the order of its position, a JSON list of `{provider, cloudRegion, controlPlaneSize, workerSize, workerCount}` (`cloudRegion` is the region's canonical label). A module that builds only some of the regions takes the primary and replica labels and the Sovereign's region list from it, and must find each of its own regions at its position. Empty means the list of the module's own `regions` |
 | `node_content_digest` | string | no | `""` | no | The digest of the pinned node content (`sha256:` and 64 hex digits). The parent passes it from its own configuration, with `node_content_version`: both set or both empty. A module that boots its control plane from the machine image of that content looks the image up by this digest; every other module accepts the pair and ignores it |
 | `node_content_version` | string | no | `""` | no | The content version of the pinned node content (the `contentVersion` of `infra/node-content/manifest.yaml` that the build pinned). Set with `node_content_digest` |
 
@@ -172,13 +173,13 @@ When the regions of one Sovereign are built by modules of different clouds, the 
 | `endpoint` | string, an IPv4 address | The public address of the region's control-plane node, the region's tunnel gateway |
 | `port` | number, an integer | The WireGuard port of the gateway, 51820 |
 | `gatewayAddress` | string, an IPv4 address | The private node address of the gateway, the next hop of the peer's routes to the region |
-| `tunnelAddress` | string, an IPv4 address | The region's own address inside the tunnel, an address of the region's network outside its node subnet |
+| `tunnelAddress` | string, an IPv4 address | The region's own address inside the tunnel: an address inside the region's node subnet (`nodeCIDR`) that no node holds, so never `gatewayAddress`. The `aws` pack holds it as a secondary address of the control-plane interface, the `huawei` pack as a virtual IP of the node subnet. A peer refuses an entry whose `tunnelAddress` is outside its `nodeCIDR` or equals its `gatewayAddress`, and the site-tunnel agent admits the peer's node range as the peer's own range |
 | `mtu` | number, an integer | The tunnel's MTU. The pack takes it from the one setting that also writes the substitute `CILIUM_MTU` (`local.site_tunnel_mtu`, 1420 in the packs `aws` and `huawei`), so it equals the registry's `mtu` (section 2.1). The two regions of a pair publish the same value |
 
 How a pack builds the resources below (with `for_each` over its peers or in another form) is the pack's own. For every peer entry of `peer_registry_json` that carries `siteTunnel` the module plans, in each of its regions:
 
 - one firewall rule that admits 51820/udp from the peer's `endpoint` only, written as a `/32`; the module refuses an endpoint that is a range;
-- routes of the peer's `nodeCIDR`, `podCIDR` and `tunnelAddress` (as a `/32`) through the region's control-plane node; at plan time the module refuses, each by name, a peer range that is not an IPv4 range, a default route (prefix length 0), and a peer range that overlaps the node, pod or service range of one of its regions, the rest of that region's network (where its own `tunnelAddress` is), or the `nodeCIDR` or `podCIDR` of a peer (the same peer's other range included);
+- routes of the peer's `nodeCIDR`, `podCIDR` and `tunnelAddress` (as a `/32`) through the region's control-plane node; at plan time the module refuses, each by name, a peer range that is not an IPv4 range, a default route (prefix length 0), and a peer range that overlaps the node, pod or service range of one of its regions, the rest of that region's network (which the network keeps for its own subnets), or the `nodeCIDR` or `podCIDR` of a peer (the same peer's other range included);
 - firewall rules that admit TCP, UDP and ICMP from the peer's `nodeCIDR` and `podCIDR`;
 - the source and destination check of the node stays off, so the node forwards what it does not own.
 

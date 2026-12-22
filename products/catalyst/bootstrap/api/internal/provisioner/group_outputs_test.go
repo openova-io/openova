@@ -1,7 +1,10 @@
 package provisioner
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,30 +46,70 @@ func registryJSON(t *testing.T, mtu int, entries ...map[string]any) string {
 	return string(out)
 }
 
-// twoGroupOutputs is a deployment of two groups of one region each: group 0
-// holds region ra1, group 1 region rb1, each with its outputs and registry.
+// packEntry is the network registry entry a pack publishes for its region of
+// a two-cloud pair, read from infra/providers/_shared/testdata: the Huawei
+// pack's region at position 0 (huawei-entry.json) or the AWS pack's region at
+// position 1 (aws-entry.json). Each pack's tests/cross-feed.tftest.hcl
+// compares its own output network_registry with its file and plans with the
+// other pack's file as its peer, so the engine's merge here reads what the
+// packs publish, never a hand copy of it: a field a pack drops or renames
+// fails the packs' tests and this one together.
+func packEntry(t *testing.T, file string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(modulePath(t), "testdata", file))
+	if err != nil {
+		t.Fatalf("read the published entry: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var entry map[string]any
+	if err := dec.Decode(&entry); err != nil {
+		t.Fatalf("decode the published entry %s: %v", file, err)
+	}
+	return entry
+}
+
+// publishedRegistry is the network registry document a pack of the pair
+// publishes around its one entry: the pod supernet both packs publish,
+// 10.42.0.0/15, and the pack's mtu (Huawei 1420, AWS 1500).
+func publishedRegistry(t *testing.T, mtu int, entry map[string]any) string {
+	t.Helper()
+	out, err := json.Marshal(map[string]any{
+		"podSupernet": "10.42.0.0/15",
+		"mtu":         mtu,
+		"regions":     []any{entry},
+	})
+	if err != nil {
+		t.Fatalf("encode registry: %v", err)
+	}
+	return string(out)
+}
+
+// twoGroupOutputs is the deployment of a two-cloud pair: group 0 the Huawei
+// pack with region region-a, group 1 the AWS pack with region region-b, each
+// with its outputs and the registry entry its pack publishes (packEntry).
 func twoGroupOutputs(t *testing.T) ([]Request, []*tofuOutputs) {
 	t.Helper()
 	subs := []Request{
-		{Provider: "first-cloud", Regions: []RegionSpec{{CloudRegion: "ra1"}}},
-		{Provider: "second-cloud", Regions: []RegionSpec{{CloudRegion: "rb1"}}},
+		{Provider: "first-cloud", Regions: []RegionSpec{{Code: "region-a", CloudRegion: "cloud-region-1"}}},
+		{Provider: "second-cloud", Regions: []RegionSpec{{Code: "region-b", CloudRegion: "cloud-region-1"}}},
 	}
 	outs := []*tofuOutputs{
 		{
 			ControlPlaneIP:           "192.0.2.10",
 			LoadBalancerIP:           "192.0.2.20",
 			ConsoleLoadBalancerIP:    "192.0.2.30",
-			ControlPlaneIPsPerRegion: map[string]string{"ra1": "192.0.2.10"},
-			EdgeAddresses:            map[string]string{"ra1": "192.0.2.20"},
-			NetworkRegistry:          registryJSON(t, 1450, registryEntry("ra1", 1, "10.0.0.0/16", "10.128.0.0/16", "10.96.0.0/16", true)),
+			ControlPlaneIPsPerRegion: map[string]string{"region-a": "192.0.2.10"},
+			EdgeAddresses:            map[string]string{"region-a": "192.0.2.20"},
+			NetworkRegistry:          publishedRegistry(t, 1420, packEntry(t, "huawei-entry.json")),
 		},
 		{
 			ControlPlaneIP:           "198.51.100.40",
 			LoadBalancerIP:           "198.51.100.50",
 			ConsoleLoadBalancerIP:    "198.51.100.60",
-			ControlPlaneIPsPerRegion: map[string]string{"rb1": "198.51.100.40"},
-			EdgeAddresses:            map[string]string{"rb1": "198.51.100.50"},
-			NetworkRegistry:          registryJSON(t, 1400, registryEntry("rb1", 2, "10.1.0.0/16", "10.129.0.0/16", "10.97.0.0/16", true)),
+			ControlPlaneIPsPerRegion: map[string]string{"region-b": "198.51.100.40"},
+			EdgeAddresses:            map[string]string{"region-b": "198.51.100.50"},
+			NetworkRegistry:          publishedRegistry(t, 1500, packEntry(t, "aws-entry.json")),
 		},
 	}
 	return subs, outs
@@ -82,21 +125,21 @@ func TestMergeGroupOutputs_FirstGroupIsThePrimaryAndRegionsAreJoined(t *testing.
 		t.Fatalf("primary addresses = %q %q %q, want the first group's 192.0.2.10 192.0.2.20 192.0.2.30",
 			merged.ControlPlaneIP, merged.LoadBalancerIP, merged.ConsoleLoadBalancerIP)
 	}
-	if got := merged.ControlPlaneIPsPerRegion; len(got) != 2 || got["ra1"] != "192.0.2.10" || got["rb1"] != "198.51.100.40" {
-		t.Fatalf("control-plane addresses per region = %v, want ra1=192.0.2.10 rb1=198.51.100.40", got)
+	if got := merged.ControlPlaneIPsPerRegion; len(got) != 2 || got["region-a"] != "192.0.2.10" || got["region-b"] != "198.51.100.40" {
+		t.Fatalf("control-plane addresses per region = %v, want region-a=192.0.2.10 region-b=198.51.100.40", got)
 	}
-	if got := merged.EdgeAddresses; len(got) != 2 || got["ra1"] != "192.0.2.20" || got["rb1"] != "198.51.100.50" {
-		t.Fatalf("edge addresses = %v, want ra1=192.0.2.20 rb1=198.51.100.50", got)
+	if got := merged.EdgeAddresses; len(got) != 2 || got["region-a"] != "192.0.2.20" || got["region-b"] != "198.51.100.50" {
+		t.Fatalf("edge addresses = %v, want region-a=192.0.2.20 region-b=198.51.100.50", got)
 	}
 	doc, err := decodeRegistry(merged.NetworkRegistry)
 	if err != nil {
 		t.Fatalf("merged registry: %v", err)
 	}
-	if mtu := doc["mtu"]; mtu != json.Number("1400") {
-		t.Fatalf("merged mtu = %v, want the smallest, 1400", mtu)
+	if mtu := doc["mtu"]; mtu != json.Number("1420") {
+		t.Fatalf("merged mtu = %v, want the smallest, 1420", mtu)
 	}
-	if s := doc["podSupernet"]; s != "10.128.0.0/9" {
-		t.Fatalf("merged podSupernet = %v, want the first group's 10.128.0.0/9", s)
+	if s := doc["podSupernet"]; s != "10.42.0.0/15" {
+		t.Fatalf("merged podSupernet = %v, want the first group's 10.42.0.0/15", s)
 	}
 	regions, err := registryRegions(doc)
 	if err != nil {
@@ -106,8 +149,24 @@ func TestMergeGroupOutputs_FirstGroupIsThePrimaryAndRegionsAreJoined(t *testing.
 	for _, r := range regions {
 		codes = append(codes, r.(map[string]any)["code"].(string))
 	}
-	if strings.Join(codes, ",") != "ra1,rb1" {
-		t.Fatalf("merged regions = %v, want ra1 then rb1", codes)
+	if strings.Join(codes, ",") != "region-a,region-b" {
+		t.Fatalf("merged regions = %v, want region-a then region-b", codes)
+	}
+	// The value of peer_registry_json each pack is then given is the other
+	// pack's entry as published: the file that pack's cross-feed test plans
+	// with as its peer.
+	for i, file := range []string{"huawei-entry.json", "aws-entry.json"} {
+		peers, err := peerRegistry([]any{regions[i]})
+		if err != nil {
+			t.Fatalf("peer registry of %s: %v", file, err)
+		}
+		want, err := json.Marshal([]any{packEntry(t, file)})
+		if err != nil {
+			t.Fatalf("encode %s: %v", file, err)
+		}
+		if peers != string(want) {
+			t.Fatalf("peer registry made of %s = %s, want the entry as published, %s", file, peers, want)
+		}
 	}
 }
 
@@ -120,19 +179,19 @@ func TestMergeGroupOutputs_Refusals(t *testing.T) {
 		{
 			name: "a region published by both groups",
 			change: func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs) {
-				subs[1].Regions = append(subs[1].Regions, RegionSpec{CloudRegion: "ra1"})
-				outs[1].ControlPlaneIPsPerRegion["ra1"] = "198.51.100.41"
+				subs[1].Regions = append(subs[1].Regions, RegionSpec{Code: "region-a", CloudRegion: "cloud-region-1"})
+				outs[1].ControlPlaneIPsPerRegion["region-a"] = "198.51.100.41"
 				return subs, outs
 			},
-			want: `region "ra1" is published by two provider groups`,
+			want: `region "region-a" is published by two provider groups`,
 		},
 		{
 			name: "an edge address published by both groups",
 			change: func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs) {
-				outs[1].EdgeAddresses["ra1"] = "198.51.100.51"
+				outs[1].EdgeAddresses["region-a"] = "198.51.100.51"
 				return subs, outs
 			},
-			want: "edge addresses of provider group 1 (second-cloud, regions [rb1])",
+			want: "edge addresses of provider group 1 (second-cloud, regions [region-b])",
 		},
 		{
 			name: "a group without a network registry",
@@ -140,7 +199,7 @@ func TestMergeGroupOutputs_Refusals(t *testing.T) {
 				outs[1].NetworkRegistry = "  "
 				return subs, outs
 			},
-			want: "provider group 1 (second-cloud, regions [rb1]) published no network registry",
+			want: "provider group 1 (second-cloud, regions [region-b]) published no network registry",
 		},
 		{
 			name: "a registry that is not a document",
@@ -156,7 +215,7 @@ func TestMergeGroupOutputs_Refusals(t *testing.T) {
 				outs[1] = nil
 				return subs, outs
 			},
-			want: "provider group 1 (second-cloud, regions [rb1]) published no outputs",
+			want: "provider group 1 (second-cloud, regions [region-b]) published no outputs",
 		},
 		{
 			name: "fewer outputs than groups",
@@ -168,10 +227,12 @@ func TestMergeGroupOutputs_Refusals(t *testing.T) {
 		{
 			name: "two groups whose ranges collide",
 			change: func(t *testing.T, subs []Request, outs []*tofuOutputs) ([]Request, []*tofuOutputs) {
-				outs[1].NetworkRegistry = registryJSON(t, 1400, registryEntry("rb1", 2, "10.0.0.0/16", "10.129.0.0/16", "10.97.0.0/16", true))
+				second := packEntry(t, "aws-entry.json")
+				second["nodeCIDR"] = "10.191.1.0/24"
+				outs[1].NetworkRegistry = publishedRegistry(t, 1500, second)
 				return subs, outs
 			},
-			want: `nodeCIDR 10.0.0.0/16 of region "ra1" overlaps nodeCIDR 10.0.0.0/16 of region "rb1"`,
+			want: `nodeCIDR 10.191.1.0/24 of region "region-a" overlaps nodeCIDR 10.191.1.0/24 of region "region-b"`,
 		},
 	}
 	for _, tc := range cases {

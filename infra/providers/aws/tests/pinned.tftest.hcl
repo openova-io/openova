@@ -338,6 +338,7 @@ run "pinned_two_regions_one_per_cloud" {
 
   variables {
     region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }, { provider = "huawei", cloudRegion = "hw-region-b-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }])
     peer_registry_json = jsonencode([
       { code = "region-b", nodeCIDR = "172.20.16.0/20", podCIDR = "10.43.0.0/16", egressAddresses = ["198.18.0.20"], siteTunnel = { endpoint = "198.18.0.20", port = 51820, gatewayAddress = "172.20.16.10", tunnelAddress = "172.20.31.254" } },
     ])
@@ -361,5 +362,30 @@ run "pinned_two_regions_one_per_cloud" {
   assert {
     condition     = length(aws_route.site_tunnel) == 6 && jsonencode(sort(distinct([for k, r in aws_route.site_tunnel : r.destination_cidr_block]))) == jsonencode(["10.43.0.0/16", "172.20.16.0/20", "172.20.31.254/32"])
     error_message = "In a paired deployment both route tables must send the peer's node range, pod range and tunnel /32 to the control plane."
+  }
+}
+
+# The fixture's region as the second region of a Sovereign whose first region
+# is on another cloud: this pack applies it as the only region of its group,
+# so it is first in var.regions but second in the Sovereign. The primary's
+# kubeconfig is already at the deployment, so the control plane must not PUT
+# there. It posts on the per-region channel, as a region of the other pack in
+# the same place does: key <code>-<position> (the parent's region key), its
+# peer kubeconfig and its node address.
+run "pinned_a_follower_of_another_pack_posts_back_on_the_channel" {
+  command = plan
+
+  variables {
+    region_count_total = 2
+    regions_total_json = jsonencode([{ provider = "huawei", cloudRegion = "hw-region-h-rtz-prod", controlPlaneSize = "size-control-plane", workerSize = "size-worker", workerCount = 1 }, { provider = "aws", cloudRegion = "aws-region-a-rtz-prod", controlPlaneSize = "", workerSize = "size-worker", workerCount = 1 }])
+    regions            = [merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions[0], { role = "secondary", index = 1 })]
+    peer_registry_json = jsonencode([
+      { code = "region-h", nodeCIDR = "10.191.1.0/24", podCIDR = "10.42.0.0/16", egressAddresses = ["198.18.0.30"], siteTunnel = { endpoint = "198.18.0.30", port = 51820, gatewayAddress = "10.191.1.10", tunnelAddress = "10.191.1.254" } },
+    ])
+  }
+
+  assert {
+    condition     = length(local.control_plane_render) == 1 && alltrue([for c, r in local.control_plane_render : alltrue([for f in yamldecode(r).write_files : jsondecode(f.content).kubeconfig_put_url == "" && try(jsondecode(f.content).kubeconfig_channel, "") == "always" && try(jsondecode(f.content).kubeconfig_region_key, "") == "region-a-1" && try(jsondecode(f.content).kubeconfig_channel_node_ip, false) == true if f.path == "/var/lib/node-firstboot/values.json"])])
+    error_message = "A region after the first of the Sovereign must not PUT at the primary's kubeconfig; it posts on the channel with the key <code>-<position> and its node address."
   }
 }

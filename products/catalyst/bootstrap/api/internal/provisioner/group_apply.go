@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -17,13 +18,128 @@ import (
 // deployment: the global position of each of the group's regions (the
 // variable `index` of each region entry), the number of regions of the
 // deployment (`region_count_total`) and the region entries of the other
-// groups' network registries (`peer_registry_json`, peerRegistry). A nil
-// place is a deployment of one provider: its variables document is the one it
-// always was.
+// groups' network registries (`peer_registry_json`, peerRegistry) and every
+// region of the deployment in the order of its position
+// (`regions_total_json`, sovereignRegions). A nil place is a deployment of one
+// provider: its variables document is the one it always was.
 type groupPlace struct {
 	positions []int
 	total     int
 	peers     string
+	regions   string
+}
+
+// totalRegion is one region of a deployment as every module of it is told
+// (`regions_total_json`): the RegionSpec shape a module writes into
+// SOVEREIGN_REGIONS_JSON, with the region label the module of its provider
+// derives (regionLabel).
+type totalRegion struct {
+	Provider         string `json:"provider"`
+	CloudRegion      string `json:"cloudRegion"`
+	ControlPlaneSize string `json:"controlPlaneSize"`
+	WorkerSize       string `json:"workerSize"`
+	WorkerCount      int    `json:"workerCount"`
+}
+
+// regionLabelPrefix is the first word of the region label each module
+// derives: <prefix>-<code>-rtz-prod, and for hetzner <prefix>-<cloud region
+// without its digits>-rtz-prod. A module refuses a list of the deployment
+// whose label of one of its regions is not the one it derives
+// (TestSovereignRegionLabels_AreThoseThePacksCheck holds the two together).
+var regionLabelPrefix = map[string]string{
+	"aws":     "aws",
+	"hetzner": "hz",
+	"huawei":  "hw",
+	"local":   "local",
+}
+
+var labelDigits = regexp.MustCompile(`[0-9]+`)
+
+// regionLabel is the region label the module of provider derives for the
+// region of code and cloudRegion.
+func regionLabel(provider, code, cloudRegion string) (string, error) {
+	name := providerName(provider)
+	prefix, ok := regionLabelPrefix[name]
+	if !ok {
+		return "", fmt.Errorf("no region label is known for provider %q", provider)
+	}
+	word := code
+	if name == "hetzner" {
+		word = labelDigits.ReplaceAllString(cloudRegion, "")
+	}
+	if strings.TrimSpace(word) == "" {
+		return "", fmt.Errorf("a region of provider %q has no code or cloud region to label it with", provider)
+	}
+	return prefix + "-" + word + "-rtz-prod", nil
+}
+
+// totalRegionOf is the region entry of a module's variables (contractRegions)
+// as every module of the deployment is told it.
+func totalRegionOf(provider string, entry map[string]any) (totalRegion, error) {
+	text := func(key string) string {
+		s, _ := entry[key].(string)
+		return s
+	}
+	label, err := regionLabel(provider, text("code"), text("cloud_region"))
+	if err != nil {
+		return totalRegion{}, err
+	}
+	r := totalRegion{
+		Provider:         providerName(provider),
+		CloudRegion:      label,
+		ControlPlaneSize: text("control_plane_size"),
+		WorkerSize:       text("worker_size"),
+	}
+	switch n := entry["worker_count"].(type) {
+	case int:
+		r.WorkerCount = n
+	case float64:
+		r.WorkerCount = int(n)
+	case nil:
+	default:
+		return totalRegion{}, fmt.Errorf("worker_count of region %s is %T, not a number", label, n)
+	}
+	return r, nil
+}
+
+// sovereignRegions is `regions_total_json` of every group of a deployment:
+// each region of every group (subs[i], groups[i]) at its global position, in
+// the entry its own group's module is given. It is the same document for
+// every group and every pass of a group, so a module of a deployment of more
+// regions than its own reads the primary, the replica, the database instances
+// and the list of regions of the whole deployment from it.
+func sovereignRegions(subs []Request, groups []ProviderGroup, total int) (string, error) {
+	whole := make([]*totalRegion, total)
+	for i, g := range groups {
+		_, _, spec, err := moduleSpec(subs[i])
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", groupName(i, subs[i]), err)
+		}
+		for _, entry := range contractRegions(subs[i], spec, &groupPlace{positions: g.RegionIdx}) {
+			r, err := totalRegionOf(g.Provider, entry)
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", groupName(i, subs[i]), err)
+			}
+			at, _ := entry["index"].(int)
+			if at < 0 || at >= total {
+				return "", fmt.Errorf("%s: region %s sits at position %d of a deployment of %d regions", groupName(i, subs[i]), r.CloudRegion, at, total)
+			}
+			if whole[at] != nil {
+				return "", fmt.Errorf("%s: region %s and region %s both sit at position %d", groupName(i, subs[i]), whole[at].CloudRegion, r.CloudRegion, at)
+			}
+			whole[at] = &r
+		}
+	}
+	for at, r := range whole {
+		if r == nil {
+			return "", fmt.Errorf("no provider group holds the region at position %d of %d", at, total)
+		}
+	}
+	out, err := json.Marshal(whole)
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
 }
 
 // position is the global position of the group's region i.
@@ -176,6 +292,10 @@ func (p *Provisioner) provisionGroups(ctx context.Context, req Request, groups [
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	whole, err := sovereignRegions(subs, groups, len(req.Regions))
+	if err != nil {
+		return nil, nil, nil, err
+	}
 
 	statuses := make([]GroupStatus, len(groups))
 	for i, g := range groups {
@@ -208,7 +328,7 @@ func (p *Provisioner) provisionGroups(ctx context.Context, req Request, groups [
 	for i, g := range groups {
 		sub, dir := subs[i], dirs[i]
 		name := groupName(i, sub)
-		out, created, err := p.applyGroup(ctx, subs, registries, i, g, dir, len(req.Regions), emit)
+		out, created, err := p.applyGroup(ctx, subs, registries, i, g, dir, groupPlace{total: len(req.Regions), regions: whole}, emit)
 		if err != nil {
 			statuses[i].Error = err.Error()
 			cause := fmt.Errorf("%s: %w", name, err)
@@ -239,9 +359,11 @@ func (p *Provisioner) provisionGroups(ctx context.Context, req Request, groups [
 
 // applyGroup applies the module of group i (subs[i], g) in dir, with the
 // region entries of the groups before it as its peers, and returns its
-// outputs. A group an earlier run applied (groupApplied) is not applied
-// again: its outputs are read from its state.
-func (p *Provisioner) applyGroup(ctx context.Context, subs []Request, registries []string, i int, g ProviderGroup, dir string, total int, emit func(string, string, string)) (*tofuOutputs, []providers.StateImport, error) {
+// outputs. whole is the place every group shares (the number of regions and
+// regions_total_json); the group's positions and peers are added to it. A
+// group an earlier run applied (groupApplied) is not applied again: its
+// outputs are read from its state.
+func (p *Provisioner) applyGroup(ctx context.Context, subs []Request, registries []string, i int, g ProviderGroup, dir string, whole groupPlace, emit func(string, string, string)) (*tofuOutputs, []providers.StateImport, error) {
 	sub := subs[i]
 	if groupApplied(dir, sub) {
 		emit("provider-group", "info", fmt.Sprintf("%s was applied by an earlier run: reading its outputs", groupName(i, sub)))
@@ -264,7 +386,9 @@ func (p *Provisioner) applyGroup(ctx context.Context, subs []Request, registries
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := writeVariables(dir, sub, &groupPlace{positions: g.RegionIdx, total: total, peers: peers}); err != nil {
+	place := whole
+	place.positions, place.peers = g.RegionIdx, peers
+	if err := writeVariables(dir, sub, &place); err != nil {
 		return nil, nil, fmt.Errorf("write tfvars: %w", err)
 	}
 	inState, preCreated, err := p.preflightDir(ctx, sub, dir, emit)
@@ -379,10 +503,14 @@ func (p *Provisioner) destroyGroups(ctx context.Context, req Request, groups []P
 	if err != nil {
 		return err
 	}
+	whole, err := sovereignRegions(subs, groups, len(req.Regions))
+	if err != nil {
+		return err
+	}
 	for i := len(groups) - 1; i >= 0; i-- {
 		g := groups[i]
 		dir := filepath.Join(p.WorkDir, req.GroupWorkdirKey(g))
-		place := &groupPlace{positions: g.RegionIdx, total: len(req.Regions)}
+		place := &groupPlace{positions: g.RegionIdx, total: len(req.Regions), regions: whole}
 		if err := p.destroyDir(ctx, subs[i], dir, place, emit); err != nil {
 			return fmt.Errorf("%s: %w", groupName(i, subs[i]), err)
 		}
