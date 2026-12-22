@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T09:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-22T10:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-22T09:56 | [#11258](https://github.com/openova-io/openova/pull/11258) | fix(catalyst-api): a restarted parent keeps every region's n |  |
 | 2026-12-22T08:37 | [#11254](https://github.com/openova-io/openova/pull/11254) | #11167 | fix(aws): a region carries up to 80 workers, the 15 machines |
 | 2026-12-22T09:26 | [#11253](https://github.com/openova-io/openova/pull/11253) | fix(api): each region of a two-provider pair carries the clu |  |
 | 2026-12-22T01:16 | [#11251](https://github.com/openova-io/openova/pull/11251) | #11249 | fix(providers): the aws profile offers the two sizes a free- |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T12:12 | [#11225](https://github.com/openova-io/openova/pull/11225) | #11216 | fix(handlers): the wipe, the janitor, the hand-over, the exp |
 | 2026-12-21T10:59 | [#11224](https://github.com/openova-io/openova/pull/11224) | #11215 | fix(ci): the catalyst-ui tag step takes grep's output first, |
 | 2026-12-21T12:22 | [#11223](https://github.com/openova-io/openova/pull/11223) | fix(sovereign-ops): the first boot steps as a Go program the |  |
-| 2026-12-21T09:59 | [#11222](https://github.com/openova-io/openova/pull/11222) | #5078 | fix(preflight): checks 3 and 3f and the headroom check pass  |
 
 ---
 
