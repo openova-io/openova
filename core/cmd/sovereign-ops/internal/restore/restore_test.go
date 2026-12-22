@@ -690,3 +690,45 @@ func TestDrillReportsAnOpenBaoThatEnded(t *testing.T) {
 		t.Fatalf("want the end of the output without the token, got %v", err)
 	}
 }
+
+// TestDrillStartsAgainWhenItsPortWasTaken: a scratch OpenBao that ended
+// because another process took its port between the choice and its listen is
+// started again on another port, a bounded number of times; an end for another
+// reason is not.
+func TestDrillStartsAgainWhenItsPortWasTaken(t *testing.T) {
+	const taken = "Error initializing listener: listen tcp 127.0.0.1:1: bind: address already in use\n"
+	for _, tc := range []struct {
+		name string
+		logs []string
+		want string
+	}{
+		{"taken once", []string{taken, "Error: no such flag\n"}, "no such flag"},
+		{"taken every time", []string{taken, taken, taken, taken, taken, "one start too many\n"}, "address already in use"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, creds := inputs(t, b64(key32(t)))
+			asked, starts := 0, 0
+			d := deps{client: http.DefaultClient,
+				listen: func() (string, error) { asked++; return fmt.Sprintf("127.0.0.1:%d", asked), nil },
+				pause:  func(context.Context) error { t.Fatal("paused after the child ended"); return nil },
+				start: func(_, dir, addr, _ string) (*child, error) {
+					if addr != fmt.Sprintf("127.0.0.1:%d", asked) || starts >= len(tc.logs) {
+						t.Fatalf("start %d on %s", starts+1, addr)
+					}
+					log := filepath.Join(dir, "openbao.log")
+					must(t, os.WriteFile(log, []byte(tc.logs[starts]), 0o600))
+					starts++
+					done := make(chan struct{})
+					close(done)
+					return &child{done: done, kill: func() {}, log: log}, nil
+				}}
+			_, err := run(context.Background(), config{backup: file, creds: creds}, d)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error with %q, got %v", tc.want, err)
+			}
+			if want := min(len(tc.logs), ports); starts != want || asked != want {
+				t.Errorf("%d starts on %d ports, want %d", starts, asked, want)
+			}
+		})
+	}
+}
