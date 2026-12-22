@@ -29974,28 +29974,76 @@ packages:
   epic: null
   type: fix
   wave: W1d
-  size: XS
+  size: M
   lane: CONTRACTS
   depends_on: [SVC-130, SVC-135, SVC-170]
   after: [FND-011, FND-096, FND-152, FND-193, FND-203, CLD-143, CLD-151, SOV-322, SOV-720, SEC-103, SEC-104, SEC-105, SEC-224, SEC-274, SEC-330, NET-040, NET-221, NET-222, NET-227, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-290, SVC-320, SVC-330, SVC-360, CTL-346, CTL-347, AIP-070, AIP-116, AIP-141, AIP-181, AIP-183, AIP-184, AIP-203, AIP-204, AIP-226, AIP-228, AIP-243, AIP-244, AIP-245, AIP-291, INF-110, INF-160, INF-240, INF-260, INF-450, INF-465, MIG-102, MIG-152, ACC-050, ACC-122, PRD-201, PRD-208, PRD-209, PRD-301, PRD-302, PRD-303, PRD-304, PRD-305, PRD-306, PRD-507, PRD-604, PRD-606, PRD-703]
   touches:
+  - platform/bp-vcluster-helmrepo/blueprint.yaml
+  - platform/cert-manager/blueprint.yaml
+  - platform/cert-manager-issuers/blueprint.yaml
+  - platform/cert-manager-powerdns-webhook/blueprint.yaml
+  - platform/cilium/blueprint.yaml
+  - platform/cnpg/blueprint.yaml
+  - platform/crossplane/blueprint.yaml
+  - platform/crossplane-claims/blueprint.yaml
+  - platform/dragonfly/blueprint.yaml
+  - platform/external-dns/blueprint.yaml
+  - platform/external-secrets/blueprint.yaml
+  - platform/external-secrets-stores/blueprint.yaml
+  - platform/flux/blueprint.yaml
+  - platform/gateway-api/blueprint.yaml
+  - platform/gitea/blueprint.yaml
+  - platform/harbor/blueprint.yaml
+  - platform/keycloak/blueprint.yaml
+  - platform/kured/blueprint.yaml
+  - platform/kyverno/blueprint.yaml
+  - platform/kyverno-policies/blueprint.yaml
+  - platform/nats-jetstream/blueprint.yaml
+  - platform/network-policies/blueprint.yaml
+  - platform/oidc-gate/blueprint.yaml
+  - platform/openbao/blueprint.yaml
+  - platform/postgres/blueprint.yaml
+  - platform/powerdns/blueprint.yaml
+  - platform/reloader/blueprint.yaml
+  - platform/seaweedfs/blueprint.yaml
+  - platform/sovereign-tls-vars/blueprint.yaml
+  - platform/sso-bridge/blueprint.yaml
+  - platform/storage-ready/blueprint.yaml
+  - platform/valkey/blueprint.yaml
+  - platform/_catalog/gate-record.yaml
+  - scripts/generate-catalog.py
+  - scripts/tests/test_generate_catalog.py
+  - .github/workflows/check-catalog-generated-drift.yaml
+  - tools/guards/cmd/trigger-reads/reads.yaml
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "cat platform/*/blueprint.yaml products/*/blueprint.yaml | grep -c -E '^  lifecycle: supported$'"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "python3 -c 'import glob,json,sys,yaml; run=yaml.safe_load(open(\"platform/_catalog/gate-record.yaml\"))[\"gateRecord\"]; f,=glob.glob(\"docs/ledger/acceptance/*-\"+run+\".json\"); r=json.load(open(f))[\"artifacts\"][\"charts\"]; regs={c[\"region\"] for c in r}; ok={}; [ok.setdefault(c[\"blueprint\"],set()).add(c[\"region\"]) for c in r if c.get(\"functionTest\")==\"pass\"]; cards=[yaml.safe_load(open(p)) for g in (\"platform/*/blueprint.yaml\",\"products/*/blueprint.yaml\") for p in glob.glob(g)]; sup={c[\"metadata\"][\"name\"] for c in cards if c[\"spec\"].get(\"lifecycle\")==\"supported\"}; want={c[\"metadata\"][\"name\"] for c in cards if ok.get(c[\"metadata\"][\"name\"])==regs}; print(\"supported\",len(sup),\"not proven\",sorted(sup-want),\"not promoted\",sorted(want-sup)); sys.exit(not(sup==want and len(sup)==32))'"
+  - id: A2
+    run: "out=\"$(python3 scripts/generate-catalog.py --self-test)\" && test \"$(grep -c -E '^ok +(supported with the committed record name exits 0|supported with neither --gate-record nor the committed name exits 2|committed name without a record file exits 2|supported chart at an unproven minor is written as experimental|supported with a failed test exits 2) ' <<<\"$out\")\" = 5 && python3 scripts/tests/test_generate_catalog.py"
+  - id: A3
+    run: "python3 scripts/generate-catalog.py --check && python3 scripts/generators/components.py --check && sh tools/guards/cmd/kit-rings/write.sh --check && ! grep -q -E 'generate-catalog\\.py.*--gate-record' .github/workflows/check-catalog-generated-drift.yaml && grep -q -F 'counting_records' .github/workflows/check-catalog-generated-drift.yaml && cd tools/guards && go run ./cmd/storefront-list --check"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 45
+    lines: 900
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'lifecycle: supported on exactly the proven Blueprints'
+  delivers: "lifecycle: supported on exactly the 32 Blueprints whose function test passed in every region of the gate record that platform/_catalog/gate-record.yaml names. The generator reads that name when it is started without --gate-record, so every caller proves the same record, and the drift workflow fails when the named record does not count."
 - id: SVC-360
   title: Delete the unused backing-service generator (after the topology freeze)
   area: SVC
@@ -30068,7 +30116,6 @@ packages:
   touches:
   - products/catalyst/chart/crds/blueprint.yaml
   - .github/workflows/preflight-blueprint-crd-cel.yaml
-  - docs/ledger/deleted-paths.txt
   - products/catalyst/chart/crds/tests/blueprint-sample-valid.yaml
   - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
   - docs/generated/custom-resources.md
@@ -30076,16 +30123,26 @@ packages:
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "python3 -c 'import glob,json,subprocess as s,yaml; d=yaml.safe_load(open(\"products/catalyst/chart/crds/blueprint.yaml\")); v=\" \".join(sorted(x[\"name\"] for x in d[\"spec\"][\"versions\"])); ps=[p for g in (\"platform/*/blueprint.yaml\",\"products/*/blueprint.yaml\",\"products/*/chart/blueprint.yaml\") for p in glob.glob(g)]; old=sum(1 for p in ps if yaml.safe_load(open(p)).get(\"apiVersion\")!=\"catalyst.openova.io/v1\"); rs=[json.load(open(p)) for p in glob.glob(\"docs/ledger/acceptance/*.json\")]; cs={r[\"candidate\"][\"commit\"] for r in rs if r.get(\"run_in\")==\"cloud\" and (r.get(\"producer\") or {}).get(\"kind\")==\"workflow\" and (r.get(\"candidate\") or {}).get(\"commit\")}; train=any(s.run([\"git\",\"cat-file\",\"-e\",c+\":docs/ledger/plan/done/SVC-040.yaml\"],stderr=s.DEVNULL).returncode==0 for c in cs); print(\"versions:\",v,\"| cards not on v1:\",old,\"| release train:\",\"yes\" if train else \"no\")'"
+    expect: "versions: v1 v1alpha1 | cards not on v1: 0 | release train: yes"
+  acceptance:
+  - id: A1
+    run: "test \"$(python3 -c 'import yaml; d=yaml.safe_load(open(\"products/catalyst/chart/crds/blueprint.yaml\")); print([(v[\"name\"],v[\"served\"],v[\"storage\"]) for v in d[\"spec\"][\"versions\"]])')\" = \"[('v1', True, True)]\""
+  - id: A2
+    run: "python3 scripts/generators/custom-resources.py --check && ! grep -q -F 'catalyst.openova.io/v1alpha1/Blueprint' products/catalyst/bootstrap/api/internal/intent/crds/schemas.json && cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestSchemasMatchSources$' ./internal/intent/)\" && test \"$(grep -c -E '^--- PASS: TestSchemasMatchSources ' <<<\"$out\")\" = 1"
+  - id: A3
+    run: "test -z \"$(git grep -l -E '^apiVersion: *\"?catalyst.openova.io/v1alpha1' -- 'platform/*/blueprint.yaml' 'products/*/blueprint.yaml' 'products/*/chart/blueprint.yaml' products/catalyst/chart/crds/tests/blueprint-sample-valid.yaml)\" && grep -q -F 'storedVersions' .github/workflows/preflight-blueprint-crd-cel.yaml"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 5
+    lines: 150
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'The v1alpha1 entry leaves the versions list of the Blueprint definition; v1 stays served and stored. Precondition: no tracked file outside docs carries apiVersion catalyst.openova.io/v1alpha1 with kind Blueprint, and SVC-040 has been on main for one release train. Stop condition: a writer in the API or a controller still emits v1alpha1 for this kind.'
+  delivers: "The v1alpha1 entry leaves the versions list of the Blueprint definition, so v1 is the only version served and stored. The files generated from the definition and the valid sample follow, and the workflow that applies the definition to a real API server proves it. It starts when every Blueprint card is on v1 and SVC-040 has been on main for one release train: a gate record of the cloud environment, written by the gate workflow, names a candidate whose tree holds the done marker of SVC-040. Stop condition: Go code outside tests still writes a Blueprint object as v1alpha1."
 - id: CTL-010
   title: 'Guard: no new direct cluster write'
   area: CTL
@@ -37924,22 +37981,44 @@ packages:
   depends_on: [CMP-092, SEC-095]
   after: [FND-011, SOV-740, SEC-330, SVC-040, SVC-041, CMP-068, CMP-086, CMP-111, CMP-113, CMP-114, CMP-156]
   touches:
-  - platform/kyverno-policies/chart/model/checks.yaml
   - docs/ledger/gates.yaml
+  - products/catalyst/bootstrap/api/internal/compliance/producers.go
+  - products/catalyst/bootstrap/api/internal/compliance/routes.go
+  - products/catalyst/bootstrap/api/internal/compliance/secrets.go
+  - products/catalyst/bootstrap/api/internal/compliance/secrets_test.go
+  - products/catalyst/bootstrap/api/internal/compliance/secret-object-register.yaml
+  - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
+  - products/catalyst/bootstrap/api/internal/k8scache/kinds_test.go
+  - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/api.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/ClustersTab.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/ClustersTab.test.tsx
+  - tests/acceptance/sovereign/internal/suite/check_secret_signals.go
+  - tests/acceptance/sovereign/internal/suite/check_secret_signals_test.go
   resources: []
   flips: [CMP-G29]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "awk '/^- id: CMP-G29$/{f=1; next} f && /^- id: /{exit} f && /^  state: /{print $2}' docs/ledger/gates.yaml"
+    expect: "not-built"
+  acceptance:
+  - id: A1
+    run: "cmp scripts/secret-guard-baselines/secret-object-register.yaml products/catalyst/bootstrap/api/internal/compliance/secret-object-register.yaml && test \"$(grep -c -E 'resources: \\[.*\"pushsecrets\".*\\]' products/catalyst/chart/templates/clusterrole-cutover-driver.yaml)\" = 1 && cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^Test(EveryAnswerOfTheSecretSignals|TheSecretSignalsAreNeverScored|TheSecretRegisterCopyIsCurrent)$' ./internal/compliance/)\" && test \"$(grep -c -E '^--- PASS: Test(EveryAnswerOfTheSecretSignals|TheSecretSignalsAreNeverScored|TheSecretRegisterCopyIsCurrent) ' <<<\"$out\")\" = 3 && go test -count=1 ./internal/k8scache/"
+  - id: A2
+    run: "test \"$(awk '/^- id: CMP-G29$/{f=1; next} f && /^- id: /{exit} f && /^  (state: expected-fail|implementation: tests\\/acceptance\\/sovereign\\/internal\\/suite\\/check_secret_signals\\.go)$/{n++} END{print n+0}' docs/ledger/gates.yaml)\" = 2 && cd tests/acceptance/sovereign && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestSecretSignalsCheck$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: TestSecretSignalsCheck ' <<<\"$out\")\" = 1"
+  - id: A3
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/posture/ClustersTab.test.tsx --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/posture/ClustersTab\\.test\\.tsx > .*secrets signals' \"$out\")\" -ge 4"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 18
+    lines: 1800
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'Secrets axis: the signals of the secrets area.'
+  delivers: "The three secrets signals of each region on route R18 and on the Clusters view: Secret objects that the exception register does not name (limit: allowedUnmatched of the register), register entries past their review date (limit 0) and static secrets older than 30 days (limit 0). Each is counted from the cache of the region and shown with its limit; none is scored. CMP-G29 compares them with the objects."
 - id: CMP-155
   title: Access signals on the posture hub
   area: CMP
