@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T08:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-22T08:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-22T08:37 | [#11254](https://github.com/openova-io/openova/pull/11254) | #11167 | fix(aws): a region carries up to 80 workers, the 15 machines |
 | 2026-12-22T01:16 | [#11251](https://github.com/openova-io/openova/pull/11251) | #11249 | fix(providers): the aws profile offers the two sizes a free- |
 | 2026-12-22T00:35 | [#11250](https://github.com/openova-io/openova/pull/11250) | #11245 | fix(guards): the direct-pin test reads the tag from the tree |
 | 2026-12-22T07:19 | [#11249](https://github.com/openova-io/openova/pull/11249) | #11252 | fix(aws): the control plane boots from the image of the pinn |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T12:22 | [#11223](https://github.com/openova-io/openova/pull/11223) | fix(sovereign-ops): the first boot steps as a Go program the |  |
 | 2026-12-21T09:59 | [#11222](https://github.com/openova-io/openova/pull/11222) | #5078 | fix(preflight): checks 3 and 3f and the headroom check pass  |
 | 2026-12-21T10:21 | [#11221](https://github.com/openova-io/openova/pull/11221) | fix(providers): the contract carries a region's global posit |  |
-| 2026-12-21T11:32 | [#11220](https://github.com/openova-io/openova/pull/11220) | #11218 | fix(node-content): build the signed, reproducible artifact a |
 
 ---
 
