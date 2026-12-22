@@ -86,7 +86,7 @@ func runBatch(args []string, stdout, stderr io.Writer) int {
 	repo := fs.String("repo", ".", "the checkout (its git config holds the signing key; the commits are the release writer's, releaseWriter)")
 	remote := fs.String("remote", "origin", "the remote that holds main and release/pending")
 	at := fs.String("time", time.Now().UTC().Format(timeLayout), "the time of the cut, "+timeLayout)
-	attempts := fs.Int("attempts", 3, "how often the cut starts again when main moved")
+	attempts := fs.Int("attempts", 3, "how many attempts the cut makes when main moves in a file it reads or writes")
 	check := fs.String("content-check", "", "the release-set check (default <repo>/scripts/check-chart-content-after-version.py)")
 	repository := fs.String("registry", "", "the chart registry, oci://ghcr.io/<org>; a cut that is pushed refuses to start without it (a dry run without it publishes nothing)")
 	signKey := fs.String("sign-key", "", "the cosign key the charts are signed with (env://RELEASE_KEY); keyless signing needs no key")
@@ -447,13 +447,17 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 	section("Signed (published by a cut that stopped before the signature):", signed)
 	section("Released:", p.released)
 	fmt.Fprintf(&body, "\nCandidate-Cut: %s\nPending-Applied: %s\n", o.time, applies)
-	ct := []string{tree, "-p", head, "-m", body.String()}
-	if o.sign {
-		ct = append(ct, "-S") // P4 knows a cut by the release writer's signature, not by its text
-	} else if o.dry {
+	if !o.sign && o.dry {
 		say(o.stderr, "batch: dry run: the cut's commit is not signed (a pushed cut signs it with the release writer's key)\n")
 	}
-	commit, err := w.commitTree(ct...)
+	commitOn := func(tree, parent string) (string, error) {
+		ct := []string{tree, "-p", parent, "-m", body.String()}
+		if o.sign {
+			ct = append(ct, "-S") // P4 knows a cut by the release writer's signature, not by its text
+		}
+		return w.commitTree(ct...)
+	}
+	commit, err := commitOn(tree, head)
 	if err != nil {
 		return "", false, err
 	}
@@ -472,14 +476,11 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 		}
 	}
 	if !o.dry && len(p.jobs) > 0 {
-		// A main that moved while the guards ran refuses the push below: the cut starts again now,
-		// before it publishes anything for a commit that cannot land.
-		now, err := remoteRefs(g, o.remote, "refs/heads/main")
-		if err != nil {
-			return "", false, err
-		}
-		if now["refs/heads/main"] != head {
-			return "", true, nil
+		// A main that moved while the guards ran refuses the push below: the cut looks now, before
+		// it publishes anything for a commit that cannot land.
+		var ok bool
+		if head, commit, ok, err = carry(o, g, head, commit, commitOn); err != nil || !ok {
+			return "", err == nil, err
 		}
 	}
 	if err := p.publish(o, w, commit); err != nil {
@@ -490,16 +491,26 @@ func cutOnce(o cutOptions) (sha string, moved bool, err error) {
 		say(o.stderr, "batch: dry run: %s would be pushed to main over %s; release/pending is not reset\n", short(commit), short(head))
 		return commit, false, nil
 	}
-	if err := o.step("push"); err != nil {
-		return "", false, err
-	}
-	if _, perr := g.run("push", "--quiet", o.remote, commit+":refs/heads/main"); perr != nil {
-		// Only a main that moved is a race (the cut starts again); any other refusal is reported as
-		// it is, with the whole ref.
+	for try := 1; ; try++ {
+		if err := o.step("push"); err != nil {
+			return "", false, err
+		}
+		_, perr := g.run("push", "--quiet", o.remote, commit+":refs/heads/main")
+		if perr == nil {
+			break
+		}
+		// Only a main that moved is a race (the commit is carried over, or the cut starts again);
+		// any other refusal is reported as it is, with the whole ref.
 		if err := pushError(g, o.remote, "refs/heads/main", head, perr); err != nil {
 			return "", false, err
 		}
-		return "", true, nil
+		if try == pushTries {
+			return "", true, nil
+		}
+		var ok bool
+		if head, commit, ok, err = carry(o, g, head, commit, commitOn); err != nil || !ok {
+			return "", err == nil, err
+		}
 	}
 	dropPins(o, g, read)
 	return commit, false, nil
