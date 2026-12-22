@@ -147,6 +147,12 @@ openbao:
   # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
   address: ""
 
+# The function test (templates/tests/function-test.yaml). timeoutSeconds is the
+# bound T of docs/RUNBOOKS.md section 4.5; the kit slot states it.
+functionTest:
+  image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
+  timeoutSeconds: 300
+
 # The cluster's OpenTelemetry collector (bp-opentelemetry, OTLP over gRPC) the
 # gateway exports a trace of every request to, through its policy
 # model-tracing. Each span of a model call carries the gen_ai.* attributes the
