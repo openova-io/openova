@@ -210,7 +210,9 @@ run "group_in_pair_refuses_a_list_without_its_own_region" {
 # peer at position 1 runs its pods on 10.43.0.0/16 and its services on
 # 10.97.0.0/16. These six deployment ids are the six first hash bytes (11, 227,
 # 10, 226, 65, 64) that put the network of a one-region group on 10.43 or 10.97
-# when the bands are sized by the group's own region count.
+# when the bands are sized by the group's own region count. The hash modulus
+# counts the Sovereign's two positions too (216 - 10 = 206), so bytes 226 and
+# 227 take the raw bases 52 and 53, which lie on no band and stay there.
 run "group_in_pair_network_avoids_the_peer_ranges_byte_11" {
   command = plan
   variables {
@@ -232,7 +234,7 @@ run "group_in_pair_network_avoids_the_peer_ranges_byte_227" {
     regions_total_json = file("../_shared/testdata/regions-total.json")
   }
   assert {
-    condition     = local.region_vpc_cidr["region-a"] == "10.45.0.0/16"
+    condition     = local.region_vpc_cidr["region-a"] == "10.53.0.0/16"
     error_message = "The network must leave the pod ranges 10.42 and 10.43 of the Sovereign; got ${local.region_vpc_cidr["region-a"]}."
   }
 }
@@ -258,7 +260,7 @@ run "group_in_pair_network_avoids_the_peer_ranges_byte_226" {
     regions_total_json = file("../_shared/testdata/regions-total.json")
   }
   assert {
-    condition     = local.region_vpc_cidr["region-a"] == "10.44.0.0/16"
+    condition     = local.region_vpc_cidr["region-a"] == "10.52.0.0/16"
     error_message = "The network must leave the pod ranges 10.42 and 10.43 of the Sovereign; got ${local.region_vpc_cidr["region-a"]}."
   }
 }

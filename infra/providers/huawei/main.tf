@@ -94,7 +94,7 @@ locals {
   # (b2b00ce4c833badf) hashed to 66 and worked, hw302 to 47, hw300 to 126.
   #
   # Fix: keep the raw hash bucket and, when ANY region octet (raw + idx*10,
-  # idx in 0..N-1) lands in the pod band [42, 41+T] or the service band
+  # idx in 0..T-1) lands in the pod band [42, 41+T] or the service band
   # [96, 95+T], shift the base UP by T (the band width). A non-colliding
   # hash is untouched, so every existing Sovereign keeps its CIDRs.
   #
@@ -105,6 +105,15 @@ locals {
   # service range 10.(96+position), so the bands are T wide: a one-region
   # Huawei group sized them by its own N=1 and could take 10.43.0.0/16 or
   # 10.97.0.0/16, the pod and service ranges of the region at position 1.
+  # A region of this group sits at its position in the Sovereign
+  # (regions_by_position below), any of 0..T-1, and its octet is
+  # base + 10*position. So every formula here uses T, never N: the modulus,
+  # and the positions idx in 0..T-1 that are checked. With idx in 0..N-1 a
+  # Huawei region at position 1 had its octet raw + 10 unchecked: first bytes
+  # 0, 1, 216 and 217 gave the pods 10.42 / 10.43, 54 and 55 the services
+  # 10.96 / 10.97, and 206 to 215 an octet above 247 (byte 215: 10.257, not
+  # an address). The base now depends on the id and T only, and a Sovereign
+  # whose regions are all in this group (T = N) keeps its ranges.
   #
   # NET-100: that rule holds for one and two regions, and they keep it. From
   # three regions on the pod supernet is 10.40.0.0/13 (local.pod_supernet),
@@ -112,59 +121,65 @@ locals {
   # the rule that lands there takes the smallest free shift instead
   # (cidr_base_free_shifts below).
   #
-  # PROOF of the +T rule (1 <= N <= T <= 5; used for T <= 2):
-  #   Say region i hit a band [B, B+T-1] (B = 42 or 96) at offset
-  #   p = raw + 10*i - B, 0 <= p <= T-1. After the shift every region octet
-  #   is (raw + T) + 10*idx = B + (p + T + 10*k) with k = idx - i in
-  #   [-(N-1), N-1] and p + T in [T, 2T-1].
+  # PROOF of the +T rule (1 <= T <= 5; used for T <= 2). The positions
+  # checked are 0..T-1, every position a region of this group can hold:
+  #   Say position i hit a band [B, B+T-1] (B = 42 or 96) at offset
+  #   p = raw + 10*i - B, 0 <= p <= T-1. After the shift every position
+  #   octet is (raw + T) + 10*idx = B + (p + T + 10*k) with k = idx - i in
+  #   [-(T-1), T-1] and p + T in [T, 2T-1].
   #     k = 0: offset >= T            -> above the band top B+T-1.
   #     k > 0: offset >= T + 10       -> above the band top.
   #     k < 0: offset <= 2T-1-10 < 0  -> below the band bottom (needs T<=5).
   #   So no shifted octet re-enters the band that was hit. The OTHER band is
   #   unreachable too: a pod hit keeps every shifted octet
-  #   <= 41+T + T + 10*(N-1) <= 31+12T <= 91 < 96, and a service hit keeps
-  #   every shifted octet >= 96+T - 10*(N-1) >= 106-9T >= 61 > 41+T. (No raw
-  #   base can hit BOTH bands: that needs 41+T >= 96-10*(N-1), i.e. T >= 6.)
-  #   Overflow: the largest colliding raw is 95+T (service hit at idx 0), so
-  #   the largest shifted last-region octet is 95+T + T + 10*(N-1)
-  #   <= 85+12T <= 145 <= 247 — the OVERFLOW FIX ceiling above still holds.
+  #   <= 41+T + T + 10*(T-1) = 31+12T <= 91 < 96, and a service hit keeps
+  #   every shifted octet >= 96+T - 10*(T-1) = 106-9T >= 61 > 41+T. (No raw
+  #   base can hit BOTH bands: that needs 41+T >= 96-10*(T-1), i.e. T >= 6.)
+  #   Overflow: the modulus keeps raw + 10*(T-1) <= 247; the largest
+  #   colliding raw is 95+T (service hit at idx 0), so the largest shifted
+  #   last-position octet is 95+T + T + 10*(T-1) = 85+12T <= 145 <= 247 —
+  #   the OVERFLOW FIX ceiling above still holds.
   #   Worked, N=T=2 (region-b = +10): raw 32->34, 33->35, 42->44, 43->45,
   #   86->88, 87->89, 96->98, 97->99; e68e79721ecbde62: 42 -> 44 / 54.
-  #   Worked, N=1 T=2 (the Huawei group of a pair): raw 42->44, 43->45,
-  #   96->98, 97->99.
-  # Enumerated for every hash byte x T in 1..6 x N in 1..T by
+  #   Worked, N=1 T=2 (the Huawei group of a pair): the base is the one of
+  #   N=T=2, so at position 0 raw 42->44, 43->45, 96->98, 97->99 and at
+  #   position 1 (octet base + 10) raw 32->34 (44), 33->35 (45), 86->88 (98),
+  #   87->89 (99).
+  # Enumerated for every hash byte x T in 1..6 x every position 0..T-1 of a
+  # region of this group by
   # scripts/check-vpc-cidr-no-pod-overlap.py (CI: infra-huawei-tofu.yaml),
   # which also parses the 32/216/10/42/96 and 40/47/16 literals so drift is
   # caught.
-  cidr_base_raw = 32 + (parseint(substr(sha256(var.deployment_id), 0, 2), 16) % (216 - (length(var.regions) - 1) * 10))
+  cidr_base_raw = 32 + (parseint(substr(sha256(var.deployment_id), 0, 2), 16) % (216 - (local.region_total - 1) * 10))
 
-  # TRUE when any region's node-VPC second octet (raw + idx*10) lands in the
-  # pod band [42, 42+T-1] or the service band [96, 96+T-1]. The 42 / 96
-  # literals MUST equal the ones in region_cluster_cidr / region_service_cidr
-  # below (the guard parses both sites and fails on drift).
+  # TRUE when the node-VPC second octet (raw + idx*10) of any position
+  # idx in 0..T-1 of the Sovereign lands in the pod band [42, 42+T-1] or the
+  # service band [96, 96+T-1]. The 42 / 96 literals MUST equal the ones in
+  # region_cluster_cidr / region_service_cidr below (the guard parses both
+  # sites and fails on drift).
   cidr_base_hits_overlay = anytrue([
-    for idx in range(length(var.regions)) :
+    for idx in range(local.region_total) :
     (local.cidr_base_raw + idx * 10 >= 42 && local.cidr_base_raw + idx * 10 <= 42 + local.region_total - 1)
     || (local.cidr_base_raw + idx * 10 >= 96 && local.cidr_base_raw + idx * 10 <= 96 + local.region_total - 1)
   ])
 
-  # The shift of the rule above: +T when a region octet hits a band, else 0.
+  # The shift of the rule above: +T when a position octet hits a band, else 0.
   cidr_base_old_shift = local.cidr_base_hits_overlay ? local.region_total : 0
 
   # NET-100 — a Sovereign of three to six regions (variables.tf allows at
   # most six). The node-VPC octets must stay out of the whole pod supernet
   # 10.40.0.0/13, octets 40 to 47, and out of the service band [96, 96+T-1].
-  # This list holds every shift s in 0..15 for which no region octet
-  # (raw + s + idx*10) lands in either band. The base keeps the shift of the
-  # rule above when that shift is in the list, so a Sovereign keeps its CIDRs
-  # unless a node VPC lies in the supernet; otherwise it takes the smallest
-  # shift of the list. For every hash byte, T in 3..6 and N in 1..T the list
-  # is not empty and the last region octet stays at or below 247. A Sovereign
+  # This list holds every shift s in 0..15 for which no position octet
+  # (raw + s + idx*10, idx in 0..T-1) lands in either band. The base keeps the
+  # shift of the rule above when that shift is in the list, so a Sovereign
+  # keeps its CIDRs unless a node VPC lies in the supernet; otherwise it takes
+  # the smallest shift of the list. For every hash byte and T in 3..6 the list
+  # is not empty and the last position octet stays at or below 247. A Sovereign
   # of one or two regions does not use this list: its CIDRs never move.
   cidr_base_free_shifts = [
     for s in range(16) : s
     if !anytrue([
-      for idx in range(length(var.regions)) :
+      for idx in range(local.region_total) :
       (local.cidr_base_raw + s + idx * 10 >= 40 && local.cidr_base_raw + s + idx * 10 <= 47)
       || (local.cidr_base_raw + s + idx * 10 >= 96 && local.cidr_base_raw + s + idx * 10 <= 96 + local.region_total - 1)
     ])
