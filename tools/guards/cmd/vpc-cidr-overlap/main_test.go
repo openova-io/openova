@@ -43,20 +43,27 @@ func TestTheRepositorysFormulaPasses(t *testing.T) {
 
 func TestExitCodes(t *testing.T) {
 	text, _ := source(t)
-	drifted := t.TempDir() + "/main.tf"
-	if err := os.WriteFile(drifted, []byte(mutate(t, text, "local.cidr_base_free_shifts[0])", "0)")), 0o600); err != nil {
-		t.Fatal(err)
+	drifted, failing := t.TempDir()+"/main.tf", t.TempDir()+"/main.tf"
+	for path, mutated := range map[string]string{
+		drifted: mutate(t, text, "local.cidr_base_free_shifts[0])", "0)"),
+		failing: mutate(t, text, `local.region_total <= 2 ? "10.42.0.0/15"`, `local.region_total <= 2 ? "10.44.0.0/15"`),
+	} {
+		if err := os.WriteFile(path, []byte(mutated), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, c := range []struct {
 		name string
 		args []string
+		want int
 	}{
-		{"no file named", nil},
-		{"a file that is not there", []string{"-main-tf", t.TempDir() + "/none.tf"}},
-		{"a drifted file", []string{"-main-tf", drifted}},
+		{"no file named", nil, 2},
+		{"a file that is not there", []string{"-main-tf", t.TempDir() + "/none.tf"}, 2},
+		{"a drifted file", []string{"-main-tf", drifted}, 2},
+		{"a formula that parses and fails", []string{"-main-tf", failing}, 1},
 	} {
-		if rc := run(c.args, io.Discard, io.Discard); rc != 2 {
-			t.Errorf("%s: exit %d, want 2", c.name, rc)
+		if rc := run(c.args, io.Discard, io.Discard); rc != c.want {
+			t.Errorf("%s: exit %d, want %d", c.name, rc, c.want)
 		}
 	}
 }

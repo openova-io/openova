@@ -65,7 +65,9 @@ var laterDefinitions = []laterDefinition{{
 }}
 
 // ldwActions are the two parts of a HelmRelease's spec that set the wait. They
-// are field names: this file runs no Helm command and renders no chart.
+// are field names: this file runs no Helm command and renders no chart. It is
+// an array, not a slice, because the guard umbrella-deps (tools/guards) reads a
+// string slice that starts with "install" as the arguments of a Helm command.
 var ldwActions = [2]string{"install", "upgrade"}
 
 // ldwCarries tells whether a chart has a YAML file naming the definition. A
