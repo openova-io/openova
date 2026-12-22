@@ -104,7 +104,7 @@ spec:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     enabled: true
-    image: ghcr.io/openova-io/openova/catalyst-api:1945456
+    image: ghcr.io/openova-io/openova/catalyst-api:e7b0279
     runner:
       image: ghcr.io/openova-io/openova/machine-runner:7cb22e1@sha256:623900b82925c2f3e8bfe57a72a216c4d11d39fcd5ce135a1b3e2a058474da3c
     evidence:
