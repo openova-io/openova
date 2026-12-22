@@ -3,8 +3,8 @@ package bootstrapkit
 // AIP-204: kit slot 86 installs the agent platform (bp-kagent) in cluster mode,
 // and its post-render step is what deletes the substrate's cluster-wide read of
 // Secrets, narrows its controller, gives the API server a database URL with no
-// password, mounts the CA pools from OpenBao and admits the Organization
-// controller to the API server. A post-render patch that selects nothing is a
+// password, mounts the CA pools from OpenBao and admits the agent-space Pods of
+// the Organization controller to the API server. A post-render patch that selects nothing is a
 // silent no-op: the release still installs. So the releases substrate and
 // substrate-atelet of the slot are rendered here as helm-controller installs
 // them (helm template with the release's name, namespace and values, the
@@ -71,11 +71,13 @@ const k86ControllerRules = `[
  {"apiGroups":["networking.k8s.io"],"resources":["networkpolicies"],"verbs":["get","list","watch"]}]`
 
 // k86IngressRule is the one rule the API server's policy gains: TCP 443 from
-// the Organization controller's pods of catalyst-system and from each
-// Organization's kagent controller.
+// the pods of catalyst-system that call it, the agent-space Deployment of the
+// Organization controller, and from each Organization's kagent controller.
+// TestOrganizationAgentSpace_AdmittedByTheAPIServer renders the umbrella's
+// Deployment beside it and holds the two to the same label.
 const k86IngressRule = `{"from":[
  {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},
-  "podSelector":{"matchLabels":{"app.kubernetes.io/name":"organization-controller"}}},
+  "podSelector":{"matchLabels":{"app.kubernetes.io/name":"organization-agent-space-controller"}}},
  {"namespaceSelector":{"matchLabels":{"openova.io/tier":"org"}},
   "podSelector":{"matchLabels":{"app.kubernetes.io/name":"kagent","app.kubernetes.io/component":"controller"}}}],
  "ports":[{"protocol":"TCP","port":443}]}`
@@ -336,11 +338,32 @@ func k86Findings(sub, up, atelet, docs []map[string]any) []string {
 			add("ca-pools", "podcertificate-controller volume %s reads a Secret", k86Str(k86Get(v, "name")))
 		}
 	}
-	spc := k86Find(docs, "SecretProviderClass", "podcertificate-controller-ca-pools")
+	// The SecretProviderClass is rendered by the release, never a raw object of
+	// the slot: its CRD comes from a release of the kit, and a raw object of
+	// that kind fails the kit's dry-run on a fresh cluster. It reads only the
+	// signer's own subtree of mounted/, which OpenBao's role workload lets that
+	// one ServiceAccount read.
+	spc := k86Find(sub, "SecretProviderClass", "podcertificate-controller-ca-pools")
+	sa := k86Str(k86Get(pc, "spec", "template", "spec", "serviceAccountName"))
+	wantPath := "mounted/data/" + k86NS + "/sa/" + sa + "/ca-pools"
+	if k86Find(docs, "SecretProviderClass", "podcertificate-controller-ca-pools") != nil {
+		add("ca-pools", "the slot holds the SecretProviderClass podcertificate-controller-ca-pools as a raw object")
+	}
 	if spc == nil || k86Str(k86Get(spc, "metadata", "namespace")) != k86NS || k86Str(k86Get(spc, "spec", "provider")) != "openbao" {
-		add("ca-pools", "the slot holds no SecretProviderClass podcertificate-controller-ca-pools of the provider openbao in %s", k86NS)
-	} else if k86Get(spc, "spec", "secretObjects") != nil {
-		add("ca-pools", "the SecretProviderClass podcertificate-controller-ca-pools syncs a Secret object")
+		add("ca-pools", "the release renders no SecretProviderClass podcertificate-controller-ca-pools of the provider openbao in %s", k86NS)
+	} else {
+		if k86Get(spc, "spec", "secretObjects") != nil {
+			add("ca-pools", "the SecretProviderClass podcertificate-controller-ca-pools syncs a Secret object")
+		}
+		var objs []map[string]any
+		if err := yaml.Unmarshal([]byte(k86Str(k86Get(spc, "spec", "parameters", "objects"))), &objs); err != nil || len(objs) != 3 {
+			add("ca-pools", "the SecretProviderClass podcertificate-controller-ca-pools does not list the three pools (%v)", err)
+		}
+		for _, o := range objs {
+			if p := k86Str(o["secretPath"]); sa == "" || p != wantPath {
+				add("ca-pools", "the pool %v is read from %q, want the signer's own subtree %q", o["objectName"], p, wantPath)
+			}
+		}
 	}
 
 	// enforced-label and atelet-label: every workload under Cilium's mutual authentication.

@@ -1018,3 +1018,36 @@ func removeAgentSpaceFinalizer(org *orgapi.Organization) bool {
 	org.Finalizers = out
 	return removed
 }
+
+// AgentSpaceWaitReason is the reason of condition TeardownConditionType while a
+// deleted Organization waits for the agent-space Deployment to remove
+// AgentSpaceFinalizer.
+const AgentSpaceWaitReason = "WaitingForAgentSpace"
+
+// agentSpaceWaitMessage names who holds the deletion and the two ways out. It
+// is the same on every pass, so the status is written once.
+const agentSpaceWaitMessage = "waiting for the agent-space Deployment catalyst-organization-agent-space to remove the Organization's space on the agent platform and the finalizer " +
+	AgentSpaceFinalizer + "; if that Deployment is not running, repair it, or switch it off (controllers.organization.agentSpace.enabled=false) and the organization-controller removes the finalizer"
+
+// releaseAgentSpaceFinalizer runs once the Organization reconciler's own
+// teardown is done. With the agent-space Deployment switched off nothing else
+// removes AgentSpaceFinalizer, so it is dropped here; a space written before the
+// switch-off stays on the agent platform, and the log says so. With it on, the
+// finalizer is that Deployment's: the wait goes into the status as condition
+// Deleting, reason WaitingForAgentSpace, which is what the sovereign-admin sees
+// on an Organization held while that Deployment is crash-looping.
+func (r *Reconciler) releaseAgentSpaceFinalizer(ctx context.Context, org *orgapi.Organization) error {
+	if !containsFinalizer(org.Finalizers, AgentSpaceFinalizer) {
+		return nil
+	}
+	if r.AgentSpaceEnabled {
+		r.noteTeardown(ctx, org, AgentSpaceWaitReason, agentSpaceWaitMessage)
+		return nil
+	}
+	if _, err := r.writeFinalizers(ctx, org, removeAgentSpaceFinalizer); err != nil {
+		return fmt.Errorf("remove the agent-space finalizer: %w", err)
+	}
+	r.Log.Info("removed the agent-space finalizer: the agent-space Deployment is switched off; a space written before the switch-off stays on the agent platform",
+		"organization", org.Spec.Slug, "finalizer", AgentSpaceFinalizer)
+	return nil
+}

@@ -7,17 +7,23 @@
 # same chart (cluster false); it is not installed here.
 #
 # The one bootstrap owner of the Substrate's API is the Organization
-# controller's Pod Certificate identity. The Organization controller
-# (core/controllers/organization/internal/controller/agent_space.go) creates an
+# controller's Pod Certificate identity. The Organization controller's
+# agent-space Deployment (--agent-space,
+# core/controllers/organization/internal/controller/agent_space_reconciler.go;
+# the umbrella's organization-agent-space-deployment.yaml) creates an
 # Organization's space and grants that Organization's kagent controller editor
-# on it, before the Organization's install, and writes the router's caller list
-# and the credential provider's namespace policies into the two derived
-# ConfigMaps below. The post-render step of the release substrate points the
+# on it, and writes the router's caller list and the credential provider's
+# namespace policies into the two derived ConfigMaps below. The Organization
+# controller itself mounts nothing of this slot, so an Organization is created
+# whether the agent platform is installed, not Ready, or absent. The post-render step of the release substrate points the
 # router and the credential provider at those derived ConfigMaps, gives the
 # API server its database URL (client certificate, no password), admits the
 # Organization controller and the Organizations' kagent controllers to the API
 # server on 443 only, mounts the Pod Certificate CA pools from OpenBao by the
-# CSI driver (no Secret object), and narrows upstream's cluster-wide rights:
+# CSI driver (no Secret object; the SecretProviderClass is a template of the
+# chart, platform/kagent/chart/templates/podcert-ca-pools.yaml, because a raw
+# object of a kind a release of the kit installs fails the kit's dry-run on a
+# fresh cluster), and narrows upstream's cluster-wide rights:
 #   - the credential provider's cluster-wide read of every Secret is removed;
 #     it reads Secrets only in a namespace the Organization controller binds
 #     (an Organization's namespace);
@@ -95,12 +101,17 @@ spec:
         kind: HelmRepository
         name: bp-flux
         namespace: flux-system
+  # No wait (the Substrate's releases, AIP-204): the release is Ready once
+  # its objects are applied, so the agent platform coming up later never holds
+  # the kit, phase 1 or the hand-over.
   install:
     timeout: 5m
+    disableWait: true
     remediation:
       retries: 5
   upgrade:
     timeout: 5m
+    disableWait: true
     remediation:
       retries: 3
   values:
@@ -154,12 +165,17 @@ spec:
         kind: HelmRepository
         name: bp-flux
         namespace: flux-system
+  # No wait, as bp-kagent-atelet: the Substrate's Pods wait for the Pod
+  # Certificate CA pools in OpenBao and the database, and that wait must never
+  # hold the kit, phase 1 or the hand-over.
   install:
     timeout: 10m
+    disableWait: true
     remediation:
       retries: 5
   upgrade:
     timeout: 10m
+    disableWait: true
     remediation:
       retries: 3
   values:
@@ -276,9 +292,14 @@ spec:
                 - apiGroups: [networking.k8s.io]
                   resources: [networkpolicies]
                   verbs: [get, list, watch]
-          # The API server admits, on 443 only, the Organization controller
-          # (the bootstrap owner) and each Organization's kagent controller.
-          # An ingress rule has no merge key, so a strategic merge would restate
+          # The API server admits, on 443 only, the pods that call it: the
+          # agent-space Deployment of the Organization controller (the
+          # bootstrap owner; the umbrella's
+          # organization-agent-space-deployment.yaml, pod label
+          # organization-agent-space-controller, the only one with
+          # CATALYST_AGENT_SPACE_API_URL) and each Organization's kagent
+          # controller. The main organization-controller Deployment does not
+          # call this API and is not admitted. An ingress rule has no merge key, so a strategic merge would restate
           # upstream's rules; this one appends to them and keeps its target,
           # which the kit's guard (tools/guards/cmd/kit-policies) holds to
           # select an object.
@@ -296,7 +317,7 @@ spec:
                           kubernetes.io/metadata.name: catalyst-system
                       podSelector:
                         matchLabels:
-                          app.kubernetes.io/name: organization-controller
+                          app.kubernetes.io/name: organization-agent-space-controller
                     - namespaceSelector:
                         matchLabels:
                           openova.io/tier: org
@@ -425,31 +446,6 @@ spec:
                           tcpSocket:
                             port: api
                           periodSeconds: 10
----
-apiVersion: secrets-store.csi.x-k8s.io/v1
-kind: SecretProviderClass
-metadata:
-  name: podcertificate-controller-ca-pools
-  namespace: ate-system
-  labels:
-    catalyst.openova.io/slot: "86"
-spec:
-  provider: openbao
-  # No openbaoAddress (SEC-330): the CSI provider of slot 08 dials its own
-  # address, the listener of the stage.
-  parameters:
-    roleName: workload
-    audience: openbao
-    objects: |
-      - objectName: service-dns-pool.json
-        secretPath: mounted/data/ate-system/podcert/ca-pools
-        secretKey: service-dns
-      - objectName: pod-identity-pool.json
-        secretPath: mounted/data/ate-system/podcert/ca-pools
-        secretKey: pod-identity
-      - objectName: postgres-pool.json
-        secretPath: mounted/data/ate-system/podcert/ca-pools
-        secretKey: postgres
 ---
 # The Organization controller's record of every space name it ever created
 # (never reused) and the two derived configurations it writes. Flux creates
