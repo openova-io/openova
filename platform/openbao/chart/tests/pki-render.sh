@@ -784,6 +784,18 @@ done
 n="$(yq ea '[select(.kind == "Job" and .metadata.name != "openbao-listener-ca")] | length' "$d/render.yaml")"
 r="$(grep -c '^ROOT_TTL=' "$d/env" || true)"
 [ "$n" = 1 ] && [ "$r" = 0 ] && pass "secondary: one Job, with no root lifetime" || fail "secondary: $n Jobs, $r root lifetimes"
+# The peers' listener authorities come from the network registry before a public name answers: the
+# CronJob's account may read that one ConfigMap, and only where it is given peers.
+for v in primary2p secondary2p primary; do
+  yq -N -o=json -I=0 'select(.metadata.namespace == "flux-system") | del(.apiVersion) | .metadata |= .name' "$tmp/$v/render.yaml" > "$tmp/$v/registry-rbac"
+done
+RBAC='{"kind":"Role","metadata":"openbao-listener-ca-registry","rules":[{"apiGroups":[""],"resources":["configmaps"],"resourceNames":["sovereign-network-registry"],"verbs":["get"]}]}
+{"kind":"RoleBinding","metadata":"openbao-listener-ca-registry","roleRef":{"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":"openbao-listener-ca-registry"},"subjects":[{"kind":"ServiceAccount","name":"openbao-listener-ca","namespace":"openbao"}]}'
+for v in primary2p secondary2p; do
+  [ "$(cat "$tmp/$v/registry-rbac")" = "$RBAC" ] && pass "$v: the listener-ca account reads the network registry and nothing else in flux-system" \
+    || fail "$v: the objects in flux-system are: $(cat "$tmp/$v/registry-rbac")"
+done
+[ ! -s "$tmp/primary/registry-rbac" ] && pass "one region: no access to flux-system" || fail "one region: the objects in flux-system are: $(cat "$tmp/primary/registry-rbac")"
 # The secondary's script against the stand-in; the primary region answers at PRIMARY_ADDR.
 script_of "$d" > "$d/bootstrap.sh"
 mapfile -t jobenv < "$d/env"
