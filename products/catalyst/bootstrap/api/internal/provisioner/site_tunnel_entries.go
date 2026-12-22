@@ -13,6 +13,7 @@ type RegistryEntry struct {
 	Group        string              `json:"-"` // provider group; empty when the code names no region of the request
 	Code         string              `json:"code"`
 	ClusterName  string              `json:"clusterName"`
+	ClusterID    int                 `json:"clusterID,omitempty"` // 0: the pack publishes no id for the region
 	NodeCIDR     string              `json:"nodeCIDR"`
 	PodCIDR      string              `json:"podCIDR"`
 	MeshEndpoint RegistryEndpoint    `json:"meshEndpoint"`
@@ -65,4 +66,17 @@ func (r *Result) RegistryEntries(req Request) []RegistryEntry {
 		entries = append(entries, e)
 	}
 	return entries
+}
+
+// EntryOfRegion is the entry of entries whose code is the code of the request
+// region rs (its Code, else its cloud region), the one the pack of rs's group
+// published for it. false when no entry carries that code.
+func EntryOfRegion(entries []RegistryEntry, rs RegionSpec) (RegistryEntry, bool) {
+	code := strings.TrimSpace(regionCode(rs))
+	for _, e := range entries {
+		if code != "" && strings.TrimSpace(e.Code) == code {
+			return e, true
+		}
+	}
+	return RegistryEntry{}, false
 }

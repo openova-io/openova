@@ -130,9 +130,9 @@ func TestTwoProviders_EndToEnd_Engine(t *testing.T) {
 		}
 		// The merged outputs and the hand-over to the parent's wiring.
 		want := []RegistryEntry{
-			{Group: f.groups[0].Provider, Code: "zone-tag-a", ClusterName: "a-zone-tag-a", NodeCIDR: "10.0.0.0/16", PodCIDR: "10.240.0.0/16", MeshEndpoint: RegistryEndpoint{Port: 2379},
+			{Group: f.groups[0].Provider, Code: "zone-tag-a", ClusterName: "a-zone-tag-a", ClusterID: 1, NodeCIDR: "10.0.0.0/16", PodCIDR: "10.240.0.0/16", MeshEndpoint: RegistryEndpoint{Port: 2379},
 				SiteTunnel: &RegistrySiteTunnel{Endpoint: "192.0.2.23", Port: 51820, GatewayAddress: "10.0.0.10", TunnelAddress: "10.255.0.1/32"}},
-			{Group: f.groups[1].Provider, Code: "fsn1", ClusterName: "b-fsn1", NodeCIDR: "10.1.0.0/16", PodCIDR: "10.241.0.0/16", MeshEndpoint: RegistryEndpoint{Port: 2379},
+			{Group: f.groups[1].Provider, Code: "fsn1", ClusterName: "b-fsn1", ClusterID: 2, NodeCIDR: "10.1.0.0/16", PodCIDR: "10.241.0.0/16", MeshEndpoint: RegistryEndpoint{Port: 2379},
 				SiteTunnel: &RegistrySiteTunnel{Endpoint: "198.51.100.53", Port: 51821, GatewayAddress: "10.1.0.10", TunnelAddress: "10.255.0.2/32"}},
 		}
 		if got := res.RegistryEntries(f.req); !reflect.DeepEqual(got, want) {

@@ -55,6 +55,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshagents"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshidentity"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshstatus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sitetunnel"
@@ -471,7 +472,8 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	primaryKubeconfigPath, _ := h.resolvePrimaryKubeconfigPath(dep)
 
 	dep.mu.Lock()
-	regions, tunnelEntries := append([]provisioner.RegionSpec(nil), dep.Request.Regions...), sitetunnel.EntriesOf(dep.Result.RegistryEntries(dep.Request)) // the record is read under dep.mu
+	regions, published := append([]provisioner.RegionSpec(nil), dep.Request.Regions...), dep.Result.RegistryEntries(dep.Request) // the record is read under dep.mu
+	tunnelEntries := sitetunnel.EntriesOf(published)
 	secondaryPaths := make(map[string]string, len(dep.secondaryKubeconfigPaths))
 	for k, v := range dep.secondaryKubeconfigPaths {
 		secondaryPaths[k] = v
@@ -488,7 +490,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 		return nil, true, nil
 	}
 
-	slots := h.buildRegionSlots(dep, regions, primaryKubeconfigPath, secondaryPaths)
+	slots := h.buildRegionSlots(dep, regions, published, primaryKubeconfigPath, secondaryPaths)
 	if len(slots) < 2 {
 		h.log.Warn("clustermesh: fewer than 2 reachable regions, skipping",
 			"id", dep.ID,
@@ -632,11 +634,13 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 // substitute value for the region at slots[idx] — a YAML flow-sequence string
 // listing EVERY OTHER region's Cilium cluster.name (the identity the
 // cross-region DR CiliumNetworkPolicy matches via io.cilium.k8s.policy.cluster,
-// #4846). Each slot's clusterName was already derived (buildRegionSlots) via
+// #4846). Each slot's clusterName was already set by buildRegionSlots: for a
+// deployment of more than one provider, the clusterName the region's pack
+// published in the merged network registry; for one provider, derived via
 // provisioner.DeriveClusterMeshName (primary = `<label>-mesh`) /
-// DeriveSecondaryClusterMeshName (`<stem>-<region-no-digits>`), so this reuses
-// the SAME strings cilium-config carries on each cluster — the identity the
-// remote pods actually present.
+// DeriveSecondaryClusterMeshName (`<stem>-<region-no-digits>`) as the single
+// pack derives it. So this reuses the SAME strings cilium-config carries on
+// each cluster — the identity the remote pods actually present.
 //
 // Returns "[]" when there is no peer (single-region, or every other slot's
 // clusterName is empty), so the chart renders NO CiliumNetworkPolicy. Emitted
@@ -1485,11 +1489,18 @@ func (h *Handler) clusterMeshDynamicClient(kubeconfigPath string) (dynamic.Inter
 // `<kubeconfigsDir>/<id>-<region>.yaml`. The first non-empty region in
 // dep.Request.Regions is treated as the primary.
 //
+// published is the merged network registry the provider groups' packs
+// published (Result.RegistryEntries: nil for a deployment of one provider).
+// Each region's clusterName and clusterID are meshidentity.OfRegion's: the
+// published ones for a pair, derived as the single pack derives them
+// otherwise; a region it gives no name to is an already-failed slot.
+//
 // Regions whose kubeconfig is missing on disk are returned as
 // already-failed slots so the per-peer status surfaces the gap.
 func (h *Handler) buildRegionSlots(
 	dep *Deployment,
 	regions []provisioner.RegionSpec,
+	published []provisioner.RegistryEntry,
 	primaryKubeconfigPath string,
 	secondaryPaths map[string]string,
 ) []regionSlot {
@@ -1516,31 +1527,11 @@ func (h *Handler) buildRegionSlots(
 		return ""
 	}
 
-	// Cilium cluster IDs are deterministic: primary gets the derived id,
-	// each secondary gets primary+1, primary+2, … (matching infra
-	// /hetzner/main.tf's allocation). When dep.Request.ClusterMeshID is
-	// unset (operator submitted the canonical multi-region body without
-	// pinning IDs), derive via the same hash main.tf uses so the
-	// orchestrator + tofu + cilium-config agree byte-identically.
-	// Caught on t125 (2026-05-16): primaryID stayed 0 → every peer's
-	// clusterName fell back to dep.Request.ClusterMeshName which was
-	// also empty → empty-string key in cilium-clustermesh Secret →
-	// "Invalid value" Create rejection.
-	primaryID := provisioner.DeriveClusterMeshID(dep.Request)
-
-	// Derive primary mesh name once for consistent secondary suffixing.
-	// Same trio of fallbacks as the per-region loop below, but lifted
-	// out so secondaries don't re-derive on every iteration.
-	primaryMeshName := strings.TrimSpace(dep.Request.ClusterMeshName)
-	if primaryMeshName == "" {
-		primaryMeshName = provisioner.DeriveClusterMeshName(dep.Request)
-	}
-
 	// pickPrimaryPath mirrors pickPath's filesystem fallback for the
 	// PRIMARY slot. dep.Result.KubeconfigPath (the passed-in
 	// primaryKubeconfigPath) is empty when catalyst-api restarted /
 	// deploy-bot rolled and dep.Result wasn't re-hydrated — the exact
-	// The live (#3241) failure: the primary mesh slot (cluster=primaryMeshName)
+	// The live (#3241) failure: the primary mesh slot (the primary's cluster)
 	// got an empty path → "kubeconfig path empty" → the secondary never
 	// peered with the primary → fullyMeshed=0 → SOVEREIGN_ENABLE_CNPG_PAIR
 	// stayed OFF (blocks north-star row 1 region-kill). The secondaries
@@ -1567,45 +1558,26 @@ func (h *Handler) buildRegionSlots(
 
 	for idx, rs := range regions {
 		key := regionKeyFromSpec(rs, idx)
-		isPrimary := idx == 0
 		kc := ""
-		if isPrimary {
+		if idx == 0 {
 			kc = pickPrimaryPath()
 		} else {
 			kc = pickPath(key, rs.CloudRegion)
 		}
 
-		clusterName := strings.TrimSpace(rs.ClusterMeshName)
-		if clusterName == "" {
-			if isPrimary {
-				clusterName = primaryMeshName
-			} else {
-				// Match tofu's `secondary_region_cluster_mesh_name`
-				// local exactly: `<sovereign-stem>-<region-stem-no-digits>`
-				// (e.g. `t129-nbg`). Tofu sets the SECONDARY's
-				// cilium-config cluster.name to this value via
-				// CLUSTER_MESH_NAME envsubst; the orchestrator MUST
-				// use the same string as the peer-name key in
-				// `cilium-clustermesh` so the agent's
-				// `cilium/cluster-config/v1/<peer-name>` etcd query
-				// hits an existing key. Caught on t129 (2026-05-16):
-				// orchestrator used `<primary>-<region-key>` (e.g.
-				// `t129-mesh-nbg1-1`) but actual cluster.name was
-				// `t129-nbg` → agent got
-				// `failed to retrieve cluster configuration: not found`.
-				clusterName = provisioner.DeriveSecondaryClusterMeshName(dep.Request, rs)
-			}
-		}
-
+		// The region's cluster name and id: published by its pack for a
+		// deployment of more than one provider, derived otherwise.
+		clusterName, clusterID, identityErr := meshidentity.OfRegion(dep.Request, published, rs, idx)
 		slot := regionSlot{
 			key:            key,
 			kubeconfigPath: kc,
 			clusterName:    clusterName,
+			clusterID:      clusterID,
 		}
-		if isPrimary {
-			slot.clusterID = primaryID
-		} else if primaryID != 0 {
-			slot.clusterID = primaryID + idx
+		if identityErr != nil {
+			slot.err = identityErr
+			out = append(out, slot)
+			continue
 		}
 
 		if kc == "" {
