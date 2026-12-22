@@ -93,7 +93,7 @@ spec:
       # a GET to /c/oidc/login with no code 302s straight to Keycloak
       # (auth.<sov>/realms/sovereign/...?kc_idp_hint=catalyst-pin) → silent PIN
       # re-use → operator lands inside Harbor with no login form. Verified live
-      # on hw124: GET /c/oidc/login → 302 auth.hw124.omani.works/realms/sovereign.
+      # on an installed Sovereign: GET /c/oidc/login → 302 auth.<sov>/realms/sovereign.
       ssoInitPath: "/c/oidc/login"
     - name: registry
       hostnameTemplate: "registry.{{.SovereignFQDN}}"
