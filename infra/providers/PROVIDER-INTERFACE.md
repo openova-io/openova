@@ -107,7 +107,7 @@ These names are reserved. Each joins the contract in the work package that adds 
 |---|---|---|---|
 | `edge_pool` | variable | object({size = string, count = number}) | NET-181 |
 | `region_separation` | output | string | NET-210 |
-| `edge_addresses` | output | map(string) | The work package that adds its reader. NET-184 adds it to the reference module as an extra; no shared code reads it yet, and shared code takes the same addresses from `network_registry` (`regions[].edgeAddress`) |
+| `edge_addresses` | output | map(string) | The work package that makes it required of every pack. The provisioning engine reads it already: the zone is delegated to a name server at each region's address in it (`delegation.go`, `nameServerAddresses`), and the merge of the provider groups' outputs reads it of every group (`group_outputs.go`). Every pack that can be one group of a deployment of more than one provider emits it, the same addresses as `regions[].edgeAddress` (`TestMergeGroupOutputs_EveryPackOfAGroupOutputsWhatTheMergeReads`); a deployment of one provider whose pack omits it is delegated at the control-plane addresses |
 
 Not in the contract: `sovereign_fqdn`, `console_url`, `gitops_repo_url`, `gitops_repo_url_out`, `kubeconfig_path`, `s3_buckets`, `region_primary`, `region_secondaries`, `worker_ips_per_region` and the object-storage outputs. Shared code reads none of them. A module may keep them as extras.
 

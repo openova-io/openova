@@ -27,6 +27,15 @@ output "control_plane_ips_per_region" {
   value       = { for code in local.region_keys : code => aws_eip.cp[code].public_ip }
 }
 
+# The parent delegates the zone to a name server in every region at this
+# address (the balancer's listener on 53, TCP and UDP): the merge of the
+# provider groups' outputs reads it of every group, so a region missing here
+# is a zone never delegated.
+output "edge_addresses" {
+  description = "Region code to the public address (Elastic IP) of its gateway network load balancer, the address of the region's name server."
+  value       = local.edge_addresses
+}
+
 output "network_registry" {
   description = "Network registry (JSON): pod supernet, MTU, region separation, control-plane access lists, and per region the cluster name and identifier, node, pod and service ranges, mesh endpoint, edge address and egress addresses."
   value       = jsonencode(local.network_registry)
