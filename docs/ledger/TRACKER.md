@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T00:30:05Z` |
+| Last refreshed | `2026-12-22T00:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,8 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-22T00:35 | [#11250](https://github.com/openova-io/openova/pull/11250) | #11245 | fix(guards): the direct-pin test reads the tag from the tree |
 | 2026-12-21T22:10 | [#11247](https://github.com/openova-io/openova/pull/11247) | fix(ci): the runner records a dispatch from a job that runs  |  |
 | 2026-12-21T22:19 | [#11246](https://github.com/openova-io/openova/pull/11246) | #11242 | fix(firstboot): the program composes the release registry's  |
+| 2026-12-22T00:32 | [#11245](https://github.com/openova-io/openova/pull/11245) | #11236 | fix(infra): the image capture takes only a stopped build mac |
 | 2026-12-21T19:23 | [#11244](https://github.com/openova-io/openova/pull/11244) | #11230 | fix(site-tunnel): the site tunnel's values have one named sh |
 | 2026-12-21T18:34 | [#11243](https://github.com/openova-io/openova/pull/11243) | #11240 | fix(first-boot): the program renders the join file, installs |
 | 2026-12-21T22:22 | [#11242](https://github.com/openova-io/openova/pull/11242) | #11231 | fix(first-boot): the new form's user data names no product o |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-21T09:13 | [#11218](https://github.com/openova-io/openova/pull/11218) | fix(ci-runner): our runner runs the warm-up again, so every  |  |
 | 2026-12-21T08:30 | [#11217](https://github.com/openova-io/openova/pull/11217) | #11196 | fix(ci): every build that publishes a pinned image holds its |
 | 2026-12-21T07:42 | [#11216](https://github.com/openova-io/openova/pull/11216) | #1 | fix(provisioner): each region names its provider and its cre |
-| 2026-12-21T09:26 | [#11215](https://github.com/openova-io/openova/pull/11215) | #10164 | fix(tests): early-exit readers no longer break the pipe of c |
-| 2026-12-21T06:52 | [#11214](https://github.com/openova-io/openova/pull/11214) | #693 | fix(ui): run the FlowCanvasOrganic distribution test's simul |
 
 ---
 
