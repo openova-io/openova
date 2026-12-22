@@ -12,7 +12,7 @@ spec:
     icon: vcluster.svg
   visibility: unlisted              # mandatory bootstrap topology
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region

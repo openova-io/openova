@@ -11,7 +11,7 @@ spec:
     icon: valkey.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: data-service
-  lifecycle: experimental
+  lifecycle: supported
   # ── Shareability + Contexts (#3370 generality proof) ────────────────
   # shareable: one Valkey instance serves many consumer applications,
   # each through its own Context — for valkey a KEYSPACE (a dedicated

@@ -24,7 +24,7 @@ spec:
       Mandatory infra — auto-installed by the bootstrap-kit (slot 13c).
   visibility: unlisted              # mandatory infra
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: ./chart
   depends:

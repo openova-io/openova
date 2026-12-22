@@ -414,7 +414,7 @@ spec:
     icon: cert-manager.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-cert-manager
   source:
@@ -459,7 +459,7 @@ spec:
     icon: cert-manager.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-cert-manager-issuers
   source:
@@ -504,7 +504,7 @@ spec:
     icon: cert-manager.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-cert-manager-powerdns-webhook
   source:
@@ -611,7 +611,7 @@ spec:
     icon: cilium.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -711,7 +711,7 @@ spec:
     docs: https://cloudnative-pg.io/documentation/
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   configSchema:
     type: object
     properties:
@@ -1223,7 +1223,7 @@ spec:
     icon: crossplane.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-crossplane
   source:
@@ -1267,7 +1267,7 @@ spec:
     icon: crossplane.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-crossplane-claims
   source:
@@ -1307,7 +1307,7 @@ spec:
   version: 1.1.12
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: ExternalDNS
     summary: Synchronises Kubernetes Ingress/HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.
@@ -1355,7 +1355,7 @@ spec:
     icon: external-secrets.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1400,7 +1400,7 @@ spec:
     icon: external-secrets.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   topology:
     supported: [singleton]
     defaults:
@@ -1739,7 +1739,7 @@ spec:
     icon: flux.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-flux
   source:
@@ -1784,7 +1784,7 @@ spec:
     icon: gateway-api.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1829,7 +1829,7 @@ spec:
     icon: gitea.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [singleton, active-hot-standby]
     default: singleton
@@ -2078,7 +2078,7 @@ spec:
     icon: harbor.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [singleton, active-hot-standby]
     default: singleton
@@ -2312,7 +2312,7 @@ spec:
     docs: https://www.keycloak.org/documentation
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   configSchema:
     type: object
     required: [realmName]
@@ -2462,7 +2462,7 @@ spec:
   version: 1.3.12
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: Kyverno
     summary: Kubernetes-native policy engine — validates, mutates, and generates resources via admission control. Enforces the Sovereign's guardrail policy set.
@@ -2507,7 +2507,7 @@ spec:
   version: 1.0.94
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: Kyverno Policy Library
     summary: The Sovereign's curated Kyverno ClusterPolicy set — image-signature enforcement, namespace guardrails, and resource-hygiene rules applied at admission time.
@@ -3030,7 +3030,7 @@ spec:
     icon: nats.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-nats-jetstream
   source:
@@ -3250,7 +3250,7 @@ spec:
     icon: openbao.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [singleton, active-passive]
     default: singleton
@@ -3525,7 +3525,7 @@ spec:
     docs: https://cloudnative-pg.io/documentation/
   visibility: listed
   class: data-service
-  lifecycle: experimental
+  lifecycle: supported
   provides:
   - capability: postgres
     contract: v1
@@ -3690,7 +3690,7 @@ spec:
     icon: powerdns.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3849,7 +3849,7 @@ spec:
   version: 1.0.7
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: Reloader
     summary: Watches ConfigMap/Secret changes and triggers rolling restarts of the Deployments/StatefulSets that consume them — keeps workloads in sync with rotated credentials.
@@ -3899,7 +3899,7 @@ spec:
     docs: https://github.com/seaweedfs/seaweedfs/wiki
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region, active-active]
     default: single-region
@@ -4202,7 +4202,7 @@ spec:
     icon: sso-bridge.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-sso-bridge
   source:
@@ -4659,7 +4659,7 @@ spec:
     icon: valkey.svg
   visibility: unlisted
   class: data-service
-  lifecycle: experimental
+  lifecycle: supported
   shareable: true
   contextSchema:
     kind: keyspace
@@ -4730,7 +4730,7 @@ spec:
     icon: vcluster.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region

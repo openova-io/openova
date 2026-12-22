@@ -10,7 +10,7 @@ spec:
     icon: sso-bridge.svg
   visibility: unlisted              # mandatory infra
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-sso-bridge
 

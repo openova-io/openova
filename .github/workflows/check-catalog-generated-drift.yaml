@@ -9,8 +9,10 @@ name: check — generated catalog is in sync (#5520)
 # and the chart folders. A Blueprint that says lifecycle supported is proven by
 # the newest counting gate record (docs/ledger/acceptance/, the pass rule of
 # scripts/acceptance-gate.py), which this job hands to the generator with
-# --gate-record. The pull request that changes one of those inputs runs
-# the generator and commits the three files; nothing edits them by hand. The same
+# --gate-record. platform/_catalog/gate-record.yaml names that record for a run
+# without the option, and this job fails when it names another one. The pull
+# request that changes one of those inputs runs the generator and commits the
+# three files; nothing edits them by hand. The same
 # job checks `docs/generated/components.md`, which
 # `python3 scripts/generators/components.py` writes, so that
 # scripts/generator_registry.py lists all four.
@@ -110,11 +112,21 @@ jobs:
           git fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' '+refs/heads/rc/*:refs/remotes/origin/rc/*'
           record="$(python3 - <<'PY'
           import importlib.util
+          import sys
+          import yaml
           spec = importlib.util.spec_from_file_location("gate", "scripts/acceptance-gate.py")
           gate = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(gate)
           counting = gate.counting_records(gate.load_records("."), gate.GitFacts("."))
-          print("docs/ledger/acceptance/" + counting[-1][0] if counting else "")
+          newest = counting[-1][0] if counting else ""
+          with open("platform/_catalog/gate-record.yaml", encoding="utf-8") as f:
+              named = str(yaml.safe_load(f)["gateRecord"])
+          if not newest.endswith("-" + named + ".json"):
+              run = "-".join(newest[:-len(".json")].split("-")[-2:]) if newest else "none"
+              sys.exit("::error file=platform/_catalog/gate-record.yaml::it names the gate record " + named
+                       + ", and the newest counting one is " + run + ". One change names the new record and sets"
+                       + " the cards it does not prove back to lifecycle experimental.")
+          print("docs/ledger/acceptance/" + newest)
           PY
           )"
           echo "newest counting gate record: ${record:-none}"

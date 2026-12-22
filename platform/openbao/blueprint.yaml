@@ -11,7 +11,7 @@ spec:
     icon: openbao.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
 
   # placementSchema aligned with spec.topology below (#4212 Seam 3). The
   # application-controller validates an Application's spec.placement against

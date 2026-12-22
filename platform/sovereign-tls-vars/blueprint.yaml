@@ -18,7 +18,7 @@ spec:
       a region-kill promotion.
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region, active-active]
     default: active-active           # runs on every region's control plane, like bp-cilium
