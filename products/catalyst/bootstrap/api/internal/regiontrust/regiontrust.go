@@ -1,7 +1,7 @@
 // Package regiontrust gives the follower regions of a new Sovereign the trust
 // they cannot fetch by themselves before the regions are joined: the first
-// signature of a follower's certificate authority, and each region's OpenBao
-// listener authority in the bundles of its peers.
+// signature of a follower's certificate authority, and each region's public
+// OpenBao listener authority, in the network registry of its peers.
 //
 // Why the parent carries it. A follower asks the primary region for that
 // signature under public names, https://bao-<region>.<domain>, in both
@@ -19,6 +19,9 @@
 // a certificate, both public, pass through the parent. A name is signed only
 // when the follower's own Services, the primary's list of peers and the
 // primary's root agree on it, so a follower never gets another region's name.
+// The same three agree before a listener authority goes to a peer. The parent
+// writes no bundle: the region's own CronJob openbao-listener-ca owns it and
+// takes from the registry what it cannot fetch yet.
 package regiontrust
 
 import (
@@ -38,8 +41,11 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 )
 
 // The names platform/openbao/chart renders.
@@ -53,7 +59,6 @@ const (
 	ownService     = "openbao-region-service"
 	peerService    = "openbao-region-service-stub"
 	ownCA          = "openbao-listener-ca"
-	peerCA         = "openbao-listener-peer-ca"
 	caKey          = "ca.crt"
 	tokenSeconds   = int64(600)
 )
@@ -63,10 +68,12 @@ const (
 var errNotYet = errors.New("not there yet")
 
 // Region is one region's cluster. Key is the parent's own name of it, for
-// logs only; the region's identity is read from the cluster.
+// logs only; the region's identity is read from the cluster. Dynamic is the
+// client the network registry is delivered with.
 type Region struct {
-	Key    string
-	Client kubernetes.Interface
+	Key     string
+	Client  kubernetes.Interface
+	Dynamic func() (dynamic.Interface, error)
 }
 
 // Exchange is one pass over the regions of a deployment.
@@ -88,7 +95,7 @@ type member struct {
 
 // Run signs what a follower's Job waits for and hands each region the listener
 // authorities of its peers. Best effort: what is not ready is left to the next
-// pass; what is already there is never replaced.
+// pass; a signed authority is never replaced.
 func (x Exchange) Run(ctx context.Context) {
 	primary, err := x.member(ctx, x.Primary)
 	if err != nil {
@@ -108,6 +115,10 @@ func (x Exchange) Run(ctx context.Context) {
 		members = append(members, m)
 		claims[m.id]++
 	}
+	vouched := map[string]string{}
+	if claims[primary.id] == 1 {
+		vouched[primary.id] = primary.ca
+	}
 	for _, m := range members[1:] {
 		if claims[m.id] > 1 {
 			x.report(m.Key, "sign the region's authority", fmt.Errorf("%d clusters say they are region %q: refused", claims[m.id], m.id))
@@ -115,11 +126,17 @@ func (x Exchange) Run(ctx context.Context) {
 		}
 		if err := x.sign(ctx, primary, m); err != nil {
 			x.report(m.Key, "sign the region's authority", err)
+			continue
 		}
+		if err := x.vouch(ctx, primary, m); err != nil {
+			x.report(m.Key, "vouch for the region's listener authority", err)
+			continue
+		}
+		vouched[m.id] = m.ca
 	}
 	for _, m := range members {
-		if err := x.trustPeers(ctx, m, members, claims); err != nil {
-			x.report(m.Key, "hand over the peers' listener authorities", err)
+		if err := x.deliver(ctx, m, vouched); err != nil {
+			x.report(m.Key, "deliver the peers' listener authorities", err)
 		}
 	}
 }
@@ -175,43 +192,55 @@ func (x Exchange) member(ctx context.Context, r Region) (member, error) {
 	return m, nil
 }
 
-// trustPeers adds the listener authority of each peer the bundle of m lacks.
-// The region's own CronJob owns that ConfigMap: it creates it, keeps an entry
-// it cannot fetch itself, and replaces one it can.
-func (x Exchange) trustPeers(ctx context.Context, m member, members []member, claims map[string]int) error {
-	ctx, cancel := context.WithTimeout(ctx, x.CallTimeout)
-	defer cancel()
-	if m.ca == "" {
-		return fmt.Errorf("the region's own listener authority: %w", errNotYet)
+// vouch: the primary lists the follower as its peer, and the authority the
+// follower issues with is signed by the primary's root. A follower the primary's
+// root did not sign is not a region of this Sovereign, whatever name it gives.
+func (x Exchange) vouch(ctx context.Context, primary, f member) error {
+	if !slices.Contains(primary.peers, f.id) {
+		return fmt.Errorf("the primary region does not list the region as its peer: %w", errNotYet) // sign refuses it aloud
 	}
-	cms := m.Client.CoreV1().ConfigMaps(namespace)
-	cm, err := cms.Get(ctx, peerCA, metav1.GetOptions{})
+	root, err := store{x, primary.Client}.certificate(ctx, "pki-root/ca/pem")
 	if err != nil {
-		return fmt.Errorf("read ConfigMap %s: %w", peerCA, err)
+		return fmt.Errorf("the root of the primary region: %w", err)
 	}
-	if cm.Data == nil {
-		cm.Data = map[string]string{}
+	own, err := store{x, f.Client}.certificate(ctx, "pki/ca/pem")
+	if err != nil {
+		return fmt.Errorf("the authority of the region: %w", err)
 	}
-	var added []string
-	for _, p := range members {
-		if p.id == m.id || p.ca == "" || claims[p.id] != 1 || !slices.Contains(m.peers, p.id) || cm.Data[p.id+".crt"] != "" {
-			continue
+	if err := own.CheckSignatureFrom(root); err != nil {
+		return fmt.Errorf("the authority of the region is not of the primary region's root: %w: refused", err)
+	}
+	return nil
+}
+
+// deliver puts the vouched listener authorities of m's peers in the network
+// registry m holds.
+func (x Exchange) deliver(ctx context.Context, m member, vouched map[string]string) error {
+	peers := map[string]string{}
+	for _, p := range m.peers {
+		if vouched[p] != "" && p != m.id {
+			peers[p] = vouched[p]
 		}
-		cm.Data[p.id+".crt"] = p.ca
-		added = append(added, p.id)
 	}
-	if len(added) == 0 {
+	if len(peers) == 0 {
 		return nil
 	}
-	bundle := m.ca
-	for _, p := range m.peers {
-		bundle += cm.Data[p+".crt"]
+	if m.Dynamic == nil {
+		return errors.New("the region has no client for its network registry")
 	}
-	cm.Data[caKey] = bundle
-	if _, err := cms.Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
-		return fmt.Errorf("write ConfigMap %s: %w", peerCA, err)
+	dyn, err := m.Dynamic()
+	if err != nil {
+		return fmt.Errorf("the client of the network registry: %w", err)
 	}
-	x.emit("info", fmt.Sprintf("Region trust: region %q trusts the OpenBao listener of %s", m.id, strings.Join(added, ", ")))
+	ctx, cancel := context.WithTimeout(ctx, x.CallTimeout)
+	defer cancel()
+	added, err := lifecycle.DeliverPeerAuthorities(ctx, dyn, peers)
+	if err != nil {
+		return fmt.Errorf("the network registry: %w", err)
+	}
+	if len(added) > 0 {
+		x.emit("info", fmt.Sprintf("Region trust: the network registry of region %q carries the OpenBao listener authority of %s", m.id, strings.Join(added, ", ")))
+	}
 	return nil
 }
 
@@ -394,18 +423,23 @@ func (s store) hasIssuer(ctx context.Context, mount string) (bool, error) {
 	return false, refusal(path, code, raw)
 }
 
-// isRootOf: the store holds the root of this very domain.
-func (s store) isRootOf(ctx context.Context, domain string) error {
-	const path = "pki-root/ca/pem"
+// certificate reads the public certificate a mount issues with. A mount that
+// has none yet answers without one.
+func (s store) certificate(ctx context.Context, path string) (*x509.Certificate, error) {
 	code, raw, err := s.call(ctx, http.MethodGet, path, "", false, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	b, _ := pem.Decode(raw)
 	if code != http.StatusOK || b == nil {
-		return fmt.Errorf("the root of the primary region: %w", errNotYet)
+		return nil, errNotYet
 	}
-	cert, err := x509.ParseCertificate(b.Bytes)
+	return x509.ParseCertificate(b.Bytes)
+}
+
+// isRootOf: the store holds the root of this very domain.
+func (s store) isRootOf(ctx context.Context, domain string) error {
+	cert, err := s.certificate(ctx, "pki-root/ca/pem")
 	if err != nil {
 		return fmt.Errorf("the root of the primary region: %w", err)
 	}

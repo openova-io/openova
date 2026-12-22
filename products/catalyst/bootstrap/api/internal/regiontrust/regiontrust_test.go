@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -20,9 +21,12 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 )
 
 const domain = "pair.example"
@@ -54,7 +58,7 @@ type region struct {
 	jobDomain string // "" = no Job waits
 	jobRegion string
 	ca        string
-	peerCA    map[string]string // nil = the ConfigMap is not made yet
+	registry  map[string]string // the network registry; nil = not delivered yet
 	rootPEM   string            // "" = the store holds no root
 	root      *x509.Certificate
 	rootKey   *ecdsa.PrivateKey
@@ -66,19 +70,34 @@ type region struct {
 }
 
 func newRegion(t *testing.T, id string, peers ...string) *region {
-	r := &region{t: t, id: id, peers: peers, peerCA: map[string]string{}, keys: map[string]*ecdsa.PrivateKey{}, issuer: map[string]*x509.Certificate{}}
+	r := &region{t: t, id: id, peers: peers, registry: map[string]string{lifecycle.NetworkRegistryKey: "{}"}, keys: map[string]*ecdsa.PrivateKey{}, issuer: map[string]*x509.Certificate{}}
 	r.ca, _, _ = authority(t, id+" listener")
 	return r
 }
 
-func (r *region) client() kubernetes.Interface {
+// cluster is the region as the parent reaches it.
+func (r *region) cluster(key string) Region {
 	srv := httptest.NewServer(r)
 	r.t.Cleanup(srv.Close)
-	c, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	cfg := &rest.Config{Host: srv.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+	c, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return c
+	return Region{Key: key, Client: c, Dynamic: func() (dynamic.Interface, error) { return dynamic.NewForConfig(cfg) }}
+}
+
+// authorities is what the region's registry says of its peers.
+func (r *region) authorities() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	got := map[string]string{}
+	if raw := r.registry[lifecycle.PeerAuthoritiesKey]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			r.t.Error(err)
+		}
+	}
+	return got
 }
 
 func (r *region) made(sub string) int {
@@ -101,8 +120,8 @@ func reply(w http.ResponseWriter, code int, v any) {
 
 type obj = map[string]any
 
-func (r *region) configMap(name string, data map[string]string) obj {
-	return obj{"kind": "ConfigMap", "apiVersion": "v1", "metadata": obj{"name": name, "namespace": "openbao"}, "data": data}
+func configMap(namespace, name string, data map[string]string) obj {
+	return obj{"kind": "ConfigMap", "apiVersion": "v1", "metadata": obj{"name": name, "namespace": namespace, "uid": name}, "data": data}
 }
 
 func (r *region) ServeHTTP(w http.ResponseWriter, q *http.Request) {
@@ -128,16 +147,16 @@ func (r *region) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		}
 		reply(w, 200, obj{"kind": "ServiceList", "apiVersion": "v1", "items": items})
 	case p == core+"configmaps/openbao-listener-ca":
-		reply(w, 200, r.configMap("openbao-listener-ca", map[string]string{"ca.crt": r.ca}))
-	case p == core+"configmaps/openbao-listener-peer-ca" && r.peerCA != nil:
-		if q.Method == http.MethodPut {
+		reply(w, 200, configMap("openbao", "openbao-listener-ca", map[string]string{"ca.crt": r.ca}))
+	case p == "/api/v1/namespaces/flux-system/configmaps/sovereign-network-registry" && r.registry != nil:
+		if q.Method == http.MethodPatch {
 			var cm struct{ Data map[string]string }
 			if err := json.Unmarshal(raw, &cm); err != nil {
 				r.t.Error(err)
 			}
-			r.peerCA = cm.Data
+			maps.Copy(r.registry, cm.Data)
 		}
-		reply(w, 200, r.configMap("openbao-listener-peer-ca", r.peerCA))
+		reply(w, 200, configMap("flux-system", "sovereign-network-registry", r.registry))
 	case p == "/apis/batch/v1/namespaces/openbao/jobs":
 		items := []obj{}
 		if r.jobDomain != "" {
@@ -188,6 +207,12 @@ func (r *region) openbao(w http.ResponseWriter, q *http.Request, path string, ra
 			return
 		}
 		_, _ = w.Write([]byte(r.rootPEM))
+	case "pki/ca/pem":
+		if r.issuer["pki"] == nil {
+			w.WriteHeader(204)
+			return
+		}
+		_ = pem.Encode(w, &pem.Block{Type: "CERTIFICATE", Bytes: r.issuer["pki"].Raw})
 	case "auth/kubernetes/login":
 		if r.noRole || str("jwt") != "sa-"+r.id || str("role") != "pki-bootstrap" {
 			reply(w, 400, obj{"errors": []string{"invalid role name"}})
@@ -245,14 +270,14 @@ func pair(t *testing.T) (*region, *region) {
 // pass runs one exchange and returns the warnings it emitted.
 func pass(primary *region, followers ...*region) []string {
 	var warned []string
-	x := Exchange{DeploymentID: "dep", Primary: Region{Key: "primary", Client: primary.client()}, CallTimeout: 5 * time.Second,
+	x := Exchange{DeploymentID: "dep", Primary: primary.cluster("primary"), CallTimeout: 5 * time.Second,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Emit: func(level, message string) {
 			if level != "info" {
 				warned = append(warned, message)
 			}
 		}}
 	for _, f := range followers {
-		x.Followers = append(x.Followers, Region{Key: "f-" + f.id, Client: f.client()})
+		x.Followers = append(x.Followers, f.cluster("f-"+f.id))
 	}
 	x.Run(context.Background())
 	return warned
@@ -301,6 +326,9 @@ func TestAnUnfinishedRegionIsLeftToTheNextPass(t *testing.T) {
 			if two.made("generate") != 0 || one.made("sign-intermediate") != 0 {
 				t.Error("a request was made")
 			}
+			if len(one.authorities()) != 0 || len(two.authorities()["two"]) != 0 {
+				t.Error("the authority of a region that is not agreed on was delivered")
+			}
 		})
 	}
 }
@@ -321,31 +349,91 @@ func TestANameIsNotSignedForAnotherRegion(t *testing.T) {
 			if two.made("generate") != 0 || one.made("sign-intermediate") != 0 {
 				t.Error("a request was made")
 			}
+			if len(one.authorities()) != 0 || len(two.authorities()["two"]) != 0 {
+				t.Error("the authority of a region that is not agreed on was delivered")
+			}
 		})
 	}
 }
 
-func TestEachRegionGetsOnlyTheListenerAuthoritiesItLacks(t *testing.T) {
+// Neither region has a public name here, so what the registry carries is all a
+// region can know of its peer's store.
+func TestEachRegionsRegistryGetsTheAuthoritiesOfItsPeers(t *testing.T) {
+	one, two := pair(t)
+	if w := pass(one, two); len(w) != 0 {
+		t.Fatalf("warnings %v", w)
+	}
+	if got := one.authorities(); !maps.Equal(got, map[string]string{"two": two.ca}) {
+		t.Errorf("primary region: %v", got)
+	}
+	if got := two.authorities(); !maps.Equal(got, map[string]string{"one": one.ca}) {
+		t.Errorf("follower region: %v", got)
+	}
+	for _, r := range []*region{one, two} {
+		if r.registry[lifecycle.NetworkRegistryKey] != "{}" {
+			t.Errorf("region %s: the document changed", r.id)
+		}
+		if r.made("configmaps/openbao-listener-peer-ca") != 0 {
+			t.Errorf("region %s: the parent touched the bundle the region's CronJob owns", r.id)
+		}
+	}
+	pass(one, two)
+	if one.made("PATCH") != 1 || two.made("PATCH") != 1 {
+		t.Error("a registry that lacks nothing was written again")
+	}
+}
+
+func TestARegionGetsOnlyItsOwnPeers(t *testing.T) {
 	one, two := pair(t)
 	one.peers = []string{"three", "two"}
 	three := newRegion(t, "three", "one", "two")
-	three.peerCA = nil // its CronJob has not made the ConfigMap
-	one.peerCA = map[string]string{"three.crt": "fetched\n", "ca.crt": one.ca + "fetched\n"}
+	three.jobDomain, three.jobRegion = domain, "three"
+	three.registry = nil // not delivered yet: made by the document's delivery only
 	if w := pass(one, two, three); len(w) != 0 {
 		t.Fatalf("warnings %v", w)
 	}
-	if one.peerCA["three.crt"] != "fetched\n" || one.peerCA["two.crt"] != two.ca || one.peerCA["ca.crt"] != one.ca+"fetched\n"+two.ca {
-		t.Errorf("primary region: %v", one.peerCA)
+	if got := one.authorities(); !maps.Equal(got, map[string]string{"two": two.ca, "three": three.ca}) {
+		t.Errorf("primary region: %v", got)
 	}
-	if two.peerCA["one.crt"] != one.ca || two.peerCA["three.crt"] != "" || two.peerCA["ca.crt"] != two.ca+one.ca {
-		t.Errorf("follower region: %v", two.peerCA)
+	if got := two.authorities(); !maps.Equal(got, map[string]string{"one": one.ca}) {
+		t.Errorf("a region got the authority of one it does not list: %v", got)
 	}
-	if three.made("PUT") != 0 || three.made("POST /api/v1/namespaces/openbao/configmaps") != 0 {
-		t.Error("the ConfigMap of the third region was written")
+	if three.made("PATCH") != 0 {
+		t.Error("a registry without its document was made")
 	}
-	pass(one, two, three)
-	if one.made("PUT") != 1 || two.made("PUT") != 1 {
-		t.Error("a bundle that lacks nothing was written again")
+}
+
+// A region whose authority another root signed is no region of this Sovereign,
+// even with a name the primary knows and no Job that asks for anything.
+func TestAnAuthorityOfAnotherRootIsNotDelivered(t *testing.T) {
+	one, two := pair(t)
+	if w := pass(one, two); len(w) != 0 {
+		t.Fatalf("warnings %v", w)
+	}
+	delete(one.registry, lifecycle.PeerAuthoritiesKey)
+	two.jobDomain = "" // the Job ended
+	_, two.issuer["pki"], _ = authority(t, domain+" two intermediate")
+	if w := pass(one, two); len(w) != 1 || !strings.Contains(w[0], "refused") {
+		t.Errorf("warnings %v, want one refusal", w)
+	}
+	if got := one.authorities(); len(got) != 0 {
+		t.Errorf("delivered %v", got)
+	}
+}
+
+func TestARegionWithoutAClientForItsRegistryIsAWarning(t *testing.T) {
+	one, two := pair(t)
+	var warned []string
+	p, f := one.cluster("primary"), two.cluster("f-two")
+	p.Dynamic = nil
+	Exchange{DeploymentID: "dep", Primary: p, Followers: []Region{f}, CallTimeout: 5 * time.Second, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Emit: func(level, message string) {
+			if level != "info" {
+				warned = append(warned, message)
+			}
+		}}.Run(context.Background())
+	if len(warned) != 1 || !strings.Contains(warned[0], "no client") {
+		t.Errorf("warnings %v", warned)
 	}
 }
 

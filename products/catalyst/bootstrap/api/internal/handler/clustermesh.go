@@ -526,7 +526,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 		return h.copySecretAcrossClusters(ctx, src, dst, ns) // no guard: the follower inputs are copied as before
 	},
 		Deliveries: &h.followerDeliveries, CallTimeout: clusterMeshCallTimeout, Log: h.log,
-		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }}
+		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }, PrimaryDynamic: func() (dynamic.Interface, error) { return h.clusterMeshDynamicClient(slots[0].kubeconfigPath) }}
 	for i := 1; i < len(slots); i++ {
 		s := &slots[i]
 		inputs.Followers = append(inputs.Followers, crossregion.Follower{Key: s.key, Client: s.clientset,

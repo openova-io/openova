@@ -18,7 +18,10 @@ issuer templates/pki-bootstrap-job.yaml imports and templates/httproute.yaml
 serves, through the gateway's public certificate and the system roots (the
 trust SEC-252 decided for the peer path), and applies ConfigMap
 openbao-listener-peer-ca: ca.crt is this region's CA and every peer's, and
-<peer>.crt each peer's. A peer that does not answer keeps its last value.
+<peer>.crt each peer's. While a peer does not answer, its CA is the last
+value and the one in ConfigMap flux-system/sovereign-network-registry (key
+PEER_LISTENER_AUTHORITIES_JSON), which the parent delivers before any public
+name of a new Sovereign exists; the Role in flux-system reads that ConfigMap.
 
 Job openbao-listener-ca, a post-install and post-upgrade hook, writes
 ConfigMap openbao-listener-ca once before the release is Ready. The stores
@@ -35,7 +38,7 @@ trusts it reaches bp-openbao by dependsOn
 (tests/e2e/bootstrap-kit/listener_ca_order_test.go). The hook reads only
 what this release makes: its Pod waits for Secret openbao-listener-tls,
 which cert-manager issues from this release's Certificate; it is not given
-the peer regions, whose CA comes over the cluster mesh after the kit is
+the peer regions, whose CA comes after the kit is
 Ready (the CronJob writes openbao-listener-peer-ca). A hook that cannot
 finish within activeDeadlineSeconds fails the install, and the Job stays
 for its events and log.
@@ -106,6 +109,39 @@ subjects:
   - kind: ServiceAccount
     name: openbao-listener-ca
     namespace: {{ .Release.Namespace }}
+{{- if and $pt.peers (ne $domain "") }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openbao-listener-ca-registry
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    app.kubernetes.io/name: openbao-listener-ca
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [sovereign-network-registry]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openbao-listener-ca-registry
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    app.kubernetes.io/name: openbao-listener-ca
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openbao-listener-ca-registry
+subjects:
+  - kind: ServiceAccount
+    name: openbao-listener-ca
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 ---
 apiVersion: batch/v1
 kind: Job

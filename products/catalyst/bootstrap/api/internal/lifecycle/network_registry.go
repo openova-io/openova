@@ -27,6 +27,9 @@
 // for one deployment on POST /api/v1/deployments/{id}/network-registry
 // (network_registry_route.go).
 //
+// A later delivery adds the public listener authority of the region's peers
+// under a key of its own (network_registry_authorities.go).
+//
 // The identity of every write is the one of the region's kubeconfig on the
 // parent: ServiceAccount kube-system/parent-bootstrap of that region, bound to
 // cluster-admin (infra/providers/_shared/cloudinit-control-plane.tftpl). No
@@ -343,12 +346,18 @@ func sameRegistry(live, want *unstructured.Unstructured) bool {
 
 // ApplyConfigMap server-side-applies cm with dyn.
 func ApplyConfigMap(ctx context.Context, dyn dynamic.Interface, cm *unstructured.Unstructured) error {
+	return applyConfigMapAs(ctx, dyn, networkRegistryManager, cm)
+}
+
+// applyConfigMapAs is the one write of the registry. Each part of the registry
+// has its manager, so an apply of one part keeps the other.
+func applyConfigMapAs(ctx context.Context, dyn dynamic.Interface, manager string, cm *unstructured.Unstructured) error {
 	body, err := cm.MarshalJSON()
 	if err != nil {
 		return err
 	}
 	force := true
 	_, err = dyn.Resource(configMapsGVR).Namespace(cm.GetNamespace()).
-		Patch(ctx, cm.GetName(), types.ApplyPatchType, body, metav1.PatchOptions{FieldManager: networkRegistryManager, Force: &force})
+		Patch(ctx, cm.GetName(), types.ApplyPatchType, body, metav1.PatchOptions{FieldManager: manager, Force: &force})
 	return err
 }

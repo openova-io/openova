@@ -135,7 +135,7 @@ type Follower struct {
 	// Key is the region key: the cloud region and its number, joined by "-".
 	Key    string
 	Client kubernetes.Interface
-	// Dynamic builds the region's dynamic client; called once per pass.
+	// Dynamic builds the region's dynamic client.
 	Dynamic func() (dynamic.Interface, error)
 }
 
@@ -190,9 +190,11 @@ func (d *Deliveries) At(deploymentID, region, secret string) time.Time {
 type InputSync struct {
 	DeploymentID string
 	// Primary is the primary region's client: the source of every copy.
-	Primary   kubernetes.Interface
-	Followers []Follower
-	Copy      Copier
+	Primary kubernetes.Interface
+	// PrimaryDynamic builds the primary region's dynamic client.
+	PrimaryDynamic func() (dynamic.Interface, error)
+	Followers      []Follower
+	Copy           Copier
 	// Deliveries is shared across passes (a field of the handler).
 	Deliveries *Deliveries
 	// CallTimeout bounds each API call.
@@ -220,10 +222,10 @@ func (s InputSync) emit(level, message string) {
 // exchangeTrust has the primary sign what a follower's certificate authority
 // waits for, first of all: the mesh, and with it every later input, needs it.
 func (s InputSync) exchangeTrust(ctx context.Context) {
-	x := regiontrust.Exchange{DeploymentID: s.DeploymentID, Primary: regiontrust.Region{Key: "primary", Client: s.Primary},
+	x := regiontrust.Exchange{DeploymentID: s.DeploymentID, Primary: regiontrust.Region{Key: "primary", Client: s.Primary, Dynamic: s.PrimaryDynamic},
 		CallTimeout: s.CallTimeout, Log: s.Log, Emit: s.Emit}
 	for _, f := range s.Followers {
-		x.Followers = append(x.Followers, regiontrust.Region{Key: f.Key, Client: f.Client})
+		x.Followers = append(x.Followers, regiontrust.Region{Key: f.Key, Client: f.Client, Dynamic: f.Dynamic})
 	}
 	x.Run(ctx)
 }

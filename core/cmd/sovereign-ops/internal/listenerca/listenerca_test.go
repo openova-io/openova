@@ -65,9 +65,13 @@ type applied struct {
 	}
 }
 
+const registryPath = "/api/v1/namespaces/flux-system/configmaps/sovereign-network-registry"
+
 type fakeCluster struct {
 	t        *testing.T
 	existing map[string]interface{}
+	registry map[string]interface{} // the region's network registry; nil = absent
+	regErr   error
 	gets     []string
 	applies  []applied
 	getErr   error
@@ -76,6 +80,9 @@ type fakeCluster struct {
 
 func (f *fakeCluster) Get(_ context.Context, p string) (map[string]interface{}, error) {
 	f.gets = append(f.gets, p)
+	if p == registryPath {
+		return f.registry, f.regErr
+	}
 	return f.existing, f.getErr
 }
 
@@ -299,6 +306,96 @@ func TestRunKeepsThePeerAuthorityItLastRead(t *testing.T) {
 	}
 	if len(ev) != 2 || !strings.Contains(ev[1], "2 of 4") {
 		t.Fatalf("evidence %v", ev)
+	}
+}
+
+// network is a registry that carries the authorities raw.
+func network(raw string) map[string]interface{} {
+	return map[string]interface{}{"data": map[string]interface{}{"NETWORK_REGISTRY_JSON": "{}", "PEER_LISTENER_AUTHORITIES_JSON": raw}}
+}
+
+func refused(context.Context, string) ([]byte, error) { return nil, errors.New("no such host") }
+
+func TestRunTrustsAPeerBeforeItsPublicNameAnswers(t *testing.T) {
+	own, _ := certificate(t, "a", true)
+	b, bkey := certificate(t, "b", true)
+	cc, _ := certificate(t, "c", true)
+	leaf, _ := certificate(t, "leaf", false)
+	raw, err := json.Marshal(map[string]string{"b": b + bkey, "c": cc, "d": leaf, "other": cc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &fakeCluster{t: t, registry: network(string(raw))}
+	cfg := Config{CAFile: caFile(t, own), Namespace: "openbao", Peers: []string{"b", "c", "d"}, Domain: "example.test"}
+	_, err = Run(context.Background(), cfg, c, refused)
+	if !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "b: no such host") {
+		t.Fatalf("err %v; want a transient error, the names do not answer", err)
+	}
+	d := c.applies[1].obj.Data
+	if d["b.crt"] != b || d["c.crt"] != cc || d[Key] != own+b+cc || len(d) != 3 {
+		t.Fatalf("peer data %v; want the authorities of the listed peers only, no key and no leaf", d)
+	}
+	if len(c.gets) != 2 || c.gets[1] != registryPath {
+		t.Fatalf("read %v; want the registry once", c.gets)
+	}
+	for _, a := range c.applies {
+		if a.path == registryPath {
+			t.Fatal("the registry was written")
+		}
+	}
+}
+
+// The peer was made again: the bundle holds its old authority and the registry
+// its new one. Both stay until the public name says which it is.
+func TestRunAddsTheRegistrysAuthorityToTheOneKept(t *testing.T) {
+	own, _ := certificate(t, "a", true)
+	before, _ := certificate(t, "b", true)
+	after, _ := certificate(t, "b", true)
+	raw, err := json.Marshal(map[string]string{"b": after})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{CAFile: caFile(t, own), Namespace: "openbao", Peers: []string{"b"}, Domain: "example.test"}
+	for _, kept := range []string{before, before + after} {
+		c := &fakeCluster{t: t, registry: network(string(raw)), existing: map[string]interface{}{"data": map[string]interface{}{"b.crt": kept}}}
+		if _, err := Run(context.Background(), cfg, c, refused); !errors.Is(err, ops.ErrTransient) {
+			t.Fatal(err)
+		}
+		if got := c.applies[1].obj.Data["b.crt"]; got != before+after {
+			t.Fatalf("b.crt %q; want each authority once", got)
+		}
+		c.applies = nil
+		answered := func(context.Context, string) ([]byte, error) { return []byte(after), nil }
+		if _, err := Run(context.Background(), cfg, c, answered); err != nil || c.applies[1].obj.Data["b.crt"] != after {
+			t.Fatalf("err %v; want only what the public name serves", err)
+		}
+	}
+}
+
+func TestRunWithoutAnAuthorityInTheRegistry(t *testing.T) {
+	own, _ := certificate(t, "a", true)
+	kept, _ := certificate(t, "b", true)
+	cfg := Config{CAFile: caFile(t, own), Namespace: "openbao", Peers: []string{"b", "c"}, Domain: "example.test"}
+	for name, tc := range map[string]struct {
+		registry map[string]interface{}
+		err      error
+		says     string
+	}{
+		"no registry yet":    {},
+		"no authority in it": {registry: network("")},
+		"an empty object":    {registry: network("{}")},
+		"not readable":       {err: errors.New("forbidden"), says: "the network registry: forbidden"},
+		"not an object":      {registry: network("[]"), says: "is not an object of certificates"},
+		"null":               {registry: network("null"), says: "is not an object of certificates"},
+	} {
+		c := &fakeCluster{t: t, registry: tc.registry, regErr: tc.err, existing: map[string]interface{}{"data": map[string]interface{}{"b.crt": kept}}}
+		_, err := Run(context.Background(), cfg, c, refused)
+		if !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), tc.says) || strings.Contains(err.Error(), "the network registry:") != (tc.says != "") {
+			t.Errorf("%s: err %v", name, err)
+		}
+		if len(c.applies) != 2 || c.applies[1].obj.Data["b.crt"] != kept || len(c.applies[1].obj.Data) != 2 || len(c.gets) != 2 {
+			t.Errorf("%s: applies %+v, gets %v; want the kept authority written and one read of the registry", name, c.applies, c.gets)
+		}
 	}
 }
 

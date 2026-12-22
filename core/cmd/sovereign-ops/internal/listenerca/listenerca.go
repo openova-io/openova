@@ -10,7 +10,10 @@
 // from https://bao-<peer>.<sovereign domain>/v1/pki/issuer/openbao-listener/pem,
 // the unauthenticated issuer the peer's PKI bootstrap imports, through the
 // gateway's public certificate and the system roots (the trust SEC-252
-// decided for the peer path).
+// decided for the peer path). While that name does not answer, the peer's
+// authority is the one the network registry of the region carries
+// (flux-system/sovereign-network-registry, key PEER_LISTENER_AUTHORITIES_JSON):
+// the regions of a new Sovereign need the trust before any public name exists.
 //
 // Both ConfigMaps reach the client namespaces the way the kit copies its
 // other trust bundles (platform/k8s-ws-proxy/chart/templates/certs.yaml):
@@ -45,6 +48,11 @@ const (
 	OwnName  = "openbao-listener-ca"
 	PeerName = "openbao-listener-peer-ca"
 	Key      = "ca.crt"
+	// RegistryKey is the network registry's key with a JSON object of each
+	// peer region's listener authority. The delivery of the parent writes it
+	// (products/catalyst/bootstrap/api/internal/lifecycle, PeerAuthoritiesKey)
+	// after the registry's document, so a registry without it is complete.
+	RegistryKey = "PEER_LISTENER_AUTHORITIES_JSON"
 	// IssuerPath is the peer's listener authority, unauthenticated.
 	IssuerPath = "/v1/pki/issuer/openbao-listener/pem"
 	reflector  = "reflector.v1.k8s.emberstack.com/"
@@ -132,9 +140,9 @@ func labels(name, list string) ([]string, error) {
 }
 
 // Run writes openbao-listener-ca and, when the region has peers,
-// openbao-listener-peer-ca. A peer whose authority cannot be read keeps the
-// one the ConfigMap already holds, and Run returns a transient error that
-// names it after writing.
+// openbao-listener-peer-ca. A peer whose public name does not answer keeps the
+// authority the ConfigMap already holds and gets the one of the network
+// registry, and Run returns a transient error that names it after writing.
 func Run(ctx context.Context, cfg Config, c Cluster, fetch Fetch) ([]string, error) {
 	raw, err := os.ReadFile(filepath.Clean(cfg.CAFile))
 	if err != nil {
@@ -158,11 +166,17 @@ func Run(ctx context.Context, cfg Config, c Cluster, fetch Fetch) ([]string, err
 	data := map[string]string{}
 	bundle := own
 	var failed []string
+	var delivered map[string]string
 	for _, p := range cfg.Peers {
 		ca, ferr := peer(ctx, fetch, p, cfg.Domain)
 		if ferr != nil {
 			failed = append(failed, fmt.Sprintf("%s: %v", p, ferr))
-			if ca, ferr = Authorities([]byte(value(last, p+".crt"))); ferr != nil {
+			if delivered == nil {
+				if delivered, ferr = registry(ctx, c); ferr != nil {
+					failed = append(failed, ferr.Error())
+				}
+			}
+			if ca = held(value(last, p+".crt"), delivered[p]); ca == "" {
 				continue
 			}
 		}
@@ -175,7 +189,7 @@ func Run(ctx context.Context, cfg Config, c Cluster, fetch Fetch) ([]string, err
 	}
 	evidence = append(evidence, fmt.Sprintf("ConfigMap %s/%s written with %d of %d peer regions", cfg.Namespace, PeerName, len(data)-1, len(cfg.Peers)))
 	if len(failed) > 0 {
-		return evidence, ops.Transient(fmt.Errorf("the listener authority of peer region(s) not read, the last one kept: %s", strings.Join(failed, "; ")))
+		return evidence, ops.Transient(fmt.Errorf("the listener authority of peer region(s) not read from its public name, the one kept or in the network registry used: %s", strings.Join(failed, "; ")))
 	}
 	return evidence, nil
 }
@@ -186,6 +200,39 @@ func peer(ctx context.Context, fetch Fetch, region, domain string) (string, erro
 		return "", err
 	}
 	return Authorities(body)
+}
+
+// registry returns the authorities the region's network registry carries, by
+// peer region; none when the registry or its key is not there. The map is
+// never nil, so one Run reads the registry once.
+func registry(ctx context.Context, c Cluster) (map[string]string, error) {
+	none := map[string]string{}
+	cm, err := c.Get(ctx, path(sovereignobject.Namespace, sovereignobject.RegistryName))
+	if err != nil {
+		return none, fmt.Errorf("the network registry: %w", err)
+	}
+	raw := value(cm, RegistryKey)
+	if raw == "" {
+		return none, nil
+	}
+	var out map[string]string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return none, fmt.Errorf("the network registry: %s is not an object of certificates: %v", RegistryKey, err)
+	}
+	return out, nil
+}
+
+// held joins the authority last written for a peer and the one the registry
+// carries. Which of two different ones the peer serves is not known before its
+// public name answers: a peer that was made again has the registry's, a peer
+// that renewed its authority after the last delivery has the one kept.
+func held(kept, delivered string) string {
+	k, _ := Authorities([]byte(kept))
+	d, _ := Authorities([]byte(delivered))
+	if strings.Contains(k, d) {
+		return k
+	}
+	return k + d
 }
 
 // Authorities returns the certificates of an authority in raw, PEM encoded
