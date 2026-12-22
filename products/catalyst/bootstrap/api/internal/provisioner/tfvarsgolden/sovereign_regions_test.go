@@ -1,10 +1,13 @@
-package provisioner
+package tfvarsgolden
 
 import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // TestSovereignRegionLabels_AreThoseThePacksCheck builds, with the engine's
@@ -17,7 +20,7 @@ import (
 // (hw-<code>-rtz-prod, aws-<code>-rtz-prod): so a label the engine writes and
 // a pack does not accept fails here or there, never at the create.
 func TestSovereignRegionLabels_AreThoseThePacksCheck(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(ProvidersDir, "_contract", "fixtures", "single-region.tfvars.json"))
+	raw, err := os.ReadFile(filepath.Join(provisioner.ProvidersDir, "_contract", "fixtures", "single-region.tfvars.json"))
 	if err != nil {
 		t.Fatalf("read the contract fixture: %v", err)
 	}
@@ -36,12 +39,12 @@ func TestSovereignRegionLabels_AreThoseThePacksCheck(t *testing.T) {
 	// with no control-plane size.
 	aws["code"], aws["control_plane_size"] = "region-b", ""
 
-	var list []totalRegion
+	var list []provisioner.TotalRegion
 	for _, r := range []struct {
 		provider string
 		entry    map[string]any
 	}{{"huawei", huawei}, {"aws", aws}} {
-		tr, err := totalRegionOf(r.provider, r.entry)
+		tr, err := provisioner.TotalRegionOf(r.provider, r.entry)
 		if err != nil {
 			t.Fatalf("%s: %v", r.provider, err)
 		}
@@ -51,11 +54,20 @@ func TestSovereignRegionLabels_AreThoseThePacksCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.ReadFile(filepath.Join(ProvidersDir, "_shared", "testdata", "regions-total.json"))
+	want, err := os.ReadFile(filepath.Join(provisioner.ProvidersDir, "_shared", "testdata", "regions-total.json"))
 	if err != nil {
 		t.Fatalf("read the shared list: %v", err)
 	}
-	checkSovereignRegions(t, "the pair of the dry walk", string(got), string(want))
+	var gotList, wantList any
+	if err := json.Unmarshal(got, &gotList); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(want, &wantList); err != nil {
+		t.Fatalf("the shared list is not JSON: %v", err)
+	}
+	if !reflect.DeepEqual(gotList, wantList) {
+		t.Errorf("the pair of the dry walk: regions_total_json =\n%s\nwant\n%s", got, want)
+	}
 }
 
 // TestRegionLabel_OfEachPack holds the label of each provider module: the
@@ -71,15 +83,15 @@ func TestRegionLabel_OfEachPack(t *testing.T) {
 		{"local", "region-a", "cloud-region-1", "local-region-a-rtz-prod"},
 		{"hetzner", "fsn1", "fsn1", "hz-fsn-rtz-prod"},
 	} {
-		got, err := regionLabel(c.provider, c.code, c.cloudRegion)
-		if err != nil || got != c.want {
-			t.Errorf("regionLabel(%q, %q, %q) = %q, %v; want %q", c.provider, c.code, c.cloudRegion, got, err, c.want)
+		got, err := provisioner.TotalRegionOf(c.provider, map[string]any{"code": c.code, "cloud_region": c.cloudRegion})
+		if err != nil || got.CloudRegion != c.want {
+			t.Errorf("the label of %q, code %q, cloud region %q = %q, %v; want %q", c.provider, c.code, c.cloudRegion, got.CloudRegion, err, c.want)
 		}
 	}
-	if got, err := regionLabel("plain", "region-a", "cloud-region-1"); err == nil {
-		t.Errorf("regionLabel of a provider with no module label = %q, want a refusal", got)
+	if got, err := provisioner.TotalRegionOf("no-such-pack", map[string]any{"code": "region-a", "cloud_region": "cloud-region-1"}); err == nil {
+		t.Errorf("the label of a provider with no module = %q, want a refusal", got.CloudRegion)
 	}
-	if got, err := regionLabel("huawei", "", "cloud-region-1"); err == nil {
-		t.Errorf("regionLabel of a region with no code = %q, want a refusal", got)
+	if got, err := provisioner.TotalRegionOf("huawei", map[string]any{"code": "", "cloud_region": "cloud-region-1"}); err == nil {
+		t.Errorf("the label of a region with no code = %q, want a refusal", got.CloudRegion)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -29,11 +28,11 @@ type groupPlace struct {
 	regions   string
 }
 
-// totalRegion is one region of a deployment as every module of it is told
+// TotalRegion is one region of a deployment as every module of it is told
 // (`regions_total_json`): the RegionSpec shape a module writes into
 // SOVEREIGN_REGIONS_JSON, with the region label the module of its provider
 // derives (regionLabel).
-type totalRegion struct {
+type TotalRegion struct {
 	Provider         string `json:"provider"`
 	CloudRegion      string `json:"cloudRegion"`
 	ControlPlaneSize string `json:"controlPlaneSize"`
@@ -41,50 +40,38 @@ type totalRegion struct {
 	WorkerCount      int    `json:"workerCount"`
 }
 
-// regionLabelPrefix is the first word of the region label each module
-// derives: <prefix>-<code>-rtz-prod, and for hetzner <prefix>-<cloud region
-// without its digits>-rtz-prod. A module refuses a list of the deployment
-// whose label of one of its regions is not the one it derives
-// (TestSovereignRegionLabels_AreThoseThePacksCheck holds the two together).
-var regionLabelPrefix = map[string]string{
-	"aws":     "aws",
-	"hetzner": "hz",
-	"huawei":  "hw",
-	"local":   "local",
-}
-
-var labelDigits = regexp.MustCompile(`[0-9]+`)
-
 // regionLabel is the region label the module of provider derives for the
-// region of code and cloudRegion.
+// region of code and cloudRegion, as its adapter states it
+// (providers.RegionLabeler). A module refuses a list of the deployment whose
+// label of one of its regions is not the one it derives
+// (TestSovereignRegionLabels_AreThoseThePacksCheck holds the two together).
 func regionLabel(provider, code, cloudRegion string) (string, error) {
-	name := providerName(provider)
-	prefix, ok := regionLabelPrefix[name]
+	labeler, ok, err := providers.As[providers.RegionLabeler](provider)
+	if err != nil {
+		return "", fmt.Errorf("no region label is known for provider %q: %w", provider, err)
+	}
 	if !ok {
 		return "", fmt.Errorf("no region label is known for provider %q", provider)
 	}
-	word := code
-	if name == "hetzner" {
-		word = labelDigits.ReplaceAllString(cloudRegion, "")
-	}
-	if strings.TrimSpace(word) == "" {
+	label := labeler.RegionLabel(code, cloudRegion)
+	if label == "" {
 		return "", fmt.Errorf("a region of provider %q has no code or cloud region to label it with", provider)
 	}
-	return prefix + "-" + word + "-rtz-prod", nil
+	return label, nil
 }
 
-// totalRegionOf is the region entry of a module's variables (contractRegions)
+// TotalRegionOf is the region entry of a module's variables (contractRegions)
 // as every module of the deployment is told it.
-func totalRegionOf(provider string, entry map[string]any) (totalRegion, error) {
+func TotalRegionOf(provider string, entry map[string]any) (TotalRegion, error) {
 	text := func(key string) string {
 		s, _ := entry[key].(string)
 		return s
 	}
 	label, err := regionLabel(provider, text("code"), text("cloud_region"))
 	if err != nil {
-		return totalRegion{}, err
+		return TotalRegion{}, err
 	}
-	r := totalRegion{
+	r := TotalRegion{
 		Provider:         providerName(provider),
 		CloudRegion:      label,
 		ControlPlaneSize: text("control_plane_size"),
@@ -97,7 +84,7 @@ func totalRegionOf(provider string, entry map[string]any) (totalRegion, error) {
 		r.WorkerCount = int(n)
 	case nil:
 	default:
-		return totalRegion{}, fmt.Errorf("worker_count of region %s is %T, not a number", label, n)
+		return TotalRegion{}, fmt.Errorf("worker_count of region %s is %T, not a number", label, n)
 	}
 	return r, nil
 }
@@ -109,14 +96,14 @@ func totalRegionOf(provider string, entry map[string]any) (totalRegion, error) {
 // regions than its own reads the primary, the replica, the database instances
 // and the list of regions of the whole deployment from it.
 func sovereignRegions(subs []Request, groups []ProviderGroup, total int) (string, error) {
-	whole := make([]*totalRegion, total)
+	whole := make([]*TotalRegion, total)
 	for i, g := range groups {
 		_, _, spec, err := moduleSpec(subs[i])
 		if err != nil {
 			return "", fmt.Errorf("%s: %w", groupName(i, subs[i]), err)
 		}
 		for _, entry := range contractRegions(subs[i], spec, &groupPlace{positions: g.RegionIdx}) {
-			r, err := totalRegionOf(g.Provider, entry)
+			r, err := TotalRegionOf(g.Provider, entry)
 			if err != nil {
 				return "", fmt.Errorf("%s: %w", groupName(i, subs[i]), err)
 			}
