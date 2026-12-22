@@ -893,3 +893,11 @@ func TestDestroyGroups_LastGroupFirst(t *testing.T) {
 			{"provider":"hetzner","cloudRegion":"hz-fsn-rtz-prod","controlPlaneSize":"cx42","workerSize":"cx32","workerCount":2}]`)
 	}
 }
+
+// TestRegionLabel_AdapterWithoutLabel: a registered provider whose adapter
+// states no region label is refused, never given a made-up one.
+func TestRegionLabel_AdapterWithoutLabel(t *testing.T) {
+	if got, err := regionLabel("plain", "region-a", "cloud-region-1"); err == nil {
+		t.Errorf("regionLabel of a provider with no module label = %q, want a refusal", got)
+	}
+}
