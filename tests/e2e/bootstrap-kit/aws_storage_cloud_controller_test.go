@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // awsChart is one of the two Blueprints, with the upstream chart it wraps.
@@ -153,35 +155,59 @@ func TestAwsEbsCsiDefaultClassEncryptedWaitsForConsumer(t *testing.T) {
 	}
 }
 
+// awsKitRender renders the cloud controller with the values of slot 55e, the
+// pack's keys substituted as Flux's post-build substitution does: a key the
+// values file of the region's first boot lacks is unset.
+func awsKitRender(t *testing.T, vars map[string]string) []map[string]any {
+	t.Helper()
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "clusters/_template/bootstrap-kit/55e-bp-aws-cloud-controller.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := hccSubstitute(string(raw), vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := hccDecode(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vals, err := yaml.Marshal(rel.Spec.Values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valuesFile := filepath.Join(t.TempDir(), "slot-55e-values.yaml")
+	if err := os.WriteFile(valuesFile, vals, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	helmBin := os.Getenv("HELM_BIN")
+	if helmBin == "" {
+		helmBin = "helm"
+	}
+	dir := filepath.Join(root, awsCharts[1].dir)
+	ensureChartDeps(t, helmBin, dir)
+	docs, err := n184Render(helmBin, dir, awsCharts[1].release, "kube-system", valuesFile)
+	if err != nil {
+		t.Fatalf("%s: helm template with the values of slot 55e: %v", awsCharts[1].dir, err)
+	}
+	return docs
+}
+
 // TestAwsCloudControllerNodeOnlyNoServiceController holds that the cloud
-// controller runs only its node controller: no service controller (no cloud
-// load balancer through a Service), no route controller, and no RBAC on
-// Services.
+// controller, as slot 55e installs it, runs its node controller and its route
+// controller over the region's own pod range: the route controller writes one
+// route per node pod range into the region's tagged table (the control
+// plane's), so the control plane's host reaches pods on its workers. No
+// service controller runs (no cloud load balancer through a Service), and no
+// RBAC on Services. --allow-untagged-cloud is read only when the machine the
+// controller runs on carries no cluster tag (the controller's main,
+// cloudInitializer); the pack tags every machine, so a new region always
+// filters by it.
 func TestAwsCloudControllerNodeOnlyNoServiceController(t *testing.T) {
-	docs := awsRender(t, awsCharts[1])
-	seen := false
-	for _, ct := range awsContainers(docs) {
-		var args []string
-		for _, a := range append(asSlice(ct["command"]), asSlice(ct["args"])...) {
-			if s, ok := a.(string); ok {
-				args = append(args, s)
-			}
-		}
-		for _, a := range args {
-			if strings.HasPrefix(a, "--controllers=") {
-				seen = true
-				if a != "--controllers=cloud-node" {
-					t.Errorf("cloud controller runs %q, want --controllers=cloud-node", a)
-				}
-			}
-			if a == "--configure-cloud-routes=true" {
-				t.Errorf("cloud controller configures cloud routes")
-			}
-		}
-	}
-	if !seen {
-		t.Errorf("no container names its controllers: the default set includes the service controller")
-	}
+	const podCIDR = "10.43.0.0/16"
+	docs := awsKitRender(t, map[string]string{"REGION_POD_CIDR": podCIDR, "REGION_CLOUD_ROUTES": "true"})
+	awsCloudControllerArgs(t, docs, []string{"--controllers=cloud-node,route", "--configure-cloud-routes=true", "--cluster-cidr=" + podCIDR, "--allow-untagged-cloud=true"})
 	for _, d := range docs {
 		if d["kind"] != "ClusterRole" && d["kind"] != "Role" {
 			continue
@@ -194,6 +220,55 @@ func TestAwsCloudControllerNodeOnlyNoServiceController(t *testing.T) {
 					t.Errorf("%s %v grants %v on %s", d["kind"], meta["name"], rule["verbs"], s)
 				}
 			}
+		}
+	}
+}
+
+// TestAwsCloudControllerWithoutPodRangeRunsTheNodeController holds the cloud
+// controller of a region first booted before the pack wrote its pod range and
+// its route switch (REGION_POD_CIDR, REGION_CLOUD_ROUTES): the values file of
+// that first boot lacks both, and its machines and public table carry no
+// cluster tag. The route controller stays off (with the routes on, an empty
+// --cluster-cidr stops the controller: k8s.io/cloud-provider app/core.go
+// 102-119) and the node controller keeps running, the controller starting
+// without a cluster tag as it did before.
+func TestAwsCloudControllerWithoutPodRangeRunsTheNodeController(t *testing.T) {
+	docs := awsKitRender(t, map[string]string{})
+	awsCloudControllerArgs(t, docs, []string{"--controllers=cloud-node,route", "--configure-cloud-routes=false", "--cluster-cidr=", "--allow-untagged-cloud=true"})
+}
+
+// awsCloudControllerArgs holds that the cloud controller of a render has each
+// wanted argument and no other value of the same flags.
+func awsCloudControllerArgs(t *testing.T, docs []map[string]any, wanted []string) {
+	t.Helper()
+	want := map[string]bool{}
+	flags := map[string]string{}
+	for _, w := range wanted {
+		want[w] = false
+		flags[strings.SplitN(w, "=", 2)[0]] = w
+	}
+	containers := awsContainers(docs)
+	if len(containers) == 0 {
+		t.Fatal("the render with the values of slot 55e has no container")
+	}
+	for _, ct := range containers {
+		for _, a := range append(asSlice(ct["command"]), asSlice(ct["args"])...) {
+			s, ok := a.(string)
+			if !ok {
+				continue
+			}
+			if _, ok := want[s]; ok {
+				want[s] = true
+				continue
+			}
+			if w, ok := flags[strings.SplitN(s, "=", 2)[0]]; ok {
+				t.Errorf("cloud controller has %q, want %s", s, w)
+			}
+		}
+	}
+	for _, w := range wanted {
+		if !want[w] {
+			t.Errorf("the cloud controller as slot 55e installs it lacks %s", w)
 		}
 	}
 }

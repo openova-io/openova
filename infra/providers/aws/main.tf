@@ -226,6 +226,28 @@ locals {
     ip     = cidrhost(local.subnet_b_cidr[r.code], 20 + i)
   } }]...)
 
+  # The cluster id of each region's cloud controller. The controller reads it
+  # from the tag kubernetes.io/cluster/<id> of the machine it runs on, finds
+  # only the machines that carry it, and writes each node's pod route into
+  # the one route table that carries it: the public table, the one of the
+  # control plane's subnet. The workers are on one link (subnet b) and reach
+  # each other directly; the control plane is in another zone and reaches
+  # their pods only through these routes.
+  cloud_cluster_id = { for r in var.regions : r.code => "${local.name_prefix}-${r.code}" }
+
+  # The public table holds its own routes (the local route, the internet
+  # route, the object storage endpoint's route, one route to each peer region
+  # and the site tunnel's routes) and, in a region with a control plane, one
+  # route per node that the cloud controller writes: the control plane and
+  # each worker. A region without a control plane runs no cloud controller.
+  # The account holds a table to var.route_table_route_quota routes; the
+  # table's precondition refuses a plan above it.
+  public_table_fixed_routes = { for r in var.regions : r.code => 3
+    + length([for k, v in local.peer_routes : k if v.from == r.code])
+    + length([for k, v in local.site_tunnel_routes : k if v.region == r.code && v.table == "public" && contains(keys(local.control_plane_regions), v.region)])
+  }
+  public_table_routes = { for r in var.regions : r.code => local.public_table_fixed_routes[r.code] + (r.control_plane_size != "" ? 1 + r.worker_count : 0) }
+
   ghcr_pull_username  = "openova-bot"
   ghcr_pull_auth_b64  = base64encode("${local.ghcr_pull_username}:${var.ghcr_pull_token}")
   parent_domains_yaml = coalesce(var.parent_domains_yaml, format("[{name: \"%s\", role: \"primary\"}]", var.sovereign_fqdn))
@@ -364,7 +386,19 @@ resource "aws_nat_gateway" "region" {
 resource "aws_route_table" "public" {
   for_each = local.region_by_code
   vpc_id   = aws_vpc.region[each.key].id
-  tags     = { Name = "${local.name_prefix}-${each.key}-public" }
+  # The cluster tag makes it the table of the cloud controller's routes
+  # (cloud_cluster_id); the private table never carries it.
+  tags = {
+    Name                                                         = "${local.name_prefix}-${each.key}-public"
+    "kubernetes.io/cluster/${local.cloud_cluster_id[each.key]}" = "owned"
+  }
+
+  lifecycle {
+    precondition {
+      condition     = local.public_table_routes[each.key] <= var.route_table_route_quota
+      error_message = "The public route table of ${each.key} would hold ${local.public_table_routes[each.key]} routes, above the ${var.route_table_route_quota} the cloud account holds in one table (its quota Routes per route table, route_table_route_quota): ${local.public_table_fixed_routes[each.key]} of its own (local, internet, object storage endpoint, peer regions, site tunnel) and ${local.public_table_routes[each.key] - local.public_table_fixed_routes[each.key]} the cloud controller writes, one per node (the control plane and ${each.value.worker_count} workers). The region takes at most ${max(0, var.route_table_route_quota - local.public_table_fixed_routes[each.key] - 1)} workers unless the account's quota is raised and route_table_route_quota with it."
+    }
+  }
 }
 
 resource "aws_route_table" "private" {
@@ -721,12 +755,17 @@ locals {
     provider_overlay_path       = "./clusters/_template/providers/aws"
 
     # CLD-131 — the pack substitutes; a paired region adds the site tunnel's
-    # CILIUM_MTU (site-tunnel.tf).
+    # CILIUM_MTU (site-tunnel.tf). REGION_POD_CIDR is the region's own pod
+    # range, the --cluster-cidr of the cloud controller's route controller
+    # (slot 55e): it owns the routes inside it and no peer region's.
+    # REGION_CLOUD_ROUTES turns that controller on; it comes with the range
+    # and with the cluster tags of this module, so an installation built
+    # before either keeps the controller off (slot 55e's default).
     provider_substitutes_yaml = join("", [templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
       default_storage_class  = var.default_storage_class
       clustermesh_proxy_port = var.clustermesh_proxy_port
       node_external_ip_value = aws_eip.cp[r.code].public_ip
-    }), local.site_tunnel_substitutes])
+    }), local.site_tunnel_substitutes, "REGION_POD_CIDR: \"${local.region_pod_cidr[r.code]}\"\nREGION_CLOUD_ROUTES: \"true\"\n"])
     mesh_peers_json            = local.mesh_peers_json[r.code]
     node_content_version       = var.node_content_version
     parent_defaults_from_image = local.parent_defaults_from_image
@@ -863,7 +902,10 @@ resource "aws_instance" "cp" {
     encrypted   = true
   }
 
-  tags = { Name = "${local.name_prefix}-${each.key}-cp" }
+  tags = {
+    Name                                                         = "${local.name_prefix}-${each.key}-cp"
+    "kubernetes.io/cluster/${local.cloud_cluster_id[each.key]}" = "owned"
+  }
 
   lifecycle {
     ignore_changes = [ami, user_data]
@@ -915,7 +957,10 @@ resource "aws_instance" "worker" {
     encrypted   = true
   }
 
-  tags = { Name = "${local.name_prefix}-${each.key}" }
+  tags = {
+    Name                                                                = "${local.name_prefix}-${each.key}"
+    "kubernetes.io/cluster/${local.cloud_cluster_id[each.value.region]}" = "owned"
+  }
 
   lifecycle {
     ignore_changes = [ami, user_data]
