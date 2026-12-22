@@ -495,6 +495,28 @@ func firstRegion(t *testing.T, label string, doc map[string]any) map[string]any 
 
 // checkPeers holds raw, the value of peer_registry_json, to one peer of the
 // region code with exactly one edge, one egress and one mesh address.
+// checkSovereignRegions holds the regions_total_json of a group's variables
+// document against want, both compared as decoded JSON.
+func checkSovereignRegions(t *testing.T, label string, raw any, want string) {
+	t.Helper()
+	got, ok := raw.(string)
+	if !ok || got == "" {
+		t.Errorf("%s: regions_total_json = %v, want every region of the Sovereign", label, raw)
+		return
+	}
+	var gotList, wantList any
+	if err := json.Unmarshal([]byte(got), &gotList); err != nil {
+		t.Errorf("%s: regions_total_json is not JSON: %v (%s)", label, err, got)
+		return
+	}
+	if err := json.Unmarshal([]byte(want), &wantList); err != nil {
+		t.Fatalf("%s: the wanted list is not JSON: %v", label, err)
+	}
+	if !reflect.DeepEqual(gotList, wantList) {
+		t.Errorf("%s: regions_total_json =\n%s\nwant\n%s", label, got, want)
+	}
+}
+
 func checkPeers(t *testing.T, label string, raw any, code, edge, egress, mesh string) {
 	t.Helper()
 	s, ok := raw.(string)
@@ -633,6 +655,13 @@ func TestProvisionGroups_FirstSecondFirstAgain(t *testing.T) {
 		if fmt.Sprint(r["index"]) != c.index || fmt.Sprint(r["role"]) != c.role {
 			t.Errorf("%s: regions[0] index %v role %v, want %s %s", c.label, r["index"], r["role"], c.index, c.role)
 		}
+		// Every group is told every region of the Sovereign, in the order of
+		// their positions and with the label each module derives: a pack of one
+		// region of a pair takes the primary and the replica label, the region
+		// list of the first boot and the database peer from this list alone.
+		checkSovereignRegions(t, c.label, c.doc["regions_total_json"], `[
+			{"provider":"huawei","cloudRegion":"hw-zone-tag-a-rtz-prod","controlPlaneSize":"s7n.large.4","workerSize":"m7n.xlarge.8","workerCount":3},
+			{"provider":"hetzner","cloudRegion":"hz-fsn-rtz-prod","controlPlaneSize":"cx42","workerSize":"cx32","workerCount":2}]`)
 	}
 
 	if result.ControlPlaneIP != "192.0.2.10" {
@@ -854,6 +883,13 @@ func TestDestroyGroups_LastGroupFirst(t *testing.T) {
 		t.Errorf("destroyed in order %v, want [B A]", seq)
 	}
 	if lastCommand(cmds, f.dirB, "destroy") == nil || lastCommand(cmds, f.dirA, "destroy") == nil {
-		t.Errorf("a group was not destroyed: second %v, first %v", lastCommand(cmds, f.dirB, "destroy") != nil, lastCommand(cmds, f.dirA, "destroy") != nil)
+		t.Fatalf("a group was not destroyed: second %v, first %v", lastCommand(cmds, f.dirB, "destroy") != nil, lastCommand(cmds, f.dirA, "destroy") != nil)
+	}
+	// A destroy writes the variables its apply wrote: a pack refuses a group
+	// of a larger Sovereign that is not told every region of it.
+	for label, dir := range map[string]string{"first group": f.dirA, "second group": f.dirB} {
+		checkSovereignRegions(t, label+", destroy", decodeDoc(t, lastCommand(cmds, dir, "destroy").doc)["regions_total_json"], `[
+			{"provider":"huawei","cloudRegion":"hw-zone-tag-a-rtz-prod","controlPlaneSize":"s7n.large.4","workerSize":"m7n.xlarge.8","workerCount":3},
+			{"provider":"hetzner","cloudRegion":"hz-fsn-rtz-prod","controlPlaneSize":"cx42","workerSize":"cx32","workerCount":2}]`)
 	}
 }

@@ -546,7 +546,7 @@ locals {
               ips  = [local.control_plane_ip[c]]
               port = var.clustermesh_proxy_port
             }
-          } : k => v if length(var.regions) > 1
+          } : k => v if local.region_total > 1
         },
         # The site tunnel to a peer of another provider group (site-tunnel.tf).
         { for k, v in { siteTunnel = { endpoint = aws_eip.cp[c].public_ip, port = local.site_tunnel_port, gatewayAddress = local.control_plane_ip[c], tunnelAddress = local.site_tunnel_address[c], mtu = local.site_tunnel_mtu } } : k => v if local.site_tunnel_paired },
@@ -566,9 +566,12 @@ locals {
     } if p != c
   ]) : "" }
 
-  # The kubeconfig PUT-back of every region: the primary at the deployment,
-  # the others with ?region=<code>.
-  kubeconfig_put_block = { for c in local.region_keys : c => <<-EOT
+  # The kubeconfig post-back of every region, by its position in the whole
+  # Sovereign (not its place in this group): the region at position 0 PUTs at
+  # the deployment; every other region posts on the per-region channel with
+  # the parent's region key <code>-<position>, its peer kubeconfig and its node
+  # address, as a region of the other pack in the same place does.
+  kubeconfig_put_block = { for c in local.region_keys : c => local.region_position[c] == 0 ? <<-EOT
     - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig'
     - |
       curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
@@ -576,7 +579,21 @@ locals {
         -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" \
         -H "Content-Type: application/x-yaml" \
         --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig \
-        "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig${c == local.region_keys[0] ? "" : "?region=${c}"}"
+        "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig"
+  EOT
+    : <<-EOT
+    - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig'
+    - |
+      jq -n --arg r '${c}-${local.region_position[c]}' --arg ip "$${NODE_IP}" \
+        --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig \
+        --rawfile pk /var/lib/catalyst/handover-peer.kubeconfig \
+        '{deploymentId:"${var.deployment_id}",regionKey:$r,kubeconfigYaml:$kc,peerKubeconfig:$pk,nodeInternalIp:$ip}' \
+      | curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
+        -X POST \
+        -H "Authorization: Bearer ${var.kubeconfig_bearer_token}" \
+        -H "Content-Type: application/json" \
+        --data-binary @- \
+        "${var.catalyst_api_url}/api/v1/sovereign/secondary-kubeconfig"
   EOT
   }
 
@@ -633,29 +650,26 @@ locals {
     # SEC-060: the salt of the derived Keycloak client secrets.
     keycloak_client_secret_salt = random_password.keycloak_client_secret_salt.result
 
-    region_canonical_label         = local.region_label[r.code]
-    primary_region_canonical_label = local.region_label[local.region_keys[0]]
-    replica_region_canonical_label = length(var.regions) > 1 ? local.region_label[local.region_keys[1]] : ""
+    region_canonical_label = local.region_label[r.code]
+    # The primary and the replica are positions 0 and 1 of the whole
+    # Sovereign (local.regions_total), which another pack may build.
+    primary_region_canonical_label = local.regions_total[0].cloudRegion
+    replica_region_canonical_label = length(local.regions_total) > 1 ? local.regions_total[1].cloudRegion : ""
 
     provider_api_cidrs_yaml = jsonencode(var.provider_api_cidrs)
     gitops_repo_url         = var.gitops_repo_url
     gitops_branch           = var.gitops_branch
     parent_domains_yaml     = local.parent_domains_yaml
-    sovereign_regions_json = jsonencode([for rr in var.regions : {
-      provider         = "aws"
-      cloudRegion      = local.region_label[rr.code]
-      controlPlaneSize = rr.control_plane_size
-      workerSize       = rr.worker_size
-      workerCount      = rr.worker_count
-    }])
-    sovereign_configured_regions_yaml = jsonencode([for rr in var.regions : local.region_label[rr.code]])
+    # Every region of the Sovereign, not only this pack's.
+    sovereign_regions_json            = jsonencode(local.regions_total)
+    sovereign_configured_regions_yaml = jsonencode([for e in local.regions_total : e.cloudRegion])
 
     bcp_topology             = var.bcp_topology
     enable_hot_standby       = var.enable_hot_standby
     enable_shared_pg         = var.enable_shared_pg
     default_storage_class    = var.default_storage_class
-    sovereign_cnpg_instances = length(var.regions) > 1 ? "2" : "1"
-    continuum_enabled        = length(var.regions) > 1 ? "true" : "false"
+    sovereign_cnpg_instances = local.region_total > 1 ? "2" : "1"
+    continuum_enabled        = local.region_total > 1 ? "true" : "false"
     marketplace_enabled      = var.marketplace_enabled
     qa_fixtures_enabled      = var.qa_fixtures_enabled
     # The variables document of the region (contract C5); the template reads
@@ -721,7 +735,10 @@ locals {
       registry_pull_user           = "robot$openova-bot"
       registry_pull_password       = var.harbor_robot_token
       registry_hosted_rewrite      = true
-      kubeconfig_put_url           = "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig${r.code == local.region_keys[0] ? "" : "?region=${r.code}"}"
+      kubeconfig_put_url           = local.region_position[r.code] == 0 ? "${var.catalyst_api_url}/api/v1/deployments/${var.deployment_id}/kubeconfig" : ""
+      kubeconfig_channel           = local.region_position[r.code] == 0 ? "fallback" : "always"
+      kubeconfig_region_key        = local.region_position[r.code] == 0 ? r.code : "${r.code}-${local.region_position[r.code]}"
+      kubeconfig_channel_node_ip   = true
       kubeconfig_retries           = 60
       kubeconfig_retry_seconds     = 10
       k3s_oidc                     = true
@@ -1022,6 +1039,18 @@ resource "aws_lb_listener" "console" {
 locals {
   region_position = { for i, r in var.regions : r.code => r.index >= 0 ? r.index : i }
   region_total    = max(var.region_count_total, length(var.regions), [for p in values(local.region_position) : p + 1]...)
+  # Every region of the whole Sovereign in the order of its position, in the
+  # RegionSpec shape of SOVEREIGN_REGIONS_JSON. The engine passes it when more
+  # than one pack builds the Sovereign; empty means this pack's own regions.
+  regions_total = jsondecode(var.regions_total_json != "" ? var.regions_total_json : jsonencode([
+    for rr in var.regions : {
+      provider         = "aws"
+      cloudRegion      = local.region_label[rr.code]
+      controlPlaneSize = rr.control_plane_size
+      workerSize       = rr.worker_size
+      workerCount      = rr.worker_count
+    }
+  ]))
 }
 
 # ── The peers of the Sovereign (var.peer_registry_json) ─────────────────

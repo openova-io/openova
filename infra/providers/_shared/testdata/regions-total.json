@@ -1,0 +1,4 @@
+[
+  {"provider": "huawei", "cloudRegion": "hw-region-a-rtz-prod", "controlPlaneSize": "size-control-plane", "workerSize": "size-worker", "workerCount": 1},
+  {"provider": "aws", "cloudRegion": "aws-region-b-rtz-prod", "controlPlaneSize": "", "workerSize": "size-worker", "workerCount": 1}
+]

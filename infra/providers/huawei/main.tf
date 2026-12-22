@@ -94,9 +94,17 @@ locals {
   # (b2b00ce4c833badf) hashed to 66 and worked, hw302 to 47, hw300 to 126.
   #
   # Fix: keep the raw hash bucket and, when ANY region octet (raw + idx*10,
-  # idx in 0..N-1) lands in the pod band [42, 41+N] or the service band
-  # [96, 95+N], shift the base UP by N (the band width). A non-colliding
+  # idx in 0..N-1) lands in the pod band [42, 41+T] or the service band
+  # [96, 95+T], shift the base UP by T (the band width). A non-colliding
   # hash is untouched, so every existing Sovereign keeps its CIDRs.
+  #
+  # N is the number of regions of THIS group (length(var.regions)); T is the
+  # number of regions of the WHOLE Sovereign (local.region_total). They are
+  # equal for a Sovereign on one cloud. In a pair of groups on two clouds
+  # every region of the Sovereign takes the pod range 10.(42+position) and the
+  # service range 10.(96+position), so the bands are T wide: a one-region
+  # Huawei group sized them by its own N=1 and could take 10.43.0.0/16 or
+  # 10.97.0.0/16, the pod and service ranges of the region at position 1.
   #
   # NET-100: that rule holds for one and two regions, and they keep it. From
   # three regions on the pod supernet is 10.40.0.0/13 (local.pod_supernet),
@@ -104,63 +112,65 @@ locals {
   # the rule that lands there takes the smallest free shift instead
   # (cidr_base_free_shifts below).
   #
-  # PROOF of the +N rule (N = number of regions, 1 <= N <= 5; used for N <= 2):
-  #   Say region i hit a band [B, B+N-1] (B = 42 or 96) at offset
-  #   p = raw + 10*i - B, 0 <= p <= N-1. After the shift every region octet
-  #   is (raw + N) + 10*idx = B + (p + N + 10*k) with k = idx - i in
-  #   [-(N-1), N-1] and p + N in [N, 2N-1].
-  #     k = 0: offset >= N            -> above the band top B+N-1.
-  #     k > 0: offset >= N + 10       -> above the band top.
-  #     k < 0: offset <= 2N-1-10 < 0  -> below the band bottom (needs N<=5).
+  # PROOF of the +T rule (1 <= N <= T <= 5; used for T <= 2):
+  #   Say region i hit a band [B, B+T-1] (B = 42 or 96) at offset
+  #   p = raw + 10*i - B, 0 <= p <= T-1. After the shift every region octet
+  #   is (raw + T) + 10*idx = B + (p + T + 10*k) with k = idx - i in
+  #   [-(N-1), N-1] and p + T in [T, 2T-1].
+  #     k = 0: offset >= T            -> above the band top B+T-1.
+  #     k > 0: offset >= T + 10       -> above the band top.
+  #     k < 0: offset <= 2T-1-10 < 0  -> below the band bottom (needs T<=5).
   #   So no shifted octet re-enters the band that was hit. The OTHER band is
   #   unreachable too: a pod hit keeps every shifted octet
-  #   <= 41+N + N + 10*(N-1) = 31+12N <= 91 < 96, and a service hit keeps
-  #   every shifted octet >= 96+N - 10*(N-1) = 106-9N >= 61 > 41+N. (No raw
-  #   base can hit BOTH bands: that needs 41+N >= 96-10*(N-1), i.e. N >= 6.)
-  #   Overflow: the largest colliding raw is 95+N (service hit at idx 0), so
-  #   the largest shifted last-region octet is 95+N + N + 10*(N-1) = 85+12N
-  #   <= 145 <= 247 — the OVERFLOW FIX ceiling above still holds.
-  #   Worked, N=2 (region-b = +10): raw 32->34, 33->35, 42->44, 43->45,
+  #   <= 41+T + T + 10*(N-1) <= 31+12T <= 91 < 96, and a service hit keeps
+  #   every shifted octet >= 96+T - 10*(N-1) >= 106-9T >= 61 > 41+T. (No raw
+  #   base can hit BOTH bands: that needs 41+T >= 96-10*(N-1), i.e. T >= 6.)
+  #   Overflow: the largest colliding raw is 95+T (service hit at idx 0), so
+  #   the largest shifted last-region octet is 95+T + T + 10*(N-1)
+  #   <= 85+12T <= 145 <= 247 — the OVERFLOW FIX ceiling above still holds.
+  #   Worked, N=T=2 (region-b = +10): raw 32->34, 33->35, 42->44, 43->45,
   #   86->88, 87->89, 96->98, 97->99; e68e79721ecbde62: 42 -> 44 / 54.
-  # Enumerated for every hash byte x N in 1..6 by
+  #   Worked, N=1 T=2 (the Huawei group of a pair): raw 42->44, 43->45,
+  #   96->98, 97->99.
+  # Enumerated for every hash byte x T in 1..6 x N in 1..T by
   # scripts/check-vpc-cidr-no-pod-overlap.py (CI: infra-huawei-tofu.yaml),
   # which also parses the 32/216/10/42/96 and 40/47/16 literals so drift is
   # caught.
   cidr_base_raw = 32 + (parseint(substr(sha256(var.deployment_id), 0, 2), 16) % (216 - (length(var.regions) - 1) * 10))
 
   # TRUE when any region's node-VPC second octet (raw + idx*10) lands in the
-  # pod band [42, 42+N-1] or the service band [96, 96+N-1]. The 42 / 96
+  # pod band [42, 42+T-1] or the service band [96, 96+T-1]. The 42 / 96
   # literals MUST equal the ones in region_cluster_cidr / region_service_cidr
   # below (the guard parses both sites and fails on drift).
   cidr_base_hits_overlay = anytrue([
     for idx in range(length(var.regions)) :
-    (local.cidr_base_raw + idx * 10 >= 42 && local.cidr_base_raw + idx * 10 <= 42 + length(var.regions) - 1)
-    || (local.cidr_base_raw + idx * 10 >= 96 && local.cidr_base_raw + idx * 10 <= 96 + length(var.regions) - 1)
+    (local.cidr_base_raw + idx * 10 >= 42 && local.cidr_base_raw + idx * 10 <= 42 + local.region_total - 1)
+    || (local.cidr_base_raw + idx * 10 >= 96 && local.cidr_base_raw + idx * 10 <= 96 + local.region_total - 1)
   ])
 
-  # The shift of the rule above: +N when a region octet hits a band, else 0.
-  cidr_base_old_shift = local.cidr_base_hits_overlay ? length(var.regions) : 0
+  # The shift of the rule above: +T when a region octet hits a band, else 0.
+  cidr_base_old_shift = local.cidr_base_hits_overlay ? local.region_total : 0
 
-  # NET-100 — three to six regions (variables.tf allows at most six). The
-  # node-VPC octets must stay out of the whole pod supernet 10.40.0.0/13,
-  # octets 40 to 47, and out of the service band [96, 96+N-1]. This list
-  # holds every shift s in 0..15 for which no region octet (raw + s + idx*10)
-  # lands in either band. The base keeps the shift of the rule above when
-  # that shift is in the list, so a Sovereign keeps its CIDRs unless a node
-  # VPC lies in the supernet; otherwise it takes the smallest shift of the
-  # list. For every hash byte and N in 3..6 the list is not empty and the
-  # last region octet stays at or below 247. One and two regions do not use
-  # this list: their CIDRs never move.
+  # NET-100 — a Sovereign of three to six regions (variables.tf allows at
+  # most six). The node-VPC octets must stay out of the whole pod supernet
+  # 10.40.0.0/13, octets 40 to 47, and out of the service band [96, 96+T-1].
+  # This list holds every shift s in 0..15 for which no region octet
+  # (raw + s + idx*10) lands in either band. The base keeps the shift of the
+  # rule above when that shift is in the list, so a Sovereign keeps its CIDRs
+  # unless a node VPC lies in the supernet; otherwise it takes the smallest
+  # shift of the list. For every hash byte, T in 3..6 and N in 1..T the list
+  # is not empty and the last region octet stays at or below 247. A Sovereign
+  # of one or two regions does not use this list: its CIDRs never move.
   cidr_base_free_shifts = [
     for s in range(16) : s
     if !anytrue([
       for idx in range(length(var.regions)) :
       (local.cidr_base_raw + s + idx * 10 >= 40 && local.cidr_base_raw + s + idx * 10 <= 47)
-      || (local.cidr_base_raw + s + idx * 10 >= 96 && local.cidr_base_raw + s + idx * 10 <= 96 + length(var.regions) - 1)
+      || (local.cidr_base_raw + s + idx * 10 >= 96 && local.cidr_base_raw + s + idx * 10 <= 96 + local.region_total - 1)
     ])
   ]
 
-  cidr_base = local.cidr_base_raw + (length(var.regions) <= 2 || contains(local.cidr_base_free_shifts, local.cidr_base_old_shift) ? local.cidr_base_old_shift : local.cidr_base_free_shifts[0])
+  cidr_base = local.cidr_base_raw + (local.region_total <= 2 || contains(local.cidr_base_free_shifts, local.cidr_base_old_shift) ? local.cidr_base_old_shift : local.cidr_base_free_shifts[0])
   region_vpc_cidr = {
     for idx, r in local.regions_by_position :
     r.code => format("10.%d.0.0/16", local.cidr_base + idx * 10)
@@ -1336,9 +1346,11 @@ locals {
       pod_supernet = local.pod_supernet
       service_cidr = local.region_service_cidr[r.code]
       # Canonical region labels (G84 #2631: `hw` prefix, NOT `hu`).
-      region_canonical_label         = "hw-${r.code}-rtz-prod"
-      primary_region_canonical_label = "hw-${var.regions[0].code}-rtz-prod"
-      replica_region_canonical_label = length(var.regions) > 1 ? "hw-${var.regions[1].code}-rtz-prod" : ""
+      region_canonical_label = "hw-${r.code}-rtz-prod"
+      # The primary and the replica are positions 0 and 1 of the whole
+      # Sovereign (local.regions_total), which another pack may build.
+      primary_region_canonical_label = local.regions_total[0].cloudRegion
+      replica_region_canonical_label = length(local.regions_total) > 1 ? local.regions_total[1].cloudRegion : ""
       # #5017 keystone — kom4dc provider API /24 for the step-08 deny-egress
       # allow-list (egressTest.allowProviderCIDRs via PROVIDER_API_CIDRS_YAML).
       provider_api_cidrs_yaml = jsonencode(var.provider_api_cidrs)
@@ -1349,27 +1361,18 @@ locals {
         format("[{name: \"%s\", role: \"primary\"}]", var.sovereign_fqdn)
       )
       # #3110 — canonical RegionSpec[] JSON (re-key HCS var.regions to the Go
-      # RegionSpec field names: cloudRegion=hw-<code>-rtz-prod, provider=huawei).
-      sovereign_regions_json = jsonencode([
-        for rr in var.regions : {
-          provider         = "huawei"
-          cloudRegion      = "hw-${rr.code}-rtz-prod"
-          controlPlaneSize = rr.control_plane_size
-          workerSize       = rr.worker_size
-          workerCount      = rr.worker_count
-        }
-      ])
-      sovereign_configured_regions_yaml = jsonencode([
-        for rr in var.regions : "hw-${rr.code}-rtz-prod"
-      ])
-      bcp_topology             = var.bcp_topology
-      enable_hot_standby       = var.enable_hot_standby
-      enable_shared_pg         = var.enable_shared_pg
-      default_storage_class    = var.default_storage_class
-      sovereign_cnpg_instances = length(var.regions) > 1 ? "2" : "1"
-      continuum_enabled        = length(var.regions) > 1 ? "true" : "false"
-      marketplace_enabled      = var.marketplace_enabled
-      qa_fixtures_enabled      = var.qa_fixtures_enabled
+      # RegionSpec field names: cloudRegion=hw-<code>-rtz-prod, provider=huawei),
+      # listing every region of the Sovereign, not only this pack's.
+      sovereign_regions_json            = jsonencode(local.regions_total)
+      sovereign_configured_regions_yaml = jsonencode([for e in local.regions_total : e.cloudRegion])
+      bcp_topology                      = var.bcp_topology
+      enable_hot_standby                = var.enable_hot_standby
+      enable_shared_pg                  = var.enable_shared_pg
+      default_storage_class             = var.default_storage_class
+      sovereign_cnpg_instances          = local.region_total > 1 ? "2" : "1"
+      continuum_enabled                 = local.region_total > 1 ? "true" : "false"
+      marketplace_enabled               = var.marketplace_enabled
+      qa_fixtures_enabled               = var.qa_fixtures_enabled
       # SOV-133: the variables document (contract C5). The shared template
       # reads its OCIRepository catalog from it (SOV-510).
       variables = var.variables
@@ -1681,6 +1684,15 @@ resource "huaweicloud_compute_instance" "control_plane" {
   # plans no node replacement and no update. A new node gets both at create.
   lifecycle {
     ignore_changes = [tags, metadata, name, user_data, data_disks, delete_disks_on_termination]
+    # No list is this pack's own regions as the whole Sovereign: refused when
+    # the Sovereign has more regions than this pack builds, which would boot
+    # it with its own primary and no database replica.
+    precondition {
+      condition = var.regions_total_json == "" ? local.region_total <= length(var.regions) : (length(local.regions_total) == local.region_total && alltrue([
+        for k, rr in local.regions_by_position : try(local.regions_total[tonumber(k)].cloudRegion, "") == "hw-${rr.code}-rtz-prod"
+      ]))
+      error_message = "regions_total_json must list every region of the Sovereign (region_count_total of them) with each region of this pack at its position, labelled hw-<code>-rtz-prod; it may be empty only when this pack builds every region of the Sovereign."
+    }
   }
 }
 
@@ -2404,7 +2416,7 @@ locals {
               ips  = [huaweicloud_vpc_eip.cp[c].address]
               port = var.clustermesh_proxy_port
             }
-          } : k => v if length(var.regions) > 1
+          } : k => v if local.region_total > 1
         },
         {
           for k, v in {
@@ -2458,6 +2470,18 @@ module "seal" {
 locals {
   regions_by_position = { for i, r in var.regions : tostring(r.index >= 0 ? r.index : i) => r }
   region_total        = max(var.region_count_total, length(var.regions), [for k, _ in local.regions_by_position : tonumber(k) + 1]...)
+  # Every region of the whole Sovereign in the order of its position, in the
+  # RegionSpec shape of SOVEREIGN_REGIONS_JSON. The engine passes it when more
+  # than one pack builds the Sovereign; empty means this pack's own regions.
+  regions_total = jsondecode(var.regions_total_json != "" ? var.regions_total_json : jsonencode([
+    for rr in var.regions : {
+      provider         = "huawei"
+      cloudRegion      = "hw-${rr.code}-rtz-prod"
+      controlPlaneSize = rr.control_plane_size
+      workerSize       = rr.worker_size
+      workerCount      = rr.worker_count
+    }
+  ]))
 }
 
 # ── The peers of the Sovereign (var.peer_registry_json) ─────────────────

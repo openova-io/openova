@@ -1486,7 +1486,13 @@ func listEIPsByNamePrefix(ctx context.Context, client *http.Client, hw hwCreds, 
 //     PUT /v2.0/routers/{router_id}/remove_router_interface with the
 //     Neutron subnet_id — direct port DELETE returns VPC.2500
 //     "Port's device_owner is not empty and is not neutron:VIP_PORT".
-//  4. Delete the subnet, then the VPC.
+//  4. Delete the subnet's VIP ports (device_owner neutron:VIP_PORT, e.g.
+//     the site tunnel's VIP of infra/providers/huawei/site-tunnel.tf): the
+//     cloud refuses to delete a subnet that still holds a port, and the
+//     port DELETE is allowed for a VIP port (the VPC.2500 text of step 3).
+//  5. Delete the subnet, then the VPC. A VIP port or a subnet the cloud
+//     refuses to delete is the error returned, never skipped: the VPC
+//     delete could only fail on it.
 //
 // Wave 5.154 (2026-05-27) added the floating-IP, router-interface and
 // server steps; it deleted every non-bastion server in the VPC, which also
@@ -1551,13 +1557,15 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 	}
 	var subnetList struct {
 		Subnets []struct {
-			ID    string `json:"id"`
-			Name  string `json:"name"`
-			VPCID string `json:"vpc_id"`
+			ID              string `json:"id"`
+			Name            string `json:"name"`
+			VPCID           string `json:"vpc_id"`
+			NeutronSubnetID string `json:"neutron_subnet_id"`
 		} `json:"subnets"`
 	}
 	_ = json.Unmarshal(resp, &subnetList)
 
+	var failed []error
 	for _, s := range subnetList.Subnets {
 		if s.VPCID != vpcID {
 			continue
@@ -1587,8 +1595,40 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 				vpcNeutron+"/routers/"+vpcID+"/remove_router_interface", rmBody)
 		}
 
-		// 4. Delete the subnet.
-		_, _, _ = doSignedRequest(client, hw, http.MethodDelete, vpcBase+"/vpcs/"+vpcID+"/subnets/"+s.ID, nil)
+		// 4. Delete the subnet's VIP ports (the site tunnel's
+		//    huaweicloud_networking_vip, infra/providers/huawei/site-tunnel.tf):
+		//    the cloud refuses to delete a subnet that still holds a port.
+		vipFailed := false
+		for _, p := range portList.Ports {
+			if p.DeviceOwner != "neutron:VIP_PORT" || !p.onSubnet(s.ID, s.NeutronSubnetID) {
+				continue
+			}
+			body, status, err := doSignedRequest(client, hw, http.MethodDelete, vpcBase+"/ports/"+p.ID, nil)
+			if err == nil && status >= 400 && status != http.StatusNotFound {
+				err = fmt.Errorf("status %d: %s", status, snippet(body, 240))
+			}
+			if err != nil {
+				failed = append(failed, fmt.Errorf("delete VIP port %s of subnet %s: %w", p.ID, s.ID, err))
+				vipFailed = true
+			}
+		}
+		if vipFailed {
+			continue
+		}
+
+		// 5. Delete the subnet.
+		body, status, err := doSignedRequest(client, hw, http.MethodDelete, vpcBase+"/vpcs/"+vpcID+"/subnets/"+s.ID, nil)
+		if err == nil && status >= 400 && status != http.StatusNotFound {
+			err = fmt.Errorf("status %d: %s", status, snippet(body, 240))
+		}
+		if err != nil {
+			failed = append(failed, fmt.Errorf("delete subnet %s of VPC %s: %w", s.ID, vpcID, err))
+		}
+	}
+	if len(failed) > 0 {
+		// The VPC delete could only fail on the subnets left; their own
+		// errors are the cause the caller reads.
+		return errors.Join(failed...)
 	}
 
 	// VPC itself.
@@ -1605,14 +1645,33 @@ func cascadeDeleteVPC(ctx context.Context, client *http.Client, hw hwCreds, regi
 // vpcPorts is the projection of the project's port listing the cascade
 // reads.
 type vpcPorts struct {
-	Ports []struct {
-		ID          string `json:"id"`
-		DeviceOwner string `json:"device_owner"`
-		DeviceID    string `json:"device_id"`
-		FixedIPs    []struct {
-			SubnetID string `json:"subnet_id"`
-		} `json:"fixed_ips"`
-	} `json:"ports"`
+	Ports []vpcPort `json:"ports"`
+}
+
+// vpcPort is one port of the listing. Its network_id is the VPC layer's
+// subnet id, its fixed_ips carry the Neutron subnet id.
+type vpcPort struct {
+	ID          string `json:"id"`
+	DeviceOwner string `json:"device_owner"`
+	DeviceID    string `json:"device_id"`
+	NetworkID   string `json:"network_id"`
+	FixedIPs    []struct {
+		SubnetID string `json:"subnet_id"`
+	} `json:"fixed_ips"`
+}
+
+// onSubnet tells whether the port is on the subnet whose VPC layer id is
+// subnetID and whose Neutron id is neutronID (Kom4DC keeps both).
+func (p vpcPort) onSubnet(subnetID, neutronID string) bool {
+	if p.NetworkID != "" && p.NetworkID == subnetID {
+		return true
+	}
+	for _, fi := range p.FixedIPs {
+		if neutronID != "" && fi.SubnetID == neutronID {
+			return true
+		}
+	}
+	return false
 }
 
 // vpcServer is one server found in a VPC.
