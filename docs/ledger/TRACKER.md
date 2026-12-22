@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T10:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-22T10:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-22T10:09 | [#11260](https://github.com/openova-io/openova/pull/11260) | #915 | fix(organization): a new Organization's mail app reads the c |
 | 2026-12-22T09:56 | [#11258](https://github.com/openova-io/openova/pull/11258) | fix(catalyst-api): a restarted parent keeps every region's n |  |
+| 2026-12-22T10:25 | [#11257](https://github.com/openova-io/openova/pull/11257) | #4350 | fix(aws): the AWS overlay writes the kit keys its pack relie |
 | 2026-12-22T08:37 | [#11254](https://github.com/openova-io/openova/pull/11254) | #11167 | fix(aws): a region carries up to 80 workers, the 15 machines |
 | 2026-12-22T09:26 | [#11253](https://github.com/openova-io/openova/pull/11253) | fix(api): each region of a two-provider pair carries the clu |  |
 | 2026-12-22T01:16 | [#11251](https://github.com/openova-io/openova/pull/11251) | #11249 | fix(providers): the aws profile offers the two sizes a free- |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T12:20 | [#11227](https://github.com/openova-io/openova/pull/11227) | fix: the image list and the warm-up copy handle every form o |  |
 | 2026-12-21T12:21 | [#11226](https://github.com/openova-io/openova/pull/11226) | #11216 | fix(provisioner): the engine provisions per provider group:  |
 | 2026-12-21T12:12 | [#11225](https://github.com/openova-io/openova/pull/11225) | #11216 | fix(handlers): the wipe, the janitor, the hand-over, the exp |
-| 2026-12-21T10:59 | [#11224](https://github.com/openova-io/openova/pull/11224) | #11215 | fix(ci): the catalyst-ui tag step takes grep's output first, |
 
 ---
 
