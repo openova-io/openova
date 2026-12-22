@@ -289,9 +289,10 @@ func DeliverRegistryWhile(log *slog.Logger, stateDir string, rec DeploymentRecor
 }
 
 // wholeRegistryState returns the state of the deployment rec once its registry
-// names every region of the request. While the apply of one provider group
-// runs, the merged state holds the regions of the others alone; a chart that
-// renders with that registry takes a peer for absent.
+// names every region of the request, each with its edge address. While the
+// apply of one provider group runs, the merged state holds the regions of the
+// others alone; a chart that renders with that registry takes a peer for
+// absent, and one that renders without a peer's edge address leaves it out.
 func wholeRegistryState(stateDir string, rec DeploymentRecord) ([]byte, error) {
 	state, _, err := providergroup.DeliveredState(stateDir, rec.ID, rec.Request)
 	if err != nil {
@@ -302,13 +303,21 @@ func wholeRegistryState(stateDir string, rec DeploymentRecord) ([]byte, error) {
 		return nil, err
 	}
 	var doc struct {
-		Regions []json.RawMessage `json:"regions"`
+		Regions []struct {
+			Code        string `json:"code"`
+			EdgeAddress string `json:"edgeAddress"`
+		} `json:"regions"`
 	}
 	if err := json.Unmarshal([]byte(registry), &doc); err != nil {
 		return nil, fmt.Errorf("regions of the network registry: %w", err)
 	}
 	if have, want := len(doc.Regions), len(rec.Request.Regions); have < want {
 		return nil, fmt.Errorf("the network registry names %d of %d regions", have, want)
+	}
+	for _, r := range doc.Regions {
+		if r.EdgeAddress == "" {
+			return nil, fmt.Errorf("the network registry names region %q without an edge address", r.Code)
+		}
 	}
 	return state, nil
 }
