@@ -8,7 +8,7 @@ gauges/counters under the `catalyst_compliance_*` namespace:
 
   - catalyst_compliance_score{scope,id,environment,sovereign}
   - catalyst_compliance_violations_total{policy,environment,sovereign}
-  - catalyst_compliance_policy_mode{policy,environment,sovereign,mode}
+  - catalyst_compliance_policy_mode{policy,sovereign,mode}
 
 This PrometheusRule pre-aggregates two trend dashboards' workhorse
 queries into recording rules (cheap point-in-time reads on the
