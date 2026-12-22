@@ -845,17 +845,21 @@ func TestRenderOrganizationOverlay_StalwartEmitsKeycloakOIDC(t *testing.T) {
 	if !strings.Contains(body, wantRealmURL) {
 		t.Errorf("realmURL missing — want %s in body", wantRealmURL)
 	}
-	// Confidential client ID + the OIDC ExternalSecret-store remoteRef path.
-	// (The OIDC client secret IS materialised on a fresh Org — it is created by
-	// the per-Org Keycloak SSO bridge — so sourcing it from the store is valid.)
+	// Confidential client ID + the Secret the per-Org Keycloak writes into the
+	// Organization namespace. No OpenBao path: nothing writes one for this
+	// client, and an ExternalSecret on it holds the release not ready. The
+	// parameter-level contract is TestFunnelStalwartTakesItsOIDCSecretFromThePerOrgKeycloak
+	// of internal/mailsignon.
 	for _, want := range []string{
 		"clientID: stalwart",
 		"clientSecretName: stalwart-oidc-client-secret",
-		"sovereign/omantel.omani.works/stalwart/t-acme/oidc",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected %q in bp-stalwart-tenant.yaml — got:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "sovereign/omantel.omani.works/stalwart/t-acme/oidc") {
+		t.Errorf("the OIDC OpenBao path must NOT be emitted — no component writes it; the per-Org Keycloak writes the Secret directly")
 	}
 	// SEC-242 — the chart seeds ADMIN_PASSWORD into the store itself and reads
 	// no admin.* value, so the overlay passes no admin block and names no

@@ -140,6 +140,7 @@ on:
       - 'platform/crossplane-claims/chart/templates/xrds/virtualmachinesnapshot.yaml'
       - 'platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml'
       - 'platform/crossplane-claims/chart/values.yaml'
+      - 'platform/keycloak/chart/values.yaml'
       - 'platform/kyverno-policies/chart/**'
       - 'platform/machine-operations/chart/**'
       - 'platform/object-bucket/**'
