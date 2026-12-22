@@ -63,6 +63,13 @@
 #      the most specific zone that holds it, as ifportup over the edges of its
 #      regions in its order; an item with one known edge is not written; a
 #      name no zone here holds is skipped; a secondary writes none.
+#   D17 the writer of two regions rendered before the network registry exists:
+#      the hook Job writes no bao-<region>.<zone> and does not wait (Helm
+#      waits for a hook); the Job powerdns-region-names, no hook, waits for
+#      the ConfigMap of the registry and writes both names on its arrival. It
+#      waits on while the registry holds fewer edge addresses than regions. It
+#      may read that one ConfigMap. No such Job in a secondary, with one
+#      region, or when the registry is a value.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -153,6 +160,12 @@ done
 case "$url" in
   https://kubernetes.default.svc/apis/batch/v1/namespaces/powerdns/jobs/powerdns-zone-bootstrap)
     printf '{"kind":"Job","status":{"startTime":"%s","active":1}}' "$FAKE_JOB_START"; exit 0 ;;
+  https://kubernetes.default.svc/api/v1/namespaces/flux-system/configmaps/sovereign-network-registry)
+    # The registry arrives after $FAKE_LATE reads; each read is a line of $FAKE_READS.
+    echo read >> "$FAKE_READS"
+    if [ "$(wc -l < "$FAKE_READS")" -le "$FAKE_LATE" ]; then echo '{"kind":"Status","code":404}' > "$out"; printf 404
+    else cat "$FAKE_REGISTRY" > "$out"; printf 200; fi
+    exit 0 ;;
 esac
 echo "$method $url $data" >> "$FAKE_CALLS"
 [ -z "$out" ] || echo '{}' > "$out"
@@ -408,3 +421,42 @@ grep -qF '[OK]  wp.t1.sov.test follows its Primary (zone t1.sov.test)' "$tmp/out
   && ! grep -qF 'x.other.test follows' "$tmp/out" || fail "D16 the output: $(grep -e follows -e 'no zone' "$tmp/out")"
 [ -z "$(envof "$tmp/items-secondary.yaml" GEO_RECORDS)" ] || fail "D16 a secondary renders items"
 pass "D16 the writer writes each item into the zone that holds it, its Primary first; one known edge or no zone: not written"
+
+# D17: the registry is no value and no ConfigMap where the chart renders.
+multi --set regions.self=a > "$tmp/early.yaml"
+[ -n "$(envof "$tmp/early.yaml" ZONE_ROLE)" ] && [ -z "$(envof "$tmp/early.yaml" BAO_HOSTS)" ] || fail "D17 the hook Job of a render without a registry: role '$(envof "$tmp/early.yaml" ZONE_ROLE)', BAO_HOSTS '$(envof "$tmp/early.yaml" BAO_HOSTS)'"
+names='select(.kind == "Job" and .metadata.labels["catalyst.openova.io/component"] == "zone-bootstrap" and .metadata.name != "powerdns-zone-bootstrap")'
+name="$(yq "$names | .metadata.name" "$tmp/early.yaml")"
+grep -qE '^powerdns-region-names-[0-9a-f]{10}$' <<<"$name" || fail "D17 the writer rendered before the registry exists has no Job that waits for it: '$name'"
+[ "$(yq "$names | .metadata.annotations[\"helm.sh/hook\"]" "$tmp/early.yaml") $(yq "$names | .spec.activeDeadlineSeconds" "$tmp/early.yaml")" = "null null" ] \
+  || fail "D17 the Job that waits is a hook or has a deadline"
+[ "$(yq "$names | .spec.template.metadata.labels[\"catalyst.openova.io/component\"] + \" \" + .spec.template.spec.serviceAccountName" "$tmp/early.yaml")" = "zone-bootstrap powerdns-region-names" ] \
+  || fail "D17 the pod's label or service account"
+[ "$(yq 'select(.kind == "Role" and .metadata.name == "powerdns-region-names-registry") | .metadata.namespace + " " + .rules[0].resources[0] + " " + .rules[0].resourceNames[0] + " " + .rules[0].verbs[0] + " " + (.rules | length | tostring)' "$tmp/early.yaml")" = "flux-system configmaps sovereign-network-registry get 1" ] \
+  && [ "$(yq 'select(.kind == "RoleBinding" and .metadata.name == "powerdns-region-names-registry") | .metadata.namespace + " " + .roleRef.name + " " + .subjects[0].namespace + "/" + .subjects[0].name' "$tmp/early.yaml")" = "flux-system powerdns-region-names-registry powerdns/powerdns-region-names" ] \
+  || fail "D17 the Job may not read exactly the ConfigMap of the registry"
+yq "$names | .spec.template.spec.containers[0].command[2]" "$tmp/early.yaml" | sed "s#/tmp/#$tmp/#g" > "$tmp/names.sh"
+answer() { printf '{"kind":"ConfigMap","metadata":{"managedFields":[{"fieldsV1":{"f:data":{"f:NETWORK_REGISTRY_JSON":{}}}}]},"data":{"NETWORK_REGISTRY_JSON":"%s"}}\n' "$(sed 's/"/\\"/g' "$1")" > "$tmp/registry-answer"; }
+names() { # names <reads without a registry> <seconds>: runs the Job's script with its env
+  : > "$tmp/calls"; : > "$tmp/reads"
+  timeout "$2" env -i PATH="$tmp/bin:$PATH" FAKE_CALLS="$tmp/calls" FAKE_READS="$tmp/reads" FAKE_LATE="$1" FAKE_REGISTRY="$tmp/registry-answer" POWERDNS_API_KEY=k \
+    POWERDNS_API="$(yq "$names | .spec.template.spec.containers[0].env[] | select(.name == \"POWERDNS_API\") | .value" "$tmp/early.yaml")" \
+    SOVEREIGN_ZONE="$(yq "$names | .spec.template.spec.containers[0].env[] | select(.name == \"SOVEREIGN_ZONE\") | .value" "$tmp/early.yaml")" \
+    DELEGATED_ZONE_TTL="$(yq "$names | .spec.template.spec.containers[0].env[] | select(.name == \"DELEGATED_ZONE_TTL\") | .value" "$tmp/early.yaml")" \
+    REGION_IDS="$(yq "$names | .spec.template.spec.containers[0].env[] | select(.name == \"REGION_IDS\") | .value" "$tmp/early.yaml")" \
+    sh "$tmp/names.sh" > "$tmp/out" 2>&1
+}
+answer "$tmp/registry.json"
+names 3 25 || fail "D17 the Job did not end on the arrival of the registry: $(tail -5 "$tmp/out")"
+for p in a=192.0.2.21 b=192.0.2.22; do
+  has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"name\":\"bao-${p%%=*}.t1.sov.test.\",\"type\":\"A\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"${p#*=}\",\"disabled\":false}]}]}" "D17 bao-${p%%=*}"
+done
+[ "$(wc -l < "$tmp/calls") $(wc -l < "$tmp/reads") $(grep -c '^waiting: .*HTTP 404' "$tmp/out")" = "2 4 1" ] || fail "D17 calls, reads and waiting lines: $(cat "$tmp/calls" "$tmp/out")"
+answer "$tmp/noedge.json"
+rc=0; names 0 3 || rc=$?
+[ "$rc" = 124 ] && [ ! -s "$tmp/calls" ] && grep -q '^waiting: the network registry holds 1 edge addresses for the 2 regions a b$' "$tmp/out" \
+  || fail "D17 a registry without region b's edge address: exit $rc, $(cat "$tmp/calls" "$tmp/out")"
+for r in writer secondary lonely one upgrade; do
+  [ -z "$(yq "$names | .metadata.name" "$tmp/$r.yaml")" ] || fail "D17 the render $r carries the Job that waits for the registry"
+done
+pass "D17 the writer rendered before the registry exists: a Job that is no hook waits for the registry and writes bao-<region>.<zone> for every region on its arrival"
