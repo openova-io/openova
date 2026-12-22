@@ -436,6 +436,13 @@ describe("the kit on a fake provider", { concurrency: 4 }, () => {
       assert.equal(up.stats().warmHits, warmHits + 1);
     }));
 
+  test("a prompt that moves to another login is soon warm there", () =>
+    withKit({ warmMax: 1 }, async (up) => {
+      for (const token of ["tok-1", "tok-2", "tok-2"]) await collect(up.run(spec("SYS moves"), token, live()));
+      assert.equal(up.stats().warmHits, 1);
+      assert.equal(up.stats().warm, 1);
+    }));
+
   test("an idle warm child is dropped", () =>
     withKit({ warmMax: 1, warmIdleMs: 300 }, async (up, home) => {
       await collect(up.run(spec("SYS idle"), TOKEN, live()));

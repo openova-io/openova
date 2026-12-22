@@ -222,7 +222,8 @@ class Stops {
 
 /**
  * The JSON of an answer without the Markdown fence or the prose around it: from the bracket that opens
- * it to the one that closes it. It opens the answer, a line ("{" only) or a fence. An answer without
+ * it to the one that closes it. It opens the answer, a line ("{" only) or a fence, and goes on as JSON
+ * does, unlike "[Note]" or "{name}". An answer without
  * JSON stays whole. Each character is looked at once.
  */
 class Fences {
@@ -233,6 +234,10 @@ class Fences {
   private ticks = 0;
   /** A fence has been opened and nothing but the word after it has followed. */
   private fence: "no" | "word" | "open" = "no";
+  /** Within a fenced block: the next fence closes it. */
+  private block = false;
+  /** A bracket that may open the JSON, with the white space after it: the next character tells. */
+  private bracket = "";
   private depth = 0;
   private quoted = false;
   private escaped = false;
@@ -240,17 +245,17 @@ class Fences {
 
   push(delta: string): string {
     if (this.state === "after") return "";
-    let from = 0;
     if (this.state === "before") {
-      from = this.begin(delta);
+      const from = this.begin(delta);
       if (from < 0) {
         this.held.push(delta);
         return "";
       }
       this.state = "in";
       this.held = [];
+      delta = this.bracket + delta.slice(from);
     }
-    for (let i = from; i < delta.length; i++) {
+    for (let i = 0; i < delta.length; i++) {
       const c = delta[i];
       if (this.escaped) this.escaped = false;
       else if (this.quoted) {
@@ -260,23 +265,34 @@ class Fences {
       else if (c === "{" || c === "[") this.depth++;
       else if ((c === "}" || c === "]") && --this.depth === 0) {
         this.state = "after";
-        return delta.slice(from, i + 1);
+        return delta.slice(0, i + 1);
       }
     }
-    return delta.slice(from);
+    return delta;
   }
 
-  /** Where the JSON begins in this delta, or -1. */
+  /** Where the JSON goes on in this delta, after `bracket`; -1: it has not begun. */
   private begin(delta: string): number {
     for (let i = 0; i < delta.length; i++) {
       const c = delta[i];
-      if (c === "{" && (this.blank || this.fence !== "no")) return i;
-      if (c === "[" && (this.first || this.fence !== "no")) return i;
+      if (this.bracket !== "") {
+        if (c.trim() === "") {
+          this.bracket += c;
+          continue;
+        }
+        if ((this.bracket[0] === "{" ? /["}]/ : /[[\]{"\-\dtfn]/).test(c)) return i;
+        this.bracket = "";
+      }
+      if ((c === "{" && (this.blank || this.fence !== "no")) || (c === "[" && (this.first || this.fence !== "no"))) this.bracket = c;
       this.ticks = c === "`" ? this.ticks + 1 : 0;
       if (c === "\n") {
         this.blank = true;
         if (this.fence === "word") this.fence = "open";
-      } else if (this.ticks >= 3) this.fence = "word";
+      } else if (this.ticks === 3) {
+        this.block = !this.block;
+        this.fence = this.block ? "word" : "no";
+        this.first = false;
+      }
       else if (c.trim() !== "") {
         this.first = this.blank = false;
         if (this.fence === "open") this.fence = "no";

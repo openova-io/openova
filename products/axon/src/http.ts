@@ -55,7 +55,8 @@ function parsedCost(text: string): number {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c === 0x7b || c === 0x5b) cost += 256; // { [
-    else if (c === 0x2c) cost += 16; // ,
+    else if (c === 0x2c) cost += 32; // ,
+    else if (c === 0x3a) cost += 48; // : a key of its own costs more than its text
   }
   return cost;
 }
