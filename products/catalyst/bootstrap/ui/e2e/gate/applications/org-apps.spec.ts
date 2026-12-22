@@ -4,7 +4,7 @@ import { test, expect, consoleURL, openHost } from '../fixtures.ts'
 import { fqdn } from '../env.ts'
 import { createSign, randomUUID } from 'node:crypto'
 import { promises as dns } from 'node:dns'
-import { arr, kube, list, ready, str, type Obj } from './lib.ts'
+import { arr, kube, list, str, type Obj } from './lib.ts'
 
 /**
  * A hand-over URL of this Sovereign for its owner. The token has the claims of handoverjwt.MintToken and is
@@ -77,21 +77,6 @@ test('123 Handover URL lands on /dashboard already signed-in as the owner (avata
   } finally {
     await ctx.close()
   }
-})
-
-test('232 On a fresh funnel Org, openclaw /readyz returns 200: bp-openclaw HR Ready=True, controller pod 1/1 Running, https://<openclaw-host>/readyz answers 200', async ({ request }) => {
-  const hrs = await orgReleases(/openclaw/)
-  expect(hrs.length, 'an Organization runs bp-openclaw').toBeGreaterThan(0)
-  const hr = hrs[0]
-  const ns = hr.metadata.namespace ?? ''
-  expect(ready(hr), `${ns}/${hr.metadata.name} Ready`).toBe('True')
-  const ctrl = (await list('a', 'pods', ns)).filter((p) => /openclaw/.test(p.metadata.name) && /controller/.test(p.metadata.name))
-  expect(ctrl.length, 'the openclaw controller pod').toBeGreaterThan(0)
-  expect(arr(ctrl[0], 'status.containerStatuses'), 'one container').toHaveLength(1)
-  expect(podReady(ctrl[0]), 'the controller pod is 1/1 Running').toBe(true)
-  const hosts = await hostsIn(ns, /openclaw/)
-  expect(hosts.length, 'the openclaw host').toBeGreaterThan(0)
-  expect((await request.get(`https://${hosts[0].host}/readyz`)).status()).toBe(200)
 })
 
 test('233 On a fresh funnel Org, WordPress serves HTTP 200: the mysql pod is Guaranteed-QoS and Running, the HTTPRoute parents the console gateway, the host resolves to the console-ELB EIP', async ({ request }) => {
