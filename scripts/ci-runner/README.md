@@ -363,6 +363,15 @@ poller copies no script or binary and logs a machine that runs another release. 
 that runs keeps its own `run-push.sh` but runs the new release for its next workflows: deploy
 when no `ownci-push-*` unit runs, or check that chain's verdict after.
 
+**A change under `scripts/ci-runner/image/` needs `install.sh` as well, on every machine.**
+`deploy-runner.sh` replaces the scripts and `ownci`; it does not build the job image
+(`ownci/ubuntu:24.04`), so the light jobs go on in the old one, with the old `gh`. After the
+deploy run `sh /opt/ownci/src/install.sh` on each machine of `/etc/ownci/machines`. A program that
+depends on what the image's `gh` can do asks it first (`gh api ownci/capabilities`, one word a
+line): the release cut refuses to start on a machine whose `gh` does not answer
+`tags-every-page`, because the older one gave the first 1000 versions of a chart as all of them.
+Give a new ability of `image/gh-dispatch.sh` a word there when a program needs it.
+
 The release holds `scripts/ci-runner` of the commit and nothing else of the repository, and the
 tool's tests run there (`<release>.stage/src/ownci`): a test of `ownci` reads only its module,
 `scripts/ci-runner` and what it writes, never the repository around it or the machine's state.
