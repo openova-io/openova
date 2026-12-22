@@ -64,6 +64,10 @@ name: Test — Bootstrap API (Go)
 #   scripts/check-zero-change-plan.sh
 #   infra/providers/_contract/**
 #   infra/providers/*/profile.yaml
+# The test TestTheSecretRegisterCopyIsCurrent of internal/compliance compares
+# the register of Secret objects that the API embeds with its source, so a
+# change of the source alone runs it:
+#   scripts/secret-guard-baselines/**
 on:
   push:
     paths:
@@ -90,6 +94,7 @@ on:
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'
       - 'products/catalyst/chart/templates/clusterrole-cutover-driver.yaml'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
+      - 'scripts/secret-guard-baselines/**'
       - '.github/workflows/test-bootstrap-api.yaml'
     branches: [main]
   pull_request:
@@ -117,6 +122,7 @@ on:
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'
       - 'products/catalyst/chart/templates/clusterrole-cutover-driver.yaml'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
+      - 'scripts/secret-guard-baselines/**'
       - '.github/workflows/test-bootstrap-api.yaml'
       - 'clusters/_template/**'
       - 'core/cmd/sovereign-ops/internal/sovereignobject/**'

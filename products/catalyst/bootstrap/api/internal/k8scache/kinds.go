@@ -736,6 +736,12 @@ var DefaultKinds = []Kind{
 	// event of the roll to 0.16.2, which serves v1, starts it
 	// (startOptionalOnDefinition).
 	{Name: "externalsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets"}, Namespaced: true, Optional: true},
+	// External-Secrets PushSecret — writes a generated value to the secret
+	// store; the CR names a generator or a Secret and inlines no value. The
+	// secrets signals of the Clusters view read its age (CMP-154). v1alpha1 is
+	// the version the secrets library writes. Optional for the same reason as
+	// externalsecret: a cluster without the definition starts no informer.
+	{Name: "pushsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1alpha1", Resource: "pushsecrets"}, Namespaced: true, Optional: true},
 	// CloudNativePG Cluster (CNPGClusterGVR). The registry Name is
 	// `cnpgcluster` (NOT `cluster`) deliberately: the cloud-side join
 	// already owns a "Cluster" concept, and the GVR's plural `clusters`

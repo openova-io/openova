@@ -680,7 +680,7 @@ rules:
     resources: ["certificates"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["external-secrets.io"]
-    resources: ["externalsecrets"]
+    resources: ["externalsecrets", "pushsecrets"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories"]

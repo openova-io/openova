@@ -532,6 +532,26 @@ export interface ClusterRow extends RegionAnswer {
   breakGlass?: BreakGlassAnswer
   /** The access signals of this region (CMP-155); shown, never scored. Absent from an API older than it. */
   access?: AccessAnswer
+  /** The secrets signals of this region (CMP-154); shown, never scored. Absent from an API older than it. */
+  secrets?: SecretsAnswer
+}
+
+/** One secrets signal: a count with its limit; or none, because the region serves no such kind or because it cannot be read, with the reason. */
+export interface SecretCount {
+  state: 'counted' | 'not-installed' | 'not-known'
+  count?: number
+  limit?: number
+  over?: boolean
+  /** Of the static secrets: those whose kind has no stated rotation period, so not in the count. */
+  withoutPeriod?: number
+  reason?: string
+}
+
+/** The secrets signals of a region: Secrets no register entry matches, register entries with an overdue review, static secrets older than their rotation period. */
+export interface SecretsAnswer {
+  unregistered: SecretCount
+  reviewsOverdue: SecretCount
+  staticOverAge: SecretCount
 }
 
 /** One access signal: a count; or none, because the region serves no such kind or because it cannot be read, with the reason. */

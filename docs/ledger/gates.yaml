@@ -1159,12 +1159,13 @@ checks:
 - id: CMP-G29
   title: The three secrets signals equal the objects the secrets area publishes
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The three secrets signals equal the objects the secrets area publishes
+  implementation: tests/acceptance/sovereign/internal/suite/check_secret_signals.go
   delivered_by: CMP-154
 - id: CMP-G30
   title: A break-glass write made through the API raises the region's count by push
