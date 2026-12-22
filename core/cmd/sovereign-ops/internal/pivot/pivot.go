@@ -5,7 +5,9 @@
 //	credential-install  a cloud key the parent has never seen, at
 //	                    secret/catalyst/cloud/<provider>/sovereign
 //	state-push          the bootstrap state of the custody bundle, unsplit and
-//	                    encrypted, to tofu-state/sovereign-base/terraform.tfstate
+//	                    encrypted, to tofu-state/sovereign-base/terraform.tfstate,
+//	                    and the state of each further provider group of the
+//	                    deployment to tofu-state/sovereign-base-r<n>/
 //	plan-gate           tofu plan of the bootstrap module at the running revision
 //	                    with the new key; a plan that destroys, replaces or
 //	                    creates, or is not known, is refused; nothing is applied
@@ -57,6 +59,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -141,6 +144,55 @@ func BootstrapUnits(status map[string]string) ([]string, error) {
 		}
 	}
 	return units, nil
+}
+
+// KeyGroupStates is the status key under which state-push records, as a JSON
+// list, the files of the custody bundle that hold the states of the further
+// provider groups of the deployment and that it moved to the bucket: the
+// parent runs each group in a directory of its own, <deployment id>~r<n>. The
+// release step parent-release reads it (GroupStates) to name each group's
+// state to the parent. [] is a deployment of one provider.
+const KeyGroupStates = "pivot.groupStates"
+
+// keyNotTakenOver is the status key under which state-push records, as a JSON
+// list of sentences, what the Sovereign does not take over of the further
+// provider groups.
+const keyNotTakenOver = "pivot.notTakenOver"
+
+// GroupState is the state of a further provider group as the bucket of the
+// Sovereign holds it, by the name of the group's directory on the parent. Its
+// JSON form is an entry of groupStates of the release call.
+type GroupState struct {
+	Workdir string `json:"workdir"`
+	Serial  uint64 `json:"stateSerial"`
+	Lineage string `json:"stateLineage"`
+}
+
+// GroupStates reads, from the data of the status ConfigMap, the states of the
+// further provider groups of deployment id that state-push moved. No record is
+// a run that moved none: the parent, which holds the directories, refuses the
+// release of a group that is not named.
+func GroupStates(status map[string]string, id string) ([]GroupState, error) {
+	if status[KeyGroupStates] == "" {
+		return nil, nil
+	}
+	ts, err := recordedGroups(status, id)
+	if err != nil {
+		return nil, err
+	}
+	var out []GroupState
+	for _, t := range ts {
+		dir, file, _ := strings.Cut(t.custody, "/")
+		if file != stateFile {
+			continue
+		}
+		serial, err := strconv.ParseUint(status[t.status+"Serial"], 10, 64)
+		if err != nil || status[t.status+"Lineage"] == "" {
+			return nil, fmt.Errorf("the status holds no serial and lineage of the state %s: state-push has not recorded what it moved", t.custody)
+		}
+		out = append(out, GroupState{Workdir: dir, Serial: serial, Lineage: status[t.status+"Lineage"]})
+	}
+	return out, nil
 }
 
 // KeyBringUpReaders is the status key under which a run records, as JSON, the

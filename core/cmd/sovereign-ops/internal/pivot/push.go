@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -78,8 +80,12 @@ func parseState(b []byte) (*tfstate, error) {
 	return &s, nil
 }
 
+// stateFile is the name of a state in the folder the parent ran it in.
+const stateFile = "terraform.tfstate"
+
 // target is one state state-push moves from the custody bundle to the
-// bucket: the base state, or the state of a bootstrap unit of the pack.
+// bucket: the base state, the state of a bootstrap unit of the pack, or a
+// state of a further provider group of the deployment.
 type target struct {
 	key     string // the key of the state in the bucket
 	dir     string // the folder of the run that reads and writes it
@@ -89,7 +95,7 @@ type target struct {
 
 // baseTarget is the state of the Workspace sovereign-base.
 func baseTarget() target {
-	return target{key: stateKey, dir: "state", custody: "terraform.tfstate", status: "pivot.state"}
+	return target{key: stateKey, dir: "state", custody: stateFile, status: "pivot.state"}
 }
 
 // unitTarget is the state of the bootstrap unit u, which the parent ran in
@@ -106,6 +112,80 @@ func targets(units []string) []target {
 		ts = append(ts, unitTarget(u))
 	}
 	return ts
+}
+
+// groupFile matches the name of a file of a further provider group in the
+// custody bundle, below the deployment id: the parent runs each group in the
+// directory <id>~r<n> and stores its files under that name. groupStateFile
+// matches the ones that are a state: the group's own, or the one of a
+// bootstrap unit of its pack.
+var (
+	groupFile      = regexp.MustCompile(`^~r[0-9]+/`)
+	groupStateFile = regexp.MustCompile(`^~r([0-9]+)/(?:tofu-state/([a-z0-9][a-z0-9-]*)/)?terraform\.tfstate$`)
+)
+
+// groupTarget is the state the custody bundle holds in the file name, of a
+// further provider group of deployment id. Its key is one no Workspace has.
+func groupTarget(id, name string) (target, error) {
+	rest, ok := strings.CutPrefix(name, id)
+	m := groupStateFile.FindStringSubmatch(rest)
+	if !ok || m == nil {
+		return target{}, fmt.Errorf("%q is not a state of a further provider group of deployment %s", name, id)
+	}
+	group, status := "r"+m[1], "pivot.group.r"+m[1]+"."
+	if m[2] != "" {
+		group, status = group+"-"+m[2], status+"unit."+m[2]+"."
+	}
+	return target{key: "tofu-state/" + baseName + "-" + group + "/" + stateFile, dir: "groupstate-" + group, custody: name, status: status + "state"}, nil
+}
+
+// recordedGroups are the states of the further provider groups that
+// state-push recorded under KeyGroupStates.
+func recordedGroups(status map[string]string, id string) ([]target, error) {
+	raw := status[KeyGroupStates]
+	var names []string
+	if err := json.Unmarshal([]byte(raw), &names); err != nil || names == nil {
+		return nil, fmt.Errorf("the status's %s is not a list of the states of the further provider groups: %q", KeyGroupStates, raw)
+	}
+	ts := make([]target, 0, len(names))
+	for _, n := range names {
+		t, err := groupTarget(id, n)
+		if err != nil {
+			return nil, fmt.Errorf("the status's %s: %w", KeyGroupStates, err)
+		}
+		ts = append(ts, t)
+	}
+	return ts, nil
+}
+
+// bundleGroups finds, in the custody bundle, the states of the further
+// provider groups, and says of each group what the Sovereign does not take
+// over of it.
+func (p *pivot) bundleGroups() (names, gaps []string) {
+	id := p.kit.deploymentID
+	dirs := map[string]bool{}
+	for name, b := range p.custody {
+		rest, ok := strings.CutPrefix(name, id)
+		if !ok || !groupFile.MatchString(rest) {
+			continue
+		}
+		dir, _, _ := strings.Cut(name, "/")
+		held := groupStateFile.MatchString(rest) && len(bytes.TrimSpace(b)) > 0
+		if held {
+			names = append(names, name)
+		}
+		dirs[dir] = dirs[dir] || held && name == dir+"/"+stateFile
+	}
+	for dir, held := range dirs {
+		if held {
+			gaps = append(gaps, dir+": its state is in the bucket, and no base Workspace of its region reads it")
+		} else {
+			gaps = append(gaps, dir+": the custody bundle holds no "+stateFile+" of it")
+		}
+	}
+	sort.Strings(names)
+	sort.Strings(gaps)
+	return names, gaps
 }
 
 // pull reads the state at t's key, decrypted by OpenTofu; nil when the
@@ -127,14 +207,19 @@ func (p *pivot) pull(ctx context.Context, t target) (*tfstate, error) {
 }
 
 // pushHolds holds when the bucket holds, for the base state and for each
-// unit state-push recorded, the lineage it pushed at its serial or higher.
+// unit and each state of a further provider group state-push recorded, the
+// lineage it pushed at its serial or higher.
 func (p *pivot) pushHolds(ctx context.Context) (bool, string, error) {
 	units, err := BootstrapUnits(p.status)
 	if err != nil {
 		return false, err.Error(), nil
 	}
+	groups, err := recordedGroups(p.status, p.kit.deploymentID)
+	if err != nil {
+		return false, err.Error(), nil
+	}
 	var proofs []string
-	for _, t := range targets(units) {
+	for _, t := range append(targets(units), groups...) {
 		ok, ev, err := p.targetHolds(ctx, t)
 		if err != nil || !ok {
 			return false, ev, err
@@ -169,7 +254,10 @@ func (p *pivot) targetHolds(ctx context.Context, t target) (bool, string, error)
 // of each bootstrap unit the pack at the running revision lists, to the
 // bucket, each to its own key. The units are recorded under
 // KeyBootstrapUnits; a unit whose state the custody bundle does not hold
-// stops the step before anything is pushed.
+// stops the step before anything is pushed. The state of each further
+// provider group the bundle holds goes to a key of its own beside them,
+// recorded under KeyGroupStates; what is not taken over of a group is recorded
+// under keyNotTakenOver and said in the evidence, and does not stop the step.
 func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error) {
 	raws := map[string][]byte{}
 	base := baseTarget()
@@ -193,13 +281,33 @@ func (p *pivot) pushState(ctx context.Context) (string, map[string]string, error
 		return "", nil, fmt.Errorf("record the bootstrap units: %w", err)
 	}
 	facts := map[string]string{KeyBootstrapUnits: string(rec)}
+	all := targets(units)
+	names, gaps := p.bundleGroups()
+	for _, n := range names {
+		t, err := groupTarget(p.kit.deploymentID, n)
+		if err != nil {
+			return "", nil, err
+		}
+		raws[t.key] = p.custody[n]
+		all = append(all, t)
+	}
+	for key, list := range map[string][]string{KeyGroupStates: names, keyNotTakenOver: gaps} {
+		b, err := json.Marshal(append([]string{}, list...))
+		if err != nil {
+			return "", nil, fmt.Errorf("record the further provider groups: %w", err)
+		}
+		facts[key] = string(b)
+	}
 	var proofs []string
-	for _, t := range targets(units) {
+	for _, t := range all {
 		ev, err := p.pushTarget(ctx, t, raws[t.key], facts)
 		if err != nil {
 			return "", nil, err
 		}
 		proofs = append(proofs, ev)
+	}
+	for _, g := range gaps {
+		proofs = append(proofs, "not taken over: "+g)
 	}
 	return strings.Join(proofs, "; "), facts, nil
 }

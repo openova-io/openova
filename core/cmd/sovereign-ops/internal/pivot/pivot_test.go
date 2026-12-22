@@ -553,3 +553,83 @@ func TestFlags(t *testing.T) {
 		t.Errorf("an extra argument: %v", err)
 	}
 }
+
+// TestStatePushTakesTheSecondCloudsState: the custody bundle of a Sovereign of
+// two clouds holds the second provider group below <deployment>~r1. state-push
+// moves its states to keys of their own, records their serials and lineages,
+// and says what is not taken over of a group without stopping.
+func TestStatePushTakesTheSecondCloudsState(t *testing.T) {
+	const (
+		dir     = deployment + "~r1"
+		lineage = "9c8b7a6d-0000-4000-8000-000000000a55"
+		key     = "tofu-state/sovereign-base-r1/terraform.tfstate"
+		unitAt  = "tofu-state/sovereign-base-r1-network/terraform.tfstate"
+	)
+	w := newWorld(t, "huawei", "supplied")
+	w.setOwnKey(ownKeyFix)
+	mixedWorld(w, "")
+	state, unit := stateDoc(lineage, 6, 4), stateDoc("unit-lineage-of-the-second-cloud", 2, 1)
+	w.addCustody(map[string][]byte{
+		dir + "/terraform.tfstate":                    state,
+		dir + "/terraform.tfstate.backup":             stateDoc(lineage, 5, 4),
+		dir + "/tofu.auto.tfvars.json":                []byte(`{"region":"second"}`),
+		dir + "/tofu-state/network/terraform.tfstate": unit,
+		deployment + "~r2/tofu.auto.tfvars.json":      []byte(`{}`),
+		"dep-other~r1/terraform.tfstate":              stateDoc("of-another-deployment", 1, 1),
+	})
+	ev, err := w.run()
+	must(t, err)
+	if !bytes.Equal(w.buckets[key], state) || !bytes.Equal(w.buckets[unitAt], unit) || len(w.buckets) != 2 {
+		t.Fatalf("the bucket holds the keys %v, not the two states of the second cloud", reflect.ValueOf(w.buckets).MapKeys())
+	}
+	if len(w.pushes) != 1 || !bytes.Equal(w.bucket, stateDoc(lineageFix, 9, 3)) {
+		t.Errorf("the base state was pushed %d times or is not the first group's", len(w.pushes))
+	}
+	st := w.status()
+	for k, v := range map[string]string{
+		"pivot.group.r1.stateSerial": "6", "pivot.group.r1.stateLineage": lineage, "pivot.group.r1.stateResources": "4",
+		"pivot.group.r1.unit.network.stateSerial": "2", keyStateSerial: "9", keyStateLineage: lineageFix,
+		"pivot.groupStates":  `["` + dir + `/terraform.tfstate","` + dir + `/tofu-state/network/terraform.tfstate"]`,
+		"pivot.notTakenOver": `["` + dir + `: its state is in the bucket, and no base Workspace of its region reads it","` + deployment + `~r2: the custody bundle holds no terraform.tfstate of it"]`,
+	} {
+		if st[k] != v {
+			t.Errorf("status %s = %q, want %q", k, st[k], v)
+		}
+	}
+	if len(ev) != 5 || !strings.Contains(ev[1], "pushed to the empty "+key) || !strings.Contains(ev[1], "not taken over: "+dir+": ") ||
+		!strings.Contains(ev[1], "not taken over: "+deployment+"~r2: ") {
+		t.Errorf("evidence %q", ev)
+	}
+
+	// A later run finds both in the bucket, and one that lost the second
+	// cloud's state, or an older record without the groups, pushes again.
+	ev, err = w.run()
+	must(t, err)
+	if !strings.Contains(ev[1], ": done before; ") || !strings.Contains(ev[1], key+" holds lineage "+lineage+" at serial 6") || w.unitPush[key] != 1 {
+		t.Errorf("a second run: %q, %d pushes", ev[1], w.unitPush[key])
+	}
+	delete(w.buckets, key)
+	_, err = w.run()
+	must(t, err)
+	if !bytes.Equal(w.buckets[key], state) || w.unitPush[key] != 2 {
+		t.Errorf("the lost state is not back at %s", key)
+	}
+	delete(st, "pivot.groupStates")
+	ev, err = w.run()
+	must(t, err)
+	if strings.Contains(ev[1], ": done before; ") || w.status()["pivot.groupStates"] == "" || w.unitPush[key] != 2 {
+		t.Errorf("a status without the record of the groups: %q", ev[1])
+	}
+}
+
+// TestStatePushOfOneCloudRecordsNoGroup: a deployment of one provider moves
+// its base state alone.
+func TestStatePushOfOneCloudRecordsNoGroup(t *testing.T) {
+	w := newWorld(t, "huawei", "supplied")
+	w.setOwnKey(ownKeyFix)
+	ev, err := w.run()
+	must(t, err)
+	if st := w.status(); st["pivot.groupStates"] != "[]" || st["pivot.notTakenOver"] != "[]" || len(w.buckets) != 0 || strings.Contains(ev[1], "not taken over") {
+		t.Errorf("status %v, %d further states, evidence %q", st, len(w.buckets), ev[1])
+	}
+}
