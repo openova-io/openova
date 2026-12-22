@@ -118,7 +118,8 @@ for f in "$TMP"/v-*.yaml; do
 done
 V="$TMP/v-primary.yaml"
 
-render() { helm template "$1" "$CHART_DIR" --namespace model-gateway "${@:2}"; }
+# The release's own objects: function-test-render.sh holds the hooks of the function test.
+render() { helm template "$1" "$CHART_DIR" --namespace model-gateway --skip-tests "${@:2}"; }
 render model-gateway-controller -f "$TMP/v-controller.yaml" > "$TMP/ctl.yaml"
 render model-gateway -f "$V" > "$TMP/gw.yaml"
 render model-gateway -f "$TMP/v-secondary.yaml" > "$TMP/sec.yaml"

@@ -307,17 +307,30 @@ func TestFunctionTestBound_KitHoldsTheBound(t *testing.T) {
 	}
 }
 
-// ftbSubstitute applies Flux's post-build substitution with no variable set:
-// ${NAME:=default}, ${NAME:-default}, ${NAME=default} and ${NAME-default} give
-// the default, ${NAME} gives the empty text.
-var ftbVariable = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[=-]([^}]*))?\}`)
+// ftbSovereign holds the two variables every Sovereign has and that a chart may
+// refuse to render without, inside a longer value: bp-model-gateway checks
+// meter.eventSource, model-gateway/<sovereign-fqdn>/<region-id>.
+var ftbSovereign = map[string]string{
+	"SOVEREIGN_FQDN":       "t1.example.org",
+	"SOVEREIGN_REGION_KEY": "region-a",
+}
+
+// ftbSubstitute applies Flux's post-build substitution with the variables of
+// ftbSovereign set and no other: ${NAME:=default}, ${NAME:-default},
+// ${NAME=default} and ${NAME-default} give the default, ${NAME} gives the empty
+// text.
+var ftbVariable = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[=-]([^}]*))?\}`)
 
 func ftbSubstitute(s string) string {
 	// A default may hold a further ${...}: the inner one is left by the first
 	// pass, so substitute until nothing changes.
 	for i := 0; i < 5; i++ {
 		next := ftbVariable.ReplaceAllStringFunc(s, func(m string) string {
-			return ftbVariable.FindStringSubmatch(m)[1]
+			f := ftbVariable.FindStringSubmatch(m)
+			if v, ok := ftbSovereign[f[1]]; ok {
+				return v
+			}
+			return f[2]
 		})
 		if next == s {
 			break

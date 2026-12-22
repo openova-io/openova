@@ -5,7 +5,6 @@ package meter
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -47,16 +46,26 @@ func (o OrgStore) Stopped(name string, now time.Time) bool {
 	return err == nil && t.After(now)
 }
 
+// OrgWatch is the view of a running informer on every Organization object. Until Listed its
+// store misses the objects, so the caller serves no request before (main.go).
+type OrgWatch struct {
+	OrgStore
+	synced cache.InformerSynced
+}
+
+// Listed reports whether the informer has listed the Organization objects once.
+func (w OrgWatch) Listed() bool { return w.synced() }
+
+// WaitListed waits until the objects are listed. It returns false when ctx ends before.
+func (w OrgWatch) WaitListed(ctx context.Context) bool {
+	return cache.WaitForCacheSync(ctx.Done(), w.synced)
+}
+
 // WatchOrganizations starts an informer on every Organization object, which runs until ctx
-// ends, and waits up to timeout until it has listed them, else it returns an error: the meter
-// never serves with a view that misses a stopped Organization it could not read.
-func WatchOrganizations(ctx context.Context, client dynamic.Interface, timeout time.Duration) (OrgStore, error) {
+// ends. A list that fails (the definition does not exist yet, the API server is away) is tried
+// again with the back-off of client-go, without a limit.
+func WatchOrganizations(ctx context.Context, client dynamic.Interface) OrgWatch {
 	inf := dynamicinformer.NewFilteredDynamicInformer(client, OrganizationsResource, metav1.NamespaceAll, 0, cache.Indexers{}, nil).Informer()
 	go inf.Run(ctx.Done())
-	syncCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if !cache.WaitForCacheSync(syncCtx.Done(), inf.HasSynced) {
-		return OrgStore{}, errors.New("meter: the Organization objects could not be listed")
-	}
-	return OrgStore{Store: inf.GetStore()}, nil
+	return OrgWatch{OrgStore: OrgStore{Store: inf.GetStore()}, synced: inf.HasSynced}
 }

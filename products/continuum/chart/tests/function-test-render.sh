@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Render check of the function test of bp-continuum (templates/tests/function-test.yaml).
+# Render check of the function test of bp-continuum (templates/tests/function-test.yaml),
+# and (case 6) of the restart of the controller when its Gitea token is written.
 # The contract is docs/RUNBOOKS.md section 4.5; scripts/check-function-test.py checks it.
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>`.
 set -euo pipefail
@@ -55,4 +56,14 @@ yq -e "$DEP | .containers[0].env[] | select(.name == \"WITNESS_BEARER_PATH\" and
 [ "$(yq ea "[$DEP | .containers[].env[] | select(.valueFrom.secretKeyRef != null and ((.name | test(\"WITNESS|BEARER\")) or .valueFrom.secretKeyRef.name == \"continuum-witness\" or .valueFrom.secretKeyRef.key == \"bearer\"))] | length" "$TMP/lease.yaml")" = 0 ] || fail "a secretKeyRef holds the witness bearer"
 helm template continuum . --namespace dr "${ON[@]}" --set continuum.writer.witnessURL=https://w.test --set continuum.writer.sovereignFQDN=t1.sov.test --set continuum.writer.witnessBearer.secretPath=mounted/data/dr/sa/continuum-controller/witness-bearer/e2 > "$TMP/lease-dr.yaml"
 yq -e "$SPC | select(.metadata.namespace == \"dr\") | .spec.parameters.objects | from_yaml | .[] | select(.secretPath == \"mounted/data/dr/sa/continuum-controller/witness-bearer/e2\")" "$TMP/lease-dr.yaml" > /dev/null || fail "continuum.writer.witnessBearer.secretPath and the namespace are not followed"
+
+echo "[function-test] Case 6: the controller restarts when the Secret of its Gitea token changes"
+# GITEA_TOKEN is read once at start (core/controllers/continuum/cmd/main.go). On a fresh
+# install slot 13 creates catalyst-gitea-token empty and its mint Job patches the token in
+# later; Reloader (slot 28, reloadStrategy annotations) rolls only what names the Secret.
+RELOAD='select(.kind == "Deployment" and .metadata.name == "continuum-controller") | .metadata.annotations["secret.reloader.stakater.com/reload"]'
+[ "$(yq "$RELOAD" "$TMP/on.yaml")" = catalyst-gitea-token ] || fail "the Deployment continuum-controller does not ask Reloader to restart it when catalyst-gitea-token changes"
+yq -e 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "GITEA_TOKEN" and .valueFrom.secretKeyRef.name == "catalyst-gitea-token")' "$TMP/on.yaml" > /dev/null || fail "GITEA_TOKEN is not read from catalyst-gitea-token, the Secret Reloader watches"
+helm template continuum . --namespace catalyst-system "${ON[@]}" --set continuum.git.tokenSecret.name=other-token > "$TMP/token.yaml"
+[ "$(yq "$RELOAD" "$TMP/token.yaml")" = other-token ] || fail "the reload annotation does not follow continuum.git.tokenSecret.name"
 echo "function-test-render: all cases passed"
