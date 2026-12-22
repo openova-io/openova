@@ -28,6 +28,10 @@ spec:
         {{- include "site-tunnel.labels" . | nindent 8 }}
     spec:
       serviceAccountName: site-tunnel
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       # The agent writes its status ConfigMap through the API server.
       automountServiceAccountToken: true
       # The link, its address and the routes to the peer region belong to
