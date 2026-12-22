@@ -23,7 +23,7 @@ spec:
     name: catalog
   images:
     - name: ghcr.io/openova-io/openova/sovereign-ops
-      newTag: 737a0d2
+      newTag: a3648c1
   postBuild:
     substituteFrom:
       - kind: ConfigMap
