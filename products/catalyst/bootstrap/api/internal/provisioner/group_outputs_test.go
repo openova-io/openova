@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -175,6 +177,122 @@ func TestMergeGroupOutputs_FirstGroupIsThePrimaryAndRegionsAreJoined(t *testing.
 		if peers != string(want) {
 			t.Fatalf("peer registry made of %s = %s, want the entry as published, %s", file, peers, want)
 		}
+	}
+}
+
+// mergeReadOutputs is the names of the outputs of a group's module that the
+// merge of the groups' outputs reads: each field of tofuOutputs which, left
+// empty in one group of twoGroupOutputs, changes the merged result or makes the
+// merge refuse, named by its output (its json key). It is found by running
+// mergeGroupOutputs, never listed by hand, so a field the merge starts to read
+// is required of every pack from that day on. The fixture must set every field
+// in every group: a read of a field it leaves empty would go unseen.
+func mergeReadOutputs(t *testing.T) []string {
+	t.Helper()
+	subs, outs := twoGroupOutputs(t)
+	typ := reflect.TypeOf(tofuOutputs{})
+	for g, o := range outs {
+		v := reflect.ValueOf(o).Elem()
+		for f := 0; f < typ.NumField(); f++ {
+			if v.Field(f).IsZero() {
+				t.Fatalf("twoGroupOutputs leaves %s of group %d empty: a read of it by the merge would go unseen", typ.Field(f).Name, g)
+			}
+		}
+	}
+	want, err := mergeGroupOutputs(subs, outs)
+	if err != nil {
+		t.Fatalf("merge of the whole fixture: %v", err)
+	}
+	var read []string
+	for f := 0; f < typ.NumField(); f++ {
+		for g := range outs {
+			subs, outs := twoGroupOutputs(t)
+			field := reflect.ValueOf(outs[g]).Elem().Field(f)
+			field.Set(reflect.Zero(field.Type()))
+			got, err := mergeGroupOutputs(subs, outs)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				name, _, _ := strings.Cut(typ.Field(f).Tag.Get("json"), ",")
+				read = append(read, name)
+				break
+			}
+		}
+	}
+	return read
+}
+
+// packOutputNames is the set of the names of the outputs the *.tf files of the
+// pack in dir declare, read from the parsed HCL (parseBody), the way the engine
+// reads a pack (packDeclaresSiteTunnel), never from the text.
+func packOutputNames(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(dir, "*.tf"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("%s: no *.tf file (%v)", dir, err)
+	}
+	names := map[string]bool{}
+	for _, f := range files {
+		src, err := os.ReadFile(filepath.Clean(f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := parseBody(src, f)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		for _, b := range body.Blocks {
+			if b.Type == "output" && len(b.Labels) == 1 {
+				names[b.Labels[0]] = true
+			}
+		}
+	}
+	return names
+}
+
+// TestMergeGroupOutputs_EveryPackOfAGroupOutputsWhatTheMergeReads — the
+// fixture of the two-group tests (twoGroupOutputs) gives each group every
+// output by hand, so on its own it cannot see a pack that omits one. This test
+// ties the fixture to the packs: every pack the engine accepts as one group of
+// a deployment of more than one provider (its registry declares the site
+// tunnel, refuseIncompleteGroups) declares an output of each name the merge
+// reads (mergeReadOutputs); any of them may be the first group. A pack that
+// omits one merges into outputs that lack its regions, and the parent finds
+// that only at the end of the create: for edge_addresses, the zone of the
+// Sovereign is never delegated (DelegationNameServers refuses the region, the
+// create logs a warning). A pack the engine refuses as a group never reaches
+// the merge.
+func TestMergeGroupOutputs_EveryPackOfAGroupOutputsWhatTheMergeReads(t *testing.T) {
+	read := mergeReadOutputs(t)
+	if len(read) == 0 {
+		t.Fatal("the merge reads no output of a group: the check compares nothing")
+	}
+	t.Logf("outputs the merge reads of a group: %v", read)
+	modulePathIn(t, ProvidersDir)
+	entries, err := os.ReadDir(ProvidersDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groupable []string
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), "_") {
+			continue
+		}
+		declared, err := packDeclaresSiteTunnel(e.Name())
+		if err != nil {
+			t.Fatalf("the pack of %q: %v", e.Name(), err)
+		}
+		if !declared {
+			continue
+		}
+		groupable = append(groupable, e.Name())
+		outputs := packOutputNames(t, packDir(e.Name()))
+		for _, name := range read {
+			if !outputs[name] {
+				t.Errorf("the pack of %q declares no output %q, which the merge of the groups' outputs reads (mergeGroupOutputs): a deployment of two providers with this pack as one group merges outputs that lack its regions", e.Name(), name)
+			}
+		}
+	}
+	if len(groupable) < 2 {
+		t.Fatalf("packs the engine accepts as one group of a deployment of two providers = %v, want at least two: the check compares no pair", groupable)
 	}
 }
 

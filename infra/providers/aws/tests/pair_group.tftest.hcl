@@ -167,6 +167,31 @@ run "group_in_pair_refuses_no_list_of_the_sovereign" {
   expect_failures = [output.network_registry]
 }
 
+# The parent delegates the zone to a name server in every region, at the
+# address of that region's gateway balancer: the merge of the groups' outputs
+# reads output edge_addresses of every group, and a region missing from it is
+# a zone never delegated. The one region of a pack in a pair publishes it, the
+# Elastic IP of its balancer, the same address its registry entry names as
+# edgeAddress.
+run "group_in_pair_publishes_its_edge_address" {
+  command = plan
+
+  variables {
+    regions            = [for r in jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions : merge(r, { code = "region-b", role = "secondary", index = 1, control_plane_size = "" })]
+    region_count_total = 2
+    regions_total_json = file("../_shared/testdata/regions-total.json")
+  }
+
+  assert {
+    condition     = jsonencode(output.edge_addresses) == jsonencode({ "region-b" = aws_eip.lb["region-b"].public_ip })
+    error_message = "The one region of a pack in a pair must publish the address of its gateway balancer in output edge_addresses: the parent delegates the zone to a name server at it. Got ${jsonencode(output.edge_addresses)}"
+  }
+  assert {
+    condition     = jsonencode(output.edge_addresses) == jsonencode({ for r in jsondecode(output.network_registry).regions : r.code => r.edgeAddress })
+    error_message = "output edge_addresses must name, for each region, the edgeAddress of its registry entry."
+  }
+}
+
 run "group_in_pair_carries_the_whole_sovereign" {
   command = plan
 
