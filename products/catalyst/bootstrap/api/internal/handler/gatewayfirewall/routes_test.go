@@ -412,3 +412,52 @@ func TestNotWiredIsNotInstalled(t *testing.T) {
 		}
 	}
 }
+
+// TestCorazaIsRefusedWhileAGatewayHoldsThePublicPorts: the front listener of
+// waf-coraza binds the host ports 443 and 80 of the edge nodes, so coraza is
+// refused while any Gateway of the region listens on one of them, for an add
+// and for a change; nothing is committed. A removal stays possible.
+func TestCorazaIsRefusedWhileAGatewayHoldsThePublicPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		own   []int64
+		other []int64
+		want  int
+	}{
+		{"both public ports", []int64{443, 80}, nil, http.StatusConflict},
+		{"https only", []int64{443, 10080}, nil, http.StatusConflict},
+		{"http only", []int64{10443, 80}, nil, http.StatusConflict},
+		{"another Gateway holds them", []int64{8443, 8080}, []int64{443, 80}, http.StatusConflict},
+		{"internal ports", []int64{10443, 10080}, []int64{8443, 8080}, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.gatewayOn(gwNS, gwName, tc.own...)
+			if tc.other != nil {
+				e.gatewayOn("other-system", "other", tc.other...)
+			}
+			s, _, out := e.do(admin, http.MethodPut, gwNS, gwName, choice("coraza", "block", 1))
+			if s != tc.want {
+				t.Fatalf("add = %d %v, want %d", s, out, tc.want)
+			}
+			if tc.want == http.StatusOK {
+				return
+			}
+			if msg, _ := out["message"].(string); out["error"] != "implementation-unavailable" || !strings.Contains(msg, "listens on port") || e.git.commits() != 0 {
+				t.Fatalf("add = %v with %d commits, want implementation-unavailable naming the port and no commit", out, e.git.commits())
+			}
+		})
+	}
+	e := newEnv(t)
+	if s, _, out := e.do(admin, http.MethodPut, gwNS, gwName, choice("coraza", "detect", 1)); s != http.StatusOK {
+		t.Fatalf("seed: %d %v", s, out)
+	}
+	_, sha := e.committed(gwNS, gwName)
+	e.gatewayOn(gwNS, gwName, 443, 80)
+	if s, _, out := e.do(admin, http.MethodPut, gwNS, gwName, choice("coraza", "block", 1), "If-Match", sha); s != http.StatusConflict || out["error"] != "implementation-unavailable" {
+		t.Errorf("change = %d %v, want 409 implementation-unavailable", s, out)
+	}
+	if s, _, out := e.do(admin, http.MethodDelete, gwNS, gwName, nil, "If-Match", sha); s != http.StatusOK {
+		t.Errorf("removal = %d %v, want 200", s, out)
+	}
+}

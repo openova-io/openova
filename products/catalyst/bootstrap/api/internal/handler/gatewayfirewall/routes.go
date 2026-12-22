@@ -25,6 +25,7 @@
 //	422 schema-invalid          PUT: a value the definition does not allow; fields[].path names it
 //	404 gateway-not-found       PUT: the primary region holds no such Gateway
 //	409 firewall-not-in-git     a WebApplicationFirewall of the Gateway runs without a file (written by hand)
+//	409 implementation-unavailable PUT: the primary region cannot run the chosen implementation (unavailable)
 //	428 if-match-required       DELETE of a committed file without If-Match (or with "absent"); without a
 //	                            file it commits nothing and answers the removal
 //	409 conflict                If-Match is not the blob of the committed file, a create finds a file, or a
@@ -41,6 +42,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -258,6 +260,14 @@ func (rt *Routes) put(w http.ResponseWriter, r *http.Request) {
 	if rt.handWritten(w, c) {
 		return
 	}
+	why, ref := rt.unavailable(c, choice.Implementation)
+	if ref == nil && why != "" {
+		ref = &refusal{http.StatusConflict, "implementation-unavailable", why}
+	}
+	if ref != nil {
+		ref.write(w)
+		return
+	}
 	o, err := intent.SetFirewall(r.Context(), c.d, c.ns, c.gw, choice, ifMatch(r), intent.Author(c.email), gitwrite.ViaAPI)
 	if err != nil {
 		rt.refuse(w, r, c, err)
@@ -265,6 +275,40 @@ func (rt *Routes) put(w http.ResponseWriter, r *http.Request) {
 	}
 	cp := choice
 	answer(w, o, &cp, o.ETag)
+}
+
+// unavailable says why the primary region cannot run implementation; "" when
+// nothing the cache shows stands against it. A cache that cannot answer is a
+// refusal.
+//
+// The front listener of waf-coraza binds the host ports 443 and 80 of the edge
+// nodes, where every Gateway of the region binds its own listeners. A write
+// here is the firewall object alone and moves no listener, so coraza needs
+// every Gateway off both ports first.
+func (rt *Routes) unavailable(c call, implementation string) (string, *refusal) {
+	if implementation != "coraza" {
+		return "", nil
+	}
+	gateways, err := rt.List(c.d.ClusterID, kindGateway)
+	if err != nil {
+		return "", &refusal{http.StatusServiceUnavailable, "cache-not-synced", "the cache cannot list the Gateway objects of the primary region: " + err.Error()}
+	}
+	var held []string
+	for _, g := range gateways {
+		listeners, _, _ := unstructured.NestedSlice(g.Object, "spec", "listeners")
+		for _, l := range listeners {
+			m, _ := l.(map[string]interface{})
+			port := fmt.Sprint(m["port"])
+			if port == "443" || port == "80" {
+				held = append(held, "Gateway "+g.GetNamespace()+"/"+g.GetName()+" listens on port "+port)
+			}
+		}
+	}
+	if len(held) == 0 {
+		return "", nil
+	}
+	slices.Sort(held)
+	return "coraza needs the public ports 443 and 80 of the edge nodes for its own listener: " + strings.Join(slices.Compact(held), ", "), nil
 }
 
 // remove removes the firewall of the Gateway.

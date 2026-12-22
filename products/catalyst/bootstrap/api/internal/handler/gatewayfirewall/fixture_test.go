@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -187,9 +188,18 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-// gateway puts a Gateway in the primary region.
-func (e *env) gateway(ns, name string) {
-	o := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway"}}
+// gateway puts a Gateway in the primary region whose listeners are off the
+// public host ports, the state both implementations can run in.
+func (e *env) gateway(ns, name string) { e.gatewayOn(ns, name, 10443, 10080) }
+
+// gatewayOn puts a Gateway in the primary region that listens on ports.
+func (e *env) gatewayOn(ns, name string, ports ...int64) {
+	listeners := make([]interface{}, 0, len(ports))
+	for _, p := range ports {
+		listeners = append(listeners, map[string]interface{}{"name": fmt.Sprintf("l%d", p), "port": p})
+	}
+	o := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+		"spec": map[string]interface{}{"listeners": listeners}}}
 	o.SetNamespace(ns)
 	o.SetName(name)
 	e.cache.set(o)
