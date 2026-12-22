@@ -21,13 +21,17 @@
 #       AUTH_ACCESSOR_OF(<mount>) as the accessor of that mount, enabled in
 #       the same tick (SEC-259); a payload without one is posted byte-identical;
 #   I7  no accessor for the login mount ⇒ the tick ends non-zero with
-#       "WARN: no accessor for kubernetes" and that payload is not posted.
+#       "WARN: no accessor for kubernetes" and that payload is not posted;
+#   I8  a probe of a public name is checked against the system roots, a probe
+#       of an in-cluster name against the listener CA, over real TLS: the op of
+#       a public name served with a certificate the listener CA did not sign is
+#       applied, and an op whose server the wrong authority signed waits.
 #
 set -euo pipefail
 
 CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 TMP="$(mktemp -d)"
-cleanup() { if [ -n "${SRV_PID:-}" ]; then kill "$SRV_PID" 2>/dev/null || true; fi; rm -rf "$TMP"; }
+cleanup() { for p in ${SRV_PID:-} ${TLS_PIDS:-}; do kill "$p" 2>/dev/null || true; done; rm -rf "$TMP"; }
 trap cleanup EXIT
 cd "$CHART_DIR"
 if ! ls charts/*.tgz >/dev/null 2>&1; then helm dependency build >/dev/null; fi
@@ -228,6 +232,39 @@ elif grep -q -F 'WARN: no accessor for kubernetes' "$TMP/run.log" \
   && state | python3 -c 'import json,sys; assert "sys/policies/acl/accessor-test" not in json.load(sys.stdin)["state"]'; then
   pass "I7 no accessor: the tick ends non-zero with the warning and the payload is not posted"
 else bad "I7 missing accessor handling"; fi
+
+# I8: two authorities, "listener" (BAO_CACERT) and "public" (the system roots,
+# CURL_CA_BUNDLE), and one TLS server under a certificate of each. curl reaches
+# both by name through connect-to of its own configuration file.
+command -v openssl >/dev/null || { echo "FAIL: openssl required"; exit 1; }
+PUBLIC=bao-b.t1.sov.test; CLUSTER=openbao-b.openbao.svc.cluster.local
+TLS_PIDS=""; : > "$TMP/.curlrc"
+for ca in listener public; do
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$ca" -keyout "$TMP/$ca-ca.key" -out "$TMP/$ca-ca.crt" 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=$ca-leaf" -keyout "$TMP/$ca.key" -out "$TMP/$ca.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:%s,DNS:rogue.t1.sov.test,DNS:%s,DNS:rogue.openbao.svc.cluster.local\n' "$PUBLIC" "$CLUSTER" > "$TMP/$ca.ext"
+  openssl x509 -req -in "$TMP/$ca.csr" -CA "$TMP/$ca-ca.crt" -CAkey "$TMP/$ca-ca.key" -CAcreateserial -days 1 -extfile "$TMP/$ca.ext" -out "$TMP/$ca.crt" 2>/dev/null
+  for port in $(seq 20443 20483); do
+    openssl s_server -quiet -www -accept "127.0.0.1:$port" -cert "$TMP/$ca.crt" -key "$TMP/$ca.key" > /dev/null 2>&1 &
+    pid=$!; sleep 0.3
+    if kill -0 "$pid" 2>/dev/null; then TLS_PIDS="$TLS_PIDS $pid"; printf -v "PORT_$ca" %s "$port"; break; fi
+  done
+done
+{ echo "connect-to = \"$PUBLIC:443:127.0.0.1:$PORT_public\""; echo "connect-to = \"rogue.t1.sov.test:443:127.0.0.1:$PORT_listener\""
+  echo "connect-to = \"$CLUSTER:8202:127.0.0.1:$PORT_listener\""; echo "connect-to = \"rogue.openbao.svc.cluster.local:8202:127.0.0.1:$PORT_public\""; } > "$TMP/.curlrc"
+mkdir -p "$TMP/desired-tls"
+{ echo "write sys/policies/acl/public https://$PUBLIC/v1/identity/oidc/.well-known/keys"
+  echo "write sys/policies/acl/cluster https://$CLUSTER:8202/v1/identity/oidc/.well-known/openid-configuration"
+  echo "write sys/policies/acl/rogue-public https://rogue.t1.sov.test/keys"
+  echo "write sys/policies/acl/rogue-cluster https://rogue.openbao.svc.cluster.local:8202/keys"; } > "$TMP/desired-tls/manifest"
+for p in public cluster rogue-public rogue-cluster; do echo '{"policy":""}' > "$TMP/desired-tls/sys.policies.acl.$p.json"; done
+cp "$TMP/listener-ca.crt" "$TMP/ca.crt"
+ctl '{}'
+if HOME="$TMP" CURL_CA_BUNDLE="$TMP/public-ca.crt" run "$TMP/desired-tls" 1; then bad "I8 a server the wrong authority signed must leave the tick pending"
+elif [ "$(grep -c 'does not answer yet' "$TMP/run.log")" = 2 ] && got="$(state | grep -oE 'sys/policies/acl/[a-z-]+":' | sort -u | tr '\n' ' ')" \
+  && [ "$got" = 'sys/policies/acl/cluster": sys/policies/acl/public": ' ]; then
+  pass "I8 a public name is checked against the system roots, an in-cluster name against the listener CA, and neither against the other"
+else bad "I8 applied: $(state | grep -oE 'sys/policies/acl/[a-z-]+' | sort -u | tr '\n' ' ')"; fi
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao config reconciler"; exit 1; fi
 echo "PASS: bp-openbao openbao-config reconciler is idempotent"

@@ -318,8 +318,10 @@ spec:
     # the others hold each zone as a Slave of the writer, whose address and
     # the regions' edge addresses come from the network registry
     # (flux-system/sovereign-network-registry, read where the release
-    # renders; slot 12b writes it, so until then a secondary region skips
-    # its zones and the next upgrade holds them). `self` names this region's
+    # renders; the parent writes it once the primary region is Ready, so until
+    # then a secondary region skips its zones and the next upgrade holds them,
+    # and the writer region's Job powerdns-region-names waits for it and writes
+    # the names bao-<region> on its arrival). `self` names this region's
     # entry of `json`: the primary region's store writes the zone-transfer
     # key, one random entry, into its own store and each other region's
     # (slot 08 peerTrust.birthNamespaces lists powerdns). One region renders

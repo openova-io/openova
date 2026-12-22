@@ -908,4 +908,177 @@ spec:
               {{- end }}
 
               echo "Zone bootstrap complete."
+{{- if and $multi (not $secondary) (not $reg.registry) (not (has "" $regionIds)) }}
+{{- /*
+The region names bao-<region>.<zone> on the arrival of the network registry.
+
+The parent writes ConfigMap flux-system/sovereign-network-registry minutes
+after this release is installed, once the primary region is Ready, and a
+release that is installed does not render again because a ConfigMap arrives.
+The hook Job above cannot wait for it: Helm waits for a hook, so this region
+would not become Ready, and the parent writes the registry only after that.
+So the zone writer has this Job, which is no hook: it reads the registry at
+run time, waits without an end until it is there with one edge address per
+region of regions.json, writes each region's name and ends. The primary region
+fetches a peer's keys, and a peer has its certificate authority signed, over
+these names (SEC-252); without them a pair is never meshed.
+
+Its name carries the hash of its spec: a change makes a new Job, never a patch
+of a Job's template, which the API server refuses. It has a service account of
+its own, because the one above is a hook object that every upgrade deletes,
+and with it the token of a Job that still waits. The label zone-bootstrap of
+its pod admits it to the API server (platform/network-policies, powerdns).
+*/}}
+{{- $namesSpec := include "bp-powerdns.regionNamesSpec" (dict "ctx" . "ids" $regionIds "zone" (trimSuffix "." (toString $dz.name)) "ttl" (default 300 $dz.ttl)) }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: powerdns-region-names
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-powerdns.labels" . | nindent 4 }}
+---
+# The one ConfigMap of flux-system the Job reads.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: powerdns-region-names-registry
+  namespace: flux-system
+  labels:
+    {{- include "bp-powerdns.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["sovereign-network-registry"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: powerdns-region-names-registry
+  namespace: flux-system
+  labels:
+    {{- include "bp-powerdns.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: powerdns-region-names
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: powerdns-region-names-registry
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "powerdns-region-names-%s" ($namesSpec | sha256sum | trunc 10) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ include "bp-powerdns.fullname" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: flux
+    catalyst.openova.io/blueprint: bp-powerdns
+    catalyst.openova.io/component: zone-bootstrap
+spec:
+{{ $namesSpec | indent 2 }}
+{{- end }}
+{{- end }}
+{{- define "bp-powerdns.regionNamesSpec" -}}
+{{- $zb := .ctx.Values.zoneBootstrap -}}
+backoffLimit: {{ $zb.backoffLimit | default 6 }}
+template:
+  metadata:
+    labels:
+      app.kubernetes.io/name: {{ include "bp-powerdns.fullname" .ctx }}
+      app.kubernetes.io/instance: {{ .ctx.Release.Name }}
+      app.kubernetes.io/managed-by: flux
+      catalyst.openova.io/blueprint: bp-powerdns
+      catalyst.openova.io/component: zone-bootstrap
+  spec:
+    restartPolicy: OnFailure
+    serviceAccountName: powerdns-region-names
+    volumes:
+      - name: tmp
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Mi
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      fsGroup: 65532
+      seccompProfile:
+        type: RuntimeDefault
+    containers:
+      - name: region-names
+        image: {{ printf "%s%s:%s" (default "" .ctx.Values.global.imageRegistry) $zb.image.repository $zb.image.tag | quote }}
+        imagePullPolicy: {{ $zb.image.pullPolicy | default "IfNotPresent" }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 65532
+          runAsGroup: 65532
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+          - name: tmp
+            mountPath: /tmp
+        resources:
+          {{- toYaml $zb.resources | nindent 10 }}
+        env:
+          - name: POWERDNS_API
+            value: "http://powerdns:8081"
+          - name: POWERDNS_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: powerdns-api-credentials
+                key: api-key
+          - name: SOVEREIGN_ZONE
+            value: {{ .zone | quote }}
+          - name: DELEGATED_ZONE_TTL
+            value: {{ .ttl | quote }}
+          # The regions, in the order of the network registry's regions.
+          - name: REGION_IDS
+            value: {{ join " " .ids | quote }}
+        command:
+          - /bin/sh
+          - -c
+          - |
+            set -eu
+            sa=/var/run/secrets/kubernetes.io/serviceaccount
+            # write_names: one pass. 0: every region's name is written; 1: not
+            # yet, and why says what is missing.
+            write_names() {
+              code=$(curl --silent --output /tmp/registry --write-out '%{http_code}' --max-time 10 --cacert "${sa}/ca.crt" \
+                -H "Authorization: Bearer $(cat "${sa}/token" 2>/dev/null)" \
+                https://kubernetes.default.svc/api/v1/namespaces/flux-system/configmaps/sovereign-network-registry) || true
+              why="ConfigMap flux-system/sovereign-network-registry is not read (HTTP ${code})"
+              [ "${code}" = 200 ] || return 1
+              # The document is a string of the answer, so its quotes are escaped.
+              edges=$(grep -o '\\"edgeAddress\\": *\\"[0-9.]*\\"' /tmp/registry | tr -dc '0-9.\n') || true
+              set -- ${edges}
+              n=$#
+              want=$(printf '%s\n' ${REGION_IDS} | wc -l)
+              why="the network registry holds ${n} edge addresses for the $((want)) regions ${REGION_IDS}"
+              [ "${n}" -eq "${want}" ] || return 1
+              for id in ${REGION_IDS}; do
+                code=$(curl --silent --output /tmp/zone-resp --write-out '%{http_code}' --max-time 10 \
+                  -X PATCH -H "X-API-Key: ${POWERDNS_API_KEY}" -H "Content-Type: application/json" \
+                  --data "{\"rrsets\":[{\"name\":\"bao-${id}.${SOVEREIGN_ZONE}.\",\"type\":\"A\",\"ttl\":${DELEGATED_ZONE_TTL},\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"$1\",\"disabled\":false}]}]}" \
+                  "${POWERDNS_API}/api/v1/servers/localhost/zones/${SOVEREIGN_ZONE}.") || true
+                why="PATCH of bao-${id}.${SOVEREIGN_ZONE} HTTP ${code}"
+                case "${code}" in 200|204) ;; *) return 1 ;; esac
+                echo "  [OK]  bao-${id}.${SOVEREIGN_ZONE} answers $1"
+                shift
+              done
+            }
+            said=""
+            until write_names; do
+              [ "${why}" = "${said}" ] || echo "waiting: ${why}"
+              said="${why}"
+              sleep 10
+            done
+            echo "Every region's name is written."
 {{- end }}
