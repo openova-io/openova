@@ -1343,3 +1343,46 @@ func TestReconcileAgentSpaceFinalizer(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentSpaceWaitsWithoutPolling: a space that cannot be written is an
+// error of the reconcile, so the controller's back-off tries it again; a space
+// whose namespace is not there yet asks for no timed run, and the namespace's
+// event names exactly the Organization of that slug.
+func TestAgentSpaceWaitsWithoutPolling(t *testing.T) {
+	ctx := context.Background()
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: statefulSlug}}
+
+	bad := newTestOrg(statefulSlug)
+	bad.Finalizers = append(bad.Finalizers, AgentSpaceFinalizer)
+	r, _ := agentSpaceReconciler(t, false, bad)
+	r.Spaces.Transport = func() (http.RoundTripper, error) { return nil, fmt.Errorf("the agent platform is absent") }
+	if res, err := r.Reconcile(ctx, req); err == nil || res != (ctrl.Result{}) {
+		t.Errorf("a space that cannot be written: Reconcile = %+v, %v; want an error and no timed run", res, err)
+	}
+
+	org := newTestOrg(statefulSlug)
+	org.Finalizers = append(org.Finalizers, AgentSpaceFinalizer)
+	r, c := agentSpaceReconciler(t, false, org)
+	if res, err := r.Reconcile(ctx, req); err != nil || res != (ctrl.Result{}) {
+		t.Errorf("no namespace yet: Reconcile = %+v, %v; want no error and no timed run", res, err)
+	}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: org.Spec.Slug}}
+	if err := c.Create(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.organizationsOfNamespace(ctx, ns); !reflect.DeepEqual(got, []ctrl.Request{req}) {
+		t.Errorf("the namespace's event wakes %v; want %v", got, req)
+	}
+	other := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}}
+	if got := r.organizationsOfNamespace(ctx, other); len(got) != 0 {
+		t.Errorf("another namespace's event wakes %v; want nothing", got)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range agentSpaceRoleBindings(org.Spec.Slug) {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(want), &rbacv1.RoleBinding{}); err != nil {
+			t.Errorf("grant after the namespace's event: %v", err)
+		}
+	}
+}
