@@ -19,6 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 const (
@@ -302,6 +304,87 @@ func TestNetworkRegistryStartPass(t *testing.T) {
 	for id, c := range cache.clients {
 		if got := calls(c); len(got) != 0 {
 			t.Errorf("on a Sovereign, %s: calls %q", id, got)
+		}
+	}
+}
+
+// writeGroupState writes the OpenTofu state of one provider group, holding
+// doc, at <dir>/<key>/terraform.tfstate.
+func writeGroupState(t *testing.T, dir, key, doc string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, key), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	st := state(t, `"network_registry":{"value":`+quoted(doc)+`,"type":"string"}`)
+	if err := os.WriteFile(filepath.Join(dir, key, "terraform.tfstate"), st, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNetworkRegistryReadsEveryProviderGroup: a deployment of two provider
+// groups keeps group 0's state in <dir>/<id> and group 1's in <dir>/<id>~r1.
+// The route and the start pass write the registry of both states — the one the
+// hand-over delivers — into every region, and rewrite a region that holds the
+// registry of group 0 alone. A group whose state is missing refuses the
+// deployment with no call, rather than writing a registry without its regions.
+func TestNetworkRegistryReadsEveryProviderGroup(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", "")
+	pair := provisioner.Request{Regions: []provisioner.RegionSpec{
+		{Provider: "huawei", CloudRegion: "region-1"},
+		{Provider: "aws", CloudRegion: "region-2"},
+	}}
+	group0 := `{"schema":"openova.io/network-registry/v1","mtu":1450,"regions":[{"key":"region-a"}]}`
+	group1 := `{"schema":"openova.io/network-registry/v1","mtu":1400,"regions":[{"key":"region-b"}]}`
+	const both = `{"mtu":1400,"regions":[{"key":"region-a"},{"key":"region-b"}],"schema":"openova.io/network-registry/v1"}`
+	rev := NetworkRegistryConfigMap(both).Object["data"].(map[string]any)[NetworkRegistryRevisionKey].(string)
+	cluster := []string{routeDep, routeDep + "-region-b-1"}
+	newCache := func() *regions {
+		return &regions{clients: map[string]*dynamicfake.FakeDynamicClient{
+			cluster[0]: applyingClient(NetworkRegistryConfigMap(group0)), // group 0's registry alone
+			cluster[1]: applyingClient(),                                 // absent
+		}}
+	}
+	records := memRecords{routeDep: {ID: routeDep, Status: "ready", OwnerEmail: routeOwner, Request: pair}}
+
+	// The route.
+	cache := newCache()
+	n := testRegistry(t, group0, records, cache)
+	writeGroupState(t, n.StateDir(), routeDep+"~r1", group1)
+	code, body := post(t, n, routeDep, routeOwner)
+	if code != http.StatusOK || body["revision"] != rev {
+		t.Fatalf("route: %d %v, want revision %s of both groups' registry", code, body, rev)
+	}
+	for _, id := range cluster {
+		if d, r := held(t, cache.clients[id]); d != both || r != rev {
+			t.Errorf("route: %s holds %s (revision %s), want both groups' registry %s", id, d, r, both)
+		}
+	}
+
+	// The start pass, as at a restart of the parent.
+	cache = newCache()
+	n = testRegistry(t, group0, records, cache)
+	writeGroupState(t, n.StateDir(), routeDep+"~r1", group1)
+	if ids := n.ReconcileReady(context.Background()); !reflect.DeepEqual(ids, []string{routeDep}) {
+		t.Fatalf("start pass judged %q", ids)
+	}
+	for _, id := range cluster {
+		if d, r := held(t, cache.clients[id]); d != both || r != rev {
+			t.Errorf("start pass: %s holds %s (revision %s), want both groups' registry %s", id, d, r, both)
+		}
+	}
+
+	// Group 1's state is missing: refused, and no region is read or written.
+	cache = newCache()
+	n = testRegistry(t, group0, records, cache)
+	if code, body := post(t, n, routeDep, routeOwner); code != http.StatusUnprocessableEntity ||
+		!strings.Contains(body["detail"].(string), "no OpenTofu state") ||
+		!strings.Contains(body["detail"].(string), routeDep+"~r1") {
+		t.Errorf("route without group 1's state: %d %v", code, body)
+	}
+	n.ReconcileReady(context.Background())
+	for _, id := range cluster {
+		if got := calls(cache.clients[id]); len(got) != 0 {
+			t.Errorf("without group 1's state, %s: calls %q", id, got)
 		}
 	}
 }
