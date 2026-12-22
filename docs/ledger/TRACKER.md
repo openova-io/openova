@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T01:15:04Z` |
+| Last refreshed | `2026-12-22T01:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-22T01:16 | [#11251](https://github.com/openova-io/openova/pull/11251) | #11249 | fix(providers): the aws profile offers the two sizes a free- |
 | 2026-12-22T00:35 | [#11250](https://github.com/openova-io/openova/pull/11250) | #11245 | fix(guards): the direct-pin test reads the tag from the tree |
 | 2026-12-22T00:58 | [#11248](https://github.com/openova-io/openova/pull/11248) | #9492 | fix(ci): the runner runs a job that calls a reusable workflo |
 | 2026-12-21T22:10 | [#11247](https://github.com/openova-io/openova/pull/11247) | fix(ci): the runner records a dispatch from a job that runs  |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T10:21 | [#11221](https://github.com/openova-io/openova/pull/11221) | fix(providers): the contract carries a region's global posit |  |
 | 2026-12-21T11:32 | [#11220](https://github.com/openova-io/openova/pull/11220) | #11218 | fix(node-content): build the signed, reproducible artifact a |
 | 2026-12-21T09:04 | [#11219](https://github.com/openova-io/openova/pull/11219) | #11120 | fix(cnpg-pair): the database-engine render test lists the li |
-| 2026-12-21T09:13 | [#11218](https://github.com/openova-io/openova/pull/11218) | fix(ci-runner): our runner runs the warm-up again, so every  |  |
 
 ---
 
