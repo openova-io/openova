@@ -117,17 +117,46 @@ func TestCommittedFrom(t *testing.T) {
 	for name, tc := range map[string]struct {
 		ann, data map[string]string
 	}{
-		"no annotations":  {nil, data},
-		"version 0":       {ann("0", "sha256:ab"), data},
-		"negative":        {ann("-1", "sha256:ab"), data},
-		"not a number":    {ann("v1", "sha256:ab"), data},
-		"no hash":         {ann("1", " "), data},
-		"no document":     {ann("1", "sha256:ab"), nil},
-		"a blank one":     {ann("1", "sha256:ab"), map[string]string{DataKey: "  \n"}},
-		"under other key": {ann("1", "sha256:ab"), map[string]string{"offer.yaml": "{}"}},
+		"no annotations":                {nil, data},
+		"version 0 of another document": {ann("0", "sha256:ab"), data},
+		"negative":                      {ann("-1", "sha256:ab"), data},
+		"not a number":                  {ann("v1", "sha256:ab"), data},
+		"no hash":                       {ann("1", " "), data},
+		"no document":                   {ann("1", "sha256:ab"), nil},
+		"a blank one":                   {ann("1", "sha256:ab"), map[string]string{DataKey: "  \n"}},
+		"under other key":               {ann("1", "sha256:ab"), map[string]string{"offer.yaml": "{}"}},
 	} {
 		if c, ok := CommittedFrom(tc.ann, tc.data); ok {
 			t.Errorf("%s: CommittedFrom = %+v, true; want none", name, c)
+		}
+	}
+}
+
+// TestCommittedFrom_VersionZeroIsTheDefaultOffer: a ConfigMap that holds
+// version 0 holds the platform's default offer, never published, and is told
+// from one that holds none; annotations that say version 0 over a document
+// that is not version 0, or is not the one they hash, hold none.
+func TestCommittedFrom_VersionZeroIsTheDefaultOffer(t *testing.T) {
+	good := committedFixture(t)
+	zero := string(bodyWith(t, func(doc map[string]any) { doc["version"] = json.Number("0") }))
+	ann := func(v, h string) map[string]string {
+		return map[string]string{VersionAnnotation: v, HashAnnotation: h}
+	}
+	c, ok := CommittedFrom(ann("0", good.Hash), map[string]string{DataKey: zero})
+	if !ok || !c.IsDefault() || c.Hash != good.Hash || string(c.Body) != zero {
+		t.Fatalf("version 0: CommittedFrom = version %d, hash %q, %v; want the default offer", c.Version, c.Hash, ok)
+	}
+	if c, ok := CommittedFrom(ann("1", good.Hash), map[string]string{DataKey: string(good.Body)}); !ok || c.IsDefault() {
+		t.Errorf("version 1: CommittedFrom = version %d, %v; want a published offer", c.Version, ok)
+	}
+	for name, tc := range map[string]struct{ hash, body string }{
+		"a published document": {good.Hash, string(good.Body)},
+		"another hash":         {"sha256:" + strings.Repeat("0", 64), zero},
+		"not JSON":             {good.Hash, "offer"},
+		"no document":          {good.Hash, ""},
+	} {
+		if c, ok := CommittedFrom(ann("0", tc.hash), map[string]string{DataKey: tc.body}); ok {
+			t.Errorf("version 0 over %s: CommittedFrom = version %d, true; want none", name, c.Version)
 		}
 	}
 }

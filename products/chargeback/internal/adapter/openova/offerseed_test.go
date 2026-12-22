@@ -123,6 +123,25 @@ func TestOfferWatchObserve(t *testing.T) {
 	}
 }
 
+// TestOfferWatchObserve_TheDefaultOffer: version 0, the platform's default
+// offer, is handed to Import and marks no published version as committed.
+func TestOfferWatchObserve_TheDefaultOffer(t *testing.T) {
+	const body = `{"version":0}`
+	hash := "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a" // of {}: the version is not hashed
+	repo := newFakeRepo()
+	repo.offerErr = errors.New("no published version to mark")
+	reg := metrics.New()
+	var got []offerpub.Committed
+	w := &OfferWatch{Repo: repo, Metrics: reg, Import: func(_ context.Context, c offerpub.Committed) { got = append(got, c) }}
+	w.Observe(context.Background(), offerConfigMap(offerpub.ConfigMapName, "0", hash, body))
+	if len(got) != 1 || !got[0].IsDefault() {
+		t.Fatalf("Import got %+v, want the default offer once", got)
+	}
+	if n := reg.Get(metricOfferCommitted, map[string]string{"result": "error"}); n != 0 {
+		t.Fatalf("the default offer was marked as a published version (%v)", n)
+	}
+}
+
 func TestOfferWatchCheckOpen(t *testing.T) {
 	ctx := context.Background()
 	repo := newFakeRepo()
