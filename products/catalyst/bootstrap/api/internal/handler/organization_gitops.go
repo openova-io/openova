@@ -525,14 +525,16 @@ spec:
 const orgTenantBPStalwart = `# bp-stalwart-tenant (#801, OIDC wiring #915) — dedicated mail server
 # per Organization with Keycloak OIDC SSO against the per-tenant Keycloak realm.
 #
-# OIDC contract (#915): the per-tenant Keycloak (bp-keycloak above)
-# registers a confidential client ` + "`stalwart`" + ` with redirect URI
-# ` + "`https://<MailHost>/*`" + `. The realm-config-cli writes the client
-# secret into the per-tenant ExternalSecret store under
-# ` + "`sovereign/<otech-fqdn>/stalwart/<tenant>/oidc`" + ` (property
-# OIDC_CLIENT_SECRET); this HelmRelease wires the chart's
-# ` + "`oidcExternalSecret.remoteRef.key`" + ` to that path so the chart
-# materialises the in-namespace Secret without operator hand-rolling.
+# OIDC contract (#915): the per-Organization Keycloak (bp-keycloak, written
+# by the Organization controller into the Organization namespace with
+# realmConfig.tenant) registers a confidential client ` + "`stalwart`" + `
+# with redirect URI ` + "`https://<MailHost>/*`" + `, generates its secret
+# and writes the SAME bytes into the Secret
+# ` + "`stalwart-oidc-client-secret`" + ` (keys client-secret and
+# OIDC_CLIENT_SECRET) in that namespace — the namespace this Application
+# is installed into. The mail chart reads that Secret by name and renders
+# no ExternalSecret and no copy of its own: the reasons, and the test that
+# holds this, are in internal/mailsignon.
 #
 # Stalwart's setup Job (mailbox-provision-job in the chart) then POSTs
 # the OIDC directory definition to its ` + "`/api/settings`" + ` admin
@@ -599,24 +601,22 @@ spec:
           enabled: true
           issuer: letsencrypt-prod
     adminEmail: {{.AdminEmail}}
-    # Keycloak OIDC SSO — same realm + ExternalSecret-store path
-    # convention as bp-wordpress-tenant above so the Organization's
-    # apps SSO against ONE tenant Keycloak with distinct
-    # client IDs. Realm-config-tenant (#910 C1) registers the
-    # ` + "`stalwart`" + ` client with redirect URIs covering the webmail
-    # host AND the OIDC callback path.
+    # Keycloak OIDC SSO — same realm and the same Secret convention as
+    # bp-wordpress-tenant above, so the Organization's apps sign on against
+    # ONE tenant Keycloak with distinct client IDs. Realm-config-tenant
+    # (#910 C1) registers the ` + "`stalwart`" + ` client and writes its
+    # secret into stalwart-oidc-client-secret in this namespace (the name is
+    # bp-keycloak's realmConfig.tenant.stalwart.clientSecretName default).
+    # Both chart paths that would write that Secret instead are off: the
+    # ExternalSecret (its chart default is on) and the generated fallback.
     keycloak:
       realmURL: https://keycloak.{{.Subdomain}}.{{.ParentDomain}}/realms/org-{{.Subdomain}}
       clientID: stalwart
       clientSecretName: stalwart-oidc-client-secret
       oidcExternalSecret:
-        enabled: true
-        secretStoreRef:
-          kind: ClusterSecretStore
-          name: vault-region1
-        remoteRef:
-          key: sovereign/{{.OTECHFQDN}}/stalwart/{{.TenantID}}/oidc
-          property: OIDC_CLIENT_SECRET
+        enabled: false
+      oidcAutoProvision:
+        enabled: false
     # No admin block (SEC-242): the chart's seed Job writes ADMIN_PASSWORD into
     # the store of this namespace and its ExternalSecret stalwart-admin writes
     # the Secret the StatefulSet reads; the chart reads no admin.* value.
