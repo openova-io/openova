@@ -14,11 +14,11 @@
 //	so the chroot kept the unroutable EIP. The secondary region's
 //	informers then never sync (connect timeout), so EVERY component the
 //	per-app Topology tab renders collapses to a false `singleton`
-//	(only region-a's pods are visible). Proven live on one Sovereign (depID
-//	7bb723da8da06047): region-b kubeconfig server = its public EIP on :6443
+//	(only region-a's pods are visible). Proven live on one Sovereign:
+//	region-b kubeconfig server = its public EIP on :6443
 //	(timed out from inside the VPC), region-b informers 0/0 synced,
 //	grafana/keycloak/alloy/… all rendered singleton — yet the region-b
-//	cp1 private IP 10.179.1.131:6443 was OPEN over the cross-VPC peering.
+//	cp1 private IP was OPEN on :6443 over the cross-VPC peering.
 //
 // This file makes the chroot SELF-HEAL with NO pre-shipped data:
 //

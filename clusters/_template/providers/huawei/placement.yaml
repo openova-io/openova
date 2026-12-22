@@ -1,0 +1,15 @@
+# The placement rows of the slots that only the Huawei provider pack runs, in
+# the form of clusters/_template/bootstrap-kit/placement.yaml, whose readers
+# read this table too. It is data for them: no kustomization lists it.
+apiVersion: placement.catalyst.openova.io/v1alpha1
+kind: PlacementTable
+metadata:
+  name: provider-pack-huawei
+spec:
+  version: 1
+  vclusters: {}
+  slots:
+    - {file: 55b-bp-huawei-evs-csi.yaml, hr: bp-huawei-evs-csi, vcluster: host, target: host,
+       namespace: huawei-evs-csi, justification: "HOST-MINIMUM §4 — Huawei EVS block-storage CSI; the durable default StorageClass on HCS (#3971 follow-up)"}
+    - {file: 55c-bp-huawei-cloud-controller.yaml, hr: bp-huawei-cloud-controller, vcluster: host, target: host,
+       namespace: kube-system, justification: "HOST-MINIMUM — Huawei cloud controller; the VPC routes of the nodes' pod address ranges"}

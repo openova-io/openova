@@ -1,6 +1,7 @@
 package cloudprofile
 
 import (
+	"log/slog"
 	"sort"
 	"sync"
 )
@@ -8,16 +9,18 @@ import (
 // NodeRegionLabels returns spec.compute.nodeRegionLabels of every cloud
 // profile below dir, in pack-name order: the node labels a cloud sets with a
 // node's region, which a reader consults after the two standard topology
-// labels. The profiles below a dir are read once; a dir that cannot be read
-// names no label.
+// labels. The profiles below a dir are read once; a dir that cannot be read is
+// logged, names no label and is read again at the next call.
 func NodeRegionLabels(dir string) []string {
 	if labels, ok := nodeRegionLabels.Load(dir); ok {
 		return labels.([]string)
 	}
-	var labels []string
-	if profiles, err := Load(dir); err == nil {
-		labels = nodeRegionLabelsOf(profiles)
+	profiles, err := Load(dir)
+	if err != nil {
+		slog.Warn("cloud profiles unreadable: node region labels fall back to the standard topology labels", "dir", dir, "err", err)
+		return nil
 	}
+	labels := nodeRegionLabelsOf(profiles)
 	nodeRegionLabels.Store(dir, labels)
 	return labels
 }

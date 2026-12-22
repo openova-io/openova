@@ -292,20 +292,18 @@ resources:
   # installs proxy → gateway.
   - 51-bp-k8s-ws-proxy.yaml
   - 52-bp-guacamole.yaml
-  # Slots 50 (above), 55, 55a, 55b and 55c: the cloud's own node autoscaler,
-  # cloud controllers and block-storage drivers. Each slot file is split in two in
-  # this folder. The source part (<slot>-source.yaml: the HelmRepository, and
-  # for slot 50 its Namespace) is listed here and applied on every cloud. The
-  # release part (<slot>.yaml: the HelmRelease alone, with its labels) is NOT
-  # listed here: the overlay of its provider pack lists it
+  # Slot 50 (above), the cloud's own node autoscaler, is split in two files in
+  # this folder. The source part (<slot>-source.yaml: the HelmRepository and
+  # the Namespace) is listed here and applied on every cloud. The release part
+  # (<slot>.yaml: the HelmRelease alone, with its labels) is NOT listed here:
+  # the overlay of its provider pack lists it
   # (clusters/_template/providers/<pack>/kustomization.yaml),
-  # and the Flux Kustomization provider-pack applies that overlay. No slot of
+  # and the Flux Kustomization provider-pack applies that overlay. The other
+  # slots of one cloud only (the cloud controllers and the block-storage
+  # drivers, slots 55 to 55e) are split the same way, and their pack lists
+  # both parts, the source parts through its folder sources/. No slot of
   # this kit depends on a release part; the stateful slots wait for
   # storage-ready (slot 15b).
-  - 55-bp-hcloud-ccm-source.yaml
-  - 55a-bp-hcloud-csi-source.yaml
-  - 55b-bp-huawei-evs-csi-source.yaml
-  - 55c-bp-huawei-cloud-controller-source.yaml
   # #4291 Workstream C — slots 58 + 59 (the plane vClusters)
   # RETIRED. The platform planes are no longer vClusters: every component
   # (keycloak/gitea/harbor/grafana/openbao/guacamole/newapi/nats-system/loki/

@@ -10,7 +10,7 @@ that would take a platform namespace over:
        var reservedSlugs = func() map[string]bool { ... strings.Fields(`<words>`) ... }().
 
 This guard keeps both lists in step with the namespaces of the bootstrap kit, the
-`namespace:` value of every slot in clusters/_template/bootstrap-kit/placement.yaml.
+`namespace:` value of every slot in its placement.yaml and in those of the provider packs.
 
 Usage, from anywhere inside the repository:
 
@@ -22,7 +22,7 @@ cannot be read; one line per finding. 2: wrong usage.
 
 The rules, exactly.
 
-  kit  Every namespace of placement.yaml is in the CRD list.
+  kit  Every namespace of a placement.yaml is in the CRD list.
   go   The GO list holds exactly the words of the CRD list that name no cloud provider. A word
        names a cloud provider when the provider-leak scanner counts it (TIER1 or TIER2 of
        scripts/check-provider-leaks.py): shared code names no provider, and the
@@ -31,6 +31,7 @@ The rules, exactly.
 
 Python 3, PyYAML and the scripts of this repository only.
 """
+import glob
 import importlib.util
 import os
 import re
@@ -41,6 +42,7 @@ import tempfile
 import yaml
 
 PLACEMENT = "clusters/_template/bootstrap-kit/placement.yaml"
+PACKS = "clusters/_template/providers/*/placement.yaml"
 CRD = "products/catalyst/chart/crds/organization.yaml"
 GO = "core/services/tenant/handlers/handlers.go"
 LEAKS = "scripts/check-provider-leaks.py"
@@ -62,14 +64,15 @@ def read(root, rel):
 
 
 def kit_namespaces(root):
-    try:
-        doc = yaml.safe_load(read(root, PLACEMENT))
-        slots = doc["spec"]["slots"]
-        names = [s["namespace"] for s in slots]
-    except (yaml.YAMLError, KeyError, TypeError) as e:
-        raise Unreadable("%s: no spec.slots[].namespace: %s" % (PLACEMENT, e))
-    if not slots or not all(isinstance(n, str) and n for n in names):
-        raise Unreadable("%s: spec.slots is empty or a namespace is not a word" % PLACEMENT)
+    names = []
+    for rel in [PLACEMENT] + sorted(os.path.relpath(p, root) for p in glob.glob(os.path.join(root, PACKS))):
+        try:
+            rows = [s["namespace"] for s in yaml.safe_load(read(root, rel))["spec"]["slots"]]
+        except (yaml.YAMLError, KeyError, TypeError) as e:
+            raise Unreadable("%s: no spec.slots[].namespace: %s" % (rel, e))
+        if not rows or not all(isinstance(n, str) and n for n in rows):
+            raise Unreadable("%s: spec.slots is empty or a namespace is not a word" % rel)
+        names += rows
     return set(names)
 
 
@@ -114,7 +117,7 @@ def provider_rule(root):
 def findings(root):
     kit, crd, go = kit_namespaces(root), crd_words(root), go_words(root)
     names_provider = provider_rule(root)
-    out = ["kit: namespace %s of %s is not in the list of %s" % (n, PLACEMENT, CRD)
+    out = ["kit: namespace %s of a slot is not in the list of %s" % (n, CRD)
            for n in sorted(kit - crd)]
     want = {w for w in crd if not names_provider(w)}
     out += ["go: %s is in the list of %s but not in reservedSlugs of %s" % (w, CRD, GO)
@@ -144,8 +147,8 @@ kind: PlacementTable
 spec:
   slots:
     - {file: 01-a.yaml, hr: bp-a, namespace: kube-system}
-    - {file: 02-b.yaml, hr: bp-b, namespace: acmecloud-csi}
 """
+PACK_OK = PLACEMENT_OK.replace("01-a.yaml, hr: bp-a, namespace: kube-system", "02-b.yaml, hr: bp-b, namespace: acmecloud-csi")
 CRD_OK = """apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 spec:
@@ -177,11 +180,11 @@ LEAKS_OK = "import re\nTIER1 = re.compile(r'acmecloud', re.IGNORECASE)\nTIER2 = 
 
 
 def self_test():
-    """Each case writes the four files into a folder of its own and runs the check on it."""
+    """Each case writes the five files into a folder of its own and runs the check on it."""
     failures = []
 
     def case(name, want, edit=None, drop=None):
-        files = {PLACEMENT: PLACEMENT_OK, CRD: CRD_OK, GO: GO_OK, LEAKS: LEAKS_OK}
+        files = {PLACEMENT: PLACEMENT_OK, PACKS.replace("*", "acmecloud"): PACK_OK, CRD: CRD_OK, GO: GO_OK, LEAKS: LEAKS_OK}
         if edit:
             path, old, new = edit
             assert old in files[path], "self-test fixture has no %r" % old
@@ -207,6 +210,8 @@ def self_test():
          (CRD, ", kube-system]", "]"))
     case("kit: a new slot namespace fails", "kit: namespace vpa",
          (PLACEMENT, "namespace: kube-system}", "namespace: kube-system}\n    - {file: 03-c.yaml, namespace: vpa}"))
+    case("kit: a namespace of a provider pack missing from the kind fails", "kit: namespace acmecloud-csi",
+         (CRD, ", acmecloud-csi", ""))
     case("go: a word of the kind missing from reservedSlugs fails", "go: mgmt is in the list",
          (GO, "system mgmt", "system"))
     case("go: a word reservedSlugs holds besides fails", "holds edge, which the list",
@@ -226,9 +231,9 @@ def self_test():
     case("unreadable: a missing placement file fails", "cannot be read", drop=PLACEMENT)
     case("unreadable: a missing provider-leak scanner fails", "cannot be read", drop=LEAKS)
     if failures:
-        print("self-test: %d of 13 cases failed" % len(failures))
+        print("self-test: %d of 14 cases failed" % len(failures))
         return 1
-    print("self-test: ok, 13 cases")
+    print("self-test: ok, 14 cases")
     return 0
 
 
@@ -238,16 +243,7 @@ def main(argv):
     if argv and (len(argv) != 2 or argv[0] != "--repo"):
         print("usage: check-reserved-slugs.py [--repo DIR | --self-test]")
         return 2
-    if argv:
-        root = argv[1]
-    else:
-        here = os.path.dirname(os.path.abspath(__file__))
-        r = subprocess.run(["git", "-C", here, "rev-parse", "--show-toplevel"],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if r.returncode != 0:
-            print("reserved-slugs: not inside a Git repository: %s" % here)
-            return 1
-        root = r.stdout.decode().strip()
+    root = argv[1] if argv else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return check(root)
 
 
