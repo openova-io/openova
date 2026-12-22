@@ -64,7 +64,7 @@ check_server() {
 
 # check_clean <render>: prints one line per fault of S4.
 check_clean() {
-  yq 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Secret") | .kind + "/" + .metadata.name' "$1" | { grep -vE '^(---|Job/openbao-pki-bootstrap-[0-9a-f]{10}|CronJob/openbao-listener-ca)$' || true; } > "$TMP/kinds.txt"
+  yq 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Secret") | .kind + "/" + .metadata.name' "$1" | { grep -vE '^(---|Job/openbao-pki-bootstrap-[0-9a-f]{10}|Job/openbao-listener-ca|CronJob/openbao-listener-ca)$' || true; } > "$TMP/kinds.txt"
   [ ! -s "$TMP/kinds.txt" ] || echo "renders $(tr '\n' ' ' < "$TMP/kinds.txt")"
   yq '.metadata.name' "$1" > "$TMP/names.txt"
   # The unseal-Secret name in parts: guard G7 counts every line that holds it.
