@@ -19,7 +19,7 @@ One row for each pack, in the order of the folder names.
 
 | Pack | Cloud | Lifecycle | Installation document | Regions | Flavors | Module | Overlay | Adapter |
 |---|---|---|---|---|---|---|---|---|
-| aws | Amazon Web Services | `unproven` | not required | 4 | 8 | `infra/providers/aws` | `clusters/_template/providers/aws` | `products/catalyst/bootstrap/api/internal/providers/aws` |
+| aws | Amazon Web Services | `unproven` | not required | 4 | 10 | `infra/providers/aws` | `clusters/_template/providers/aws` | `products/catalyst/bootstrap/api/internal/providers/aws` |
 | hetzner | Hetzner Cloud | `unproven` | not required | 5 | 20 | `infra/providers/hetzner` | `clusters/_template/providers/hetzner` | `products/catalyst/bootstrap/api/internal/providers/hetzner` |
 | huawei | Huawei Cloud Stack | `unproven` | required | from the installation | from the installation | `infra/providers/huawei` | `clusters/_template/providers/huawei` | `products/catalyst/bootstrap/api/internal/providers/huawei` |
 | local | Local machines | `unproven` | not required | 1 | 2 | `infra/providers/local` | `clusters/_template/providers/local` | `products/catalyst/bootstrap/api/internal/providers/local` |
@@ -163,6 +163,8 @@ Price: for display only; the billing engine keeps the price book.
 | aws | `m6i.4xlarge` | 16 | 64 | `control-plane`, `worker` | every region | 0.768 USD per hour |
 | aws | `r6i.xlarge` | 4 | 32 | `control-plane`, `worker` | every region | 0.252 USD per hour |
 | aws | `r6i.2xlarge` | 8 | 64 | `control-plane`, `worker` | every region | 0.504 USD per hour |
+| aws | `m7i-flex.large` | 2 | 8 | `control-plane`, `worker` | every region | 0.09576 USD per hour |
+| aws | `c7i-flex.large` | 2 | 4 | `worker` | every region | 0.08479 USD per hour |
 | hetzner | `cx23` | 2 | 4 | `control-plane`, `worker` | every region | 3.99 EUR per month |
 | hetzner | `cx33` | 4 | 8 | `control-plane`, `worker` | every region | 6.49 EUR per month |
 | hetzner | `cx43` | 8 | 16 | `control-plane`, `worker` | every region | 11.99 EUR per month |

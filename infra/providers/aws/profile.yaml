@@ -30,6 +30,10 @@ spec:
       - {name: m6i.4xlarge, vcpu: 16, memoryGiB: 64, roles: [control-plane, worker], regions: [], price: {amount: 0.768, currency: USD, per: hour}}
       - {name: r6i.xlarge, vcpu: 4, memoryGiB: 32, roles: [control-plane, worker], regions: [], price: {amount: 0.252, currency: USD, per: hour}}
       - {name: r6i.2xlarge, vcpu: 8, memoryGiB: 64, roles: [control-plane, worker], regions: [], price: {amount: 0.504, currency: USD, per: hour}}
+      # The two sizes an account on the cloud's free plan may start that are
+      # large enough to run a node; the 4 GiB one runs workers only.
+      - {name: m7i-flex.large, vcpu: 2, memoryGiB: 8, roles: [control-plane, worker], regions: [], price: {amount: 0.09576, currency: USD, per: hour}}
+      - {name: c7i-flex.large, vcpu: 2, memoryGiB: 4, roles: [worker], regions: [], price: {amount: 0.08479, currency: USD, per: hour}}
     defaults: {controlPlaneFlavor: m6i.xlarge, workerFlavor: m6i.xlarge}
     minWorkerCount: 0
   storage: {defaultClass: gp3, driver: ebs.csi.aws.com}
