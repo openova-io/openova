@@ -178,7 +178,7 @@ func TestLoadBothPacks(t *testing.T) {
 	}
 	h := profiles["hetzner"].Spec
 	if h.Lifecycle != "unproven" || h.RequiresInstallation || len(h.Regions) == 0 || h.Compute.Image == "" ||
-		h.Network.LoadBalancer.Mode != "controller" || h.Bootstrap.UserDataLimitBytes != 32768 ||
+		h.Network.LoadBalancer.Mode != "external-hostport" || h.Bootstrap.UserDataLimitBytes != 32768 ||
 		h.Capabilities.MultiRegion || !h.Capabilities.MultiCloudRegion || h.Storage.DefaultClass != "hcloud-volumes" {
 		t.Errorf("hetzner profile: %+v", h)
 	}
@@ -333,6 +333,10 @@ func TestValidateRejectsMissingFieldAndBadValues(t *testing.T) {
 	wantField(t, err, ErrBadEnum, "spec.lifecycle")
 	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "mode: external-hostport", "mode: nodeport", 1)))
 	wantField(t, err, ErrBadEnum, "spec.network.loadBalancer.mode")
+	// CLD-184: the value controller (a cloud controller making the load
+	// balancer) left the schema; external-hostport is the only mode.
+	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "mode: external-hostport", "mode: controller", 1)))
+	wantField(t, err, ErrBadEnum, "spec.network.loadBalancer.mode")
 	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "  seal: {kind: static-node-file}\n", "", 1)))
 	wantField(t, err, ErrMissingField, "spec.seal")
 	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "kind: static-node-file", "kind: node-disk", 1)))
@@ -385,7 +389,7 @@ func TestMergeRejectsNonInstallationField(t *testing.T) {
 	wantField(t, err, ErrNotInstallationField, "spec.storage")
 	_, err = Merge(pack, parse(t, strings.Replace(installation, "  compute:\n", "  compute:\n    minWorkerCount: 9\n", 1)))
 	wantField(t, err, ErrNotInstallationField, "spec.compute.minWorkerCount")
-	_, err = Merge(pack, parse(t, strings.Replace(installation, "  network: {apiCIDRs: [\"192.0.2.0/24\"]}\n", "  network: {loadBalancer: {mode: controller}}\n", 1)))
+	_, err = Merge(pack, parse(t, strings.Replace(installation, "  network: {apiCIDRs: [\"192.0.2.0/24\"]}\n", "  network: {loadBalancer: {mode: external-hostport}}\n", 1)))
 	wantField(t, err, ErrNotInstallationField, "spec.network.loadBalancer")
 	_, err = Merge(pack, parse(t, strings.Replace(installation, "extends: demo", "extends: nothere", 1)))
 	wantField(t, err, ErrUnknownPack, "spec.extends")

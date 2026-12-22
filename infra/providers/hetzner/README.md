@@ -18,7 +18,7 @@ This module is the implementation of [`docs/RUNBOOKS.md`](../../../docs/RUNBOOKS
 | `hcloud_server.worker[*]` (primary) | `worker_count` nodes (default **2** — issue #733 multi-node Sovereign). Set to 0 explicitly for solo dev/POC. |
 | `hcloud_server.secondary_control_plane[*]` | One per secondary region, single-CP. Attaches to its own region's `hcloud_network.region[<key>]`. |
 | `hcloud_server.secondary_worker[*]` | Per-region worker fleet, sized by `regions[i].workerCount`. |
-| `hcloud_load_balancer.main` (`lb11`) | Public IPv4 in the primary region; forwards 80→80, 443→443 (to the Cilium Gateway Service type=LoadBalancer — hostNetwork off, no NodePort; #4682) and 53→53 (powerdns-anycast Service type=LoadBalancer, `allocateLoadBalancerNodePorts: false` — §854 / #4765: NodePorts are ABSOLUTELY FORBIDDEN). The `53→53` forward is §854-clean and **LIVE since [#5086](https://github.com/openova-io/openova/issues/5086)/[#5090](https://github.com/openova-io/openova/issues/5090)** (2026-07-15). It was previously inert — the anycast Service takes its VIP from Cilium LB-IPAM (gated off on Hetzner) and hcloud-ccm cannot materialise it (no nodePort/location annotation), so node:53 did not bind. The fix is the bp-powerdns ≥1.2.21 `dnsdist.hostPortMode` DaemonSet, which binds **hostPort:53** (never a nodePort) on every node; `infra/providers/_shared/cloudinit-control-plane.tftpl` sets `POWERDNS_DNSDIST_HOSTPORT: "true"` unconditionally in the `provider == "hetzner"` branch, so the DNS front door is on by default for every Hetzner prov and needs no operator action. Historical note: node:30053 was equally dead since the bp-powerdns 1.2.18 §854 flip. |
+| `hcloud_load_balancer.main` (`lb11`) | Public IPv4 in the primary region; forwards 80→80, 443→443 (to the control planes only, the edge nodes labelled `catalyst.openova.io/node-role=edge`, where the Cilium Gateway binds node:443/:80 on the host network — CLD-184, ADR-0026; no NodePort) and 53→53 (powerdns-anycast Service type=LoadBalancer, `allocateLoadBalancerNodePorts: false` — §854 / #4765: NodePorts are ABSOLUTELY FORBIDDEN). The `53→53` forward is §854-clean and **LIVE since [#5086](https://github.com/openova-io/openova/issues/5086)/[#5090](https://github.com/openova-io/openova/issues/5090)** (2026-07-15). It was previously inert — the anycast Service takes its VIP from Cilium LB-IPAM (gated off on Hetzner) and hcloud-ccm cannot materialise it (no nodePort/location annotation), so node:53 did not bind. The fix is the bp-powerdns ≥1.2.21 `dnsdist.hostPortMode` DaemonSet, which binds **hostPort:53** (never a nodePort); since CLD-184 the pack sets `POWERDNS_DNSDIST_EDGE_ONLY: "true"`, so it runs on the edge nodes (the control planes, the members of the `53` service) only and no worker listens on 53; `clusters/_template/providers/hetzner/variables/provider-variables.yaml` sets both keys for every Sovereign of the pack, so the DNS front door is on by default for every Hetzner prov and needs no operator action. Historical note: node:30053 was equally dead since the bp-powerdns 1.2.18 §854 flip. |
 | `hcloud_load_balancer.secondary[*]` | One `lb11` per secondary region. PowerDNS lua-records aggregate every LB IP behind the Sovereign FQDN with `ifurlup` health probes. |
 
 After Phase 0, the cluster's Flux pulls `clusters/<sovereign_fqdn>/` from the public OpenOva monorepo and installs the 11-component bootstrap kit (Cilium → cert-manager → Crossplane → ESO → SPIRE → NATS → OpenBao → Keycloak → Gitea → catalyst-platform). Hetzner adoption by Crossplane happens once `provider-hcloud` is up.
@@ -179,8 +179,7 @@ hcloud_server.control_plane[0..2]              # count = 1 or 3 (HA)
 hcloud_server.worker[0..N-1]                   # N = var.worker_count
 hcloud_load_balancer.main
 hcloud_load_balancer_network.main
-hcloud_load_balancer_target.control_plane[0..2]
-hcloud_load_balancer_target.workers[0..N-1]
+hcloud_load_balancer_target.control_plane[0..2]  # the edge nodes; workers are no member (CLD-184)
 hcloud_load_balancer_service.{http,https,dns}
 ```
 
@@ -192,7 +191,6 @@ hcloud_server.secondary_worker["{key}-w{i}"]   # i = 1..workerCount
 hcloud_load_balancer.secondary["{key}"]
 hcloud_load_balancer_network.secondary["{key}"]
 hcloud_load_balancer_target.secondary_control_plane["{key}"]
-hcloud_load_balancer_target.secondary_workers["{key}-w{i}"]
 hcloud_load_balancer_service.secondary_http["{key}"]
 hcloud_load_balancer_service.secondary_https["{key}"]
 hcloud_load_balancer_service.secondary_dns["{key}"]
@@ -325,7 +323,7 @@ k3s is installed via `curl get.k3s.io | sh -` from cloud-init. The `INSTALL_K3S_
 | `--secrets-encryption-provider=secretbox` | The cipher is secretbox (XSalsa20 and Poly1305), not the k3s default `aescbc`. The lowest k3s version the platform runs it with is `v1.31.8+k3s1`. `scripts/check-k3s-secrets-encryption.sh` fails a pull request whose server line lacks either flag or whose `k3s_version` default is older. |
 | `--flannel-backend=none` | k3s ships with flannel; we replace the CNI with Cilium (gateway API, eBPF, mTLS via wireguard). Setting `none` keeps k3s from racing flannel against Cilium during boot. |
 | `--disable=traefik` | k3s ships with Traefik; we use **Cilium Gateway API** (already part of the Cilium install). Catalyst's Gateway/HTTPRoute manifests assume Gateway API, not Traefik IngressRoute. |
-| `--disable=servicelb` | k3s ships with klipper-lb; we use the Hetzner load balancer for ingress (`hcloud_load_balancer.main`) and PowerDNS lua-records (`ifurlup`) for cross-region failover. klipper-lb would otherwise race hcloud-ccm to materialise the Cilium Gateway's `type=LoadBalancer` Service (:443/:80; #4682). |
+| `--disable=servicelb` | k3s ships with klipper-lb; we use the Hetzner load balancer for ingress (`hcloud_load_balancer.main`) and PowerDNS lua-records (`ifurlup`) for cross-region failover. klipper-lb would otherwise race hcloud-ccm to materialise any `type=LoadBalancer` Service (#4682). Since CLD-184 the Cilium Gateways bind node:443/:80 and node:8443/:8080 on the host network of the edge nodes, and the module's load balancers are their only front door. |
 | `--disable=local-storage` | k3s ships local-path-provisioner; we use **hcloud-csi** (provisioned by Crossplane after Phase 1) so PVCs survive node deletion and can be migrated across regions via Velero. |
 | `--disable-network-policy` | k3s ships kube-router NetworkPolicy; **Cilium** handles NetworkPolicy. Two NetworkPolicy controllers fight each other. |
 | `--disable-kube-proxy` | k3s ships kube-proxy; **Cilium** replaces it (`kubeProxyReplacement: true`). Gate check NET-G03 proves that no node has a kube-proxy Service chain. |

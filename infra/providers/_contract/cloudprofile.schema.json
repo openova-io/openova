@@ -163,7 +163,7 @@
               "additionalProperties": false,
               "required": ["mode"],
               "properties": {
-                "mode": {"enum": ["external-hostport", "controller"], "description": "external-hostport is the only value the network contract admits. controller is a legacy value for the unproven second pack until epic CLD-180 converts or retires it. Reader: topology loader (CLD-113), template input gateway_host_network (CLD-132)."}
+                "mode": {"enum": ["external-hostport"], "description": "The only value the network contract admits (ADR-0026): the module declares the load balancer, whose members are the edge nodes at the host ports of the host-network gateway. The legacy value controller (a cloud controller making the load balancer) is retired by CLD-184. Reader: topology loader (CLD-113), template input gateway_host_network (CLD-132)."}
               }
             },
             "apiCIDRs": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "The cloud API address ranges; default empty. Installation field. Reader: adapter TfVars (CLD-162)."}
