@@ -293,6 +293,7 @@ func (h *Handler) retryPhase1Rewatch(w http.ResponseWriter, r *http.Request, dep
 	dep.done = make(chan struct{})
 	dep.mu.Unlock()
 	RecordRetryCall(h, dep, "", retrycall.RoutePhase, "phase "+phase, r)
+	takeUpDelegation(h, dep) // one that stopped after the last watch ended
 
 	// Record the banner into the durable buffer (this also persists the
 	// phase1-watching flip, so a Pod restart mid-watch rehydrates as

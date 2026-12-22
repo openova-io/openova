@@ -667,12 +667,8 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		dep.Error = ""
 		dep.FinishedAt = time.Time{}
 		dep.phase1Started = false
-		// The done/eventsCh channels were closed by runProvisioning
-		// when it called close(dep.eventsCh) / close(dep.done) at
-		// the end of the original run — see deployments.go after
-		// the runPhase1Watch invocation. Allocate fresh ones so the
-		// new watch's emits + SSE consumers + the close(...) in our
-		// goroutine below all see a live channel pair (mirrors
+		// runProvisioning closed both channels at the end of the first run:
+		// the new watch and its SSE consumers need a live pair (mirrors
 		// resumePhase1Watch).
 		dep.eventsCh = make(chan provisioner.Event, 256)
 		dep.done = make(chan struct{})
@@ -680,6 +676,9 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	}
 	dep.mu.Unlock()
 	h.persistDeployment(dep)
+	if relaunchAfterTerminalKubeconfigMissing {
+		takeUpDelegation(h, dep) // one that stopped after the last watch ended
+	}
 
 	h.log.Info("kubeconfig received from cloud-init",
 		"id", id,

@@ -525,10 +525,7 @@ func isInFlightStatus(s string) bool {
 // mid-Phase-0 (a state catalyst-api cannot resume — tofu workdir lives
 // on /tmp emptyDir which dies with the Pod). These statuses get
 // rewritten to "failed" on restart so the wizard renders FailureCard.
-//
-// "phase1-watching" is deliberately EXCLUDED — Phase 1 is observational
-// and resumable across Pod restarts. See fromRecord's comment for the
-// full rationale (issue #830 Bug 3).
+// "phase1-watching" is not one: Phase 1 resumes (fromRecord, #830).
 func isPhase0InFlightStatus(s string) bool {
 	switch s {
 	case "pending", "provisioning", "tofu-applying", "flux-bootstrapping":
@@ -538,16 +535,10 @@ func isPhase0InFlightStatus(s string) bool {
 }
 
 // recordEventAndPersist appends ev to the durable history, persists the
-// deployment to disk under the lock, and returns the event. This is the
-// hot path — every emit goes through here. Persistence is best-effort:
-// if disk write fails (full PVC, unmount), we log and continue. The
-// in-memory state remains authoritative for the live SSE consumer; the
-// on-disk gap is reported through h.log so an operator can spot it.
-//
-// We persist under d.mu so concurrent emits can't tear the on-disk
-// record. The store's own mutex serializes the temp-file rename
-// against any concurrent Save (e.g. the terminal-state Save in
-// runProvisioning racing the last emitted event).
+// deployment and returns the event; every emit goes through here. A disk
+// write that fails is logged and the in-memory state stays authoritative.
+// The record is taken under d.mu, so concurrent emits cannot tear it, and
+// the store's own mutex serializes the saves.
 func (h *Handler) recordEventAndPersist(d *Deployment, ev provisioner.Event) provisioner.Event {
 	d.mu.Lock()
 	if len(d.eventsBuf) >= EventBufferCap {
@@ -590,13 +581,68 @@ func deliverRetryCalls(h *Handler, dep *Deployment) {
 	}, func() { h.persistDeployment(dep) })
 }
 
+// heldRecord is the record the handler holds now for dep (the slim one after a
+// handover); false, with dep itself, when it holds none.
+func heldRecord(h *Handler, dep *Deployment) (*Deployment, bool) {
+	if v, ok := h.deployments.Load(dep.ID); ok {
+		return v.(*Deployment), true
+	}
+	return dep, false
+}
+
+// updateHeld changes and saves heldRecord.
+func updateHeld(h *Handler, dep *Deployment, change func(cur *Deployment)) {
+	cur, _ := heldRecord(h, dep)
+	cur.mu.Lock()
+	change(cur)
+	cur.mu.Unlock()
+	h.persistDeployment(cur)
+}
+
+// emitHeld emits ev on heldRecord; a record that was deleted is not saved again by it.
+func emitHeld(h *Handler, dep *Deployment, ev provisioner.Event) {
+	if cur, held := heldRecord(h, dep); held {
+		h.emitWatchEvent(cur, ev)
+	}
+}
+
+// delegationHolder is dep as its delegations see it: they go on while it is being installed, and one that stopped leaves
+// its reason in the error of the deployment and in the log. A record that was deleted is not being installed and is not saved again.
+func delegationHolder(h *Handler, dep *Deployment) provisioner.DelegationHolder {
+	return provisioner.DelegationHolder{Installing: func() bool {
+		cur, held := heldRecord(h, dep)
+		cur.mu.Lock()
+		defer cur.mu.Unlock()
+		return held && isInFlightStatus(cur.Status)
+	}, Reason: func(zone, text string) {
+		if text != "" {
+			h.log.Error("the parent stopped trying to delegate a zone", "id", dep.ID, "zone", zone, "reason", text)
+		}
+		if _, held := heldRecord(h, dep); held {
+			updateHeld(h, dep, func(cur *Deployment) { cur.Error = provisioner.WithDelegationReason(cur.Error, zone, text) })
+		}
+	}}
+}
+
+// takeUpDelegation starts again what is decided and not completed: the zone of dep (SOV-310) or its pool zones (SOV-330).
+func takeUpDelegation(h *Handler, dep *Deployment) {
+	dep.mu.Lock()
+	zone, pools, result := dep.Request.ZoneDelegation, dep.Request.OrgNames, dep.Result
+	dep.mu.Unlock()
+	if provisioner.DelegationOwed(zone, result) {
+		startDelegation(h, dep, result)
+	} else if len(provisioner.PoolZonesOwed(pools, result)) > 0 {
+		startPoolZoneDelegation(h, dep, result)
+	}
+}
+
 // startDelegation starts the delegation of dep's zone (SOV-310, provisioner.StartDelegation) and keeps the zone it was written into.
 func startDelegation(h *Handler, dep *Deployment, result *provisioner.Result) {
-	provisioner.StartDelegation(provisioner.DelegationZonesOf(h.powerdnsZoneClient), dep.Request.ZoneDelegation, result, func(ev provisioner.Event) { h.emitWatchEvent(dep, ev) }, func(zone string) {
-		dep.mu.Lock()
-		dep.Request.ZoneDelegation.MarkWritten(zone, result.NameServers)
-		dep.mu.Unlock()
-		h.persistDeployment(dep)
+	dep.mu.Lock()
+	decision := dep.Request.ZoneDelegation
+	dep.mu.Unlock()
+	provisioner.StartDelegation(provisioner.DelegationZonesOf(h.powerdnsZoneClient), decision, result, delegationHolder(h, dep), func(ev provisioner.Event) { emitHeld(h, dep, ev) }, func(zone string) {
+		updateHeld(h, dep, func(cur *Deployment) { cur.Request.ZoneDelegation.MarkWritten(zone, result.NameServers) })
 	})
 	startPoolZoneDelegation(h, dep, result) // SOV-330: the Organization pool domains, given whole to this Sovereign
 }
@@ -611,15 +657,10 @@ func startPoolZoneDelegation(h *Handler, dep *Deployment, result *provisioner.Re
 	if !here {
 		return
 	}
-	provisioner.StartPoolZoneDelegation(orgnames.RegistrarOf(h.pdm, h.dynadotAPIKey, h.dynadotAPISecret), names, domains, result, func(ev provisioner.Event) { h.emitWatchEvent(dep, ev) }, func(zone string) {
-		cur := dep
-		if v, ok := h.deployments.Load(dep.ID); ok {
-			cur = v.(*Deployment)
-		}
-		cur.mu.Lock()
-		cur.Request.OrgNames.Delegated = append(cur.Request.OrgNames.Delegated, zone)
-		cur.mu.Unlock()
-		h.persistDeployment(cur)
+	provisioner.StartPoolZoneDelegation(orgnames.RegistrarOf(h.pdm, h.dynadotAPIKey, h.dynadotAPISecret), names, domains, result, delegationHolder(h, dep), func(ev provisioner.Event) { emitHeld(h, dep, ev) }, func(zone string) {
+		updateHeld(h, dep, func(cur *Deployment) {
+			cur.Request.OrgNames.Delegated = append(cur.Request.OrgNames.Delegated, zone)
+		})
 	})
 }
 
@@ -698,10 +739,8 @@ func (h *Handler) restoreFromStore() {
 			continue // SOV-430: the parent runs nothing for a released child; its tombstone stays as it is
 		}
 		h.restored.Go(func() { deliverRetryCalls(h, dep) }) // FND-G02: send the retry calls the Sovereign never confirmed
-		if provisioner.DelegationOwed(dep.Request.ZoneDelegation, dep.Result) && dep.Status != "wiping" && dep.Status != "wiped" {
-			startDelegation(h, dep, dep.Result) // SOV-310: a delegation decided and not completed is taken up again
-		} else if len(provisioner.PoolZonesOwed(dep.Request.OrgNames, dep.Result)) > 0 && dep.Status != "wiping" && dep.Status != "wiped" {
-			startPoolZoneDelegation(h, dep, dep.Result) // SOV-330: the pool zones decided and not delegated are taken up again
+		if dep.Status != "wiping" && dep.Status != "wiped" {
+			takeUpDelegation(h, dep)
 		}
 		// If the load step rewrote a stuck in-flight status to failed,
 		// re-persist so the on-disk state matches what we serve. This
@@ -2284,22 +2323,12 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 
 	// G117 #2840 — partial-region materialisation post-condition.
 	//
-	// The provisioner returns a typed PartialRegionMaterialisationError
-	// when `tofu apply` succeeded internally but the per-region readback
-	// shows fewer regions came up than the wizard declared. The error
-	// carries a non-nil Result with whatever DID land so the catalyst-
-	// api can render a meaningful "partial-failure" state instead of an
-	// opaque "failed" pill.
-	//
-	// We deliberately do NOT auto-`tofu destroy` here — that's destructive
-	// and may abandon a partial-prov the operator wants to retain (a
-	// single-region Sovereign with usable workers may be cheaper to keep
-	// than to wipe + retry against an unhealthy HCS cell). Instead we
-	// stamp Status = "partial-failure", populate Result.MaterializedRegions
-	// for the operator console, and emit a clear event. PDM commit + the
-	// Phase-1 watch are SKIPPED — the topology promise (active-hotstandby)
-	// is broken so promoting DNS or watching helm-releases would lie about
-	// the Sovereign's actual posture.
+	// A PartialRegionMaterialisationError: `tofu apply` succeeded but fewer
+	// regions came up than were declared; its non-nil Result holds what did
+	// land. Nothing is destroyed here (the operator may keep the part that
+	// works): the status is "partial-failure", with an event, and the PDM
+	// commit and the Phase-1 watch are skipped, since the topology that was
+	// promised is not there.
 	var partialErr *provisioner.PartialRegionMaterialisationError
 	isPartialFailure := errors.As(err, &partialErr)
 	if isPartialFailure && result == nil && partialErr.Result != nil {
@@ -2371,32 +2400,12 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 	// resumed/diagnosed correctly.
 	h.persistDeployment(dep)
 
-	// PDM /commit fires HERE — between Phase 0 and Phase 1 — for two
-	// architectural reasons:
-	//
-	//   1. The Phase-0 LB IP is the ONLY data PDM needs to write the
-	//      child-zone records (NS delegation + console/api/wildcard
-	//      A records). Phase-1 outcome does NOT change DNS routing,
-	//      so deferring the commit to AFTER Phase 1 just delays the
-	//      moment console.<sub>.<pool> resolves (and previously did
-	//      so with the SSE channel already closed — failures were
-	//      invisible to the wizard).
-	//   2. The PDM reservation TTL is 10 minutes by default; Phase-0
-	//      routinely takes 8-12 min on a fresh Hetzner cluster, so
-	//      the commit can race the sweeper. CommitWithRetry handles
-	//      that by re-Reserving on 404/410/403 — and it does so while
-	//      the wizard SSE stream is still open, surfacing each
-	//      attempt as an event. See pdm/client.go:CommitWithRetry.
-	//
-	// On Phase-0 failure (no LB IP), Release is called instead so the
-	// reservation TTL doesn't have to expire to free the name.
-	//
-	// G117 #2840 — partial-failure ALSO releases the PDM reservation
-	// and skips the parent-zone write. The Sovereign's topology promise
-	// is broken; publishing DNS would point the public FQDN at a
-	// single-region cluster claiming to be multi-region, which is worse
-	// than no DNS at all. The operator decides whether to retain the
-	// partial prov + re-publish DNS manually, or wipe + retry.
+	// PDM /commit fires here, between Phase 0 and Phase 1: the Phase-0 LB
+	// IP is all PDM needs for the child-zone records, and the wizard's
+	// stream is still open to show each attempt (pdm CommitWithRetry
+	// reserves again when the 10-minute reservation ran out meanwhile).
+	// A failed or partial Phase 0 (G117 #2840) releases the reservation
+	// and publishes no DNS: the operator decides what becomes of it.
 	if err == nil && result != nil {
 		h.commitPDMWithRetry(dep, result)
 		// Parent-zone A records of BYO Sovereigns at the primary LB (pool FQDNs:
@@ -2615,23 +2624,14 @@ func (h *Handler) releasePDMReservation(dep *Deployment) {
 //
 // The same call also forwards Phase-1 component events to the per-
 // deployment jobs.Bridge, which materialises Jobs / Executions / LogLines
-// into the new /api/v1/deployments/{id}/jobs surface (issue #205, sub
-// of epic #204). The bridge write is best-effort: a failure does NOT
-// abort the SSE feed (the durable buffer is the contract for
-// /api/v1/deployments/{id}/events; the jobs surface is a parallel
-// projection). Errors are logged at warn so an operator can spot
-// drift.
+// of /api/v1/deployments/{id}/jobs (issue #205). A bridge write that
+// fails is logged at warn and does not stop the SSE feed.
 func (h *Handler) emitWatchEvent(dep *Deployment, ev provisioner.Event) {
 	recorded := h.recordEventAndPersist(dep, ev)
 
-	// Synchronise channel send with the close() path in
-	// resumePhase1Watch (which closes dep.eventsCh under dep.mu after
-	// the watch loop returns). Without this guard a helmwatch
-	// goroutine still in-flight when resumePhase1Watch closes
-	// eventsCh races the close — the race detector flags the read
-	// of eventsCh against the close write. Holding dep.mu here makes
-	// the close-vs-send linearisation point unambiguous, and the
-	// `done` short-circuit prevents a panic-on-closed-channel send.
+	// resumePhase1Watch closes dep.eventsCh under dep.mu: holding it here
+	// orders the send against that close, and the `done` check prevents a
+	// send on the closed channel.
 	dep.mu.Lock()
 	closed := false
 	select {

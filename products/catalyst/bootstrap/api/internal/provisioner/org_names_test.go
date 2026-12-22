@@ -254,7 +254,7 @@ func poolEvents(t *testing.T, reg PoolZoneRegistrar, names OrgNames, result *Res
 	t.Helper()
 	var mu sync.Mutex
 	events, kept := []string{}, []string{}
-	StartPoolZoneDelegation(reg, names, poolDomains(), result, func(ev Event) {
+	StartPoolZoneDelegation(reg, names, poolDomains(), result, DelegationHolder{}, func(ev Event) {
 		mu.Lock()
 		defer mu.Unlock()
 		events = append(events, ev.Level+": "+ev.Message)
@@ -402,7 +402,7 @@ func TestRemovePoolZoneDelegationOfAPoolZoneNeverDelegatedSendsNothing(t *testin
 	parent := parentNS{"omani.homes": {"ns1.parent.test"}}
 	reg := &fakeRegistrar{}
 	running := make(chan struct{})
-	startDelegationRun(canonicalZone("omani.homes"), func(ctx context.Context) { close(running); <-ctx.Done() })
+	startDelegationRun(canonicalZone("omani.homes"), DelegationHolder{}, func(ctx context.Context) { close(running); <-ctx.Done() })
 	<-running
 	for name, names := range map[string]OrgNames{
 		"central":                {PoolZones: []string{"omani.homes"}},
@@ -435,7 +435,7 @@ func TestRemovePoolZoneDelegationGivesBackAZoneUsedCentrallyAndOnlyForgetsOneHel
 		holder("t4", false, byoRequest("t4.omani.rest", localNames())),
 	}
 	running := make(chan struct{})
-	startDelegationRun(canonicalZone("omani.homes"), func(ctx context.Context) { close(running); <-ctx.Done() })
+	startDelegationRun(canonicalZone("omani.homes"), DelegationHolder{}, func(ctx context.Context) { close(running); <-ctx.Done() })
 	<-running
 	t.Cleanup(func() { StopDelegation("omani.homes") })
 	all := []string{"omani.homes", "omani.rest", "omani.trade", "omani.works"}
