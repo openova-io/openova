@@ -13,7 +13,15 @@
 #     binding:
 #       path: mounted/data/<consumer.namespace>/shared/binding-<alias>/e<N>
 #     versioning: false                         context field of object-storage v1
+#     objectLock: false                         own field of this chart, true needs versioning: true
 #     retentionDays: 0                          context field; 0 = objects never expire
+#
+# objectLock: true makes the bucket with S3 Object Lock, so an object put with a retain-until instant
+# in compliance mode cannot have its version deleted or its retention shortened through S3 before
+# then. The lock is given only when the bucket is made and is never taken off. A bucket that was made
+# without it must be deleted and made again: objects already in it hold no lock, so the Job fails on
+# such a bucket and does not lock it in place. The key of the Context needs no further action: Write
+# covers the retention of a put. No default retention is set; the writer sends it with each object.
 buckets: []
 
 # The Organizations' Contexts on this shared instance: <Organization> -> <consumer namespace> ->

@@ -67,6 +67,9 @@ render "$TMP/versioned.yaml" "[$(ctx acme probe objects ',"versioning":true,"ret
 check "R3 a changed Context runs a new Job (its name changes) on the same bucket" \
   test "$(q 'select(.kind == "Job") | .metadata.name' "$TMP/one.yaml") $B1" != "$(q 'select(.kind == "Job") | .metadata.name' "$TMP/versioned.yaml") $(jobenv "$TMP/versioned.yaml" BUCKET)" \
   -a "$(jobenv "$TMP/versioned.yaml" BUCKET),$(jobenv "$TMP/versioned.yaml" VERSIONING),$(jobenv "$TMP/versioned.yaml" RETENTION_DAYS)" = "$B1,true,7"
+render "$TMP/locked.yaml" "[$(ctx acme probe objects ',"versioning":true,"objectLock":true')]"
+check "R3 objectLock true reaches the Job, and is false when the Context does not ask for it" \
+  test "$(jobenv "$TMP/locked.yaml" BUCKET),$(jobenv "$TMP/locked.yaml" VERSIONING),$(jobenv "$TMP/locked.yaml" OBJECT_LOCK),$(jobenv "$TMP/one.yaml" OBJECT_LOCK)" = "$B1,true,true,false"
 LONG=a-very-long-application-name-that-runs-past-fifty-four-c
 render "$TMP/long.yaml" "[$(ctx acme "$LONG" objects)]"
 check "R4 a long name is cut, the bucket name stays within 63 characters" \
@@ -108,6 +111,10 @@ check "R8 the section's Context writes its own binding path" \
   bash -c 'grep -qx "mounted/data/acme-prod/shared/binding-objects/e1" <<<"$1"' _ "$(jobenv "$TMP/merged.yaml" BINDING_PATH)"
 check "R8 the slot's Contexts stay" \
   bash -c 'grep -qx "mounted/data/machine-ops/shared/binding-evidence/e1" <<<"$1"' _ "$(jobenv "$TMP/merged.yaml" BINDING_PATH)"
+# The writer of the recordings puts every object with a compliance lock (core/controllers/access/internal/recording/store.go).
+check "R8 the slot asks for an object lock on the recordings bucket, and on no other" \
+  test "$(q 'select(.kind == "Job") | .spec.template.spec.containers[0].env | map(select(.name == "CONTEXT" or .name == "VERSIONING" or .name == "OBJECT_LOCK") | .value) | join(" ")' "$TMP/merged.yaml" | sort | tr '\n' ',')" \
+  = "acme-prod/probe/objects false false,guacamole/guacamole/recordings true true,machine-ops/machine-operations/evidence false false,"
 check "R8 refuses a section entry of another namespace" refused "consumer.namespace \"acme\" is not the section's namespace other" '[]' \
   --set-json "organizationContexts={\"o\":{\"other\":[$(ctx acme probe objects)]}}"
 check "R8 refuses a Context in buckets and in a section" refused 'the Context acme/probe/objects is listed twice' "[$(ctx acme probe objects)]" \
@@ -167,7 +174,23 @@ flag() { sed -n "s/.* -$1[= ]\([^ ]*\).*/\1/p" <<<" $rest"; }
 [ -e "$STATE/fail-$cmd" ] && { echo "error: stub refuses $cmd" >&2; exit 0; }
 case $cmd in
 s3.bucket.list) for b in "$STATE"/buckets/*; do [ -e "$b" ] && printf '  %s\tsize:0\tchunk:0\n' "$(basename "$b")"; done ;;
-s3.bucket.create) touch "$STATE/buckets/$(flag name)" ;;
+s3.bucket.create)
+  # As weed 4.22 (weed/shell/command_s3_bucket_create.go): -withLock sets the lock and versioning.
+  b=$(flag name)
+  touch "$STATE/buckets/$b"
+  case " $rest " in *" -withLock "*) touch "$STATE/locks/$b" "$STATE/versioning/$b" ;; esac ;;
+s3.bucket.lock)
+  # As weed 4.22 (weed/shell/command_s3_bucket_lock.go): -enable locks an existing bucket too, with
+  # versioning, and never unlocks; no -enable prints the state.
+  b=$(flag name)
+  [ -e "$STATE/buckets/$b" ] || { echo "error: lookup bucket $b: filer: no entry is found in filer store" >&2; exit 0; }
+  case " $rest " in
+  *" -enable "*) touch "$STATE/locks/$b" "$STATE/versioning/$b"; echo "Object Lock enabled successfully." ;;
+  *)
+    echo "Bucket: $b"
+    if [ -e "$STATE/locks/$b" ]; then echo "Object Lock: Enabled"
+    else printf 'Object Lock: Disabled\n\nTo enable Object Lock, run:\n  s3.bucket.lock -name %s -enable\n' "$b"; fi ;;
+  esac ;;
 fs.configure)
   # As weed 4.22 (weed/shell/command_fs_configure.go): an unknown flag prints the usage and changes
   # nothing; -collection on a /buckets/ prefix and a ttl outside 1-255 of one unit are errors; a
@@ -214,7 +237,9 @@ s3.bucket.versioning)
   b=$(flag name)
   case " $rest " in
   *" -enable "*) touch "$STATE/versioning/$b" ;;
-  *" -suspend "*) rm -f "$STATE/versioning/$b" ;;
+  *" -suspend "*)
+    [ -e "$STATE/locks/$b" ] && { echo "error: cannot suspend versioning on bucket $b: Object Lock is enabled" >&2; exit 0; }
+    rm -f "$STATE/versioning/$b" ;;
   *) if [ -e "$STATE/versioning/$b" ]; then echo "Versioning: Enabled"; else echo "Versioning: Unconfigured"; fi ;;
   esac ;;
 s3.user.show) [ -e "$STATE/users/$(flag name)" ] || { echo "error: rpc error: code = NotFound desc = not found" >&2; exit 0; }; echo '{"name":"x"}' ;;
@@ -278,7 +303,7 @@ jobvars() {  # jobvars <render> -> export lines of the Job's environment
   q 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | "export " + .name + "='"'"'" + .value + "'"'"'"' "$1"
 }
 STATE=$TMP/state
-reset_state() { rm -rf "$STATE" "$TMP/work"; mkdir -p "$STATE/buckets" "$STATE/rules" "$STATE/versioning" "$STATE/users" "$STATE/kv"; : >"$STATE/weed.log"; : >"$STATE/curl.log"; }
+reset_state() { rm -rf "$STATE" "$TMP/work"; mkdir -p "$STATE/buckets" "$STATE/rules" "$STATE/versioning" "$STATE/locks" "$STATE/users" "$STATE/kv"; : >"$STATE/weed.log"; : >"$STATE/curl.log"; }
 runs() {  # runs <render> <out> [VAR=value...] -> exit code of the script
   local r=$1 o=$2
   shift 2
@@ -336,6 +361,37 @@ check "S4 versioning true: the run exits 0" runs "$TMP/one.yaml" "$TMP/s4.out" V
 check "S4 it enables versioning" test -e "$STATE/versioning/$B1"
 check "S4 versioning false on a versioned bucket: the run suspends it" runs "$TMP/one.yaml" "$TMP/s4b.out" VERSIONING=false
 check "S4 and the bucket is no longer versioned" test ! -e "$STATE/versioning/$B1"
+
+reset_state
+check "S12 objectLock true: the run exits 0" runs "$TMP/locked.yaml" "$TMP/s12.out"
+check "S12 the bucket is made with its lock and versioning, before the key and the binding" \
+  test -e "$STATE/locks/$B1" -a -e "$STATE/versioning/$B1" -a -e "$KV" \
+  -a "$(grep -E '^s3\.(bucket\.(create|lock)|configure)' "$STATE/weed.log" | cut -d' ' -f1-4 | tr '\n' ',')" \
+  = "s3.bucket.create -name $B1 -withLock,s3.bucket.lock -name $B1 -enable,s3.bucket.lock -name $B1,s3.configure -user=$B1 -buckets=$B1 -actions=Read,Write,List,Tagging,"
+check "S12 a second run keeps the locked bucket and its key" runs "$TMP/locked.yaml" "$TMP/s12b.out"
+check "S12 and says so, with no second lock" \
+  test "$(tail -n 1 "$TMP/s12b.out") $(grep -c -e '-enable' "$STATE/weed.log")" = "OBJECT-BUCKET pass acme/probe/objects bucket $B1 kept, key of $B1 kept, binding $P 1"
+reset_state
+runs "$TMP/one.yaml" "$TMP/s12c.out" VERSIONING=true || true
+check "S12 a bucket without a lock takes none: no Context but one with objectLock gets it" test -e "$STATE/buckets/$B1" -a ! -e "$STATE/locks/$B1"
+rm -f "$KV"
+check "S12 objectLock true on a kept bucket that has no lock: the run fails" fails runs "$TMP/locked.yaml" "$TMP/s12d.out"
+check "S12 it says the bucket must be made again, locks nothing and writes no binding" \
+  test "$(tail -n 1 "$TMP/s12d.out")" = "OBJECT-BUCKET fail acme/probe/objects bucket $B1 exists without object lock: the objects in it are not locked, it must be deleted and made again" \
+  -a ! -e "$STATE/locks/$B1" -a ! -e "$KV"
+for bad in ',"objectLock":true|true needs versioning true: a lock holds one version of an object' \
+  ',"versioning":true,"objectLock":"yes"|yes is not true or false'; do
+  reset_state
+  render "$TMP/badlock.yaml" "[$(ctx acme probe objects "${bad%%|*}")]"
+  check "S12 a Context with ${bad%%|*}: the run fails" fails runs "$TMP/badlock.yaml" "$TMP/s12f.out"
+  check "S12 it says why and makes no bucket" \
+    test "$(tail -n 1 "$TMP/s12f.out")" = "OBJECT-BUCKET fail acme/probe/objects objectLock ${bad#*|}" -a ! -e "$STATE/buckets/$B1"
+done
+reset_state
+touch "$STATE/fail-s3.bucket.lock"
+check "S12 a lock that weed refuses: the run fails" fails runs "$TMP/locked.yaml" "$TMP/s12e.out"
+check "S12 it names the lock and writes no binding" \
+  test "$(tail -n 1 "$TMP/s12e.out")" = "OBJECT-BUCKET fail acme/probe/objects lock bucket $B1: error: stub refuses s3.bucket.lock " -a ! -e "$KV"
 
 reset_state
 check "S5 retentionDays 7: the run exits 0" runs "$TMP/one.yaml" "$TMP/s5.out" RETENTION_DAYS=7
