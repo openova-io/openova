@@ -4,6 +4,14 @@ import {
   retryAfterSeconds,
   type HeaderBag,
 } from './rateLimitNotice';
+import {
+  baisaFromMicro,
+  creditShortMessage,
+  voucherProblemFromReason,
+  voucherProblemMessage,
+  type Voucher,
+  type VoucherProblem,
+} from './checkoutPaymentGate';
 
 const API_BASE = '/api';
 
@@ -37,7 +45,7 @@ export function setActiveOrg(orgId: string): void {
  * #2001 / TBD-A67 PR #1993). The marketplace runs ONE process for ALL
  * tenants on a Sovereign, so the slug can only be threaded into the
  * console redirect by stamping it client-side at the moment the tenant
- * becomes active (post-createTenant, post-Stripe return).
+ * becomes active (post-createTenant, at the credit-settled checkout).
  *
  * `src/lib/config.ts::ACTIVE_ORG_SLUG_KEY` is the canonical key; we
  * duplicate the literal string here ONLY to keep this module free of a
@@ -123,13 +131,96 @@ export class RateLimitError extends Error {
  * whichever place the response put it — the `Retry-After` header (what the
  * gateway/CDN sends) or the body's `retry_after` (what our services send).
  *
+ * Billing's refusal of an order the customer's credit does not cover —
+ * `402 {"error":"insufficient-credit","missing_micro":n}` — becomes a
+ * sentence that names the missing amount, and its refusal of the order's code
+ * — `400 {"error":"invalid promo code: <reason>"}` — the reason in words.
+ *
  * Every other status keeps the existing `<status>: <body>` shape ON PURPOSE:
  * `CheckoutStep.svelte` matches on it (`msg.startsWith('409')` at the
  * slug-collision retry), so this shape is load-bearing, not incidental.
  */
 export function requestErrorMessage(status: number, body: string, headers?: HeaderBag): string {
   if (status === 429) return rateLimitMessage(parseRateLimitBody(body), 'checkout', headers);
+  const missing = status === 402 ? insufficientCreditMissingBaisa(body) : null;
+  if (missing !== null) return creditShortMessage(missing);
+  const problem = status === 400 ? voucherProblemOf(body) : null;
+  if (problem !== null) return `${voucherProblemMessage(problem)} The order was not placed.`;
   return `${status}: ${body}`;
+}
+
+/**
+ * Billing settles an order from credit only (balance plus the order's voucher)
+ * and refuses a shortfall with 402 `insufficient-credit`, naming the exact
+ * missing amount in micro-OMR: what is missing AFTER the voucher sent with the
+ * order, which is rolled back with it. Carries that amount in baisa, the
+ * storefront's unit; `message` is the customer-facing sentence.
+ */
+export class InsufficientCreditError extends Error {
+  readonly status = 402;
+  readonly missingBaisa: number;
+  constructor(message: string, missingBaisa: number) {
+    super(message);
+    this.name = 'InsufficientCreditError';
+    this.missingBaisa = missingBaisa;
+  }
+}
+
+/** Billing refused the order because its code cannot be redeemed. Nothing was written. */
+export class VoucherRefusedError extends Error {
+  readonly status = 400;
+  readonly problem: VoucherProblem;
+  constructor(message: string, problem: VoucherProblem) {
+    super(message);
+    this.name = 'VoucherRefusedError';
+    this.problem = problem;
+  }
+}
+
+/** Any other refused request: the `<status>: <body>` message, with both parts readable. */
+export class RequestError extends Error {
+  readonly status: number;
+  readonly body: string;
+  constructor(message: string, status: number, body: string) {
+    super(message);
+    this.name = 'RequestError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
+const INVALID_PROMO_PREFIX = 'invalid promo code: ';
+
+/** Why billing refused the code, from its 400 body; null when the 400 is about anything else. */
+function voucherProblemOf(body: string): VoucherProblem | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const error = (parsed as { error?: unknown } | null)?.error;
+  if (typeof error !== 'string' || !error.startsWith(INVALID_PROMO_PREFIX)) return null;
+  return voucherProblemFromReason(error.slice(INVALID_PROMO_PREFIX.length));
+}
+
+/**
+ * The shortfall in baisa from a 402 body of billing's insufficient-credit
+ * shape, or null when the body is anything else (that 402 then keeps the
+ * `<status>: <body>` shape: the storefront does not guess at an amount).
+ */
+function insufficientCreditMissingBaisa(body: string): number | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const { error, missing_micro } = parsed as { error?: unknown; missing_micro?: unknown };
+  if (error !== 'insufficient-credit') return null;
+  if (typeof missing_micro !== 'number' || !Number.isFinite(missing_micro) || missing_micro <= 0) return null;
+  return baisaFromMicro(missing_micro);
 }
 
 function requestError(status: number, body: string, headers?: HeaderBag): Error {
@@ -137,7 +228,11 @@ function requestError(status: number, body: string, headers?: HeaderBag): Error 
   if (status === 429) {
     return new RateLimitError(message, retryAfterSeconds(parseRateLimitBody(body), headers));
   }
-  return new Error(message);
+  const missing = status === 402 ? insufficientCreditMissingBaisa(body) : null;
+  if (missing !== null) return new InsufficientCreditError(message, missing);
+  const problem = status === 400 ? voucherProblemOf(body) : null;
+  if (problem !== null) return new VoucherRefusedError(message, problem);
+  return new RequestError(message, status, body);
 }
 
 /**
@@ -361,50 +456,45 @@ export const getCreditBalance = async (): Promise<CreditBalance> => {
   return { credit_baisa, entries };
 };
 
-export type VoucherPreview = {
-  code: string;
-  credit_baisa: number;
-  description: string;
-  active: boolean;
-  accepting_redemptions: boolean;
-};
-
-// Preview the credit a voucher would grant WITHOUT redeeming it, so checkout can
-// reflect a pending voucher's credit in the cart BEFORE the /billing/checkout
-// commit (the redeem itself commits at checkout). Returns null on unknown/invalid
-// (404) or non-redeemable/capped (410) codes — only a live, redeemable voucher's
-// credit should pre-apply. credit_omr is whole OMR; normalised to baisa per #85.
+// Asks billing what a code is worth WITHOUT redeeming it (the redeem itself
+// commits inside /billing/checkout), so checkout can count it before the order is
+// sent. `usable` carries the code as billing stores it: the preview looks a code
+// up in upper case, /billing/checkout exactly as sent, so the order must send
+// this one. credit_omr is whole OMR; normalised to baisa per #85.
 //
-// #5634 sibling: a 429 is RE-THROWN rather than folded into that same null. This
-// path is behind the same burst limiter as /redeem, and the blanket catch made a
-// throttled preview indistinguishable from an invalid code — the cart silently
-// dropped the voucher's credit to zero with nothing said. Null still means "the
-// code does not apply"; a throw means "we could not find out right now".
-export const redeemVoucherPreview = async (code: string): Promise<VoucherPreview | null> => {
+// 404 (unknown or retired) and 410 (inactive, or its redemption limit reached)
+// are billing's answer that the code cannot be used: `refused`, with the reason.
+// Every other failure THROWS — a 429 of the burst limiter (#5634), a 5xx, no
+// network: we could not find out, which says nothing about the code.
+export const redeemVoucherPreview = async (code: string): Promise<Voucher> => {
   try {
-    const raw = await request<{
-      code: string;
-      credit_omr?: number;
-      credit_baisa?: number;
-      description?: string;
-      active?: boolean;
-      accepting_redemptions?: boolean;
-    }>('/billing/vouchers/redeem-preview', {
-      method: 'POST',
-      body: JSON.stringify({ code }),
-    });
+    const raw = await request<{ code: string; credit_omr?: number; credit_baisa?: number }>(
+      '/billing/vouchers/redeem-preview',
+      { method: 'POST', body: JSON.stringify({ code }) },
+    );
     return {
+      kind: 'usable',
       code: raw.code,
-      credit_baisa: typeof raw.credit_baisa === 'number' ? raw.credit_baisa : Math.round((raw.credit_omr ?? 0) * 1000),
-      description: raw.description ?? '',
-      active: raw.active ?? false,
-      accepting_redemptions: raw.accepting_redemptions ?? false,
+      creditBaisa: typeof raw.credit_baisa === 'number' ? raw.credit_baisa : Math.round((raw.credit_omr ?? 0) * 1000),
     };
   } catch (e) {
-    if (e instanceof RateLimitError) throw e;
-    return null;
+    if (e instanceof RequestError && e.status === 404) return { kind: 'refused', problem: 'unknown' };
+    if (e instanceof RequestError && e.status === 410) return { kind: 'refused', problem: goneProblem(e.body) };
+    throw e;
   }
 };
+
+/** A 410 preview still carries the voucher: `active` tells an inactive code from one at its limit. */
+function goneProblem(body: string): VoucherProblem {
+  try {
+    const active = (JSON.parse(body) as { active?: unknown } | null)?.active;
+    if (active === false) return 'inactive';
+    if (active === true) return 'used-up';
+  } catch {
+    // Not billing's body: the reason is unknown, the refusal is not.
+  }
+  return 'other';
+}
 
 // Provisioning
 export const getProvisionStatus = (id: string) =>
@@ -580,7 +670,7 @@ export interface CreateTenantRequest {
   // #4956 — when true, the tenant-service persists the Org shell but does NOT
   // fire the provisioning triggers (Organization CR, cart-install).
   // The Org stays `pending_payment` until billing settlement launches it, so a
-  // checkout that 400s (bad/unseeded voucher, declined card) can never leave a
+  // checkout that is refused (a bad voucher, credit short of the order) can never leave a
   // provisioned Org with no purchased apps behind. The funnel checkout sets
   // this; omitting it preserves the immediate-launch behaviour for every other
   // caller.
@@ -701,8 +791,9 @@ export interface QuoteResponse {
 
 // #6971 — the checkout response carries the priced lines the order row
 // persisted (the QuoteResponse fields), so the receipt shows what was billed.
+// Billing settles from credit only: a success always reads paid_by_credit, and
+// a shortfall is a 402 (InsufficientCreditError), never a payment session.
 export interface CheckoutResponse extends Partial<QuoteResponse> {
-  session_url?: string;
   order_id?: string;
   paid_by_credit?: boolean;
   credit_balance?: number;
