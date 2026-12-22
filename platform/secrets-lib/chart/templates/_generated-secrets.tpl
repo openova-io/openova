@@ -179,7 +179,9 @@ ServiceAccount (the Job's template cannot change in place). No Job has an
 activeDeadlineSeconds. Each waits, however late, for this region's store to
 bind its ServiceAccount (a bp-openbao from before binds only secrets-birth,
 and nothing orders its upgrade before this library's): until then it logs in
-again every 30 s and writes nothing (openova.birthScript). A Job whose plan
+again every 30 s and writes nothing (openova.birthScript). A Job with a value
+that reaches the peers waits in the same way for each peer's store to answer
+and to trust this region. A Job whose plan
 only copies Secrets into mounted/ (mountedCopies; the plan of a region that
 is not the primary) also waits for each Secret, a volume that is not
 optional, however late it lands (SEC-341).
@@ -584,7 +586,8 @@ one without a line of source received:<file> or epoch:<file> (SEC-224: the
 value the primary pushed to this region, or a copy of it, from its Secret
 volume) as before SEC-224. No Job has
 an activeDeadlineSeconds: each waits for its store to bind its
-ServiceAccount, and a plan of copies alone also for its Secrets (SEC-341).
+ServiceAccount, a plan of copies alone also for its Secrets (SEC-341), and a
+plan with a value that reaches the peers also for each peer's store.
 */ -}}
 {{- define "openova.secretsBirthJob" -}}
 {{- $ns := .ns -}}{{- $image := .image -}}{{- $addr := .addr -}}{{- $self := .self -}}{{- $baoNs := .baoNs -}}{{- $sa := .sa -}}{{- $stage := .stage -}}
@@ -603,7 +606,7 @@ ServiceAccount, and a plan of copies alone also for its Secrets (SEC-341).
 {{- $recvd := false -}}
 {{- range $plan }}{{ if regexMatch "^(received|epoch):" (index (splitList " " .) 3) }}{{ $recvd = true }}{{ end }}{{ end -}}
 {{- $planText := printf "%s\n" (join "\n" $plan) -}}
-{{- $script := include "openova.birthScript" (dict "readsApi" .readsApi "readers" .readers "received" $recvd) -}}
+{{- $script := include "openova.birthScript" (dict "readsApi" .readsApi "readers" .readers "received" $recvd "peers" (gt (len $peerList) 0)) -}}
 {{- $hash := sha256sum (printf "%s|%s|%s|%s|%s|%s" $planText $script $image (join " " $peerList) $addr $sa) | trunc 10 -}}
 {{- $jobName := printf "%s-%s" .prefix $hash }}
 ---
@@ -648,6 +651,11 @@ spec:
 {{- else if $copyOnly }}
   # No deadline: this Job only copies Secrets into mounted/, and its Pod
   # waits for each (a volume that is not optional) however late it lands.
+{{- else if $peerList }}
+  # No deadline: its Pod waits for this region's store to bind its
+  # ServiceAccount and for the store of each peer region to answer and to
+  # trust this region (birth.sh step 1) however late, logs on every try what
+  # it waits for, and writes nothing before.
 {{- else }}
   # No deadline: its Pod waits for this region's store to bind its
   # ServiceAccount (birth.sh step 1) however late, and writes nothing before.

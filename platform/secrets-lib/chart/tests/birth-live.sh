@@ -21,8 +21,11 @@
 #       overwriting, listing and creating below another namespace;
 #   L4  a peer that lost the value: the run rewrites it there, fails with exit
 #       3 and names region B;
-#   L5  an unreachable peer: exit 1, names region B, and nothing is written in
-#       A either;
+#   L5  a peer that is not there yet: while nothing listens at B's address, and
+#       then while B's store does not know this region (a login mount without
+#       this role), the run logs on every try the region and its answer and
+#       writes nothing in A or B; once B accepts the login the same run writes
+#       one value in both (version 1), exit 0;
 #   L6  a namespace that peerTrust.birthNamespaces does not list (other): no
 #       identity token for the peers, exit 1, nothing is written in A;
 #   L7  a named key and a placeholder (SEC-201), after every run above: the
@@ -453,10 +456,40 @@ else fail "L4 rc=$rc: $(tr '\n' ' ' < "$TMP/run4.log")"; fi
 
 # ── L5 / L6 ───────────────────────────────────────────────────────────────
 printf 'acme/shared/fresh/e1 32 0 - all\n' > "$TMP/plan5"
-rc=0; PLAN="$TMP/plan5" run acme "$TMP/run5.log" "$B=http://127.0.0.1:$((PB + 5))" || rc=$?
-if [ "$rc" = 1 ] && grep -q "FATAL: region $B: " "$TMP/run5.log" && [ "$(ver "$AURL" acme/shared/fresh/e1)" = 0 ]; then
-  pass "L5 an unreachable peer: exit 1, region $B named, nothing written in A"
-else fail "L5 rc=$rc: $(tr '\n' ' ' < "$TMP/run5.log")"; fi
+# The curl in front of the birth script sends B's requests to the address in
+# file peer5: first a port where nothing listens, then B itself.
+l5=""; P5=acme/shared/fresh/e1
+REAL_CURL="$(command -v curl)"; export REAL_CURL
+mkdir -p "$TMP/late-peer"
+cat > "$TMP/late-peer/curl" <<'EOF'
+#!/bin/bash
+to="$(cat "$PEER5")"; a=()
+for x in "$@"; do a+=("${x/#http:\/\/peer.invalid/$to}"); done
+exec "$REAL_CURL" "${a[@]}"
+EOF
+chmod +x "$TMP/late-peer/curl"
+export PEER5="$TMP/peer5"
+# waits5 <text>: the run logs <text> three times and lives, and nothing is written.
+waits5() {
+  local n=0
+  for _ in $(seq 120); do n="$(grep -cF "$1" "$TMP/run5.log" 2>/dev/null || true)"; [ "${n:-0}" -ge 3 ] && break; sleep 0.5; done
+  kill -0 "$p5" 2>/dev/null && [ "${n:-0}" -ge 3 ] && [ "$(ver "$AURL" $P5)$(ver "$BURL" $P5)" = 00 ]
+}
+ROLE5="$BURL/v1/auth/jwt-peer-$A/role/secrets-birth-acme"
+curl -sf "${RT[@]}" "$ROLE5" | jq -c .data > "$TMP/role5.json"
+curl -sf "${RT[@]}" -X DELETE "$ROLE5" || l5="$l5 role-kept"
+echo "http://127.0.0.1:$((PB + 5))" > "$PEER5"
+( export PATH="$TMP/late-peer:$PATH" LOGIN_WAIT_SECONDS=1; PLAN="$TMP/plan5" run acme "$TMP/run5.log" "$B=http://peer.invalid" ) & p5=$!; PIDS+=("$p5")
+waits5 "its store does not answer at http://peer.invalid" || l5="$l5 no-wait-unreachable"
+echo "$BURL" > "$PEER5.new"; mv "$PEER5.new" "$PEER5"
+waits5 "its store at http://peer.invalid answers HTTP 400 (" || l5="$l5 no-wait-refused"
+curl -sf "${RT[@]}" -X POST -o /dev/null -d @"$TMP/role5.json" "$ROLE5" || l5="$l5 role-not-back"
+rc=0; wait "$p5" || rc=$?
+v5="$(rd "$AURL" $P5)"
+[ "$rc" = 0 ] && [ "${#v5}" = 32 ] && [ "$(rd "$BURL" $P5)" = "$v5" ] && [ "$(ver "$AURL" $P5)$(ver "$BURL" $P5)" = 11 ] || l5="$l5 after(rc=$rc)"
+grep -q "waiting for region $B, try 3: .*Nothing is written" "$TMP/run5.log" || l5="$l5 text"
+[ -z "$l5" ] && pass "L5 a peer that is not there yet: the run names region $B and its answer on every try, writes nothing, and once the peer accepts the login writes one value in A and B" \
+  || fail "L5$l5: $(tr '\n' ' ' < "$TMP/run5.log")"
 printf 'other/shared/fresh/e1 32 0 - all\n' > "$TMP/plan6"
 rc=0; PLAN="$TMP/plan6" run other "$TMP/run6.log" || rc=$?
 if [ "$rc" = 1 ] && grep -q "no identity token of role openbao-peer-birth-other for peer $B" "$TMP/run6.log" && [ "$(ver "$AURL" other/shared/fresh/e1)" = 0 ]; then

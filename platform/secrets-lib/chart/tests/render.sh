@@ -109,6 +109,11 @@
 #       value is as without readers but for two lines, annotation force-sync
 #       and template key epoch, both the epoch, and its volume takes every key;
 #       a raised epoch moves them all (birth-live.sh L15 runs the wait);
+#   R23 the wait for a peer region: the script and the Job of a plan whose
+#       value reaches a peer hold it (the text logged on each try, no deadline);
+#       those of every other plan hold none of it: one region, a region that is
+#       not the primary, pushToPeers, and two regions without a shared value
+#       have R2's script byte for byte;
 #   F1-F98 every refused input fails the render with its message; F33 is a
 #       copy in another namespace, F45 the seedFrom of an external value
 #       (SEC-254), F46 to F51 the seedFrom of SEC-226, F52 to F66 the source
@@ -1374,9 +1379,11 @@ else
     has "$TMP/r22.yaml" Job "$S22" "$l" || r22="$r22 primary-job-line[$l]"
   done
   has "$TMP/r22.yaml" PushSecret admin-e1 '      name: vault-hw-b' || r22="$r22 primary-push"
-  # The primary's script is R18's: a received line is the other region's alone.
+  # No value of the primary reaches the peer from the Job, so its script is that
+  # of R18's other region: a received line is the other region's alone.
   scriptof "$TMP/r22.yaml" "$S22" > "$TMP/r22.sh"
-  [ -s "$TMP/r22.sh" ] && cmp -s "$TMP/r22.sh" "$TMP/r18.sh" && ! grep -q 'received' "$TMP/r22.sh" || r22="$r22 primary-script"
+  scriptof "$TMP/r18b.yaml" "$S18B" > "$TMP/r18b.sh"
+  [ -s "$TMP/r22.sh" ] && cmp -s "$TMP/r22.sh" "$TMP/r18b.sh" && ! grep -q 'received' "$TMP/r22.sh" || r22="$r22 primary-script"
   # A reader whose path is absent while its value's is present fails the run there, as before (no received line).
   grep -qxF '              present|absent) [ "$r" = "$lst" ] || die "$at" "$MOUNT/data/$path is $r while $lpath is $lst in $HERE: raise the epoch" ;;' "$TMP/r18.sh" \
     && ! grep -q 'lrecv' "$TMP/r18.sh" || r22="$r22 non-pushed-refusal"
@@ -1610,6 +1617,28 @@ refused F97 "openova.generatedSecrets: openova.secrets.birthReaders must be the 
   "$(printf "%s\\nopenova: {secrets: {birthReaders: {namespace: acme}}}\\ngeneratedSecrets: {x: {%s}}" "$P" "$D")"
 refused F98 "generatedSecrets.x: template data key epoch is the epoch this region received the value at, written beside it by the library" \
   "$(printf "$B\\n%s\\nopenova: {secrets: {birthReaders: [{namespace: acme, readers: [external-dns/r]}]}}\\ngeneratedSecrets: {x: {%s, template: {data: {password: '{{ .password }}', epoch: '7'}}, readers: [{%s}]}}" "$P" "$D" "$RD")"
+
+# ── R23 ───────────────────────────────────────────────────────────────────
+# script <file>: birth.sh of the birth ConfigMap.
+script() { awk '/^  birth.sh: \|/ { on = 1; next } on && /^[^ ]/ { exit } on { sub(/^    /, ""); print }' "$1"; }
+r23=""
+script "$TMP/r2.yaml" > "$TMP/r23.one"; script "$TMP/r3.yaml" > "$TMP/r23.peers"
+sh -n "$TMP/r23.one" && sh -n "$TMP/r23.peers" || r23="$r23 syntax"
+[ -s "$TMP/r23.one" ] || r23="$r23 no-script"
+grep -qF 'say "waiting for region $id, try $try: $late' "$TMP/r23.peers" || r23="$r23 no-peer-wait"
+doc "$TMP/r3.yaml" Job "$J3" > "$TMP/r23.job"
+grep -qF 'for the store of each peer region to answer' "$TMP/r23.job" || r23="$r23 job-comment"
+grep -q activeDeadlineSeconds "$TMP/r23.job" && r23="$r23 deadline"
+grep -qE 'waiting for region|[$]late' "$TMP/r23.one" && r23="$r23 wait-in-one-region"
+grep -qF 'peer region to answer' "$TMP/r2.job" && r23="$r23 one-region-job-comment"
+printf 'self: hw-a\npeers: [hw-b]\nprimary: true\npushToPeers: true\ngeneratedSecrets: {x: {%s}}\n' "$M" > "$TMP/r23.push.v"
+printf 'self: hw-a\npeers: [hw-b]\nprimary: true\ngeneratedSecrets: {x: {%s, scope: shared, sharedAcrossRegions: false}}\n' "delivery: mounted, epoch: 1" > "$TMP/r23.local.v"
+for c in push local; do
+  r "$TMP/r23.$c.v" "$TMP/r23.$c.yaml" || r23="$r23 render-$c"
+  script "$TMP/r23.$c.yaml" | cmp -s - "$TMP/r23.one" || r23="$r23 script-$c"
+done
+script "$TMP/r4.yaml" | cmp -s - "$TMP/r23.one" || r23="$r23 script-other-region"
+[ -z "$r23" ] && pass "R23 only a plan with a value for a peer waits for that peer; every other plan has the script of one region, byte for byte" || fail "R23:$r23"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: secrets-lib render"; exit 1; fi
 echo "PASS: secrets-lib render — stores, generated secrets, birth Job, shim"
