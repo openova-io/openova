@@ -35,6 +35,11 @@ image:
   digest: "sha256:4a385e73a84d984b78c3ced8da7043c61837254aab4b2303914d81703565ecb2"
   pullPolicy: IfNotPresent
 
+# The pull Secret of the image, which bp-reflector copies into every namespace.
+# A node may hold no login for the registry; after the cutover none does.
+imagePullSecrets:
+  - name: ghcr-pull
+
 # The folder on the host that holds the private key (private.key). The agent
 # creates the key there on first start and never writes it to the cluster;
 # only the public key leaves the node, in the status ConfigMap.
