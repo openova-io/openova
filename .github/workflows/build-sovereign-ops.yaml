@@ -71,6 +71,13 @@ on:
       - 'tests/fixtures/release/**'
       - 'tests/fixtures/variables/today.env'
       - 'tests/hermetic/handover/fixtures/ownership-pivot-job.yaml'
+      # The guard that renders the first-boot documents the firstboot
+      # package's test real_document_test.go reads, and what it reads.
+      - 'tools/guards/cmd/first-boot-size/**'
+      - 'tools/guards/internal/**'
+      - 'tools/guards/go.mod'
+      - 'tools/guards/go.sum'
+      - 'docs/contracts/c5-upstream-variables.schema.json'
   workflow_dispatch:
 
 env:
@@ -290,7 +297,10 @@ jobs:
   # the files today's control-plane template writes. This job renders the
   # template with OpenTofu for every golden layout and holds the program and
   # the committed goldens to it, so a template change the program does not
-  # follow turns the pull request red. It publishes nothing.
+  # follow turns the pull request red. It also renders the first-boot document
+  # of every control plane whose user data only names it, in every layout, and
+  # feeds each to the program's strict parser (real_document_test.go). It
+  # publishes nothing.
   firstboot:
     name: first boot follows the template
     runs-on: ubuntu-latest

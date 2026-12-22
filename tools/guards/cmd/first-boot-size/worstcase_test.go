@@ -346,8 +346,8 @@ func TestTheWorstCaseDataIsComputed(t *testing.T) {
 
 // With OpenTofu on the machine, the AWS worst case of the tree is rendered and
 // each worker holds its ceiling; the control plane is stated, never a row. The
-// image form, rendered with the parent's constants left to the image, holds
-// every required field in its values or in the image's defaults.
+// image form's user data holds no values file: the document it names does
+// (TestTheAWSImageFormNamesNoProductOrCompanyWord reads its required fields).
 func TestTheAWSWorstCaseOfTheTreeHoldsItsCeilings(t *testing.T) {
 	if _, err := exec.LookPath("tofu"); err != nil {
 		t.Skip("no OpenTofu on this machine; the workflow cloud-init-size renders the tree")
@@ -372,24 +372,18 @@ func TestTheAWSWorstCaseOfTheTreeHoldsItsCeilings(t *testing.T) {
 	if strings.Count(errw.String(), "not admitted: aws control-plane") != 4 {
 		t.Errorf("the four control-plane surfaces are not stated as not admitted:\n%s", errw.String())
 	}
-	names, defaults, checked := requiredFieldNames(t), imageDefaultNames(t), 0
+	checked := 0
 	for name, text := range files {
 		if !strings.Contains(name, "_image_form_") {
 			continue
 		}
 		checked++
-		missing, err := missingValues(text, names)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-		}
-		for _, f := range missing {
-			if !slices.Contains(defaults, f) {
-				t.Errorf("%s: the required field %s is neither in the values nor in the image's defaults", name, f)
-			}
+		if strings.Contains(string(text), valuesPath) {
+			t.Errorf("%s: the user data carries the values file", name)
 		}
 	}
 	if checked != 4 {
-		t.Errorf("%d image-form layouts checked for the required fields, want the 4 of the AWS control plane", checked)
+		t.Errorf("%d image-form layouts checked, want the 4 of the AWS control plane", checked)
 	}
 }
 
@@ -484,7 +478,10 @@ func TestTheNamesScanDecodesBeforeItSearches(t *testing.T) {
 
 // With OpenTofu on the machine, the image form of the AWS control plane is
 // rendered for every layout with the pack's real inputs, the pinned node
-// content (node_content_digest and node_content_version set), which takes the
+// content (node_content_digest and node_content_version set): its user data,
+// which only names the object that holds the document, and the document. The
+// user data carries no occurrence of the two words and no file, with the
+// parent's constants from the image and with them carried. The document takes the
 // parent's constants from the image: it carries no occurrence of the two
 // words at all, plain or inside an encoded value (the scan decodes before it
 // searches), each name of plantedNames put into that clean render is found,
@@ -513,6 +510,9 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 	// them carried: that render stands the local in as false, a render of its
 	// own, only to show the scan sees the words the image form takes out.
 	const carriedMark = ", constants carried"
+	// The surface is the user data; the document is the local it is made of.
+	const document = "control_plane_render"
+	const userDataMark = ", user data"
 	var image, carriedOnes []packSurface
 	for _, s := range wc.Surfaces {
 		if _, ok := s.With["node_content_version"]; !ok {
@@ -521,15 +521,20 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 		if _, ok := s.With["node_content_digest"]; !ok {
 			t.Fatalf("the image-form surface %s sets node_content_version without node_content_digest: the pinned node content sets both", s.Label)
 		}
+		userData := s
+		userData.Label += userDataMark
+		carriedOnes = append(carriedOnes, userData)
+		image = append(image, userData)
 		carried, fromImage := s, s
+		carried.Local, fromImage.Local = document, document
 		carried.Label += carriedMark
 		fromImage.With = maps.Clone(s.With)
 		fromImage.With["parent_defaults_from_image"] = true
 		image = append(image, fromImage)
 		carriedOnes = append(carriedOnes, carried)
 	}
-	if len(image) != 1 {
-		t.Fatalf("%d image-form surfaces in the AWS worst case, want the one of the control plane", len(image))
+	if len(image) != 2 {
+		t.Fatalf("%d image-form surfaces in the AWS worst case, want the one of the control plane", len(image)/2)
 	}
 	carriedPack := wc
 	carriedPack.Surfaces = carriedOnes
@@ -547,10 +552,20 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 	surfaces = append(surfaces, carriedSurfaces...)
 	names, defaults := requiredFieldNames(t), imageDefaultNames(t)
 	totals := map[string][2]int{}
-	planted := 0
+	planted, userData := 0, 0
 	for _, s := range surfaces {
 		text := reStrip.ReplaceAllString(s.text, "")
 		found, findings := nameFindings(s.label, text)
+		if strings.Contains(s.label, userDataMark) {
+			userData++
+			for _, f := range findings {
+				t.Error(f)
+			}
+			if strings.Contains(text, "write_files") || !strings.Contains(text, "--document-sha256=") {
+				t.Errorf("%s: carries a file, or does not name the document by its sha256", s.label)
+			}
+			continue
+		}
 		n := 0
 		for _, c := range found {
 			n += c
@@ -589,6 +604,9 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 				t.Errorf("%s: the required field %s is neither in the values nor in the image's defaults", layout, f)
 			}
 		}
+	}
+	if userData != 8 {
+		t.Errorf("%d renders of the user data read, want the 4 layouts twice", userData)
 	}
 	if len(totals) != 4 {
 		t.Errorf("%d layouts of the image form rendered, want the 4 of the AWS control plane", len(totals))

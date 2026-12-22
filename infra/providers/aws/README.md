@@ -18,16 +18,37 @@ has been installed with it yet.
 | VPC | 1 | a /20 of `node_cidr` (default `172.20.0.0/16`), two subnets in two zones |
 | VPC peering | 1 per pair of regions | every Sovereign region runs in the cloud region of `regions[0]` |
 | Security group | 1 | 443/80 from anywhere, 6443 from `admin_cidrs` + `provisioner_cidrs`, 22 from `ssh_allowed_cidrs`, the clustermesh proxy port, WireGuard |
-| EC2 control plane | 1 | Elastic IP; whole cloud-init in user data, refused above 16384 bytes; boots the machine image of the pinned node content (`node_content_digest`, `node_content_version`); refused at plan while the parent passes none |
+| EC2 control plane | 1 | Elastic IP; the user data names its first-boot document in the bucket below, and nothing of the installation; boots the machine image of the pinned node content (`node_content_digest`, `node_content_version`); refused at plan while the parent passes none |
 | EC2 workers | `worker_count` | private, whole cloud-init in user data, refused above 16384 bytes |
 | NLB | 2 | gateway (443, 80) and console (8443, 8080); the control-plane machine is the target, on its host ports |
 | S3 bucket | 1 per Sovereign | the object storage of the Sovereign, reached through the VPC gateway endpoint |
+| S3 bucket of the first-boot documents | 1 per Sovereign | private, encrypted, TLS only; one object per control plane, which only that machine's role reads (`first-boot.tf`) |
+| IAM role | 1 per control plane, 1 for the workers | the same two policies; a control plane's also reads its own first-boot document |
 
-User data is the rendered file itself, never a second-stage download. The
-worker render fits (the first-boot size guard holds its AWS rows). The
-control-plane render of the shell first boot does not fit (its worst case
-measures 27,182 to 28,272 bytes); the image form of first boot does (about 10
-to 11 KB). The pinned node content reaches the pack as two inputs of the
+A worker's user data is the rendered file itself, and it fits (the first-boot
+size guard holds its AWS rows). The control-plane render of the shell first
+boot does not fit (its worst case measures 27,075 to 28,440 bytes).
+
+A control plane's user data is one call of the first-boot program of its
+machine image, about 300 bytes. It names an object (its address, the region of
+its bucket, its sha256), and the object holds the render, the image form of
+first boot. This cloud may store the company's name and the product's name in
+no name, tag, description, policy or user data, and the render carries both
+(addresses, registry paths, label keys). No value of the parent is in the user
+data, so no value can put a word there. The program reads the object with the
+machine's own role (IMDSv2, a signed read over TLS), refuses a redirect and
+another sha256, takes only the files and the one call it knows, and then runs
+as it does where user data holds the render. A read that fails for ten minutes
+stops the boot; its reason is in the machine's console output.
+
+The document holds the first-boot credentials, as the user data did. It stays
+while the module's state lists it (an object that expired would be a planned
+create, which the hand-over's plan gate refuses), and destroying the region
+removes it. A pod that reaches the metadata service of a control-plane node
+(hop limit 2) can take the role's keys and read it, as it could read the user
+data itself.
+
+The pinned node content reaches the pack as two inputs of the
 provider contract, `node_content_digest` and `node_content_version`, which the
 parent writes into every deployment from its own settings (the chart values
 `provisioner.nodeContentDigest` and `provisioner.nodeContentVersion`, which
@@ -44,12 +65,17 @@ of the repository for them.
   image of this account whose name is `noble-k3s-node-<node_content_version>`
   and whose tag `<tag prefix>/content-digest` equals `node_content_digest` (the
   node-image module writes that tag from the digest it baked), the newest of
-  two such images, in the image form of first boot (`sovereign-ops firstboot
-  run --want=<node_content_version>`), without the parent's six constants,
+  two such images, in the image form of first boot (the document's one call is
+  `sovereign-ops firstboot run --want=<node_content_version>`), without the parent's six constants,
   which the image carries. The name stays readable by version; the identity is
   the digest. No image of the pinned digest fails the plan by name ("no
   machine image holds the pinned node content ..."); nothing falls back, not
   to another image, an older one of the same name, `image_id`, nor a stock one.
+  A content version before `v1.35.10-k3s1-2` is refused at plan with both
+  versions in the message: its first-boot program does not read the document
+  the user data names, and would stop at its first command. The first version
+  that reads it is `program.readsDocumentSince` of
+  `infra/node-content/manifest.yaml`.
 - One set without the other: refused by name at plan.
 
 Workers stay on the stock image with the shell form. The precondition on
@@ -74,7 +100,7 @@ enforce it.
 | `image_id` | not empty and not an `ami-` id |
 | `admin_cidrs`, `provisioner_cidrs` | `0.0.0.0/0` or not in canonical CIDR form |
 | worker user data | larger than the 16384 bytes this cloud takes (comment lines removed, as the size guard measures it) |
-| control-plane user data | larger than the 16384 bytes this cloud takes (today: always, until first boot is smaller) |
+| control-plane user data | larger than the 16384 bytes this cloud takes |
 
 ## Limits
 

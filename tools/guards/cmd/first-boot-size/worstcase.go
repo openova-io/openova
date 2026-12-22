@@ -550,6 +550,9 @@ type packWorstCase struct {
 	Res       map[string]any `json:"res"`
 	Standins  map[string]any `json:"standins"`
 	Surfaces  []packSurface  `json:"surfaces"`
+	// Documents is the first-boot documents the pack keeps as objects
+	// (documents.go); nil for a pack that keeps none.
+	Documents *packDocuments `json:"documents"`
 }
 
 // prerender is a render of one local of a pack, with its own variables.tf

@@ -9,7 +9,7 @@
 // surface scripts/cloudinit-size-check.py renders (today's two regions and the
 // most regions the product accepts), a ceiling: the size measured when the
 // last packed entry left (for a new surface: when it entered), rounded up to
-// the next 100 bytes, written beside the hard limit. The guard has four modes.
+// the next 100 bytes, written beside the hard limit. The guard has five modes.
 //
 // The worst case of a provider is infra/providers/<provider>/user_data_worst_case.py,
 // or the data file user_data_worst_case.json the pack owns, which this guard
@@ -35,6 +35,11 @@
 // surface to D and prints "<label> TAB <bytes> TAB <limit>" for it, as the
 // size check does, and states each surface it does not admit with its size on
 // the error output.
+//
+// documents -provider P -dir D [-root R] renders the first-boot document of
+// every control plane in every layout the data file of P lists under documents
+// (documents.go), writes each to D and prints "<layout> TAB <region code> TAB
+// <file name>" for it. The first-boot program's own test reads them.
 //
 // renders -provider P -dir D [-sizes F] reads the lines "<label> TAB <bytes>
 // TAB <limit>" the size check prints (from F, or the standard input) and the
@@ -87,6 +92,7 @@
 //	go run ./cmd/first-boot-size [-root R]
 //	go run ./cmd/first-boot-size renders -provider P -dir D [-sizes F] [-root R]
 //	go run ./cmd/first-boot-size worst-case -provider P -dir D [-root R]
+//	go run ./cmd/first-boot-size documents -provider P -dir D [-root R]
 //	go run ./cmd/first-boot-size ratchet -base B -head H -body-file F [-root R]
 //
 // Each exits 1 on a finding and 2 when a file cannot be read.
@@ -202,8 +208,10 @@ func run(args []string, out, errw io.Writer) int {
 		return runRatchet(args, out, errw)
 	case "worst-case":
 		return runWorstCase(args, out, errw)
+	case "documents":
+		return runDocuments(args, out, errw)
 	}
-	say(errw, "first-boot-size: unknown mode %q (want none, renders, ratchet or worst-case)\n", mode)
+	say(errw, "first-boot-size: unknown mode %q (want none, renders, ratchet, worst-case or documents)\n", mode)
 	return 2
 }
 
