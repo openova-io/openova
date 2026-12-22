@@ -173,6 +173,7 @@ var n164Edges = []n164Edge{
 	{from: "harbor", to: "shared-data", port: 5432, peer: true},
 	{from: "grafana", to: "shared-data", port: 5432, peer: true},
 	{from: "powerdns-admin", to: "shared-data", port: 5432, peer: true},
+	{from: "org-services", to: "shared-data", port: 5432, peer: true},
 	{from: "shared-data", to: "shared-data", port: 5432, peer: true},
 	// The database engine of the region's OpenBao server logs in to the
 	// instances and rotates the static roles of the consumers (SEC-292).
@@ -358,7 +359,6 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst-system", to: "opentelemetry", port: 4317},
 	{from: "catalyst-system", to: "opentelemetry", port: 4318},
 	{from: "catalyst-system", to: "cnpg", port: 5432},
-	{from: "org-services", to: "shared-data", port: 5432},
 	{from: "gitea", to: "shared-data", port: 5432},
 	{from: "newapi", to: "shared-data", port: 5432},
 	{from: "powerdns", to: "shared-data", port: 5432},
