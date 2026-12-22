@@ -597,7 +597,8 @@ rc=0; CREATE=500 peer "$tmp/first.yaml" 3 || rc=$?
 [ "$rc" = 124 ] && [ "$(sort -u "$tmp/calls" | wc -l)" = 1 ] && [ "$(wc -l < "$tmp/calls")" -gt 1 ] \
   || fail "D19 a name server that refuses the key: exit $rc, $(cat "$tmp/calls" "$tmp/out")"
 for r in secondary lonely one upgrade install; do
-  ! yq "$peerjob | .metadata.name" "$tmp/$r.yaml" | grep -q writer || fail "D19 the render $r carries the Job of the writer"
+  d19names="$(yq "$peerjob | .metadata.name" "$tmp/$r.yaml")"
+  ! grep -q writer <<<"$d19names" || fail "D19 the render $r carries the Job of the writer"
 done
 pass "D19 an install of two regions: the hook Job ends without the other region; an ordinary Job waits for the delegation and writes the glue of both name servers"
 
