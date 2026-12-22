@@ -602,7 +602,7 @@ locals {
   # list a region reads (SOVEREIGN_REGIONS_JSON, SOVEREIGN_CONFIGURED_REGIONS_YAML)
   # carries these ids, so a region's own id is one of them, as on the Huawei
   # and local modules. The Hetzner location stays r.cloud_region: servers, load
-  # balancers, HCLOUD_LB_LOCATION and the region keys read it there.
+  # balancers and the region keys read it there.
   region_ids = [
     for i, r in var.regions :
     i == 0 ? local.region_canonical_label["primary"] : local.region_canonical_label["${r.cloud_region}-${i}"]
@@ -972,8 +972,6 @@ locals {
 
     # CLD-131 — the Flux substitutes of this pack, from its own file.
     provider_substitutes_yaml = templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
-      region                = var.region
-      sovereign_fqdn_slug   = replace(var.sovereign_fqdn, ".", "-")
       default_storage_class = var.default_storage_class
     })
     # NET-131 — no mesh layer: this module publishes no mesh endpoint
@@ -1554,8 +1552,6 @@ locals {
 
       # CLD-131 — the Flux substitutes of this pack, from its own file.
       provider_substitutes_yaml = templatefile("${path.module}/provider-substitutes.yaml.tftpl", {
-        region                = r.cloud_region
-        sovereign_fqdn_slug   = replace(var.sovereign_fqdn, ".", "-")
         default_storage_class = var.default_storage_class
       })
       # NET-131 — no mesh layer: this module publishes no mesh endpoint

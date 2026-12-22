@@ -745,6 +745,8 @@ run "qa_mode_on_body_overrides_win" {
 #      on the secondary clusters because hcloud-ccm read
 #      HCLOUD_LB_LOCATION="hel1" on the nbg1 cluster, asked Hetzner to
 #      allocate the LB in hel1, and nbg1's CCM didn't own that location.
+#      The Gateways have no such Service any more (CLD-184), so the key is
+#      written nowhere, and this run holds that too.
 #   2. OpenovaFlow canvas could not group bubbles by region — every
 #      FlowNode.region was "hel1" (the primary's region), so the canvas
 #      drew every secondary's bubbles inside the primary super-bubble.
@@ -805,24 +807,14 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
   }
 
   assert {
-    condition     = strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "HCLOUD_LB_LOCATION: \"nbg1\"")
-    error_message = "Secondary nbg1-1 cloud-init must render HCLOUD_LB_LOCATION=\"nbg1\" (r.cloud_region); got primary's hel1 instead — breaks hcloud-ccm clustermesh-apiserver LB allocation (D10/D12)."
-  }
-
-  assert {
-    condition     = !strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "HCLOUD_LB_LOCATION: \"hel1\"")
-    error_message = "Secondary nbg1-1 cloud-init must NOT carry primary's HCLOUD_LB_LOCATION=\"hel1\"."
+    condition     = !strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGION_KEY: hel1")
+    error_message = "Secondary nbg1-1 cloud-init must NOT carry the SOVEREIGN_REGION_KEY of the primary."
   }
 
   # ── Secondary sin-2 cloud-init must carry sin's own values, NOT hel1's ────
   assert {
     condition     = strcontains(local.secondary_region_flux_bootstrap["sin-2"], "SOVEREIGN_REGION_KEY: sin-2")
     error_message = "Secondary sin-2 cloud-init must render SOVEREIGN_REGION_KEY=sin-2 (each.key)."
-  }
-
-  assert {
-    condition     = strcontains(local.secondary_region_flux_bootstrap["sin-2"], "HCLOUD_LB_LOCATION: \"sin\"")
-    error_message = "Secondary sin-2 cloud-init must render HCLOUD_LB_LOCATION=\"sin\" (r.cloud_region)."
   }
 
   # ── K3s node-label must derive from the per-region `region` var, never a
@@ -908,9 +900,14 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
     error_message = "Primary cloud-init must render SOVEREIGN_REGION_KEY=hel1 (var.region) — fix must not regress the primary path."
   }
 
+  # The Gateways have no cloud load balancer Service, so no key of its name
+  # or location is written into the first boot of any region.
   assert {
-    condition     = strcontains(local.control_plane_flux_bootstrap, "HCLOUD_LB_LOCATION: \"hel1\"")
-    error_message = "Primary cloud-init must render HCLOUD_LB_LOCATION=\"hel1\" (var.region)."
+    condition = alltrue([
+      for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) :
+      !can(regex("(?m)^ *(HCLOUD_LB_LOCATION|SOVEREIGN_FQDN_SLUG):", doc))
+    ])
+    error_message = "No cloud-init may write HCLOUD_LB_LOCATION or SOVEREIGN_FQDN_SLUG: no release of the pack reads them, and first boot has a size ceiling."
   }
 
   assert {
