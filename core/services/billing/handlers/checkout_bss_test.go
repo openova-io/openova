@@ -602,3 +602,58 @@ func TestCheckout_ThirdDecimalTotal_QuotedAndSettled(t *testing.T) {
 		t.Fatalf("unexpected store interactions: %v", err)
 	}
 }
+
+// A voucher code is one code whatever its case and the blanks around it: the
+// checkout redeems the stored, upper-case spelling, as the preview reads it.
+func TestCheckout_VoucherTypedInLowerCase_RedeemsTheStoredCode(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	h := &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t))}
+
+	// The voucher is 3.990 OMR short, so the answer after its redemption is
+	// the 402 of the rolled-back transaction.
+	expectCustomer(mock, "user-case", "cust-case", "tenant-cust-case")
+	expectLockRedeemBalance(mock, "cust-case", "SPRING-GIFT-2026", 10, 10000000)
+	mock.ExpectRollback()
+
+	assertInsufficientCredit(t, postXLCheckout(t, h, "user-case", "cust-case", " spring-Gift-2026 "), 3990000)
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unexpected store interactions: %v", err)
+	}
+}
+
+// The admin promo routes write and retire the same upper-case spelling.
+func TestAdminPromos_CodeIsUpperCase(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	h := &Handler{Store: store.New(db)}
+
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO promo_codes")).
+		WithArgs("SPRING-GIFT-2026", 10, "", "", true, 1).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	rec := httptest.NewRecorder()
+	h.AdminUpsertPromo(rec, withSuperadmin(httptest.NewRequest(http.MethodPost, "/billing/admin/promos",
+		strings.NewReader(`{"code":"spring-gift-2026","credit_omr":10,"active":true,"max_redemptions":1}`))))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":"SPRING-GIFT-2026"`) {
+		t.Fatalf("upsert: want 200 with the upper-case code, got %d (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE promo_codes SET deleted_at = now()")).
+		WithArgs("SPRING-GIFT-2026").WillReturnResult(sqlmock.NewResult(0, 1))
+	r := httptest.NewRequest(http.MethodDelete, "/billing/admin/promos/spring-gift-2026", nil)
+	r.SetPathValue("code", "spring-gift-2026")
+	rec = httptest.NewRecorder()
+	h.AdminDeletePromo(rec, withSuperadmin(r))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete: want 200, got %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unexpected store interactions: %v", err)
+	}
+}

@@ -219,6 +219,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	// Voucher codes are stored in upper case; the preview reads them the same.
+	req.PromoCode = strings.ToUpper(strings.TrimSpace(req.PromoCode))
 	if req.PlanID == "" || req.TenantID == "" {
 		respond.Error(w, http.StatusBadRequest, "plan_id and tenant_id are required")
 		return
@@ -591,6 +593,8 @@ func (h *Handler) AdminUpsertPromo(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// One spelling per code: the preview and the checkout look it up in upper case.
+	p.Code = strings.ToUpper(p.Code)
 	if err := h.Store.UpsertPromoCode(r.Context(), &p); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to save promo")
 		return
@@ -608,7 +612,7 @@ func (h *Handler) AdminDeletePromo(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "code path parameter is required")
 		return
 	}
-	if err := h.Store.DeletePromoCode(r.Context(), code); err != nil {
+	if err := h.Store.DeletePromoCode(r.Context(), strings.ToUpper(code)); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			respond.Error(w, http.StatusNotFound, "promo code not found")
 			return
