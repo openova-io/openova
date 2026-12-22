@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-22T20:30:04Z` |
+| Last refreshed | `2026-12-22T20:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-22T20:32 | [#11293](https://github.com/openova-io/openova/pull/11293) | #7087 | docs(ledger): plan update |
 | 2026-12-22T19:59 | [#11288](https://github.com/openova-io/openova/pull/11288) | #7087 | docs(ledger): plan update |
 | 2026-12-22T19:32 | [#11287](https://github.com/openova-io/openova/pull/11287) | fix(catalog): six Blueprint cards name no installation in th |  |
 | 2026-12-22T18:20 | [#11286](https://github.com/openova-io/openova/pull/11286) | fix: two install stoppers of a pair in two clouds (pull secr |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T20:34 | [#11241](https://github.com/openova-io/openova/pull/11241) | #11230 | fix(provisioner): a request that names two clouds is accepte |
 | 2026-12-21T17:33 | [#11240](https://github.com/openova-io/openova/pull/11240) | #11223 | fix(firstboot): the parent's constants come from the image |
 | 2026-12-21T12:54 | [#11239](https://github.com/openova-io/openova/pull/11239) | #7087 | docs(ledger): plan update |
-| 2026-12-21T14:51 | [#11238](https://github.com/openova-io/openova/pull/11238) | #11236 | fix(aws): a region paired with another provider group carrie |
 
 ---
 
