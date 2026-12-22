@@ -504,7 +504,7 @@ func fromRecord(rec store.Record) *Deployment {
 	// in restoreFromStore via shouldResumePhase1 + resumePhase1Watch.
 	if isPhase0InFlightStatus(rec.Status) {
 		dep.Status = "failed"
-		dep.Error = "catalyst-api restarted during provisioning — this deployment was abandoned mid-apply. Hetzner resources tagged with `catalyst-deployment-id=" + rec.ID + "` are orphans and must be purged manually (hcloud server, lb, network, firewall, ssh-key) before retrying. The wizard cannot resume — start a new deployment." + rec.Request.CloudIdentity.Leftover() // SOV-405: a minted key not revoked
+		dep.Error = "catalyst-api restarted during provisioning — this deployment was abandoned mid-apply. Cloud resources tagged with `catalyst-deployment-id=" + rec.ID + "` are orphans and must be purged manually (servers, load balancers, networks, firewalls, ssh keys) before retrying. The wizard cannot resume — start a new deployment." + rec.Request.CloudIdentity.Leftover() // SOV-405: a minted key not revoked
 		dep.FinishedAt = time.Now()
 	}
 	return dep
@@ -1483,21 +1483,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 			operatorFilled = true // the files hold no blank value
 		}
 	}
-	if req.Provider == "huawei" {
-		// The worker minimum and the flavor floors are the adapter's
-		// Normalize, read from the cloud profile (CLD-103). Object Storage
-		// uses the same IAM AK/SK as compute (#2528): fill only the fields
-		// the body left empty (separate Object Storage keys in a body win).
-		if req.ObjectStorageAccessKey == "" {
-			req.ObjectStorageAccessKey = req.Credential("access_key")
-		}
-		if req.ObjectStorageSecretKey == "" {
-			req.ObjectStorageSecretKey = req.Credential("secret_key")
-		}
-		if req.ObjectStorageRegion == "" {
-			req.ObjectStorageRegion = req.Credential("region")
-		}
-	}
+	fillObjectStorageFromAccountKeys(&req)
 
 	// Mint the deployment ID NOW (before bucket-name derivation) so the
 	// per-Sovereign Object Storage bucket name (issue #371, Fix #111) can
@@ -1528,12 +1514,10 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		// <fqdn-dashed>-<id-prefix>` shape but the namer lives in
 		// providers/huawei). Wave 4 (#2140) wires this off req.Provider
 		// so a POST with provider=huawei lands on the Huawei adapter's
-		// BucketNameForDeployment; empty/unset Provider falls back to
-		// "hetzner" for the back-compat path.
-		providerName := strings.ToLower(strings.TrimSpace(req.Provider))
-		if providerName == "" {
-			providerName = "hetzner"
-		}
+		// BucketNameForDeployment. The provider is the body's, else the one
+		// its regions name; a request that names none gets no name here and
+		// admission refuses it with 400 `provider` below.
+		providerName := provisioner.ResolveProvider(&req)
 		if cp, perr := providers.Get(providerName); perr == nil {
 			if namer, ok := cp.(providers.ObjectStorageNamer); ok {
 				req.ObjectStorageBucket = namer.BucketNameForDeployment(req.SovereignFQDN, id)
@@ -2674,6 +2658,22 @@ func (h *Handler) emitWatchEvent(dep *Deployment, ev provisioner.Event) {
 			"component", recorded.Component,
 			"err", err,
 		)
+	}
+}
+
+// fillObjectStorageFromAccountKeys fills each Object Storage field the body
+// left empty from the server-only account keys access_key, secret_key and
+// region (#2528), which a cloud whose Object Storage takes the account's own
+// keys declares. Keys in the body win; a pack declaring none keeps its fields.
+func fillObjectStorageFromAccountKeys(req *provisioner.Request) {
+	if req.ObjectStorageAccessKey == "" {
+		req.ObjectStorageAccessKey = req.Credential("access_key")
+	}
+	if req.ObjectStorageSecretKey == "" {
+		req.ObjectStorageSecretKey = req.Credential("secret_key")
+	}
+	if req.ObjectStorageRegion == "" {
+		req.ObjectStorageRegion = req.Credential("region")
 	}
 }
 

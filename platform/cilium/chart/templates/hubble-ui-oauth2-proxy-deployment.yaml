@@ -84,7 +84,7 @@ spec:
                the jwks/redeem backchannel legs against the in-cluster keycloak
                Service instead of the PUBLIC issuer. oauth2-proxy's default
                boot-time discovery dials --oidc-issuer-url (auth.<fqdn>), which
-               hairpins pod->gateway EIP->keycloak; under the step-08 deny-egress
+               hairpins pod->gateway public IP->keycloak; under the step-08 deny-egress
                hold that round-trip exceeds the 30s discovery timeout on a
                freshly-rolled pod -> CrashLoop (hw250 live, #5059). --oidc-issuer-url
                stays PUBLIC (iss-claim validation must match the token's iss) and

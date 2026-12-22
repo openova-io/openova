@@ -246,10 +246,6 @@ accepted:
     path: .claude
     reason: not changed in 30 days; owed (read by
       scripts/check-single-replica-rollout.py:80)
-  - workflow: .github/workflows/check-vendor-coupling.yaml
-    path: docs/archive/omantel-handover-wbs.md
-    reason: not changed in 30 days; owed (read by
-      scripts/check-vendor-coupling.sh:79)
   - workflow: .github/workflows/foundation-gate.yaml
     path: products/ops-records/internal/store/migrations/0001_ops_records.up.sql
     reason: not changed in 30 days; owed (read by
@@ -462,10 +458,6 @@ ignore:
     path: docs/PRINCIPLES.md
     reason: a document that a message or a comment names; no step reads it
       (named by scripts/check-netpol-egress-completeness.py:18)
-  - workflow: .github/workflows/check-vendor-coupling.yaml
-    path: docs/PRINCIPLES.md
-    reason: a document that a message or a comment names; no step reads it
-      (named by scripts/check-vendor-coupling.sh:80)
   - workflow: .github/workflows/blueprint-admission-validate.yml
     path: scripts/generate-catalog.py
     reason: named only in a message, a comment or a docstring; no step reads

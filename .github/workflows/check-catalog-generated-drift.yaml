@@ -45,6 +45,9 @@ on:
       - 'tools/guards/cmd/kit-rings/main.go'
       - 'tools/guards/cmd/kit-rings/write.sh'
       - 'products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts'
+      - 'tools/guards/cmd/display-terms/main.go'
+      - 'products/catalyst/bootstrap/api/internal/jobs/displayterms.generated.go'
+      - 'products/catalyst/bootstrap/ui/src/shared/constants/displayTerms.generated.ts'
       - 'tools/guards/cmd/storefront-list/main.go'
       - '.github/workflows/check-catalog-generated-drift.yaml'
       - 'scripts/acceptance-gate.py'
@@ -72,6 +75,9 @@ on:
       - 'tools/guards/cmd/kit-rings/main.go'
       - 'tools/guards/cmd/kit-rings/write.sh'
       - 'products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts'
+      - 'tools/guards/cmd/display-terms/main.go'
+      - 'products/catalyst/bootstrap/api/internal/jobs/displayterms.generated.go'
+      - 'products/catalyst/bootstrap/ui/src/shared/constants/displayTerms.generated.ts'
       - 'tools/guards/cmd/storefront-list/main.go'
   workflow_dispatch:
 
@@ -134,7 +140,7 @@ jobs:
           go-version-file: tools/guards/go.mod
           cache: false
 
-      - name: Fail if the wizard ring list and the component logos drifted (SVC-230)
+      - name: Fail if the wizard ring list, the component logos or the display terms drifted (SVC-230, CLD-212)
         run: sh tools/guards/cmd/kit-rings/write.sh --check
 
       # Output 6 of the catalogue (BSS-170): the storefront's application list, written in Go from
