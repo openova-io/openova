@@ -110,33 +110,69 @@ func (m mapper) path(r ref) (string, error) {
 	return p + "/" + r.Repo, nil
 }
 
+// planImages writes into a Plan of the system-upgrade-controller the images
+// the controller runs: spec.upgrade.image and spec.prepare.image without tag
+// and digest get spec.version as the tag, "+" written as "-". Such an image in
+// a Plan without spec.version (its version comes from a channel at run time)
+// is an error: no release can hold it.
+func planImages(o map[string]interface{}) error {
+	api, _ := o["apiVersion"].(string)
+	if o["kind"] != "Plan" || !strings.HasPrefix(api, "upgrade.cattle.io/") {
+		return nil
+	}
+	spec, _ := o["spec"].(map[string]interface{})
+	version, _ := spec["version"].(string)
+	for _, step := range []string{"prepare", "upgrade"} {
+		c, _ := spec[step].(map[string]interface{})
+		image, _ := c["image"].(string)
+		if image == "" || strings.Contains(image, "@") || strings.LastIndex(image, ":") > strings.LastIndex(image, "/") {
+			continue
+		}
+		if version == "" {
+			meta, _ := o["metadata"].(map[string]interface{})
+			return fmt.Errorf("the Plan %v: spec.%s.image %s has no tag and the Plan no spec.version", meta["name"], step, image)
+		}
+		c["image"] = image + ":" + strings.ReplaceAll(version, "+", "-")
+	}
+	return nil
+}
+
 // imagesIn returns every string value of a key "image" or "imageName" in the
-// YAML documents of text. A document that is not YAML is an error.
+// YAML documents of text, the images of a Plan as planImages completes them. A
+// document that is not YAML is an error.
 func imagesIn(text []byte) ([]string, error) {
 	var out []string
-	var walk func(v interface{})
-	walk = func(v interface{}) {
+	var walk func(v interface{}) error
+	walk = func(v interface{}) error {
 		switch t := v.(type) {
 		case map[string]interface{}:
+			if err := planImages(t); err != nil {
+				return err
+			}
 			for k, e := range t {
 				if s, ok := e.(string); ok && (k == "image" || k == "imageName") {
 					out = append(out, s)
-				} else {
-					walk(e)
+				} else if err := walk(e); err != nil {
+					return err
 				}
 			}
 		case []interface{}:
 			for _, e := range t {
-				walk(e)
+				if err := walk(e); err != nil {
+					return err
+				}
 			}
 		}
+		return nil
 	}
 	for i, doc := range splitDocs(text) {
 		var v interface{}
 		if err := yaml.Unmarshal(doc, &v); err != nil {
 			return nil, fmt.Errorf("document %d: %w", i+1, err)
 		}
-		walk(v)
+		if err := walk(v); err != nil {
+			return nil, fmt.Errorf("document %d: %w", i+1, err)
+		}
 	}
 	return out, nil
 }
