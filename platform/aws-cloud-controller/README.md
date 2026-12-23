@@ -5,8 +5,13 @@
 
 1. **What it is.** The cloud controller of a Sovereign region on AWS: the
    upstream AWS cloud controller manager (`aws-cloud-controller-manager` chart
-   0.0.12, controller v1.35.0, pinned by version in `chart/Chart.yaml` and by
-   the archive's sha256 in `chart/values.yaml`).
+   0.0.12, pinned by version in `chart/Chart.yaml` and by the archive's sha256
+   in `chart/values.yaml`) with the controller image v1.35.3, pinned by tag and
+   digest in `chart/values.yaml`. The chart's own default image, v1.35.0, does
+   not hold: its route controller fails every pass once the table has two
+   routes to machines (kubernetes/cloud-provider-aws issue 1351). The first
+   releases that list many routes are v1.34.4, v1.35.3, v1.36.1 and v1.37.0;
+   take the line of the cluster's Kubernetes version.
 2. **Its role in Catalyst.** Control plane, host cluster only (namespace
    `kube-system`, on the control-plane node). It is the AWS counterpart of
    `bp-hcloud-ccm` (the first cloud) and `bp-huawei-cloud-controller` (the
@@ -68,8 +73,9 @@
    blackhole: the controller lists it as such and deletes it at its next
    pass (every 10 s), and it deletes a blackhole of the same range before it
    writes a new route. Two cases stop its pass: a route to a machine the
-   cloud no longer knows (about an hour after termination) fails the one
-   DescribeInstances call of the listing, and a route to a live machine with
+   cloud no longer knows (about an hour after termination) fails the
+   listing, whose DescribeInstances call names every machine of the table
+   (tried one by one when it fails), and a route to a live machine with
    no Node fails the name lookup. Neither occurs while the controller runs
    when the machine goes: the pack's workers are only replaced by a wipe, a
    day-2 pool shrinks with the controller running, and k3s never deletes a
