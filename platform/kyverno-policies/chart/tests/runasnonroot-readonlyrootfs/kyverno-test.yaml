@@ -5,9 +5,12 @@
 # with the kyverno CLI v1.19.2. The legacy policy had two rules, so each
 # resource had two results there: runAsNonRoot (pass for cases 1 to 3, fail
 # for 4 to 6) and readOnlyRootFilesystem (pass for 1, 2, 4 and 5, fail for 3
-# and 6); case 7 was skipped by both. The ValidatingPolicy has no rule names
+# and 6); the last case was skipped by both. The ValidatingPolicy has no rule names
 # and one result per resource: fail when either rule failed, pass when both
-# passed, skip when both skipped. The resources are the same.
+# passed, skip when both skipped.
+# The legacy policy read a CronJob at spec.template, where it has nothing, and
+# reported every CronJob. Each kind is now read at its own path, so case 6
+# passes; cases 7 and 8 are CronJobs that must still fail, one per check.
 #
 # policy.yaml is the render of the template with the chart defaults;
 # tests/suites-current.sh fails when it is not the current render.
@@ -56,6 +59,18 @@ results:
     kind: CronJob
     resources:
       - example/cronjob-compliant-template
+    result: pass
+  - policy: runasnonroot-readonlyrootfs
+    isValidatingPolicy: true
+    kind: CronJob
+    resources:
+      - example/cronjob-root-user
+    result: fail
+  - policy: runasnonroot-readonlyrootfs
+    isValidatingPolicy: true
+    kind: CronJob
+    resources:
+      - example/cronjob-writable-rootfs
     result: fail
   - policy: runasnonroot-readonlyrootfs
     isValidatingPolicy: true

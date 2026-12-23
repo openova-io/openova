@@ -39,11 +39,15 @@ spec:
       expression: "!(object.metadata.?namespace.orValue('') in ['kube-system', 'flux-system', 'cilium', 'cilium-gateway', 'dragonfly', 'cert-manager', 'openova-system', 'catalyst', 'kyverno', 'monitoring', 'ingress', 'sso-bridge', 'falco'])"
     - name: containers-with-env
       expression: >-
-        object.spec.?containers.orValue(object.spec.?template.?spec.?containers.orValue([])).exists(c,
+        object.spec.?containers.orValue(
+        object.spec.?jobTemplate.?spec.?template.?spec.?containers.orValue(
+        object.spec.?template.?spec.?containers.orValue([]))).exists(c,
         size(c.?env.orValue([])) > 0)
   validations:
     - expression: >-
-        object.spec.?containers.orValue(object.spec.?template.?spec.?containers.orValue([])).all(c,
+        object.spec.?containers.orValue(
+        object.spec.?jobTemplate.?spec.?template.?spec.?containers.orValue(
+        object.spec.?template.?spec.?containers.orValue([]))).all(c,
         c.?env.orValue([]).all(e,
         e.?value.orValue('') == '' || !e.name.matches('(?i)(PASSWORD|TOKEN|KEY|SECRET)')))
       message: >-
