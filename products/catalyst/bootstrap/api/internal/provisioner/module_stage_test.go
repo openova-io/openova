@@ -115,7 +115,7 @@ func (r *stagedReads) expressions(node hclsyntax.Node, dir string) {
 // template checks the files a staged template reads itself. A template has no
 // path.module; a relative path in it starts at the folder OpenTofu runs in.
 func (r *stagedReads) template(file string) {
-	src, err := os.ReadFile(file)
+	src, err := os.ReadFile(file) //nolint:gosec // a file of the test's own staged copy
 	if err != nil || r.seen[file] {
 		return // exists reported the missing file
 	}
@@ -299,7 +299,7 @@ func TestStageModule_LeavesOutOnlyWhatMustNotBeThere(t *testing.T) {
 		t.Errorf("workdir holds %v (%v)\nwant %v", got, err, want)
 	}
 	for _, own := range []string{tfvarsFile, stateFile} {
-		if raw, err := os.ReadFile(filepath.Join(dst, own)); err != nil || string(raw) != "own" {
+		if raw, err := os.ReadFile(filepath.Join(dst, own)); err != nil || string(raw) != "own" { //nolint:gosec // a file of the test's own staged copy
 			t.Errorf("%s = %q (%v): the deployment's own file changed", own, raw, err)
 		}
 	}
@@ -319,7 +319,7 @@ func TestStageModule_LeavesOutOnlyWhatMustNotBeThere(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(dst, "main.tf")); err != nil || !info.ModTime().Equal(past) {
 		t.Errorf("the unchanged main.tf was written again (%v)", err)
 	}
-	if raw, err := os.ReadFile(filepath.Join(dst, "profile.yaml")); err != nil || string(raw) != "changed" {
+	if raw, err := os.ReadFile(filepath.Join(dst, "profile.yaml")); err != nil || string(raw) != "changed" { //nolint:gosec // a file of the test's own staged copy
 		t.Errorf("profile.yaml = %q (%v), want the changed content", raw, err)
 	}
 }
