@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-object-bucket
 spec:
-  version: 0.1.2
+  version: 0.1.3
   class: data-service
   lifecycle: experimental
   visibility: unlisted

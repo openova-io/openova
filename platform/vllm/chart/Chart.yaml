@@ -12,7 +12,7 @@ description: |
   (ClusterIP) and only from the model gateway's namespace, which meters
   every call (docs/adr/0034-later-products-ai-hub-and-open-banking.md).
 type: application
-version: 1.0.1
+version: 1.0.2
 appVersion: "0.6.4.post1"
 keywords: [catalyst, blueprint, vllm, llm, inference, openai-compatible, gpu, ai]
 maintainers:

@@ -9,7 +9,7 @@ description: |
   link's state in the ConfigMap kube-system/site-tunnel-status. Installed by
   bootstrap-kit slot 26c; a region of one provider renders nothing.
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "0.1.0"
 keywords: [catalyst, blueprint, site-tunnel, wireguard, multi-region, network]
 maintainers:

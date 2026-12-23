@@ -7,7 +7,7 @@ secondary: false
 # image it pushes from main here.
 image:
   repository: ghcr.io/openova-io/openova/axon
-  digest: sha256:8d188cdb3c02568bd970f8a00f4822daba249df2ea7c3ce25e1be0c95635ffbd
+  digest: sha256:a21d93cbfbde24a886016def156a82b16a17b8e7a401afa51c2938294e465969
 
 # The login the Pod pulls its image with. After the cutover the node pulls it
 # from the Sovereign's own registry, project openova-io, which is private and

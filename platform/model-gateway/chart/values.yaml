@@ -124,7 +124,7 @@ meter:
   # main here. The stub back end runs the same image (subcommand stub).
   image:
     repository: ghcr.io/openova-io/openova/services-model-meter
-    digest: sha256:23698cf723447ff5b147b7e0d2c5ec7036327e8ac212b1895df2c42f55142662
+    digest: sha256:84e89c75e23a972e60d7ecc13e22b8b1b8e6f38b2b0f2cd7e1642c22d739fae8
 
 # Publishes the gateway to this Sovereign's children (AIP-321): an HTTPRoute
 # model-gateway on the shared Gateway kube-system/cilium-gateway sends

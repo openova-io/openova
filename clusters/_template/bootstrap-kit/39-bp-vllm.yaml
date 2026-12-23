@@ -87,7 +87,7 @@ spec:
       # keeps this in sync with chart bumps; the
       # scripts/check-bootstrap-kit-pin-sync.sh CI gate fails the build
       # if drift is introduced.
-      version: 1.0.1
+      version: 1.0.2
       sourceRef:
         kind: HelmRepository
         name: bp-vllm
