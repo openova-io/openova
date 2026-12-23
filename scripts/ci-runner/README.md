@@ -201,8 +201,10 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `scripts/ci-runner/`; the tool's own tests check the rule on trees they write.
   `run-push.sh` asks the same rule when it names why a selected workflow was not run, so a
   workflow whose first job is a test and whose second pushes is no longer called a check.
-  `release-key-resign.yaml` has no push trigger and runs only by `-dispatch` (step 5 of a
-  rotation of the release key, `docs/RUNBOOKS.md` 2.16). So do `cut-release-candidate.yaml`
+  `release-key-resign.yaml` has no push trigger and runs only by `-dispatch`: it signs what a
+  release of `main` lists and what does not verify yet with the release key; `all=true` signs
+  every row again (step 5 of a rotation of the release key, `docs/RUNBOOKS.md` 2.16). Its line
+  gives it 12 hours, for a full matrix. So do `cut-release-candidate.yaml`
   (the cut of a release candidate; `dry_run=true` checks and pushes nothing) and
   `build-bp-model-gateway.yaml` (`commit=<sha>`; on GitHub a `workflow_run` the runner does not
   start). So do `release-flight.yaml` (the flight: `wipe_existing=<id> candidate_id=<id>

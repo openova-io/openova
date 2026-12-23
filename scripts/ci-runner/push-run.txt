@@ -67,8 +67,11 @@ build-node-content.yaml
 # build-projector.yaml its pin is controllers.projector of the catalyst chart, whose values ship it off (enabled: false), so no Sovereign runs the image
 # Started only by `run-push.sh -dispatch` (its one trigger is workflow_dispatch, so no push
 # selects it): step 5 of a rotation of the release key (docs/RUNBOOKS.md 2.16) signs again,
-# with the key of the runner, every chart and image a release of main lists (FND-065).
-release-key-resign.yaml
+# with the key of the runner, every chart and image a release of main lists (FND-065); without all=true it
+# signs only those that do not verify yet. Its worst case is a full matrix, 256 legs, 8 at once: 32 rounds
+# between the jobs list and verify, which may take 60 minutes each. The 4 hours of a line without a bound
+# leave a round under 4 minutes; 12 hours, the most a line may state, leave it 18 (a leg is cut at 30).
+release-key-resign.yaml timeout=12h
 # Started only by `run-push.sh -dispatch` (no push trigger; a merge releases nothing): the cut
 # of a release candidate (FND-015, FND-143) releases every changed chart, leaves first and the
 # umbrella last, and pushes rc/<id> with the release writer's key; with dry_run=true it runs
