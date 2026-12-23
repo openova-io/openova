@@ -33,6 +33,17 @@ test("several prompts and n: one block of choices each, tokens summed, echo in f
   assert.equal(s.engine.seen[0].spec.body.max_tokens, 9);
 });
 
+test("a suffix: the text between the two is asked for", async () => {
+  const r = await complete({ prompt: "def f(x):\n", suffix: "\n    return y" });
+  assert.equal(r.headers.get("x-openova-emulated"), "completions,suffix");
+  assert.equal((await r.json()).choices[0].text, " world");
+  const { system, body } = s.engine.seen[0].spec;
+  assert.match(system, /^Fill the gap/);
+  assert.equal(body.messages[0].content[0].text, "<before>def f(x):\n</before>\n<after>\n    return y</after>");
+  assert.equal((await complete({ suffix: "" })).headers.get("x-openova-emulated"), "completions");
+  assert.equal((await complete({ store: true })).headers.get("x-openova-ignored"), "store");
+});
+
 test("the stream", async () => {
   const all = events(await (await complete({ prompt: ["a", "b"], echo: true, stream: true, stream_options: { include_usage: true } })).text());
   assert.equal(all.pop(), "[DONE]");
@@ -58,7 +69,7 @@ test("the first failure stops the other prompts and is the one answered", async 
 test("what is refused, and under which name", async () => {
   for (const [more, param] of [
     [{ prompt: undefined }, "prompt"], [{ prompt: [] }, "prompt"], [{ prompt: [1, 2] }, "prompt"], [{ prompt: [[1], [2]] }, "prompt"], [{ prompt: { a: 1 } }, "prompt"],
-    [{ suffix: "x" }, "suffix"], [{ logprobs: 0 }, "logprobs"], [{ logprobs: 3 }, "logprobs"], [{ best_of: 3 }, "best_of"], [{ n: 2, best_of: 3 }, "best_of"],
+    [{ suffix: 5 }, "suffix"], [{ logprobs: 0 }, "logprobs"], [{ logprobs: 3 }, "logprobs"], [{ best_of: 3 }, "best_of"], [{ n: 2, best_of: 3 }, "best_of"],
     [{ max_tokens: 0 }, "max_tokens"], [{ echo: "yes" }, "echo"], [{ n: 99 }, "n"], [{ prompt: Array(100).fill("x"), n: 2 }, "prompt"], [{ temperature: "hot" }, "temperature"],
   ] as const) {
     const r = await complete(more);

@@ -61,6 +61,10 @@ on:
       - 'core/controllers/application/internal/controller/dns_items.go'
       - 'core/controllers/pkg/regionfile/**'
       - 'infra/providers/**'
+      # read by the releasebuild package's test of every Blueprint's chart
+      # reference (release_forms_test.go).
+      - 'platform/*/blueprint.yaml'
+      - 'products/*/blueprint.yaml'
       - 'platform/_capabilities/object-storage.yaml'
       - 'platform/openbao/chart/values.yaml'
       - 'platform/openbao/chart/templates/listener-ca.yaml'

@@ -2,7 +2,7 @@
 // refuse, errors, stop strings, unwrapping, disconnect, deadline and shutdown.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Disconnected, HttpError, type Generation, type LimitInfo, type Logins, type ProviderBody, type RunEvent, type RunSpec, type Sink, type Upstream } from "../src/core.js";
+import { Disconnected, HttpError, type Generation, type KeyPlace, type LimitInfo, type Logins, type ProviderBody, type RunEvent, type RunSpec, type Sink, type Upstream } from "../src/core.js";
 import { AxonEngine, type EngineOptions } from "../src/engine.js";
 import { Pool, type Login } from "../src/pool.js";
 
@@ -15,13 +15,13 @@ type Step = RunEvent | Promise<unknown> | "hang";
 type Script = Step[] | ((spec: RunSpec, token: string) => Step[]);
 
 class Fake implements Upstream {
-  runs: { spec: RunSpec; token: string; ended: boolean }[] = [];
+  runs: { spec: RunSpec; token: string; key?: KeyPlace; ended: boolean }[] = [];
   open = 0;
   most = 0;
   closed = false;
   constructor(private script: Script | ((n: number) => Script)[] | Script[]) {}
-  async *run(spec: RunSpec, token: string, signal: AbortSignal): AsyncGenerator<RunEvent> {
-    const run = { spec, token, ended: false };
+  async *run(spec: RunSpec, token: string, signal: AbortSignal, key?: KeyPlace): AsyncGenerator<RunEvent> {
+    const run = { spec, token, key, ended: false };
     const n = this.runs.push(run) - 1;
     this.most = Math.max(this.most, ++this.open);
     try {
@@ -448,6 +448,25 @@ const picky = (refuses: (b: ProviderBody) => string | undefined): Script => (spe
   return why ? [fail(400, why)] : [...text("ok"), end()];
 };
 
+test("a country the provider does not search from is left out, for whoever names it next too", async () => {
+  const search = (country: string, city?: string) => ({ type: "web_search_20250305", name: "web_search", user_location: { type: "approximate", country, ...(city && { city }) } });
+  const countryOf = (b: any) => b.tools?.[0].user_location?.country;
+  const { engine, upstream } = setup(picky((b) => (countryOf(b) === "OM" ? "tools.0.web_search_20250305: Country code OM is not supported." : undefined)));
+  const ask = async (tool: object) => {
+    const g = gen({ body: { tools: [tool] as never } });
+    await engine.generate(g);
+    return [g.ignored, (upstream.runs.at(-1)!.spec.body.tools as any)[0].user_location, upstream.runs.length];
+  };
+  const field = "web_search_options.user_location";
+  assert.deepEqual(await ask(search("OM", "Muscat")), [[field], { type: "approximate", city: "Muscat" }, 2]);
+  assert.deepEqual(await ask(search("OM")), [[field], undefined, 3]);
+  assert.deepEqual(await ask(search("DE")), [[], { type: "approximate", country: "DE" }, 4]);
+  // refused at the same moment, each is asked again
+  const both = setup(picky((b) => (countryOf(b) === "OM" ? "tools.0.web_search_20250305: Country code OM is not supported." : undefined)));
+  await Promise.all([1, 2, 3].map(() => both.engine.generate(gen({ body: { tools: [search("OM")] as never } }))));
+  assert.equal(both.upstream.runs.length, 6);
+});
+
 test("a field a model refuses is dropped, named, and not sent to that model again", async () => {
   for (const [field, name, message] of [
     ["temperature", "temperature", "`temperature` is deprecated for this model."],
@@ -546,6 +565,9 @@ test("provider errors in the OpenAI shape", async () => {
     [413, "Request too large", 413, "request_too_large", null],
     [404, "model: claude-x", 404, "model_not_found", "model", "model not found"],
     [400, "Your credit balance is too low", 429, "rate_limit_exceeded", null],
+    [400, "You have reached your specified API usage limits. You will regain access on 2026-09-01 at 00:00 UTC.", 429, "rate_limit_exceeded", null],
+    [400, "You have reached your specified workspace API usage limits. You will regain access on 2026-09-01 at 00:00 UTC.", 429, "rate_limit_exceeded", null],
+    [429, "You have reached your API usage limits: your organization has crossed its monthly API usage threshold.", 429, "rate_limit_exceeded", null],
     [400, "This organization has been disabled.", 503, "simulation_credential_invalid", null],
   ];
   for (const [status, message, to, code, param, words] of cases) {
@@ -559,6 +581,88 @@ test("an error message never holds a token or the name of a login", async () => 
   const { engine } = setup([fail(400, "bad tok-acct-7 for acct-7, sk-ant-oat01-AbC_d-9 and acct-77")], { logins: pool("acct-7") });
   const err = await rejects(engine.generate(gen()), 400, "invalid_request");
   assert.equal(err.message, "bad [redacted] for [redacted], [redacted] and acct-77");
+});
+
+test("a run gets the place of its login's key, and the pool hears until when a spent account rests", async () => {
+  const failed: unknown[][] = [];
+  const given = { name: "k", token: "tok-k", key: { platform: "aws", region: "eu-west-1", workspaceId: "w" } } as const;
+  let left = 3;
+  const logins: Logins = { size: 1, acquire: () => { if (!left--) throw new HttpError(429, "rate_limit_exceeded", "x", 600); return given; }, release() {}, failed: (...a) => void failed.push(a), observe() {} };
+  const day = Date.parse("2026-09-01T00:00Z");
+  for (const [status, message, until] of [
+    [429, "You have reached your API usage limits: x. You will regain access on 2026-09-01 at 00:00 UTC.", day],
+    [429, "You have reached your API usage limits.", Infinity],
+    [400, "Your credit balance is too low to access the Anthropic API.", Infinity],
+    [402, "There's an issue with your billing or payment information.", Infinity],
+    [429, "slow down", undefined],
+  ] as const) {
+    left = 1;
+    const { engine, upstream } = setup([fail(status, message)], { logins });
+    const err = await rejects(engine.generate(gen()), 429, "rate_limit_exceeded");
+    assert.equal(err.retryAfter, 600);
+    assert.deepEqual(upstream.runs[0]!.key, given.key);
+    assert.deepEqual(failed.pop(), ["k", "tok-k", 429, "m1", { spentUntil: until, doubtful: false, said: message }]);
+  }
+});
+
+test("a key beside sign-ins: who rests, who answers, and what the caller hears", async () => {
+  const ARN = "User: arn:aws:sts::123456789012:assumed-role/r/s is not authorized to perform: aws-external-anthropic:CreateInference on wrkspc_01Ab";
+  const ok = [...text("ok"), end()];
+  const extra = fail(429, "Extra usage is required for long context requests.");
+  const odd = fail(403, "Request not allowed");
+  // what each login answers; the outcome; who is at rest afterwards, with its seconds
+  const cases: [string, Record<string, Step[]>, [number, number | undefined] | "ok", Record<string, number>][] = [
+    ["an odd request does not send all others to the key", { a: [odd], k: ok }, "ok", {}],
+    ["nor do words of a key in the refusal of a sign-in", { a: [fail(403, "Your API key does not have permission to use the specified resource.")], b: [fail(403, "Your organization or workspace is not allowed to perform this operation.")] }, [403, undefined], {}],
+    ["a key that another key shows to be at fault rests", { k: [odd], k2: ok }, "ok", { k: 300 }],
+    ["two sign-ins refuse what the key may", { a: [extra], b: [extra], k: ok }, "ok", {}],
+    ["and what it may not either", { a: [extra], b: [extra], k: [extra] }, [400, undefined], {}],
+    ["the wait is that of the spent key", { a: [extra], k: [fail(402, "billing")] }, [429, 600], { k: 600 }],
+    ["a key without permission beside a limited sign-in", { a: [fail(429, "limit")], k: [fail(403, ARN)] }, [429, 60], { a: 60, k: 300 }],
+    ["a refusal nobody knows, beside a limited sign-in", { a: [fail(429, "limit")], k: [odd] }, [429, 60], { a: 60 }],
+    ["the same refusal by both is one of the request", { a: [odd], k: [odd] }, [403, undefined], {}],
+    ["so is one by a sign-in, when the key has no permission", { a: [odd], k: [fail(403, ARN)] }, [403, undefined], { k: 300 }],
+    ["and it stays one, whatever happens to the next login", { a: [odd], b: [odd], k: [fail(401, "x")] }, [403, undefined], { k: 300 }],
+    ["or when the next one is limited", { a: [odd], b: [odd], k: [fail(429, "limit")] }, [403, undefined], { k: 10 }],
+    ["a key without permission, alone", { k: [fail(403, ARN)] }, [503, undefined], { k: 300 }],
+    ["a refusal nobody knows, of a key alone", { k: [odd] }, [503, undefined], {}],
+    ["a spent key and a good one", { k: [fail(402, "billing")], k2: ok }, "ok", { k: 600 }],
+  ];
+  for (const [what, answers, outcome, resting] of cases) {
+    let now = 0;
+    const names = Object.keys(answers);
+    const logins = new Pool(names.map((n) => (n[0] === "k" ? { ...login(n), key: { platform: "anthropic" } } : login(n))), {
+      strategy: "fill-first", capFiveHour: 95, capWeek: 98, usagePollMs: 60000, now: () => now, fetch: (async () => new Response("{}", { status: 500 })) as typeof fetch,
+    });
+    const { engine, upstream } = setup((_, token) => answers[token.replace("tok-", "")]!, { logins });
+    if (outcome === "ok") await engine.generate(gen());
+    else {
+      const err = await engine.generate(gen()).then(() => assert.fail(what), (e: HttpError) => e);
+      assert.deepEqual([err.status, err.retryAfter], outcome, `${what}: ${err.message}`);
+      assert.doesNotMatch(err.message, /arn:|\d{12}|wrkspc_|assumed-role/, what);
+    }
+    assert.deepEqual(upstream.runs.map((r) => r.token), names.map((n) => `tok-${n}`), what);
+    const free = () => logins.report().logins.filter((l) => l.usable).map((l) => l.name);
+    assert.deepEqual(free(), names.filter((n) => !(n in resting)), what);
+    for (const [n, s] of Object.entries(resting)) {
+      now = s * 1000 - 1;
+      assert.ok(!free().includes(n), `${what}: ${n} rests ${s} s`);
+      now = s * 1000;
+      assert.ok(free().includes(n), `${what}: ${n} is back after ${s} s`);
+      now = 0;
+    }
+  }
+});
+
+test("a login that goes while it is asked once more leaves a wait, not a bare 429", async () => {
+  const logins = pool("a", "b");
+  const { engine } = setup((_, token) => {
+    if (token === "tok-a") return [fail(429, "Extra usage is required for long context requests.")];
+    logins.failed("b", "tok-b", 401); // another run hears it
+    return [fail(529, "overloaded")];
+  }, { logins });
+  const err = await rejects(engine.generate(gen()), 429, "rate_limit_exceeded");
+  assert.equal(err.retryAfter, 60);
 });
 
 test("the deadline answers 504 and ends the run", async () => {
@@ -734,4 +838,86 @@ test("a caller that leaves in the very moment its run gets a slot ends it", asyn
   await assert.rejects(p, Disconnected);
   await tick();
   assert.deepEqual([upstream.runs.length, engine.stats().active], [0, 0]);
+});
+
+// ---- Runs that nobody waits for
+
+test("patient runs take half of the places, stand behind the callers and out of their count", async () => {
+  const [held, late] = [gate(), gate()];
+  const { engine, upstream } = setup((spec) => [spec.model === "slow" ? held.promise : late.promise, ...text("x"), end()], { maxActive: 4, queueMax: 1 });
+  const patient = Array.from({ length: 6 }, () => engine.generate(gen({ model: "slow", patient: "" })));
+  await tick();
+  assert.deepEqual([upstream.open, engine.stats().queued], [2, 4]);
+  // the callers have the other half, and their own queue
+  const callers = Array.from({ length: 3 }, () => engine.generate(gen()));
+  await tick();
+  assert.deepEqual([upstream.open, engine.stats().queued], [4, 5]);
+  await rejects(engine.generate(gen()), 429, "rate_limit_exceeded");
+  late.open();
+  assert.equal((await Promise.all(callers)).length, 3);
+  assert.equal(upstream.runs.filter((r) => r.spec.model === "slow").length, 2);
+  held.open();
+  assert.equal((await Promise.all(patient)).length, 6);
+  assert.deepEqual([engine.stats().active, engine.stats().queued], [0, 0]);
+  // with one place there is one for them too
+  assert.equal((await setup([...text("x"), end()], { maxActive: 1 }).engine.generate(gen({ patient: "" })))[0].text, "x");
+});
+
+test("the organizations take turns with the runs that nobody waits for", async () => {
+  for (const [maxActive, most] of [[1, 1], [4, 2]]) {
+    const gates = Array.from({ length: 12 }, gate);
+    const order: string[] = [];
+    const { engine, upstream } = setup((spec) => [gates[order.push(spec.model) - 1].promise, ...text("x"), end()], { maxActive });
+    const runs = [..."aaaaaabbc"].map((o) => engine.generate(gen({ model: o, patient: o })));
+    await tick();
+    assert.equal(upstream.open, most);
+    for (const g of gates) {
+      g.open();
+      await tick();
+    }
+    await Promise.all(runs);
+    assert.equal(order.join(""), most === 1 ? "abcabaaaa" : "aabcabaaa");
+    assert.deepEqual([engine.stats().active, engine.stats().queued], [0, 0]);
+  }
+});
+
+test("a patient run that is given up leaves its queue", async () => {
+  const held = gate();
+  const { engine } = setup([held.promise, ...text("x"), end()], { maxActive: 1 });
+  const first = engine.generate(gen({ patient: "" }));
+  const gone = new AbortController();
+  const second = engine.generate(gen({ patient: "" }), undefined, gone.signal);
+  await tick();
+  gone.abort();
+  await assert.rejects(second, Disconnected);
+  assert.equal(engine.stats().queued, 0);
+  held.open();
+  await first;
+});
+
+// ---- Searches
+
+const searched: RunEvent = { kind: "search", search: { id: "s", query: "q", sources: [] } };
+
+test("JSON after a word about the search is the answer alone", async () => {
+  for (const [unwrap, json, expected] of [["fences", '{"a":1}', '{"a":1}'], ["fences", '```json\n{"a":1}\n```', '{"a":1}'], ["choice", '{"choice":"b"}', "b"], ["choice", '```json\n{"choice":"b"}\n```', "b"]] as const) {
+    for (const intro of ["I'll look that up.", "I'll look that up.\n\n", ""]) {
+      const r = recorder();
+      const [a] = await setup([...text(...(intro ? [intro] : [])), searched, ...text(...json), end()]).engine.generate(gen({ unwrap }), r.sink);
+      assert.deepEqual([a.text, r.texts().join("")], [expected, expected], intro);
+    }
+  }
+});
+
+test("while the caller has heard nothing, a run that fails after a search is asked anew", async () => {
+  const run = async (sink: Sink, first: RunEvent) => {
+    const { engine, upstream } = setup([[first, fail(529)], [...text("fine"), end()]]);
+    const answered = await engine.generate(gen(), sink).then(([a]) => a.text, () => "failed");
+    return [answered, upstream.runs.length];
+  };
+  const told = recorder().sink;
+  assert.deepEqual(await run(told, searched), ["fine", 2], "it is not told of searches");
+  assert.deepEqual(await run({ ...told, searched: () => {} }, searched), ["failed", 1]);
+  assert.deepEqual(await run(told, text("a")[0]), ["failed", 1]);
+  assert.deepEqual(await run({ ...told, unheard: true }, text("a")[0]), ["fine", 2]);
 });

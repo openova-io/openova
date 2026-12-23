@@ -1,16 +1,16 @@
 // What the generation routes share: reading the request, running the engine, writing the stream.
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { createHash, randomBytes } from "node:crypto";
-import { type Answer, type CacheTtl, Disconnected, type Engine, type Generation, HttpError, type Sink } from "../core.js";
+import { type Answer, type CacheTtl, type Citation, Disconnected, type Engine, type Generation, HttpError, type Sink } from "../core.js";
 import { errorBody, toHttpError } from "../http.js";
 import type { Metrics } from "../metrics.js";
-import type { ResponseStore } from "../store.js";
+import { LruStore, type ResponseStore } from "../store.js";
 import { chatToGeneration } from "../translate.js";
 
 export interface RouteDeps {
   engine: Engine;
   ctx: { modelMap: Record<string, string>; cacheTtl: CacheTtl; defaultMaxTokens: number };
-  /** Kept responses of POST /v1/responses; left out = in memory. */
+  /** What the callers have kept: responses, chat completions, files. Left out = in memory. */
   store?: ResponseStore;
   metrics?: Metrics;
   /** The context window told by /v1/models. */
@@ -36,6 +36,9 @@ export function organizationOf(request: FastifyRequest): string {
   const header = request.headers["x-openova-organization"];
   return typeof header === "string" ? header : "";
 }
+
+/** The one store of all routes. */
+export const storeOf = (deps: RouteDeps): ResponseStore => (deps.store ??= new LruStore({ maxBytes: 64 * 1024 * 1024, ttlMs: 86400000 }));
 
 /** An optional boolean field; null counts as absent, as at OpenAI. */
 export function flag(body: Json, field: string, otherwise = false): boolean {
@@ -84,6 +87,9 @@ export function fingerprint(modelMap: Record<string, string>): string {
   const entries = Object.entries(modelMap).sort(([a], [b]) => (a < b ? -1 : 1));
   return `fp_${createHash("sha256").update(JSON.stringify(entries)).digest("hex").slice(0, 10)}`;
 }
+
+/** The context of a model in tokens, unless the operator says otherwise. */
+export const DEFAULT_MODEL_LEN = 200000;
 
 export interface Tokens { prompt: number; cached: number; written: number; completion: number; reasoning: number }
 
@@ -150,6 +156,11 @@ export async function run(deps: RouteDeps, model: string, g: Generation, sink: S
     sink[kind](choice, delta);
   };
   const even: Sink = {
+    unheard: sink.unheard,
+    start: () => sink.start?.(),
+    // the engine asks whether there is one: an answer that nobody was told of can still be asked anew
+    searched: sink.searched && ((choice, search) => sink.searched!(choice, search)),
+    cited: sink.cited && ((choice, citation) => sink.cited!(choice, citation)),
     text: text("text"),
     reasoning: text("reasoning"),
     toolStart(choice, index, id, name) {
@@ -195,8 +206,14 @@ export async function run(deps: RouteDeps, model: string, g: Generation, sink: S
   }
 }
 
+/** The place of a citation as OpenAI counts it: in code points, not in UTF-16 units. */
+export function placeOf(text: string, { start, end }: Pick<Citation, "start" | "end">): { start_index: number; end_index: number } {
+  const start_index = [...text.slice(0, start)].length;
+  return { start_index, end_index: start_index + [...text.slice(start, end)].length };
+}
+
 /** For an answer sent whole. */
-export const silent: Sink = { text() {}, reasoning() {}, toolStart() {}, toolArgs() {}, done() {} };
+export const silent: Sink = { unheard: true, text() {}, reasoning() {}, toolStart() {}, toolArgs() {}, done() {} };
 
 /** A caller that reads this much slower than the answer comes is cut off, so that it cannot fill the memory. */
 export const MAX_UNREAD = 16 * 1024 * 1024;
@@ -246,13 +263,16 @@ export class Events {
   }
 }
 
+/** A value of the caller for a message: any but a string is told by its kind. */
+export const shown = (value: unknown): string => JSON.stringify(typeof value === "string" ? value.slice(0, 64) : typeof value);
+
 /** An error after the stream opened: told to `tell`, then the stream ends. Before that it is thrown on, with its own status. */
 export function failStream(events: Events | undefined, err: unknown, request: FastifyRequest, reply: FastifyReply, tell?: (err: HttpError) => void): void {
   if (!events?.opened) throw err;
   if (err instanceof Disconnected) return void reply.raw.destroy();
   if (!(err instanceof HttpError)) request.log.error(err);
-  const shown = toHttpError(err);
-  if (tell) tell(shown);
-  else events.send(errorBody(shown));
+  const error = toHttpError(err);
+  if (tell) tell(error);
+  else events.send(errorBody(error));
   events.end();
 }

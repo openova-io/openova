@@ -154,6 +154,7 @@ func runBatch(args []string, stdout, stderr io.Writer) int {
 			say(stderr, "batch: %v\n", err)
 			return 2
 		}
+		reg.log = stderr
 		o.reg, o.sites = reg, treeSites{run: run}
 		if *dry {
 			o.reg = dryRegistry{registry: reg, w: stderr}

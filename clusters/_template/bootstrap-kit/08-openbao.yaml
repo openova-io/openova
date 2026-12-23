@@ -186,7 +186,7 @@ spec:
       #   trusting it into /ui/vault/secrets, instead of trusting a
       #   client-side-only tokenExpirationEpoch that can't see a server-side
       #   revoke — closes the "no login form but 403 on mounts" gap.
-      version: 1.2.126
+      version: 1.2.128
       sourceRef:
         kind: HelmRepository
         name: bp-openbao
@@ -266,14 +266,11 @@ spec:
     # the Service openbao of the stage (Issue #517: with
     # spec.releaseName=openbao the fullname is just `openbao`). The kit's
     # default is the first stage, both-clients-plain: the server serves both
-    # ports, so the published chart pinned above and the chart of the tree
-    # both run. docs/RUNBOOKS.md section 2.29 orders the later stages.
+    # ports and the clients dial the plain one. The chart hands the address
+    # and the CA file of the stage to the raw manifests of
+    # clusters/_template/infrastructure in the ConfigMap openbao-client-vars.
+    # docs/RUNBOOKS.md section 2.29 orders the later stages.
     listenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
-    # Read only by the published bp-openbao 1.2.126 pinned above, whose
-    # clients dial this plain address; the chart of the tree reads the stage
-    # and ignores it. Leaves the kit with the plain port (RUNBOOKS 2.29);
-    # registered in tools/guards/cmd/openbao-plain-address.
-    baoAddress: http://openbao.openbao.svc.cluster.local:8200
     # Issue #517 (Phase-8a single-node): openbao upstream chart's
     # 3-replica StatefulSet uses required pod-anti-affinity by hostname.
     # On single-node Phase-8a Sovereigns this leaves 2/3 pods Pending

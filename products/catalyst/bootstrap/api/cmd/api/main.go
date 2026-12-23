@@ -660,10 +660,8 @@ func main() {
 				OTECHFQDN:        os.Getenv("CATALYST_OTECH_FQDN"),
 				OTECHIngressIPv4: os.Getenv("CATALYST_OTECH_INGRESS_IPV4"),
 				// Multi-domain Sovereign pool (epic #825 / MD-3 #828).
-				// Sourced from CATALYST_ORG_POOL_DOMAINS env (stub) until
-				// MD-1 (#826) lands the Deployment.ParentDomains[] field
-				// — at which point this wiring switches to read from the
-				// deployment record. The data shape is forward-compatible.
+				// Sourced from CATALYST_ORG_POOL_DOMAINS; empty falls to the
+				// deployment record (poolDomainsForOrgCreate).
 				ParentDomains: handler.LoadOrganizationParentDomainsFromEnv(),
 				MaxRetryCount: 5,
 			}

@@ -231,6 +231,37 @@ ownZone:
   # SOV-330: the parent domains (kit slot 49, PARENT_DOMAINS_YAML); each entry of
   # role org-pool gets one more solver of the pair, on the same PowerDNS and key.
   parentDomains: []
+  # The regions of the Sovereign and which of them writes its zones, the same
+  # four values as `regions` of bp-powerdns (platform/powerdns/chart/values.yaml):
+  # `json` lists the regions, `self` names this one, `writer` the region that
+  # writes the zones; `role` decides only where `writer` names no listed region.
+  # With fewer than two regions nothing below is read.
+  #
+  # The PowerDNS of a region that is not the writer holds each zone as a copy
+  # of the writer's: a record written there by the API is in that copy alone
+  # and is gone with the next transfer. So in such a region every solver of the
+  # pair is cert-manager's own rfc2136 solver in place of the webhook: it sends
+  # the TXT record as a signed dynamic update to `update.nameserver`, this
+  # region's own PowerDNS, which forwards it to the writer; the writer notifies
+  # every copy. An update adds and removes one value of the record, so the
+  # challenges of two regions for one name stand side by side. A promotion
+  # changes `writer`, and with it the solver of both regions.
+  regions:
+    role: primary
+    json: ""
+    self: ""
+    writer: ""
+  update:
+    # The Service of this region's PowerDNS, not the public front: the front
+    # limits the queries of one source.
+    nameserver: powerdns.powerdns.svc.cluster.local:53
+    # The TSIG key: its name in PowerDNS (bp-powerdns regions.challengeKeyName)
+    # and the Secret with its hmac-sha256 secret, the reflector's mirror of the
+    # copy bp-powerdns writes (generatedSecrets.acme-solver-key).
+    keyName: acme-challenge
+    keySecretRef:
+      name: acme-solver-key
+      key: password
 
 # ─── ClusterIssuer (paired with the webhook) ─────────────────────────────
 # Rendered into a single ClusterIssuer named letsencrypt-dns01-prod-

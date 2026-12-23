@@ -34,7 +34,7 @@ test("a whole response is the full object", async () => {
     top_logprobs: 0, top_p: 1, truncation: "disabled", user: "u", metadata: { a: "b" },
     usage: { input_tokens: 95, input_tokens_details: { cached_tokens: 80, cache_write_tokens: 5 }, output_tokens: 7, output_tokens_details: { reasoning_tokens: 2 }, total_tokens: 102 },
   });
-  assert.match(s.engine.seen[0].spec.system, /^Be kind\.\n\nThe operator, /);
+  assert.equal(s.engine.seen[0].spec.system, "Be kind.");
   assert.equal(s.engine.seen[0].spec.body.max_tokens, 50);
 });
 
@@ -173,7 +173,7 @@ test("kept responses belong to their organization and can be deleted; store fals
   assert.equal(cancel.status, 400);
   // the SDKs send a JSON content type without a body
   const gone = await get(id, "DELETE", { ...acme, "content-type": "application/json" });
-  assert.deepEqual(await gone.json(), { id, object: "response", deleted: true });
+  assert.deepEqual(await gone.json(), { id, object: "response.deleted", deleted: true });
   assert.equal((await get(id, "GET", acme)).status, 404);
   const not = await (await post({ store: false })).json();
   assert.equal(not.store, false);
@@ -224,7 +224,8 @@ test("the fields reach the provider, and the headers name the others", async () 
   assert.deepEqual(body.tool_choice, { type: "tool", name: "f", disable_parallel_tool_use: true });
   assert.equal(body.temperature, 0.2);
   assert.equal(cacheTtl, "1h");
-  assert.deepEqual(r.headers.get("x-openova-ignored")!.split(",").sort(), ["include", "max_tool_calls", "text.verbosity", "truncation"]);
+  assert.deepEqual(r.headers.get("x-openova-ignored")!.split(",").sort(), ["include"]);
+  assert.equal(r.headers.get("x-openova-emulated"), "text.verbosity");
   const echoed = await r.json();
   assert.deepEqual(echoed.text.format.schema, schema);
   assert.deepEqual(echoed.tool_choice, { type: "function", name: "f" });
@@ -236,13 +237,13 @@ test("what is refused, and under the name it has here", async () => {
     [{ input: undefined }, "input"], [{ input: 5 }, "input"], [{ input: [] }, "input"], [{ input: [5] }, "input[0]"], [{ input: [{}] }, "input[0].type"],
     [{ input: [{ role: "robot", content: "x" }] }, "input[0].role"], [{ input: user(5) }, "input[0].content"], [{ input: user([{ type: "x" }]) }, "input[0].content[0].type"],
     [{ input: user([{ type: "input_text", text: 1 }]) }, "input[0].content[0].text"],
-    [{ input: user([{ type: "input_image", file_id: "f" }]) }, "input[0].content[0].file_id", "unsupported_content"],
+    [{ input: user([{ type: "input_image", file_id: "f" }]) }, "input", "file_not_found"],
     [{ input: user([{ type: "input_image", image_url: "http://x/a.png" }]) }, "input", "unsupported_content"],
     [{ input: user([{ type: "input_audio" }]) }, "input[0].content[0].type", "unsupported_content"],
     [{ input: [{ type: "function_call", name: "f", arguments: "{}" }] }, "input[0].call_id"], [{ input: [{ type: "function_call_output", call_id: "nope", output: "x" }] }, "input"],
     [{ input: [{ type: "computer_call" }] }, "input[0].type", "unsupported_parameter"], [{ input: [{ role: "user", content: "x", id: 5 }] }, "input[0].id"],
-    [{ background: true }, "background", "unsupported_parameter"], [{ conversation: "c" }, "conversation", "unsupported_parameter"], [{ prompt: { id: "p" } }, "prompt", "unsupported_parameter"],
-    [{ tools: [{ type: "web_search" }] }, "tools[0].type", "unsupported_parameter"], [{ tools: {} }, "tools"], [{ tools: [{ type: "function", name: "a b" }] }, "tools[0].name"],
+    [{ background: "x" }, "background"], [{ background_options: { completion_window: "9h" } }, "background_options.completion_window"], [{ prompt: { id: "p" } }, "prompt", "unsupported_parameter"],
+    [{ tools: [{ type: "file_search" }] }, "tools[0].type", "unsupported_parameter"], [{ tools: {} }, "tools"], [{ tools: [{ type: "function", name: "a b" }] }, "tools[0].name"],
     [{ tools: [{ type: "function", name: "f", parameters: 5 }] }, "tools[0].parameters"], [{ tool_choice: { type: "file_search" } }, "tool_choice", "unsupported_parameter"],
     [{ text: { format: { type: "json_schema", name: "x" } } }, "text.format.schema"], [{ text: { format: { type: "yaml" } } }, "text.format.type"], [{ text: 5 }, "text"], [{ text: { verbosity: "loud" } }, "text.verbosity"],
     [{ reasoning: { effort: "extreme" } }, "reasoning.effort"], [{ reasoning: { summary: "x" } }, "reasoning.summary"], [{ max_output_tokens: 0 }, "max_output_tokens"], [{ temperature: 9 }, "temperature"],
@@ -294,13 +295,15 @@ test("outputs are linked by call_id: what stands between a call and its output c
 });
 
 test("a long input takes linear time", async () => {
-  const start = performance.now();
+  // the time of the processor, not of the clock: the machine may be busy with other work
+  const start = process.cpuUsage();
   const answers = Array.from({ length: 40000 }, () => said("assistant", "a"));
   const calls = Array.from({ length: 40000 }, (_, i) => call(`c${i}`));
   assert.equal((await post({ store: false, input: [...answers, said("user", "go")] })).status, 200);
   assert.equal((await post({ store: false, input: calls })).status, 400);
+  const { user, system } = process.cpuUsage(start);
   // copying the list per item took 8 s for each
-  assert.ok(performance.now() - start < 4000, `${performance.now() - start} ms`);
+  assert.ok(user + system < 8e6, `${(user + system) / 1000} ms`);
 });
 
 test("item references: the bytes and the number are bounded, and each response is read once", async () => {
@@ -314,29 +317,34 @@ test("item references: the bytes and the number are bounded, and each response i
       const r = await t.post("/v1/responses", { model: "sim-default", input, ...more });
       return [r.status, await r.json()] as const;
     };
-    const itemOf = async (id: string) => (await (await fetch(`${t.url}/v1/responses/${id}/input_items`)).json()).data[0].id;
+    const itemsOf = async (id: string) => (await (await fetch(`${t.url}/v1/responses/${id}/input_items?limit=100`)).json()).data.map((i: any) => i.id);
     const refs = (id: string, n: number) => Array(n).fill({ type: "item_reference", id });
-    const big = await itemOf((await ask("x".repeat(2e6)))[1].id);
-    const small = await itemOf((await ask("hi"))[1].id);
+    const [big] = await itemsOf((await ask("x".repeat(2e6)))[1].id);
+    const many: string[] = await itemsOf((await ask(Array(100).fill({ role: "user", content: "hi" })))[1].id);
     reads = 0;
     const [status, body] = await ask(refs(big, 2000));
     assert.deepEqual([status, body.error?.code, body.error?.param, reads], [400, "context_length_exceeded", "input", 1]);
-    assert.equal((await ask(refs(small, 100)))[0], 200);
+    assert.equal((await ask(many.map((id) => ({ type: "item_reference", id }))))[0], 200);
     assert.equal(reads, 2);
-    assert.deepEqual((await ask(refs(small, MAX_REFERENCES + 1)))[1].error?.param, "input");
+    assert.match((await ask(refs(many[0], MAX_REFERENCES + 1)))[1].error?.message, /at most 4096 item references/);
+    assert.match((await ask(refs(many[0], 2)))[1].error?.message, /^Duplicate item/);
   } finally {
     await t.close();
   }
 });
 
 test("a kept conversation counts to the bytes held at once", async () => {
-  const t = await serve({ maxBufferBytes: 6000 });
+  const t = await serve({ maxBufferBytes: 600_000 });
   try {
-    const ask = async (more: object) => (await t.post("/v1/responses", { model: "sim-default", ...more })).json();
-    const one = await ask({ input: "x".repeat(3000) });
-    const two = await ask({ input: "x".repeat(1000), previous_response_id: one.id });
-    assert.equal(two.status, "completed");
-    assert.equal((await ask({ input: "more", previous_response_id: two.id })).error.code, "request_too_large");
+    let previous_response_id: string | undefined;
+    const ask = async () => (await t.post("/v1/responses", { model: "sim-default", input: "x".repeat(100_000), previous_response_id })).json();
+    for (let turn = 1; turn <= 5; turn++) {
+      const r = await ask();
+      assert.equal(r.status, "completed", `turn ${turn}`);
+      previous_response_id = r.id;
+    }
+    // with this one it would be six times the text, and what the objects take
+    assert.equal((await ask()).error.code, "request_too_large");
   } finally {
     await t.close();
   }
@@ -368,10 +376,72 @@ test("a tool that does not name strict is strict when its schema allows it", asy
 
 test("fields without effect are named, under the name they have here", async () => {
   const r = await post({
-    service_tier: "priority", moderation: { model: "x" }, prompt_cache_options: { ttl: "30m" }, logit_bias: { 5: 1 }, stream_options: { include_obfuscation: true },
+    service_tier: "priority", moderation: { model: "x" }, prompt_cache_options: { mode: "explicit" }, logit_bias: { 5: 1 }, stream_options: { include_obfuscation: true },
     reasoning: { effort: "low", summary: "detailed" }, temperature: 0.5, text: { format: { type: "json_schema", name: "x", schema: { type: "object", additionalProperties: { type: "string" } } } },
   });
   assert.equal(r.status, 200);
   assert.deepEqual(r.headers.get("x-openova-ignored")!.split(",").sort(), ["logit_bias", "moderation", "prompt_cache_options", "service_tier", "stream_options.include_obfuscation", "temperature"]);
   assert.deepEqual(r.headers.get("x-openova-emulated")!.split(",").sort(), ["reasoning.summary", "text.format"]);
+});
+
+test("a response that cannot be kept ends its stream with an error", async () => {
+  const store = new LruStore({ maxBytes: 1e6, ttlMs: 1e9 });
+  store.put = async () => assert.fail("the disk is full");
+  const own = await serve({ store });
+  try {
+    const all = events(await (await own.post("/v1/responses", { model: "sim-default", input: "hi", stream: true })).text());
+    assert.deepEqual([all.at(-1).type, all.at(-1).response.error.code], ["response.failed", "server_error"]);
+    assert.equal((await own.post("/v1/responses", { model: "sim-default", input: "hi" })).status, 500);
+  } finally {
+    await own.close();
+  }
+});
+
+test("a chain counts by its items: large instructions in every turn do not end it", async () => {
+  const instructions = "Follow the rules. ".repeat(60_000);
+  let previous_response_id: string | undefined;
+  for (let i = 0; i < 40; i++) {
+    const r = await post({ instructions, input: `turn ${i}`, previous_response_id });
+    assert.equal(r.status, 200, `turn ${i}`);
+    previous_response_id = (await r.json()).id;
+  }
+  assert.equal(messages(39).length, 79);
+});
+
+test("the input items of a response whose predecessor was deleted are still listed", async () => {
+  const first = await (await post({ input: "one" })).json();
+  const second = await (await post({ input: "two", previous_response_id: first.id })).json();
+  const listed = async () => (await (await get(`${second.id}/input_items?order=asc`)).json()).data.map((i: any) => i.content[0].text);
+  assert.deepEqual(await listed(), ["one", "Hello there", "two"]);
+  await get(first.id, "DELETE");
+  assert.deepEqual(await listed(), ["two"]);
+  assert.equal((await post({ previous_response_id: second.id })).status, 400);
+});
+
+test("an item that is there already is refused by its id", async () => {
+  const first = await (await post({ input: [{ role: "user", content: "one", id: "mine" }] })).json();
+  for (const [more, id] of [
+    [{ previous_response_id: first.id, input: [...first.output, { role: "user", content: "two" }] }, first.output[0].id],
+    [{ previous_response_id: first.id, input: [{ role: "user", content: "two", id: "mine" }] }, "mine"],
+    [{ input: [{ role: "user", content: "a", id: "x" }, { role: "user", content: "b", id: "x" }] }, "x"],
+  ] as const) {
+    const r = await post(more);
+    const { error } = await r.json();
+    assert.deepEqual([r.status, error.param, error.message], [400, "input", `Duplicate item found with id ${id}. Remove duplicate items from your input and try again.`]);
+  }
+});
+
+test("a type that is no string is a 400, wherever it stands", async () => {
+  for (const type of [{ toString: 1 }, [["web_search"]], 5, null]) {
+    for (const more of [
+      { input: [{ type, role: "user" }] }, { input: [{ role: "user", content: [{ type, text: "a" }] }] }, { tools: [{ type, name: "f" }] },
+      { tools: [{ type: "web_search" }], tool_choice: { type } }, { tools: [{ type: "web_search" }], tool_choice: { type: "allowed_tools", mode: "auto", tools: [{ type }] } },
+    ]) {
+      const r = await post(more);
+      // null is as good as none for an item with a role
+      if (type === null && "input" in more) continue;
+      assert.equal(r.status, 400, JSON.stringify(more));
+    }
+    if (type !== null) assert.equal((await s.post("/v1/conversations", { items: [{ type, role: "user", content: "a" }] })).status, 400);
+  }
 });

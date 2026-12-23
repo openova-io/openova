@@ -2863,36 +2863,49 @@ packages:
   after: []
   touches:
   - scripts/flight-sweep.sh
+  - scripts/sovereign-lifecycle.sh
+  - scripts/tests/test-sovereign-lifecycle-flight.sh
+  - scripts/acceptance-gate.py
   - products/catalyst/bootstrap/api/internal/providers/provider.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/leftovers.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/leftovers_test.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/nodes.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/nodes_test.go
+  - products/catalyst/bootstrap/api/internal/providers/aws/leftovers.go
+  - products/catalyst/bootstrap/api/internal/providers/aws/leftovers_test.go
+  - products/catalyst/bootstrap/api/internal/providers/aws/nodes.go
+  - products/catalyst/bootstrap/api/internal/providers/aws/nodes_test.go
   - products/catalyst/bootstrap/api/cmd/flight-sweep/**
+  - tests/acceptance/sovereign/internal/suite/check_wipe.go
+  - tests/acceptance/sovereign/internal/suite/check_wipe_test.go
+  - tests/acceptance/sovereign/internal/suite/result.go
+  - tests/acceptance/sovereign/internal/suite/provision.go
+  - tests/acceptance/sovereign/internal/suite/provision_test.go
+  - tests/acceptance/sovereign/README.md
   resources: []
   flips: []
   implements: []
   proven_by: null
   precondition:
-    run: "git ls-files scripts/flight-sweep.sh products/catalyst/bootstrap/api/cmd/flight-sweep products/catalyst/bootstrap/api/internal/providers/huawei/leftovers.go | wc -l"
+    run: "git ls-files products/catalyst/bootstrap/api/internal/providers/aws/leftovers.go | wc -l"
     expect: "0"
   acceptance:
   - id: A1
-    run: "printf '%s  %s\\n' 51b9e5a0afef68348774d6a95d5015d76c939c5a939c93356f3df12d14a27c3e products/catalyst/bootstrap/api/cmd/flight-sweep/main.go 8fc417c5e9036f14aec22ab04211c5bb93ceb48df56d71a1459cfea49b62920c products/catalyst/bootstrap/api/cmd/flight-sweep/main_test.go f7f26010753859e3b7d8db1d6a0c42e844c619e08952adfcad4f10e285900e1b products/catalyst/bootstrap/api/internal/providers/huawei/leftovers.go 6a17890b9ae5b146b38b5303b7385588b1d3173e334e628801056df6e79af5b8 products/catalyst/bootstrap/api/internal/providers/huawei/leftovers_test.go 1a5853a7634b4c887adabf48496d01f0dc2fe87e6e3fc88255bbae969f6781ab products/catalyst/bootstrap/api/internal/providers/provider.go 44033ac22dc0101e75316af6764f82a411d7dfa5cdf248ac99e7384f708da19f scripts/flight-sweep.sh | sha256sum -c --quiet -"
+    run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/providers/... ./cmd/flight-sweep/ && NO_COLOR=1 go test -count=1 -v ./internal/providers/... ./cmd/flight-sweep/)\" && test \"$(grep -c -E '^--- PASS: (TestListLeftoversCleanAccount|TestListLeftoversNamesEveryKind|TestListLeftoversFailsClosed|TestRunExitCodes|TestTheRegisteredAdapterHasALister|TestAWSLeftoversCleanAccount|TestAWSLeftoversNamesEveryKind|TestAWSLeftoversFailsClosed|TestRunJudgesEachCloud|TestRunCountsDNSOnce|TestEveryRegisteredCloudHasALister|TestPreflightValuePerCloud|TestHeadroomPerCloud|TestNodesPerCloud|TestNodesMatchTheModule|TestAWSNodesMatchTheModule) ' <<<\"$out\")\" = 16"
   - id: A2
-    run: "cd products/catalyst/bootstrap/api && go vet ./internal/providers/... ./cmd/flight-sweep/ && test \"$(go test ./internal/providers/huawei/ ./cmd/flight-sweep/ -count=1 -v -run '^(TestListLeftoversCleanAccount|TestListLeftoversNamesEveryKind|TestListLeftoversFailsClosed|TestRunExitCodes|TestTheRegisteredAdapterHasALister)$' | grep -c '^--- PASS: ')\" = 5"
+    run: "! grep -q -E '^(preflight_value|report_shape|headroom)\\(\\)' scripts/sovereign-lifecycle.sh && py=\"$(mktemp -d)\" && python3 -m pip install --quiet --target \"$py\" pyjwt cryptography && export PYTHONPATH=\"$py\" TRAIN_SSH_PUBLIC_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA fixture' && bash scripts/flight-sweep.sh --self-test && bash scripts/tests/test-sovereign-lifecycle-flight.sh && bash scripts/sovereign-lifecycle.sh --self-test && python3 scripts/check-provider-leaks.py --check"
   - id: A3
-    run: "cd products/catalyst/bootstrap/api && go test ./internal/providers/... ./cmd/flight-sweep/ -count=1"
-  - id: A4
-    run: "bash scripts/flight-sweep.sh --self-test"
-  - id: A5
-    run: "python3 scripts/check-provider-leaks.py --check"
+    run: "out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ && NO_COLOR=1 go test -count=1 -v -run '^(TestWipeCheck|TestPreflightStep|TestParsePreflight|TestParsePreflightPerCloud|TestPreflightJudgesEachCloud|TestPreflightNamesTheRecordsClouds|TestProvisionFreshAndStanding|TestProvisionComparesEachRegionWithItsRequestedProvider)$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: (TestWipeCheck|TestPreflightStep|TestParsePreflight|TestParsePreflightPerCloud|TestPreflightJudgesEachCloud|TestPreflightNamesTheRecordsClouds|TestProvisionFreshAndStanding|TestProvisionComparesEachRegionWithItsRequestedProvider) ' <<<\"$out\")\" = 8 && python3 scripts/acceptance-gate.py --self-test && test \"$(grep -c -F '\"provider\": (False, \"str\")' scripts/acceptance-gate.py)\" = 2 && grep -q -F '\"regions\": (True, (\"list\", {\"id\": (True, \"str\"), \"provider\": (False, \"str\")' scripts/acceptance-gate.py"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 24
+    lines: 2400
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: The provider adapter lists every kind of resource the platform creates in a cloud account and names what a wiped deployment left (by its name prefix), with the used count of each kind; the provider-neutral program cmd/flight-sweep and the script scripts/flight-sweep.sh run it on the deployment's variables document and exit 0 when nothing was left, 1 when something was, 2 on a usage error and 3 when the account could not be listed completely.
+  delivers: Every provider adapter that a Sovereign can run on (Huawei and AWS) lists every kind of resource the platform creates in a cloud account and names what a wiped deployment left, with the used count and the account's limit; the program cmd/flight-sweep and the script scripts/flight-sweep.sh take one variables document per cloud, report each cloud alone and exit 0 when nothing was left, 1 when something was, 2 on a usage error and 3 when an account could not be listed completely; the lifecycle script, the acceptance suite and the gate judge the pre-flight and the wipe per cloud; the gate record names the provider of each region; the nodes command of the lifecycle script gives the region id and the number of machines of every region of a request on one cloud or two, each counted as its own cloud's module makes them.
 - id: FND-072
   title: 'Flight checklist in the lifecycle script: the sweep command and the fire that refuses without a clean sweep'
   area: FND
@@ -4211,17 +4224,23 @@ packages:
   wave: W0
   size: S
   lane: GATE
-  depends_on: [FND-080, FND-077]
+  depends_on: [FND-080, FND-077, FND-071]
   after: [FND-054, FND-091, FND-092, FND-093, FND-094, FND-095, FND-096, FND-097, FND-098, FND-099, FND-171, FND-173, SOV-035, FND-040, SOV-620]
   touches:
   - docs/ledger/stability.yaml
   - docs/ledger/gates.yaml
+  - tests/acceptance/sovereign/internal/suite/first_region.go
+  - tests/acceptance/sovereign/internal/suite/first_region_test.go
   resources: [env]
   flips: [FND-G13]
   implements: []
   proven_by: null
   precondition: null
-  acceptance: []
+  acceptance:
+  - id: A1
+    run: "out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ && NO_COLOR=1 go test -count=1 -v -run '^TestFirstRegionOnlyFilesAreMarked$' ./internal/suite/)\" && grep -q -E '^--- PASS: TestFirstRegionOnlyFilesAreMarked ' <<<\"$out\""
+  - id: A2
+    run: "test \"$(yq '.checks[] | select(.id == \"FND-G13\") | .state' docs/ledger/gates.yaml)\" = required"
   rollback: revert
   adr: null
   due: null
@@ -4229,7 +4248,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: Two consecutive gate records on one candidate pass every W0 check, and the topology surface is frozen.
+  delivers: Two consecutive gate records on one candidate pass every W0 check, and the topology surface is frozen; every source file of the acceptance suite that reads the first region alone is marked, either that the primary region is the right one with its reason, or that it must run in every region with the story that carries the change, and a test finds the files itself and fails on one without a mark.
 - id: FND-130
   title: The gate suite runs on the local provider pack on every pull request
   area: FND
@@ -10160,13 +10179,16 @@ packages:
   touches:
   - clusters/_template/bootstrap-kit/01-cilium.yaml
   - clusters/_template/providers/hetzner/sovereign-tls/kustomization.yaml
+  - clusters/_template/providers/hetzner/variables/provider-variables.yaml
   - clusters/_template/sovereign-tls/cilium-gateway-console.yaml
   - clusters/_template/sovereign-tls/cilium-gateway.yaml
   - docs/generated/providers.md
   - infra/providers/_contract/cloudprofile.schema.json
+  - infra/providers/_shared/tests/golden.auto.tfvars.json
   - infra/providers/hetzner/README.md
   - infra/providers/hetzner/main.tf
   - infra/providers/hetzner/profile.yaml
+  - infra/providers/hetzner/provider-substitutes.yaml.tftpl
   - infra/providers/hetzner/tests/multi_region.tftest.hcl
   - products/catalyst/bootstrap/api/internal/cloudprofile/cloudprofile_test.go
   - products/catalyst/bootstrap/api/internal/infrastructure/topology_loader.go
@@ -10175,6 +10197,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/provisioner/cilium_values_parity_test.go
   - products/catalyst/bootstrap/ui/src/lib/infrastructure.types.ts
   - scripts/check-provider-contract.sh
+  - tests/e2e/bootstrap-kit/first_boot_to_git_cld202_test.go
   - tests/e2e/bootstrap-kit/provider_values_cld146_test.go
   - tools/guards/cmd/installation-literals/register.yaml
   resources: []
@@ -16674,29 +16697,29 @@ packages:
   touches:
   - tests/acceptance/sovereign/internal/suite/check_child_walk.go
   - tests/acceptance/sovereign/internal/suite/check_child_walk_test.go
-  - docs/ledger/gates.yaml
-  - docs/ledger/plan/found/SOV-820.md
-  - docs/ledger/plan/done/SOV-820.yaml
+  - tests/acceptance/sovereign/fixtures/child-request.json
   resources: []
   flips: [SOV-G15]
   implements: []
   proven_by: null
   precondition:
-    run: "yq '.checks[] | select(.id == \"SOV-G15\") | .state' docs/ledger/gates.yaml"
-    expect: "not-built"
+    run: "grep -c -F '\"provider\": \"huawei\"' tests/acceptance/sovereign/fixtures/child-request.json"
+    expect: "3"
   acceptance:
   - id: A1
-    run: "set -o pipefail; cd tests/acceptance/sovereign && n=\"$(go test -count=1 -list '^(TestChildWalkRefusesWithoutWhatItNeeds|TestChildWalkPasses|TestChildWalkPolicyDeniesEveryAddress|TestChildWalkFailureSkipsTheRestAndRestores|TestChildWalkSkipsTheStagesAfterAFailure|TestChildWalkCleanupWaitsForTheMode|TestChildWalkJudge|TestChildWalkMothership)$' ./internal/suite/ | grep -c -x -E 'TestChildWalkRefusesWithoutWhatItNeeds|TestChildWalkPasses|TestChildWalkPolicyDeniesEveryAddress|TestChildWalkFailureSkipsTheRestAndRestores|TestChildWalkSkipsTheStagesAfterAFailure|TestChildWalkCleanupWaitsForTheMode|TestChildWalkJudge|TestChildWalkMothership')\" && test \"$n\" = 8 && go test -count=1 -run '^(TestChildWalkRefusesWithoutWhatItNeeds|TestChildWalkPasses|TestChildWalkPolicyDeniesEveryAddress|TestChildWalkFailureSkipsTheRestAndRestores|TestChildWalkSkipsTheStagesAfterAFailure|TestChildWalkCleanupWaitsForTheMode|TestChildWalkJudge|TestChildWalkMothership)$' ./internal/suite/ > /dev/null"
+    run: "out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ && NO_COLOR=1 go test -count=1 -v -run '^TestChild(WalkRefusesWithoutWhatItNeeds|WalkPasses|WalkPolicyDeniesEveryAddress|WalkFailureSkipsTheRestAndRestores|WalkSkipsTheStagesAfterAFailure|WalkCleanupWaitsForTheMode|WalkJudge|WalkMothership|WalkTakesTheShapeOfTheParent|WalkRefusesARegionWithoutABase|RequestFixtureNamesNoCloud)$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: TestChild(WalkRefusesWithoutWhatItNeeds|WalkPasses|WalkPolicyDeniesEveryAddress|WalkFailureSkipsTheRestAndRestores|WalkSkipsTheStagesAfterAFailure|WalkCleanupWaitsForTheMode|WalkJudge|WalkMothership|WalkTakesTheShapeOfTheParent|WalkRefusesARegionWithoutABase|RequestFixtureNamesNoCloud) ' <<<\"$out\")\" = 11"
   - id: A2
-    run: "id=SOV-G15; f=tests/acceptance/sovereign/internal/suite/check_child_walk.go; s=\"$(yq \".checks[] | select(.id == \\\"$id\\\") | .state\" docs/ledger/gates.yaml)\" && test \"$s\" = expected-fail && i=\"$(yq \".checks[] | select(.id == \\\"$id\\\") | .implementation\" docs/ledger/gates.yaml)\" && test \"$i\" = \"$f\" && test -f \"$f\""
+    run: "yq -e -p json 'has(\"sovereignSubdomain\") and (has(\"provider\") | not) and (has(\"regions\") | not)' tests/acceptance/sovereign/fixtures/child-request.json > /dev/null && test \"$(yq '.checks[] | select(.id == \"SOV-G15\") | .state + \" \" + .implementation' docs/ledger/gates.yaml)\" = 'expected-fail tests/acceptance/sovereign/internal/suite/check_child_walk.go'"
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 5
+    lines: 600
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
-  delivers: The acceptance suite gains the check SOV-G15 of journey L2, in which an Independent parent in mothership mode, with every company host denied to its Pods, creates a child through its own API, the child becomes Independent within four hours, names its parent, signs its owner in, passes the born-local, parent-holds-nothing and parent-silent checks, installs an Application while the parent's API is stopped and grows a node pool, and every change on the parent is put back; the check stays expected-fail until a Sovereign runs it.
+  delivers: The acceptance suite holds the check SOV-G15 of journey L2, in which an Independent parent in mothership mode, with every company host denied to its Pods, creates a child through its own API, the child becomes Independent within four hours, names its parent, signs its owner in, passes the born-local, parent-holds-nothing and parent-silent checks, installs an Application while the parent's API is stopped and grows a node pool, and every change on the parent is put back; the child is asked for in the shape of the parent, one region for each region of the parent with the provider and the sizes of that place, and the evidence names them; the check stays expected-fail until a Sovereign runs it.
 - id: SOV-910
   title: Decommission by the owner, outside the cluster
   area: SOV
@@ -47246,44 +47269,50 @@ packages:
   depends_on: [INF-510, INF-512, INF-513]
   after: []
   touches:
-  - docs/contracts/C9-mutating-routes.yaml
-  - docs/ledger/gates.yaml
-  - docs/ledger/plan/done/INF-515.yaml
-  - products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden
-  - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
-  - products/catalyst/bootstrap/api/internal/k8scache/kinds_machines_rbac_inf455_test.go
   - products/catalyst/bootstrap/api/internal/machines/routes/kill.go
   - products/catalyst/bootstrap/api/internal/machines/routes/kill_test.go
-  - products/catalyst/bootstrap/api/internal/machines/routes/register.go
-  - products/catalyst/bootstrap/api/internal/machines/routes/runs_test.go
+  - products/catalyst/bootstrap/api/internal/machines/operations/test.go
+  - products/catalyst/bootstrap/api/internal/machines/operations/test_test.go
+  - products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1/test_types.go
+  - products/catalyst/bootstrap/api/internal/k8scache/kinds_machines_rbac_inf455_test.go
+  - products/catalyst/bootstrap/api/internal/clusterwrite/clusterwrite.go
+  - products/catalyst/bootstrap/api/internal/intent/validate_test.go
+  - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
   - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+  - products/catalyst/chart/values.yaml
+  - platform/machine-operations/chart/crds/testscopes.yaml
   - scripts/baselines/direct-cluster-writes.json
-  - tests/acceptance/sovereign/internal/suite/check_inf_g07.go
-  - tests/acceptance/sovereign/internal/suite/check_inf_g07_test.go
+  - docs/RUNBOOKS.md
+  - tests/acceptance/sovereign/internal/suite/check_ctl_lock_test.go
+  - tests/acceptance/sovereign/internal/suite/testdata/maintenancewindows.machines.openova.io.json
+  - tests/acceptance/sovereign/internal/suite/testdata/patchpolicies.machines.openova.io.json
+  - tests/acceptance/sovereign/internal/suite/testdata/testscopes.machines.openova.io.json
   resources: []
   flips: [INF-G07]
   implements: []
   proven_by: null
   precondition:
-    run: "test -f docs/ledger/plan/done/INF-510.yaml && test -f docs/ledger/plan/done/INF-512.yaml && grep -c -x 'id: INF-513' docs/ledger/plan/done/INF-513.yaml"
+    run: "grep -c -F 'resources: [machinesources, maintenancewindows, patchpolicies, scanpolicies, hardeningbaselines, testscopes, machineimages]' products/catalyst/chart/values.yaml"
     expect: "1"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/machines/routes/ && NO_COLOR=1 go test -count=1 -v -run '^Test(KillWritesTheTimeOfNow|KillRefusals|RegisterRuns)$' ./internal/machines/routes/ && NO_COLOR=1 go test -count=1 -v -run '^Test(RoutesGolden|MutatingRoutesContract)$' ./cmd/api/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(KillWritesTheTimeOfNow|KillRefusals|RegisterRuns|RoutesGolden|MutatingRoutesContract) ')\" = 5 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0 && test \"$(grep -c -x -E 'POST /api/v1/sovereigns/\\{id\\}/test-scopes/\\{namespace\\}/\\{name\\}/kill routes\\.\\(\\*Runs\\)\\.Kill-fm 2' products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden)\" = 1 && test \"$(grep -c -F 'path: \"/api/v1/sovereigns/{id}/test-scopes/{namespace}/{name}/kill\", today: C, writeClass: none, operation: machine-run, disposition: keep' docs/contracts/C9-mutating-routes.yaml)\" = 1"
+    run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/machines/routes/ && NO_COLOR=1 go test -count=1 -v -run '^Test(KillWritesTheTimeOfNow|KillKeepsALaterTime|KillNamesTheRearmThatEndsIt|KillRefusals|RegisterRuns)$' ./internal/machines/routes/ && NO_COLOR=1 go test -count=1 -v -run '^Test(RoutesGolden|MutatingRoutesContract)$' ./cmd/api/)\" && test \"$(grep -c -E '^--- PASS: Test(KillWritesTheTimeOfNow|KillKeepsALaterTime|KillNamesTheRearmThatEndsIt|KillRefusals|RegisterRuns|RoutesGolden|MutatingRoutesContract) ' <<<\"$out\")\" = 7 && ! grep -q -F 'AnnotationKillRequestedAt' products/catalyst/bootstrap/api/internal/machines/routes/kill.go"
   - id: A2
-    run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/k8scache/ && NO_COLOR=1 go test -count=1 -v -run '^TestMachineKindsGrantedToTheCatalystAPI$' ./internal/k8scache/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestMachineKindsGrantedToTheCatalystAPI ')\" = 1 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0 && test \"$(grep -c -F '{Name: KindTestScope, GVR: schema.GroupVersionResource{Group: \"machines.openova.io\", Version: \"v1alpha1\", Resource: \"testscopes\"}, Namespaced: true, Optional: true}' products/catalyst/bootstrap/api/internal/k8scache/kinds.go)\" = 1 && test \"$(yq 'select(.kind == \"ClusterRole\") | .rules[] | select(.resources[0] == \"testscopes\") | .verbs | join(\",\")' products/catalyst/chart/templates/clusterrole-cutover-driver.yaml)\" = 'get,list,watch,patch'"
+    run: "out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^TestMachineKindsGrantedToTheCatalystAPI$' ./internal/k8scache/)\" && grep -q -E '^--- PASS: TestMachineKindsGrantedToTheCatalystAPI ' <<<\"$out\" && f=products/catalyst/chart/templates/clusterrole-cutover-driver.yaml && test \"$(yq 'select(.kind == \"ClusterRole\") | .rules[] | select(.resources[0] == \"testscopes\") | .verbs | join(\",\")' \"$f\")\" = 'get,list,watch' && test \"$(yq 'select(.kind == \"ClusterRole\") | .rules[] | select(.resources[0] == \"testscopes/status\") | .verbs | join(\",\")' \"$f\")\" = 'patch'"
   - id: A3
-    run: "out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ && NO_COLOR=1 go test -count=1 -v -run '^TestInfTestCheck$' ./internal/suite/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestInfTestCheck ')\" = 1 && test \"$(printf '%s\\n' \"$out\" | grep -c -E -- '--- FAIL: ')\" = 0 && test \"$(yq '.checks[] | select(.id == \"INF-G07\") | .state + \" \" + .implementation' docs/ledger/gates.yaml)\" = 'expected-fail tests/acceptance/sovereign/internal/suite/check_inf_g07.go' && test \"$(grep -c -F '\"profiles\": [\"network-passive\"]' tests/acceptance/sovereign/internal/suite/check_inf_g07.go)\" = 1"
+    run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/machines/operations/ && NO_COLOR=1 go test -count=1 -v -run '^Test(KillState|KillStopsEveryRunOfTheScopeAndOnlyItsOwnJobs|AKilledScopeStopsEveryUnfinishedRun|TheScopeControllerWakesOnAKillInTheStatus)$' ./internal/machines/operations/)\" && test \"$(grep -c -E '^--- PASS: Test(KillState|KillStopsEveryRunOfTheScopeAndOnlyItsOwnJobs|AKilledScopeStopsEveryUnfinishedRun|TheScopeControllerWakesOnAKillInTheStatus) ' <<<\"$out\")\" = 4"
+  - id: A4
+    run: "grep -q -F 'resources: [machinesources, maintenancewindows, patchpolicies, scanpolicies, hardeningbaselines, testscopes]' products/catalyst/chart/values.yaml && out=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^(TestLockedKindsEqualTheIntentLockOfTheChart|TestSchemasMatchSources)$' ./internal/clusterwrite/ ./internal/intent/)\" && test \"$(grep -c -E '^--- PASS: (TestLockedKindsEqualTheIntentLockOfTheChart|TestSchemasMatchSources) ' <<<\"$out\")\" = 2 && out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ && NO_COLOR=1 go test -count=1 -v -run '^(TestCtlLockSample|TestCtlLockSamplesValid|TestCtlLockSamplesOfMachineOps|TestInfTestCheck)$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: (TestCtlLockSample|TestCtlLockSamplesValid|TestCtlLockSamplesOfMachineOps|TestInfTestCheck) ' <<<\"$out\")\" = 4"
   rollback: revert
   adr: null
   due: null
   budget:
-    files: 18
+    files: 20
     lines: 1700
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: A sovereign-admin kills every test run of a TestScope through an audited catalyst-api route, and the acceptance check INF-G07 proves on a Sovereign that a killed scope stops its runs and holds new ones, that a test pod cannot leave its scope, and that a re-armed scope takes runs again.
+  delivers: A sovereign-admin kills every test run of a TestScope through an audited catalyst-api route that writes the kill time into the status subresource, so no role outside Flux holds a write verb on a kind of stage machine-ops of the intent lock; every kind of that stage has a CRD and an object or a sample for gate check CTL-G04; the acceptance check INF-G07 proves on a Sovereign that a killed scope stops its runs and holds new ones, that a test pod cannot leave its scope, and that a re-armed scope takes runs again.
 - id: INF-520
   title: Agent tool and approval screens
   area: INF
@@ -47379,7 +47408,7 @@ packages:
   wave: W3
   size: XS
   lane: CONTROL
-  depends_on: [INF-135, INF-490]
+  depends_on: [INF-135, INF-490, INF-515]
   after: [FND-011]
   touches:
   - products/catalyst/chart/values.yaml
@@ -47403,9 +47432,9 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: Stage machine-ops of the intent lock renders at deny with its baseline line at deny, and the one write verb a role outside Flux keeps on a kind of the stage is recorded with the change that must remove it before the merge.
+  delivers: Stage machine-ops of the intent lock renders at deny with its baseline line at deny; the change merges after the two gate records of the pair show the stage at zero with objects.
 - id: INF-610
   title: 'Spike: capture and boot an image on the reference cloud and the local pack'
   area: INF
@@ -47457,6 +47486,9 @@ packages:
   - infra/providers/local/day2/machineimage/**
   - products/machine-runner/content/playbooks/bake.yml
   - infra/providers/_contract/cloudprofile.schema.json
+  - products/catalyst/chart/values.yaml
+  - products/catalyst/bootstrap/api/internal/clusterwrite/clusterwrite.go
+  - tests/acceptance/sovereign/internal/suite/testdata/machineimages.machines.openova.io.json
   resources: []
   flips: []
   implements: []
@@ -47470,7 +47502,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: Image build sequence of 4.20 ending in one catalogue commit
+  delivers: Image build sequence of 4.20 ending in one catalogue commit; the change that brings the CRD of MachineImage also puts the kind back into stage machine-ops of the intent lock, with its sample for gate check CTL-G04.
 - id: INF-630
   title: Node pools from a baked image
   area: INF

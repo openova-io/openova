@@ -49,13 +49,15 @@ A request whose `model` is not an alias gets HTTP 404 with the error code `model
 | `messages` with the roles `system`, `developer`, `user`, `assistant` (with `tool_calls`) and `tool` | native. Leading `system` messages are joined with a blank line; a later one keeps its place, as a marked block of the user turn that the system prompt vouches for | native |
 | `messages[].content` as text parts | native | native |
 | `messages[].content` as image parts (`image_url` with a `data:` or `https:` URL) | native: PNG, JPEG, WebP and GIF, at most 16, each up to 5 MiB of base64; anything else gets HTTP 400 `unsupported_content` | native if the model has vision |
-| `messages[].content` as `file` parts | native for a PDF in `file_data`, or an `https:` `file_url`; `file_id` gets HTTP 400 `unsupported_content` | HTTP 400 |
+| `messages[].content` as `file` parts | native for a PDF or a text in `file_data`, or an `https:` `file_url`. `file_id` needs an upload, which the gateway has no route for: HTTP 400 `file_not_found` | HTTP 400 |
 | a last message of the role `assistant` | emulated (`assistant_last`): the model is asked to go on | native |
 | `tools` (type `function`) | native: returned as `tool_calls`, never run by the back end. A name has 1 to 64 characters of `[A-Za-z0-9_-]`; `strict` is native, and emulated for a schema with free keys or recursion or over the provider's limits | native |
+| `tools` (type `custom`) | native: returned as a `tool_calls` entry of type `custom` with its text in `custom.input`. A `grammar` format is asked for in words (emulated), not guaranteed | not part of this contract |
 | `tool_choice` `auto` or `none` | native | native |
+| `tool_choice` `allowed_tools` | native | not part of this contract |
 | `tool_choice` `required` or a named function | native; emulated by an instruction, not guaranteed, on a model that takes no forced choice | native |
 | `parallel_tool_calls: false` | native | native |
-| `functions`, `function_call` | refused | refused |
+| `functions`, `function_call`, messages of the role `function` | native: the answer has `function_call`, and `finish_reason` is `function_call` | refused |
 | `stream`, `stream_options.include_usage` | native: real deltas, including deltas of tool-call arguments | native |
 | `response_format` `json_schema` | native: constrained decoding. Keywords the grammar lacks (`pattern`, `maxLength` and the like) guide the model and are not guaranteed; a schema with free keys or recursion, or over the provider's limits, is emulated by an instruction | native |
 | `response_format` `json_object` | emulated by an instruction | native |
@@ -65,10 +67,13 @@ A request whose `model` is not an alias gets HTTP 404 with the error code `model
 | `n` | native, up to 8 | native |
 | `temperature`, `top_p` | native where the model takes them, else ignored; a `temperature` above 1 becomes 1 (emulated), and `top_p` beside `temperature` is ignored | native |
 | `seed`, `presence_penalty`, `frequency_penalty`, `logit_bias` | ignored | native |
-| `store`, `prediction`, `verbosity`, `service_tier`, `moderation`, `prompt_cache_options`, `messages[].name`, `image_url.detail` other than `auto` | ignored | ignored |
+| `prediction`, `service_tier`, `moderation`, `messages[].name`, `image_url.detail` other than `auto` | ignored | ignored |
+| `verbosity` | emulated by an instruction | ignored |
+| `store` | the completion is kept, but the gateway has no route to read it | ignored |
 | `logprobs`, `top_logprobs` | refused | native |
-| `prompt_cache_key`, `prompt_cache_retention` | native | ignored |
-| `audio`, `modalities` other than `text`, `web_search_options` | refused | refused |
+| `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options.ttl` | native | ignored |
+| `web_search_options` | native: the sources are `url_citation` annotations of the message; `search_context_size` is emulated | refused |
+| `audio`, `modalities` other than `text` | refused | refused |
 | `user`, `metadata`, `safety_identifier` | no effect | ignored |
 
 The extensions of vLLM to this route are not part of this contract; [`products/axon/README.md`](../../products/axon/README.md) lists what the simulation back end does with each.
@@ -79,7 +84,7 @@ The fields `conversation_id`, `thinking`, `effort` and `profile`, which Axon acc
 
 The response is the OpenAI `chat.completion` object, or a `chat.completion.chunk` stream. Every back end behaves as follows.
 
-- Each entry of `choices[].message.tool_calls[]` has a unique `id`, `type: function`, a `function.name` equal to the caller's tool name, and `function.arguments`, a JSON object encoded as a string. `finish_reason` is `tool_calls` when that list is not empty, and otherwise `stop`, `length` or `content_filter`.
+- Each entry of `choices[].message.tool_calls[]` has a unique `id`, `type: function`, a `function.name` equal to the caller's tool name, and `function.arguments`, a JSON object encoded as a string; for a tool of type `custom` it has `type: custom`, `custom.name` and `custom.input`, a text. `finish_reason` is `tool_calls` when that list is not empty, and otherwise `stop`, `length` or `content_filter`; a request with `functions` gets `message.function_call` and the `finish_reason` `function_call` instead.
 - `usage.prompt_tokens`, `usage.completion_tokens` and `usage.total_tokens` are not zero for an answered request. `usage.prompt_tokens_details.cached_tokens` is present, and 0 when it is not known. The simulation back end also sets `usage.prompt_tokens_details.cache_write_tokens`; both are part of `usage.prompt_tokens`. Reasoning tokens are in `usage.completion_tokens_details.reasoning_tokens` and are part of `usage.completion_tokens`. With `n` above 1 the prompt is counted once.
 - A stream sends, in this order, for each choice: a first chunk with `delta.role`; content deltas as they are generated, and tool-call deltas with `index`; a chunk with `finish_reason`; and after the last choice a usage chunk with empty `choices`; then `data: [DONE]`. An error after the first chunk is sent as `data: {"error": {...}}` and ends the stream without `data: [DONE]`. The meter removes the usage chunk when the caller did not ask for it.
 - The response header `x-request-id` equals the identifier of the request in the usage event (section 4). The gateway sets it when the caller did not.
@@ -90,7 +95,7 @@ The body of an error is `{"error": {"message": "<text>", "type": "<type>", "para
 
 | Status | `code` | When | What the caller does |
 |---|---|---|---|
-| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_content`, `missing_tool_results`, `context_length_exceeded` | The request is wrong. `missing_tool_results`: a follow-up request has no result for a tool call that was returned. `context_length_exceeded`: the conversation is longer than the model's window. | Fix the request. |
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_content`, `file_not_found`, `missing_tool_results`, `context_length_exceeded` | The request is wrong. `file_not_found`: a message names an uploaded file that this back end does not have. `missing_tool_results`: a follow-up request has no result for a tool call that was returned. `context_length_exceeded`: the conversation is longer than the model's window. | Fix the request. |
 | 401 | `invalid_token` | No token, a bad signature, an unknown key identifier, a wrong issuer, or the token expired. | Obtain a new token. |
 | 403 | `organization_stopped` | The Organization is suspended or stopped for overage. The meter answers this, from AIP-275. | Stop. |
 | 403 | `permission_denied` | The provider of the simulation back end refuses this request, whichever login sends it. | Do not retry unchanged. |

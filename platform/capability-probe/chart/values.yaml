@@ -5,7 +5,7 @@ image:
   repository: ghcr.io/openova-io/openova/capability-probe
   # Pinned by the promote job of .github/workflows/build-capability-probe.yaml to the short SHA of
   # the image it built and signed; the chart refuses to render a bound alias without it.
-  tag: "20ef3d0"
+  tag: "1fbc903"
   pullPolicy: IfNotPresent
 imagePullSecrets:
   - name: ghcr-pull

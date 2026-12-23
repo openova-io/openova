@@ -5,6 +5,7 @@ import { HTTP_OPTIONS, type HttpOptions, registerHttp } from "../src/http.js";
 import { Metrics, metricsRoute } from "../src/metrics.js";
 import { chatCompletionsRoute } from "../src/routes/chat-completions.js";
 import { completionsRoute } from "../src/routes/completions.js";
+import { filesRoute } from "../src/routes/files.js";
 import { healthRoute, modelsRoute, unsupportedRoute } from "../src/routes/models.js";
 import { responsesRoute } from "../src/routes/responses.js";
 import type { RouteDeps } from "../src/routes/shared.js";
@@ -33,11 +34,15 @@ export class FakeEngine implements Engine {
   seen: Generation[] = [];
   script: Script = says("Hello there");
   active = 0;
+  /** What a request waits for before it has its place. */
+  place?: (signal: AbortSignal) => Promise<unknown>;
 
   async generate(g: Generation, sink?: Sink, signal?: AbortSignal): Promise<Answer[]> {
     this.seen.push(g);
     this.active++;
     try {
+      if (this.place) await this.place(signal!);
+      sink?.start?.();
       return await this.script(g, sink!, signal!, this.seen.length - 1);
     } finally {
       this.active--;
@@ -61,9 +66,10 @@ export async function serve(o: HttpOptions & Partial<Omit<RouteDeps, "engine">> 
   const metrics = new Metrics({ engine, logins: o.logins });
   const app = Fastify({ ...HTTP_OPTIONS, forceCloseConnections: true });
   registerHttp(app, o);
-  const deps: RouteDeps = { engine, metrics, store: o.store, ctx: o.ctx ?? { modelMap: { "sim-default": "claude-opus-4-6", "org/fast": "claude-haiku-4-5" }, cacheTtl: "5m", defaultMaxTokens: 32000 } };
+  const deps: RouteDeps = { engine, metrics, store: o.store, maxModelLen: o.maxModelLen, ctx: o.ctx ?? { modelMap: { "sim-default": "claude-opus-4-6", "org/fast": "claude-haiku-4-5" }, cacheTtl: "5m", defaultMaxTokens: 32000 } };
   await chatCompletionsRoute(app, deps);
   await completionsRoute(app, deps);
+  await filesRoute(app, deps);
   await responsesRoute(app, deps);
   await modelsRoute(app, deps);
   await healthRoute(app);

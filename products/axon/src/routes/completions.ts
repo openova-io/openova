@@ -9,6 +9,11 @@ const CONTINUE =
   "start exactly where the text stops, do not repeat it, do not comment on it and do not address the user. " +
   "If the text is a question or an instruction, the continuation is its answer.";
 
+const INSERT =
+  "Fill the gap in a text, as a text completion engine does. The user gives you the text before the gap and the text after it. " +
+  "Answer with the missing text only: start exactly where the first part stops and end exactly where the second begins, " +
+  "do not repeat either, do not comment and do not address the user.";
+
 /** For a prompt without text: there is nothing to continue. */
 const BEGIN = "Write a text of your own, as a text completion engine does. Answer with the text only.";
 
@@ -20,7 +25,7 @@ const MAX_CHOICES = 128;
 const AT_ONCE = 4;
 
 /** Chat fields that mean nothing here; what a caller sends in them must not reach the chat rules. */
-const CHAT_ONLY = ["messages", "tools", "tool_choice", "parallel_tool_calls", "functions", "function_call", "max_completion_tokens"];
+const CHAT_ONLY = ["messages", "tools", "tool_choice", "parallel_tool_calls", "functions", "function_call", "max_completion_tokens", "store"];
 const NOT_OURS = ["prompt", "suffix", "echo", "best_of", "logprobs", "stream", "stream_options", ...CHAT_ONLY];
 
 function promptsOf(prompt: unknown): string[] {
@@ -44,7 +49,8 @@ export async function completionsRoute(app: FastifyInstance, deps: RouteDeps): P
     const body = bodyOf(request);
     const { stream, includeUsage, continuous } = streamOf(body);
     const echo = flag(body, "echo");
-    if ((body.suffix ?? "") !== "") throw bad("'suffix' is not supported with this model.", "suffix", "unsupported_parameter");
+    const suffix = body.suffix ?? "";
+    if (typeof suffix !== "string") throw bad("Invalid type for 'suffix': expected a string.", "suffix");
     if ((body.logprobs ?? false) !== false) throw bad("'logprobs' is not supported with this model.", "logprobs", "unsupported_parameter");
     const n = body.n ?? 1;
     if (body.best_of !== undefined && body.best_of !== null && body.best_of !== n) throw bad("'best_of' is only supported when it equals 'n'.", "best_of", "unsupported_parameter");
@@ -54,7 +60,7 @@ export async function completionsRoute(app: FastifyInstance, deps: RouteDeps): P
     const chat = { ...rest, max_tokens: body.max_tokens ?? DEFAULT_MAX_TOKENS };
     const chatOnly = CHAT_ONLY.filter((f) => body[f] !== undefined && body[f] !== null);
     const translate = (prompt: string) => {
-      const [system, user] = prompt.trim() === "" ? [BEGIN, "Write the beginning of a new text."] : [CONTINUE, prompt];
+      const [system, user] = suffix !== "" ? [INSERT, `<before>${prompt}</before>\n<after>${suffix}</after>`] : prompt.trim() === "" ? [BEGIN, "Write the beginning of a new text."] : [CONTINUE, prompt];
       const g = toGeneration(deps, request, { ...chat, messages: [{ role: "system", content: system }, { role: "user", content: user }] });
       if ((body.max_tokens ?? null) === null && g.spec.body.thinking?.type === "adaptive") {
         g.spec.body.max_tokens = DEFAULT_MAX_TOKENS_THINKING;
@@ -62,6 +68,7 @@ export async function completionsRoute(app: FastifyInstance, deps: RouteDeps): P
       }
       g.ignored.push(...chatOnly);
       g.emulated.push("completions");
+      if (suffix !== "") g.emulated.push("suffix");
       return g;
     };
     let gs: ReturnType<typeof translate>[];
@@ -93,7 +100,7 @@ export async function completionsRoute(app: FastifyInstance, deps: RouteDeps): P
         if (a) send([{ ...part(""), finish_reason: a.finishReason, stop_reason: a.stopReason }], continuous ? usageOf(tokensOf([a])) : null);
         else send([part(text)]);
       };
-      return { ...silent, text: (i, delta) => say(i, delta), done: (i, a) => say(i, "", a) };
+      return { ...silent, unheard: false, text: (i, delta) => say(i, delta), done: (i, a) => say(i, "", a) };
     };
 
     // The first failure stops the other prompts and is the one answered.

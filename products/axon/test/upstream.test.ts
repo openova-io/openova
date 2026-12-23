@@ -4,9 +4,10 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { RunEvent, RunSpec } from "../src/core.js";
+import type { KeyPlace, RunEvent, RunSpec } from "../src/core.js";
+import { plain } from "../src/engine.js";
 import { childEnv, EventMapper, KitUpstream, type KitOptions } from "../src/upstream.js";
-import { BASE_URL_VAR, startFakeProvider, type FakeProvider, type Reply } from "./fake-provider.js";
+import { AWS_BASE_URL_VAR, BASE_URL_VAR, startFakeProvider, type FakeProvider, type Reply } from "./fake-provider.js";
 
 // ---- the mapping alone ----
 
@@ -47,6 +48,30 @@ test("the stream maps to deltas and one end with the whole usage", () => {
   );
 });
 
+test("a search of the provider is told with its sources, and what is cited with its place in the text", () => {
+  const block = (index: number, content_block: object) => raw({ type: "content_block_start", index, content_block });
+  const delta = (index: number, d: object) => raw({ type: "content_block_delta", index, delta: d });
+  const stop = (index: number) => raw({ type: "content_block_stop", index });
+  const cites = (url: string) => ({ type: "citations_delta", citation: { type: "web_search_result_location", url, title: "T", encrypted_index: "e", cited_text: "c" } });
+  assert.deepEqual(
+    mapAll([
+      block(0, { type: "text", text: "" }), delta(0, { type: "text_delta", text: "Let me look. " }), stop(0),
+      block(1, { type: "server_tool_use", id: "s1", name: "web_search", input: {} }), delta(1, { type: "input_json_delta", partial_json: '{"query":' }), delta(1, { type: "input_json_delta", partial_json: '"oman"}' }), stop(1),
+      block(2, { type: "web_search_tool_result", tool_use_id: "s1", content: [{ type: "web_search_result", url: "https://a.example", title: "A", encrypted_content: "x" }] }), stop(2),
+      block(3, { type: "text", text: "" }), delta(3, cites("https://a.example")), delta(3, { type: "text_delta", text: "Muscat" }), delta(3, cites("https://a.example")), stop(3),
+      block(4, { type: "server_tool_use", id: "s2", name: "web_search", input: {} }), stop(4),
+      block(5, { type: "web_search_tool_result", tool_use_id: "s2", content: { type: "web_search_tool_result_error", error_code: "max_uses_exceeded" } }), stop(5),
+    ]),
+    [
+      { kind: "text", text: "Let me look. " },
+      { kind: "search", search: { id: "s1", query: "oman", sources: [{ url: "https://a.example", title: "A" }] } },
+      { kind: "text", text: "Muscat" },
+      { kind: "cited", citation: { start: 13, end: 19, url: "https://a.example", title: "T" } },
+      { kind: "search", search: { id: "s2", query: "", sources: [], error: "max_uses_exceeded" } },
+    ],
+  );
+});
+
 test("a stream closed without a stop reason, and the kit's own retry, are errors", () => {
   const start = raw({ type: "message_start", message: { usage: { input_tokens: 1, output_tokens: 1 } } });
   assert.deepEqual(mapAll([start, raw({ type: "message_stop" })]).slice(1), [{ kind: "error", message: "the provider's stream ended early" }]);
@@ -78,13 +103,19 @@ test("errors keep their status and lose the kit's advice to a person at a termin
   assert.deepEqual(error(null, "API Error: Unable to connect"), { kind: "error", message: "API Error: Unable to connect" });
 });
 
+test("the report the kit reads at its first start looks up no names", () => {
+  const { header } = process.report.getReport() as unknown as { header: { glibcVersionRuntime?: string; networkInterfaces?: unknown } };
+  // what the kit wants from it is still there
+  assert.deepEqual([header.networkInterfaces, typeof header.glibcVersionRuntime], [undefined, "string"]);
+});
+
 test("a child gets its login and nothing else of the parent's", () => {
   const env = childEnv(
     {
       PATH: "/bin", HTTPS_PROXY: "http://p", NODE_EXTRA_CA_CERTS: "/ca", [BASE_URL_VAR]: "http://fake",
       AXON_API_KEYS: "k", OPENBAO_TOKEN: "b", VAULT_TOKEN: "v", ANTHROPIC_API_KEY: "other", ANTHROPIC_AUTH_TOKEN: "other", ANTHROPIC_CUSTOM_HEADERS: "x: y",
       ANTHROPIC_MODEL: "m", CLAUDECODE: "1", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_EXTRA_BODY: "{}", DISABLE_PROMPT_CACHING: "1", ENABLE_PROMPT_CACHING_1H: "1",
-      HOME: "/root", CLAUDE_CODE_OAUTH_TOKEN: "parent",
+      HOME: "/root", CLAUDE_CODE_OAUTH_TOKEN: "parent", AWS_ACCESS_KEY_ID: "i", AWS_SECRET_ACCESS_KEY: "s", AWS_SESSION_TOKEN: "t", AWS_WEB_IDENTITY_TOKEN_FILE: "/t", ANTHROPIC_AWS_API_KEY: "other",
     },
     "tok", "/h",
   );
@@ -92,6 +123,10 @@ test("a child gets its login and nothing else of the parent's", () => {
     Object.entries(env).filter(([k]) => !/^(CLAUDE_CODE_(DISABLE|MAX|NO)_|CLAUDE_ENABLE_|DISABLE_COMPACT)/.test(k)).map(([k, v]) => `${k}=${v}`).sort(),
     [`${BASE_URL_VAR}=http://fake`, "CLAUDE_CODE_OAUTH_TOKEN=tok", "CLAUDE_CONFIG_DIR=/h/c", "FORCE_PROMPT_CACHING_5M=1", "HOME=/h", "HTTPS_PROXY=http://p", "NODE_EXTRA_CA_CERTS=/ca", "PATH=/bin", "TMPDIR=/h"],
   );
+  const parent = { CLAUDE_CODE_OAUTH_TOKEN: "parent", ANTHROPIC_API_KEY: "parent", AWS_REGION: "parent", ANTHROPIC_AWS_WORKSPACE_ID: "parent" };
+  const credential = (key: KeyPlace) => Object.fromEntries(Object.entries(childEnv(parent, "tok", "/h", "5m", key)).filter(([k]) => /OAUTH|ANTHROPIC|^AWS/.test(k)));
+  assert.deepEqual(credential({ platform: "anthropic" }), { ANTHROPIC_API_KEY: "tok" });
+  assert.deepEqual(credential({ platform: "aws", region: "eu-west-1", workspaceId: "w" }), { CLAUDE_CODE_USE_ANTHROPIC_AWS: "1", ANTHROPIC_AWS_API_KEY: "tok", ANTHROPIC_AWS_WORKSPACE_ID: "w", AWS_REGION: "eu-west-1" });
   const hour = childEnv({}, "tok", "/h", "1h");
   assert.equal(hour.FORCE_PROMPT_CACHING_5M, undefined);
   assert.equal(hour.ENABLE_PROMPT_CACHING_1H, "1");
@@ -154,10 +189,12 @@ describe("the kit on a fake provider", { concurrency: 4 }, () => {
     provider.reply((r) => replies.get(systemOf(r.body)) ?? {});
     folder = mkdtempSync(join(tmpdir(), "axon-test-"));
     process.env[BASE_URL_VAR] = provider.url;
+    process.env[AWS_BASE_URL_VAR] = provider.url;
     process.env.AXON_SECRET_FOR_TEST = "must-not-pass";
   });
   after(async () => {
     delete process.env[BASE_URL_VAR];
+    delete process.env[AWS_BASE_URL_VAR];
     delete process.env.AXON_SECRET_FOR_TEST;
     await provider.close();
     rmSync(folder, { recursive: true, force: true });
@@ -196,6 +233,64 @@ describe("the kit on a fake provider", { concurrency: 4 }, () => {
       assert.equal(JSON.stringify([a!.body.system, a!.body.tools]), JSON.stringify([c!.body.system, c!.body.tools]));
       assert.equal(JSON.parse(a!.body.metadata.user_id).device_id, JSON.parse(c!.body.metadata.user_id).device_id);
     }));
+
+  for (const [name, place] of [["the provider's API", { platform: "anthropic" }], ["the platform on AWS", { platform: "aws", region: "eu-west-1", workspaceId: "wrkspc_01Ab" }]] as [string, KeyPlace][]) {
+    test(`a key goes out as a key, with the same body and the same prefix as a sign-in: ${name}`, () =>
+      withKit({ warmMax: 1 }, async (up) => {
+        const system = `SYS key ${place.platform}`;
+        const body = {
+          messages: [{ role: "user" as const, content: [{ type: "text", text: "q", cache_control: { type: "ephemeral" } }] }],
+          max_tokens: 77, temperature: 0.2, stop_sequences: ["END"],
+          tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 2 }, { name: "f", description: "w", input_schema: { type: "object", properties: {} } }],
+          output_config: { format: { type: "json_schema", schema: { type: "object" } } },
+        };
+        const answer = [{ kind: "text", text: "ok" }];
+        const said = (events: RunEvent[]) => events.filter((e) => e.kind === "text");
+        assert.deepEqual(said(await collect(up.run(spec(system, body), "key-1", live(), place))), answer);
+        await until("a warm child", () => up.stats().warm === 1);
+        assert.deepEqual(said(await collect(up.run(spec(system, body), "key-1", live(), place))), answer);
+        assert.deepEqual([up.stats().warmHits, up.stats().coldStarts], [1, 1]);
+        // the same text as a sign-in's token is another login
+        assert.deepEqual(said(await collect(up.run(spec(system, body), "key-1", live()))), answer);
+        assert.equal(up.stats().warmHits, 1);
+        const [key, warm, signIn] = posts(system);
+        for (const r of [key, warm]) {
+          assert.deepEqual([r!.headers["x-api-key"], r!.headers.authorization], ["key-1", undefined]);
+          assert.equal(r!.headers["anthropic-workspace-id"], place.platform === "aws" ? place.workspaceId : undefined);
+        }
+        assert.deepEqual([signIn!.headers["x-api-key"], signIn!.headers.authorization], [undefined, "Bearer key-1"]);
+        for (const field of Object.keys(body).filter((f) => f !== "output_config")) assert.deepEqual(key!.body[field], (body as Record<string, unknown>)[field], field);
+        assert.deepEqual(key!.body.output_config.format, body.output_config.format);
+        assert.equal(key!.body.model, MODEL);
+        assert.equal(systemOf(key!.body), system);
+        assert.equal(JSON.stringify(key!.body.system), JSON.stringify(warm!.body.system));
+      }));
+  }
+
+  for (const [status, errorType, message] of [
+    [400, "invalid_request_error", "You have reached your specified API usage limits. You will regain access on 2026-09-01 at 00:00 UTC."],
+    [429, "rate_limit_error", "You have reached your API usage limits: your organization has crossed its monthly API usage threshold. You will regain access on 2026-09-01 at 00:00 UTC."],
+    [429, "rate_limit_error", "This request would exceed your organization's rate limit of 1,000 requests per minute"],
+    [400, "invalid_request_error", "Your credit balance is too low to access the Anthropic API."],
+    [402, "billing_error", "There's an issue with your billing or payment information."],
+    [401, "authentication_error", "invalid x-api-key"],
+    [403, "permission_error", "not authorized to perform aws-external-anthropic:CreateInference"],
+  ] as [number, string, string][]) {
+    test(`a refused key is one request and one error in the provider's words: ${status} ${message.slice(0, 40)}`, () =>
+      withKit({}, async (up) => {
+        await Promise.all(([{ platform: "anthropic" }, { platform: "aws", region: "eu-west-1", workspaceId: "w" }] as KeyPlace[]).map(async (place) => {
+          const system = `SYS refused ${place.platform} ${message}`;
+          replies.set(system, { status, errorType, message });
+          const last = (await collect(up.run(spec(system), "key-1", live(), place))).at(-1)!;
+          assert.ok(last.kind === "error");
+          assert.equal(last.status, status);
+          // the kit has its own short form of this one
+          assert.equal(plain(last.message), /credit balance/.test(message) ? "Credit balance is too low" : message);
+          await sleep(250);
+          assert.deepEqual([posts(system).length, up.stats().warm], [1, 0], "no child ahead for a key that rests");
+        }));
+      }));
+  }
 
   test("text, reasoning and tool calls stream with the provider's ids and usage", () =>
     withKit({}, async (up) => {

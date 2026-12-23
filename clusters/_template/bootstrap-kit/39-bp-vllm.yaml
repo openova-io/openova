@@ -87,7 +87,7 @@ spec:
       # keeps this in sync with chart bumps; the
       # scripts/check-bootstrap-kit-pin-sync.sh CI gate fails the build
       # if drift is introduced.
-      version: 1.0.1
+      version: 1.0.2
       sourceRef:
         kind: HelmRepository
         name: bp-vllm
@@ -113,7 +113,7 @@ spec:
     fullnameOverride: vllm
     # The Harbor proxy path, so kyverno's harbor-proxy-pull admits the Pod;
     # REGISTRY_MIRROR lets the cutover's registry pivot move the host.
-    image: ${REGISTRY_MIRROR:=harbor.openova.io}/proxy-dockerhub/vllm/vllm-openai:v0.6.4@sha256:a92879ddd1317c5040065d3d48eccfa06554702712c8965479ce2429f8d423d6
+    image: ${REGISTRY_MIRROR:=harbor.openova.io}/proxy-dockerhub/vllm/vllm-openai:v0.6.4.post1@sha256:55a88146a4da0b6e193431b5b1d3492dfd7bebdc16919df4d031273e85a6157c
     networkPolicy:
       enabled: false
       llmGatewayNamespace: "model-gateway"

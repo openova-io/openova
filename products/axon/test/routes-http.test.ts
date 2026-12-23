@@ -44,7 +44,7 @@ test("every failure has the OpenAI error body", async () => {
 });
 
 test("a wrong method is a 405 with Allow", async () => {
-  const r = await fetch(`${s.url}/v1/chat/completions`);
+  const r = await fetch(`${s.url}/v1/completions`);
   assert.equal(r.headers.get("allow"), "POST");
   await error(r, 405, "method_not_supported");
   await error(await fetch(`${s.url}/v1/responses/resp_x`, { method: "PUT", body: "x" }), 405, "method_not_supported");
@@ -62,8 +62,13 @@ test("a body over the limit is a 413, deep nesting is no 500", async () => {
   for (const [path, field] of [["/v1/chat/completions", "messages"], ["/v1/responses", "input"], ["/v1/responses", "text"], ["/v1/completions", "prompt"]]) {
     const body = `{"model":"sim-default","messages":[{"role":"user","content":"x"}],"${field}":${deep}}`;
     assert.equal((await s.post(path, body)).status, 400, `${path} ${field}`);
-    assert.equal((await s.post(path, `{"model":"sim-default","input":"x","prompt":"x","messages":[{"role":"user","content":"x"}],"tools":[{"type":"function","name":"f","parameters":{"a":${deep}},"function":{"name":"f","parameters":{"a":${deep}}}}]}`)).status, path === "/v1/completions" ? 200 : 400, path);
+    assert.equal((await s.post(path, `{"model":"sim-default","input":"x","prompt":"x","messages":[{"role":"user","content":"x"}],"tools":[{"type":"function","name":"f","parameters":{"a":${deep}},"function":{"name":"f","parameters":{"a":${deep}}}}]}`)).status, 400, path);
   }
+  // also where nobody looks at it, but not within a text
+  const nested = (n: number) => `{"model":"sim-default","messages":[{"role":"user","content":"\\"${"[".repeat(300)}"}],"unknown":${"[".repeat(n)}${"]".repeat(n)}}`;
+  assert.equal((await s.post("/v1/chat/completions", nested(255))).status, 200);
+  const e = await error(await s.post("/v1/chat/completions", nested(256)), 400, "invalid_request");
+  assert.equal(e.message, "The JSON is nested too deeply: at most 256 levels.");
 });
 
 test("bytes that are not HTTP get the error body too", async () => {

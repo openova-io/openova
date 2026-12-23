@@ -1,26 +1,14 @@
-// Package handler — sovereign_parent_domains.go: env-stub seam +
-// Sovereign-data-model adapter for the parent-domain pool consumed by
-// the Organization tenant create pipeline (epic #825 / MD-3 #828).
+// Package handler — sovereign_parent_domains.go: the parent domains the
+// Organization create pipeline accepts (epic #825 / MD-3 #828).
 //
-// The HTTP surface (`GET /api/v1/sovereign/parent-domains`) is owned
-// by `parent_domains.go` (issue #829) — admin "add another parent
-// domain" + DNS propagation status panel. This file does NOT register
-// a duplicate route; instead it provides:
+// The HTTP surface (`GET /api/v1/sovereign/parent-domains`) is owned by
+// `parent_domains.go` (issue #829). This file provides:
 //
 //  1. LoadOrganizationParentDomainsFromEnv — startup wiring helper that
-//     seeds OrganizationDeps.ParentDomains from
-//     CATALYST_ORG_POOL_DOMAINS env (stub for #826's data model).
+//     seeds OrganizationDeps.ParentDomains from CATALYST_ORG_POOL_DOMAINS.
 //
-//  2. ParentDomainsForOrgCreate — runtime adapter the Organization tenant
-//     create handler uses to validate the operator-supplied
-//     parent_domain. Reads from the same global parentDomainStore
-//     that ListParentDomains surfaces, so what the operator sees in
-//     the dropdown == what the create handler accepts.
-//
-// Per docs/INVIOLABLE-PRINCIPLES.md #4 the pool is fully data-driven.
-// While MD-1 (#826) is in flight the env stub answers; once MD-1 lands
-// the orchestrator's source-of-truth is Deployment.parentDomains[]
-// (the wire shape is forward-compatible — same JSON keys).
+//  2. ParentDomainsForOrgCreate — runtime adapter over the adopted
+//     deployment's parent domains.
 package handler
 
 import (
@@ -28,54 +16,23 @@ import (
 	"strings"
 )
 
-// LoadOrganizationParentDomainsFromEnv returns the env-derived
-// org-pool seed. Wired to CATALYST_ORG_POOL_DOMAINS (comma-separated
-// FQDNs; primary role marker is `<fqdn>:primary`, default role is
-// org-pool). When the env knob is unset and CATALYST_OTECH_FQDN is
-// set, returns the otech FQDN as the implicit primary entry plus the
-// four canonical org-pool entries (omani.homes, omani.rest,
-// omani.trade, omani.works) — the operator-curated free-subdomain
-// pool offered to Organization tenants per DoD D30 (issue #1830).
+// LoadOrganizationParentDomainsFromEnv returns the parent domains the chart
+// hands this Sovereign in CATALYST_ORG_POOL_DOMAINS (comma-separated FQDNs;
+// `<fqdn>:primary` marks a primary, the default role is org-pool): the pool
+// zones its parent recorded for it, or its own domain when it writes its
+// Organization names itself (global.orgDNS=local).
 //
-// Pool composition note (2026-05-18):
-// The four .omani.X TLDs are the canonical OpenOva-managed
-// org-pool — they are already delegated to the Sovereign's PowerDNS
-// (no Dynadot flip needed; nsAlreadyMatches short-circuit in
-// pdmFlipNS covers Day-2 re-adds) and the cert-manager DNS-01
-// solver is wired for *.X.<chosen>.<pool>. The marketplace UI
-// (core/marketplace/src/components/AddonsStep.svelte) hard-codes
-// the same four entries; this seed keeps the backend pool aligned
-// with what the customer-facing /addons subdomain picker shows.
-// core/services/domain/store.AllowedTLDs has the same authoritative
-// list and is the central registry.
-//
-// Forward-compat: when MD-1 lands the catalyst-api startup wiring
-// switches to read from the Sovereign's deployment record. The
-// OrganizationDeps consumer (organization_provisioning.go) doesn't change.
+// There is no set in the code: a pool domain this Sovereign was not given is
+// one its DNS does not serve. Unset yields only the implicit primary
+// (CATALYST_OTECH_FQDN), and poolDomainsForOrgCreate then goes on to the
+// adopted deployment's entries and the Sovereign's own domain.
 func LoadOrganizationParentDomainsFromEnv() []OrganizationParentDomain {
 	raw := strings.TrimSpace(os.Getenv("CATALYST_ORG_POOL_DOMAINS"))
-	otech := strings.TrimSpace(os.Getenv("CATALYST_OTECH_FQDN"))
 	if raw == "" {
-		// Hardcoded stub fallback. TODO(#826): remove once the data
-		// model is live.
-		out := []OrganizationParentDomain{}
-		if otech != "" {
-			out = append(out, OrganizationParentDomain{
-				Name: strings.ToLower(otech), Role: "primary", NSFlipReady: true,
-			})
+		if otech := strings.TrimSpace(os.Getenv("CATALYST_OTECH_FQDN")); otech != "" {
+			return []OrganizationParentDomain{{Name: strings.ToLower(otech), Role: "primary", NSFlipReady: true}}
 		}
-		// DoD D30 (issue #1830) — the four canonical .omani.X
-		// org-pool entries. Match core/services/domain/store.AllowedTLDs
-		// and core/marketplace/src/components/AddonsStep.svelte's
-		// picker so backend validation accepts every TLD the customer
-		// UI offers.
-		out = append(out,
-			OrganizationParentDomain{Name: "omani.homes", Role: "org-pool", NSFlipReady: true},
-			OrganizationParentDomain{Name: "omani.rest", Role: "org-pool", NSFlipReady: true},
-			OrganizationParentDomain{Name: "omani.trade", Role: "org-pool", NSFlipReady: true},
-			OrganizationParentDomain{Name: "omani.works", Role: "org-pool", NSFlipReady: true},
-		)
-		return out
+		return nil
 	}
 	out := []OrganizationParentDomain{}
 	for _, entry := range strings.Split(raw, ",") {
@@ -111,8 +68,8 @@ func LoadOrganizationParentDomainsFromEnv() []OrganizationParentDomain {
 // create handler's existing FindParentDomain / PoolDomains paths work
 // uniformly across sources.
 //
-// NOTE: this method intentionally does NOT fold the env stub into its
-// output. The env stub seed is wired exactly once at startup (via
+// NOTE: this method intentionally does NOT fold the env seed into its
+// output. The env seed is wired exactly once at startup (via
 // LoadOrganizationParentDomainsFromEnv → OrganizationDeps.ParentDomains) so
 // OrganizationDeps remains the single startup-time seed. The runtime
 // adapter only adds entries the operator has changed *after* startup

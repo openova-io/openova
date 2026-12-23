@@ -7,7 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startup } from "@anthropic-ai/claude-agent-sdk";
 import type { Options, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage, WarmQuery } from "@anthropic-ai/claude-agent-sdk";
-import type { CacheTtl, LimitInfo, ProviderBody, RunEvent, RunSpec, Upstream, Usage } from "./core.js";
+import type { CacheTtl, Citation, KeyPlace, LimitInfo, ProviderBody, RunEvent, RunSpec, Upstream, Usage } from "./core.js";
+
+// At its first start the kit asks Node for a report, to learn the C library. That report also looks up the
+// name behind each open connection, one after another, and nothing else runs meanwhile: 16 s were measured.
+(process.report as { excludeNetwork?: boolean }).excludeNetwork = true;
 
 export interface KitOptions {
   /** Children kept started ahead of a request, over all keys; 0 starts every child cold. */
@@ -18,12 +22,19 @@ export interface KitOptions {
   baseHome?: string;
 }
 
-// The parent's settings of the kit (another login, other headers, models or body fields) and Axon's
-// own secrets do not reach a child. The provider's address and the proxy and certificate names do.
-const NOT_FOR_CHILDREN = /^(AXON_|OPENBAO_|BAO_|VAULT_|CLAUDE|ANTHROPIC_(?!BASE_URL$)|(DISABLE|ENABLE|FORCE)_PROMPT_CACHING|MAX_THINKING_TOKENS$)/;
+// The parent's settings of the kit (another login, other headers, models or body fields) and the secrets
+// of Axon and its host do not reach a child. The provider's address and the proxy and certificate names do.
+const NOT_FOR_CHILDREN = /^(AXON_|OPENBAO_|BAO_|VAULT_|AWS_(?!CA_BUNDLE$)|CLAUDE|ANTHROPIC_(?!(AWS_)?BASE_URL$)|(DISABLE|ENABLE|FORCE)_PROMPT_CACHING|MAX_THINKING_TOKENS$)/;
 
-/** A child's environment: the access token as its only credential, and an empty HOME where it finds nothing to refresh. */
-export function childEnv(parent: NodeJS.ProcessEnv, accessToken: string, home: string, ttl: CacheTtl = "5m"): Record<string, string | undefined> {
+/** The one credential of a child, in the kit's names: an access token, or a key and where it is used. */
+function credentialEnv(token: string, key: KeyPlace | undefined): Record<string, string> {
+  if (!key) return { CLAUDE_CODE_OAUTH_TOKEN: token };
+  if (key.platform === "anthropic") return { ANTHROPIC_API_KEY: token };
+  return { CLAUDE_CODE_USE_ANTHROPIC_AWS: "1", ANTHROPIC_AWS_API_KEY: token, ANTHROPIC_AWS_WORKSPACE_ID: key.workspaceId, AWS_REGION: key.region };
+}
+
+/** A child's environment: the token as its only credential, and an empty HOME where it finds nothing to refresh. */
+export function childEnv(parent: NodeJS.ProcessEnv, token: string, home: string, ttl: CacheTtl = "5m", key?: KeyPlace): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {};
   for (const [name, value] of Object.entries(parent)) if (!NOT_FOR_CHILDREN.test(name)) env[name] = value;
   return {
@@ -32,7 +43,7 @@ export function childEnv(parent: NodeJS.ProcessEnv, accessToken: string, home: s
     // what the kit unpacks goes away with the folder
     TMPDIR: home,
     CLAUDE_CONFIG_DIR: join(home, "c"),
-    CLAUDE_CODE_OAUTH_TOKEN: accessToken,
+    ...credentialEnv(token, key),
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     // Every way the kit has to send a second request of its own accord, off. The engine decides on retries.
     CLAUDE_CODE_MAX_RETRIES: "0",
@@ -49,7 +60,10 @@ export function childEnv(parent: NodeJS.ProcessEnv, accessToken: string, home: s
 /** The kit rewrites some provider errors for a person at a terminal; back to words that fit an API. */
 const REWRITTEN: [RegExp, string][] = [
   [/^Failed to authenticate\. /, ""],
+  // a refused key; the second is what the kit says of one on AWS
+  [/^(Invalid API key|Not logged in) · .*/s, "invalid x-api-key"],
   [/Server is temporarily limiting requests \(not your usage limit\) · /, ""],
+  [/Request rejected \(\d{3}\) · /, ""],
   [/Usage credits required for 1M context.*/s, "extra usage is required for long context requests"],
   [/^Prompt is too long/, "prompt is too long"],
   [/^Image was too large.*/s, "an image exceeds the maximum size"],
@@ -64,6 +78,12 @@ const REWRITTEN: [RegExp, string][] = [
 export class EventMapper {
   private usage: Usage | undefined;
   private tools = new Map<number, number>();
+  /** The searches of the provider that have not ended, by their id; their query arrives in pieces. */
+  private searches = new Map<string, { block: number; json: string }>();
+  /** The length of the text so far, and where its present block began. */
+  private length = 0;
+  private from = 0;
+  private sources: Pick<Citation, "url" | "title">[] = [];
 
   map(msg: SDKMessage): RunEvent[] {
     if (msg.type === "rate_limit_event") {
@@ -82,6 +102,9 @@ export class EventMapper {
         return [{ kind: "usage", usage: { ...this.usage } }];
       case "content_block_start": {
         const b = ev.content_block;
+        if (b.type === "text") this.from = this.length;
+        if (b.type === "server_tool_use") this.searches.set(b.id, { block: ev.index, json: "" });
+        if (b.type === "web_search_tool_result") return this.searched(b.tool_use_id, b.content);
         if (b.type !== "tool_use") return [];
         const index = this.tools.size;
         this.tools.set(ev.index, index);
@@ -89,11 +112,25 @@ export class EventMapper {
       }
       case "content_block_delta": {
         const d = ev.delta;
-        if (d.type === "text_delta") return d.text ? [{ kind: "text", text: d.text }] : [];
+        if (d.type === "text_delta") {
+          this.length += d.text.length;
+          return d.text ? [{ kind: "text", text: d.text }] : [];
+        }
+        if (d.type === "citations_delta") {
+          const c = d.citation;
+          if (c.type === "web_search_result_location" && !this.sources.some((s) => s.url === c.url)) this.sources.push({ url: c.url, title: c.title ?? "" });
+          return [];
+        }
+        if (d.type === "input_json_delta") for (const s of this.searches.values()) if (s.block === ev.index) s.json += d.partial_json;
         if (d.type === "thinking_delta") return d.thinking ? [{ kind: "reasoning", text: d.thinking }] : [];
         const index = this.tools.get(ev.index);
         if (d.type !== "input_json_delta" || index === undefined || !d.partial_json) return [];
         return [{ kind: "tool_args", index, json: d.partial_json }];
+      }
+      case "content_block_stop": {
+        const said: RunEvent[] = this.sources.map((s) => ({ kind: "cited", citation: { start: this.from, end: this.length, ...s } }));
+        this.sources = [];
+        return said;
       }
       case "message_delta":
         this.count(ev.usage);
@@ -105,6 +142,21 @@ export class EventMapper {
       default:
         return [];
     }
+  }
+
+  /** A search has ended: with its results, or with the code of an error. */
+  private searched(id: string, content: unknown): RunEvent[] {
+    let query = "";
+    try {
+      query = String((JSON.parse(this.searches.get(id)?.json ?? "") as { query?: unknown }).query ?? "");
+    } catch {
+      // the results are worth telling without their question
+    }
+    this.searches.delete(id);
+    const results = Array.isArray(content) ? (content as { url?: unknown; title?: unknown }[]) : [];
+    const sources = results.flatMap((r) => (typeof r.url === "string" ? [{ url: r.url, title: String(r.title ?? "") }] : []));
+    const error = Array.isArray(content) ? undefined : String((content as { error_code?: unknown } | null)?.error_code ?? "unavailable");
+    return [{ kind: "search", search: { id, query, sources, ...(error && { error }) } }];
   }
 
   /** The counts of a message_start, and of a message_delta where it repeats or completes them. */
@@ -181,9 +233,9 @@ class Child {
   private home: string | undefined;
   private ready: Promise<WarmQuery>;
 
-  constructor(readonly key: string, spec: RunSpec, token: string, private base: string, private deviceId: string) {
+  constructor(readonly key: string, spec: RunSpec, token: string, place: KeyPlace | undefined, private base: string, private deviceId: string) {
     this.exited = new Promise((resolve) => (this.exit = resolve));
-    this.ready = this.start(spec, token);
+    this.ready = this.start(spec, token, place);
     this.gone = this.ready
       .catch(() => { this.kill(); if (!this.proc) this.exit(); })
       .then(() => this.exited)
@@ -192,7 +244,7 @@ class Child {
       .catch(() => undefined);
   }
 
-  private async start(spec: RunSpec, token: string): Promise<WarmQuery> {
+  private async start(spec: RunSpec, token: string, place: KeyPlace | undefined): Promise<WarmQuery> {
     await mkdir(this.base, { recursive: true });
     const home = (this.home = await mkdtemp(join(this.base, "axon-child-")));
     // A folder of its own: nothing of one login is left for the next, and a kill cannot leave a
@@ -215,7 +267,7 @@ class Child {
       thinking: { type: topPAlone(spec.body) ? "adaptive" : "disabled" },
       includePartialMessages: true,
       cwd: home,
-      env: childEnv(process.env, token, home, spec.cacheTtl),
+      env: childEnv(process.env, token, home, spec.cacheTtl, place),
       spawnClaudeCodeProcess: ({ command, args, cwd, env }) => {
         const proc = spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "ignore"], detached: true });
         this.proc = proc;
@@ -282,10 +334,10 @@ export class KitUpstream implements Upstream {
 
   constructor(private o: KitOptions) {}
 
-  async *run(spec: RunSpec, token: string, signal: AbortSignal): AsyncGenerator<RunEvent> {
+  async *run(spec: RunSpec, token: string, signal: AbortSignal, place?: KeyPlace): AsyncGenerator<RunEvent> {
     const digest = (...of: unknown[]) => createHash("sha256").update(JSON.stringify(of)).digest("hex");
     const prompt = digest(spec.model, spec.system, spec.cacheTtl, topPAlone(spec.body));
-    const key = `${prompt} ${digest(token)}`;
+    const key = `${prompt} ${digest(token, place)}`;
     let child: Child | undefined;
     let again = false;
     const stop = () => child?.kill();
@@ -304,7 +356,7 @@ export class KitUpstream implements Upstream {
         if (signal.aborted) throw new Error("the run was stopped");
         if (this.closed) throw new Error("the upstream is closed");
         this.coldStarts++;
-        child = this.start(key, spec, token);
+        child = this.start(key, spec, token, place);
         query = await child.send(spec.body);
       }
       again = true;
@@ -314,7 +366,7 @@ export class KitUpstream implements Upstream {
           if (signal.aborted) throw new Error("the run was stopped");
           if (event.kind === "end" || event.kind === "error") {
             child!.kill();
-            if (event.kind === "error" && [401, 403, 429].includes(event.status ?? 0)) this.refused.add(token);
+            if (event.kind === "error" && ([401, 402, 403, 429].includes(event.status ?? 0) || /usage limits|credit balance/i.test(event.message))) this.refused.add(token);
             yield event;
             return;
           }
@@ -329,7 +381,7 @@ export class KitUpstream implements Upstream {
     } finally {
       signal.removeEventListener("abort", stop);
       child?.kill();
-      if (again && !this.refused.has(token)) this.startAhead(key, spec, token);
+      if (again && !this.refused.has(token)) this.startAhead(key, spec, token, place);
       await child?.exited;
     }
   }
@@ -345,8 +397,8 @@ export class KitUpstream implements Upstream {
     await Promise.all([...this.children].map((child) => child.gone));
   }
 
-  private start(key: string, spec: RunSpec, token: string): Child {
-    const child = new Child(key, spec, token, this.o.baseHome ?? tmpdir(), this.deviceId);
+  private start(key: string, spec: RunSpec, token: string, place: KeyPlace | undefined): Child {
+    const child = new Child(key, spec, token, place, this.o.baseHome ?? tmpdir(), this.deviceId);
     this.children.add(child);
     void child.exited.then(() => this.drop(child));
     void child.gone.then(() => this.children.delete(child));
@@ -357,7 +409,7 @@ export class KitUpstream implements Upstream {
    * The child for the next run of a key, started once this run is over so that it never slows one down.
    * One per key: runs side by side (n answers) must not take the places of other conversations.
    */
-  private startAhead(key: string, spec: RunSpec, token: string): void {
+  private startAhead(key: string, spec: RunSpec, token: string, place: KeyPlace | undefined): void {
     if (this.closed || this.o.warmMax <= 0) return;
     const ready = this.warm.findIndex((c) => c.key === key && !c.killed);
     if (ready >= 0) return void this.warm.push(...this.warm.splice(ready, 1));
@@ -365,7 +417,7 @@ export class KitUpstream implements Upstream {
     const prompt = key.split(" ")[0];
     const twin = this.warm.length < this.o.warmMax ? undefined : this.warm.find((c) => !c.killed && c.key.startsWith(prompt));
     if (twin) this.drop(twin);
-    const child = this.start(key, spec, token);
+    const child = this.start(key, spec, token, place);
     child.idle = setTimeout(() => this.drop(child), this.o.warmIdleMs);
     child.idle.unref();
     this.warm.push(child);

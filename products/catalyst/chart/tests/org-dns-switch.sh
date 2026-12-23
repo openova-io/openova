@@ -15,6 +15,9 @@
 #      and its first entry their TENANT_PARENT_DOMAIN when no org-pool entry
 #      sets it; without it a central render serves the seeded pool domains, a
 #      local one "" with the Sovereign's own zone as its TENANT_PARENT_DOMAIN.
+#      catalyst-api's CATALYST_ORG_POOL_DOMAINS (the console's Create
+#      Organization form) is the same set, the own zone on a local render
+#      without one; the parent's Kustomize install names the seeded ones.
 #   6. Kit slot 13 passes the kit keys ORG_DNS, WILDCARD_CERT_ISSUER,
 #      SOVEREIGN_MODE and ORG_POOL_DOMAINS to those values.
 #   7. No render (default, local, mothership) hands a writer the parent's
@@ -145,6 +148,25 @@ for d in "organizations organizations" "provisioning provisioning"; do
   # shellcheck disable=SC2086
   [ "$(env $d TENANT_PARENT_DOMAIN)" = "t1.omani.works" ] || fail "$d: the apps pool of a local render without pool domains is '$(env $d TENANT_PARENT_DOMAIN)', want the Sovereign's own zone"
 done
+# form <want> <helm flag>...: the domains catalyst-api of that render offers.
+form() {
+  local want="$1"
+  shift
+  render "$@"
+  # shellcheck disable=SC2086
+  [ "$(env $API CATALYST_ORG_POOL_DOMAINS)" = "$want" ] || fail "catalyst-api ($*): CATALYST_ORG_POOL_DOMAINS is '$(env $API CATALYST_ORG_POOL_DOMAINS)', want '$want'"
+}
+LOCAL="--set global.orgDNS=local --set global.wildcardCertIssuer=letsencrypt-dns01-prod-own-zone"
+SEEDED="$(yq '.orgServices.provisioning.seededPoolDomains' values.yaml)"
+# shellcheck disable=SC2086
+form t1.omani.works $LOCAL
+# shellcheck disable=SC2086
+form omani.rest,omani.homes $LOCAL --set 'global.orgPoolDomains=omani.rest\,omani.homes'
+form omani.rest,omani.homes --set 'global.orgPoolDomains=omani.rest\,omani.homes'
+form "$SEEDED"
+form "$SEEDED" --set global.sovereignMode=mothership
+got="$(yq ea 'select(.kind == "Deployment" and .metadata.name == "catalyst-api") | .spec.template.spec.containers[] | select(.name == "catalyst-api") | .env[] | select(.name == "CATALYST_ORG_POOL_DOMAINS") | .value' templates/api-deployment-kustomize.yaml)"
+[ "$got" = "$SEEDED" ] || fail "the parent's Kustomize install: CATALYST_ORG_POOL_DOMAINS is '$got', want '$SEEDED'"
 echo "  PASS"
 
 echo "[org-dns-switch] Case 6: kit slot 13 passes the kit keys"

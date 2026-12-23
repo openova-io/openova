@@ -37,21 +37,12 @@ env:
   # died with "manifest does not contain minimum number of descriptors".
   # Chart repos carry ONLY charts; images live at their own plain name.
   IMAGE: ghcr.io/openova-io/agenity
-  # Pin the PUBLIC agenity (chepherd daemon) SOURCE ref the Containerfile
-  # builds from. Never floating main: pinned to a COMMIT SHA on agenity main.
-  # Pinned to the agenity-org/agenity#752 merge COMMIT (main HEAD as of
-  # 2026-06-24) — promotes the WORKSPACES (v0.9.4) dashboard to /app. The
-  # prior pin (bcd38b1, the #745 merge) BUILT the new dashboard at /v0.9.4
-  # but /app still mounted the archaic single-column Dashboard.svelte, AND
-  # #750/#751 then deleted the workspaces tree entirely. #752 restores that
-  # tree and wires /app → Dashboardws, so the agenity host serves the
-  # workspaces UI at /app/ directly. No tag exists for the merge yet; the
-  # Containerfile's fetch stage accepts a full SHA. Carries the bp-agenity
-  # MCP seam (chepherd #747 / #4010: CHEPHERD_EXTRA_MCP_JSON +
-  # CHEPHERD_DEFAULT_MODEL). The old private base image
-  # (ghcr.io/agenity-org/chepherd) is GONE — built from source, no private
-  # cross-org dep (#4097). Overridable via the workflow_dispatch input.
-  AGENITY_REF: 5620ad668197f146dc529c4f18f932371249cb72
+  # The commit of the public agenity source that the Containerfile builds, never
+  # a branch. This one is agenity 0.9.5 (tag v0.9.5): the sign-in screen no longer
+  # reports a failure after a sign-in that worked, and no agent writes the
+  # generated briefing over ~/.claude/CLAUDE.md. Overridable via the
+  # workflow_dispatch input.
+  AGENITY_REF: 770ed25e361078bf18eea3fb1c08c8e3b83fd833
 
 permissions:
   contents: read

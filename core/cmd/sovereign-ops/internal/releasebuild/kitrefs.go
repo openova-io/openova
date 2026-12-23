@@ -71,8 +71,8 @@ func KitRefs(_ context.Context, args []string, stderr io.Writer) ([]string, erro
 		sort.Strings(problems)
 		return nil, fmt.Errorf("%d references of the kit release-build cannot take:\n  %s", len(problems), strings.Join(problems, "\n  "))
 	}
-	return []string{fmt.Sprintf("%d slots, each with an OCI chart and a version", len(kit.slots)),
-		fmt.Sprintf("%d references of the kit's own manifests and image overrides, each with a tag or a digest", n)}, nil
+	return append([]string{fmt.Sprintf("%d slots, each with an OCI chart and a version", len(kit.slots)),
+		fmt.Sprintf("%d references of the kit's own manifests and image overrides, each with a tag or a digest", n)}, kit.notListed...), nil
 }
 
 // pinned tells whether a reference names a tag or a digest; parseRef reads

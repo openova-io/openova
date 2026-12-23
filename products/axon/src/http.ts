@@ -5,11 +5,14 @@ import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Socket } from "node:net";
 import { Transform } from "node:stream";
 import { Disconnected, HttpError } from "./core.js";
+import { parsedCost, TooDeep } from "./json.js";
 
 declare module "fastify" {
   interface FastifyRequest {
-    /** Counts bytes this request keeps in memory until its answer is written; throws when there is no room. */
+    /** Counts bytes this request keeps in memory until its answer is written; throws when there is no room. A negative number gives some back. */
     reserve(bytes: number): void;
+    /** What it has counted so far. */
+    held(): number;
   }
 }
 
@@ -44,21 +47,6 @@ export function toHttpError(err: unknown): HttpError {
     return new HttpError(e.statusCode, "invalid_request", "The request could not be read.");
   }
   return new HttpError(500, "internal_error", "The server had an error while processing your request.");
-}
-
-/**
- * About what the text costs once parsed, over its own bytes: an object of two characters takes far more
- * memory than they do. The figures cover what the routes build from it too.
- */
-function parsedCost(text: string): number {
-  let cost = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c === 0x7b || c === 0x5b) cost += 256; // { [
-    else if (c === 0x2c) cost += 32; // ,
-    else if (c === 0x3a) cost += 48; // : a key of its own costs more than its text
-  }
-  return cost;
 }
 
 const REQUEST_ID = /^[A-Za-z0-9._-]{1,128}$/;
@@ -151,6 +139,7 @@ export function registerHttp(app: FastifyInstance, o: HttpOptions = {}): void {
       own += bytes;
       buffered += bytes;
     };
+    request.held = () => own;
   };
 
   app.setGenReqId((raw) => requestId(raw.headers["x-request-id"]));
@@ -182,6 +171,7 @@ export function registerHttp(app: FastifyInstance, o: HttpOptions = {}): void {
   };
 
   app.decorateRequest("reserve", () => {});
+  app.decorateRequest("held", () => 0);
   app.addHook("onRequest", async (request, reply) => {
     baseHeaders(request, reply);
     authorize(request);
@@ -224,7 +214,7 @@ export function registerHttp(app: FastifyInstance, o: HttpOptions = {}): void {
     try {
       request.reserve(parsedCost(text as string));
     } catch (err) {
-      return done(err as Error);
+      return done(err instanceof TooDeep ? new HttpError(400, "invalid_request", err.message) : (err as Error));
     }
     void parse(request, text as string, (err, body) => {
       if (!err) return done(null, body);

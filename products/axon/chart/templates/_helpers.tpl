@@ -130,8 +130,8 @@ the name of the value.
 {{- fail (printf "openbao.address must be empty or http(s)://<host>:<port>, not %q" (toString .Values.openbao.address)) }}
 {{- end }}
 {{- $hosts := .Values.egress.hosts }}
-{{- if or (not (kindIs "slice" $hosts)) (ne (len $hosts) 2) }}
-{{- fail "egress.hosts must list exactly two host names: the provider's API host and its token host" }}
+{{- if or (not (kindIs "slice" $hosts)) (lt (len $hosts) 2) }}
+{{- fail "egress.hosts must list the provider's API host, its token host, and the host of each other platform a key is for" }}
 {{- end }}
 {{- range $hosts }}
 {{- if not (regexMatch "^([a-z0-9]([-a-z0-9]*[a-z0-9])?[.])+[a-z]{2,}$" (toString .)) }}

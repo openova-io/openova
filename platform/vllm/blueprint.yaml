@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-vllm
 spec:
-  version: 1.0.1
+  version: 1.0.2
   card:
     title: vLLM
     summary: One GPU server for one chat model with tool calls, reached only through the platform's model gateway.

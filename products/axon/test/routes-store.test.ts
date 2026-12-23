@@ -115,3 +115,30 @@ test("one organization cannot push out the others, in memory or in the directory
     assert.deepEqual(s.stats(), { entries: 2, memoryBytes: 10, diskBytes: 10 });
   });
 });
+
+test("a value being replaced is the new one, never missing, and the last of two stays", async () => {
+  await inDir(async (dir) => {
+    // nothing stays in memory, as after a restart
+    const s = new LruStore({ maxBytes: 1, ttlMs: 1000, dir });
+    await s.put("a", "x", "old");
+    const [read] = await Promise.all([s.get("a", "x"), s.put("a", "x", "newer")]);
+    assert.equal(read, "newer");
+    await Promise.all([s.put("a", "x", "o".repeat(4_000_000)), s.put("a", "x", "last")]);
+    assert.equal(await s.get("a", "x"), "last");
+    assert.deepEqual(readdirSync(dir).length, 1);
+  });
+});
+
+test("has is no use, touch is one; a value too large leaves the one before", async () => {
+  let now = 0;
+  const s = new LruStore({ maxBytes: 10, ttlMs: 100, now: () => now });
+  await s.put("a", "one", "1");
+  await s.put("a", "two", "2");
+  now = 60;
+  assert.deepEqual([s.has("a", "one"), s.has("b", "one"), s.has("a", "../x")], [true, false, false]);
+  await s.touch("a", "two");
+  await s.touch("a", "none");
+  await s.put("a", "two", "12345678901");
+  now = 120;
+  assert.deepEqual([s.has("a", "one"), await s.get("a", "one"), await s.get("a", "two")], [false, undefined, "2"]);
+});

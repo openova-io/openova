@@ -187,7 +187,7 @@ spec:
           # values.yaml `images.catalystApi.tag` is also bumped (but
           # unused for catalyst-api; kept for Organization services that DO read
           # from values).
-          image: "ghcr.io/openova-io/openova/catalyst-api:e6838fb"
+          image: "ghcr.io/openova-io/openova/catalyst-api:4e71291"
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
@@ -945,6 +945,10 @@ spec:
                   name: sovereign-fqdn
                   key: fqdn
                   optional: true
+            # The parent's org-pool domains: orgServices.provisioning.seededPoolDomains of
+            # values.yaml (tests/org-dns-switch.sh holds the two equal).
+            - name: CATALYST_ORG_POOL_DOMAINS
+              value: "omani.homes,omani.rest,omani.trade,omani.works"
             # CATALYST_SELF_DEPLOYMENT_ID — the deployment-record id this
             # Sovereign was provisioned under on the contabo orchestrator.
             # Read by HandleSovereignSelf (sovereign_self.go) so the

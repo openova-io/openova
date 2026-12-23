@@ -1151,57 +1151,6 @@ func TestCreateOrganization_MultiDomain_RejectsNotReady(t *testing.T) {
 	}
 }
 
-// TestLoadOrganizationParentDomainsFromEnv_StubFallback — when the env
-// knob is unset and OTECH_FQDN is set, the env loader returns the
-// hardcoded 4-domain stub (omani.homes + omani.rest + omani.trade +
-// omani.works) per DoD D30 (issue #1830). The pool entries mirror
-// core/services/domain/store.AllowedTLDs and the marketplace
-// /addons subdomain picker. The historical 2-entry stub (#828, MD-1
-// in flight) was widened on 2026-05-18 to surface every TLD the
-// customer-facing UI offers — keeping seed + UI + AllowedTLDs locked
-// together prevents 422s on signup when the picker lists a TLD the
-// catalyst-api validator doesn't recognise.
-func TestLoadOrganizationParentDomainsFromEnv_StubFallback(t *testing.T) {
-	t.Setenv("CATALYST_ORG_POOL_DOMAINS", "")
-	t.Setenv("CATALYST_OTECH_FQDN", "otech.example")
-	got := LoadOrganizationParentDomainsFromEnv()
-
-	primary := 0
-	pool := 0
-	for _, p := range got {
-		switch p.Role {
-		case "primary":
-			primary++
-		case "org-pool":
-			pool++
-		}
-	}
-	if primary != 1 {
-		t.Errorf("primary: want 1 got %d (%v)", primary, got)
-	}
-	if pool != 4 {
-		t.Errorf("org-pool: want 4 got %d (%v)", pool, got)
-	}
-}
-
-// TestLoadOrganizationParentDomainsFromEnv_Custom — operator-supplied
-// CATALYST_ORG_POOL_DOMAINS overrides the stub.
-func TestLoadOrganizationParentDomainsFromEnv_Custom(t *testing.T) {
-	t.Setenv("CATALYST_ORG_POOL_DOMAINS", "acme.io:primary,acme.shop,acme.cloud")
-	got := LoadOrganizationParentDomainsFromEnv()
-	if len(got) != 3 {
-		t.Fatalf("items: want 3 got %d (%v)", len(got), got)
-	}
-	if got[0].Name != "acme.io" || got[0].Role != "primary" {
-		t.Errorf("primary entry: %+v", got[0])
-	}
-	for _, p := range got[1:] {
-		if p.Role != "org-pool" {
-			t.Errorf("non-primary entry should be org-pool: %+v", p)
-		}
-	}
-}
-
 // storefrontOrganizationCR is the Organization CR the provisioning service
 // writes for an Organization the storefront created (createOrganizationCR,
 // core/services/provisioning/handlers/organization_create.go): named after the

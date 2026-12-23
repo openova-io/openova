@@ -8,9 +8,11 @@ import {
   type Answer,
   type AnswerToolCall,
   type CacheTtl,
+  type Citation,
   type Engine,
   type EngineStats,
   type Generation,
+  type Given,
   type Logins,
   type ProviderBody,
   type RunEvent,
@@ -18,6 +20,7 @@ import {
   type Sink,
   type Upstream,
   type Usage,
+  type WebSearch,
 } from "./core.js";
 
 export interface EngineOptions {
@@ -74,6 +77,22 @@ function without(body: ProviderBody, field: "temperature" | "top_p" | "top_k"): 
   return rest as ProviderBody;
 }
 
+/** The provider searches the web for users of some countries only, and refuses the others by name. */
+const COUNTRY = /^[`'"]?tools\.\d+\.web_search\w*[`'"]?: Country code ([A-Z]{2}) is not supported/;
+
+/** The body without the country of the user of a web search; undefined when it names none of these. */
+function withoutCountry(body: ProviderBody, refused: ReadonlySet<string>): ProviderBody | undefined {
+  let found = false;
+  const tools = body.tools?.map((t) => {
+    const { country, ...rest } = (t.user_location ?? {}) as Record<string, unknown>;
+    if (typeof country !== "string" || !refused.has(country)) return t;
+    found = true;
+    const { user_location: _, ...tool } = t;
+    return Object.keys(rest).length > 1 ? { ...tool, user_location: rest } : tool;
+  });
+  return found ? { ...body, tools } : undefined;
+}
+
 const EFFORT_BUDGET: Record<string, number> = { low: 2048, medium: 8192, high: 16384, xhigh: 16384, max: 16384 };
 
 /**
@@ -122,7 +141,7 @@ interface RunError { status?: number; message: string; limited?: boolean }
 type Kind = "limit" | "credential" | "request" | "transient" | "caller";
 
 /** The provider's own sentence: without the kit's prefix, and out of its JSON when it came as such. */
-function plain(message: string): string {
+export function plain(message: string): string {
   let text = message.replace(/^\s*(?:Failed to authenticate\.\s*)?API Error:\s*(\d{3}\b)?[\s:]*/i, "").trim();
   if (text.startsWith("{")) {
     try {
@@ -145,27 +164,42 @@ const NOT_THE_LOGIN = /^extra usage is required|\b(not|n't) have access to (the 
  * request, and only another login that takes the same request shows which.
  */
 const THE_LOGIN = /^you(r account does not have access to claude\b|r organization has disabled|'ve hit your)|\boauth\b|\btoken (has )?(been )?(expired|revoked)|^this organization has been disabled/i;
+/** The same of a key: its role on AWS lacks the permission. */
+const THE_KEY = /\bnot authorized to perform\b/i;
+
+/** The account has nothing left to spend: its month is used up (429 by its tier, 400 by a limit of its owner), or its balance (400). */
+const SPENT = /^(you have reached your (specified )?(workspace )?api usage limits|your credit balance|credit balance is too low)/i;
+
+/** Until when a spent account rests, in the provider's words, or Infinity when it names no time; undefined when it is not spent. */
+function spentUntil(status: number | undefined, text: string): number | undefined {
+  if (status !== 402 && !SPENT.test(text)) return undefined;
+  const [, day, time] = /\bregain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC\b/.exec(text) ?? [];
+  return Date.parse(`${day}T${time}Z`) || Infinity;
+}
 
 function kindOf(status: number | undefined, text: string): Kind {
   if ((status === 403 || status === 429) && NOT_THE_LOGIN.test(text)) return "request";
-  if (status === 429) return "limit";
+  if (status === 429 || status === 402) return "limit";
   if (status === 401 || status === 403) return "credential";
   if (TOO_LONG.test(text)) return "caller";
   if (status === 400 || status === undefined) {
     // the login's fault in the dress of a bad request
-    if (/^(your credit balance|credit balance is too low|you're out of|third-party apps)/i.test(text)) return "limit";
+    if (SPENT.test(text) || /^(you're out of|third-party apps)/i.test(text)) return "limit";
     if (/^this organization has been disabled/i.test(text)) return "credential";
   }
   return status === undefined || status >= 500 || status === 408 ? "transient" : "caller";
 }
 
-function errorFor(kind: Kind, status: number | undefined, text: string, login: { name: string; token: string }, model: string): HttpError {
+/** A text of the provider without the token. */
+const hiding = (token: string, text: string) => (token ? text.replaceAll(token, "[redacted]") : text);
+
+function errorFor(kind: Kind, status: number | undefined, text: string, login: Given, model: string): HttpError {
   if (kind === "limit") return new HttpError(429, "rate_limit_exceeded", "the upstream rate limit was hit", 30);
   if (kind === "credential") return new HttpError(503, "simulation_credential_invalid", "the simulation credential was rejected");
   if (kind === "transient") return new HttpError(502, "backend_error", "the backend failed");
   const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const safe = (login.token ? text.replaceAll(login.token, "[redacted]") : text)
-    .replace(/\bsk-ant-[\w-]+/g, "[redacted]")
+  const safe = hiding(login.token, text)
+    .replace(/\bsk-ant-[\w-]+|\barn:\S+|\bwrkspc_\w+/g, "[redacted]")
     .replace(new RegExp(`(?<![\\w-])${literal(login.name)}(?![\\w-])`, "g"), "[redacted]")
     // the caller knows the served name only
     .replace(new RegExp(`(?<![\\w-])${literal(model.replace(/\[.*\]$/, ""))}(-\\d{8})?(?![\\w-])`, "g"), "this model")
@@ -173,7 +207,8 @@ function errorFor(kind: Kind, status: number | undefined, text: string, login: {
   if (TOO_LONG.test(text)) return new HttpError(400, "context_length_exceeded", safe, undefined, "messages");
   if (status === 413) return new HttpError(413, "request_too_large", safe || "the request is too large");
   if (status === 404) return new HttpError(404, "model_not_found", "model not found", undefined, "model");
-  if (status === 403) return new HttpError(403, "permission_denied", safe || "the request was refused");
+  // about a key the provider names its account, role or workspace
+  if (status === 403) return new HttpError(403, "permission_denied", (!login.key && safe) || "the provider refused the request");
   return new HttpError(400, "invalid_request", safe || "the request was refused", undefined, /^max_tokens:/.test(text) ? "max_tokens" : null);
 }
 
@@ -301,6 +336,12 @@ class Fences {
     return -1;
   }
 
+  /** What follows does not go on where the text stopped: the model did something else in between. */
+  newline(): void {
+    this.blank = true;
+    if (this.fence === "word") this.fence = "open";
+  }
+
   flush(): string {
     const rest = this.held.join("");
     this.held = [];
@@ -310,12 +351,17 @@ class Fences {
 
 /** The x of {"choice": x}; it is known only at the end. */
 class Choice {
+  private json = new Fences();
   private held = "";
   push(delta: string): string {
-    this.held += delta;
+    this.held += this.json.push(delta);
     return "";
   }
+  newline(): void {
+    this.json.newline();
+  }
   flush(): string {
+    this.held += this.json.flush();
     try {
       const x = (JSON.parse(this.held) as { choice?: unknown } | null)?.choice;
       if (x !== undefined) return typeof x === "string" ? x : JSON.stringify(x);
@@ -346,6 +392,8 @@ class Assembler {
   private text = "";
   private reasoning = "";
   private calls: AnswerToolCall[] = [];
+  private searches: WebSearch[] = [];
+  private citations: Citation[] = [];
   /** The upstream's index of a tool use to its place among the calls. */
   private places = new Map<number, number>();
   private unwrap: Fences | Choice | undefined;
@@ -368,7 +416,16 @@ class Assembler {
       this.emit(this.stops.push(this.unwrap ? this.unwrap.push(e.text) : e.text));
       return this.stops.hit !== undefined;
     }
-    if (e.kind === "reasoning" && e.text !== "") {
+    if (e.kind === "search") {
+      // the text before it is complete, unless an answer is still being unwrapped
+      if (this.unwrap) this.unwrap.newline();
+      else if (this.close()) return true;
+      this.searches.push(e.search);
+      if (this.sink?.searched) this.send((s) => s.searched!(this.choice, e.search));
+    } else if (e.kind === "cited") {
+      this.citations.push(e.citation);
+      if (!this.unwrap && this.sink?.cited) this.send((s) => s.cited!(this.choice, e.citation));
+    } else if (e.kind === "reasoning" && e.text !== "") {
       this.reasoning += e.text;
       this.send((s) => s.reasoning(this.choice, e.text));
     } else if (e.kind === "tool_start") {
@@ -390,7 +447,7 @@ class Assembler {
 
   private send(to: (s: Sink) => void): void {
     if (!this.sink) return;
-    this.sent = true;
+    if (!this.sink.unheard) this.sent = true;
     to(this.sink);
   }
 
@@ -426,7 +483,7 @@ class Assembler {
       if (this.g.includeStop && stopReason) this.emit(stopReason);
     }
     // a call cut off in the middle is none, and the caller learns that the answer is cut
-    const whole = end === undefined || !["max_tokens", "model_context_window_exceeded", "refusal", "schema_enforcement_failed"].includes(end.stopReason);
+    const whole = end === undefined || !["max_tokens", "model_context_window_exceeded", "refusal", "schema_enforcement_failed", "pause_turn"].includes(end.stopReason);
     // what breaks its schema is not to be used, even where it parses
     const toolCalls = whole ? this.calls : this.calls.filter((c) => end.stopReason !== "schema_enforcement_failed" && parses(c.arguments));
     const dropped = toolCalls.length < this.calls.length;
@@ -436,7 +493,10 @@ class Assembler {
       : toolCalls.length > 0 && !dropped ? "tool_calls"
       : !whole && this.stops.hit === undefined ? "length"
       : "stop";
-    return { text: this.text, reasoning: this.reasoning, toolCalls, finishReason, stopReason, usage: end?.usage ?? this.estimate() };
+    // the places in the text are the provider's: they hold while nothing was unwrapped, and up to a cut
+    const citations = this.unwrap ? [] : this.citations.filter((c) => c.end <= this.text.length);
+    const found = { ...(this.searches.length > 0 && { searches: this.searches }), ...(citations.length > 0 && { citations }) };
+    return { text: this.text, reasoning: this.reasoning, toolCalls, ...found, finishReason, stopReason, usage: end?.usage ?? this.estimate() };
   }
 
   /** The provider counts its answer at the end; for a run cut before that, about four characters a token. The prompt too, when its counts are missing. */
@@ -454,12 +514,23 @@ class Assembler {
 
 // ---- The engine
 
-interface Waiter { extra: boolean; grant(): void }
+/** Who wants a place: a caller, a further answer of an admitted request, or a run that nobody waits for. */
+type Place = "caller" | "extra" | "patient";
+interface Waiter { place: Place; organization: string; grant(): void }
+
+/** A patient run that found no place within this time is refused. */
+const PATIENCE_MS = 3600000;
 
 export class AxonEngine implements Engine {
   private o: Required<Omit<EngineOptions, "affinityTtlMs">> & { affinityTtlMs: Record<CacheTtl, number> };
   private active = 0;
   private queue: Waiter[] = [];
+  /** The runs that nobody waits for: behind everybody in the queue, and out of its count. */
+  private patient: Waiter[] = [];
+  private patientActive = 0;
+  /** Their organizations: runs at work, and which of them got a place last. */
+  private turns = new Map<string, { active: number; last: number }>();
+  private granted = 0;
   /** One controller per generation at work; the shutdown aborts them. */
   private live = new Set<AbortController>();
   /** Runs told to end that have not ended yet. */
@@ -477,7 +548,7 @@ export class AxonEngine implements Engine {
   }
 
   stats(): EngineStats {
-    return { active: this.active, queued: this.queue.length, maxActive: this.o.maxActive, ...this.o.upstream.stats(), ...this.count, tokens: { ...this.tokens } };
+    return { active: this.active, queued: this.queue.length + this.patient.length, maxActive: this.o.maxActive, ...this.o.upstream.stats(), ...this.count, tokens: { ...this.tokens } };
   }
 
   /** Refuses new requests, ends the queued and the running ones with an error, then closes the upstream. */
@@ -522,7 +593,10 @@ export class AxonEngine implements Engine {
   /** One answer, from its slot to its end. */
   private async answer(choice: number, shared: Shared, begin?: () => void): Promise<Answer> {
     // The other answers of an admitted request wait for a slot as long as it takes: their caller may be reading already.
-    await this.slot(shared.all, choice > 0);
+    const organization = shared.g.patient ?? "";
+    const place = choice > 0 ? "extra" : shared.g.patient !== undefined ? "patient" : "caller";
+    await this.slot(shared.all, place, organization);
+    if (choice === 0) shared.sink?.start?.();
     const own = new AbortController();
     const stop = () => own.abort(shared.all.reason);
     shared.all.addEventListener("abort", stop, { once: true });
@@ -539,8 +613,8 @@ export class AxonEngine implements Engine {
       clearTimeout(deadline);
       shared.all.removeEventListener("abort", stop);
       // The answer does not wait for its child to go, but the slot does: a slot is a child's memory.
-      if (ended.length === 0) this.free();
-      else void Promise.all(ended).then(() => this.free());
+      if (ended.length === 0) this.free(place, organization);
+      else void Promise.all(ended).then(() => this.free(place, organization));
     }
   }
 
@@ -550,22 +624,33 @@ export class AxonEngine implements Engine {
     let again = false;
     /** The last run's login could not serve it, and another takes over. */
     let refused: HttpError | undefined;
-    /** Refused without a word on whether the login or the request is at fault. */
-    const doubted: { name: string; token: string; status: number }[] = [];
+    let last: Kind | undefined;
+    /** Refused with 403 without a word on whether the login or the request is at fault. */
+    const doubted: Given[] = [];
+    /** The answer when no login is left after two of them: it is about the request. */
+    let denied: HttpError | undefined;
     /** A login has refused the request itself. */
     let asked = false;
+    /** Sign-ins have; a key is another plan. */
+    let keysOnly = false;
     let looked = choice > 0 || g.affinity.length === 0;
     for (;;) {
       if (signal.aborted) throw signal.reason;
       const home = shared.home === undefined ? this.homeOf(g) : { login: shared.home, loose: false };
       const prefer = home?.login;
-      let login: { name: string; token: string };
+      let login: Given;
       try {
-        login = this.o.logins.acquire({ prefer, loose: home?.loose, exclude: tried, model: g.spec.model });
+        login = this.o.logins.acquire({ prefer, loose: home?.loose, exclude: tried, model: g.spec.model, keysOnly });
       } catch (err) {
-        // No login is left to show that the refusal was not about the request: none of them rests for it.
-        if (refused && (asked || doubted.length > 0)) throw refused;
-        if (tried.size === 0 && err instanceof HttpError && err.status === 429) this.count.rejected429++;
+        // The doubted ones do not rest: nobody showed that it was them.
+        if (denied) throw denied;
+        // The pool's error has the wait for a login that is back later. It is the answer unless a login refused the request.
+        const later = err instanceof HttpError && err.retryAfter !== undefined && (last === "limit" || !asked);
+        if (refused && !later) throw refused;
+        if (err instanceof HttpError && err.status === 429) {
+          err.retryAfter ??= 60;
+          if (tried.size === 0) this.count.rejected429++;
+        }
         throw err;
       }
       if (refused) {
@@ -586,8 +671,9 @@ export class AxonEngine implements Engine {
       let result: Answer | RunError | undefined;
       try {
         result = await this.read(spec, login, a, signal, ended, () => {
-          // the request is good, so those that refused it are at fault themselves
-          for (const d of doubted.splice(0)) this.o.logins.failed(d.name, d.token, d.status, g.spec.model);
+          // The request is good, so those that refused it are at fault themselves. But a key that takes it does not
+          // show that of a sign-in: it may ask for what no subscription allows.
+          for (const d of doubted.splice(0)) if (!d.key === !login.key) this.o.logins.failed(d.name, d.token, 403, g.spec.model);
           // the provider has begun to answer, so this login now holds the cache
           shared.home = login.name;
           this.remember(g, login.name);
@@ -609,12 +695,14 @@ export class AxonEngine implements Engine {
       const kind = kindOf(status, text);
       if (kind === "limit" || kind === "credential") {
         const as = kind === "limit" ? 429 : status === 401 ? 401 : 403;
-        if (status === 403 && !result.limited && !THE_LOGIN.test(text)) doubted.push({ ...login, status: as });
-        else this.o.logins.failed(login.name, login.token, as, g.spec.model);
+        const doubtful = status === 403 && !result.limited && !THE_LOGIN.test(text) && !(login.key && THE_KEY.test(text));
+        if (doubtful) doubted.push(login);
+        this.o.logins.failed(login.name, login.token, as, g.spec.model, { spentUntil: spentUntil(status, text), doubtful, said: hiding(login.token, text) });
       }
-      // two logins with the same 403 make it one of the request
-      const denied = status === 403 && doubted.filter((d) => d.status === 403).length > 1;
-      const error = errorFor(denied ? "request" : kind, status, text, login, g.spec.model);
+      // two logins with the same 403 make it one of the request; so does one with a key that has no permission
+      const twice = status === 403 && (doubted.length > 1 || (doubted.length === 1 && doubted[0].name !== login.name && login.key !== undefined));
+      const error = errorFor(twice ? "request" : kind, status, text, login, g.spec.model);
+      if (twice) denied = error;
       this.count.upstreamErrors += kind === "caller" || kind === "request" ? 0 : 1;
       if (a.sent) throw error;
       if (kind === "caller") {
@@ -624,19 +712,23 @@ export class AxonEngine implements Engine {
         again = true;
         await pause(this.o.backoffMs * (0.5 + Math.random()), signal);
       } else {
-        // Another plan may allow what this one does not; a second refusal of the kind is the answer.
-        if (kind === "request" && asked) throw error;
+        // Another plan may allow what this one does not; a second refusal of the kind is the answer, but for a key.
+        if (kind === "request" && asked) {
+          if (login.key) throw error;
+          keysOnly = true;
+        }
         asked ||= kind === "request";
         // The next acquire takes another login, or says itself why there is none: 429 with the wait, or 503.
         tried.add(login.name);
         if (shared.home === login.name) shared.home = undefined;
         refused = error;
+        last = kind;
       }
     }
   }
 
   /** Reads one run to its end: the answer, or the provider's error. Throws the signal's reason. */
-  private async read(spec: RunSpec, login: { name: string; token: string }, a: Assembler, signal: AbortSignal, ended: Promise<void>[], began: () => void): Promise<Answer | RunError> {
+  private async read(spec: RunSpec, login: Given, a: Assembler, signal: AbortSignal, ended: Promise<void>[], began: () => void): Promise<Answer | RunError> {
     let events: AsyncIterator<RunEvent> | undefined;
     let first = true;
     let limited = false;
@@ -644,7 +736,7 @@ export class AxonEngine implements Engine {
       for (;;) {
         let next: IteratorResult<RunEvent>;
         try {
-          events ??= this.o.upstream.run(spec, login.token, signal)[Symbol.asyncIterator]();
+          events ??= this.o.upstream.run(spec, login.token, signal, login.key)[Symbol.asyncIterator]();
           next = await until(events.next(), signal);
         } catch (err) {
           if (signal.aborted) throw signal.reason;
@@ -689,14 +781,33 @@ export class AxonEngine implements Engine {
 
   // ---- The queue
 
+  /** Whether a place is free for one of this kind. */
+  private hasRoom(place: Place): boolean {
+    return this.active < this.o.maxActive && (place !== "patient" || this.patientActive < Math.max(1, Math.floor(this.o.maxActive / 2)));
+  }
+
+  private take(place: Place, organization: string): void {
+    this.active++;
+    if (place !== "patient") return;
+    this.patientActive++;
+    this.turns.set(organization, { active: (this.turns.get(organization)?.active ?? 0) + 1, last: ++this.granted });
+  }
+
+  /** The next run that nobody waits for: of the organization with the fewest at work, then of the one whose last turn is longest ago. */
+  private nextPatient(): Waiter | undefined {
+    const of = (w: Waiter) => this.turns.get(w.organization) ?? { active: 0, last: 0 };
+    return this.patient.reduce<Waiter | undefined>((a, b) => (a && (of(a).active - of(b).active || of(a).last - of(b).last) <= 0 ? a : b), undefined);
+  }
+
   /** A slot, at once while one is free and nobody waits; else in order. */
-  private slot(signal: AbortSignal, extra: boolean): Promise<void> {
+  private slot(signal: AbortSignal, place: Place, organization: string): Promise<void> {
     if (signal.aborted) return Promise.reject(signal.reason);
-    if (this.active < this.o.maxActive && this.queue.length === 0) {
-      this.active++;
+    const queue = place === "patient" ? this.patient : this.queue;
+    if (this.hasRoom(place) && this.queue.length === 0 && queue.length === 0) {
+      this.take(place, organization);
       return Promise.resolve();
     }
-    if (!extra && this.queue.filter((w) => !w.extra).length >= this.o.queueMax) {
+    if (place === "caller" && queue.filter((w) => w.place === "caller").length >= this.o.queueMax) {
       this.count.rejected429++;
       return Promise.reject(busy());
     }
@@ -704,13 +815,14 @@ export class AxonEngine implements Engine {
       const leave = () => {
         clearTimeout(timer);
         signal.removeEventListener("abort", gone);
-        this.queue.splice(this.queue.indexOf(waiter), 1);
+        queue.splice(queue.indexOf(waiter), 1);
       };
       const waiter: Waiter = {
-        extra,
+        place,
+        organization,
         grant: () => {
           leave();
-          this.active++;
+          this.take(place, organization);
           resolve();
         },
       };
@@ -718,19 +830,29 @@ export class AxonEngine implements Engine {
         leave();
         reject(signal.reason);
       };
-      const timer = extra ? undefined : setTimeout(() => {
+      const timer = place === "extra" ? undefined : setTimeout(() => {
         leave();
         this.count.rejected429++;
         reject(busy());
-      }, this.o.queueWaitMs);
+      }, place === "patient" ? PATIENCE_MS : this.o.queueWaitMs);
       signal.addEventListener("abort", gone, { once: true });
-      this.queue.push(waiter);
+      queue.push(waiter);
     });
   }
 
-  private free(): void {
+  private free(place: Place, organization: string): void {
     this.active--;
-    while (this.active < this.o.maxActive && this.queue.length > 0) this.queue[0].grant();
+    if (place === "patient") {
+      this.patientActive--;
+      this.turns.get(organization)!.active--;
+    }
+    for (;;) {
+      const next = this.queue[0] ?? this.nextPatient();
+      if (!next || !this.hasRoom(next.place)) break;
+      next.grant();
+    }
+    // whose turn was when matters only while somebody waits
+    if (this.patient.length === 0) for (const [key, { active }] of this.turns) if (active === 0) this.turns.delete(key);
   }
 
   // ---- Where a conversation lives
@@ -756,10 +878,15 @@ export class AxonEngine implements Engine {
 
   // ---- What the models taught
 
+  /** The countries the provider has refused as a place to search from. */
+  private countries = new Set<string>();
+
   /** The body with everything its model asked for; fields left out are named in g.ignored. */
   private adapted(g: Generation, applied: Set<string>): ProviderBody {
     const known = this.learned.get(g.spec.model);
-    let body = g.spec.body;
+    const placeless = withoutCountry(g.spec.body, this.countries);
+    if (placeless && !g.ignored.includes("web_search_options.user_location")) g.ignored.push("web_search_options.user_location");
+    let body = placeless ?? g.spec.body;
     for (const a of known ? ADAPTATIONS.filter((x) => known.has(x.name)) : []) {
       const changed = a.apply(body);
       if (!changed) continue;
@@ -772,6 +899,12 @@ export class AxonEngine implements Engine {
 
   /** True when the refusal names something that can be left out or said otherwise, and this body did not do so yet. */
   private learn(model: string, text: string, body: ProviderBody, applied: Set<string>): boolean {
+    const country = COUNTRY.exec(text)?.[1];
+    // others may have learned it since this one was sent
+    if (country && withoutCountry(body, new Set([country]))) {
+      this.countries.add(country);
+      return true;
+    }
     if (/^[`'"]?(messages|tools|tool_choice|system|stop_sequences)\b/.test(text)) return false; // about the caller's own words
     const a = ADAPTATIONS.find((x) => !applied.has(x.name) && x.says.test(text) && x.apply(body) !== undefined);
     if (!a) return false;
