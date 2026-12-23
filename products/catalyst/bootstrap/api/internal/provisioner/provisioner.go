@@ -4446,14 +4446,18 @@ func stageTree(src, dst string) error {
 		return err
 	}
 	for _, e := range entries {
-		if notStaged(e.Name(), e.IsDir()) {
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		info, err := os.Stat(from) // a link counts as what it points to
+		if err != nil {
+			return err
+		}
+		if notStaged(e.Name(), info.IsDir()) {
 			continue
 		}
-		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
-		if e.IsDir() {
+		if info.IsDir() {
 			err = stageTree(from, to)
 		} else {
-			err = stageFile(from, to)
+			err = stageFile(from, to, info.Mode())
 		}
 		if err != nil {
 			return err
@@ -4462,22 +4466,18 @@ func stageTree(src, dst string) error {
 	return nil
 }
 
-// stageFile copies the regular file from (or the one a link points to) to to,
-// readable by its owner only; an executable file stays executable.
-func stageFile(from, to string) error {
-	info, err := os.Stat(from)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
+// stageFile copies the file from, whose mode is fromMode, to to, readable by
+// its owner only; an executable file stays executable.
+func stageFile(from, to string, fromMode os.FileMode) error {
+	if !fromMode.IsRegular() {
 		return fmt.Errorf("%s is neither a file nor a folder: a provider module holds nothing else", from)
 	}
-	raw, err := os.ReadFile(from)
+	raw, err := os.ReadFile(from) //nolint:gosec // a file of the provider module in the image
 	if err != nil {
 		return err
 	}
-	mode := 0o600 | info.Mode().Perm()&0o100
-	if have, err := os.ReadFile(to); err != nil || !bytes.Equal(have, raw) {
+	mode := 0o600 | fromMode.Perm()&0o100
+	if have, err := os.ReadFile(to); err != nil || !bytes.Equal(have, raw) { //nolint:gosec // a file of the deployment's own workdir
 		if err := os.WriteFile(to, raw, mode); err != nil {
 			return err
 		}

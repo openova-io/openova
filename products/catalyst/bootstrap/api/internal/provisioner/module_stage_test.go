@@ -55,7 +55,7 @@ func (r *stagedReads) module(dir string) {
 		return
 	}
 	for _, f := range files {
-		src, err := os.ReadFile(f)
+		src, err := os.ReadFile(f) //nolint:gosec // a file of the test's own staged copy
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -261,9 +261,15 @@ func TestStageModule_LeavesOutOnlyWhatMustNotBeThere(t *testing.T) {
 		files["p/m/"+f] = "content of " + f
 	}
 	writeTree(t, root, files)
-	if err := os.Chmod(filepath.Join(root, "p/m/image/Containerfile"), 0o755); err != nil {
+	if err := os.Chmod(filepath.Join(root, "p/m/image/Containerfile"), 0o700); err != nil { //nolint:gosec // the test needs an executable file
 		t.Fatal(err)
 	}
+	// A link is staged as what it points to, a folder too.
+	writeTree(t, root, map[string]string{"elsewhere/linked.json": "x"})
+	if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(root, "p/m/link")); err != nil {
+		t.Fatal(err)
+	}
+	staged = append(staged, "link/linked.json")
 	work := filepath.Join(root, "work")
 	dst := filepath.Join(work, "dep")
 	// The deployment's own files are neither removed nor changed.
