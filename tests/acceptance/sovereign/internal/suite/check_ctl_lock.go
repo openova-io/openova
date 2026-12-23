@@ -20,8 +20,9 @@ import (
 // (lock_report.go) of every region and keeps each one as evidence. A lock with
 // no stage at deny refuses nothing, and the check fails. For each kind at deny:
 //   - its stage is at zero: no manager but Flux owns spec of one of its
-//     objects, and its audit count is 0 or null. When only a part of the API
-//     servers was read the count is null, and what that part counted must be 0;
+//     objects, and its audit count, read from every API server of the region, is
+//     0. A region with an API server that was not read, or that lists none, has no
+//     such count: the stage fails and the reason names the servers;
 //   - in every region that serves it, the lock refuses a create of a copy of a
 //     live object of it (a real create: a dry run is no proof). A kind with no
 //     live object in any region is judged by the sample the suite keeps of it,
@@ -68,7 +69,7 @@ func init() { RegisterCheck(ctlLockCheck{kubectl: kube.Region.Run, forward: port
 func (ctlLockCheck) ID() string { return ctlLockID }
 
 func (c ctlLockCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
-	stages := map[string][]lockStage{} // region id -> its report
+	lock := map[string]*lockRegionReport{} // region id -> its report
 	if !checkStep(rec, ctlLockID, 1, "the lock report of every region is read", func(ev Evidence) error {
 		reports := Evidence{}
 		ev["reports"] = reports
@@ -77,7 +78,7 @@ func (c ctlLockCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 			if err != nil {
 				return fmt.Errorf("the lock report of region %s: %w", region.ID, err)
 			}
-			reports[region.ID], stages[region.ID] = rep, rep.Stages
+			reports[region.ID], lock[region.ID] = rep, rep
 			if len(rep.Stages) == 0 {
 				return fmt.Errorf("region %s has no binding of the policy %s: the lock is not installed", region.ID, ctlLockPolicy)
 			}
@@ -90,14 +91,18 @@ func (c ctlLockCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 	if !checkStep(rec, ctlLockID, 2, "a stage is at deny, and every stage at deny is at zero", func(ev Evidence) error {
 		faults := []string{}
 		for _, region := range cc.Regions {
-			for _, s := range stages[region.ID] {
+			for _, s := range lock[region.ID].Stages {
 				if s.Action != "deny" {
 					continue
 				}
 				denied[region.ID], kinds = append(denied[region.ID], s.Resources...), append(kinds, s.Resources...)
 				if audit, zero := s.audit(); len(s.Managers) > 0 || !zero {
-					faults = append(faults, fmt.Sprintf("region %s, stage %s: managers other than Flux own spec %v, audit count %s",
-						region.ID, s.Stage, s.Managers, audit))
+					fault := fmt.Sprintf("region %s, stage %s: managers other than Flux own spec %v, audit count %s",
+						region.ID, s.Stage, s.Managers, audit)
+					if missing := lock[region.ID].Endpoints.missing(); missing != "" {
+						fault += ": " + missing
+					}
+					faults = append(faults, fault)
 				}
 			}
 		}
