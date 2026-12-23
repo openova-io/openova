@@ -721,6 +721,72 @@ func TestOCIRegistryList(t *testing.T) {
 	}
 }
 
+// A container image pushed under a chart's name is a version tag that helm cannot read as a chart:
+// it is no version of the chart. Any other failure of helm is an error.
+func TestOCIRegistryListForeignTag(t *testing.T) {
+	const image = "Error: manifest does not contain minimum number of descriptors (2), descriptors found: 0"
+	hash := strings.Repeat("ab", 32)
+	chart := []published{{"0.5.44", hash}}
+	for _, c := range []struct {
+		name    string
+		chart   bool              // the package holds the chart 0.5.44
+		fails   map[string]string // the tags helm fails on and what it says
+		want    []published
+		wantErr bool
+	}{
+		{"an image above the chart", true, map[string]string{"0.9.7": image}, chart, false},
+		{"two images above the chart", true, map[string]string{"0.9.7": image, "0.9.9": image}, chart, false},
+		{"an image and no chart", false, map[string]string{"0.9.7": image}, nil, false},
+		{"any other failure", true, map[string]string{"0.9.7": "Error: context deadline exceeded"}, nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, appDir+"/Chart.yaml", "apiVersion: v2\nname: bp-app\nversion: 0.5.44\n")
+			ft := newFakeTools() // its package listing holds a signature tag as well
+			ft.packages["bp-app"] = map[string][]byte{}
+			if c.chart {
+				ft.packages["bp-app"]["0.5.44"] = []byte("name: bp-app\nversion: 0.5.44\nannotations:\n  openova.io/content-hash: \"" + hash + "\"\n")
+			}
+			for tag := range c.fails {
+				ft.packages["bp-app"][tag] = nil
+			}
+			tools := ft.runner()
+			var log bytes.Buffer
+			reg := ociRegistry{repo: testRepo, org: "openova-io", log: &log, run: func(dir, name string, args ...string) (string, error) {
+				out, err := tools(dir, name, args...)
+				if says := c.fails[args[len(args)-1]]; name == "helm" && says != "" {
+					return says, errors.New("exit status 1: " + says)
+				}
+				return out, err
+			}}
+			list, err := reg.List(dir, appDir)
+			if c.wantErr {
+				if err == nil || !strings.Contains(err.Error(), c.fails["0.9.7"]) || list != nil || log.Len() != 0 {
+					t.Errorf("List = %v, %v, log %q; want helm's failure and nothing left out", list, err, log.String())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(list) != fmt.Sprint(c.want) {
+				t.Errorf("List = %v, want %v", list, c.want)
+			}
+			if n, want := ft.count("helm show chart "), len(c.fails)+len(c.want); n != want {
+				t.Errorf("%d tags read, want %d: from the highest down to the first chart", n, want)
+			}
+			for tag := range c.fails {
+				if !strings.Contains(log.String(), "bp-app "+tag+" ") {
+					t.Errorf("the log %q does not name the package and the tag %s", log.String(), tag)
+				}
+			}
+			if version, reused := chooseVersion(list, "0.5.44", strings.Repeat("cd", 32)); version != "0.5.45" || reused {
+				t.Errorf("chooseVersion = %s, %v; want 0.5.45, false", version, reused)
+			}
+		})
+	}
+}
+
 func TestOCIRegistryPublishLeavesTheCheckout(t *testing.T) {
 	setGitEnv(t)
 	dir := t.TempDir()
