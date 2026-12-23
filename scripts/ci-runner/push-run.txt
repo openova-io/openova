@@ -98,8 +98,12 @@ release-flight.yaml timeout=12h
 # blueprint-release: it copies every first-party image the ref pins from ghcr into the parent
 # cluster's Harbor, from which the nodes of a fresh Sovereign pull. Its secrets: push-secrets.txt.
 warmup-bastion-harbor.yaml
+# Not an image: the OpenTofu provider packages the clouds' tofu-providers.txt files list, each pushed
+# only when its version is absent at the origin and never moved. The cutover of a Sovereign copies
+# every one of them, so a listed package that is not published stops it. The job publish does not
+# run on a pull request; `run-push.sh -dispatch` publishes what is missing by hand.
+mirror-tofu-providers.yaml
 # mirror-crossplane-packages.yaml it copies third-party Crossplane provider packages, not an image built here, into the parent cluster's Harbor with the robot's login, only when its own file changes or by hand; the runner does not run it yet (the warm-up's repair enabled only what images built on main and the cut need)
-# mirror-tofu-providers.yaml not-run.txt keeps it out of every mode: its job publish pushes on a pull request too, with no condition on the event
 # foundation-gate-standing.yaml it has no push trigger and updates a standing Sovereign with the acceptance kubeconfigs (ACCEPTANCE_PARENT_KUBECONFIG, ACCEPTANCE_KUBECONFIG_A and _B), which the runner does not hold
 # pool-domain-manager-build.yaml its image runs in the Deployment of clusters/contabo-mkt/apps/pool-domain-manager (the workflow's header), outside this repository; no chart here pins it, so no Sovereign runs it
 # build-d31-acceptance.yaml its image is the region-kill harness a person starts by hand against a Sovereign (platform/cnpg-pair/tests/acceptance/README.md); no chart pins it, so no Sovereign runs it

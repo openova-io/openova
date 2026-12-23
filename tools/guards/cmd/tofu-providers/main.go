@@ -47,7 +47,7 @@
 // A new provider version: put the line into the pack's tofu-providers.txt with the
 // digest pack prints for the zip registry.opentofu.org serves for linux/amd64, run
 // bash tools/guards/cmd/tofu-providers/write-list.sh, and push: the workflow
-// mirror-tofu-providers publishes the package before the change merges. The tests
+// mirror-tofu-providers publishes the package when the change is on main. The tests
 // in main_test.go show that each rule can fail.
 package main
 
