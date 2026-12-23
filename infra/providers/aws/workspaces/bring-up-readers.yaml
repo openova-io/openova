@@ -1,0 +1,12 @@
+# The bring-up readers of this pack: each Secret a bring-up release of the
+# pack renders from the bring-up Secret flux-system/cloud-credentials, which
+# first boot writes in every region. The hand-over step parent-release and
+# rotate-credential of sovereign-ops (package internal/bringup) write the
+# Sovereign's own key into that Secret, then wait for the readers listed here,
+# and only then revoke the old key.
+#
+# This pack has none, and says so: its disk driver (kit slot 55d) and its
+# cloud controller (kit slot 55e) take the role of the machine they run on
+# from the instance's metadata (../iam.tf) and hold no cloud key. A release
+# that starts to read the bring-up Secret is listed here in the same change.
+readers: []

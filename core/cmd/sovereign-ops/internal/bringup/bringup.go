@@ -86,8 +86,9 @@ var (
 	dataKey    = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
 )
 
-// Load reads the pack's list from packDir. A pack without the file has no
-// bring-up reader: found is false.
+// Load reads the pack's list from packDir. A pack without the file declares
+// nothing: found is false. A pack whose drivers read no cloud key says so with
+// an empty list, `readers: []`.
 func Load(packDir string) (readers []Reader, found bool, err error) {
 	raw, err := os.ReadFile(filepath.Join(packDir, File)) // #nosec G304 -- a file of the fetched tree
 	if errors.Is(err, os.ErrNotExist) {
@@ -133,8 +134,8 @@ func Decode(s string) ([]Reader, error) {
 }
 
 func check(readers []Reader) error {
-	if len(readers) == 0 {
-		return errors.New("it lists no reader")
+	if readers == nil {
+		return errors.New("it has no list of readers; a pack without a reader says readers: []")
 	}
 	seen := map[string]bool{}
 	for i, r := range readers {

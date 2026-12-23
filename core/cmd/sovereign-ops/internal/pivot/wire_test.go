@@ -154,9 +154,9 @@ func TestCredentialsFromSecrets(t *testing.T) {
 // TestBootKeysAreThePacks: the keys a run reads from flux-system/
 // cloud-credentials are the ones the pack's own module writes there from a
 // credential field of the pack's profile. Each pack of the repository reads
-// without a refusal, the three known ones to their keys; the fixtures hold the
-// three forms a module writes the Secret in (a heredoc, a heredoc of another
-// name, a one-line string), a ConfigMap of another name and one of the
+// without a refusal, the known ones to their keys; the fixtures hold the three
+// forms a module writes the Secret in (a heredoc, a heredoc of another name, a
+// one-line string), a value written with jsonencode, a ConfigMap of another name and one of the
 // Secret's name, which are not the Secret, and the refusals.
 func TestBootKeysAreThePacks(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..", "..", "infra", "providers")
@@ -167,6 +167,7 @@ func TestBootKeysAreThePacks(t *testing.T) {
 	want := map[string]map[string]string{
 		"huawei":  {"access_key": "huawei-ak", "secret_key": "huawei-sk", "project_id": "huawei-project-id"},
 		"hetzner": {"hcloud_token": "hcloud-token"},
+		"aws":     {"aws_access_key": "aws-access-key-id", "aws_secret_key": "aws-secret-access-key"},
 		"local":   {},
 	}
 	for _, file := range packs {
@@ -202,7 +203,7 @@ func TestBootKeysAreThePacks(t *testing.T) {
 	}
 	_, err = packSecretKeys(dir, "p")
 	wantErr(t, err, "read the pack's profile.yaml")
-	write("profile.yaml", "spec:\n  credentials:\n    fields:\n      - {key: key}\n      - {key: token}\n")
+	write("profile.yaml", "spec:\n  credentials:\n    fields:\n      - {key: key}\n      - {key: token}\n      - {key: quoted}\n")
 	_, err = packSecretKeys(dir, "p")
 	wantErr(t, err, "read the pack's main.tf")
 	write("main.tf", "locals {\n"+
@@ -210,10 +211,10 @@ func TestBootKeysAreThePacks(t *testing.T) {
 		"      p-key: \"${var.p_key}\"\n      p-region: \"${local.region}\"\n  EOT\n"+
 		"  b = <<-YAML\n    kind: ConfigMap\n    metadata:\n      name: other\n    data:\n      other-token: ${var.token}\n  YAML\n"+
 		"  c = \"apiVersion: v1\\nkind: Secret\\nmetadata:\\n  name: cloud-credentials\\nstringData:\\n  p-token: ${var.token}\"\n"+
-		"  d = <<-CREDS\n    kind: Secret\n    metadata:\n      name: cloud-credentials\n    stringData:\n      p-key: ${var.key}\n  CREDS\n"+
+		"  d = <<-CREDS\n    kind: Secret\n    metadata:\n      name: cloud-credentials\n    stringData:\n      p-key: ${var.key}\n      p-quoted: ${jsonencode(var.quoted)}\n  CREDS\n"+
 		"  e = <<-EOT\n    kind: ConfigMap\n    metadata:\n      name: cloud-credentials\n    data:\n      q-key: ${var.key}\n  EOT\n  f = \"p-key-other: ${var.key}\"\n}\n")
 	got, err := packSecretKeys(dir, "p")
-	if err != nil || !reflect.DeepEqual(got, map[string]string{"key": "p-key", "token": "p-token"}) {
+	if err != nil || !reflect.DeepEqual(got, map[string]string{"key": "p-key", "token": "p-token", "quoted": "p-quoted"}) {
 		t.Errorf("the fixture pack: %v %v", got, err)
 	}
 	write("main.tf", "locals {\n  b = <<-EOT\n    kind: Secret\n    metadata:\n      name: other\n    data:\n      p-key: ${var.key}\n  EOT\n}\n")

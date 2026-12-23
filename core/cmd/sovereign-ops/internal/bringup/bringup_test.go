@@ -141,12 +141,14 @@ func TestThePacksListsParse(t *testing.T) {
 	for pack, want := range map[string][]string{
 		"huawei":  {"huawei-evs-csi/cloud-config", "kube-system/vpc-podcidr-route-reconciler-credentials"},
 		"hetzner": {"kube-system/hcloud-token", "hcloud-csi/hcloud-csi-token"},
+		// Its drivers read the cloud with the role of their machine.
+		"aws": {},
 	} {
 		rs, found, err := Load(filepath.Join(root, pack))
 		if err != nil || !found {
 			t.Fatalf("%s: %v %v", pack, found, err)
 		}
-		var got []string
+		got := []string{}
 		for _, r := range rs {
 			got = append(got, r.Namespace+"/"+r.Secret)
 		}
@@ -165,7 +167,8 @@ func TestThePacksListsParse(t *testing.T) {
 		t.Fatalf("the local pack lists readers: %v %v %v", rs, found, err)
 	}
 	for name, raw := range map[string]string{
-		"none":        "readers: []\n",
+		"no list":     "{}\n",
+		"null list":   "readers:\n",
 		"twice":       "readers:\n- {namespace: a, secret: s, fields: {f: k}}\n- {namespace: a, secret: s, fields: {f: k}}\n",
 		"no field":    "readers:\n- {namespace: a, secret: s, fields: {}}\n",
 		"bad name":    "readers:\n- {namespace: A_, secret: s, fields: {f: k}}\n",
