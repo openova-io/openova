@@ -125,6 +125,14 @@ metadata:
   labels:
     catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
     catalyst.openova.io/component: cilium-gateway
+  annotations:
+    # The address external-dns publishes for every name routed here: the
+    # provider's public address of this gateway. Without it external-dns takes
+    # status.addresses, which is the node's private address wherever the proxy
+    # runs in the host network. An empty value falls back to the status address,
+    # and bp-external-dns publishes no private address (its --exclude-target-net).
+    # bootstrap-kit/01-cilium.yaml applies the same Gateway: keep the two equal.
+    external-dns.alpha.kubernetes.io/target: "${SOVEREIGN_LB_IP:=}"
 spec:
   gatewayClassName: cilium
   # ── TBD-A31 (#1885): Hetzner LB annotations for the gateway Service ──
@@ -208,7 +216,7 @@ spec:
   # (a `lbipam.cilium.io/sharing-key` on this Service + a borrowed
   # `k8s-app: clustermesh-apiserver` label to co-locate the gateway VIP on the
   # CP-node's OWN EIP) is REMOVED. That EIP is a Huawei 1:1 NAT (externally
-  # UNREACHABLE — verified live on hw208), so serving the gateway ExternalIP
+  # UNREACHABLE — verified live), so serving the gateway ExternalIP
   # there never produced a public front door. The gateway keeps the standard
   # #4682 shape: hostNetwork OFF → Cilium provisions `cilium-gateway-<name>`
   # (kube-system) as a Service type=LoadBalancer on :443/:80. On Huawei
