@@ -58,8 +58,8 @@ cache:
 startup:
   loadSeconds: 600
 
-# The server image, by digest: vllm/vllm-openai v0.6.4 (linux/amd64, CUDA).
-image: harbor.openova.io/proxy-dockerhub/vllm/vllm-openai:v0.6.4@sha256:a92879ddd1317c5040065d3d48eccfa06554702712c8965479ce2429f8d423d6
+# The server image, by digest: vllm/vllm-openai v0.6.4.post1 (linux/amd64, CUDA).
+image: harbor.openova.io/proxy-dockerhub/vllm/vllm-openai:v0.6.4.post1@sha256:55a88146a4da0b6e193431b5b1d3492dfd7bebdc16919df4d031273e85a6157c
 port: 8000
 
 # CPU and memory of the server. The GPU limit is gpu.count, set by the chart.
