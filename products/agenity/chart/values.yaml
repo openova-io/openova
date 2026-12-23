@@ -248,9 +248,13 @@ oidcGate:
   image:
     registryMirror: harbor.openova.io
     repository: proxy-quay/oauth2-proxy/oauth2-proxy
-    tag: v7.6.0
+    # Before v7.15.5 the proxy writes the cookies and the authorization header
+    # of a failed sign-in to its log; before v7.13.0 it also passes a caller's
+    # X_Forwarded_User on to the workspace.
+    tag: v7.15.6
     pullPolicy: IfNotPresent
-  # Keycloak realm the gated client lives in (the Sovereign shared realm).
+  # Keycloak realm the gated client lives in (the Sovereign shared realm). It
+  # stays this one: allowedGroups names groups of this realm.
   realm: sovereign
   # BROWSER-FACING Keycloak issuer host, WITHOUT the `auth.` prefix (#6314).
   # Empty (default) → falls back to `.Values.sovereignFqdn`, so every existing
