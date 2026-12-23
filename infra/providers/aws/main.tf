@@ -1071,13 +1071,23 @@ resource "aws_lb" "gateway" {
 # The control-plane machine is the target, on the host ports the listeners
 # name: the gateway's
 # hostNetwork listeners (443, 80) and dnsdist's hostPort 53. Never a node port.
+#
+# preserve_client_ip is off for TCP. With an instance target the balancer
+# keeps the address of the client by default, and a connection that the target
+# itself opens to its own balancer then times out. The control-plane machine
+# is the only target and carries ordinary Pods, which call the public names of
+# the Sovereign (sign-in, registry, console). The price: the gateway sees the
+# private address of the balancer, not the address of the visitor.
+# Port 53 is TCP_UDP, where the cloud always keeps the address and refuses the
+# setting, so it is left unset there.
 resource "aws_lb_target_group" "gateway" {
-  for_each    = local.gateway_listeners
-  name        = "${local.lb_base[each.value.region]}-g${each.value.port}"
-  port        = each.value.port
-  protocol    = each.value.protocol
-  target_type = "instance"
-  vpc_id      = aws_vpc.region[each.value.region].id
+  for_each           = local.gateway_listeners
+  name               = "${local.lb_base[each.value.region]}-g${each.value.port}"
+  port               = each.value.port
+  protocol           = each.value.protocol
+  target_type        = "instance"
+  vpc_id             = aws_vpc.region[each.value.region].id
+  preserve_client_ip = each.value.protocol == "TCP" ? "false" : null
 
   health_check {
     protocol = "TCP"
@@ -1119,13 +1129,15 @@ resource "aws_lb" "console" {
   }
 }
 
+# preserve_client_ip: see the target groups of the gateway above.
 resource "aws_lb_target_group" "console" {
-  for_each    = local.console_listeners
-  name        = "${local.lb_base[local.region_keys[0]]}-c${each.value.target}"
-  port        = each.value.target
-  protocol    = "TCP"
-  target_type = "instance"
-  vpc_id      = aws_vpc.region[local.region_keys[0]].id
+  for_each           = local.console_listeners
+  name               = "${local.lb_base[local.region_keys[0]]}-c${each.value.target}"
+  port               = each.value.target
+  protocol           = "TCP"
+  target_type        = "instance"
+  vpc_id             = aws_vpc.region[local.region_keys[0]].id
+  preserve_client_ip = "false"
 
   health_check {
     protocol = "TCP"
