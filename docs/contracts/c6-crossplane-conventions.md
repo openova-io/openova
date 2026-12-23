@@ -214,8 +214,8 @@ impossible.
   `infra/providers/<pack>/tofu-providers.txt`: the versions its lock file
   pins. `go run ./cmd/tofu-providers check` (in `tools/guards`) fails when a
   version a module requires, a lock file pins or a pack names is not listed.
-  The workflow `mirror-tofu-providers` publishes every listed package at the
-  origin before the change that lists it merges, and fails when a digest
+  On main, the workflow `mirror-tofu-providers` publishes every listed package
+  that is absent at the origin (a pull request only checks), and fails when a digest
   differs from the list.
 
 ## Packages

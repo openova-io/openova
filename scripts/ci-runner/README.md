@@ -188,9 +188,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   tag stayed `""`). `build-projector.yaml` is not run: no Sovereign runs its image (the catalyst
   chart ships it off).
   Nineteen more, from `access-controller-build.yaml` to `build-vm-migration.yaml`, had no line,
-  so a push to their paths ended "not run here" and their images stayed old. Five that publish
+  so a push to their paths ended "not run here" and their images stayed old. Four that publish
   are not run and say why in a `#` line: `mirror-crossplane-packages.yaml` (third-party
-  packages, not an image built here), `mirror-tofu-providers.yaml`, `foundation-gate-standing.yaml`,
+  packages, not an image built here), `foundation-gate-standing.yaml`,
   `pool-domain-manager-build.yaml` and `build-d31-acceptance.yaml`. `ownci publishes` holds the
   list: it reads every job of every workflow (a `packages` or `write-all` permission, a
   `docker push`/`helm push`/`oras push`/`skopeo copy`/`cosign sign`-type command, a pushing
@@ -390,9 +390,6 @@ tests read `../../../.github/workflows` and refused the release of its merge).
 
 - **Statuses are not check runs.** `ci-gate.yaml` judges the Actions API's check runs, which
   never hold these statuses; it is not run, and `ownci gate` posts `ci-gate` in its place.
-- **`mirror-tofu-providers.yaml`** is not run: its job `publish` pushes absent provider
-  packages to ghcr.io on a pull request (no condition on the event), so its `test` and
-  `regenerate` jobs do not run here either.
 - **merge_group, schedule.** The `pull_request` event is played by the timer, `push` and
   `workflow_dispatch` by `run-push.sh` by hand; the merge queue's own checks and the scheduled
   workflows are not.
