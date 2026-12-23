@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DOCUMENT_KEY, USAGE_URL } from "../src/credential.js";
-import { followedLogins, FollowedLogin, Pool, STICKY_RUNS, type FileSystem, type Login } from "../src/pool.js";
+import { followedLogins, FollowedLogin, KEY_COOL_MS, KEY_SPENT_MS, Pool, STICKY_RUNS, type FileSystem, type Login } from "../src/pool.js";
 
 const T0 = Date.parse("2026-12-21T10:00:00Z");
 const HOUR = 3600000;
@@ -132,6 +132,43 @@ test("a rate-limited login rests and the next run goes elsewhere; a rejected tok
   assert.equal(later.acquire().name, "b");
   token = "tok-a2"; // the store renewed it
   assert.equal(later.acquire().name, "a");
+});
+
+test("a key takes a run only when no sign-in can, and gives it back when one can again", async () => {
+  const key: Login = { ...fixed("a-key"), key: { platform: "anthropic" } };
+  for (const strategy of ["least-utilized", "fill-first", "round-robin"] as const) {
+    const { fetch, calls } = meters({ "tok-b": { five: 90 }, "tok-c": { five: 90 } });
+    const clock = { t: T0 };
+    const p = pool([key, fixed("b"), fixed("c")], strategy, fetch, { now: () => clock.t });
+    await p.poll();
+    assert.deepEqual(calls.map((c) => c.auth).sort(), ["Bearer tok-b", "Bearer tok-c"], "a key has no meter");
+    assert.deepEqual(new Set([1, 2, 3, 4].map(() => p.acquire().name)).has("a-key"), false);
+    assert.equal(p.acquire({ prefer: "a-key" }).name === "a-key", false, "not for its cache either");
+    p.failed("b", "tok-b", 429);
+    p.failed("c", "tok-c", 429);
+    assert.deepEqual(p.acquire(), { name: "a-key", token: "tok-a-key", key: { platform: "anthropic" } });
+    clock.t += 61000;
+    const back = p.acquire({ prefer: "a-key" });
+    assert.deepEqual([back.name === "a-key", "key" in back], [false, false]);
+  }
+});
+
+test("a limited key rests shortly; one whose account has spent its month is tried again now and then", () => {
+  const clock = { t: T0 };
+  const key: Login = { ...fixed("k"), key: { platform: "aws", region: "eu-west-1", workspaceId: "w" } };
+  const p = pool([key], "least-utilized", meters({}).fetch, { now: () => clock.t });
+  const wait = () => { try { p.acquire(); return 0; } catch (e) { return (e as { retryAfter: number }).retryAfter; } };
+  p.failed("k", "tok-k", 429);
+  assert.equal(wait(), KEY_COOL_MS / 1000);
+  clock.t += KEY_COOL_MS;
+  assert.equal(wait(), 0);
+  p.failed("k", "tok-k", 429, "m", T0 + 100 * HOUR);
+  assert.equal(wait(), KEY_SPENT_MS / 1000);
+  assert.deepEqual([p.report().logins[0].key, p.report().logins[0].reason], ["aws", "rate limited"]);
+  clock.t += KEY_SPENT_MS;
+  assert.equal(wait(), 0);
+  p.failed("k", "tok-k", 429, "m", clock.t + 3000);
+  assert.equal(wait(), 5, "no longer than the provider said, and never under five seconds");
 });
 
 test("no valid credential answers 503; every login at its limit answers 429 with the time to the first reset", async () => {

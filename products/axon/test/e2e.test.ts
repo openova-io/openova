@@ -8,10 +8,10 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.js";
-import { DOCUMENT_KEY } from "../src/credential.js";
+import { DOCUMENT_KEY, KEY_MEMBER } from "../src/credential.js";
 import { type Axon, createAxon } from "../src/index.js";
 import { KitUpstream } from "../src/upstream.js";
-import { BASE_URL_VAR, type FakeProvider, type ProviderRequest, type Reply, startFakeProvider } from "./fake-provider.js";
+import { AWS_BASE_URL_VAR, BASE_URL_VAR, type FakeProvider, type ProviderRequest, type Reply, startFakeProvider } from "./fake-provider.js";
 
 type Json = Record<string, any>;
 
@@ -109,9 +109,11 @@ describe("Axon on a fake provider", { concurrency: 4 }, () => {
     });
     folder = mkdtempSync(join(tmpdir(), "axon-e2e-"));
     process.env[BASE_URL_VAR] = provider.url;
+    process.env[AWS_BASE_URL_VAR] = provider.url;
   });
   after(async () => {
     delete process.env[BASE_URL_VAR];
+    delete process.env[AWS_BASE_URL_VAR];
     await provider.close();
     rmSync(folder, { recursive: true, force: true });
   });
@@ -243,6 +245,31 @@ describe("Axon on a fake provider", { concurrency: 4 }, () => {
       assert.ok(Number(none.headers.get("retry-after")) > 3000, `retry-after ${none.headers.get("retry-after")}`);
       assert.doesNotMatch(text, /tok-/);
     }));
+
+  test("a key beside a sign-in: it answers while the sign-in is at its limit; alone, it answers everything", async () => {
+    const home = mkdtempSync(join(folder, "key-"));
+    const file = join(home, "document");
+    const aws = { platform: "aws", region: "eu-west-1", workspaceId: "wrkspc_01Ab" };
+    writeFileSync(file, JSON.stringify({ [DOCUMENT_KEY]: { accessToken: "tok-a", refreshToken: "r", expiresAt: Date.now() + 4 * 3600000 } }));
+    writeFileSync(`${file}-e2`, JSON.stringify({ [KEY_MEMBER]: { key: "key-1", ...aws } }));
+    const env = { AXON_LOGINS_DIR: "", AXON_CREDENTIAL_FILE: file };
+    const by = (system: string) => posts(system).map((r) => r.headers["x-api-key"] ?? tokenOf(r));
+    scripts.set("SYS overflow", (r, call) => (call === 1 && r.headers.authorization ? { status: 429, errorType: "rate_limit_error", message: "limit" } : {}));
+    await withAxon({ env: { ...env, AXON_CREDENTIAL_LOGINS: "e1,e2" } }, async ({ axon, ask }) => {
+      for (let i = 0; i < 3; i++) assert.equal((await ask("/v1/chat/completions", chat("SYS overflow", { user: `u${i}` }))).choices[0].message.content, "ok");
+      assert.deepEqual(by("SYS overflow"), ["a", "a", "key-1", "key-1"]);
+      assert.deepEqual(axon.pool.report().logins.map((l) => [l.name, l.key, l.usable]), [["e1", undefined, false], ["e2", "aws", true]]);
+    });
+    const spent = "You have reached your specified API usage limits. You will regain access on 2099-01-01 at 00:00 UTC.";
+    scripts.set("SYS key alone", (_, call) => (call === 1 ? { status: 400, errorType: "invalid_request_error", message: spent } : {}));
+    await withAxon({ env: { ...env, AXON_CREDENTIAL_LOGINS: "e2" } }, async ({ ask, post }) => {
+      assert.equal((await ask("/v1/chat/completions", chat("SYS key alone"))).choices[0].message.content, "ok");
+      const res = await post("/v1/chat/completions", chat("SYS key alone"));
+      assert.deepEqual([res.status, res.headers.get("retry-after")], [429, "600"]);
+      assert.doesNotMatch(await res.text(), /key-1|2099/);
+    });
+    assert.deepEqual(by("SYS key alone"), ["key-1", "key-1"]);
+  });
 
   test("a refused field is learned once: the caller gets its answer, and the next request is sent without it", () =>
     withAxon({}, async ({ post }) => {

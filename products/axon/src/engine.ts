@@ -12,6 +12,7 @@ import {
   type Engine,
   type EngineStats,
   type Generation,
+  type Given,
   type Logins,
   type ProviderBody,
   type RunEvent,
@@ -164,6 +165,16 @@ const NOT_THE_LOGIN = /^extra usage is required|\b(not|n't) have access to (the 
  */
 const THE_LOGIN = /^you(r account does not have access to claude\b|r organization has disabled|'ve hit your)|\boauth\b|\btoken (has )?(been )?(expired|revoked)|^this organization has been disabled/i;
 
+/** The account of a key has spent what it may in a month: its tier's cap (429), or a limit set by its owner (400). */
+const SPENT = /^you have reached your (specified )?(workspace )?api usage limits/i;
+
+/** When the provider says that a spent account may go on, in its own words; undefined when it does not. */
+function regained(text: string): number | undefined {
+  const [, day, time] = /\bregain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC\b/.exec(text) ?? [];
+  const at = Date.parse(`${day}T${time}Z`);
+  return SPENT.test(text) && !Number.isNaN(at) ? at : undefined;
+}
+
 function kindOf(status: number | undefined, text: string): Kind {
   if ((status === 403 || status === 429) && NOT_THE_LOGIN.test(text)) return "request";
   if (status === 429) return "limit";
@@ -171,7 +182,7 @@ function kindOf(status: number | undefined, text: string): Kind {
   if (TOO_LONG.test(text)) return "caller";
   if (status === 400 || status === undefined) {
     // the login's fault in the dress of a bad request
-    if (/^(your credit balance|credit balance is too low|you're out of|third-party apps)/i.test(text)) return "limit";
+    if (SPENT.test(text) || /^(your credit balance|credit balance is too low|you're out of|third-party apps)/i.test(text)) return "limit";
     if (/^this organization has been disabled/i.test(text)) return "credential";
   }
   return status === undefined || status >= 500 || status === 408 ? "transient" : "caller";
@@ -616,7 +627,7 @@ export class AxonEngine implements Engine {
       if (signal.aborted) throw signal.reason;
       const home = shared.home === undefined ? this.homeOf(g) : { login: shared.home, loose: false };
       const prefer = home?.login;
-      let login: { name: string; token: string };
+      let login: Given;
       try {
         login = this.o.logins.acquire({ prefer, loose: home?.loose, exclude: tried, model: g.spec.model });
       } catch (err) {
@@ -667,7 +678,7 @@ export class AxonEngine implements Engine {
       if (kind === "limit" || kind === "credential") {
         const as = kind === "limit" ? 429 : status === 401 ? 401 : 403;
         if (status === 403 && !result.limited && !THE_LOGIN.test(text)) doubted.push({ ...login, status: as });
-        else this.o.logins.failed(login.name, login.token, as, g.spec.model);
+        else this.o.logins.failed(login.name, login.token, as, g.spec.model, regained(text));
       }
       // two logins with the same 403 make it one of the request
       const denied = status === 403 && doubted.filter((d) => d.status === 403).length > 1;
@@ -693,7 +704,7 @@ export class AxonEngine implements Engine {
   }
 
   /** Reads one run to its end: the answer, or the provider's error. Throws the signal's reason. */
-  private async read(spec: RunSpec, login: { name: string; token: string }, a: Assembler, signal: AbortSignal, ended: Promise<void>[], began: () => void): Promise<Answer | RunError> {
+  private async read(spec: RunSpec, login: Given, a: Assembler, signal: AbortSignal, ended: Promise<void>[], began: () => void): Promise<Answer | RunError> {
     let events: AsyncIterator<RunEvent> | undefined;
     let first = true;
     let limited = false;
@@ -701,7 +712,7 @@ export class AxonEngine implements Engine {
       for (;;) {
         let next: IteratorResult<RunEvent>;
         try {
-          events ??= this.o.upstream.run(spec, login.token, signal)[Symbol.asyncIterator]();
+          events ??= this.o.upstream.run(spec, login.token, signal, login.key)[Symbol.asyncIterator]();
           next = await until(events.next(), signal);
         } catch (err) {
           if (signal.aborted) throw signal.reason;

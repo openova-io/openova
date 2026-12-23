@@ -9,7 +9,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Credential, CredentialReport, Timers } from "./credential.js";
 import { DOCUMENT_KEY, USAGE_URL } from "./credential.js";
-import { HttpError, type LimitInfo, type Logins } from "./core.js";
+import { HttpError, type Given, type KeyPlace, type LimitInfo, type Logins } from "./core.js";
 
 export const STRATEGIES = ["least-utilized", "fill-first", "round-robin"] as const;
 export type Strategy = (typeof STRATEGIES)[number];
@@ -18,6 +18,10 @@ const USAGE_BETA = "oauth-2025-04-20";
 const REQUEST_TIMEOUT_MS = 20000;
 /** A login that hit the rate limit without a known reset time rests this long. */
 export const COOL_MS = 60000;
+/** A key's limits are per minute and fill up all the time, so it rests for a shorter while. */
+export const KEY_COOL_MS = 10000;
+/** A key whose account has spent its month is tried again this often: its owner may raise the limit any time, and a refusal costs nothing. */
+export const KEY_SPENT_MS = 600000;
 /** A login refused with 403 is tried again after this long: unlike a 401, a new token may not be what it needs. */
 export const FORBIDDEN_MS = 300000;
 /** A token this close to its end gets no new run while another login can take it. */
@@ -43,14 +47,22 @@ export interface Login {
   state(): CredentialReport;
   /** The provider's account identifier, when the document carries one. */
   account(): string | undefined;
+  /**
+   * Set when the login is a key and not a sign-in: where the key is used. Each of its runs is paid
+   * for, and it has no windows and no meter, so it takes a run only when no sign-in can.
+   */
+  readonly key?: KeyPlace;
 }
 
 /** A login Axon owns: the credential owner of credential.ts. */
 export class OwnedLogin implements Login {
   constructor(
     readonly name: string,
-    private credential: Pick<Credential, "accessToken" | "state">,
+    private credential: Pick<Credential, "accessToken" | "state"> & { readonly key?: KeyPlace },
   ) {}
+  get key(): KeyPlace | undefined {
+    return this.credential.key;
+  }
   token(): string | undefined {
     try {
       return this.credential.accessToken();
@@ -196,6 +208,8 @@ export interface LoginReport {
   name: string;
   account?: string;
   credential: CredentialReport;
+  /** Where the login's key is used, when it is a key. */
+  key?: KeyPlace["platform"];
   usable: boolean;
   /** Why the login is passed over, when it is. */
   reason?: string;
@@ -438,7 +452,7 @@ export class Pool implements Logins {
    * A `loose` one is a hint of many conversations: it holds only where the strategy is to level the
    * load, and while its login is level with the others. LOOSE_RUNS bounds it where meters are not known.
    */
-  acquire(o: { prefer?: string; loose?: boolean; exclude?: ReadonlySet<string>; model?: string } = {}): { name: string; token: string } {
+  acquire(o: { prefer?: string; loose?: boolean; exclude?: ReadonlySet<string>; model?: string } = {}): Given {
     this.check();
     const tried = new Set([...(o.exclude ?? [])].map((n) => this.find(n)));
     // each token is read once: its file may change between two looks
@@ -449,6 +463,8 @@ export class Pool implements Logins {
       return tokens.set(s, token);
     });
     if (open.length === 0) throw new HttpError(429, "rate_limit_exceeded", "every login of the pool is at its limit", this.retryAfter(o.model));
+    const signedIn = open.filter((s) => !s.login.key);
+    if (signedIn.length > 0) open = signedIn;
     const lasting = open.filter((s) => !this.expiresSoon(s));
     if (lasting.length > 0) open = lasting;
     const home = o.prefer === undefined ? undefined : this.find(o.prefer);
@@ -463,7 +479,8 @@ export class Pool implements Logins {
     pick.lastRun = ++this.runCount;
     const name = pick.login.name;
     this.running.set(name, [...(this.running.get(name) ?? []), pick]);
-    return { name, token: tokens.get(pick)! };
+    const { key } = pick.login;
+    return { name, token: tokens.get(pick)!, ...(key ? { key } : {}) };
   }
 
   private choose(open: Slot[]): Slot {
@@ -500,7 +517,7 @@ export class Pool implements Logins {
   }
 
   /** A run of a login ended with an upstream error: 429 rests the login, 401 and 403 set its token aside. */
-  failed(name: string, token: string, status?: number, model?: string): void {
+  failed(name: string, token: string, status?: number, model?: string, until?: number): void {
     const s = this.slots.find((x) => x.login.token() === token) ?? this.ran(name);
     if (!s) return;
     const now = this.o.now();
@@ -511,6 +528,11 @@ export class Pool implements Logins {
       s.rateLimited++;
       // the family's limit was the reason (observe): other models go on
       if (this.familyRest(s, model) > 0) return;
+      if (s.login.key) {
+        const spent = until !== undefined && until > now;
+        s.coolingUntil = Math.max(s.coolingUntil, spent ? Math.min(until, now + KEY_SPENT_MS) : now + KEY_COOL_MS);
+        return this.o.log(`login ${name}: ${spent ? `its account has spent what it may until ${iso(until)}` : "rate limited"}; the key is tried again at ${iso(s.coolingUntil)}`);
+      }
       // a rest the provider dated itself (observe) stands
       if (s.coolingUntil <= now) Object.assign(s, { coolingUntil: now + COOL_MS, dated: undefined });
       this.o.log(`login ${name}: rate limited; rests until ${iso(s.coolingUntil)}, then its meter decides`);
@@ -557,6 +579,7 @@ export class Pool implements Logins {
 
   private async readNow(s: Slot): Promise<void> {
     const login = s.login;
+    if (login.key) return;
     const token = login.token();
     const asked = this.o.now();
     if (token === undefined || this.rejected(s, token) || asked < s.meterPausedUntil) return;
@@ -641,6 +664,7 @@ export class Pool implements Logins {
           name: s.login.name,
           account: s.login.account()?.slice(0, 8),
           credential: s.login.state(),
+          ...(s.login.key ? { key: s.login.key.platform } : {}),
           usable: reason === undefined,
           ...(reason ? { reason } : {}),
           fiveHour: five,

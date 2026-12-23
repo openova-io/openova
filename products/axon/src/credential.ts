@@ -2,12 +2,15 @@
 // login). The Axon parent process reads the document once at start, refreshes it with
 // one timer, writes each refreshed document back to OpenBao with check-and-set, and hands
 // the access token alone to each run. Nothing here logs any part of the document.
+// A document may hold a key of the provider's API instead: that one is only read.
 import { readFileSync } from "node:fs";
 import type { CredentialConfig } from "./config.js";
-import { HttpError } from "./core.js";
+import { HttpError, type KeyPlace } from "./core.js";
 
 /** The key of the provider tool's credential document; the document is stored unchanged. */
 export const DOCUMENT_KEY = "claudeAiOauth";
+/** The member of a document that holds a key: {"key", "platform": "anthropic" or "aws", and for aws "region" and "workspaceId"}. */
+export const KEY_MEMBER = "apiKey";
 /** The token endpoint and the client identifier of the provider tool (moved here, not changed). */
 export const TOKEN_URL = "https://console.anthropic.com/v1/oauth/token";
 const CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
@@ -70,6 +73,27 @@ function oauthOf(text: string): OAuth | undefined {
   return set(o.accessToken) && set(o.refreshToken) ? (o as OAuth) : undefined;
 }
 
+/** The key of a document, what is wrong with it, or undefined when the document holds none. The message never quotes a value. */
+function keyOf(text: string): { key: string; place: KeyPlace } | { wrong: string } | undefined {
+  let o: Record<string, unknown> | undefined;
+  try {
+    o = (JSON.parse(text) as Record<string, Record<string, unknown>> | null)?.[KEY_MEMBER];
+  } catch {
+    return undefined;
+  }
+  if (typeof o !== "object" || o === null) return undefined;
+  const { platform = "anthropic", region, workspaceId } = o;
+  const key = typeof o.key === "string" ? o.key.trim() : "";
+  // it becomes a header of the request
+  if (!/^[\x21-\x7e]+$/.test(key)) return { wrong: "key is missing or has a character no key has" };
+  if (platform === "anthropic") return { key, place: { platform } };
+  if (platform !== "aws") return { wrong: "platform is neither anthropic nor aws" };
+  // the region becomes a part of the host name
+  if (typeof region !== "string" || !/^[a-z]{2,}(-[a-z]+)+-[0-9]+$/.test(region)) return { wrong: "region is missing or is no region of AWS" };
+  if (typeof workspaceId !== "string" || !/^[A-Za-z0-9_-]+$/.test(workspaceId)) return { wrong: "workspaceId is missing or malformed" };
+  return { key, place: { platform, region, workspaceId } };
+}
+
 const iso = (ms: number | undefined) => (ms === undefined ? "" : new Date(ms).toISOString());
 
 /** A failed request; its message names the step and the status, never a body. */
@@ -77,6 +101,8 @@ class Failed extends Error {}
 
 export class Credential {
   private oauth: OAuth | undefined;
+  /** Set when the document holds a key: nothing is refreshed or written back, and it has no known end. */
+  private apiKey: { key: string; place: KeyPlace } | undefined;
   /** Refreshing has stopped for the life of the process. */
   private halted: "rejected" | "conflict" | undefined;
   /** The KV version last read or written; check-and-set is done on it. */
@@ -106,23 +132,32 @@ export class Credential {
     } catch (err) {
       return this.o.log(`${this.o.file} cannot be read (${(err as NodeJS.ErrnoException).code}): this login gets no run`);
     }
+    const found = text === undefined ? undefined : keyOf(text);
+    if (found && "wrong" in found) return this.o.log(`the ${KEY_MEMBER} at ${this.o.file} cannot be used (${found.wrong}): this login gets no run`);
+    this.apiKey = found;
+    if (found) return this.o.log(`a key loaded, for ${found.place.platform === "aws" ? `the provider's platform on AWS in ${found.place.region}` : "the provider's API"}`);
     this.oauth = text === undefined ? undefined : oauthOf(text);
     if (!this.oauth) return this.o.log(`no credential document at ${this.o.file}: this login gets no run`);
     this.nextRefreshAt = this.oauth.expiresAt - this.o.refreshMarginMs;
     this.o.log(`credential loaded, valid until ${iso(this.oauth.expiresAt)}`);
   }
 
+  /** Where the key is used, when the credential is a key. */
+  get key(): KeyPlace | undefined {
+    return this.apiKey?.place;
+  }
+
   state(): CredentialReport {
-    if (!this.oauth) return { state: "absent" };
+    if (!this.oauth) return { state: this.current() };
     const { lastRefreshAt, lastPersistAt, lastPersistError } = this;
     return { state: this.current(), expiresAt: iso(this.oauth.expiresAt), lastRefreshAt: iso(lastRefreshAt), lastPersistAt: iso(lastPersistAt), lastPersistError };
   }
 
-  /** The access token for one run; 503 simulation_credential_invalid unless the state is valid. */
+  /** The access token, or the key, for one run; 503 simulation_credential_invalid unless the state is valid. */
   accessToken(): string {
     const state = this.current();
     if (state !== "valid") throw new HttpError(503, "simulation_credential_invalid", `the simulation credential is ${state}`);
-    return (this.oauth as OAuth).accessToken;
+    return this.apiKey?.key ?? (this.oauth as OAuth).accessToken;
   }
 
   /** Reads the KV version once, then arms the one refresh timer. */
@@ -139,6 +174,7 @@ export class Credential {
   }
 
   private current(): CredentialState {
+    if (this.apiKey) return "valid";
     if (!this.oauth) return "absent";
     return this.halted ?? (this.o.now() >= this.oauth.expiresAt ? "expired" : "valid");
   }

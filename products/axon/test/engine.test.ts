@@ -2,7 +2,7 @@
 // refuse, errors, stop strings, unwrapping, disconnect, deadline and shutdown.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Disconnected, HttpError, type Generation, type LimitInfo, type Logins, type ProviderBody, type RunEvent, type RunSpec, type Sink, type Upstream } from "../src/core.js";
+import { Disconnected, HttpError, type Generation, type KeyPlace, type LimitInfo, type Logins, type ProviderBody, type RunEvent, type RunSpec, type Sink, type Upstream } from "../src/core.js";
 import { AxonEngine, type EngineOptions } from "../src/engine.js";
 import { Pool, type Login } from "../src/pool.js";
 
@@ -15,13 +15,13 @@ type Step = RunEvent | Promise<unknown> | "hang";
 type Script = Step[] | ((spec: RunSpec, token: string) => Step[]);
 
 class Fake implements Upstream {
-  runs: { spec: RunSpec; token: string; ended: boolean }[] = [];
+  runs: { spec: RunSpec; token: string; key?: KeyPlace; ended: boolean }[] = [];
   open = 0;
   most = 0;
   closed = false;
   constructor(private script: Script | ((n: number) => Script)[] | Script[]) {}
-  async *run(spec: RunSpec, token: string, signal: AbortSignal): AsyncGenerator<RunEvent> {
-    const run = { spec, token, ended: false };
+  async *run(spec: RunSpec, token: string, signal: AbortSignal, key?: KeyPlace): AsyncGenerator<RunEvent> {
+    const run = { spec, token, key, ended: false };
     const n = this.runs.push(run) - 1;
     this.most = Math.max(this.most, ++this.open);
     try {
@@ -565,6 +565,9 @@ test("provider errors in the OpenAI shape", async () => {
     [413, "Request too large", 413, "request_too_large", null],
     [404, "model: claude-x", 404, "model_not_found", "model", "model not found"],
     [400, "Your credit balance is too low", 429, "rate_limit_exceeded", null],
+    [400, "You have reached your specified API usage limits. You will regain access on 2026-09-01 at 00:00 UTC.", 429, "rate_limit_exceeded", null],
+    [400, "You have reached your specified workspace API usage limits. You will regain access on 2026-09-01 at 00:00 UTC.", 429, "rate_limit_exceeded", null],
+    [429, "You have reached your API usage limits: your organization has crossed its monthly API usage threshold.", 429, "rate_limit_exceeded", null],
     [400, "This organization has been disabled.", 503, "simulation_credential_invalid", null],
   ];
   for (const [status, message, to, code, param, words] of cases) {
@@ -578,6 +581,22 @@ test("an error message never holds a token or the name of a login", async () => 
   const { engine } = setup([fail(400, "bad tok-acct-7 for acct-7, sk-ant-oat01-AbC_d-9 and acct-77")], { logins: pool("acct-7") });
   const err = await rejects(engine.generate(gen()), 400, "invalid_request");
   assert.equal(err.message, "bad [redacted] for [redacted], [redacted] and acct-77");
+});
+
+test("a run gets the place of its login's key, and the pool hears until when a spent account rests", async () => {
+  const failed: unknown[][] = [];
+  const given = { name: "k", token: "t", key: { platform: "aws", region: "eu-west-1", workspaceId: "w" } } as const;
+  let left = 3;
+  const logins: Logins = { size: 1, acquire: () => { if (!left--) throw new HttpError(429, "rate_limit_exceeded", "x", 600); return given; }, release() {}, failed: (...a) => void failed.push(a), observe() {} };
+  const day = Date.parse("2026-09-01T00:00Z");
+  for (const [message, until] of [["You have reached your API usage limits: x. You will regain access on 2026-09-01 at 00:00 UTC.", day], ["You have reached your API usage limits.", undefined], ["slow down", undefined]] as const) {
+    left = 1;
+    const { engine, upstream } = setup([fail(429, message)], { logins });
+    const err = await rejects(engine.generate(gen()), 429, "rate_limit_exceeded");
+    assert.equal(err.retryAfter, 600);
+    assert.deepEqual(upstream.runs[0]!.key, given.key);
+    assert.deepEqual(failed.pop(), ["k", "t", 429, "m1", until]);
+  }
 });
 
 test("the deadline answers 504 and ends the run", async () => {

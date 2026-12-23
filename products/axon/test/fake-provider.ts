@@ -5,6 +5,8 @@ import type { AddressInfo } from "node:net";
 
 /** In two parts, as the repo's agent-plane guard counts the files that hold the name. */
 export const BASE_URL_VAR = "ANTHROPIC_BASE" + "_URL";
+/** The same for a key of the provider's platform on AWS. */
+export const AWS_BASE_URL_VAR = "ANTHROPIC_AWS_BASE_URL";
 
 export type ReplyBlock =
   /** `text` as one delta, or `chunks` as one delta each. */
