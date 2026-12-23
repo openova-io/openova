@@ -729,6 +729,15 @@ nodes() {
   jq -er --arg pre "$pre" --argjson cp "$cp" '[.regions[] | "\($pre)-\(if (.code // "") != "" then .code else .cloudRegion end)-rtz-prod=\($cp + (if (.workerCount // 0) > 0 then .workerCount else 3 end))"] | join(",")' "$f"
 }
 
+# providers <body file> — the gate input providers_requested (check D0.11) of the same body: per region
+# "<region id>=<provider>", the id that nodes gives the region (nodes keeps the order of the body) and the provider the
+# body names for it. Exits as nodes does.
+providers() {
+  local ids
+  ids="$(nodes "$@")" || return
+  jq -er --arg ids "$ids" '[($ids | split(",")), .regions] | transpose | map("\(.[0] | split("=")[0])=\(.[1].provider)") | join(",")' "$1"
+}
+
 # writes <file> [canon] — every line of <file> that makes a write call, in any form: a method POST, PUT, PATCH or DELETE
 # given with -X, --request or --method; curl or http with a body (-d, --data..., -T, --upload-file, -F, --form...); gh api
 # with a field or an input; kubectl with a verb that changes an object; tofu with apply or destroy. With canon, the two
@@ -1146,10 +1155,13 @@ self_test() {
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra","workerCount":5},{"provider":"p1","cloudRegion":"rb","code":"cb","workerCount":0}]}\n' > "$d/nb.json"
   got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" nodes "$d/nb.json" 2>&1)"
   [ "$got" = "px-ra-rtz-prod=7,px-cb-rtz-prod=5" ] && echo "ok   nodes: the region ids and the counts of the module of the product, from the body" || { echo "FAIL nodes: $got"; failed=1; }
+  got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" providers "$d/nb.json" 2>&1)"
+  [ "$got" = "px-ra-rtz-prod=p1,px-cb-rtz-prod=p1" ] && echo "ok   providers: the provider the body names, per region id of nodes" || { echo "FAIL providers: $got"; failed=1; }
   printf '{"regions":[{"provider":"p2","cloudRegion":"ra"}]}\n' > "$d/n2.json"
   PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a provider whose module names no region label is not measured" 3 "" nodes "$d/n2.json"
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra"},{"provider":"p2","cloudRegion":"rb"}]}\n' > "$d/n3.json"
   PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body whose regions name two providers is not measured" 3 "" nodes "$d/n3.json"
+  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "providers: a body whose region ids are not measured gives none" 3 "" providers "$d/n3.json"
   # The body of the flight: the request the workflow gives (TRAIN_PROVISION_REQUEST, its one place) over the built body.
   local r0 r1 req
   req="$(awk '/^  TRAIN_PROVISION_REQUEST: [|]$/{f=1;next} f && /^    /{print;next} f{exit}' "${REPO_ROOT}/.github/workflows/release-flight.yaml" | jq -c --arg k "$k" '. + {sshPublicKey: $k}' 2>/dev/null)"
@@ -1208,6 +1220,7 @@ case "${1:-}" in
   request-body) shift; body_checked "$@" ;;
   preflight)    shift; preflight "$@" ;;
   nodes)        shift; nodes "$@" ;;
+  providers)    shift; providers "$@" ;;
   target)       shift; target "$@" ;;
   record)       shift; record "$@" ;;
   certs)        shift; certs "$@" ;;
@@ -1219,7 +1232,7 @@ case "${1:-}" in
   --self-test) self_test ;;
   *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | capture <id> | sweep <id>"
      echo "          | standing | wipe-result <id> | wait-ready <id> | kubeconfig <id> a|b | kubeconfig-match <id> <a> <b> | --self-test"
-     echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file>"
+     echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file>"
      echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"
      echo "          | resume-check <dir> <candidate id> | unseal <sealed file> <out file>}"
      echo "  fire needs PREV_ID=<last wiped id> with a clean sweep; wipe ALWAYS captures first."; exit 2 ;;

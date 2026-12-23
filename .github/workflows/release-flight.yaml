@@ -342,6 +342,7 @@ jobs:
       leftovers: ${{ steps.fire.outputs.leftovers }}
       body: ${{ steps.nodes.outputs.body }}
       nodes_requested: ${{ steps.nodes.outputs.nodes }}
+      providers_requested: ${{ steps.nodes.outputs.providers }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -441,8 +442,9 @@ jobs:
         run: |
           set -euo pipefail
           nodes="$(bash scripts/sovereign-lifecycle.sh nodes "$FIRE_BODY")"
-          { echo "body=$(jq -c . "$FIRE_BODY")"; echo "nodes=$nodes"; } >> "$GITHUB_OUTPUT"
-          { echo "### The fire body of ${FQDN}, nodes requested ${nodes}"; echo '```'; jq . "$FIRE_BODY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          providers="$(bash scripts/sovereign-lifecycle.sh providers "$FIRE_BODY")"
+          { echo "body=$(jq -c . "$FIRE_BODY")"; echo "nodes=$nodes"; echo "providers=$providers"; } >> "$GITHUB_OUTPUT"
+          { echo "### The fire body of ${FQDN}, nodes requested ${nodes}, providers requested ${providers}"; echo '```'; jq . "$FIRE_BODY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           bash scripts/sovereign-lifecycle.sh certs "$FIRE_BODY" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: "Before the wipe: the tools, the kept variables document, one cloud listing (its shape, the headroom after the wipe), the pre-flight checks that need no wiped state, the rule of the same candidate"
         if: ${{ !inputs.resume }}
@@ -606,15 +608,16 @@ jobs:
           LEFTOVERS: ${{ needs.flight.outputs.leftovers }}
           PREFLIGHT: ${{ needs.flight.outputs.preflight }}
           NODES: ${{ needs.flight.outputs.nodes_requested }}
+          PROVIDERS: ${{ needs.flight.outputs.providers_requested }}
           CAPS: ${{ needs.rules.outputs.capabilities }}
         run: |
           set -euo pipefail
           put() { [ -z "$2" ] || printf '%s' "$2" | ownci flight put -store "$OWNCI_FLIGHT_STORE" -run "$OWNCI_FLIGHT_RUN" -name "$1" -from - > /dev/null; }
           for r in a b; do base64 -w0 "$RUN/key/$r.yaml" | ownci flight put -store "$OWNCI_FLIGHT_STORE" -run "$OWNCI_FLIGHT_RUN" -name "kubeconfig-$r" -from - > /dev/null; done
           put deployment_id "$ID"; put candidate_id "$CANDIDATE_ID"; put env "$LABEL"; put previous_deployment_id "$PREV_ID"
-          put previous_wipe_orphans "$LEFTOVERS"; put preflight "$PREFLIGHT"; put nodes_requested "$NODES"; put capabilities "$CAPS"
+          put previous_wipe_orphans "$LEFTOVERS"; put preflight "$PREFLIGHT"; put nodes_requested "$NODES"; put providers_requested "$PROVIDERS"; put capabilities "$CAPS"
           { echo "### The gate of this flight: a separate dispatch"; echo '```'
-            echo "sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=$OWNCI_FLIGHT_RUN env=$LABEL deployment_id=$ID candidate_id=$CANDIDATE_ID previous_deployment_id=$PREV_ID previous_wipe_orphans='$LEFTOVERS' preflight='$PREFLIGHT' nodes_requested='$NODES' capabilities='$CAPS'"
+            echo "sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=$OWNCI_FLIGHT_RUN env=$LABEL deployment_id=$ID candidate_id=$CANDIDATE_ID previous_deployment_id=$PREV_ID previous_wipe_orphans='$LEFTOVERS' preflight='$PREFLIGHT' nodes_requested='$NODES' providers_requested='$PROVIDERS' capabilities='$CAPS'"
             echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   end:
