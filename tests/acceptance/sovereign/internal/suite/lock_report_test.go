@@ -114,7 +114,7 @@ func TestLockReportAuditCount(t *testing.T) {
 		total  int
 		read   int
 		audit  string // the audit counts of the stages applications and flux
-		zero   bool   // no API server that was read counted a request of the stage applications
+		zero   bool   // every API server was read and none counted a request of the stage applications
 		unread string // a part of the reason of the first endpoint that was not read
 	}{
 		"one API server": {w: newLockWorld(a), total: 1, read: 1, audit: "2 1"},
@@ -123,14 +123,14 @@ func TestLockReportAuditCount(t *testing.T) {
 		// Mutant: the sum of the part that was read is reported as the count of the region.
 		"two API servers, one is not read": {w: newLockWorld(a, b), down: []string{b}, total: 2, read: 1,
 			audit: "null (2 on the API servers that were read) null (1 on the API servers that were read)", unread: "[fd00::2]:6443: no answer"},
-		"one API server that is not read":              {w: newLockWorld(a), down: []string{a}, total: 1, audit: "null null", zero: true, unread: "10.0.0.1:6443: no answer"},
-		"no API server is listed":                      {w: newLockWorld(), audit: "null null", zero: true},
+		"one API server that is not read":              {w: newLockWorld(a), down: []string{a}, total: 1, audit: "null null", unread: "10.0.0.1:6443: no answer"},
+		"no API server is listed":                      {w: newLockWorld(), audit: "null null"},
 		"an API server without the series counts zero": {w: newLockWorld(a, b), page: "# none\n", total: 2, read: 2, audit: "0 0", zero: true},
-		"a node without a Pod on its host network": {w: newLockWorld(a, b), page: "# none\n", pods: `{"items": []}`, total: 2, audit: "null null", zero: true,
+		"a node without a Pod on its host network": {w: newLockWorld(a, b), page: "# none\n", pods: `{"items": []}`, total: 2, audit: "null null",
 			unread: "node n1 runs no Pod of namespace kube-system on its host network"},
 		"an address of no node": {w: newLockWorld("10.0.0.9", b), page: "# none\n", total: 2, read: 1,
-			audit: "null (0 on the API servers that were read) null (0 on the API servers that were read)", zero: true, unread: "no node has the address 10.0.0.9"},
-		"a value that is no number": {w: newLockWorld(a), page: lockSeries("flux", "audit", ctlLockPolicy, "x"), total: 1, audit: "null null", zero: true, unread: `has the value "x"`},
+			audit: "null (0 on the API servers that were read) null (0 on the API servers that were read)", unread: "no node has the address 10.0.0.9"},
+		"a value that is no number": {w: newLockWorld(a), page: lockSeries("flux", "audit", ctlLockPolicy, "x"), total: 1, audit: "null null", unread: `has the value "x"`},
 	} {
 		c.w.down = c.down
 		if c.page != "" {
@@ -208,14 +208,46 @@ func TestLockReportStops(t *testing.T) {
 	}
 }
 
-// A request that one API server counted is a fault of a stage at deny, also when
-// another API server was not read.
-func TestCtlLockPartOfTheAPIServers(t *testing.T) {
-	w := newLockWorld("10.0.0.1", "fd00::2")
-	w.down = []string{"fd00::2"}
-	r := runCheck(t, "none", ctlLockCheck{kubectl: w.kubectl, forward: w.forward}, &CheckContext{})
-	want := "stage flux: managers other than Flux own spec map[], audit count null (1 on the API servers that were read)"
-	if got := r.run.Checks[0]; got.Status != Fail || !strings.Contains(got.Reason, want) {
-		t.Errorf("want FAIL with %q, got %+v", want, got)
+// A stage at deny is at zero only when every API server of the region was read
+// and counted nothing. A server that was not read is named; it never counts as
+// zero, whatever the others counted.
+func TestCtlLockEveryAPIServerIsRead(t *testing.T) {
+	const a, b, empty = "10.0.0.1", "fd00::2", "# none\n"
+	const stage = "stage flux: managers other than Flux own spec map[], audit count "
+	for name, c := range map[string]struct {
+		w    *lockWorld
+		down []string
+		page string   // in place of the usual page, on which the stage flux counted 1
+		want []string // parts of the reason; none: the count is no fault
+	}{
+		"every one is read and counted 0": {w: newLockWorld(a, b), page: empty},
+		"every one is read, one request each": {w: newLockWorld(a, b),
+			want: []string{stage + "2"}},
+		"a part is read and counted 1": {w: newLockWorld(a, b), down: []string{b},
+			want: []string{stage + "null (1 on the API servers that were read)", "read 1 of 2 API servers", "[fd00::2]:6443: no answer"}},
+		// Mutant: what the part that was read counted stands for the region.
+		"a part is read and counted 0": {w: newLockWorld(a, b), down: []string{b}, page: empty,
+			want: []string{stage + "null (0 on the API servers that were read)", "read 1 of 2 API servers", "[fd00::2]:6443: no answer"}},
+		// Mutant: a count that nobody read is zero.
+		"the only one is not read": {w: newLockWorld(a), down: []string{a}, page: empty,
+			want: []string{stage + "null", "read 0 of 1 API servers", "10.0.0.1:6443: no answer"}},
+		"none of two is read": {w: newLockWorld(a, b), down: []string{a, b}, page: empty,
+			want: []string{stage + "null", "read 0 of 2 API servers", "10.0.0.1:6443: no answer", "[fd00::2]:6443: no answer"}},
+		"none is listed": {w: newLockWorld(), page: empty,
+			want: []string{stage + "null", "the region lists no API server"}},
+	} {
+		c.w.down = c.down
+		if c.page != "" {
+			c.w.page = c.page
+		}
+		got := runCheck(t, "none", ctlLockCheck{kubectl: c.w.kubectl, forward: c.w.forward}, &CheckContext{}).run.Checks[0]
+		if len(c.want) == 0 && strings.Contains(got.Reason, "audit count") {
+			t.Errorf("%s: the audit count is a fault: %+v", name, got)
+		}
+		for _, want := range c.want {
+			if got.Status != Fail || !strings.Contains(got.Reason, want) {
+				t.Errorf("%s: want FAIL with %q, got %+v", name, want, got)
+			}
+		}
 	}
 }

@@ -54,6 +54,18 @@ type lockEndpoints struct {
 	Unread []string `json:"unread,omitempty"` // each endpoint that was not read, with the reason
 }
 
+// missing says which API servers the audit counts lack, and "" when every one was
+// read.
+func (e lockEndpoints) missing() string {
+	switch {
+	case e.Total == 0:
+		return "the region lists no API server"
+	case e.Read < e.Total:
+		return fmt.Sprintf("read %d of %d API servers, not read: %s", e.Read, e.Total, strings.Join(e.Unread, ", "))
+	}
+	return ""
+}
+
 // lockStage is one stage of the report.
 type lockStage struct {
 	Stage     string         `json:"stage"`
@@ -65,16 +77,17 @@ type lockStage struct {
 	AuditRead *int           `json:"auditCountOfRead,omitempty"`
 }
 
-// audit says the audit count in words, and whether no API server that was read
-// counted a request that the stage would refuse.
+// audit says the audit count in words, and whether it is zero. It is zero only
+// when every API server of the region was read and none of them counted a request
+// that the stage would refuse: a count of a part of them, or of none, is not.
 func (s lockStage) audit() (count string, zero bool) {
 	switch {
 	case s.Audit != nil:
 		return strconv.Itoa(*s.Audit), *s.Audit == 0
 	case s.AuditRead != nil:
-		return fmt.Sprintf("null (%d on the API servers that were read)", *s.AuditRead), *s.AuditRead == 0
+		return fmt.Sprintf("null (%d on the API servers that were read)", *s.AuditRead), false
 	}
-	return "null", true
+	return "null", false
 }
 
 // lockBinding is the part of a ValidatingAdmissionPolicyBinding the report reads.
