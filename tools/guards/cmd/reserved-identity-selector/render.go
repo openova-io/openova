@@ -72,7 +72,7 @@ func runRender(dir string, out, errw io.Writer) int {
 }
 
 func eachObject(file string, do func(map[string]any)) (err error) {
-	f, err := os.Open(file)
+	f, err := os.Open(file) // #nosec G304 -- a file of the render the caller names
 	if err != nil {
 		return err
 	}
