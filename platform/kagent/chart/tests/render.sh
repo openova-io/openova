@@ -149,7 +149,7 @@ for r in $ALL; do
   is "every image of the release ($r) comes through the Harbor proxy" \
     "$(images "$f" | grep -v -E '^harbor\.openova\.io/proxy-(ghcr|dockerhub)/' | sort -u | tr '\n' ' ')" ""
 done
-is "the cluster releases carry images" "$(images "$TMP/sub.yaml" "$TMP/atelet.yaml" | grep -c . || true)" "12"
+is "the cluster releases carry images" "$(images "$TMP/sub.yaml" "$TMP/atelet.yaml" | grep -c . || true)" "13"
 get "$TMP/org.yaml" ConfigMap kagent-controller '.data["controller.yaml"]' > "$TMP/harness.yaml"
 images "$TMP/org.yaml" > "$TMP/org-images.txt"
 get "$TMP/org.yaml" WorkerPool kagent-default '.spec.workerImage' >> "$TMP/org-images.txt"
@@ -448,6 +448,28 @@ accepts "the node agent with another Secret" substrate-atelet ate-system "${CL[@
 is "the object store's Secret follows the value" "$(grep -c -E 'name: store-key$' "$TMP/accepted.yaml" || true)/$(grep -c -F kagent-rustfs-credentials "$TMP/accepted.yaml" || true)" "2/0"
 accepts "another bootstrap owner" substrate ate-system "${CL[@]}" --set clusterCRDs=false --set 'substrate.ateApi.authorization.bootstrapOwners[0]=spiffe://cluster.local/ns/catalyst-system/sa/other-admin'
 is "the bootstrap owner follows the value" "$(grep -h -o -- '--authz-bootstrap-owners=[^"]*' "$TMP/accepted.yaml")" "--authz-bootstrap-owners=spiffe://cluster.local/ns/catalyst-system/sa/other-admin"
+
+# The entry the signer's SecretProviderClass reads has its writer in the same
+# release: without it the signer, and every Pod behind it, never starts.
+for f in sub both; do
+  F="$TMP/$f.yaml"
+  get "$F" SecretProviderClass podcertificate-controller-ca-pools '.spec.parameters.objects' > "$TMP/objects.yaml"
+  job="$(names "$F" Job | tr ' ' '\n' | grep -E '^podcert-ca-pools-[0-9a-f]{8}$' || true)"
+  is "R6 $f: one Job makes the signer's CA pools" "$(printf '%s' "$job" | grep -c . || true)" "1"
+  get "$F" Job "${job:-none}" '.spec' > "$TMP/job.yaml"
+  is "R6 $f: the Job writes the path the signer's class reads" \
+    "mounted/data/$(yq -N '.template.spec.containers[0].env[] | select(.name == "CA_POOLS_PATH") | .value' "$TMP/job.yaml")" \
+    "$(yq -N '.[].secretPath' "$TMP/objects.yaml" | sort -u)"
+  is "R6 $f: the Job makes the pools the class reads" \
+    "$(yq -N '.template.spec.containers[0].args[]' "$TMP/job.yaml" | sort | tr '\n' ' ')" \
+    "$( (echo ca-pools; yq -N '.[].secretKey' "$TMP/objects.yaml") | sort | tr '\n' ' ')"
+  is "R6 $f: the Job logs in as a birth Job and waits without a deadline" \
+    "$(yq -N '.template.spec.serviceAccountName' "$TMP/job.yaml") $(yq -N '.template.spec.containers[0].env[] | select(.name == "BAO_ROLE") | .value' "$TMP/job.yaml") $(yq -N '.activeDeadlineSeconds' "$TMP/job.yaml")" \
+    "substrate-secrets-birth secrets-birth null"
+done
+for r in org crds atelet; do
+  is "R6 $r: no Job of the CA pools" "$(names "$TMP/$r.yaml" Job | grep -c podcert-ca-pools || true)" "0"
+done
 
 echo "R7 the CRDs are kept; the controller's API mode"
 for f in crds both; do

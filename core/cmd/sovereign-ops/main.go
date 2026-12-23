@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bundle"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/capools"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
@@ -43,6 +44,7 @@ import (
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
 	"bundle-load":        bundle.LoadMain,
 	"bundle-make":        bundle.MakeMain,
+	"ca-pools":           capools.Main,
 	"closure-copy":       closure.Main,
 	"decommission":       restore.DecommissionMain,
 	"file-place":         fileplace.Main,
