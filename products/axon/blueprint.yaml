@@ -27,8 +27,8 @@ spec:
         and moderation. Axon refuses such a field, or names it in the header x-openova-ignored.
       - Axon's other routes (responses, conversations, files, completions): the gateway passes on chat
         completions and models only.
-      - Paying users. Behind Axon are subscription logins; for them the gateway gets another back end, and
-        the application does not change.
+      - Paying users. The logins behind Axon are for lab use; for paying users the gateway gets another
+        back end, and the application does not change.
 
       How much it carries: 8 answers at the same time, for all applications of the Sovereign together. 16 more
       requests wait, each up to 30 seconds. After that a request gets 429 with Retry-After: wait that long
