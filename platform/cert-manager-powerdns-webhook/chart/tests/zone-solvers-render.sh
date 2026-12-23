@@ -145,7 +145,8 @@ regions='[{"cloudRegion":"region-a"},{"cloudRegion":"region-b"}]'
 # pair <role> <regions json> <self> <writer>: the pair as the release renders it
 pair() {
   slot_values "$@" | sed -e "$pools" > "$tmp/pair-values.yaml"
-  if grep -v '^[[:space:]]*#' "$tmp/pair-values.yaml" | grep -q '\${'; then fail "Z5 a Flux variable of slot 49 is left"; fi
+  pair_lines="$(grep -v '^[[:space:]]*#' "$tmp/pair-values.yaml")"
+  if grep -q '\${' <<<"$pair_lines"; then fail "Z5 a Flux variable of slot 49 is left"; fi
   "$helm" template cert-manager-powerdns-webhook "$chart_dir" -n cert-manager -f "$tmp/pair-values.yaml" > "$tmp/pair-render.yaml"
   issuer "$tmp/pair-render.yaml" letsencrypt-dns01-prod-own-zone
   echo "---"
