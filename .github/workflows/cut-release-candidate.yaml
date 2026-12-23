@@ -16,7 +16,8 @@
 # Check 5 of the coherence script reads the origin's hosted project (every first-party image the
 # kit pins must be there with the digest ghcr has) as the warmup's robot, robot$openova-warmup
 # (the secret BASTION_HARBOR_ROBOT_TOKEN, the same one .github/workflows/warmup-bastion-harbor.yaml
-# pushes with), and ghcr with the workflow token. Without them the cut is "could not be measured".
+# pushes with), and ghcr with the registry credential of the self-hosted runner (on GitHub the
+# workflow token). Without them the cut is "could not be measured".
 # A dry run receives the registry credential and nothing else: the chart registry login, so that
 # it reads the versions the registry holds. It never receives the API token, the release
 # writer's key, the signing key or its password, or the robot's token (scripts/ci-runner/
@@ -198,6 +199,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ORIGIN_USER: 'robot$openova-warmup'
           ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+          # Check 5 reads ghcr.io with GHCR_USER and GHCR_TOKEN, and takes GH_TOKEN when they are
+          # not set. On the self-hosted runner GH_TOKEN is the API token, which has no
+          # read:packages: check 5, which runs after main is pushed, would end "CANNOT READ" and
+          # the cut would stop without rc/<id>. The registry credential of that runner is
+          # OWNCI_REGISTRY_TOKEN (warmup-bastion-harbor.yaml reads its ghcr source the same way);
+          # on GitHub the name is not set and the workflow token is used.
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           COMMIT: ${{ inputs.commit }}
           # release-candidate.sh cut releases and signs the charts of its commit here.
           RC_REGISTRY: oci://ghcr.io/${{ github.repository_owner }}
