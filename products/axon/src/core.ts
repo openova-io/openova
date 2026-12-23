@@ -163,8 +163,10 @@ export type KeyPlace = { platform: "anthropic" } | { platform: "aws"; region: st
 export interface Why {
   /** Its account has nothing left to spend: until this time, or Infinity when the provider named none. */
   spentUntil?: number;
-  /** The request may as well be the reason. */
+  /** The request may as well be the reason: the login goes on, and this is only logged. */
   doubtful?: boolean;
+  /** The provider's words, for the log; without the token. */
+  said?: string;
 }
 
 /** What one run gets of its login. `key` is set when the token is a key. */

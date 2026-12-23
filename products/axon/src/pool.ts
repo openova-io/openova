@@ -18,7 +18,7 @@ const USAGE_BETA = "oauth-2025-04-20";
 const REQUEST_TIMEOUT_MS = 20000;
 /** A login that hit the rate limit without a known reset time rests this long. */
 export const COOL_MS = 60000;
-/** A key's limits are per minute and fill up all the time, so it rests for a shorter while. So does a login after a refusal that may be the request's. */
+/** A key's limits are per minute and fill up all the time, so it rests for a shorter while. */
 export const KEY_COOL_MS = 10000;
 /** A key whose account has nothing left to spend is tried again this often: its owner may raise the limit any time, and a refusal costs nothing. */
 export const KEY_SPENT_MS = 600000;
@@ -375,11 +375,10 @@ export class Pool implements Logins {
     return s.rejected?.token === token && this.o.now() < s.rejected.until;
   }
 
-  /** A login's state; rejected also while the provider has refused the credential in use. */
+  /** A login's state. Nobody but the provider can say that a key has failed, so a refused one is rejected. */
   private stateOf(s: Slot): CredentialReport {
-    const state = s.login.state();
-    const token = s.login.token();
-    return token !== undefined && this.rejected(s, token) ? { ...state, state: "rejected" } : state;
+    const token = s.login.key && s.login.token();
+    return token !== undefined && this.rejected(s, token) ? { state: "rejected" } : s.login.state();
   }
 
   /** The two windows as they stand now: one whose reset has passed since it was read is empty again. */
@@ -438,18 +437,19 @@ export class Pool implements Logins {
     if (!this.slots.some(valid)) throw new HttpError(503, "simulation_credential_invalid", "no login of the pool has a valid credential");
   }
 
-  /** Seconds until the first login that is at a limit can take a run again. */
-  private retryAfter(model: string | undefined): number {
+  /** Seconds until the first login that rests can take a run again; undefined when none does. */
+  private retryAfter(model: string | undefined): number | undefined {
     const now = this.o.now();
     const waits = this.slots.flatMap((s) => {
       const token = s.login.token();
-      if (token === undefined || this.rejected(s, token)) return [];
+      const refused = token !== undefined && this.rejected(s, token) ? s.rejected!.until : 0;
+      if (token === undefined || refused === Infinity) return [];
       const { five, week } = this.windows(s);
-      const ends = [s.coolingUntil, this.familyRest(s, model), (five ?? 0) >= this.o.capFiveHour ? s.meter.fiveHourResetsAt : 0, (week ?? 0) >= this.o.capWeek ? s.meter.weekResetsAt : 0];
+      const ends = [refused, s.coolingUntil, this.familyRest(s, model), (five ?? 0) >= this.o.capFiveHour ? s.meter.fiveHourResetsAt : 0, (week ?? 0) >= this.o.capWeek ? s.meter.weekResetsAt : 0];
       const wait = Math.max(...ends.map((e) => e ?? now + COOL_MS)) - now;
       return wait > 0 ? [wait] : [];
     });
-    return waits.length ? Math.max(5, Math.ceil(Math.min(...waits) / 1000)) : COOL_MS / 1000;
+    return waits.length ? Math.max(5, Math.ceil(Math.min(...waits) / 1000)) : undefined;
   }
 
   /**
@@ -469,7 +469,7 @@ export class Pool implements Logins {
       if (token === undefined || tried.has(s) || (o.keysOnly && !s.login.key) || this.blocked(s, token, o.model) !== undefined) return false;
       return tokens.set(s, token);
     });
-    if (open.length === 0) throw new HttpError(429, "rate_limit_exceeded", "every login of the pool is at its limit", this.retryAfter(o.model));
+    if (open.length === 0) throw new HttpError(429, "rate_limit_exceeded", "every login of the pool is at its limit", this.retryAfter(o.model) ?? (tried.size > 0 ? undefined : COOL_MS / 1000));
     const signedIn = open.filter((s) => !s.login.key);
     if (signedIn.length > 0) open = signedIn;
     const lasting = open.filter((s) => !this.expiresSoon(s));
@@ -529,10 +529,12 @@ export class Pool implements Logins {
     if (!s) return;
     const now = this.o.now();
     if (status === 401 || status === 403) {
+      const said = why.said ? ` (${JSON.stringify(why.said.slice(0, 300))})` : "";
+      if (why.doubtful) return this.o.log(`login ${name}: the provider refused a request with ${status}${said}; the login goes on`);
       // a key never changes while Axon runs, so it is tried again
-      const rest = why.doubtful ? KEY_COOL_MS : status === 403 || s.login.key ? FORBIDDEN_MS : Infinity;
+      const rest = status === 403 || s.login.key ? FORBIDDEN_MS : Infinity;
       s.rejected = { token, until: now + rest };
-      this.o.log(`login ${name}: the provider ${status === 401 ? "rejected its credential" : "refused it"}; passed over ${rest === Infinity ? "until its credential changes" : `for ${rest / 1000} s`}`);
+      this.o.log(`login ${name}: the provider ${status === 401 ? "rejected its credential" : "refused it"}${said}; passed over ${rest === Infinity ? "until its credential changes" : `for ${rest / 1000} s`}`);
     } else if (status === 429) {
       s.rateLimited++;
       // the family's limit was the reason (observe): other models go on

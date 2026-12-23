@@ -163,7 +163,9 @@ const NOT_THE_LOGIN = /^extra usage is required|\b(not|n't) have access to (the 
  * A 403 or 429 the provider puts on the login itself. Without such words it may as well be about the
  * request, and only another login that takes the same request shows which.
  */
-const THE_LOGIN = /^you(r account does not have access to claude\b|r organization has disabled|'ve hit your)|\boauth\b|\btoken (has )?(been )?(expired|revoked)|^this organization has been disabled|\bnot authorized to perform\b|\bapi key\b|\bworkspace\b/i;
+const THE_LOGIN = /^you(r account does not have access to claude\b|r organization has disabled|'ve hit your)|\boauth\b|\btoken (has )?(been )?(expired|revoked)|^this organization has been disabled/i;
+/** The same of a key: its role on AWS lacks the permission. */
+const THE_KEY = /\bnot authorized to perform\b/i;
 
 /** The account has nothing left to spend: its month is used up (429 by its tier, 400 by a limit of its owner), or its balance (400). */
 const SPENT = /^(you have reached your (specified )?(workspace )?api usage limits|your credit balance|credit balance is too low)/i;
@@ -188,12 +190,15 @@ function kindOf(status: number | undefined, text: string): Kind {
   return status === undefined || status >= 500 || status === 408 ? "transient" : "caller";
 }
 
+/** A text of the provider without the token. */
+const hiding = (token: string, text: string) => (token ? text.replaceAll(token, "[redacted]") : text);
+
 function errorFor(kind: Kind, status: number | undefined, text: string, login: Given, model: string): HttpError {
   if (kind === "limit") return new HttpError(429, "rate_limit_exceeded", "the upstream rate limit was hit", 30);
   if (kind === "credential") return new HttpError(503, "simulation_credential_invalid", "the simulation credential was rejected");
   if (kind === "transient") return new HttpError(502, "backend_error", "the backend failed");
   const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const safe = (login.token ? text.replaceAll(login.token, "[redacted]") : text)
+  const safe = hiding(login.token, text)
     .replace(/\bsk-ant-[\w-]+|\barn:\S+|\bwrkspc_\w+/g, "[redacted]")
     .replace(new RegExp(`(?<![\\w-])${literal(login.name)}(?![\\w-])`, "g"), "[redacted]")
     // the caller knows the served name only
@@ -620,9 +625,10 @@ export class AxonEngine implements Engine {
     /** The last run's login could not serve it, and another takes over. */
     let refused: HttpError | undefined;
     let last: Kind | undefined;
-    /** Refused (403) without a word on whether the login or the request is at fault: how many, and those that do not rest yet. */
-    let forbidden = 0;
+    /** Refused with 403 without a word on whether the login or the request is at fault. */
     const doubted: Given[] = [];
+    /** By two logins, so it is about the request. */
+    let denied = false;
     /** A login has refused the request itself. */
     let asked = false;
     /** Sign-ins have; a key is another plan. */
@@ -636,9 +642,10 @@ export class AxonEngine implements Engine {
       try {
         login = this.o.logins.acquire({ prefer, loose: home?.loose, exclude: tried, model: g.spec.model, keysOnly });
       } catch (err) {
-        // No login is left to show that the refusal was not about the request: none of them rests for it.
-        // After a limit the pool's own error is the answer: it has the wait.
-        if (refused && last !== "limit" && (asked || forbidden > 1 || doubted.length > 0)) throw refused;
+        // The pool's error has the wait for a login that is back later. It is the answer unless the request itself
+        // was refused, by its words or by two logins. The doubted ones do not rest: nobody showed that it was them.
+        const later = err instanceof HttpError && err.retryAfter !== undefined && (last === "limit" || (!asked && !denied));
+        if (refused && !later) throw refused;
         if (tried.size === 0 && err instanceof HttpError && err.status === 429) this.count.rejected429++;
         throw err;
       }
@@ -660,9 +667,9 @@ export class AxonEngine implements Engine {
       let result: Answer | RunError | undefined;
       try {
         result = await this.read(spec, login, a, signal, ended, () => {
-          // The request is good, so those that refused it are at fault themselves. A key that takes it does not
-          // quite show that: it may ask for what no subscription allows, and their rest sends all to the key.
-          for (const d of doubted.splice(0)) this.o.logins.failed(d.name, d.token, 403, g.spec.model, { doubtful: login.key !== undefined });
+          // The request is good, so those that refused it are at fault themselves. But a key that takes it does not
+          // show that of a sign-in: it may ask for what no subscription allows.
+          for (const d of doubted.splice(0)) if (!d.key === !login.key) this.o.logins.failed(d.name, d.token, 403, g.spec.model);
           // the provider has begun to answer, so this login now holds the cache
           shared.home = login.name;
           this.remember(g, login.name);
@@ -684,14 +691,12 @@ export class AxonEngine implements Engine {
       const kind = kindOf(status, text);
       if (kind === "limit" || kind === "credential") {
         const as = kind === "limit" ? 429 : status === 401 ? 401 : 403;
-        const doubtful = status === 403 && !result.limited && !THE_LOGIN.test(text);
-        if (doubtful) forbidden++;
-        // A key is refused for its own sake nearly always; not so when another login was too.
-        if (doubtful && (!login.key || forbidden > 1)) doubted.push(login);
-        else this.o.logins.failed(login.name, login.token, as, g.spec.model, { spentUntil: spentUntil(status, text), doubtful });
+        const doubtful = status === 403 && !result.limited && !THE_LOGIN.test(text) && !(login.key && THE_KEY.test(text));
+        if (doubtful) doubted.push(login);
+        this.o.logins.failed(login.name, login.token, as, g.spec.model, { spentUntil: spentUntil(status, text), doubtful, said: hiding(login.token, text) });
       }
-      // two logins with the same 403 make it one of the request
-      const denied = status === 403 && forbidden > 1;
+      // two logins with the same 403 make it one of the request; so does one with a key that has no permission
+      denied = status === 403 && (doubted.length > 1 || (doubted.length === 1 && doubted[0].name !== login.name && login.key !== undefined));
       const error = errorFor(denied ? "request" : kind, status, text, login, g.spec.model);
       this.count.upstreamErrors += kind === "caller" || kind === "request" ? 0 : 1;
       if (a.sent) throw error;

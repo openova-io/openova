@@ -178,18 +178,33 @@ test("a refused key is tried again, a refused sign-in only with a new token; mea
   const clock = { t: T0 };
   const key: Login = { ...fixed("k"), key: { platform: "anthropic" } };
   const usable = (p: Pool) => { try { p.acquire(); return true; } catch (e) { assert.equal((e as { status: number }).status, 503); return false; } };
-  for (const [login, status, why, rest] of [
-    [key, 401, {}, FORBIDDEN_MS], [key, 403, {}, FORBIDDEN_MS], [key, 403, { doubtful: true }, KEY_COOL_MS],
-    [fixed("s"), 401, {}, Infinity], [fixed("s"), 403, {}, FORBIDDEN_MS], [fixed("s"), 403, { doubtful: true }, KEY_COOL_MS],
-  ] as const) {
-    const p = pool([login], "least-utilized", meters({}).fetch, { now: () => clock.t });
-    p.failed(login.name, login.token()!, status, "m", why);
-    assert.deepEqual([usable(p), p.credentialSummary().state, p.report().logins[0].credential.state], [false, "rejected", "rejected"]);
+  for (const [login, status, rest] of [[key, 401, FORBIDDEN_MS], [key, 403, FORBIDDEN_MS], [fixed("s"), 401, Infinity], [fixed("s"), 403, FORBIDDEN_MS]] as const) {
+    const said: string[] = [];
+    const p = pool([login], "least-utilized", meters({}).fetch, { now: () => clock.t, log: (m: string) => said.push(m) });
+    p.failed(login.name, login.token()!, status, "m", { doubtful: true, said: "why\nnot" });
+    assert.deepEqual([usable(p), said.pop()], [true, `login ${login.name}: the provider refused a request with ${status} ("why\\nnot"); the login goes on`]);
+    p.failed(login.name, login.token()!, status, "m");
+    // what heals a sign-in is its own renewal, and its state is of that
+    const state = login.key ? "rejected" : "valid";
+    assert.deepEqual([usable(p), p.credentialSummary().state, p.report().logins[0].credential.state, p.report().logins[0].reason], [false, state, state, "credential rejected"]);
     clock.t += Math.min(rest, 100 * HOUR) - 1;
     assert.equal(usable(p), false);
     clock.t += 1;
-    assert.deepEqual([usable(p), p.credentialSummary().state], rest === Infinity ? [false, "rejected"] : [true, "valid"]);
+    assert.deepEqual([usable(p), p.credentialSummary().state], [rest !== Infinity, "valid"]);
   }
+});
+
+test("the wait is that of the first login to be back, a refused one included", async () => {
+  const key: Login = { ...fixed("k"), key: { platform: "anthropic" } };
+  const p = pool([fixed("a"), key], "least-utilized", meters({ "tok-a": { five: 100 } }).fetch);
+  const wait = (exclude?: Set<string>) => { try { return p.acquire({ exclude }).name; } catch (e) { return (e as { retryAfter?: number }).retryAfter; } };
+  await p.poll();
+  assert.equal(wait(), "k");
+  assert.equal(wait(new Set(["k"])), 7200);
+  p.failed("k", "tok-k", 401);
+  assert.equal(wait(), FORBIDDEN_MS / 1000);
+  assert.equal(pool([key], "least-utilized", meters({}).fetch).acquire().name, "k");
+  assert.throws(() => pool([key], "least-utilized", meters({}).fetch).acquire({ exclude: new Set(["k"]) }), (e: { status: number; retryAfter?: number }) => e.status === 429 && e.retryAfter === undefined);
 });
 
 test("only a key is taken when only a key may, and the runs of a key are counted from anew at each poll", async () => {

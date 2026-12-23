@@ -277,8 +277,8 @@ holds decides what the login is, and no setting changes:
 
 - `"platform": "aws"` is a workspace key of the provider's platform on AWS, billed
   through the AWS account. Its host must be let out in slot 82 of that Sovereign.
-  Helm replaces a list, so write all three, or the sign-ins lose their hosts:
-  `egress.hosts: [api.anthropic.com, console.anthropic.com, aws-external-anthropic.<region>.api.aws]`.
+  Helm replaces a list, so `hosts` under `egress` names all three, or the sign-ins
+  lose theirs: `[api.anthropic.com, console.anthropic.com, aws-external-anthropic.<region>.api.aws]`.
   A short-term key of that platform lives 12 hours at most: use a long-term one.
 - `"platform": "anthropic"`, or none, is a key of the provider's own API. It needs
   no further host, `region` or `workspaceId`.
@@ -301,7 +301,8 @@ is `valid` though a sign-in has failed: the state of each is under `pool`.
 - State `conflict`: another writer changed the document, and Axon stopped
   refreshing it. Store a fresh document and restart Axon.
 - State `rejected`: the provider refused the refresh. Sign in again, store the
-  document and restart. The other logins go on.
+  document and restart. The other logins go on. Of a key: the provider refused it,
+  and it is tried again every 5 minutes; the log has the provider's words.
 - Backups: none. Stored responses are in memory unless `AXON_STATE_DIR` is set.
 
 ## Limits

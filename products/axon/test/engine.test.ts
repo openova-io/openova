@@ -585,7 +585,7 @@ test("an error message never holds a token or the name of a login", async () => 
 
 test("a run gets the place of its login's key, and the pool hears until when a spent account rests", async () => {
   const failed: unknown[][] = [];
-  const given = { name: "k", token: "t", key: { platform: "aws", region: "eu-west-1", workspaceId: "w" } } as const;
+  const given = { name: "k", token: "tok-k", key: { platform: "aws", region: "eu-west-1", workspaceId: "w" } } as const;
   let left = 3;
   const logins: Logins = { size: 1, acquire: () => { if (!left--) throw new HttpError(429, "rate_limit_exceeded", "x", 600); return given; }, release() {}, failed: (...a) => void failed.push(a), observe() {} };
   const day = Date.parse("2026-09-01T00:00Z");
@@ -601,7 +601,7 @@ test("a run gets the place of its login's key, and the pool hears until when a s
     const err = await rejects(engine.generate(gen()), 429, "rate_limit_exceeded");
     assert.equal(err.retryAfter, 600);
     assert.deepEqual(upstream.runs[0]!.key, given.key);
-    assert.deepEqual(failed.pop(), ["k", "t", 429, "m1", { spentUntil: until, doubtful: false }]);
+    assert.deepEqual(failed.pop(), ["k", "tok-k", 429, "m1", { spentUntil: until, doubtful: false, said: message }]);
   }
 });
 
@@ -609,16 +609,21 @@ test("a key beside sign-ins: who rests, who answers, and what the caller hears",
   const ARN = "User: arn:aws:sts::123456789012:assumed-role/r/s is not authorized to perform: aws-external-anthropic:CreateInference on wrkspc_01Ab";
   const ok = [...text("ok"), end()];
   const extra = fail(429, "Extra usage is required for long context requests.");
+  const odd = fail(403, "Request not allowed");
   // what each login answers; the outcome; who is at rest afterwards, with its seconds
   const cases: [string, Record<string, Step[]>, [number, number | undefined] | "ok", Record<string, number>][] = [
-    ["an odd request does not send all to the key for long", { a: [fail(403, "Request not allowed")], k: ok }, "ok", { a: 10 }],
+    ["an odd request does not send all others to the key", { a: [odd], k: ok }, "ok", {}],
+    ["nor do words of a key in the refusal of a sign-in", { a: [fail(403, "Your API key does not have permission to use the specified resource.")], b: [fail(403, "Your organization or workspace is not allowed to perform this operation.")] }, [403, undefined], {}],
+    ["a key that another key shows to be at fault rests", { k: [odd], k2: ok }, "ok", { k: 300 }],
     ["two sign-ins refuse what the key may", { a: [extra], b: [extra], k: ok }, "ok", {}],
     ["and what it may not either", { a: [extra], b: [extra], k: [extra] }, [400, undefined], {}],
     ["the wait is that of the spent key", { a: [extra], k: [fail(402, "billing")] }, [429, 600], { k: 600 }],
     ["a key without permission beside a limited sign-in", { a: [fail(429, "limit")], k: [fail(403, ARN)] }, [429, 60], { a: 60, k: 300 }],
-    ["a refusal nobody knows, beside a limited sign-in", { a: [fail(429, "limit")], k: [fail(403, "Request not allowed")] }, [429, 60], { a: 60, k: 10 }],
-    ["the same refusal by both is one of the request", { a: [fail(403, "Request not allowed")], k: [fail(403, "Request not allowed")] }, [403, undefined], {}],
+    ["a refusal nobody knows, beside a limited sign-in", { a: [fail(429, "limit")], k: [odd] }, [429, 60], { a: 60 }],
+    ["the same refusal by both is one of the request", { a: [odd], k: [odd] }, [403, undefined], {}],
+    ["so is one by a sign-in, when the key has no permission", { a: [odd], k: [fail(403, ARN)] }, [403, undefined], { k: 300 }],
     ["a key without permission, alone", { k: [fail(403, ARN)] }, [503, undefined], { k: 300 }],
+    ["a refusal nobody knows, of a key alone", { k: [odd] }, [503, undefined], {}],
     ["a spent key and a good one", { k: [fail(402, "billing")], k2: ok }, "ok", { k: 600 }],
   ];
   for (const [what, answers, outcome, resting] of cases) {
