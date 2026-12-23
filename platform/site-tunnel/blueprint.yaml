@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-site-tunnel
 spec:
-  version: 0.1.0
+  version: 0.1.1
   card:
     title: Site tunnel
     summary: A WireGuard link between the gateway node of a region and the gateway node of its paired region on another cloud. One provider renders nothing.

@@ -1,6 +1,6 @@
 apiVersion: v2
 name: bp-knative
-version: 1.0.0
+version: 1.0.1
 description: |
   Catalyst-curated Blueprint umbrella chart for Knative — serverless
   platform foundation for bp-kserve model serving and any application
