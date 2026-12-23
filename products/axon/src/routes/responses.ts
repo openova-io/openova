@@ -12,7 +12,7 @@ import { MAX_BODY_BYTES, normalizeSchema } from "../translate.js";
 import { append, type Conversation, Conversations, conversationsRoute, noConversation } from "./conversations.js";
 import { type Files, withFiles } from "./files.js";
 import {
-  CONVERSATION_ID, current, INPUT, inputItem, type Item, ITEM_ID, itemId, lastWords, lately, newOwner, RESPONSE_ID, quoted, sealed, sealedWhole, seen, sizeOfAll, text, tokensIn, toMessages, unanswered, usable,
+  CONVERSATION_ID, current, INPUT, inputItem, isWhole, type Item, ITEM_ID, itemId, lastWords, lately, newOwner, opened, RESPONSE_ID, quoted, sealed, sealedWhole, seen, sinceWhole, sizeOfAll, spoken, text, tokensIn, toMessages, unanswered, usable,
 } from "./items.js";
 import { pageOf } from "./listed.js";
 import { bad, bodyOf, callerGone, DEFAULT_MODEL_LEN, Events, failStream, flag, honesty, isObject, type Json, metadataOf, nowSeconds, organizationOf, placeOf, type RouteDeps, run as generate, shown, silent, storeOf, toGeneration, type Tokens, tokensOf } from "./shared.js";
@@ -444,20 +444,26 @@ class Reader {
     return kept;
   }
 
-  /** Every item before this turn, oldest first; not `whole`: as far back as there is something. */
-  async history(id: string, whole = true): Promise<Item[]> {
+  /** What the model is to see of the turns before this one, oldest first; `all`: every item, as far back as there is something. */
+  async history(id: string, all = false): Promise<Item[]> {
     const turns: Item[][] = [];
     for (let next: string | null = id; next !== null; ) {
       const loaded: Loaded | undefined = await this.load(next);
-      if (!loaded?.kept && !whole) break;
+      if (!loaded?.kept && all) break;
       if (!loaded?.kept) throw bad(`Previous response with id '${id.slice(0, 100)}' not found.`, "previous_response_id", "previous_response_not_found");
       const { response, input } = loaded.kept;
-      this.add(JSON.stringify([input, response.output]).length, "previous_response_id", "The conversation of 'previous_response_id' is");
+      const items = [...input, ...(response.output as Item[]).filter(usable)];
+      const turn = all ? items : sinceWhole(items);
+      const value = JSON.stringify(turn);
+      this.add(value.length, "previous_response_id", "The conversation of 'previous_response_id' is");
+      // The rest of it goes: a long chain has the same tools and instructions in each of its turns.
+      this.loaded.delete(next);
+      this.request.reserve(costOf(value) - loaded.cost);
       if (underWay(response)) throw bad(`The response '${next}' is still under way: continue it when it has ended.`, "previous_response_id");
       // Its own items alone would be a conversation with a hole.
       if (response.conversation) throw bad(`The response '${next}' belongs to a conversation: continue that with 'conversation'.`, "previous_response_id");
-      turns.push([...input, ...(response.output as Item[]).filter(usable)]);
-      next = response.previous_response_id as string | null;
+      turns.push(turn);
+      next = !all && turn.length > 0 && isWhole(turn[0]) ? null : (response.previous_response_id as string | null);
     }
     return turns.reverse().flat();
   }
@@ -465,10 +471,11 @@ class Reader {
   async conversation(id: string): Promise<Item[]> {
     const loaded = CONVERSATION_ID.test(id) ? await this.load(id) : undefined;
     if (!loaded) throw noConversation(id, "conversation");
-    this.add(JSON.stringify(loaded.items).length, "conversation", "The conversation is");
+    const items = sinceWhole(loaded.items.filter(seen));
+    this.add(JSON.stringify(items).length, "conversation", "The conversation is");
     // It is read once more when the answer is added to it.
     this.request.reserve(loaded.cost);
-    return loaded.items.filter(seen);
+    return items;
   }
 
   /** The item a reference names. Every repeat counts: each is sent to the provider and kept again. */
@@ -533,6 +540,14 @@ const SUMMARIZE_ALL = summarize("Only the latest messages of the user stay avail
 
 /** The parts of the model's context that are tried one after another when a conversation is too long. */
 const SHARES = [0.9, 0.7, 0.5, 0.3, 0.15];
+
+/** A summary with a hole would lose the conversation without a word. What it took counts all the same. */
+class NoSummary extends HttpError {
+  constructor(readonly answer: Answer) {
+    super(502, "backend_error", "The model did not finish the summary of the conversation.");
+  }
+}
+
 const tooLong = (err: unknown) => err instanceof HttpError && err.code === "context_length_exceeded";
 
 export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Promise<void> {
@@ -588,10 +603,11 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     const compactOnly = isObject(last) && last.type === "compaction_trigger";
     if (compactOnly) raw = raw.slice(0, -1);
     const reader = new Reader(store, runs, request);
+    const reserve = (bytes: number) => request.reserve(bytes);
     const input: Item[] = [];
     for (const [i, value] of raw.entries()) {
       const param = `input[${i}]`;
-      const item = inputItem(value, param, (type) => itemId(id, type, INPUT + i));
+      const item = inputItem(value, param, (type) => itemId(id, type, INPUT + i), reserve);
       input.push(item.type === "item_reference" ? await reader.resolve(item.id, param, conversation) : item);
     }
     const before = previous !== null ? await reader.history(previous) : conversation !== null ? await reader.conversation(conversation) : [];
@@ -600,7 +616,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       if (known.has(id)) throw bad(`Duplicate item found with id ${id}. Remove duplicate items from your input and try again.`, "input");
       known.add(id);
     }
-    const context = current([...before, ...input]);
+    const context = current([...before, ...input], reserve);
     if (compactOnly && context.length === 0) throw bad("There is no conversation to compact.", "input");
 
     const same = (fields: string[]) => Object.fromEntries(fields.filter((f) => body[f] !== undefined && body[f] !== null).map((f) => [f, body[f]]));
@@ -636,7 +652,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       if (summary === "concise" || summary === "detailed") g.emulated.push("reasoning.summary");
       if (include.some((what) => what !== SOURCES)) g.ignored.push("include");
       g.ignored.push(...UNUSED.filter((f) => body[f] !== undefined && body[f] !== null));
-      if (background) g.patient = true;
+      if (background) g.patient = organizationOf(request);
       return g;
     };
     const g = await build(context, compactOnly ? SUMMARIZE_ALL : order);
@@ -685,8 +701,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
 
   const summaryBy = async (g: Generation, model: string, signal: AbortSignal, start?: () => void): Promise<Answer> => {
     const [answer] = await generate(deps, model, g, { ...silent, start }, signal);
-    // A summary with a hole would lose the conversation without a word.
-    if (answer.text.trim() === "" || answer.finishReason !== "stop") throw new HttpError(502, "backend_error", "The model did not finish the summary of the conversation.");
+    if (answer.text.trim() === "" || answer.finishReason !== "stop") throw new NoSummary(answer);
     return answer;
   };
 
@@ -696,18 +711,28 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     const limit = a.threshold ?? Math.floor(longest * 0.75);
     const end = unanswered(a.context);
     const said = lastWords(a.context.slice(0, end), limit / 4);
-    // Not where it would save little: it would be done again at every turn.
-    const saved = sizeOfAll(a.context.slice(0, end)) - sizeOfAll(said);
+    // Not where it would save little: it would be done again at every turn. A summary that is there already saves nothing.
+    const saved = sizeOfAll(a.context.slice(0, end).filter((item) => item.type !== "compaction")) - sizeOfAll(said);
     if (!a.compactOnly && (sizeOfAll(a.context) + a.fixed <= limit || saved < limit / 4)) return;
-    const answer = await summaryBy(a.compactOnly ? a.g : await a.build(a.context, SUMMARIZE_ALL), model, signal, output.start);
+    let answer: Answer;
+    try {
+      answer = await summaryBy(a.compactOnly ? a.g : await a.build(a.context, SUMMARIZE_ALL), model, signal, output.start);
+    } catch (err) {
+      if (a.compactOnly || !(err instanceof NoSummary || tooLong(err))) throw err;
+      // The answer can do without: the context may still fit, or lose its beginning.
+      if (err instanceof NoSummary) a.spent.push(err.answer);
+      a.threshold = null;
+      a.g.ignored.push("context_management");
+      return;
+    }
     a.spent.push(answer);
     // As messages the user's words would stand there like questions without an answer, and the model would begin again.
     const asked = said.filter((i) => i.role === "user");
     const summary = asked.length === 0 ? answer.text : `${answer.text}\n\nWhat the user wrote before, word for word, and what has been dealt with:\n${quoted(asked)}`;
-    const whole = { said: said.filter((i) => i.role !== "user"), summary, open: a.context.slice(end) };
+    const whole = { said: said.filter((i) => i.role !== "user"), summary, open: a.context.slice(end).filter(spoken) };
     const item: Item = { id: itemId(a.id, "compaction", 0), type: "compaction", encrypted_content: sealedWhole(whole) };
     output.compacted(item);
-    a.context = current([item]);
+    a.context = opened(item, whole);
     if (!a.compactOnly) a.g = await a.build(a.context);
     a.g.emulated.push("context_management");
   };
@@ -729,8 +754,10 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
         const rest = lately(a.context, share * longest - a.fixed);
         if (rest.length === a.context.length) continue;
         a.context = rest;
+        const { emulated, ignored } = a.g;
         a.g = await a.build(rest);
-        a.g.emulated.push("truncation");
+        a.g.emulated.push(...emulated, "truncation");
+        a.g.ignored.push(...ignored);
         try {
           return await attempt();
         } catch (next) {
@@ -943,7 +970,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     const reader = new Reader(store, runs, request);
     const { response, input } = await reader.found();
     const previous = response.previous_response_id as string | null;
-    const all = [...(previous === null ? [] : await reader.history(previous, false)), ...input];
+    const all = [...(previous === null ? [] : await reader.history(previous, true)), ...input];
     return pageOf(all, request.query as Json, { limit: 20, max: 100, order: "desc" }, async (i) => i);
   });
 

@@ -190,6 +190,18 @@ test("a loose preference holds only while its login is level with the others", a
   assert.ok(share > 100 && share < 200, `${share} of 300`);
 });
 
+test("a loose preference does not go against the strategy, and is bounded where no meter is known", () => {
+  const b = { prefer: "b", loose: true };
+  assert.deepEqual(Array.from({ length: 3 }, () => free(pool([fixed("a"), fixed("b")], "fill-first", none), b)), ["a", "a", "a"]);
+  const turns = pool([fixed("a"), fixed("b"), fixed("c")], "round-robin", none);
+  assert.deepEqual(Array.from({ length: 4 }, () => free(turns, b)), ["a", "b", "c", "a"]);
+  const p = pool([fixed("a"), fixed("b"), fixed("c")], "least-utilized", none);
+  let home = "a";
+  const names = Array.from({ length: 300 }, () => (home = free(p, { prefer: home, loose: true })));
+  assert.deepEqual(names.slice(0, 9), ["a", "a", "a", "a", "a", "a", "a", "a", "b"]);
+  for (const name of ["a", "b", "c"]) assert.ok(Math.abs(names.filter((n) => n === name).length - 100) <= 10, name);
+});
+
 test("a login taken for its cache does not move the turn of round-robin", () => {
   const p = pool([fixed("a"), fixed("b"), fixed("c")], "round-robin", none);
   assert.deepEqual([free(p), free(p, { prefer: "a" }), free(p, { prefer: "c" }), free(p), free(p), free(p)], ["a", "a", "c", "b", "c", "a"]);

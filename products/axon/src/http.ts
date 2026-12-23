@@ -9,7 +9,7 @@ import { parsedCost, TooDeep } from "./json.js";
 
 declare module "fastify" {
   interface FastifyRequest {
-    /** Counts bytes this request keeps in memory until its answer is written; throws when there is no room. */
+    /** Counts bytes this request keeps in memory until its answer is written; throws when there is no room. A negative number gives some back. */
     reserve(bytes: number): void;
     /** What it has counted so far. */
     held(): number;

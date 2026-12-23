@@ -4,7 +4,7 @@ import { HttpError } from "../core.js";
 import type { ResponseStore } from "../store.js";
 import { MAX_BODY_BYTES } from "../translate.js";
 import { costOf } from "../json.js";
-import { CONVERSATION_ID, inputItem, isCall, isOutput, type Item, itemId, newOwner } from "./items.js";
+import { CONVERSATION_ID, inputItem, isCall, isOutput, type Item, itemId, newOwner, type Reserve } from "./items.js";
 import { pageOf } from "./listed.js";
 import { bad, bodyOf, type Json, metadataOf, nowSeconds, organizationOf } from "./shared.js";
 
@@ -22,7 +22,7 @@ export class Conversations {
 
   constructor(private store: ResponseStore) {}
 
-  async get(organization: string, id: string, reserve: (bytes: number) => void = () => {}): Promise<Conversation | undefined> {
+  async get(organization: string, id: string, reserve: Reserve = () => {}): Promise<Conversation | undefined> {
     const value = CONVERSATION_ID.test(id) ? await this.store.get(organization, id) : undefined;
     if (value === undefined) return undefined;
     reserve(costOf(value));
@@ -39,7 +39,7 @@ export class Conversations {
   }
 
   /** One change after the other, each on what the one before left: none is lost. Undefined when there is no such conversation. */
-  change<T>(organization: string, id: string, by: (c: Conversation) => T, reserve?: (bytes: number) => void): Promise<T | undefined> {
+  change<T>(organization: string, id: string, by: (c: Conversation) => T, reserve?: Reserve): Promise<T | undefined> {
     return this.alone(organization, id, async () => {
       const c = await this.get(organization, id, reserve);
       if (!c) return undefined;
@@ -91,13 +91,13 @@ export function append(c: Conversation, items: Item[]): void {
 }
 
 /** The caller's own items: all of them are new, or none is added. */
-function add(c: Conversation, value: unknown): Item[] {
+function add(c: Conversation, value: unknown, reserve: Reserve): Item[] {
   if (!Array.isArray(value)) throw bad("Invalid type for 'items': expected an array of items.", "items");
   if (value.length > MAX_NEW_ITEMS) throw bad(`Invalid 'items': at most ${MAX_NEW_ITEMS} at a time.`, "items");
   const known = new Set(c.items.map((i) => i.id));
   const items = value.map((raw, i) => {
     const param = `items[${i}]`;
-    const item = inputItem(raw, param, (type) => itemId(c.head.id, type, c.made++));
+    const item = inputItem(raw, param, (type) => itemId(c.head.id, type, c.made++), reserve);
     if (item.type === "item_reference") throw bad("An item reference cannot be added to a conversation.", param);
     if (known.has(item.id)) throw bad(`The item '${item.id.slice(0, 100)}' is already in the conversation.`, param);
     known.add(item.id);
@@ -126,7 +126,7 @@ export async function conversationsRoute(app: FastifyInstance, conversations: Co
     const body = request.body === undefined ? {} : bodyOf(request);
     const id = newOwner("conv");
     const c: Conversation = { head: { id, object: "conversation", created_at: nowSeconds(), metadata: metadataOf(body.metadata) }, made: 0, items: [] };
-    add(c, body.items ?? []);
+    add(c, body.items ?? [], (n) => request.reserve(n));
     await conversations.put(organizationOf(request), c);
     return c.head;
   });
@@ -155,7 +155,7 @@ export async function conversationsRoute(app: FastifyInstance, conversations: Co
 
   app.post("/v1/conversations/:id/items", { bodyLimit: MAX_BODY_BYTES }, async (request) => {
     const { items } = bodyOf(request);
-    const data = await change(request, (c) => add(c, items));
+    const data = await change(request, (c) => add(c, items, (n) => request.reserve(n)));
     return { object: "list", data, first_id: data[0]?.id ?? null, last_id: data.at(-1)?.id ?? null, has_more: false };
   });
 

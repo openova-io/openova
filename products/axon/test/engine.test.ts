@@ -760,7 +760,7 @@ test("a caller that leaves in the very moment its run gets a slot ends it", asyn
 test("patient runs take half of the places, stand behind the callers and out of their count", async () => {
   const [held, late] = [gate(), gate()];
   const { engine, upstream } = setup((spec) => [spec.model === "slow" ? held.promise : late.promise, ...text("x"), end()], { maxActive: 4, queueMax: 1 });
-  const patient = Array.from({ length: 6 }, () => engine.generate(gen({ model: "slow", patient: true })));
+  const patient = Array.from({ length: 6 }, () => engine.generate(gen({ model: "slow", patient: "" })));
   await tick();
   assert.deepEqual([upstream.open, engine.stats().queued], [2, 4]);
   // the callers have the other half, and their own queue
@@ -775,15 +775,33 @@ test("patient runs take half of the places, stand behind the callers and out of 
   assert.equal((await Promise.all(patient)).length, 6);
   assert.deepEqual([engine.stats().active, engine.stats().queued], [0, 0]);
   // with one place there is one for them too
-  assert.equal((await setup([...text("x"), end()], { maxActive: 1 }).engine.generate(gen({ patient: true })))[0].text, "x");
+  assert.equal((await setup([...text("x"), end()], { maxActive: 1 }).engine.generate(gen({ patient: "" })))[0].text, "x");
+});
+
+test("the organizations take turns with the runs that nobody waits for", async () => {
+  for (const [maxActive, most] of [[1, 1], [4, 2]]) {
+    const gates = Array.from({ length: 12 }, gate);
+    const order: string[] = [];
+    const { engine, upstream } = setup((spec, i) => (order.push(spec.model), [gates[i].promise, ...text("x"), end()]), { maxActive });
+    const runs = [..."aaaaaabbc"].map((o) => engine.generate(gen({ model: o, patient: o })));
+    await tick();
+    assert.equal(upstream.open, most);
+    for (const g of gates) {
+      g.open();
+      await tick();
+    }
+    await Promise.all(runs);
+    assert.equal(order.join(""), most === 1 ? "abcabaaaa" : "aabcabaaa");
+    assert.deepEqual([engine.stats().active, engine.stats().queued], [0, 0]);
+  }
 });
 
 test("a patient run that is given up leaves its queue", async () => {
   const held = gate();
   const { engine } = setup([held.promise, ...text("x"), end()], { maxActive: 1 });
-  const first = engine.generate(gen({ patient: true }));
+  const first = engine.generate(gen({ patient: "" }));
   const gone = new AbortController();
-  const second = engine.generate(gen({ patient: true }), undefined, gone.signal);
+  const second = engine.generate(gen({ patient: "" }), undefined, gone.signal);
   await tick();
   gone.abort();
   await assert.rejects(second, Disconnected);

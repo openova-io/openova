@@ -137,10 +137,18 @@ interface Traits {
   smallGrammar: boolean;
   /** Instructions of the operator as messages of their own, after a user turn. */
   laterSystem: boolean;
+  /** The shortest prompt the provider caches, in tokens. */
+  caches: number;
 }
 
 const MAX_OPTIONAL = 24;
 const MAX_UNIONS = 16;
+
+function smallestCached(family: string, version: number): number {
+  if (family === "haiku" && version < 505) return 4096;
+  if (family === "opus" && version < 500) return version === 407 ? 2048 : version === 405 || version === 406 ? 4096 : 1024;
+  return family === "sonnet" && version < 505 ? 1024 : 512;
+}
 
 /**
  * The published differences between the models, by family and version, so that no request is spent on
@@ -149,7 +157,7 @@ const MAX_UNIONS = 16;
  */
 export function traitsOf(model: string): Traits {
   const m = /(opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec(model);
-  if (!m) return { adaptive: true, xhigh: false, sampling: true, forced: true, off: "disabled", strictTools: 256, smallGrammar: false, laterSystem: false };
+  if (!m) return { adaptive: true, xhigh: false, sampling: true, forced: true, off: "disabled", strictTools: 256, smallGrammar: false, laterSystem: false, caches: 512 };
   const family = m[1];
   const version = Number(m[2]) * 100 + Number(m[3] ?? 0);
   const top = family === "fable" || family === "mythos";
@@ -164,6 +172,7 @@ export function traitsOf(model: string): Traits {
     smallGrammar: version <= 505,
     // Sonnet and Haiku 5.5 take them, but may ignore one that follows a tool result
     laterSystem: top || (family === "opus" ? version >= 408 : version >= 506),
+    caches: smallestCached(family, version),
   };
 }
 
@@ -834,9 +843,6 @@ function breakpoint(c: Conversation, at: number, ttl: CacheTtl): void {
   }
 }
 
-/** Characters of system text and tools below which no model caches them: about 512 tokens. Some models begin later. */
-const MIN_OPENING = 2048;
-
 /** Opens what is an organization's own: the provider's cache is by account, and its hits would tell one what another sent. */
 const tenantLine = (organization: string) =>
   `[tenant ${createHash("sha256").update(`axon tenant ${organization}`).digest("hex").slice(0, 16)}]`;
@@ -993,7 +999,7 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
   const [own, ...earlier] = c.keys.reverse();
   // Without a key of the caller, conversations share what they all begin with, where it is long enough for the cache.
   const opening = JSON.stringify([system, tools]);
-  const together = cacheKey ? ["prompt_cache_key", cacheKey] : opening.length >= MIN_OPENING ? ["opening", opening] : undefined;
+  const together = cacheKey ? ["prompt_cache_key", cacheKey] : opening.length >= traits.caches * 3 ? ["opening", opening] : undefined; // three characters or more a token
   const shared = together ? [createHash("sha256").update(JSON.stringify([...scope, ...together])).digest("hex")] : [];
   const affinity = [own, ...earlier].slice(0, MAX_AFFINITY - shared.length).concat(shared);
 

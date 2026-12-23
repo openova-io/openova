@@ -1,7 +1,7 @@
 // A context that is too long: compacted on the way, on demand, or cut at its beginning.
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
-import { type Item, lately, sizeOfAll } from "../src/routes/items.js";
+import { type Item, lately, sealed, sizeOfAll, unanswered } from "../src/routes/items.js";
 import { answer, events, fails, HttpError, says, type Script, serve, type Server, USAGE } from "./fake-engine.js";
 
 let s: Server;
@@ -77,11 +77,11 @@ test("compaction: told as events, and a failure before the answer is one of HTTP
   assert.deepEqual(all.map((e) => e.sequence_number), all.map((_, i) => i));
   const { response } = all.at(-1);
   assert.deepEqual([all[2].item, all[3].item_id, all[3].output_index, all[4].item, all[5].output_index], [{ ...response.output[0], encrypted_content: "" }, response.output[0].id, 0, response.output[0], 1]);
-  for (const [script, status] of [[fails(TOO_LONG()), 400], [both("", "answer"), 502], [both("short", ""), 200]] as const) {
+  for (const [script, status, output] of [[fails(TOO_LONG()), 400, null], [fails(new HttpError(502, "backend_error", "broken")), 502, null], [both("short", ""), 200, ["compaction", "message"]]] as const) {
     s.engine.script = script;
     const r = await post({ input, stream: true, ...compaction(1000) });
     assert.equal(r.status, status);
-    if (status === 200) assert.deepEqual(kinds(events(await r.text()).at(-1).response), ["compaction", "message"]);
+    if (output) assert.deepEqual(kinds(events(await r.text()).at(-1).response), output);
   }
 });
 
@@ -98,6 +98,93 @@ test("compaction: calls and their outputs that the model has not seen answered s
   assert.deepEqual(messages.slice(-2).map((m) => m.content.map((b) => [b.type, b.id ?? b.tool_use_id])), [[["tool_use", "call_2"], ["tool_use", "call_3"]], [["tool_result", "call_2"], ["tool_result", "call_3"]]]);
   // the tools of the summary are those of the answer, so that it reads the same cache
   assert.deepEqual(s.engine.seen[0].spec.body.tools, s.engine.seen[1].spec.body.tools);
+});
+
+test("compaction: an answer does without a summary that fails", async () => {
+  const input = [user("a"), assistant(words("b", 1500)), user("c")];
+  s.engine.script = both("", "answer");
+  const r = await post({ input, ...compaction(1000) });
+  const body = await r.clone().json() as any;
+  assert.deepEqual([r.status, kinds(body), body.usage.output_tokens], [200, ["message"], 2 * USAGE.output]);
+  assert.deepEqual([names(r, "ignored"), names(r, "emulated").includes("context_management")], [["context_management"], false]);
+  assert.match(JSON.stringify(sent(1)), /b lore.*"c"/);
+  // too long for the summary as well: then the beginning goes
+  s.engine.script = takes(5000, "short enough");
+  const long = [user("first"), ...Array.from({ length: 10 }, (_, i) => [assistant(words(`answer-${i}.`, 200)), user(`question-${i}.`)]).flat()];
+  assert.equal((await post({ input: long, ...compaction(1000) })).status, 400);
+  const cut = await post({ input: long, truncation: "auto", ...compaction(1000) });
+  assert.deepEqual([cut.status, kinds(await cut.clone().json()), names(cut, "ignored")], [200, ["message"], ["context_management"]]);
+  assert.ok(names(cut, "emulated").includes("truncation"));
+  // asked for by itself, it is the answer
+  s.engine.script = says("");
+  assert.equal((await post({ input: [...input, { type: "compaction_trigger" }] })).status, 502);
+});
+
+test("compaction: all calls whose outputs are new stay whole, whatever stands between them", async () => {
+  const tools = [{ type: "function", name: "find", parameters: { type: "object", properties: {} }, strict: false }];
+  const call = (n: number) => ({ type: "function_call", call_id: `call_${n}`, name: "find", arguments: `{"n":${n}}` });
+  const output = (n: number) => ({ type: "function_call_output", call_id: `call_${n}`, output: `new-${n}` });
+  s.engine.script = both("one was found", "done");
+  for (const between of [assistant("and now the other"), { type: "reasoning", id: "rs_1", summary: [] }]) {
+    s.engine.seen = [];
+    // the first call has the id of an earlier one, which is answered
+    const input = [user("look"), call(2), output(2), assistant(words("old", 1500)), user("again"), call(2), between, call(3), output(2), output(3)];
+    const r = await post({ input, tools, ...compaction(1000) });
+    assert.deepEqual([r.status, kinds(await r.clone().json())], [200, ["compaction", "message"]], await r.text());
+    const messages = sent(1);
+    assert.doesNotMatch(JSON.stringify(messages), /old lore/);
+    assert.deepEqual(messages.slice(-2).map((m) => m.content.filter((b) => b.type !== "text").map((b) => b.id ?? b.tool_use_id)), [["call_2", "call_3"], ["call_2", "call_3"]]);
+  }
+  // what is cut at the beginning ends before them too
+  const items = [user("x"), call(1), assistant("y"), call(2), output(1), output(2)].map((i, n) => ({ id: `i${n}`, type: "message", ...i }) as Item);
+  assert.equal(unanswered(items), 1);
+  assert.deepEqual(lately(items, 1).map((i) => i.id), ["i1", "i2", "i3", "i4", "i5"]);
+});
+
+test("compaction: a chain or a conversation is measured from the last one on", async () => {
+  const big = (tag: string) => user(`${tag} ${"x".repeat(18e6)}`);
+  for (const how of ["previous_response_id", "conversation"]) {
+    s.engine.seen = [];
+    s.engine.script = both("the first was big", "ok");
+    const { id } = how === "conversation" ? await json(s.post("/v1/conversations", {})) : { id: undefined };
+    let last: string | undefined = id;
+    const turn = async (input: object[] | string, more = {}) => {
+      const r = await json(post({ input, ...(last && { [how]: last }), ...more }));
+      assert.equal(r.status, "completed", JSON.stringify(r.error));
+      if (how !== "conversation") last = r.id;
+      return r;
+    };
+    const one = await turn([big("one"), assistant("ok"), user("go on")], compaction(1000));
+    assert.deepEqual(kinds(one), ["compaction", "message"]);
+    await turn([big("two")]);
+    await turn("three");
+    const messages = JSON.stringify(sent(s.engine.seen.length - 1));
+    assert.match(messages.replace(/x{100,}/g, "X"), /the first was big.*go on.*two X.*three/);
+    assert.doesNotMatch(messages, /one x/);
+  }
+});
+
+test("compaction: not again before there is something new", async () => {
+  // the instructions and the summary alone are over the size
+  const more = { instructions: words("rules", 700), ...compaction(1000) };
+  s.engine.script = both(words("summary", 500), "ok");
+  let r = await json(post({ input: [user("a"), assistant(words("b", 600)), user("c")], ...more }));
+  assert.deepEqual(kinds(r), ["compaction", "message"]);
+  for (let turn = 0; turn < 3; turn++) {
+    r = await json(post({ previous_response_id: r.id, input: "short", ...more }));
+    assert.deepEqual(kinds(r), ["message"], `turn ${turn}`);
+  }
+  r = await json(post({ previous_response_id: r.id, input: [assistant(words("news", 300)), user("and")], ...more }));
+  assert.deepEqual(kinds(r), ["compaction", "message"]);
+});
+
+test("a beginning that is cut leaves the summary", () => {
+  const item = (i: number, tokens: number): Item => ({ id: `m${i}`, type: "message", role: i % 2 ? "assistant" : "user", content: [{ type: "input_text", text: words(`${i}`, tokens) }] });
+  const summary: Item = { id: "s", type: "compaction", encrypted_content: sealed(words("summary", 100)) };
+  assert.ok(Math.abs(sizeOfAll([summary]) - 100) < 10);
+  const rest = lately([summary, ...Array.from({ length: 20 }, (_, i) => item(i, 100))], 1000);
+  assert.equal(rest[0].id, "s");
+  assert.ok(sizeOfAll(rest) <= 1000 && rest.length > 5, `${rest.length}`);
 });
 
 test("compaction: not below the threshold, not where it saves little, not twice", async () => {
@@ -154,6 +241,38 @@ test("compaction: an item made up by the caller is checked like any other", asyn
   const lost = await post({ input: [item({ said: [], summary: "s", open: [{ type: "function_call", call_id: "c", name: "f", arguments: "{}" }] }), user("x")] });
   assert.equal((await lost.json()).error.code, "missing_tool_results");
   assert.equal(s.engine.seen.length, 0);
+});
+
+test("compaction: what an item of the caller holds is counted", async () => {
+  const t = await serve({ maxBufferBytes: 4_000_000 });
+  try {
+    const held = (value: string) => ({ type: "compaction", encrypted_content: `axon2.${Buffer.from(value).toString("base64url")}` });
+    const full = `{"said":[${"{},".repeat(50_000)}{}],"summary":"","open":[]}`;
+    for (const [path, body] of [["/v1/responses", { model: "sim-default", input: [held(full), user("x")] }], ["/v1/conversations", { items: [held(full)] }]] as const) {
+      const r = await t.post(path, body);
+      assert.deepEqual([r.status, (await json(r)).error.code], [413, "request_too_large"], path);
+    }
+    assert.equal((await t.post("/v1/responses", { model: "sim-default", input: [held('{"said":[],"summary":"s","open":[]}'), user("x")] })).status, 200);
+    // one in another is refused before it is opened
+    const inner = await t.post("/v1/responses", { model: "sim-default", input: [held(JSON.stringify({ said: [held(full)], summary: "", open: [] })), user("x")] });
+    assert.equal((await json(inner)).error.param, "input[0].encrypted_content");
+  } finally {
+    await t.close();
+  }
+});
+
+test("a long chain counts the items of its turns, not the tools and instructions of each", async () => {
+  const t = await serve({ maxBufferBytes: 700_000 });
+  try {
+    let previous_response_id: string | undefined;
+    for (let turn = 0; turn < 12; turn++) {
+      const r = await json(t.post("/v1/responses", { model: "sim-default", input: "short", instructions: "x".repeat(100_000), previous_response_id }));
+      assert.equal(r.status, "completed", `turn ${turn}: ${JSON.stringify(r.error)}`);
+      previous_response_id = r.id;
+    }
+  } finally {
+    await t.close();
+  }
 });
 
 test("truncation auto: the beginning goes, in steps, and what the operator said stays", async () => {

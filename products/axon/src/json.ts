@@ -3,6 +3,9 @@
 /** Deeper than any real request. Past some thousand levels JSON.stringify runs out of stack. */
 export const MAX_DEPTH = 256;
 
+/** In a text that is JSON of its own these begin an object, an array, a value or an entry, written as \u007b and so on too. */
+const COSTS: Record<string, number> = { "7b": 256, "5b": 256, "2c": 32, "3a": 48 };
+
 /**
  * `cost`: about what the text takes in memory once parsed, over its own bytes: an object of two
  * characters takes far more than they do. The figures cover what the routes build from it too.
@@ -16,7 +19,10 @@ function weigh(text: string): { cost: number; depth: number } {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c === 0x22) quoted = !quoted;
-    else if (c === 0x5c && quoted) i++; // the character after a backslash is no quote
+    else if (c === 0x5c && quoted) {
+      i++; // the character after a backslash is no quote
+      if (text.startsWith("u00", i)) cost += COSTS[text.slice(i + 3, i + 5).toLowerCase()] ?? 0;
+    }
     else if (c === 0x7b || c === 0x5b) { // { [
       cost += 256;
       if (!quoted && ++open > depth) depth = open;

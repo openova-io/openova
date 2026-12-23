@@ -28,6 +28,8 @@ const LEVEL = 0.02;
 const RUN_COST = 0.003;
 /** A login keeps its conversations until it has this many more runs in flight than the least busy usable one. */
 export const STICKY_RUNS = 3;
+/** Runs since the meter was read that a login may be ahead of the others for a shared beginning. */
+const LOOSE_RUNS = 8;
 /** The usage endpoint refused a read with 429: the first pause without its own word, doubled up to the last. */
 const METER_PAUSE_MS = 300000;
 const METER_PAUSE_MAX_MS = 3600000;
@@ -433,7 +435,8 @@ export class Pool implements Logins {
    * The login for one new run and its access token; release() ends the run. A usable `prefer` is
    * taken whatever the strategy says, for its cached conversation costs less than a level pool gains;
    * but no further than STICKY_RUNS, or a busy conversation would hold a single login.
-   * A `loose` one is a hint of many conversations, and must be level with the others in load as well.
+   * A `loose` one is a hint of many conversations: it holds only where the strategy is to level the
+   * load, and while its login is level with the others. LOOSE_RUNS bounds it where meters are not known.
    */
   acquire(o: { prefer?: string; loose?: boolean; exclude?: ReadonlySet<string>; model?: string } = {}): { name: string; token: string } {
     this.check();
@@ -450,7 +453,10 @@ export class Pool implements Logins {
     if (lasting.length > 0) open = lasting;
     const home = o.prefer === undefined ? undefined : this.find(o.prefer);
     const lead = home && open.includes(home) ? home.inflight - Math.min(...open.map((s) => s.inflight)) : Infinity;
-    const keep = home && (o.loose ? lead < 1 && this.level(open).includes(home) : lead < STICKY_RUNS);
+    const level = o.loose ? this.level(open) : [];
+    const keep = home && (o.loose
+      ? this.strategy === "least-utilized" && lead < 1 && level.includes(home) && home.runs - Math.min(...level.map((s) => s.runs)) < LOOSE_RUNS
+      : lead < STICKY_RUNS);
     const pick = keep ? home : this.choose(open);
     pick.inflight++;
     pick.runs++;

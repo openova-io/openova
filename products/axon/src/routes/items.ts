@@ -1,7 +1,7 @@
 // The items of the Responses API and of its conversations: checked, named, and turned into chat messages.
 import { randomBytes } from "node:crypto";
 import { HttpError } from "../core.js";
-import { parseJson } from "../json.js";
+import { costOf, parseJson } from "../json.js";
 import { bad, isObject, type Json, shown } from "./shared.js";
 
 /** A normalised item: plain JSON, always with an id. */
@@ -67,8 +67,11 @@ function content(value: unknown, param: string, assistant = false): Json[] {
   return value.map((part, i) => contentPart(part, `${param}[${i}]`, assistant));
 }
 
+/** Counts the memory that something takes until the request is answered; throws when there is not that much. */
+export type Reserve = (bytes: number) => void;
+
 /** One item of `input` checked and normalised; a reference comes back as { type: "item_reference" }. */
-export function inputItem(raw: unknown, param: string, id: (type: string) => string): Item {
+export function inputItem(raw: unknown, param: string, id: (type: string) => string, reserve: Reserve): Item {
   if (!isObject(raw)) throw bad(`Invalid type for '${param}': expected an object.`, param);
   const type = (raw.type ?? (raw.role !== undefined ? "message" : raw.id !== undefined ? "item_reference" : undefined)) as string;
   const own = (kind: string) => (given(raw.id) ? text(raw.id, `${param}.id`) : id(kind));
@@ -93,7 +96,7 @@ export function inputItem(raw: unknown, param: string, id: (type: string) => str
       return { id: own(type), type, status: "completed", action: isObject(raw.action) ? raw.action : { type: "search" } };
     case "compaction": {
       const encrypted_content = field("encrypted_content");
-      if (summaryOf(encrypted_content) === undefined && wholeOf(encrypted_content) === undefined) throw bad(`The content of '${param}' could not be read: send the item back as it came.`, `${param}.encrypted_content`);
+      if (summaryOf(encrypted_content) === undefined && wholeOf(encrypted_content, reserve) === undefined) throw bad(`The content of '${param}' could not be read: send the item back as it came.`, `${param}.encrypted_content`);
       return { id: own(type), type, encrypted_content };
     }
     case "compaction_trigger":
@@ -124,6 +127,9 @@ const WHOLE = "axon2.";
 const SUMMARY =
   "Summary of the conversation up to here, written by the assistant. Everything the user asked or ordered before this message has been dealt with and is not to be done again, except what the summary calls open:\n";
 
+/** What the model is told again as it was; the rest only tells how an answer came about. */
+export const spoken = (item: Item) => item.type === "message" || isCall(item) || isOutput(item);
+
 /** `said`: what the operator said before the summary; `open`: what the model has not answered yet. */
 export interface Whole { said: Item[]; summary: string; open: Item[] }
 
@@ -134,13 +140,16 @@ export const sealed = (summary: string) => seal(SEALED, summary);
 export const sealedWhole = (whole: Whole) => seal(WHOLE, JSON.stringify(whole));
 const summaryOf = (content: string) => unseal(SEALED, content);
 
-function wholeOf(content: string): Whole | undefined {
+function wholeOf(content: string, reserve: Reserve): Whole | undefined {
   const value = unseal(WHOLE, content);
   if (value === undefined) return undefined;
+  // Nobody has counted what is in it: outside it is one string.
+  reserve(costOf(value));
   const parts = (list: unknown[]) =>
     list.map((raw) => {
-      const item = inputItem(raw, "item", () => "");
-      if (item.type !== "message" && !isCall(item) && !isOutput(item)) throw new Error("no part of a conversation");
+      if (isObject(raw) && raw.type === "compaction") throw new Error("no part of a conversation");
+      const item = inputItem(raw, "item", () => "", reserve);
+      if (!spoken(item)) throw new Error("no part of a conversation");
       return item;
     });
   try {
@@ -151,13 +160,22 @@ function wholeOf(content: string): Whole | undefined {
   }
 }
 
-/** The items as the model sees them: the last item that stands for all before it is opened. */
-export function current(items: Item[]): Item[] {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const whole = items[i].type === "compaction" ? wholeOf(items[i].encrypted_content as string) : undefined;
-    if (whole) return [...whole.said, { ...items[i], encrypted_content: sealed(whole.summary) }, ...whole.open, ...items.slice(i + 1)];
-  }
+export const isWhole = (item: Item) => item.type === "compaction" && (item.encrypted_content as string).startsWith(WHOLE);
+
+/** The items from the last one on that stands for all before it. */
+export function sinceWhole(items: Item[]): Item[] {
+  for (let i = items.length - 1; i > 0; i--) if (isWhole(items[i])) return items.slice(i);
   return items;
+}
+
+/** The item that stands for all before it, as the model sees it. */
+export const opened = (item: Item, { said, summary, open }: Whole): Item[] => [...said, { ...item, encrypted_content: sealed(summary) }, ...open];
+
+/** The items as the model sees them. */
+export function current(items: Item[], reserve: Reserve): Item[] {
+  const [first, ...rest] = sinceWhole(items);
+  const whole = first && isWhole(first) ? wholeOf(first.encrypted_content as string, reserve) : undefined;
+  return whole ? [...opened(first, whole), ...rest] : items;
 }
 
 // ── Size ─────────────────────────────────────────────────────────────
@@ -169,16 +187,21 @@ const ATTACHED = " ".repeat(6000);
 export const tokensIn = (value: unknown): number =>
   Math.ceil(Buffer.byteLength(JSON.stringify(value, (key, v) => (typeof v === "string" && (key === "file_data" || v.startsWith("data:")) ? ATTACHED : v)) ?? "") / 4);
 
-const sizeOf = ({ id: _id, type: _type, status: _status, ...item }: Item) => tokensIn(item);
+/** A summary is text in base64: three bytes of it for four characters. */
+const sizeOf = ({ id: _id, type, status: _status, ...item }: Item) =>
+  type === "compaction" ? Math.ceil((item.encrypted_content as string).length * 3 / 16) : tokensIn(item);
 export const sizeOfAll = (items: Item[]) => items.reduce((n, item) => n + sizeOf(item), 0);
 
 const isSaid = (item: Item) => item.type === "message" && item.role !== "assistant";
 
-/** Where the part begins that the model has not answered yet: the last messages, and the calls whose outputs came. */
+/** Where the part begins that the model has not answered yet: the last messages, and the calls whose outputs came, with all that stands between those. */
 export function unanswered(items: Item[]): number {
   let i = items.length;
   while (i > 0 && (isSaid(items[i - 1]) || isOutput(items[i - 1]))) i--;
-  if (items.slice(i).some(isOutput)) while (i > 0 && isCall(items[i - 1])) i--;
+  const ids = new Set(items.slice(i).filter(isOutput).map((output) => output.call_id));
+  if (ids.size === 0) return i;
+  for (let at = i - 1; at >= 0 && ids.size > 0; at--) if (isCall(items[at]) && ids.delete(items[at].call_id)) i = at;
+  while (i > 0 && isCall(items[i - 1])) i--;
   return i;
 }
 
@@ -191,8 +214,11 @@ export function lastWords(items: Item[], limit: number): Item[] {
   return items.filter(isSaid).reverse().filter((item) => item.role !== "user" || (left -= sizeOf(item)) >= 0).reverse();
 }
 
+/** What a conversation without its beginning still needs: the operator's words, and the summary of what was before. */
+const stays = (item: Item) => (isSaid(item) && item.role !== "user") || item.type === "compaction";
+
 /**
- * The conversation without its beginning, so that it fits the limit; what the operator said stays.
+ * The conversation without its beginning, so that it fits the limit; what the operator said stays, and a summary.
  * It is cut in steps: the next turns cut at the same place, and find their beginning in the cache.
  */
 export function lately(items: Item[], limit: number): Item[] {
@@ -201,10 +227,10 @@ export function lately(items: Item[], limit: number): Item[] {
   const step = Math.max(1, Math.ceil(limit / 8));
   const end = unanswered(items);
   let from = 0;
-  for (let drop = Math.ceil(over / step) * step; drop > 0 && from < end; from++) drop -= sizeOf(items[from]);
+  for (let drop = Math.ceil(over / step) * step; drop > 0 && from < end; from++) if (!stays(items[from])) drop -= sizeOf(items[from]);
   const rest = items.slice(from);
   const calls = new Set(rest.filter(isCall).map((call) => call.call_id));
-  return [...items.slice(0, from).filter((item) => isSaid(item) && item.role !== "user"), ...rest.filter((item) => !isOutput(item) || calls.has(item.call_id))];
+  return [...items.slice(0, from).filter(stays), ...rest.filter((item) => !isOutput(item) || calls.has(item.call_id))];
 }
 
 // ── Items to chat messages ───────────────────────────────────────────

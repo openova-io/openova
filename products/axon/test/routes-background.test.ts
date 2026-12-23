@@ -371,7 +371,7 @@ test("the backend is told that nobody waits for a background response", async ()
   const { id } = await start();
   await until(id, "completed");
   await (await post({ background: false })).text();
-  assert.deepEqual(s.engine.seen.map((g) => g.patient), [true, undefined]);
+  assert.deepEqual(s.engine.seen.map((g) => g.patient), ["", undefined]);
 });
 
 test("who follows a run and stops reading is cut off", async () => {

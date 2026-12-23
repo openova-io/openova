@@ -499,7 +499,7 @@ class Assembler {
 
 /** Who wants a place: a caller, a further answer of an admitted request, or a run that nobody waits for. */
 type Place = "caller" | "extra" | "patient";
-interface Waiter { place: Place; grant(): void }
+interface Waiter { place: Place; organization: string; grant(): void }
 
 /** A patient run that found no place within this time is refused. */
 const PATIENCE_MS = 3600000;
@@ -511,6 +511,9 @@ export class AxonEngine implements Engine {
   /** The runs that nobody waits for: behind everybody in the queue, and out of its count. */
   private patient: Waiter[] = [];
   private patientActive = 0;
+  /** Their organizations: runs at work, and which of them got a place last. */
+  private turns = new Map<string, { active: number; last: number }>();
+  private granted = 0;
   /** One controller per generation at work; the shutdown aborts them. */
   private live = new Set<AbortController>();
   /** Runs told to end that have not ended yet. */
@@ -573,8 +576,9 @@ export class AxonEngine implements Engine {
   /** One answer, from its slot to its end. */
   private async answer(choice: number, shared: Shared, begin?: () => void): Promise<Answer> {
     // The other answers of an admitted request wait for a slot as long as it takes: their caller may be reading already.
-    const place = choice > 0 ? "extra" : shared.g.patient ? "patient" : "caller";
-    await this.slot(shared.all, place);
+    const organization = shared.g.patient ?? "";
+    const place = choice > 0 ? "extra" : shared.g.patient !== undefined ? "patient" : "caller";
+    await this.slot(shared.all, place, organization);
     if (choice === 0) shared.sink?.start?.();
     const own = new AbortController();
     const stop = () => own.abort(shared.all.reason);
@@ -592,8 +596,8 @@ export class AxonEngine implements Engine {
       clearTimeout(deadline);
       shared.all.removeEventListener("abort", stop);
       // The answer does not wait for its child to go, but the slot does: a slot is a child's memory.
-      if (ended.length === 0) this.free(place);
-      else void Promise.all(ended).then(() => this.free(place));
+      if (ended.length === 0) this.free(place, organization);
+      else void Promise.all(ended).then(() => this.free(place, organization));
     }
   }
 
@@ -747,17 +751,25 @@ export class AxonEngine implements Engine {
     return this.active < this.o.maxActive && (place !== "patient" || this.patientActive < Math.max(1, Math.floor(this.o.maxActive / 2)));
   }
 
-  private take(place: Place): void {
+  private take(place: Place, organization: string): void {
     this.active++;
-    if (place === "patient") this.patientActive++;
+    if (place !== "patient") return;
+    this.patientActive++;
+    this.turns.set(organization, { active: (this.turns.get(organization)?.active ?? 0) + 1, last: ++this.granted });
+  }
+
+  /** The next run that nobody waits for: of the organization with the fewest at work, then of the one whose last turn is longest ago. */
+  private nextPatient(): Waiter | undefined {
+    const of = (w: Waiter) => this.turns.get(w.organization) ?? { active: 0, last: 0 };
+    return this.patient.reduce<Waiter | undefined>((a, b) => (a && (of(a).active - of(b).active || of(a).last - of(b).last) <= 0 ? a : b), undefined);
   }
 
   /** A slot, at once while one is free and nobody waits; else in order. */
-  private slot(signal: AbortSignal, place: Place): Promise<void> {
+  private slot(signal: AbortSignal, place: Place, organization: string): Promise<void> {
     if (signal.aborted) return Promise.reject(signal.reason);
     const queue = place === "patient" ? this.patient : this.queue;
     if (this.hasRoom(place) && this.queue.length === 0 && queue.length === 0) {
-      this.take(place);
+      this.take(place, organization);
       return Promise.resolve();
     }
     if (place === "caller" && queue.filter((w) => w.place === "caller").length >= this.o.queueMax) {
@@ -772,9 +784,10 @@ export class AxonEngine implements Engine {
       };
       const waiter: Waiter = {
         place,
+        organization,
         grant: () => {
           leave();
-          this.take(place);
+          this.take(place, organization);
           resolve();
         },
       };
@@ -792,14 +805,19 @@ export class AxonEngine implements Engine {
     });
   }
 
-  private free(place: Place): void {
+  private free(place: Place, organization: string): void {
     this.active--;
-    if (place === "patient") this.patientActive--;
+    if (place === "patient") {
+      this.patientActive--;
+      this.turns.get(organization)!.active--;
+    }
     for (;;) {
-      const next = this.queue[0] ?? this.patient[0];
-      if (!next || !this.hasRoom(next.place)) return;
+      const next = this.queue[0] ?? this.nextPatient();
+      if (!next || !this.hasRoom(next.place)) break;
       next.grant();
     }
+    // whose turn was when matters only while somebody waits
+    if (this.patient.length === 0) for (const [key, { active }] of this.turns) if (active === 0) this.turns.delete(key);
   }
 
   // ---- Where a conversation lives

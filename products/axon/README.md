@@ -95,7 +95,7 @@ than 256 levels is a 400 wherever it stands.
 | `logprobs`, `top_logprobs`, `prompt_logprobs`, `echo` (chat), `use_beam_search`, `audio`, audio `modalities` | refused |
 | Completions: `suffix` | emulated by an instruction |
 | Completions: `prompt` as token arrays, `logprobs`, `best_of` other than `n` | refused |
-| Responses: `background` | native; needs `store`. It waits up to an hour for a place: callers who wait for their answer go first, and background runs take at most half of the places. At most 64 at once, 32 for one organization, then 429. After a restart, one that was under way is `failed` |
+| Responses: `background` | native; needs `store`. It waits up to an hour for a place: callers who wait for their answer go first, and background runs take at most half of the places, the organizations in turn. At most 64 at once, 32 for one organization, then 429. After a restart, one that was under way is `failed` |
 | Responses: `conversation`, tools of type `custom`, `file_id` | native. An item whose id the conversation or the input has already is refused, as OpenAI does |
 | Responses: `text.verbosity`, a `reasoning.summary` other than `auto` | emulated |
 | Responses: `max_tool_calls` | native: the limit of the web searches, the one built-in tool |
@@ -133,13 +133,13 @@ earlier messages as they were.
 - **Stickiness is bounded.** A login keeps its conversations until it has 3 runs more
   in flight than the least busy usable login; then the strategy picks, and the prefix
   is written once more.
-- **Conversations that begin alike stay together.** A new conversation goes to the
-  login that last served the same system text and tools (from 2,048 characters on),
-  so it reads them from the cache, while that login is no busier and no fuller than
-  the others; then they move on, and the prefix is written once more. With
-  `prompt_cache_key` the caller says itself which ones belong together. The provider
-  caches nothing shorter than 512 to 4,096 tokens, by the model: 1,024 on Sonnet 4.6,
-  4,096 on Haiku 4.5.
+- **Conversations that begin alike stay together**, with the strategy
+  `least-utilized`. A new conversation goes to the login that last served the same
+  system text and tools, so it reads them from the cache, while that login is no
+  busier and no fuller than the others; then they move on, and the prefix is written
+  once more. With `prompt_cache_key` the caller says itself which ones belong
+  together. The provider caches nothing shorter than 512 to 4,096 tokens, by the
+  model: 1,024 on Sonnet 4.6, 4,096 on Haiku 4.5.
 - **Organizations do not share a cache.** For a request with the header
   `x-openova-organization`, the system text opens with one constant line,
   `[tenant <digest>]`, and the first tool carries it too, so that no Organization

@@ -493,13 +493,17 @@ test("keys are scoped to organization, model, system and tools; at most 32", () 
 
 test("conversations that begin alike share a key, where that is long enough for the cache", () => {
   const ask = (system: string, content: string, o: object = {}, ctx = {}) => gen({ messages: [{ role: "system", content: system }, { role: "user", content }], ...o }, ctx);
-  const rules = "Be exact. ".repeat(500);
+  const rules = "Be exact. ".repeat(1300);
   const [one, two] = [ask(rules, "one"), ask(rules, "two")];
   assert.ok(one.loose);
   assert.deepEqual([two.loose, one.affinity.at(-1), two.affinity.at(-1)], [one.loose, one.loose, one.loose]);
   assert.ok(two.remember.includes(one.loose!));
   assert.notEqual(one.affinity[0], two.affinity[0]);
   assert.equal(ask("Be exact.", "one").loose, undefined);
+  // from the size on that the model caches
+  const half = rules.slice(0, 4000);
+  assert.deepEqual(["std", "fast", "new", "top", "mid"].map((model) => [half, half.slice(0, 2000)].map((s) => ask(s, "one", { model }).loose !== undefined)), [[true, false], [false, false], [true, true], [true, true], [true, false]]);
+  assert.ok(ask(rules, "one", { model: "fast" }).loose);
   // long tools count as well, and what is not the same prefix at the provider has another key
   const wordy = { tools: [{ type: "function", function: { name: "a", description: rules, parameters: { type: "object", properties: {} } } }] };
   assert.ok(ask("Be exact.", "one", wordy).loose);
