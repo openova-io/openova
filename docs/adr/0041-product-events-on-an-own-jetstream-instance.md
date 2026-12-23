@@ -47,5 +47,5 @@ Distributed pattern: asynchronous publish and subscribe, at least once with idem
 ## Shipped via
 
 - SVC-372: the product values, the credential, the network policy and the function test of `bp-nats-jetstream`.
-- SVC-371: the documents that still offer Kafka.
+- SVC-371: the architecture, the status document and the README of `platform/nats-jetstream`, which still offer Kafka.
 - The products move their own code in their own repositories.

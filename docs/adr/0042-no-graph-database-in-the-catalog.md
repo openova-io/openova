@@ -55,5 +55,5 @@ Data pattern: one transactional store, relations as tables with foreign keys, cr
 ## Shipped via
 
 - SVC-373: the documents that still list a graph database.
-- PRD-803: the product's chart, with its own Neo4j under G7 to G13.
-- The product's own repository: the proof, the schema, the copy, the switch and the removal.
+- PRD-803: the product's chart, with its own Neo4j under G7 to G13. It runs the export and the restore from an image given by digest.
+- The product's own repository: the program of the export and the restore (G9, G10), the proof, the schema, the copy, the switch and the removal.

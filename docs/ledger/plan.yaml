@@ -10889,7 +10889,7 @@ packages:
   implements: []
   proven_by: null
   precondition:
-    run: "grep -qsE '^ +protocol: \"?udp\"?$' products/*/blueprint.yaml && echo present || echo absent"
+    run: "grep -qsE '^ +(- )?protocol: \"?udp\"?$' products/*/blueprint.yaml && echo present || echo absent"
     expect: "present"
   acceptance:
   - id: A1
@@ -10905,7 +10905,7 @@ packages:
   repeatable: false
   ticket_rev: 1
   dropped: false
-  delivers: "A UDP port that the sovereign-admin listed reaches the pod in the edge namespace on both clouds, with the caller's own address and without a node port."
+  delivers: "A UDP port in the input `extra_public_udp_ports` reaches the pod in the edge namespace on both clouds, with the caller's own address and without a node port."
 - id: SOV-010
   title: Record the cutover result of the baseline provision and correct the lifecycle documents
   area: SOV
@@ -27294,7 +27294,7 @@ packages:
   implements: []
   proven_by: null
   precondition:
-    run: "grep -qsE '^ +protocol: \"?udp\"?$' products/*/blueprint.yaml && echo present || echo absent"
+    run: "grep -qsE '^ +(- )?protocol: \"?udp\"?$' products/*/blueprint.yaml && echo present || echo absent"
     expect: "present"
   acceptance:
   - id: A1
@@ -30352,7 +30352,7 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "set -o pipefail; c=platform/valkey-instance/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template vk \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && printf '%s\\n' \"$out\" | grep -q -x 'kind: StatefulSet' && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: Secret$|type: NodePort|type: LoadBalancer')\" = 0 && for t in no-secret-object no-nodeport own-namespace-only two-instances; do bash \"$c/tests/$t.sh\" || exit 1; done"
+    run: "set -o pipefail; c=platform/valkey-instance/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template vk \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -x 'kind: StatefulSet')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: Secret$|type: NodePort|type: LoadBalancer')\" = 0 && for t in no-secret-object no-nodeport own-namespace-only two-instances; do bash \"$c/tests/$t.sh\" || exit 1; done"
   - id: A2
     run: "b=platform/valkey-instance/blueprint.yaml; grep -q -x '  visibility: listed' \"$b\" && grep -q -x '    sold: false' \"$b\" && grep -q -x '  multiInstance:' \"$b\" && grep -q -F '\"id\": \"bp-valkey-instance\"' products/catalyst/bootstrap/api/internal/catalog/blueprints.json"
   - id: A3
@@ -55626,7 +55626,7 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "set -o pipefail; c=products/ping/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && printf '%s\\n' \"$out\" | grep -q -E '^kind: (Deployment|StatefulSet)$' && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+    run: "set -o pipefail; c=products/ping/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
   - id: A2
     run: "set -o pipefail; c=products/ping/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart ping --release p"
   - id: A3
@@ -55667,7 +55667,7 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "set -o pipefail; c=products/talentmesh/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && printf '%s\\n' \"$out\" | grep -q -E '^kind: (Deployment|StatefulSet)$' && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+    run: "set -o pipefail; c=products/talentmesh/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
   - id: A2
     run: "set -o pipefail; c=products/talentmesh/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart talentmesh --release p"
   - id: A3
@@ -55708,13 +55708,13 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "set -o pipefail; c=products/cinova/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && printf '%s\\n' \"$out\" | grep -q -E '^kind: (Deployment|StatefulSet)$' && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+    run: "set -o pipefail; c=products/cinova/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
   - id: A2
     run: "set -o pipefail; c=products/cinova/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart cinova --release p"
   - id: A3
     run: "b=products/cinova/blueprint.yaml; grep -q -E '^  visibility: listed( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
   - id: A4
-    run: "set -o pipefail; c=products/cinova/chart; for k in graph-export:CronJob graph-restore:Job; do o=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" --show-only \"templates/${k%%:*}.yaml\")\" && printf '%s\\n' \"$o\" | grep -q -E \"^kind: ${k##*:}$\" && printf '%s\\n' \"$o\" | grep -q -E '^ +(- )?image: ' && test \"$(printf '%s\\n' \"$o\" | grep -E '^ +(- )?image: ' | grep -c -v -E '@sha256:[0-9a-f]{64}\"?$')\" = 0 || { echo \"not as asked: $k\"; exit 1; }; done; n=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" --show-only \"templates/graph-networkpolicy.yaml\")\" && printf '%s\\n' \"$n\" | grep -q -E '^kind: NetworkPolicy$' && printf '%s\\n' \"$n\" | grep -q -E '^ +- \"?Egress\"?$' && printf '%s\\n' \"$n\" | grep -q -E '^  egress: \\[\\]$' && printf '%s\\n' \"$n\" | grep -q -E '^ +- podSelector:$' && test \"$(printf '%s\\n' \"$n\" | grep -c -E 'ipBlock|namespaceSelector|podSelector: \\{\\}')\" = 0"
+    run: "set -o pipefail; c=products/cinova/chart; for k in graph-export:CronJob graph-restore:Job; do o=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" --show-only \"templates/${k%%:*}.yaml\")\" && test \"$(printf '%s\\n' \"$o\" | grep -c -E \"^kind: ${k##*:}$\")\" != 0 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^ +(- )?image: ')\" != 0 && test \"$(printf '%s\\n' \"$o\" | grep -E '^ +(- )?image: ' | grep -c -v -E '@sha256:[0-9a-f]{64}\"?$')\" = 0 || { echo \"not as asked: $k\"; exit 1; }; done; n=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" --show-only \"templates/graph-networkpolicy.yaml\")\" && printf '%s\\n' \"$n\" | grep -q -E '^kind: NetworkPolicy$' && printf '%s\\n' \"$n\" | grep -q -E '^ +- \"?Egress\"?$' && printf '%s\\n' \"$n\" | grep -q -E '^  egress: \\[\\]$' && printf '%s\\n' \"$n\" | grep -q -E '^ +- podSelector:$' && test \"$(printf '%s\\n' \"$n\" | grep -c -E 'ipBlock|namespaceSelector|podSelector: \\{\\}')\" = 0"
   rollback: revert
   adr: null
   due: null
@@ -55751,7 +55751,7 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "set -o pipefail; c=products/iogrid/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && printf '%s\\n' \"$out\" | grep -q -E '^kind: (Deployment|StatefulSet)$' && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+    run: "set -o pipefail; c=products/iogrid/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
   - id: A2
     run: "set -o pipefail; c=products/iogrid/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart iogrid --release p"
   - id: A3
@@ -55792,7 +55792,7 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "set -o pipefail; c=products/vcard/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && printf '%s\\n' \"$out\" | grep -q -E '^kind: (Deployment|StatefulSet)$' && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+    run: "set -o pipefail; c=products/vcard/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
   - id: A2
     run: "set -o pipefail; c=products/vcard/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart vcard --release p"
   - id: A3
@@ -55833,7 +55833,7 @@ packages:
     expect: "absent"
   acceptance:
   - id: A1
-    run: "set -o pipefail; c=products/arsvp/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && printf '%s\\n' \"$out\" | grep -q -E '^kind: (Deployment|StatefulSet)$' && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+    run: "set -o pipefail; c=products/arsvp/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
   - id: A2
     run: "set -o pipefail; c=products/arsvp/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart arsvp --release p"
   - id: A3
