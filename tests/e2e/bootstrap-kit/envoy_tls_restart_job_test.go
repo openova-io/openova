@@ -21,12 +21,12 @@ var (
 )
 
 // TestEnvoyTLSRestartJobOutlastsAFirstBoot holds the bounds of the Job that
-// restarts cilium-envoy once the wildcard certificate exists. The Job starts in
-// the first minutes of a first boot; a Failed Job of a fixed name is never run
-// again, so it may not give up before the certificate can be there, and its
-// deadline may not cut its own waits short. The tree sovereign-tls has no
-// region value; a Sovereign of one region and a region of a pair apply this
-// same Job, and the test renders both to prove it.
+// restarts cilium-envoy once the wildcard certificate exists. The Job can start
+// before the parts of the kit that issue the certificate; a Failed Job of a
+// fixed name is never run again, so it may not give up before the certificate
+// can be there, and its deadline may not cut its own waits short. The tree
+// sovereign-tls has no region value; a Sovereign of one region and a region of
+// a pair apply this same Job, and the test renders both to prove it.
 func TestEnvoyTLSRestartJobOutlastsAFirstBoot(t *testing.T) {
 	dir := filepath.Join(repoRoot(t), "clusters", "_template", "sovereign-tls")
 	for _, tc := range []struct{ name, self, writer, follower string }{
