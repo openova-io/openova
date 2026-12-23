@@ -170,10 +170,12 @@ For each request that is not bound to a login by its cache, the strategy picks:
   the caller, the request is run again on another login. When every login is at its
   limit the answer is 429 with `Retry-After`; with no valid credential, 503.
 - **Keys.** A login may be a key instead of a sign-in (below). Each of its runs is
-  paid for, so whatever the strategy, a key takes a run only when no sign-in can;
-  with keys alone they take all. A key has no windows and no meter. A 429 rests it
-  for 10 seconds, and for 10 minutes at a time once its account has spent what it
-  may in a month.
+  paid for, so whatever the strategy, a key takes a run only when no sign-in can:
+  each rests, is refused, or is at the caps above. A sign-in that is overloaded
+  (529) is asked once more, not replaced by a key. With keys alone they take all.
+  A key has no windows and no meter. A 429 rests it for 10 seconds, a refusal (401,
+  403) for 5 minutes, and an account with nothing left to spend (its month or its
+  balance) for 10 minutes at a time.
 
 A login is **owned** or **followed**:
 
@@ -274,18 +276,23 @@ holds decides what the login is, and no setting changes:
 ```
 
 - `"platform": "aws"` is a workspace key of the provider's platform on AWS, billed
-  through the AWS account. Add its host, `aws-external-anthropic.<region>.api.aws`, to
-  `egress.hosts` in slot 82 of that Sovereign.
+  through the AWS account. Its host must be let out in slot 82 of that Sovereign.
+  Helm replaces a list, so write all three, or the sign-ins lose their hosts:
+  `egress.hosts: [api.anthropic.com, console.anthropic.com, aws-external-anthropic.<region>.api.aws]`.
+  A short-term key of that platform lives 12 hours at most: use a long-term one.
 - `"platform": "anthropic"`, or none, is a key of the provider's own API. It needs
   no further host, `region` or `workspaceId`.
 - Amazon Bedrock is not supported: it has other model names and no web search.
 
 The models and everything a request may ask for are the same as with a sign-in.
-Nothing is refreshed or written back; a new key needs a restart. A member that is
-missing or malformed leaves the login `absent`, and the log names the member. The
+Nothing is refreshed or written back; a new key needs a restart. A document with
+`apiKey` is a key, whatever else it holds. A member that is missing or malformed
+leaves the login `absent`, and the log names the member. The
 route of catalyst-api takes sign-ins only, so a key is stored by an identity that
 may update the path. `/stats` shows `key` with the platform at such a login. Set a
-monthly spend limit at the provider: Axon counts tokens and does not bound cost.
+monthly spend limit at the provider: Axon counts tokens and does not bound cost,
+and what a key cost is read off there. While a key serves, `credential` in `/stats`
+is `valid` though a sign-in has failed: the state of each is under `pool`.
 
 **Operations.**
 

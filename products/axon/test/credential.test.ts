@@ -238,6 +238,12 @@ test("a key that cannot be used leaves the login absent, and the log says what i
     assert.throws(() => r.credential.accessToken(), invalid);
     assert.match(logs.at(-1)!, new RegExp(`cannot be used \\(${wrong} `));
   }
+  for (const whole of [KEY, null, 7]) {
+    const r = rig(JSON.stringify({ [KEY_MEMBER]: whole }));
+    r.credential.load();
+    assert.deepEqual(r.credential.state(), { state: "absent" });
+    assert.match(logs.at(-1)!, /it is no object with a member key/);
+  }
 });
 
 test("no log line of these tests contains a token", () => {

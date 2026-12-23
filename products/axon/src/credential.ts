@@ -75,13 +75,14 @@ function oauthOf(text: string): OAuth | undefined {
 
 /** The key of a document, what is wrong with it, or undefined when the document holds none. The message never quotes a value. */
 function keyOf(text: string): { key: string; place: KeyPlace } | { wrong: string } | undefined {
-  let o: Record<string, unknown> | undefined;
+  let o: Record<string, unknown> | string | null | undefined;
   try {
-    o = (JSON.parse(text) as Record<string, Record<string, unknown>> | null)?.[KEY_MEMBER];
+    o = (JSON.parse(text) as Record<string, typeof o> | null)?.[KEY_MEMBER];
   } catch {
     return undefined;
   }
-  if (typeof o !== "object" || o === null) return undefined;
+  if (o === undefined) return undefined;
+  if (typeof o !== "object" || o === null) return { wrong: "it is no object with a member key" };
   const { platform = "anthropic", region, workspaceId } = o;
   const key = typeof o.key === "string" ? o.key.trim() : "";
   // it becomes a header of the request

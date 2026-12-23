@@ -63,6 +63,7 @@ const REWRITTEN: [RegExp, string][] = [
   // a refused key; the second is what the kit says of one on AWS
   [/^(Invalid API key|Not logged in) · .*/s, "invalid x-api-key"],
   [/Server is temporarily limiting requests \(not your usage limit\) · /, ""],
+  [/Request rejected \(\d{3}\) · /, ""],
   [/Usage credits required for 1M context.*/s, "extra usage is required for long context requests"],
   [/^Prompt is too long/, "prompt is too long"],
   [/^Image was too large.*/s, "an image exceeds the maximum size"],
@@ -365,7 +366,7 @@ export class KitUpstream implements Upstream {
           if (signal.aborted) throw new Error("the run was stopped");
           if (event.kind === "end" || event.kind === "error") {
             child!.kill();
-            if (event.kind === "error" && [401, 403, 429].includes(event.status ?? 0)) this.refused.add(token);
+            if (event.kind === "error" && ([401, 402, 403, 429].includes(event.status ?? 0) || /usage limits|credit balance/i.test(event.message))) this.refused.add(token);
             yield event;
             return;
           }

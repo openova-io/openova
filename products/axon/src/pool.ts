@@ -9,7 +9,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Credential, CredentialReport, Timers } from "./credential.js";
 import { DOCUMENT_KEY, USAGE_URL } from "./credential.js";
-import { HttpError, type Given, type KeyPlace, type LimitInfo, type Logins } from "./core.js";
+import { HttpError, type Given, type KeyPlace, type LimitInfo, type Logins, type Why } from "./core.js";
 
 export const STRATEGIES = ["least-utilized", "fill-first", "round-robin"] as const;
 export type Strategy = (typeof STRATEGIES)[number];
@@ -18,9 +18,9 @@ const USAGE_BETA = "oauth-2025-04-20";
 const REQUEST_TIMEOUT_MS = 20000;
 /** A login that hit the rate limit without a known reset time rests this long. */
 export const COOL_MS = 60000;
-/** A key's limits are per minute and fill up all the time, so it rests for a shorter while. */
+/** A key's limits are per minute and fill up all the time, so it rests for a shorter while. So does a login after a refusal that may be the request's. */
 export const KEY_COOL_MS = 10000;
-/** A key whose account has spent its month is tried again this often: its owner may raise the limit any time, and a refusal costs nothing. */
+/** A key whose account has nothing left to spend is tried again this often: its owner may raise the limit any time, and a refusal costs nothing. */
 export const KEY_SPENT_MS = 600000;
 /** A login refused with 403 is tried again after this long: unlike a 401, a new token may not be what it needs. */
 export const FORBIDDEN_MS = 300000;
@@ -375,6 +375,13 @@ export class Pool implements Logins {
     return s.rejected?.token === token && this.o.now() < s.rejected.until;
   }
 
+  /** A login's state; rejected also while the provider has refused the credential in use. */
+  private stateOf(s: Slot): CredentialReport {
+    const state = s.login.state();
+    const token = s.login.token();
+    return token !== undefined && this.rejected(s, token) ? { ...state, state: "rejected" } : state;
+  }
+
   /** The two windows as they stand now: one whose reset has passed since it was read is empty again. */
   private windows(s: Slot): { five: number | undefined; week: number | undefined } {
     const now = this.o.now();
@@ -452,14 +459,14 @@ export class Pool implements Logins {
    * A `loose` one is a hint of many conversations: it holds only where the strategy is to level the
    * load, and while its login is level with the others. LOOSE_RUNS bounds it where meters are not known.
    */
-  acquire(o: { prefer?: string; loose?: boolean; exclude?: ReadonlySet<string>; model?: string } = {}): Given {
+  acquire(o: { prefer?: string; loose?: boolean; exclude?: ReadonlySet<string>; model?: string; keysOnly?: boolean } = {}): Given {
     this.check();
     const tried = new Set([...(o.exclude ?? [])].map((n) => this.find(n)));
     // each token is read once: its file may change between two looks
     const tokens = new Map<Slot, string>();
     let open = this.slots.filter((s) => {
       const token = s.login.token();
-      if (token === undefined || tried.has(s) || this.blocked(s, token, o.model) !== undefined) return false;
+      if (token === undefined || tried.has(s) || (o.keysOnly && !s.login.key) || this.blocked(s, token, o.model) !== undefined) return false;
       return tokens.set(s, token);
     });
     if (open.length === 0) throw new HttpError(429, "rate_limit_exceeded", "every login of the pool is at its limit", this.retryAfter(o.model));
@@ -517,21 +524,24 @@ export class Pool implements Logins {
   }
 
   /** A run of a login ended with an upstream error: 429 rests the login, 401 and 403 set its token aside. */
-  failed(name: string, token: string, status?: number, model?: string, until?: number): void {
+  failed(name: string, token: string, status?: number, model?: string, why: Why = {}): void {
     const s = this.slots.find((x) => x.login.token() === token) ?? this.ran(name);
     if (!s) return;
     const now = this.o.now();
     if (status === 401 || status === 403) {
-      s.rejected = { token, until: status === 401 ? Infinity : now + FORBIDDEN_MS };
-      this.o.log(`login ${name}: the provider ${status === 401 ? "rejected its credential; passed over until its credential changes" : `refused it; passed over for ${FORBIDDEN_MS / 1000} s`}`);
+      // a key never changes while Axon runs, so it is tried again
+      const rest = why.doubtful ? KEY_COOL_MS : status === 403 || s.login.key ? FORBIDDEN_MS : Infinity;
+      s.rejected = { token, until: now + rest };
+      this.o.log(`login ${name}: the provider ${status === 401 ? "rejected its credential" : "refused it"}; passed over ${rest === Infinity ? "until its credential changes" : `for ${rest / 1000} s`}`);
     } else if (status === 429) {
       s.rateLimited++;
       // the family's limit was the reason (observe): other models go on
       if (this.familyRest(s, model) > 0) return;
       if (s.login.key) {
-        const spent = until !== undefined && until > now;
-        s.coolingUntil = Math.max(s.coolingUntil, spent ? Math.min(until, now + KEY_SPENT_MS) : now + KEY_COOL_MS);
-        return this.o.log(`login ${name}: ${spent ? `its account has spent what it may until ${iso(until)}` : "rate limited"}; the key is tried again at ${iso(s.coolingUntil)}`);
+        const spent = why.spentUntil;
+        s.coolingUntil = Math.max(s.coolingUntil, Math.min(Math.max(spent ?? 0, now + KEY_COOL_MS), now + KEY_SPENT_MS));
+        const until = spent === undefined || spent === Infinity ? "" : ` until ${iso(spent)}`;
+        return this.o.log(`login ${name}: ${spent === undefined ? "rate limited" : `its account has nothing left to spend${until}`}; the key is tried again at ${iso(s.coolingUntil)}`);
       }
       // a rest the provider dated itself (observe) stands
       if (s.coolingUntil <= now) Object.assign(s, { coolingUntil: now + COOL_MS, dated: undefined });
@@ -630,7 +640,7 @@ export class Pool implements Logins {
     await Promise.all(this.slots.map(async (s) => {
       await this.read(s);
       // Only here, where all are read: one login counted from anew beside the others would look the emptiest.
-      if ((s.meter.readAt ?? -1) >= from) s.runs = s.inflight;
+      if (s.login.key || (s.meter.readAt ?? -1) >= from) s.runs = s.inflight;
     }));
   }
 
@@ -663,7 +673,7 @@ export class Pool implements Logins {
         return {
           name: s.login.name,
           account: s.login.account()?.slice(0, 8),
-          credential: s.login.state(),
+          credential: this.stateOf(s),
           ...(s.login.key ? { key: s.login.key.platform } : {}),
           usable: reason === undefined,
           ...(reason ? { reason } : {}),
@@ -685,7 +695,7 @@ export class Pool implements Logins {
 
   /** The credential object of GET /stats: valid while any login is valid, else the first login's state. */
   credentialSummary(): CredentialReport {
-    const valid = this.slots.find((s) => s.login.state().state === "valid");
-    return (valid ?? this.slots[0])?.login.state() ?? { state: "absent" };
+    const states = this.slots.map((s) => this.stateOf(s));
+    return states.find((c) => c.state === "valid") ?? states[0] ?? { state: "absent" };
   }
 }

@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DOCUMENT_KEY, USAGE_URL } from "../src/credential.js";
-import { followedLogins, FollowedLogin, KEY_COOL_MS, KEY_SPENT_MS, Pool, STICKY_RUNS, type FileSystem, type Login } from "../src/pool.js";
+import { followedLogins, FollowedLogin, FORBIDDEN_MS, KEY_COOL_MS, KEY_SPENT_MS, Pool, STICKY_RUNS, type FileSystem, type Login } from "../src/pool.js";
 
 const T0 = Date.parse("2026-12-21T10:00:00Z");
 const HOUR = 3600000;
@@ -162,13 +162,46 @@ test("a limited key rests shortly; one whose account has spent its month is trie
   assert.equal(wait(), KEY_COOL_MS / 1000);
   clock.t += KEY_COOL_MS;
   assert.equal(wait(), 0);
-  p.failed("k", "tok-k", 429, "m", T0 + 100 * HOUR);
+  p.failed("k", "tok-k", 429, "m", { spentUntil: T0 + 100 * HOUR });
   assert.equal(wait(), KEY_SPENT_MS / 1000);
   assert.deepEqual([p.report().logins[0].key, p.report().logins[0].reason], ["aws", "rate limited"]);
   clock.t += KEY_SPENT_MS;
   assert.equal(wait(), 0);
-  p.failed("k", "tok-k", 429, "m", clock.t + 3000);
-  assert.equal(wait(), 5, "no longer than the provider said, and never under five seconds");
+  p.failed("k", "tok-k", 429, "m", { spentUntil: clock.t + 60000 });
+  assert.equal(wait(), 60, "no longer than the provider said");
+  clock.t += 60000;
+  p.failed("k", "tok-k", 429, "m", { spentUntil: Infinity });
+  assert.equal(wait(), KEY_SPENT_MS / 1000, "it named no time");
+});
+
+test("a refused key is tried again, a refused sign-in only with a new token; meanwhile the state says so", () => {
+  const clock = { t: T0 };
+  const key: Login = { ...fixed("k"), key: { platform: "anthropic" } };
+  const usable = (p: Pool) => { try { p.acquire(); return true; } catch (e) { assert.equal((e as { status: number }).status, 503); return false; } };
+  for (const [login, status, why, rest] of [
+    [key, 401, {}, FORBIDDEN_MS], [key, 403, {}, FORBIDDEN_MS], [key, 403, { doubtful: true }, KEY_COOL_MS],
+    [fixed("s"), 401, {}, Infinity], [fixed("s"), 403, {}, FORBIDDEN_MS], [fixed("s"), 403, { doubtful: true }, KEY_COOL_MS],
+  ] as const) {
+    const p = pool([login], "least-utilized", meters({}).fetch, { now: () => clock.t });
+    p.failed(login.name, login.token()!, status, "m", why);
+    assert.deepEqual([usable(p), p.credentialSummary().state, p.report().logins[0].credential.state], [false, "rejected", "rejected"]);
+    clock.t += Math.min(rest, 100 * HOUR) - 1;
+    assert.equal(usable(p), false);
+    clock.t += 1;
+    assert.deepEqual([usable(p), p.credentialSummary().state], rest === Infinity ? [false, "rejected"] : [true, "valid"]);
+  }
+});
+
+test("only a key is taken when only a key may, and the runs of a key are counted from anew at each poll", async () => {
+  const key: Login = { ...fixed("k"), key: { platform: "anthropic" } };
+  const p = pool([fixed("a"), key], "least-utilized", meters({ "tok-a": { five: 1 } }).fetch);
+  await p.poll();
+  assert.deepEqual([p.acquire().name, p.acquire({ keysOnly: true }).name], ["a", "k"]);
+  assert.throws(() => p.acquire({ keysOnly: true, exclude: new Set(["k"]) }), (e: { status: number }) => e.status === 429);
+  for (let i = 0; i < 3; i++) p.release(p.acquire({ keysOnly: true }).name);
+  assert.equal(p.report().logins[1].runs, 4);
+  await p.poll();
+  assert.equal(p.report().logins[1].runs, 1, "the one in flight");
 });
 
 test("no valid credential answers 503; every login at its limit answers 429 with the time to the first reset", async () => {

@@ -589,13 +589,61 @@ test("a run gets the place of its login's key, and the pool hears until when a s
   let left = 3;
   const logins: Logins = { size: 1, acquire: () => { if (!left--) throw new HttpError(429, "rate_limit_exceeded", "x", 600); return given; }, release() {}, failed: (...a) => void failed.push(a), observe() {} };
   const day = Date.parse("2026-09-01T00:00Z");
-  for (const [message, until] of [["You have reached your API usage limits: x. You will regain access on 2026-09-01 at 00:00 UTC.", day], ["You have reached your API usage limits.", undefined], ["slow down", undefined]] as const) {
+  for (const [status, message, until] of [
+    [429, "You have reached your API usage limits: x. You will regain access on 2026-09-01 at 00:00 UTC.", day],
+    [429, "You have reached your API usage limits.", Infinity],
+    [400, "Your credit balance is too low to access the Anthropic API.", Infinity],
+    [402, "There's an issue with your billing or payment information.", Infinity],
+    [429, "slow down", undefined],
+  ] as const) {
     left = 1;
-    const { engine, upstream } = setup([fail(429, message)], { logins });
+    const { engine, upstream } = setup([fail(status, message)], { logins });
     const err = await rejects(engine.generate(gen()), 429, "rate_limit_exceeded");
     assert.equal(err.retryAfter, 600);
     assert.deepEqual(upstream.runs[0]!.key, given.key);
-    assert.deepEqual(failed.pop(), ["k", "t", 429, "m1", until]);
+    assert.deepEqual(failed.pop(), ["k", "t", 429, "m1", { spentUntil: until, doubtful: false }]);
+  }
+});
+
+test("a key beside sign-ins: who rests, who answers, and what the caller hears", async () => {
+  const ARN = "User: arn:aws:sts::123456789012:assumed-role/r/s is not authorized to perform: aws-external-anthropic:CreateInference on wrkspc_01Ab";
+  const ok = [...text("ok"), end()];
+  const extra = fail(429, "Extra usage is required for long context requests.");
+  // what each login answers; the outcome; who is at rest afterwards, with its seconds
+  const cases: [string, Record<string, Step[]>, [number, number | undefined] | "ok", Record<string, number>][] = [
+    ["an odd request does not send all to the key for long", { a: [fail(403, "Request not allowed")], k: ok }, "ok", { a: 10 }],
+    ["two sign-ins refuse what the key may", { a: [extra], b: [extra], k: ok }, "ok", {}],
+    ["and what it may not either", { a: [extra], b: [extra], k: [extra] }, [400, undefined], {}],
+    ["the wait is that of the spent key", { a: [extra], k: [fail(402, "billing")] }, [429, 600], { k: 600 }],
+    ["a key without permission beside a limited sign-in", { a: [fail(429, "limit")], k: [fail(403, ARN)] }, [429, 60], { a: 60, k: 300 }],
+    ["a refusal nobody knows, beside a limited sign-in", { a: [fail(429, "limit")], k: [fail(403, "Request not allowed")] }, [429, 60], { a: 60, k: 10 }],
+    ["the same refusal by both is one of the request", { a: [fail(403, "Request not allowed")], k: [fail(403, "Request not allowed")] }, [403, undefined], {}],
+    ["a key without permission, alone", { k: [fail(403, ARN)] }, [503, undefined], { k: 300 }],
+    ["a spent key and a good one", { k: [fail(402, "billing")], k2: ok }, "ok", { k: 600 }],
+  ];
+  for (const [what, answers, outcome, resting] of cases) {
+    let now = 0;
+    const names = Object.keys(answers);
+    const logins = new Pool(names.map((n) => (n[0] === "k" ? { ...login(n), key: { platform: "anthropic" } } : login(n))), {
+      strategy: "fill-first", capFiveHour: 95, capWeek: 98, usagePollMs: 60000, now: () => now, fetch: (async () => new Response("{}", { status: 500 })) as typeof fetch,
+    });
+    const { engine, upstream } = setup((_, token) => answers[token.replace("tok-", "")]!, { logins });
+    if (outcome === "ok") await engine.generate(gen());
+    else {
+      const err = await engine.generate(gen()).then(() => assert.fail(what), (e: HttpError) => e);
+      assert.deepEqual([err.status, err.retryAfter], outcome, `${what}: ${err.message}`);
+      assert.doesNotMatch(err.message, /arn:|\d{12}|wrkspc_|assumed-role/, what);
+    }
+    assert.deepEqual(upstream.runs.map((r) => r.token), names.map((n) => `tok-${n}`), what);
+    const free = () => logins.report().logins.filter((l) => l.usable).map((l) => l.name);
+    assert.deepEqual(free(), names.filter((n) => !(n in resting)), what);
+    for (const [n, s] of Object.entries(resting)) {
+      now = s * 1000 - 1;
+      assert.ok(!free().includes(n), `${what}: ${n} rests ${s} s`);
+      now = s * 1000;
+      assert.ok(free().includes(n), `${what}: ${n} is back after ${s} s`);
+      now = 0;
+    }
   }
 });
 

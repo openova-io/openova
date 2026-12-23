@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { KeyPlace, RunEvent, RunSpec } from "../src/core.js";
+import { plain } from "../src/engine.js";
 import { childEnv, EventMapper, KitUpstream, type KitOptions } from "../src/upstream.js";
 import { AWS_BASE_URL_VAR, BASE_URL_VAR, startFakeProvider, type FakeProvider, type Reply } from "./fake-provider.js";
 
@@ -270,6 +271,8 @@ describe("the kit on a fake provider", { concurrency: 4 }, () => {
     [400, "invalid_request_error", "You have reached your specified API usage limits. You will regain access on 2026-09-01 at 00:00 UTC."],
     [429, "rate_limit_error", "You have reached your API usage limits: your organization has crossed its monthly API usage threshold. You will regain access on 2026-09-01 at 00:00 UTC."],
     [429, "rate_limit_error", "This request would exceed your organization's rate limit of 1,000 requests per minute"],
+    [400, "invalid_request_error", "Your credit balance is too low to access the Anthropic API."],
+    [402, "billing_error", "There's an issue with your billing or payment information."],
     [401, "authentication_error", "invalid x-api-key"],
     [403, "permission_error", "not authorized to perform aws-external-anthropic:CreateInference"],
   ] as [number, string, string][]) {
@@ -281,9 +284,10 @@ describe("the kit on a fake provider", { concurrency: 4 }, () => {
           const last = (await collect(up.run(spec(system), "key-1", live(), place))).at(-1)!;
           assert.ok(last.kind === "error");
           assert.equal(last.status, status);
-          assert.ok(last.message.includes(message), last.message);
+          // the kit has its own short form of this one
+          assert.equal(plain(last.message), /credit balance/.test(message) ? "Credit balance is too low" : message);
           await sleep(250);
-          assert.equal(posts(system).length, 1);
+          assert.deepEqual([posts(system).length, up.stats().warm], [1, 0], "no child ahead for a key that rests");
         }));
       }));
   }
