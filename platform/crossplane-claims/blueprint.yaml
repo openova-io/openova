@@ -10,7 +10,7 @@ spec:
     icon: crossplane.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-crossplane-claims
   topology:

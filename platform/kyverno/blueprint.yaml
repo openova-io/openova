@@ -14,7 +14,7 @@ spec:
   version: 1.3.12
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: Kyverno
     summary: Kubernetes-native policy engine — validates, mutates, and generates resources via admission control. Enforces the Sovereign's guardrail policy set.

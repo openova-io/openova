@@ -19,7 +19,7 @@ spec:
     docs: https://www.keycloak.org/documentation
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
 
   configSchema:
     type: object

@@ -1,0 +1,6 @@
+# The gate record that proves every Blueprint whose card says lifecycle supported, by its run id: the file
+# docs/ledger/acceptance/<env>-<run id>.json. scripts/generate-catalog.py reads it when it runs without
+# --gate-record. Whoever takes over a newer counting record changes this name and, in the same change, sets
+# the cards that record no longer proves back to experimental.
+schema: openova.io/catalog-gate-record/v1
+gateRecord: "20261129T043055Z-007a"

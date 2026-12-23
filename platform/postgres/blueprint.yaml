@@ -120,7 +120,9 @@ spec:
   # App cards.
   visibility: listed
   class: data-service
-  lifecycle: experimental
+  lifecycle: supported
+  storefront:
+    sold: false
   # Implements capability postgres, contract v1 (platform/_capabilities/postgres.yaml): a
   # databases[] entry that carries `capability: postgres` gets its own database and login role,
   # and its contract keys are written to the binding path in OpenBao (ADR-0020, S7).

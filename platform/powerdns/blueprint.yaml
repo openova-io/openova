@@ -10,7 +10,7 @@ spec:
     icon: powerdns.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region

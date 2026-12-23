@@ -20,26 +20,22 @@ in spec.charts of infra/providers/<provider>/pack.yaml), that provider's own inf
 Blueprint is named only in the file of its owner.
 
 Every Blueprint says its class and its lifecycle (contract C1; scripts/codemod-blueprint-c1.py wrote them). A
-platform-component and a deprecated Blueprint are unlisted. A Blueprint may say lifecycle supported only when
---gate-record names the newest counting gate record (docs/ledger/acceptance/<env>-<run>.json) and that record shows
-functionTest pass for its chart, at the major and minor version of the Blueprint, in every region of the record.
+platform-component and a deprecated Blueprint are unlisted. A Blueprint may say lifecycle supported only when the
+gate record (docs/ledger/acceptance/<env>-<run>.json) shows functionTest pass for its chart, at the major and minor
+version of the Blueprint, in every region of the record. That record is the one --gate-record names, else the one whose
+run id platform/_catalog/gate-record.yaml names. Whoever raises the major or minor version of a supported chart sets its
+card back to experimental in the same change.
 
 Modes:
   python3 scripts/generate-catalog.py                 write the outputs in place
   python3 scripts/generate-catalog.py --check         write nothing; exit 1 when a committed output differs
   python3 scripts/generate-catalog.py --dry-run DIR   write the outputs under DIR at their repository paths
   python3 scripts/generate-catalog.py --self-test     prove every failure rule can fail
-  --gate-record FILE                                   the newest counting gate record; without it, lifecycle
-                                                       supported is an error
 
-Exit codes: 0 done or in sync; 1 --check found a stale output; 2 an input is wrong (one line per error, naming
-the file): a blueprint.yaml that is not YAML or not a Blueprint (kind Blueprint, metadata.name bp-<folder> or
-<folder>); two Blueprints with one name; a depends entry that names no Blueprint; a missing input folder
-(platform/, products/ or the kit folder), which would otherwise write an empty catalogue or kit; a Blueprint file
-that carries spec.source; an exclusion that names no Blueprint file, names a Blueprint twice or outside its
-owner's file; a chart location whose Chart.yaml is missing or has another name; a seeded Blueprint with no chart
-folder, chart location or registered pin; a spec.class or spec.lifecycle that is missing or not one of its values; a
-platform-component or deprecated Blueprint that is not unlisted; lifecycle supported without the proof above.
+Exit codes: 0 done or in sync; 1 --check found a stale output; 2 an input is wrong (one line per error, naming the
+file). --self-test prints the rules, one case each. A missing input folder (platform/, products/ or the kit folder) is
+one of them because it would write an empty catalogue or kit; a run id in platform/_catalog/gate-record.yaml that is
+that of no record file, or of more than one, is another.
 
 Each kit slot of outputs 1 and 2 carries ring: the label catalyst.openova.io/ring of the slot's release (its
 HelmRelease, or the Flux Kustomization of a slot that applies a folder), null when it has none.
@@ -67,6 +63,10 @@ CATALOG = "platform/_catalog"
 PROVIDERS = "infra/providers"
 EXCLUSIONS = "seed-exclusions.yaml"
 CHART_LOCATIONS = CATALOG + "/chart-locations.yaml"
+GATE_NAME = CATALOG + "/gate-record.yaml"
+GATE_NAME_SCHEMA = "openova.io/catalog-gate-record/v1"
+RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{4}")
+RECORDS = "docs/ledger/acceptance"
 UNPUBLISHED = "scripts/expected-unpublished-catalog-seed-pins.yaml"
 SOURCE = (("kind", "HelmRepository"), ("type", "oci"), ("url", "oci://ghcr.io/openova-io"))
 # Keys of a Blueprint file that neither the application controller nor the console reads from the object; the
@@ -292,15 +292,31 @@ def chart_version(root, name, spec, locations):
     return js_str(spec.get("version"))
 
 
+def named_record(root, errors):
+    """The path of the one gate record whose run id GATE_NAME names; None without that file, or with an error."""
+    doc = read_yaml(root, GATE_NAME, errors)
+    if not doc:
+        return None
+    run, folder = js_str(doc.get("gateRecord")), os.path.join(root, RECORDS)
+    found = sorted(f for f in (os.listdir(folder) if os.path.isdir(folder) else []) if f.endswith("-%s.json" % run))
+    if doc.get("schema") == GATE_NAME_SCHEMA and RUN_ID.fullmatch(run) and len(found) == 1:
+        return os.path.join(folder, found[0])
+    errors.append("%s: needs schema %s and gateRecord, the run id of one record in %s; %s is that of %s"
+                  % (GATE_NAME, GATE_NAME_SCHEMA, RECORDS, run, ", ".join(found) or "no record"))
+    return None
+
+
 def proof(root, docs, gate, errors):
     """The supported rule: each Blueprint that says lifecycle supported needs functionTest pass for its chart, at its
-    major and minor version, in every region of the gate record."""
+    major and minor version, in every region of the gate record: the given one, else the one GATE_NAME names."""
     supported = sorted(n for n, (rel, doc) in docs.items() if (mapping(doc.get("spec")) or {}).get("lifecycle") == "supported")
     if not supported:
         return
     if gate is None:
+        gate = named_record(root, errors)
+    if gate is None:
         for n in supported:
-            errors.append("%s: lifecycle supported needs --gate-record, the newest counting gate record" % docs[n][0])
+            errors.append("%s: lifecycle supported needs a gate record: --gate-record, or its run id in %s" % (docs[n][0], GATE_NAME))
         return
     try:
         with open(gate, encoding="utf-8") as f:
@@ -376,43 +392,25 @@ def data_files(root, docs, errors):
         pack = read_yaml(root, "%s/%s/pack.yaml" % (PROVIDERS, p), errors) or {}
         for c in (mapping(pack.get("spec")) or {}).get("charts") or []:
             owner["platform/%s/blueprint.yaml" % c] = "%s/%s" % (PROVIDERS, p)
-    homes = [CATALOG] + ["%s/%s" % (PROVIDERS, p) for p in packs]
-
-    def entries(name_of_file, key):
-        """[(file, name, reason)] of the list `key` of every data file of that name."""
-        out = []
-        for home in homes:
-            rel = "%s/%s" % (home, name_of_file)
-            doc = read_yaml(root, rel, errors)
-            if not doc:
-                continue
-            v = doc.get(key)
-            if isinstance(v, list):
-                for x in v:
-                    if isinstance(x, dict) and isinstance(x.get("blueprint"), str) and isinstance(x.get("reason"), str) and x["reason"].strip():
-                        out.append((rel, x["blueprint"], x["reason"]))
-                    else:
-                        errors.append("%s: an entry of exclusions needs a blueprint and a reason, got %r" % (rel, x))
-            elif v is not None:
-                errors.append("%s: %s must be a list" % (rel, key))
-        return out
-
-    def owned(rel, name, what):
-        if name not in docs:
-            errors.append("%s: %s names %s, which no blueprint.yaml declares" % (rel, what, name))
-            return False
-        home = owner.get(docs[name][0], CATALOG)
-        if not rel.startswith(home + "/"):
-            errors.append("%s: %s names %s; it is declared in %s/%s" % (rel, what, name, home, os.path.basename(rel)))
-            return False
-        return True
-
     excluded = {}
-    for rel, name, reason in entries(EXCLUSIONS, "exclusions"):
-        if owned(rel, name, "exclusions"):
-            if name in excluded:
+    for home in [CATALOG] + ["%s/%s" % (PROVIDERS, p) for p in packs]:
+        rel = "%s/%s" % (home, EXCLUSIONS)
+        listed = (read_yaml(root, rel, errors) or {}).get("exclusions")
+        if listed is not None and not isinstance(listed, list):
+            errors.append("%s: exclusions must be a list" % rel)
+            continue
+        for x in listed or []:
+            name, reason = (x.get("blueprint"), x.get("reason")) if isinstance(x, dict) else (None, None)
+            if not isinstance(name, str) or not isinstance(reason, str) or not reason.strip():
+                errors.append("%s: an entry of exclusions needs a blueprint and a reason, got %r" % (rel, x))
+            elif name not in docs:
+                errors.append("%s: exclusions names %s, which no blueprint.yaml declares" % (rel, name))
+            elif owner.get(docs[name][0], CATALOG) != home:
+                errors.append("%s: exclusions names %s; it is declared in %s/%s" % (rel, name, owner.get(docs[name][0], CATALOG), EXCLUSIONS))
+            elif name in excluded:
                 errors.append("%s: exclusions names %s twice" % (rel, name))
-            excluded[name] = reason
+            else:
+                excluded[name] = reason
     return excluded
 
 
@@ -452,12 +450,10 @@ def seed_text(root, docs, excluded, errors):
         if "source" in spec:
             errors.append("%s: spec.source is derived from the name and the version; delete it" % rel)
             continue
-        version = js_str(spec.get("version"))
+        version = chart_version(root, name, spec, locations)
         if locations.get(name, os.path.dirname(rel) + "/chart") == SEED_CHART:
             version = "seed-chart-version-0f3a"
-        elif name in locations:
-            version = js_str((read_yaml(root, "%s/Chart.yaml" % locations[name], []) or {}).get("version"))
-        elif not os.path.isfile(os.path.join(root, os.path.dirname(rel), "chart", "Chart.yaml")):
+        elif name not in locations and not os.path.isfile(os.path.join(root, os.path.dirname(rel), "chart", "Chart.yaml")):
             if name not in registered:
                 errors.append("%s: %s is seeded and has no chart folder, no entry in %s and no pin in %s; "
                               "add its chart or exclude it in %s" % (rel, name, CHART_LOCATIONS, UNPUBLISHED, EXCLUSIONS))
@@ -499,7 +495,7 @@ def main(argv=None):
     mode.add_argument("--check", action="store_true", help="exit 1 when a committed output differs; write nothing")
     mode.add_argument("--dry-run", metavar="DIR", help="write the outputs under DIR instead of in place")
     mode.add_argument("--self-test", action="store_true", help="prove every rule can fail")
-    ap.add_argument("--gate-record", metavar="FILE", help="the newest counting gate record (the proof of lifecycle supported)")
+    ap.add_argument("--gate-record", metavar="FILE", help="the gate record that proves lifecycle supported (default: the one %s names)" % GATE_NAME)
     ap.add_argument("--root", default=ROOT, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     if a.self_test:
@@ -539,6 +535,9 @@ def self_test():
     record = lambda tests: json.dumps({"artifacts": {"charts": [
         {"region": r, "release": "bp-b", "chart": "bp-b", "version": v, "blueprint": "bp-b", "functionTest": ft} for r, v, ft in tests]}})
     pack = PROVIDERS + "/p/pack.yaml"
+    run = "20260101T000000Z-0a1b"
+    name = {"platform/b/blueprint.yaml": supported, GATE_NAME: 'schema: %s\ngateRecord: "%s"\n' % (GATE_NAME_SCHEMA, run)}
+    named = lambda tests: dict(name, **{"%s/env-%s.json" % (RECORDS, run): record(tests)})
     cases = [
         ("a clean tree generates", {}, [], 0),
         ("a file that is not YAML exits 2", {"platform/b/blueprint.yaml": "kind: [\n"}, [], 2),
@@ -570,6 +569,11 @@ def self_test():
          "rec.json": record([("a", "1.1.0", "pass"), ("b", "1.1.0", "pass")])}, ["gate"], 2),
         ("lifecycle supported with a pass in every region of the record exits 0", {"platform/b/blueprint.yaml": supported,
          "rec.json": record([("a", "1.0.3", "pass"), ("b", "1.0.7", "pass")])}, ["gate"], 0),
+        ("supported with the committed record name exits 0", named([("a", "1.0.3", "pass"), ("b", "1.0.7", "pass")]), [], 0),
+        ("supported with neither --gate-record nor the committed name exits 2", {"platform/b/blueprint.yaml": supported,
+         "%s/env-%s.json" % (RECORDS, run): record([("a", "1.0.3", "pass")])}, [], 2),
+        ("committed name without a record file exits 2", name, [], 2),
+        ("supported with a failed test exits 2", named([("a", "1.0.3", "pass"), ("b", "1.0.7", "fail")]), [], 2),
         ("a chart location whose chart has another name exits 2", {CHART_LOCATIONS: "charts:\n  bp-b: platform/a/chart\n"}, [], 2),
         ("a seeded Blueprint without a chart, a chart location or a registered pin exits 2", {"platform/d/blueprint.yaml": good % "d"}, [], 2),
     ]

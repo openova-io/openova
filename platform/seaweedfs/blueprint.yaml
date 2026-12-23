@@ -11,7 +11,7 @@ spec:
     docs: https://github.com/seaweedfs/seaweedfs/wiki
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region, active-active]
     default: single-region

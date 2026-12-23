@@ -11,7 +11,7 @@ spec:
     icon: harbor.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [singleton, active-hot-standby]
     default: singleton

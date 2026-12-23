@@ -9,8 +9,10 @@ name: check — generated catalog is in sync (#5520)
 # and the chart folders. A Blueprint that says lifecycle supported is proven by
 # the newest counting gate record (docs/ledger/acceptance/, the pass rule of
 # scripts/acceptance-gate.py), which this job hands to the generator with
-# --gate-record. The pull request that changes one of those inputs runs
-# the generator and commits the three files; nothing edits them by hand. The same
+# --gate-record. platform/_catalog/gate-record.yaml names that record for a run
+# without the option, and this job fails when it names another one. The pull
+# request that changes one of those inputs runs the generator and commits the
+# three files; nothing edits them by hand. The same
 # job checks `docs/generated/components.md`, which
 # `python3 scripts/generators/components.py` writes, so that
 # scripts/generator_registry.py lists all four, and the list of the provider
@@ -132,6 +134,12 @@ jobs:
           PY
           )"
           echo "newest counting gate record: ${record:-none}"
+          # A record is <env>-<run id>.json; the named one must be the newest one that counts.
+          named="$(yq -r '.gateRecord' platform/_catalog/gate-record.yaml)"
+          if [[ "$record" != *-"$named".json ]]; then
+            echo "::error file=platform/_catalog/gate-record.yaml::it names the gate record ${named}, and the newest counting one is ${record:-none}. One change names the new record and sets the cards it does not prove back to lifecycle experimental."
+            exit 1
+          fi
           echo "record=${record}" >> "$GITHUB_OUTPUT"
 
       - name: Fail if the committed generated files drifted

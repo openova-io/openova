@@ -10,7 +10,7 @@ spec:
     documentation: ./README.md
   visibility: unlisted              # mandatory infra, installed by bootstrap-kit slot 15b
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   owner:
     team: platform
     contact: platform@openova.io

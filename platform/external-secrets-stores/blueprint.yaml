@@ -10,7 +10,7 @@ spec:
     icon: external-secrets.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   dependsOn:
     - bp-external-secrets
     - bp-openbao
