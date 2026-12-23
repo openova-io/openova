@@ -20,9 +20,11 @@ package main
 //	both-clients-plain: a later stage tells every client to dial https,
 //	which the values of the register do not.
 //
-// So the register can only shrink, and it is empty before the default
-// moves past the first stage (docs/RUNBOOKS.md, the walk to the OpenBao TLS
-// listener).
+// The register is empty since slot 08 moved past bp-openbao 1.2.126, the last
+// chart without the listener: the values it held follow the stage
+// (platform/openbao/chart/templates/client-vars.yaml), and an entry is never
+// the answer to a finding. docs/RUNBOOKS.md 2.29, the walk to the OpenBao TLS
+// listener.
 
 import (
 	"fmt"
@@ -39,10 +41,6 @@ const (
 	stageTLS   = "tls"                // the server serves https only
 )
 
-// kitAddress is the plain address of the Service openbao, split so that no
-// line of this folder holds it whole.
-const kitAddress = scheme + "openbao.openbao.svc.cluster.local" + port
-
 type entry struct {
 	Path    string // the file from the repository root, a path.Match pattern (no provider is named here)
 	Text    string // the text of the line that holds the value
@@ -54,35 +52,11 @@ type entry struct {
 	Until   string // the release step that removes it
 }
 
-const (
-	slot08   = "clusters/_template/bootstrap-kit/08-openbao.yaml"
-	pinned   = "1.2.126"
-	untilPin = "the release that moves slot 08 past bp-openbao 1.2.126 (docs/RUNBOOKS.md 2.29, the release order, step 2)"
-)
+// slot08 is the kit slot of bp-openbao.
+const slot08 = "clusters/_template/bootstrap-kit/08-openbao.yaml"
 
-// register lists every plain value the pinned bp-openbao still needs.
-var register = []entry{
-	{Path: slot08, Text: "baoAddress: " + kitAddress, Count: 1,
-		Reason: "the published chart's own clients dial this address; the chart of the tree reads listenerStage and ignores it"},
-	{Path: "clusters/_template/infrastructure/base/credential-rotation.yaml", Text: "- --openbao-addr=" + kitAddress, Count: 2,
-		Reason: "a raw manifest Flux applies by envsubst, which cannot branch on the stage; the pinned server serves plain only"},
-	{Path: "clusters/_template/infrastructure/base/sovereign-base-secret-inputs.yaml", Text: `server: "` + kitAddress + `"`, Count: 1,
-		Reason: "a raw store manifest; the pinned server publishes no listener CA for a caProvider"},
-	{Path: "clusters/_template/infrastructure/base/tofu-state-token.yaml", Text: "server: " + kitAddress, Count: 1,
-		Reason: "a raw store manifest; the pinned server publishes no listener CA for a caProvider"},
-	{Path: "clusters/_template/infrastructure/providers/base/provider-opentofu.yaml", Text: `address = "` + kitAddress + `"`, Count: 1,
-		Reason: "the provider block of the opentofu Kustomizations, applied by envsubst; the pinned server serves plain only"},
-	{Path: "infra/providers/*/day2/objectbucket/versions.tf", Text: `address = "` + kitAddress + `"`, Count: 1,
-		Reason: "the day-2 provider versions file runs in the cluster against the pinned server, which serves plain only"},
-	{Path: "infra/providers/*/day2/postgresinstance/versions.tf", Text: `address = "` + kitAddress + `"`, Count: 1,
-		Reason: "the day-2 provider versions file runs in the cluster against the pinned server, which serves plain only"},
-}
-
-func init() {
-	for i := range register {
-		register[i].Slot, register[i].Chart, register[i].Version, register[i].Until = slot08, "bp-openbao", pinned, untilPin
-	}
-}
+// register lists the plain values a pinned chart still needs: none.
+var register []entry
 
 // allowed returns the index of the entry that names the finding, -1 if none:
 // a file the entry's pattern matches and the same line, spaces aside. A

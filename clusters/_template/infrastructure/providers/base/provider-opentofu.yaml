@@ -66,7 +66,7 @@ spec:
   # is unaffected. #4620 — the host is HARDCODED to xpkg.upbound.io rather
   # than an XPKG_REGISTRY:=xpkg.upbound.io placeholder: Flux only resolves a
   # VAR:=default placeholder when a Kustomization postBuild exists, and the
-  # inline infrastructure-providers Kustomization has NONE — so the raw
+  # inline infrastructure-providers Kustomization had NONE then — so the raw
   # placeholder shipped verbatim and provider-opentofu stayed Installed=False
   # on the live 8fd457a8 prov. step-11 pivots this literal host post-handover.
   package: xpkg.upbound.io/upbound/provider-opentofu@sha256:b4690e8ffe0a963b1d7df64f18f409217600b2a3bda25d1e01e4bafde976e675
@@ -151,11 +151,17 @@ spec:
               # cloud: the copy of flux-system/object-storage in this namespace,
               # written by the reflector only. Not optional: without it the pod
               # waits until the copy exists, rather than starting without a key.
+              # SEC-330: OpenBao is dialled at the address of the listener stage
+              # (the ConfigMap openbao-client-vars of bp-openbao): by the key
+              # provider of TF_ENCRYPTION, and by the vault provider of a day-2
+              # module, which names no address and reads VAULT_ADDR. Both read
+              # the listener's CA from the file BAO_CACERT or VAULT_CACERT names;
+              # both are empty while the stage dials the plain port.
               env:
                 - name: TF_ENCRYPTION
                   value: |
                     key_provider "openbao" "sovereign" {
-                      address  = "http://openbao.openbao.svc.cluster.local:8200"
+                      address  = "${OPENBAO_CLIENT_ADDRESS}"
                       token    = trimspace(file("/var/run/secrets/openova/tofu-state/token"))
                       key_name = "tofu-state"
                     }
@@ -180,6 +186,12 @@ spec:
                     secretKeyRef:
                       name: object-storage
                       key: secret-key
+                - name: VAULT_ADDR
+                  value: "${OPENBAO_CLIENT_ADDRESS}"
+                - name: VAULT_CACERT
+                  value: "${OPENBAO_CLIENT_CA_FILE}"
+                - name: BAO_CACERT
+                  value: "${OPENBAO_CLIENT_CA_FILE}"
               # SOV-342: the OpenTofu CLI configuration (the ClusterProviderConfig cloud
               # copies /etc/opentofu/cli/.tofurc into each Workspace's folder) and the
               # pull credential it names (/etc/opentofu/oci/config.json): providers
@@ -201,6 +213,9 @@ spec:
                 # logs in with (role producer-provider-opentofu).
                 - name: openbao-token
                   mountPath: /var/run/secrets/openova/openbao
+                  readOnly: true
+                - name: openbao-listener-ca
+                  mountPath: /etc/openbao-listener-ca
                   readOnly: true
               # #4739: resources.requests are MANDATORY. The host-ns Kyverno
               # `resource-requests` + `resource-limits` Enforce policies DENY any
@@ -300,6 +315,13 @@ spec:
             - name: tofu-state-token
               secret:
                 secretName: tofu-state-token
+                optional: true
+            # SEC-330: the CA of OpenBao's TLS listener, written by bp-openbao
+            # at every stage and copied into this namespace by the reflector.
+            # optional: at the plain stage nothing reads it.
+            - name: openbao-listener-ca
+              configMap:
+                name: openbao-listener-ca
                 optional: true
             # CLD-221: projected by the kubelet, re-minted before it expires; no
             # Secret holds it.
