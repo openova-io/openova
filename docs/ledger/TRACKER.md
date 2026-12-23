@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T08:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-23T09:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -318,6 +318,7 @@ flowchart LR
 | 2026-12-23T06:49 | [#11297](https://github.com/openova-io/openova/pull/11297) | #7087 | docs(runbooks): the virtual-machine migration runbook and it |
 | 2026-12-23T06:17 | [#11296](https://github.com/openova-io/openova/pull/11296) | fix(release-cut): the cut's job has the registry credential  |  |
 | 2026-12-23T06:49 | [#11295](https://github.com/openova-io/openova/pull/11295) | test(acceptance): judge a single-region Sovereign on a new c |  |
+| 2026-12-23T08:50 | [#11294](https://github.com/openova-io/openova/pull/11294) | #11289 | feat(compliance): count the secrets signals of each region o |
 | 2026-12-22T20:32 | [#11293](https://github.com/openova-io/openova/pull/11293) | #7087 | docs(ledger): plan update |
 | 2026-12-22T21:32 | [#11292](https://github.com/openova-io/openova/pull/11292) | fix(huawei): the sweep counts only the deployment's own, rea |  |
 | 2026-12-23T08:37 | [#11291](https://github.com/openova-io/openova/pull/11291) | feat(catalog): mark the 32 proven Blueprints as supported (S |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-22T17:17 | [#11275](https://github.com/openova-io/openova/pull/11275) | #11257 | fix: everything the first two-cloud installation needs befor |
 | 2026-12-22T10:47 | [#11268](https://github.com/openova-io/openova/pull/11268) | #5762 | fix(marketplace): the storefront offers only credit and vouc |
 | 2026-12-22T10:09 | [#11260](https://github.com/openova-io/openova/pull/11260) | #915 | fix(organization): a new Organization's mail app reads the c |
-| 2026-12-22T09:56 | [#11258](https://github.com/openova-io/openova/pull/11258) | fix(catalyst-api): a restarted parent keeps every region's n |  |
 
 ---
 
