@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
@@ -94,10 +95,10 @@ func (o Options) pushPack(ctx context.Context, rel *release.Release) (string, er
 	if err := p.ensure(ctx); err != nil {
 		return "", err
 	}
-	if out, err := p.run(ctx, "", "ls-remote", "--tags", p.url, "refs/tags/"+tag); err != nil {
-		return "", fmt.Errorf("--pack-repo: git ls-remote %s: %v: %s", p.url, err, out)
-	} else if strings.TrimSpace(out) != "" {
-		return fmt.Sprintf("pack repository %s: the tag %s exists; nothing pushed", p.url, tag), nil
+	if ok, err := p.tagExists(ctx, tag); err != nil {
+		return "", err
+	} else if ok {
+		return p.present(tag), nil
 	}
 	tmp, err := os.MkdirTemp(o.TempDir, "pack-")
 	if err != nil {
@@ -176,14 +177,14 @@ func (p *packRepo) ensure(ctx context.Context) error {
 		return err
 	}
 	if code != http.StatusNotFound {
-		return fmt.Errorf("--pack-repo: GET %s/repos/%s/%s answered HTTP %d", api, p.owner, p.name, code)
+		return answered(code, "--pack-repo: GET %s/repos/%s/%s answered HTTP %d", api, p.owner, p.name, code)
 	}
 	body, _ := json.Marshal(map[string]interface{}{"name": p.name, "private": true, "auto_init": true, "default_branch": "main"})
 	if code, err = p.api(ctx, http.MethodPost, api+"/orgs/"+p.owner+"/repos", body); err != nil {
 		return err
 	}
 	if code != http.StatusCreated && code != http.StatusConflict {
-		return fmt.Errorf("--pack-repo: the repository %s/%s is absent and POST %s/orgs/%s/repos answered HTTP %d", p.owner, p.name, api, p.owner, code)
+		return answered(code, "--pack-repo: the repository %s/%s is absent and POST %s/orgs/%s/repos answered HTTP %d", p.owner, p.name, api, p.owner, code)
 	}
 	return nil
 }
@@ -197,7 +198,13 @@ func (p *packRepo) api(ctx context.Context, method, u string, body []byte) (int,
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := p.client.Do(req) // #nosec G107 -- the Gitea of --pack-repo
 	if err != nil {
-		return 0, fmt.Errorf("--pack-repo: %s %s: %w", method, u, err)
+		var verify *tls.CertificateVerificationError
+		refused := errors.As(err, &verify) || errors.Is(err, errLeavesTLS)
+		err = fmt.Errorf("--pack-repo: %s %s: %w", method, u, err)
+		if refused {
+			return 0, err
+		}
+		return 0, ops.Transient(err)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	_ = resp.Body.Close()

@@ -1,0 +1,303 @@
+package closure
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"sigs.k8s.io/yaml"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+)
+
+// pushRun is one pod of the CronJob pack-push: its environment and its mounts.
+type pushRun struct {
+	env             map[string]string
+	gitDir, regFile string
+}
+
+func (p pushRun) run() ([]string, error) {
+	return packPush(context.Background(), func(k string) string { return p.env[k] }, p.gitDir, p.regFile, io.Discard)
+}
+
+// newPushRun is a Sovereign that is not cut over: it consumes the origin.
+func newPushRun(t *testing.T, x *fixture, gitURL string) pushRun {
+	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
+	ca, err := os.ReadFile(x.origin.ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, v := range map[string]string{"username": "gitea_admin", "password": "pw"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return pushRun{gitDir: dir, regFile: filepath.Join(dir, "absent.json"), env: map[string]string{
+		"RELEASE_RUNNING_VERSION": version, "GITOPS_REVISION": "v" + version,
+		"GITOPS_REPO_URL": gitURL + "/openova/provider-pack", "PROVIDER_OVERLAY_PATH": "./clusters/_template/providers/local",
+		"REGISTRY_PATH_PROVIDER_PACKS": path.Dir(packRep), "REGISTRY_PATH_RELEASE": relPath, "RELEASE_PUBLIC_KEY_B64": x.keyB64,
+		"SOVEREIGN_CONSUME": "origin", "ORIGIN_REGISTRY_HOST": x.origin.host(), "ORIGIN_REGISTRY_SCHEME": "https",
+		"ORIGIN_REGISTRY_CA_B64": base64.StdEncoding.EncodeToString(ca), "LOCAL_REGISTRY_HOST": x.dest.host(),
+	}}
+}
+
+func pushGitea(t *testing.T) *gitea {
+	return newGitea(t, base64.StdEncoding.EncodeToString([]byte("gitea_admin:pw")))
+}
+
+// A Sovereign that is not cut over: the tag of the running release arrives
+// from the origin, the region's own registry is not touched, and a second run
+// writes nothing and reads no registry.
+func TestPackPushBeforeCutover(t *testing.T) {
+	x, g := newFixture(t), pushGitea(t)
+	// The channel names another release than the running one, and that one's
+	// tag is not what must arrive.
+	x.publish(t, "9.9.9", x.arts, "stable")
+	p := newPushRun(t, x, g.srv.URL)
+	ev, err := p.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev) != 1 || !strings.Contains(ev[0], "pushed "+packRep+"@"+x.pack+" as the tag v"+version) {
+		t.Fatalf("evidence %q", ev)
+	}
+	bare := filepath.Join(g.root, "openova", "provider-pack")
+	if got := gitOut(t, bare, "tag", "--list"); got != "v"+version {
+		t.Fatalf("tags %q, want v%s alone", got, version)
+	}
+	for n, want := range x.packFiles {
+		if got := gitOut(t, bare, "show", "v"+version+":"+n); got+"\n" != want {
+			t.Fatalf("%s holds %q, want %q", n, got, want)
+		}
+	}
+	if s := x.dest.state(); len(s) != 0 {
+		t.Fatalf("the region's own registry was written: %q", s)
+	}
+	commit := gitOut(t, bare, "rev-parse", "v"+version)
+
+	x.origin.clearLog()
+	ev, err = p.run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev) != 1 || !strings.Contains(ev[0], "the tag v"+version+" exists; nothing pushed") {
+		t.Fatalf("second run: %q", ev)
+	}
+	if r, w := x.origin.log(); len(r)+len(w) != 0 {
+		t.Fatalf("the second run asked the registry: %q %q", r, w)
+	}
+	if got := gitOut(t, bare, "rev-parse", "v"+version); got != commit {
+		t.Fatalf("the tag moved from %s to %s", commit, got)
+	}
+}
+
+// A candidate is read by its own version, and its tag is added beside the
+// earlier one.
+func TestPackPushOfACandidate(t *testing.T) {
+	x, g := newFixture(t), pushGitea(t)
+	p := newPushRun(t, x, g.srv.URL)
+	if _, err := p.run(); err != nil {
+		t.Fatal(err)
+	}
+	const candidate = "1.3.0-rc.1"
+	x.publish(t, candidate, x.arts, "candidate")
+	p.env["RELEASE_RUNNING_VERSION"], p.env["GITOPS_REVISION"] = candidate, "v"+candidate
+	if _, err := p.run(); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitOut(t, filepath.Join(g.root, "openova", "provider-pack"), "tag", "--list"); got != "v"+version+"\nv"+candidate {
+		t.Fatalf("tags %q", got)
+	}
+}
+
+// After the cutover the origin is not asked.
+func TestPackPushAfterCutoverReadsTheLocalRegistry(t *testing.T) {
+	x := newFixture(t)
+	p := newPushRun(t, x, "http://unused.invalid")
+	p.env["SOVEREIGN_CONSUME"] = "local"
+	auth := `{"auths":{"` + x.dest.host() + `":{"auth":"` + x.dest.login + `"}}}`
+	file := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(file, []byte(auth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	get := func(k string) string { return p.env[k] }
+	for _, c := range []struct{ file, login string }{{file, x.dest.login}, {p.regFile, ""}} {
+		r, err := consumedRegistry(get, c.file, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.host != x.dest.host() || r.login != c.login {
+			t.Fatalf("registry %s, login as wanted: %v; want %s", r.host, r.login == c.login, x.dest.host())
+		}
+	}
+}
+
+func TestPackPushDoesNothing(t *testing.T) {
+	x := newFixture(t)
+	for name, c := range map[string]struct {
+		set  map[string]string
+		want string
+	}{
+		"no release yet":  {map[string]string{"RELEASE_RUNNING_VERSION": ""}, "no running release is recorded yet"},
+		"follower region": {map[string]string{"SOVEREIGN_WRITER_REGION_ID": "a", "SOVEREIGN_REGION_CANONICAL_LABEL": "b"}, "the region b is not the writer region a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := pushGitea(t)
+			p := newPushRun(t, x, g.srv.URL)
+			for k, v := range c.set {
+				p.env[k] = v
+			}
+			ev, err := p.run()
+			if err != nil || !has(ev, c.want) {
+				t.Fatalf("evidence %q, error %v; want %q", ev, err, c.want)
+			}
+			if l := g.log(); len(l) != 0 {
+				t.Fatalf("Gitea was asked: %q", l)
+			}
+		})
+	}
+}
+
+func TestPackPushRefusals(t *testing.T) {
+	x := newFixture(t)
+	_, otherKey := newKey(t)
+	starting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	t.Cleanup(starting.Close)
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	for name, c := range map[string]struct {
+		key, value, want string
+		transient        bool
+	}{
+		"revision of another release": {"GITOPS_REVISION", "v9.9.9", `GITOPS_REVISION is "v9.9.9"`, false},
+		"no repository":               {"GITOPS_REPO_URL", "", "GITOPS_REPO_URL is empty", false},
+		"a pack not of the release":   {"PROVIDER_OVERLAY_PATH", "./clusters/_template/providers/other", "provider-packs/other", false},
+		"another key":                 {"RELEASE_PUBLIC_KEY_B64", otherKey, "", false},
+		"unknown consume":             {"SOVEREIGN_CONSUME", "both", `SOVEREIGN_CONSUME is "both"`, false},
+		"Gitea still starts":          {"GITOPS_REPO_URL", starting.URL + "/openova/provider-pack", "answered HTTP 502", true},
+		"Gitea does not answer":       {"GITOPS_REPO_URL", gone.URL + "/openova/provider-pack", "--pack-repo: GET", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := pushGitea(t)
+			p := newPushRun(t, x, g.srv.URL)
+			p.env[c.key] = c.value
+			ev, err := p.run()
+			if err == nil || !strings.Contains(err.Error(), c.want) || errors.Is(err, ops.ErrTransient) != c.transient {
+				t.Fatalf("evidence %q, error %v; want %q, transient %v", ev, err, c.want, c.transient)
+			}
+			bare := filepath.Join(g.root, "openova", "provider-pack")
+			if _, serr := os.Stat(bare); serr == nil {
+				if got := gitOut(t, bare, "tag", "--list"); got != "" {
+					t.Fatalf("a refused run pushed %q", got)
+				}
+			}
+		})
+	}
+}
+
+// The CronJob gives the subcommand every variable it reads and mounts the
+// files it opens; the Secret of the Gitea login exists in no other namespace
+// than the one it runs in.
+func TestPackPushManifest(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../clusters/_template/release-sync/pack-push.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cj struct {
+		Metadata struct{ Name, Namespace string }
+		Spec     struct {
+			ConcurrencyPolicy string
+			JobTemplate       struct {
+				Spec struct {
+					Template struct {
+						Metadata struct{ Labels map[string]string }
+						Spec     struct {
+							AutomountServiceAccountToken *bool
+							Containers                   []struct {
+								Args         []string
+								Env          []struct{ Name, Value string }
+								VolumeMounts []struct{ Name, MountPath string }
+							}
+							Volumes []struct {
+								Name   string
+								Secret *struct {
+									SecretName string
+									Optional   bool
+									Items      []struct{ Key, Path string }
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	// suspend is a substitution: a string here, a boolean once Flux replaced it.
+	if err := yaml.Unmarshal(raw, &cj); err != nil {
+		t.Fatal(err)
+	}
+	pod := cj.Spec.JobTemplate.Spec.Template
+	if cj.Metadata.Name != "pack-push" || cj.Metadata.Namespace != "catalyst" || cj.Spec.ConcurrencyPolicy != "Forbid" ||
+		pod.Metadata.Labels["app.kubernetes.io/name"] != "pack-push" || len(pod.Spec.Containers) != 1 ||
+		pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken {
+		t.Fatalf("the CronJob is %+v", cj)
+	}
+	c := pod.Spec.Containers[0]
+	if len(c.Args) != 1 || c.Args[0] != "pack-push" {
+		t.Fatalf("args %q", c.Args)
+	}
+	src, err := os.ReadFile("push.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	given, read := map[string]bool{}, 0
+	for _, e := range c.Env {
+		given[e.Name] = true
+		if e.Name != "TMPDIR" && !strings.HasPrefix(e.Value, "${"+e.Name+":=") {
+			t.Errorf("%s is %q, not the variable of its name", e.Name, e.Value)
+		}
+	}
+	names := regexp.MustCompile(`"((?:RELEASE|GITOPS|SOVEREIGN|PROVIDER|REGISTRY|ORIGIN|LOCAL)_[A-Z0-9_]+)"`)
+	for _, m := range names.FindAllStringSubmatch(string(src), -1) {
+		read++
+		if !given[m[1]] {
+			t.Errorf("pack-push reads %s, which the CronJob does not give", m[1])
+		}
+	}
+	if read < 13 {
+		t.Errorf("found %d variables in push.go: the search no longer finds them", read)
+	}
+	mounts := map[string]string{}
+	for _, m := range c.VolumeMounts {
+		mounts[m.MountPath] = m.Name
+	}
+	found := 0
+	for _, v := range pod.Spec.Volumes {
+		switch v.Name {
+		case mounts[pushGitLogin]:
+			if v.Secret == nil || v.Secret.SecretName != "gitea-admin-secret" || v.Secret.Optional {
+				t.Errorf("the Gitea login is %+v", v.Secret)
+			}
+			found++
+		case mounts[path.Dir(pushRegistryLogin)]:
+			if v.Secret == nil || !v.Secret.Optional || len(v.Secret.Items) != 1 || v.Secret.Items[0].Path != path.Base(pushRegistryLogin) {
+				t.Errorf("the registry login is %+v", v.Secret)
+			}
+			found++
+		}
+	}
+	if found != 2 {
+		t.Errorf("mounted %d of the 2 folders the code reads: %v", found, mounts)
+	}
+}
