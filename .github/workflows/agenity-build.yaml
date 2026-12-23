@@ -39,10 +39,11 @@ env:
   IMAGE: ghcr.io/openova-io/agenity
   # The commit of the public agenity source that the Containerfile builds, never
   # a branch. This one is the head of agenity-org/agenity#762, which is not merged
-  # there yet: agents keep their tools (#754) and get their briefing (#755).
+  # there yet: the sign-in screen no longer reports a failure after a sign-in
+  # that worked (#763), and every agent type gets its briefing (#755).
   # When that pull request is merged, move this to the merge commit.
   # Overridable via the workflow_dispatch input.
-  AGENITY_REF: 58e8709b6aef86c8b1539f275ba81fa46e1a7769
+  AGENITY_REF: 017c500f0b5dd70dab7fb06a4255d87f70a690ff
 
 permissions:
   contents: read
