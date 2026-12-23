@@ -15,6 +15,12 @@ const (
 	SourceKindOAM       = "OAM"
 )
 
+// SourceKinds returns that enum. It is the one list in Go; a test reads the CRD
+// and fails when the two differ.
+func SourceKinds() []string {
+	return []string{SourceKindHelmChart, SourceKindKustomize, SourceKindOAM}
+}
+
 // Flux kinds a HelmRelease's spec.chart.spec.sourceRef may name. Flux also
 // takes Bucket there, which no Blueprint source kind stands for. It does not
 // take OCIRepository.

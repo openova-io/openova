@@ -352,16 +352,16 @@ func (h *Handler) recanonicalizeCommittedIaCSeed(ctx context.Context, session st
 		return nil
 	}
 	if blueprintSpecVersionMissing(doc) && h.catalogClient != nil {
-		if bp, err := h.catalogClient.Get(ctx, bpName, session); err == nil && bp != nil {
+		if bp, err := h.sharedCatalogBlueprint(ctx, session, bpName); err == nil && bp != nil {
 			fillBlueprintSpecVersion(doc, bp.Version)
 		}
 	}
 	return stampBlueprintCRMapForFluxAggregator(doc, bpName)
 }
 
-// canonicalIaCSeedFromCatalog resolves the blueprint via the catalog client
-// (chainedCatalogClient: Gitea seed → in-cluster live CR — the same full-spec
-// source the card path's first-edit seed uses, #3668 §5A) and renders it
+// canonicalIaCSeedFromCatalog resolves the shared blueprint
+// (sharedCatalogBlueprint — the same full-spec source the card path's
+// first-edit seed uses, #3668 §5A) and renders it
 // through the canonical CR serializer, refilling spec.version from the
 // resolved catalog version when the Raw document lacks it. Returns nil when
 // the client is unwired or the blueprint cannot be resolved — the caller then
@@ -370,7 +370,7 @@ func (h *Handler) canonicalIaCSeedFromCatalog(ctx context.Context, session, bpNa
 	if h.catalogClient == nil {
 		return nil
 	}
-	bp, err := h.catalogClient.Get(ctx, bpName, session)
+	bp, err := h.sharedCatalogBlueprint(ctx, session, bpName)
 	if err != nil || bp == nil || len(bp.Raw) == 0 {
 		return nil
 	}

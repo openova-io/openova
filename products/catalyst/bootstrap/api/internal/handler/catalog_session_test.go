@@ -55,6 +55,11 @@ func alloyCard() *CatalogBlueprint {
 }
 
 func serveWithSession(register func(chi.Router), session, method, path, body string) *httptest.ResponseRecorder {
+	return serveAs(&auth.Claims{Sub: "op-sub", Email: "admin@example.test", Tier: "owner",
+		RealmAccess: auth.RealmAccess{Roles: []string{"sovereign-admin"}}}, register, session, method, path, body)
+}
+
+func serveAs(claims *auth.Claims, register func(chi.Router), session, method, path, body string) *httptest.ResponseRecorder {
 	r := chi.NewRouter()
 	register(r)
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -62,8 +67,6 @@ func serveWithSession(register func(chi.Router), session, method, path, body str
 	if session != "" {
 		req.AddCookie(&http.Cookie{Name: "catalyst_session", Value: session})
 	}
-	claims := &auth.Claims{Sub: "op-sub", Email: "admin@example.test", Tier: "owner",
-		RealmAccess: auth.RealmAccess{Roles: []string{"sovereign-admin"}}}
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims)))
 	return rec

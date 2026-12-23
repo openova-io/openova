@@ -3,6 +3,7 @@ package render
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,6 +45,18 @@ func acceptedSourceKinds(t *testing.T) []string {
 		t.Fatal("the Blueprint CRD carries no enum at spec.manifests.source.kind")
 	}
 	return kinds
+}
+
+// TestSourceKinds_AreTheEnumOfTheCRD holds the Go list equal to the schema's.
+func TestSourceKinds_AreTheEnumOfTheCRD(t *testing.T) {
+	want := acceptedSourceKinds(t)
+	slices.Sort(want)
+	want = slices.Compact(want)
+	got := SourceKinds()
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("SourceKinds() = %v, the CRD accepts %v", got, want)
+	}
 }
 
 func sourceRefOf(t *testing.T, helmRelease []byte) (kind, name, namespace string) {
