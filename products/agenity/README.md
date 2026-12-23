@@ -106,7 +106,10 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
 
 - **Storage**: state + per-agent repo PVCs use the cluster's **default CSI
   StorageClass** (leave `storageClass` empty). Never local-path (#3971). The
-  state claim also holds the workspace home (folder `claude-home`).
+  state claim holds the daemon's data (its database, vault, teams, skills and
+  messages; the chart passes it as `--state-dir`) and the workspace home
+  (folder `claude-home`). A restart of the Pod keeps both. It ends the running
+  agent sessions, which a person starts again.
 - **Backups**: the state PVC holds session history and the Organization's
   sign-in; back it up with the Org's standard PVC backup policy, and treat the
   backup as holding a credential.
