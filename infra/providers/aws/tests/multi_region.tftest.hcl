@@ -187,6 +187,24 @@ run "follower_harbor_shares_the_primarys_registry_store" {
     )
     error_message = "The follower region must receive the role secondary and the labels from which the program renders the root multi-region-follower-secondary, which deletes infrastructure-providers: with any other role it runs the Workspaces and needs the provider packages that step 03 copies in the primary only."
   }
+  # A worker joins as an external-cloud node with its provider ID, so it is
+  # tainted until the cloud controller took it over; the control plane is not.
+  assert {
+    condition = length(local.workers) > 0 && alltrue([for name, m in local.workers :
+      startswith(local.worker_user_data[name], "## template: jinja\n#cloud-config\n")
+      && contains(yamldecode(one([for f in yamldecode(local.worker_user_data[name]).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["kubelet-arg"], "cloud-provider=external")
+      && contains(yamldecode(one([for f in yamldecode(local.worker_user_data[name]).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["kubelet-arg"], "provider-id=aws:///${local.zone_b[m.region]}/{{ds.meta_data.instance_id+''}}")
+      && contains(yamldecode(one([for f in yamldecode(local.worker_user_data[name]).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["node-label"], "topology.kubernetes.io/region=${local.cloud_region}")
+    ])
+    error_message = "A worker joins without the external cloud provider, its provider ID or the cloud's region label."
+  }
+  assert {
+    condition = alltrue([for c, doc in local.control_plane_render :
+      strcontains(doc, "aws:///${local.zone_a[c]}/") && !strcontains(doc, "cloud-provider=external")
+    ])
+    error_message = "A control plane gets no provider ID, or joins tainted: then nothing could start the cloud controller."
+  }
+
   assert {
     condition = alltrue([for c in ["region-a", "region-b"] :
       jsondecode(one([for f in yamldecode(local.control_plane_render[c]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).enable_shared_pg == "true"

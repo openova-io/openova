@@ -19,6 +19,10 @@
 # on a missing ID: cloud-init then refuses the whole user data, so no node
 # registers without one. The bytes count here (first-boot-size): the unit file
 # has cloud-init's default mode 0644, and systemctl enable reloads the units.
+# The kubelet also runs with an external cloud provider: it registers the node
+# with the taint node.cloudprovider.kubernetes.io/uninitialized, so no pod
+# without a toleration of it lands here before the cloud controller has taken
+# the node over.
 write_files:
   - path: /etc/rancher/k3s/config.yaml
     permissions: '0600'
@@ -31,6 +35,7 @@ write_files:
         - topology.kubernetes.io/region=${region}
         - topology.kubernetes.io/zone=${zone}
       kubelet-arg:
+        - cloud-provider=external
         - provider-id=aws:///${zone}/{{ds.meta_data.instance_id+''}}
 %{ if tonumber(split(".", k3s_version)[1]) >= 35 ~}
         - feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true

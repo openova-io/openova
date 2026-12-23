@@ -5,10 +5,10 @@
 # differ: the node joins the server address of the facts (server_url), takes
 # its address from the cloud (no node-ip line), and carries the pool's labels
 # (node_labels) and taints (node_taints) from its join on. Everything else, the
-# registry file, the k3s release and its checksum, the provider ID of the
-# machine, the feature gates from k3s 1.35 on and the agent unit, is the
-# bootstrap worker's to the line. The node label key prefix and the marks
-# directory are the installation's (main.tf local.naming).
+# registry file, the k3s release and its checksum, the kubelet's external cloud
+# provider and provider ID, the feature gates from k3s 1.35 on and the agent
+# unit, is the bootstrap worker's to the line. The node label key prefix and the
+# marks directory are the installation's (main.tf local.naming).
 write_files:
   - path: /etc/rancher/k3s/registries.yaml
     permissions: '0600'
@@ -33,6 +33,7 @@ write_files:
 %{ endfor ~}
 %{ endif ~}
       kubelet-arg:
+        - cloud-provider=external
         - provider-id=aws:///${zone}/{{ds.meta_data.instance_id+''}}
 %{ if tonumber(split(".", k3s_version)[1]) >= 35 ~}
         - feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
