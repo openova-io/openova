@@ -1,4 +1,7 @@
 # Jobs the runner leaves out of a workflow it runs in push mode, one per line:
-# <workflow file> <job id>. Each needs a secret the runner does not have and does not make main
-# installable. No job is dropped now: the warm-up job of blueprint-release and catalyst-build
-# runs, with the robot's login from push-secrets.txt.
+# <workflow file> <job id>. The warm-up job of blueprint-release and catalyst-build runs, with the
+# robot's login from push-secrets.txt.
+# The runner stages and signs a given candidate; it does not promote one. These two jobs run only
+# with publish=true: a dispatch with that input stages and signs, and publishes nothing.
+release-train.yaml verdict
+release-train.yaml publish

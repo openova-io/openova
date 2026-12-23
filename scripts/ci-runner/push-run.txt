@@ -77,7 +77,12 @@ cut-release-candidate.yaml
 # Started only by `run-push.sh -dispatch ... commit=<sha>` (on GitHub a workflow_run after
 # services-build, which the runner does not start): pins the meter image of bp-model-gateway.
 build-bp-model-gateway.yaml
-# release-train.yaml it cuts, builds, stages and publishes a release; it installs nothing, and the flight and the gate are the two dispatches below (docs/RUNBOOKS.md 0.8)
+# Started only by `run-push.sh -dispatch release-train.yaml candidate_id=<id>` (no push trigger): verifies
+# the given candidate, runs the size gate on it, stages its release and signs what it staged; it installs
+# nothing. Without candidate_id the cut refuses before it writes (step-drop.txt; a cut is the dispatch of
+# cut-release-candidate.yaml above); publish=true promotes nothing (job-drop-push.txt). Its secrets:
+# push-secrets.txt. The jobs cut and stage may take 270 minutes, more than the 4 hours of a line without a bound.
+release-train.yaml timeout=12h
 # foundation-gate.yaml it runs the gate's tests against a Sovereign; release-gate.yaml below calls it, with the kubeconfigs that dispatch's lines of push-secrets.txt give
 # Started only by `run-push.sh -dispatch release-gate.yaml flight_run=<run> env=<label> ...` (the line a flight prints, or
 # a gate alone): the gate of an installation that runs (host-jobs.txt bind). Past 12 hours the run is killed and its last
