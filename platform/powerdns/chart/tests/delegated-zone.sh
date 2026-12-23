@@ -52,7 +52,7 @@
 #      writer's edge address, the one that serves port 53, on that port, the
 #      same update metadata, retrieved at once.
 #      D9 and D10 also: the key of the certificate challenges (store entry
-#      acme-challenge-key) is a second mounted file of both Jobs; each installs
+#      acme-solver-key) is a second mounted file of both Jobs; each installs
 #      it and each zone accepts updates signed with it, transfers still only
 #      with the other key. It reaches the namespace cert-manager as a Secret.
 #   D11 a secondary rendered before the network registry exists: its hook Job
@@ -263,7 +263,7 @@ run() {
   # shellcheck disable=SC2086
   timeout 25 env -i PATH="$tmp/bin:$PATH" HOME="$tmp" FAKE_CALLS="$tmp/calls" FAKE_QUERY="$tmp/query" FAKE_REPLY="$tmp/reply" FAKE_CREATE="${2:-201}" \
     FAKE_JOB_START="${JOB_START:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" FAKE_NOZONE="${NOZONE:-}" GEO_RECORDS="$(envof "$1" GEO_RECORDS)" \
-    $env TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/challenge-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k JOB_DEADLINE_SECONDS="${DEADLINE:-31}" sh "$tmp/job.sh" > "$tmp/out" 2>&1
+    $env TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/solver-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k JOB_DEADLINE_SECONDS="${DEADLINE:-31}" sh "$tmp/job.sh" > "$tmp/out" 2>&1
 }
 
 # D4
@@ -323,10 +323,10 @@ tk=TransferKeyOfTheStore0123456789abcdefghijklmnopqrstuvwxyzABCDEF
 printf '%s' "$tk" > "$tmp/tsig-key"
 # The challenge key, the same way.
 ck=ChallengeKeyOfTheStore0123456789abcdefghijklmnopqrstuvwxyzABCDE
-printf '%s' "$ck" > "$tmp/challenge-key"
+printf '%s' "$ck" > "$tmp/solver-key"
 spc='select(.kind == "SecretProviderClass" and .metadata.name == "powerdns-zone-transfer")'
-ces='select(.kind == "ExternalSecret" and .metadata.name == "acme-challenge-key")'
-cpush='select(.kind == "PushSecret" and .metadata.name == "acme-challenge-key-e1")'
+ces='select(.kind == "ExternalSecret" and .metadata.name == "acme-solver-key")'
+cpush='select(.kind == "PushSecret" and .metadata.name == "acme-solver-key-e1")'
 # The ordinary Job of a region of two or more: no hook, no deadline.
 peerjob='select(.kind == "Job" and (.metadata.name | test("^powerdns-zone-(writer|replica)-")))'
 peerenv() { yq "$peerjob | .spec.template.spec.containers[0].env[] | select(.name == \"$2\") | .value" "$1"; }
@@ -341,7 +341,7 @@ peer() {
   mapfile -t env < <(yq "$peerjob | .spec.template.spec.containers[0].env[] | select(.value != null) | .name + \"=\" + .value" "$1")
   timeout "$2" env -i PATH="$tmp/bin:$PATH" FAKE_CALLS="$tmp/calls" FAKE_READS="$tmp/reads" FAKE_LATE="${LATE:-0}" FAKE_REGISTRY="$tmp/registry-answer" \
     FAKE_CREATE="${CREATE:-201}" FAKE_ARRIVES="${ARRIVES:-0}" FAKE_QUERY="$tmp/query" FAKE_REPLY="$tmp/reply" \
-    "${env[@]}" TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/challenge-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k sh "$tmp/peer.sh" > "$tmp/out" 2>&1
+    "${env[@]}" TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/solver-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k sh "$tmp/peer.sh" > "$tmp/out" 2>&1
 }
 nokey() { # nokey <render> <D>: the hook Job, which Helm waits for, needs no transfer key
   [ -z "$(yq "$job | .spec.template.spec.volumes[] | select(.name == \"zone-transfer\") | .name" "$1")" ] \
@@ -361,13 +361,13 @@ mounted() { # mounted <render> <D>: the ordinary Job reads the key as a mounted 
     || fail "$2: the SecretProviderClass does not read the store entry zone-transfer-key: $(yq "$spc | .spec.parameters.objects" "$1")"
   [ "$(peerenv "$1" CHALLENGE_KEY_NAME) $(peerenv "$1" CHALLENGE_KEY_FILE)" = "acme-challenge /var/run/secrets/zone-transfer/challenge" ] \
     || fail "$2: the challenge key's name and file are '$(peerenv "$1" CHALLENGE_KEY_NAME) $(peerenv "$1" CHALLENGE_KEY_FILE)'"
-  [ "$(yq "$spc | .spec.parameters.objects" "$1" | yq '.[1].objectName + " " + .[1].secretPath + " " + .[1].secretKey')" = "challenge mounted/data/powerdns/sa/powerdns-zone-bootstrap/acme-challenge-key/e1 password" ] \
-    || fail "$2: the SecretProviderClass does not read the store entry acme-challenge-key: $(yq "$spc | .spec.parameters.objects" "$1")"
+  [ "$(yq "$spc | .spec.parameters.objects" "$1" | yq '.[1].objectName + " " + .[1].secretPath + " " + .[1].secretKey')" = "challenge mounted/data/powerdns/sa/powerdns-zone-bootstrap/acme-solver-key/e1 password" ] \
+    || fail "$2: the SecretProviderClass does not read the store entry acme-solver-key: $(yq "$spc | .spec.parameters.objects" "$1")"
   # The issuer of a region that does not write the zone signs with the Secret
   # of the same name in the namespace cert-manager.
-  [ "$(yq "$ces | .spec.target.name + \" \" + .spec.data[0].remoteRef.key + \" \" + .spec.target.template.data.password + \" \" + .spec.target.template.metadata.annotations[\"reflector.v1.k8s.emberstack.com/reflection-auto-namespaces\"]" "$1")" = 'acme-challenge-key openova/apps/powerdns/acme-challenge-key/e1 {{ .password }} cert-manager' ] \
-    || fail "$2: no ExternalSecret acme-challenge-key whose Secret is copied into the namespace cert-manager: $(yq "$ces | .spec" "$1")"
-  grep -qF 'powerdns/sa/powerdns-zone-bootstrap/acme-challenge-key/e1 ' "$1" || fail "$2: no birth Job writes the mounted copy of acme-challenge-key"
+  [ "$(yq "$ces | .spec.target.name + \" \" + .spec.data[0].remoteRef.key + \" \" + .spec.target.template.data.password + \" \" + .spec.target.template.metadata.annotations[\"reflector.v1.k8s.emberstack.com/reflection-auto-namespaces\"]" "$1")" = 'acme-solver-key openova/apps/powerdns/acme-solver-key/e1 {{ .password }} cert-manager' ] \
+    || fail "$2: no ExternalSecret acme-solver-key whose Secret is copied into the namespace cert-manager: $(yq "$ces | .spec" "$1")"
+  grep -qF 'powerdns/sa/powerdns-zone-bootstrap/acme-solver-key/e1 ' "$1" || fail "$2: no birth Job writes the mounted copy of acme-solver-key"
   [ "$(yq "$peerjob" "$1" | grep -c sha256sum)" = 0 ] || fail "$2: the Job computes a key with sha256sum: $(yq "$peerjob" "$1" | grep sha256sum)"
 }
 api=http://powerdns:8081/api/v1/servers/localhost
@@ -403,7 +403,7 @@ has "POST $api/tsigkeys {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256
 has "PUT $api/tsigkeys/acme-challenge. {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256\",\"key\":\"$ck\"}" D9
 grep -q 'tsig_key_ids.*acme-challenge' "$tmp/calls" && fail "D9 the challenge key may transfer a zone: $(grep 'tsig_key_ids.*acme-challenge' "$tmp/calls")"
 [ "$(yq "$cpush | .spec.updatePolicy + \" \" + (.spec.secretStoreRefs | map(.name) | join(\",\"))" "$tmp/writer.yaml")" = "IfNotExists openbao,vault-b" ] \
-  || fail "D9 the primary does not write acme-challenge-key once into its own store and region b's: $(yq "$cpush | .spec" "$tmp/writer.yaml")"
+  || fail "D9 the primary does not write acme-solver-key once into its own store and region b's: $(yq "$cpush | .spec" "$tmp/writer.yaml")"
 for z in t1.sov.test. sov.test.; do
   has "PUT $api/zones/$z {\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"zone-transfer.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D9 $z"
   replicated "$z" "D9 $z"
@@ -415,7 +415,7 @@ pass "D9 two regions, the writer: the hook needs no transfer key; the ordinary J
 nokey "$tmp/secondary.yaml" D10
 mounted "$tmp/secondary.yaml" D10
 grep -qF 'zone-transfer-key/e1 64' "$tmp/secondary.yaml" && fail "D10 a secondary generates a zone-transfer-key of its own"
-[ -z "$(yq "$cpush | .metadata.name" "$tmp/secondary.yaml")" ] || fail "D10 a secondary generates an acme-challenge-key of its own"
+[ -z "$(yq "$cpush | .metadata.name" "$tmp/secondary.yaml")" ] || fail "D10 a secondary generates an acme-solver-key of its own"
 run "$tmp/secondary.yaml" || fail "D10 the secondary's hook Job failed: $(tail -5 "$tmp/out")"
 grep -q -e /tsigkeys -e /zones "$tmp/calls" && fail "D10 the secondary's hook Job touches a key or a zone: $(cat "$tmp/calls")"
 [ "$(peerenv "$tmp/secondary.yaml" ZONE_ROLE) $(peerenv "$tmp/secondary.yaml" WRITER_ADDRESS)" = "secondary 192.0.2.21" ] \
@@ -450,7 +450,7 @@ diff <(yq "$job" "$tmp/upgrade.yaml") <(yq "$job" "$tmp/one.yaml") > /dev/null |
 [ -z "$(yq "$peerjob | .metadata.name" "$tmp/one.yaml")$(yq "$peerjob | .metadata.name" "$tmp/install.yaml")" ] || fail "D12 one region has a Job for the other regions"
 grep -q -e 'primary=yes' -e 'secondary=yes' "$tmp/one.yaml" || fail "D12 the server is not ready to replicate"
 for f in one install; do
-  grep -qi 'acme-challenge' "$tmp/$f.yaml" && fail "D12 one region has a challenge key: $(grep -i -m 3 'acme-challenge' "$tmp/$f.yaml")"
+  grep -qi -e 'acme-challenge' -e 'acme-solver-key' "$tmp/$f.yaml" && fail "D12 one region has a challenge key: $(grep -i -m 3 -e 'acme-challenge' -e 'acme-solver-key' "$tmp/$f.yaml")"
 done
 pass "D12 one region renders the Job as before"
 

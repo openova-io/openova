@@ -258,14 +258,14 @@ data:
   zones.json: |
     {{ .Values.zones | toJson }}
 {{- $tk := index (.Values.generatedSecrets | default dict) "zone-transfer-key" | default dict }}
-{{- $ck := index (.Values.generatedSecrets | default dict) "acme-challenge-key" | default dict }}
+{{- $ck := index (.Values.generatedSecrets | default dict) "acme-solver-key" | default dict }}
 {{- if $multi }}
 {{- $baoAddr := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) }}
 ---
 # NET-200: the zone-transfer key, its own store entry (values.yaml
 # generatedSecrets.zone-transfer-key), read as a file by the CSI driver;
 # no Secret object. The second file is the key of the certificate challenges
-# (values.yaml generatedSecrets.acme-challenge-key).
+# (values.yaml generatedSecrets.acme-solver-key).
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
 metadata:
@@ -285,7 +285,7 @@ spec:
         secretPath: {{ printf "mounted/data/%s/sa/%s/zone-transfer-key/e%d" .Release.Namespace (required "generatedSecrets.zone-transfer-key.serviceAccount is required" $tk.serviceAccount | toString) (int (required "generatedSecrets.zone-transfer-key.epoch is required" $tk.epoch)) }}
         secretKey: password
       - objectName: challenge
-        secretPath: {{ printf "mounted/data/%s/sa/%s/acme-challenge-key/e%d" .Release.Namespace (toString $tk.serviceAccount) (int (required "generatedSecrets.acme-challenge-key.epoch is required" $ck.epoch)) }}
+        secretPath: {{ printf "mounted/data/%s/sa/%s/acme-solver-key/e%d" .Release.Namespace (toString $tk.serviceAccount) (int (required "generatedSecrets.acme-solver-key.epoch is required" $ck.epoch)) }}
         secretKey: password
 {{- end }}
 ---
@@ -1198,7 +1198,7 @@ template:
     annotations:
       # A new key is a new epoch: the Job runs again and installs it.
       catalyst.openova.io/zone-transfer-key-epoch: {{ .keyEpoch | quote }}
-      catalyst.openova.io/acme-challenge-key-epoch: {{ .challengeKeyEpoch | quote }}
+      catalyst.openova.io/acme-solver-key-epoch: {{ .challengeKeyEpoch | quote }}
   spec:
     # Never: only a new pod gets a new token of the service account.
     restartPolicy: Never

@@ -172,7 +172,7 @@ func zdIssuer(solvers ...string) obj {
 		}
 		if server, ok := strings.CutPrefix(f[0], "update:"); ok {
 			solver = obj{"dns01": obj{"rfc2136": obj{"nameserver": server, "tsigKeyName": "acme-challenge", "tsigAlgorithm": "HMACSHA256",
-				"tsigSecretSecretRef": obj{"name": "acme-challenge-key", "key": "password"}}}}
+				"tsigSecretSecretRef": obj{"name": "acme-solver-key", "key": "password"}}}}
 		}
 		if server, ok := strings.CutPrefix(f[0], "unsigned:"); ok {
 			solver = obj{"dns01": obj{"rfc2136": obj{"nameserver": server}}}
