@@ -153,6 +153,7 @@ export async function run(deps: RouteDeps, model: string, g: Generation, sink: S
     sink[kind](choice, delta);
   };
   const even: Sink = {
+    start: () => sink.start?.(),
     text: text("text"),
     reasoning: text("reasoning"),
     toolStart(choice, index, id, name) {

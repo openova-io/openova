@@ -523,6 +523,7 @@ export class AxonEngine implements Engine {
   private async answer(choice: number, shared: Shared, begin?: () => void): Promise<Answer> {
     // The other answers of an admitted request wait for a slot as long as it takes: their caller may be reading already.
     await this.slot(shared.all, choice > 0);
+    if (choice === 0) shared.sink?.start?.();
     const own = new AbortController();
     const stop = () => own.abort(shared.all.reason);
     shared.all.addEventListener("abort", stop, { once: true });

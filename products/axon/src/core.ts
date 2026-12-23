@@ -109,8 +109,10 @@ export interface Answer {
   usage: Usage;
 }
 
-/** Receives deltas of answer `choice` as they arrive. Nothing is called before the first real delta. */
+/** Receives deltas of answer `choice` as they arrive. Nothing but start() is called before the first real delta. */
 export interface Sink {
+  /** The first answer has left the queue. It may come again, when the request is asked anew. */
+  start?(): void;
   text(choice: number, delta: string): void;
   reasoning(choice: number, delta: string): void;
   toolStart(choice: number, index: number, id: string, name: string): void;
