@@ -761,7 +761,7 @@ checks:
   implementation: scripts/local-pack.sh
   delivered_by: CLD-087
 - id: CLD-G12
-  title: Zero-change plan on a copy of the live working directory of every provider group with regenerated variables
+  title: Zero-change plan on a copy of every provider group's working directory, variables regenerated
   owner: CLD
   state: required
   runs_in: [cloud]
