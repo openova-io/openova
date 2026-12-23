@@ -167,6 +167,10 @@ spec:
             # --state-dir wins.
             - --state-dir
             - /var/chepherd/state
+            # The code folder, on a volume of its own: agents may start others
+            # here. One that is started without a folder works in the home.
+            - --cwd
+            - /var/chepherd/repo
             {{- if .Values.agent.solo }}
             - --no-shepherd       # solo: a single worker agent, no supervisor
             {{- end }}
