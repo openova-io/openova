@@ -99,7 +99,7 @@ than 256 levels is a 400 wherever it stands.
 | Responses: `conversation`, tools of type `custom`, `file_id` | native. An item whose id the conversation or the input has already is refused, as OpenAI does |
 | Responses: `text.verbosity`, a `reasoning.summary` other than `auto` | emulated |
 | Responses: `max_tool_calls` | native: the limit of the web searches, the one built-in tool |
-| Responses: `context_management` with `compaction` and its `compact_threshold`, an input that ends with a `compaction_trigger` | emulated: the model writes a summary of the context, and one `compaction` item takes its place in the output, for the model and for the turns after it. The user's latest messages, up to a quarter of the threshold, stand in it word for word, and what the model has not answered yet stays whole. The size is an estimate of one token for four bytes; without a threshold it is three quarters of the model's context. Nothing is compacted where it would save less than a quarter of the threshold. The usage holds both runs |
+| Responses: `context_management` with `compaction` and its `compact_threshold`, an input that ends with a `compaction_trigger` | emulated: the model writes a summary of the context, and one `compaction` item takes its place in the output, for the model and for the turns after it. The user's latest messages, up to a quarter of the threshold, stand in it word for word, and what the model has not answered yet stays whole. The size is an estimate of one token for four bytes; without a threshold it is three quarters of the model's context. Nothing is compacted where it would save less than a quarter of the threshold. The usage holds both runs. The summary is ordered as a later system message, so on the models that take none it reads the context without the cache |
 | Responses: `truncation: auto` | emulated where it is needed: when the provider finds the context too long, its beginning is dropped, in steps so that the next turns find the rest in the cache. What the operator said stays, and what the model has not answered yet |
 | Responses: `background_options` | native: a response is generated as soon as there is a place, which is within each `completion_window` |
 | Responses: `include` (but for `web_search_call.action.sources`, which is native), `access_programs`, `storage_routing`, `image` | ignored |
@@ -142,8 +142,8 @@ earlier messages as they were.
   model: 1,024 on Sonnet 4.6, 4,096 on Haiku 4.5.
 - **Organizations do not share a cache.** For a request with the header
   `x-openova-organization`, the system text opens with one constant line,
-  `[tenant <digest>]`, and the first tool carries it too, so that no Organization
-  can test by the cache counts what another one sent. A web search as the only tool
+  the comment `<!-- <digest> -->`, and the first tool carries it too, so that no
+  Organization can test by the cache counts what another one sent. A web search as the only tool
   is the provider's own and carries no text: two Organizations can share the entry
   of its settings, and nothing after it.
 

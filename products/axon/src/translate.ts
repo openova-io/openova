@@ -843,9 +843,11 @@ function breakpoint(c: Conversation, at: number, ttl: CacheTtl): void {
   }
 }
 
-/** Opens what is an organization's own: the provider's cache is by account, and its hits would tell one what another sent. */
-const tenantLine = (organization: string) =>
-  `[tenant ${createHash("sha256").update(`axon tenant ${organization}`).digest("hex").slice(0, 16)}]`;
+/**
+ * Opens what is an organization's own: the provider's cache is by account, and its hits would tell one
+ * what another sent. A comment that says nothing: a line with the word "tenant" made Haiku 4.5 wary of its user.
+ */
+const ownLine = (organization: string) => `<!-- ${createHash("sha256").update(`axon tenant ${organization}`).digest("hex").slice(0, 16)} -->`;
 
 /** One chat completion request as a Generation; throws HttpError 400 or 404 for a request that cannot be one. */
 export function chatToGeneration(req: unknown, ctx: TranslateContext): Generation {
@@ -1019,15 +1021,16 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
 
   let text = system;
   if (ctx.organization !== "") {
-    const line = tenantLine(ctx.organization);
+    const line = ownLine(ctx.organization);
     text = `${line}\n${text}`;
     // the tools come before the system text, and the kit ends a cache entry between them and the caller's text
     if (tools.length > 0 && tools[0] !== search) body.tools = [{ ...tools[0], description: [tools[0].description, line].filter(Boolean).join("\n") }, ...tools.slice(1)];
   } else {
     // a caller without an organization must not write the line of one
-    text = text.replace(/^\s*\[tenant /, "[ tenant ");
+    text = text.replace(/^\s*<!--(?= [0-9a-f]{16} -->)/, "<!-- ");
     const said = tools[0]?.description;
-    if (typeof said === "string" && said.includes("[tenant ")) body.tools = [{ ...tools[0], description: said.replaceAll("[tenant ", "[ tenant ") }, ...tools.slice(1)];
+    const other = typeof said === "string" ? said.replace(/<!--(?= [0-9a-f]{16} -->)/g, "<!-- ") : said;
+    if (other !== said) body.tools = [{ ...tools[0], description: other }, ...tools.slice(1)];
   }
   // The provider holds each argument of a call back until it is complete and checked; a caller that streams
   // wants it as it is written. It is no part of the keys above: the provider's cache serves both ways.

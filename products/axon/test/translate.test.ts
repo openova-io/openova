@@ -165,7 +165,7 @@ test("an organization shares no cache entry with another, nor with a caller that
   const o = { model: "top", messages: [{ role: "system", content: "S" }, hi], tools: [fn("a", { description: "d" }), fn("b")] };
   const [none, a, b] = ["", "acme", "other"].map((organization) => gen(o, { organization }).spec);
   assert.equal(none.system, "S");
-  assert.match(a.system, /^\[tenant [0-9a-f]{16}\]\nS$/);
+  assert.match(a.system, /^<!-- [0-9a-f]{16} -->\nS$/);
   assert.equal(new Set([none, a, b].map((s) => s.system)).size, 3);
   // the kit's own block ends a cache entry right after the tools
   assert.equal(new Set([none, a, b].map((s) => JSON.stringify(s.body.tools))).size, 3);
