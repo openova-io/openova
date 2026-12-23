@@ -869,6 +869,10 @@ test("a choice is an enum, unwrapped", () => {
     assert.equal(g.unwrap, "choice");
     assert.deepEqual((g.spec.body.output_config as Any).format.schema.properties, { choice: { type: "string", enum: ["yes", "no"] } });
   }
+  // a grammar would have the model answer before it has searched
+  const beside = gen({ guided_choice: ["yes", "no"], web_search_options: {} });
+  assert.deepEqual([beside.spec.body.output_config, beside.unwrap, beside.emulated.includes("guided_choice")], [undefined, "choice", true]);
+  assert.match(beside.spec.system, /"enum":\["yes","no"\]/);
   for (const guided_choice of [[], "yes", [1], [""], {}]) refused({ guided_choice }, "invalid_request", "guided_choice");
 });
 

@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { MAX_RUN_BYTES, MAX_RUNS, Run, Runs } from "../src/background.js";
+import type { FastifyReply } from "fastify";
+import { EventEmitter } from "node:events";
+import { follow, Log, MAX_RUN_BYTES, MAX_RUNS, Run, Runs } from "../src/background.js";
+import { Events } from "../src/routes/shared.js";
 import { LruStore } from "../src/store.js";
 import { answer, events, fails, failsLate, HttpError, says, type Script, serve, type Server, waitsForAbort } from "./fake-engine.js";
 
@@ -304,7 +307,7 @@ test("nor all of the memory", async () => {
   const runs = new Runs();
   const add = async (organization: string, bytes: number) => {
     const run = new Run(organization, { response: {}, input: [] }, bytes);
-    await runs.start(`${organization}${Math.random()}`, run, async () => {}, () => new Promise((resolve) => run.abort.signal.addEventListener("abort", () => resolve())));
+    await runs.start(`${organization}${Math.random()}`, run, async () => {}, () => new Promise((resolve) => run.abort.signal.addEventListener("abort", () => resolve())), assert.fail);
   };
   const refused = (e: HttpError) => e.status === 429;
   await add("one", MAX_RUN_BYTES / 2 - 10);
@@ -321,7 +324,7 @@ test("one that is under way cannot be continued, and is gone when it is deleted"
   await until(id, "in_progress");
   const r = await post({ background: false, previous_response_id: id });
   assert.deepEqual([r.status, (await r.json()).error.param], [400, "previous_response_id"]);
-  assert.deepEqual(await (await call(id, "DELETE")).json(), { id, object: "response", deleted: true });
+  assert.deepEqual(await (await call(id, "DELETE")).json(), { id, object: "response.deleted", deleted: true });
   assert.equal(s.engine.active, 0);
   await sleep(20);
   assert.equal((await call(id)).status, 404);
@@ -329,4 +332,60 @@ test("one that is under way cannot be continued, and is gone when it is deleted"
   const streamed = events(await (await post({ stream: true })).text())[0].response.id;
   assert.equal((await call(streamed, "DELETE")).status, 200);
   assert.equal((await call(`${streamed}?stream=true`)).status, 404);
+});
+
+test("a request counts with all it holds, whatever the model is asked of it", async () => {
+  s.engine.script = waitsForAbort;
+  const more = { unknown: "x".repeat(MAX_RUN_BYTES / 5) };
+  const [one, two] = [await start(more), await start(more)];
+  const third = await post(more);
+  assert.deepEqual([one.status, two.status, third.status], ["queued", "queued", 429]);
+  await Promise.all([cancel(one.id), cancel(two.id)]);
+  // one alone may be larger than the share of its organization
+  const runs = new Runs();
+  await runs.start("a", new Run("one", { response: {}, input: [] }, MAX_RUN_BYTES - 1), async () => {}, async () => {}, assert.fail);
+  await runs.close();
+});
+
+test("the events of a streamed run count before they are told", () => {
+  const log = new Log();
+  const run = new Run("one", { response: {}, input: [] }, 100, log, 1000);
+  assert.equal(run.bytes, 1100);
+  log.push("x".repeat(2000));
+  assert.ok(run.bytes >= 2100);
+});
+
+test("a run that cannot begin, or goes wrong when nobody waits any more, leaves its place and harms no other", async () => {
+  const runs = new Runs();
+  const run = () => new Run("one", { response: {}, input: [] }, 1, new Log());
+  await assert.rejects(runs.start("a", run(), async () => assert.fail("no store"), async () => {}, assert.fail), /no store/);
+  const told: unknown[] = [];
+  const late = run();
+  await runs.start("b", late, async () => {}, async () => assert.fail("too late"), (err) => told.push(err));
+  await late.done;
+  assert.match(String(told), /too late/);
+  assert.deepEqual([runs.get("one", "a"), runs.get("one", "b"), late.log!.ended], [undefined, undefined, true]);
+});
+
+test("the backend is told that nobody waits for a background response", async () => {
+  const { id } = await start();
+  await until(id, "completed");
+  await (await post({ background: false })).text();
+  assert.deepEqual(s.engine.seen.map((g) => g.patient), [true, undefined]);
+});
+
+test("who follows a run and stops reading is cut off", async () => {
+  const raw = Object.assign(new EventEmitter(), {
+    destroyed: false, writableEnded: false, writableNeedDrain: true, writableLength: 0,
+    writeHead() {}, write() {}, end() {},
+    destroy() {
+      raw.destroyed = true;
+      raw.emit("close");
+    },
+  });
+  const reply = { raw, elapsedTime: 1, getHeaders: () => ({}), hijack() {} } as unknown as FastifyReply;
+  const log = new Log();
+  log.push('{"type":"response.created"}');
+  await follow(log, 0, reply, new Events(reply, () => ({})), 20);
+  assert.equal(raw.destroyed, true);
 });

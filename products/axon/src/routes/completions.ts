@@ -100,7 +100,7 @@ export async function completionsRoute(app: FastifyInstance, deps: RouteDeps): P
         if (a) send([{ ...part(""), finish_reason: a.finishReason, stop_reason: a.stopReason }], continuous ? usageOf(tokensOf([a])) : null);
         else send([part(text)]);
       };
-      return { ...silent, text: (i, delta) => say(i, delta), done: (i, a) => say(i, "", a) };
+      return { ...silent, unheard: false, text: (i, delta) => say(i, delta), done: (i, a) => say(i, "", a) };
     };
 
     // The first failure stops the other prompts and is the one answered.

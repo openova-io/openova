@@ -328,8 +328,35 @@ test("a form of very many parts, and a file id that is no string, are a 400", as
   const part = '--b\r\ncontent-disposition: form-data; name="a"; filename="a"\r\n\r\n\r\n';
   const r = await fetch(`${s.url}/v1/files`, { method: "POST", headers: { "content-type": "multipart/form-data; boundary=b" }, body: `${part.repeat(17)}--b--\r\n` });
   assert.deepEqual([r.status, ((await r.json()) as Any).error.message], [400, "The form has more than 16 parts."]);
+  // whatever else the header says
+  for (const type of ["xboundary=zzz; boundary=b", 'a="; boundary=zzz"; boundary=b', "boundary=b; boundary=zzz", 'boundary="b"']) {
+    const hidden = await fetch(`${s.url}/v1/files`, { method: "POST", headers: { "content-type": `multipart/form-data; ${type}` }, body: `${part.repeat(17)}--b--\r\n` });
+    assert.equal(hidden.status, 400, type);
+  }
   for (const file_id of [{ toString: 1 }, [{ toString: 1 }], true]) {
     const bad = await chat({ messages: [{ role: "user", content: [{ type: "file", file: { file_id } }] }] });
     assert.deepEqual([bad.status, (await bad.json()).error.code], [400, "file_not_found"]);
+  }
+});
+
+test("a file uploaded while an expired one is named is in the list", async () => {
+  const clock = Date.now;
+  let ahead = 0;
+  Date.now = () => clock() + ahead;
+  try {
+    const mine = org("lists");
+    for (let i = 0; i < 24; i++) {
+      const [, old] = await upload("old", { purpose: "user_data", "expires_after[anchor]": "created_at", "expires_after[seconds]": "3600" }, mine);
+      ahead += 3_700_000;
+      const naming = async () => {
+        for (let k = i % 12; k > 0; k--) await new Promise((r) => setImmediate(r));
+        await (await chat({ messages: [{ role: "user", content: [{ type: "file", file: { file_id: old.id } }] }] }, mine)).text();
+      };
+      const [[, fresh]] = await Promise.all([upload("new", { purpose: "user_data" }, mine), naming()]);
+      const [, list] = await call("GET", "/v1/files", mine);
+      assert.ok(list.data.some((f: Any) => f.id === fresh.id), `round ${i}`);
+    }
+  } finally {
+    Date.now = clock;
   }
 });

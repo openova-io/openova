@@ -156,9 +156,11 @@ export async function run(deps: RouteDeps, model: string, g: Generation, sink: S
     sink[kind](choice, delta);
   };
   const even: Sink = {
+    unheard: sink.unheard,
     start: () => sink.start?.(),
-    searched: (choice, search) => sink.searched?.(choice, search),
-    cited: (choice, citation) => sink.cited?.(choice, citation),
+    // the engine asks whether there is one: an answer that nobody was told of can still be asked anew
+    searched: sink.searched && ((choice, search) => sink.searched!(choice, search)),
+    cited: sink.cited && ((choice, citation) => sink.cited!(choice, citation)),
     text: text("text"),
     reasoning: text("reasoning"),
     toolStart(choice, index, id, name) {
@@ -211,7 +213,7 @@ export function placeOf(text: string, { start, end }: Pick<Citation, "start" | "
 }
 
 /** For an answer sent whole. */
-export const silent: Sink = { text() {}, reasoning() {}, toolStart() {}, toolArgs() {}, done() {} };
+export const silent: Sink = { unheard: true, text() {}, reasoning() {}, toolStart() {}, toolArgs() {}, done() {} };
 
 /** A caller that reads this much slower than the answer comes is cut off, so that it cannot fill the memory. */
 export const MAX_UNREAD = 16 * 1024 * 1024;
@@ -261,13 +263,16 @@ export class Events {
   }
 }
 
+/** A value of the caller for a message: any but a string is told by its kind. */
+export const shown = (value: unknown): string => JSON.stringify(typeof value === "string" ? value.slice(0, 64) : typeof value);
+
 /** An error after the stream opened: told to `tell`, then the stream ends. Before that it is thrown on, with its own status. */
 export function failStream(events: Events | undefined, err: unknown, request: FastifyRequest, reply: FastifyReply, tell?: (err: HttpError) => void): void {
   if (!events?.opened) throw err;
   if (err instanceof Disconnected) return void reply.raw.destroy();
   if (!(err instanceof HttpError)) request.log.error(err);
-  const shown = toHttpError(err);
-  if (tell) tell(shown);
-  else events.send(errorBody(shown));
+  const error = toHttpError(err);
+  if (tell) tell(error);
+  else events.send(errorBody(error));
   events.end();
 }

@@ -173,7 +173,7 @@ test("kept responses belong to their organization and can be deleted; store fals
   assert.equal(cancel.status, 400);
   // the SDKs send a JSON content type without a body
   const gone = await get(id, "DELETE", { ...acme, "content-type": "application/json" });
-  assert.deepEqual(await gone.json(), { id, object: "response", deleted: true });
+  assert.deepEqual(await gone.json(), { id, object: "response.deleted", deleted: true });
   assert.equal((await get(id, "GET", acme)).status, 404);
   const not = await (await post({ store: false })).json();
   assert.equal(not.store, false);
@@ -375,4 +375,66 @@ test("fields without effect are named, under the name they have here", async () 
   assert.equal(r.status, 200);
   assert.deepEqual(r.headers.get("x-openova-ignored")!.split(",").sort(), ["logit_bias", "moderation", "prompt_cache_options", "service_tier", "stream_options.include_obfuscation", "temperature"]);
   assert.deepEqual(r.headers.get("x-openova-emulated")!.split(",").sort(), ["reasoning.summary", "text.format"]);
+});
+
+test("a response that cannot be kept ends its stream with an error", async () => {
+  const store = new LruStore({ maxBytes: 1e6, ttlMs: 1e9 });
+  store.put = async () => assert.fail("the disk is full");
+  const own = await serve({ store });
+  try {
+    const all = events(await (await own.post("/v1/responses", { model: "sim-default", input: "hi", stream: true })).text());
+    assert.deepEqual([all.at(-1).type, all.at(-1).response.error.code], ["response.failed", "server_error"]);
+    assert.equal((await own.post("/v1/responses", { model: "sim-default", input: "hi" })).status, 500);
+  } finally {
+    await own.close();
+  }
+});
+
+test("a chain counts by its items: large instructions in every turn do not end it", async () => {
+  const instructions = "Follow the rules. ".repeat(60_000);
+  let previous_response_id: string | undefined;
+  for (let i = 0; i < 40; i++) {
+    const r = await post({ instructions, input: `turn ${i}`, previous_response_id });
+    assert.equal(r.status, 200, `turn ${i}`);
+    previous_response_id = (await r.json()).id;
+  }
+  assert.equal(messages(39).length, 79);
+});
+
+test("the input items of a response whose predecessor was deleted are still listed", async () => {
+  const first = await (await post({ input: "one" })).json();
+  const second = await (await post({ input: "two", previous_response_id: first.id })).json();
+  const listed = async () => (await (await get(`${second.id}/input_items?order=asc`)).json()).data.map((i: any) => i.content[0].text);
+  assert.deepEqual(await listed(), ["one", "Hello there", "two"]);
+  await get(first.id, "DELETE");
+  assert.deepEqual(await listed(), ["two"]);
+  assert.equal((await post({ previous_response_id: second.id })).status, 400);
+});
+
+test("an item that is there already is refused by its id", async () => {
+  const first = await (await post({ input: [{ role: "user", content: "one", id: "mine" }] })).json();
+  for (const [more, id] of [
+    [{ previous_response_id: first.id, input: [...first.output, { role: "user", content: "two" }] }, first.output[0].id],
+    [{ previous_response_id: first.id, input: [{ role: "user", content: "two", id: "mine" }] }, "mine"],
+    [{ input: [{ role: "user", content: "a", id: "x" }, { role: "user", content: "b", id: "x" }] }, "x"],
+  ] as const) {
+    const r = await post(more);
+    const { error } = await r.json();
+    assert.deepEqual([r.status, error.param, error.message], [400, "input", `Duplicate item found with id ${id}. Remove duplicate items from your input and try again.`]);
+  }
+});
+
+test("a type that is no string is a 400, wherever it stands", async () => {
+  for (const type of [{ toString: 1 }, [["web_search"]], 5, null]) {
+    for (const more of [
+      { input: [{ type, role: "user" }] }, { input: [{ role: "user", content: [{ type, text: "a" }] }] }, { tools: [{ type, name: "f" }] },
+      { tools: [{ type: "web_search" }], tool_choice: { type } }, { tools: [{ type: "web_search" }], tool_choice: { type: "allowed_tools", mode: "auto", tools: [{ type }] } },
+    ]) {
+      const r = await post(more);
+      // null is as good as none for an item with a role
+      if (type === null && "input" in more) continue;
+      assert.equal(r.status, 400, JSON.stringify(more));
+    }
+    if (type !== null) assert.equal((await s.post("/v1/conversations", { items: [{ type, role: "user", content: "a" }] })).status, 400);
+  }
 });

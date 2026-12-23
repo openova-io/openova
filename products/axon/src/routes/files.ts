@@ -2,6 +2,7 @@
 // store of the responses, and sends the content with each request that names the file.
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { HttpError } from "../core.js";
+import type { ResponseStore } from "../store.js";
 import { Listed, pageOf } from "./listed.js";
 import { bad, isObject, type Json, newId, nowSeconds, organizationOf, type RouteDeps, storeOf } from "./shared.js";
 
@@ -36,7 +37,14 @@ function typeOf(b: Buffer): string {
 
 const missing = (id: unknown, param: string, status = 404) => new HttpError(status, "file_not_found", `No such File object: ${typeof id === "string" ? id.slice(0, 100) : "the id is no string"}`, undefined, param);
 
-const filesOf = (deps: RouteDeps) => new Listed<FileObject>(storeOf(deps), "files");
+/** One for each store: the changes of a list wait for each other. */
+const lists = new WeakMap<ResponseStore, Listed<FileObject>>();
+function filesOf(deps: RouteDeps): Listed<FileObject> {
+  const store = storeOf(deps);
+  let files = lists.get(store);
+  if (!files) lists.set(store, (files = new Listed<FileObject>(store, "files")));
+  return files;
+}
 
 /** A kept file, counted against the memory of all requests: its text and what is read out of it. */
 async function load(files: Listed<FileObject>, request: FastifyRequest, id: unknown): Promise<Kept | undefined> {
@@ -80,10 +88,11 @@ export async function withFiles(deps: RouteDeps, request: FastifyRequest, messag
   }
 }
 
+/** What stands between the parts of a form. */
+const BOUNDARY = /;\s*boundary=(?:"([\w'()+,./:=? -]{1,70})"|([\w'()+,./:=?-]{1,70}))\s*(?:;|$)/i;
+
 /** Whether a form has more parts than a file needs; told from its bytes, before any part is read. */
-function crowded(body: Buffer, type: string): boolean {
-  const boundary = /boundary="?([^";]+)/i.exec(type)?.[1];
-  if (boundary === undefined) return false;
+function crowded(body: Buffer, boundary: string): boolean {
   const mark = `--${boundary}`;
   let parts = 0;
   for (let at = body.indexOf(mark); at >= 0; at = body.indexOf(mark, at + mark.length)) if (++parts > MAX_PARTS) return true;
@@ -118,8 +127,12 @@ export async function filesRoute(app: FastifyInstance, deps: RouteDeps): Promise
       if (!Buffer.isBuffer(request.body)) throw bad("The request must be a form of type multipart/form-data, with 'file' and 'purpose'.", null);
       // The parsed form and the base64 text are held beside the body.
       request.reserve(request.body.length * 3);
-      const type = request.headers["content-type"] as string;
-      if (crowded(request.body, type)) throw bad(`The form has more than ${MAX_PARTS} parts.`, null);
+      const named = BOUNDARY.exec(request.headers["content-type"] as string);
+      const boundary = named?.[1] ?? named?.[2];
+      if (boundary === undefined) throw bad("The form could not be read: expected multipart/form-data with a boundary.", null);
+      if (crowded(request.body, boundary)) throw bad(`The form has more than ${MAX_PARTS} parts.`, null);
+      // It is read with the boundary that was counted, whatever else the header says.
+      const type = `multipart/form-data; boundary="${boundary}"`;
       let form: FormData;
       try {
         form = await new Response(new Uint8Array(request.body), { headers: { "content-type": type } }).formData();

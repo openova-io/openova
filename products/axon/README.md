@@ -62,7 +62,8 @@ named in the response header `x-openova-emulated`. **Ignored**: accepted without
 effect; named in `x-openova-ignored` unless the value is the neutral one.
 **Refused**: 400 with the field in `param`. A field unknown to both APIs is
 accepted silently, as vLLM does. A wrong type or range of a field that is honoured
-is always a 400; of an ignored or unused field it may be accepted.
+is always a 400; of an ignored or unused field it may be accepted. JSON nested deeper
+than 256 levels is a 400 wherever it stands.
 
 | Field | Result |
 |---|---|
@@ -81,7 +82,7 @@ is always a 400; of an ignored or unused field it may be accepted.
 | `n` up to 8 | native: one run each |
 | `max_tokens`, `max_completion_tokens` | native; default `AXON_DEFAULT_MAX_TOKENS`. Emulated beside reasoning on a model with a token budget, where the limit is not above the budget: the budget is added to it. `/v1/completions` defaults to 16, and to 1024 on a model that always thinks (emulated) |
 | `stop`, `include_stop_str_in_output` | native, up to 16 strings; those beyond the provider's limit are cut by Axon |
-| `response_format` `json_schema`; vLLM `guided_json`, `structured_outputs.json`, `guided_choice`, `structured_outputs.choice` | native: constrained decoding. Keywords the grammar lacks (such as `pattern` and `maxLength`) move into the description, which guides and does not guarantee; a schema with free keys or recursion, or over the provider's limits, is emulated by an instruction, and so is every schema beside a web search |
+| `response_format` `json_schema`; vLLM `guided_json`, `structured_outputs.json`, `guided_choice`, `structured_outputs.choice` | native: constrained decoding. Keywords the grammar lacks (such as `pattern` and `maxLength`) move into the description, which guides and does not guarantee; a schema with free keys or recursion, or over the provider's limits, is emulated by an instruction, and so is every schema and choice beside a web search |
 | `response_format` `json_object` | emulated by an instruction |
 | `guided_regex`, `guided_grammar`, `structural_tag` | refused |
 | `reasoning_effort`; vLLM `chat_template_kwargs.enable_thinking` or `.thinking` | native on models with effort levels, a token budget on others; the reasoning comes back as `reasoning_content` and `reasoning`. Ignored beside a forced tool choice, and, on a model with a token budget (`sim-fast`), in a request that ends with a tool result; there each switch makes the provider read the messages uncached, so leave it out to keep the cache. Emulated where a model lacks the level or cannot stop thinking |
@@ -94,8 +95,8 @@ is always a 400; of an ignored or unused field it may be accepted.
 | `logprobs`, `top_logprobs`, `prompt_logprobs`, `echo` (chat), `use_beam_search`, `audio`, audio `modalities` | refused |
 | Completions: `suffix` | emulated by an instruction |
 | Completions: `prompt` as token arrays, `logprobs`, `best_of` other than `n` | refused |
-| Responses: `background` | native; needs `store`. It waits up to an hour for a place. At most 64 at once, 32 for one organization, then 429. After a restart, one that was under way is `failed` |
-| Responses: `conversation`, tools of type `custom`, `file_id` | native |
+| Responses: `background` | native; needs `store`. It waits up to an hour for a place: callers who wait for their answer go first, and background runs take at most half of the places. At most 64 at once, 32 for one organization, then 429. After a restart, one that was under way is `failed` |
+| Responses: `conversation`, tools of type `custom`, `file_id` | native. An item whose id the conversation or the input has already is refused, as OpenAI does |
 | Responses: `text.verbosity`, a `reasoning.summary` other than `auto` | emulated |
 | Responses: `max_tool_calls` | native: the limit of the web searches, the one built-in tool |
 | Responses: `context_management` with `compaction` and its `compact_threshold`, an input that ends with a `compaction_trigger` | emulated: the model writes a summary of the context, and one `compaction` item takes its place in the output, for the model and for the turns after it. The user's latest messages, up to a quarter of the threshold, stand in it word for word, and what the model has not answered yet stays whole. The size is an estimate of one token for four bytes; without a threshold it is three quarters of the model's context. Nothing is compacted where it would save less than a quarter of the threshold. The usage holds both runs |
@@ -139,7 +140,9 @@ earlier messages as they were.
 - **Organizations do not share a cache.** For a request with the header
   `x-openova-organization`, the system text opens with one constant line,
   `[tenant <digest>]`, and the first tool carries it too, so that no Organization
-  can test by the cache counts what another one sent.
+  can test by the cache counts what another one sent. A web search as the only tool
+  is the provider's own and carries no text: two Organizations can share the entry
+  of its settings, and nothing after it.
 
 ## The login pool
 

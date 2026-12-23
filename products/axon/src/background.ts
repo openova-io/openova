@@ -4,7 +4,7 @@ import type { ServerResponse } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import { HttpError } from "./core.js";
 import type { Item } from "./routes/items.js";
-import type { Events, Json } from "./routes/shared.js";
+import { DRAIN_MS, type Events, type Json } from "./routes/shared.js";
 
 /** What the store keeps of one response. */
 export interface Kept { response: Json; input: Item[] }
@@ -59,10 +59,11 @@ export class Run {
   done: Promise<void> = Promise.resolve();
   cancelled = false;
 
-  constructor(readonly organization: string, readonly kept: Kept, private request: number, readonly log?: Log) {}
+  /** `request`: the bytes it holds of the request; `told`: those its events will have at least. */
+  constructor(readonly organization: string, readonly kept: Kept, private request: number, readonly log?: Log, private told = 0) {}
 
   get bytes(): number {
-    return this.request + (this.log?.bytes ?? 0);
+    return this.request + (this.log ? Math.max(this.told, this.log.bytes) : 0);
   }
 
   /** Ends it, unless its answer is there already. */
@@ -82,17 +83,19 @@ export class Runs {
     return run?.organization === organization ? run : undefined;
   }
 
-  /** Resolves when `begin` has; `work` follows by itself, and the run is live until it is done. */
-  async start(id: string, run: Run, begin: () => Promise<void>, work: () => Promise<void>): Promise<void> {
+  /** Resolves when `begin` has; `work` follows by itself, and the run is live until it is done. Nobody waits for it any more: what goes wrong then is told to `failed`. */
+  async start(id: string, run: Run, begin: () => Promise<void>, work: () => Promise<void>, failed: (err: unknown) => void): Promise<void> {
     if (this.closed) throw new HttpError(502, "backend_error", "the backend is shutting down");
     const all = [...this.live.values()];
+    const own = all.filter((r) => r.organization === run.organization);
     const full = (runs: Run[], share: number) => runs.length >= MAX_RUNS / share || runs.reduce((n, r) => n + r.bytes, run.bytes) > MAX_RUN_BYTES / share;
-    if (full(all, 1) || full(all.filter((r) => r.organization === run.organization), 2)) {
+    // One run alone may take more than the half: a large file does.
+    if (full(all, 1) || (own.length > 0 && full(own, 2))) {
       throw new HttpError(429, "rate_limit_exceeded", "Too many responses are under way in the background.", 5);
     }
     this.live.set(id, run);
     const begun = begin();
-    run.done = begun.then(work).finally(() => {
+    run.done = begun.then(() => work().catch(failed), () => {}).finally(() => {
       this.live.delete(id);
       run.log?.end();
     });
@@ -122,9 +125,12 @@ export async function patiently<T>(attempt: () => Promise<T>, begun: () => boole
   }
 }
 
-const drained = (raw: ServerResponse) =>
+/** A reader that takes nothing for a while is cut off: the events would stay in memory for it. */
+const drained = (raw: ServerResponse, patience: number) =>
   new Promise<void>((resolve) => {
+    const late = setTimeout(() => raw.destroy(), patience);
     const go = () => {
+      clearTimeout(late);
       raw.off("drain", go);
       raw.off("close", go);
       resolve();
@@ -134,14 +140,14 @@ const drained = (raw: ServerResponse) =>
   });
 
 /** Sends the events from number `from` on, and the new ones as they come, until the last one or until the reader leaves. */
-export async function follow(log: Log, from: number, reply: FastifyReply, events: Events): Promise<void> {
+export async function follow(log: Log, from: number, reply: FastifyReply, events: Events, patience = DRAIN_MS): Promise<void> {
   const { raw } = reply;
   raw.once("close", () => log.wake());
   for (let next = from; !raw.destroyed; ) {
     if (next < log.lines.length) {
       const line = log.lines[next++];
       events.send(line, /^\{"type":"([^"]+)"/.exec(line)![1]);
-      if (raw.writableNeedDrain) await drained(raw);
+      if (raw.writableNeedDrain) await drained(raw, patience);
     } else if (log.ended) break;
     else await log.changed();
   }

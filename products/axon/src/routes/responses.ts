@@ -6,6 +6,7 @@ import { follow, type Kept, Log, patiently, Run, Runs } from "../background.js";
 import { type Answer, type Citation, type Generation, HttpError, type Sink, type WebSearch } from "../core.js";
 import { CustomInput } from "../custom.js";
 import { toHttpError } from "../http.js";
+import { costOf } from "../json.js";
 import type { ResponseStore } from "../store.js";
 import { MAX_BODY_BYTES, normalizeSchema } from "../translate.js";
 import { append, type Conversation, Conversations, conversationsRoute, noConversation } from "./conversations.js";
@@ -14,7 +15,7 @@ import {
   CONVERSATION_ID, current, INPUT, inputItem, type Item, ITEM_ID, itemId, lastWords, lately, newOwner, RESPONSE_ID, quoted, sealed, sealedWhole, seen, sizeOfAll, text, tokensIn, toMessages, unanswered, usable,
 } from "./items.js";
 import { pageOf } from "./listed.js";
-import { bad, bodyOf, callerGone, DEFAULT_MODEL_LEN, Events, failStream, flag, honesty, isObject, type Json, metadataOf, nowSeconds, organizationOf, placeOf, type RouteDeps, run as generate, silent, storeOf, toGeneration, type Tokens, tokensOf } from "./shared.js";
+import { bad, bodyOf, callerGone, DEFAULT_MODEL_LEN, Events, failStream, flag, honesty, isObject, type Json, metadataOf, nowSeconds, organizationOf, placeOf, type RouteDeps, run as generate, shown, silent, storeOf, toGeneration, type Tokens, tokensOf } from "./shared.js";
 
 const unsupported = (message: string, param: string) => bad(message, param, "unsupported_parameter");
 
@@ -57,7 +58,7 @@ function settleStrict(tools: Json[], format: unknown): void {
   for (const t of unset) t.strict = unions <= MAX_UNIONS && ready.includes(t);
 }
 
-const isSearch = (tool: unknown) => isObject(tool) && /^web_search(_preview)?(_\d{4}_\d{2}_\d{2})?$/.test(String(tool.type));
+const isSearch = (tool: unknown) => isObject(tool) && typeof tool.type === "string" && /^web_search(_preview)?(_\d{4}_\d{2}_\d{2})?$/.test(tool.type);
 
 /** OpenAI's web search as it is told back; its rules are the chat's. */
 function searchOf(tool: Json, at: string): Json {
@@ -82,7 +83,7 @@ function toolsOf(tools: unknown, format: unknown): Json[] {
     if (!isObject(tool)) throw bad(`Invalid type for 'tools[${i}]': expected an object.`, `tools[${i}]`);
     if (tool.type === "custom") return { type: "custom", name: tool.name, description: tool.description ?? null, format: tool.format ?? { type: "text" } };
     if (isSearch(tool)) return searchOf(tool, `tools[${i}]`);
-    if (tool.type !== "function") throw unsupported(`Tools of type ${JSON.stringify(String(tool.type).slice(0, 64))} are not supported: only 'function', 'custom' and 'web_search' are.`, `tools[${i}].type`);
+    if (tool.type !== "function") throw unsupported(`Tools of type ${shown(tool.type)} are not supported: only 'function', 'custom' and 'web_search' are.`, `tools[${i}].type`);
     return { type: "function", description: tool.description ?? null, name: tool.name, parameters: tool.parameters ?? null, strict: tool.strict ?? null };
   });
   settleStrict(all, format);
@@ -113,7 +114,11 @@ function offer(body: Json, tools: Json[]): Json {
   });
   if (!search || !allowed) return form(own, chatToolChoice(choice));
   if (!allowed.some(isSearch)) return form(own, chatToolChoice(choice), false);
-  return form(own.filter((t) => allowed.some((a) => isObject(a) && a.name === t.name)), (choice as Json).mode === "required" ? "required" : "auto");
+  const { mode } = choice as Json;
+  if (mode !== "auto" && mode !== "required") throw bad("Invalid value for 'tool_choice.mode': supported values are 'auto' and 'required'.", "tool_choice");
+  const named = allowed.filter((a) => !isSearch(a)).map((a) => own.find((t) => isObject(a) && a.type === t.type && a.name === t.name));
+  if (named.includes(undefined)) throw bad("'tool_choice' allows a tool that is not among 'tools'.", "tool_choice");
+  return form(own.filter((t) => named.includes(t)), mode);
 }
 
 function chatToolChoice(choice: unknown): unknown {
@@ -387,7 +392,7 @@ const settled = (response: Json): Json =>
   underWay(response) ? { ...response, status: "failed", error: { code: "server_error", message: "The server was restarted while it generated this response." } } : response;
 
 /** A response or a conversation, with all its items. */
-interface Loaded { size: number; items: Item[]; kept?: Kept; byId?: Map<string, Item> }
+interface Loaded { cost: number; items: Item[]; kept?: Kept; byId?: Map<string, Item> }
 
 /** References in one request. */
 export const MAX_REFERENCES = 4096;
@@ -411,20 +416,22 @@ class Reader {
     const organization = organizationOf(this.request);
     // First the runs: one leaves them when its outcome is in the store.
     const run = this.runs.get(organization, id);
-    if (run) return { size: run.bytes, items: run.kept.input, kept: run.kept };
+    if (run) return { cost: 0, items: run.kept.input, kept: run.kept };
     const value = await this.store.get(organization, id);
     if (value === undefined) return undefined;
-    this.request.reserve(value.length);
+    const cost = costOf(value);
+    this.request.reserve(cost);
     try {
       const it = JSON.parse(value) as Kept | Conversation;
-      if ("items" in it) return { size: value.length, items: it.items };
-      return { size: value.length, items: [...it.input, ...(it.response.output as Item[])], kept: { ...it, response: settled(it.response) } };
+      if ("items" in it) return { cost, items: it.items };
+      return { cost, items: [...it.input, ...(it.response.output as Item[])], kept: { ...it, response: settled(it.response) } };
     } catch {
       // A file cut short by a crash counts as lost.
       return undefined;
     }
   }
 
+  /** What the model is to read of them; the instructions of the earlier turns, for one, it does not. */
   private add(size: number, param: string, what: string): void {
     this.added += size;
     if (this.added > MAX_BODY_BYTES) throw bad(`${what} too long.`, param, "context_length_exceeded");
@@ -437,14 +444,15 @@ class Reader {
     return kept;
   }
 
-  /** Every item before this turn, oldest first. */
-  async history(id: string): Promise<Item[]> {
+  /** Every item before this turn, oldest first; not `whole`: as far back as there is something. */
+  async history(id: string, whole = true): Promise<Item[]> {
     const turns: Item[][] = [];
     for (let next: string | null = id; next !== null; ) {
       const loaded: Loaded | undefined = await this.load(next);
+      if (!loaded?.kept && !whole) break;
       if (!loaded?.kept) throw bad(`Previous response with id '${id.slice(0, 100)}' not found.`, "previous_response_id", "previous_response_not_found");
-      this.add(loaded.size, "previous_response_id", "The conversation of 'previous_response_id' is");
       const { response, input } = loaded.kept;
+      this.add(JSON.stringify([input, response.output]).length, "previous_response_id", "The conversation of 'previous_response_id' is");
       if (underWay(response)) throw bad(`The response '${next}' is still under way: continue it when it has ended.`, "previous_response_id");
       // Its own items alone would be a conversation with a hole.
       if (response.conversation) throw bad(`The response '${next}' belongs to a conversation: continue that with 'conversation'.`, "previous_response_id");
@@ -457,7 +465,9 @@ class Reader {
   async conversation(id: string): Promise<Item[]> {
     const loaded = CONVERSATION_ID.test(id) ? await this.load(id) : undefined;
     if (!loaded) throw noConversation(id, "conversation");
-    this.add(loaded.size, "conversation", "The conversation is");
+    this.add(JSON.stringify(loaded.items).length, "conversation", "The conversation is");
+    // It is read once more when the answer is added to it.
+    this.request.reserve(loaded.cost);
     return loaded.items.filter(seen);
   }
 
@@ -585,6 +595,11 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       input.push(item.type === "item_reference" ? await reader.resolve(item.id, param, conversation) : item);
     }
     const before = previous !== null ? await reader.history(previous) : conversation !== null ? await reader.conversation(conversation) : [];
+    const known = new Set(before.map((item) => item.id));
+    for (const { id } of input) {
+      if (known.has(id)) throw bad(`Duplicate item found with id ${id}. Remove duplicate items from your input and try again.`, "input");
+      known.add(id);
+    }
     const context = current([...before, ...input]);
     if (compactOnly && context.length === 0) throw bad("There is no conversation to compact.", "input");
 
@@ -621,6 +636,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       if (summary === "concise" || summary === "detailed") g.emulated.push("reasoning.summary");
       if (include.some((what) => what !== SOURCES)) g.ignored.push("include");
       g.ignored.push(...UNUSED.filter((f) => body[f] !== undefined && body[f] !== null));
+      if (background) g.patient = true;
       return g;
     };
     const g = await build(context, compactOnly ? SUMMARIZE_ALL : order);
@@ -744,7 +760,9 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
   /** Starts the run and leaves it to itself. */
   const inBackground = async (a: Asked, model: string, request: FastifyRequest): Promise<Run> => {
     const { log: errors } = request;
-    const run = new Run(a.organization, { response: a.response("queued", []), input: a.input }, JSON.stringify(a.g.spec).length, a.stream ? new Log() : undefined);
+    const response = a.response("queued", []);
+    // Four of its events have the whole response.
+    const run = new Run(a.organization, { response, input: a.input }, request.held() + JSON.stringify(a.g.spec).length, a.stream ? new Log() : undefined, 4 * JSON.stringify(response).length);
     const { log, kept, abort: { signal } } = run;
     const tell = log ? numbered((line) => log.push(line)) : () => {};
     const output = new Output(a, tell);
@@ -777,7 +795,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       // OpenAI has no event for a cancelled response: its stream just ends.
       if (response.status !== "cancelled") tell(`response.${response.status}`, { response });
       if (log) await store.put(a.organization, eventsOf(a.id), log.lines.join("\n"));
-    });
+    }, (err) => errors.error(err));
     return run;
   };
 
@@ -811,9 +829,9 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       tell(type, fields);
     };
     const output = new Output(a, emit);
-    let answer: Answer;
+    let final: Json;
     try {
-      answer = await respond(a, model, output, gone.signal);
+      final = await complete(a, output.items, await respond(a, model, output, gone.signal));
     } catch (err) {
       let failed: Json | undefined;
       failStream(events, renamed(err), request, reply, (e) => {
@@ -821,11 +839,11 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
         failed = a.response("failed", output.items, failure(e));
         emit("response.failed", { response: failed });
       });
-      if (failed) await save(a, failed);
+      // The caller has been told: nothing is left to say when this fails too.
+      if (failed) await save(a, failed).catch((e) => request.log.error(e));
       return reply;
     }
 
-    const final = await complete(a, output.items, answer);
     if (!events) {
       reply.headers(headers());
       return final;
@@ -906,7 +924,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       throw new HttpError(404, "response_not_found", `Response with id '${id.slice(0, 100)}' not found.`);
     }
     await store.delete(organization, eventsOf(id));
-    return { id, object: "response", deleted: true };
+    return { id, object: "response.deleted", deleted: true };
   });
 
   app.post("/v1/responses/:id/cancel", async (request) => {
@@ -925,7 +943,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     const reader = new Reader(store, runs, request);
     const { response, input } = await reader.found();
     const previous = response.previous_response_id as string | null;
-    const all = [...(previous === null ? [] : await reader.history(previous)), ...input];
+    const all = [...(previous === null ? [] : await reader.history(previous, false)), ...input];
     return pageOf(all, request.query as Json, { limit: 20, max: 100, order: "desc" }, async (i) => i);
   });
 

@@ -319,6 +319,12 @@ class Fences {
     return -1;
   }
 
+  /** What follows does not go on where the text stopped: the model did something else in between. */
+  newline(): void {
+    this.blank = true;
+    if (this.fence === "word") this.fence = "open";
+  }
+
   flush(): string {
     const rest = this.held.join("");
     this.held = [];
@@ -328,12 +334,17 @@ class Fences {
 
 /** The x of {"choice": x}; it is known only at the end. */
 class Choice {
+  private json = new Fences();
   private held = "";
   push(delta: string): string {
-    this.held += delta;
+    this.held += this.json.push(delta);
     return "";
   }
+  newline(): void {
+    this.json.newline();
+  }
   flush(): string {
+    this.held += this.json.flush();
     try {
       const x = (JSON.parse(this.held) as { choice?: unknown } | null)?.choice;
       if (x !== undefined) return typeof x === "string" ? x : JSON.stringify(x);
@@ -390,12 +401,13 @@ class Assembler {
     }
     if (e.kind === "search") {
       // the text before it is complete, unless an answer is still being unwrapped
-      if (!this.unwrap && this.close()) return true;
+      if (this.unwrap) this.unwrap.newline();
+      else if (this.close()) return true;
       this.searches.push(e.search);
-      this.send((s) => s.searched?.(this.choice, e.search));
+      if (this.sink?.searched) this.send((s) => s.searched!(this.choice, e.search));
     } else if (e.kind === "cited") {
       this.citations.push(e.citation);
-      if (!this.unwrap) this.send((s) => s.cited?.(this.choice, e.citation));
+      if (!this.unwrap && this.sink?.cited) this.send((s) => s.cited!(this.choice, e.citation));
     } else if (e.kind === "reasoning" && e.text !== "") {
       this.reasoning += e.text;
       this.send((s) => s.reasoning(this.choice, e.text));
@@ -418,7 +430,7 @@ class Assembler {
 
   private send(to: (s: Sink) => void): void {
     if (!this.sink) return;
-    this.sent = true;
+    if (!this.sink.unheard) this.sent = true;
     to(this.sink);
   }
 
@@ -485,12 +497,20 @@ class Assembler {
 
 // ---- The engine
 
-interface Waiter { extra: boolean; grant(): void }
+/** Who wants a place: a caller, a further answer of an admitted request, or a run that nobody waits for. */
+type Place = "caller" | "extra" | "patient";
+interface Waiter { place: Place; grant(): void }
+
+/** A patient run that found no place within this time is refused. */
+const PATIENCE_MS = 3600000;
 
 export class AxonEngine implements Engine {
   private o: Required<Omit<EngineOptions, "affinityTtlMs">> & { affinityTtlMs: Record<CacheTtl, number> };
   private active = 0;
   private queue: Waiter[] = [];
+  /** The runs that nobody waits for: behind everybody in the queue, and out of its count. */
+  private patient: Waiter[] = [];
+  private patientActive = 0;
   /** One controller per generation at work; the shutdown aborts them. */
   private live = new Set<AbortController>();
   /** Runs told to end that have not ended yet. */
@@ -508,7 +528,7 @@ export class AxonEngine implements Engine {
   }
 
   stats(): EngineStats {
-    return { active: this.active, queued: this.queue.length, maxActive: this.o.maxActive, ...this.o.upstream.stats(), ...this.count, tokens: { ...this.tokens } };
+    return { active: this.active, queued: this.queue.length + this.patient.length, maxActive: this.o.maxActive, ...this.o.upstream.stats(), ...this.count, tokens: { ...this.tokens } };
   }
 
   /** Refuses new requests, ends the queued and the running ones with an error, then closes the upstream. */
@@ -553,7 +573,8 @@ export class AxonEngine implements Engine {
   /** One answer, from its slot to its end. */
   private async answer(choice: number, shared: Shared, begin?: () => void): Promise<Answer> {
     // The other answers of an admitted request wait for a slot as long as it takes: their caller may be reading already.
-    await this.slot(shared.all, choice > 0);
+    const place = choice > 0 ? "extra" : shared.g.patient ? "patient" : "caller";
+    await this.slot(shared.all, place);
     if (choice === 0) shared.sink?.start?.();
     const own = new AbortController();
     const stop = () => own.abort(shared.all.reason);
@@ -571,8 +592,8 @@ export class AxonEngine implements Engine {
       clearTimeout(deadline);
       shared.all.removeEventListener("abort", stop);
       // The answer does not wait for its child to go, but the slot does: a slot is a child's memory.
-      if (ended.length === 0) this.free();
-      else void Promise.all(ended).then(() => this.free());
+      if (ended.length === 0) this.free(place);
+      else void Promise.all(ended).then(() => this.free(place));
     }
   }
 
@@ -721,14 +742,25 @@ export class AxonEngine implements Engine {
 
   // ---- The queue
 
+  /** Whether a place is free for one of this kind. */
+  private hasRoom(place: Place): boolean {
+    return this.active < this.o.maxActive && (place !== "patient" || this.patientActive < Math.max(1, Math.floor(this.o.maxActive / 2)));
+  }
+
+  private take(place: Place): void {
+    this.active++;
+    if (place === "patient") this.patientActive++;
+  }
+
   /** A slot, at once while one is free and nobody waits; else in order. */
-  private slot(signal: AbortSignal, extra: boolean): Promise<void> {
+  private slot(signal: AbortSignal, place: Place): Promise<void> {
     if (signal.aborted) return Promise.reject(signal.reason);
-    if (this.active < this.o.maxActive && this.queue.length === 0) {
-      this.active++;
+    const queue = place === "patient" ? this.patient : this.queue;
+    if (this.hasRoom(place) && this.queue.length === 0 && queue.length === 0) {
+      this.take(place);
       return Promise.resolve();
     }
-    if (!extra && this.queue.filter((w) => !w.extra).length >= this.o.queueMax) {
+    if (place === "caller" && queue.filter((w) => w.place === "caller").length >= this.o.queueMax) {
       this.count.rejected429++;
       return Promise.reject(busy());
     }
@@ -736,13 +768,13 @@ export class AxonEngine implements Engine {
       const leave = () => {
         clearTimeout(timer);
         signal.removeEventListener("abort", gone);
-        this.queue.splice(this.queue.indexOf(waiter), 1);
+        queue.splice(queue.indexOf(waiter), 1);
       };
       const waiter: Waiter = {
-        extra,
+        place,
         grant: () => {
           leave();
-          this.active++;
+          this.take(place);
           resolve();
         },
       };
@@ -750,19 +782,24 @@ export class AxonEngine implements Engine {
         leave();
         reject(signal.reason);
       };
-      const timer = extra ? undefined : setTimeout(() => {
+      const timer = place === "extra" ? undefined : setTimeout(() => {
         leave();
         this.count.rejected429++;
         reject(busy());
-      }, this.o.queueWaitMs);
+      }, place === "patient" ? PATIENCE_MS : this.o.queueWaitMs);
       signal.addEventListener("abort", gone, { once: true });
-      this.queue.push(waiter);
+      queue.push(waiter);
     });
   }
 
-  private free(): void {
+  private free(place: Place): void {
     this.active--;
-    while (this.active < this.o.maxActive && this.queue.length > 0) this.queue[0].grant();
+    if (place === "patient") this.patientActive--;
+    for (;;) {
+      const next = this.queue[0] ?? this.patient[0];
+      if (!next || !this.hasRoom(next.place)) return;
+      next.grant();
+    }
   }
 
   // ---- Where a conversation lives

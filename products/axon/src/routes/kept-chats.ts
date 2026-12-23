@@ -1,6 +1,7 @@
 // Chat completions made with `store: true`: read, listed, given other metadata, and deleted.
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { HttpError } from "../core.js";
+import { costOf } from "../json.js";
 import type { ResponseStore } from "../store.js";
 import { Listed, pageOf } from "./listed.js";
 import { bad, bodyOf, type Json, metadataOf, organizationOf } from "./shared.js";
@@ -33,7 +34,7 @@ export class KeptChats {
   /** `held`: what the request has counted already for the ones before, of which it holds none any more. */
   private async load(request: FastifyRequest, id: string, held = 0): Promise<(Kept & { size: number }) | undefined> {
     const value = CHAT_ID.test(id) ? await this.list.get(organizationOf(request), id) : undefined;
-    const size = (value?.length ?? 0) * 2;
+    const size = value === undefined ? 0 : value.length + costOf(value);
     if (size > held) request.reserve(size - held);
     try {
       return value === undefined ? undefined : { ...(JSON.parse(value) as Kept), size };
@@ -67,7 +68,7 @@ export class KeptChats {
       const kept = fits(e) ? await this.load(request, e.id, held) : undefined;
       if (!kept) return undefined;
       held = Math.max(held, kept.size);
-      request.reserve(JSON.stringify(kept.completion).length);
+      request.reserve(costOf(JSON.stringify(kept.completion)));
       return kept.completion;
     });
   }

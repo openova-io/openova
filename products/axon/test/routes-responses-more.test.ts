@@ -266,6 +266,26 @@ test("a web search is chosen by its type, and allowed beside functions", async (
     const [tools, type, name] = offered(i);
     assert.deepEqual([tools, type === "auto" ? undefined : type, name], expected, JSON.stringify(tool_choice));
   }
+  for (const wrong of [allowed("nonsense", web, a), allowed("auto", web, { type: "function", name: "c" }), allowed("auto", web, { type: "custom", name: "a" }), allowed("auto", web, 5 as never)]) {
+    const r = await post({ tools: [a, b, web], tool_choice: wrong });
+    assert.deepEqual([r.status, (await json(r)).error.param], [400, "tool_choice"], JSON.stringify(wrong));
+  }
+});
+
+test("an answer that searched goes on from an answer: the turns before it stay as they were", async () => {
+  for (const script of [searches, says("Muscat.")]) {
+    s.engine.seen = [];
+    s.engine.script = says("One.");
+    const first = await json(post({ tools: [search] }));
+    s.engine.script = script;
+    const second = await json(post({ input: undefined, previous_response_id: first.id, tools: [search] }));
+    s.engine.script = says("Three.");
+    await json(post({ input: "and", previous_response_id: second.id, tools: [search] }));
+    // the last user turn of the second, which asks to go on, is of that request alone
+    const [before, after] = [sent(1).slice(0, -1), sent(2)];
+    assert.deepEqual(after.slice(0, before.length - 1), before.slice(0, -1));
+    assert.deepEqual(after[before.length - 1].content.slice(0, before.at(-1)!.content.length), before.at(-1)!.content);
+  }
 });
 
 test("what a web search cannot do is refused by name", async () => {

@@ -754,3 +754,67 @@ test("a caller that leaves in the very moment its run gets a slot ends it", asyn
   await tick();
   assert.deepEqual([upstream.runs.length, engine.stats().active], [0, 0]);
 });
+
+// ---- Runs that nobody waits for
+
+test("patient runs take half of the places, stand behind the callers and out of their count", async () => {
+  const [held, late] = [gate(), gate()];
+  const { engine, upstream } = setup((spec) => [spec.model === "slow" ? held.promise : late.promise, ...text("x"), end()], { maxActive: 4, queueMax: 1 });
+  const patient = Array.from({ length: 6 }, () => engine.generate(gen({ model: "slow", patient: true })));
+  await tick();
+  assert.deepEqual([upstream.open, engine.stats().queued], [2, 4]);
+  // the callers have the other half, and their own queue
+  const callers = Array.from({ length: 3 }, () => engine.generate(gen()));
+  await tick();
+  assert.deepEqual([upstream.open, engine.stats().queued], [4, 5]);
+  await rejects(engine.generate(gen()), 429, "rate_limit_exceeded");
+  late.open();
+  assert.equal((await Promise.all(callers)).length, 3);
+  assert.equal(upstream.runs.filter((r) => r.spec.model === "slow").length, 2);
+  held.open();
+  assert.equal((await Promise.all(patient)).length, 6);
+  assert.deepEqual([engine.stats().active, engine.stats().queued], [0, 0]);
+  // with one place there is one for them too
+  assert.equal((await setup([...text("x"), end()], { maxActive: 1 }).engine.generate(gen({ patient: true })))[0].text, "x");
+});
+
+test("a patient run that is given up leaves its queue", async () => {
+  const held = gate();
+  const { engine } = setup([held.promise, ...text("x"), end()], { maxActive: 1 });
+  const first = engine.generate(gen({ patient: true }));
+  const gone = new AbortController();
+  const second = engine.generate(gen({ patient: true }), undefined, gone.signal);
+  await tick();
+  gone.abort();
+  await assert.rejects(second, Disconnected);
+  assert.equal(engine.stats().queued, 0);
+  held.open();
+  await first;
+});
+
+// ---- Searches
+
+const searched: RunEvent = { kind: "search", search: { id: "s", query: "q", sources: [] } };
+
+test("JSON after a word about the search is the answer alone", async () => {
+  for (const [unwrap, json, expected] of [["fences", '{"a":1}', '{"a":1}'], ["fences", '```json\n{"a":1}\n```', '{"a":1}'], ["choice", '{"choice":"b"}', "b"], ["choice", '```json\n{"choice":"b"}\n```', "b"]] as const) {
+    for (const intro of ["I'll look that up.", "I'll look that up.\n\n", ""]) {
+      const r = recorder();
+      const [a] = await setup([...text(...(intro ? [intro] : [])), searched, ...text(...json), end()]).engine.generate(gen({ unwrap }), r.sink);
+      assert.deepEqual([a.text, r.texts().join("")], [expected, expected], intro);
+    }
+  }
+});
+
+test("while the caller has heard nothing, a run that fails after a search is asked anew", async () => {
+  const run = async (sink: Sink, first: RunEvent) => {
+    const { engine, upstream } = setup([[first, fail(529)], [...text("fine"), end()]]);
+    const answered = await engine.generate(gen(), sink).then(([a]) => a.text, () => "failed");
+    return [answered, upstream.runs.length];
+  };
+  const told = recorder().sink;
+  assert.deepEqual(await run(told, searched), ["fine", 2], "it is not told of searches");
+  assert.deepEqual(await run({ ...told, searched: () => {} }, searched), ["failed", 1]);
+  assert.deepEqual(await run(told, text("a")[0]), ["failed", 1]);
+  assert.deepEqual(await run({ ...told, unheard: true }, text("a")[0]), ["fine", 2]);
+});

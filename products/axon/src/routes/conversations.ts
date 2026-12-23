@@ -3,7 +3,8 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { HttpError } from "../core.js";
 import type { ResponseStore } from "../store.js";
 import { MAX_BODY_BYTES } from "../translate.js";
-import { CONVERSATION_ID, inputItem, type Item, itemId, newOwner } from "./items.js";
+import { costOf } from "../json.js";
+import { CONVERSATION_ID, inputItem, isCall, isOutput, type Item, itemId, newOwner } from "./items.js";
 import { pageOf } from "./listed.js";
 import { bad, bodyOf, type Json, metadataOf, nowSeconds, organizationOf } from "./shared.js";
 
@@ -24,7 +25,7 @@ export class Conversations {
   async get(organization: string, id: string, reserve: (bytes: number) => void = () => {}): Promise<Conversation | undefined> {
     const value = CONVERSATION_ID.test(id) ? await this.store.get(organization, id) : undefined;
     if (value === undefined) return undefined;
-    reserve(value.length);
+    reserve(costOf(value));
     try {
       return JSON.parse(value) as Conversation;
     } catch {
@@ -38,9 +39,9 @@ export class Conversations {
   }
 
   /** One change after the other, each on what the one before left: none is lost. Undefined when there is no such conversation. */
-  change<T>(organization: string, id: string, by: (c: Conversation) => T): Promise<T | undefined> {
+  change<T>(organization: string, id: string, by: (c: Conversation) => T, reserve?: (bytes: number) => void): Promise<T | undefined> {
     return this.alone(organization, id, async () => {
-      const c = await this.get(organization, id);
+      const c = await this.get(organization, id, reserve);
       if (!c) return undefined;
       const result = by(c);
       await this.put(organization, c);
@@ -69,13 +70,23 @@ export class Conversations {
   }
 }
 
-/** Adds the items of a finished turn; one that is there already stays where it is. */
+/** Adds the items of a finished turn, all that the model has seen: one whose id is taken gets another. */
 export function append(c: Conversation, items: Item[]): void {
   const known = new Set(c.items.map((i) => i.id));
+  /** By call id, the calls without an output. */
+  const open = new Map<unknown, number>();
+  const count = (item: Item) => {
+    if (isCall(item)) open.set(item.call_id, (open.get(item.call_id) ?? 0) + 1);
+    else if (isOutput(item)) open.set(item.call_id, (open.get(item.call_id) ?? 0) - 1);
+  };
+  c.items.forEach(count);
   for (const item of items) {
-    if (known.has(item.id)) continue;
-    known.add(item.id);
-    c.items.push(item);
+    // Two turns at once may bring the same output, but there is one call for it.
+    if (isOutput(item) && (open.get(item.call_id) ?? 0) < 1) continue;
+    count(item);
+    const own = known.has(item.id) ? { ...item, id: itemId(c.head.id, item.type, c.made++) } : item;
+    known.add(own.id);
+    c.items.push(own);
   }
 }
 
@@ -105,7 +116,7 @@ export async function conversationsRoute(app: FastifyInstance, conversations: Co
     return c;
   };
   const change = async <T>(request: FastifyRequest, by: (c: Conversation) => T): Promise<T> => {
-    const result = await conversations.change(organizationOf(request), idOf(request), by);
+    const result = await conversations.change(organizationOf(request), idOf(request), by, (n) => request.reserve(n));
     if (result === undefined) throw noConversation(idOf(request));
     return result;
   };

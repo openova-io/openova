@@ -162,10 +162,12 @@ test("an item is referred to by its id, the caller's own ids too", async () => {
   const [first] = await items(id);
   assert.equal((await s.post("/v1/responses", { model: "sim-default", input: [{ type: "item_reference", id: first.id }] })).status, 200);
   assert.match(JSON.stringify(sent(0)), /by its id/);
-  await turn(id, [{ type: "item_reference", id: "mine" }]);
-  assert.equal(JSON.stringify(sent(1)).split("by my id").length, 3);
-  // it is there already, and once is enough
-  assert.deepEqual((await items(id)).map(said), ["by its id", "by my id", "Hello there"]);
+  // where it is already, it is a duplicate
+  const again = await turn(id, [{ type: "item_reference", id: "mine" }]);
+  assert.deepEqual([again.status, (await json(again)).error.param], [400, "input"]);
+  const other = await create();
+  assert.equal((await turn(other.id, [{ type: "item_reference", id: first.id }])).status, 200);
+  assert.deepEqual((await items(other.id)).map(said), ["by its id", "Hello there"]);
 });
 
 test("what a turn may not ask for", async () => {
@@ -207,5 +209,53 @@ test("with a directory it survives a restart, and it counts to the bytes held at
   } finally {
     await a.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Runs both at once: neither ends before the other has begun. */
+async function together(a: () => Promise<Response>, b: () => Promise<Response>, script = says("Done.")): Promise<number[]> {
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  s.engine.script = async (g, sink, signal, n) => {
+    await gate;
+    return script(g, sink, signal, n);
+  };
+  const both = [a(), b()];
+  while (s.engine.active < 2) await sleep(5);
+  open();
+  return (await Promise.all(both)).map((r) => r.status);
+}
+
+test("two turns at once with the outputs of the same calls leave a conversation that goes on", async () => {
+  const { id } = await create();
+  const tools = [{ type: "function", name: "find" }, { type: "function", name: "now" }];
+  s.engine.script = tool;
+  await (await turn(id, "x", { tools })).text();
+  const outputs = [{ type: "function_call_output", call_id: "toolu_1", output: "1" }, { type: "function_call_output", call_id: "toolu_2", output: "2" }];
+  const answered = () => turn(id, outputs, { tools });
+  assert.deepEqual(await together(answered, answered), [200, 200]);
+  assert.deepEqual((await items(id)).map((i: any) => i.type).filter((t: string) => t === "function_call_output").length, 2);
+  assert.equal((await turn(id, "and now?", { tools })).status, 200);
+});
+
+test("two turns at once with the same id of the caller's own: neither message is lost", async () => {
+  const { id } = await create();
+  assert.deepEqual(await together(() => turn(id, [user("a", { id: "mine" })]), () => turn(id, [user("b", { id: "mine" })])), [200, 200]);
+  const all = await items(id);
+  assert.deepEqual(all.map(said).sort(), ["Done.", "Done.", "a", "b"]);
+  assert.equal(new Set(all.map((i: any) => i.id)).size, 4);
+});
+
+test("a change of a conversation counts with what it reads", async () => {
+  const store = new LruStore({ maxBytes: 1e8, ttlMs: 1e9 });
+  const [large, small] = [await serve({ store }), await serve({ store, maxBufferBytes: 1e6 })];
+  try {
+    const { id } = await json(large.post("/v1/conversations", { items: [user("x".repeat(2e6))] }));
+    for (const [path, body] of [["", { metadata: { a: "b" } }], ["/items", { items: [user("y")] }]] as const) {
+      assert.equal((await small.post(`/v1/conversations/${id}${path}`, body)).status, 413, path);
+      assert.equal((await large.post(`/v1/conversations/${id}${path}`, body)).status, 200, path);
+    }
+  } finally {
+    await Promise.all([large.close(), small.close()]);
   }
 });

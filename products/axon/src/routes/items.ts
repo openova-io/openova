@@ -1,7 +1,8 @@
 // The items of the Responses API and of its conversations: checked, named, and turned into chat messages.
 import { randomBytes } from "node:crypto";
 import { HttpError } from "../core.js";
-import { bad, isObject, type Json } from "./shared.js";
+import { parseJson } from "../json.js";
+import { bad, isObject, type Json, shown } from "./shared.js";
 
 /** A normalised item: plain JSON, always with an id. */
 export type Item = Json & { type: string; id: string };
@@ -57,7 +58,7 @@ function contentPart(part: unknown, param: string, assistant: boolean): Json {
     case "input_audio":
       throw bad("Audio input is not supported.", `${param}.type`, "unsupported_content");
   }
-  throw bad(`Invalid value for '${param}.type': ${JSON.stringify(String(part.type).slice(0, 64))}.`, `${param}.type`);
+  throw bad(`Invalid value for '${param}.type': ${shown(part.type)}.`, `${param}.type`);
 }
 
 function content(value: unknown, param: string, assistant = false): Json[] {
@@ -100,11 +101,11 @@ export function inputItem(raw: unknown, param: string, id: (type: string) => str
     case "item_reference":
       return { type, id: field("id") };
   }
-  throw bad(`Items of type ${JSON.stringify(String(type).slice(0, 64))} are not supported.`, `${param}.type`, type === undefined ? "invalid_request" : "unsupported_parameter");
+  throw bad(`Items of type ${shown(type)} are not supported.`, `${param}.type`, type === undefined ? "invalid_request" : "unsupported_parameter");
 }
 
-const isCall = (item: Item) => item.type === "function_call" || item.type === "custom_tool_call";
-const isOutput = (item: Item) => item.type === "function_call_output" || item.type === "custom_tool_call_output";
+export const isCall = (item: Item) => item.type === "function_call" || item.type === "custom_tool_call";
+export const isOutput = (item: Item) => item.type === "function_call_output" || item.type === "custom_tool_call_output";
 
 /** What later turns see of an output: a call that was cut off cannot be answered. */
 export const usable = (item: Item) => item.type === "message" || item.type === "compaction" || (isCall(item) && item.status === "completed");
@@ -143,7 +144,7 @@ function wholeOf(content: string): Whole | undefined {
       return item;
     });
   try {
-    const { said, summary, open } = JSON.parse(value) as Whole;
+    const { said, summary, open } = parseJson(value) as Whole;
     return { said: parts(said), summary: text(summary, "summary"), open: parts(open) };
   } catch {
     return undefined;
@@ -263,6 +264,9 @@ export function toMessages(items: Item[]): Json[] {
       answerCalls();
       if (!placed.has(i)) throw bad(`No tool call found for function call output with call_id ${String(item.call_id).slice(0, 80)}.`, "input");
     } else if (item.type === "message" && item.role === "assistant") {
+      // A search stands before what cites it, not before the answer that this one continues.
+      const cites = (item.content as Json[]).some((p) => Array.isArray(p.annotations) && p.annotations.length > 0);
+      if (cites && open.length === 0 && messages.at(-1)?.role === "assistant") messages.push({ role: "assistant", content: null });
       const m = assistant();
       const parts = (m.content ??= []) as Json[];
       for (const p of item.content as Json[]) {

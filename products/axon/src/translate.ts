@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { HttpError, type CacheTtl, type Generation, type ProviderBody, type ProviderMessage } from "./core.js";
 import { CUSTOM_PARAMETERS } from "./custom.js";
+import { parseJson } from "./json.js";
 import { modern } from "./legacy.js";
 import { isObject, MAX_JSON_DEPTH, normalizeSchema, tooDeep, type Normalized } from "./schema.js";
 
@@ -316,7 +317,7 @@ function toolInput(args: unknown, param: string): Json {
   if (typeof args !== "string") throw invalid(param, `Invalid type for '${param}': expected a string.`);
   if (args.trim() === "") return {};
   try {
-    const value: unknown = JSON.parse(args);
+    const value: unknown = parseJson(args);
     if (isObject(value) && !tooDeep(value)) return value;
   } catch {
     // kept as text below
@@ -660,7 +661,7 @@ function formatOf(body: Json, traits: Traits): Format {
   const json = (schema: unknown, param: string) => {
     if (typeof schema === "string") {
       try {
-        schema = JSON.parse(schema);
+        schema = parseJson(schema);
       } catch {
         throw invalid(param, `Invalid '${param}': it is not valid JSON.`);
       }
@@ -680,7 +681,8 @@ function formatOf(body: Json, traits: Traits): Format {
       throw invalid(param, `Invalid '${param}': expected an array of 1 to 1000 non-empty strings.`);
     }
     const schema = { type: "object", properties: { choice: { type: "string", enum: [...new Set(list)] } }, required: ["choice"], additionalProperties: false };
-    formats.push({ schema, unwrap: "choice" });
+    if (absent(body.web_search_options)) formats.push({ schema, unwrap: "choice" });
+    else formats.push({ instruction: `${JSON_INSTRUCTION} It must match this JSON Schema:\n${JSON.stringify(schema)}`, unwrap: "choice", emulated: param.split(".")[0] });
   };
 
   const f = objectOf(body, "response_format");
