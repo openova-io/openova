@@ -232,9 +232,17 @@ oidcGate:
   # KC client id the gate registers (sovereign realm). Empty → derived
   # `agenity-<orgSlug>` from the gate hostname's first label's parent, falling
   # back to `agenity-gate`. The org-gitops emitter pins it explicitly to
-  # `agenity-<slug>` so each Org gets a distinct client (matches the live
-  # agnstar instance `agenity-agnstar`).
+  # `agenity-<slug>` so each Org gets a distinct client.
   clientId: ""
+  # REQUIRED while the gate renders: the Keycloak groups whose members the gate
+  # admits. The Organization's own group is named by its slug, and the realm's
+  # `groups` claim carries that bare name (no leading slash). The realm is
+  # shared by all Organizations of the Sovereign, so a signed-in user is not
+  # yet a member; a user in none of these groups gets a 403. An empty list
+  # refuses to render. The installer passes [<slug>]; the
+  # organization-controller keeps the group equal to the Organization's
+  # spec.owners.
+  allowedGroups: []
   # oauth2-proxy image (rendered <registryMirror>/<repository>:<tag>, matching
   # the harbor-proxy-pull `*/proxy-*/*` glob — same as bp-oidc-gate).
   image:
@@ -256,11 +264,10 @@ oidcGate:
   # The per-Org gitops producer (organization_gitops.go `orgTenantBPAgenity`)
   # sets `sovereignFqdn: <slug>.<pool>` precisely so consumer 2 resolves to the
   # Org console — and consumer 1 then rendered `auth.<slug>.<pool>`, a host that
-  # has NO HTTPRoute anywhere on a Sovereign. Measured on hw296 2026-08-14:
-  # `https://auth.walkthree.omani.trade/realms/sovereign/...` → envoy 404
+  # has NO HTTPRoute anywhere on a Sovereign: envoy answered 404
   # (content-length 0, no Keycloak body), so the agenity console's login
   # dead-ended and no User could reach the workspace in a browser. The
-  # Sovereign's real issuer `auth.hw296.omani.works` answers 200, and the
+  # Sovereign's real issuer `auth.<sovereign>` answers 200, and the
   # back-channel args below ALREADY dial the SOVEREIGN Keycloak
   # (keycloakInternalURL + realm `sovereign`), so the front-channel host
   # disagreeing with the back-channel was the defect, not a design choice.
@@ -279,7 +286,7 @@ oidcGate:
   # The per-Org namespace is default-deny, and the gate used to ship an
   # INGRESS-only CNP — so its DNS lookups and the Keycloak token-exchange dial
   # were dropped and every OAuth callback 500'd after a successful login
-  # (live on hw292 Org uatco: `lookup keycloak.keycloak.svc.cluster.local on
+  # (measured: `lookup keycloak.keycloak.svc.cluster.local on
   # 10.96.0.10:53: i/o timeout`, oauthproxy.go:881). These knobs point the
   # egress CNP at the Keycloak backchannel; keep them in lockstep with
   # keycloakInternalURL above (namespace + Service port of that URL).
