@@ -3,10 +3,11 @@ KnativeServing custom resource — the Catalyst-curated Knative Serving
 install configured for **istio-less** mode.
 
 The upstream `knative-operator` chart ships only the operator + CRDs.
-This template renders the actual `KnativeServing` CR alongside so a
-single Helm install gets a functional Knative install. Per docs/
+This template renders the actual `KnativeServing` CR alongside when
+`knativeOverlay.knativeServing.create` is true. It is false by default,
+because the CR needs the Sovereign's domain. Per docs/
 INVIOLABLE-PRINCIPLES.md #4 every knob is operator-tunable; cluster
-overlays MAY set `knativeOverlay.knativeServing.create: false` and ship
+overlays MAY leave `create` false and ship
 their own KnativeServing CR with bespoke autoscaler / HA tuning.
 
 Capabilities-gated on `operator.knative.dev/v1beta1` so a Sovereign that
@@ -18,10 +19,10 @@ controller that registers `operator.knative.dev/v1beta1` so this only
 matters on the very first install — Helm's CRD-then-CR ordering during
 install handles it correctly.
 
-Sovereign FQDN handling: if `knativeOverlay.knativeServing.sovereignFqdn`
-is empty we deliberately FAIL the render with a clear error rather than
-substitute a hardcoded fallback (per docs/INVIOLABLE-PRINCIPLES.md #4).
-Cluster overlays MUST populate this value.
+Sovereign FQDN handling: if `create` is true and
+`knativeOverlay.knativeServing.sovereignFqdn` is empty we deliberately FAIL
+the render with a clear error rather than substitute a hardcoded fallback
+(per docs/INVIOLABLE-PRINCIPLES.md #4).
 */}}
 {{- if .Values.knativeOverlay.knativeServing.create }}
 {{- $sov := .Values.knativeOverlay.knativeServing.sovereignFqdn -}}
