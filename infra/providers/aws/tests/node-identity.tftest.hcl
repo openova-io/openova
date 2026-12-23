@@ -196,8 +196,8 @@ run "a_worker_below_k3s_1_35_declares_its_provider_id" {
   }
 
   assert {
-    condition     = length(local.worker_user_data) > 0 && alltrue([for u in local.worker_user_data : length(yamldecode(one([for f in yamldecode(u).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["kubelet-arg"]) == 1 && strcontains(u, "provider-id=aws:///")])
-    error_message = "A worker of k3s 1.34 turns on a feature gate, or does not give its kubelet its provider ID."
+    condition     = length(local.worker_user_data) > 0 && alltrue([for u in local.worker_user_data : length(yamldecode(one([for f in yamldecode(u).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["kubelet-arg"]) == 2 && strcontains(u, "cloud-provider=external") && strcontains(u, "provider-id=aws:///")])
+    error_message = "A worker of k3s 1.34 turns on a feature gate, or does not give its kubelet the external cloud provider and its provider ID."
   }
 }
 

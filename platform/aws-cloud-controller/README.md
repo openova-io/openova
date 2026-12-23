@@ -59,14 +59,23 @@
 6. **Nodes.** The AWS module gives every node its region and zone labels at
    first boot (the k3s node labels), and every machine declares its provider ID
    (`aws:///<zone>/<instance id>`) to its kubelet before k3s starts, so its node
-   registers with it. This controller does not set the ID: it does so only for a
-   node with the cloud provider's uninitialized taint, and k3s registers none
-   here. It finds a node's machine by that ID; without one it looks for a
-   machine whose private DNS name is the node name, finds none and writes no
-   route. The field is written once: a node that registered without the ID needs
-   it set by hand, or its Node object deleted so that the kubelet registers
-   again. The node-lifecycle controller does not run: a node without a provider
-   ID would be looked up by its node name, and a miss would remove a live node.
+   registers with it. This controller finds a node's machine by that ID; without
+   one it looks for a machine whose private DNS name is the node name, finds
+   none and writes no route. The field is written once: a node that registered
+   without the ID needs it set by hand, or its Node object deleted so that the
+   kubelet registers again.
+   **The taint of a new worker.** The kubelet of a worker, and of a machine of a
+   later node pool, runs with `--cloud-provider=external`: its node registers
+   with the taint `node.cloudprovider.kubernetes.io/uninitialized` until the
+   node controller has taken it over. Until then only pods that tolerate the
+   taint run there. The control plane runs without that argument and is never
+   tainted by it, so the seed job, Flux and this controller start there. The
+   taint falls when the node is taken over, not when its route is written. The
+   release is applied in front of the kit
+   (`clusters/_template/providers/aws/variables`).
+   **Node lifecycle.** The node-lifecycle controller does not run: a node
+   without a provider ID would be looked up by its node name, and a miss would
+   remove a live node.
    **Routes of gone machines.** OpenTofu never removes a route the
    controller wrote (the public table has no inline routes); a wipe destroys
    the table with them. When a machine is terminated, its route becomes a
