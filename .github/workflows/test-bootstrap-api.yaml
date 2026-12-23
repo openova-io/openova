@@ -143,6 +143,7 @@ on:
       - 'platform/cilium/chart/values.yaml'
       - 'platform/cluster-classes/**'
       - 'platform/cnpg/**'
+      - 'platform/crossplane-claims/chart/templates/xrds/nodepool.yaml'
       - 'platform/crossplane-claims/chart/templates/xrds/virtualmachinesnapshot.yaml'
       - 'platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml'
       - 'platform/crossplane-claims/chart/values.yaml'

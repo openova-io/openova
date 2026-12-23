@@ -86,7 +86,13 @@ spec:
                   type: string
                   minLength: 1
                   maxLength: 63
-                  pattern: '^[a-z0-9]+([.][a-z0-9]+)*$'
+                  # The rules of the variable flavor of the packs' modules
+                  # (infra/providers/<pack>/day2/nodepool/variables.tf), joined
+                  # with "|" in the order of the packs' names. The modules are
+                  # the source. TestPoolFlavorIsOneRule
+                  # (products/catalyst/bootstrap/api/internal/lifecycle) fails
+                  # when this pattern and the modules part.
+                  pattern: '^([a-z][a-z0-9-]*\.[a-z0-9]+|[a-z0-9]+(\.[a-z0-9]+)+|small|medium)$'
                   description: Flavor of the pool's machines, one the pack's module accepts. Fixed at creation.
                   x-kubernetes-validations:
                     - rule: self == oldSelf
