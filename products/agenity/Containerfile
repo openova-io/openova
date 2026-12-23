@@ -33,12 +33,9 @@
 # `ARG AGENITY_REF` is re-declared inside each stage that needs it
 # (Principle #4: no hardcoded value where a build-arg belongs).
 #
-# Pinned to the #745 merge commit (agenity-org/agenity main HEAD as of
-# 2026-06-22) — the NEW agenity dashboard. v0.9.4 (the prior pin) predated
-# #745, so the demo served the OLD "archaic" dashboard. There is no tag for
-# the #745 merge yet, so we pin the exact COMMIT SHA (never floating main).
-# When agenity cuts a v0.9.5+ tag covering this commit, swap this to the tag.
-ARG AGENITY_REF=bcd38b15816694e82bddbbc9d6385ff3de00e3cf
+# The default is the commit that .github/workflows/agenity-build.yaml pins, where
+# the choice is explained; change both together.
+ARG AGENITY_REF=770ed25e361078bf18eea3fb1c08c8e3b83fd833
 
 # ─── Stage 0: fetch the PUBLIC agenity (chepherd daemon) source ────────────
 # git is the pin mechanism. AGENITY_REF may be a tag, a branch, OR a bare
@@ -78,9 +75,9 @@ ARG BUILDDATE=unknown
 RUN VERSION="${VERSION:-${AGENITY_REF}}"; \
     CGO_ENABLED=0 GOOS=linux go build \
       -ldflags "-s -w \
-        -X 'github.com/chepherd/chepherd/cmd.Version=${VERSION}' \
-        -X 'github.com/chepherd/chepherd/cmd.Commit=${COMMIT}' \
-        -X 'github.com/chepherd/chepherd/cmd.BuildDate=${BUILDDATE}'" \
+        -X 'github.com/agenity-org/agenity/cmd.Version=${VERSION}' \
+        -X 'github.com/agenity-org/agenity/cmd.Commit=${COMMIT}' \
+        -X 'github.com/agenity-org/agenity/cmd.BuildDate=${BUILDDATE}'" \
       -o /usr/local/bin/chepherd .
 
 # ─── Stage 3: build the openova-mcp binary (from THIS repo) ────────────────
