@@ -78,6 +78,12 @@ test("errors keep their status and lose the kit's advice to a person at a termin
   assert.deepEqual(error(null, "API Error: Unable to connect"), { kind: "error", message: "API Error: Unable to connect" });
 });
 
+test("the report the kit reads at its first start looks up no names", () => {
+  const { header } = process.report.getReport() as unknown as { header: { glibcVersionRuntime?: string; networkInterfaces?: unknown } };
+  // what the kit wants from it is still there
+  assert.deepEqual([header.networkInterfaces, typeof header.glibcVersionRuntime], [undefined, "string"]);
+});
+
 test("a child gets its login and nothing else of the parent's", () => {
   const env = childEnv(
     {

@@ -541,9 +541,9 @@ function toolsOf(body: Json, emulated: Set<string>, grammar = true): { tools: Js
       const rule = customRule(f.format, `${param}.custom.format`);
       if (rule) emulated.add("custom_tool_format");
       custom.push(name);
-      if (grammar) size.tools++;
       const description = wellFormed([f.description, rule].filter(Boolean).join("\n\n"));
-      return { name, ...(description && { description }), input_schema: CUSTOM_PARAMETERS, ...(grammar && { strict: true }) };
+      // Not strict: the first use of a strict tool costs seconds, and a call of another form is still told as text.
+      return { name, ...(description && { description }), input_schema: CUSTOM_PARAMETERS };
     }
     if (!absent(f.strict) && typeof f.strict !== "boolean") throw invalid(`${param}.function.strict`, `Invalid type for '${param}.function.strict': expected a boolean.`);
     const where = `${param}.function.parameters`;
@@ -977,6 +977,9 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
     const said = tools[0]?.description;
     if (typeof said === "string" && said.includes("[tenant ")) body.tools = [{ ...tools[0], description: said.replaceAll("[tenant ", "[ tenant ") }, ...tools.slice(1)];
   }
+  // The provider holds each argument of a call back until it is complete and checked; a caller that streams
+  // wants it as it is written. It is no part of the keys above: the provider's cache serves both ways.
+  if (req.stream === true && body.tools) body.tools = body.tools.map((t) => ({ ...t, eager_input_streaming: true }));
 
   return {
     spec: { model, system: text, body, cacheTtl },

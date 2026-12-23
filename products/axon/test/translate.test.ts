@@ -609,6 +609,12 @@ test("tools go to the provider under their own names", () => {
   assert.deepEqual([map.spec.body.tools![0].strict, map.emulated], [undefined, ["strict"]]);
 });
 
+test("a caller that streams gets the input of a call as it is written, on every kind of tool", () => {
+  const tools = [fn("a"), fn("s", { strict: true }), { type: "custom", custom: { name: "c" } }];
+  const eager = (stream?: boolean) => gen({ tools, stream }).spec.body.tools!.map((t) => (t as { eager_input_streaming?: boolean }).eager_input_streaming);
+  assert.deepEqual([eager(true), eager(false), eager()], [[true, true, true], [undefined, undefined, undefined], [undefined, undefined, undefined]]);
+});
+
 test("bad tools are 400 naming the tool", () => {
   const name = "tools[0].function.name";
   for (const n of ["", "a b", "a.b", "x".repeat(65), "é", "a\n", 5, undefined, null]) refused({ tools: [fn(n as string)] }, "invalid_request", name);
@@ -634,7 +640,7 @@ test("a custom tool is a function of one text, in the offer, the choice and the 
   const custom = { type: "custom", custom: { name: "sql", description: "Runs SQL." } };
   const g = gen({ tools: [fn("a"), custom], tool_choice: { type: "custom", custom: { name: "sql" } } });
   const [, tool] = g.spec.body.tools! as Any[];
-  assert.deepEqual([tool.name, tool.description, tool.strict, Object.keys(tool.input_schema.properties)], ["sql", "Runs SQL.", true, ["input"]]);
+  assert.deepEqual([tool.name, tool.description, tool.strict, Object.keys(tool.input_schema.properties)], ["sql", "Runs SQL.", undefined, ["input"]]);
   assert.deepEqual([g.spec.body.tool_choice, g.custom, g.emulated], [{ type: "tool", name: "sql" }, ["sql"], []]);
   assert.equal(gen({ tools: [fn("a")] }).custom, undefined);
   const text = 'SELECT "x"\n-- é';

@@ -9,6 +9,10 @@ import { startup } from "@anthropic-ai/claude-agent-sdk";
 import type { Options, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage, WarmQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { CacheTtl, LimitInfo, ProviderBody, RunEvent, RunSpec, Upstream, Usage } from "./core.js";
 
+// At its first start the kit asks Node for a report, to learn the C library. That report also looks up the
+// name behind each open connection, one after another, and nothing else runs meanwhile: 16 s were measured.
+(process.report as { excludeNetwork?: boolean }).excludeNetwork = true;
+
 export interface KitOptions {
   /** Children kept started ahead of a request, over all keys; 0 starts every child cold. */
   warmMax: number;

@@ -79,13 +79,15 @@ const events = (text: string): any[] =>
   text.split("\n\n").filter((e) => e !== "").map((e) => /^data: (.*)$/m.exec(e)![1]).map((d) => (d === "[DONE]" ? d : JSON.parse(d)));
 
 const uncached = (messages: unknown): string => JSON.stringify(messages, (key, value) => (key === "cache_control" ? undefined : value));
+/** A streamed request asks for tool input as it is written, a whole one does not; the provider's cache serves both (measured). */
+const offered = (tools: unknown): string => JSON.stringify(tools, (key, value) => (key === "eager_input_streaming" ? undefined : value));
 
 /** What the provider caches: each request repeats the one before it to the byte and adds to it; only the marks move. */
 function assertGrows(requests: ProviderRequest[]): void {
   for (const [i, r] of requests.entries()) {
     if (i === 0) continue;
     const before = requests[i - 1].body;
-    assert.equal(JSON.stringify([r.body.tools, r.body.system]), JSON.stringify([before.tools, before.system]), `request ${i}: tools and system`);
+    assert.equal(offered([r.body.tools, r.body.system]), offered([before.tools, before.system]), `request ${i}: tools and system`);
     const prefix = uncached(before.messages).slice(0, -1);
     const now = uncached(r.body.messages);
     assert.ok(now.startsWith(`${prefix},`), `request ${i} does not repeat the one before:\n${prefix}\n${now}`);
