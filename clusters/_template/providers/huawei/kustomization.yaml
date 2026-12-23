@@ -2,8 +2,8 @@
 # Sovereign runs, and the pack's Compositions. The Flux Kustomization
 # provider-pack (clusters/_template/root/base-primary/provider-pack.yaml)
 # applies this folder in every region. A bootstrap-kit entry is the release
-# part of a slot file of the shared kit, named where it lies; the kit applies
-# the source part of the same slot on every cloud. An entry outside this
+# part of a slot file of the shared kit, named where it lies; sources/ lists
+# the source parts of the same slots. An entry outside this
 # folder builds because Flux builds with the load option LoadRestrictionsNone
 # (so does every script of this repository that builds an overlay). A
 # compositions/ entry is one Composition of contract C6, named
@@ -15,6 +15,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
+  - sources
   - ../../bootstrap-kit/55b-bp-huawei-evs-csi.yaml
   - ../../bootstrap-kit/55c-bp-huawei-cloud-controller.yaml
   - compositions/nodepool-native.yaml

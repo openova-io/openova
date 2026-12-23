@@ -164,6 +164,32 @@ describe('ResourcesListPage', () => {
     expect(html).toContain('Running')
   })
 
+  it('node region: read from the region labels, never guessed from the node name', async () => {
+    setFetchHandler(() => ({
+      kind: 'node',
+      cluster: 'test-sovereign',
+      items: [
+        { apiVersion: 'v1', kind: 'Node', metadata: { name: 'node-hel-1', uid: 'node-uid-1' } },
+        {
+          apiVersion: 'v1',
+          kind: 'Node',
+          metadata: {
+            name: 'node-a-1',
+            uid: 'node-uid-2',
+            labels: { 'topology.kubernetes.io/region': 'region-a' },
+          },
+        },
+      ],
+    }))
+    renderAtPath('/app/test-sovereign/resources/nodes')
+    await waitFor(() => {
+      expect(screen.getByTestId('resources-table-row-_-node-hel-1')).toBeTruthy()
+    })
+    const regionCell = (row: string) => screen.getByTestId(row).querySelectorAll('td')[1]?.textContent
+    expect(regionCell('resources-table-row-_-node-hel-1')).toBe('—')
+    expect(regionCell('resources-table-row-_-node-a-1')).toBe('region-a')
+  })
+
   it('TC-251: empty state does not contain "pending live data"', async () => {
     setFetchHandler(() => ({ items: [], kind: 'pod', cluster: 'test-sovereign' }))
     renderAtPath('/app/test-sovereign/resources')

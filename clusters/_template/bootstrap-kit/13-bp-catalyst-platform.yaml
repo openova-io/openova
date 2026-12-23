@@ -2142,7 +2142,7 @@ spec:
       # node-labels-seeder Job that patches every node with
       # topology.kubernetes.io/region=<short> derived from the existing
       # openova.io/region=<canonical> label (Fix #40 Cluster-B).
-      cnpgPairPrimaryRegion: ${QA_CNPGPAIR_PRIMARY_REGION:-fsn1}
+      cnpgPairPrimaryRegion: ${QA_CNPGPAIR_PRIMARY_REGION:-}
       cnpgPairReplicaRegion: ${QA_CNPGPAIR_REPLICA_REGION:-hz-hel-rtz-prod}
       pdmZone: ${QA_PDM_ZONE:-openova.io}
       # qaFixtures.sovereignFQDN — explicit FQDN override consumed by

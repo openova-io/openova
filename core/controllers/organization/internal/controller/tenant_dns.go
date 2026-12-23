@@ -41,7 +41,7 @@
 // nothing.
 //
 // TARGET IP: the console host must resolve to the dedicated console-ELB EIP
-// (#4053 blast-radius isolation; e.g. 212.72.24.33), NOT the shared/primary LB.
+// (#4053 blast-radius isolation), NOT the shared/primary LB.
 // That value lives only in the catalyst-api deployment record (tofu output
 // console_load_balancer_ip), so it is threaded to the controller via env
 // (CATALYST_TENANT_CONSOLE_LB_IPV4, sourced from the sovereign-fqdn ConfigMap
@@ -208,7 +208,7 @@ func (r *Reconciler) tenantDNS(ctx context.Context, org *orgapi.Organization) (o
 		// CATALYST_OTECH_INGRESS_IPV4 both empty). Writing an A-record with no
 		// content would 422; skip loud and retry on the next pass once the
 		// chart/overlay stamps the IP. NOT a hard failure.
-		r.Log.Info("tenant-dns: skipped — no console-ELB IPv4 configured (CATALYST_TENANT_CONSOLE_LB_IPV4 / CATALYST_OTECH_INGRESS_IPV4 both empty)",
+		r.Log.Info("tenant-dns: skipped — no console load balancer IPv4 configured (CATALYST_TENANT_CONSOLE_LB_IPV4 / CATALYST_OTECH_INGRESS_IPV4 both empty)",
 			"organization", org.Name, "parent_domain", parentDomain)
 		return dnsCondition("False", dnsReasonNoAddress,
 			"no console address is configured (CATALYST_TENANT_CONSOLE_LB_IPV4 and CATALYST_OTECH_INGRESS_IPV4 are empty)"), nil
@@ -370,8 +370,8 @@ func poolZoneCanonical(zone string) string {
 // (<slug>.<sovereign-fqdn>, the host catalyst-api advertises and the per-Org
 // listener serves). orgdns.LocalZone names the zone of the Sovereign's own
 // PowerDNS that holds them: the pool zone, or the Sovereign's own zone, which
-// every region serves (live hw307 2026-11-15: records written into the parent
-// below the delegation of `hw307.omani.works` were never served, J1.6). The
+// every region serves (live on one Sovereign 2026-11-15: records written into the parent
+// below the delegation of the Sovereign's own zone were never served, J1.6). The
 // zone is known, so none is asked for.
 func tenantDNSOrg(org *orgapi.Organization) orgdns.Org {
 	return orgdns.Org{

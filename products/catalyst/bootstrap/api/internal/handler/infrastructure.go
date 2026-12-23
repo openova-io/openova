@@ -314,18 +314,17 @@ func (h *Handler) loaderInputFor(dep *Deployment) infrastructure.LoaderInput {
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
 	in := infrastructure.LoaderInput{
-		DeploymentID:     dep.ID,
-		Status:           statusForDeployment(dep),
-		SovereignFQDN:    dep.Request.SovereignFQDN,
-		Provider:         firstProvider(dep.Request),
-		Region:           firstRegion(dep.Request),
-		Regions:          append([]provisioner.RegionSpec(nil), dep.Request.Regions...),
-		WorkerCount:      dep.Request.WorkerCount,
-		WorkerSize:       dep.Request.WorkerSize,
-		CPSize:           dep.Request.ControlPlaneSize,
-		Result:           dep.Result.Clone(),
-		HetznerProjectID: dep.Request.Credential("hcloud_project_id"),
-		DynamicClient:    h.tryDynamicClientLocked(dep),
+		DeploymentID:  dep.ID,
+		Status:        statusForDeployment(dep),
+		SovereignFQDN: dep.Request.SovereignFQDN,
+		Provider:      firstProvider(dep.Request),
+		Region:        firstRegion(dep.Request),
+		Regions:       append([]provisioner.RegionSpec(nil), dep.Request.Regions...),
+		WorkerCount:   dep.Request.WorkerCount,
+		WorkerSize:    dep.Request.WorkerSize,
+		CPSize:        dep.Request.ControlPlaneSize,
+		Result:        dep.Result.Clone(),
+		DynamicClient: h.tryDynamicClientLocked(dep),
 	}
 	// G14 (Refs #2551): wire k8sCache so the chroot post-cutover
 	// fallback in topology_loader.buildTopology can fan out across

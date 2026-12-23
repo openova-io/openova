@@ -624,7 +624,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 			// is a visible wipe error, not a silently-swallowed line.
 			if err := h.deleteSovereignParentZoneRecordsWithFallback(dnsCtx, fqdn, parent); err != nil {
 				report.Errors = append(report.Errors, "sovereign dns teardown ("+parent+"): "+err.Error())
-				emit("wipe", "error", "sovereign DNS teardown FAILED for zone "+parent+" — stale records may linger and resolve a released EIP; re-run the wipe (idempotent) or delete them by hand: "+err.Error())
+				emit("wipe", "error", "sovereign DNS teardown FAILED for zone "+parent+" — stale records may linger and resolve a released public IP; re-run the wipe (idempotent) or delete them by hand: "+err.Error())
 			} else {
 				emit("wipe", "info", "sovereign DNS records deleted from parent zone "+parent)
 			}

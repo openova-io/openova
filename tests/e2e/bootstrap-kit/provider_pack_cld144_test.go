@@ -1,8 +1,9 @@
 package bootstrapkit
 
 // CLD-144: the overlays of the provider packs and the Flux Kustomization
-// provider-pack. Slots 50, 55, 55a and 55b are each split in the kit folder:
-// the source part <slot>-source.yaml, listed by the kit, and the release part
+// provider-pack. The slots of one cloud only are each split in the kit folder:
+// the source part <slot>-source.yaml, listed by the kit (slot 50) or by the
+// folder sources/ of the pack's overlay (slots 55 to 55e), and the release part
 // <slot>.yaml, listed only by the overlay of its pack as
 // ../../bootstrap-kit/<slot>.yaml. CLD-175: an overlay also lists the
 // Compositions of its pack (contract C6), each compositions/<name>.yaml with
@@ -200,8 +201,8 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
 		"aws":     {"Composition <nil>/nodepool-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-aws-cloud-controller", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-aws-cloud-controller", "HelmRepository flux-system/bp-aws-ebs-csi"},
-		"hetzner": {"Composition <nil>/waf-coraza", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
-		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/virtualmachinesnapshot-native", "Composition <nil>/waf-coraza", "Composition <nil>/waf-native", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi"},
+		"hetzner": {"Composition <nil>/waf-coraza", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi", "HelmRepository flux-system/bp-hcloud-ccm", "HelmRepository flux-system/bp-hcloud-csi"},
+		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/virtualmachinesnapshot-native", "Composition <nil>/waf-coraza", "Composition <nil>/waf-native", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi", "HelmRepository flux-system/bp-huawei-cloud-controller", "HelmRepository flux-system/bp-huawei-evs-csi"},
 		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/virtualmachinesnapshot-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
 	}
 	for pack, ids := range want {
@@ -324,7 +325,7 @@ func ppOverlayProblems(fsys fs.FS) []string {
 			inOverlay[strings.TrimPrefix(e, "../../bootstrap-kit/")] = true
 		}
 		// sources/ lists the source parts of the slots that only this pack
-		// runs and that the kit never listed (the slots 55d and 55e of AWS),
+		// runs and that the kit does not list (the slots 55 to 55e),
 		// so no other cloud's render holds them and every bootstrap-kit
 		// entry of the overlay stays a release part.
 		var sources []string
@@ -606,23 +607,23 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 		"an extra entry the kit lists":            {edit(hz, "resources:\n", "resources:\n  - ../../bootstrap-kit/01-cilium.yaml\n"), "01-cilium.yaml: the kit lists it too"},
 		"an extra entry of a root":                {edit(hz, "resources:\n", "resources:\n  - root/primary\n"), `lists "root/primary"`},
 		"an extra entry of the kit":               {edit(hz, "resources:\n", "resources:\n  - ../../bootstrap-kit\n"), `lists "../../bootstrap-kit"`},
-		"a source part the kit lists too":         {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml\n"), `lists "../../bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml": an entry is the release part of a slot file`},
+		"a source part the kit lists too":         {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/50-cluster-autoscaler-source.yaml\n"), `lists "../../bootstrap-kit/50-cluster-autoscaler-source.yaml": an entry is the release part of a slot file`},
 		"a source part beside the releases":       {edit(aws, "  - sources\n", "  - ../../bootstrap-kit/55d-bp-aws-ebs-csi-source.yaml\n"), `lists "../../bootstrap-kit/55d-bp-aws-ebs-csi-source.yaml": an entry is the release part of a slot file`},
 		"a source part without its release":       {edit(aws, "  - ../../bootstrap-kit/55d-bp-aws-ebs-csi.yaml\n", ""), "aws 55d-bp-aws-ebs-csi-source.yaml: the overlay does not list its release part"},
 		"an overlay source part not listed":       {edit(awsSrc, "  - ../../../bootstrap-kit/55d-bp-aws-ebs-csi-source.yaml\n", ""), "the kit does not list its source part 55d-bp-aws-ebs-csi-source.yaml, nor does the overlay"},
 		"a release part in sources":               {edit(awsSrc, "resources:\n", "resources:\n  - ../../../bootstrap-kit/55e-bp-aws-cloud-controller.yaml\n"), `lists "../../../bootstrap-kit/55e-bp-aws-cloud-controller.yaml" in sources`},
-		"a source part in sources the kit lists":  {edit(awsSrc, "resources:\n", "resources:\n  - ../../../bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml\n"), "aws 55b-bp-huawei-evs-csi-source.yaml: the kit lists it too"},
+		"a source part in sources the kit lists":  {edit(awsSrc, "resources:\n", "resources:\n  - ../../../bootstrap-kit/50-cluster-autoscaler-source.yaml\n"), "aws 50-cluster-autoscaler-source.yaml: the kit lists it too"},
 		"a field beside resources":                {edit(hz, "resources:\n", "namePrefix: x-\nresources:\n"), "an overlay lists resources and nothing else"},
 		"a release listed nowhere":                {edit(hw, "  - ../../bootstrap-kit/55b-bp-huawei-evs-csi.yaml\n", ""), "55b-bp-huawei-evs-csi.yaml is listed 0 times"},
 		"a release listed twice":                  {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml is listed 2 times"},
-		"a release the kit lists too":             {edit(ppKit+"/kustomization.yaml", "  - 55a-bp-hcloud-csi-source.yaml\n", "  - 55a-bp-hcloud-csi-source.yaml\n  - 55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml: the kit lists it too"},
+		"a release the kit lists too":             {edit(ppKit+"/kustomization.yaml", "  - 50-cluster-autoscaler-source.yaml\n", "  - 50-cluster-autoscaler-source.yaml\n  - 55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml: the kit lists it too"},
 		"a suspended release":                     {edit(ppKit+"/55-bp-hcloud-ccm.yaml", "  interval: 15m\n", "  suspend: ${HCLOUD_HR_SUSPEND:=false}\n  interval: 15m\n"), "spec.suspend is ${HCLOUD_HR_SUSPEND:=false}"},
 		"a driver turned off":                     {edit(ppKit+"/55a-bp-hcloud-csi.yaml", "    enabled: true\n", "    enabled: false\n"), "spec.values.enabled is false"},
 		"a prune annotation on a moved release":   {edit(ppKit+"/50-cluster-autoscaler.yaml", "  labels:\n", "  annotations:\n    kustomize.toolkit.fluxcd.io/prune: disabled\n  labels:\n"), "50-cluster-autoscaler.yaml: the annotation kustomize.toolkit.fluxcd.io/prune is disabled: Flux removes a release of an overlay when its overlay stops listing it"},
 		"a prune annotation of another value":     {edit(ppKit+"/55-bp-hcloud-ccm.yaml", "  labels:\n", "  annotations:\n    kustomize.toolkit.fluxcd.io/prune: enabled\n  labels:\n"), "55-bp-hcloud-ccm.yaml: the annotation kustomize.toolkit.fluxcd.io/prune is enabled"},
 		"a prune annotation the kit never needed": {edit(ppKit+"/55c-bp-huawei-cloud-controller.yaml", "  labels:\n", "  annotations:\n    kustomize.toolkit.fluxcd.io/prune: disabled\n  labels:\n"), "55c-bp-huawei-cloud-controller.yaml: the annotation kustomize.toolkit.fluxcd.io/prune is disabled"},
 		"the ring label lost":                     {edit(ppKit+"/55b-bp-huawei-evs-csi.yaml", "    catalyst.openova.io/ring: provider\n", ""), "ring provider are not kept"},
-		"a source part not listed":                {edit(ppKit+"/kustomization.yaml", "  - 55-bp-hcloud-ccm-source.yaml\n", ""), "the kit does not list its source part 55-bp-hcloud-ccm-source.yaml"},
+		"a source part not listed":                {edit(ppKit+"/kustomization.yaml", "  - 50-cluster-autoscaler-source.yaml\n", ""), "the kit does not list its source part 50-cluster-autoscaler-source.yaml"},
 		"a release in a source part":              {edit(ppKit+"/50-cluster-autoscaler-source.yaml", "kind: HelmRepository\n", "kind: HelmRelease\n"), "holds a release"},
 		"an overlay without its mark":             {func(m fstest.MapFS) { delete(m, ppProviders+"/local/overlay-check/kustomization.yaml") }, "the overlay local holds no overlay-check"},
 		"a Composition not listed":                {edit(hw, "  - compositions/nodepool-native.yaml\n", ""), "lists compositions/nodepool-native.yaml 0 times"},

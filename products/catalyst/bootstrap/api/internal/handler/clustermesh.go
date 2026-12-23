@@ -74,7 +74,7 @@ var clusterMeshAgents = meshagents.Demote
 // regionSlot is a per-region intermediate the orchestrator carries from
 // the kubeconfig resolution to the mesh read.
 type regionSlot struct {
-	key            string               // e.g. "fsn1-1", "hel1-2", "" for primary
+	key            string               // the secondary region's key, "" for primary
 	kubeconfigPath string               // on-disk path to the region's kubeconfig YAML
 	clusterName    string               // Cilium cluster.name for this region
 	clusterID      int                  // Cilium cluster.id (1..255)

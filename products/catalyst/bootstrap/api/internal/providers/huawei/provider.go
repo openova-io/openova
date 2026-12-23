@@ -77,6 +77,14 @@ func init() {
 // Name returns the canonical provider name.
 func (p *Provider) Name() string { return Name }
 
+// RegionVariable implements providers.KeptVariables: Destroy keeps this
+// adapter's variables file, whose huawei_region (written by TfVars) holds the
+// one cloud region of a file older than module contract version 1.
+func (p *Provider) RegionVariable() string { return "huawei_region" }
+
+// ShortName implements providers.ShortNamer.
+func (p *Provider) ShortName() string { return "HCS" }
+
 // Normalize applies profile to spec: the required credential fields, the
 // region capabilities, the worker minimum (spec.compute.minWorkerCount) and
 // the flavor floors (spec.compute.minimumFlavor, floors.go).

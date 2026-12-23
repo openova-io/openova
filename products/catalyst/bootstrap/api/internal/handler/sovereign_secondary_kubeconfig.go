@@ -323,7 +323,7 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		healed, healedTo, reason := selfHealKubeconfigServer(raw)
 		if healedTo != "" {
 			raw = healed
-			h.log.Info("secondary-kubeconfig: self-healed server host EIP -> reachable private SAN (#4000)",
+			h.log.Info("secondary-kubeconfig: self-healed server host public IP -> reachable private SAN (#4000)",
 				"depId", body.DeploymentID,
 				"region", body.RegionKey,
 				"healedTo", healedTo,

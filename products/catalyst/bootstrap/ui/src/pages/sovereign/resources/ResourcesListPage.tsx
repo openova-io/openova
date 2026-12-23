@@ -138,14 +138,10 @@ function configmapDataCell(obj: K8sObject): string {
   return `${n} ${n === 1 ? 'key' : 'keys'}`
 }
 
+// The region of a node is read from its labels only; a node without one
+// shows a dash rather than a region guessed from its name.
 function nodeRegionCell(obj: K8sObject): string {
-  const r = regionOf(obj)
-  if (r) return r
-  // Fallback to name prefix (Hetzner nodes often named hz-fsn1-... / hz-hel-rtz-...)
-  const name = obj.metadata?.name ?? ''
-  if (name.includes('hel')) return 'hz-hel-rtz-prod'
-  if (name.includes('fsn')) return 'fsn1'
-  return '—'
+  return regionOf(obj) || '—'
 }
 
 function nodeKubeletCell(obj: K8sObject): string {

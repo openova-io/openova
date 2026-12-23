@@ -277,7 +277,11 @@ describe('NetworkingPage', () => {
     expect(screen.getByTestId('networking-glossary').textContent).not.toMatch(/DMZ/)
   })
 
-  it('ClusterMesh tab on single-region renders empty-state with fsn + hel tokens', async () => {
+  // The empty state explains itself in words true on every cloud: why
+  // there are no peers and how to get them. It names no cloud and no
+  // region of one (CLD-212 took one provider's region codes out of the
+  // page), so a provider's region names cannot come back into it.
+  it('ClusterMesh tab on single-region renders an empty-state that explains itself and names no provider region', async () => {
     setFetchHandler(() => ({
       clusters: [],
       sources: ['cilium-daemonset'],
@@ -287,14 +291,20 @@ describe('NetworkingPage', () => {
     renderAtSlug('clustermesh')
     await waitFor(() => screen.getByTestId('clustermesh-single-region'))
     expect(screen.queryByText(/Failed to load/)).toBeNull()
-    // `fsn` and `hel` appear in BOTH the page glossary and the
-    // empty-state body — assert via getAllByText to allow duplicates.
-    expect(screen.getAllByText(/fsn/).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/hel/).length).toBeGreaterThan(0)
-    // Direct check on the empty-state body text:
     const empty = screen.getByTestId('clustermesh-single-region')
-    expect(empty.textContent).toMatch(/fsn/)
-    expect(empty.textContent).toMatch(/hel/)
+    const text = empty.textContent ?? ''
+    // Why there are no peers:
+    expect(text).toMatch(/Single-region Sovereign — no ClusterMesh peers/)
+    expect(text).toMatch(/runs in a single region/)
+    expect(text).toMatch(/cilium-clustermesh stays disabled and 0 peers are listed/)
+    // How to get them:
+    expect(text).toMatch(/Add a second region to the regions list of the per-Sovereign overlay/)
+    // No provider and no provider region: the region codes of the cloud
+    // profiles, the short forms the page once used, and any code shaped
+    // like <area>-<direction>-<number>. The page glossary is held the same.
+    const providerRegion = /\b(fsn1?|nbg1|hel1?|ash|hil|sin)\b|\b[a-z]{2,}-[a-z]+-\d+\b|hetzner|huawei/i
+    expect(text).not.toMatch(providerRegion)
+    expect(screen.getByTestId('networking-glossary').textContent).not.toMatch(providerRegion)
   })
 
   it('Hubble tab on API 500 renders not-provisioned empty-state with relay + UI tokens', async () => {

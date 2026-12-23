@@ -80,10 +80,6 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 50 | 50-cluster-autoscaler-source.yaml | (none) | - | - | - | - | - | - |
 | 51 | 51-bp-k8s-ws-proxy.yaml | bp-k8s-ws-proxy | k8s-ws-proxy | catalyst-system | bp-k8s-ws-proxy | bp-cilium, bp-cert-manager, bp-reflector | - | same |
 | 52 | 52-bp-guacamole.yaml | bp-guacamole | guacamole | guacamole | bp-guacamole | bp-cilium, bp-cert-manager, bp-keycloak, bp-seaweedfs, bp-k8s-ws-proxy, bp-cnpg, bp-openbao, bp-secrets-store-csi | - | same |
-| 55 | 55-bp-hcloud-ccm-source.yaml | (none) | - | - | - | - | - | - |
-| 55a | 55a-bp-hcloud-csi-source.yaml | (none) | - | - | - | - | - | - |
-| 55b | 55b-bp-huawei-evs-csi-source.yaml | (none) | - | - | - | - | - | - |
-| 55c | 55c-bp-huawei-cloud-controller-source.yaml | (none) | - | - | - | - | - | - |
 | 60 | 60-bp-vcluster-helmrepo.yaml | bp-vcluster-helmrepo | vcluster-helmrepo | flux-system | bp-vcluster-helmrepo | bp-flux | - | same |
 | 62 | 62-bp-continuum.yaml | bp-continuum | continuum | catalyst-system | bp-continuum | - | `values.continuum.enabled=${CONTINUUM_ENABLED:-false}` | same |
 | 63 | 63-bp-object-bucket.yaml | bp-object-bucket | object-bucket | seaweedfs | bp-object-bucket | bp-seaweedfs, bp-openbao | - | same |
@@ -106,9 +102,13 @@ The kit does not apply these files. Flux applies none of them but the release pa
 | File | HelmRelease |
 |---|---|
 | 50-cluster-autoscaler.yaml | bp-cluster-autoscaler-hcloud |
+| 55-bp-hcloud-ccm-source.yaml | (none) |
 | 55-bp-hcloud-ccm.yaml | bp-hcloud-ccm |
+| 55a-bp-hcloud-csi-source.yaml | (none) |
 | 55a-bp-hcloud-csi.yaml | bp-hcloud-csi |
+| 55b-bp-huawei-evs-csi-source.yaml | (none) |
 | 55b-bp-huawei-evs-csi.yaml | bp-huawei-evs-csi |
+| 55c-bp-huawei-cloud-controller-source.yaml | (none) |
 | 55c-bp-huawei-cloud-controller.yaml | bp-huawei-cloud-controller |
 | 55d-bp-aws-ebs-csi-source.yaml | (none) |
 | 55d-bp-aws-ebs-csi.yaml | bp-aws-ebs-csi |

@@ -1795,7 +1795,7 @@ func (h *Handler) evaluateStorageDurabilityGate(dep *Deployment, kubeconfigPath 
 		h.log.Error("phase 1 storage gate: NO default StorageClass on the new Sovereign — every PVC without an explicit storageClassName will hang Pending (#3971)",
 			"id", dep.ID,
 		)
-		return "Phase 1 storage durability gate failed: the new Sovereign has NO default StorageClass. Every PVC that omits storageClassName (cnpg, openbao, keycloak, gitea, harbor) will stay Pending forever. The bootstrap-kit's cloud block-storage CSI (bp-hcloud-csi on Hetzner) did not install or did not flip the cluster default. Operator: inspect `kubectl get sc` and `flux get helmrelease bp-hcloud-csi -n flux-system` on the new cluster (#3971)."
+		return "Phase 1 storage durability gate failed: the new Sovereign has NO default StorageClass. Every PVC that omits storageClassName (cnpg, openbao, keycloak, gitea, harbor) will stay Pending forever. The bootstrap-kit's cloud block-storage CSI (the provider's CSI Blueprint) did not install or did not flip the cluster default. Inspect `kubectl get sc` and `flux get helmrelease -n flux-system` on the new cluster (#3971)."
 	}
 
 	if info.Ephemeral {
@@ -1804,7 +1804,7 @@ func (h *Handler) evaluateStorageDurabilityGate(dep *Deployment, kubeconfigPath 
 			"defaultStorageClass", info.Name,
 			"provisioner", info.Provisioner,
 		)
-		return fmt.Sprintf("Phase 1 storage durability gate failed: the new Sovereign's default StorageClass is %q (%s) — ephemeral node-local disk with NO cloud block volume behind it. Every PVC (prod Postgres 3×100Gi, openbao secrets, customer-Org DB, keycloak/gitea/harbor) would be destroyed by a node replacement, invalidating the BCP/DR model. The bootstrap-kit's cloud block-storage CSI (bp-hcloud-csi slot 55a on Hetzner) did not install or did not flip the cluster default to a durable cloud volume. Operator: inspect `kubectl get sc` and `flux get helmrelease bp-hcloud-csi -n flux-system` on the new cluster (#3971).", info.Name, info.Provisioner)
+		return fmt.Sprintf("Phase 1 storage durability gate failed: the new Sovereign's default StorageClass is %q (%s) — ephemeral node-local disk with NO cloud block volume behind it. Every PVC (prod Postgres 3×100Gi, openbao secrets, customer-Org DB, keycloak/gitea/harbor) would be destroyed by a node replacement, invalidating the BCP/DR model. The bootstrap-kit's cloud block-storage CSI (the provider's CSI Blueprint) did not install or did not flip the cluster default to a durable cloud volume. Inspect `kubectl get sc` and `flux get helmrelease -n flux-system` on the new cluster (#3971).", info.Name, info.Provisioner)
 	}
 
 	// Durable default (cloud CSI). PASS. Log the success so the condition

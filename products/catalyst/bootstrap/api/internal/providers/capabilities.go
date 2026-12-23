@@ -125,6 +125,23 @@ type LivenessProber interface {
 	HasLiveInfrastructure(ctx context.Context, deploymentID, sovereignFQDN string, creds ProviderCreds) (bool, error)
 }
 
+// KeptVariables marks an adapter whose provision-time variables file is kept
+// at destroy when the request has no regions: its credentials come from the
+// credential files, not from that file. RegionVariable names the variable
+// that held the one cloud region before module contract version 1; a kept
+// file's regions entries without cloud_region take its value. An empty name
+// means that no file is kept.
+type KeptVariables interface {
+	RegionVariable() string
+}
+
+// ShortNamer gives the short name of the cloud that its error texts and its
+// operators use. The engine puts it in a message that sends a person to that
+// cloud's quotas; without it the message says "the cloud".
+type ShortNamer interface {
+	ShortName() string
+}
+
 // FrontDoorReconciler replaces the gateway and console load-balancer member
 // reconcilers. It is called by the in-Sovereign cloud controller, not by
 // handlers.

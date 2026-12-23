@@ -538,7 +538,7 @@ export function JobsTable({ jobs, appIdFilter, initialParentFilter, deploymentId
             the current job set. A single-region Sovereign sees no
             dropdown (would be a one-option no-op + visual noise).
             Operators on a multi-region cluster get a quick way to
-            scope the table to fsn1 / hel1-2 / nbg1-1 / sin-2 without
+            scope the table to one region key without
             typing the region key into the free-text search.
           */}
           {showRegion ? (

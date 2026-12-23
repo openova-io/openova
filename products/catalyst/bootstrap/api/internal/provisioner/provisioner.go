@@ -1956,6 +1956,10 @@ type PartialRegionMaterialisationError struct {
 	// broken — but the data is useful for the operator-console
 	// PartialFailure render.
 	Result *Result
+	// Cloud — the short name of the cloud (providers.ShortNamer), for the
+	// words that send the reader to its quotas. Empty for an adapter that
+	// declares none.
+	Cloud string
 	// Cause — for a deployment of more than one provider, what stopped it
 	// half way: the error of the provider group whose regions are missing,
 	// or the peer rules that were not applied (provisionGroups). Nil when
@@ -1973,14 +1977,18 @@ func (e *PartialRegionMaterialisationError) Error() string {
 			e.MissingRegions, e.Cause,
 		)
 	}
+	likely, whose := "", "the cloud's"
+	if e.Cloud != "" {
+		likely, whose = e.Cloud+" ", e.Cloud
+	}
 	return fmt.Sprintf(
 		"partial-region materialisation: declared %d regions %v, only %d materialised %v (missing: %v) — "+
-			"likely HCS Common.0021 / quota cascade. Sovereign violates Pillar 2 (multi-region BCP) + Pillar 3 "+
-			"(zero-tx-loss). Operator action required: inspect HCS quotas + decide whether to retain the partial "+
+			"likely %sCommon.0021 / quota cascade. Sovereign violates Pillar 2 (multi-region BCP) + Pillar 3 "+
+			"(zero-tx-loss). Operator action required: inspect %s quotas + decide whether to retain the partial "+
 			"prov (single-region usable) or wipe + retry. Auto-destroy was NOT performed (operator decision per G117 #2840).",
 		len(e.DeclaredRegions), e.DeclaredRegions,
 		len(e.MaterializedRegions), e.MaterializedRegions,
-		e.MissingRegions,
+		e.MissingRegions, likely, whose,
 	)
 }
 
@@ -2300,12 +2308,11 @@ func New() *Provisioner {
 		// symlink so any explicit CATALYST_TOFU_MODULE_PATH=/infra/hetzner
 		// overrides set on older Sovereigns still resolve.
 		//
-		// Wave 4 (#2140): ModulePath is now the FALLBACK shared across every
-		// provider — Provision()/Destroy() override it per-request via
-		// resolveModulePath() which swaps the trailing directory to match
-		// req.Provider. The env-mounted override remains authoritative when
-		// set (air-gap operators pinning a custom module location).
-		ModulePath: env("CATALYST_TOFU_MODULE_PATH", "/infra/providers/hetzner"),
+		// Wave 4 (#2140): Provision()/Destroy() resolve the module per
+		// request (resolveModulePath): <root>/<req.Provider>. Empty means the
+		// root is cloudprofile.DefaultDir; an env-mounted override (a custom
+		// module location) gives the root as its parent directory.
+		ModulePath: env("CATALYST_TOFU_MODULE_PATH", ""),
 		WorkDir:    env("CATALYST_TOFU_WORKDIR", "/var/lib/catalyst/tofu"),
 		// #3126 — provider plugin cache on the persistent deployments PVC
 		// (sibling of WorkDir's /var/lib/catalyst/tofu). First prov fills
@@ -2433,49 +2440,29 @@ func operatorCredentials() map[string]map[string]string {
 	return creds
 }
 
-// resolveModulePath returns the OpenTofu module directory for the
-// supplied provider name. Wave 4 (#2140) wired this in so the same
-// *Provisioner instance can drive a Hetzner provision AND a Huawei
-// provision in the same process — no per-provider Provisioner
-// duplication, no env mutation between calls.
-//
-// Resolution rules, in order:
-//
-//  1. If CATALYST_TOFU_MODULE_PATH was set explicitly via env, honour
-//     it verbatim AND swap the trailing directory to match the
-//     provider so an air-gapped operator pinning the root layout
-//     (e.g. "/mnt/iac/infra/providers/hetzner") still picks up the
-//     Huawei sibling at "/mnt/iac/infra/providers/huawei". This keeps
-//     custom mount points working while still supporting per-provider
-//     dispatch.
-//  2. Otherwise fall back to the canonical layout shipped by the
-//     catalyst-api container image: /infra/providers/<provider>/.
-//
-// The provider name is lower-cased and trimmed; Validate() guarantees
-// it's one of the registered names by the time this is called, so an
-// empty / unknown value here is a programmer error — log + fall back
-// to hetzner to preserve byte-equivalent behaviour for the back-compat
-// path.
+// resolveModulePath returns the OpenTofu module directory of the named
+// provider: <root>/<provider>, so one *Provisioner drives every registered
+// cloud (#2140). The root is the parent of CATALYST_TOFU_MODULE_PATH when
+// that is set (a custom mount such as "/mnt/iac/infra/providers/<any>"),
+// else cloudprofile.DefaultDir, the layout the catalyst-api image ships.
+// The name is trimmed and lower-cased. An empty name gives the empty path,
+// which the callers refuse (errNoProvider): no provider is the default one.
 func (p *Provisioner) resolveModulePath(provider string) string {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider == "" {
-		provider = "hetzner"
+		return ""
 	}
-	base := p.ModulePath
-	if base == "" {
-		base = "/infra/providers/hetzner"
+	root := cloudprofile.DefaultDir
+	if base := strings.TrimRight(strings.TrimSpace(p.ModulePath), "/"); base != "" {
+		if parent := filepath.Dir(base); parent != "" && parent != "." {
+			root = parent
+		}
 	}
-	// Strip the trailing directory and re-append the provider name.
-	// filepath.Dir handles trailing-slash variants ("/a/b" and "/a/b/")
-	// equivalently.
-	parent := filepath.Dir(strings.TrimRight(base, "/"))
-	if parent == "" || parent == "." {
-		// Unexpected — env-supplied path was a single segment.
-		// Fall through to the canonical layout.
-		return "/infra/providers/" + provider
-	}
-	return filepath.Join(parent, provider)
+	return filepath.Join(root, provider)
 }
+
+// errNoProvider: a request that names no provider has no module to run.
+var errNoProvider = errors.New("resolve tofu module: the request names no provider")
 
 // Provision runs the full sequence. Emits events into the channel; returns
 // Result on success.
@@ -2668,6 +2655,7 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 			MaterializedRegions: materialised,
 			MissingRegions:      missing,
 			Result:              result,
+			Cloud:               cloudShortName(req.Provider),
 		}
 	}
 
@@ -2719,13 +2707,12 @@ func (p *Provisioner) prepareDir(req Request, deployDir string) (string, []strin
 	// while sharing the canonical module source.
 	//
 	// Wave 4 (#2140): the per-Request Provider field selects the per-cloud
-	// tofu module under infra/providers/<provider>/. The Provisioner's
-	// ModulePath default ("/infra/providers/hetzner") covers the
-	// back-compat path when Provider is empty/hetzner; a non-hetzner
-	// Provider swaps to the matching directory under the same root.
-	// Validate() guarantees req.Provider is one of the registered names
-	// at this point.
+	// tofu module under <root>/<provider>/ (resolveModulePath). Validate()
+	// guarantees req.Provider is one of the registered names at this point.
 	modulePath := p.resolveModulePath(req.Provider)
+	if modulePath == "" {
+		return "", nil, errNoProvider
+	}
 	if err := stageModule(modulePath, deployDir); err != nil {
 		return "", nil, fmt.Errorf("stage tofu module: %w", err)
 	}
@@ -2975,26 +2962,27 @@ func (p *Provisioner) destroyDir(ctx context.Context, req Request, deployDir str
 
 	// Re-stage the module + tfvars so a partially-cleaned workdir still
 	// has what tofu needs to destroy. Same provider-aware resolution as
-	// Provision() — a Huawei deployment destroys against
-	// infra/providers/huawei/, not the default Hetzner module.
+	// Provision(): each deployment destroys against its own provider's module.
 	modulePath := p.resolveModulePath(req.Provider)
+	if modulePath == "" {
+		return errNoProvider
+	}
 	if err := stageModule(modulePath, deployDir); err != nil {
 		return fmt.Errorf("stage tofu module: %w", err)
 	}
 	// #3140: the wipe-time req is often reconstructed without the topology
 	// (regions/ssh_public_key/org_email/obs_bucket_name). Overwriting the
 	// complete provision-time tofu.auto.tfvars.json with it makes `tofu destroy`
-	// fail variable-validation, forcing the providerPurge fallback. For Huawei
-	// (creds come from the operator's credential files, not the tfvars file), when
-	// req lacks the regions AND the complete file is already present, PRESERVE
-	// it instead of clobbering. Hetzner keeps the re-write (its token is
-	// re-prompted into req at wipe time). A partially-cleaned workdir (file
+	// fail variable-validation, forcing the providerPurge fallback. An adapter
+	// that declares providers.KeptVariables (its credentials come from the
+	// credential files, not the tfvars file) keeps the complete file when req
+	// lacks the regions; any other adapter's file is written again (its token
+	// is re-prompted into req at wipe time). A partially-cleaned workdir (file
 	// removed) still falls through to writeTfvars.
 	tfvarsPath := filepath.Join(deployDir, "tofu.auto.tfvars.json")
 	_, tfvarsStatErr := os.Stat(tfvarsPath)
-	preserveExistingTfvars := strings.EqualFold(strings.TrimSpace(req.Provider), "huawei") &&
-		len(req.Regions) == 0 && tfvarsStatErr == nil
-	if preserveExistingTfvars {
+	kept, keepsVariables := keptVariables(req.Provider)
+	if keepsVariables && len(req.Regions) == 0 && tfvarsStatErr == nil {
 		emit("tofu-destroy", "info", "#3140: preserving complete provision-time tofu.auto.tfvars.json (wipe req lacks topology)")
 		// SOV-131, SOV-338: a kept file may lack the module input
 		// `variables` or hold a document of an older contract, and
@@ -3005,7 +2993,7 @@ func (p *Provisioner) destroyDir(ctx context.Context, req Request, deployDir str
 		// CLD-090: a kept file written before module contract version 1
 		// has `regions` entries without cloud_region, and the module no
 		// longer accepts them.
-		if err := addCloudRegionIfMissing(tfvarsPath, req); err != nil {
+		if err := addCloudRegionIfMissing(tfvarsPath, req, kept.RegionVariable()); err != nil {
 			return fmt.Errorf("add cloud_region to tfvars: %w", err)
 		}
 		// CLD-162: a kept file written before the installation values became
@@ -5033,13 +5021,26 @@ func regionCode(rs RegionSpec) string {
 	return rs.CloudRegion
 }
 
-// cloudRegionVariable is the adapter variable that carried the cloud region
-// of a Sovereign whose cloud names its region once, before module contract
-// version 1. The module reads regions[].cloud_region now; that adapter still
-// returns the variable from TfVars, because the wipe and the janitor read it
-// from the stored variables file. The engine only reads it from a kept file
-// (addCloudRegionIfMissing).
-const cloudRegionVariable = "huawei_region"
+// keptVariables returns the adapter of the named provider when it declares
+// providers.KeptVariables: Destroy keeps that adapter's provision-time
+// variables file when the request has no regions, and reads the variable it
+// names (RegionVariable) from the kept file (addCloudRegionIfMissing).
+func keptVariables(provider string) (providers.KeptVariables, bool) {
+	kept, ok, _ := providers.As[providers.KeptVariables](provider)
+	if !ok || kept.RegionVariable() == "" {
+		return nil, false
+	}
+	return kept, true
+}
+
+// cloudShortName returns the short name the named provider's adapter declares
+// (providers.ShortNamer), or "" when it declares none.
+func cloudShortName(provider string) string {
+	if n, ok, _ := providers.As[providers.ShortNamer](provider); ok {
+		return n.ShortName()
+	}
+	return ""
+}
 
 // contractRegions returns the module input `regions` in the shape of module
 // contract version 1 (infra/providers/_contract/contract.json), the one shape
@@ -5187,11 +5188,12 @@ func mergeAdapterVariables(vars, own map[string]any) error {
 // addCloudRegionIfMissing brings the module input `regions` of a kept
 // tofu.auto.tfvars.json to the shape of module contract version 1 (CLD-090).
 // A file written before that contract has entries without cloud_region, and
-// the Huawei module no longer accepts them. Such an entry gets the file's own
-// cloudRegionVariable, or the cloud region the adapter gives the request's
-// primary region (moduleSpec) when the file has none.
+// the module no longer accepts them. Such an entry gets the file's own
+// regionVariable (the adapter's KeptVariables.RegionVariable), or the cloud
+// region the adapter gives the request's primary region (moduleSpec) when the
+// file has none.
 // Nothing else changes. A file whose entries all have cloud_region is not written.
-func addCloudRegionIfMissing(path string, req Request) error {
+func addCloudRegionIfMissing(path string, req Request, regionVariable string) error {
 	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return err
@@ -5204,7 +5206,7 @@ func addCloudRegionIfMissing(path string, req Request) error {
 	if !isList {
 		return nil
 	}
-	cloudRegion, _ := vars[cloudRegionVariable].(string)
+	cloudRegion, _ := vars[regionVariable].(string)
 	if strings.TrimSpace(cloudRegion) == "" {
 		if _, _, spec, err := moduleSpec(req); err == nil && len(spec.Regions) > 0 {
 			cloudRegion = spec.Regions[0].CloudRegion
