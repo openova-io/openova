@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T08:15:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-23T08:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10683](https://github.com/openova-io/openova/issues/10683) | SEC-273 Image verification denies; check SEC-G14 | Other |
 | [#10690](https://github.com/openova-io/openova/issues/10690) | MIG-122 Plan validation | Other |
 | [#10699](https://github.com/openova-io/openova/issues/10699) | SEC-274 Delete the second image verifier: kit slot 32 and platform/sigstore | Other |
 | [#10715](https://github.com/openova-io/openova/issues/10715) | SEC-224 Roll-out: products/catalyst | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11255](https://github.com/openova-io/openova/issues/11255) | feat(axon): OpenAI/vLLM parity, cache-aware stateless turns, cache-affine login  | Other |
 | [#11289](https://github.com/openova-io/openova/issues/11289) | CMP-154 Secrets axis: the signals of the secrets area | Other |
 | [#11301](https://github.com/openova-io/openova/issues/11301) | bp-agenity: a restart of the workspace Pod loses the daemon's data | Other |
+| [#11310](https://github.com/openova-io/openova/issues/11310) | bp-agenity: agents lose the runtime's own tools and the image reports no version | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-23T08:19 | [#11302](https://github.com/openova-io/openova/pull/11302) | #11301 | fix(agenity): the daemon keeps its data on the persistent vo |
 | 2026-12-23T06:34 | [#11298](https://github.com/openova-io/openova/pull/11298) | fix(ci-runner): the repository's own runner stages and signs |  |
 | 2026-12-23T06:49 | [#11297](https://github.com/openova-io/openova/pull/11297) | #7087 | docs(runbooks): the virtual-machine migration runbook and it |
 | 2026-12-23T06:17 | [#11296](https://github.com/openova-io/openova/pull/11296) | fix(release-cut): the cut's job has the registry credential  |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-22T00:58 | [#11248](https://github.com/openova-io/openova/pull/11248) | #9492 | fix(ci): the runner runs a job that calls a reusable workflo |
 | 2026-12-21T22:10 | [#11247](https://github.com/openova-io/openova/pull/11247) | fix(ci): the runner records a dispatch from a job that runs  |  |
 | 2026-12-21T22:19 | [#11246](https://github.com/openova-io/openova/pull/11246) | #11242 | fix(firstboot): the program composes the release registry's  |
-| 2026-12-22T00:32 | [#11245](https://github.com/openova-io/openova/pull/11245) | #11236 | fix(infra): the image capture takes only a stopped build mac |
 
 ---
 
