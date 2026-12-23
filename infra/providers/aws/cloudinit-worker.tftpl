@@ -81,7 +81,7 @@ runcmd:
         && echo "${registries_sha256}  $f.new" | sha256sum -c - \
         && mv $f.new $f \
         && break
-      [ "$i" = 10 ] && { echo "[registries] FATAL: not read after 10 attempts" >&2; touch ${state_dir}/registries-FAILED; exit 87; }
+      [ "$i" = 10 ] && { echo "[registries] FATAL: not read" >&2; touch ${state_dir}/registries-FAILED; exit 87; }
       sleep $((i*5))
     done
     unset t c
@@ -92,7 +92,7 @@ runcmd:
         && curl -fsSL --max-time 60 -o k3s.sha256 '${k3s_release_url}/sha256sum-amd64.txt' \
         && grep ' k3s$' k3s.sha256 | sha256sum -c - \
         && break
-      [ "$i" = 5 ] && { echo "[k3s] FATAL: download or checksum failed after 5 attempts" >&2; touch ${state_dir}/k3s-install-FAILED; exit 88; }
+      [ "$i" = 5 ] && { echo "[k3s] FATAL: download or checksum failed" >&2; touch ${state_dir}/k3s-install-FAILED; exit 88; }
       sleep $((i*10))
     done
     install -m 0755 k3s /usr/local/bin/k3s

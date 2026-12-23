@@ -1,9 +1,9 @@
 # The seed builder (SEC-153, SEC-154). build-seed.sh runs at every interval of
 # the Kustomization bootstrap-seed and at every change of the Job's template: a
 # finished Job is removed after ttlSecondsAfterFinished, and Flux applies it
-# again. A run on a whole seed changes nothing. It reads which keys flux-system/bootstrap-seed holds (none
-# when it does not exist) and, for every value the seed lacks, reads the
-# bootstrap Secret that holds it, as that Secret holds it: each entry of
+# again. A run on a whole seed changes nothing. It reads which keys
+# flux-system/bootstrap-seed holds (none when it does not exist) and, for
+# every value the seed lacks, reads the bootstrap Secret that holds it, as that Secret holds it: each entry of
 # SEED_ENTRIES (the Job's environment) is a seed key, the namespace, name and
 # key of the Secret, and the form (below). It reads no other Secret.
 # Then it creates the seed (a Sovereign installed before SEC-153) or adds the
