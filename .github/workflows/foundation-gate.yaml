@@ -123,7 +123,7 @@ on:
         description: "The nodes the deployment request asked for, per region id: <regionA>=6,<regionB>=6"
         default: ''
       providers_requested:
-        description: "The provider the deployment request names, per region id: <regionA>=huawei,<regionB>=aws. An installation in two clouds must state it; empty: every region must report the provider of the first."
+        description: "The provider the deployment request names, per region id: <regionA>=<provider>,<regionB>=<provider>. An installation in two clouds must state it; empty: every region must report the provider of the first."
         default: ''
       capabilities:
         description: Further capability flags this environment has, comma separated. multi-region is always declared.
