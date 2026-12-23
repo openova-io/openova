@@ -178,8 +178,8 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
-            - name: metrics
-              containerPort: {{ .Values.service.metricsPort }}
+            - name: mcp
+              containerPort: {{ include "agenity.mcpPort" . }}
           env:
             {{- if .Values.agent.forceLocalSpawner }}
             # ── Force the in-pod (BareExec/podman-sidecar) spawner ──────────

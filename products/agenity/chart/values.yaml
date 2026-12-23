@@ -181,7 +181,9 @@ daemon:
 service:
   type: ClusterIP
   port: 8080            # Agenity web UI + dashboard WS + MCP HTTP
-  metricsPort: 9090     # Prometheus scrape
+  # The daemon's MCP server, the agents' tools. The workspace serves no metrics.
+  # The key was named metricsPort; a value under that name is still read.
+  mcpPort: 9090
 
 # ── Zero-click SSO gate (bp-oidc-gate companion, #4553/#4556) ─────────────
 # Every per-Org agenity install lands behind a bp-oidc-gate oauth2-proxy that

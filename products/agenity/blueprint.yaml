@@ -17,8 +17,8 @@ spec:
   # timeout. Lockstep with products/agenity/chart + the catalog-seed pin.
   # 0.5.32 (#6513): the creds-resync sidecar gains a liveness + readiness probe
   # so the StatefulSet passes the kyverno probes-present policy — 0.5.31 shipped
-  # it probe-less and every per-Org install was DENIED at admission (proven live
-  # hw302). Lockstep with products/agenity/chart/Chart.yaml + the catalog-seed pin.
+  # it probe-less and every per-Org install was DENIED at admission (proven
+  # live). Lockstep with products/agenity/chart/Chart.yaml + the catalog-seed pin.
   # 0.5.33 (#6723 lane C): registers Agenity's Sovereign-console sidebar entry via
   # spec.consoleUI (below) — no chart-template change; the bump exists because the
   # published artifact packages this file. Lockstep with products/agenity/chart/
@@ -72,7 +72,7 @@ spec:
   upgrades:
     from: ["0.x"]
   observability:
-    metrics: prometheus
+    metrics: none
     logs: stdout
   topology:
     supported:

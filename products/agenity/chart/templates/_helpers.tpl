@@ -34,6 +34,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- /*
+agenity.mcpPort — the port of the daemon's MCP server, the agents' tools:
+service.mcpPort. service.metricsPort, the earlier name of this key, has no
+default any more and wins when an installation still sets it.
+*/ -}}
+{{- define "agenity.mcpPort" -}}
+{{- .Values.service.metricsPort | default .Values.service.mcpPort -}}
+{{- end -}}
+
+{{- /*
 agenity.gateHostname — the public hostname the oidc-gate companion (and the
 chart's own HTTPRoute) owns. The org-gitops emitter passes the per-Org host as
 httpRoute.hostnames[0] (agenity.<slug>.<pool>); else derive agenity.<fqdn> from
