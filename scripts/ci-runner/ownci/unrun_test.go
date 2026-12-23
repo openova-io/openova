@@ -320,7 +320,8 @@ func TestTheRoundSaysThatALightWorkflowDidNotRun(t *testing.T) {
 			put(t, filepath.Join(here, "pick-light.sh"), "", 0o600)
 			put(t, filepath.Join(here, "run-workflow.sh"), "cat '"+dir+"/output'\ncat '"+dir+"/results' >> \"$1/results.tsv\"\n", 0o600)
 			// The tool itself, which here posts nothing (-dry).
-			if b, err := exec.Command("go", "build", "-o", filepath.Join(dir, "ownci"), ".").CombinedOutput(); err != nil { // #nosec G204 -- this package
+			build := exec.Command("go", "build", "-o", filepath.Join(dir, "ownci"), ".") // #nosec G204 -- this package
+			if b, err := build.CombinedOutput(); err != nil {
 				t.Fatalf("%v: %s", err, b)
 			}
 			put(t, filepath.Join(bin, "ownci"), "#!/bin/sh\nexec '"+dir+"/ownci' \"$@\" -dry\n", 0o700)
