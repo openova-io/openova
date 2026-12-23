@@ -32,6 +32,9 @@ type runner struct {
 	// noJourney is true for a run that requests no journey. Execute sets it
 	// before the discovery; journeyStep (discover.go) reads it.
 	noJourney bool
+	// single is true for a run on a Sovereign with one region
+	// (single_region.go). B stays empty, and nothing may read it.
+	single bool
 	// reach holds the retry policies of the discovery (reach.go).
 	reach *reach
 
@@ -63,13 +66,20 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	if cfg.Console == "" {
 		cfg.Console = "https://console." + cfg.Env + ".omani.works"
 	}
+	single, err := singleRegionMode(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if RunIn(cfg.RunIn) == RunInSelf {
 		return executeSelf(ctx, cfg, out)
 	}
 	if cfg.Session == "" {
 		return nil, errors.New("CATALYST_SESSION is not set (see README: scripts/acceptance-sovereign.sh mints one when ACCEPT_MINT=1)")
 	}
-	if cfg.KubeconfigA == "" || cfg.KubeconfigB == "" {
+	if single && cfg.KubeconfigA == "" {
+		return nil, errors.New("--kubeconfig-a is required (region assertions are made on the cluster)")
+	}
+	if !single && (cfg.KubeconfigA == "" || cfg.KubeconfigB == "") {
 		return nil, errors.New("--kubeconfig-a and --kubeconfig-b are required (region assertions are made per cluster)")
 	}
 	mode := "run"
@@ -130,12 +140,13 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 			RunIn: cfg.RunIn, Capabilities: splitList(cfg.Capabilities), Checks: []CheckResult{},
 			Candidate: Candidate{ID: cfg.CandidateID, Commit: headCommit(cfg.RepoRoot)},
 			Producer:  producerFromEnv(os.Getenv)},
-		A: kube.Region{Kubeconfig: cfg.KubeconfigA},
-		B: kube.Region{Kubeconfig: cfg.KubeconfigB},
+		A:      kube.Region{Kubeconfig: cfg.KubeconfigA},
+		B:      kube.Region{Kubeconfig: cfg.KubeconfigB},
+		single: single,
 	}
 	r.api.ReadOnly = cfg.ReadOnly
 	// The session outlives no long run: an answer HTTP 401 renews it once (signin.go).
-	r.api.Renew = ownerRenewal(func() []kube.Region { return []kube.Region{r.A, r.B} }, cfg.Session, kube.Region.Run)
+	r.api.Renew = ownerRenewal(r.regions, cfg.Session, kube.Region.Run)
 	if previousID != "" {
 		r.run.Provision = &Provision{PreviousWipe: &PreviousWipe{PreviousDeploymentID: previousID, PreviousWipeOrphans: previousOrphans}}
 	}
@@ -185,7 +196,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		// The steps of the first look join the record after the journeys,
 		// so that no journey sees them.
 		r.run.Steps = append(r.run.Steps, firstLook...)
-		cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: []kube.Region{r.A, r.B}, API: r.api,
+		cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: r.regions(), API: r.api,
 			Candidate: r.run.Candidate, RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, NodesRequested: nodesRequested,
 				PreviousDeploymentID: previousID, PreviousWipeOrphans: previousOrphans, Preflight: preflight, APIPortOutside: apiPortOutside,
 				PeerPortsOutside: peerPortsOutside, ParentCustody: parentCustody}, Caps: map[string]bool{}}

@@ -79,7 +79,7 @@ func (r *runner) createBody(name, org, env string, regions []string) map[string]
 		"org":         org,
 		"environment": env,
 		"name":        name,
-		"topology":    "active-hot-standby",
+		"topology":    r.topology(),
 		"placement":   map[string]any{"regions": regions},
 	}
 }
@@ -96,13 +96,18 @@ func (r *runner) j1(ctx context.Context) bool {
 
 	if !r.step("J1", "J1.0", "create with an unknown Org / Environment / Region → 422 each, nothing created", func(ev Evidence) error {
 		neg := r.app.Name + "-neg"
+		unknown := "accept-noregion-" + tag
+		withUnknown := []string{r.A.ID, unknown}
+		if r.single {
+			withUnknown = []string{unknown}
+		}
 		cases := []struct {
 			what string
 			body map[string]any
 		}{
-			{"organization", r.createBody(neg, "accept-noorg-"+tag, r.env.Name, []string{r.A.ID, r.B.ID})},
-			{"environment", r.createBody(neg, r.org.Subdomain, "accept-noenv-"+tag, []string{r.A.ID, r.B.ID})},
-			{"region", r.createBody(neg, r.org.Subdomain, r.env.Name, []string{r.A.ID, "accept-noregion-" + tag})},
+			{"organization", r.createBody(neg, "accept-noorg-"+tag, r.env.Name, r.regionIDs())},
+			{"environment", r.createBody(neg, r.org.Subdomain, "accept-noenv-"+tag, r.regionIDs())},
+			{"region", r.createBody(neg, r.org.Subdomain, r.env.Name, withUnknown)},
 		}
 		codes := map[string]int{}
 		var bad []string
@@ -122,7 +127,7 @@ func (r *runner) j1(ctx context.Context) bool {
 			}
 		}
 		ev["http"] = codes
-		for _, reg := range []kube.Region{r.A, r.B} {
+		for _, reg := range r.regions() {
 			ex, err := reg.NamespaceExists(ctx, "accept-noorg-"+tag)
 			if err != nil {
 				return err
@@ -148,8 +153,9 @@ func (r *runner) j1(ctx context.Context) bool {
 		return false
 	}
 
-	if !r.step("J1", "J1.1", "create WordPress active-hot-standby, Primary A Standby B (POST /catalyst/v1/apps/instances)", func(ev Evidence) error {
-		body := r.createBody(r.app.Name, r.org.Subdomain, r.env.Name, []string{r.A.ID, r.B.ID})
+	if !r.step("J1", "J1.1", r.title("create WordPress active-hot-standby, Primary A Standby B (POST /catalyst/v1/apps/instances)",
+		"create WordPress singleton in the one region (POST /catalyst/v1/apps/instances)"), func(ev Evidence) error {
+		body := r.createBody(r.app.Name, r.org.Subdomain, r.env.Name, r.regionIDs())
 		ev["request"] = body
 		res, err := r.api.Do(ctx, "POST", "/catalyst/v1/apps/instances", body)
 		if err != nil {
@@ -170,7 +176,8 @@ func (r *runner) j1(ctx context.Context) bool {
 	deadline := time.Now().Add(r.cfg.InstallTimeout)
 	left := func() time.Duration { return time.Until(deadline) }
 
-	if !r.step("J1", "J1.2", "Application Ready=True and placement reads Primary A / Standby B", func(ev Evidence) error {
+	if !r.step("J1", "J1.2", r.title("Application Ready=True and placement reads Primary A / Standby B",
+		"Application Ready=True and placement reads the one region as Primary"), func(ev Evidence) error {
 		_, err := poll(ctx, left(), 10*time.Second, func() (bool, string, error) {
 			var list struct {
 				Items []struct{ Name, Namespace string } `json:"items"`
@@ -206,16 +213,20 @@ func (r *runner) j1(ctx context.Context) bool {
 			return err
 		}
 		ev["targets"] = pl.Targets
+		if r.single {
+			return expectOnePrimary(pl.Targets, r.A.ID)
+		}
 		return expectRoles(pl.Targets, r.A.ID, r.B.ID)
 	}) {
 		return false
 	}
 
-	if !r.step("J1", "J1.3", "HelmRelease Ready in EACH region (read from that region's cluster)", func(ev Evidence) error {
+	if !r.step("J1", "J1.3", r.title("HelmRelease Ready in EACH region (read from that region's cluster)",
+		"HelmRelease Ready in the one region (read from its cluster)"), func(ev Evidence) error {
 		_, err := poll(ctx, left(), 15*time.Second, func() (bool, string, error) {
 			allOK := true
 			var detail []string
-			for _, reg := range []kube.Region{r.A, r.B} {
+			for _, reg := range r.regions() {
 				hrs, err := r.hrsFor(ctx, reg)
 				if err != nil {
 					return false, err.Error(), nil
@@ -243,9 +254,10 @@ func (r *runner) j1(ctx context.Context) bool {
 		return false
 	}
 
-	if !r.step("J1", "J1.4", "CNPG Cluster present + healthy in EACH region; writer in A, replica in B (pg_is_in_recovery)", func(ev Evidence) error {
+	if !r.step("J1", "J1.4", r.title("CNPG Cluster present + healthy in EACH region; writer in A, replica in B (pg_is_in_recovery)",
+		"CNPG Cluster present + healthy in the one region, and it is the writer (pg_is_in_recovery)"), func(ev Evidence) error {
 		_, err := poll(ctx, left(), 15*time.Second, func() (bool, string, error) {
-			d, err := r.assertWriter(ctx, ev, r.A, r.B)
+			d, err := r.assertWriter(ctx, ev, r.A, r.regions()[1:]...)
 			if err != nil {
 				return false, err.Error(), nil
 			}
@@ -400,6 +412,10 @@ func (r *runner) j2(ctx context.Context) bool {
 		return false
 	}
 
+	// One region has no replica: the step is left out of the record.
+	if r.single {
+		return true
+	}
 	return r.step("J2", "J2.5", "the replica in B holds the post and the attachment (SELECT on B's instance)", func(ev Evidence) error {
 		return r.rowsIn(ctx, ev, r.B, true)
 	})
@@ -664,10 +680,11 @@ func (r *runner) j5(ctx context.Context) bool {
 	// too: on hw307 the seeds <app>-db-replication-ca-seed and
 	// <app>-bp-wordpress-tenant-media-s3 stayed after a J5 that passed.
 	every := min(15*time.Second, r.cfg.DeleteTimeout)
-	return r.step("J5", "J5.2", "both regions: Application, HelmReleases, CNPG Clusters, PVCs and the Secrets of its namespace named after it are gone", func(ev Evidence) error {
+	return r.step("J5", "J5.2", r.title("both regions: Application, HelmReleases, CNPG Clusters, PVCs and the Secrets of its namespace named after it are gone",
+		"the one region: Application, HelmReleases, CNPG Clusters, PVCs and the Secrets of its namespace named after it are gone"), func(ev Evidence) error {
 		_, err := poll(ctx, r.cfg.DeleteTimeout, every, func() (bool, string, error) {
-			left := map[string][]string{}
-			for _, reg := range []kube.Region{r.A, r.B} {
+			left, n := map[string][]string{}, 0
+			for _, reg := range r.regions() {
 				var rest []string
 				apps, err := listApplications(ctx, reg)
 				if err != nil {
@@ -709,9 +726,9 @@ func (r *runner) j5(ctx context.Context) bool {
 				}
 				sort.Strings(rest)
 				left[reg.ID] = rest
+				n += len(rest)
 			}
 			ev["remaining"] = left
-			n := len(left[r.A.ID]) + len(left[r.B.ID])
 			return n == 0, fmt.Sprintf("%v", left), nil
 		})
 		if err != nil {
@@ -776,13 +793,18 @@ func (r *runner) cnpgFor(ctx context.Context, reg kube.Region) ([]kube.Object, e
 
 // assertWriter: exactly one healthy app Cluster per region, the writer's
 // instance NOT in recovery, the standby's instance in recovery. The region is
-// the kubeconfig that returned the object.
-func (r *runner) assertWriter(ctx context.Context, ev Evidence, writer, standby kube.Region) (string, error) {
-	var parts []string
-	for _, side := range []struct {
+// the kubeconfig that returned the object. A one-region run gives no standby.
+func (r *runner) assertWriter(ctx context.Context, ev Evidence, writer kube.Region, standby ...kube.Region) (string, error) {
+	type dbSide struct {
 		reg     kube.Region
 		standby bool
-	}{{writer, false}, {standby, true}} {
+	}
+	sides := []dbSide{{writer, false}}
+	for _, reg := range standby {
+		sides = append(sides, dbSide{reg, true})
+	}
+	var parts []string
+	for _, side := range sides {
 		cl, err := r.cnpgFor(ctx, side.reg)
 		if err != nil {
 			return "", err
