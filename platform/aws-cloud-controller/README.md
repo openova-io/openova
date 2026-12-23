@@ -52,11 +52,16 @@
    of that table's cloud region and account carrying the region's cluster
    tag). No access key is stored and no Secret is read.
 6. **Nodes.** The AWS module gives every node its region and zone labels at
-   first boot (the k3s node labels). The node controller sets the provider ID
-   (`aws:///<zone>/<instance id>`) and the addresses of a node that k3s
-   registers with the cloud provider's uninitialized taint. The node-lifecycle
-   controller does not run: a node without a provider ID would be looked up
-   by its node name, and a miss would remove a live node.
+   first boot (the k3s node labels), and every machine declares its provider ID
+   (`aws:///<zone>/<instance id>`) to its kubelet before k3s starts, so its node
+   registers with it. This controller does not set the ID: it does so only for a
+   node with the cloud provider's uninitialized taint, and k3s registers none
+   here. It finds a node's machine by that ID; without one it looks for a
+   machine whose private DNS name is the node name, finds none and writes no
+   route. The field is written once: a node that registered without the ID needs
+   it set by hand, or its Node object deleted so that the kubelet registers
+   again. The node-lifecycle controller does not run: a node without a provider
+   ID would be looked up by its node name, and a miss would remove a live node.
    **Routes of gone machines.** OpenTofu never removes a route the
    controller wrote (the public table has no inline routes); a wipe destroys
    the table with them. When a machine is terminated, its route becomes a
