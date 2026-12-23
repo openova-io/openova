@@ -52,6 +52,11 @@
       "kserveOverlay.networkPolicy.enabled=true"
     ]
   },
+  "platform/knative/chart": {
+    "set": [
+      "knativeOverlay.networkPolicy.enabled=true"
+    ]
+  },
   "platform/model-gateway/chart": {
     "set": [
       "crdsAndController=false",

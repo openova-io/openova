@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T09:30:08Z` |
+| Last refreshed | `2026-12-23T13:00:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,16 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-23T12:52 | [#11322](https://github.com/openova-io/openova/pull/11322) | #11303 | fix(certificates): a region with copies of the zones gets it |
+| 2026-12-23T12:52 | [#11321](https://github.com/openova-io/openova/pull/11321) | #11303 | docs(ledger): plan update |
+| 2026-12-23T11:10 | [#11320](https://github.com/openova-io/openova/pull/11320) | #7087 | docs(principles): the standards of a backend service are wri |
+| 2026-12-23T11:32 | [#11319](https://github.com/openova-io/openova/pull/11319) | #7087 | fix(release): five causes of image references the release bu |
+| 2026-12-23T11:34 | [#11318](https://github.com/openova-io/openova/pull/11318) | #11310 | fix(agenity): the workspace image is built from agenity 0.9. |
+| 2026-12-23T11:40 | [#11317](https://github.com/openova-io/openova/pull/11317) | #7087 | fix(knative): the chart renders at its defaults and can be r |
+| 2026-12-23T10:50 | [#11316](https://github.com/openova-io/openova/pull/11316) | #7087 | fix(release): sign only the charts and images that do not ve |
+| 2026-12-23T10:26 | [#11315](https://github.com/openova-io/openova/pull/11315) | #7087 | fix(release-cut): the cut asks again when the registry does  |
+| 2026-12-23T10:39 | [#11314](https://github.com/openova-io/openova/pull/11314) | fix(organizations): the Create Organization form offers only |  |
+| 2026-12-23T09:37 | [#11313](https://github.com/openova-io/openova/pull/11313) | #7087 | fix(first-boot): the size check's worker fixture names no pr |
 | 2026-12-23T08:36 | [#11308](https://github.com/openova-io/openova/pull/11308) | fix(infra/aws): the control-plane machine can reach the publ |  |
 | 2026-12-23T08:39 | [#11307](https://github.com/openova-io/openova/pull/11307) | fix(ci): publish the listed OpenTofu provider packages from  |  |
 | 2026-12-23T08:38 | [#11306](https://github.com/openova-io/openova/pull/11306) | fix(gate): the foundation gate measures every region, API se |  |
@@ -327,16 +337,6 @@ flowchart LR
 | 2026-12-22T18:20 | [#11286](https://github.com/openova-io/openova/pull/11286) | fix: two install stoppers of a pair in two clouds (pull secr |  |
 | 2026-12-22T21:58 | [#11285](https://github.com/openova-io/openova/pull/11285) | fix(pki): a new pair of regions joins without waiting for it |  |
 | 2026-12-22T18:09 | [#11284](https://github.com/openova-io/openova/pull/11284) | fix(release-cut): a cut is carried over a main that moved on |  |
-| 2026-12-22T18:12 | [#11283](https://github.com/openova-io/openova/pull/11283) | #7087 | docs(ledger): plan update |
-| 2026-12-22T17:41 | [#11282](https://github.com/openova-io/openova/pull/11282) | #7670 | docs(ledger): record the topology soak fix as done (FND-900) |
-| 2026-12-22T17:59 | [#11281](https://github.com/openova-io/openova/pull/11281) | fix(continuum): the catalogue card is at v1, as the service  |  |
-| 2026-12-22T17:10 | [#11280](https://github.com/openova-io/openova/pull/11280) | fix(test): the encrypted-path check counts only after it saw |  |
-| 2026-12-22T16:51 | [#11279](https://github.com/openova-io/openova/pull/11279) | #8285 | docs(ledger): plan update |
-| 2026-12-23T08:37 | [#11277](https://github.com/openova-io/openova/pull/11277) | #11114 | feat(guards): hard-zero directories for provider names; reti |
-| 2026-12-23T08:36 | [#11276](https://github.com/openova-io/openova/pull/11276) | fix(blueprint): the Blueprint definition serves and stores v |  |
-| 2026-12-22T17:17 | [#11275](https://github.com/openova-io/openova/pull/11275) | #11257 | fix: everything the first two-cloud installation needs befor |
-| 2026-12-22T10:47 | [#11268](https://github.com/openova-io/openova/pull/11268) | #5762 | fix(marketplace): the storefront offers only credit and vouc |
-| 2026-12-22T10:09 | [#11260](https://github.com/openova-io/openova/pull/11260) | #915 | fix(organization): a new Organization's mail app reads the c |
 
 ---
 

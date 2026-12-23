@@ -325,10 +325,18 @@ func removeParentDomainByName(dep *Deployment, name string) bool {
 // the function falls back to the env-var-based primary synthesis path
 // so single-Sovereign sandboxes + tests keep rendering the implicit
 // primary row.
+//
+// `?role=org-pool` (the console's Create Organization form) answers exactly
+// the domains the create handler accepts. The full list shows a domain once,
+// so an own domain recorded as the primary hides there that it is bookable.
 func (h *Handler) ListParentDomains(w http.ResponseWriter, r *http.Request) {
 	dep := h.activeDeployment()
 
 	items := listParentDomainsFromActive(dep)
+	bookableOnly := r.URL.Query().Get("role") == string(RoleOrgPool)
+	if bookableOnly {
+		items = []ParentDomain{}
+	}
 
 	// Fold in the org-pool the CREATE handler actually accepts.
 	//
@@ -339,7 +347,7 @@ func (h *Handler) ListParentDomains(w http.ResponseWriter, r *http.Request) {
 	// Deployment's Request.ParentDomains and left the CREATE side reading
 	// poolDomainsForOrgCreate, whose FIRST rung is the startup seed
 	// OrganizationDeps.ParentDomains (LoadOrganizationParentDomainsFromEnv →
-	// CATALYST_ORG_POOL_DOMAINS, or the four canonical .omani.X entries).
+	// CATALYST_ORG_POOL_DOMAINS).
 	// Nothing re-joined them.
 	//
 	// On a post-handover Sovereign the two sources are not merely different,
@@ -397,7 +405,7 @@ func (h *Handler) ListParentDomains(w http.ResponseWriter, r *http.Request) {
 	// CATALYST_PRIMARY_DOMAIN). Idempotent against an already-listed
 	// primary entry.
 	primaryName := h.lookupPrimaryDomain()
-	if primaryName != "" {
+	if primaryName != "" && !bookableOnly {
 		alreadyListed := false
 		for _, it := range items {
 			if strings.EqualFold(it.Name, primaryName) {

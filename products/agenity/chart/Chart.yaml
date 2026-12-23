@@ -377,7 +377,10 @@ version: 0.5.44
 # 0.9.13 (CTL-162): the embedded openova-mcp reports a create committed to Git
 # and not yet applied with its change identifier.
 # 0.9.15 (INF-520): the embedded openova-mcp has the request_machine_test tool.
-appVersion: "0.9.15"
+# 0.9.16: the agenity source is agenity 0.9.5. The sign-in screen no longer
+# reports a failure after a sign-in that worked, no agent writes over
+# ~/.claude/CLAUDE.md, and the program reports its version.
+appVersion: "0.9.16"
 keywords:
   - agenity
   - agent-runtime

@@ -256,10 +256,9 @@ const SOVEREIGN_PARENT_DOMAINS_PATH = '/v1/sovereign/parent-domains'
 /**
  * listSovereignParentDomains — GET /api/v1/sovereign/parent-domains.
  *
- * Backs the CreateOrganizationPage parent-domain dropdown. The endpoint is
- * the integration seam to MD-1 (#826) — until that lands, the back end
- * sources from the CATALYST_ORG_POOL_DOMAINS env stub, hardcoded to
- * `omani.works + omani.trade` per the #828 constraint.
+ * Backs the CreateOrganizationPage parent-domain dropdown. With
+ * role=org-pool the back end answers exactly the domains its create handler
+ * accepts: the pool zones this Sovereign was given, or its own domain.
  *
  * Per docs/INVIOLABLE-PRINCIPLES.md #4 the URL is composed via
  * apiUrl(); never hardcode the prefix.

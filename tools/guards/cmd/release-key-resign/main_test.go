@@ -189,6 +189,93 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+// TestUnsigned: the rows the job sign receives. The stand-in answers by the digest: a, b and c
+// verify, 1 has no signature, 2 one of another key, 3 the registry does not answer, 4 it
+// answers at the third try.
+func TestUnsigned(t *testing.T) {
+	cosign := script(t, "cosign", `printf '%s\n' "$*" >> "$COSIGN_LOG"
+case "$*" in
+*@sha256:1*) echo 'Error: no signatures found' >&2; exit 10 ;;
+*@sha256:2*) echo 'Error: no matching signatures: invalid signature when validating ASN.1 encoded signature' >&2; exit 12 ;;
+*@sha256:3*) echo 'Error: GET https://ghcr.io/token: UNAUTHORIZED: authentication required' >&2; exit 1 ;;
+*@sha256:4*) [ "$(grep -c '@sha256:4' "$COSIGN_LOG")" -ge 3 ] || { echo 'Error: 503 Service Unavailable' >&2; exit 1; } ;;
+*@sha256:5*) [ "$(grep -c '@sha256:5' "$COSIGN_LOG")" -ge 2 ] && exit 10; echo 'Error: 503 Service Unavailable' >&2; exit 1 ;;
+esac
+`)
+	name := map[string]string{"a": "bp-alpha", "b": "openova/api", "c": "agenity", "1": "openova/none", "2": "openova/other-key", "3": "openova/unread", "4": "openova/late", "5": "openova/late-none"}
+	line := func(d string) string {
+		if d == "a" {
+			return `{"kind":"chart","name":"ghcr.io/openova-io/bp-alpha","digest":"` + dg("a") + `","version":"1.0.0"}`
+		}
+		return `{"kind":"image","name":"ghcr.io/openova-io/` + name[d] + `","digest":"` + dg(d) + `"}`
+	}
+	matrixOf := func(ds string) string {
+		var l []string
+		for _, d := range strings.Split(ds, "") {
+			if d != "" {
+				l = append(l, line(d))
+			}
+		}
+		return `{"include":[` + strings.Join(l, ",") + "]}\n"
+	}
+	for _, c := range []struct {
+		name, rows string
+		args       []string
+		asked      string // the digests cosign was asked about, in order
+		sign       string // the digests of the matrix; "-" for a refusal
+		says       []string
+	}{
+		{"a row that verifies is left out, the others are kept in their order", "a1b2c", nil, "a1b2c", "12", []string{
+			"verifies already: chart ghcr.io/openova-io/bp-alpha@" + dg("a") + "\n",
+			"to sign, no signature: image ghcr.io/openova-io/openova/none@" + dg("1") + "\n",
+			"to sign, no signature of the release key: image ghcr.io/openova-io/openova/other-key@" + dg("2") + "\n",
+			"\nrelease-key-resign: 3 of 5 rows verify already with the release key, 2 to sign\n"}},
+		{"no row is to sign", "ab", nil, "ab", "", []string{"\nrelease-key-resign: 2 of 2 rows verify already with the release key, 0 to sign\n"}},
+		{"every row is to sign", "12", nil, "12", "12", []string{"\nrelease-key-resign: 0 of 2 rows verify already with the release key, 2 to sign\n"}},
+		{"a row without an answer is asked three times, after the others, and refused", "1a3b", nil, "1a3b33", "-", []string{
+			"\n::error::release-key-resign: whether image ghcr.io/openova-io/openova/unread@" + dg("3") + " verifies is not known after 3 tries: exit status 1 Error: GET https://ghcr.io/token: UNAUTHORIZED"}},
+		{"an answer at the third try counts", "41", nil, "4144", "1", []string{"verifies already: image ghcr.io/openova-io/openova/late@"}},
+		{"a row answered late keeps its place in the matrix", "a5b1", nil, "a5b15", "51", []string{"to sign, no signature: image ghcr.io/openova-io/openova/late-none@"}},
+		{"-all keeps every row and asks nothing", "a13", []string{"-all=true"}, "", "a13", []string{
+			"to sign, as every row: chart ghcr.io/openova-io/bp-alpha@" + dg("a") + "\n", "\nrelease-key-resign: 3 of 3 rows to sign; whether they verify already was not asked\n"}},
+		{"-all=false is the default", "a1", []string{"-all=false"}, "a1", "1", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "calls.txt")
+			t.Setenv("COSIGN_LOG", log)
+			code, out, errw := call(append([]string{"unsigned", "-matrix", write(t, "matrix.json", matrixOf(c.rows)), "-key", "/keys/release-cosign.pub", "-cosign", cosign}, c.args...)...)
+			wantCode, wantOut, wantCalls := 0, matrixOf(c.sign), ""
+			if c.sign == "-" {
+				wantCode, wantOut = 1, ""
+			}
+			for _, d := range strings.Split(c.asked, "") {
+				if d != "" {
+					wantCalls += "verify --key /keys/release-cosign.pub --insecure-ignore-tlog=true ghcr.io/openova-io/" + name[d] + "@" + dg(d) + "\n"
+				}
+			}
+			calls, _ := os.ReadFile(filepath.Clean(log))
+			if code != wantCode || out != wantOut || string(calls) != wantCalls {
+				t.Fatalf("exit %d (want %d), stdout:\n%s\nwant:\n%s\ncosign calls:\n%s\nwant:\n%s\nstderr: %s", code, wantCode, out, wantOut, calls, wantCalls, errw)
+			}
+			for _, s := range c.says {
+				if !strings.Contains(errw, s) {
+					t.Fatalf("stderr does not say %q:\n%s", s, errw)
+				}
+			}
+		})
+	}
+	t.Run("a matrix without a row or with a bad row is refused before cosign runs", func(t *testing.T) {
+		for _, m := range []string{`{"include":[]}`, strings.Replace(matrixOf("ab"), dg("b"), "sha256:b", 1)} {
+			log := filepath.Join(t.TempDir(), "calls.txt")
+			t.Setenv("COSIGN_LOG", log)
+			code, out, errw := call("unsigned", "-matrix", write(t, "matrix.json", m), "-key", "k", "-cosign", cosign)
+			if _, err := os.Stat(log); code != 1 || out != "" || !os.IsNotExist(err) {
+				t.Fatalf("%s: exit %d, stdout %q, stderr %q, calls: %v", m, code, out, errw, err)
+			}
+		}
+	})
+}
+
 // TestUsage gives a rule other than the file one a readable file and a cosign that verifies, so only that rule exits 2.
 func TestUsage(t *testing.T) {
 	cosign, _ := standIn(t)
@@ -198,7 +285,10 @@ func TestUsage(t *testing.T) {
 	m := write(t, "matrix.json", `{"include":[{"kind":"image","name":"ghcr.io/openova-io/openova/api","digest":"`+dg("a")+`"}]}`)
 	for _, args := range [][]string{nil, {"sign"}, {"list"}, {"list", "-release", missing}, {"list", "-release", garbage}, {"list", "-release", rel, "extra"},
 		{"verify", "-matrix", m, "-cosign", cosign}, {"verify", "-matrix", missing, "-key", "k"}, {"verify", "-matrix", garbage, "-key", "k", "-cosign", cosign},
-		{"verify", "-matrix", m, "-key", "k", "-cosign", cosign, "extra"}, {"on-main", "-ref", "refs/heads/main", "extra"},
+		{"verify", "-matrix", m, "-key", "k", "-cosign", cosign, "extra"},
+		{"unsigned", "-matrix", m, "-cosign", cosign}, {"unsigned", "-key", "k", "-cosign", cosign}, {"unsigned", "-matrix", missing, "-key", "k"}, {"unsigned", "-matrix", garbage, "-key", "k", "-cosign", cosign},
+		{"unsigned", "-matrix", m, "-key", "k", "-cosign", cosign, "-all="}, {"unsigned", "-matrix", m, "-key", "k", "-cosign", cosign, "extra"}, {"unsigned", "-matrix", m, "-key", "k", "-cosign", missing},
+		{"on-main", "-ref", "refs/heads/main", "extra"},
 		{"chart", "-name", "n", "-version", "1.0.0", "-digest", dg("a")}, {"chart", "-name", "n", "-version", "1.0.0", "-digest", dg("a"), "-dest", rel + "/x"}} {
 		if code, out, _ := call(args...); code != 2 || out != "" {
 			t.Fatalf("%q: exit %d, stdout %q; want exit 2 and nothing", args, code, out)
