@@ -1,104 +1,169 @@
+// Axon put together: the logins, the pool, the engine on the agent kit, and the two listeners.
 import Fastify, { type FastifyInstance } from "fastify";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type Config, loadConfig } from "./config.js";
-import { KitUpstream } from "./upstream.js";
-import { Turns, type TurnManager } from "./turns.js";
-import { modelsRoute } from "./routes/models.js";
+import type { Engine, Upstream } from "./core.js";
+import { Credential } from "./credential.js";
+import { AxonEngine } from "./engine.js";
+import { HTTP_OPTIONS, registerHttp } from "./http.js";
+import { Metrics, metricsRoute } from "./metrics.js";
+import { followedLogins, OwnedLogin, Pool } from "./pool.js";
 import { chatCompletionsRoute } from "./routes/chat-completions.js";
-import { Credential, guarded, type CredentialReport } from "./credential.js";
+import { completionsRoute } from "./routes/completions.js";
+import { filesRoute } from "./routes/files.js";
+import { healthRoute, modelsRoute, unsupportedRoute } from "./routes/models.js";
+import { responsesRoute } from "./routes/responses.js";
+import type { RouteDeps } from "./routes/shared.js";
+import { LruStore } from "./store.js";
+import { KitUpstream } from "./upstream.js";
 
 /** The longest a SIGTERM may take before the process exits anyway. */
 export const SHUTDOWN_GRACE_MS = 10000;
 
-/** model (AXON_PORT): /v1/* only, for meter pods. admin (AXON_ADMIN_PORT): /healthz, /health, /stats. */
-export interface Servers { model: FastifyInstance; admin: FastifyInstance; listen(host: string): Promise<void> }
+/** What a test replaces; none of it is a setting. */
+export interface Parts {
+  /** The provider; the agent kit by default. */
+  upstream?: Upstream;
+  /** Reads the usage meters and renews the owned credentials. */
+  fetch?: typeof fetch;
+  /** Fastify's request log. */
+  logger?: boolean;
+  log?: (tag: string, line: string) => void;
+}
 
-/** What /stats reads of the credential owner; without one the state is absent. */
-export interface CredentialView { state(): CredentialReport }
-const NO_OWNER: CredentialView = { state: () => ({ state: "absent" }) };
+export interface Axon {
+  /** AXON_PORT: the API of the callers. */
+  model: FastifyInstance;
+  /** AXON_ADMIN_PORT: /healthz, /health, /stats, /metrics, /pool/strategy. */
+  admin: FastifyInstance;
+  pool: Pool;
+  engine: Engine;
+  listen(): Promise<void>;
+  /**
+   * Stops accepting, ends the open requests with their error and every child, and gives the exit
+   * code: 0, or 1 when that took longer than the grace.
+   */
+  stop(graceMs?: number): Promise<number>;
+}
 
-export async function servers(config: Config, turns: TurnManager, logger = false, credential = NO_OWNER): Promise<Servers> {
-  const model = Fastify({ logger });
-  const admin = Fastify({ logger });
+export async function createAxon(config: Config, parts: Parts = {}): Promise<Axon> {
+  const { logger = false, log = () => {} } = parts;
+  const say = (tag: string) => (line: string) => log(tag, line);
+  const outside = parts.fetch ? { fetch: parts.fetch } : {};
+
+  // Owned: Axon is the one refresher of each. Followed: renewed by another party, only read here;
+  // a folder that joins or leaves the store does so without a restart.
+  const { loginsDir, loginFiles, exclude } = config.pool;
+  const source = loginsDir ? () => followedLogins(loginsDir, loginFiles, exclude) : undefined;
+  const owned = source ? [] : config.credentials.map((c) => ({ name: c.name, credential: new Credential({ ...c, ...outside, log: say(`credential ${c.name}`) }) }));
+  // An empty document stops nothing: its login answers 503 until there is one.
+  for (const { credential } of owned) credential.load();
+  const logins = source ? source() : owned.map((o) => new OwnedLogin(o.name, o.credential));
+  const pool = new Pool(logins, { ...config.pool, ...outside, source, log: say("pool") });
+
+  const runner = new AxonEngine({
+    upstream: parts.upstream ?? new KitUpstream({ warmMax: config.warmMax, warmIdleMs: config.warmIdleMs }),
+    logins: pool,
+    maxActive: config.maxActive,
+    queueMax: config.queueMax,
+    queueWaitMs: config.queueWaitMs,
+    stepTimeoutMs: config.stepTimeoutMs,
+    affinityMax: config.affinityMax,
+  });
+  const engine: Engine = {
+    async generate(g, sink, signal) {
+      // Without a valid login the 503 comes at once, not after a wait in the queue.
+      pool.check();
+      return runner.generate(g, sink, signal);
+    },
+    stats: () => runner.stats(),
+    shutdown: () => runner.shutdown(),
+  };
+
+  const metrics = new Metrics({ engine, logins: () => pool.report().logins });
+  const { stateDir, ttlMs, maxBytes } = config.responses;
+  const store = new LruStore({ ttlMs, maxBytes, dir: stateDir ? join(stateDir, "responses") : undefined, log: say("responses") });
+  const deps: RouteDeps = {
+    engine,
+    ctx: { modelMap: config.modelMap, cacheTtl: config.cacheTtl, defaultMaxTokens: config.defaultMaxTokens },
+    store,
+    metrics,
+  };
+
+  const model = Fastify({ logger, ...HTTP_OPTIONS });
+  registerHttp(model, { apiKeys: config.apiKeys, maxBufferBytes: config.maxBufferBytes });
+  await chatCompletionsRoute(model, deps);
+  await completionsRoute(model, deps);
+  await filesRoute(model, deps);
+  await responsesRoute(model, deps);
+  await modelsRoute(model, deps);
+  await healthRoute(model);
+  await unsupportedRoute(model);
+  await metricsRoute(model, metrics);
+
+  // No keys here: the network policy admits catalyst-api to this port and nothing else, and a lab host binds the loopback.
+  const admin = Fastify({ logger, ...HTTP_OPTIONS });
+  registerHttp(admin);
   let up = false;
 
   // Liveness: 200 while the event loop runs, whatever the upstream state. Issue #2203: without
   // the liveness / readiness split an upstream TLS/DNS blip caused 97 restarts in 6h08m.
   admin.get("/healthz", async () => ({ status: "alive" }));
 
-  // Readiness — 200 once both listeners are up, whatever the credential state,
+  // Readiness: 200 once both listeners are up, whatever the credential state,
   // so that callers receive the precise error body and not a connection error.
   admin.get("/health", async (_request, reply) => (up ? { status: "ok" } : reply.code(503).send({ status: "starting" })));
 
-  // No authentication: the network policy admits catalyst-api pods to this port and nothing else.
-  admin.get("/stats", async () => ({
-    credential: credential.state(),
-    turns: { ...turns.stats(), maxActive: config.maxActive, maxParked: config.maxParked },
-    counters: turns.counters(),
-  }));
+  // catalyst-api reads `credential`, whose state is one of the five of src/credential.ts.
+  admin.get("/stats", async () => ({ credential: pool.credentialSummary(), engine: engine.stats(), pool: pool.report() }));
 
-  // No caller keys: the network policy in front of Axon is the fence.
-  await modelsRoute(model, config.modelMap);
-  await chatCompletionsRoute(model, turns);
+  // The balancing rule of the pool, changed while running: {"strategy": "least-utilized" | "fill-first" | "round-robin"}.
+  admin.post("/pool/strategy", async (request) => ({ strategy: pool.setStrategy(String((request.body as { strategy?: unknown } | null | undefined)?.strategy ?? "")) }));
 
+  await metricsRoute(admin, metrics);
+
+  let stopping: Promise<number> | undefined;
   return {
     model,
     admin,
-    async listen(host: string) {
-      await model.listen({ port: config.port, host });
-      await admin.listen({ port: config.adminPort, host });
+    pool,
+    engine,
+    async listen() {
+      for (const { credential } of owned) void credential.start();
+      void pool.start();
+      await model.listen({ port: config.port, host: config.host });
+      await admin.listen({ port: config.adminPort, host: config.host });
       up = true;
+    },
+    stop(graceMs = SHUTDOWN_GRACE_MS) {
+      return (stopping ??= (async () => {
+        up = false;
+        for (const { credential } of owned) credential.stop();
+        pool.stop();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<number>((resolve) => (timer = setTimeout(() => resolve(1), graceMs)));
+        const clean = Promise.all([model.close(), admin.close(), engine.shutdown()]).then(() => 0, () => 1);
+        return Promise.race([clean, late]).finally(() => clearTimeout(timer));
+      })());
     },
   };
 }
 
-/** SIGTERM: stop accepting, close every chain (open requests get their error), exit; after graceMs exit anyway. */
-export async function stop(
-  s: Pick<Servers, "model" | "admin">,
-  turns: TurnManager,
-  exit: (code: number) => void,
-  graceMs = SHUTDOWN_GRACE_MS,
-): Promise<void> {
-  let exited = false;
-  const leave = (code: number) => {
-    if (exited) return;
-    exited = true;
-    clearTimeout(timer);
-    exit(code);
-  };
-  const timer = setTimeout(() => leave(1), graceMs);
-  try {
-    const closing = Promise.all([s.model.close(), s.admin.close()]);
-    await turns.shutdown();
-    await closing;
-  } finally {
-    leave(0);
-  }
-}
-
 async function main(): Promise<void> {
   const config = loadConfig();
-  // The one refresher of the credential; each run gets the access token alone.
-  const credential = new Credential({ ...config.credential, log: (line) => console.log(`[credential] ${line}`) });
-  credential.load();
-  const turns = new Turns({ ...config, upstream: new KitUpstream(), accessToken: () => credential.accessToken() });
-  const s = await servers(config, guarded(turns, credential), true, credential);
-  const log = s.model.log;
-  log.info(`Models: ${Object.keys(config.modelMap).join(", ")}`);
-  void credential.start();
+  const axon = await createAxon(config, { logger: true, log: (tag, line) => console.log(`[${tag}] ${line}`) });
+  const log = axon.model.log;
 
-  let stopping = false;
-  const shutdown = () => {
-    if (stopping) return;
-    stopping = true;
-    credential.stop();
-    void stop(s, turns, (code) => process.exit(code));
-  };
+  const shutdown = () => void axon.stop().then((code) => process.exit(code));
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
 
+  log.info(`Models: ${Object.keys(config.modelMap).join(", ")}`);
+  log.info(`Logins: ${axon.pool.report().order.join(", ") || "none yet"} (${config.pool.loginsDir ? "followed" : "owned"}), strategy ${config.pool.strategy}`);
+  log.info(config.apiKeys.length > 0 ? `Caller keys: ${config.apiKeys.length}` : "Caller keys: none, /v1 is open to whoever reaches the port");
   try {
-    await s.listen("0.0.0.0");
+    await axon.listen();
     log.info(`Axon listening on port ${config.port} (models) and ${config.adminPort} (admin)`);
   } catch (err) {
     log.error(err);
@@ -106,5 +171,5 @@ async function main(): Promise<void> {
   }
 }
 
-// Run only as the entry point: the tests import servers() and stop().
+// Run only as the entry point: the tests import createAxon().
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

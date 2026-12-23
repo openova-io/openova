@@ -1,16 +1,18 @@
-// The one owner of the simulation credential in the Sovereign. The Axon parent
-// process reads the document once at start, refreshes it with one timer, writes
-// each refreshed document back to OpenBao with check-and-set, and hands the
-// access token alone to each run. Nothing here logs any part of the document.
+// The one owner of one login's credential in the Sovereign (one instance per owned
+// login). The Axon parent process reads the document once at start, refreshes it with
+// one timer, writes each refreshed document back to OpenBao with check-and-set, and hands
+// the access token alone to each run. Nothing here logs any part of the document.
 import { readFileSync } from "node:fs";
 import type { CredentialConfig } from "./config.js";
-import { HttpError, type TurnManager } from "./turns.js";
+import { HttpError } from "./core.js";
 
 /** The key of the provider tool's credential document; the document is stored unchanged. */
 export const DOCUMENT_KEY = "claudeAiOauth";
 /** The token endpoint and the client identifier of the provider tool (moved here, not changed). */
 export const TOKEN_URL = "https://console.anthropic.com/v1/oauth/token";
 const CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+/** The usage meter of one login: utilization of the five-hour and the seven-day windows. */
+export const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 /** The projected service-account token (audience openbao) of the OpenBao login. */
 export const SA_TOKEN_FILE = "/var/run/secrets/openova-token/token";
 /** A failed refresh is retried after these delays, then every RETRY_LAST_MS. */
@@ -102,10 +104,10 @@ export class Credential {
     try {
       text = this.o.readFile(this.o.file);
     } catch (err) {
-      return this.o.log(`${this.o.file} cannot be read (${(err as NodeJS.ErrnoException).code}): every step answers 503`);
+      return this.o.log(`${this.o.file} cannot be read (${(err as NodeJS.ErrnoException).code}): this login gets no run`);
     }
     this.oauth = text === undefined ? undefined : oauthOf(text);
-    if (!this.oauth) return this.o.log(`no credential document at ${this.o.file}: every step answers 503`);
+    if (!this.oauth) return this.o.log(`no credential document at ${this.o.file}: this login gets no run`);
     this.nextRefreshAt = this.oauth.expiresAt - this.o.refreshMarginMs;
     this.o.log(`credential loaded, valid until ${iso(this.oauth.expiresAt)}`);
   }
@@ -175,7 +177,7 @@ export class Credential {
     const res = await this.request(TOKEN_URL, { method: "POST", headers: { "content-type": "application/json" }, body }).catch(() => undefined);
     if (res?.status === 400 || res?.status === 401) {
       this.halted = "rejected";
-      return this.o.log(`the provider refused the refresh token (HTTP ${res.status}): refreshing stops, every step answers 503`);
+      return this.o.log(`the provider refused the refresh token (HTTP ${res.status}): refreshing stops, this login gets no run`);
     }
     if (!res?.ok) return this.refreshFailed(res ? `HTTP ${res.status}` : "not reached");
     const data = (await res.json().catch(() => ({}))) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown };
@@ -208,7 +210,7 @@ export class Credential {
       });
       if (res.status === 400 && (await res.text().catch(() => "")).includes("check-and-set")) {
         this.halted = "conflict";
-        return this.o.log("the write-back lost check-and-set, another writer exists: refreshing stops, every step answers 503");
+        return this.o.log("the write-back lost check-and-set, another writer exists: refreshing stops, this login gets no run");
       }
       const version = res.ok ? ((await res.json().catch(() => ({}))) as { data?: { version?: unknown } }).data?.version : undefined;
       if (typeof version !== "number") throw new Failed(`write failed: HTTP ${res.status}`);
@@ -256,17 +258,4 @@ export class Credential {
     const f = this.o.fetch;
     return f(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   }
-}
-
-/** Every step needs a valid credential: until there is one, each step answers 503 simulation_credential_invalid. */
-export function guarded(turns: TurnManager, credential: Pick<Credential, "accessToken">): TurnManager {
-  return {
-    async step(req, organization, sink, signal) {
-      credential.accessToken();
-      return turns.step(req, organization, sink, signal);
-    },
-    stats: () => turns.stats(),
-    counters: () => turns.counters(),
-    shutdown: () => turns.shutdown(),
-  };
 }

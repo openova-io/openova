@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T21:30:05Z` |
+| Last refreshed | `2026-12-23T23:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-23T22:40 | [#11328](https://github.com/openova-io/openova/pull/11328) | #11234 | feat(axon): the OpenAI API over a pool of logins, with the p |
 | 2026-12-23T20:47 | [#11327](https://github.com/openova-io/openova/pull/11327) | #7087 | fix(openbao): the raw manifests take the OpenBao address fro |
 | 2026-12-23T15:20 | [#11325](https://github.com/openova-io/openova/pull/11325) | fix(release-train): the verification of a given candidate lo |  |
 | 2026-12-23T14:03 | [#11323](https://github.com/openova-io/openova/pull/11323) | fix(release-cut): a version tag in a chart's package that is |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-22T21:32 | [#11292](https://github.com/openova-io/openova/pull/11292) | fix(huawei): the sweep counts only the deployment's own, rea |  |
 | 2026-12-23T08:37 | [#11291](https://github.com/openova-io/openova/pull/11291) | feat(catalog): mark the 32 proven Blueprints as supported (S |  |
 | 2026-12-22T19:59 | [#11288](https://github.com/openova-io/openova/pull/11288) | #7087 | docs(ledger): plan update |
-| 2026-12-22T19:32 | [#11287](https://github.com/openova-io/openova/pull/11287) | fix(catalog): six Blueprint cards name no installation in th |  |
 
 ---
 
