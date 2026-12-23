@@ -1,0 +1,36 @@
+# The one address of a client: <release>-valkey:6379.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "valkey-instance.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "valkey-instance.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "valkey-instance.serverLabels" . | nindent 4 }}
+  ports:
+    - name: tcp-valkey
+      port: 6379
+      targetPort: valkey
+      protocol: TCP
+---
+# The governing Service of the StatefulSet; clients do not use it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "valkey-instance.name" . }}-headless
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "valkey-instance.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector:
+    {{- include "valkey-instance.serverLabels" . | nindent 4 }}
+  ports:
+    - name: tcp-valkey
+      port: 6379
+      targetPort: valkey
+      protocol: TCP

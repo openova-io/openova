@@ -1,0 +1,27 @@
+apiVersion: v2
+name: bp-valkey-instance
+description: |
+  One Valkey server for one Application of an Organization, ordered from the
+  catalog and installed in the namespace of that Application (SVC-366). Own
+  templates on the upstream image. The password is generated in OpenBao by
+  platform/secrets-lib and reaches every pod as a mounted file (ADR-0018 S11);
+  no Secret object holds it. bp-valkey, the instance that every Sovereign
+  carries for itself, is another chart (platform/valkey).
+type: application
+version: 0.1.0
+appVersion: "8.1.13"
+keywords:
+  - catalyst
+  - blueprint
+  - valkey
+  - redis
+  - cache
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io
+dependencies:
+  # The one way a chart declares its secrets. A library: it renders nothing on
+  # its own and is vendored by `helm dependency build`.
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"

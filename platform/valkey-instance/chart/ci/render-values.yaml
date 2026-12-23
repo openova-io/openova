@@ -1,0 +1,4 @@
+# The values of the lint and render checks: the profile with the most objects.
+profile: durable
+volume:
+  size: 5Gi
