@@ -30,13 +30,15 @@ Port 3000, the model port:
 | Route | Notes |
 |---|---|
 | `POST /v1/chat/completions` | streamed or not |
+| `GET /v1/chat/completions`, and `GET`, `POST`, `DELETE /v1/chat/completions/{id}`, `GET /v1/chat/completions/{id}/messages` | the completions made with `store: true`; listed by `model` and `metadata[key]` |
+| `POST` and `GET /v1/files`, `GET` and `DELETE /v1/files/{id}`, `GET /v1/files/{id}/content` | up to 24 MiB, for a message to name by `file_id`; kept in the store of the responses, so an unused one goes after `AXON_RESPONSE_TTL_MS` |
 | `POST /v1/responses`, `GET` and `DELETE /v1/responses/{id}`, `GET /v1/responses/{id}/input_items` | typed events when streamed; `previous_response_id` and `store` |
 | `POST /v1/completions` | the legacy text route, emulated by an instruction |
 | `GET /v1/models`, `GET /v1/models/{id}` | the names of the model map; the real model behind a name is not told |
 | `GET /health`, `/ping`, `/version`, `/metrics` | as vLLM; no key needed |
 
-Embeddings, rerank, score, audio, images, moderations, files, batches and
-tokenize answer 404 `unsupported_endpoint`.
+Embeddings, rerank, score, audio, images, videos, moderations, batches, vector stores,
+fine-tuning, evals, assistants and tokenize answer 404 `unsupported_endpoint`.
 
 Port 3001, the admin port:
 
@@ -60,13 +62,15 @@ is always a 400; of an ignored or unused field it may be accepted.
 | Field | Result |
 |---|---|
 | `messages`: `system`, `developer`, `user`, `assistant`, `tool` | native. A system message after the first user turn stays in the conversation, so that the cache survives. Opus 4.8 and later, and the models after 5.5, get it as a system message behind the user turn it stands in; for the others it is an `<operator-message>` block of the user turn, with an id that a fixed note in the system text vouches for and that is taken out of the text of users and tools |
-| text, `image_url` (`data:` or `https:`), `file` (a PDF in `file_data`, or an `https:` `file_url`) | native; at most 16 images, each up to 5 MiB of base64 |
-| `input_audio`, `file_id`, `http:` image URLs | refused, `unsupported_content` |
+| text, `image_url` (`data:` or `https:`), `file` (a PDF or a text in `file_data`, an uploaded one in `file_id`, or an `https:` `file_url`) | native; at most 16 images, each up to 5 MiB of base64 |
+| `input_audio`, `http:` image URLs, files of another kind (such as Word) | refused, `unsupported_content` |
 | a last message of role `assistant`, `continue_final_message` | emulated (`assistant_last`): the model is asked to go on |
 | `tools` (functions), `parallel_tool_calls` | native; names of 1 to 64 letters, digits, `_`, `-`. `strict` is native, but emulated by an instruction for a schema with free keys or recursion, and where the request is over the provider's limits for strict schemas |
 | `tool_choice` `auto`, `none`, `required`, a named function | native; emulated by an instruction on models that take no forced choice |
-| `tool_choice` `allowed_tools` | native for all the tools, or for one with mode `required`; otherwise refused |
-| `functions`, `function_call`, other tool types | refused |
+| `tools` of type `custom` | native: the call comes back as text, streamed too. A `format` of type `grammar` is asked for in words (emulated: `custom_tool_format`) and does not guarantee |
+| `tool_choice` `allowed_tools` | native: the tools that are not allowed are left out of the request, so another choice of them starts a new cache entry |
+| `functions`, `function_call`, messages of role `function` | native: the answer has a `function_call`, one per answer. A call without a result, which the old API lets pass, gets the result "(no result)" |
+| other tool types | refused |
 | `stream`, `stream_options` (`include_usage`, `continuous_usage_stats`) | native |
 | `n` up to 8 | native: one run each |
 | `max_tokens`, `max_completion_tokens` | native; default `AXON_DEFAULT_MAX_TOKENS`. Emulated beside reasoning on a model with a token budget, where the limit is not above the budget: the budget is added to it. `/v1/completions` defaults to 16, and to 1024 on a model that always thinks (emulated) |
@@ -76,11 +80,14 @@ is always a 400; of an ignored or unused field it may be accepted.
 | `guided_regex`, `guided_grammar`, `structural_tag` | refused |
 | `reasoning_effort`; vLLM `chat_template_kwargs.enable_thinking` or `.thinking` | native on models with effort levels, a token budget on others; the reasoning comes back as `reasoning_content` and `reasoning`. Ignored beside a forced tool choice, and, on a model with a token budget (`sim-fast`), in a request that ends with a tool result; there each switch makes the provider read the messages uncached, so leave it out to keep the cache. Emulated where a model lacks the level or cannot stop thinking |
 | `temperature`, `top_p`, `top_k` | native where the model takes them, else ignored. A `temperature` above 1 becomes 1 (emulated); `top_p` beside `temperature`, and all three beside reasoning, are ignored |
-| `seed`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `min_p`, `logit_bias`, `min_tokens`, `ignore_eos`, `stop_token_ids`, `length_penalty`, `typical_p`, `priority`, `prediction`, `verbosity`, `service_tier`, `moderation`, `prompt_cache_options`, `truncate_prompt_tokens`, `bad_words`, `allowed_token_ids`, `logits_processors`, `return_token_ids`, `return_tokens_as_token_ids`, `chat_template`, `documents`, `store` (chat), the `name` of a message, a `detail` of an image other than `auto` | ignored |
-| `prompt_cache_key`, `prompt_cache_retention` | native: a hint for the login, and the cache lifetime (`in_memory` 5 minutes, `24h` 1 hour, the longest there is) |
-| `user`, `metadata`, `safety_identifier` | accepted, not used |
+| `seed`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `min_p`, `logit_bias`, `min_tokens`, `ignore_eos`, `stop_token_ids`, `length_penalty`, `typical_p`, `priority`, `prediction`, `service_tier`, `moderation`, `truncate_prompt_tokens`, `bad_words`, `allowed_token_ids`, `logits_processors`, `return_token_ids`, `return_tokens_as_token_ids`, `chat_template`, `documents`, the `name` of a message, a `detail` of an image other than `auto` | ignored |
+| `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options.ttl` | native: a hint for the login, and the cache lifetime (`in_memory` 5 minutes; `24h` and `30m` 1 hour, the longest there is). The mode `explicit` and `prompt_cache_breakpoint` are ignored: Axon sets the breakpoints |
+| `verbosity` | emulated by an instruction; `medium` adds nothing |
+| `store`, `metadata` | native (above) |
+| `user`, `safety_identifier` | accepted, not used |
 | `logprobs`, `top_logprobs`, `prompt_logprobs`, `echo` (chat), `use_beam_search`, `audio`, audio `modalities`, `web_search_options` | refused |
-| Completions: `prompt` as token arrays, `suffix`, `logprobs`, `best_of` other than `n` | refused |
+| Completions: `suffix` | emulated by an instruction |
+| Completions: `prompt` as token arrays, `logprobs`, `best_of` other than `n` | refused |
 | Responses: `background`, built-in tools, streaming a kept response | refused; `truncation: auto` is ignored, and a `reasoning.summary` other than `auto` is emulated |
 
 A model may refuse a field that this table calls native. Axon then leaves the
@@ -94,8 +101,8 @@ names it in `x-openova-ignored`.
 OpenAI's body (`message`, `type`, `param`, `code`); section 1.5 of the
 [model contract](../../docs/contracts/model-contract.md) lists the codes of the chat
 route. Beyond those: 401 `invalid_api_key`; 404 `unknown_url`,
-`unsupported_endpoint`, `response_not_found`, `item_not_found`; 400
-`previous_response_not_found`; 405 `method_not_supported`. An error after a stream
+`unsupported_endpoint`, `response_not_found`, `item_not_found`, `chat_completion_not_found`,
+`file_not_found` (400 in a message); 400 `previous_response_not_found`; 405 `method_not_supported`. An error after a stream
 has begun is a last `data: {"error": ...}` without `[DONE]`.
 
 ## The prompt cache
@@ -170,8 +177,8 @@ A wrong value stops the start with the name of its variable.
 | `AXON_MAX_BUFFER_MB` | `256` | request bodies, and the stored conversations they name, held at once, counted by what they take in memory once parsed; beyond it, 429, and 413 for one request alone. The chart sets 128 |
 | `AXON_STEP_TIMEOUT_MS` | `1800000` | the longest answer; beyond it, 504 |
 | `AXON_WARM_MAX`, `AXON_WARM_IDLE_MS` | `2`, `300000` | children kept warm (0: none), and how long an unused one lives |
-| `AXON_STATE_DIR` | none | folder of the stored responses; none: memory, lost at a restart |
-| `AXON_RESPONSE_TTL_MS`, `AXON_RESPONSE_STORE_MB` | `86400000`, `64` | how long a response is kept, and how much memory they may take |
+| `AXON_STATE_DIR` | none | folder of the stored responses, chat completions and files; none: memory, lost at a restart |
+| `AXON_RESPONSE_TTL_MS`, `AXON_RESPONSE_STORE_MB` | `86400000`, `64` | how long one is kept after its last use, and how much memory they may take together |
 | `AXON_POOL_STRATEGY`, `AXON_POOL_ORDER` | `least-utilized`, the logins as listed | above |
 | `AXON_POOL_CAP_FIVE_HOUR`, `AXON_POOL_CAP_WEEK` | `95`, `98` | percent |
 | `AXON_USAGE_POLL_MS` | `180000` | how often the meters are read |

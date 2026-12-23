@@ -49,13 +49,15 @@ A request whose `model` is not an alias gets HTTP 404 with the error code `model
 | `messages` with the roles `system`, `developer`, `user`, `assistant` (with `tool_calls`) and `tool` | native. Leading `system` messages are joined with a blank line; a later one keeps its place, as a marked block of the user turn that the system prompt vouches for | native |
 | `messages[].content` as text parts | native | native |
 | `messages[].content` as image parts (`image_url` with a `data:` or `https:` URL) | native: PNG, JPEG, WebP and GIF, at most 16, each up to 5 MiB of base64; anything else gets HTTP 400 `unsupported_content` | native if the model has vision |
-| `messages[].content` as `file` parts | native for a PDF in `file_data`, or an `https:` `file_url`; `file_id` gets HTTP 400 `unsupported_content` | HTTP 400 |
+| `messages[].content` as `file` parts | native for a PDF or a text in `file_data`, or an `https:` `file_url`. `file_id` needs an upload, which the gateway has no route for: HTTP 400 `file_not_found` | HTTP 400 |
 | a last message of the role `assistant` | emulated (`assistant_last`): the model is asked to go on | native |
 | `tools` (type `function`) | native: returned as `tool_calls`, never run by the back end. A name has 1 to 64 characters of `[A-Za-z0-9_-]`; `strict` is native, and emulated for a schema with free keys or recursion or over the provider's limits | native |
+| `tools` (type `custom`) | native: returned as a `tool_calls` entry of type `custom` with its text in `custom.input`. A `grammar` format is asked for in words (emulated), not guaranteed | not part of this contract |
 | `tool_choice` `auto` or `none` | native | native |
+| `tool_choice` `allowed_tools` | native | not part of this contract |
 | `tool_choice` `required` or a named function | native; emulated by an instruction, not guaranteed, on a model that takes no forced choice | native |
 | `parallel_tool_calls: false` | native | native |
-| `functions`, `function_call` | refused | refused |
+| `functions`, `function_call`, messages of the role `function` | native: the answer has `function_call`, and `finish_reason` is `function_call` | refused |
 | `stream`, `stream_options.include_usage` | native: real deltas, including deltas of tool-call arguments | native |
 | `response_format` `json_schema` | native: constrained decoding. Keywords the grammar lacks (`pattern`, `maxLength` and the like) guide the model and are not guaranteed; a schema with free keys or recursion, or over the provider's limits, is emulated by an instruction | native |
 | `response_format` `json_object` | emulated by an instruction | native |
@@ -65,9 +67,11 @@ A request whose `model` is not an alias gets HTTP 404 with the error code `model
 | `n` | native, up to 8 | native |
 | `temperature`, `top_p` | native where the model takes them, else ignored; a `temperature` above 1 becomes 1 (emulated), and `top_p` beside `temperature` is ignored | native |
 | `seed`, `presence_penalty`, `frequency_penalty`, `logit_bias` | ignored | native |
-| `store`, `prediction`, `verbosity`, `service_tier`, `moderation`, `prompt_cache_options`, `messages[].name`, `image_url.detail` other than `auto` | ignored | ignored |
+| `prediction`, `service_tier`, `moderation`, `messages[].name`, `image_url.detail` other than `auto` | ignored | ignored |
+| `verbosity` | emulated by an instruction | ignored |
+| `store` | the completion is kept, but the gateway has no route to read it | ignored |
 | `logprobs`, `top_logprobs` | refused | native |
-| `prompt_cache_key`, `prompt_cache_retention` | native | ignored |
+| `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options.ttl` | native | ignored |
 | `audio`, `modalities` other than `text`, `web_search_options` | refused | refused |
 | `user`, `metadata`, `safety_identifier` | no effect | ignored |
 
