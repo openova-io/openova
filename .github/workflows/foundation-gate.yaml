@@ -203,6 +203,7 @@ on:
       - 'scripts/gate-run-outcome.py'
       - 'scripts/gate-outside-dial.py'
       - 'scripts/check-zero-change-plan.sh'
+      - 'tools/guards/cmd/zero-change-judge/**' # the judge of that script
       - 'scripts/gate-parent-job.sh'
       - '.github/workflows/foundation-gate.yaml'
       - 'products/catalyst/bootstrap/ui/e2e/gate/**'

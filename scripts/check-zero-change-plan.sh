@@ -193,131 +193,15 @@ while read -r suffix provider <&3; do
 done 3< "$t/groups"
 SH
 
-# judge <transcript> <result file>
+# judge <transcript> <result file>: tools/guards/cmd/zero-change-judge reads the one and writes the
+# other. It runs in its own module's folder, so both paths are made absolute. When it cannot run
+# there is no result file, which run and merge-check read as FAIL.
 judge() {
-  python3 - "$1" "$2" <<'PY'
-import datetime, json, re, sys
-
-transcript, out = sys.argv[1], sys.argv[2]
-ORDER = ["copy", "regenerate", "init", "plan"]
-NAMES = {
-    "reach": "reach the engine Pod of the parent",
-    "copy": "copy the working directory and stage the module of the commit under test",
-    "regenerate": "regenerate the variables file from the deployment record",
-    "init": "tofu init in the copy",
-    "plan": "tofu plan -detailed-exitcode shows no change",
-}
-now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-try:
-    text = open(transcript, encoding="utf-8", errors="replace").read().splitlines()
-except OSError as e:
-    text = ["CLD-G12 abort the transcript could not be read: %s" % e]
-# The steps of each provider group: the first group's are ORDER, another group states itself.
-chains = [ORDER]
-cloud = {}
-for raw in text:
-    m = re.match(r"^CLD-G12 group (r[0-9]+) ([a-z0-9-]+)$", raw)
-    if m and m.group(1) not in cloud.values():
-        ids = ["init-" + m.group(1), "plan-" + m.group(1)]
-        chains.append(ids)
-        for sid in ids:
-            cloud[sid] = m.group(2)
-            NAMES[sid] = "%s, provider group %s (%s)" % (NAMES[sid.split("-")[0]], m.group(1), m.group(2))
-KNOWN = [sid for chain in chains for sid in chain]
-began, ended, said, other, aborts = {}, {}, {}, [], []
-for raw in text:
-    m = re.match(r"^CLD-G12 (begin|end|line|abort|group) ?(.*)$", raw)
-    if not m:
-        if raw.strip():
-            other.append(raw.strip())
-        continue
-    kind, rest = m.group(1), m.group(2)
-    if kind == "abort":
-        aborts.append(rest)
-    elif kind == "begin":
-        p = rest.split(" ")
-        if len(p) == 2 and p[0] in KNOWN:
-            began[p[0]] = p[1]
-    elif kind == "end":
-        p = rest.split(" ")
-        if len(p) == 3 and p[0] in KNOWN and re.match(r"^[0-9]+$", p[1]):
-            ended[p[0]] = (int(p[1]), p[2])
-    elif kind == "line":
-        p = rest.split(" ", 1)
-        if p[0] in KNOWN:
-            said.setdefault(p[0], []).append(p[1] if len(p) > 1 else "")
-
-def ms(a, b):
-    try:
-        f = "%Y-%m-%dT%H:%M:%SZ"
-        return max(0, int((datetime.datetime.strptime(b, f) - datetime.datetime.strptime(a, f)).total_seconds() * 1000))
-    except ValueError:
-        return 0
-
-def stamp(v):
-    return v if re.match(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", v or "") else now
-
-steps = []
-def add(sid, status, start, finish, error=None, evidence=None):
-    st = {"journey": "CLD-G12", "id": sid, "name": NAMES[sid], "status": status, "started_at": stamp(start),
-          "finished_at": stamp(finish), "duration_ms": ms(stamp(start), stamp(finish))}
-    if error:
-        st["error"] = error[:4000]
-    if evidence:
-        st["evidence"] = evidence
-    steps.append(st)
-
-if not began:
-    why = "; ".join(aborts + other[-5:]) or "the transcript holds no step"
-    add("reach", "FAIL", now, now, "no step of the check ran: " + why)
-reached = {}  # the last step judged of each group
-for sid in KNOWN:
-    chain = next(i for i, c in enumerate(chains) if sid in c)
-    # A failed step ends its group; a failed copy or regenerate ends every group.
-    if reached.get(chain) == "FAIL" or any(s["status"] == "FAIL" and s["id"] in ("reach", "copy", "regenerate") for s in steps):
-        continue
-    if sid not in began:
-        if steps:
-            add(sid, "FAIL", now, now, "the step did not start")
-        reached[chain] = "FAIL"
-        continue
-    start = began[sid]
-    lines = said.get(sid, [])
-    if sid not in ended:
-        add(sid, "FAIL", start, now, "the step did not finish" + (": " + "; ".join(lines[-5:]) if lines else ""))
-        reached[chain] = "FAIL"
-        continue
-    rc, finish = ended[sid]
-    if sid.split("-")[0] == "plan":
-        actions = [l.strip() for l in lines if l.startswith("  # ")]
-        summary = [l for l in lines if l.startswith("Plan: ")]
-        errs = [l for l in lines if l.startswith("Error: ")]
-        if rc == 0 and "No changes." in [l.split(" Your")[0] for l in lines]:
-            add(sid, "PASS", start, finish, evidence=dict({"plan": "No changes."}, **({"provider": cloud[sid]} if sid in cloud else {})))
-        elif rc == 0:
-            add(sid, "FAIL", start, finish, "tofu plan exited 0 without the line No changes.")
-        elif rc == 2:
-            add(sid, "FAIL", start, finish, "the plan shows changes: " + (summary[0] if summary else "no Plan line was printed"),
-                evidence={"actions": actions})
-        else:
-            add(sid, "FAIL", start, finish, "tofu plan exit code %d: %s" % (rc, "; ".join(errs) or "no error was printed"))
-    elif rc == 0:
-        add(sid, "PASS", start, finish, evidence={"keys": lines} if sid == "regenerate" and lines else None)
-    else:
-        add(sid, "FAIL", start, finish, "exit code %d: %s" % (rc, "; ".join(lines) or "nothing was printed"))
-    reached[chain] = steps[-1]["status"]
-
-passed = [s["id"] for s in steps if s["status"] == "PASS"]
-status = "PASS" if len(passed) == len(steps) and all(c[-1] in passed for c in chains) else "FAIL"
-with open(out, "w", encoding="utf-8") as fh:
-    json.dump({"id": "CLD-G12", "status": status, "steps": steps}, fh, indent=2)
-    fh.write("\n")
-for s in steps:
-    print("CLD-G12 %-10s %s%s" % (s["id"], s["status"], (": " + s["error"]) if s.get("error") else ""))
-    for a in (s.get("evidence") or {}).get("actions", []):
-        print("    " + a)
-print("CLD-G12 " + status)
-PY
+  local in="$1" out="$2"
+  [[ "$in" = /* ]] || in="$PWD/$in"
+  [[ "$out" = /* ]] || out="$PWD/$out"
+  rm -f "$out"
+  (cd "$HERE/../tools/guards" && go run ./cmd/zero-change-judge "$in" "$out")
 }
 
 usage() { echo "usage: check-zero-change-plan.sh run --deployment <id> --candidate <dir> --result <file> [--kubeconfig <file>] [--namespace <ns>] [--target <t>] [--transcript <file>] [--regenerate-bin <file>] | judge <transcript> <result> | pack-providers <dir> <out> | --self-test" >&2; exit 2; }
