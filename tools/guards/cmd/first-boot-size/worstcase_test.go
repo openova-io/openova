@@ -188,10 +188,6 @@ func (f *fakeTofu) run(dir string, args ...string) ([]byte, error) {
 				value[r.Code+"-w80"] = "#cloud-config\n# a comment\nworker: " + r.Code + "\n"
 			}
 		}
-		if m[1] == "registry_mirror_yaml_huawei" {
-			outputs[m[1]] = map[string]any{"value": "mirrors: {}\n"}
-			continue
-		}
 		outputs[m[1]] = map[string]any{"value": value}
 	}
 	return json.Marshal(outputs)
@@ -244,12 +240,12 @@ func TestTheAWSWorstCaseAdmitsTheWorkersAndRefusesTheControlPlane(t *testing.T) 
 		t.Error("the image form of the control plane is refused with the shell form")
 	}
 	version := filler("node-content-version", 64, alnum)
-	if got := strings.Join(f.versions, ","); got != ",,"+version+",,"+version {
-		t.Errorf("the content version of each render is %q: none for the registry and the shell form, the longest for the image form", got)
+	if got := strings.Join(f.versions, ","); got != ","+version+",,"+version {
+		t.Errorf("the content version of each render is %q: none for the shell form, the longest for the image form", got)
 	}
 	digest := "sha256:" + filler("node-content-digest", 64, hexDigits)
-	if got := strings.Join(f.digests, ","); got != ",,"+digest+",,"+digest {
-		t.Errorf("the content digest of each render is %q: none for the registry and the shell form, a digest with the version for the image form (the pinned node content sets both)", got)
+	if got := strings.Join(f.digests, ","); got != ","+digest+",,"+digest {
+		t.Errorf("the content digest of each render is %q: none for the shell form, a digest with the version for the image form (the pinned node content sets both)", got)
 	}
 	last, err := os.ReadFile(filepath.Clean(filepath.Join(dir, renderName("aws", "worker, secondary region, 6 regions (worst case)"))))
 	if err != nil {
@@ -258,8 +254,8 @@ func TestTheAWSWorstCaseAdmitsTheWorkersAndRefusesTheControlPlane(t *testing.T) 
 	if string(last) != "#cloud-config\nworker: me-central-1-f\n" {
 		t.Errorf("the six-region secondary worker is %q: the comment is stripped and the region is the sixth", last)
 	}
-	if got := strings.Join(f.calls, " "); got != strings.TrimSpace(strings.Repeat("init apply output ", 5)) {
-		t.Errorf("the calls of OpenTofu are %q: the registry, then the shell form and the image form at two and at six regions", got)
+	if got := strings.Join(f.calls, " "); got != strings.TrimSpace(strings.Repeat("init apply output ", 4)) {
+		t.Errorf("the calls of OpenTofu are %q: the shell form and the image form at two and at six regions", got)
 	}
 }
 
@@ -273,7 +269,7 @@ func TestTheWorstCaseRefusesWhatItCannotRender(t *testing.T) {
 		{"no provider", []string{"-root", repo, "-dir", "x"}, fakeTofu{}, "needs -dir and -provider, one of aws"},
 		{"a provider with no worst-case data", []string{"-root", repo, "-dir", "x", "-provider", "huawei"}, fakeTofu{}, "needs -dir and -provider, one of aws"},
 		{"no folder", []string{"-root", repo, "-provider", "aws"}, fakeTofu{}, "needs -dir and -provider"},
-		{"OpenTofu fails", []string{"-root", repo, "-provider", "aws"}, fakeTofu{fail: "apply"}, "the huawei worst-case render: exit status 1"},
+		{"OpenTofu fails", []string{"-root", repo, "-provider", "aws"}, fakeTofu{fail: "apply"}, "the aws worst-case render: exit status 1"},
 		{"no last worker", []string{"-root", repo, "-provider", "aws"}, fakeTofu{noLastWorker: true}, "the aws render of worker_user_data has no key me-central-1-a-w80"},
 	}
 	for _, c := range cases {

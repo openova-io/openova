@@ -19,15 +19,25 @@ has been installed with it yet.
 | VPC peering | 1 per pair of regions | every Sovereign region runs in the cloud region of `regions[0]` |
 | Security group | 1 | 443/80 from anywhere, 6443 from `admin_cidrs` + `provisioner_cidrs`, 22 from `ssh_allowed_cidrs`, the clustermesh proxy port, WireGuard |
 | EC2 control plane | 1 | Elastic IP; the user data names its first-boot document in the bucket below, and nothing of the installation; boots the machine image of the pinned node content (`node_content_digest`, `node_content_version`); refused at plan while the parent passes none |
-| EC2 workers | `worker_count` | private, whole cloud-init in user data, refused above 16384 bytes |
+| EC2 workers | `worker_count` | private, whole cloud-init in user data, refused above 16384 bytes; it names the node registry file in the bucket of the first-boot documents |
 | NLB | 2 | gateway (443, 80) and console (8443, 8080); the control-plane machine is the target, on its host ports |
 | S3 bucket | 1 per Sovereign | the object storage of the Sovereign, reached through the VPC gateway endpoint |
-| S3 bucket of the first-boot documents | 1 per Sovereign | private, encrypted, TLS only; one object per control plane, which only that machine's role reads (`first-boot.tf`) |
-| IAM role | 1 per control plane, 1 for the workers | the same two policies; a control plane's also reads its own first-boot document |
+| S3 bucket of the first-boot documents | 1 per Sovereign | private, encrypted, TLS only; one object per control plane, which only that machine's role reads, and the workers' node registry file, which only the workers' role reads (`first-boot.tf`) |
+| IAM role | 1 per control plane, 1 for the workers | the same two policies; a control plane's also reads its own first-boot document, the workers' also reads their node registry file |
 
 A worker's user data is the rendered file itself, and it fits (the first-boot
 size guard holds its AWS rows). The control-plane render of the shell first
 boot does not fit (its worst case measures 27,075 to 28,440 bytes).
+
+The workers' node registry file (`/etc/rancher/k3s/registries.yaml`) is the
+same map and login the control plane has, built from the variables document and
+`harbor_robot_token` (`local.registry_mirror_yaml_aws`). It names registries and
+holds the pull login, so it is an object of the first-boot bucket and not part
+of the user data. A worker reads it on its first boot with its own role over
+TLS, checks its sha256 and tries ten times; without the file the boot stops,
+because k3s has no other place to pull an image from. A pod that reaches the
+metadata service of a worker can read this file too, and the module's state
+holds it in clear.
 
 A control plane's user data is one call of the first-boot program of its
 machine image, about 300 bytes. It names an object (its address, the region of

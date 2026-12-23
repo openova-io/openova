@@ -186,7 +186,6 @@ func TestEmbeddedRegistry_PinnedK3sHasTheFlag(t *testing.T) {
 // and tools/guards/cmd/pull-credentials hold that every first-party Pod names
 // one).
 var packsWithoutRegistryMap = map[string]string{
-	"aws":   "the map carries the origin registry's host and a password, which must not stand in user data on that cloud; the control plane builds its map on the machine, with the first-boot program, a worker has none",
 	"local": "the machines are containers of the test host, and the harness gives the body in registry_mirror_yaml",
 }
 

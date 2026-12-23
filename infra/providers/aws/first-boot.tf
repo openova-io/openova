@@ -19,8 +19,13 @@
 # lists it: an object that expired would be a planned create, which the
 # hand-over's plan gate refuses. Destroying the region removes it.
 #
+# The bucket also holds the workers' node registry file, for the same reason:
+# it names the installation's registries and carries the pull login. Only the
+# workers' identity reads it.
+#
 # The module's state holds the whole document in clear (the content of
-# aws_s3_object.boot), so whoever reads the state reads those credentials.
+# aws_s3_object.boot, and of aws_s3_object.worker_registries), so whoever
+# reads the state reads those credentials.
 #
 # The identity that applies the pack needs the rights to create, tag, read back
 # and delete this bucket with its settings and objects, the control planes'
@@ -89,10 +94,42 @@ resource "aws_s3_object" "boot" {
   ]
 }
 
+# The node registry file of the workers (local.registry_mirror_yaml_aws). A
+# worker boots the stock image, which has no first-boot program: its user data
+# reads this object with the machine's own identity, checks the sha256 and
+# writes the file before k3s starts.
+resource "aws_s3_object" "worker_registries" {
+  bucket                 = aws_s3_bucket.boot.id
+  key                    = local.worker_registries_key
+  content                = local.registry_mirror_yaml_aws
+  content_type           = "text/plain"
+  server_side_encryption = "AES256"
+
+  depends_on = [
+    aws_s3_bucket_public_access_block.boot,
+    aws_s3_bucket_ownership_controls.boot,
+    aws_s3_bucket_server_side_encryption_configuration.boot,
+    aws_s3_bucket_policy.boot,
+  ]
+}
+
+resource "aws_iam_role_policy" "worker_registries" {
+  name = "node-registry-file"
+  role = aws_iam_role.node.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "s3:GetObject"
+      Resource = "${aws_s3_bucket.boot.arn}/${local.worker_registries_key}"
+    }]
+  })
+}
+
 # The identity of each control plane: what the machines' shared identity
-# (iam.tf) may do, its policies taken as they are, and the read of that
-# machine's own document. The workers keep the shared identity and cannot
-# read a document.
+# (iam.tf) may do on the cloud, those two policies taken as they are, and the
+# read of that machine's own document. The workers keep the shared identity:
+# it reads their registry file and no document.
 resource "aws_iam_role" "control_plane" {
   for_each           = local.control_plane_regions
   name_prefix        = "node-identity-cp-"

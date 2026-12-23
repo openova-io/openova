@@ -206,19 +206,20 @@ run "refuse_worker_user_data_over_the_ec2_cap" {
   command = plan
 
   variables {
-    registry_mirror_yaml = format("x: %20000s", "x")
+    k3s_version = format("v1.35.10+k3s%020000d", 1)
   }
 
   expect_failures = [aws_instance.worker]
 }
 
-# The comment lines of the worker render are stripped before it is sent, so
-# a comment line, however long, does not count against the cap.
+# The comment lines of the worker template are stripped before it is sent, so
+# they do not count against the cap.
 run "a_comment_line_does_not_count_against_the_ec2_cap" {
   command = plan
 
-  variables {
-    registry_mirror_yaml = format("# %20000s\nx: y", "x")
+  assert {
+    condition     = length(regexall("(?m)^[ ]*#( |$)", file("cloudinit-worker.tftpl"))) > 0 && length(local.worker_user_data) > 0 && alltrue([for u in local.worker_user_data : length(regexall("(?m)^[ ]*#( |$)", u)) == 0])
+    error_message = "A comment line of the worker template is sent with the user data."
   }
 }
 

@@ -649,6 +649,46 @@ locals {
   EOT
   }
 
+  # The node registry file /etc/rancher/k3s/registries.yaml, built from the
+  # variables document by the rule of contract C5, as the huawei pack builds it
+  # and as the first-boot program builds it on a control plane that boots the
+  # machine image: each proxy name lists this region's registry, then (while
+  # SOVEREIGN_CONSUME is origin) its origin, with a rewrite to its project path;
+  # then LOCAL_REGISTRY_HOST, ORIGIN_REGISTRY_HOST (while origin, unless it is a
+  # proxy name) and "*". k3s runs with --disable-default-registry-endpoint, so
+  # a name without an entry here has nowhere to be pulled from. The parent's
+  # robot login goes to each origin that serves a proxy project.
+  node_registry_local       = "https://${var.variables["LOCAL_REGISTRY_HOST"]}"
+  node_registry_origin_on   = var.variables["SOVEREIGN_CONSUME"] == "origin"
+  node_registry_projects    = jsondecode(var.variables["REGISTRY_PROXY_PROJECTS_JSON"])
+  node_registry_origin_host = "${var.variables["ORIGIN_REGISTRY_SCHEME"]}://${var.variables["ORIGIN_REGISTRY_HOST"]}"
+  node_registry_origin = {
+    for n, p in local.node_registry_projects : n => coalesce(lookup(jsondecode(var.variables["ORIGIN_PROXY_ENDPOINTS_JSON"]), n, ""), local.node_registry_origin_host)
+  }
+  # #4049: ghcr.io has two rules, the hosted project and proxy-ghcr. containerd
+  # applies them in no fixed order, so no name may match both.
+  node_registry_hosted_rewrites = {
+    "ghcr.io" = {
+      "^openova-io/openova/(.*)"                                                                                                                                                                     = "openova-io/openova/$1"
+      "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)" = "proxy-ghcr/$0"
+    }
+  }
+  registry_mirror_yaml_aws = jsonencode({
+    mirrors = merge(
+      { for n, p in local.node_registry_projects : n => merge(
+        { endpoint = concat([local.node_registry_local], local.node_registry_origin_on ? [local.node_registry_origin[n]] : []) },
+        { for k, r in { rewrite = lookup(local.node_registry_hosted_rewrites, n, { "(.*)" = "${p}/$1" }) } : k => r if p != "" || contains(keys(local.node_registry_hosted_rewrites), n) },
+      ) },
+      { (var.variables["LOCAL_REGISTRY_HOST"]) = { endpoint = [local.node_registry_local] } },
+      { for h in [var.variables["ORIGIN_REGISTRY_HOST"]] : h => { endpoint = [local.node_registry_local, local.node_registry_origin_host] } if local.node_registry_origin_on && !contains(keys(local.node_registry_projects), h) },
+      { "*" = { endpoint = [local.node_registry_local] } },
+    )
+    configs = {
+      for h in distinct([for n, p in local.node_registry_projects : regex("^[a-z]+://([^/]+)", local.node_registry_origin[n])[0] if local.node_registry_origin_on && p != ""]) :
+      h => { auth = { username = "robot$openova-bot", password = var.harbor_robot_token } }
+    }
+  })
+
   # cloud-credentials Secret — the AWS key of the deployment, for the EBS CSI
   # driver and the cloud adoption of the kit. The Huawei keys stay empty.
   cloud_credentials_secret_yaml = <<-EOT
@@ -754,7 +794,7 @@ locals {
     # NET-182 — the gateway listeners bind only on nodes labelled
     # catalyst.openova.io/node-role=edge; the balancer targets are the
     # control-plane machine, so it carries the label.
-    registry_mirror_yaml          = var.registry_mirror_yaml
+    registry_mirror_yaml          = local.registry_mirror_yaml_aws
     cloud_credentials_secret_yaml = local.cloud_credentials_secret_yaml
     crossplane_provider_yaml      = ""
     provider_id_cmd               = ""
@@ -820,19 +860,25 @@ locals {
   ])}\n" }
 
   # The comment lines leave the worker render as they leave the control plane's,
-  # so the bytes EC2 receives are the bytes the size guard measures.
+  # so the bytes EC2 receives are the bytes the size guard measures. The node
+  # registry file names the installation's registries and holds the pull login,
+  # so it is an object of first-boot.tf too: the user data names that object,
+  # its region and its sha256.
+  worker_registries_key = "worker/registries.yaml"
   worker_user_data = { for name, m in local.workers : name => replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
-    cp_private_ip        = local.control_plane_ip[m.region]
-    node_ip              = m.ip
-    region               = m.region
-    zone                 = local.zone_b[m.region]
-    k3s_token            = random_password.k3s_agent_token[m.region].result
-    k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
-    k3s_version          = var.k3s_version
-    registry_mirror_yaml = var.registry_mirror_yaml
-    machine_resolver     = ""
-    label_key_prefix     = local.tag_key_prefix
-    state_dir            = local.state_dir
+    cp_private_ip     = local.control_plane_ip[m.region]
+    node_ip           = m.ip
+    region            = m.region
+    zone              = local.zone_b[m.region]
+    k3s_token         = random_password.k3s_agent_token[m.region].result
+    k3s_release_url   = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
+    k3s_version       = var.k3s_version
+    registries_url    = "https://${aws_s3_bucket.boot.bucket_regional_domain_name}/${local.worker_registries_key}"
+    registries_region = aws_s3_bucket.boot.region
+    registries_sha256 = sha256(local.registry_mirror_yaml_aws)
+    machine_resolver  = ""
+    label_key_prefix  = local.tag_key_prefix
+    state_dir         = local.state_dir
   }), "/(?m)^[ ]*#( |$).*\n/", "") }
 
   # EC2 takes at most this many bytes of user data: the profile's limit, the
@@ -998,7 +1044,13 @@ resource "aws_instance" "worker" {
     }
   }
 
-  depends_on = [aws_route.private_internet, aws_route_table_association.b]
+  # A worker reads its registry file on its first boot.
+  depends_on = [
+    aws_route.private_internet,
+    aws_route_table_association.b,
+    aws_s3_object.worker_registries,
+    aws_iam_role_policy.worker_registries,
+  ]
 }
 
 # ── Network load balancers ───────────────────────────────────────────────────

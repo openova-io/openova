@@ -608,7 +608,7 @@ run "no_value_of_the_parent_reaches_the_user_data" {
 }
 
 # Each control plane reads its own document and nothing wider; a worker reads
-# none; the bucket is private and encrypted.
+# only the node registry file; the bucket is private and encrypted.
 run "each_control_plane_reads_only_its_own_document" {
   command = plan
 
@@ -684,11 +684,43 @@ run "each_control_plane_reads_only_its_own_document" {
 
   assert {
     condition     = length(regexall("s3:", join(" ", [aws_iam_role_policy.ebs_csi.policy, aws_iam_role_policy.cloud_controller.policy]))) == 0 && alltrue([for k, p in aws_iam_role_policy.control_plane : p.policy == (endswith(k, "|ebs-csi-driver") ? aws_iam_role_policy.ebs_csi.policy : aws_iam_role_policy.cloud_controller.policy)]) && length(aws_iam_role_policy.control_plane) == 4
-    error_message = "The workers' identity reads an object, or a control plane does not hold the machines' two policies."
+    error_message = "One of the machines' two shared policies reads an object, or a control plane does not hold them."
   }
 
   assert {
     condition     = aws_s3_bucket_public_access_block.boot.block_public_acls && aws_s3_bucket_public_access_block.boot.block_public_policy && aws_s3_bucket_public_access_block.boot.ignore_public_acls && aws_s3_bucket_public_access_block.boot.restrict_public_buckets && alltrue([for o in aws_s3_object.boot : o.server_side_encryption == "AES256"]) && jsondecode(aws_s3_bucket_policy.boot.policy).Statement[0].Condition.Bool["aws:SecureTransport"] == "false"
     error_message = "The bucket of the documents is not private, encrypted and read over TLS only."
+  }
+
+  # The workers' identity reads one object, their node registry file.
+  assert {
+    condition     = jsonencode(jsondecode(aws_iam_role_policy.worker_registries.policy).Statement) == jsonencode([{ Action = "s3:GetObject", Effect = "Allow", Resource = "arn:aws:s3:::contract-test-bucket/worker/registries.yaml" }]) && aws_s3_object.worker_registries.key == "worker/registries.yaml" && aws_s3_object.worker_registries.server_side_encryption == "AES256"
+    error_message = "The workers' identity reads more than the node registry file, or the file is not encrypted."
+  }
+
+  assert {
+    condition     = alltrue([for n in ["docker.io", "ghcr.io"] : jsonencode(jsondecode(aws_s3_object.worker_registries.content).mirrors[n].endpoint) == jsonencode(["https://registry.catalyst.example", "https://registry.openova.example"])]) && jsondecode(aws_s3_object.worker_registries.content).mirrors["ghcr.io"].rewrite["^openova-io/openova/(.*)"] == "openova-io/openova/$1"
+    error_message = "The workers' registry file does not send docker.io and the first-party names of ghcr.io to this region's registry and then to the origin."
+  }
+
+  assert {
+    condition     = jsonencode(jsondecode(aws_s3_object.worker_registries.content).configs["registry.openova.example"].auth) == jsonencode({ password = "robot-openova-secret", username = "robot$openova-bot" })
+    error_message = "The workers' registry file does not hold the pull login of the origin."
+  }
+
+  assert {
+    condition     = length(local.worker_user_data) > 0 && alltrue([for u in local.worker_user_data : strcontains(u, "https://node-boot-0001.s3.cloud-region-1.amazonaws.com/worker/registries.yaml") && strcontains(u, sha256(aws_s3_object.worker_registries.content)) && !strcontains(u, var.harbor_robot_token) && length(regexall("(?i)openova|catalyst", u)) == 0])
+    error_message = "A worker's user data does not name its registry file and the file's sha256, or it holds the login or a name of the installation."
+  }
+}
+
+# One map, two readers: the control plane's document and the workers' object
+# hold the same text, with the same login.
+run "the_workers_have_the_registry_map_of_the_control_plane" {
+  command = plan
+
+  assert {
+    condition     = length(local.control_plane_render) > 0 && alltrue([for r in local.control_plane_render : strcontains(r, "/etc/rancher/k3s/registries.yaml") && strcontains(r, aws_s3_object.worker_registries.content)])
+    error_message = "The control plane's registry map is not the workers'."
   }
 }

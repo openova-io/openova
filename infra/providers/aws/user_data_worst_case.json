@@ -10,18 +10,7 @@
     {"code": "me-central-1-e", "cloud_region": "me-central-1", "availability_zone": "me-central-1b", "role": "secondary", "control_plane_size": "", "worker_size": "m6i.4xlarge", "worker_count": 80},
     {"code": "me-central-1-f", "cloud_region": "me-central-1", "availability_zone": "me-central-1c", "role": "secondary", "control_plane_size": "", "worker_size": "m6i.4xlarge", "worker_count": 80}
   ],
-  "prerenders": [
-    {
-      "var": "registry",
-      "pack": "huawei",
-      "local": "registry_mirror_yaml_huawei",
-      "variablesTF": "variable \"variables\" {\n  type = map(string)\n}\n\nvariable \"harbor_robot_token\" {\n  type = string\n}\n",
-      "variables": {
-        "variables": {"$var": "variables"},
-        "harbor_robot_token": {"$filler": ["harbor", 32, "alnum"]}
-      }
-    }
-  ],
+  "prerenders": [],
   "variables": {
     "deployment_id": {"$var": "deploymentID"},
     "sovereign_fqdn": {"$var": "fqdn"},
@@ -43,7 +32,6 @@
     "variables": {"$var": "variables"},
     "aws_access_key": {"$cat": ["AKFILLER", {"$filler": ["aws-ak", 12, "upperAlnum"]}]},
     "aws_secret_key": {"$filler": ["aws-sk", 40, "alnum"]},
-    "registry_mirror_yaml": {"$var": "registry"},
     "console_isolation_enabled": "true",
     "enable_hot_standby": "true",
     "enable_shared_pg": "true",

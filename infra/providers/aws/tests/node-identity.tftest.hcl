@@ -111,7 +111,7 @@ run "node_identity" {
   }
 
   assert {
-    condition     = length(regexall("(?i)catalyst|openova", join(" ", [aws_iam_role.node.name_prefix, aws_iam_role.node.description, aws_iam_instance_profile.node.name_prefix, aws_iam_role_policy.ebs_csi.name, aws_iam_role_policy.cloud_controller.name]))) == 0
+    condition     = length(regexall("(?i)catalyst|openova", join(" ", [aws_iam_role.node.name_prefix, aws_iam_role.node.description, aws_iam_instance_profile.node.name_prefix, aws_iam_role_policy.ebs_csi.name, aws_iam_role_policy.cloud_controller.name, aws_iam_role_policy.worker_registries.name]))) == 0
     error_message = "No name or description of the node identity names the company or the product."
   }
 }
