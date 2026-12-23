@@ -13,8 +13,9 @@
 # set to true runs every check of the cut and pushes nothing: every step that pushes, signs or
 # writes a branch has !inputs.dry_run in its own condition, and the dry run has its own steps.
 #
-# Check 5 of the coherence script reads the origin's hosted project (every first-party image the
-# kit pins must be there with the digest ghcr has) as the warmup's robot, robot$openova-warmup
+# Check 5 of the coherence script copies to the origin's hosted project each first-party image
+# the kit pins that is absent there, then reads the project (every such image must be there with
+# the digest ghcr has), both as the warmup's robot, robot$openova-warmup
 # (the secret BASTION_HARBOR_ROBOT_TOKEN, the same one .github/workflows/warmup-bastion-harbor.yaml
 # pushes with), and ghcr with the registry credential of the self-hosted runner (on GitHub the
 # workflow token). Without them the cut is "could not be measured".

@@ -264,7 +264,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   runner's release signing key (rotated by pull request 9494), handed only to the workflows whose
   own file declares them (one line per workflow, not `*`). `BASTION_HARBOR_ROBOT_TOKEN`
   (`/etc/ownci/bastion-harbor-robot.token`) is the robot of the parent cluster's Harbor:
-  `cut-release-candidate.yaml` reads that Harbor with it in its check 5,
+  `cut-release-candidate.yaml` copies the images its commit pins to that Harbor and then reads
+  it, both with it in its check 5,
   `warmup-bastion-harbor.yaml` pushes with it, and `catalyst-build.yaml` and
   `blueprint-release.yaml` receive it to pass to their warm-up job (a called workflow receives
   only what its caller passes); each refuses to start while the file is missing or empty. The
