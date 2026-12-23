@@ -1,7 +1,7 @@
 // Package modelsim serves the simulation credential routes of catalyst-api
 // (AIP-160, docs/adr/0030-model-plane.md M5). The simulation back end is Axon
 // (products/axon, kit slot 82); its credential document is the provider
-// tool's credential file.
+// tool's credential file, or one that holds a key of the provider's API.
 //
 //	PUT /api/v1/sovereign/simulation-credential[?login=eN]  body: the document; stores it
 //	GET /api/v1/sovereign/simulation-credential[?login=eN]  the stored version and Axon's state
@@ -21,7 +21,8 @@
 // value), with the ServiceAccount token of audience openbao projected at
 // TokenFile.
 //
-// The route checks the shape of the document: a JSON object with at least one
+// The route checks the shape of the document: a JSON object that holds a key
+// under apiKey (checkKey has its rules), or with at least one
 // member that is a login object, whose accessToken and refreshToken are
 // non-empty strings and whose expiresAt is a whole number of milliseconds
 // above zero. The member's name is not written here: guard G2 of
@@ -73,6 +74,9 @@ const (
 	// StatsURL is Axon's admin port; its CiliumNetworkPolicy admits catalyst-api alone there.
 	StatsURL = "http://axon.axon.svc.cluster.local:3001/stats"
 	maxBody  = 64 << 10
+
+	// keyMember is the member that makes a document one of a key, whatever else it holds (KEY_MEMBER in products/axon/src/credential.ts).
+	keyMember = "apiKey"
 )
 
 // States are the states of Axon's credential owner (CredentialState in products/axon/src/credential.ts).
@@ -80,6 +84,13 @@ var States = []string{"absent", "valid", "expired", "rejected", "conflict"}
 
 // loginQuery is the one query the route takes; the name has the form of axon.logins (products/axon/chart/templates/_helpers.tpl).
 var loginQuery = regexp.MustCompile(`^login=(e[1-9][0-9]{0,2})$`)
+
+// The forms of a key's members: the key becomes a header of a request and the region a part of a host name.
+var (
+	keyForm       = regexp.MustCompile(`^[\x21-\x7e]+$`)
+	regionForm    = regexp.MustCompile(`^[a-z]{2,}(-[a-z]+)+-[0-9]+$`)
+	workspaceForm = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+)
 
 var (
 	errCAS           = errors.New("the document changed since its version was read")
@@ -119,11 +130,52 @@ type poolLogin struct {
 	Credential *Axon  `json:"credential"`
 }
 
+// checkKey says what is wrong with the key of a document, by the rules of keyOf in products/axon/src/credential.ts.
+// It never quotes a value.
+func checkKey(member json.RawMessage) error {
+	var key map[string]json.RawMessage
+	if err := json.Unmarshal(member, &key); err != nil || key == nil {
+		return errors.New("apiKey is no object with a member key")
+	}
+	text := func(name string) string { // "" for one that is missing or no text
+		var s string
+		_ = json.Unmarshal(key[name], &s)
+		return s
+	}
+	if !keyForm.MatchString(strings.TrimSpace(text("key"))) {
+		return errors.New("apiKey.key is missing or has a character no key has")
+	}
+	if _, named := key["platform"]; !named || text("platform") == "anthropic" {
+		return nil
+	}
+	switch {
+	case text("platform") != "aws":
+		return errors.New("apiKey.platform is neither anthropic nor aws")
+	case !regionForm.MatchString(text("region")):
+		return errors.New("apiKey.region is missing or is no region of AWS")
+	case !workspaceForm.MatchString(text("workspaceId")):
+		return errors.New("apiKey.workspaceId is missing or malformed")
+	}
+	return nil
+}
+
+func compact(body []byte) ([]byte, error) {
+	var out bytes.Buffer
+	err := json.Compact(&out, body)
+	return out.Bytes(), err
+}
+
 // Document returns body compacted when it is a credential document, otherwise an error that says why.
 func Document(body []byte) ([]byte, error) {
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(body, &root); err != nil || root == nil {
 		return nil, errors.New("the document is not a JSON object")
+	}
+	if member, ok := root[keyMember]; ok {
+		if err := checkKey(member); err != nil {
+			return nil, err
+		}
+		return compact(body)
 	}
 	for _, member := range root {
 		var login map[string]json.RawMessage // exact names: encoding/json matches struct fields in any case
@@ -133,14 +185,10 @@ func Document(body []byte) ([]byte, error) {
 			continue
 		}
 		if n, err := strconv.ParseInt(string(login["expiresAt"]), 10, 64); err == nil && n > 0 {
-			var out bytes.Buffer
-			if err := json.Compact(&out, body); err != nil {
-				return nil, err
-			}
-			return out.Bytes(), nil
+			return compact(body)
 		}
 	}
-	return nil, errors.New("no member of the document is a login object with accessToken, refreshToken and expiresAt (milliseconds)")
+	return nil, errors.New("the document has neither an apiKey nor a login object with accessToken, refreshToken and expiresAt (milliseconds)")
 }
 
 // loginOf returns the login that the query names, "" when there is no query.

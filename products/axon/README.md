@@ -286,13 +286,13 @@ holds decides what the login is, and no setting changes:
 
 The models and everything a request may ask for are the same as with a sign-in.
 Nothing is refreshed or written back; a new key needs a restart. A document with
-`apiKey` is a key, whatever else it holds. A member that is missing or malformed
-leaves the login `absent`, and the log names the member. The
-route of catalyst-api takes sign-ins only, so a key is stored by an identity that
-may update the path. `/stats` shows `key` with the platform at such a login. Set a
-monthly spend limit at the provider: Axon counts tokens and does not bound cost,
-and what a key cost is read off there. While a key serves, `credential` in `/stats`
-is `valid` though a sign-in has failed: the state of each is under `pool`.
+`apiKey` is a key, whatever else it holds. The route above stores it as it stores a
+sign-in, and refuses a malformed one with the name of the member; one that came
+another way leaves the login `absent`, and the log names the member. `/stats` shows
+`key` with the platform at such a login. Set a monthly spend limit at the provider:
+Axon counts tokens and does not bound cost, and what a key cost is read off there.
+While a key serves, `credential` in `/stats` is `valid` though a sign-in has failed:
+the state of each is under `pool`.
 
 **Operations.**
 

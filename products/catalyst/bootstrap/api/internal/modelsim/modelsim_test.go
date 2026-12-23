@@ -3,6 +3,7 @@ package modelsim
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -132,6 +133,44 @@ func TestPutStoresTheDocumentInOpenBao(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "acc-FAKE") || strings.Contains(log.String(), "ref-FAKE") {
 		t.Errorf("a token reached the log: %s", log.String())
+	}
+}
+
+// TestPutStoresAKey: a document with a key is stored as it stands, and the log does not hold the key.
+func TestPutStoresAKey(t *testing.T) {
+	for _, doc := range []string{
+		`{"apiKey":{"key":"key-FAKE"}}`, `{"apiKey":{"key":"key-FAKE\n","platform":"anthropic","region":7}}`,
+		`{"apiKey":{"key":"key-FAKE","platform":"aws","region":"eu-west-1","workspaceId":"wrkspc_01Ab"},"other":1}`,
+	} {
+		r, f, log := setup(t)
+		answer(t, serve(r.Put, http.MethodPut, admin, " "+doc), http.StatusOK, `{"stored":{"version":3}}`)
+		stored, _ := json.Marshal(doc)
+		if want := `{"data":{"document":` + string(stored) + `},"options":{"cas":2}}`; strings.Join(f.writes, "|") != want {
+			t.Errorf("writes %s\nwant   %s", f.writes, want)
+		}
+		if strings.Contains(log.String(), "key-FAKE") {
+			t.Errorf("the key reached the log: %s", log.String())
+		}
+	}
+}
+
+// TestPutSaysWhatIsWrongWithAKey: the answer names the member and never holds a value; a login object beside it does not help.
+func TestPutSaysWhatIsWrongWithAKey(t *testing.T) {
+	for doc, wrong := range map[string]string{
+		`"key-FAKE"`: "apiKey is no object", `null`: "apiKey is no object", `["key-FAKE"]`: "apiKey is no object",
+		`{}`: "apiKey.key", `{"key":""}`: "apiKey.key", `{"key":7}`: "apiKey.key", `{"Key":"key-FAKE"}`: "apiKey.key", `{"key":"key-FAKE\nx: y"}`: "apiKey.key",
+		`{"key":"key-FAKE","platform":"key-FAKE"}`:                                                "apiKey.platform",
+		`{"key":"key-FAKE","platform":null}`:                                                      "apiKey.platform",
+		`{"key":"key-FAKE","platform":"aws","workspaceId":"w"}`:                                   "apiKey.region",
+		`{"key":"key-FAKE","platform":"aws","region":"key-FAKE.example/eu-1","workspaceId":"w"}`:  "apiKey.region",
+		`{"key":"key-FAKE","platform":"aws","region":"eu-west-1"}`:                                "apiKey.workspaceId",
+		`{"key":"key-FAKE","platform":"aws","region":"eu-west-1","workspaceId":"key-FAKE wrong"}`: "apiKey.workspaceId",
+	} {
+		r, f, _ := setup(t)
+		rec := serve(r.Put, http.MethodPut, admin, `{"apiKey":`+doc+`,"login":{"accessToken":"a","refreshToken":"r","expiresAt":1}}`)
+		if got := rec.Body.String(); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got, wrong+" ") || strings.Contains(got, "key-FAKE") || len(f.requests) != 0 {
+			t.Errorf("%s: answered %d %s; requests to OpenBao: %q", doc, rec.Code, got, f.requests)
+		}
 	}
 }
 
