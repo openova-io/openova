@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T06:15:02Z` |
+| Last refreshed | `2026-12-23T06:30:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-23T06:17 | [#11296](https://github.com/openova-io/openova/pull/11296) | fix(release-cut): the cut's job has the registry credential  |  |
 | 2026-12-22T20:32 | [#11293](https://github.com/openova-io/openova/pull/11293) | #7087 | docs(ledger): plan update |
 | 2026-12-22T21:32 | [#11292](https://github.com/openova-io/openova/pull/11292) | fix(huawei): the sweep counts only the deployment's own, rea |  |
 | 2026-12-22T19:59 | [#11288](https://github.com/openova-io/openova/pull/11288) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-21T19:23 | [#11244](https://github.com/openova-io/openova/pull/11244) | #11230 | fix(site-tunnel): the site tunnel's values have one named sh |
 | 2026-12-21T18:34 | [#11243](https://github.com/openova-io/openova/pull/11243) | #11240 | fix(first-boot): the program renders the join file, installs |
 | 2026-12-21T22:22 | [#11242](https://github.com/openova-io/openova/pull/11242) | #11231 | fix(first-boot): the new form's user data names no product o |
-| 2026-12-21T20:34 | [#11241](https://github.com/openova-io/openova/pull/11241) | #11230 | fix(provisioner): a request that names two clouds is accepte |
 
 ---
 
