@@ -4,13 +4,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { type Answer, type CacheTtl, Disconnected, type Engine, type Generation, HttpError, type Sink } from "../core.js";
 import { errorBody, toHttpError } from "../http.js";
 import type { Metrics } from "../metrics.js";
-import type { ResponseStore } from "../store.js";
+import { LruStore, type ResponseStore } from "../store.js";
 import { chatToGeneration } from "../translate.js";
 
 export interface RouteDeps {
   engine: Engine;
   ctx: { modelMap: Record<string, string>; cacheTtl: CacheTtl; defaultMaxTokens: number };
-  /** Kept responses of POST /v1/responses; left out = in memory. */
+  /** What the callers have kept: responses, chat completions, files. Left out = in memory. */
   store?: ResponseStore;
   metrics?: Metrics;
   /** The context window told by /v1/models. */
@@ -36,6 +36,9 @@ export function organizationOf(request: FastifyRequest): string {
   const header = request.headers["x-openova-organization"];
   return typeof header === "string" ? header : "";
 }
+
+/** The one store of all routes. */
+export const storeOf = (deps: RouteDeps): ResponseStore => (deps.store ??= new LruStore({ maxBytes: 64 * 1024 * 1024, ttlMs: 86400000 }));
 
 /** An optional boolean field; null counts as absent, as at OpenAI. */
 export function flag(body: Json, field: string, otherwise = false): boolean {

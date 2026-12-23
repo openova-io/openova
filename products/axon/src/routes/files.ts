@@ -1,0 +1,164 @@
+// Uploaded files, for a later request to name by id. The provider keeps none: Axon does, in the
+// store of the responses, and sends the content with each request that names the file.
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { HttpError } from "../core.js";
+import type { ResponseStore } from "../store.js";
+import { Listed, pageOf } from "./listed.js";
+import { bad, isObject, type Json, newId, nowSeconds, organizationOf, type RouteDeps, storeOf } from "./shared.js";
+
+/** As base64 this is the most the provider takes in one request: a larger file could be kept, but never used. */
+export const MAX_FILE_BYTES = 24 * 1024 * 1024;
+/** What the form adds around the file. */
+const FORM_BYTES = 64 * 1024;
+
+const FILE_ID = /^file-[0-9a-f]{32}$/;
+const PURPOSES = ["assistants", "batch", "fine-tune", "vision", "user_data", "evals"];
+
+type FileObject = Json & { id: string; filename: string; purpose: string; expires_at?: number };
+interface Kept { file: FileObject; type: string; data: string }
+
+/** The type by the content: clients send any name and mostly application/octet-stream. */
+function typeOf(b: Buffer): string {
+  const head = b.subarray(0, 12).toString("latin1");
+  if (head.startsWith("%PDF-")) return "application/pdf";
+  if (head.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (head.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (/^GIF8[79]a/.test(head)) return "image/gif";
+  if (/^RIFF[^]{4}WEBP/.test(head)) return "image/webp";
+  try {
+    if (!new TextDecoder("utf-8", { fatal: true }).decode(b).includes("\0")) return "text/plain";
+  } catch {
+    // no text
+  }
+  return "application/octet-stream";
+}
+
+const missing = (id: unknown, param: string, status = 404) => new HttpError(status, "file_not_found", `No such File object: ${String(id).slice(0, 100)}`, undefined, param);
+
+async function load(store: ResponseStore, organization: string, id: unknown): Promise<Kept | undefined> {
+  if (typeof id !== "string" || !FILE_ID.test(id)) return undefined;
+  const value = await store.get(organization, id);
+  if (value === undefined) return undefined;
+  try {
+    const kept = JSON.parse(value) as Kept;
+    if ((kept.file.expires_at ?? Infinity) > nowSeconds()) return kept;
+    await store.delete(organization, id);
+  } catch {
+    // A file cut short by a crash counts as lost.
+  }
+  return undefined;
+}
+
+/** Puts the content of an uploaded file where a message of chat form names it by `file_id`. */
+export async function withFiles(store: ResponseStore, request: FastifyRequest, messages: unknown): Promise<void> {
+  if (!Array.isArray(messages)) return;
+  const organization = organizationOf(request);
+  /** Named twice, read once. */
+  const found = new Map<unknown, { filename: string; url: string }>();
+  for (const [i, m] of messages.entries()) {
+    if (!isObject(m) || !Array.isArray(m.content)) continue;
+    for (const [j, part] of m.content.entries()) {
+      const kind = isObject(part) && (part.type === "file" || part.type === "image_url") ? part.type : undefined;
+      const named = kind && (part as Json)[kind];
+      if (!isObject(named) || named.file_id === undefined || named.file_id === null) continue;
+      let file = found.get(named.file_id);
+      if (!file) {
+        const kept = await load(store, organization, named.file_id);
+        if (!kept) throw missing(named.file_id, `messages[${i}].content[${j}].${kind}.file_id`, 400);
+        file = { filename: kept.file.filename, url: `data:${kept.type};base64,${kept.data}` };
+        request.reserve(file.url.length);
+        found.set(named.file_id, file);
+      }
+      m.content[j] = kind === "file" ? { type: kind, file: { filename: file.filename, file_data: file.url } } : { type: kind, image_url: { url: file.url, detail: named.detail } };
+    }
+  }
+}
+
+/** The seconds a caller gives a file, as `expires_after[seconds]` of the form. */
+function expiryOf(form: FormData): number | undefined {
+  const [anchor, seconds] = ["anchor", "seconds"].map((k) => form.get(`expires_after[${k}]`));
+  if (anchor === null && seconds === null) return undefined;
+  const s = Number(seconds);
+  if (anchor !== "created_at") throw bad("Invalid 'expires_after.anchor': expected 'created_at'.", "expires_after.anchor");
+  if (!Number.isInteger(s) || s < 3600 || s > 2592000) throw bad("Invalid 'expires_after.seconds': expected an integer from 3600 to 2592000.", "expires_after.seconds");
+  return s;
+}
+
+export async function filesRoute(app: FastifyInstance, deps: RouteDeps): Promise<void> {
+  const store = storeOf(deps);
+  const list = new Listed<FileObject>(store, "files");
+
+  const find = async (request: FastifyRequest): Promise<Kept> => {
+    const { id } = request.params as { id: string };
+    const kept = await load(store, organizationOf(request), id);
+    if (!kept) throw missing(id, "id");
+    return kept;
+  };
+
+  // A scope of its own: no other route takes a form.
+  await app.register(async (scope) => {
+    scope.addContentTypeParser("multipart/form-data", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+
+    scope.post("/v1/files", { bodyLimit: MAX_FILE_BYTES + FORM_BYTES }, async (request) => {
+      if (!Buffer.isBuffer(request.body)) throw bad("The request must be a form of type multipart/form-data, with 'file' and 'purpose'.", null);
+      // The parsed form and the base64 text are held beside the body.
+      request.reserve(request.body.length * 3);
+      let form: FormData;
+      try {
+        form = await new Response(new Uint8Array(request.body), { headers: { "content-type": request.headers["content-type"] as string } }).formData();
+      } catch {
+        throw bad("The form could not be read: expected multipart/form-data with a boundary.", null);
+      }
+      const upload = form.get("file");
+      if (upload === null || typeof upload === "string") throw bad("Missing required parameter: 'file'.", "file");
+      const purpose = form.get("purpose");
+      if (purpose === null) throw bad("Missing required parameter: 'purpose'.", "purpose");
+      if (typeof purpose !== "string" || !PURPOSES.includes(purpose)) throw bad(`Invalid value for 'purpose': supported values are ${PURPOSES.map((p) => `'${p}'`).join(", ")}.`, "purpose");
+      const seconds = expiryOf(form);
+      const content = Buffer.from(await upload.arrayBuffer());
+      if (content.length === 0) throw bad("The file is empty.", "file");
+      if (content.length > MAX_FILE_BYTES) throw new HttpError(413, "request_too_large", `A file may have at most ${MAX_FILE_BYTES} bytes.`, undefined, "file");
+
+      const created_at = nowSeconds();
+      const file: FileObject = {
+        id: newId("file-"),
+        object: "file",
+        bytes: content.length,
+        created_at,
+        ...(seconds !== undefined && { expires_at: created_at + seconds }),
+        filename: upload.name.slice(0, 255),
+        purpose,
+        status: "processed",
+        status_details: null,
+      };
+      const organization = organizationOf(request);
+      await store.put(organization, file.id, JSON.stringify({ file, type: typeOf(content), data: content.toString("base64") } satisfies Kept));
+      if ((await store.get(organization, file.id)) === undefined) throw new HttpError(413, "request_too_large", "The file is larger than this server keeps.", undefined, "file");
+      await list.add(organization, file);
+      return file;
+    });
+  });
+
+  app.get("/v1/files", async (request) => {
+    const query = request.query as Json;
+    const all = (await list.all(organizationOf(request))).filter((f) => query.purpose === undefined || f.purpose === query.purpose);
+    const now = nowSeconds();
+    return pageOf(all.filter((f) => (f.expires_at ?? Infinity) > now), query, { limit: 10_000, max: 10_000, order: "desc" }, async (f) => f);
+  });
+
+  app.get("/v1/files/:id", async (request) => (await find(request)).file);
+
+  app.get("/v1/files/:id/content", async (request, reply) => {
+    const kept = await find(request);
+    // As a download of no type of its own: what a caller stored is never shown as a page of this server.
+    return reply.type("application/octet-stream").header("x-content-type-options", "nosniff").send(Buffer.from(kept.data, "base64"));
+  });
+
+  app.delete("/v1/files/:id", async (request) => {
+    const { file } = await find(request);
+    const organization = organizationOf(request);
+    await store.delete(organization, file.id);
+    await list.remove(organization, new Set([file.id]));
+    return { id: file.id, object: "file", deleted: true };
+  });
+}

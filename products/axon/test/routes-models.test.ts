@@ -32,7 +32,7 @@ test("the probes of vLLM", async () => {
 });
 
 test("endpoints not served say so, whatever the body", async () => {
-  for (const path of ["/v1/embeddings", "/v1/audio/transcriptions", "/v1/images/generations", "/v1/moderations", "/tokenize", "/detokenize", "/v1/rerank", "/v1/score", "/pooling", "/v1/responses/compact"]) {
+  for (const path of ["/v1/embeddings", "/v1/audio/transcriptions", "/v1/images/generations", "/v1/moderations", "/tokenize", "/detokenize", "/v1/rerank", "/v1/score", "/pooling", "/v1/batches", "/v1/vector_stores", "/v1/fine_tuning/jobs"]) {
     const form = new FormData();
     form.set("a", "b");
     for (const body of [form, "{"]) {

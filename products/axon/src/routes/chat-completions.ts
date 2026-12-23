@@ -1,22 +1,47 @@
 import type { FastifyInstance } from "fastify";
-import type { Answer, Sink } from "../core.js";
+import type { Answer, AnswerToolCall, Sink } from "../core.js";
+import { CustomInput, customInput } from "../custom.js";
+import { isLegacy } from "../legacy.js";
 import { MAX_BODY_BYTES } from "../translate.js";
-import { bodyOf, callerGone, Events, failStream, fingerprint, honesty, type Json, newId, nowSeconds, type RouteDeps, run, silent, streamOf, toGeneration, tokensOf, usageOf } from "./shared.js";
+import { withFiles } from "./files.js";
+import { KeptChats, keptChatsRoute } from "./kept-chats.js";
+import { bodyOf, callerGone, Events, failStream, fingerprint, flag, honesty, type Json, newId, nowSeconds, type RouteDeps, run, silent, storeOf, streamOf, toGeneration, tokensOf, usageOf } from "./shared.js";
 
-function choice(index: number, a: Answer): Json {
-  const calls = a.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } }));
+/** The forms in which a call is told. */
+interface Forms {
+  /** The names of the tools of type "custom". */
+  custom: ReadonlySet<string>;
+  /** The request came with `functions`: its one call is a `function_call`. */
+  legacy: boolean;
+}
+
+const reasonOf = (a: Answer, forms: Forms) => (forms.legacy && a.finishReason === "tool_calls" ? "function_call" : a.finishReason);
+
+function callsOf(calls: AnswerToolCall[], forms: Forms): Json {
+  if (calls.length === 0) return {};
+  if (forms.legacy) return { function_call: { name: calls[0].name, arguments: calls[0].arguments } };
+  return {
+    tool_calls: calls.map((c) =>
+      forms.custom.has(c.name)
+        ? { id: c.id, type: "custom", custom: { name: c.name, input: customInput(c.arguments) } }
+        : { id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } },
+    ),
+  };
+}
+
+function choice(index: number, a: Answer, forms: Forms): Json {
   return {
     index,
     message: {
       role: "assistant",
-      content: a.text === "" && calls.length > 0 ? null : a.text,
+      content: a.text === "" && a.toolCalls.length > 0 ? null : a.text,
       refusal: null,
       annotations: [],
       ...(a.reasoning !== "" && { reasoning_content: a.reasoning, reasoning: a.reasoning }),
-      ...(calls.length > 0 && { tool_calls: calls }),
+      ...callsOf(a.toolCalls, forms),
     },
     logprobs: null,
-    finish_reason: a.finishReason,
+    finish_reason: reasonOf(a, forms),
     stop_reason: a.stopReason,
   };
 }
@@ -27,8 +52,10 @@ function choice(index: number, a: Answer): Json {
  */
 class ChunkSink implements Sink {
   private roles = new Set<number>();
+  /** By choice and tool, the calls of custom tools: their text comes out of the JSON as it arrives. */
+  private inputs = new Map<string, { id: string; reader: CustomInput }>();
 
-  constructor(private events: Events, private base: Json, private includeUsage: boolean, private continuous: boolean) {}
+  constructor(private events: Events, private base: Json, private includeUsage: boolean, private continuous: boolean, private forms: Forms) {}
 
   text(index: number, delta: string): void {
     this.delta(index, { content: delta });
@@ -39,22 +66,37 @@ class ChunkSink implements Sink {
   }
 
   toolStart(index: number, tool: number, id: string, name: string): void {
-    this.delta(index, { tool_calls: [{ index: tool, id, type: "function", function: { name, arguments: "" } }] });
+    if (this.forms.legacy) return this.delta(index, { function_call: { name, arguments: "" } });
+    if (!this.forms.custom.has(name)) return this.delta(index, { tool_calls: [{ index: tool, id, type: "function", function: { name, arguments: "" } }] });
+    this.inputs.set(`${index}/${tool}`, { id, reader: new CustomInput() });
+    this.delta(index, { tool_calls: [{ index: tool, id, type: "custom", custom: { name, input: "" } }] });
   }
 
   toolArgs(index: number, tool: number, json: string): void {
+    if (this.forms.legacy) return this.delta(index, { function_call: { arguments: json } });
+    const input = this.inputs.get(`${index}/${tool}`);
+    if (input) return this.input(index, tool, input.reader.push(json));
     this.delta(index, { tool_calls: [{ index: tool, function: { arguments: json } }] });
   }
 
   done(index: number, a: Answer): void {
     this.role(index);
-    this.send([{ index, delta: {}, logprobs: null, finish_reason: a.finishReason, stop_reason: a.stopReason }], this.continuous ? usageOf(tokensOf([a])) : null);
+    for (const [key, { id, reader }] of this.inputs) {
+      const [choice, tool] = key.split("/").map(Number);
+      const call = choice === index ? a.toolCalls.find((c) => c.id === id) : undefined;
+      if (call) this.input(index, tool, reader.rest(call.arguments));
+    }
+    this.send([{ index, delta: {}, logprobs: null, finish_reason: reasonOf(a, this.forms), stop_reason: a.stopReason }], this.continuous ? usageOf(tokensOf([a])) : null);
   }
 
   finish(answers: Answer[]): void {
     if (this.includeUsage) this.send([], usageOf(tokensOf(answers)));
     this.events.send("[DONE]");
     this.events.end();
+  }
+
+  private input(index: number, tool: number, text: string): void {
+    if (text !== "") this.delta(index, { tool_calls: [{ index: tool, custom: { input: text } }] });
   }
 
   private role(index: number): void {
@@ -75,25 +117,42 @@ class ChunkSink implements Sink {
 
 export async function chatCompletionsRoute(app: FastifyInstance, deps: RouteDeps): Promise<void> {
   const system_fingerprint = fingerprint(deps.ctx.modelMap);
+  const store = storeOf(deps);
+  const kept = new KeptChats(store);
+  keptChatsRoute(app, kept);
 
   app.post("/v1/chat/completions", { bodyLimit: MAX_BODY_BYTES }, async (request, reply) => {
     const body = bodyOf(request);
     const { stream, includeUsage, continuous } = streamOf(body);
+    // As the caller wrote them: a file stays an id.
+    const asked = flag(body, "store") ? JSON.stringify(body.messages ?? null) : undefined;
+    if (asked !== undefined) request.reserve(asked.length);
+    await withFiles(store, request, body.messages);
     const g = toGeneration(deps, request, body);
+    const forms: Forms = { custom: new Set(g.custom), legacy: isLegacy(body) };
     const model = body.model as string;
     const base = { id: newId("chatcmpl-"), created: nowSeconds(), model, service_tier: "default", system_fingerprint };
     const gone = callerGone(reply);
 
+    const whole = (answers: Answer[]) => ({ ...base, object: "chat.completion", choices: answers.map((a, i) => choice(i, a, forms)), usage: usageOf(tokensOf(answers)) });
+    // Kept before the answer ends: the caller may ask for it at once.
+    const keep = async (answers: Answer[]) => {
+      if (asked !== undefined) await kept.keep(request, body, asked, whole(answers));
+    };
+
     if (!stream) {
       const answers = await run(deps, model, g, silent, gone.signal);
+      await keep(answers);
       reply.headers(honesty([g]));
-      return { ...base, object: "chat.completion", choices: answers.map((a, i) => choice(i, a)), usage: usageOf(tokensOf(answers)) };
+      return whole(answers);
     }
 
     const events = new Events(reply, () => honesty([g]));
-    const sink = new ChunkSink(events, { ...base, object: "chat.completion.chunk" }, includeUsage, continuous);
+    const sink = new ChunkSink(events, { ...base, object: "chat.completion.chunk" }, includeUsage, continuous, forms);
     try {
-      sink.finish(await run(deps, model, g, sink, gone.signal));
+      const answers = await run(deps, model, g, sink, gone.signal);
+      await keep(answers);
+      sink.finish(answers);
     } catch (err) {
       failStream(events, err, request, reply);
     }

@@ -44,7 +44,7 @@ test("every failure has the OpenAI error body", async () => {
 });
 
 test("a wrong method is a 405 with Allow", async () => {
-  const r = await fetch(`${s.url}/v1/chat/completions`);
+  const r = await fetch(`${s.url}/v1/completions`);
   assert.equal(r.headers.get("allow"), "POST");
   await error(r, 405, "method_not_supported");
   await error(await fetch(`${s.url}/v1/responses/resp_x`, { method: "PUT", body: "x" }), 405, "method_not_supported");

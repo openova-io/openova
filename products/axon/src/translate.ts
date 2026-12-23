@@ -2,6 +2,8 @@
 // messages of one turn are a prefix of those of the next, which is what makes its prompt cache hit.
 import { createHash } from "node:crypto";
 import { HttpError, type CacheTtl, type Generation, type ProviderBody, type ProviderMessage } from "./core.js";
+import { CUSTOM_PARAMETERS } from "./custom.js";
+import { modern } from "./legacy.js";
 import { isObject, MAX_JSON_DEPTH, normalizeSchema, tooDeep, type Normalized } from "./schema.js";
 
 export { isObject, normalizeSchema } from "./schema.js";
@@ -168,6 +170,7 @@ export function traitsOf(model: string): Traits {
 
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const TEXT_FILE = /^(text\/[a-z0-9.+-]+|application\/(json|jsonl|x-ndjson|xml|yaml|x-yaml|toml|javascript|typescript|x-sh|sql))$/;
 
 /** The media type and base64 text of a data: URL; undefined when it is not one. */
 function dataUrl(url: string): { type: string; data: string } | undefined {
@@ -228,8 +231,13 @@ function fileBlock(part: Json, param: string, notes: Notes): Block {
   }
   if (typeof file.file_data !== "string") throw invalid(`${param}.file.file_data`, `Invalid '${param}.file': expected a string 'file_data'.`);
   const data = dataUrl(file.file_data);
-  if (data?.type !== "application/pdf") throw unsupportedContent(`${param}.file.file_data`, "A file must be a PDF: data:application/pdf;base64,...");
+  const type = data?.type ?? "";
+  if (!data || (type !== "application/pdf" && !TEXT_FILE.test(type))) throw unsupportedContent(`${param}.file.file_data`, "A file must be a PDF or a text: data:application/pdf;base64,... or data:text/plain;base64,...");
   countBytes(data.data, `${param}.file.file_data`, notes);
+  if (type !== "application/pdf") {
+    const text = userText(wellFormed(Buffer.from(data.data, "base64").toString("utf8")), notes);
+    return { type: "document", source: { type: "text", media_type: "text/plain", data: text.trim() === "" ? EMPTY : text }, ...title };
+  }
   return { type: "document", source: { type: "base64", media_type: "application/pdf", data: data.data }, ...title };
 }
 
@@ -246,6 +254,7 @@ function blocksOf(content: unknown, param: string, media: boolean, notes: Notes)
   return content.flatMap((part: unknown, i): Block[] => {
     const where = `${param}[${i}]`;
     if (!isObject(part)) throw invalid(where, `Invalid type for '${where}': expected an object.`);
+    if (!absent(part.prompt_cache_breakpoint)) notes.ignored.add("prompt_cache_breakpoint");
     if (part.type === "text") {
       if (typeof part.text !== "string") throw invalid(`${where}.text`, `Invalid type for '${where}.text': expected a string.`);
       return text(part.text);
@@ -378,7 +387,6 @@ class Conversation {
 function roleOf(m: unknown, i: number): string {
   const param = `messages[${i}]`;
   if (!isObject(m)) throw invalid(param, `Invalid type for '${param}': expected an object.`);
-  if (m.role === "function") throw unsupportedParameter(`${param}.role`, "The deprecated role 'function' is not supported; use 'tool'.");
   if (typeof m.role !== "string" || !["system", "developer", "user", "assistant", "tool"].includes(m.role)) {
     throw invalid(`${param}.role`, `Invalid value for '${param}.role': expected 'system', 'developer', 'user', 'assistant' or 'tool'.`);
   }
@@ -456,7 +464,6 @@ function converse(c: Conversation, messages: Json[], from: number, notes: Notes,
       c.mark();
       continue;
     }
-    if (!absent(m.function_call)) throw unsupportedParameter(`${param}.function_call`, "The deprecated 'function_call' is not supported; use 'tool_calls'.");
     if (!absent(m.audio)) throw unsupportedContent(`${param}.audio`, "Audio is not supported.");
     place();
     c.open("assistant");
@@ -466,12 +473,15 @@ function converse(c: Conversation, messages: Json[], from: number, notes: Notes,
     m.tool_calls.forEach((call: unknown, j) => {
       const where = `${param}.tool_calls[${j}]`;
       if (!isObject(call)) throw invalid(where, `Invalid type for '${where}': expected an object.`);
-      if (!absent(call.type) && call.type !== "function") throw unsupportedParameter(`${where}.type`, "Only tool calls of type 'function' are supported.");
+      const kind = call.type ?? "function";
+      if (kind !== "function" && kind !== "custom") throw unsupportedParameter(`${where}.type`, "Only tool calls of type 'function' and 'custom' are supported.");
       if (typeof call.id !== "string" || call.id === "") throw invalid(`${where}.id`, `Invalid '${where}.id': expected a string.`);
       if (pending.has(call.id)) throw invalid(`${where}.id`, `Duplicate tool call id '${show(call.id)}'.`);
-      if (!isObject(call.function)) throw invalid(`${where}.function`, `Invalid type for '${where}.function': expected an object.`);
-      const name = toolName(call.function.name, `${where}.function.name`);
-      const input = toolInput(call.function.arguments, `${where}.function.arguments`);
+      const called = call[kind];
+      if (!isObject(called)) throw invalid(`${where}.${kind}`, `Invalid type for '${where}.${kind}': expected an object.`);
+      const name = toolName(called.name, `${where}.${kind}.name`);
+      if (kind === "custom" && typeof called.input !== "string") throw invalid(`${where}.custom.input`, `Invalid type for '${where}.custom.input': expected a string.`);
+      const input = kind === "custom" ? { input: wellFormed(called.input as string) } : toolInput(called.arguments, `${where}.function.arguments`);
       const times = seen.get(call.id) ?? 0;
       seen.set(call.id, times + 1);
       const id = toolId(call.id, times);
@@ -498,25 +508,43 @@ function fits(traits: Traits, ...sizes: Size[]): boolean {
   return sum("tools") <= traits.strictTools && (!traits.smallGrammar || (sum("optional") <= MAX_OPTIONAL && sum("unions") <= MAX_UNIONS));
 }
 
-/** The tools, and what their strict schemas add up to; `grammar` false: none is strict, each schema stays as the caller wrote it. */
-function toolsOf(body: Json, emulated: Set<string>, grammar = true): { tools: Json[]; size: Size } {
-  const size: Size = { tools: 0, optional: 0, unions: 0 };
-  for (const old of ["functions", "function_call"]) {
-    if (!absent(body[old])) throw unsupportedParameter(old, `The deprecated '${old}' is not supported; use '${old === "functions" ? "tools" : "tool_choice"}'.`);
+/** The rule a custom tool sets for its text, as words: the provider has a grammar for JSON alone. */
+function customRule(format: unknown, param: string): string | undefined {
+  if (absent(format) || (isObject(format) && format.type === "text")) return undefined;
+  const g = isObject(format) && format.type === "grammar" ? format.grammar : undefined;
+  if (!isObject(g) || (g.syntax !== "lark" && g.syntax !== "regex") || typeof g.definition !== "string") {
+    throw invalid(param, `Invalid '${param}': expected {"type": "text"}, or {"type": "grammar"} with a 'grammar' of a 'syntax' ('lark' or 'regex') and a 'definition'.`);
   }
-  if (absent(body.tools)) return { tools: [], size };
+  return `The input must match this ${g.syntax === "regex" ? "regular expression" : "Lark grammar"} exactly:\n${g.definition}`;
+}
+
+/** The tools, and what their strict schemas add up to; `grammar` false: none is strict, each schema stays as the caller wrote it. */
+function toolsOf(body: Json, emulated: Set<string>, grammar = true): { tools: Json[]; size: Size; custom: string[] } {
+  const size: Size = { tools: 0, optional: 0, unions: 0 };
+  /** The names of the tools of type "custom". */
+  const custom: string[] = [];
+  if (absent(body.tools)) return { tools: [], size, custom };
   if (!Array.isArray(body.tools)) throw invalid("tools", "Invalid type for 'tools': expected an array.");
   const names = new Set<string>();
   const tools = body.tools.map((t: unknown, i) => {
     const param = `tools[${i}]`;
     if (!isObject(t)) throw invalid(param, `Invalid type for '${param}': expected an object.`);
-    if (t.type !== "function") throw unsupportedParameter(`${param}.type`, "Only tools of type 'function' are supported.");
-    if (!isObject(t.function)) throw invalid(`${param}.function`, `Invalid type for '${param}.function': expected an object.`);
-    const f = t.function;
-    const name = toolName(f.name, `${param}.function.name`);
-    if (names.has(name)) throw invalid(`${param}.function.name`, `Duplicate tool name '${name}'.`);
+    const kind = t.type;
+    if (kind !== "function" && kind !== "custom") throw unsupportedParameter(`${param}.type`, "Only tools of type 'function' and 'custom' are supported.");
+    const f = t[kind];
+    if (!isObject(f)) throw invalid(`${param}.${kind}`, `Invalid type for '${param}.${kind}': expected an object.`);
+    const name = toolName(f.name, `${param}.${kind}.name`);
+    if (names.has(name)) throw invalid(`${param}.${kind}.name`, `Duplicate tool name '${name}'.`);
     names.add(name);
-    if (!absent(f.description) && typeof f.description !== "string") throw invalid(`${param}.function.description`, `Invalid type for '${param}.function.description': expected a string.`);
+    if (!absent(f.description) && typeof f.description !== "string") throw invalid(`${param}.${kind}.description`, `Invalid type for '${param}.${kind}.description': expected a string.`);
+    if (kind === "custom") {
+      const rule = customRule(f.format, `${param}.custom.format`);
+      if (rule) emulated.add("custom_tool_format");
+      custom.push(name);
+      if (grammar) size.tools++;
+      const description = wellFormed([f.description, rule].filter(Boolean).join("\n\n"));
+      return { name, ...(description && { description }), input_schema: CUSTOM_PARAMETERS, ...(grammar && { strict: true }) };
+    }
     if (!absent(f.strict) && typeof f.strict !== "boolean") throw invalid(`${param}.function.strict`, `Invalid type for '${param}.function.strict': expected a boolean.`);
     const where = `${param}.function.parameters`;
     const given = f.parameters ?? {};
@@ -540,7 +568,7 @@ function toolsOf(body: Json, emulated: Set<string>, grammar = true): { tools: Js
     if (strict) size.tools++;
     return { name, ...(f.description ? { description: wellFormed(f.description) } : {}), input_schema: schema, ...(strict ? { strict: true } : {}) };
   });
-  return { tools, size };
+  return { tools, size, custom };
 }
 
 /** The tools an earlier part of the conversation called; the provider wants a definition for them. */
@@ -549,7 +577,8 @@ function toolsOfHistory(messages: unknown[]): Json[] {
   for (const m of messages) {
     if (!isObject(m) || !Array.isArray(m.tool_calls)) continue;
     for (const c of m.tool_calls) {
-      if (isObject(c) && isObject(c.function) && typeof c.function.name === "string") names.add(c.function.name);
+      const called = isObject(c) ? (c.function ?? c.custom) : undefined;
+      if (isObject(called) && typeof called.name === "string") names.add(called.name);
     }
   }
   return [...names].map((name) => ({ name, input_schema: { type: "object", properties: {} } }));
@@ -557,7 +586,8 @@ function toolsOfHistory(messages: unknown[]): Json[] {
 
 type Choice = { type: "auto" | "none" | "any" } | { type: "tool"; name: string };
 
-function toolChoice(body: Json, tools: Json[]): Choice {
+/** `only`: the tools the caller allows, when it offers more. */
+function toolChoice(body: Json, tools: Json[]): Choice & { only?: Set<unknown> } {
   const v = body.tool_choice;
   const names = new Set(tools.map((t) => t.name));
   if (absent(v) || v === "auto") return { type: "auto" };
@@ -567,7 +597,7 @@ function toolChoice(body: Json, tools: Json[]): Choice {
     if (!names.has(name)) throw invalid("tool_choice", `Invalid 'tool_choice': the function '${show(name)}' is not in 'tools'.`);
     return name;
   };
-  const nameOf = (o: Json) => (isObject(o.function) ? o.function.name : o.name);
+  const nameOf = (o: Json) => (isObject(o.function) ? o.function.name : isObject(o.custom) ? o.custom.name : o.name);
   if (v === "required") {
     if (tools.length === 0) throw invalid("tool_choice", "'tool_choice' is only allowed when 'tools' are specified.");
     return { type: "any" };
@@ -580,9 +610,9 @@ function toolChoice(body: Json, tools: Json[]): Choice {
     const allowed = new Set(a.tools.map((t: unknown) => known(isObject(t) ? nameOf(t) : undefined)));
     if (allowed.size === names.size) return { type: a.mode === "required" ? "any" : "auto" };
     if (a.mode === "required" && allowed.size === 1) return { type: "tool", name: [...allowed][0] };
-    throw unsupportedParameter("tool_choice", "'tool_choice' of type 'allowed_tools' is supported only for all tools, or for one tool with mode 'required'.");
+    return { type: a.mode === "required" ? "any" : "auto", only: allowed };
   }
-  if (isObject(v) && (v.type === "function" || (v.type === undefined && isObject(v.function)))) return { type: "tool", name: known(nameOf(v)) };
+  if (isObject(v) && (v.type === "function" || v.type === "custom" || (v.type === undefined && isObject(v.function)))) return { type: "tool", name: known(nameOf(v)) };
   if (isObject(v) && typeof v.type === "string") throw unsupportedParameter("tool_choice", `'tool_choice' of type '${show(v.type)}' is not supported.`);
   throw invalid("tool_choice", "Invalid 'tool_choice': expected 'none', 'auto', 'required' or an object naming a function.");
 }
@@ -683,11 +713,8 @@ const NEUTRAL: Record<string, unknown[]> = {
   return_tokens_as_token_ids: [false],
   chat_template: [],
   prediction: [],
-  store: [false],
-  verbosity: ["medium"],
   service_tier: ["auto", "default"],
   moderation: [],
-  prompt_cache_options: [],
 };
 
 function noteIgnored(body: Json, ignored: Set<string>): void {
@@ -721,7 +748,34 @@ function effortOf(body: Json): { effort: Effort | null; asked: boolean } {
   return { effort: thinking === true ? "medium" : null, asked: typeof thinking === "boolean" };
 }
 
-function ttlOf(body: Json, fallback: CacheTtl): CacheTtl {
+/** OpenAI's lengths of an answer, asked for in words; its default says nothing. */
+const VERBOSITY: Record<string, string> = {
+  low: "Keep your answers short: say only what was asked for, without introduction, repetition or summary.",
+  medium: "",
+  high: "Give thorough answers: explain your reasoning, and cover details, examples and exceptions that matter.",
+};
+
+function verbosityOf(body: Json, emulated: Set<string>): string {
+  const v = stringOf(body, "verbosity") ?? "medium";
+  if (!Object.hasOwn(VERBOSITY, v)) throw invalid("verbosity", `Invalid value for 'verbosity': '${show(v)}'. Supported values are: 'low', 'medium', and 'high'.`);
+  if (VERBOSITY[v]) emulated.add("verbosity");
+  return VERBOSITY[v];
+}
+
+/** The cache lifetime asked for by either field; the provider has five minutes and one hour, its longest. */
+function ttlOf(body: Json, fallback: CacheTtl, ignored: Set<string>): CacheTtl {
+  const options = objectOf(body, "prompt_cache_options") ?? {};
+  if (!absent(options.mode) && options.mode !== "implicit" && options.mode !== "explicit") {
+    throw invalid("prompt_cache_options.mode", "Invalid value for 'prompt_cache_options.mode': expected 'implicit' or 'explicit'.");
+  }
+  // The breakpoints stay Axon's own: they are on every prefix the next turn can read.
+  if (options.mode === "explicit") ignored.add("prompt_cache_options");
+  if (!absent(options.ttl) && options.ttl !== "30m" && options.ttl !== "12h") throw invalid("prompt_cache_options.ttl", "Invalid value for 'prompt_cache_options.ttl': expected '30m'.");
+  const retention = retentionOf(body, fallback);
+  return absent(options.ttl) ? retention : "1h";
+}
+
+function retentionOf(body: Json, fallback: CacheTtl): CacheTtl {
   const v = body.prompt_cache_retention;
   if (absent(v)) return fallback;
   if (v === "24h") return "1h";
@@ -752,6 +806,15 @@ const tenantLine = (organization: string) =>
 /** One chat completion request as a Generation; throws HttpError 400 or 404 for a request that cannot be one. */
 export function chatToGeneration(req: unknown, ctx: TranslateContext): Generation {
   if (!isObject(req)) throw invalid(null, "The request body must be a JSON object.");
+  const { body, back } = modern(req);
+  try {
+    return generationOf(body, ctx);
+  } catch (err) {
+    throw back(err);
+  }
+}
+
+function generationOf(req: Json, ctx: TranslateContext): Generation {
   const model = modelOf(req, ctx.modelMap);
   const list = req.messages;
   if (!Array.isArray(list) || list.length === 0) throw invalid("messages", "Invalid 'messages': expected an array with at least one message.");
@@ -772,7 +835,8 @@ export function chatToGeneration(req: unknown, ctx: TranslateContext): Generatio
   const continues = booleanOf(req, "continue_final_message") ?? false;
   const includeStop = booleanOf(req, "include_stop_str_in_output") ?? false;
   const cacheKey = stringOf(req, "prompt_cache_key");
-  const cacheTtl = ttlOf(req, ctx.cacheTtl);
+  const cacheTtl = ttlOf(req, ctx.cacheTtl, ignored);
+  const verbosity = verbosityOf(req, emulated);
   const stops = stopsOf(req);
   const format = formatOf(req, traits);
   if (format.emulated) emulated.add(format.emulated);
@@ -787,13 +851,15 @@ export function chatToGeneration(req: unknown, ctx: TranslateContext): Generatio
   }
   const said = systems.join("\n\n");
   notes.operator = operatorId(ctx.organization, said);
-  const system = [said || DEFAULT_SYSTEM_PROMPT, format.instruction, traits.laterSystem ? "" : operatorNote(notes.operator)].filter(Boolean).join("\n\n");
+  const system = [said || DEFAULT_SYSTEM_PROMPT, verbosity, format.instruction, traits.laterSystem ? "" : operatorNote(notes.operator)].filter(Boolean).join("\n\n");
 
   // tools and the choice between them
-  let { tools: given, size } = toolsOf(req, emulated);
+  let { tools: given, size, custom } = toolsOf(req, emulated);
   // too much for one grammar: the answer's format keeps its own, the tools go without
   if (!fits(traits, size, ...(format.size ? [format.size] : []))) given = toolsOf(req, emulated, false).tools;
-  const choice = toolChoice(req, given);
+  const { only, ...choice } = toolChoice(req, given);
+  // Left out, not only forbidden in words: what is not on offer cannot be called.
+  if (only) given = given.filter((t) => only.has(t.name));
   const tools = given.length > 0 ? given : toolsOfHistory(list);
   // tools that only the history knows are not on offer
   if (given.length === 0) choice.type = "none";
@@ -921,6 +987,7 @@ export function chatToGeneration(req: unknown, ctx: TranslateContext): Generatio
     localStops: stops.local,
     includeStop,
     ...(format.unwrap ? { unwrap: format.unwrap } : {}),
+    ...(custom.length > 0 ? { custom } : {}),
     emulated: [...emulated],
     ignored: [...ignored],
   };

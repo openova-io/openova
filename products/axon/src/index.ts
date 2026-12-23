@@ -11,6 +11,7 @@ import { Metrics, metricsRoute } from "./metrics.js";
 import { followedLogins, OwnedLogin, Pool } from "./pool.js";
 import { chatCompletionsRoute } from "./routes/chat-completions.js";
 import { completionsRoute } from "./routes/completions.js";
+import { filesRoute } from "./routes/files.js";
 import { healthRoute, modelsRoute, unsupportedRoute } from "./routes/models.js";
 import { responsesRoute } from "./routes/responses.js";
 import type { RouteDeps } from "./routes/shared.js";
@@ -94,6 +95,7 @@ export async function createAxon(config: Config, parts: Parts = {}): Promise<Axo
   registerHttp(model, { apiKeys: config.apiKeys, maxBufferBytes: config.maxBufferBytes });
   await chatCompletionsRoute(model, deps);
   await completionsRoute(model, deps);
+  await filesRoute(model, deps);
   await responsesRoute(model, deps);
   await modelsRoute(model, deps);
   await healthRoute(model);

@@ -5,6 +5,7 @@ import { HTTP_OPTIONS, type HttpOptions, registerHttp } from "../src/http.js";
 import { Metrics, metricsRoute } from "../src/metrics.js";
 import { chatCompletionsRoute } from "../src/routes/chat-completions.js";
 import { completionsRoute } from "../src/routes/completions.js";
+import { filesRoute } from "../src/routes/files.js";
 import { healthRoute, modelsRoute, unsupportedRoute } from "../src/routes/models.js";
 import { responsesRoute } from "../src/routes/responses.js";
 import type { RouteDeps } from "../src/routes/shared.js";
@@ -64,6 +65,7 @@ export async function serve(o: HttpOptions & Partial<Omit<RouteDeps, "engine">> 
   const deps: RouteDeps = { engine, metrics, store: o.store, ctx: o.ctx ?? { modelMap: { "sim-default": "claude-opus-4-6", "org/fast": "claude-haiku-4-5" }, cacheTtl: "5m", defaultMaxTokens: 32000 } };
   await chatCompletionsRoute(app, deps);
   await completionsRoute(app, deps);
+  await filesRoute(app, deps);
   await responsesRoute(app, deps);
   await modelsRoute(app, deps);
   await healthRoute(app);

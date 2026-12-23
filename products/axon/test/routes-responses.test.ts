@@ -368,7 +368,7 @@ test("a tool that does not name strict is strict when its schema allows it", asy
 
 test("fields without effect are named, under the name they have here", async () => {
   const r = await post({
-    service_tier: "priority", moderation: { model: "x" }, prompt_cache_options: { ttl: "30m" }, logit_bias: { 5: 1 }, stream_options: { include_obfuscation: true },
+    service_tier: "priority", moderation: { model: "x" }, prompt_cache_options: { mode: "explicit" }, logit_bias: { 5: 1 }, stream_options: { include_obfuscation: true },
     reasoning: { effort: "low", summary: "detailed" }, temperature: 0.5, text: { format: { type: "json_schema", name: "x", schema: { type: "object", additionalProperties: { type: "string" } } } },
   });
   assert.equal(r.status, 200);
