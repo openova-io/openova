@@ -1,0 +1,115 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The writer of the entry the SecretProviderClass of podcert-ca-pools.yaml reads:
+a Job that makes the signer's three CA pools (upstream's own installer makes
+them, and the kit installs the charts without it) and creates them in OpenBao
+as one document. Without them the signer cannot start, and every Pod of the
+Substrate waits for its certificates.
+
+The secrets library writes random strings, not a CA, so the Job runs
+`sovereign-ops ca-pools`. It logs in with the role secrets-birth, which may
+create an entry of this namespace, never update or read one: the Job is
+repeatable and never replaces a CA. No key reaches a Kubernetes object or a log.
+
+Nothing is ordered for it. It waits, without a deadline, until OpenBao answers
+and binds its ServiceAccount; the signer's Pod waits for the entry in the
+kubelet's mount retries. The hash in the name makes a new Job when the chart,
+the image, the path or the store's address changes, as a Job is immutable.
+Rendered on the condition of the SecretProviderClass, with the same path.
+*/ -}}
+{{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
+{{- $path := printf "%s/sa/%s/ca-pools" .Release.Namespace (include "podcert.fullname" (list "podcertificate-controller" .)) }}
+{{- $sa := printf "%s-secrets-birth" .Release.Name }}
+{{- $ca := printf "%s-openbao-ca" $sa }}
+{{- $image := printf "%s/%s:%s" (index .Values "substrate-podcert").image.registry .Values.podcertCAPools.image.repository .Values.podcertCAPools.image.tag }}
+{{- $bao := include "openova.openbao.address" . }}
+{{- $hash := printf "%s|%s|%s|%s" $path $image $bao .Chart.Version | sha256sum | trunc 8 }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    catalyst.openova.io/component: podcert-ca-pools
+automountServiceAccountToken: false
+{{ include "openova.openbao.listenerTrust" (dict "name" $ca "namespace" .Release.Namespace) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: podcert-ca-pools-{{ $hash }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    catalyst.openova.io/component: podcert-ca-pools
+spec:
+  backoffLimit: 6
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: secrets-birth
+        catalyst.openova.io/component: podcert-ca-pools
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $sa }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.podcertCAPools.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ca-pools
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          args: ["ca-pools", "service-dns", "pod-identity", "postgres"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: BAO_ADDR
+              value: {{ $bao | quote }}
+            - name: BAO_CACERT
+              value: /etc/openbao-listener-ca/ca.crt
+            - name: BAO_ROLE
+              value: secrets-birth
+            - name: JWT_FILE
+              value: /var/run/secrets/openbao/token
+            - name: CA_POOLS_PATH
+              value: {{ $path | quote }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          volumeMounts:
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
+      volumes:
+        - name: openbao-listener-ca
+          configMap:
+            name: {{ $ca }}
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 3600
+                  path: token
+{{- end }}
