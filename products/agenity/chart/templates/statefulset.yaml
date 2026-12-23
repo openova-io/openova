@@ -197,9 +197,9 @@ spec:
             - name: KUBERNETES_PORT
               value: ""
             {{- end }}
-            # ── Solo-agent model — NORTH STAR: Claude Opus 4.7 ──────────────
-            # chepherd passes this as `--model` to the spawned claude-code so
-            # the User's solo agent runs on Opus 4.7.
+            # ── Model of an agent started without one ───────────────────────
+            # chepherd passes this as `--model` to an agent that another agent
+            # starts; the wizard sends the model a person picks.
             - name: CHEPHERD_DEFAULT_MODEL
               value: {{ .Values.agent.model | quote }}
             {{- if .Values.daemon.authMode }}

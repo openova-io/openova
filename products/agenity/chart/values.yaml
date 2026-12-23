@@ -52,12 +52,15 @@ imagePullSecrets:
   - name: ghcr-pull
 
 # ── Solo-agent profile ────────────────────────────────────────────────────
-# chepherd boots with a single solo worker agent the User chats with. The
-# journey requires Claude Opus 4.7: `agent.model` is passed to the spawned
-# claude-code as `--model`, so the agent runs on Opus 4.7.
+# The daemon starts no agent by itself: a person starts one in the dashboard's
+# wizard, and picks its model there.
 agent:
   flavor: claude-code      # the spawned agent CLI flavor
-  model: claude-opus-4-7   # NORTH-STAR: the solo agent runs on Claude Opus 4.7
+  # The model of an agent that is started without one: by another agent's
+  # `spawn` tool. The wizard always sends its own choice (Claude Opus 4.7 comes
+  # first there), so this value changes nothing for a person, and the order form
+  # does not ask for it. A change restarts the workspace.
+  model: claude-opus-4-7
   # Optional system-prompt the solo agent boots with. Empty = chepherd default.
   systemPrompt: ""
   # When true, NO shepherd/supervisor is spawned — a single solo agent only

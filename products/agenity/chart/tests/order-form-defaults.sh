@@ -3,8 +3,9 @@
 # agree. The form fills in its defaults, an install through the API does not,
 # so a default that stands in one place only gives two different workspaces.
 #
-#   1. the form asks exactly for the settings listed here: the sign-in gate and
-#      the volume sizes (they cannot change later) are not in it;
+#   1. the form asks exactly for the settings listed here: the sign-in gate, the
+#      volume sizes (they cannot change later) and agent.model (the wizard never
+#      uses it) are not in it;
 #   2. each default of the form is the chart's own value;
 #   3. the form takes the keys the platform writes beside a person's: it is not
 #      closed at any level;
@@ -18,15 +19,14 @@ card="$chart_dir/../blueprint.yaml"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 echo "[order-form] Case 1: the settings of the form"
-want="agent.model networkPolicy.egress.extraHosts"
+want="networkPolicy.egress.extraHosts"
 got="$(yq '[.spec.configSchema | .. | select(tag == "!!map" and has("default")) | path | map(select(. != "spec" and . != "configSchema" and . != "properties")) | join(".")] | sort | join(" ")' "$card")"
 [ "$got" = "$want" ] || fail "the form asks for '$got', want '$want'"
 leaves="$(yq '[.spec.configSchema | .. | select(tag == "!!map" and has("type") and .type != "object" and has("title"))] | length' "$card")"
-[ "$leaves" = 2 ] || fail "$leaves settings in the form, 2 of them with a default"
+[ "$leaves" = 1 ] || fail "$leaves settings in the form, 1 of them with a default"
 echo "  PASS"
 
 echo "[order-form] Case 2: each default is the chart's value"
-[ "$(yq '.spec.configSchema.properties.agent.properties.model.default' "$card")" = "$(yq '.agent.model' "$chart_dir/values.yaml")" ] || fail "agent.model differs"
 [ "$(yq -o=json -I=0 '.spec.configSchema.properties.networkPolicy.properties.egress.properties.extraHosts.default' "$card")" = "$(yq -o=json -I=0 '.networkPolicy.egress.extraHosts' "$chart_dir/values.yaml")" ] || fail "networkPolicy.egress.extraHosts differs"
 echo "  PASS"
 

@@ -50,7 +50,7 @@ Organization / Application / Blueprint canon.
 
 | Concern | Wiring |
 |---|---|
-| **Model = Claude Opus 4.7** | `agent.model: claude-opus-4-7` → `CHEPHERD_DEFAULT_MODEL` env → the runtime passes `--model claude-opus-4-7` to the spawned `claude-code` (chepherd #4010 default-model fallback). |
+| **Model** | A person picks it for each agent in the wizard, which offers Claude Opus 4.7 first and always sends a model along. `agent.model` (→ `CHEPHERD_DEFAULT_MODEL` → `--model`) counts only for an agent started without one, by another agent's `spawn` tool. A change of it restarts the workspace, so it is a value for an operator and not in the order form. |
 | **Model credential** | None in the chart. A person signs in inside the workspace; Claude Code keeps the sign-in in `~/.claude/.credentials.json` on the persistent volume and refreshes it there itself. No Secret, no ExternalSecret, no `ANTHROPIC_API_KEY`, nothing copied from the Sovereign. |
 | **Daemon lookup** | `CHEPHERD_CLAUDE_CREDS_PATH` points the daemon at a placeholder with no refresh token, so the daemon never refreshes the sign-in itself (see below). |
 | **Solo (no supervisor)** | `agent.solo: true` → `chepherd run --no-shepherd` — a single worker agent the User chats 1:1 with. |
@@ -78,12 +78,11 @@ write/mutating MCP tool):
 
 ## Settings
 
-The order form asks for two things; both can be changed later under Settings of
+The order form asks for one thing, which can be changed later under Settings of
 the Application:
 
 | Setting | Default | Notes |
 |---|---|---|
-| `agent.model` | `claude-opus-4-7` | The Claude model new agents start with. The Organization's plan must include it. A change restarts the workspace and ends the agent sessions that run. |
 | `networkPolicy.egress.extraHosts` | `[]` | Hosts the agents may reach beside the named ones (see Egress below). A change restarts nothing. |
 
 The rest is set by the platform or by an operator, in `chart/values.yaml`:

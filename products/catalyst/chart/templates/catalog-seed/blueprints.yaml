@@ -42,16 +42,6 @@ spec:
   configSchema:
     type: object
     properties:
-      agent:
-        type: object
-        title: Agent
-        properties:
-          model:
-            type: string
-            title: Claude model
-            description: The model new agents start with, by the name Claude Code knows. The Organization's Claude plan must include it. A change restarts the workspace and ends the agent sessions that run.
-            minLength: 1
-            default: claude-opus-4-7
       networkPolicy:
         type: object
         title: Network

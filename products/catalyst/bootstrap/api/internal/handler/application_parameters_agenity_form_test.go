@@ -143,9 +143,6 @@ func TestAgenityOrderForm_AcceptsWhatThePlatformWrites(t *testing.T) {
 		for _, person := range []bool{false, true} {
 			if person { // what Save under Settings sends: the stored values and a person's
 				params = (&unstructured.Unstructured{Object: params}).DeepCopy().Object
-				if err := unstructured.SetNestedField(params, "claude-sonnet-4-5", "agent", "model"); err != nil {
-					t.Fatal(err)
-				}
 				if err := unstructured.SetNestedStringSlice(params, []string{"git.example.com", "*.example.org"}, "networkPolicy", "egress", "extraHosts"); err != nil {
 					t.Fatal(err)
 				}
@@ -155,7 +152,7 @@ func TestAgenityOrderForm_AcceptsWhatThePlatformWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !rep.Valid {
-				t.Errorf("%s (with a person's two settings: %v) is refused: %v\n%v", name, person, rep.Errors, params)
+				t.Errorf("%s (with a person's own hosts: %v) is refused: %v\n%v", name, person, rep.Errors, params)
 			}
 		}
 	}
@@ -164,9 +161,6 @@ func TestAgenityOrderForm_AcceptsWhatThePlatformWrites(t *testing.T) {
 func TestAgenityOrderForm_RefusesAWrongTypeInADescribedField(t *testing.T) {
 	form := agenityOrderForm(t)
 	for name, raw := range map[string]string{
-		"agent as a text":           `{"agent":"claude-opus-4-7"}`,
-		"the model as a number":     `{"agent":{"model":4}}`,
-		"an empty model":            `{"agent":{"model":""}}`,
 		"networkPolicy as a switch": `{"networkPolicy":true}`,
 		"egress as a list":          `{"networkPolicy":{"egress":["git.example.com"]}}`,
 		"the hosts as one text":     `{"networkPolicy":{"egress":{"extraHosts":"git.example.com"}}}`,
