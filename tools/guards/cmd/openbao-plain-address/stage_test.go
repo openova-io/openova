@@ -7,8 +7,11 @@ package main
 // tree and the ports of the server of the tree come from the charts' own
 // helpers, run here by text/template: the client libraries' listenerAddress
 // (every copy is alike, the copy rule of the guard) and bp-openbao's
-// listenerPorts. A pinned chart dials the plain address the kit gives it
-// (register.go) and its server serves the plain port only.
+// listenerPorts. A chart published before the listener dials the plain address
+// a register entry would allow it (register.go) and its server serves the
+// plain port only. The kit pins no such chart any more; the column stays, for
+// it shows that the judge and the gate refuse one. raw_manifest_test.go holds
+// the raw manifests of the kit at the same three stages.
 
 import (
 	"errors"
@@ -112,7 +115,7 @@ var clients = []client{
 	{"DaemonSet", false, func(a string, _ bool) map[string]any {
 		return map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"args": []any{"-vault-addr=" + a}}}}}}}
 	}},
-	// A raw manifest of the register: a Job's argument, a provider block.
+	// A raw manifest of the kit: a Job's argument, a provider block.
 	{"Job", false, func(a string, _ bool) map[string]any {
 		return map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"args": []any{"--openbao-addr=" + a}}}}}}}
 	}},
@@ -153,7 +156,12 @@ func TestStageTable(t *testing.T) {
 		}
 		tree := defineOf(t, "platform/secrets-lib/chart/templates/_openbao-listener.tpl", `[a-z.-]*listenerAddress`, map[string]any{"stage": stage, "host": host})
 		ports := strings.Split(strings.Trim(defineOf(t, "platform/openbao/chart/templates/_helpers.tpl", `openbao\.listenerPorts`, stage), "[]"), ",")
-		gate := stageGate(stage, len(register))
+		// The gate with one entry in the register, and with the register of
+		// the tree, which is empty and holds no stage back.
+		gate := stageGate(stage, 1)
+		if err := stageGate(stage, len(register)); err != nil {
+			t.Errorf("%s: the register of the tree holds the stage back: %v", stage, err)
+		}
 		// The first stage dials the plain listener, the later ones TLS.
 		if want := map[string]string{stagePlain: kitAddress}[stage]; tree != want && (want != "" || tree != "https://"+host+":8202") {
 			t.Errorf("%s: a chart of the tree dials %s", stage, tree)
@@ -204,7 +212,7 @@ func TestStageTable(t *testing.T) {
 				t.Errorf("%s %s, pinned chart: the store rule passes the plain server: %v", stage, c.kind, f)
 			}
 			if gate == nil {
-				t.Errorf("%s: the stage gate lets the kit default here while %d register entries dial plain", stage, len(register))
+				t.Errorf("%s: the stage gate lets the kit default here while a register entry dials plain", stage)
 			}
 		}
 		// The server: a plain listener bound to the network is allowed
