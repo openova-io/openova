@@ -20,8 +20,8 @@
 //     clusters/<fqdn>/catalog-sovereign/<bp>.yaml — the Flux-reconciled
 //     aggregator leg (writeCatalogSovereignAggregatorBytes). This is what
 //     actually reaches the LIVE in-cluster Blueprint CR; without it the
-//     commit is silently inert (the exact hw242 #5018 finding — UAT rows
-//     148/154). A failure of this leg is SURFACED (502 committed:false), never
+//     commit is silently inert (#5018, UAT rows 148/154).
+//     A failure of this leg is SURFACED (502 committed:false), never
 //     swallowed — "Committed ✓" on an unreconciled edit is the false-green
 //     #5018 called out.
 //
@@ -215,7 +215,7 @@ type catalogIaCSeedResponse struct {
 // card-form save write, resolved via the same resolveCatalogEditRepo seam),
 // always in the #5115 canonical Blueprint CR shape.
 //
-// #5124 (hw256 V6 walk, UAT row 130): the Edit-IaC editor originally seeded
+// #5124 (UAT row 130): the Edit-IaC editor originally seeded
 // from the store's stale CatalogItem.raw — the pre-#5115 shape (bare `alloy`
 // metadata.name, no spec.version, no Helm ownership labels, no card fields) —
 // so an IaC Commit from that seed silently reverted card-form edits already in
@@ -485,7 +485,7 @@ func (h *Handler) resolveCatalogEditRepo(ctx context.Context, bpName string) str
 // metadata.name is FORCED to the canonical live-CR identity (bp-<slug>) so
 // the catalog-sovereign Kustomization's force:true SSA patches the existing
 // Blueprint CR instead of creating a bare-named duplicate whose inventory
-// swap PRUNES the live CR (#5113 Facet B — the hw255 bp-wordpress deletion);
+// swap PRUNES the live CR (#5113 Facet B);
 // the same identity bridge the dry-run/apply path applies via
 // reconcileBlueprintBareName (#4898). Server-side metadata and status are
 // dropped while Helm ownership labels/annotations are preserved

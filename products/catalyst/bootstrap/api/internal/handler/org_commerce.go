@@ -164,7 +164,7 @@ func (h *Handler) proxyCommerce(w http.ResponseWriter, r *http.Request, method, 
 		})
 		return
 	}
-	// #3668 (train/hw150) — make the catalog edit a load-bearing IaC commit.
+	// #3668 — make the catalog edit a load-bearing IaC commit.
 	// When an `apps` create/update succeeds at the commerce store, COMMIT the
 	// edited card fields into the catalog-sovereign Gitea Org as a Blueprint
 	// CR — git is the single source of truth, the store is its cache. The

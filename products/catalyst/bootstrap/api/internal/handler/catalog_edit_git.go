@@ -1,5 +1,5 @@
-// Package handler — catalog_edit_git.go: #3648 (train/hw150) — the
-// catalog edit becomes a git commit to the LOCAL catalog repo.
+// Package handler — catalog_edit_git.go: #3648 — the catalog edit
+// becomes a git commit to the LOCAL catalog repo.
 //
 // Founder review #8 (2026-06-16): "IaC is always the single source of
 // truth. If an advanced user changes something from the code, our UI
@@ -128,8 +128,7 @@ func (h *Handler) writeCatalogSovereignAggregator(ctx context.Context, bpName st
 	// spec.version/spec.source KEPT, since a whole file that lacks the
 	// CRD-required spec.version is REJECTED by kustomize-controller's dry-run
 	// whenever the named CR does not exist yet, wedging the ENTIRE
-	// catalog-sovereign Kustomization (hw255 walk: `Blueprint "alloy" is
-	// invalid: spec.version: Required value`).
+	// catalog-sovereign Kustomization (`spec.version: Required value`).
 	stamped := stampBlueprintCRForFluxAggregator(merged, bpName)
 	if len(stamped) == 0 {
 		// An unparsable document must never land in the Flux tree — that is
@@ -263,9 +262,8 @@ func (h *Handler) writeCatalogEditToGit(ctx context.Context, session string, edi
 	// can) into the Flux-reconciled aggregator tree so the edit reaches the LIVE
 	// in-cluster Blueprint CR (the per-Blueprint write above is only the UI read
 	// source). #5113 Facet D — a failure of this leg is SURFACED, not
-	// swallowed: the aggregator is what actually applies, so reporting
-	// committed=true while it failed is the silent store/IaC split-brain the
-	// hw255 walk caught (same class the #5018 fix closed on the full-CR leg).
+	// swallowed: the aggregator is what actually applies, so committed=true
+	// while it failed is a silent store/IaC split-brain (as #5018).
 	// The genuine no-op cases (unwired client / mothership) still return
 	// (false, nil) and do not fail the edit.
 	if _, aggErr := h.writeCatalogSovereignAggregatorBytes(ctx, bpName, canonical); aggErr != nil {
@@ -281,9 +279,8 @@ func (h *Handler) writeCatalogEditToGit(ctx context.Context, session string, edi
 // nil when neither has it. A failed read is an error, never "absent"; a document
 // that does not parse is returned as it is, and blueprintedit.Check refuses it.
 //
-// session is the caller's own token: the catalog answers 401 to a read without
-// one, and that 401 is what a new card met when no cluster object could answer
-// in the catalog's place.
+// session is the caller's own token: without one the catalog answers 401, which
+// a new card always met, since no cluster object could answer in its place.
 func liveCatalogBlueprint(ctx context.Context, session string, h *Handler, repo, bpName string) ([]byte, error) {
 	var live []byte
 	if h.giteaClient != nil {
@@ -404,7 +401,7 @@ const catalogEditBlueprintPath = "blueprint.yaml"
 // fields that must NEVER land in a committed Blueprint source file: they are
 // minted by the API server per live object, so pinning them in git either
 // wedges the next apply (a pruned-then-recreated CR makes the pinned uid a
-// `dry-run failed (Conflict): uid mismatch` — hw255 walk, #5113 Facet C) or
+// `dry-run failed (Conflict): uid mismatch`, #5113 Facet C) or
 // is plain noise (managedFields / generation / creationTimestamp / …).
 var blueprintCRServerSideMetadataFields = []string{
 	"uid", "resourceVersion", "generation", "creationTimestamp",
@@ -427,9 +424,8 @@ var blueprintCRServerSideMetadataFields = []string{
 // `meta.helm.sh/*`) and the catalog-seed/alias labels are PRESERVED. When
 // Flux prunes-and-recreates a CR from a file that lost them, the recreated
 // CR carries no Helm ownership and the next `helm upgrade` of catalyst-
-// platform hits an ownership conflict with NO console repair path (hw255
-// repair needed direct gitea commits 956574c1/ba06d510). With them in the
-// file, a Flux-materialized CR stays helm-adoptable. Returns nil on a
+// platform hits an ownership conflict with NO console repair path. With them
+// in the file, a Flux-materialized CR stays helm-adoptable. Returns nil on a
 // nil/un-marshalable map.
 func stripBlueprintCRMapForGit(doc map[string]interface{}, bpName string) []byte {
 	if doc == nil {

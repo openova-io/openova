@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 )
 
 const testCatalogSession = "test-session"
@@ -59,8 +62,10 @@ func serveWithSession(register func(chi.Router), session, method, path, body str
 	if session != "" {
 		req.AddCookie(&http.Cookie{Name: "catalyst_session", Value: session})
 	}
+	claims := &auth.Claims{Sub: "op-sub", Email: "admin@example.test", Tier: "owner",
+		RealmAccess: auth.RealmAccess{Roles: []string{"sovereign-admin"}}}
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, withSovereignAdminClaims(req))
+	r.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims)))
 	return rec
 }
 
