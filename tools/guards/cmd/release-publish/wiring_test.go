@@ -823,3 +823,51 @@ func TestTheFlightAndTheGateReadTheStoreAsTheirRun(t *testing.T) {
 		}
 	}
 }
+
+// The gate judges an installation by what the flight says it asked for, so the flight prints
+// every input of the gate on the gate's line and keeps each one in the store, each from the
+// step that measured it. An input the flight does not print is empty in the gate of that
+// flight: without providers_requested an installation in two clouds fails closed.
+func TestTheFlightHandsTheGateEveryInput(t *testing.T) {
+	inputRE := regexp.MustCompile(`^      ([a-z_]+):$`)
+	inputs, in := []string{}, false
+	for _, l := range workflowFile(t, "release-gate.yaml") {
+		if m := inputRE.FindStringSubmatch(l); in && m != nil {
+			inputs = append(inputs, m[1])
+		}
+		in = l == "    inputs:" || in && (l == "" || strings.HasPrefix(l, "      "))
+	}
+	if len(inputs) < 5 {
+		t.Fatalf("release-gate.yaml: read the inputs %v", inputs)
+	}
+	text := strings.Join(workflowFile(t, "release-flight.yaml"), "\n")
+	_, line, found := strings.Cut(text, "-dispatch release-gate.yaml ")
+	if !found {
+		t.Fatal("release-flight.yaml prints no line that dispatches release-gate.yaml")
+	}
+	line, _, _ = strings.Cut(line, "\n")
+	for _, name := range inputs {
+		if name == "discovery" { // the choice of the person who dispatches the gate
+			continue
+		}
+		if !strings.Contains(" "+line, " "+name+"=") {
+			t.Errorf("release-flight.yaml: the line of the gate does not give the input %s", name)
+		}
+		if name != "flight_run" && !strings.Contains(text, "put "+name+" ") { // the store itself carries its run
+			t.Errorf("release-flight.yaml: the flight store does not keep %s", name)
+		}
+	}
+	for _, h := range []string{
+		`nodes="$(bash scripts/sovereign-lifecycle.sh nodes "$FIRE_BODY")"`,
+		`providers="$(bash scripts/sovereign-lifecycle.sh providers "$FIRE_BODY")"`,
+		`echo "nodes=$nodes"; echo "providers=$providers"; } >> "$GITHUB_OUTPUT"`,
+		"      nodes_requested: ${{ steps.nodes.outputs.nodes }}\n      providers_requested: ${{ steps.nodes.outputs.providers }}\n",
+		"          NODES: ${{ needs.flight.outputs.nodes_requested }}\n          PROVIDERS: ${{ needs.flight.outputs.providers_requested }}\n",
+		`put nodes_requested "$NODES"; put providers_requested "$PROVIDERS";`,
+		` nodes_requested='$NODES' providers_requested='$PROVIDERS' `,
+	} {
+		if !strings.Contains(text, h) {
+			t.Errorf("release-flight.yaml does not hold %q", h)
+		}
+	}
+}
