@@ -368,7 +368,7 @@ const warmUp = "warmup-bastion-harbor.yaml"
 var warmUpCallers = []string{"catalyst-build.yaml", "blueprint-release.yaml"}
 
 // The robot's login reaches the warm-up, by dispatch and through each build that calls it, with
-// the registry credential it reads ghcr with. The four other workflows that name the login are
+// the registry credential it reads ghcr with. The three workflows below name the login too, are
 // not run by the runner (push-run.txt) and are handed nothing.
 func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 	lines := readSecretsList(t, "push-secrets.txt")
@@ -405,7 +405,7 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 			t.Fatalf("push-run.txt does not run %s", wf)
 		}
 	}
-	for _, wf := range []string{"foundation-gate.yaml", "foundation-gate-standing.yaml", "release-train.yaml", "mirror-crossplane-packages.yaml"} {
+	for _, wf := range []string{"foundation-gate.yaml", "foundation-gate-standing.yaml", "mirror-crossplane-packages.yaml"} {
 		if run[wf] {
 			t.Fatalf("push-run.txt runs %s, which names the robot's login: give it a line or say why not", wf)
 		}
@@ -417,6 +417,40 @@ func TestTheRobotsLoginReachesTheWarmUpAndItsCallers(t *testing.T) {
 			if p.name == "BASTION_HARBOR_ROBOT_TOKEN" {
 				t.Fatalf("%s, which the runner does not run, is handed the robot's login", wf)
 			}
+		}
+	}
+}
+
+// The runner stages and signs one given candidate and does nothing else of the release train: it
+// runs the workflow with the six secrets its file names, leaves out the two jobs that promote a
+// release, and leaves out the step that gives the job cut the release writer's key, so a dispatch
+// without a candidate is refused by the cut before it writes (release-cut asks for that key first).
+func TestTheRunnerStagesAndSignsOnlyAGivenCandidate(t *testing.T) {
+	const train = "release-train.yaml"
+	plan, _, err := planSecrets(readSecretsList(t, "push-secrets.txt"), train, false, func(string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Join(plannedNames(plan), " "), "BASTION_HARBOR_ROBOT_TOKEN GITHUB_TOKEN OWNCI_REGISTRY_TOKEN RELEASE_COSIGN_KEY RELEASE_COSIGN_PASSWORD RELEASE_WRITER_KEY"; got != want {
+		t.Errorf("%s receives %q, want %q", train, got, want)
+	}
+	for list, want := range map[string]string{
+		"push-run.txt":      train + " timeout=12h",
+		"job-drop-push.txt": train + " verdict\n" + train + " publish",
+		"step-drop.txt":     train + " cut Flight: push access for a new rc/<id>",
+	} {
+		b, err := os.ReadFile(filepath.Join("..", list)) //nolint:gosec // G304: a list of this folder
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(l, train) {
+				lines = append(lines, l)
+			}
+		}
+		if got := strings.Join(lines, "\n"); got != want {
+			t.Errorf("%s says %q of %s, want %q", list, got, train, want)
 		}
 	}
 }

@@ -212,9 +212,14 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `release-gate.yaml` (the gate of an installation that runs, with or without a flight before
   it: `flight_run=<run> env=<label>`; it refuses a flight store another run began, and a store
   of another flight), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
-  `release-train.yaml` and `foundation-gate.yaml` are not run here by themselves: the first
-  pushes releases and installs nothing, the second needs a Sovereign's kubeconfigs from a caller
-  (`release-gate.yaml` calls it). `warmup-bastion-harbor.yaml` copies every first-party image a ref pins
+  So does `release-train.yaml` with `candidate_id=<id>`, for one given candidate: it verifies it,
+  runs the cloud-init size gate, stages its release and signs what it staged, and installs
+  nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
+  writer's key is left out (`step-drop.txt`), so the cut refuses before it writes, and a new
+  candidate is the dispatch of `cut-release-candidate.yaml`. `publish=true` promotes nothing: the
+  jobs `verdict` and `publish` are left out (`job-drop-push.txt`).
+  `foundation-gate.yaml` is not run here by itself: it needs a Sovereign's kubeconfigs from a
+  caller (`release-gate.yaml` calls it). `warmup-bastion-harbor.yaml` copies every first-party image a ref pins
   from ghcr.io into the parent cluster's Harbor (project `openova-io`), from which the nodes of a
   fresh Sovereign pull. It runs by `-dispatch warmup-bastion-harbor.yaml ref=<ref>` (the cut's
   commit carries `[skip ci]`, so the cut needs it between its two dispatches) and as the job
@@ -225,8 +230,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   check) is not run in push mode.
 - **The run.** act plays the push event from a checkout of the commit (`GITHUB_REF`
   `refs/heads/main`); no commit status is written on `main`. Jobs listed in `job-drop-push.txt`
-  are left out; none is listed now, and a line for a file that is not a workflow fails
-  `ownci publishes`.
+  are left out (the jobs `verdict` and `publish` of `release-train.yaml`), and a line for a file
+  that is not a workflow fails `ownci publishes`.
 - **Follow-ons.** In push mode the job image's `gh` (`image/gh-dispatch.sh`) records
   `gh workflow run ...` instead of calling GitHub, and the runner starts that workflow next, as a
   `workflow_dispatch` on `main`'s head (umbrella-follow's release of `bp-catalyst-platform`, the
@@ -251,8 +256,9 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   only what its caller passes); each refuses to start while the file is missing or empty. The
   warm-up reads ghcr.io with `OWNCI_REGISTRY_TOKEN`, which both callers pass as well. A name the
   file writes in small letters (`secrets.bastion_harbor_robot_token`) is the line of that name in
-  capitals, as act and GitHub read it. The other workflows that name the robot
-  (`foundation-gate.yaml`, `foundation-gate-standing.yaml`, `release-train.yaml`,
+  capitals, as act and GitHub read it. `release-gate.yaml`, `release-flight.yaml` and
+  `release-train.yaml` read that Harbor with it in the candidate's check 5. The other workflows
+  that name the robot (`foundation-gate.yaml`, `foundation-gate-standing.yaml`,
   `mirror-crossplane-packages.yaml`) are not run here and receive nothing. Only the two registry and API names are
   given to every workflow (`*`); a signing name is given per workflow, to those whose file names
   it (`secrets.<NAME>`), and `ownci publishes` fails on a `*` signing line or on a name given to
