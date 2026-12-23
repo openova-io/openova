@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T11:30:04Z` |
+| Last refreshed | `2026-12-23T11:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,6 +308,9 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-23T11:10 | [#11320](https://github.com/openova-io/openova/pull/11320) | #7087 | docs(principles): the standards of a backend service are wri |
+| 2026-12-23T11:32 | [#11319](https://github.com/openova-io/openova/pull/11319) | #7087 | fix(release): five causes of image references the release bu |
+| 2026-12-23T11:34 | [#11318](https://github.com/openova-io/openova/pull/11318) | #11310 | fix(agenity): the workspace image is built from agenity 0.9. |
+| 2026-12-23T11:40 | [#11317](https://github.com/openova-io/openova/pull/11317) | #7087 | fix(knative): the chart renders at its defaults and can be r |
 | 2026-12-23T10:50 | [#11316](https://github.com/openova-io/openova/pull/11316) | #7087 | fix(release): sign only the charts and images that do not ve |
 | 2026-12-23T10:26 | [#11315](https://github.com/openova-io/openova/pull/11315) | #7087 | fix(release-cut): the cut asks again when the registry does  |
 | 2026-12-23T10:39 | [#11314](https://github.com/openova-io/openova/pull/11314) | fix(organizations): the Create Organization form offers only |  |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-22T18:09 | [#11284](https://github.com/openova-io/openova/pull/11284) | fix(release-cut): a cut is carried over a main that moved on |  |
 | 2026-12-22T18:12 | [#11283](https://github.com/openova-io/openova/pull/11283) | #7087 | docs(ledger): plan update |
 | 2026-12-22T17:41 | [#11282](https://github.com/openova-io/openova/pull/11282) | #7670 | docs(ledger): record the topology soak fix as done (FND-900) |
-| 2026-12-22T17:59 | [#11281](https://github.com/openova-io/openova/pull/11281) | fix(continuum): the catalogue card is at v1, as the service  |  |
-| 2026-12-22T17:10 | [#11280](https://github.com/openova-io/openova/pull/11280) | fix(test): the encrypted-path check counts only after it saw |  |
-| 2026-12-22T16:51 | [#11279](https://github.com/openova-io/openova/pull/11279) | #8285 | docs(ledger): plan update |
 
 ---
 
