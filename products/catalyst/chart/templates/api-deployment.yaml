@@ -818,6 +818,12 @@ spec:
             # Organization name into the Sovereign's own PowerDNS with the key mounted below.
             - name: CATALYST_ORG_DNS
               value: {{ .Values.global.orgDNS | default "central" | quote }}
+            # CATALYST_ORG_POOL_DOMAINS: the parent domains the console's Create Organization
+            # form offers and the create handler accepts: the pool zones the parent recorded
+            # (global.orgPoolDomains), else the Sovereign's own domain when it writes its
+            # Organization names itself, else the seeded set of the org services.
+            - name: CATALYST_ORG_POOL_DOMAINS
+              value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary .Values.global.sovereignFQDN .Values.orgServices.provisioning.seededPoolDomains) | quote }}
             # ── /auth/handover Keycloak service-account (issue #606) ──────────
             # The address, realm and client id are plain coordinates of the
             # Sovereign's own Keycloak. The client secret is no env var: the
