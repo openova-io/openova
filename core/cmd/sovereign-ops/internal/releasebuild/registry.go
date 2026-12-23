@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,17 +27,23 @@ var manifestTypes = strings.Join([]string{
 // registry that answers 401 with a Bearer challenge is asked for a token,
 // with the login of the Docker client configuration for that host when there
 // is one, anonymously otherwise. A reference with a digest must be found by
-// that digest.
+// that digest. An answer 429 or 5xx is asked again (do).
 type resolver struct {
 	client *http.Client
 	base   func(host string) string // "https://<host>"; docker.io is registry-1.docker.io
 	logins map[string]string        // host -> base64 user:password
 	mu     sync.Mutex
 	tokens map[string]string // host, realm, service and scope -> token
+	wait   time.Duration     // before the second attempt; it doubles
 }
 
+const (
+	attempts    = 4                // of one request
+	longestWait = 60 * time.Second // a registry that asks for more is not waited for
+)
+
 func newResolver() *resolver {
-	return &resolver{client: &http.Client{Timeout: 60 * time.Second}, logins: dockerLogins(), tokens: map[string]string{},
+	return &resolver{client: &http.Client{Timeout: 60 * time.Second}, logins: dockerLogins(), tokens: map[string]string{}, wait: 2 * time.Second,
 		base: func(host string) string {
 			if host == "docker.io" {
 				host = "registry-1.docker.io"
@@ -103,6 +110,44 @@ func (rs *resolver) Resolve(ctx context.Context, r ref) (string, error) {
 	return d, nil
 }
 
+// do sends a request that has no body. An answer 429 or 5xx is asked again, up
+// to attempts times, after a wait that doubles, or after the Retry-After of
+// the answer when that is longer. The last answer is returned as it is, so the
+// caller names its status. Every other answer, and a request that got none, is
+// returned at once.
+func (rs *resolver) do(req *http.Request) (*http.Response, error) {
+	wait := rs.wait
+	for n := 1; ; n++ {
+		resp, err := rs.client.Do(req) // #nosec G107 G704 -- the registry a reference of the release names, or the realm that registry names
+		if err != nil || n == attempts || (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < http.StatusInternalServerError) {
+			return resp, err
+		}
+		pause := max(wait, retryAfter(resp.Header.Get("Retry-After"), time.Now()))
+		if pause > longestWait {
+			return resp, nil
+		}
+		_ = resp.Body.Close()
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(pause):
+		}
+		wait *= 2
+	}
+}
+
+// retryAfter reads the header Retry-After: seconds, or a date. Anything else
+// asks for no wait.
+func retryAfter(v string, now time.Time) time.Duration {
+	if s, err := strconv.ParseUint(v, 10, 31); err == nil {
+		return time.Duration(s) * time.Second // #nosec G115 -- at most 31 bits
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return at.Sub(now)
+	}
+	return 0
+}
+
 func (rs *resolver) ask(ctx context.Context, method, u, host, token string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, u, nil)
 	if err != nil {
@@ -114,7 +159,7 @@ func (rs *resolver) ask(ctx context.Context, method, u, host, token string) (*ht
 	} else if login := rs.logins[host]; login != "" {
 		req.Header.Set("Authorization", "Basic "+login)
 	}
-	return rs.client.Do(req) // #nosec G107 -- the registry a reference of the release names
+	return rs.do(req)
 }
 
 func (rs *resolver) token(ctx context.Context, host, challenge string) (string, error) {
@@ -149,7 +194,7 @@ func (rs *resolver) token(ctx context.Context, host, challenge string) (string, 
 	if login := rs.logins[host]; login != "" {
 		req.Header.Set("Authorization", "Basic "+login)
 	}
-	resp, err := rs.client.Do(req) // #nosec G107 -- the realm the registry names
+	resp, err := rs.do(req)
 	if err != nil {
 		return "", err
 	}
