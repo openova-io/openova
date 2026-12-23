@@ -32,10 +32,15 @@ Port 3000, the model port:
 | `POST /v1/chat/completions` | streamed or not |
 | `GET /v1/chat/completions`, and `GET`, `POST`, `DELETE /v1/chat/completions/{id}`, `GET /v1/chat/completions/{id}/messages` | the completions made with `store: true`; listed by `model` and `metadata[key]` |
 | `POST` and `GET /v1/files`, `GET` and `DELETE /v1/files/{id}`, `GET /v1/files/{id}/content` | up to 24 MiB, for a message to name by `file_id`; kept in the store of the responses, so an unused one goes after `AXON_RESPONSE_TTL_MS` |
-| `POST /v1/responses`, `GET` and `DELETE /v1/responses/{id}`, `GET /v1/responses/{id}/input_items` | typed events when streamed; `previous_response_id` and `store` |
+| `POST /v1/responses`, `GET` and `DELETE /v1/responses/{id}`, `GET /v1/responses/{id}/input_items` | typed events when streamed; `previous_response_id`, `conversation` and `store` |
+| `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}?stream=true&starting_after=N` | for a response made with `background: true`; its events are kept when it was made with `stream: true` too |
+| `POST /v1/responses/input_tokens`, `POST /v1/responses/compact` | emulated: the count is a request of one token, the compaction a summary that the model writes |
+| `/v1/conversations`, `/v1/conversations/{id}`, `/v1/conversations/{id}/items`, `/v1/conversations/{id}/items/{item}` | as OpenAI; kept in the store of the responses, so an unused one goes after `AXON_RESPONSE_TTL_MS` |
 | `POST /v1/completions` | the legacy text route, emulated by an instruction |
 | `GET /v1/models`, `GET /v1/models/{id}` | the names of the model map; the real model behind a name is not told |
 | `GET /health`, `/ping`, `/version`, `/metrics` | as vLLM; no key needed |
+
+Every list has what is still kept: an object that made room for others is in none.
 
 Embeddings, rerank, score, audio, images, videos, moderations, batches, vector stores,
 fine-tuning, evals, assistants and tokenize answer 404 `unsupported_endpoint`.
@@ -68,14 +73,15 @@ is always a 400; of an ignored or unused field it may be accepted.
 | `tools` (functions), `parallel_tool_calls` | native; names of 1 to 64 letters, digits, `_`, `-`. `strict` is native, but emulated by an instruction for a schema with free keys or recursion, and where the request is over the provider's limits for strict schemas |
 | `tool_choice` `auto`, `none`, `required`, a named function | native; emulated by an instruction on models that take no forced choice |
 | `tools` of type `custom` | native: the call comes back as text, streamed too. A `format` of type `grammar` is asked for in words (emulated: `custom_tool_format`) and does not guarantee |
-| `tool_choice` `allowed_tools` | native: the tools that are not allowed are left out of the request, so another choice of them starts a new cache entry |
+| `tool_choice` `allowed_tools` | native: the tools that are not allowed are left out of the request, unless the provider can force the one that is; another choice of them starts a new cache entry |
 | `functions`, `function_call`, messages of role `function` | native: the answer has a `function_call`, one per answer. A call without a result, which the old API lets pass, gets the result "(no result)" |
+| `web_search_options`; Responses: tools of type `web_search` and `web_search_preview` | native: the provider searches within the one request, and its sources come back as `url_citation` annotations, on the Responses route as `web_search_call` items too. `search_context_size` is emulated by the number of searches allowed (2, 5 or 10); `external_web_access: false` and a search for images are refused; a `country` that the provider does not search from is ignored |
 | other tool types | refused |
 | `stream`, `stream_options` (`include_usage`, `continuous_usage_stats`) | native |
 | `n` up to 8 | native: one run each |
 | `max_tokens`, `max_completion_tokens` | native; default `AXON_DEFAULT_MAX_TOKENS`. Emulated beside reasoning on a model with a token budget, where the limit is not above the budget: the budget is added to it. `/v1/completions` defaults to 16, and to 1024 on a model that always thinks (emulated) |
 | `stop`, `include_stop_str_in_output` | native, up to 16 strings; those beyond the provider's limit are cut by Axon |
-| `response_format` `json_schema`; vLLM `guided_json`, `structured_outputs.json`, `guided_choice`, `structured_outputs.choice` | native: constrained decoding. Keywords the grammar lacks (such as `pattern` and `maxLength`) move into the description, which guides and does not guarantee; a schema with free keys or recursion, or over the provider's limits, is emulated by an instruction |
+| `response_format` `json_schema`; vLLM `guided_json`, `structured_outputs.json`, `guided_choice`, `structured_outputs.choice` | native: constrained decoding. Keywords the grammar lacks (such as `pattern` and `maxLength`) move into the description, which guides and does not guarantee; a schema with free keys or recursion, or over the provider's limits, is emulated by an instruction, and so is every schema beside a web search |
 | `response_format` `json_object` | emulated by an instruction |
 | `guided_regex`, `guided_grammar`, `structural_tag` | refused |
 | `reasoning_effort`; vLLM `chat_template_kwargs.enable_thinking` or `.thinking` | native on models with effort levels, a token budget on others; the reasoning comes back as `reasoning_content` and `reasoning`. Ignored beside a forced tool choice, and, on a model with a token budget (`sim-fast`), in a request that ends with a tool result; there each switch makes the provider read the messages uncached, so leave it out to keep the cache. Emulated where a model lacks the level or cannot stop thinking |
@@ -85,10 +91,14 @@ is always a 400; of an ignored or unused field it may be accepted.
 | `verbosity` | emulated by an instruction; `medium` adds nothing |
 | `store`, `metadata` | native (above) |
 | `user`, `safety_identifier` | accepted, not used |
-| `logprobs`, `top_logprobs`, `prompt_logprobs`, `echo` (chat), `use_beam_search`, `audio`, audio `modalities`, `web_search_options` | refused |
+| `logprobs`, `top_logprobs`, `prompt_logprobs`, `echo` (chat), `use_beam_search`, `audio`, audio `modalities` | refused |
 | Completions: `suffix` | emulated by an instruction |
 | Completions: `prompt` as token arrays, `logprobs`, `best_of` other than `n` | refused |
-| Responses: `background`, built-in tools, streaming a kept response | refused; `truncation: auto` is ignored, and a `reasoning.summary` other than `auto` is emulated |
+| Responses: `background` | native; needs `store`. It waits up to an hour for a place. At most 64 at once, 32 for one organization, then 429. After a restart, one that was under way is `failed` |
+| Responses: `conversation`, tools of type `custom`, `file_id` | native |
+| Responses: `text.verbosity`, a `reasoning.summary` other than `auto` | emulated |
+| Responses: `truncation: auto`, `include` (but for `web_search_call.action.sources`, which is native), `max_tool_calls`, `background_options`, `access_programs`, `storage_routing` | ignored |
+| Responses: other built-in tools, `prompt`, `context_management`, `top_logprobs` | refused |
 
 A model may refuse a field that this table calls native. Axon then leaves the
 field out for that model, tries again before anything has reached the caller, and
@@ -96,12 +106,12 @@ names it in `x-openova-ignored`.
 
 **Answers.** Usage is the provider's own count. `prompt_tokens_details` has
 `cached_tokens` and `cache_write_tokens`; `completion_tokens_details` has
-`reasoning_tokens`. `finish_reason` is `stop`, `length`, `tool_calls` or
-`content_filter`, and vLLM's `stop_reason` names the stop string. Errors have
+`reasoning_tokens`. `finish_reason` is `stop`, `length`, `tool_calls`,
+`function_call` or `content_filter`, and vLLM's `stop_reason` names the stop string. Errors have
 OpenAI's body (`message`, `type`, `param`, `code`); section 1.5 of the
 [model contract](../../docs/contracts/model-contract.md) lists the codes of the chat
 route. Beyond those: 401 `invalid_api_key`; 404 `unknown_url`,
-`unsupported_endpoint`, `response_not_found`, `item_not_found`, `chat_completion_not_found`,
+`unsupported_endpoint`, `response_not_found`, `conversation_not_found`, `item_not_found`, `chat_completion_not_found`,
 `file_not_found` (400 in a message); 400 `previous_response_not_found`; 405 `method_not_supported`. An error after a stream
 has begun is a last `data: {"error": ...}` without `[DONE]`.
 
@@ -174,10 +184,10 @@ A wrong value stops the start with the name of its variable.
 | `AXON_AFFINITY_MAX` | `10000` | conversation keys remembered with their login |
 | `AXON_MAX_ACTIVE` | `4` | answers generated at once |
 | `AXON_QUEUE_MAX`, `AXON_QUEUE_WAIT_MS` | `16`, `30000` | requests waiting for a slot, and how long; beyond either, 429 |
-| `AXON_MAX_BUFFER_MB` | `256` | request bodies, and the stored conversations they name, held at once, counted by what they take in memory once parsed; beyond it, 429, and 413 for one request alone. The chart sets 128 |
+| `AXON_MAX_BUFFER_MB` | `256` | request bodies, and the stored conversations, chats and files that are read, held at once, counted by what they take in memory once parsed; beyond it, 429, and 413 for one request alone. The chart sets 128 |
 | `AXON_STEP_TIMEOUT_MS` | `1800000` | the longest answer; beyond it, 504 |
 | `AXON_WARM_MAX`, `AXON_WARM_IDLE_MS` | `2`, `300000` | children kept warm (0: none), and how long an unused one lives |
-| `AXON_STATE_DIR` | none | folder of the stored responses, chat completions and files; none: memory, lost at a restart |
+| `AXON_STATE_DIR` | none | folder of the stored responses, conversations, chat completions and files; none: memory, lost at a restart |
 | `AXON_RESPONSE_TTL_MS`, `AXON_RESPONSE_STORE_MB` | `86400000`, `64` | how long one is kept after its last use, and how much memory they may take together |
 | `AXON_POOL_STRATEGY`, `AXON_POOL_ORDER` | `least-utilized`, the logins as listed | above |
 | `AXON_POOL_CAP_FIVE_HOUR`, `AXON_POOL_CAP_WEEK` | `95`, `98` | percent |

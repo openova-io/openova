@@ -1,7 +1,7 @@
 // What the generation routes share: reading the request, running the engine, writing the stream.
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { createHash, randomBytes } from "node:crypto";
-import { type Answer, type CacheTtl, Disconnected, type Engine, type Generation, HttpError, type Sink } from "../core.js";
+import { type Answer, type CacheTtl, type Citation, Disconnected, type Engine, type Generation, HttpError, type Sink } from "../core.js";
 import { errorBody, toHttpError } from "../http.js";
 import type { Metrics } from "../metrics.js";
 import { LruStore, type ResponseStore } from "../store.js";
@@ -154,6 +154,8 @@ export async function run(deps: RouteDeps, model: string, g: Generation, sink: S
   };
   const even: Sink = {
     start: () => sink.start?.(),
+    searched: (choice, search) => sink.searched?.(choice, search),
+    cited: (choice, citation) => sink.cited?.(choice, citation),
     text: text("text"),
     reasoning: text("reasoning"),
     toolStart(choice, index, id, name) {
@@ -197,6 +199,12 @@ export async function run(deps: RouteDeps, model: string, g: Generation, sink: S
     measure?.failed(err);
     throw err;
   }
+}
+
+/** The place of a citation as OpenAI counts it: in code points, not in UTF-16 units. */
+export function placeOf(text: string, { start, end }: Pick<Citation, "start" | "end">): { start_index: number; end_index: number } {
+  const start_index = [...text.slice(0, start)].length;
+  return { start_index, end_index: start_index + [...text.slice(start, end)].length };
 }
 
 /** For an answer sent whole. */

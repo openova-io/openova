@@ -57,7 +57,7 @@ export async function unsupportedRoute(app: FastifyInstance): Promise<void> {
     app.all(path, {
       // Before the body is read: an upload is refused for its endpoint, not for its content type.
       onRequest: async (request) => {
-        throw new HttpError(404, "unsupported_endpoint", `${request.method} ${path.replace(/\/\*$/, "")} is not supported: this server serves chat completions, completions, responses, files and models.`);
+        throw new HttpError(404, "unsupported_endpoint", `${request.method} ${path.replace(/\/\*$/, "")} is not supported: this server serves chat completions, completions, responses, conversations, files and models.`);
       },
     }, async () => undefined);
   }

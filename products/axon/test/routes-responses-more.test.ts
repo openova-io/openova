@@ -189,3 +189,93 @@ test("OpenAI's fields without a meaning here are named, not refused", async () =
   assert.equal(r.status, 200);
   assert.deepEqual(names(r, "ignored"), ["background_options", "storage_routing"]);
 });
+
+// ── Web search ──────────────────────────────────────────────────────
+
+const search = { type: "web_search", search_context_size: "low", user_location: { type: "approximate", country: "OM" }, filters: { allowed_domains: ["a.example"] } };
+/** Says something, searches, and answers with two sources; the first text has a character of two units. */
+const searches: Script = async (_g, sink) => {
+  const found = { id: "srv_1", query: "oman", sources: [{ url: "https://a.example", title: "A" }, { url: "https://b.example", title: "B" }] };
+  const citation = { start: 7, end: 15, url: "https://a.example", title: "A" };
+  sink.text(0, "Look \ud83d\ude00");
+  sink.searched?.(0, found);
+  sink.text(0, "\ud83d\ude00Muscat");
+  sink.cited?.(0, citation);
+  const a = answer({ text: "Look \ud83d\ude00\ud83d\ude00Muscat", searches: [found], citations: [citation] });
+  sink.done(0, a);
+  return [a];
+};
+
+test("a web search is an item between the texts, its sources are annotations", async () => {
+  s.engine.script = searches;
+  const response = await post({ tools: [search], include: ["web_search_call.action.sources"] });
+  const r = await json(response);
+  const annotation = { type: "url_citation", start_index: 0, end_index: 7, url: "https://a.example", title: "A" };
+  assert.deepEqual(r.output.map((i: any) => [i.type, i.status, i.content?.[0].text, i.content?.[0].annotations]), [
+    ["message", "completed", "Look \ud83d\ude00", []],
+    ["web_search_call", "completed", undefined, undefined],
+    ["message", "completed", "\ud83d\ude00Muscat", [annotation]],
+  ]);
+  assert.match(r.output[1].id, /^ws_/);
+  assert.deepEqual(r.output[1].action, { type: "search", query: "oman", queries: ["oman"], sources: [{ type: "url", url: "https://a.example" }, { type: "url", url: "https://b.example" }] });
+  assert.deepEqual([r.tools, response.headers.get("x-openova-ignored"), names(response, "emulated")], [[search], null, ["tools.search_context_size"]]);
+  assert.deepEqual(s.engine.seen[0].spec.body.tools, [{ type: "web_search_20250305", name: "web_search", max_uses: 2, allowed_domains: ["a.example"], user_location: { type: "approximate", country: "OM" }, ...cached(0) }]);
+
+  const all = events(await (await post({ tools: [{ type: "web_search_preview" }], stream: true })).text());
+  const steps = all.filter((e) => /web_search_call|annotation/.test(e.type));
+  assert.deepEqual(steps.map((e) => e.type.slice(9)), ["web_search_call.in_progress", "web_search_call.searching", "web_search_call.completed", "output_text.annotation.added"]);
+  const last = all.at(-1).response;
+  assert.deepEqual([steps[0].item_id, steps[0].output_index, steps[3].annotation, steps[3].annotation_index], [last.output[1].id, 1, annotation, 0]);
+  // without `include` the sources are not told
+  assert.deepEqual(last.output[1].action, { type: "search", query: "oman", queries: ["oman"] });
+
+  // the next turn has the texts, also when the caller keeps the conversation itself
+  s.engine.script = says("ok");
+  for (const more of [{ previous_response_id: r.id }, { input: [{ role: "user", content: "hi" }, ...r.output, { role: "user", content: "and" }] }]) {
+    s.engine.seen = [];
+    assert.equal((await post({ input: "and", tools: [search], ...more })).status, 200);
+    const cited = "Web search results, those cited in the answer:\n- A (https://a.example)";
+    assert.deepEqual(sent().map((m) => m.content.map((b: any) => b.text ?? b.input ?? b.content)), [["hi"], [{}], [cited], ["Look \ud83d\ude00", "\ud83d\ude00Muscat"], ["and"]]);
+    assert.deepEqual(s.engine.seen[0].spec.body.tools!.map((t: any) => t.name), ["web_search"]);
+  }
+});
+
+/** The cache breakpoint a tool may carry. */
+const cached = (i: number) => {
+  const { cache_control } = s.engine.seen[i].spec.body.tools!.at(-1) as any;
+  return cache_control ? { cache_control } : {};
+};
+const offered = (i: number) => {
+  const { tools, tool_choice } = s.engine.seen[i].spec.body;
+  return [tools?.map((t: any) => t.name), (tool_choice as any)?.type, (tool_choice as any)?.name];
+};
+
+test("a web search is chosen by its type, and allowed beside functions", async () => {
+  const [a, b] = ["a", "b"].map((name) => ({ type: "function", name, parameters: { type: "object", properties: {} } }));
+  const allowed = (mode: string, ...tools: object[]) => ({ type: "allowed_tools", mode, tools });
+  const web = { type: "web_search" };
+  const cases: [unknown, unknown[]][] = [
+    [web, [["a", "b", "web_search"], "tool", "web_search"]],
+    ["required", [["a", "b", "web_search"], "any", undefined]],
+    [allowed("required", web, a), [["a", "web_search"], "any", undefined]],
+    [allowed("auto", web), [["web_search"], undefined, undefined]],
+    [allowed("auto", b), [["b"], undefined, undefined]],
+  ];
+  for (const [i, [tool_choice, expected]] of cases.entries()) {
+    const r = await post({ tools: [a, b, web], tool_choice });
+    assert.equal(r.status, 200, await r.text());
+    const [tools, type, name] = offered(i);
+    assert.deepEqual([tools, type === "auto" ? undefined : type, name], expected, JSON.stringify(tool_choice));
+  }
+});
+
+test("what a web search cannot do is refused by name", async () => {
+  for (const [more, param] of [
+    [{ external_web_access: false }, "tools[0].external_web_access"], [{ search_content_types: ["image"] }, "tools[0].search_content_types"], [{ filters: 5 }, "tools[0].filters"],
+    [{ filters: { allowed_domains: "a" } }, "tools.filters.allowed_domains"], [{ search_context_size: "huge" }, "tools.search_context_size"], [{ user_location: { city: 5 } }, "tools.user_location"],
+  ] as const) {
+    const r = await post({ tools: [{ type: "web_search", ...more }] });
+    assert.deepEqual([r.status, (await json(r)).error.param], [400, param]);
+  }
+  assert.equal((await post({ tools: [{ type: "file_search" }] })).status, 400);
+});

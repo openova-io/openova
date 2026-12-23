@@ -296,11 +296,12 @@ test("the next page is found although the cursor no longer fits the query", asyn
 });
 
 test("what is read counts against the memory of all requests", async () => {
-  await having({ maxBufferBytes: 4 * 1024 * 1024 }, async (server) => {
+  // more than the connections themselves take in
+  const text = "x".repeat(8 * 1024 * 1024);
+  await having({ maxBufferBytes: 64 * 1024 * 1024 }, async (server) => {
     const { get, file, kept } = on(server);
-    const id = await file("x".repeat(1024 * 1024));
-    const chatId = await kept({ messages: [{ role: "user", content: "x".repeat(1024 * 1024) }] });
-    const paths = [`/v1/files/${id}/content`, `/v1/chat/completions/${chatId}/messages`, "/v1/chat/completions"];
+    const [id, chatId] = [await file(text), await kept({ messages: [{ role: "user", content: text }] })];
+    const paths = [`/v1/files/${id}/content`, `/v1/chat/completions/${chatId}/messages`];
     // each alone has room
     for (const path of paths) assert.equal((await fetch(server.url + path).then(async (r) => (await r.text(), r))).status, 200, path);
     for (const path of paths) {

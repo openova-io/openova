@@ -16,7 +16,7 @@ export const ITEM_ID = /^[a-z]+_([0-9a-f]{48})[0-9a-f]{6}$/;
 export const INPUT = 0x800000;
 
 const PREFIX: Record<string, string> = {
-  message: "msg", function_call: "fc", function_call_output: "fco", custom_tool_call: "ctc", custom_tool_call_output: "ctco", reasoning: "rs", compaction: "cmp",
+  message: "msg", function_call: "fc", function_call_output: "fco", custom_tool_call: "ctc", custom_tool_call_output: "ctco", reasoning: "rs", compaction: "cmp", web_search_call: "ws",
 };
 export const newOwner = (kind: "resp" | "conv") => `${kind}_${randomBytes(24).toString("hex")}`;
 export const itemId = (owner: string, type: string, n: number) => `${PREFIX[type]}_${owner.slice(5)}${n.toString(16).padStart(6, "0")}`;
@@ -38,7 +38,7 @@ function contentPart(part: unknown, param: string, assistant: boolean): Json {
     case "output_text":
     case "text":
       return assistant
-        ? { type: "output_text", text: text(part.text, `${param}.text`), annotations: [], logprobs: [] }
+        ? { type: "output_text", text: text(part.text, `${param}.text`), annotations: Array.isArray(part.annotations) ? part.annotations : [], logprobs: [] }
         : { type: "input_text", text: text(part.text, `${param}.text`) };
     case "refusal":
       if (!assistant) break;
@@ -88,6 +88,8 @@ export function inputItem(raw: unknown, param: string, id: (type: string) => str
     }
     case "reasoning":
       return { id: own(type), type, summary: [] };
+    case "web_search_call":
+      return { id: own(type), type, status: "completed", action: isObject(raw.action) ? raw.action : { type: "search" } };
     case "compaction": {
       const encrypted_content = field("encrypted_content");
       if (summaryOf(encrypted_content) === undefined) throw bad(`The content of '${param}' could not be read: send back the item as POST /v1/responses/compact gave it.`, `${param}.encrypted_content`);
@@ -176,8 +178,13 @@ export function toMessages(items: Item[]): Json[] {
       answerCalls();
       if (!placed.has(i)) throw bad(`No tool call found for function call output with call_id ${String(item.call_id).slice(0, 80)}.`, "input");
     } else if (item.type === "message" && item.role === "assistant") {
-      const parts = (assistant().content ??= []) as Json[];
-      for (const p of item.content as Json[]) parts.push(chatPart(p));
+      const m = assistant();
+      const parts = (m.content ??= []) as Json[];
+      for (const p of item.content as Json[]) {
+        parts.push(chatPart(p));
+        // They tell the model that it searched the web.
+        if (Array.isArray(p.annotations)) for (const a of p.annotations) ((m.annotations ??= []) as unknown[]).push(a);
+      }
     } else if (item.type === "message") {
       answerCalls();
       messages.push({ role: item.role, content: (item.content as Json[]).map(chatPart) });

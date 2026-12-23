@@ -72,7 +72,8 @@ A request whose `model` is not an alias gets HTTP 404 with the error code `model
 | `store` | the completion is kept, but the gateway has no route to read it | ignored |
 | `logprobs`, `top_logprobs` | refused | native |
 | `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options.ttl` | native | ignored |
-| `audio`, `modalities` other than `text`, `web_search_options` | refused | refused |
+| `web_search_options` | native: the sources are `url_citation` annotations of the message; `search_context_size` is emulated | refused |
+| `audio`, `modalities` other than `text` | refused | refused |
 | `user`, `metadata`, `safety_identifier` | no effect | ignored |
 
 The extensions of vLLM to this route are not part of this contract; [`products/axon/README.md`](../../products/axon/README.md) lists what the simulation back end does with each.
@@ -83,7 +84,7 @@ The fields `conversation_id`, `thinking`, `effort` and `profile`, which Axon acc
 
 The response is the OpenAI `chat.completion` object, or a `chat.completion.chunk` stream. Every back end behaves as follows.
 
-- Each entry of `choices[].message.tool_calls[]` has a unique `id`, `type: function`, a `function.name` equal to the caller's tool name, and `function.arguments`, a JSON object encoded as a string. `finish_reason` is `tool_calls` when that list is not empty, and otherwise `stop`, `length` or `content_filter`.
+- Each entry of `choices[].message.tool_calls[]` has a unique `id`, `type: function`, a `function.name` equal to the caller's tool name, and `function.arguments`, a JSON object encoded as a string; for a tool of type `custom` it has `type: custom`, `custom.name` and `custom.input`, a text. `finish_reason` is `tool_calls` when that list is not empty, and otherwise `stop`, `length` or `content_filter`; a request with `functions` gets `message.function_call` and the `finish_reason` `function_call` instead.
 - `usage.prompt_tokens`, `usage.completion_tokens` and `usage.total_tokens` are not zero for an answered request. `usage.prompt_tokens_details.cached_tokens` is present, and 0 when it is not known. The simulation back end also sets `usage.prompt_tokens_details.cache_write_tokens`; both are part of `usage.prompt_tokens`. Reasoning tokens are in `usage.completion_tokens_details.reasoning_tokens` and are part of `usage.completion_tokens`. With `n` above 1 the prompt is counted once.
 - A stream sends, in this order, for each choice: a first chunk with `delta.role`; content deltas as they are generated, and tool-call deltas with `index`; a chunk with `finish_reason`; and after the last choice a usage chunk with empty `choices`; then `data: [DONE]`. An error after the first chunk is sent as `data: {"error": {...}}` and ends the stream without `data: [DONE]`. The meter removes the usage chunk when the caller did not ask for it.
 - The response header `x-request-id` equals the identifier of the request in the usage event (section 4). The gateway sets it when the caller did not.
@@ -94,7 +95,7 @@ The body of an error is `{"error": {"message": "<text>", "type": "<type>", "para
 
 | Status | `code` | When | What the caller does |
 |---|---|---|---|
-| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_content`, `missing_tool_results`, `context_length_exceeded` | The request is wrong. `missing_tool_results`: a follow-up request has no result for a tool call that was returned. `context_length_exceeded`: the conversation is longer than the model's window. | Fix the request. |
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_content`, `file_not_found`, `missing_tool_results`, `context_length_exceeded` | The request is wrong. `file_not_found`: a message names an uploaded file that this back end does not have. `missing_tool_results`: a follow-up request has no result for a tool call that was returned. `context_length_exceeded`: the conversation is longer than the model's window. | Fix the request. |
 | 401 | `invalid_token` | No token, a bad signature, an unknown key identifier, a wrong issuer, or the token expired. | Obtain a new token. |
 | 403 | `organization_stopped` | The Organization is suspended or stopped for overage. The meter answers this, from AIP-275. | Stop. |
 | 403 | `permission_denied` | The provider of the simulation back end refuses this request, whichever login sends it. | Do not retry unchanged. |

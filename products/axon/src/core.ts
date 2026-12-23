@@ -131,6 +131,8 @@ export interface Sink {
   toolArgs(choice: number, index: number, json: string): void;
   /** A web search of the provider has ended; the text goes on. */
   searched?(choice: number, search: WebSearch): void;
+  /** What was cited in the text so far; done() tells it all again. */
+  cited?(choice: number, citation: Citation): void;
   /** Answer `choice` is complete. */
   done(choice: number, answer: Answer): void;
 }

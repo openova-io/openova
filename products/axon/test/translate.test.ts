@@ -626,6 +626,10 @@ test("web search is the provider's own tool, beside the caller's", () => {
   assert.deepEqual(gen({ web_search_options: {} }, { organization: "org" }).spec.body.tools, [search]);
   // another conversation for the provider's cache
   assert.notDeepEqual(plain.affinity, gen().affinity);
+  // a grammar would have the model answer before it has searched
+  const response_format = { type: "json_schema", json_schema: { name: "v", schema: { type: "object", properties: { v: { type: "string" } }, required: ["v"], additionalProperties: false } } };
+  const asked = gen({ web_search_options: {}, response_format });
+  assert.deepEqual([asked.spec.body.output_config, asked.unwrap, asked.emulated], [undefined, "fences", ["response_format"]]);
   refused({ web_search_options: 5 }, "invalid_request", "web_search_options");
   refused({ web_search_options: { search_context_size: "huge" } }, "invalid_request", "web_search_options.search_context_size");
   refused({ web_search_options: { user_location: "Muscat" } }, "invalid_request", "web_search_options.user_location");

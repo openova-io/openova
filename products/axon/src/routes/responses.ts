@@ -3,7 +3,7 @@
 // and the provider's cache carries over.
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { follow, type Kept, Log, patiently, Run, Runs } from "../background.js";
-import { type Answer, type Generation, HttpError, type Sink } from "../core.js";
+import { type Answer, type Citation, type Generation, HttpError, type Sink, type WebSearch } from "../core.js";
 import { CustomInput } from "../custom.js";
 import { toHttpError } from "../http.js";
 import type { ResponseStore } from "../store.js";
@@ -12,7 +12,7 @@ import { append, type Conversation, Conversations, conversationsRoute, noConvers
 import { withFiles } from "./files.js";
 import { CONVERSATION_ID, INPUT, inputItem, type Item, ITEM_ID, itemId, newOwner, RESPONSE_ID, sealed, seen, text, toMessages, usable } from "./items.js";
 import { pageOf } from "./listed.js";
-import { bad, bodyOf, callerGone, Events, failStream, flag, honesty, isObject, type Json, metadataOf, nowSeconds, organizationOf, type RouteDeps, run as generate, silent, storeOf, toGeneration, type Tokens, tokensOf } from "./shared.js";
+import { bad, bodyOf, callerGone, Events, failStream, flag, honesty, isObject, type Json, metadataOf, nowSeconds, organizationOf, placeOf, type RouteDeps, run as generate, silent, storeOf, toGeneration, type Tokens, tokensOf } from "./shared.js";
 
 const unsupported = (message: string, param: string) => bad(message, param, "unsupported_parameter");
 
@@ -55,13 +55,32 @@ function settleStrict(tools: Json[], format: unknown): void {
   for (const t of unset) t.strict = unions <= MAX_UNIONS && ready.includes(t);
 }
 
+const isSearch = (tool: unknown) => isObject(tool) && /^web_search(_preview)?(_\d{4}_\d{2}_\d{2})?$/.test(String(tool.type));
+
+/** OpenAI's web search as it is told back; its rules are the chat's. */
+function searchOf(tool: Json, at: string): Json {
+  if (tool.external_web_access === false) throw unsupported("'external_web_access: false' is not supported: the search is always live.", `${at}.external_web_access`);
+  const kinds = tool.search_content_types ?? ["text"];
+  if (!Array.isArray(kinds) || kinds.some((k) => k !== "text")) throw unsupported("Only text can be searched for.", `${at}.search_content_types`);
+  const { type, filters = null, user_location = null, search_context_size = "medium" } = tool;
+  if (filters !== null && !isObject(filters)) throw bad(`Invalid type for '${at}.filters': expected an object.`, `${at}.filters`);
+  return { type, filters, search_context_size, user_location };
+}
+
+/** The search in chat's form. A size that was not asked for is not named as emulated. */
+function chatSearch(tools: unknown): Json | undefined {
+  const tool = Array.isArray(tools) ? tools.find(isSearch) : undefined;
+  return tool && { search_context_size: tool.search_context_size, user_location: tool.user_location, allowed_domains: tool.filters?.allowed_domains };
+}
+
 function toolsOf(tools: unknown, format: unknown): Json[] {
   if (tools === undefined || tools === null) return [];
   if (!Array.isArray(tools)) throw bad("Invalid type for 'tools': expected an array.", "tools");
   const all = tools.map((tool, i): Json => {
     if (!isObject(tool)) throw bad(`Invalid type for 'tools[${i}]': expected an object.`, `tools[${i}]`);
     if (tool.type === "custom") return { type: "custom", name: tool.name, description: tool.description ?? null, format: tool.format ?? { type: "text" } };
-    if (tool.type !== "function") throw unsupported(`Tools of type ${JSON.stringify(String(tool.type).slice(0, 64))} are not supported: only 'function' and 'custom' are.`, `tools[${i}].type`);
+    if (isSearch(tool)) return searchOf(tool, `tools[${i}]`);
+    if (tool.type !== "function") throw unsupported(`Tools of type ${JSON.stringify(String(tool.type).slice(0, 64))} are not supported: only 'function', 'custom' and 'web_search' are.`, `tools[${i}].type`);
     return { type: "function", description: tool.description ?? null, name: tool.name, parameters: tool.parameters ?? null, strict: tool.strict ?? null };
   });
   settleStrict(all, format);
@@ -79,12 +98,28 @@ function chatTool({ type, ...tool }: Json): Json {
   return { type, function: { name: tool.name, description, parameters: structuredClone(tool.parameters) ?? undefined, ...(tool.strict !== false && { strict: tool.strict }) } };
 }
 
+/** What the caller offers and how the model may choose, in chat's form. The search is no tool there: where it is allowed beside some of the functions, the others are left out here. */
+function offer(body: Json, tools: Json[]): Json {
+  const choice = body.tool_choice;
+  const search = chatSearch(body.tools);
+  const own = tools.filter((t) => !isSearch(t));
+  const allowed = isObject(choice) && choice.type === "allowed_tools" && Array.isArray(choice.tools) ? choice.tools : undefined;
+  const form = (offered: Json[], tool_choice: unknown, searches = true): Json => ({
+    ...(offered.length > 0 && { tools: offered.map(chatTool) }),
+    ...(search && searches && { web_search_options: search }),
+    tool_choice,
+  });
+  if (!search || !allowed) return form(own, chatToolChoice(choice));
+  if (!allowed.some(isSearch)) return form(own, chatToolChoice(choice), false);
+  return form(own.filter((t) => allowed.some((a) => isObject(a) && a.name === t.name)), (choice as Json).mode === "required" ? "required" : "auto");
+}
+
 function chatToolChoice(choice: unknown): unknown {
   if (!isObject(choice)) return choice ?? undefined;
   const named = (c: unknown) => (isObject(c) && (c.type === "function" || c.type === "custom") ? { type: c.type, [c.type]: { name: c.name } } : c);
-  if (choice.type === "function" || choice.type === "custom") return named(choice);
+  if (choice.type === "function" || choice.type === "custom" || isSearch(choice)) return named(choice);
   if (choice.type === "allowed_tools") return { type: "allowed_tools", allowed_tools: { mode: choice.mode, tools: Array.isArray(choice.tools) ? choice.tools.map(named) : choice.tools } };
-  throw unsupported("'tool_choice' may name a function or a custom tool; built-in tools are not supported.", "tool_choice");
+  throw unsupported("'tool_choice' may name a function, a custom tool or the web search; other built-in tools are not supported.", "tool_choice");
 }
 
 function chatFormat(format: unknown): unknown {
@@ -113,6 +148,7 @@ const SAME = [
 /** Known at OpenAI, without a meaning here. */
 const UNUSED = ["background_options", "access_programs", "storage_routing", "image"];
 const SUMMARIES = ["auto", "concise", "detailed"];
+const SOURCES = "web_search_call.action.sources";
 const INCLUDES = /^(reasoning\.encrypted_content|message\.input_image\.image_url|file_search_call\.results|web_search_call\.(results|action\.sources)|computer_call_output\.output\.image_url|code_interpreter_call\.outputs)$/;
 
 /** The name a chat field has here. */
@@ -121,11 +157,16 @@ const nameHere = (field: string) =>
     .replace(/^messages.*/s, "input")
     .replace(/^(tools\[\d+\])\.(function|custom)/, "$1")
     .replace(/^(tools\[\d+\]\.format)\.grammar/, "$1")
+    .replace(/^web_search_options\.allowed_domains/, "tools.filters.allowed_domains")
+    .replace(/^web_search_options/, "tools")
     .replace(/^verbosity/, "text.verbosity")
     .replace(/^response_format\.json_schema/, "text.format")
     .replace(/^response_format/, "text.format")
     .replace(/^reasoning_effort/, "reasoning.effort")
     .replace(/^max(_completion)?_tokens/, "max_output_tokens");
+
+/** The honesty headers. The engine may add to them until the answer begins, in chat's names. */
+const headersOf = (g: Generation) => honesty([{ ...g, emulated: g.emulated.map(nameHere), ignored: g.ignored.map(nameHere) }]);
 
 function renamed(err: unknown): unknown {
   return err instanceof HttpError && err.param !== null ? new HttpError(err.status, err.code, err.message, err.retryAfter, nameHere(err.param)) : err;
@@ -141,8 +182,11 @@ class Output implements Sink {
   private open?: Item;
   /** The calls of the answer; `text` reads the input of a custom tool out of the arguments. */
   private tools = new Map<number, { item: Item; args: string; text?: CustomInput }>();
+  /** The text of the closed messages: a citation's place is counted over all of them. */
+  private before = 0;
+  private citations: Citation[] = [];
 
-  constructor(private asked: Pick<Asked, "id" | "summary" | "g">, private emit: (type: string, fields: Json) => void) {}
+  constructor(private asked: Pick<Asked, "id" | "summary" | "sources" | "g">, private emit: (type: string, fields: Json) => void) {}
 
   reasoning(_choice: number, delta: string): void {
     if (this.open?.type !== "reasoning") {
@@ -171,6 +215,21 @@ class Output implements Sink {
     this.tell("response.output_text.delta", this.open!, { content_index: 0, delta, logprobs: [] });
   }
 
+  searched(_choice: number, { query, sources, error }: WebSearch): void {
+    this.close("completed");
+    const item = this.add({ type: "web_search_call", status: "in_progress", action: { type: "search", query, queries: [query] } });
+    this.tell("response.web_search_call.in_progress", item, {});
+    this.tell("response.web_search_call.searching", item, {});
+    this.tell("response.web_search_call.completed", item, {});
+    item.status = error === undefined ? "completed" : "failed";
+    if (this.asked.sources) (item.action as Json).sources = sources.map(({ url }) => ({ type: "url", url }));
+    this.itemDone(item);
+  }
+
+  cited(_choice: number, citation: Citation): void {
+    this.citations.push(citation);
+  }
+
   toolStart(_choice: number, index: number, call_id: string, name: string): void {
     this.close("completed");
     const custom = this.asked.g.custom?.includes(name);
@@ -189,7 +248,7 @@ class Output implements Sink {
 
   done(_choice: number, a: Answer): void {
     // An answer always has a message or a call, even when the model said nothing.
-    if (!this.items.some((i) => i.type !== "reasoning")) this.text(0, "");
+    if (!this.items.some((i) => i.type !== "reasoning" && i.type !== "web_search_call")) this.text(0, "");
     this.finish(a.finishReason === "length" || a.finishReason === "content_filter", new Set(a.toolCalls.map((c) => c.id)));
   }
 
@@ -232,7 +291,14 @@ class Output implements Sink {
       }
     } else {
       item.status = status;
-      const part = (item.content as Json[])[0];
+      const part = (item.content as (Json & { text: string; annotations: Json[] })[])[0];
+      const from = this.before;
+      this.before += part.text.length;
+      for (const c of this.citations.filter((c) => c.start >= from && c.end <= this.before)) {
+        const annotation = { type: "url_citation", ...placeOf(part.text, { start: c.start - from, end: c.end - from }), url: c.url, title: c.title };
+        const annotation_index = part.annotations.push(annotation) - 1;
+        this.tell("response.output_text.annotation.added", item, { content_index: 0, annotation_index, annotation });
+      }
       this.tell("response.output_text.done", item, { content_index: 0, text: part.text, logprobs: [] });
       this.tell("response.content_part.done", item, { content_index: 0, part });
     }
@@ -390,6 +456,8 @@ interface Asked {
   conversation: string | null;
   /** The reasoning is told as a summary. */
   summary: boolean;
+  /** A web search is told with all it found. */
+  sources: boolean;
   response(status: string, output: Item[], rest?: Json): Json;
 }
 
@@ -462,8 +530,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       model: body.model,
       messages,
       stream,
-      ...(tools.length > 0 && { tools: tools.map(chatTool) }),
-      tool_choice: chatToolChoice(body.tool_choice),
+      ...offer(body, tools),
       response_format: chatFormat(textOptions.format),
       reasoning_effort: reasoning.effort ?? undefined,
       verbosity: textOptions.verbosity ?? undefined,
@@ -472,18 +539,16 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     };
     let g: Generation;
     try {
-      await withFiles(store, request, messages);
+      await withFiles(deps, request, messages);
       g = toGeneration(deps, request, chat);
     } catch (err) {
       throw renamed(err);
     }
-    g.emulated = g.emulated.map(nameHere);
-    g.ignored = g.ignored.map(nameHere);
     if (streamOptions.include_obfuscation === true) g.ignored.push("stream_options.include_obfuscation");
     if (summary === "concise" || summary === "detailed") g.emulated.push("reasoning.summary");
     if (truncation === "auto") g.ignored.push("truncation");
     if (maxToolCalls !== null) g.ignored.push("max_tool_calls");
-    if (include.length > 0) g.ignored.push("include");
+    if (include.some((what) => what !== SOURCES)) g.ignored.push("include");
     g.ignored.push(...UNUSED.filter((f) => body[f] !== undefined && body[f] !== null));
 
     const created_at = nowSeconds();
@@ -522,7 +587,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       metadata,
       ...rest,
     });
-    return { id, organization: organizationOf(request), g, stream, keep, background, before, input, conversation, summary: summary !== null, response };
+    return { id, organization: organizationOf(request), g, stream, keep, background, before, input, conversation, summary: summary !== null, sources: include.includes(SOURCES), response };
   }
 
   const save = async (a: Asked, response: Json): Promise<void> => {
@@ -585,7 +650,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     const body = bodyOf(request);
     const a = await ask(request, body);
     const model = body.model as string;
-    const headers = () => honesty([a.g]);
+    const headers = () => headersOf(a.g);
 
     if (a.background) {
       const { log } = await inBackground(a, model, request);
@@ -649,7 +714,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       throw renamed(err);
     }
     g.emulated.push("input_tokens");
-    reply.headers(honesty([g]));
+    reply.headers(headersOf(g));
     return { object: "response.input_tokens", input_tokens: tokensOf(answers).prompt };
   });
 
@@ -668,7 +733,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     // A summary with a hole would lose the conversation without a word.
     if (summary.trim() === "" || finishReason !== "stop") throw new HttpError(502, "backend_error", "The model did not finish the summary of the conversation.");
     a.g.emulated.push("compaction");
-    reply.headers(honesty([a.g]));
+    reply.headers(headersOf(a.g));
     const said = [...a.before, ...a.input].filter((i) => i.type === "message" && i.role !== "assistant");
     return {
       id: a.id,

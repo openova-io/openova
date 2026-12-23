@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HttpError } from "../src/core.js";
+import { modern } from "../src/legacy.js";
 import { chatToGeneration, type TranslateContext } from "../src/translate.js";
 
 const CTX: TranslateContext = { modelMap: { std: "claude-sonnet-4-6" }, cacheTtl: "5m", organization: "", defaultMaxTokens: 32000 };
@@ -71,4 +72,21 @@ test("errors name the caller's own fields and places", () => {
   refused({ messages: [hi, { role: "function", content: "x" }] }, "messages[1].name", /messages\[1\]/);
   refused({ messages: [hi, fcall("look"), { role: "user", content: 5 }] }, "messages[2].content", /messages\[2\]/);
   refused({ messages: [fcall("look", "{}", { tool_calls: [] })] }, "messages[0].function_call", /together/);
+});
+
+test("a web search of an earlier turn is a call with the sources its text cites", () => {
+  const annotation = (url: string, title: unknown) => ({ type: "url_citation", url_citation: { start_index: 0, end_index: 1, url, title } });
+  const answer = { role: "assistant", content: "It is 26.", annotations: [annotation("https://a.example", "A\n1"), annotation("https://a.example", "A 1"), { type: "url_citation", url: "https://b.example" }, { type: "file_citation" }, null] };
+  const { body, back } = modern({ messages: [{ role: "user", content: "q" }, answer, { role: "user", content: 5 }] });
+  assert.deepEqual(body.messages, [
+    { role: "user", content: "q" },
+    { role: "assistant", content: null, tool_calls: [{ id: "search_1", type: "function", function: { name: "web_search", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "search_1", content: "Web search results, those cited in the answer:\n- A 1 (https://a.example)\n-  (https://b.example)" },
+    answer,
+    { role: "user", content: 5 },
+  ]);
+  assert.equal((back(new HttpError(400, "invalid_request", "Invalid 'messages[4]'.", undefined, "messages[4].content")) as HttpError).param, "messages[2].content");
+  // nothing cited, nothing rewritten
+  const plain = { messages: [{ role: "assistant", content: "x", annotations: [] }] };
+  assert.equal(modern(plain).body, plain);
 });

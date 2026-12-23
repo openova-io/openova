@@ -1,5 +1,6 @@
-// The function calls of before `tools`: `functions`, `function_call` and messages of role "function",
-// rewritten as the tools they became. An error still names the caller's own field.
+// Messages rewritten as tool calls and their results. The function calls of before `tools`: `functions`,
+// `function_call` and messages of role "function". And a web search of an earlier turn, known by the
+// sources its text cites. An error still names the caller's own field.
 import { HttpError } from "./core.js";
 import { isObject } from "./schema.js";
 
@@ -20,6 +21,17 @@ export interface Modern {
   back(err: unknown): unknown;
   /** A field of the rewritten request, as the caller calls it. */
   field(name: string): string;
+}
+
+/** What the text of an earlier answer cites, each source once. */
+function citedBy(m: unknown): string[] {
+  if (!isObject(m) || m.role !== "assistant" || !Array.isArray(m.annotations)) return [];
+  const lines = m.annotations.flatMap((a: unknown) => {
+    // nested in chat, flat in the Responses API
+    const c = isObject(a) && a.type === "url_citation" ? (isObject(a.url_citation) ? a.url_citation : a) : undefined;
+    return typeof c?.url === "string" ? [`- ${typeof c.title === "string" ? c.title.replace(/\s+/g, " ") : ""} (${c.url})`] : [];
+  });
+  return [...new Set(lines)];
 }
 
 /** The list with tool calls and tool messages, and for each message the place of the one it comes from. */
@@ -43,6 +55,13 @@ function rewrite(list: unknown[]): { messages: unknown[]; origin: number[] } {
   for (const [i, m] of list.entries()) {
     const role = isObject(m) ? m.role : undefined;
     if (open && !(role === "function" && (m as Json).name === open.name)) result(NO_RESULT, i);
+    const cited = citedBy(m);
+    // The provider takes its own results back only whole, and no caller holds them. Without a trace of the search the model denies it.
+    if (cited.length > 0) {
+      const id = `search_${i}`;
+      push({ role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "web_search", arguments: "{}" } }] }, i);
+      push({ role: "tool", tool_call_id: id, content: `Web search results, those cited in the answer:\n${cited.join("\n")}` }, i);
+    }
     if (isObject(m) && role === "function") {
       if (!open) call({ role: "assistant", content: null }, { name: m.name, arguments: "{}" }, i);
       result(m.content ?? "", i);
@@ -64,7 +83,7 @@ function choiceOf(v: unknown): unknown {
 
 export function modern(req: Json): Modern {
   const list = Array.isArray(req.messages) ? req.messages : [];
-  const old = list.some((m) => isObject(m) && (m.role === "function" || !absent(m.function_call)));
+  const old = list.some((m) => isObject(m) && (m.role === "function" || !absent(m.function_call) || citedBy(m).length > 0));
   const legacy = isLegacy(req);
   if (!old && !legacy) return { body: req, back: (err) => err, field: (name) => name };
 

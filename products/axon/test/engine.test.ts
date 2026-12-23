@@ -448,6 +448,25 @@ const picky = (refuses: (b: ProviderBody) => string | undefined): Script => (spe
   return why ? [fail(400, why)] : [...text("ok"), end()];
 };
 
+test("a country the provider does not search from is left out, for whoever names it next too", async () => {
+  const search = (country: string, city?: string) => ({ type: "web_search_20250305", name: "web_search", user_location: { type: "approximate", country, ...(city && { city }) } });
+  const countryOf = (b: any) => b.tools?.[0].user_location?.country;
+  const { engine, upstream } = setup(picky((b) => (countryOf(b) === "OM" ? "tools.0.web_search_20250305: Country code OM is not supported." : undefined)));
+  const ask = async (tool: object) => {
+    const g = gen({ body: { tools: [tool] as never } });
+    await engine.generate(g);
+    return [g.ignored, (upstream.runs.at(-1)!.spec.body.tools as any)[0].user_location, upstream.runs.length];
+  };
+  const field = "web_search_options.user_location";
+  assert.deepEqual(await ask(search("OM", "Muscat")), [[field], { type: "approximate", city: "Muscat" }, 2]);
+  assert.deepEqual(await ask(search("OM")), [[field], undefined, 3]);
+  assert.deepEqual(await ask(search("DE")), [[], { type: "approximate", country: "DE" }, 4]);
+  // refused at the same moment, each is asked again
+  const both = setup(picky((b) => (countryOf(b) === "OM" ? "tools.0.web_search_20250305: Country code OM is not supported." : undefined)));
+  await Promise.all([1, 2, 3].map(() => both.engine.generate(gen({ body: { tools: [search("OM")] as never } }))));
+  assert.equal(both.upstream.runs.length, 6);
+});
+
 test("a field a model refuses is dropped, named, and not sent to that model again", async () => {
   for (const [field, name, message] of [
     ["temperature", "temperature", "`temperature` is deprecated for this model."],

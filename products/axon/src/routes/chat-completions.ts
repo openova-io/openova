@@ -1,11 +1,11 @@
 import type { FastifyInstance } from "fastify";
-import type { Answer, AnswerToolCall, Citation, Sink } from "../core.js";
+import type { Answer, AnswerToolCall, Sink } from "../core.js";
 import { CustomInput, customInput } from "../custom.js";
 import { isLegacy } from "../legacy.js";
 import { MAX_BODY_BYTES } from "../translate.js";
 import { withFiles } from "./files.js";
 import { KeptChats, keptChatsRoute } from "./kept-chats.js";
-import { bodyOf, callerGone, Events, failStream, fingerprint, flag, honesty, type Json, newId, nowSeconds, type RouteDeps, run, silent, storeOf, streamOf, toGeneration, tokensOf, usageOf } from "./shared.js";
+import { bodyOf, callerGone, Events, failStream, fingerprint, flag, honesty, type Json, newId, nowSeconds, placeOf, type RouteDeps, run, silent, storeOf, streamOf, toGeneration, tokensOf, usageOf } from "./shared.js";
 
 /** The forms in which a call is told. */
 interface Forms {
@@ -29,8 +29,8 @@ function callsOf(calls: AnswerToolCall[], forms: Forms): Json {
   };
 }
 
-const annotationsOf = (citations: Citation[] = []) =>
-  citations.map((c) => ({ type: "url_citation", url_citation: { start_index: c.start, end_index: c.end, title: c.title, url: c.url } }));
+const annotationsOf = ({ text, citations = [] }: Answer) =>
+  citations.map((c) => ({ type: "url_citation", url_citation: { ...placeOf(text, c), title: c.title, url: c.url } }));
 
 function choice(index: number, a: Answer, forms: Forms): Json {
   return {
@@ -39,7 +39,7 @@ function choice(index: number, a: Answer, forms: Forms): Json {
       role: "assistant",
       content: a.text === "" && a.toolCalls.length > 0 ? null : a.text,
       refusal: null,
-      annotations: annotationsOf(a.citations),
+      annotations: annotationsOf(a),
       ...(a.reasoning !== "" && { reasoning_content: a.reasoning, reasoning: a.reasoning }),
       ...callsOf(a.toolCalls, forms),
     },
@@ -89,7 +89,7 @@ class ChunkSink implements Sink {
       const call = choice === index ? a.toolCalls.find((c) => c.id === id) : undefined;
       if (call) this.input(index, tool, reader.rest(call.arguments));
     }
-    if (a.citations) this.delta(index, { annotations: annotationsOf(a.citations) });
+    if (a.citations) this.delta(index, { annotations: annotationsOf(a) });
     this.send([{ index, delta: {}, logprobs: null, finish_reason: reasonOf(a, this.forms), stop_reason: a.stopReason }], this.continuous ? usageOf(tokensOf([a])) : null);
   }
 

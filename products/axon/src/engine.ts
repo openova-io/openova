@@ -76,6 +76,22 @@ function without(body: ProviderBody, field: "temperature" | "top_p" | "top_k"): 
   return rest as ProviderBody;
 }
 
+/** The provider searches the web for users of some countries only, and refuses the others by name. */
+const COUNTRY = /^[`'"]?tools\.\d+\.web_search\w*[`'"]?: Country code ([A-Z]{2}) is not supported/;
+
+/** The body without the country of the user of a web search; undefined when it names none of these. */
+function withoutCountry(body: ProviderBody, refused: ReadonlySet<string>): ProviderBody | undefined {
+  let found = false;
+  const tools = body.tools?.map((t) => {
+    const { country, ...rest } = (t.user_location ?? {}) as Record<string, unknown>;
+    if (typeof country !== "string" || !refused.has(country)) return t;
+    found = true;
+    const { user_location: _, ...tool } = t;
+    return Object.keys(rest).length > 1 ? { ...tool, user_location: rest } : tool;
+  });
+  return found ? { ...body, tools } : undefined;
+}
+
 const EFFORT_BUDGET: Record<string, number> = { low: 2048, medium: 8192, high: 16384, xhigh: 16384, max: 16384 };
 
 /**
@@ -373,10 +389,13 @@ class Assembler {
       return this.stops.hit !== undefined;
     }
     if (e.kind === "search") {
+      // the text before it is complete, unless an answer is still being unwrapped
+      if (!this.unwrap && this.close()) return true;
       this.searches.push(e.search);
       this.send((s) => s.searched?.(this.choice, e.search));
     } else if (e.kind === "cited") {
       this.citations.push(e.citation);
+      if (!this.unwrap) this.send((s) => s.cited?.(this.choice, e.citation));
     } else if (e.kind === "reasoning" && e.text !== "") {
       this.reasoning += e.text;
       this.send((s) => s.reasoning(this.choice, e.text));
@@ -769,10 +788,15 @@ export class AxonEngine implements Engine {
 
   // ---- What the models taught
 
+  /** The countries the provider has refused as a place to search from. */
+  private countries = new Set<string>();
+
   /** The body with everything its model asked for; fields left out are named in g.ignored. */
   private adapted(g: Generation, applied: Set<string>): ProviderBody {
     const known = this.learned.get(g.spec.model);
-    let body = g.spec.body;
+    const placeless = withoutCountry(g.spec.body, this.countries);
+    if (placeless && !g.ignored.includes("web_search_options.user_location")) g.ignored.push("web_search_options.user_location");
+    let body = placeless ?? g.spec.body;
     for (const a of known ? ADAPTATIONS.filter((x) => known.has(x.name)) : []) {
       const changed = a.apply(body);
       if (!changed) continue;
@@ -785,6 +809,12 @@ export class AxonEngine implements Engine {
 
   /** True when the refusal names something that can be left out or said otherwise, and this body did not do so yet. */
   private learn(model: string, text: string, body: ProviderBody, applied: Set<string>): boolean {
+    const country = COUNTRY.exec(text)?.[1];
+    // others may have learned it since this one was sent
+    if (country && withoutCountry(body, new Set([country]))) {
+      this.countries.add(country);
+      return true;
+    }
     if (/^[`'"]?(messages|tools|tool_choice|system|stop_sequences)\b/.test(text)) return false; // about the caller's own words
     const a = ADAPTATIONS.find((x) => !applied.has(x.name) && x.says.test(text) && x.apply(body) !== undefined);
     if (!a) return false;

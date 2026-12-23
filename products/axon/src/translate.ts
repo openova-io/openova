@@ -600,7 +600,7 @@ function searchTool(body: Json, tools: Json[], emulated: Set<string>): Json | un
 }
 
 /** The tools an earlier part of the conversation called; the provider wants a definition for them. */
-function toolsOfHistory(messages: unknown[]): Json[] {
+function toolsOfHistory(messages: unknown[], searching: boolean): Json[] {
   const names = new Set<string>();
   for (const m of messages) {
     if (!isObject(m) || !Array.isArray(m.tool_calls)) continue;
@@ -609,6 +609,7 @@ function toolsOfHistory(messages: unknown[]): Json[] {
       if (isObject(called) && typeof called.name === "string") names.add(called.name);
     }
   }
+  if (searching) names.delete("web_search");
   return [...names].map((name) => ({ name, input_schema: { type: "object", properties: {} } }));
 }
 
@@ -627,7 +628,7 @@ function toolChoice(body: Json, tools: Json[]): Choice & { only?: Set<unknown> }
   };
   const nameOf = (o: Json) => (isObject(o.function) ? o.function.name : isObject(o.custom) ? o.custom.name : o.name);
   if (v === "required") {
-    if (tools.length === 0) throw invalid("tool_choice", "'tool_choice' is only allowed when 'tools' are specified.");
+    if (tools.length === 0 && absent(body.web_search_options)) throw invalid("tool_choice", "'tool_choice' is only allowed when 'tools' are specified.");
     return { type: "any" };
   }
   if (isObject(v) && v.type === "allowed_tools") {
@@ -641,6 +642,8 @@ function toolChoice(body: Json, tools: Json[]): Choice & { only?: Set<unknown> }
     return { type: a.mode === "required" ? "any" : "auto", only: allowed };
   }
   if (isObject(v) && (v.type === "function" || v.type === "custom" || (v.type === undefined && isObject(v.function)))) return { type: "tool", name: known(nameOf(v)) };
+  // web search is no function: it is chosen by its type, as the Responses API has it
+  if (isObject(v) && typeof v.type === "string" && /^web_search/.test(v.type) && !absent(body.web_search_options)) return { type: "tool", name: "web_search" };
   if (isObject(v) && typeof v.type === "string") throw unsupportedParameter("tool_choice", `'tool_choice' of type '${show(v.type)}' is not supported.`);
   throw invalid("tool_choice", "Invalid 'tool_choice': expected 'none', 'auto', 'required' or an object naming a function.");
 }
@@ -663,7 +666,8 @@ function formatOf(body: Json, traits: Traits): Format {
     if (!isObject(schema)) throw invalid(param, `Missing or invalid '${param}': expected a JSON Schema object.`);
     const n: Normalized = normalizeSchema(schema, param);
     const size = { tools: 0, optional: n.optional, unions: n.unions };
-    if (!n.open && fits(traits, size)) return void formats.push({ schema: n.schema, size });
+    // a grammar would have the model answer before it has searched
+    if (!n.open && fits(traits, size) && absent(body.web_search_options)) return void formats.push({ schema: n.schema, size });
     // the provider has no grammar for it: ask in words
     const instruction = `${JSON_INSTRUCTION} It must match this JSON Schema:\n${JSON.stringify(schema)}`;
     formats.push({ instruction, unwrap: "fences", emulated: param.split(".")[0] });
@@ -890,7 +894,7 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
   // too much for one grammar: the answer's format keeps its own, the tools go without
   if (!fits(traits, size, ...(format.size ? [format.size] : []))) given = toolsOf(offered, emulated, false).tools;
   const search = searchTool(req, given, emulated);
-  const tools = [...(given.length > 0 ? given : toolsOfHistory(list)), ...(search ? [search] : [])];
+  const tools = [...(given.length > 0 ? given : toolsOfHistory(list, search !== undefined)), ...(search ? [search] : [])];
   // tools that only the history knows are not on offer
   if (given.length === 0 && !search) choice.type = "none";
   let forced = choice.type === "any" || choice.type === "tool";
