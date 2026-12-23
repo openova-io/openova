@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T06:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-23T07:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10682](https://github.com/openova-io/openova/issues/10682) | PRD-605 Outbox relay and the events operations | Other |
 | [#10683](https://github.com/openova-io/openova/issues/10683) | SEC-273 Image verification denies; check SEC-G14 | Other |
 | [#10690](https://github.com/openova-io/openova/issues/10690) | MIG-122 Plan validation | Other |
 | [#10699](https://github.com/openova-io/openova/issues/10699) | SEC-274 Delete the second image verifier: kit slot 32 and platform/sigstore | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11252](https://github.com/openova-io/openova/issues/11252) | A new chart turns the catalogue pin check red on every later pull request until  | Other |
 | [#11255](https://github.com/openova-io/openova/issues/11255) | feat(axon): OpenAI/vLLM parity, cache-aware stateless turns, cache-affine login  | Other |
 | [#11289](https://github.com/openova-io/openova/issues/11289) | CMP-154 Secrets axis: the signals of the secrets area | Other |
+| [#11301](https://github.com/openova-io/openova/issues/11301) | bp-agenity: a restart of the workspace Pod loses the daemon's data | Other |
 
 ---
 
@@ -308,7 +308,9 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-23T06:34 | [#11298](https://github.com/openova-io/openova/pull/11298) | fix(ci-runner): the repository's own runner stages and signs |  |
+| 2026-12-23T06:49 | [#11297](https://github.com/openova-io/openova/pull/11297) | #7087 | docs(runbooks): the virtual-machine migration runbook and it |
 | 2026-12-23T06:17 | [#11296](https://github.com/openova-io/openova/pull/11296) | fix(release-cut): the cut's job has the registry credential  |  |
+| 2026-12-23T06:49 | [#11295](https://github.com/openova-io/openova/pull/11295) | test(acceptance): judge a single-region Sovereign on a new c |  |
 | 2026-12-22T20:32 | [#11293](https://github.com/openova-io/openova/pull/11293) | #7087 | docs(ledger): plan update |
 | 2026-12-22T21:32 | [#11292](https://github.com/openova-io/openova/pull/11292) | fix(huawei): the sweep counts only the deployment's own, rea |  |
 | 2026-12-22T19:59 | [#11288](https://github.com/openova-io/openova/pull/11288) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-21T22:10 | [#11247](https://github.com/openova-io/openova/pull/11247) | fix(ci): the runner records a dispatch from a job that runs  |  |
 | 2026-12-21T22:19 | [#11246](https://github.com/openova-io/openova/pull/11246) | #11242 | fix(firstboot): the program composes the release registry's  |
 | 2026-12-22T00:32 | [#11245](https://github.com/openova-io/openova/pull/11245) | #11236 | fix(infra): the image capture takes only a stopped build mac |
-| 2026-12-21T19:23 | [#11244](https://github.com/openova-io/openova/pull/11244) | #11230 | fix(site-tunnel): the site tunnel's values have one named sh |
-| 2026-12-21T18:34 | [#11243](https://github.com/openova-io/openova/pull/11243) | #11240 | fix(first-boot): the program renders the join file, installs |
 
 ---
 
