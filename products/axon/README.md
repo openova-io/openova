@@ -226,11 +226,11 @@ role `axon-credential`. A child receives the access token alone.
 mount fails whole when one path is missing, so each path must exist first: from the
 one placeholder of `generatedSecrets` the chart makes a birth Job per login that
 creates an empty document, and never replaces a stored one. Then store the
-document of the second account at its path and restart `axon/axon`. Until then
-the login is passed over. The route of catalyst-api stores `e1` only; another
-login's document is written by an identity that may update its path. That route
-shows the summary of `/stats` beside the stored version of `e1`; the state of each
-login is under `pool` in `/stats`.
+document of the second account, as a sovereign-admin, and restart `axon/axon`.
+Until then the login is passed over. The route is catalyst-api's
+`PUT /api/v1/sovereign/simulation-credential?login=e2`; `GET` of the same address
+gives the stored version and that login's state. Without `login` the route stores
+`e1`, and its `GET` shows the summary of the pool.
 
 **Operations.**
 
