@@ -627,8 +627,8 @@ export class AxonEngine implements Engine {
     let last: Kind | undefined;
     /** Refused with 403 without a word on whether the login or the request is at fault. */
     const doubted: Given[] = [];
-    /** By two logins, so it is about the request. */
-    let denied = false;
+    /** The answer when no login is left after two of them: it is about the request. */
+    let denied: HttpError | undefined;
     /** A login has refused the request itself. */
     let asked = false;
     /** Sign-ins have; a key is another plan. */
@@ -642,11 +642,15 @@ export class AxonEngine implements Engine {
       try {
         login = this.o.logins.acquire({ prefer, loose: home?.loose, exclude: tried, model: g.spec.model, keysOnly });
       } catch (err) {
-        // The pool's error has the wait for a login that is back later. It is the answer unless the request itself
-        // was refused, by its words or by two logins. The doubted ones do not rest: nobody showed that it was them.
-        const later = err instanceof HttpError && err.retryAfter !== undefined && (last === "limit" || (!asked && !denied));
+        // The doubted ones do not rest: nobody showed that it was them.
+        if (denied) throw denied;
+        // The pool's error has the wait for a login that is back later. It is the answer unless a login refused the request.
+        const later = err instanceof HttpError && err.retryAfter !== undefined && (last === "limit" || !asked);
         if (refused && !later) throw refused;
-        if (tried.size === 0 && err instanceof HttpError && err.status === 429) this.count.rejected429++;
+        if (err instanceof HttpError && err.status === 429) {
+          err.retryAfter ??= 60;
+          if (tried.size === 0) this.count.rejected429++;
+        }
         throw err;
       }
       if (refused) {
@@ -696,8 +700,9 @@ export class AxonEngine implements Engine {
         this.o.logins.failed(login.name, login.token, as, g.spec.model, { spentUntil: spentUntil(status, text), doubtful, said: hiding(login.token, text) });
       }
       // two logins with the same 403 make it one of the request; so does one with a key that has no permission
-      denied = status === 403 && (doubted.length > 1 || (doubted.length === 1 && doubted[0].name !== login.name && login.key !== undefined));
-      const error = errorFor(denied ? "request" : kind, status, text, login, g.spec.model);
+      const twice = status === 403 && (doubted.length > 1 || (doubted.length === 1 && doubted[0].name !== login.name && login.key !== undefined));
+      const error = errorFor(twice ? "request" : kind, status, text, login, g.spec.model);
+      if (twice) denied = error;
       this.count.upstreamErrors += kind === "caller" || kind === "request" ? 0 : 1;
       if (a.sent) throw error;
       if (kind === "caller") {

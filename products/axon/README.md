@@ -174,8 +174,8 @@ For each request that is not bound to a login by its cache, the strategy picks:
   each rests, is refused, or is at the caps above. A sign-in that is overloaded
   (529) is asked once more, not replaced by a key. With keys alone they take all.
   A key has no windows and no meter. A 429 rests it for 10 seconds, a refusal (401,
-  403) for 5 minutes, and an account with nothing left to spend (its month or its
-  balance) for 10 minutes at a time.
+  or a 403 about the key) for 5 minutes, and an account with nothing left to spend
+  (its month or its balance) for 10 minutes at a time.
 
 A login is **owned** or **followed**:
 

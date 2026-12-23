@@ -622,6 +622,8 @@ test("a key beside sign-ins: who rests, who answers, and what the caller hears",
     ["a refusal nobody knows, beside a limited sign-in", { a: [fail(429, "limit")], k: [odd] }, [429, 60], { a: 60 }],
     ["the same refusal by both is one of the request", { a: [odd], k: [odd] }, [403, undefined], {}],
     ["so is one by a sign-in, when the key has no permission", { a: [odd], k: [fail(403, ARN)] }, [403, undefined], { k: 300 }],
+    ["and it stays one, whatever happens to the next login", { a: [odd], b: [odd], k: [fail(401, "x")] }, [403, undefined], { k: 300 }],
+    ["or when the next one is limited", { a: [odd], b: [odd], k: [fail(429, "limit")] }, [403, undefined], { k: 10 }],
     ["a key without permission, alone", { k: [fail(403, ARN)] }, [503, undefined], { k: 300 }],
     ["a refusal nobody knows, of a key alone", { k: [odd] }, [503, undefined], {}],
     ["a spent key and a good one", { k: [fail(402, "billing")], k2: ok }, "ok", { k: 600 }],
@@ -650,6 +652,17 @@ test("a key beside sign-ins: who rests, who answers, and what the caller hears",
       now = 0;
     }
   }
+});
+
+test("a login that goes while it is asked once more leaves a wait, not a bare 429", async () => {
+  const logins = pool("a", "b");
+  const { engine } = setup((_, token) => {
+    if (token === "tok-a") return [fail(429, "Extra usage is required for long context requests.")];
+    logins.failed("b", "tok-b", 401); // another run hears it
+    return [fail(529, "overloaded")];
+  }, { logins });
+  const err = await rejects(engine.generate(gen()), 429, "rate_limit_exceeded");
+  assert.equal(err.retryAfter, 60);
 });
 
 test("the deadline answers 504 and ends the run", async () => {
