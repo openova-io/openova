@@ -261,6 +261,9 @@ login is under `pool` in `/stats`.
 
 **Operations.**
 
+- `helm test axon --namespace axon` asks the model port for its models, and keeps
+  a small file, reads it back and deletes it. It asks no model, so it passes before a
+  login is stored.
 - With no document stored, `/stats` reports `absent` and every answer is 503
   `simulation_credential_invalid`.
 - State `conflict`: another writer changed the document, and Axon stopped
