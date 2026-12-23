@@ -466,7 +466,7 @@ if [ "$MODE" = "self-test" ]; then
   F="${WORK}/fixture"
   mkdir -p "$F/clusters/_template/bootstrap-kit" "$F/clusters/_template/fixture-raw" "$F/platform/fixture/chart/templates" \
     "$F/products" "$F/${MODULE_REL}" "$F/infra/providers/_shared/k3s-images" "$F/tests/fixtures/variables"
-  printf 'resources:\n  - 01-fixture.yaml\n  - 02-fixture-base.yaml\n  - 12b-raw.yaml\n' > "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
+  printf 'resources:\n  - 01-fixture.yaml\n  - 02-fixture-base.yaml\n  - 03-fixture-defaults.yaml\n  - 12b-raw.yaml\n' > "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
   cat > "$F/clusters/_template/bootstrap-kit/01-fixture.yaml" <<'YAML'
 # ${A comment the substitution never sees}
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -504,6 +504,44 @@ spec:
   values:
     enabled: true
     image: ghcr.io/openova-io/openova/fixture-base:kit1
+    package: xpkg.upbound.io/crossplane-contrib/fixture-base-provider:kit1
+YAML
+  # A release only a values document of the kit switches on (valuesFrom without a
+  # targetPath), as the storefront of slot 13 is: spec.values wins over it, and
+  # the optional document no file carries changes nothing.
+  cat > "$F/clusters/_template/bootstrap-kit/03-fixture-defaults.yaml" <<'YAML'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fixture-defaults
+  namespace: flux-system
+data:
+  values.yaml: |
+    # the switch of the fixture storefront
+    enabled: ${FIXTURE_STORE_ENABLED:-true}
+    image: ghcr.io/openova-io/openova/fixture-store:document
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-fixture-store
+  namespace: flux-system
+spec:
+  releaseName: fixture-store
+  targetNamespace: fixture
+  chart:
+    spec:
+      chart: bp-fixture
+      version: 1.0.0
+  valuesFrom:
+    - kind: ConfigMap
+      name: fixture-defaults
+      valuesKey: values.yaml
+    - kind: ConfigMap
+      name: fixture-settings
+      optional: true
+  values:
+    image: ghcr.io/openova-io/openova/fixture-store:kit1
     package: xpkg.upbound.io/crossplane-contrib/fixture-base-provider:kit1
 YAML
   cat > "$F/clusters/_template/bootstrap-kit/12b-raw.yaml" <<'YAML'
@@ -548,6 +586,8 @@ YAML
     xpkg.upbound.io/crossplane-contrib/fixture-provider:kit1 xpkg.upbound.io/crossplane-contrib/fixture-fn:v1 ghcr.io/openova-io/openova/fixture-base:kit1; do
     expect "the list holds $img" 0 "$rc" "^${img}$" "$out"
   done
+  expect "the list holds the image of a release only a values document of the kit switches on" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-store:kit1$" "$out"
+  lacks "  and spec.values wins over that document" "fixture-store:document" "$out"
   lacks "  but not the package of a kind that is not a Crossplane package" "fixture-not-an-image" "$out"
   expect "a Plan's name-only image is listed at the Plan's version, as the node pulls it" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-plan:v1.0.0-fx1$" "$out"
   expect "  and counts each source" 0 "$rc" "^  ℹ source raw: 2 image(s), 1 first-party$" "$out"
@@ -557,6 +597,12 @@ YAML
   lacks "  and its Crossplane package" "fixture-provider:kit1" "$out"
   out="$(cd "$F" && env -u KIT_VALUE_SETS ROOT="$F" IMAGE_PATH_BIN="$TOOL" bash "${SCRIPT_DIR}/check-freshprov-image-registry.sh" --list-images 2>&1)"; rc=$?
   expect "the renderer's own default value sets lay the overlay on too" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-app:kit1$" "$out"
+  store="$F/clusters/_template/bootstrap-kit/03-fixture-defaults.yaml"; cp "$store" "${WORK}/store.keep"
+  sed -i 's/^  name: fixture-defaults$/  name: fixture-elsewhere/' "$store"
+  out="$(ls1)"; rc=$?
+  expect "a required values document that no file of the kit carries fails the source" 2 "$rc" "^IMAGE-PATH FAIL 0/0: the source 'kit' could not be read" "$out"
+  expect "  and is named" 2 "$rc" "values document ConfigMap/fixture-defaults values.yaml is required" "$out"
+  cp "${WORK}/store.keep" "$store"
   mkdir -p "$F/clusters/_template/bootstrap-kit/folder-entry"
   cp "$F/clusters/_template/bootstrap-kit/kustomization.yaml" "${WORK}/kustomization.keep"
   printf '  - folder-entry\n' >> "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
