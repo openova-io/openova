@@ -155,7 +155,6 @@ test("compact: what is no summary, and what is not finished", async () => {
     s.engine.script = script;
     assert.equal((await post({}, "/compact")).status, 502);
   }
-  assert.equal((await json(post({ context_management: [{ type: "compaction", compact_threshold: 1000 }] }))).error.param, "context_management");
 });
 
 test("an uploaded file is named by its id, and stays so in the kept item", async () => {
@@ -185,9 +184,9 @@ test("an uploaded file is named by its id, and stays so in the kept item", async
 });
 
 test("OpenAI's fields without a meaning here are named, not refused", async () => {
-  const r = await post({ background_options: {}, storage_routing: "x", access_programs: null });
+  const r = await post({ background_options: { completion_window: "2h" }, image: {}, storage_routing: "x", access_programs: null });
   assert.equal(r.status, 200);
-  assert.deepEqual(names(r, "ignored"), ["background_options", "storage_routing"]);
+  assert.deepEqual(names(r, "ignored"), ["image", "storage_routing"]);
 });
 
 // ── Web search ──────────────────────────────────────────────────────
@@ -235,7 +234,7 @@ test("a web search is an item between the texts, its sources are annotations", a
     s.engine.seen = [];
     assert.equal((await post({ input: "and", tools: [search], ...more })).status, 200);
     const cited = "Web search results, those cited in the answer:\n- A (https://a.example)";
-    assert.deepEqual(sent().map((m) => m.content.map((b: any) => b.text ?? b.input ?? b.content)), [["hi"], [{}], [cited], ["Look \ud83d\ude00", "\ud83d\ude00Muscat"], ["and"]]);
+    assert.deepEqual(sent().map((m) => m.content.map((b: any) => b.text ?? b.input ?? b.content[0].text)), [["hi"], [{}], [cited], ["Look \ud83d\ude00", "\ud83d\ude00Muscat"], ["and"]]);
     assert.deepEqual(s.engine.seen[0].spec.body.tools!.map((t: any) => t.name), ["web_search"]);
   }
 });

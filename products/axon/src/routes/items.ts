@@ -92,9 +92,11 @@ export function inputItem(raw: unknown, param: string, id: (type: string) => str
       return { id: own(type), type, status: "completed", action: isObject(raw.action) ? raw.action : { type: "search" } };
     case "compaction": {
       const encrypted_content = field("encrypted_content");
-      if (summaryOf(encrypted_content) === undefined) throw bad(`The content of '${param}' could not be read: send back the item as POST /v1/responses/compact gave it.`, `${param}.encrypted_content`);
+      if (summaryOf(encrypted_content) === undefined && wholeOf(encrypted_content) === undefined) throw bad(`The content of '${param}' could not be read: send the item back as it came.`, `${param}.encrypted_content`);
       return { id: own(type), type, encrypted_content };
     }
+    case "compaction_trigger":
+      throw bad("A 'compaction_trigger' must be the last item of 'input'.", param);
     case "item_reference":
       return { type, id: field("id") };
   }
@@ -105,20 +107,103 @@ const isCall = (item: Item) => item.type === "function_call" || item.type === "c
 const isOutput = (item: Item) => item.type === "function_call_output" || item.type === "custom_tool_call_output";
 
 /** What later turns see of an output: a call that was cut off cannot be answered. */
-export const usable = (item: Item) => item.type === "message" || (isCall(item) && item.status === "completed");
+export const usable = (item: Item) => item.type === "message" || item.type === "compaction" || (isCall(item) && item.status === "completed");
 /** The same for a conversation, which holds inputs too. */
 export const seen = (item: Item) => !isCall(item) || item.status === "completed";
 
 // ── Compaction ───────────────────────────────────────────────────────
 // The summary travels in the caller's hands, so it is worth no more than the caller's own word: it comes
-// back as text of the user.
+// back as text of the user. POST /v1/responses/compact gives it beside the messages it leaves as they
+// are. A response that compacts its own context gives one item for all that came before it: `Whole`.
 
 const SEALED = "axon1.";
+const WHOLE = "axon2.";
 
-export const sealed = (summary: string) => SEALED + Buffer.from(summary, "utf8").toString("base64url");
+/** Without its second half the model takes the messages that stay for questions without an answer, and begins again. */
+const SUMMARY =
+  "Summary of the conversation up to here, written by the assistant. Everything the user asked or ordered before this message has been dealt with and is not to be done again, except what the summary calls open:\n";
 
-function summaryOf(content: string): string | undefined {
-  return content.startsWith(SEALED) ? Buffer.from(content.slice(SEALED.length), "base64url").toString("utf8") : undefined;
+/** `said`: what the operator said before the summary; `open`: what the model has not answered yet. */
+export interface Whole { said: Item[]; summary: string; open: Item[] }
+
+const seal = (mark: string, content: string) => mark + Buffer.from(content, "utf8").toString("base64url");
+const unseal = (mark: string, content: string) => (content.startsWith(mark) ? Buffer.from(content.slice(mark.length), "base64url").toString("utf8") : undefined);
+
+export const sealed = (summary: string) => seal(SEALED, summary);
+export const sealedWhole = (whole: Whole) => seal(WHOLE, JSON.stringify(whole));
+const summaryOf = (content: string) => unseal(SEALED, content);
+
+function wholeOf(content: string): Whole | undefined {
+  const value = unseal(WHOLE, content);
+  if (value === undefined) return undefined;
+  const parts = (list: unknown[]) =>
+    list.map((raw) => {
+      const item = inputItem(raw, "item", () => "");
+      if (item.type !== "message" && !isCall(item) && !isOutput(item)) throw new Error("no part of a conversation");
+      return item;
+    });
+  try {
+    const { said, summary, open } = JSON.parse(value) as Whole;
+    return { said: parts(said), summary: text(summary, "summary"), open: parts(open) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** The items as the model sees them: the last item that stands for all before it is opened. */
+export function current(items: Item[]): Item[] {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const whole = items[i].type === "compaction" ? wholeOf(items[i].encrypted_content as string) : undefined;
+    if (whole) return [...whole.said, { ...items[i], encrypted_content: sealed(whole.summary) }, ...whole.open, ...items.slice(i + 1)];
+  }
+  return items;
+}
+
+// ── Size ─────────────────────────────────────────────────────────────
+
+/** What a picture or a file counts for: its bytes tell nothing. */
+const ATTACHED = " ".repeat(6000);
+
+/** About how many tokens a value has: one for four bytes. */
+export const tokensIn = (value: unknown): number =>
+  Math.ceil(Buffer.byteLength(JSON.stringify(value, (key, v) => (typeof v === "string" && (key === "file_data" || v.startsWith("data:")) ? ATTACHED : v)) ?? "") / 4);
+
+const sizeOf = ({ id: _id, type: _type, status: _status, ...item }: Item) => tokensIn(item);
+export const sizeOfAll = (items: Item[]) => items.reduce((n, item) => n + sizeOf(item), 0);
+
+const isSaid = (item: Item) => item.type === "message" && item.role !== "assistant";
+
+/** Where the part begins that the model has not answered yet: the last messages, and the calls whose outputs came. */
+export function unanswered(items: Item[]): number {
+  let i = items.length;
+  while (i > 0 && (isSaid(items[i - 1]) || isOutput(items[i - 1]))) i--;
+  if (items.slice(i).some(isOutput)) while (i > 0 && isCall(items[i - 1])) i--;
+  return i;
+}
+
+/** Messages as a quotation, a picture or a file named only. */
+export const quoted = (items: Item[]) => items.map((item) => `<message>\n${(item.content as Json[]).map((p) => p.text ?? "[attachment]").join("\n")}\n</message>`).join("\n");
+
+/** What was said to the model: all of the operator, and of the user the latest that fits the limit. */
+export function lastWords(items: Item[], limit: number): Item[] {
+  let left = limit;
+  return items.filter(isSaid).reverse().filter((item) => item.role !== "user" || (left -= sizeOf(item)) >= 0).reverse();
+}
+
+/**
+ * The conversation without its beginning, so that it fits the limit; what the operator said stays.
+ * It is cut in steps: the next turns cut at the same place, and find their beginning in the cache.
+ */
+export function lately(items: Item[], limit: number): Item[] {
+  const over = sizeOfAll(items) - limit;
+  if (over <= 0) return items;
+  const step = Math.max(1, Math.ceil(limit / 8));
+  const end = unanswered(items);
+  let from = 0;
+  for (let drop = Math.ceil(over / step) * step; drop > 0 && from < end; from++) drop -= sizeOf(items[from]);
+  const rest = items.slice(from);
+  const calls = new Set(rest.filter(isCall).map((call) => call.call_id));
+  return [...items.slice(0, from).filter((item) => isSaid(item) && item.role !== "user"), ...rest.filter((item) => !isOutput(item) || calls.has(item.call_id))];
 }
 
 // ── Items to chat messages ───────────────────────────────────────────
@@ -190,7 +275,7 @@ export function toMessages(items: Item[]): Json[] {
       messages.push({ role: item.role, content: (item.content as Json[]).map(chatPart) });
     } else if (item.type === "compaction") {
       answerCalls();
-      messages.push({ role: "user", content: `Summary of the conversation up to here, written by the assistant:\n${summaryOf(item.encrypted_content as string)}` });
+      messages.push({ role: "user", content: SUMMARY + summaryOf(item.encrypted_content as string) });
     }
   }
   answerCalls();

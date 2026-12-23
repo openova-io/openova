@@ -55,12 +55,13 @@ async function load(files: Listed<FileObject>, request: FastifyRequest, id: unkn
   return undefined;
 }
 
+/** The files one request has read, by their id: named twice, read once. */
+export type Files = Map<unknown, { filename: string; url: string }>;
+
 /** Puts the content of an uploaded file where a message of chat form names it by `file_id`. */
-export async function withFiles(deps: RouteDeps, request: FastifyRequest, messages: unknown): Promise<void> {
+export async function withFiles(deps: RouteDeps, request: FastifyRequest, messages: unknown, found: Files = new Map()): Promise<void> {
   if (!Array.isArray(messages)) return;
   const files = filesOf(deps);
-  /** Named twice, read once. */
-  const found = new Map<unknown, { filename: string; url: string }>();
   for (const [i, m] of messages.entries()) {
     if (!isObject(m) || !Array.isArray(m.content)) continue;
     for (const [j, part] of m.content.entries()) {

@@ -37,7 +37,7 @@ Port 3000, the model port:
 | `POST /v1/responses/input_tokens`, `POST /v1/responses/compact` | emulated: the count is a request of one token, the compaction a summary that the model writes |
 | `/v1/conversations`, `/v1/conversations/{id}`, `/v1/conversations/{id}/items`, `/v1/conversations/{id}/items/{item}` | as OpenAI; kept in the store of the responses, so an unused one goes after `AXON_RESPONSE_TTL_MS` |
 | `POST /v1/completions` | the legacy text route, emulated by an instruction |
-| `GET /v1/models`, `GET /v1/models/{id}` | the names of the model map; the real model behind a name is not told |
+| `GET /v1/models`, `GET /v1/models/{id}` | the names of the model map; the real model behind a name is not told. `DELETE` answers 403: the operator names the models |
 | `GET /health`, `/ping`, `/version`, `/metrics` | as vLLM; no key needed |
 
 Every list has what is still kept: an object that made room for others is in none.
@@ -97,8 +97,12 @@ is always a 400; of an ignored or unused field it may be accepted.
 | Responses: `background` | native; needs `store`. It waits up to an hour for a place. At most 64 at once, 32 for one organization, then 429. After a restart, one that was under way is `failed` |
 | Responses: `conversation`, tools of type `custom`, `file_id` | native |
 | Responses: `text.verbosity`, a `reasoning.summary` other than `auto` | emulated |
-| Responses: `truncation: auto`, `include` (but for `web_search_call.action.sources`, which is native), `max_tool_calls`, `background_options`, `access_programs`, `storage_routing` | ignored |
-| Responses: other built-in tools, `prompt`, `context_management`, `top_logprobs` | refused |
+| Responses: `max_tool_calls` | native: the limit of the web searches, the one built-in tool |
+| Responses: `context_management` with `compaction` and its `compact_threshold`, an input that ends with a `compaction_trigger` | emulated: the model writes a summary of the context, and one `compaction` item takes its place in the output, for the model and for the turns after it. The user's latest messages, up to a quarter of the threshold, stand in it word for word, and what the model has not answered yet stays whole. The size is an estimate of one token for four bytes; without a threshold it is three quarters of the model's context. Nothing is compacted where it would save less than a quarter of the threshold. The usage holds both runs |
+| Responses: `truncation: auto` | emulated where it is needed: when the provider finds the context too long, its beginning is dropped, in steps so that the next turns find the rest in the cache. What the operator said stays, and what the model has not answered yet |
+| Responses: `background_options` | native: a response is generated as soon as there is a place, which is within each `completion_window` |
+| Responses: `include` (but for `web_search_call.action.sources`, which is native), `access_programs`, `storage_routing`, `image` | ignored |
+| Responses: other built-in tools, `prompt`, `top_logprobs`, items of type `configuration_update` and `additional_tools` | refused |
 
 A model may refuse a field that this table calls native. Axon then leaves the
 field out for that model, tries again before anything has reached the caller, and
@@ -209,8 +213,8 @@ Chart values:
 | `axon.logins` | `[e1]` | the owned logins, `e1`, `e2` and so on, in the order of `fill-first` |
 | `axon.pool.strategy`, `.capFiveHour`, `.capWeek` | `least-utilized`, `95`, `98` | the pool |
 | `axon.modelMap`, `axon.cacheTtl` | `sim-default`, `sim-fast`; `5m` | as the variables |
-| `axon.maxActive`, `axon.warmMax`, `axon.warmIdleMs` | `4`, `2`, `300000` | as the variables |
-| `axon.rssActiveMi`, `axon.rssWarmMi` | `223`, `200` | memory of one child. The limit is 512Mi + `rssActiveMi` x `maxActive` + `rssWarmMi` x `warmMax`: 1804Mi at the defaults |
+| `axon.maxActive`, `axon.warmMax`, `axon.warmIdleMs` | `8`, `2`, `300000` | as the variables |
+| `axon.rssActiveMi`, `axon.rssWarmMi` | `223`, `200` | memory of one child. The limit is 512Mi + `rssActiveMi` x `maxActive` + `rssWarmMi` x `warmMax`: 2696Mi at the defaults |
 | `openbao.address` | empty | empty: this region's OpenBao at the stage of `global.openbaoListenerStage`. With https the Pod trusts the CA of its listener |
 | `egress.hosts` | the provider's API host and token host | the only hosts outside the cluster that Axon reaches |
 | `generatedSecrets` | `{}` | values for the birth Job of `secrets-lib`; kit slot 82 lists the placeholder |

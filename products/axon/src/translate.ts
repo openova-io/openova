@@ -588,12 +588,14 @@ function searchTool(body: Json, tools: Json[], emulated: Set<string>): Json | un
   if (!absent(near) && !isObject(near)) throw invalid(at, `Invalid type for '${at}': expected an object.`);
   const place = Object.entries(near ?? {}).filter(([k, v]) => ["city", "region", "country", "timezone"].includes(k) && !absent(v));
   if (place.some(([, v]) => typeof v !== "string")) throw invalid(at, `Invalid '${at}': expected texts.`);
+  const most = (o.max_uses ?? SEARCHES[size]) as number;
+  if (!Number.isInteger(most) || most < 1) throw invalid("web_search_options.max_uses", "Invalid 'web_search_options.max_uses': expected an integer of at least 1.");
   const domains = o.allowed_domains;
   if (!absent(domains) && !(Array.isArray(domains) && domains.every((d) => typeof d === "string"))) throw invalid("web_search_options.allowed_domains", "Invalid 'web_search_options.allowed_domains': expected a list of domains.");
   return {
     type: "web_search_20250305",
     name: "web_search",
-    max_uses: SEARCHES[size],
+    max_uses: Math.min(most, SEARCHES[size]),
     ...(!absent(domains) && domains.length > 0 && { allowed_domains: domains }),
     ...(place.length > 0 && { user_location: { type: "approximate", ...Object.fromEntries(place) } }),
   };

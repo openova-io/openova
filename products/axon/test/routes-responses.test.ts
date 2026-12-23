@@ -224,7 +224,7 @@ test("the fields reach the provider, and the headers name the others", async () 
   assert.deepEqual(body.tool_choice, { type: "tool", name: "f", disable_parallel_tool_use: true });
   assert.equal(body.temperature, 0.2);
   assert.equal(cacheTtl, "1h");
-  assert.deepEqual(r.headers.get("x-openova-ignored")!.split(",").sort(), ["include", "max_tool_calls", "truncation"]);
+  assert.deepEqual(r.headers.get("x-openova-ignored")!.split(",").sort(), ["include"]);
   assert.equal(r.headers.get("x-openova-emulated"), "text.verbosity");
   const echoed = await r.json();
   assert.deepEqual(echoed.text.format.schema, schema);
@@ -242,8 +242,8 @@ test("what is refused, and under the name it has here", async () => {
     [{ input: user([{ type: "input_audio" }]) }, "input[0].content[0].type", "unsupported_content"],
     [{ input: [{ type: "function_call", name: "f", arguments: "{}" }] }, "input[0].call_id"], [{ input: [{ type: "function_call_output", call_id: "nope", output: "x" }] }, "input"],
     [{ input: [{ type: "computer_call" }] }, "input[0].type", "unsupported_parameter"], [{ input: [{ role: "user", content: "x", id: 5 }] }, "input[0].id"],
-    [{ background: "x" }, "background"], [{ context_management: [] }, "context_management", "unsupported_parameter"], [{ prompt: { id: "p" } }, "prompt", "unsupported_parameter"],
-    [{ tools: [{ type: "web_search" }] }, "tools[0].type", "unsupported_parameter"], [{ tools: {} }, "tools"], [{ tools: [{ type: "function", name: "a b" }] }, "tools[0].name"],
+    [{ background: "x" }, "background"], [{ background_options: { completion_window: "9h" } }, "background_options.completion_window"], [{ prompt: { id: "p" } }, "prompt", "unsupported_parameter"],
+    [{ tools: [{ type: "file_search" }] }, "tools[0].type", "unsupported_parameter"], [{ tools: {} }, "tools"], [{ tools: [{ type: "function", name: "a b" }] }, "tools[0].name"],
     [{ tools: [{ type: "function", name: "f", parameters: 5 }] }, "tools[0].parameters"], [{ tool_choice: { type: "file_search" } }, "tool_choice", "unsupported_parameter"],
     [{ text: { format: { type: "json_schema", name: "x" } } }, "text.format.schema"], [{ text: { format: { type: "yaml" } } }, "text.format.type"], [{ text: 5 }, "text"], [{ text: { verbosity: "loud" } }, "text.verbosity"],
     [{ reasoning: { effort: "extreme" } }, "reasoning.effort"], [{ reasoning: { summary: "x" } }, "reasoning.summary"], [{ max_output_tokens: 0 }, "max_output_tokens"], [{ temperature: 9 }, "temperature"],

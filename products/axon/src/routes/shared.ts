@@ -88,6 +88,9 @@ export function fingerprint(modelMap: Record<string, string>): string {
   return `fp_${createHash("sha256").update(JSON.stringify(entries)).digest("hex").slice(0, 10)}`;
 }
 
+/** The context of a model in tokens, unless the operator says otherwise. */
+export const DEFAULT_MODEL_LEN = 200000;
+
 export interface Tokens { prompt: number; cached: number; written: number; completion: number; reasoning: number }
 
 /** The answers of one prompt: the prompt counts once (choice 0), the output of every answer. */

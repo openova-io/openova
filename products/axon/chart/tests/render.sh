@@ -137,8 +137,8 @@ is "the request bodies held at once fit the parent's 512Mi" "$(env AXON_MAX_BUFF
 if yq "$c.env[].name" "$TMP/dep.yaml" | grep -i -E 'PASSWORD|TOKEN|KEY|SECRET'; then fail "a variable above has a secret-shaped name with a plain value"; else pass "no variable has a secret-shaped name"; fi
 
 echo "[bp-axon] R5: the memory limit"
-# 512 + 223 x 4 + 200 x 2 = 1804.
-is "at the defaults" "$(yq "$c.resources.limits.memory" "$TMP/dep.yaml")" "1804Mi"
+# 512 + 223 x 8 + 200 x 2 = 2696.
+is "at the defaults" "$(yq "$c.resources.limits.memory" "$TMP/dep.yaml")" "2696Mi"
 cat > "$TMP/values-small.yaml" <<EOF
 axon: {maxActive: 1, warmMax: 0, warmIdleMs: 3600000, rssActiveMi: 223.1, cacheTtl: 1h, pool: {strategy: fill-first, capFiveHour: 80.5}}
 EOF

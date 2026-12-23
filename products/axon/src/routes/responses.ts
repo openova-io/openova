@@ -9,10 +9,12 @@ import { toHttpError } from "../http.js";
 import type { ResponseStore } from "../store.js";
 import { MAX_BODY_BYTES, normalizeSchema } from "../translate.js";
 import { append, type Conversation, Conversations, conversationsRoute, noConversation } from "./conversations.js";
-import { withFiles } from "./files.js";
-import { CONVERSATION_ID, INPUT, inputItem, type Item, ITEM_ID, itemId, newOwner, RESPONSE_ID, sealed, seen, text, toMessages, usable } from "./items.js";
+import { type Files, withFiles } from "./files.js";
+import {
+  CONVERSATION_ID, current, INPUT, inputItem, type Item, ITEM_ID, itemId, lastWords, lately, newOwner, RESPONSE_ID, quoted, sealed, sealedWhole, seen, sizeOfAll, text, tokensIn, toMessages, unanswered, usable,
+} from "./items.js";
 import { pageOf } from "./listed.js";
-import { bad, bodyOf, callerGone, Events, failStream, flag, honesty, isObject, type Json, metadataOf, nowSeconds, organizationOf, placeOf, type RouteDeps, run as generate, silent, storeOf, toGeneration, type Tokens, tokensOf } from "./shared.js";
+import { bad, bodyOf, callerGone, DEFAULT_MODEL_LEN, Events, failStream, flag, honesty, isObject, type Json, metadataOf, nowSeconds, organizationOf, placeOf, type RouteDeps, run as generate, silent, storeOf, toGeneration, type Tokens, tokensOf } from "./shared.js";
 
 const unsupported = (message: string, param: string) => bad(message, param, "unsupported_parameter");
 
@@ -67,10 +69,10 @@ function searchOf(tool: Json, at: string): Json {
   return { type, filters, search_context_size, user_location };
 }
 
-/** The search in chat's form. A size that was not asked for is not named as emulated. */
-function chatSearch(tools: unknown): Json | undefined {
+/** The search in chat's form. A size that was not asked for is not named as emulated. The search is the one built-in tool, so `max_tool_calls` is its limit. */
+function chatSearch({ tools, max_tool_calls }: Json): Json | undefined {
   const tool = Array.isArray(tools) ? tools.find(isSearch) : undefined;
-  return tool && { search_context_size: tool.search_context_size, user_location: tool.user_location, allowed_domains: tool.filters?.allowed_domains };
+  return tool && { search_context_size: tool.search_context_size, user_location: tool.user_location, allowed_domains: tool.filters?.allowed_domains, max_uses: max_tool_calls };
 }
 
 function toolsOf(tools: unknown, format: unknown): Json[] {
@@ -101,7 +103,7 @@ function chatTool({ type, ...tool }: Json): Json {
 /** What the caller offers and how the model may choose, in chat's form. The search is no tool there: where it is allowed beside some of the functions, the others are left out here. */
 function offer(body: Json, tools: Json[]): Json {
   const choice = body.tool_choice;
-  const search = chatSearch(body.tools);
+  const search = chatSearch(body);
   const own = tools.filter((t) => !isSearch(t));
   const allowed = isObject(choice) && choice.type === "allowed_tools" && Array.isArray(choice.tools) ? choice.tools : undefined;
   const form = (offered: Json[], tool_choice: unknown, searches = true): Json => ({
@@ -133,6 +135,19 @@ function chatFormat(format: unknown): unknown {
   return { type: "json_schema", json_schema: { name: format.name, description: format.description ?? undefined, schema: format.schema, strict: format.strict ?? undefined } };
 }
 
+/** The size in tokens from which the context is compacted; without one, three quarters of what the model takes. */
+function thresholdOf(value: unknown, longest: number): number | null {
+  if (value === undefined || value === null) return null;
+  const at = "context_management";
+  if (!Array.isArray(value) || value.length === 0) throw bad(`Invalid '${at}': expected a list with at least one entry.`, at);
+  return Math.min(...value.map((entry, i) => {
+    if (!isObject(entry) || entry.type !== "compaction") throw bad(`Invalid value for '${at}[${i}].type': the supported value is 'compaction'.`, `${at}[${i}].type`);
+    const threshold = entry.compact_threshold ?? Math.floor(longest * 0.75);
+    if (!Number.isInteger(threshold) || (threshold as number) < 1000) throw bad(`Invalid '${at}[${i}].compact_threshold': expected an integer of at least 1000.`, `${at}[${i}].compact_threshold`);
+    return threshold as number;
+  }));
+}
+
 function objectOf(body: Json, field: string): Json {
   const value = body[field] ?? {};
   if (!isObject(value)) throw bad(`Invalid type for '${field}': expected an object.`, field);
@@ -145,8 +160,12 @@ const SAME = [
   "top_k", "min_p", "seed", "presence_penalty", "frequency_penalty", "repetition_penalty", "logit_bias", "stop", "include_stop_str_in_output", "stop_token_ids", "min_tokens", "ignore_eos",
   "priority", "structured_outputs", "chat_template_kwargs",
 ];
+/** What a request for a summary keeps of these. */
+const SAME_FOR_SUMMARY = ["user", "safety_identifier", "service_tier", "prompt_cache_key", "prompt_cache_retention", "prompt_cache_options"];
 /** Known at OpenAI, without a meaning here. */
-const UNUSED = ["background_options", "access_programs", "storage_routing", "image"];
+const UNUSED = ["access_programs", "storage_routing", "image"];
+/** A response is generated as soon as there is a place for it, which is within each of these. */
+const COMPLETION_WINDOWS = ["soonest", "2h", "8h"];
 const SUMMARIES = ["auto", "concise", "detailed"];
 const SOURCES = "web_search_call.action.sources";
 const INCLUDES = /^(reasoning\.encrypted_content|message\.input_image\.image_url|file_search_call\.results|web_search_call\.(results|action\.sources)|computer_call_output\.output\.image_url|code_interpreter_call\.outputs)$/;
@@ -185,8 +204,24 @@ class Output implements Sink {
   /** The text of the closed messages: a citation's place is counted over all of them. */
   private before = 0;
   private citations: Citation[] = [];
+  private compaction?: Item;
 
   constructor(private asked: Pick<Asked, "id" | "summary" | "sources" | "g">, private emit: (type: string, fields: Json) => void) {}
+
+  /** The item for the context before this answer. It is told with the first item of the answer: until then a failure is one of HTTP. */
+  compacted(item: Item): void {
+    this.compaction = item;
+  }
+
+  tellCompaction(): void {
+    const item = this.compaction;
+    if (!item) return;
+    this.compaction = undefined;
+    this.items.push(item);
+    this.emit("response.output_item.added", { output_index: 0, item: { ...item, encrypted_content: "" } });
+    this.tell("response.compaction.compacting", item, {});
+    this.itemDone(item);
+  }
 
   reasoning(_choice: number, delta: string): void {
     if (this.open?.type !== "reasoning") {
@@ -248,7 +283,7 @@ class Output implements Sink {
 
   done(_choice: number, a: Answer): void {
     // An answer always has a message or a call, even when the model said nothing.
-    if (!this.items.some((i) => i.type !== "reasoning" && i.type !== "web_search_call")) this.text(0, "");
+    if (this.items.every((i) => ["reasoning", "web_search_call", "compaction"].includes(i.type))) this.text(0, "");
     this.finish(a.finishReason === "length" || a.finishReason === "content_filter", new Set(a.toolCalls.map((c) => c.id)));
   }
 
@@ -273,6 +308,7 @@ class Output implements Sink {
   }
 
   private add(fields: Json & { type: string }): Item {
+    this.tellCompaction();
     const item = { id: itemId(this.asked.id, fields.type, this.items.length), ...fields } as Item;
     this.items.push(item);
     this.emit("response.output_item.added", { output_index: this.items.length - 1, item: structuredClone(item) });
@@ -318,6 +354,13 @@ class Output implements Sink {
 function numbered(write: (line: string, type: string) => void): (type: string, fields: Json) => void {
   let sequence_number = 0;
   return (type, fields) => write(JSON.stringify({ type, sequence_number: sequence_number++, ...fields }), type);
+}
+
+/** The tokens of several runs, each with a prompt of its own. */
+function sumOf(runs: Answer[]): Tokens {
+  const sum = tokensOf([]);
+  for (const t of runs.map((run) => tokensOf([run]))) for (const k of Object.keys(sum) as (keyof Tokens)[]) sum[k] += t[k];
+  return sum;
 }
 
 const usageOf = (t: Tokens): Json => ({
@@ -450,9 +493,20 @@ interface Asked {
   stream: boolean;
   keep: boolean;
   background: boolean;
-  /** The items before this turn, and those of this turn. */
-  before: Item[];
+  /** The items of this turn, and the whole context as the model sees it. */
   input: Item[];
+  context: Item[];
+  /** What instructions and tools add to the context, in tokens. */
+  fixed: number;
+  /** The request to the model with these items; with an `order` it is one for a summary. */
+  build(items: Item[], order?: string): Promise<Generation>;
+  /** Compact the context when it is larger than this, or in any case: then nothing else is asked. */
+  threshold: number | null;
+  compactOnly: boolean;
+  /** Drop the beginning of a context that is too long. */
+  truncate: boolean;
+  /** The runs before the answer: a summary. */
+  spent: Answer[];
   conversation: string | null;
   /** The reasoning is told as a summary. */
   summary: boolean;
@@ -461,18 +515,24 @@ interface Asked {
   response(status: string, output: Item[], rest?: Json): Json;
 }
 
-const SUMMARIZE =
-  "Write a summary of this conversation for whoever continues it without having seen it. The messages of the user stay available word for word, so tell what else is needed: " +
+const summarize = (kept: string) =>
+  `Write a summary of this conversation for whoever continues it without having seen it. ${kept} ` +
   "what was done and found, what the tools returned, what was decided and why, the names, numbers, paths and code that will be needed again, and what is still open. Answer with the summary alone.";
+const SUMMARIZE = summarize("The messages of the user stay available word for word, so tell what else is needed:");
+const SUMMARIZE_ALL = summarize("Only the latest messages of the user stay available word for word, so tell all that is needed, what the user asked for and told earlier included:");
+
+/** The parts of the model's context that are tried one after another when a conversation is too long. */
+const SHARES = [0.9, 0.7, 0.5, 0.3, 0.15];
+const tooLong = (err: unknown) => err instanceof HttpError && err.code === "context_length_exceeded";
 
 export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Promise<void> {
   const store = storeOf(deps);
   const conversations = new Conversations(store);
   const runs = new Runs();
+  const longest = deps.maxModelLen ?? DEFAULT_MODEL_LEN;
   // Before the server closes: it waits for the callers that follow a run.
   app.addHook("preClose", () => runs.close());
 
-  /** `order`: what the operator asks for after the conversation. */
   async function ask(request: FastifyRequest, body: Json, order?: string): Promise<Asked> {
     const id = newOwner("resp");
     const stream = flag(body, "stream");
@@ -480,9 +540,9 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     const background = flag(body, "background");
     if (background && !keep) throw bad("'background' needs 'store': a response generated in the background is read from there.", "background");
     if (body.prompt !== undefined && body.prompt !== null) throw unsupported("'prompt' is not supported: this server keeps no prompt templates.", "prompt");
-    if (body.context_management !== undefined && body.context_management !== null) {
-      throw unsupported("'context_management' is not supported: compact the conversation with POST /v1/responses/compact.", "context_management");
-    }
+    const threshold = thresholdOf(body.context_management, longest);
+    const within = objectOf(body, "background_options").completion_window ?? "soonest";
+    if (!COMPLETION_WINDOWS.includes(within as string)) throw bad("Invalid value for 'background_options.completion_window': supported values are 'soonest', '2h' and '8h'.", "background_options.completion_window");
     if ((body.top_logprobs ?? 0) !== 0) throw unsupported("'top_logprobs' is not supported with this model.", "top_logprobs");
     const include = body.include ?? [];
     if (!Array.isArray(include)) throw bad("Invalid type for 'include': expected an array.", "include");
@@ -513,7 +573,10 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     } else if (typeof body.input !== "string" && !Array.isArray(body.input)) {
       throw bad("Invalid type for 'input': expected a string or an array of items.", "input");
     }
-    const raw = typeof body.input === "string" ? [{ role: "user", content: body.input }] : ((body.input as unknown[] | null | undefined) ?? []);
+    let raw = typeof body.input === "string" ? [{ role: "user", content: body.input }] : ((body.input as unknown[] | null | undefined) ?? []);
+    const last = raw.at(-1);
+    const compactOnly = isObject(last) && last.type === "compaction_trigger";
+    if (compactOnly) raw = raw.slice(0, -1);
     const reader = new Reader(store, runs, request);
     const input: Item[] = [];
     for (const [i, value] of raw.entries()) {
@@ -522,34 +585,45 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       input.push(item.type === "item_reference" ? await reader.resolve(item.id, param, conversation) : item);
     }
     const before = previous !== null ? await reader.history(previous) : conversation !== null ? await reader.conversation(conversation) : [];
+    const context = current([...before, ...input]);
+    if (compactOnly && context.length === 0) throw bad("There is no conversation to compact.", "input");
 
-    const messages = toMessages([...before, ...input]);
-    if (instructions !== null) messages.unshift({ role: "system", content: instructions });
-    if (order !== undefined) messages.push({ role: "developer", content: order });
-    const chat: Json = {
-      model: body.model,
-      messages,
-      stream,
-      ...offer(body, tools),
-      response_format: chatFormat(textOptions.format),
-      reasoning_effort: reasoning.effort ?? undefined,
-      verbosity: textOptions.verbosity ?? undefined,
-      max_completion_tokens: body.max_output_tokens ?? undefined,
-      ...Object.fromEntries(SAME.filter((f) => body[f] !== undefined && body[f] !== null).map((f) => [f, body[f]])),
+    const same = (fields: string[]) => Object.fromEntries(fields.filter((f) => body[f] !== undefined && body[f] !== null).map((f) => [f, body[f]]));
+    const files: Files = new Map();
+    const build = async (items: Item[], order?: string): Promise<Generation> => {
+      const messages = toMessages(items);
+      if (instructions !== null) messages.unshift({ role: "system", content: instructions });
+      if (order !== undefined) messages.push({ role: "developer", content: order });
+      const chat: Json = {
+        model: body.model,
+        messages,
+        stream,
+        // With the tools of the answer, so that its cache is read.
+        ...offer(order === undefined ? body : { ...body, tool_choice: "none" }, tools),
+        reasoning_effort: reasoning.effort ?? undefined,
+        ...(order === undefined
+          ? {
+              response_format: chatFormat(textOptions.format),
+              verbosity: textOptions.verbosity ?? undefined,
+              max_completion_tokens: body.max_output_tokens ?? undefined,
+              ...same(SAME),
+            }
+          : same(SAME_FOR_SUMMARY)),
+      };
+      let g: Generation;
+      try {
+        await withFiles(deps, request, messages, files);
+        g = toGeneration(deps, request, chat);
+      } catch (err) {
+        throw renamed(err);
+      }
+      if (streamOptions.include_obfuscation === true) g.ignored.push("stream_options.include_obfuscation");
+      if (summary === "concise" || summary === "detailed") g.emulated.push("reasoning.summary");
+      if (include.some((what) => what !== SOURCES)) g.ignored.push("include");
+      g.ignored.push(...UNUSED.filter((f) => body[f] !== undefined && body[f] !== null));
+      return g;
     };
-    let g: Generation;
-    try {
-      await withFiles(deps, request, messages);
-      g = toGeneration(deps, request, chat);
-    } catch (err) {
-      throw renamed(err);
-    }
-    if (streamOptions.include_obfuscation === true) g.ignored.push("stream_options.include_obfuscation");
-    if (summary === "concise" || summary === "detailed") g.emulated.push("reasoning.summary");
-    if (truncation === "auto") g.ignored.push("truncation");
-    if (maxToolCalls !== null) g.ignored.push("max_tool_calls");
-    if (include.some((what) => what !== SOURCES)) g.ignored.push("include");
-    g.ignored.push(...UNUSED.filter((f) => body[f] !== undefined && body[f] !== null));
+    const g = await build(context, compactOnly ? SUMMARIZE_ALL : order);
 
     const created_at = nowSeconds();
     const response = (status: string, output: Item[], rest: Json = {}): Json => ({
@@ -587,8 +661,69 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       metadata,
       ...rest,
     });
-    return { id, organization: organizationOf(request), g, stream, keep, background, before, input, conversation, summary: summary !== null, sources: include.includes(SOURCES), response };
+    return {
+      id, organization: organizationOf(request), g, stream, keep, background, input, context, fixed: tokensIn([instructions, tools]), build, threshold, compactOnly, truncate: truncation === "auto", spent: [], conversation,
+      summary: summary !== null, sources: include.includes(SOURCES), response,
+    };
   }
+
+  const summaryBy = async (g: Generation, model: string, signal: AbortSignal, start?: () => void): Promise<Answer> => {
+    const [answer] = await generate(deps, model, g, { ...silent, start }, signal);
+    // A summary with a hole would lose the conversation without a word.
+    if (answer.text.trim() === "" || answer.finishReason !== "stop") throw new HttpError(502, "backend_error", "The model did not finish the summary of the conversation.");
+    return answer;
+  };
+
+  /** Puts one item in the place of the context, where it is larger than the caller wants it. */
+  const compact = async (a: Asked, model: string, output: Output, signal: AbortSignal): Promise<void> => {
+    if (a.spent.length > 0 || (a.threshold === null && !a.compactOnly)) return;
+    const limit = a.threshold ?? Math.floor(longest * 0.75);
+    const end = unanswered(a.context);
+    const said = lastWords(a.context.slice(0, end), limit / 4);
+    // Not where it would save little: it would be done again at every turn.
+    const saved = sizeOfAll(a.context.slice(0, end)) - sizeOfAll(said);
+    if (!a.compactOnly && (sizeOfAll(a.context) + a.fixed <= limit || saved < limit / 4)) return;
+    const answer = await summaryBy(a.compactOnly ? a.g : await a.build(a.context, SUMMARIZE_ALL), model, signal, output.start);
+    a.spent.push(answer);
+    // As messages the user's words would stand there like questions without an answer, and the model would begin again.
+    const asked = said.filter((i) => i.role === "user");
+    const summary = asked.length === 0 ? answer.text : `${answer.text}\n\nWhat the user wrote before, word for word, and what has been dealt with:\n${quoted(asked)}`;
+    const whole = { said: said.filter((i) => i.role !== "user"), summary, open: a.context.slice(end) };
+    const item: Item = { id: itemId(a.id, "compaction", 0), type: "compaction", encrypted_content: sealedWhole(whole) };
+    output.compacted(item);
+    a.context = current([item]);
+    if (!a.compactOnly) a.g = await a.build(a.context);
+    a.g.emulated.push("context_management");
+  };
+
+  /** Everything the model is asked for one response. Asked again, it goes on where it was refused. */
+  const respond = async (a: Asked, model: string, output: Output, signal: AbortSignal): Promise<Answer> => {
+    await compact(a, model, output, signal);
+    if (a.compactOnly) {
+      output.tellCompaction();
+      return a.spent.pop()!;
+    }
+    const attempt = async () => (await generate(deps, model, a.g, output, signal))[0];
+    const again = (err: unknown) => a.truncate && tooLong(err) && output.items.length === 0;
+    try {
+      return await attempt();
+    } catch (err) {
+      if (!again(err)) throw err;
+      for (const share of SHARES) {
+        const rest = lately(a.context, share * longest - a.fixed);
+        if (rest.length === a.context.length) continue;
+        a.context = rest;
+        a.g = await a.build(rest);
+        a.g.emulated.push("truncation");
+        try {
+          return await attempt();
+        } catch (next) {
+          if (!again(next)) throw next;
+        }
+      }
+      throw err;
+    }
+  };
 
   const save = async (a: Asked, response: Json): Promise<void> => {
     if (a.keep) await store.put(a.organization, a.id, JSON.stringify({ response, input: a.input } satisfies Kept));
@@ -599,7 +734,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     const reason = answer.finishReason === "length" ? "max_output_tokens" : answer.finishReason === "content_filter" ? "content_filter" : undefined;
     const response = a.response(reason ? "incomplete" : "completed", output, {
       ...(reason ? { incomplete_details: { reason } } : { completed_at: nowSeconds() }),
-      usage: usageOf(tokensOf([answer])),
+      usage: usageOf(sumOf([...a.spent, answer])),
     });
     if (a.conversation !== null) await conversations.change(a.organization, a.conversation, (c) => append(c, [...a.input, ...output]));
     await save(a, response);
@@ -620,7 +755,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     };
     const outcome = async (): Promise<Json> => {
       try {
-        const [answer] = await patiently(() => generate(deps, model, a.g, output, signal), () => output.items.length > 0, signal);
+        const answer = await patiently(() => respond(a, model, output, signal), () => output.items.length > 0, signal);
         return await complete(a, output.items, answer);
       } catch (err) {
         output.finish(true);
@@ -678,7 +813,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     const output = new Output(a, emit);
     let answer: Answer;
     try {
-      [answer] = await generate(deps, model, a.g, output, gone.signal);
+      answer = await respond(a, model, output, gone.signal);
     } catch (err) {
       let failed: Json | undefined;
       failStream(events, renamed(err), request, reply, (e) => {
@@ -722,27 +857,24 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
   app.post("/v1/responses/compact", { bodyLimit: MAX_BODY_BYTES }, async (request, reply) => {
     const { model, input, previous_response_id, instructions, tools, reasoning, safety_identifier, service_tier, prompt_cache_key, prompt_cache_retention, prompt_cache_options } = bodyOf(request);
     const asked = { model, input, previous_response_id, instructions, tools, reasoning, safety_identifier, service_tier, prompt_cache_key, prompt_cache_retention, prompt_cache_options };
-    const a = await ask(request, { ...asked, tool_choice: "none" }, SUMMARIZE);
-    let answers: Answer[];
+    const a = await ask(request, asked, SUMMARIZE);
+    let answer: Answer;
     try {
-      answers = await generate(deps, model as string, a.g, silent, callerGone(reply).signal);
+      answer = await summaryBy(a.g, model as string, callerGone(reply).signal);
     } catch (err) {
       throw renamed(err);
     }
-    const [{ text: summary, finishReason }] = answers;
-    // A summary with a hole would lose the conversation without a word.
-    if (summary.trim() === "" || finishReason !== "stop") throw new HttpError(502, "backend_error", "The model did not finish the summary of the conversation.");
     a.g.emulated.push("compaction");
     reply.headers(headersOf(a.g));
-    const said = [...a.before, ...a.input].filter((i) => i.type === "message" && i.role !== "assistant");
+    const said = lastWords(a.context, Infinity);
     return {
       id: a.id,
       object: "response.compaction",
       created_at: nowSeconds(),
-      output: [...said, { id: itemId(a.id, "compaction", 0), type: "compaction", encrypted_content: sealed(summary) }],
+      output: [...said, { id: itemId(a.id, "compaction", 0), type: "compaction", encrypted_content: sealed(answer.text) }],
       safety_identifier: safety_identifier ?? null,
       service_tier: "default",
-      usage: usageOf(tokensOf(answers)),
+      usage: usageOf(tokensOf([answer])),
     };
   });
 

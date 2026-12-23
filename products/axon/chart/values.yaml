@@ -34,7 +34,7 @@ axon:
   # Answers generated at once, and children started ahead of the next request
   # (0: none, and every request waits for a child to start); an unused child
   # ends after warmIdleMs.
-  maxActive: 4
+  maxActive: 8
   warmMax: 2
   warmIdleMs: 300000
   # How long the provider keeps a prompt prefix: 5m, or 1h (dearer to write).

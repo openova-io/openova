@@ -22,6 +22,13 @@ test("the list and one model, with vLLM's fields and without the real name", asy
   }
 });
 
+test("a model cannot be deleted", async () => {
+  for (const [name, status, code] of [["sim-default", 403, "permission_denied"], ["org/fast", 403, "permission_denied"], ["nope", 404, "model_not_found"]] as const) {
+    const r = await fetch(`${s.url}/v1/models/${name}`, { method: "DELETE" });
+    assert.deepEqual([r.status, (await r.json()).error.code], [status, code]);
+  }
+});
+
 test("the probes of vLLM", async () => {
   for (const path of ["/health", "/ping"]) {
     const r = await get(path);

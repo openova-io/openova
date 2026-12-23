@@ -1,9 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { readFileSync } from "node:fs";
 import { HttpError } from "../core.js";
-import type { RouteDeps } from "./shared.js";
-
-const DEFAULT_MODEL_LEN = 200000;
+import { DEFAULT_MODEL_LEN, type RouteDeps } from "./shared.js";
 
 /** The served model names: the keys of the model map. The real name behind one is not told. */
 export async function modelsRoute(app: FastifyInstance, deps: Pick<RouteDeps, "ctx" | "maxModelLen">): Promise<void> {
@@ -17,13 +15,18 @@ export async function modelsRoute(app: FastifyInstance, deps: Pick<RouteDeps, "c
     max_model_len: deps.maxModelLen ?? DEFAULT_MODEL_LEN,
   });
   app.get("/v1/models", async () => ({ object: "list", data: Object.keys(deps.ctx.modelMap).map(model) }));
-  // A wildcard, because a served name may hold a slash.
-  app.get<{ Params: { "*": string } }>("/v1/models/*", async (request) => {
-    const id = request.params["*"];
+  const served = (id: string) => {
     if (id === "" || !Object.hasOwn(deps.ctx.modelMap, id)) {
       throw new HttpError(404, "model_not_found", `The model '${id.slice(0, 200)}' does not exist or you do not have access to it.`, undefined, "model");
     }
     return model(id);
+  };
+  // A wildcard, because a served name may hold a slash.
+  app.get<{ Params: { "*": string } }>("/v1/models/*", async (request) => served(request.params["*"]));
+  // At OpenAI only an owner deletes, and only a model of the organization's own; here there is neither.
+  app.delete<{ Params: { "*": string } }>("/v1/models/*", async (request) => {
+    const { id } = served(request.params["*"]);
+    throw new HttpError(403, "permission_denied", `You have insufficient permissions to delete the model '${id}'.`, undefined, "model");
   });
 }
 

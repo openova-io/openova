@@ -66,7 +66,7 @@ export async function serve(o: HttpOptions & Partial<Omit<RouteDeps, "engine">> 
   const metrics = new Metrics({ engine, logins: o.logins });
   const app = Fastify({ ...HTTP_OPTIONS, forceCloseConnections: true });
   registerHttp(app, o);
-  const deps: RouteDeps = { engine, metrics, store: o.store, ctx: o.ctx ?? { modelMap: { "sim-default": "claude-opus-4-6", "org/fast": "claude-haiku-4-5" }, cacheTtl: "5m", defaultMaxTokens: 32000 } };
+  const deps: RouteDeps = { engine, metrics, store: o.store, maxModelLen: o.maxModelLen, ctx: o.ctx ?? { modelMap: { "sim-default": "claude-opus-4-6", "org/fast": "claude-haiku-4-5" }, cacheTtl: "5m", defaultMaxTokens: 32000 } };
   await chatCompletionsRoute(app, deps);
   await completionsRoute(app, deps);
   await filesRoute(app, deps);
