@@ -34,7 +34,7 @@ test("a whole response is the full object", async () => {
     top_logprobs: 0, top_p: 1, truncation: "disabled", user: "u", metadata: { a: "b" },
     usage: { input_tokens: 95, input_tokens_details: { cached_tokens: 80, cache_write_tokens: 5 }, output_tokens: 7, output_tokens_details: { reasoning_tokens: 2 }, total_tokens: 102 },
   });
-  assert.match(s.engine.seen[0].spec.system, /^Be kind\.\n\nThe operator, /);
+  assert.equal(s.engine.seen[0].spec.system, "Be kind.");
   assert.equal(s.engine.seen[0].spec.body.max_tokens, 50);
 });
 

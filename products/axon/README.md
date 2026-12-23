@@ -67,7 +67,7 @@ than 256 levels is a 400 wherever it stands.
 
 | Field | Result |
 |---|---|
-| `messages`: `system`, `developer`, `user`, `assistant`, `tool` | native. A system message after the first user turn stays in the conversation, so that the cache survives. Opus 4.8 and later, and the models after 5.5, get it as a system message behind the user turn it stands in; for the others it is an `<operator-message>` block of the user turn, with an id that a fixed note in the system text vouches for and that is taken out of the text of users and tools |
+| `messages`: `system`, `developer`, `user`, `assistant`, `tool` | native. A system message after the first user turn stays in the conversation, so that the cache survives. Opus 4.8 and later, and the models after 5.5, get it as a system message behind the user turn it stands in; for the others it is an `<operator-message>` block of the user turn, with an id that is taken out of the text of users and tools. A note in the system text vouches for it from the first such message on; that turn writes the cache anew |
 | text, `image_url` (`data:` or `https:`), `file` (a PDF or a text in `file_data`, an uploaded one in `file_id`, or an `https:` `file_url`) | native; at most 16 images, each up to 5 MiB of base64 |
 | `input_audio`, `http:` image URLs, files of another kind (such as Word) | refused, `unsupported_content` |
 | a last message of role `assistant`, `continue_final_message` | emulated (`assistant_last`): the model is asked to go on |

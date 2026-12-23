@@ -293,8 +293,8 @@ function plainText(content: unknown, param: string, notes: Notes): string {
 // A later system message stays in the conversation, so the cached prefix survives. Models that take one
 // get it as such, behind the user turn it stands in: the only place the provider allows. For the others
 // it is a block of the user turn. They trust such text only when their system prompt vouches for it, by
-// an id that a user cannot use; it always does, for a note that came with the first such message would
-// change the system prompt, and so lose the whole conversation's cache.
+// an id that a user cannot use. The note comes with the first such message, which so costs the cache of
+// the conversation once: in every request it made Haiku 4.5 take harmless questions for an attack.
 
 const operatorId = (organization: string, system: string) =>
   createHash("sha256").update(JSON.stringify([organization, system, "axon operator message"])).digest("hex").slice(0, 12);
@@ -896,7 +896,9 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
   }
   const said = systems.join("\n\n");
   notes.operator = operatorId(ctx.organization, said);
-  const system = [said || DEFAULT_SYSTEM_PROMPT, verbosity, format.instruction, traits.laterSystem ? "" : operatorNote(notes.operator)].filter(Boolean).join("\n\n");
+  const vouches = !traits.laterSystem && list.slice(first).some((m, i) => isSystem(roleOf(m, first + i)));
+  const base = [said || DEFAULT_SYSTEM_PROMPT, verbosity, format.instruction].filter(Boolean).join("\n\n");
+  const system = vouches ? `${base}\n\n${operatorNote(notes.operator)}` : base;
 
   // tools and the choice between them
   const all = toolsOf(req, new Set()).tools;
@@ -923,7 +925,7 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
 
   // the conversation
   const scope = [ctx.organization, model];
-  const c = new Conversation([...scope, system, tools]);
+  const c = new Conversation([...scope, base, tools]);
   converse(c, list, first, notes, traits.laterSystem);
   const messages = c.messages;
   const last = messages.at(-1)!;
@@ -1013,7 +1015,7 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
     messages.push({ role: "user", content: [{ type: "text", text: continues ? CONTINUE_EXACTLY : CONTINUE }] });
     emulated.add("assistant_last");
   }
-  if (order) messages.at(-1)!.content.push({ type: "text", text: traits.laterSystem ? order : operatorMessage(notes.operator, order) });
+  if (order) messages.at(-1)!.content.push({ type: "text", text: order });
 
   let text = system;
   if (ctx.organization !== "") {

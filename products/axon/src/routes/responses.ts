@@ -635,7 +635,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
         model: body.model,
         messages,
         stream,
-        // With the tools of the answer, so that its cache is read.
+        // With the tools of the answer: its cache is read where the system text stays the same too.
         ...offer(order === undefined ? body : { ...body, tool_choice: "none" }, tools),
         reasoning_effort: reasoning.effort ?? undefined,
         ...(order === undefined
