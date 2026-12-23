@@ -76,7 +76,8 @@ type ReleaseSource struct {
 	Running func(ctx context.Context) (string, error)
 	Client  *http.Client
 	// User and Password, when User is set, sign in to the token realm the
-	// registry names: a region's own registry keeps the release private.
+	// registry names, for a registry that keeps the release private. Neither
+	// is ever part of an error of this source.
 	User, Password string
 }
 
@@ -113,15 +114,25 @@ func RunningRelease(cs kubernetes.Interface) func(ctx context.Context) (string, 
 	}
 }
 
+// releasePullUser is the user name of the pull login a parent holds for the
+// registry of its releases, the one opentofu/docker-credential-catalyst-ghcr
+// signs in with.
+const releasePullUser = "openova-bot"
+
 // NewReleaseSource is the source of a parent described by legacyOwnVariables:
 // the registry and the release repository its children read, the committed
-// release key, the candidates repository candidates ("" for none) and the
-// reader of the release it runs.
-func NewReleaseSource(candidates string, running func(ctx context.Context) (string, error)) *ReleaseSource {
+// release key, the candidates repository candidates ("" for none), the pull
+// token the parent holds for that registry (blank: it reads without a login)
+// and the reader of the release it runs.
+func NewReleaseSource(candidates, pullToken string, running func(ctx context.Context) (string, error)) *ReleaseSource {
 	_, own, _ := legacyOwnVariables("https://console.parent.invalid")
 	key, _ := base64.StdEncoding.DecodeString(upstream.ReleasePublicKeyB64())
-	return &ReleaseSource{Scheme: "https", Host: own.LocalRegistryHost, ReleasePath: own.PathRelease, CandidatesPath: strings.Trim(strings.TrimSpace(candidates), "/"),
+	s := &ReleaseSource{Scheme: "https", Host: own.LocalRegistryHost, ReleasePath: own.PathRelease, CandidatesPath: strings.Trim(strings.TrimSpace(candidates), "/"),
 		PublicKey: key, Running: running, Client: &http.Client{Timeout: 30 * time.Second}}
+	if pullToken = strings.TrimSpace(pullToken); pullToken != "" {
+		s.User, s.Password = releasePullUser, pullToken
+	}
+	return s
 }
 
 // ReleaseRefusal is a create the release check refuses: the HTTP status, a
@@ -282,8 +293,7 @@ func releaseKey(p []byte) (*ecdsa.PublicKey, error) {
 }
 
 // registryClient reads one repository of the registry of s with the
-// distribution API, taking an anonymous bearer token when the registry asks
-// for one.
+// distribution API, taking a bearer token when the registry asks for one.
 type registryClient struct {
 	s     *ReleaseSource
 	repo  string
@@ -327,7 +337,8 @@ func (c *registryClient) get(ctx context.Context, path string, manifest bool) (i
 
 var challengeParam = regexp.MustCompile(`(\w+)="([^"]*)"`)
 
-// bearer takes an anonymous pull token from the realm a 401 names.
+// bearer takes a pull token from the realm a 401 names, with the login of the
+// source when it has one and without a login when it has none.
 func (c *registryClient) bearer(ctx context.Context, challenge string) (string, error) {
 	if !strings.HasPrefix(strings.ToLower(challenge), "bearer ") {
 		return "", fmt.Errorf("the registry asks for %q, not a bearer token", challenge)

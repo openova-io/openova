@@ -400,9 +400,16 @@ func TestChildVariablesCarryTheReleaseAndTheKey(t *testing.T) {
 }
 
 // NewReleaseSource reads what its children read: the parent's registry and
-// release repository, and the committed release key.
+// release repository, and the committed release key; it signs in with the pull
+// token of the parent, and has no login without one.
 func TestNewReleaseSourceIsWhatChildrenRead(t *testing.T) {
-	s := NewReleaseSource(" openova-io/release-candidates/ ", nil)
+	if s := NewReleaseSource("", " \n", nil); s.User != "" || s.Password != "" {
+		t.Errorf("a blank pull token gives the login %q, want none", s.User)
+	}
+	s := NewReleaseSource(" openova-io/release-candidates/ ", " fixture-pull-token\n", nil)
+	if s.User != "openova-bot" || s.Password != "fixture-pull-token" {
+		t.Errorf("the pull token gives the user %q and the password %q", s.User, s.Password)
+	}
 	_, own, _ := legacyOwnVariables("https://console.openova.io/sovereign")
 	key, _ := base64.StdEncoding.DecodeString(upstream.ReleasePublicKeyB64())
 	if s.Scheme != "https" || s.Host != own.LocalRegistryHost || s.ReleasePath != own.PathRelease || s.CandidatesPath != testCands || string(s.PublicKey) != string(key) {
