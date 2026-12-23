@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T10:45:04Z` |
+| Last refreshed | `2026-12-23T11:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-23T10:50 | [#11316](https://github.com/openova-io/openova/pull/11316) | #7087 | fix(release): sign only the charts and images that do not ve |
 | 2026-12-23T10:26 | [#11315](https://github.com/openova-io/openova/pull/11315) | #7087 | fix(release-cut): the cut asks again when the registry does  |
 | 2026-12-23T10:39 | [#11314](https://github.com/openova-io/openova/pull/11314) | fix(organizations): the Create Organization form offers only |  |
 | 2026-12-23T09:37 | [#11313](https://github.com/openova-io/openova/pull/11313) | #7087 | fix(first-boot): the size check's worker fixture names no pr |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-22T17:10 | [#11280](https://github.com/openova-io/openova/pull/11280) | fix(test): the encrypted-path check counts only after it saw |  |
 | 2026-12-22T16:51 | [#11279](https://github.com/openova-io/openova/pull/11279) | #8285 | docs(ledger): plan update |
 | 2026-12-23T08:37 | [#11277](https://github.com/openova-io/openova/pull/11277) | #11114 | feat(guards): hard-zero directories for provider names; reti |
-| 2026-12-23T08:36 | [#11276](https://github.com/openova-io/openova/pull/11276) | fix(blueprint): the Blueprint definition serves and stores v |  |
 
 ---
 
