@@ -15,7 +15,7 @@
 # with its own plan (the home is on the persistent volume), and the tool server
 # gets a short-lived tool identity from catalyst-api (toolIdentity below).
 
-# Sovereign primary FQDN (e.g. omantel.biz). Used to derive the public
+# Sovereign primary FQDN (e.g. sovereign.example.com). Used to derive the public
 # console URL the openova MCP forwards calls to when openovaMCP.catalystApiUrl
 # is empty (#4111). The provisioning/install path stamps this per-Sovereign.
 sovereignFqdn: ""
@@ -41,10 +41,9 @@ image:
 # every per-Org `org-*` / pool namespace, but a reflected Secret is INERT
 # unless the Pod spec references it — without this default the StatefulSet
 # rendered `imagePullSecrets: []`, the Pod pulled anonymously, ghcr returned
-# 401, and the Pod wedged at Init:ImagePullBackOff on a fresh Org (live on the
-# omantel.biz demo Org `uatwalk91` namespace, 2026-06-27: pod
-# agenity-rtz-a-bp-agenity-0 0/1 Init:ImagePullBackOff while `ghcr-pull` WAS
-# reflected into the ns — the missing piece was the pod-spec reference).
+# 401, and the Pod wedged at Init:ImagePullBackOff on a fresh Org (seen live,
+# while `ghcr-pull` WAS reflected into the ns — the missing piece was the
+# pod-spec reference).
 # Defaulting to `ghcr-pull` makes both containers reference the already-
 # reflected Secret so the private image pulls. An install into a Sovereign
 # that mirrors the image into a public/custom registry can override this list.
@@ -107,7 +106,7 @@ openovaMCP:
   # (POST /api/v1/org/applications, #4116) so the catalyst-api resolves the
   # caller's OWN Org namespace from the tenant registry. CRITICAL (#4610): the
   # catalyst-api base URL (catalystApiUrl) is the SOVEREIGN host
-  # (console.<sovereign-fqdn>, e.g. console.omantel.biz) — the Cilium Gateway
+  # (console.<sovereign-fqdn>, e.g. console.sovereign.example.com) — the Gateway
   # routes /api/v1/* there — but that host is NOT a registered TENANT, so if
   # the MCP defaults X-Tenant-Host to the api-URL host the org-scoped install
   # 404s `tenant-not-registered`. This value pins the Org console host
@@ -203,8 +202,8 @@ service:
 # workspace with NO paste prompt.
 #
 # WHY this lives in the bp-agenity chart (not a hand-created live instance):
-# the agnstar North-Star walk (#4553) hand-created a drift-disabled
-# `oidc-gate-agenity-agnstar` HelmRelease, so a fresh agenity Org or a re-prov
+# an early walk of the journey (#4553) hand-created a drift-disabled
+# `oidc-gate-agenity-acme` HelmRelease, so a fresh agenity Org or a re-prov
 # got NO gate (the host served the dashboard un-gated, anyone reaching it saw
 # it). Templating the gate AS PART OF the agenity install makes EVERY per-Org
 # agenity install automatically get its companion gate — chart-managed, drift
@@ -235,8 +234,7 @@ oidcGate:
   # KC client id the gate registers (sovereign realm). Empty → derived
   # `agenity-<orgSlug>` from the gate hostname's first label's parent, falling
   # back to `agenity-gate`. The org-gitops emitter pins it explicitly to
-  # `agenity-<slug>` so each Org gets a distinct client (matches the live
-  # agnstar instance `agenity-agnstar`).
+  # `agenity-<slug>` so each Org gets a distinct client.
   clientId: ""
   # oauth2-proxy image (rendered <registryMirror>/<repository>:<tag>, matching
   # the harbor-proxy-pull `*/proxy-*/*` glob — same as bp-oidc-gate).
@@ -259,11 +257,10 @@ oidcGate:
   # The per-Org gitops producer (organization_gitops.go `orgTenantBPAgenity`)
   # sets `sovereignFqdn: <slug>.<pool>` precisely so consumer 2 resolves to the
   # Org console — and consumer 1 then rendered `auth.<slug>.<pool>`, a host that
-  # has NO HTTPRoute anywhere on a Sovereign. Measured on hw296 2026-08-14:
-  # `https://auth.walkthree.omani.trade/realms/sovereign/...` → envoy 404
+  # has NO HTTPRoute anywhere on a Sovereign: envoy answered 404
   # (content-length 0, no Keycloak body), so the agenity console's login
   # dead-ended and no User could reach the workspace in a browser. The
-  # Sovereign's real issuer `auth.hw296.omani.works` answers 200, and the
+  # Sovereign's real issuer `auth.<sovereign>` answers 200, and the
   # back-channel args below ALREADY dial the SOVEREIGN Keycloak
   # (keycloakInternalURL + realm `sovereign`), so the front-channel host
   # disagreeing with the back-channel was the defect, not a design choice.
@@ -282,7 +279,7 @@ oidcGate:
   # The per-Org namespace is default-deny, and the gate used to ship an
   # INGRESS-only CNP — so its DNS lookups and the Keycloak token-exchange dial
   # were dropped and every OAuth callback 500'd after a successful login
-  # (live on hw292 Org uatco: `lookup keycloak.keycloak.svc.cluster.local on
+  # (measured: `lookup keycloak.keycloak.svc.cluster.local on
   # 10.96.0.10:53: i/o timeout`, oauthproxy.go:881). These knobs point the
   # egress CNP at the Keycloak backchannel; keep them in lockstep with
   # keycloakInternalURL above (namespace + Service port of that URL).
@@ -298,7 +295,7 @@ oidcGate:
   # SSO, to `<dashboardPath>?token=<value>` so the agenity `/app/` SPA seeds
   # localStorage and lands authenticated with NO paste. value is a SENTINEL
   # (the daemon runs authMode=none, so it is never verified — it only satisfies
-  # the SPA's localStorage presence-check). VERIFIED live on agnstar (#4556).
+  # the SPA's localStorage presence-check). VERIFIED live (#4556).
   spaTokenSeed:
     dashboardPath: /app/
     value: sso
@@ -309,7 +306,7 @@ oidcGate:
   # quota), so a Burstable gate spec (e.g. cpu 10m->100m = 10:1) is REJECTED at
   # pod admission: `max limit to request ratio per Container is 1, but provided
   # ratio is N` → the gate Deployment's ReplicaSet FailedCreate and the gate
-  # never serves (live on the agnstar Org 2026-06-27, same trap the agenity
+  # never serves (seen live, same trap the agenity
   # StatefulSet hit in #4362). 1:1 keeps the oauth2-proxy admissible and is
   # plenty for a single-Org auth proxy.
   resources:
@@ -337,8 +334,8 @@ httpRoute:
   # attach point; this default now matches it. There is NO `catalyst-gateway`
   # on a Catalyst Sovereign — the old default attached to a non-existent
   # Gateway, so the route was Accepted=False/InvalidHTTPRoute and the host
-  # 404'd until the parentRef was hand-overridden (agnstar North-Star walk,
-  # #4553). Override per-install only for a non-isolated single-gateway test
+  # 404'd until the parentRef was hand-overridden
+  # (#4553). Override per-install only for a non-isolated single-gateway test
   # cluster.
   parentRef:
     name: cilium-gateway-console
@@ -349,7 +346,7 @@ httpRoute:
   # Cache-Control header, browsers heuristic-cache the HTML, and a User who
   # opened the dashboard before a fresh image rolled keeps rendering the OLD
   # (archaic) dashboard from cache even though the pod serves the new build
-  # (the #4118 omantel.biz symptom). The hashed /_astro/* assets are
+  # (the #4118 symptom). The hashed /_astro/* assets are
   # untouched (immutable, safe to cache forever). Disable only if a CDN in
   # front already manages document caching.
   noCacheHtml: true
@@ -470,7 +467,7 @@ persistence:
 # so a Burstable spec (e.g. cpu 200m->2 = 10:1, memory 512Mi->4Gi = 8:1) is
 # REJECTED at pod admission: `max limit to request ratio per Container is 1,
 # but provided ratio is N` → the StatefulSet never creates a Pod and the
-# Application wedges Provisioning (live on the omantel.biz demo Org post-#4325
+# Application wedges Provisioning (seen live post-#4325
 # de-vcluster, when agenity moved host-native into the Org namespace under the
 # plan LimitRange). Pinning requests == limits keeps the pod admissible AND
 # right-sizes the singleton dashboard + one solo claude REPL.

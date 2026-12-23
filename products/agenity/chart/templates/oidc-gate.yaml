@@ -6,8 +6,8 @@ host so EVERY agenity install automatically gets the Sovereign zero-click SSO
 contract (fresh browser → bare URL → Keycloak sovereign realm, silent via
 catalyst-pin → signed in) AND the spaTokenSeed no-paste landing.
 
-WHY HERE (not a hand-created live instance): the agnstar North-Star walk
-(#4553) hand-created a drift-disabled `oidc-gate-agenity-agnstar` HelmRelease,
+WHY HERE (not a hand-created live instance): a gate created by hand on one
+Organization (#4553) was a drift-disabled HelmRelease of its own,
 so a fresh agenity Org / a re-prov got NO gate (the host served the dashboard
 UN-gated). Templating the gate AS PART OF the bp-agenity chart makes the gate
 arrive WITH the agenity install — chart-managed, drift-detected, zero hand-
@@ -36,7 +36,7 @@ every values set that does not opt in). The fallback is NOT the safe default it
 looks like: the per-Org gitops producer sets `sovereignFqdn` to the ORG zone
 (<slug>.<pool>) so the MCP catalyst-api URL resolves to the Org console, which
 made this line render `auth.<slug>.<pool>` — a host with no HTTPRoute, envoy
-404, login dead-ended (measured hw296 2026-08-14). The back-channel legs below
+404, login dead-ended (#6314). The back-channel legs below
 already dial the SOVEREIGN Keycloak, so front- and back-channel must name the
 same realm on the same Sovereign. See values.yaml oidcGate.issuerHost.
 */ -}}
