@@ -46,6 +46,7 @@ In order:
 6. [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — the canonical execution protocol: Step-0 live-state re-verification, release-train checklist (RT-1..RT-10), janitor/pre-flight gates + never-touch protect-list, perfect-ticket template, parallel-lanes map, model-continuity table.
 7. [`docs/RUNBOOKS.md`](docs/RUNBOOKS.md) — Blueprint authoring, chart authoring, demo / operations / provisioning runbooks.
 8. [`docs/SECURITY.md`](docs/SECURITY.md) — security posture + threat model.
+9. [`docs/BLUEPRINTS.md`](docs/BLUEPRINTS.md) — how an application becomes a Blueprint: card, dependencies, chart rules with their checks, tests, publishing, a complete example.
 
 Plus subdirs:
 - [`docs/adr/`](docs/adr/) — Architecture Decision Records (start at `README.md` index).
