@@ -113,8 +113,8 @@ func TestTimeoutRefusesABadLine(t *testing.T) {
 }
 
 // The runner's own list parses, and every workflow it runs states no limit, so each keeps the
-// machine's; only the flight and the gate (12h, flight_lists_test.go) and the release train (12h,
-// secrets_test.go) state one.
+// machine's; only the flight and the gate (12h, flight_lists_test.go), the release train (12h,
+// secrets_test.go) and the signing of everything a release lists (12h, below) state one.
 func TestPushRunListKeepsTheMachinesLimit(t *testing.T) {
 	f, err := os.Open("../push-run.txt")
 	if err != nil {
@@ -128,13 +128,22 @@ func TestPushRunListKeepsTheMachinesLimit(t *testing.T) {
 	if len(l.runs) == 0 {
 		t.Fatal("push-run.txt runs no workflow")
 	}
+	resign := ""
 	for _, r := range l.runs {
+		if r.workflow == "release-key-resign.yaml" {
+			resign = r.timeout
+			continue
+		}
 		if r.workflow == flightWorkflow || r.workflow == gateWorkflow || r.workflow == "release-train.yaml" {
 			continue
 		}
 		if r.timeout != "" {
 			t.Errorf("push-run.txt line %d: %s states %s; this test says every listed workflow keeps the machine's limit", r.line, r.workflow, r.timeout)
 		}
+	}
+	// 256 legs, 8 at once, do not end within the machine's 4 hours.
+	if resign != "12h" {
+		t.Errorf("push-run.txt gives release-key-resign.yaml the limit %q, want 12h", resign)
 	}
 }
 
