@@ -80,8 +80,12 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		return false
 	}
 
-	ok = r.step("D0", "D0.2", r.title("regions: each kubeconfig IS the region it claims; ids from the region registry",
-		"region: the kubeconfig IS the region it claims; its id from the region registry"), func(ev Evidence) error {
+	// The title counts the regions of the control plane, not the workload region.
+	identity := "regions: each kubeconfig IS the region it claims; ids from the region registry"
+	if r.single {
+		identity = "region: the kubeconfig IS the region it claims; its id from the region registry"
+	}
+	ok = r.step("D0", "D0.2", identity, func(ev Evidence) error {
 		var keys []string
 		known := map[string][]string{}
 		for _, reg := range r.regions() {
@@ -121,6 +125,15 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 					return fmt.Errorf("region %s is not in the Sovereign's region registry %v", k, ids)
 				}
 			}
+			if r.workload != nil {
+				id := r.workload.Region.ID
+				if contains(keys, id) {
+					return fmt.Errorf("--workload-region %s is a region of the control plane of this Sovereign", id)
+				}
+				if !contains(ids, id) {
+					return fmt.Errorf("workload region %s is not in the Sovereign's region registry %v", id, ids)
+				}
+			}
 		default:
 			return fmt.Errorf("GET regions registry: HTTP %d", res.Status)
 		}
@@ -136,11 +149,14 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		if _, err := r.api.Get(ctx, "/api/v1/deployments/"+url.PathEscape(r.dep)+"/infrastructure/topology", &topo); err != nil {
 			return err
 		}
-		names := []string{}
+		all, names := []string{}, []string{}
 		for _, x := range topo.Topology.Regions {
-			names = append(names, x.Name)
+			all = append(all, x.Name)
+			if r.workload == nil || x.Name != r.workload.Region.ID {
+				names = append(names, x.Name)
+			}
 		}
-		ev["console_topology_regions"] = names
+		ev["console_topology_regions"] = all
 		if r.single && len(names) != 1 {
 			return fmt.Errorf("console topology lists %d region(s) %v — the capability single-region needs exactly 1", len(names), names)
 		}
@@ -160,7 +176,7 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		}
 		if r.single {
 			for id := range m {
-				if id != r.A.ID {
+				if id != r.A.ID && (r.workload == nil || id != r.workload.Region.ID) {
 					return fmt.Errorf("--region-ips names region %s, but the one region of this run is %s", id, r.A.ID)
 				}
 			}
@@ -213,7 +229,7 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		}
 		ev["source"] = src
 		pick := PickEnvironment
-		if r.single {
+		if r.oneRegionApp() {
 			pick = pickOneRegionEnvironment
 		}
 		e, err := pick(envs, r.org.Subdomain, r.cfg.Environment)

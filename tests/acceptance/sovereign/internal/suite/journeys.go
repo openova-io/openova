@@ -98,15 +98,15 @@ func (r *runner) j1(ctx context.Context) bool {
 		neg := r.app.Name + "-neg"
 		unknown := "accept-noregion-" + tag
 		withUnknown := []string{r.A.ID, unknown}
-		if r.single {
+		if r.oneRegionApp() {
 			withUnknown = []string{unknown}
 		}
 		cases := []struct {
 			what string
 			body map[string]any
 		}{
-			{"organization", r.createBody(neg, "accept-noorg-"+tag, r.env.Name, r.regionIDs())},
-			{"environment", r.createBody(neg, r.org.Subdomain, "accept-noenv-"+tag, r.regionIDs())},
+			{"organization", r.createBody(neg, "accept-noorg-"+tag, r.env.Name, r.appRegionIDs())},
+			{"environment", r.createBody(neg, r.org.Subdomain, "accept-noenv-"+tag, r.appRegionIDs())},
 			{"region", r.createBody(neg, r.org.Subdomain, r.env.Name, withUnknown)},
 		}
 		codes := map[string]int{}
@@ -127,7 +127,7 @@ func (r *runner) j1(ctx context.Context) bool {
 			}
 		}
 		ev["http"] = codes
-		for _, reg := range r.regions() {
+		for _, reg := range r.touchedRegions() {
 			ex, err := reg.NamespaceExists(ctx, "accept-noorg-"+tag)
 			if err != nil {
 				return err
@@ -135,7 +135,7 @@ func (r *runner) j1(ctx context.Context) bool {
 			if ex {
 				bad = append(bad, "namespace accept-noorg-"+tag+" was created in "+reg.ID)
 			}
-			apps, err := listApplications(ctx, reg)
+			apps, err := r.applicationsIn(ctx, reg)
 			if err != nil {
 				return err
 			}
@@ -155,7 +155,7 @@ func (r *runner) j1(ctx context.Context) bool {
 
 	if !r.step("J1", "J1.1", r.title("create WordPress active-hot-standby, Primary A Standby B (POST /catalyst/v1/apps/instances)",
 		"create WordPress singleton in the one region (POST /catalyst/v1/apps/instances)"), func(ev Evidence) error {
-		body := r.createBody(r.app.Name, r.org.Subdomain, r.env.Name, r.regionIDs())
+		body := r.createBody(r.app.Name, r.org.Subdomain, r.env.Name, r.appRegionIDs())
 		ev["request"] = body
 		res, err := r.api.Do(ctx, "POST", "/catalyst/v1/apps/instances", body)
 		if err != nil {
@@ -213,8 +213,8 @@ func (r *runner) j1(ctx context.Context) bool {
 			return err
 		}
 		ev["targets"] = pl.Targets
-		if r.single {
-			return expectOnePrimary(pl.Targets, r.A.ID)
+		if r.oneRegionApp() {
+			return expectOnePrimary(pl.Targets, r.home().ID)
 		}
 		return expectRoles(pl.Targets, r.A.ID, r.B.ID)
 	}) {
@@ -226,7 +226,7 @@ func (r *runner) j1(ctx context.Context) bool {
 		_, err := poll(ctx, left(), 15*time.Second, func() (bool, string, error) {
 			allOK := true
 			var detail []string
-			for _, reg := range r.regions() {
+			for _, reg := range r.appRegions() {
 				hrs, err := r.hrsFor(ctx, reg)
 				if err != nil {
 					return false, err.Error(), nil
@@ -257,7 +257,7 @@ func (r *runner) j1(ctx context.Context) bool {
 	if !r.step("J1", "J1.4", r.title("CNPG Cluster present + healthy in EACH region; writer in A, replica in B (pg_is_in_recovery)",
 		"CNPG Cluster present + healthy in the one region, and it is the writer (pg_is_in_recovery)"), func(ev Evidence) error {
 		_, err := poll(ctx, left(), 15*time.Second, func() (bool, string, error) {
-			d, err := r.assertWriter(ctx, ev, r.A, r.regions()[1:]...)
+			d, err := r.assertWriter(ctx, ev, r.home(), r.appRegions()[1:]...)
 			if err != nil {
 				return false, err.Error(), nil
 			}
@@ -350,13 +350,14 @@ func (r *runner) j2(ctx context.Context) bool {
 		return false
 	}
 	if !r.step("J2", "J2.1", "author credentials (application password) authenticate over HTTPS", func(ev Evidence) error {
-		pod, err := r.wpPod(ctx, r.A)
+		home := r.home()
+		pod, err := r.wpPod(ctx, home)
 		if err != nil {
 			return err
 		}
 		login := "accept-bot"
 		script := wordpress.EnsureAuthorScript(r.app.FQDN, login, randHex(16), r.run.RunID)
-		out, err := r.A.Exec(ctx, pod.Namespace(), pod.Name(), "wordpress", strings.NewReader(script), "php")
+		out, err := home.Exec(ctx, pod.Namespace(), pod.Name(), "wordpress", strings.NewReader(script), "php")
 		if err != nil {
 			return err
 		}
@@ -366,7 +367,7 @@ func (r *runner) j2(ctx context.Context) bool {
 		}
 		r.app.Site.User, r.app.Site.AppPassword = login, pw
 		ev["user"] = login
-		ev["minted_in"] = r.A.ID + " " + pod.Namespace() + "/" + pod.Name()
+		ev["minted_in"] = home.ID + " " + pod.Namespace() + "/" + pod.Name()
 		return r.app.Site.Whoami(ctx)
 	}) {
 		return false
@@ -383,7 +384,7 @@ func (r *runner) j2(ctx context.Context) bool {
 		if d > r.cfg.CommitBudget {
 			return fmt.Errorf("write took %s > %s (a blocked synchronous commit looks exactly like this)", d.Round(time.Millisecond), r.cfg.CommitBudget)
 		}
-		r.app.Posts = append(r.app.Posts, writtenPost{ID: p.ID, Marker: marker, Region: r.A.ID})
+		r.app.Posts = append(r.app.Posts, writtenPost{ID: p.ID, Marker: marker, Region: r.home().ID})
 		return nil
 	}) {
 		return false
@@ -413,7 +414,7 @@ func (r *runner) j2(ctx context.Context) bool {
 	}
 
 	// One region has no replica: the step is left out of the record.
-	if r.single {
+	if r.oneRegionApp() {
 		return true
 	}
 	return r.step("J2", "J2.5", "the replica in B holds the post and the attachment (SELECT on B's instance)", func(ev Evidence) error {
@@ -680,13 +681,16 @@ func (r *runner) j5(ctx context.Context) bool {
 	// too: on hw307 the seeds <app>-db-replication-ca-seed and
 	// <app>-bp-wordpress-tenant-media-s3 stayed after a J5 that passed.
 	every := min(15*time.Second, r.cfg.DeleteTimeout)
-	return r.step("J5", "J5.2", r.title("both regions: Application, HelmReleases, CNPG Clusters, PVCs and the Secrets of its namespace named after it are gone",
-		"the one region: Application, HelmReleases, CNPG Clusters, PVCs and the Secrets of its namespace named after it are gone"), func(ev Evidence) error {
+	where := r.title("both regions", "the one region")
+	if r.workload != nil {
+		where = "the control plane and the workload region"
+	}
+	return r.step("J5", "J5.2", where+": Application, HelmReleases, CNPG Clusters, PVCs and the Secrets of its namespace named after it are gone", func(ev Evidence) error {
 		_, err := poll(ctx, r.cfg.DeleteTimeout, every, func() (bool, string, error) {
 			left, n := map[string][]string{}, 0
-			for _, reg := range r.regions() {
+			for _, reg := range r.touchedRegions() {
 				var rest []string
-				apps, err := listApplications(ctx, reg)
+				apps, err := r.applicationsIn(ctx, reg)
 				if err != nil {
 					return false, err.Error(), nil
 				}

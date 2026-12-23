@@ -12,6 +12,10 @@ type Config struct {
 
 	KubeconfigA, KubeconfigB string
 	RegionA, RegionB         string
+	// The workload region: a region that runs Applications and no control
+	// plane. The three are given together or not at all (workload_region.go);
+	// WorkloadClass is the path of a class file in the checkout under test.
+	WorkloadKubeconfig, WorkloadRegion, WorkloadClass string
 
 	Org, Environment, Blueprint, AppName string
 	RegionIPs                            string
