@@ -1,8 +1,8 @@
 # bp-agenity — default values
 #
 # Deploys Agenity as an OpenOva Application into a User's Organization /
-# Environment. The User installs this from the catalog; its solo agent
-# (Claude Opus 4.7) then creates more Applications in the User's own Org
+# Environment. The User installs this from the catalog and starts an agent in
+# its dashboard, which then creates more Applications in the User's own Org
 # via the RBAC-scoped openova MCP server.
 #
 # Agenity packages the upstream chepherd multi-agent runtime daemon; the
@@ -63,8 +63,8 @@ agent:
   model: claude-opus-4-7
   # Optional system-prompt the solo agent boots with. Empty = chepherd default.
   systemPrompt: ""
-  # When true, NO shepherd/supervisor is spawned — a single solo agent only
-  # (matches the catalog/solo recipe). The journey is a 1:1 chat with one agent.
+  # When true, NO shepherd/supervisor is spawned: the workspace starts empty and
+  # holds only the agents a person starts. The journey is a 1:1 chat with one.
   solo: true
   # When true, blank the in-cluster KUBERNETES_SERVICE_HOST/PORT env so the
   # chepherd daemon does NOT auto-select the `operator` (K8s-Job) spawner —

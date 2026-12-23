@@ -3,9 +3,9 @@
 **What it is.** **Agenity** is a multi-agent runtime + dashboard, built on the
 upstream [agenity](https://github.com/agenity-org/agenity) (chepherd) daemon. **bp-agenity**
 packages it as an installable OpenOva **Application Blueprint**: a User installs
-it into their own **Organization** from the catalog, signs in to Claude inside
-the workspace with the **Organization's own plan**, then chats with its
-built-in **solo agent** (Claude Opus 4.7). The agent reaches the **OpenOva MCP**
+it into their own **Organization** from the catalog, starts an agent on a git
+repository, signs in to Claude inside the workspace with the **Organization's
+own plan**, then chats with that agent. The agent reaches the **OpenOva MCP**
 — with a short-lived tool identity of that Organization — to **create more
 Applications in the Organization** on the User's behalf.
 
@@ -13,7 +13,7 @@ Applications in the Organization** on the User's behalf.
 installs into an Organization's Environment like any other catalog app, and
 is the missing piece of the north-star self-service journey
 ([`docs/ledger/UAT.md`](../../docs/ledger/UAT.md) rows 218–223):
-coupon → Org → passwordless PIN → install Agenity → chat solo-agent →
+coupon → Org → passwordless PIN → install Agenity → start an agent and chat →
 agent creates apps via the MCP.
 
 See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) for where Blueprints
@@ -33,11 +33,17 @@ Organization / Application / Blueprint canon.
 2. The Application provisions: a `StatefulSet` running `chepherd run
    --headless` as the account `agenity`, a `Service`, the sign-in gate at
    `agenity.<org>.<pool>`, CSI-backed PVCs.
-3. The User opens the Agenity console and **signs in to Claude** with the
-   Organization's own plan (see [Signing in](#signing-in-the-organizations-own-plan)).
-   The sign-in stays on the workspace's persistent volume.
-4. The User **chats** with the solo agent — Claude **Opus 4.7** — and asks it
-   to "install WordPress in my org". The agent calls the
+3. The User opens the Agenity console. The dashboard is **empty**: no agent runs
+   until a person starts one. The button **Spawn** opens a wizard of six steps
+   that does not go on without a git repository and, for each Claude agent, a
+   Claude account. The repository lies at GitHub, GitLab or Bitbucket and needs
+   an access token of that host (the cards Gitea and On-prem need their host
+   opened first, see Egress below). In the step Accounts the User **signs in to
+   Claude** with the Organization's own plan (see
+   [Signing in](#signing-in-the-organizations-own-plan)). The sign-in stays on
+   the workspace's persistent volume.
+4. The User **chats** with the agent (Claude **Opus 4.7**, unless another model
+   was picked) and asks it to "install WordPress in my org". The agent calls the
    **`create_application`** tool on the **openova MCP**, which forwards the
    workspace's tool identity to catalyst-api `POST /api/v1/org/applications`.
    The tool needs tier admin, and the identity has it only while it acts for
@@ -46,14 +52,14 @@ Organization / Application / Blueprint canon.
    The target Org is **pinned to the Organization's own Org**.
 5. A new Application appears in the Org, created by the agent.
 
-## How the solo agent is wired
+## How an agent is wired
 
 | Concern | Wiring |
 |---|---|
 | **Model** | A person picks it for each agent in the wizard, which offers Claude Opus 4.7 first and always sends a model along. `agent.model` (→ `CHEPHERD_DEFAULT_MODEL` → `--model`) counts only for an agent started without one, by another agent's `spawn` tool. A change of it restarts the workspace, so it is a value for an operator and not in the order form. |
 | **Model credential** | None in the chart. A person signs in inside the workspace; Claude Code keeps the sign-in in `~/.claude/.credentials.json` on the persistent volume and refreshes it there itself. No Secret, no ExternalSecret, no `ANTHROPIC_API_KEY`, nothing copied from the Sovereign. |
 | **Daemon lookup** | `CHEPHERD_CLAUDE_CREDS_PATH` points the daemon at a placeholder with no refresh token, so the daemon never refreshes the sign-in itself (see below). |
-| **Solo (no supervisor)** | `agent.solo: true` → `chepherd run --no-shepherd` — a single worker agent the User chats 1:1 with. |
+| **Solo (no supervisor)** | `agent.solo: true` → `chepherd run --no-shepherd`: the daemon starts no agent of its own, and none watches the ones a person starts. |
 | **Where a session runs** | A child process of the `chepherd` container. `agent.forceLocalSpawner: true` blanks the in-cluster API host, so the runtime takes its local spawner; no agent image is loaded for a container runtime in the Pod, so the spawner forks the agent directly (BareExec). That needs no added capability, no host path and no Unconfined seccomp profile. |
 | **openova MCP** | `CHEPHERD_EXTRA_MCP_JSON` (set by the chart) merges an `openova` MCP-server stanza into **every** spawned agent's `.mcp.json` (chepherd #4010 merge seam). A small launcher hands the tool server catalyst-api's signer key set and starts the bundled `/usr/local/bin/openova-mcp`. |
 | **Tool identity** | The tool server reads its bearer from `/var/run/agenity-tools/bearer` (`OPENOVA_MCP_BEARER_FILE`) at every call; the `tool-identity` sidecar renews that file. |
@@ -90,7 +96,7 @@ The rest is set by the platform or by an operator, in `chart/values.yaml`:
 | Knob | Default | Notes |
 |---|---|---|
 | `global.imageRegistry` | `""` | The Sovereign's own registry; set, every image is taken from there. |
-| `agent.solo` | `true` | Single solo agent (no shepherd). |
+| `agent.solo` | `true` | No supervising agent (shepherd) is started. |
 | `agent.toolSearch` | `false` | `false` offers the openova tools up front (`ENABLE_TOOL_SEARCH=false`). |
 | `openovaMCP.enabled` | `true` | Inject the openova MCP into spawned agents, with its tool identity. |
 | `openovaMCP.context` | `organization` | Pins the MCP to the User's Org (defense in depth). |
@@ -159,8 +165,8 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
 The workspace carries no model credential of the Sovereign. A person signs in
 once, inside the workspace, with the Organization's own Claude plan:
 
-1. Open the Agenity console and start the sign-in from the daemon's sign-in
-   screen; it shows a `claude.com` address.
+1. Open the Agenity console and start the sign-in: in the wizard's step
+   Accounts, **Connect Claude account**; it shows a `claude.com` address.
 2. Open that address in the browser, sign in with the Organization's plan, and
    paste the code back into the screen.
 3. Claude Code writes the sign-in to `~/.claude/.credentials.json` (mode 600)
