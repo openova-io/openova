@@ -277,8 +277,8 @@ holds decides what the login is, and no setting changes:
 
 - `"platform": "aws"` is a workspace key of the provider's platform on AWS, billed
   through the AWS account. Its host must be let out in slot 82 of that Sovereign.
-  Helm replaces a list, so `hosts` under `egress` names all three, or the sign-ins
-  lose theirs: `[api.anthropic.com, console.anthropic.com, aws-external-anthropic.<region>.api.aws]`.
+  Helm replaces a list, so `hosts` under `egress` names that host beside the two of
+  `chart/values.yaml`, or the sign-ins lose theirs: `aws-external-anthropic.<region>.api.aws`.
   A short-term key of that platform lives 12 hours at most: use a long-term one.
 - `"platform": "anthropic"`, or none, is a key of the provider's own API. It needs
   no further host, `region` or `workspaceId`.
