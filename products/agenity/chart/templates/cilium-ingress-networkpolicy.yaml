@@ -29,18 +29,18 @@ out.
 With the sign-in gate the gateway calls the gate, and only the gate calls the
 workspace, which asks nobody who he is (daemon.authMode none). The
 Organization's own policy admits every Pod of the namespace and the gateway to
-every Pod, so an allow rule cannot close this: the second object denies, and a
-deny wins. Not closed: a Pod that carries the gate's own label and was made in
-this namespace itself, here or in another region, and the node, which runs the
-probes.
+every Pod, so an allow rule cannot close this: with the gate this policy denies
+in place of admitting, and a deny wins. Not closed: a Pod that carries the
+gate's own label and was made in this namespace itself, here or in another
+region, and the node, which runs the probes.
 */ -}}
 {{- $cilium := and .Values.networkPolicy.enabled (.Capabilities.APIVersions.Has "cilium.io/v2") }}
 {{- $gated := include "agenity.gateEnabled" . }}
-{{- if and $cilium .Values.networkPolicy.ingress.allowGatewayEntity (not $gated) }}
+{{- if and $cilium (or $gated .Values.networkPolicy.ingress.allowGatewayEntity) }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ include "agenity.fullname" . }}-gateway-ingress
+  name: {{ include "agenity.fullname" . }}-{{ ternary "only-the-gate" "gateway-ingress" (not (empty $gated)) }}
   labels:
     {{- include "agenity.labels" . | nindent 4 }}
     catalyst.openova.io/component: agenity-gateway-netpol
@@ -48,6 +48,7 @@ spec:
   endpointSelector:
     matchLabels:
       {{- include "agenity.selectorLabels" . | nindent 6 }}
+  {{- if not $gated }}
   ingress:
     - fromEntities:
         - ingress
@@ -55,20 +56,7 @@ spec:
         - ports:
             - port: {{ .Values.service.port | quote }}
               protocol: TCP
-{{- end }}
-{{- if and $cilium $gated }}
----
-apiVersion: cilium.io/v2
-kind: CiliumNetworkPolicy
-metadata:
-  name: {{ include "agenity.fullname" . }}-only-the-gate
-  labels:
-    {{- include "agenity.labels" . | nindent 4 }}
-    catalyst.openova.io/component: agenity-only-the-gate-netpol
-spec:
-  endpointSelector:
-    matchLabels:
-      {{- include "agenity.selectorLabels" . | nindent 6 }}
+  {{- else }}
   enableDefaultDeny:
     ingress: false
     egress: false
@@ -118,4 +106,5 @@ spec:
         - ports:
             - port: {{ include "agenity.mcpPort" . | quote }}
               protocol: TCP
+  {{- end }}
 {{- end }}
