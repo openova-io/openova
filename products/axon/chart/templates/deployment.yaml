@@ -1,19 +1,26 @@
 {{- /*
 One Axon in the primary region and none elsewhere (secondary true): two
-instances would be two refreshers of one login and two sets of parked runs, so
-the strategy is Recreate.
+instances would be two refreshers of one login, so the strategy is Recreate.
 
 Port 3000 serves the model contract (/v1/*), port 3001 the admin routes:
 /healthz (liveness: the event loop runs), /health (readiness: both listeners
 are up, whatever the credential state) and /stats.
 
 The root filesystem is read-only. HOME and TMPDIR are one memory-backed
-emptyDir: below TMPDIR the child processes share one empty HOME, made at the
-first run. The credential
-document is the CSI file /var/run/secrets/openova/model-credential, read once at
-start; the write-back logs in to OpenBao with the projected token of audience
-openbao at /var/run/secrets/openova-token/token.
+emptyDir, below which the child processes find an empty HOME. Each login's
+document is a CSI file below /var/run/secrets/openova (model-credential for e1,
+model-credential-eN for another), read once at start; the write-back logs in to
+OpenBao with the projected token of audience openbao at
+/var/run/secrets/openova-token/token. When OpenBao is dialled with https, Node
+trusts the CA of its listener too (NODE_EXTRA_CA_CERTS), from the mirror
+ConfigMap axon-openbao-ca, and the Pod waits until the copy is there.
+
+A variable whose name holds TOKEN or KEY with a plain value is a finding of the
+policy secret-not-in-env, so AXON_DEFAULT_MAX_TOKENS and AXON_API_KEYS are not
+set here: the output default is the image's, and the network is the fence.
 */ -}}
+{{- $bao := include "axon.openbaoAddress" . }}
+{{- $tls := hasPrefix "https://" $bao }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -67,9 +74,24 @@ spec:
             - name: AXON_MODEL_MAP
               value: {{ toJson .Values.axon.modelMap | quote }}
             - name: AXON_MAX_ACTIVE
-              value: {{ toString .Values.axon.maxActive | quote }}
-            - name: AXON_MAX_PARKED
-              value: {{ toString .Values.axon.maxParked | quote }}
+              value: {{ include "axon.digits" .Values.axon.maxActive | quote }}
+            # Request bodies held at once: within the 512Mi of the parent process.
+            - name: AXON_MAX_BUFFER_MB
+              value: "128"
+            - name: AXON_WARM_MAX
+              value: {{ include "axon.digits" .Values.axon.warmMax | quote }}
+            - name: AXON_WARM_IDLE_MS
+              value: {{ include "axon.digits" .Values.axon.warmIdleMs | quote }}
+            - name: AXON_CACHE_TTL
+              value: {{ .Values.axon.cacheTtl | quote }}
+            - name: AXON_POOL_STRATEGY
+              value: {{ .Values.axon.pool.strategy | quote }}
+            - name: AXON_POOL_CAP_FIVE_HOUR
+              value: {{ toString .Values.axon.pool.capFiveHour | quote }}
+            - name: AXON_POOL_CAP_WEEK
+              value: {{ toString .Values.axon.pool.capWeek | quote }}
+            - name: AXON_CREDENTIAL_LOGINS
+              value: {{ join "," .Values.axon.logins | quote }}
             - name: AXON_CREDENTIAL_FILE
               value: /var/run/secrets/openova/model-credential
             - name: AXON_CREDENTIAL_KV_PATH
@@ -77,7 +99,11 @@ spec:
             - name: AXON_CREDENTIAL_ROLE
               value: axon-credential
             - name: OPENBAO_ADDR
-              value: {{ .Values.openbao.address | quote }}
+              value: {{ $bao | quote }}
+            {{- if $tls }}
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/openbao-listener/ca.crt
+            {{- end }}
           volumeMounts:
             - name: credential
               mountPath: /var/run/secrets/openova
@@ -85,6 +111,11 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
+            {{- if $tls }}
+            - name: openbao-ca
+              mountPath: /etc/openbao-listener
+              readOnly: true
+            {{- end }}
             - name: home
               mountPath: /home/axon
           resources:
@@ -124,6 +155,12 @@ spec:
                   audience: openbao
                   expirationSeconds: 3600
                   path: token
+        {{- if $tls }}
+        - name: openbao-ca
+          configMap:
+            name: axon-openbao-ca
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
         - name: home
           emptyDir:
             medium: Memory
