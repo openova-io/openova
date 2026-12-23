@@ -167,10 +167,10 @@ spec:
   # Complete Job is what makes Flux's same-revision re-apply a no-op.
   # A TTL turned this into an hourly delete→recreate→restart loop that
   # rolled cilium-envoy (and dropped external :443) every hour, forever.
-  # 6 h hard cap. This Kustomization has no dependency on the bootstrap kit,
-  # so the Job starts in the first minutes of a first boot, while the
-  # certificate is issued only after cert-manager, the DNS service and its
-  # webhook are up: a first boot takes about 50 min, more when an order is
+  # 6 h hard cap. This Kustomization waits only for the ConfigMap of slot
+  # 12a and for the cert-manager and Gateway API CRDs, so the Job starts
+  # early in a first boot, while the certificate is issued only after the
+  # DNS service and its webhook are up: about 50 min, more when an order is
   # retried. The former cap of 15 min left a Failed Job that nothing runs
   # again (the Kustomization has wait: false, so Flux reports nothing).
   # The cap covers the whole poll below plus the rollout wait.
