@@ -12,7 +12,8 @@
 // one provider pack <REGISTRY_PATH_PROVIDER_PACKS>/<cloud>:<V> per pack.
 //
 // release.yaml lists every chart a HelmRelease of the kit or a blueprint.yaml
-// pins; every image of each chart rendered with helm template once per value
+// pins, save an unlisted Blueprint that says its image is not built
+// (unbuilt.go); every image of each chart rendered with helm template once per value
 // set with the slot's values (a chart that is no slot, with its defaults),
 // and once more per value set with the values documents its valuesFrom reads
 // that the shared kit holds merged under them (layers.go: the mesh layer turns
@@ -217,6 +218,9 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	}
 	bps, err := blueprintCharts(in.tree, v["REGISTRY_HOST"], v["REGISTRY_PATH_CHARTS"])
 	if err != nil {
+		return nil, err
+	}
+	if bps, err = withoutUnbuilt(in.tree, bps, kit.slots); err != nil {
 		return nil, err
 	}
 	jobs := map[string]*chartJob{}
