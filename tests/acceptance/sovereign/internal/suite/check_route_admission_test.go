@@ -20,20 +20,24 @@ import (
 // of its listener, as Gateway API defines them.
 type routeFake struct {
 	t     *testing.T
-	admit func(label string) any // the allowedRoutes of the listener pair of label
+	admit func(label string) any // the allowedRoutes of the HTTPS listener of label
+	plain func(label string) any // the allowedRoutes of the plain listener of label
 	fault string
 	route map[string]any // the route of the check in the namespace acme; nil when there is none
 	asked map[string]bool
 	calls []string // the writes, in order
 }
 
-// net191Admits is the allowedRoutes that NET-191 writes (core/controllers/pkg/orglistener).
+// net191Admits is the allowedRoutes of the HTTPS listener (orglistener.AllowedRoutes).
 func net191Admits(label string) any {
 	return obj{"namespaces": obj{"from": "Selector", "selector": obj{"matchExpressions": []any{
 		obj{"key": "kubernetes.io/metadata.name", "operator": "In", "values": []any{label, "catalyst-system"}}}}}}
 }
 
-// allAdmits is the allowedRoutes before NET-191, as the listeners of hw307 had it on 27 November.
+// redirectOnly is the allowedRoutes of the plain listener (orglistener.RedirectOnlyRoutes).
+func redirectOnly(string) any { return obj{"namespaces": obj{"from": "Same"}} }
+
+// allAdmits is the allowedRoutes before NET-191.
 func allAdmits(string) any { return obj{"namespaces": obj{"from": "All"}} }
 
 func (f *routeFake) gateway() obj {
@@ -47,7 +51,11 @@ func (f *routeFake) gateway() obj {
 			if f.fault == "half-pair" && z[0] == "beta" && p == "console-http-" {
 				continue
 			}
-			listeners = append(listeners, obj{"name": p + z[0], "hostname": "*." + z[1], "allowedRoutes": f.admit(z[0])})
+			admit := f.admit
+			if p == "console-http-" {
+				admit = f.plain
+			}
+			listeners = append(listeners, obj{"name": p + z[0], "hostname": "*." + z[1], "allowedRoutes": admit(z[0])})
 		}
 	}
 	return obj{"metadata": obj{"name": "cilium-gateway-console", "namespace": "kube-system"}, "spec": obj{"listeners": listeners}}
@@ -141,28 +149,30 @@ func (f *routeFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 	return nil, errors.New("unexpected")
 }
 
-// TestRouteAdmissionCheck: with the listeners of NET-191 the route of acme is
-// admitted by the listeners of acme and refused by those of beta; with the
-// listeners before NET-191, and on every other fault, the check fails. Only
+// TestRouteAdmissionCheck: the route of acme is admitted by the HTTPS listener
+// of acme and refused by its plain listener and by those of beta; with a plain
+// listener that admits the Organization, with the listeners before NET-191, and
+// on every other fault, the check fails. Only
 // the first region is asked, and the route of the check is created in the
 // host namespace acme and deleted there.
 func TestRouteAdmissionCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name, fault, want string
-		admit             func(string) any
+		admit, plain      func(string) any
 	}{
-		{"the listeners of NET-191", "", "", net191Admits},
-		{"the listeners before NET-191", "", "console-https-beta has Accepted=True/Accepted; console-http-beta has Accepted=True/Accepted", allAdmits},
-		{"the listeners admit only the console", "", "console-https-acme has Accepted=False/NotAllowedByListeners", func(string) any { return net191Admits("catalyst-system") }},
-		{"refused for another reason", "other-reason", "console-https-beta has Accepted=False/NoMatchingListenerHostname", net191Admits},
-		{"no condition written", "no-status", "console-https-acme wrote no condition Accepted: nothing was measured", net191Admits},
-		{"the route is not created", "refused", `admission webhook "validate.gateway.networking.k8s.io" denied the request`, net191Admits},
-		{"the route is left", "stuck", "the HTTPRoute acme/net-g11-", net191Admits},
-		{"one Organization", "one-org", "the listener pairs of 1 Organizations [acme], and the check needs two", net191Admits},
-		{"a listener without its twin", "half-pair", "the listener pairs of 1 Organizations [acme], and the check needs two", net191Admits},
+		{"the listeners of the platform", "", "", net191Admits, redirectOnly},
+		{"the plain listener admits the Organization", "", "console-http-acme has Accepted=True/Accepted", net191Admits, net191Admits},
+		{"the listeners before NET-191", "", "console-http-acme has Accepted=True/Accepted; console-https-beta has Accepted=True/Accepted; console-http-beta has Accepted=True/Accepted", allAdmits, allAdmits},
+		{"the listeners admit only the console", "", "console-https-acme has Accepted=False/NotAllowedByListeners", func(string) any { return net191Admits("catalyst-system") }, redirectOnly},
+		{"refused for another reason", "other-reason", "console-https-beta has Accepted=False/NoMatchingListenerHostname", net191Admits, redirectOnly},
+		{"no condition written", "no-status", "console-https-acme wrote no condition Accepted: nothing was measured", net191Admits, redirectOnly},
+		{"the route is not created", "refused", `admission webhook "validate.gateway.networking.k8s.io" denied the request`, net191Admits, redirectOnly},
+		{"the route is left", "stuck", "the HTTPRoute acme/net-g11-", net191Admits, redirectOnly},
+		{"one Organization", "one-org", "the listener pairs of 1 Organizations [acme], and the check needs two", net191Admits, redirectOnly},
+		{"a listener without its twin", "half-pair", "the listener pairs of 1 Organizations [acme], and the check needs two", net191Admits, redirectOnly},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &routeFake{t: t, admit: tc.admit, fault: tc.fault, asked: map[string]bool{}}
+			f := &routeFake{t: t, admit: tc.admit, plain: tc.plain, fault: tc.fault, asked: map[string]bool{}}
 			c := routeAdmissionCheck{kubectl: f.kubectl, waits: routeWaits{status: 50 * time.Millisecond, gone: 50 * time.Millisecond, every: time.Millisecond}}
 			r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
 			cc := &CheckContext{Regions: []kube.Region{{ID: "region-a", Kubeconfig: "a"}, {ID: "region-b", Kubeconfig: "b"}}}

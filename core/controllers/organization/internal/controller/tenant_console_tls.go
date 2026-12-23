@@ -526,7 +526,11 @@ func (r *Reconciler) reconcileOrgWildcardCert(ctx context.Context, org *orgapi.O
 // pool spans every region's nodes, so the pair must be appended to every
 // region's console Gateway; the caller fans this over consoleRegionTargets.
 //
-// NET-191 — both listeners admit HTTPRoutes only from the Organization's
+// The plain listener admits only the Gateway's own namespace, and the redirect
+// route to https is written there first (tenant_http_redirect.go): nothing an
+// Organization runs is served unencrypted.
+//
+// NET-191 — the HTTPS listener admits HTTPRoutes only from the Organization's
 // namespace and the console route namespace (orglistener.AllowedRoutes), so a
 // route of another Organization never attaches to this Organization's host
 // names. The Organization's namespace is names.Slug: every door that creates
@@ -588,8 +592,15 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 			"hostname":      hostname,
 			"port":          httpPort,
 			"protocol":      "HTTP",
-			"allowedRoutes": orglistener.AllowedRoutes(names.Slug, r.consoleRouteNamespace()),
+			"allowedRoutes": orglistener.RedirectOnlyRoutes(),
 		},
+	}
+
+	// The redirect is written before the listener that admits nothing else, so
+	// port 80 goes from the former answer to the 301 with no 404 in between.
+	redirectChanged, err := r.ensureHTTPRedirectRoute(ctx, c, names)
+	if err != nil {
+		return false, fmt.Errorf("redirect to https of %q: %w", hostname, err)
 	}
 
 	// Pass 1 — repair drift IN PLACE on a listener we already own.
@@ -644,8 +655,8 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 	if !changed {
 		// Both listeners present AND already carrying the desired hostname,
 		// port, protocol and certificateRef, and the passthrough listeners as
-		// listed — idempotent no-op.
-		return false, nil
+		// listed — no write to the Gateway.
+		return redirectChanged, nil
 	}
 
 	if err := unstructured.SetNestedSlice(gw.Object, listeners, "spec", "listeners"); err != nil {
@@ -702,6 +713,12 @@ func (r *Reconciler) teardownConsoleTLSNames(ctx context.Context, names orgConso
 				continue
 			}
 			listenerChanged = listenerChanged || removed
+			gone, err := deleteRouteNamed(ctx, tgt.Client, r.consoleGatewayNamespace(), httpRedirectRouteName(names))
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("region %q redirect to https: %s", tgt.Region, err))
+				continue
+			}
+			listenerChanged = listenerChanged || gone
 		}
 		if tgt.Host {
 			continue
