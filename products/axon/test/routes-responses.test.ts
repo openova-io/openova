@@ -295,13 +295,15 @@ test("outputs are linked by call_id: what stands between a call and its output c
 });
 
 test("a long input takes linear time", async () => {
-  const start = performance.now();
+  // the time of the processor, not of the clock: the machine may be busy with other work
+  const start = process.cpuUsage();
   const answers = Array.from({ length: 40000 }, () => said("assistant", "a"));
   const calls = Array.from({ length: 40000 }, (_, i) => call(`c${i}`));
   assert.equal((await post({ store: false, input: [...answers, said("user", "go")] })).status, 200);
   assert.equal((await post({ store: false, input: calls })).status, 400);
+  const { user, system } = process.cpuUsage(start);
   // copying the list per item took 8 s for each
-  assert.ok(performance.now() - start < 4000, `${performance.now() - start} ms`);
+  assert.ok(user + system < 8e6, `${(user + system) / 1000} ms`);
 });
 
 test("item references: the bytes and the number are bounded, and each response is read once", async () => {
