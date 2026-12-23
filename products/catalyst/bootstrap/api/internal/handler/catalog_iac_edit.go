@@ -125,7 +125,7 @@ func (h *Handler) HandleCatalogBlueprintIaCEdit(w http.ResponseWriter, r *http.R
 	// Source write under the dedicated git budget (NOT the commerce probe).
 	ctx, cancel := context.WithTimeout(r.Context(), catalogEditGitBudgetDuration())
 	defer cancel()
-	if blueprintedit.Answer(w, checkCatalogWrite(ctx, h, h.resolveCatalogEditRepo(ctx, bpName), bpName, yamlBytes)) {
+	if blueprintedit.Answer(w, checkCatalogWrite(ctx, applicationSessionToken(r), h, h.resolveCatalogEditRepo(ctx, bpName), bpName, yamlBytes)) {
 		return
 	}
 
@@ -271,7 +271,7 @@ func (h *Handler) HandleGetCatalogBlueprintIaC(w http.ResponseWriter, r *http.Re
 		}
 		// Stale pre-#5115 committed shape — re-canonicalize on read so the
 		// editor opens the current canonical CR, never the stale document.
-		if canonical := h.recanonicalizeCommittedIaCSeed(ctx, raw, bpName); len(canonical) > 0 {
+		if canonical := h.recanonicalizeCommittedIaCSeed(ctx, applicationSessionToken(r), raw, bpName); len(canonical) > 0 {
 			writeJSON(w, http.StatusOK, catalogIaCSeedResponse{
 				BlueprintYaml: string(canonical),
 				Path:          path,
@@ -292,7 +292,7 @@ func (h *Handler) HandleGetCatalogBlueprintIaC(w http.ResponseWriter, r *http.Re
 	// Nothing committed yet (or the read failed) — #5124: NEVER hand the FE
 	// back to its stale store raw when the blueprint resolves. Serve the
 	// catalog-resolved CR through the same canonical serializer.
-	if seed := h.canonicalIaCSeedFromCatalog(ctx, bpName); len(seed) > 0 {
+	if seed := h.canonicalIaCSeedFromCatalog(ctx, applicationSessionToken(r), bpName); len(seed) > 0 {
 		writeJSON(w, http.StatusOK, catalogIaCSeedResponse{
 			BlueprintYaml: string(seed),
 			Path:          path,
@@ -346,13 +346,13 @@ func catalogIaCSeedIsCanonical(raw []byte, bpName string) bool {
 // validateCatalogBlueprintYAML gate instead of 400ing the admin's commit.
 // Returns nil on an un-parsable document (the caller then serves the raw
 // bytes verbatim).
-func (h *Handler) recanonicalizeCommittedIaCSeed(ctx context.Context, raw []byte, bpName string) []byte {
+func (h *Handler) recanonicalizeCommittedIaCSeed(ctx context.Context, session string, raw []byte, bpName string) []byte {
 	var doc map[string]interface{}
 	if err := yamlv3.Unmarshal(raw, &doc); err != nil || doc == nil {
 		return nil
 	}
 	if blueprintSpecVersionMissing(doc) && h.catalogClient != nil {
-		if bp, err := h.catalogClient.Get(ctx, bpName, ""); err == nil && bp != nil {
+		if bp, err := h.catalogClient.Get(ctx, bpName, session); err == nil && bp != nil {
 			fillBlueprintSpecVersion(doc, bp.Version)
 		}
 	}
@@ -366,11 +366,11 @@ func (h *Handler) recanonicalizeCommittedIaCSeed(ctx context.Context, raw []byte
 // resolved catalog version when the Raw document lacks it. Returns nil when
 // the client is unwired or the blueprint cannot be resolved — the caller then
 // 404s and the FE falls back to its store raw as a true last resort.
-func (h *Handler) canonicalIaCSeedFromCatalog(ctx context.Context, bpName string) []byte {
+func (h *Handler) canonicalIaCSeedFromCatalog(ctx context.Context, session, bpName string) []byte {
 	if h.catalogClient == nil {
 		return nil
 	}
-	bp, err := h.catalogClient.Get(ctx, bpName, "")
+	bp, err := h.catalogClient.Get(ctx, bpName, session)
 	if err != nil || bp == nil || len(bp.Raw) == 0 {
 		return nil
 	}

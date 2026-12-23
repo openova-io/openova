@@ -220,7 +220,7 @@ func catalogEditBlueprintName(slug string) string {
 // Returns (committed, err): committed=false + err=nil when the bytes were
 // byte-equal (no commit). errCatalogGitUnavailable without a commit library;
 // any non-nil err is reported by the caller.
-func (h *Handler) writeCatalogEditToGit(ctx context.Context, edit catalogEdit) (bool, error) {
+func (h *Handler) writeCatalogEditToGit(ctx context.Context, session string, edit catalogEdit) (bool, error) {
 	gw := catalogWriterOf(h.giteaClient)
 	if gw == nil {
 		return false, errCatalogGitUnavailable
@@ -236,7 +236,7 @@ func (h *Handler) writeCatalogEditToGit(ctx context.Context, edit catalogEdit) (
 	}
 
 	// Checked before the Org and repo are ensured: a refusal leaves nothing behind.
-	canonical, err := catalogCardEditResult(ctx, h, bpName, edit)
+	canonical, err := catalogCardEditResult(ctx, session, h, bpName, edit)
 	if err != nil {
 		return false, err
 	}
@@ -280,7 +280,11 @@ func (h *Handler) writeCatalogEditToGit(ctx context.Context, edit catalogEdit) (
 // catalog client's full object (#3668 §5A), in the form the commit legs write;
 // nil when neither has it. A failed read is an error, never "absent"; a document
 // that does not parse is returned as it is, and blueprintedit.Check refuses it.
-func liveCatalogBlueprint(ctx context.Context, h *Handler, repo, bpName string) ([]byte, error) {
+//
+// session is the caller's own token: the catalog answers 401 to a read without
+// one, and that 401 is what a new card met when no cluster object could answer
+// in the catalog's place.
+func liveCatalogBlueprint(ctx context.Context, session string, h *Handler, repo, bpName string) ([]byte, error) {
 	var live []byte
 	if h.giteaClient != nil {
 		f, err := h.giteaClient.GetFile(ctx, catalogSovereignOrg, repo, catalogEditGitBranch, catalogEditBlueprintPath)
@@ -293,7 +297,7 @@ func liveCatalogBlueprint(ctx context.Context, h *Handler, repo, bpName string) 
 		}
 	}
 	if len(bytes.TrimSpace(live)) == 0 && h.catalogClient != nil {
-		bp, err := h.catalogClient.Get(ctx, bpName, "")
+		bp, err := h.catalogClient.Get(ctx, bpName, session)
 		if err != nil && !errors.Is(err, ErrBlueprintNotFound) {
 			return nil, fmt.Errorf("get the live Blueprint %s: %w", bpName, err)
 		} else if err == nil && (bp == nil || len(bp.Raw) == 0) {
@@ -302,15 +306,15 @@ func liveCatalogBlueprint(ctx context.Context, h *Handler, repo, bpName string) 
 			live = stripBlueprintCRMapForGit(deepCopyYAMLMap(bp.Raw), bpName)
 		}
 	}
-	if c := h.recanonicalizeCommittedIaCSeed(ctx, live, bpName); len(c) > 0 {
+	if c := h.recanonicalizeCommittedIaCSeed(ctx, session, live, bpName); len(c) > 0 {
 		return c, nil
 	}
 	return live, nil
 }
 
 // checkCatalogWrite checks a whole Blueprint for <repo> against the live one.
-func checkCatalogWrite(ctx context.Context, h *Handler, repo, bpName string, proposed []byte) error {
-	live, err := liveCatalogBlueprint(ctx, h, repo, bpName)
+func checkCatalogWrite(ctx context.Context, session string, h *Handler, repo, bpName string, proposed []byte) error {
+	live, err := liveCatalogBlueprint(ctx, session, h, repo, bpName)
 	if err != nil {
 		return err
 	}
@@ -320,8 +324,8 @@ func checkCatalogWrite(ctx context.Context, h *Handler, repo, bpName string, pro
 // catalogCardEditResult merges a card edit onto the live Blueprint and returns
 // the bytes both commit legs write (#5113 B+C: metadata.name stamped to bp-<slug>,
 // cluster metadata scrubbed) with the refusal of blueprintedit.Check, if any.
-func catalogCardEditResult(ctx context.Context, h *Handler, bpName string, edit catalogEdit) ([]byte, error) {
-	live, err := liveCatalogBlueprint(ctx, h, bpName, bpName)
+func catalogCardEditResult(ctx context.Context, session string, h *Handler, bpName string, edit catalogEdit) ([]byte, error) {
+	live, err := liveCatalogBlueprint(ctx, session, h, bpName, bpName)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +340,7 @@ func catalogCardEditResult(ctx context.Context, h *Handler, bpName string, edit 
 // catalogCardEditRefusal checks an `apps` edit before the store write: a
 // contract-field change or an unreadable live Blueprint stops it there; a
 // schema refusal (no live Blueprint) is reported by the commit after the store.
-func catalogCardEditRefusal(parent context.Context, h *Handler, body []byte) error {
+func catalogCardEditRefusal(parent context.Context, session string, h *Handler, body []byte) error {
 	var edit catalogEdit
 	if json.Unmarshal(body, &edit) != nil || !edit.hasOverlay() || catalogEditBlueprintName(edit.Slug) == "" {
 		return nil
@@ -344,7 +348,7 @@ func catalogCardEditRefusal(parent context.Context, h *Handler, body []byte) err
 	ctx, cancel := context.WithTimeout(parent, catalogEditGitBudgetDuration())
 	defer cancel()
 	var se *blueprintedit.SchemaError
-	if _, err := catalogCardEditResult(ctx, h, catalogEditBlueprintName(edit.Slug), edit); !errors.As(err, &se) {
+	if _, err := catalogCardEditResult(ctx, session, h, catalogEditBlueprintName(edit.Slug), edit); !errors.As(err, &se) {
 		return err
 	}
 	return nil

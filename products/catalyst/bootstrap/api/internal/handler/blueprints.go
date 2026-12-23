@@ -410,7 +410,7 @@ func (h *Handler) HandleBlueprintCurate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// Checked before the Org and repo are ensured: a refused curate leaves nothing behind.
-	if blueprintedit.Answer(w, checkCatalogWrite(ctx, h, body.BlueprintName, body.BlueprintName, srcBytes)) {
+	if blueprintedit.Answer(w, checkCatalogWrite(ctx, applicationSessionToken(r), h, body.BlueprintName, body.BlueprintName, srcBytes)) {
 		return
 	}
 	if _, err := h.giteaClient.EnsureOrg(ctx, catalogSovereignOrg, "Sovereign-curated catalog", "Curated Blueprints visible to every Org", "public"); err != nil {
