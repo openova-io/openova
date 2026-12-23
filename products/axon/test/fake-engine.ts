@@ -34,11 +34,15 @@ export class FakeEngine implements Engine {
   seen: Generation[] = [];
   script: Script = says("Hello there");
   active = 0;
+  /** What a request waits for before it has its place. */
+  place?: (signal: AbortSignal) => Promise<unknown>;
 
   async generate(g: Generation, sink?: Sink, signal?: AbortSignal): Promise<Answer[]> {
     this.seen.push(g);
     this.active++;
     try {
+      if (this.place) await this.place(signal!);
+      sink?.start?.();
       return await this.script(g, sink!, signal!, this.seen.length - 1);
     } finally {
       this.active--;

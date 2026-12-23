@@ -46,7 +46,6 @@ export async function healthRoute(app: FastifyInstance): Promise<void> {
 const UNSUPPORTED = [
   "/v1/embeddings", "/v1/audio/*", "/v1/images/*", "/v1/moderations", "/v1/rerank", "/v1/score",
   "/v1/batches", "/v1/batches/*", "/v1/realtime", "/v1/realtime/*",
-  "/v1/responses/input_tokens", "/v1/responses/compact",
   "/v1/uploads", "/v1/uploads/*", "/v1/vector_stores", "/v1/vector_stores/*", "/v1/containers", "/v1/containers/*", "/v1/videos", "/v1/videos/*",
   "/v1/fine_tuning/*", "/v1/evals", "/v1/evals/*", "/v1/assistants", "/v1/assistants/*", "/v1/threads", "/v1/threads/*",
   "/tokenize", "/detokenize", "/pooling", "/classify", "/rerank", "/score", "/v2/rerank",

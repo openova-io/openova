@@ -87,6 +87,27 @@ test("/stats tells the credential, the engine and the pool, and no token; the st
   await axon.stop();
 });
 
+test("runs in the background: one on the only place, one waiting; a stop ends both, and the next start knows it", async () => {
+  const env = { ...owned("background"), AXON_MAX_ACTIVE: "1", AXON_STATE_DIR: join(folder, "background-state") };
+  const { axon, provider } = await setup(env);
+  provider.hang = "until told";
+  const create = async () => (await axon.model.inject({ method: "POST", url: "/v1/responses", payload: { model: "sim-default", input: "hi", background: true } })).json();
+  const read = async (from: Axon, id: string) => (await from.model.inject({ url: `/v1/responses/${id}` })).json();
+  const first = await create();
+  while (provider.runs.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  const second = await create();
+  assert.deepEqual([(await read(axon, first.id)).status, (await read(axon, second.id)).status], ["in_progress", "queued"]);
+  assert.equal(await axon.stop(), 0);
+  assert.equal(provider.runs.length, 1);
+  const next = await setup(env);
+  for (const { id } of [first, second]) {
+    const { status, error } = await read(next.axon, id);
+    assert.equal(status, "failed");
+    assert.match(error.message, /server was stopped|is shutting down/);
+  }
+  await next.axon.stop();
+});
+
 test("caller keys guard the API, not the probes and not the admin port", async () => {
   const { axon } = await setup({ ...owned("keys"), AXON_API_KEYS: "k-one,k-two" });
   assert.equal((await ask(axon)).statusCode, 401);
