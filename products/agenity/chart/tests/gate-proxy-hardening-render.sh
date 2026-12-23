@@ -13,7 +13,9 @@
 #      the group keeps the access until the cookie ends. A page that is still
 #      open must not break the sign-in that follows: its calls get a 401 and no
 #      cookie, and tabs loaded at once have a cookie each.
-#   5. The client asks for the scope `basic`, which carries the user's `sub`.
+#   5. The client asks for the scope `basic`, which carries the user's `sub`,
+#      and not for `roles`: a session of more than 4 KB is split into two
+#      cookies, and one that grows past that at a refresh ends early (#5334).
 #   6. The route drops the headers X-Auth-Request-* and X-Forwarded-Access-Token
 #      of a caller. The proxy replaces X-Forwarded-User and its kind by itself,
 #      but passes these on.
@@ -96,9 +98,11 @@ lifespan="$(yq -p json '.attributes["access.token.lifespan"]' <<<"$client")"
 got="$(arg api-route) $(arg cookie-csrf-per-request) $(arg cookie-csrf-per-request-limit)"
 [ "$got" = "^/api true 20" ] || fail "an open page or a second tab breaks the sign-in: '$got'"
 
-echo "[gate-proxy-hardening] Case 5: the client asks for the scope basic"
+echo "[gate-proxy-hardening] Case 5: the client asks for the scope basic, not for roles"
 got="$(yq -p json -o yaml '[.defaultClientScopes[] | select(. == "basic")] | length' <<<"$client")"
 [ "$got" = 1 ] || fail "defaultClientScopes does not hold basic"
+got="$(yq -p json -o yaml '[.defaultClientScopes[] | select(. == "roles")] | length' <<<"$client")"
+[ "$got" = 0 ] || fail "defaultClientScopes holds roles, which makes the session larger than one cookie"
 
 echo "[gate-proxy-hardening] Case 6: the route drops the identity headers the proxy passes on"
 rules="$(yq 'select(.kind == "HTTPRoute") | .spec.rules[] | select(has("backendRefs"))' <<<"$render")"
