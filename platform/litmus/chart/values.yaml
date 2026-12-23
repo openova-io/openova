@@ -18,10 +18,11 @@ litmus:
   # the auth server, the server, the init container that waits for MongoDB, and
   # the images the server hands to an execution plane. The subchart joins this
   # one key with the names and tags of its own portal.*.image; it reads no
-  # other key for them. Its default is the download gateway of the vendor,
-  # which forwards to Docker Hub.
+  # other key for them. This is their public home. The subchart's default is a
+  # download gateway in front of it, whose answers are rate limited. The images
+  # of MongoDB itself have their own key below.
   image:
-    imageRegistryName: harbor.openova.io/proxy-dockerhub/litmuschaos
+    imageRegistryName: docker.io/litmuschaos
 
   # Frontend (ChaosCenter UI) — single replica for solo Sovereign.
   frontend:
