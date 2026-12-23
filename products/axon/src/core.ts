@@ -90,6 +90,8 @@ export interface Generation {
   includeStop: boolean;
   /** "fences": strip a Markdown fence around the whole answer; "choice": the answer is {"choice": x}, answer x. */
   unwrap?: "fences" | "choice";
+  /** Names of the tools of type "custom": the arguments of their calls hold a text (see custom.ts). */
+  custom?: string[];
   /** Fields honoured only in part, or not at all; named in response header x-openova-emulated / x-openova-ignored. */
   emulated: string[];
   ignored: string[];
