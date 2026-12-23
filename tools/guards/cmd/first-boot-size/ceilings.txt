@@ -55,10 +55,10 @@ ceiling	huawei	worker, secondary region, 6 regions (worst case)	8100	32768
 # secret-bearing files) has its own rows;
 # the pack renders it when the parent pins the node content, and the refusal
 # stands while it does not.
-ceiling	aws	worker, primary region (worst case)	4500	16384
-ceiling	aws	worker, secondary region (worst case)	4500	16384
-ceiling	aws	worker, primary region, 6 regions (worst case)	4500	16384
-ceiling	aws	worker, secondary region, 6 regions (worst case)	4500	16384
+ceiling	aws	worker, primary region (worst case)	3200	16384
+ceiling	aws	worker, secondary region (worst case)	3200	16384
+ceiling	aws	worker, primary region, 6 regions (worst case)	3200	16384
+ceiling	aws	worker, secondary region, 6 regions (worst case)	3200	16384
 ceiling	aws	control-plane image form, primary region (worst case)	400	16384
 ceiling	aws	control-plane image form, secondary region (worst case)	400	16384
 ceiling	aws	control-plane image form, primary region, 6 regions (worst case)	400	16384

@@ -8,11 +8,11 @@
 # control plane sets on its own kubelet (SOV-724); below 1.35 the control
 # plane sets no gate, and neither does the worker. The node label key prefix
 # and the marks directory are the installation's (main.tf local.naming).
+# The node registry file is an object only the workers' identity reads
+# (first-boot.tf): the first step asks the machine's metadata for that identity,
+# reads the object and checks its sha256. The keys reach curl on its standard
+# input. Without the file k3s could pull nothing, so the boot stops there.
 write_files:
-  - path: /etc/rancher/k3s/registries.yaml
-    permissions: '0600'
-    content: |
-      ${indent(6, registry_mirror_yaml)}
   - path: /etc/rancher/k3s/config.yaml
     permissions: '0600'
     content: |
@@ -55,6 +55,24 @@ write_files:
 runcmd:
 %{ if machine_resolver != "" }  ${indent(2, machine_resolver)}
 %{ endif }  - mkdir -p ${state_dir}
+  - |
+    md=http://169.254.169.254/latest
+    f=/etc/rancher/k3s/registries.yaml
+    val() { printf '%s' "$c" | sed -n 's/.*"'$1'" *: *"\([^"]*\)".*/\1/p'; }
+    ask() { printf 'header = "X-aws-ec2-metadata-token: %s"\n' "$t" | curl -fsS --max-time 10 -K - "$md/meta-data/iam/security-credentials/$1"; }
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      t=$(curl -fsS --max-time 10 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' $md/api/token)
+      c=$(ask "$(ask)")
+      install -m 0600 /dev/null $f.new
+      printf 'user = "%s:%s"\nheader = "x-amz-security-token: %s"\n' "$(val AccessKeyId)" "$(val SecretAccessKey)" "$(val Token)" \
+        | curl -fsS --max-time 60 --aws-sigv4 'aws:amz:${registries_region}:s3' -K - -o $f.new '${registries_url}' \
+        && echo "${registries_sha256}  $f.new" | sha256sum -c - \
+        && mv $f.new $f \
+        && break
+      [ "$i" = 10 ] && { echo "[registries] FATAL: the node registry file could not be read after 10 attempts" >&2; touch ${state_dir}/registries-FAILED; exit 87; }
+      sleep $((i*5))
+    done
+    unset t c
   - |
     cd /tmp
     for i in 1 2 3 4 5; do

@@ -1,6 +1,8 @@
 # The cloud identity of the machines of this module: one role the workers
 # assume through an instance profile; a control plane has a role of its own
-# with the same two policies and its first-boot document (first-boot.tf). The EBS CSI driver (bootstrap-kit slot
+# with the same two policies and its first-boot document (first-boot.tf). The
+# workers' role also reads their node registry file, and nothing else of that
+# bucket (first-boot.tf). The EBS CSI driver (bootstrap-kit slot
 # 55d) and the cloud controller (slot 55e) take their credentials from the
 # machine's metadata service (IMDSv2, hop limit 2 on every machine below), so
 # no static key of the cloud account is written into a Secret for them.

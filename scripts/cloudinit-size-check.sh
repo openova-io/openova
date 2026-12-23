@@ -483,8 +483,10 @@ fixture_worker_aws() {
     machine_resolver           = ""
     label_key_prefix           = "plat.example-labels"
     state_dir                  = "/var/lib/platdata"
+    registries_url             = "https://plat-boot-0123456789abcdef.s3.test-region-a.amazonaws.com/worker/registries.yaml"
+    registries_region          = "test-region-a"
+    registries_sha256          = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 HCL
-  printf '    registry_mirror_yaml       = file("%s")\n' "${WORKER_REGISTRY_FILE}"
 }
 # label_key_prefix and state_dir above are the longest values the pack's
 # variables tag_key_prefix (19 characters) and resource_name_prefix (8) allow.
@@ -644,7 +646,9 @@ check_provider() {
        f == 2 {exit}' "${dump}/${provider}_worker_primary_region_worst_case.yaml" > "${WORKER_REGISTRY_FILE}"
   (dir="$(cd "${dump}" && pwd)" && cd "${REPO_ROOT}/tools/guards" && go run ./cmd/first-boot-size renders -provider "${provider}" -dir "${dir}") < "${out}" || rc=1
   [ -n "${DUMP_DIR:-}" ] || rm -rf "${dump}"
-  if [ ! -s "${WORKER_REGISTRY_FILE}" ]; then
+  # A worker template that takes no registry file (aws: its machine reads the
+  # file from the first-boot bucket) has none to pass.
+  if grep -q 'registry_mirror_yaml' "${worker_tftpl}" && [ ! -s "${WORKER_REGISTRY_FILE}" ]; then
     err "${provider}: the worst-case worker render writes no /etc/rancher/k3s/registries.yaml"
     rc=1
   fi
