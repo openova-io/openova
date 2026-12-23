@@ -252,4 +252,30 @@ for bad in "shop|mounted/data/shared-data/shared/binding-database/e3|$GONE_RES" 
   grep -q -F "holds a Context $GONE_RES that is not a Context of this chart" "$TMP/bad.err" || { cat "$TMP/bad.err" >&2; fail "the foreign entry ($bad) is not named"; }
 done
 
+echo "[capability-contexts] Case 12: a Job that dials OpenBao's TLS listener verifies it with the listener's CA"
+CA=shared-pg-postgres-binding-openbao-ca
+trust_of() { # <file> <select of the Job>: address, CA file, mount and ConfigMap key the Job uses
+  yq ea "$2 | .spec.template.spec | [
+    (.containers[0].args[] | select(test(\"^--openbao-(addr|ca-file)=\"))),
+    (.containers[0].volumeMounts[] | select(.name == \"openbao-listener-ca\") | .mountPath + \" ro=\" + (.readOnly | tostring)),
+    (.volumes[] | select(.name == \"openbao-listener-ca\") | .configMap.name + \"/\" + .configMap.items[0].key)] | join(\" \")" "$1"
+}
+mirrors() { yq ea '[select(.kind == "ConfigMap" and .metadata.annotations."reflector.v1.k8s.emberstack.com/reflects" == "openbao/openbao-listener-ca" and (.metadata.name | test("postgres-binding"))) | .metadata.namespace + "/" + .metadata.name + "=" + (.metadata.annotations."helm.sh/hook" // "none")] | sort | join(" ")' "$1"; }
+PLAIN=--openbao-addr=http://openbao.openbao.svc.cluster.local:8200
+TLS="--openbao-addr=https://openbao.openbao.svc.cluster.local:8202 --openbao-ca-file=/etc/openbao-listener-ca/ca.crt /etc/openbao-listener-ca ro=true"
+for stage in "" tls both-clients-tls both-clients-plain; do
+  helm template shared-pg "$TMP/chart" --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" -f "$TMP/prev.values.yaml" \
+    --set "global.openbaoListenerStage=$stage" > "$TMP/stage.yaml"
+  bind="$TLS $CA/ca.crt" remove="$TLS $CA-hook/ca.crt" cms="shared-data/$CA-hook=pre-upgrade shared-data/$CA=none"
+  if [ "$stage" = both-clients-plain ]; then bind="$PLAIN" remove="$PLAIN" cms=""; fi
+  got="$(trust_of "$TMP/stage.yaml" "$JOB")"; [ "$got" = "$bind" ] || fail "stage '$stage', bind Job: got '$got', want '$bind'"
+  got="$(trust_of "$TMP/stage.yaml" "$RM")"; [ "$got" = "$remove" ] || fail "stage '$stage', removal Job: got '$got', want '$remove'"
+  got="$(mirrors "$TMP/stage.yaml")"; [ "$got" = "$cms" ] || fail "stage '$stage', CA mirrors: got '$got', want '$cms'"
+done
+# An address of the caller's own: its CA is not the listener's.
+helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" \
+  --set capabilityBinding.openbao.addr=https://store.example.com:8200 > "$TMP/addr.yaml"
+got="$(trust_of "$TMP/addr.yaml" "$JOB")$(mirrors "$TMP/addr.yaml")"
+[ "$got" = --openbao-addr=https://store.example.com:8200 ] || fail "an address of the caller's own: got '$got'"
+
 echo "[capability-contexts] PASS"
