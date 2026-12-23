@@ -230,7 +230,7 @@ test("a key that cannot be used leaves the login absent, and the log says what i
   const good = { key: KEY, platform: "aws", region: "eu-west-1", workspaceId: "wrkspc_01Ab" };
   for (const [more, wrong] of [
     [{ key: "" }, "key"], [{ key: undefined }, "key"], [{ key: `${KEY}\nx: y` }, "key"], [{ platform: "elsewhere" }, "platform"],
-    [{ region: undefined }, "region"], [{ region: "evil.example/eu-west-1" }, "region"], [{ workspaceId: undefined }, "workspaceId"], [{ workspaceId: "a b" }, "workspaceId"],
+    [{ region: undefined }, "region"], [{ region: "evil.example/eu-west-1" }, "region"], [{ region: "eu-west-1.evil.example" }, "region"], [{ workspaceId: undefined }, "workspaceId"], [{ workspaceId: "a b" }, "workspaceId"],
   ] as [object, string][]) {
     const r = rig(JSON.stringify({ [KEY_MEMBER]: { ...good, ...more } }));
     r.credential.load();

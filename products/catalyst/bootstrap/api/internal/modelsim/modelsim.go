@@ -130,8 +130,8 @@ type poolLogin struct {
 	Credential *Axon  `json:"credential"`
 }
 
-// checkKey says what is wrong with the key of a document, by the rules of keyOf in products/axon/src/credential.ts.
-// It never quotes a value.
+// checkKey says what is wrong with the key of a document, by the rules of keyOf in products/axon/src/credential.ts:
+// what passes here is read there. It never quotes a value.
 func checkKey(member json.RawMessage) error {
 	var key map[string]json.RawMessage
 	if err := json.Unmarshal(member, &key); err != nil || key == nil {
@@ -142,7 +142,7 @@ func checkKey(member json.RawMessage) error {
 		_ = json.Unmarshal(key[name], &s)
 		return s
 	}
-	if !keyForm.MatchString(strings.TrimSpace(text("key"))) {
+	if !keyForm.MatchString(strings.Trim(text("key"), " \t\r\n")) {
 		return errors.New("apiKey.key is missing or has a character no key has")
 	}
 	if _, named := key["platform"]; !named || text("platform") == "anthropic" {

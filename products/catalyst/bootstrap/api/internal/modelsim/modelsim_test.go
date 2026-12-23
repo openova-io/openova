@@ -159,12 +159,15 @@ func TestPutSaysWhatIsWrongWithAKey(t *testing.T) {
 	for doc, wrong := range map[string]string{
 		`"key-FAKE"`: "apiKey is no object", `null`: "apiKey is no object", `["key-FAKE"]`: "apiKey is no object",
 		`{}`: "apiKey.key", `{"key":""}`: "apiKey.key", `{"key":7}`: "apiKey.key", `{"Key":"key-FAKE"}`: "apiKey.key", `{"key":"key-FAKE\nx: y"}`: "apiKey.key",
-		`{"key":"key-FAKE","platform":"key-FAKE"}`:                                                "apiKey.platform",
-		`{"key":"key-FAKE","platform":null}`:                                                      "apiKey.platform",
-		`{"key":"key-FAKE","platform":"aws","workspaceId":"w"}`:                                   "apiKey.region",
-		`{"key":"key-FAKE","platform":"aws","region":"key-FAKE.example/eu-1","workspaceId":"w"}`:  "apiKey.region",
-		`{"key":"key-FAKE","platform":"aws","region":"eu-west-1"}`:                                "apiKey.workspaceId",
-		`{"key":"key-FAKE","platform":"aws","region":"eu-west-1","workspaceId":"key-FAKE wrong"}`: "apiKey.workspaceId",
+		`{"key":"key-FAKE x"}`: "apiKey.key", `{"key":"key-FAKEé"}`: "apiKey.key", `{"key":"key-FAKE\u0085"}`: "apiKey.key",
+		`{"key":"key-FAKE","platform":"aws","region":"key-FAKE.example/eu-west-1","workspaceId":"w"}`: "apiKey.region",
+		`{"key":"key-FAKE","platform":"aws","region":"eu-west-1.key-FAKE.example","workspaceId":"w"}`: "apiKey.region",
+		`{"key":"key-FAKE","platform":"key-FAKE"}`:                                                    "apiKey.platform",
+		`{"key":"key-FAKE","platform":null}`:                                                          "apiKey.platform",
+		`{"key":"key-FAKE","platform":"aws","workspaceId":"w"}`:                                       "apiKey.region",
+		`{"key":"key-FAKE","platform":"aws","region":"key-FAKE.example/eu-1","workspaceId":"w"}`:      "apiKey.region",
+		`{"key":"key-FAKE","platform":"aws","region":"eu-west-1"}`:                                    "apiKey.workspaceId",
+		`{"key":"key-FAKE","platform":"aws","region":"eu-west-1","workspaceId":"key-FAKE wrong"}`:     "apiKey.workspaceId",
 	} {
 		r, f, _ := setup(t)
 		rec := serve(r.Put, http.MethodPut, admin, `{"apiKey":`+doc+`,"login":{"accessToken":"a","refreshToken":"r","expiresAt":1}}`)
