@@ -122,10 +122,13 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
 - **Auth**: the Agenity console is reached through its sign-in gate with the
   Sovereign's Keycloak SSO (silent login). The agent's openova MCP calls
   catalyst-api with the tool identity below — never a long-lived bearer.
-- **Egress**: the Pod reaches `api.anthropic.com` (the model, and the profile
-  read at every start), `platform.claude.com` (the refresh of the sign-in) and
-  the public console host (tool calls and the token route), all on 443. The
-  person's browser alone reaches `claude.com`, to sign in.
+- **Egress**: outside the cluster the Pod reaches named hosts only, on 443:
+  those of `networkPolicy.egress.hosts` (Claude Code at work and at sign-in, the
+  daemon's renewal, GitHub, GitLab and Bitbucket) and the public console host
+  (tool calls and the token route). An Organization adds its own, such as its
+  git server or a package registry, in `networkPolicy.egress.extraHosts`;
+  `chart/values.yaml` lists what does not work until then. The person's browser
+  alone reaches `claude.com`, to sign in.
 
 ## Signing in: the Organization's own plan
 

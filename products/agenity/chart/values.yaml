@@ -375,24 +375,56 @@ networkPolicy:
     # reserved `ingress` entity (the Cilium Gateway Envoy) to service.port.
     # Disable only on a non-Cilium overlay that fronts agenity differently.
     allowGatewayEntity: true
-  # ── External-HTTPS egress (#4604, AIP-250) ───────────────────────────────
-  # Off-cluster :443 hops to addresses no K8s selector can name: Claude Code
-  # calls api.anthropic.com (the model, the profile at every start) and
-  # refreshes the Organization's sign-in at platform.claude.com; the openova
-  # MCP child and the tool-identity sidecar reach catalyst-api at the public
-  # console host. The person's browser alone reaches claude.com, to sign in.
-  # On a Cilium Sovereign that needs a CiliumNetworkPolicy
-  # `toEntities:[world]:443` egress carve-out
-  # (templates/cilium-egress-networkpolicy.yaml). DEFAULT-ON for the agentic
-  # app: without it a fresh Org / re-prov silently loses the model and
-  # catalyst-api (the nstar2 North-Star walk only worked after a hand-applied
-  # stopgap CNP — this makes it chart-durable).
+  # ── Where the workspace may call out ─────────────────────────────────────
+  # The daemon, the agents and every program they start reach the hosts named
+  # here on httpsPort, and no other host outside the cluster. A call to a host
+  # that is not named gets no answer: the program waits and then reports a
+  # timeout, not a refusal. The console of the platform is added by the chart.
+  # (templates/cilium-egress-networkpolicy.yaml)
   egress:
-    # allowExternalHttps → emit the egress CNP (world:443 + DNS preserved).
-    # Disable only on an air-gapped Sovereign that reaches the model and the
-    # console through an in-cluster proxy without world egress.
-    allowExternalHttps: true
-    # External HTTPS port of the model, sign-in and console hops (443).
+    # What the workspace itself needs. To add a host, use extraHosts: a list
+    # given here replaces this one.
+    hosts:
+      # Claude Code: every answer of the model, the profile at each start, and
+      # the check of a site before it opens a page. Without it no agent works.
+      - api.anthropic.com
+      # Claude Code: the sign-in and its renewal every few hours. Without it
+      # nobody can sign in, and a running workspace stops within hours. The
+      # pages of the sign-in open in the person's browser, not here.
+      - platform.claude.com
+      # The daemon: the renewal of an account added in its dashboard. Without
+      # it such an account works until its access ends, a few hours.
+      - console.anthropic.com
+      # The git hosts the wizard offers, over https: the list of repositories,
+      # clone, fetch and push. Without them the wizard's card for that host
+      # fails. GitHub and Bitbucket list their repositories at an api host of
+      # their own; GitLab uses one host for everything.
+      - github.com
+      - api.github.com
+      - gitlab.com
+      - bitbucket.org
+      - api.bitbucket.org
+    # More hosts for this Organization, added to the ones above. A name, or
+    # *.example.com for the names one level under it. What does not work until
+    # its host stands here:
+    #   the Organization's own git server (the wizard's cards Gitea and
+    #     On-prem): its name
+    #   npm install, npx: registry.npmjs.org
+    #   pip install: pypi.org and files.pythonhosted.org
+    #   Go modules: proxy.golang.org and sum.golang.org
+    #   the wizard's card Built-in, which downloads its git server from Docker
+    #     Hub: registry-1.docker.io, auth.docker.io and the host Docker Hub
+    #     sends the download to
+    #   a web page an agent opens (WebFetch, curl): the host of that page. The
+    #     agent's web search runs at the model's provider and needs no host.
+    #   an Application of the Organization, called by its public name: that name
+    #   connectors set up at claude.ai: mcp-proxy.anthropic.com
+    extraHosts: []
+    # Not set: the named hosts above. true: port httpsPort to every address,
+    # outside and inside the cluster, and the lists are not read: what this
+    # chart did before it had names. false: no egress policy of this chart at
+    # all, for an installation that brings its own.
+    allowExternalHttps: null
     httpsPort: 443
 
 # ── Persistence — chepherd runtime state + per-agent repo/cache ───────────

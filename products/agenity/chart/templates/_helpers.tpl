@@ -131,6 +131,32 @@ to catalyst-api, both on a Sovereign host and on an Organization host.
 {{- end -}}
 
 {{- /*
+agenity.egressNames — the names of the egress rule toFQDNs, one list item each:
+networkPolicy.egress.hosts, then .extraHosts, then the host of
+agenity.catalystApiUrl while the tool server is on (a name of the cluster's own
+DNS is no host outside and gets no item). A name that starts with * is a
+matchPattern, every other one a matchName. Whatever Cilium would accept and
+never match (an address with https://, a port or a path, an IP address) stops
+the render: the person who wrote it would only see a call time out.
+*/ -}}
+{{- define "agenity.egressNames" -}}
+{{- $egress := .Values.networkPolicy.egress -}}
+{{- $names := concat ($egress.hosts | default list) ($egress.extraHosts | default list) -}}
+{{- if .Values.openovaMCP.enabled -}}
+{{- $console := lower (urlParse (include "agenity.catalystApiUrl" .)).hostname -}}
+{{- if not (regexMatch "(^[^.]*|[.]svc|[.]cluster[.]local)$" $console) -}}
+{{- $names = append $names $console -}}
+{{- end -}}
+{{- end -}}
+{{- range $name := uniq $names -}}
+{{- if not (regexMatch "^([*]{1,2}[.])?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" (toString $name)) -}}
+{{- fail (printf "networkPolicy.egress: %q is no host name; write git.example.com, or *.example.com for the names under it, in small letters, without https://, port or path" (toString $name)) -}}
+{{- end }}
+- {{ ternary "matchPattern" "matchName" (hasPrefix "*" $name) }}: {{ $name | quote }}
+{{- end -}}
+{{- end -}}
+
+{{- /*
 agenity.toolsDir — the in-memory folder the tool-identity sidecar writes the
 tool bearer (bearer) and catalyst-api's signer key set (signers.jwks) into, by
 rename. The workspace container mounts it read-only.
