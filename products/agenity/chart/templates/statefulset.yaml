@@ -164,6 +164,12 @@ spec:
             - --headless          # Pod mode: no TUI, runtime + WS + MCP HTTP
             - --listen
             - "0.0.0.0:{{ .Values.service.port }}"
+            # The daemon's data (its database, vault, teams, skills and
+            # messages) lives on the persistent volume. The image's entrypoint
+            # names a folder of the container's own filesystem first; the last
+            # --state-dir wins.
+            - --state-dir
+            - /var/chepherd/state
             {{- if .Values.agent.solo }}
             - --no-shepherd       # solo: a single worker agent, no supervisor
             {{- end }}
@@ -260,8 +266,6 @@ spec:
             - name: OPENOVA_MCP_BEARER_FILE
               value: {{ printf "%s/bearer" (include "agenity.toolsDir" .) | quote }}
             {{- end }}
-            - name: CHEPHERD_STATE_DIR
-              value: /var/chepherd/state
           volumeMounts:
             - name: state
               mountPath: /var/chepherd/state
