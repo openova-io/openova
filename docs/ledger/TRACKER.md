@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T09:30:08Z` |
+| Last refreshed | `2026-12-23T09:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-23T09:37 | [#11313](https://github.com/openova-io/openova/pull/11313) | #7087 | fix(first-boot): the size check's worker fixture names no pr |
 | 2026-12-23T08:36 | [#11308](https://github.com/openova-io/openova/pull/11308) | fix(infra/aws): the control-plane machine can reach the publ |  |
 | 2026-12-23T08:39 | [#11307](https://github.com/openova-io/openova/pull/11307) | fix(ci): publish the listed OpenTofu provider packages from  |  |
 | 2026-12-23T08:38 | [#11306](https://github.com/openova-io/openova/pull/11306) | fix(gate): the foundation gate measures every region, API se |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-23T08:36 | [#11276](https://github.com/openova-io/openova/pull/11276) | fix(blueprint): the Blueprint definition serves and stores v |  |
 | 2026-12-22T17:17 | [#11275](https://github.com/openova-io/openova/pull/11275) | #11257 | fix: everything the first two-cloud installation needs befor |
 | 2026-12-22T10:47 | [#11268](https://github.com/openova-io/openova/pull/11268) | #5762 | fix(marketplace): the storefront offers only credit and vouc |
-| 2026-12-22T10:09 | [#11260](https://github.com/openova-io/openova/pull/11260) | #915 | fix(organization): a new Organization's mail app reads the c |
 
 ---
 
