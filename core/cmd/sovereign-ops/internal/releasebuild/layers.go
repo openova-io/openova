@@ -15,13 +15,14 @@ import (
 // that the release's own values leave off (the mesh layer
 // clusters/_template/sovereign-tls/cilium-mesh-values.yaml turns on Cilium's
 // mesh API server). An entry with a targetPath sets one value (a credential,
-// a bucket, the seal stanza) and is not a layer.
+// a bucket, the seal stanza) and is not a layer (targets.go).
 type layer struct{ kind, namespace, name, key string }
 
 func (l layer) String() string { return l.kind + " " + l.namespace + "/" + l.name }
 
 // layered is one rendering of a slot with the documents of its layers that
-// the kit holds, read with value set set and merged under the slot's values.
+// the kit holds, read with value set set and merged under the slot's values,
+// or with the values of a patch of its release over them (patches.go).
 type layered struct {
 	set    int
 	from   string
