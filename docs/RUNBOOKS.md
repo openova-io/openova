@@ -26,6 +26,7 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§12 — Debugging cookbook — hard-won lessons](#12--debugging-cookbook--hard-won-lessons)
 - [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
 - [§14 — Trust-root migration of an existing cluster](#14--trust-root-migration-of-an-existing-cluster)
+- [§15 — Virtual-machine migration](#15--virtual-machine-migration)
 
 ---
 
@@ -3512,6 +3513,115 @@ Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (ru
 **Check**, at any time, read only: `go run ./cmd/check-live-trust-root [-node-exec "ssh -l root" -node-exec-quote] <kubeconfig> [context ...]` checks the current context, or each context named, and exits 1 while one is not migrated.
 
 **Rollback**: before step 5, restore nothing (the old trust root still holds). After it, restore the OpenBao raft snapshot and the etcd snapshot of step 1 from the work directory; keep the work directory until both regions pass the check. The etcd snapshot (in the work directory and in the snapshot folder of the first server) holds the old unseal key in plain text, and `<region>-old-server-token` is the value an etcd restore needs: delete both once the cluster is accepted. `<region>-recovery-keys.json` stays in the work directory: it is the only copy of the new recovery key.
+
+---
+
+## §15 — Virtual-machine migration
+
+### What it does and what is not proven
+
+Target, not built. The optional Blueprint `bp-vm-migration` ([ADR-0032](adr/0032-vm-migration-is-a-platform-product.md), code in [`products/vm-migration/`](../products/vm-migration/)) is to move existing virtual machines from a vSphere source to cloud servers of the Sovereign. This section describes the path that the code follows, for the sovereign-admin who runs it. It is not a report of a move that took place.
+
+No migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are required.
+
+**Read the last part first.** No machine can be copied from vSphere with the worker as it is built today, so a real migration stops at the first copy.
+
+**The six Kinds**, all of the API group `migration.openova.io/v1alpha1`, all in the namespace `vm-migration-system`:
+
+| Kind | What it says | Where the sovereign-admin sets it |
+|---|---|---|
+| `SourceProvider` | where the machines are now and how to log in | **Migration → Sources** |
+| `NetworkMap` | which source network becomes which subnet | API only, no page |
+| `StorageMap` | which datastore becomes which storage class | API only, no page |
+| `MigrationPlan` | which machines move, to where, cold or warm | **Migration → Plans** |
+| `MigrationWave` | a time window and an order for several migrations | API only, no page |
+| `Migration` | one run of a plan for some or all of its machines | started by the API only; followed and steered on **Migration → Migrations** |
+
+**How a change is made.** Each change on a page or through the API is a commit in the fleet repository at `clusters/<sovereign-fqdn>/intent/migration/<plural>/<name>.yaml`, and Flux applies it. The API answers `202`: the change is committed, not yet in force. Nobody changes these objects in the cluster by hand. The pages and the API are open to the sovereign-admin only. While the Blueprint is not installed the API answers `404` with `migration-not-installed`. The Blueprint does not put an entry in the left menu by default; the pages are at `/migration/sources`, `/migration/plans` and `/migration/migrations` of the Sovereign console.
+
+### What must be there before
+
+1. **The landing switch.** The chart value `landing.enabled` is `false` by default, and then each plan carries the critical concern `RouteNotOffered`. It is switched on in the provider values of the Sovereign (`provider-values-vm-migration`), not in the chart. A rehearsal also needs `landing.rehearsalSubnetId`.
+2. **The disk library of the vendor.** Its licence does not allow it in a public image. The sovereign-admin puts it as a private image in the registry of the Sovereign and names it by digest in `spec.diskLibrary.image`.
+3. **The source.** On **Sources**, **New source** creates a `SourceProvider` of type `vsphere`: address of the server (`url`), SHA-1 thumbprint of its certificate (`thumbprint`), the disk library image, and the address ranges of the server **and of each hypervisor host** (`networkCIDRs`; the workers reach nothing else at the source). `limits.connectionsPerHost` (default 2) and `limits.machinesInFlight` (default 4) protect the source from too much load.
+4. **The login.** After **Save** the dialog **Login of** the source asks for epoch, user name and password. They go to the secrets area (OpenBao), never into the fleet repository. To replace the login, store it under a higher epoch; an epoch that exists is refused. The source is usable when `Ready` is true; if not, the reason names the cause, for example `LoginFailed`, `ThumbprintMismatch`, `LibraryImageMissing` or `Unreachable`.
+5. **The target Environment.** The Organization, its subnet in the writer region and the storage classes exist before the plan. The plan names the Organization (`spec.target.organization`), region and zone; it has no field for the Environment.
+6. **The maps.** `PUT /api/v1/migration/network-maps/<name>` gives each source network a destination of type `subnet` with `subnetId` and `cidr`. `PUT /api/v1/migration/storage-maps/<name>` gives each datastore a `storageClass`. Check the `cidr` against the cloud yourself: the controller does not ask the cloud, and a wrong value shows only at the landing, as `PortFailed`.
+
+**A subnet that moves whole, in one window, needs no network extension.** Each machine keeps its address, and the way to the subnet changes once, when the last machine has landed. Plan for this. The extension between two sites is needed only while a subnet is split over both; ADR-0032 names it as an optional capability and it has no code.
+
+### Plan and pre-checks
+
+1. On **Plans**, choose **New plan**: source, the two maps, type, target region, zone and Organization, and the machines found with **Search**. Each machine gets a `flavor`. Machines that must move together get the same `group`.
+2. Set `shutdownGraceSeconds` (default 300) to the time the slowest guest needs to shut down.
+3. Set the `probes` of each machine to the ports that prove its Application answers. Without them the check uses only 22 for Linux and 3389 for Windows.
+4. Add hooks where an Application must be stopped or started in order: `PreCutover` hooks run before the source is touched, `PostCutover` hooks after the landed machine answered. The image of a hook is named by digest.
+5. Open the plan and read the concerns of each machine. A plan is `Ready` only without a critical concern.
+
+| Weight | Concerns | What to do |
+|---|---|---|
+| Critical | `NotFound`, `NameMismatch`, `RegionNotSupported`, `RouteNotOffered`, `HookImageNotLocal`, `UnmappedNetwork`, `UnmappedDatastore`, `AddressUnknown`, `AddressOutsideSubnet` | correct the plan, a map or the installation |
+| Critical | `HardwareVersionTooOld`, `FirmwareUnsupported`, `GuestUnsupported`, `PhysicalRawDevice`, `SharedDisk`, `IndependentDisk`, `TooManyDisks`, `MultipleNics` | change the machine at the source, or leave it out of the plan |
+| Warning | `SnapshotsPresent`, `ToolsNotRunning`, `EncryptedDiskSuspected`, `MultipleAddresses` | read each one and decide before the start |
+| Information | `ChangeTrackingOff`, `HardwareAddressChanges`, `ClusterMemberSuspected`, `DatabaseSuspected` | tell the owner of the Application |
+
+### A wave, cold or warm
+
+**Cold or warm.** `spec.type` of the plan decides. `cold`: the disks are copied once, from the machine that is switched off, so the downtime includes the whole copy. `warm`: the disks are copied while the machine runs, then only the changes, every `warm.precopyIntervalMinutes` (default 60); the downtime includes only the last changes, the conversion and the start.
+
+1. **Rehearse.** Start a `Migration` with `"rehearsal": true`. The machine lands in the rehearsal subnet, the source is left running, and the landed copy is removed again by itself. A rehearsal takes no cutover time and is never accepted.
+2. **Make the wave**, if several migrations share a window: `PUT /api/v1/migration/waves/<name>` with `window.notBefore`, `window.notAfter`, `maxInFlight` (machines in cutover at one time, default 5) and `order` (names of migrations; one that is not named goes last). A group larger than `maxInFlight` goes alone.
+3. **Start the migration**: `POST /api/v1/migration/plans/<plan>/migrations` with `name`, and if wanted `vms` (some machines of the plan), `cutover` and `wave`. A plan that is not ready is refused with `plan-not-ready`. The plan and the machines of a migration cannot be changed after the start.
+4. **Follow it** on **Migrations**. A warm machine goes from `Pending` to `InitialCopy` and `Syncing`; a cold one goes straight to `AwaitingCutover` and is copied in its cutover. The page shows the copy cycles, the newest one and the bytes copied. A machine that stays `Pending` with `MachineBusy` waits for another migration that holds it. The condition `SyncLagging` says that the newest good copy is older than `warm.lagAlarmFactor` intervals: do not cut over before it clears.
+
+**Cancel machines** takes a machine out before its cutover: its copies on the target are removed and the source keeps running. Look for the event that names a snapshot left behind, and remove that snapshot in vSphere.
+
+### The cutover and its check
+
+1. **Set the time** with **Schedule cutover** (UTC). A time in the past starts the cutover as soon as the change is applied. In a wave both must be true: the time of the migration is reached and the window is open. After `notAfter` no new cutover begins and the wave shows `WindowMissed`; a new window lets it begin again.
+2. **What then happens**, for the machines of one group together: the `PreCutover` hooks (`onFailure: Abort` stops the group before the source is touched), `Fencing` (the source is shut down and its network cards are disconnected), `FinalSync` (the last changes are read from the machine that is off), `Converting`, `Landing` (the server is made with the address of the source) and `Validating` (the landed address must answer on a probe port). One machine that is still copying, or has failed, holds its whole group.
+3. **Check it yourself** when the phase is `Landed`. The page shows the downtime, from the moment the source was switched off to the first answer of the probe. An answer on a port is not proof that the Application works: sign in to it, read and write a record, and look at its connections to other machines. Read the result of the `PostCutover` hooks too; a hook that failed is recorded and does not undo the landing.
+4. **For a whole subnet**, change the way to it only when `status.readyForGatewayMove` of the wave is true. No code makes that change, and none refuses it when it comes too early.
+
+From `Landed` until the migration is ended, the console refuses machine actions on the landed server.
+
+### The way back
+
+**By itself.** If a machine fails during its cutover, the machines of its group that are in cutover or `Landed` go back too. **By request.** **Roll back** on the page of the migration, with a reason, is open while the condition `RollbackOpen` is true and ends with **Accept**. Data written on the target since the cutover is lost.
+
+The order is fixed: the target is stopped (`StoppingTarget`), the source gets its network cards back and is started (`UnfencingSource`), it must answer (`Probing`), and only then the target is destroyed (`DestroyDecided`, `Destroying`, `RolledBack`). If the source does not answer, the controller fences it again and starts the target again (`Undoing-RefencingSource`, `Undoing-StartingTarget`), and the rollback ends as `RollbackFailed` with the target in service.
+
+**The states in which a person must act:**
+
+- **`NeedsAPerson`**: the source could not be started or did not answer, and it could not be fenced again either. The controller does not know whether the source is on, so it leaves the target stopped: two machines with one address must never run. It tries to fence the source again every 10 minutes, but do not wait for that.
+  1. On the vSphere host itself, look at the power state of the source, at its network cards (a fenced machine has all of them disconnected) and at whether it answers on its address.
+  2. Bring it to one clear state: off, or on and answering.
+  3. Commit the answer in the file of the `Migration` in the fleet repository, under `spec.resolve.<machine>`: `choice` is `source-is-off` or `source-is-on`, and `ask` is the value of `status.vms[].rollback.ask.id` of that machine. No page and no API route does this.
+  4. The controller checks the answer. `source-is-off` is taken only when the source does not answer and vSphere reads it as off; then the target runs again and the rollback ends as `RollbackFailed`. `source-is-on` is taken only when the source answers; then the target is destroyed and the rollback ends as `RolledBack`.
+  5. A refused answer stands in `status.vms[].rollback.refused`, with the event `ResolveRefused`. Remove the entry, wait until `refused` is empty, correct the state and answer again.
+- **`RollbackFailed`**: the target runs again, and the migration has ended as `Failed`. The source is fenced only when the controller fenced it again. After the answer `source-is-off` it is only switched off, and its network cards may be connected: disconnect them in vSphere before you start it to find out why it did not come back.
+- **`Failed`**: read the `error` of the machine. `PortFailed`, `DuplicateAddress` and `AddressNotPreserved` point to the subnet or the network map, `LandingFailed` to the making of the server.
+
+### The end and the clean-up of the source
+
+1. Leave the migration at `Landed` until the owner of the Application agrees and a backup of the landed server exists. Until then the way back is open.
+2. Choose **Accept**. It counts only when each machine that was not canceled is `Landed`; the migration then goes to `Accepted`. The server and its disks stay, and the way back is closed.
+3. **The source is not deleted.** Accept does nothing to it: it stays in vSphere, switched off, with its network cards disconnected. Keep it as long as the Organization wants, make sure that nobody connects and starts it, then remove it in vSphere by hand.
+4. End the account that the migration used in vSphere. The plan, its maps and the `SourceProvider` stay: an object that another one names is refused with `in-use`, and a `Migration` that has run keeps naming its plan.
+
+### What has no code or no measured run
+
+**No code:**
+
+- **The copy from vSphere.** The worker `vmcopy` is built without the reader for vSphere disks. Each copy ends with `LibraryLoadFailed`; for a machine that is running this comes after the snapshot was taken.
+- **A source of type `image`.** Its machines are not described, so neither its maps nor its plan become `Ready`.
+- **Pages.** None creates a `NetworkMap`, a `StorageMap` or a `MigrationWave`, none starts a `Migration`, and none shows or answers `NeedsAPerson`. The answer has no API route either.
+- **The network extension.** A map destination of type `extension` stays at `ExtensionNotReady`.
+- **The landing on a cloud.** Only the provider values of the local pack switch it on; no cloud pack ships such values.
+- **Other target routes.** `cloud-server` is the only one; a landing on KubeVirt (MIG-G11) is not built.
+- **After the end.** The landed server is not taken over into the machines that the Sovereign manages (MIG-G08), nothing removes the source, and no route deletes a `Migration`, so its plan, maps and source object cannot be deleted through the API.
+
+**No measured run**, from [`docs/ledger/gates.yaml`](ledger/gates.yaml): MIG-G01, MIG-G02, MIG-G09 and MIG-G10 have a test and are `expected-fail`; MIG-G03 to MIG-G08 and MIG-G11 are `not-built`. No copy speed, no downtime and no rollback time has been measured, so promise none to an Organization.
 
 ---
 

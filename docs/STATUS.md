@@ -156,7 +156,7 @@ If a doc says "Catalyst does X" without a 📐 / 🚧 / 🟦 marker, treat it as
 
 > State: target. Decision: ADR-0032
 
-Target, not built. Brownfield virtual-machine migration is the optional Blueprint `bp-vm-migration` ([ADR-0032](adr/0032-vm-migration-is-a-platform-product.md)). There is no product code yet: no folder `products/vm-migration/`, no chart and no image. The lab spikes MIG-020 to MIG-050 record their results under `docs/ledger/plan/spikes/`. Nothing about migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are `required` in `docs/ledger/gates.yaml`.
+Target, not built. Brownfield virtual-machine migration is the optional Blueprint `bp-vm-migration` ([ADR-0032](adr/0032-vm-migration-is-a-platform-product.md)). Code exists in `products/vm-migration/`: the API types, a controller, the copy worker and a chart, with pages and routes in the Sovereign console. No machine can be moved with it today: the worker is built without the reader for vSphere disks, and a source of type `image` never becomes a ready plan. What else is missing is listed in [`RUNBOOKS.md`](RUNBOOKS.md#15--virtual-machine-migration) §15. The lab spikes MIG-020 to MIG-050 record their results under `docs/ledger/plan/spikes/`. No migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are required.
 
 ---
 
