@@ -74,10 +74,10 @@ func runIt(args ...string) (int, string) {
 func write(t *testing.T, dir, file, text string) {
 	t.Helper()
 	p := filepath.Join(dir, file)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -98,7 +98,8 @@ func TestRunOnATree(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
-			if b, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+			b, err := exec.Command("git", "init", "-q", dir).CombinedOutput() // #nosec G204 -- the test's own temporary folder
+			if err != nil {
 				t.Fatalf("git init: %v: %s", err, b)
 			}
 			for f, text := range c.files {
