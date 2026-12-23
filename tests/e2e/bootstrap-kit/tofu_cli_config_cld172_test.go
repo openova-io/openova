@@ -159,6 +159,12 @@ func cldPodFiles(docs []map[string]any) (map[string]string, []string) {
 				continue
 			}
 			doc := cldOne(docs, fmt.Sprintf("ConfigMap %s/%v", cldPodNamespace, cm["name"]))
+			if doc == nil && cm["optional"] == true {
+				// Written in the cluster, not from Git (openbao-listener-ca, by
+				// bp-openbao): the kubelet starts the pod without it, so it adds
+				// no file here, and a credential that read one is still reported.
+				continue
+			}
 			if doc == nil {
 				problems = append(problems, fmt.Sprintf("volume %v names ConfigMap %v, which the render does not hold", mount["name"], cm["name"]))
 				continue
@@ -243,7 +249,7 @@ func cldCLIProblems(text string) []string {
 	text = cldComment.ReplaceAllString(text, "")
 	blocks := map[string]int{}
 	for _, b := range cldMethods {
-		if n := len(regexp.MustCompile(`(^|[^A-Za-z0-9_])` + b + `\s*\{`).FindAllString(text, -1)); n > 0 {
+		if n := len(regexp.MustCompile(`(^|[^A-Za-z0-9_])`+b+`\s*\{`).FindAllString(text, -1)); n > 0 {
 			blocks[b] = n
 		}
 	}
@@ -326,7 +332,20 @@ func TestCLD172_EachRuleFails(t *testing.T) {
 		{"a Secret source", cldCloud + ": credential .tofurc has source Secret",
 			func(docs []map[string]any) { cred(docs)["source"] = "Secret" }},
 		{"the pod mounts no such ConfigMap", cldCloud + ": credential .tofurc reads /etc/opentofu/cli/.tofurc, which is no file",
-			func(docs []map[string]any) { cldOne(docs, "ConfigMap crossplane-system/opentofu-cli-config")["metadata"] = map[string]any{"name": "x"} }},
+			func(docs []map[string]any) {
+				cldOne(docs, "ConfigMap crossplane-system/opentofu-cli-config")["metadata"] = map[string]any{"name": "x"}
+			}},
+		{"a ConfigMap Git does not hold, not optional", "volume openbao-listener-ca names ConfigMap openbao-listener-ca, which the render does not hold",
+			func(docs []map[string]any) {
+				for _, d := range docs {
+					vs, _ := mcGet(d, "spec.deploymentTemplate.spec.template.spec.volumes")
+					for _, v := range cldList(vs) {
+						if cm, ok := v["configMap"].(map[string]any); ok && cm["name"] == "openbao-listener-ca" {
+							delete(cm, "optional")
+						}
+					}
+				}
+			}},
 		{"a direct method", cldCloud + " installs with map[direct:1 oci_mirror:1]", tofurc("  }\n}", "  }\n  direct {}\n}")},
 		{"a second mirror", cldCloud + " installs with map[oci_mirror:2]", tofurc("  }\n}", "  }\n  oci_mirror {\n  }\n}")},
 		{"a network mirror instead", cldCloud + " installs with map[network_mirror:1]", tofurc("oci_mirror {", "network_mirror {")},

@@ -18,16 +18,16 @@ if [ ! -d charts ] || [ -z "$(ls -A charts 2>/dev/null)" ]; then
   helm dependency build >/dev/null
 fi
 
-echo "[function-test] Case 1: the kit's shape (a seal stanza, the plain baoAddress of the pinned chart) carries the test"
+echo "[function-test] Case 1: the kit's shape (a seal stanza; a leftover plain baoAddress is ignored) carries the test"
 printf 'seal "static" {\n  current_key_id = "k1"\n  current_key    = "file:///openbao/seal/openbao-seal-k1.key"\n}\n' > "$TMP/seal.hcl"
 SEAL=(--set-file seal.stanza="$TMP/seal.hcl")
-# The kit sets baoAddress for the published chart it pins; this chart reads the stage and ignores it.
+# Charts before the TLS listener read baoAddress; this chart reads the stage and ignores the value.
 KIT=("${SEAL[@]}" --set baoAddress=http://openbao.openbao.svc.cluster.local:8200)
 helm template openbao . --namespace openbao "${KIT[@]}" > "$TMP/kit.yaml"
 python3 "$CHECK" --chart bp-openbao --release openbao < "$TMP/kit.yaml"
 helm template openbao . --namespace openbao "${KIT[@]}" --show-only "$TEST" > "$TMP/kit-test.yaml"
-grep -q -F 'value: "https://openbao.openbao.svc.cluster.local:8202"' "$TMP/kit-test.yaml" || fail "the test does not dial the listener of the stage (it read the kit's plain baoAddress)"
-grep -q -F 'openbao.openbao.svc.cluster.local:8200' "$TMP/kit.yaml" && fail "a template of the chart reads the kit's plain baoAddress"
+grep -q -F 'value: "https://openbao.openbao.svc.cluster.local:8202"' "$TMP/kit-test.yaml" || fail "the test does not dial the listener of the stage (it read baoAddress)"
+grep -q -F 'openbao.openbao.svc.cluster.local:8200' "$TMP/kit.yaml" && fail "a template of the chart reads baoAddress"
 grep -q -F '/v1/sys/health?standbyok=true' "$TMP/kit-test.yaml" || fail "the test does not ask the health endpoint"
 grep -q -F '"initialized":true' "$TMP/kit-test.yaml" || fail "the test does not require an initialised store"
 grep -q -F '"sealed":false' "$TMP/kit-test.yaml" || fail "the test does not require an unsealed store"

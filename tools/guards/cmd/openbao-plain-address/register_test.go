@@ -6,6 +6,10 @@ import (
 	"testing"
 )
 
+// kitAddress is the plain address of the Service openbao, split so that no
+// line of this folder holds it whole.
+const kitAddress = scheme + "openbao.openbao.svc.cluster.local" + port
+
 // useRegister swaps the register for one test.
 func useRegister(t *testing.T, reg []entry) {
 	t.Helper()
@@ -103,14 +107,14 @@ func TestStageGate(t *testing.T) {
 	}
 }
 
-// TestTheRegisterOfTheTree runs the guard on this tree: every entry of the
-// register is used and the kit's default stage is the first.
+// TestTheRegisterOfTheTree runs the guard on this tree: the register is empty
+// and no plain address stands outside the helpers.
 func TestTheRegisterOfTheTree(t *testing.T) {
 	var out, errw bytes.Buffer
 	if code := run(nil, &out, &errw); code != 0 {
 		t.Fatalf("exit %d:\n%s%s", code, out.String(), errw.String())
 	}
-	if want := "8 plain lines allowed by 7 register entries"; !strings.Contains(out.String(), want) {
+	if want := "0 plain lines allowed by 0 register entries"; !strings.Contains(out.String(), want) {
 		t.Fatalf("the output lacks %q:\n%s", want, out.String())
 	}
 }
