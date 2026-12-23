@@ -197,6 +197,15 @@ var n164Edges = []n164Edge{
 	{from: "entity:host", to: "powerdns", port: 8000},
 	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "UDP"},
 	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "TCP"},
+	// The PowerDNS server of another region asks these name servers for the zone
+	// transfer and forwards signed updates to them. Its packets leave with an
+	// address of its node, which is remote-node once the mesh knows that node.
+	{from: "entity:remote-node", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "UDP"},
+	{from: "entity:remote-node", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "TCP"},
+	// cert-manager's controller sends its signed update to this region's server
+	// (Service port 53, server port 5353), which forwards it to the writer.
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP"},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "TCP"},
 	{from: "powerdns", to: "openbao", port: 8200},
 	{from: "powerdns", to: "openbao", port: 8202},
 	{from: "powerdns", to: "entity:kube-apiserver", port: 443},
@@ -334,7 +343,9 @@ var n164EgressOnly = []n164Edge{
 // name (ACC-250: only the gate of another region's host crosses the mesh); and
 // the plain pods of catalyst, to the stores of OpenBao, and the pods of step
 // ownership-pivot, to a pod of openbao that is not a server and to the
-// cluster port of a server (SOV-420: the step alone, on the API port alone).
+// cluster port of a server (SOV-420: the step alone, on the API port alone);
+// and another node, to a PowerDNS pod that is not a name server, and any peer
+// but cert-manager's controller of this cluster, to the server's port 5353.
 var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200},
 	{from: "catalyst", to: "openbao/app.kubernetes.io/name=openbao,component=server", port: 8200, peer: true},
@@ -384,6 +395,19 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "entity:remote-node", port: 6443},
 	{from: "entity:world", to: "powerdns", port: 53, proto: "UDP"},
 	{from: "entity:world", to: "powerdns", port: 53},
+	// Another node reaches the name servers alone, and the server's own port
+	// is open to cert-manager's controller of this region's cluster alone.
+	{from: "entity:remote-node", to: "powerdns", port: 53, proto: "UDP"},
+	{from: "entity:remote-node", to: "powerdns", port: 53},
+	{from: "entity:remote-node", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP"},
+	{from: "entity:remote-node", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353},
+	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP"},
+	{from: "default", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP"},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP"},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, proto: "UDP", peer: true},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "powerdns/app.kubernetes.io/name=powerdns", port: 5353, peer: true},
+	{from: "cert-manager/app.kubernetes.io/name=cert-manager,app.kubernetes.io/component=controller", to: "powerdns", port: 5353, proto: "UDP"},
 	{from: "powerdns", to: "dns:ns1.openova.io", port: 53},
 	{from: "org-services", to: "entity:ingress", port: 443},
 	{from: "org-services", to: "dns:console.acme.omani.homes", port: 443},
