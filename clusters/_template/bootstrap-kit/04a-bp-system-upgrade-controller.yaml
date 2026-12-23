@@ -57,6 +57,11 @@ spec:
       agentConcurrency: "${K3S_UPGRADE_CONCURRENCY:=1}"
       window:
         timeZone: "${SOVEREIGN_TIME_ZONE:=UTC}"
+    # Host-network Gateways only: brings a region installed earlier to the
+    # API-server settings of the policy that keeps gateway Services without
+    # node ports.
+    gatewayAdmission:
+      enabled: ${CILIUM_GATEWAY_HOSTNETWORK_ENABLED:=false}
   install:
     timeout: 15m
     disableWait: true

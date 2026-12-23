@@ -1,0 +1,138 @@
+{{- /*
+The admission kind that keeps node ports off a Gateway's Service. bp-cilium
+carries a MutatingAdmissionPolicy for it, and Kubernetes 1.34 and 1.35 serve
+that kind only with two API server settings. First boot gives them to a new
+server; no engine rewrites the unit of a server that runs already.
+
+The Plan api-admission-gate brings an installed region to the same state: it
+runs sovereign-ops api-admission-gate on one control-plane node after the other.
+Where the settings are missing the Job writes them as a drop-in of k3s and
+restarts k3s; on the last node it has bp-cilium rendered again and the Gateways'
+Services written once, which releases their ports. On a region that has the
+settings from its first boot it reads and changes nothing. The restart leaves
+the running containers alone. It runs again when its pin moves.
+
+Its ServiceAccount may read the one policy, touch the one HelmRelease, and read
+and write Services in the namespace of the Gateways, no more.
+*/ -}}
+{{- if .Values.gatewayAdmission.enabled }}
+{{- $g := .Values.gatewayAdmission }}
+{{- $t := .Values.nodeSSHTrust }}
+{{- if not (regexMatch "^[0-9a-f]{7,40}$" (toString $t.image.tag)) }}
+{{- fail (printf "nodeSSHTrust.image.tag must be the short SHA of a sovereign-ops image, not %q" (toString $t.image.tag)) }}
+{{- end }}
+{{- if not (and $g.policy $g.namespace $g.release.namespace $g.release.name) }}
+{{- fail "gatewayAdmission must name the policy, the HelmRelease that carries it and the namespace of the Gateways" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api-admission-gate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: system-upgrade-api-admission-gate
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [mutatingadmissionpolicies]
+    resourceNames: [{{ $g.policy | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: system-upgrade-api-admission-gate
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system-upgrade-api-admission-gate
+subjects:
+  - kind: ServiceAccount
+    name: api-admission-gate
+    namespace: {{ .Release.Namespace }}
+{{- $rules := list
+  (dict "namespace" $g.namespace "rule" (dict "apiGroups" (list "") "resources" (list "services") "verbs" (list "list" "patch")))
+  (dict "namespace" $g.release.namespace "rule" (dict "apiGroups" (list "helm.toolkit.fluxcd.io") "resources" (list "helmreleases") "resourceNames" (list $g.release.name) "verbs" (list "patch")))
+  (dict "namespace" "default" "rule" (dict "apiGroups" (list "discovery.k8s.io") "resources" (list "endpointslices") "verbs" (list "list")))
+}}
+{{- range $rules }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: system-upgrade-api-admission-gate
+  namespace: {{ .namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" $ | nindent 4 }}
+rules:
+  - {{- toYaml .rule | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: system-upgrade-api-admission-gate
+  namespace: {{ .namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: system-upgrade-api-admission-gate
+subjects:
+  - kind: ServiceAccount
+    name: api-admission-gate
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+---
+apiVersion: upgrade.cattle.io/v1
+kind: Plan
+metadata:
+  name: api-admission-gate
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "system-upgrade-controller.labels" . | nindent 4 }}
+spec:
+  concurrency: 1
+  nodeSelector:
+    matchExpressions:
+      - key: node-role.kubernetes.io/control-plane
+        operator: In
+        values: ["true"]
+  tolerations:
+    - operator: Exists
+  serviceAccountName: api-admission-gate
+  {{- with $t.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  upgrade:
+    image: {{ $t.image.repository }}
+    {{- /* The node's systemctl runs in the node's root (chroot) and the drop-in
+    lies in root's directory: root with every capability, as the upgrade Jobs of
+    k3s run. The image itself runs as nobody. */}}
+    securityContext:
+      privileged: true
+      runAsNonRoot: false
+      runAsUser: 0
+      runAsGroup: 0
+      readOnlyRootFilesystem: true
+    args:
+      - api-admission-gate
+      - --host
+      - /host
+      - --policy
+      - {{ $g.policy | quote }}
+      - --release
+      - {{ printf "%s/%s" $g.release.namespace $g.release.name | quote }}
+      - --namespace
+      - {{ $g.namespace | quote }}
+  version: {{ $t.image.tag | quote }}
+{{- end }}

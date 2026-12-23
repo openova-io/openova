@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/admissiongate"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bundle"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
@@ -41,6 +42,7 @@ import (
 // the scratch OpenBao of restore-drill and runs on the owner's machine,
 // never in a Pod.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
+	"api-admission-gate": admissiongate.Main,
 	"bundle-load":        bundle.LoadMain,
 	"bundle-make":        bundle.MakeMain,
 	"closure-copy":       closure.Main,

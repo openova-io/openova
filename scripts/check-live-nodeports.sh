@@ -60,7 +60,10 @@ SELF_TEST_ONLY=0
 #   cinova          — ⛔ never-touch (fix belongs in foundrylab-app/cinova)
 #   iogrid / ping / ping-marketing — separate projects on shared infra
 #   stalwart        — ⛔ founder mailbox, never touched from here
-#   kube-system     — shared cluster infra not authored by this repo
+#   kube-system     — shared cluster infra not authored by this repo, with one
+#                     exception: the Service of a Gateway. Our Gateways live
+#                     there and our Cilium chart decides that Service's shape,
+#                     so its node port is ours and FATAL.
 NOT_OURS_RE='^(cinova|iogrid|ping|ping-marketing|stalwart|kube-system)$'
 
 # cert-manager HTTP-01 challenge solvers are created and reaped per Challenge.
@@ -111,7 +114,8 @@ done
 # Without the negative cases a detector that flags everything would also pass.
 detect() {
   # stdin: a Service-list JSON.
-  # stdout: one "ns/name<TAB>type<TAB>ports<TAB>age_seconds" line per hit.
+  # stdout: one "ns/name<TAB>type<TAB>ports<TAB>age_seconds<TAB>gateway|-" line
+  # per hit; "gateway" is a Service that a gateway controller made.
   #
   # age_seconds is -1 when metadata.creationTimestamp is absent or unparseable.
   # -1 must never be treated as "young": an unknown age is exactly the case
@@ -138,9 +142,12 @@ for s in d.get("items",[]):
     nps=[p.get("nodePort") for p in (sp.get("ports") or []) if p.get("nodePort")]
     if sp.get("type")=="NodePort" or nps:
         m=s.get("metadata",{}) or {}
-        print("%s/%s\t%s\t%s\t%d" % (m.get("namespace","?"), m.get("name","?"),
+        gw="io.cilium.gateway/owning-gateway" in (m.get("labels") or {}) or any(
+            o.get("kind")=="Gateway" for o in (m.get("ownerReferences") or []))
+        print("%s/%s\t%s\t%s\t%d\t%s" % (m.get("namespace","?"), m.get("name","?"),
                                      sp.get("type","?"),
-                                     ",".join(str(n) for n in nps) or "-", age(m)))
+                                     ",".join(str(n) for n in nps) or "-", age(m),
+                                     "gateway" if gw else "-"))
 '
 }
 
@@ -163,7 +170,7 @@ human_age() {
 #   FOREIGN       ordinary node port outside our namespaces
 #   OURS          ordinary node port in a namespace we own          -> FATAL
 classify() {
-  local ns="$1" name="$2" age="$3"
+  local ns="$1" name="$2" age="$3" maker="${4:--}"
   if printf '%s' "${name}" | grep -qE "${EPHEMERAL_RE}"; then
     # age -1 (unknown) deliberately falls through to STUCK, not TRANSIENT.
     if [ "${age}" -ge 0 ] && [ "${age}" -lt "${STUCK_AFTER_SECONDS}" ]; then
@@ -174,6 +181,7 @@ classify() {
     fi
     echo "STUCK-OURS"; return
   fi
+  if [ "${ns}" = kube-system ] && [ "${maker}" = gateway ]; then echo "OURS"; return; fi
   if printf '%s' "${ns}" | grep -qE "${NOT_OURS_RE}"; then echo "FOREIGN"; return; fi
   echo "OURS"
 }
@@ -185,7 +193,9 @@ FIXTURE='{"items":[
  {"metadata":{"namespace":"t","name":"lb-zero-sentinel"},"spec":{"type":"LoadBalancer","ports":[{"nodePort":0}]}},
  {"metadata":{"namespace":"t","name":"plain-clusterip"},"spec":{"type":"ClusterIP","ports":[{"port":80}]}},
  {"metadata":{"namespace":"t","name":"cm-acme-http-solver-fresh","creationTimestamp":"'"${FRESH_TS}"'"},"spec":{"type":"NodePort","ports":[{"nodePort":30111}]}},
- {"metadata":{"namespace":"t","name":"cm-acme-http-solver-stuck","creationTimestamp":"2026-05-23T10:00:00Z"},"spec":{"type":"NodePort","ports":[{"nodePort":30222}]}}
+ {"metadata":{"namespace":"t","name":"cm-acme-http-solver-stuck","creationTimestamp":"2026-05-23T10:00:00Z"},"spec":{"type":"NodePort","ports":[{"nodePort":30222}]}},
+ {"metadata":{"namespace":"kube-system","name":"cilium-gateway-x","ownerReferences":[{"kind":"Gateway","name":"x"}]},"spec":{"type":"NodePort","ports":[{"nodePort":30333}]}},
+ {"metadata":{"namespace":"kube-system","name":"someone-elses"},"spec":{"type":"NodePort","ports":[{"nodePort":30444}]}}
 ]}'
 
 ST="$(printf '%s' "$FIXTURE" | detect || true)"
@@ -220,6 +230,14 @@ A_STUCK="$(printf '%s' "$ST" | awk -F'\t' '$1=="t/cm-acme-http-solver-stuck"{pri
 [ "$(classify openova-system powerdns-anycast 999999)" = "OURS" ] \
   || st_fail "an owned non-solver was misclassified"
 
+# --- the Service of a Gateway in kube-system is ours -----------------------
+M_GATEWAY="$(printf '%s' "$ST" | awk -F'\t' '$1=="kube-system/cilium-gateway-x"{print $5}')"
+M_OTHER="$(printf '%s' "$ST" | awk -F'\t' '$1=="kube-system/someone-elses"{print $5}')"
+[ "$(classify kube-system cilium-gateway-x 999999 "${M_GATEWAY}")" = "OURS" ] \
+  || st_fail "a node port on the Service of a Gateway in kube-system passes as foreign"
+[ "$(classify kube-system someone-elses 999999 "${M_OTHER}")" = "FOREIGN" ] \
+  || st_fail "a kube-system Service that no Gateway owns was misclassified"
+
 echo "OK — detector self-test passed (catches typed + LB-carried, ignores 0 and"
 echo "   ClusterIP, and separates a transient solver from a stuck one by age)."
 
@@ -253,11 +271,11 @@ HITS="$(printf '%s' "${RAW}" | detect || true)"
 
 OWNED=""; FOREIGN=""; EPHEMERAL=""; STUCK_OURS=""; STUCK_FOREIGN=""; FATAL=0
 if [ -n "${HITS}" ]; then
-  while IFS=$'\t' read -r nsname stype ports age; do
+  while IFS=$'\t' read -r nsname stype ports age maker; do
     [ -z "${nsname}" ] && continue
     ns="${nsname%%/*}"; name="${nsname##*/}"
     row="  ${nsname}	${stype}	${ports}	$(human_age "${age}")"$'\n'
-    case "$(classify "${ns}" "${name}" "${age}")" in
+    case "$(classify "${ns}" "${name}" "${age}" "${maker}")" in
       TRANSIENT)     EPHEMERAL="${EPHEMERAL}${row}" ;;
       STUCK-OURS)    STUCK_OURS="${STUCK_OURS}${row}" ;;
       STUCK-FOREIGN) STUCK_FOREIGN="${STUCK_FOREIGN}${row}" ;;
@@ -327,7 +345,7 @@ fi
 # clean "OK: zero live node ports". Scan-clean and ban-enforcing are two
 # different properties, and only one of them was ever being checked.
 #
-# Not hypothetical. Measured live on hw292 (2026-08-04): region-a ran 9
+# Not hypothetical. Measured live on a two-region Sovereign (2026-08-04): region-a ran 9
 # ClusterPolicies at Enforce while region-b ran 1, because the Wave 5.90
 # phase-2b `bootstrapMode` flip reached only the primary region. Both
 # regions passed the literal scan, so for days every §854 audit reported
