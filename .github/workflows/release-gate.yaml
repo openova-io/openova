@@ -48,7 +48,7 @@ on:
         description: The nodes the fire body requested, as the flight printed it.
         default: ''
       providers_requested:
-        description: "The provider the deployment request names, per region id: <regionA>=huawei,<regionB>=aws. An installation in two clouds must state it; empty: every region must report the provider of the first."
+        description: "The provider the deployment request names, per region id: <regionA>=<provider>,<regionB>=<provider>. An installation in two clouds must state it; empty: every region must report the provider of the first."
         default: ''
       capabilities:
         description: The capabilities the gate run declares (comma-separated).

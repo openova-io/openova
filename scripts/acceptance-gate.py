@@ -1349,9 +1349,9 @@ def self_test():
     def in_clouds(*providers):
         regions = [{"id": f"region-{i}", "provider": p, "nodes_requested": 3, "nodes_ready": 3} for i, p in enumerate(providers)]
         return dict(valid, provision=dict(valid["provision"], regions=regions))
-    r = validate_record(in_clouds("huawei", "aws"), mv)
+    r = validate_record(in_clouds("cloud-a", "cloud-b"), mv)
     check("CONTROL: a record with the provider of each region is valid (the valid record above has none)", r == [], r)
-    r = validate_record(in_clouds("huawei", 2), mv)
+    r = validate_record(in_clouds("cloud-a", 2), mv)
     check("record: a provider of a region that is not a text is refused", has(r, "provision.regions[1].provider"), r)
     wiped = dict(valid, provision=dict(valid["provision"], previous_deployment_id="deployment-0", previous_wipe_orphans=0))
     r = validate_record(wiped, mv)
