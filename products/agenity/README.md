@@ -145,7 +145,10 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
 - **Multi-region**: single-region `singleton` only — Agenity is a
   per-Org control surface, not a replicated data plane.
 - **Auth**: the Agenity console is reached through its sign-in gate with the
-  Sovereign's Keycloak SSO (silent login). The agent's openova MCP calls
+  Sovereign's Keycloak SSO (silent login). The gate asks Keycloak again every
+  5 minutes while the console is in use. When the person's session there has
+  ended, the next page load goes through the sign-in; a page that was still
+  open asks for a token until it is loaded again. The agent's openova MCP calls
   catalyst-api with the tool identity below — never a long-lived bearer.
 - **Egress**: outside the cluster the Pod reaches named hosts only, on 443:
   those of `networkPolicy.egress.hosts` (Claude Code at work and at sign-in, the
