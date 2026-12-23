@@ -72,9 +72,27 @@ external-dns:
   # with `level=fatal msg="failed to sync *v1.Pod: context deadline exceeded"`
   # before the initial cluster cache sync completes. 120s lets the first
   # sync finish cleanly. Caught live on otech43–46.
+  #
+  # --exclude-target-net — a public zone never carries an address that no client
+  # outside can reach. The address of a routed name is the annotation
+  # external-dns.alpha.kubernetes.io/target of its Gateway; without one
+  # external-dns takes the Gateway's status address, which is the node's private
+  # address wherever the gateway's proxy runs in the host network. Such a target
+  # is dropped here, so the name keeps the answer of the zone's wildcard, or has
+  # none. A Sovereign whose clients are all on a private network replaces this
+  # list as a whole (Helm does not merge lists).
   extraArgs:
     - --pdns-server=http://powerdns.powerdns.svc.cluster.local:8081
     - --request-timeout=120s
+    - --exclude-target-net=10.0.0.0/8
+    - --exclude-target-net=172.16.0.0/12
+    - --exclude-target-net=192.168.0.0/16
+    - --exclude-target-net=100.64.0.0/10
+    - --exclude-target-net=169.254.0.0/16
+    - --exclude-target-net=127.0.0.0/8
+    - --exclude-target-net=fc00::/7
+    - --exclude-target-net=fe80::/10
+    - --exclude-target-net=::1/128
 
   # API key for the PowerDNS REST API — read from the `powerdns-api-
   # credentials` Secret rendered by bp-powerdns (templates/api-credentials-
