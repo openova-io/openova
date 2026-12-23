@@ -11,10 +11,11 @@
 # lists; without that namespace every tofu run of the pod times out.
 #
 #   O1  the key provider of TF_ENCRYPTION dials the Service openbao in
-#       namespace openbao on port 8200 (SEC-330: the plain address stays in this
-#       raw manifest until release step 2, through the register of
-#       tools/guards/cmd/openbao-plain-address), and Crossplane runs in the namespace
-#       of kit slot 04;
+#       namespace openbao: its address is OPENBAO_CLIENT_ADDRESS, which
+#       bp-openbao writes for its own release at the listener stage (SEC-330,
+#       platform/openbao/chart/templates/client-vars.yaml), kit slot 08
+#       releases it as openbao into openbao, and Crossplane runs in the
+#       namespace of kit slot 04;
 #   O2  openbao-default-deny, in namespace openbao, has an ingress rule that
 #       admits exactly that namespace on every port;
 #   O3  the check of O2 can fail: the same render with that namespace taken
@@ -48,7 +49,9 @@ xp_ns="$(yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-cross
 yq ea -N 'select(.kind == "DeploymentRuntimeConfig" and .metadata.name == "provider-opentofu") | .spec.deploymentTemplate.spec.template.spec.containers[] | select(.name == "package-runtime") | .env[] | select(.name == "TF_ENCRYPTION") | .value' "$runtime" > "$tmp/tf-encryption.hcl"
 [ -s "$tmp/tf-encryption.hcl" ] || die "the DeploymentRuntimeConfig provider-opentofu sets no TF_ENCRYPTION on container package-runtime"
 addr="$(sed -n -E 's/^[[:space:]]*address[[:space:]]*=[[:space:]]*"([^"]*)"[[:space:]]*$/\1/p' "$tmp/tf-encryption.hcl")"
-[ "$addr" = "http://openbao.openbao.svc.cluster.local:8200" ] && pass "the key provider dials openbao.openbao:8200 from $xp_ns" || fail "the key provider's address is '$addr'"
+[ "$addr" = '${OPENBAO_CLIENT_ADDRESS}' ] && pass "the key provider dials the address of bp-openbao from $xp_ns" || fail "the key provider's address is '$addr'"
+bao_at="$(yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-openbao") | .spec.releaseName + "." + .spec.targetNamespace' "$kit/08-openbao.yaml")"
+[ "$bao_at" = openbao.openbao ] && pass "kit slot 08 releases bp-openbao as openbao into openbao" || fail "kit slot 08 releases bp-openbao at '$bao_at'"
 
 # admitted <render file>: the namespaces openbao-default-deny admits on every port, one per line.
 admitted() {
