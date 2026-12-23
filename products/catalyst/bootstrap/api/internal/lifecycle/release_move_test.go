@@ -502,6 +502,54 @@ func TestReleaseMoveCandidate(t *testing.T) {
 	}
 }
 
+// Two regions of two providers read their kit at two origin registries, whose
+// names are in no pull Secret: the clusters hold the login of REGISTRY_HOST
+// alone. Each origin is read without a login, as first boot reads it, and the
+// moved catalogue keeps its address.
+func TestReleaseMoveCandidateAtTheOrigins(t *testing.T) {
+	t.Parallel()
+	const (
+		from  = "20261115T080000Z-1234567"
+		login = "ghcr.io"
+		repo  = "proxy-ghcr/openova-io/release-candidates/"
+	)
+	r := moveRegion{tag: from, version: from, running: releaseOf(from), flux: appliedAt(from)}
+	f := newMove(t, map[string]moveRegion{"alpha": r, "beta": r}, true)
+	origins := map[string][2]string{"alpha": {"http", "10.0.0.9:5000"}, "beta": {"https", "origin.example.test"}}
+	for region, o := range origins {
+		doc := string(pinDoc(region, "https", login, "  CATALOG_URL: "+o[0]+"://"+o[1]+"/"+repo+"catalyst-kit\n"))
+		f.w.Put(FleetRepo, kkPath(region), []byte(strings.Replace(doc, `RELEASE_VERSION: ""`, `RELEASE_VERSION: "`+from+`"`, 1)))
+		f.w.Put(FleetRepo, catPath(region), moveCatalog("oci://"+o[1]+"/"+repo+"catalyst-kit", from, ""))
+	}
+	beta := followerCluster([]runtime.Object{pullSecret("ghcr-pull", map[string]string{login: "robot:pw"}), running(releaseOf(from))})
+	f.rt.followerClients = followers(map[string]kubernetes.Interface{"beta": beta})
+	boms := map[string]string{}
+	f.rt.bomPresent = func(_ context.Context, scheme, host, bom, tag string, l registryLogin) (bool, error) {
+		boms[scheme+"://"+host] = l.user + ":" + l.password
+		return bom == repo+"catalyst-bom" && tag == testCandidate, nil
+	}
+	rec := put(t, f.rt, admin, `{"version":"`+testCandidate+`"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if want := map[string]string{"http://10.0.0.9:5000": ":", "https://origin.example.test": ":"}; !reflect.DeepEqual(boms, want) {
+		t.Errorf("registries read %v, want each origin without a login, %v", boms, want)
+	}
+	for region, o := range origins {
+		obj, tag := catRead(t, f.w, region)
+		var insecure any
+		if o[0] == "http" {
+			insecure = true
+		}
+		if tag != testCandidate || field(obj, "spec", "url") != "oci://"+o[1]+"/"+repo+"catalyst-kit" || field(obj, "spec", "insecure") != insecure {
+			t.Errorf("%s: %v", region, obj)
+		}
+	}
+	if len(f.kits) != 2 {
+		t.Errorf("kit checks %+v, want one at each origin", f.kits)
+	}
+}
+
 // A candidate older than the release the Sovereign runs is refused: what is
 // ordered is the release the candidate's kit carries, not its id.
 func TestReleaseMoveOlderCandidate(t *testing.T) {
@@ -640,6 +688,16 @@ func TestReleaseCatalogIsFirstBootsRender(t *testing.T) {
 	plain := map[string]string{"REGISTRY_SCHEME": "http", "REGISTRY_HOST": "10.0.0.9:5000", "REGISTRY_PATH_RELEASE": "openova-io/release"}
 	staged := map[string]string{"REGISTRY_SCHEME": "https", "REGISTRY_HOST": "harbor.example.test", "REGISTRY_PATH_RELEASE": "openova-io/release",
 		catalogURLName: "https://harbor.example.test/openova-io/release-candidates/catalyst-kit"}
+	// The kit at the origin registry of the region's provider, as the parent
+	// hands it: not the region's REGISTRY_HOST, and read as it is written.
+	atOrigin := func(origin string) map[string]string {
+		url := origin + "/proxy-ghcr/openova-io/release-candidates/catalyst-kit"
+		vars := map[string]string{"REGISTRY_SCHEME": "https", "REGISTRY_HOST": "ghcr.io", "REGISTRY_PATH_RELEASE": "openova-io/release", catalogURLName: url}
+		if got := regionKitURL(vars); got != url {
+			t.Errorf("the kit address of an upgrade is %q, want the one of first boot, %q", got, url)
+		}
+		return vars
+	}
 	for name, tc := range map[string]struct {
 		vars     map[string]string
 		from, to string
@@ -648,6 +706,8 @@ func TestReleaseCatalogIsFirstBootsRender(t *testing.T) {
 		"a registry over plain http":    {plain, "2.2.0", "2.3.0"},
 		"the candidates":                {staged, "20261115T080000Z-1234567", testCandidate},
 		"the first move of a Sovereign": {registry, "", "2.3.0"},
+		"an origin over plain http":     {atOrigin("http://10.0.0.9:5000"), "20261115T080000Z-1234567", testCandidate},
+		"an origin over https":          {atOrigin("https://origin.example.test"), "20261115T080000Z-1234567", testCandidate},
 	} {
 		t.Run(name, func(t *testing.T) {
 			at := func(v string) map[string]any {
