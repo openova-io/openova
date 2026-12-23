@@ -557,9 +557,11 @@ If overall `CATALYST_PHASE1_WATCH_TIMEOUT` of 60m elapsed, start a fresh wizard 
 
 ### 2.9 Cilium Gateway hostNetwork — world-ingress policy
 
-Cilium's `reserved:ingress` endpoint is not covered by default-deny NotIn-namespace selector → 403 envoy on all public Sovereign hosts.
+A cluster-wide default deny with a "namespace NotIn" selector also selects Cilium's `reserved:ingress` endpoint, which has no namespace label → 403 envoy on all public Sovereign hosts.
 
-**Fix:** CCNP scoped to `reserved.ingress` allowing world / cluster / host / remote-node. PR #1482.
+**Fix:** a `CiliumClusterwideNetworkPolicy` whose `endpointSelector` has the `matchExpressions` key `reserved:ingress` (operator `Exists`), allowing world / cluster / host / remote-node. PR #1482.
+
+The other symptom, 503 "upstream connect error ... connection timeout" on the public hosts of one namespace: the policy of the backend's namespace does not admit the gateway. Its ingress rule must be `fromEntities: [ingress]`. The label form `reserved.ingress: ""` matches nothing since Cilium 1.20; the guard `tools/guards/cmd/reserved-identity-selector` refuses it.
 
 ### 2.10 ClusterMesh `regionKeyFromSpec` off-by-one
 
