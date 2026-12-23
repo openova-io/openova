@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -46,6 +47,16 @@ type fakeTools struct {
 	unlisted    map[string]map[string]bool // versions the list of a chart's tags leaves out
 	onPackage   func(name, version string) // called after each helm package
 	reader      string                     // what gh api ownci/capabilities prints; "" for an image without it
+	noIDs       bool                       // the versions are listed as the repository's own runner lists them: the tags, no id
+	unreadable  bool                       // the registry and the packages API answer every read with an error of the server
+	lateTags    int                        // so many pushes are answered with lateTag, nothing stored under the version
+	lateSigns   int                        // so many cosign calls are refused the package's pull token
+}
+
+// versionIDOf is the id the fake packages API gives a version.
+func versionIDOf(name, version string) string {
+	sum := sha256.Sum256([]byte(name + ":" + version))
+	return strconv.FormatUint(uint64(binary.BigEndian.Uint32(sum[:4])), 10)
 }
 
 func newFakeTools() *fakeTools {
@@ -154,6 +165,10 @@ func (f *fakeTools) helm(dir string, args []string) (string, error) {
 			return "", err
 		}
 		name, version := nameVersion(text)
+		if f.lateTags > 0 {
+			f.lateTags--
+			return "Error: failed to perform \"Tag\" on destination: " + digestOf(text) + ": not found\n", failed
+		}
 		if f.packages[name] == nil {
 			f.packages[name] = map[string][]byte{}
 		}
@@ -171,6 +186,9 @@ func (f *fakeTools) helm(dir string, args []string) (string, error) {
 		}
 		return fmt.Sprintf("Pushed: ghcr.io/openova-io/%s:%s\nDigest: %s\n", name, version, digestOf(text)), nil
 	case len(args) == 5 && args[0] == "show" && args[1] == "chart" && args[3] == "--version":
+		if f.unreadable {
+			return "Error: unexpected status from HEAD request: 503 Service Unavailable\n", failed
+		}
 		if text, ok := f.lookup(args[2], args[4]); ok {
 			return "Pulled: " + strings.TrimPrefix(args[2], "oci://") + ":" + args[4] + "\nDigest: " + digestOf(text) + "\n" + string(text), nil // as helm 3 says it
 		}
@@ -189,11 +207,13 @@ func (f *fakeTools) helm(dir string, args []string) (string, error) {
 	return "", fmt.Errorf("fake helm: unexpected %v", args)
 }
 
-// gh answers the packages API: the tags of a package's versions, each version's id (the fake's id
-// is "v" and the version) with its tags, and the delete of a version or of a package. As GitHub's
-// API does, it refuses to delete a package's last version, and answers 404 for a package it does
-// not hold.
+// gh answers the packages API: the tags of a package's versions, each version's id (versionIDOf)
+// with its tags, and the delete of a version or of a package. As GitHub's API does, it refuses to
+// delete a package's last version, and answers 404 for a package it does not hold.
 func (f *fakeTools) gh(args []string) (string, error) {
+	if f.unreadable {
+		return "gh: Service Unavailable (HTTP 503)\n", errors.New("exit status 1")
+	}
 	if f.loggedOut {
 		return "gh: Bad credentials (HTTP 401)\n", errors.New("exit status 1")
 	}
@@ -208,7 +228,16 @@ func (f *fakeTools) gh(args []string) (string, error) {
 		if f.noDelete || f.readOnly {
 			return "gh: Must have admin rights to Repository. (HTTP 403)\n", errors.New("exit status 1")
 		}
-		name, version, one := strings.Cut(strings.TrimPrefix(args[3], org), "/versions/v")
+		name, id, one := strings.Cut(strings.TrimPrefix(args[3], org), "/versions/")
+		if one && !versionID.MatchString(id) {
+			return "gh: Invalid request. (HTTP 422)\n", errors.New("exit status 1")
+		}
+		version := ""
+		for v := range f.packages[name] {
+			if versionIDOf(name, v) == id {
+				version = v
+			}
+		}
 		if _, held := f.packages[name][version]; one && !held || len(f.packages[name]) == 0 {
 			return "gh: Not Found (HTTP 404)\n", errors.New("exit status 1")
 		}
@@ -227,11 +256,15 @@ func (f *fakeTools) gh(args []string) (string, error) {
 		if len(f.packages[name]) == 0 {
 			return "gh: Not Found (HTTP 404)\n", errors.New("exit status 1")
 		}
-		var out []string
+		var out, tags []string
 		for v := range f.packages[name] {
-			out = append(out, "v"+v+" "+v)
+			out, tags = append(out, versionIDOf(name, v)+" "+v), append(tags, v)
 		}
 		sort.Strings(out)
+		sort.Strings(tags)
+		if f.noIDs {
+			return "ownci: gh api answered by the runner from the registry's tag list\nnull " + strings.Join(tags, ",") + "\n", nil
+		}
 		return strings.Join(out, "\n") + "\n", nil
 	}
 	if len(args) != 5 || args[0] != "api" || args[2] != "--paginate" || args[3] != "--jq" || args[4] != ".[].metadata.container.tags[]?" {
@@ -262,6 +295,11 @@ func (f *fakeTools) cosign(args []string) (string, error) {
 	}
 	if !held {
 		return "", fmt.Errorf("fake cosign: %s is no package the registry holds", image)
+	}
+	if f.lateSigns > 0 {
+		f.lateSigns--
+		return "Error: signing [" + image + "]: accessing entity: GET https://ghcr.io/token?scope=repository%3Aopenova-io%2F" + name +
+			"%3Apull&service=ghcr.io: UNAUTHORIZED: authentication required\n", errors.New("exit status 1")
 	}
 	sig, att := signedTags(digest)
 	if args[0] != "attest" {
