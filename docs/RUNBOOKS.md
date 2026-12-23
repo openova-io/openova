@@ -3599,7 +3599,7 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
   3. Commit the answer in the file of the `Migration` in the fleet repository, under `spec.resolve.<machine>`: `choice` is `source-is-off` or `source-is-on`, and `ask` is the value of `status.vms[].rollback.ask.id` of that machine. No page and no API route does this.
   4. The controller checks the answer. `source-is-off` is taken only when the source does not answer and vSphere reads it as off; then the target runs again and the rollback ends as `RollbackFailed`. `source-is-on` is taken only when the source answers; then the target is destroyed and the rollback ends as `RolledBack`.
   5. A refused answer stands in `status.vms[].rollback.refused`, with the event `ResolveRefused`. Remove the entry, wait until `refused` is empty, correct the state and answer again.
-- **`RollbackFailed`**: the source is fenced, the target runs again, and the migration has ended as `Failed`. Find out at the source why it did not come back.
+- **`RollbackFailed`**: the target runs again, and the migration has ended as `Failed`. The source is fenced only when the controller fenced it again. After the answer `source-is-off` it is only switched off, and its network cards may be connected: disconnect them in vSphere before you start it to find out why it did not come back.
 - **`Failed`**: read the `error` of the machine. `PortFailed`, `DuplicateAddress` and `AddressNotPreserved` point to the subnet or the network map, `LandingFailed` to the making of the server.
 
 ### The end and the clean-up of the source
