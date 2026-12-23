@@ -78,6 +78,9 @@ generatedSecrets:            # map; key = <name>, pattern [a-z0-9-]+
                              # with several releases in one namespace; that
                              # name, and a copy's <release name>-<copy>, at
                              # most 63 characters of [a-z0-9-]; no readers
+    onlyWithPeers: false     # true = a value only two or more regions have:
+                             # a call without peers renders nothing of it,
+                             # as if the entry were not there
 
 delivery mounted, scope sa:     mounted/<ns>/sa/<serviceAccount>/<name>/e<epoch>
 delivery mounted, scope shared: mounted/<ns>/shared/<name>/e<epoch>
@@ -224,7 +227,16 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $scopies := list -}}
 {{- $bReaders := $s.birthReaders | default list -}}
 {{- if not (kindIs "slice" $bReaders) }}{{ fail "openova.generatedSecrets: openova.secrets.birthReaders must be the list of bp-openbao birthReaders" }}{{ end -}}
-{{- $all := .secrets | default dict -}}
+{{- /* The values of this call: an onlyWithPeers value is none of them without peers. */ -}}
+{{- $all := dict -}}
+{{- range $n, $sp := (.secrets | default dict) -}}
+{{- $only := false -}}
+{{- if kindIs "map" $sp }}{{ if hasKey $sp "onlyWithPeers" -}}
+{{- if not (kindIs "bool" $sp.onlyWithPeers) }}{{ fail (printf "openova.generatedSecrets: generatedSecrets.%s: onlyWithPeers must be true or false" $n) }}{{ end -}}
+{{- $only = $sp.onlyWithPeers -}}
+{{- end }}{{ end -}}
+{{- if or $peers (not $only) }}{{ $_ := set $all $n $sp }}{{ end -}}
+{{- end -}}
 {{- /* SEC-219: each value that another synced value joins, and that value. */ -}}
 {{- $joined := dict -}}
 {{- range $n, $sp := $all }}{{ if kindIs "map" $sp }}{{ if and (eq (toString $sp.delivery) "synced") (kindIs "slice" $sp.join) }}{{ range $sp.join }}{{ if ne (toString .) $n }}{{ $_ := set $joined (toString .) $n }}{{ end }}{{ end }}{{ end }}{{ end }}{{ end -}}

@@ -128,10 +128,6 @@ generatedSecrets:
     serviceAccount: powerdns-zone-bootstrap
     sharedAcrossRegions: true
     length: 64
-# The entries only a Sovereign of two or more regions has: rendered with
-# generatedSecrets above when the own zone is delegated and `regions.json`
-# lists two or more regions, else not at all.
-regionGeneratedSecrets:
   # The TSIG secret of the certificate challenges. Only the writer region
   # writes the zones, so the ClusterIssuer of every other region sends the
   # TXT record of its DNS-01 challenge as an update signed with this key
@@ -144,10 +140,13 @@ regionGeneratedSecrets:
   # every region the Secret acme-challenge-key is mirrored there and nowhere
   # else; the name server's Jobs read the mounted copy. 64 letters and digits,
   # a valid base64 secret for hmac-sha256. A new key is a new epoch.
+  # onlyWithPeers: rendered when the own zone is delegated and `regions.json`
+  # lists two or more regions, else not at all.
   acme-challenge-key:
     delivery: synced
     registerId: acme-challenge-key
     epoch: 1
+    onlyWithPeers: true
     sharedAcrossRegions: true
     length: 64
     template:
@@ -818,7 +817,7 @@ delegatedZone:
 #     the API key or anything else, one entry that reaches every region and
 #     that the Job reads as a file mounted by the CSI driver;
 #   - an update signed with that key or with `challengeKeyName`, whose secret
-#     is the store entry regionGeneratedSecrets.acme-challenge-key, sent from
+#     is the store entry generatedSecrets.acme-challenge-key, sent from
 #     `updateFrom`, is accepted by every region; a secondary forwards it to
 #     the writer, over TCP to port 53, and answers with the writer's answer
 #     (forward-dnsupdate, the name server's default);

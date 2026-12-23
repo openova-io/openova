@@ -114,7 +114,12 @@
 #       those of every other plan hold none of it: one region, a region that is
 #       not the primary, pushToPeers, and two regions without a shared value
 #       have R2's script byte for byte;
-#   F1-F98 every refused input fails the render with its message; F33 is a
+#   R24 onlyWithPeers: without peers the render is that of the chart without
+#       the entry, byte for byte; with peers, in the primary and in the other
+#       region, it is that of the entry without the field, byte for byte, and
+#       holds the value: the primary pushes it to both stores, the other
+#       region generates none and reads it; false is no field, byte for byte;
+#   F1-F100 every refused input fails the render with its message; F33 is a
 #       copy in another namespace, F45 the seedFrom of an external value
 #       (SEC-254), F46 to F51 the seedFrom of SEC-226, F52 to F66 the source
 #       external of SEC-228, F67 and F68 the seedFrom of a synced value, F69
@@ -125,7 +130,9 @@
 #       seed Role name over 63 characters or not [a-z0-9-]), F96 and F97 the
 #       birthReaders of SEC-224 (the other region of a pushed value with
 #       readers needs the entry of its namespace, naming the reader's path),
-#       F98 a template key epoch there (the library writes it).
+#       F98 a template key epoch there (the library writes it), F99 an
+#       onlyWithPeers that is not a boolean, F100 without peers a join on an
+#       onlyWithPeers value by a value that is not one.
 #
 # Tools: helm, grep, awk, diff. No yq: the acceptance job runs it as is.
 set -euo pipefail
@@ -1639,6 +1646,35 @@ for c in push local; do
 done
 script "$TMP/r4.yaml" | cmp -s - "$TMP/r23.one" || r23="$r23 script-other-region"
 [ -z "$r23" ] && pass "R23 only a plan with a value for a peer waits for that peer; every other plan has the script of one region, byte for byte" || fail "R23:$r23"
+
+# ── R24 ───────────────────────────────────────────────────────────────────
+# onlyWithPeers: value pair, beside a mounted value every region has.
+r24=""
+cat > "$TMP/r24.none" <<'EOV'
+generatedSecrets:
+  client: {delivery: mounted, epoch: 1, serviceAccount: app}
+EOV
+{ cat "$TMP/r24.none"; echo '  pair: {delivery: synced, registerId: r-pair, epoch: 1, length: 64, mountedCopies: [{serviceAccount: app}]}'; } > "$TMP/r24.plain"
+sed 's/registerId: r-pair/&, onlyWithPeers: true/' "$TMP/r24.plain" > "$TMP/r24.only"
+sed 's/registerId: r-pair/&, onlyWithPeers: false/' "$TMP/r24.plain" > "$TMP/r24.false"
+for c in one:'peers: []' primary:'self: hw-a\npeers: [hw-b]\nprimary: true' other:'self: hw-b\npeers: [hw-a]\nprimary: false'; do
+  for v in none plain only false; do
+    { printf "${c#*:}\n"; cat "$TMP/r24.$v"; } > "$TMP/r24.v"
+    r "$TMP/r24.v" "$TMP/r24.${c%%:*}.$v" || r24="$r24 render-${c%%:*}-$v"
+  done
+  cmp -s "$TMP/r24.${c%%:*}.false" "$TMP/r24.${c%%:*}.plain" || r24="$r24 false-${c%%:*}"
+done
+cmp -s "$TMP/r24.one.only" "$TMP/r24.one.none" || r24="$r24 one-region-differs"
+grep -q '^kind: Job$' "$TMP/r24.one.only" || r24="$r24 one-region-empty"
+for c in primary other; do
+  cmp -s "$TMP/r24.$c.only" "$TMP/r24.$c.plain" || r24="$r24 $c-differs"
+  has "$TMP/r24.$c.only" ExternalSecret pair '  name: pair' || r24="$r24 $c-no-value"
+done
+has "$TMP/r24.primary.only" PushSecret pair-e1 '      name: vault-hw-b' && has "$TMP/r24.primary.only" PushSecret pair-e1 '      name: openbao' || r24="$r24 primary-push"
+grep -qE '^kind: (Password|PushSecret)$' "$TMP/r24.other.only" && r24="$r24 other-generates"
+[ -z "$r24" ] && pass "R24 onlyWithPeers: one region renders as without the entry, byte for byte; two regions as without the field: the primary pushes the value to both stores and the other region reads it; false is no field" || fail "R24:$r24"
+refused F99 "generatedSecrets.x: onlyWithPeers must be true or false" "generatedSecrets: {x: {$S, onlyWithPeers: \"yes\"}}"
+refused F100 'generatedSecrets.x: join names "w", which is not a synced value of this chart' "generatedSecrets: {x: {$S, join: [w]}, w: {delivery: synced, epoch: 1, onlyWithPeers: true}}"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: secrets-lib render"; exit 1; fi
 echo "PASS: secrets-lib render — stores, generated secrets, birth Job, shim"
