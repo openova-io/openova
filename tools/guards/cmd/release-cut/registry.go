@@ -265,8 +265,14 @@ func (r ociRegistry) Holds(name, version string) (held, error) {
 	return held{}, err
 }
 
+// notAChart is what helm says of a tag that holds something else than a chart, a container image
+// pushed under the chart's name for example.
+const notAChart = "manifest does not contain minimum number of descriptors"
+
 // List is every version tag of the chart; the highest carries the content hash it was published
-// with (the only one a cut can use again: a cut publishes above every version listed).
+// with (the only one a cut can use again: a cut publishes above every version listed). The tags are
+// read from the highest down to the first that is a chart: one above it that is no chart is no
+// version of the chart and is left out. A tag below it is not read.
 func (r ociRegistry) List(worktree, dir string) ([]published, error) {
 	name, err := chartName(worktree, dir)
 	if err != nil {
@@ -277,25 +283,33 @@ func (r ociRegistry) List(worktree, dir string) ([]published, error) {
 		return nil, err
 	}
 	var list []published
-	top := -1
 	for _, tag := range tags {
 		if !semverTag.MatchString(tag) {
 			continue // a signature or attestation tag
 		}
 		list = append(list, published{Version: tag})
-		if top < 0 || compareSemver(tag, list[top].Version) > 0 {
-			top = len(list) - 1
+	}
+	for len(list) > 0 {
+		top := 0
+		for i := range list {
+			if compareSemver(list[i].Version, list[top].Version) > 0 {
+				top = i
+			}
 		}
-	}
-	if top < 0 {
-		return list, nil
-	}
-	show, err := r.run("", "helm", "show", "chart", r.repo+"/"+name, "--version", list[top].Version)
-	if err != nil {
-		return nil, err
-	}
-	if m := hashLine.FindStringSubmatch(show); m != nil {
-		list[top].Hash = m[1]
+		show, err := r.run("", "helm", "show", "chart", r.repo+"/"+name, "--version", list[top].Version)
+		if err == nil {
+			if m := hashLine.FindStringSubmatch(show); m != nil {
+				list[top].Hash = m[1]
+			}
+			break
+		}
+		if !strings.Contains(show, notAChart) {
+			return nil, err
+		}
+		if r.log != nil {
+			say(r.log, "batch: %s %s in the registry is no chart; it is left out of the chart's versions\n", name, list[top].Version)
+		}
+		list = append(list[:top], list[top+1:]...)
 	}
 	return list, nil
 }
