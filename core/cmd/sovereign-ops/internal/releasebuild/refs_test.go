@@ -3,6 +3,8 @@ package releasebuild
 import (
 	"os"
 	"regexp"
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -95,6 +97,33 @@ func TestSubstitute(t *testing.T) {
 	} {
 		if got := substitutionDisabled([]byte(doc)); got != want {
 			t.Errorf("%q: substitution disabled %v, want %v", doc, got, want)
+		}
+	}
+}
+
+// TestPlanImages: an image of a Plan without tag and digest is the one the
+// system-upgrade-controller runs, with spec.version as its tag. The same words
+// in another object stay as they are.
+func TestPlanImages(t *testing.T) {
+	const plan = "apiVersion: upgrade.cattle.io/v1\nkind: Plan\nmetadata:\n  name: k3s\nspec:\n"
+	for _, c := range []struct{ name, text, want, fail string }{
+		{"both steps", plan + "  version: v1.33.4+k3s1\n  prepare:\n    image: r.example:5000/u/k3s-upgrade\n  upgrade:\n    image: rancher/k3s-upgrade\n",
+			"r.example:5000/u/k3s-upgrade:v1.33.4-k3s1 rancher/k3s-upgrade:v1.33.4-k3s1", ""},
+		{"a tag and a digest stay", plan + "  version: v2\n  prepare:\n    image: a/b:v1\n  upgrade:\n    image: a/c@" + dg("1") + "\n", "a/b:v1 a/c@" + dg("1"), ""},
+		{"no version", plan + "  channel: https://c.example/stable\n  upgrade:\n    image: rancher/k3s-upgrade\n", "",
+			"document 1: the Plan k3s: spec.upgrade.image rancher/k3s-upgrade has no tag and the Plan no spec.version"},
+		{"a Plan of another group", strings.Replace(plan, "upgrade.cattle.io", "x.example", 1) + "  version: v2\n  upgrade:\n    image: a/b\n", "a/b", ""},
+	} {
+		got, err := imagesIn([]byte(c.text))
+		if c.fail != "" {
+			if err == nil || err.Error() != c.fail {
+				t.Errorf("%s: %q, %v; want the error %q", c.name, got, err, c.fail)
+			}
+			continue
+		}
+		sort.Strings(got)
+		if err != nil || strings.Join(got, " ") != c.want {
+			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
 		}
 	}
 }
