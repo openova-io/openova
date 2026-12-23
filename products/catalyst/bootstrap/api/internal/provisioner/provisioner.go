@@ -2703,8 +2703,8 @@ func (p *Provisioner) prepareDir(req Request, deployDir string) (string, []strin
 		return "", nil, fmt.Errorf("create workdir: %w", err)
 	}
 
-	// Stage the module by symlinking — keeps state isolated per deployment
-	// while sharing the canonical module source.
+	// Stage a copy of the module, which keeps the state isolated per
+	// deployment.
 	//
 	// Wave 4 (#2140): the per-Request Provider field selects the per-cloud
 	// tofu module under <root>/<provider>/ (resolveModulePath). Validate()
@@ -4371,81 +4371,118 @@ func bumpRetryAttempt(deployDir string, newAttempt int) error {
 	return os.WriteFile(path, out, 0o600)
 }
 
-// stageModule copies the canonical module's *.tf files into the per-deployment
-// workdir. We copy rather than symlink so each deployment can have its own
-// .terraform/ + state, and so OpenTofu's working-directory model works as
-// expected.
+// stageModule stages the provider module src into the per-deployment workdir
+// dst. It copies rather than symlinks, so each deployment has its own
+// .terraform/ and state.
+//
+// The workdir holds the module as OpenTofu understands it: every file its
+// configuration can read, in the repository's relative layout. A module may
+// read any file below path.module (file, templatefile, fileset, a child module,
+// a build context), so no list of names or extensions says what belongs to it;
+// notStaged names the few kinds that do not.
+//
+// #3145: the cloud-agnostic cloud-init lives in infra/providers/_shared/ and
+// each module reads it as "${path.module}/../_shared/...", so _shared is staged
+// as a sibling of the workdir.
 func stageModule(src, dst string) error {
-	if err := copyTfFiles(src, dst); err != nil {
+	if err := stageTree(src, dst); err != nil {
 		return err
 	}
-	// #3145: the cloud-agnostic cloud-init lives in infra/providers/_shared/
-	// and each provider module references it via
-	// templatefile("${path.module}/../_shared/cloudinit-control-plane.tftpl").
-	// In-repo that resolves (sibling dir), but the per-deployment tofu workdir
-	// stages ONLY the provider module, so `../_shared/` would be missing at
-	// apply time (caught live on hw119: "no file exists at ./../_shared/..."").
-	// Stage _shared as a sibling of the workdir so the cross-module reference
-	// resolves identically in-repo and at prov time.
-	sharedSrc := filepath.Join(filepath.Dir(src), "_shared")
-	if fi, err := os.Stat(sharedSrc); err == nil && fi.IsDir() {
-		sharedDst := filepath.Join(filepath.Dir(dst), "_shared")
-		if err := os.MkdirAll(sharedDst, 0o700); err != nil {
-			return err
-		}
-		if err := copyTfFiles(sharedSrc, sharedDst); err != nil {
-			return err
+	shared := filepath.Join(filepath.Dir(src), "_shared")
+	if fi, err := os.Stat(shared); err != nil || !fi.IsDir() {
+		return nil
+	}
+	return stageTree(shared, filepath.Join(filepath.Dir(dst), "_shared"))
+}
+
+// stageUnit stages the unit module <modulePath>/day2/<unit> into its folder of
+// deployDir and returns that folder. The folder is as deep below deployDir as
+// the unit is below the pack's module, so a path that climbs out of the unit
+// ("${path.module}/../../profile.yaml") finds the staged pack.
+func stageUnit(modulePath, deployDir, unit string) (string, error) {
+	unitDir := filepath.Join(deployDir, bootstrapUnitsDir, unit)
+	if err := stageTree(filepath.Join(modulePath, unitModulesDir, unit), unitDir); err != nil {
+		return "", fmt.Errorf("stage the unit module: %w", err)
+	}
+	return unitDir, nil
+}
+
+// notStaged tells whether an entry of a module folder stays out of the workdir.
+// Everything else is staged.
+func notStaged(name string, dir bool) bool {
+	// Hidden entries: .terraform/ and the lock file of a run in the repository.
+	// `tofu init` writes the workdir's own.
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	// Test folders: OpenTofu reads them only for `tofu test`, and they hold
+	// variables files and fixtures of invented deployments.
+	if dir {
+		return name == "tests" || name == "testdata"
+	}
+	for _, pattern := range []string{
+		"*.tftest.hcl", "*.tofutest.hcl", // tests beside the module
+		"*.tfstate", "*.tfstate.*", "tfplan", "*.tfplan", // the state or plan of another run
+		"*.tfvars", "*.tfvars.json", // OpenTofu loads *.auto.tfvars* as values of this deployment
+	} {
+		if ok, _ := filepath.Match(pattern, name); ok {
+			return true
 		}
 	}
-	// SEC-150: the seal hook of a provider pack is the child module
-	// <module>/seal, and the pack's main.tf calls it with source "./seal"
-	// (contract C8, docs/contracts/c8-seal-provider.md). copyTfFiles does not
-	// descend into directories, so stage that one directory beside the
-	// module's own files. Without it `tofu init` fails in the workdir with an
-	// unreadable module directory, although it passes in the repository.
-	sealSrc := filepath.Join(src, "seal")
-	if fi, err := os.Stat(sealSrc); err == nil && fi.IsDir() {
-		sealDst := filepath.Join(dst, "seal")
-		if err := os.MkdirAll(sealDst, 0o700); err != nil {
-			return err
+	return false
+}
+
+// stageTree copies the folder src into dst with its subfolders, without the
+// entries notStaged names. It adds and updates files and never removes one: dst
+// also holds the deployment's own state and variables file. A file that already
+// has the same content is not written again: _shared is one folder for all
+// deployments, and another run may be reading it.
+func stageTree(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if notStaged(e.Name(), e.IsDir()) {
+			continue
 		}
-		if err := copyTfFiles(sealSrc, sealDst); err != nil {
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if e.IsDir() {
+			err = stageTree(from, to)
+		} else {
+			err = stageFile(from, to)
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// copyTfFiles copies the .tf/.tftpl files from src into dst (non-recursive),
-// skipping unchanged files. Shared by the provider-module + _shared staging
-// (#3145) so both go through one code path.
-func copyTfFiles(src, dst string) error {
-	entries, err := os.ReadDir(src)
+// stageFile copies the regular file from (or the one a link points to) to to,
+// readable by its owner only; an executable file stays executable.
+func stageFile(from, to string) error {
+	info, err := os.Stat(from)
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tf") && !strings.HasSuffix(e.Name(), ".tftpl") {
-			continue
-		}
-		from := filepath.Join(src, e.Name())
-		to := filepath.Join(dst, e.Name())
-		// Skip if already there and unchanged — re-runs of the same wizard
-		// flow shouldn't re-copy module files.
-		srcInfo, _ := os.Stat(from)
-		dstInfo, _ := os.Stat(to)
-		if dstInfo != nil && dstInfo.ModTime() == srcInfo.ModTime() && dstInfo.Size() == srcInfo.Size() {
-			continue
-		}
-		raw, err := os.ReadFile(from)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(to, raw, 0o600); err != nil {
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is neither a file nor a folder: a provider module holds nothing else", from)
+	}
+	raw, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	mode := 0o600 | info.Mode().Perm()&0o100
+	if have, err := os.ReadFile(to); err != nil || !bytes.Equal(have, raw) {
+		if err := os.WriteFile(to, raw, mode); err != nil {
 			return err
 		}
 	}
-	return nil
+	return os.Chmod(to, mode)
 }
 
 // ── Bootstrap units (CLD-176) ─────────────────────────────────────────────
@@ -4603,12 +4640,9 @@ func tfvarsValues(path string) (map[string]json.RawMessage, error) {
 // writes the unit's variables file there from sources, in order (the first
 // source holding a variable gives its value). It returns the unit's folder.
 func prepareBootstrapUnit(modulePath, deployDir, unit string, sources ...map[string]json.RawMessage) (string, error) {
-	unitDir := filepath.Join(deployDir, bootstrapUnitsDir, unit)
-	if err := os.MkdirAll(unitDir, 0o700); err != nil {
-		return "", fmt.Errorf("create the unit folder: %w", err)
-	}
-	if err := copyTfFiles(filepath.Join(modulePath, unitModulesDir, unit), unitDir); err != nil {
-		return "", fmt.Errorf("stage the unit module: %w", err)
+	unitDir, err := stageUnit(modulePath, deployDir, unit)
+	if err != nil {
+		return "", err
 	}
 	vars, err := unitVariables(unitDir)
 	if err != nil {
