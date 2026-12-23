@@ -46,7 +46,7 @@ g="$(q 'select(.kind == "Password" or .kind == "PushSecret") | .kind + "/" + .me
 [ -z "$n" ] && [ -z "$g" ] && pass "S1 no Secret powerdns-api-credentials, no Password, no PushSecret" || fail "S1 rendered: '$n' '$g'"
 
 echo "[bp-powerdns] S2: the seed plan and its Role"
-seed="$(q 'select(.kind == "Job" and (.metadata.name | test("^secrets-seed-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
+seed="$(q 'select(.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
 plan="$(q "select(.kind == \"ConfigMap\" and .metadata.name == \"$seed\") | .data.plan" "$TMP/r.yaml")"
 want="openova/apps/powerdns/powerdns-api-credentials/e1 32 0 seed:powerdns-api-credentials/api-key self
 openova/apps/powerdns/webserver-password/e1 32 0 seed:powerdns-api-credentials/webserver-password self"

@@ -48,9 +48,9 @@ secret_volumes() {
   awk '/^kind: /{k = $2} /^metadata:/{m = 1} m && /^  name: /{n = $2; m = 0}
        /^ +secretName: (harbor-admin|harbor-sso-oidc-credentials)$/{print k " " n}' "$TMP/$1.yaml" | sort -u
 }
-PLAN='select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-birth-"))) | .data.plan'
-BIRTH='select(.kind == "Job" and (.metadata.name | test("^secrets-birth-")))'
-SEED='select(.kind == "Job" and (.metadata.name | test("^secrets-seed-")))'
+PLAN='select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .data.plan'
+BIRTH='select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$")))'
+SEED='select(.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$")))'
 READERS="harbor-sso-configure harbor-pull-robot harbor-registry-projects harbor-proxy-cache-integrity harbor-release-sync-login"
 copy_plan() {
   i=0

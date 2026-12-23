@@ -118,7 +118,7 @@ delivery synced:   Password generator <name>-e<epoch>, PushSecret
   ExternalSecret of this value, and the joined value renders only its
   Password and PushSecret.
 delivery synced, seedFrom (SEC-254): no Password and no PushSecret. The seed
-  Job secrets-seed-<hash> (the birth script and its rules above, mount
+  Job <release>-secrets-seed-<hash> (the birth script and its rules above, mount
   secret/, Role <release>-secrets-birth-seed) writes the Secret's key, or a new random
   value only when the Secret does not exist, at openova/apps/<ns>/<name>/e<epoch>
   (key password) where that path is absent, create-only: here, and for a
@@ -176,10 +176,13 @@ release (openova.secretsReleaseName: at most 63 characters of [a-z0-9-]), so
 several releases that use the library install into one namespace (an
 Organization's: bp-stalwart-tenant and each Application release); bp-openbao's
 birth roles bind the service accounts secrets-birth (the name before) and
-*-secrets-birth. The Job's name carries a hash of the plan and of the
-ServiceAccount, so raising an epoch runs a new Job, and so does a new
-ServiceAccount (the Job's template cannot change in place). No Job has an
-activeDeadlineSeconds. Each waits, however late, for this region's store to
+*-secrets-birth. The Job and its plan are named
+<release>-secrets-birth-<hash> or <release>-secrets-seed-<hash> (the release
+cut at 38 characters), and every object carries app.kubernetes.io/instance
+<release> beside secrets.openova.io/library: the two labels find the Jobs of
+one release. The hash is of the plan and of the ServiceAccount, so raising an
+epoch runs a new Job, and so does a new ServiceAccount (the Job's template
+cannot change in place). No Job has an activeDeadlineSeconds. Each waits, however late, for this region's store to
 bind its ServiceAccount (a bp-openbao from before binds only secrets-birth,
 and nothing orders its upgrade before this library's): until then it logs in
 again every 30 s and writes nothing (openova.birthScript). A Job with a value
@@ -536,6 +539,7 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: {{ $ctx.Release.Name | quote }}
     secrets.openova.io/library: secrets-lib
 automountServiceAccountToken: false
 {{- if $roleSeeds }}
@@ -548,6 +552,7 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: {{ $ctx.Release.Name | quote }}
     secrets.openova.io/library: secrets-lib
 rules:
   - apiGroups: [""]
@@ -562,6 +567,7 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: {{ $ctx.Release.Name | quote }}
     secrets.openova.io/library: secrets-lib
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -572,8 +578,8 @@ subjects:
     name: {{ $sa }}
     namespace: {{ $ns | quote }}
 {{- end }}
-{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs "sa" $sa "stage" (include "openova.openbao.listenerStage" $ctx) "trust" (printf "%s-openbao-ca" $sa) }}
-{{- if or $plan $splan }}{{ include "openova.openbao.listenerTrust" (dict "name" (printf "%s-openbao-ca" $sa) "namespace" $ns) }}{{ end }}
+{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs "sa" $sa "release" $ctx.Release.Name "stage" (include "openova.openbao.listenerStage" $ctx) "trust" (printf "%s-openbao-ca" $sa) }}
+{{- if or $plan $splan }}{{ include "openova.openbao.listenerTrust" (dict "name" (printf "%s-openbao-ca" $sa) "namespace" $ns "instance" $ctx.Release.Name) }}{{ end }}
 {{- if $plan }}
 {{- include "openova.secretsBirthJob" (merge (dict "prefix" "secrets-birth" "mount" "mounted" "plan" $plan "readsApi" (gt (len $seeds) 0) "copies" $copies) $job) }}
 {{- end }}
@@ -585,10 +591,10 @@ subjects:
 
 {{- /*
 openova.secretsBirthJob (SEC-254) — the plan ConfigMap and the Job of one
-plan of openova.generatedSecrets, both named <prefix>-<hash of the plan>:
+plan of openova.generatedSecrets, both named <release>-<prefix>-<hash>:
 secrets-birth (mount mounted/, the tier B values and mountedCopies) or
 secrets-seed (mount secret/, the seeded synced values). Input: dict "prefix",
-"mount", "plan" (its lines), "readsApi" (the plan has a seed), "readers"
+"release" (its name), "mount", "plan" (its lines), "readsApi" (the plan has a seed), "readers"
 (SEC-225: the plan has a reader line; the Job then logs in as role
 secrets-birth-readers-<ns>), "copies" (the Secret volumes, each volume and
 secret), "ns", "image", "addr", "self", "peers", "baoNs" and "sa" (the
@@ -620,7 +626,10 @@ plan with a value that reaches the peers also for each peer's store.
 {{- $planText := printf "%s\n" (join "\n" $plan) -}}
 {{- $script := include "openova.birthScript" (dict "readsApi" .readsApi "readers" .readers "received" $recvd "peers" (gt (len $peerList) 0)) -}}
 {{- $hash := sha256sum (printf "%s|%s|%s|%s|%s|%s" $planText $script $image (join " " $peerList) $addr $sa) | trunc 10 -}}
-{{- $jobName := printf "%s-%s" .prefix $hash }}
+{{- /* The release comes first, so a product finds its own Job; 38 + 25 characters
+     are the 63 a Job name may have, and the hash covers the whole account name,
+     so two releases whose names are cut to the same 38 stay apart. */}}
+{{- $jobName := printf "%s-%s-%s" (.release | trunc 38 | trimSuffix "-") .prefix $hash }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -629,6 +638,7 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: {{ .release | quote }}
     secrets.openova.io/library: secrets-lib
 data:
 {{- if $recvd }}
@@ -652,6 +662,7 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: {{ .release | quote }}
     secrets.openova.io/library: secrets-lib
 spec:
   backoffLimit: 6
@@ -683,6 +694,8 @@ spec:
           values: [3]
   template:
     metadata:
+      # No instance label here: a policy or Service of the product that selects
+      # on the instance alone would take this Pod for one of its own.
       labels:
         app.kubernetes.io/name: secrets-birth
         secrets.openova.io/library: secrets-lib

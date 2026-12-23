@@ -18,7 +18,7 @@ import (
 // (Inputs.ClasslessPlatformCredit): on a new Organization that is the
 // identity provider bp-keycloak (1 CPU) and its PostgreSQL (500m), whose
 // release the funnel applies before the boundary tree that carries the
-// Kyverno Policy, so they start without the class (hw311, 2026-11-21:
+// Kyverno Policy, so they start without the class (measured on 2026-11-21:
 // bp-keycloak-0 created 04:08:29, the boundary's vcluster HelmRelease
 // 04:09:49; both keycloak pods ran with no priorityClassName).
 //
@@ -39,7 +39,7 @@ import (
 // capacity the plan's 1 vCPU / 167m pays for, exactly as the identity
 // provider is not.
 //
-// Measured on hw311 (release candidate rc/20261121T000707Z-9a080ac, check
+// Measured on a fresh install (release candidate rc/20261121T000707Z-9a080ac, check
 // NET-G07 step 9, 2026-11-21): plan S's plan-quota hard requests.cpu 1687m =
 // plan 167m + coredns 20m + the 1500m classless credit; the funnel's
 // WordPress and Stalwart sat in the same 167m, about 62m was left, and the
@@ -140,7 +140,7 @@ var includedTransients = []platformTransient{
 		Containers: []containerShape{{RequestsCPU: "17m", RequestsMemory: "22Mi", LimitsCPU: "100m", LimitsMemory: "64Mi"}},
 	},
 	{
-		Name: "secrets-seed-<hash>", Release: "stalwart-tenant",
+		Name: "<release>-secrets-seed-<hash>", Release: "stalwart-tenant",
 		Source:     "platform/stalwart-tenant/chart/templates/generated-secrets.yaml openova.generatedSecrets: the birth container of platform/secrets-lib/chart/templates/_generated-secrets.tpl (inline)",
 		Containers: []containerShape{{RequestsCPU: "10m", RequestsMemory: "16Mi", LimitsCPU: "200m", LimitsMemory: "64Mi"}},
 	},

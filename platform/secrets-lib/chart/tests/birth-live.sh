@@ -315,7 +315,7 @@ helm template fx "$FX15" --namespace acme > "$TMP/fx15.yaml" 2> "$TMP/fx15.err" 
 block birth.sh "$TMP/fx15.yaml" > "$TMP/birth15.sh"
 block plan "$TMP/fx15.yaml" | grep . > "$TMP/plan15all"
 # The same follower with a mountedCopies copy of its received value (L16): the
-# render's birth Job (ConfigMap and Job secrets-birth-*), not its seed Job, in fx16b.
+# render's birth Job (ConfigMap and Job <release>-secrets-birth-*), not its seed Job, in fx16b.
 FX16="$TMP/fx16"; cp -R "$FX15" "$FX16"
 cat > "$FX16/values.yaml" <<EOF
 self: $A
@@ -334,7 +334,7 @@ generatedSecrets:
       - {namespace: external-dns, name: pdns-api, keys: [api-key], chart: bp-external-dns}
 EOF
 helm template fx "$FX16" --namespace acme > "$TMP/fx16.yaml" 2> "$TMP/fx16.err" || die "the follower chart with a mounted copy does not render: $(cat "$TMP/fx16.err")"
-awk '/^---/ { if (k) printf "%s", b; b = ""; k = 0 } { b = b $0 "\n" } /^  name: secrets-birth-[0-9a-f]+$/ { k = 1 } END { if (k) printf "%s", b }' "$TMP/fx16.yaml" > "$TMP/fx16b.yaml"
+awk '/^---/ { if (k) printf "%s", b; b = ""; k = 0 } { b = b $0 "\n" } /^  name: [a-z0-9-]+-secrets-birth-[0-9a-f]+$/ { k = 1 } END { if (k) printf "%s", b }' "$TMP/fx16.yaml" > "$TMP/fx16b.yaml"
 block birth.sh "$TMP/fx16b.yaml" > "$TMP/birth16.sh"
 block plan "$TMP/fx16b.yaml" | grep . > "$TMP/plan16all"
 
@@ -626,8 +626,8 @@ D11=openova/apps/acme/db-owner/e1; F11=openova/apps/acme/api-key/e1; K11=openova
 for l in "$D11 32 0 seed:app-db/password all" "$F11 43 0 seed:never-made/api-key self" "$K11 32 0 seed:changed/password self"; do
   grep -qxF "$l" "$TMP/plan11" || die "the rendered seed plan lacks the line '$l': $(tr '\n' ';' < "$TMP/plan11")"
 done
-[ "$(wc -l < "$TMP/plan11" | tr -d ' ')" = 3 ] && grep -qE '^  name: secrets-seed-[0-9a-f]{10}$' "$TMP/fx11.yaml" && [ "$(envof MOUNT "$TMP/fx11.yaml")" = secret ] \
-  && [ "$(envof PEERS "$TMP/fx11.yaml")" = "$B=$(host "$B")" ] || die "the rendered seed Job is not secrets-seed-<hash> on mount secret with peer $B and three lines"
+[ "$(wc -l < "$TMP/plan11" | tr -d ' ')" = 3 ] && grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]{10}$' "$TMP/fx11.yaml" && [ "$(envof MOUNT "$TMP/fx11.yaml")" = secret ] \
+  && [ "$(envof PEERS "$TMP/fx11.yaml")" = "$B=$(host "$B")" ] || die "the rendered seed Job is not <release>-secrets-seed-<hash> on mount secret with peer $B and three lines"
 names11="$(sed -n 's/^    resourceNames: //p' "$TMP/fx11.yaml" | jq -r '.[]' | tr '\n' ' ')"
 [ "$names11" = "app-db changed never-made " ] || die "the rendered Role of L11 names: $names11"
 pol=""; for n in $names11; do [ "$n" = changed ] || pol="$pol path \"$KS/$n\" { capabilities = [\"read\"] }"; done

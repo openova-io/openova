@@ -48,7 +48,7 @@ got="$got$(q 'select(.kind == "ServiceAccount" and .metadata.name == "eso-reader
 [ -z "$got" ] && pass "R1 no Secret stalwart-admin, Password, PushSecret, store or eso-reader" || fail "R1 rendered: $got"
 
 echo "[bp-stalwart-tenant] R2: the seed plan and its Role"
-seed="$(q 'select(.kind == "Job" and (.metadata.name | test("^secrets-seed-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
+seed="$(q 'select(.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
 plan=""
 [ -n "$seed" ] && plan="$(q "select(.kind == \"ConfigMap\" and .metadata.name == \"$seed\") | .data.plan" "$TMP/r.yaml")"
 want="openova/apps/acme/stalwart-admin/e1 32 0 seed:stalwart-admin/ADMIN_PASSWORD self"

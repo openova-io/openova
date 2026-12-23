@@ -175,7 +175,7 @@ echo "[M1] no pod of the Keycloak account names Secret keycloak-admin"
 for f in r x; do
   names_admin "$TMP/$f.post.yaml" >"$TMP/$f.names"
   bad="$(grep -c "/$SA\$" "$TMP/$f.names" || true)"
-  other="$(grep -v -c '^Job/secrets-birth-[0-9a-f]\{10\}/keycloak-secrets-birth$' "$TMP/$f.names" || true)"
+  other="$(grep -v -c '^Job/keycloak-secrets-birth-[0-9a-f]\{10\}/keycloak-secrets-birth$' "$TMP/$f.names" || true)"
   if [ "$bad" = 0 ] && [ "$other" = 0 ] && [ "$(grep -c . "$TMP/$f.names" || true)" = 1 ]; then
     pass "M1 ($f) only $(cat "$TMP/$f.names") names it; no pod of account $SA does"
   else
@@ -220,7 +220,7 @@ fi
 
 echo "[M4] the mounted path is the path the birth Job writes"
 spath="$(yq 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects' "$TMP/r.yaml" | yq '[.[].secretPath] | unique | join(",")')"
-birth="$(yq 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
+birth="$(yq 'select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
 copy="$(B="$birth" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(B)) | .data.plan' "$TMP/r.yaml" | grep '/keycloak-admin/e2 0 0 /etc/secrets-birth/copy-[0-9]*/password self$' || true)"
 vol="$(printf '%s' "$copy" | sed -n 's#.* /etc/secrets-birth/\(copy-[0-9]*\)/password self$#\1#p')"
 src="$(B="$birth" V="$vol" yq 'select(.kind == "Job" and .metadata.name == strenv(B)) | .spec.template.spec.volumes[] | select(.name == strenv(V)) | .secret.secretName + "#" + .secret.items[0].key' "$TMP/r.yaml")"
@@ -233,7 +233,7 @@ fi
 echo "[M5] one value in the store and in the Secret, on a fresh install and on an upgrade"
 own="$(yq -N 'select((.kind == "Secret" and .metadata.name == "keycloak-admin") or ((.kind == "Password" or .kind == "PushSecret") and (.metadata.name | test("^keycloak-admin")))) | .kind + "/" + .metadata.name' "$TMP/r.yaml")"
 [ -z "$own" ] && pass "M5 Helm renders no Secret keycloak-admin and no Password or PushSecret of it" || fail "M5 rendered: $own"
-seed="$(yq 'select(.kind == "Job" and (.metadata.name | test("^secrets-seed-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
+seed="$(yq 'select(.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
 # Since SEC-224 the seed Job seeds the pin broker's client secret as well
 # (tests/pin-broker-secret-platform-only-5400.sh): the lines of keycloak-admin.
 plan="$(S="$seed" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(S)) | .data.plan' "$TMP/r.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
@@ -265,10 +265,10 @@ render "$TMP/b.yaml" "${ANN[@]}" -f "$TMP/sec.yaml" || die "the secondary's rend
 # The lines of keycloak-admin: the plans hold the pin broker's and
 # catalyst-api-server's too (SEC-224). The secondary's seed Job writes only the
 # sso-bridge's reader copy, in its own store, from the value it received.
-pa="$(yq 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' "$TMP/a.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
-sb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' "$TMP/b.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
+pa="$(yq 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .data.plan' "$TMP/a.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
+sb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .data.plan' "$TMP/b.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
 eb="$(yq -N 'select(.kind == "ExternalSecret" and .metadata.name != "catalyst-pin-broker" and .metadata.name != "catalyst-api-server") | .metadata.name' "$TMP/b.yaml")"
-cb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-birth-"))) | .data.plan' "$TMP/b.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
+cb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .data.plan' "$TMP/b.yaml" | grep -v '^#' | grep -F keycloak-admin || true)"
 [ "$pa" = "$SEEDED" ] && [ "$sb" = "openova/apps/keycloak/keycloak-admin/e2 0 0 received:/etc/secrets-birth/copy-2/password self
 $READER" ] && [ "$eb" = keycloak-admin ] \
   && [ "$cb" = "keycloak/sa/$SA/keycloak-admin/e2 0 0 epoch:/etc/secrets-birth/copy-2/password self" ] \
@@ -278,8 +278,8 @@ $READER" ] && [ "$eb" = keycloak-admin ] \
 # in at the peer's OpenBao before they wrote anything, and the peer is reached
 # only over the cluster mesh, which the parent connects after the primary's kit
 # is Ready (catalyst-api handler/phase1_watch.go, everyRegionInstalled).
-yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-"))) | .spec.template.spec.containers[0].env[] | select(.name == "PEERS") | .value' "$TMP/a.yaml" "$TMP/b.yaml" | grep . >"$TMP/peers" || true
-yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-(birth|seed)-"))) | .data.plan' "$TMP/a.yaml" "$TMP/b.yaml" | grep -v '^#' | awk 'NF >= 5 && $5 != "self"' >"$TMP/reach"
+yq -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-(birth|seed)-[0-9a-f]{10}$"))) | .spec.template.spec.containers[0].env[] | select(.name == "PEERS") | .value' "$TMP/a.yaml" "$TMP/b.yaml" | grep . >"$TMP/peers" || true
+yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-(birth|seed)-[0-9a-f]{10}$"))) | .data.plan' "$TMP/a.yaml" "$TMP/b.yaml" | grep -v '^#' | awk 'NF >= 5 && $5 != "self"' >"$TMP/reach"
 [ "$(grep -c . "$TMP/peers" || true)" = 0 ] && [ "$(grep -c . "$TMP/reach" || true)" = 0 ] \
   && pass "M5 two regions: no Job of either region logs in at the peer, and every plan line reaches its own region alone" \
   || fail "M5 two regions: a Job logs in at the peers ($(tr '\n' ' ' <"$TMP/peers")) or a plan line reaches them ($(tr '\n' ' ' <"$TMP/reach"))"
@@ -301,8 +301,8 @@ fi
 # ServiceAccount (secrets-lib birth.sh step 1).
 imp() { yq -N 'select(.kind == "Job" and .metadata.name == "keycloak-keycloak-config-cli") | .metadata.name' "$1"; }
 spcs() { yq -N 'select(.kind == "SecretProviderClass") | .metadata.name' "$1" | sort | tr '\n' ' '; }
-bj="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$")))' "$TMP/b.yaml")"
-aj="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$"))) | .spec.activeDeadlineSeconds' "$TMP/a.yaml")"
+bj="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$")))' "$TMP/b.yaml")"
+aj="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .spec.activeDeadlineSeconds' "$TMP/a.yaml")"
 bdl="$(printf '%s\n' "$bj" | yq '.spec.activeDeadlineSeconds')"
 bopt="$(printf '%s\n' "$bj" | yq '[.spec.template.spec.volumes[] | select(has("secret")) | .secret.secretName + "/" + (.secret.optional // false | tostring)] | join(",")')"
 if [ "$(imp "$TMP/a.yaml")" = keycloak-keycloak-config-cli ] && [ -z "$(imp "$TMP/b.yaml")" ] \
@@ -314,7 +314,7 @@ else
 fi
 postrender "$TMP/b.yaml" "$TMP/b.post.yaml" || die "the post-render's test operations fail on the secondary's render"
 names_admin "$TMP/b.post.yaml" >"$TMP/b.names"
-[ "$(grep -c "/$SA\$" "$TMP/b.names" || true)" = 0 ] && [ "$(grep -c -x '^Job/secrets-birth-[0-9a-f]\{10\}/keycloak-secrets-birth$' "$TMP/b.names" || true)" = 1 ] \
+[ "$(grep -c "/$SA\$" "$TMP/b.names" || true)" = 0 ] && [ "$(grep -c -x '^Job/keycloak-secrets-birth-[0-9a-f]\{10\}/keycloak-secrets-birth$' "$TMP/b.names" || true)" = 1 ] \
   && pass "M5 two regions: the secondary's Keycloak pods mount the password too (post-render); only its copy Job names Secret keycloak-admin" \
   || fail "M5 two regions: the secondary's workloads that name keycloak-admin: $(tr '\n' ' ' <"$TMP/b.names")"
 
@@ -353,7 +353,7 @@ render "$TMP/t.yaml" --set realmConfig.tenant.enabled=true --set realmConfig.ten
   --set realmConfig.tenant.realmName=org-acme --set realmConfig.tenant.parentDomain=omani.homes \
   || die "the tenant render failed: $(cat "$TMP/t.yaml.err")"
 keep="$(yq 'select(.kind == "Secret" and .metadata.name == "keycloak-admin") | .metadata.annotations["helm.sh/resource-policy"]' "$TMP/t.yaml")"
-store="$(yq -N 'select(.kind == "SecretProviderClass" or .kind == "ExternalSecret" or .kind == "SecretStore" or (.kind == "Job" and (.metadata.name | test("^secrets-")))) | .kind + "/" + .metadata.name' "$TMP/t.yaml")"
+store="$(yq -N 'select(.kind == "SecretProviderClass" or .kind == "ExternalSecret" or .kind == "SecretStore" or (.kind == "Job" and (.metadata.name | test("-secrets-(birth|seed)-[0-9a-f]{10}$")))) | .kind + "/" + .metadata.name' "$TMP/t.yaml")"
 csi="$(yq -N '.. | select(tag == "!!map" and has("csi")) | .name' "$TMP/t.yaml")"
 ref="$(yq 'select(.kind == "Job" and .metadata.name == "keycloak-keycloak-config-cli") | .spec.template.spec.volumes[] | select(.name == "openova-admin") | .secret.secretName + "/" + .secret.items[0].key + ">" + .secret.items[0].path' "$TMP/t.yaml")"
 [ "$keep" = keep ] && [ -z "$store" ] && [ -z "$csi" ] && [ "$ref" = "keycloak-admin/admin-password>keycloak.password" ] \

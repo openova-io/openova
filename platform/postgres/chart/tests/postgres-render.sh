@@ -500,7 +500,7 @@ PY
   || fail "#5224: pre-flip PRIMARY lost its role-password Secret (the gate must only exclude the replica side)"
 [ "$(es_get "$TMP/preflip-primary.yaml" harbor-database-secret '.spec.target.name')" = harbor-database-secret ] \
   || fail "#5224: pre-flip PRIMARY lost its hub connection Secret"
-grep -qE '^  name: secrets-seed-[0-9a-f]+$' "$TMP/preflip-primary.yaml" \
+grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]+$' "$TMP/preflip-primary.yaml" \
   || fail "#5224: pre-flip PRIMARY renders no seed Job: nothing births its role passwords"
 # And the replica-spelling alias must behave identically to `secondary`.
 helm template shared-pg . -f "$TMP/preflip.values.yaml" --namespace shared-data \
@@ -1601,7 +1601,7 @@ fi
 # DOES mint the role Secrets whose absence the replica sentinel watches for
 # (SEC-231: the ExternalSecrets that write them, and the seed Job).
 [ "$(es_get "$TMP/sentinel-primary.yaml" harbor-database-secret '.spec.target.name')" = harbor-database-secret ] \
-  && grep -qE '^  name: secrets-seed-[0-9a-f]+$' "$TMP/sentinel-primary.yaml" \
+  && grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]+$' "$TMP/sentinel-primary.yaml" \
   || fail "#6114 CONTROL VACUOUS: the primary fixture minted no hub Secret, so 'sentinel absent here' proves nothing"
 
 # 21f — the gate is isReplicaSide, NOT renderReplicaHalf. The hw293 wedge lived

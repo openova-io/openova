@@ -436,7 +436,7 @@ func TestIncludedStack_PinnedToSources(t *testing.T) {
 	pinShape(t, "stalwart setup (purchase)", setup.Containers[0], fig["stalwart-setup"])
 
 	// The seed Job of the secrets library (SEC-242), sized inline there.
-	seed := hooks["secrets-seed-<hash>"]
+	seed := hooks["<release>-secrets-seed-<hash>"]
 	gen := readRepo(t, "platform", "stalwart-tenant", "chart", "templates", "generated-secrets.yaml")
 	lib := readRepo(t, "platform", "secrets-lib", "chart", "templates", "_generated-secrets.tpl")
 	if !strings.Contains(gen, `include "openova.generatedSecrets"`) || !strings.Contains(lib, `(dict "prefix" "secrets-seed"`) {

@@ -413,7 +413,7 @@ func pdnsAfterTakeover(t *testing.T, next map[string]Object, live corev1.Secret)
 	}
 	seed := map[string]string{}
 	for k, o := range next {
-		if !strings.HasPrefix(k, "ConfigMap/secrets-seed-") {
+		if !strings.HasPrefix(k, "ConfigMap/"+pdnsRelease+"-secrets-seed-") {
 			continue
 		}
 		var c corev1.ConfigMap

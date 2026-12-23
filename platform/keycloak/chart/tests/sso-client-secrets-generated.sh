@@ -81,7 +81,7 @@ echo "PASS 1: each of the 7 sign-on clients' secret is its placeholder"
 
 # plan RENDER: the lines of the birth Job's plan (no comment)
 plan() {
-  B="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$"))) | .metadata.name' "$1")" \
+  B="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .metadata.name' "$1")" \
     yq -N 'select(.kind == "ConfigMap" and .metadata.name == strenv(B)) | .data.plan' "$1" | grep -v '^#' | grep . || true
 }
 SA="$(yq -N 'select(.kind == "Job" and .metadata.name == "keycloak-keycloak-config-cli") | .spec.template.spec.serviceAccountName' "$TMP/one.yaml")"
@@ -138,7 +138,7 @@ done
 for f in a b; do
   awk 'NF >= 5 && $5 != "self"' "$TMP/plan-$f" >"$TMP/reach-$f"
   [ "$(lines "$TMP/reach-$f")" = 0 ] || fail "4: a plan line of region $f reaches the peers, unreachable until the mesh exists: $(tr '\n' ' ' <"$TMP/reach-$f")"
-  yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-"))) | .spec.template.spec.containers[0].env[] | select(.name == "PEERS") | .value' "$TMP/$f.yaml" | grep . >"$TMP/peers-$f" || true
+  yq -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-(birth|seed)-[0-9a-f]{10}$"))) | .spec.template.spec.containers[0].env[] | select(.name == "PEERS") | .value' "$TMP/$f.yaml" | grep . >"$TMP/peers-$f" || true
   [ "$(lines "$TMP/peers-$f")" = 0 ] || fail "4: a Job of region $f logs in at the peers $(tr '\n' ' ' <"$TMP/peers-$f")"
 done
 [ "$(count "$TMP/a.yaml" Job "$JOB")" = 1 ] || fail "4: the primary renders no realm import Job $JOB"

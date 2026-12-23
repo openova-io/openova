@@ -49,7 +49,7 @@ Any other value fails the render.
 
 {{- /*
 openova.openbao.listenerTrust: the ConfigMap a client namespace holds to
-trust the listener, (dict "name" "namespace"): a mirror of the ConfigMap
+trust the listener, (dict "name" "namespace"), with "instance" the release it belongs to: a mirror of the ConfigMap
 openbao/openbao-listener-ca, whose one key ca.crt the reflector copies in.
 The listener's issuer signs for the store's own namespace only (bp-openbao
 listener-issuer-scope.yaml), so a client namespace holds a copy of the public
@@ -65,6 +65,9 @@ metadata:
   namespace: {{ .namespace | quote }}
   labels:
     app.kubernetes.io/component: openbao-listener-trust
+    {{- with .instance }}
+    app.kubernetes.io/instance: {{ . | quote }}
+    {{- end }}
     secrets.openova.io/library: secrets-lib
   annotations:
     reflector.v1.k8s.emberstack.com/reflects: openbao/openbao-listener-ca
