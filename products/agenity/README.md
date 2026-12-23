@@ -76,11 +76,21 @@ write/mutating MCP tool):
 - **Parity** — the MCP surfaces the upstream catalyst-api status verbatim
   (incl. 403), so catalyst-api's own checks are the final word.
 
-## Configuration knobs (`configSchema` highlights)
+## Settings
+
+The order form asks for two things; both can be changed later under Settings of
+the Application:
+
+| Setting | Default | Notes |
+|---|---|---|
+| `agent.model` | `claude-opus-4-7` | The Claude model new agents start with. The Organization's plan must include it. A change restarts the workspace and ends the agent sessions that run. |
+| `networkPolicy.egress.extraHosts` | `[]` | Hosts the agents may reach beside the named ones (see Egress below). A change restarts nothing. |
+
+The rest is set by the platform or by an operator, in `chart/values.yaml`:
 
 | Knob | Default | Notes |
 |---|---|---|
-| `agent.model` | `claude-opus-4-7` | The Claude model the solo agent runs on. |
+| `global.imageRegistry` | `""` | The Sovereign's own registry; set, every image is taken from there. |
 | `agent.solo` | `true` | Single solo agent (no shepherd). |
 | `agent.toolSearch` | `false` | `false` offers the openova tools up front (`ENABLE_TOOL_SEARCH=false`). |
 | `openovaMCP.enabled` | `true` | Inject the openova MCP into spawned agents, with its tool identity. |
@@ -102,21 +112,31 @@ The build context is the repo root because the openova-mcp module imports
 agenity daemon source ref the Containerfile builds from (#4097) — the old
 private base image (`ghcr.io/agenity-org/chepherd`) is gone.
 
-## Operational notes
+## Operation
 
+- **Data**: two volumes, `state` and `repo`, each in the region the workspace
+  runs in. Nothing copies them to another region: when that region is lost, so
+  are they. Helm does not own them, so an uninstall leaves both claims in the
+  namespace, and a new install under the same name takes them up again. Their
+  size is fixed at the first install.
+- **Scaling**: one replica, always. Two would write the same volumes and
+  refresh the same sign-in. More work needs a larger `resources` block, not
+  more Pods.
 - **Storage**: state + per-agent repo PVCs use the cluster's **default CSI
   StorageClass** (leave `storageClass` empty). Never local-path (#3971). The
   state claim holds the daemon's data (its database, vault, teams, skills and
   messages; the chart passes it as `--state-dir`) and the workspace home
   (folder `claude-home`). A restart of the Pod keeps both. It ends the running
   agent sessions, which a person starts again.
-- **Backups**: the state PVC holds session history and the Organization's
-  sign-in; back it up with the Org's standard PVC backup policy, and treat the
-  backup as holding a credential.
+- **Backups**: none. The platform copies no volume of a Pod today, so what
+  must not be lost belongs in a git repository. The state claim holds session
+  history and the Organization's sign-in: treat a copy of it as a credential.
 - **Pod security**: every Pod of the chart (the workspace and its sign-in
   gate) passes the `baseline` pod-security level: no added capability, no
   hostPath volume, no Unconfined seccomp profile, no host namespace or port.
   `chart/tests/baseline-pod-security.sh` checks each control of the level.
+  Every container except the workspace's own also passes `restricted` and has a
+  read-only root filesystem (`chart/tests/helper-containers-restricted.sh`).
 - **Multi-region**: single-region `singleton` only — Agenity is a
   per-Org control surface, not a replicated data plane.
 - **Auth**: the Agenity console is reached through its sign-in gate with the
@@ -144,12 +164,9 @@ once, inside the workspace, with the Organization's own Claude plan:
    refreshes it at `platform.claude.com` under its own lock and writes the new
    pair back, so it survives a restart and needs no refresher of its own.
 
-**The sign-in counts when the agent answers.** In this in-pod mode the
-daemon's sign-in screen may report a failure (`504 credentials never
-appeared`) although the sign-in succeeded: the screen looks for the file in a
-place the in-pod agent does not use. Send the agent a message; if it answers,
-the sign-in worked. The fix of that screen belongs to the daemon, outside this
-repository.
+**The sign-in counts when the agent answers.** Send the agent a message; if it
+answers, the sign-in worked. Images before 0.9.16 could report a failure
+(`504 credentials never appeared`) after a sign-in that worked.
 
 **Why the daemon gets a placeholder.** Before each spawn the daemon checks for a
 credential, and it refreshes one that expires within 60 s itself without

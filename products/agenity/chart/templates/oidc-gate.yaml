@@ -168,6 +168,7 @@ spec:
         app.kubernetes.io/name: bp-oidc-gate
         catalyst.openova.io/component: {{ $gateName | quote }}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 2000
@@ -179,7 +180,7 @@ spec:
       {{- end }}
       containers:
         - name: oauth2-proxy
-          image: {{ printf "%s/%s:%s" $g.image.registryMirror $g.image.repository $g.image.tag | quote }}
+          image: {{ include "agenity.imageRef" (dict "root" . "repository" (printf "%s/%s" $g.image.registryMirror $g.image.repository) "tag" $g.image.tag) | quote }}
           imagePullPolicy: {{ $g.image.pullPolicy }}
           args:
             - --http-address=0.0.0.0:4180

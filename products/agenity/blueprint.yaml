@@ -66,6 +66,40 @@ spec:
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
+  # The order form: what a person of the Organization decides. No level is
+  # closed with additionalProperties, because the platform writes keys of its
+  # own beside a person's (the address, the sign-in gate, the console host) and
+  # a closed form would refuse them. Each default equals chart/values.yaml;
+  # chart/tests/order-form-defaults.sh compares them.
+  configSchema:
+    type: object
+    properties:
+      agent:
+        type: object
+        title: Agent
+        properties:
+          model:
+            type: string
+            title: Claude model
+            description: The model new agents start with, by the name Claude Code knows. The Organization's Claude plan must include it. A change restarts the workspace and ends the agent sessions that run.
+            minLength: 1
+            default: claude-opus-4-7
+      networkPolicy:
+        type: object
+        title: Network
+        properties:
+          egress:
+            type: object
+            title: Where the agents may call out
+            properties:
+              extraHosts:
+                type: array
+                title: More hosts
+                description: Names the agents may reach over https beside Claude, GitHub, GitLab and Bitbucket, for example the Organization's own git server or a package registry. Write git.example.com, or *.example.com for the names one level under it.
+                items:
+                  type: string
+                  pattern: '^([*]{1,2}[.])?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$'
+                default: []
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -73,11 +107,6 @@ spec:
     chart: bp-agenity
     helmRelease:
       disableWait: true
-  upgrades:
-    from: ["0.x"]
-  observability:
-    metrics: none
-    logs: stdout
   topology:
     supported:
       - singleton

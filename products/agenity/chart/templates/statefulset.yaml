@@ -40,6 +40,7 @@ spec:
       # persist runtime state. Verified live on agenity-demo: as root the agent
       # exits at 113 B; as uid 1000 it reaches 1000+ B and stays live=true.
       securityContext:
+        runAsNonRoot: true
         runAsUser: {{ .Values.podSecurityContext.runAsUser }}
         runAsGroup: {{ .Values.podSecurityContext.runAsGroup }}
         fsGroup: {{ .Values.podSecurityContext.fsGroup }}
@@ -117,9 +118,7 @@ spec:
               printf '%s' '{"claudeAiOauth":{"accessToken":"daemon-lookup-placeholder","expiresAt":4102444800000}}' > /daemon-lookup/credentials.json
               echo "wrote the daemon's lookup file: a placeholder with no refresh token"
           securityContext:
-            runAsUser: 1000
-            runAsGroup: 1000
-            allowPrivilegeEscalation: false
+            {{- include "agenity.helperSecurityContext" . | nindent 12 }}
           volumeMounts:
             - name: state
               mountPath: /workspace-state
@@ -145,9 +144,7 @@ spec:
           # The workspace's uid: the files it writes (mode 600) are read by
           # the workspace container, which runs as 1000.
           securityContext:
-            runAsUser: 1000
-            runAsGroup: 1000
-            allowPrivilegeEscalation: false
+            {{- include "agenity.helperSecurityContext" . | nindent 12 }}
           volumeMounts:
             - name: agenity-tools
               mountPath: {{ include "agenity.toolsDir" . }}
@@ -348,9 +345,7 @@ spec:
           resources:
             {{- toYaml .Values.toolIdentity.resources | nindent 12 }}
           securityContext:
-            runAsUser: 1000
-            runAsGroup: 1000
-            allowPrivilegeEscalation: false
+            {{- include "agenity.helperSecurityContext" . | nindent 12 }}
           # The kyverno probes-present policy (#6513) admits a StatefulSet only
           # when every container has both probes. Neither may hide the
           # dashboard while catalyst-api cannot be reached, so readiness asks

@@ -405,3 +405,10 @@ sources:
 annotations:
   catalyst.openova.io/no-upstream: "true"
   openova.io/blueprint-type: thirdparty
+  # The images the default render does not show, by their public names: without a
+  # host name the sign-in gate renders nothing. The release mirrors what it finds
+  # in that render and what stands here; chart/tests/image-registry-render.sh
+  # compares both.
+  artifacthub.io/images: |
+    - name: oauth2-proxy
+      image: quay.io/oauth2-proxy/oauth2-proxy:v7.6.0

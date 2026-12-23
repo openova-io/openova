@@ -28,9 +28,45 @@ app.kubernetes.io/name: {{ include "agenity.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{- /*
+agenity.imageRef — one image reference, for every image of this chart. Given
+root, repository (registry host first) and tag. global.imageRegistry, when set,
+takes the place of the registry host. The path stays, but for ghcr.io: a
+Sovereign's registry holds openova-io/openova/* at its own path and every other
+image of ghcr.io, the workspace's too, under proxy-ghcr/ (the rule of the nodes
+and of the release, hostedRewrites in sovereign-ops).
+*/ -}}
+{{- define "agenity.imageRef" -}}
+{{- $repository := .repository -}}
+{{- with (.root.Values.global).imageRegistry -}}
+{{- $path := join "/" (rest (splitList "/" $repository)) -}}
+{{- if and (hasPrefix "ghcr.io/" $repository) (not (hasPrefix "openova-io/openova/" $path)) -}}
+{{- $path = printf "proxy-ghcr/%s" $path -}}
+{{- end -}}
+{{- $repository = printf "%s/%s" (trimSuffix "/" .) $path -}}
+{{- end -}}
+{{- printf "%s:%s" $repository .tag -}}
+{{- end -}}
+
 {{/* image ref */}}
 {{- define "agenity.image" -}}
-{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- include "agenity.imageRef" (dict "root" . "repository" .Values.image.repository "tag" (default .Chart.AppVersion .Values.image.tag)) -}}
+{{- end -}}
+
+{{- /*
+agenity.helperSecurityContext — the containers beside the workspace container:
+the restricted pod-security level and a read-only root filesystem. They write
+into mounted folders only. The uid is the workspace's, which reads their files.
+*/ -}}
+{{- define "agenity.helperSecurityContext" -}}
+runAsUser: 1000
+runAsGroup: 1000
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop: ["ALL"]
+seccompProfile:
+  type: RuntimeDefault
 {{- end -}}
 
 {{- /*

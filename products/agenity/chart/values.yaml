@@ -20,6 +20,13 @@
 # is empty (#4111). The provisioning/install path stamps this per-Sovereign.
 sovereignFqdn: ""
 
+# The registry of the Sovereign itself. Set, every image of this chart (the
+# workspace and its sign-in gate) is taken from there, at the path where the
+# release puts it: ghcr.io/openova-io/agenity becomes
+# <imageRegistry>/proxy-ghcr/openova-io/agenity. Empty = the names below.
+global:
+  imageRegistry: ""
+
 # ── Agenity runtime image (upstream chepherd daemon + openova-mcp) ─────────
 image:
   repository: ghcr.io/openova-io/agenity
