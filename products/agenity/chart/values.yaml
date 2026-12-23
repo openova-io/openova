@@ -236,6 +236,15 @@ oidcGate:
   # back to `agenity-gate`. The org-gitops emitter pins it explicitly to
   # `agenity-<slug>` so each Org gets a distinct client.
   clientId: ""
+  # REQUIRED while the gate renders: the Keycloak groups whose members the gate
+  # admits. The Organization's own group is named by its slug, and the realm's
+  # `groups` claim carries that bare name (no leading slash). The realm is
+  # shared by all Organizations of the Sovereign, so a signed-in user is not
+  # yet a member; a user in none of these groups gets a 403. An empty list
+  # refuses to render. The installer passes [<slug>]; the
+  # organization-controller keeps the group equal to the Organization's
+  # spec.owners.
+  allowedGroups: []
   # oauth2-proxy image (rendered <registryMirror>/<repository>:<tag>, matching
   # the harbor-proxy-pull `*/proxy-*/*` glob — same as bp-oidc-gate).
   image:
