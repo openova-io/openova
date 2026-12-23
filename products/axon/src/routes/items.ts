@@ -147,7 +147,6 @@ function wholeOf(content: string, reserve: Reserve): Whole | undefined {
   reserve(costOf(value));
   const parts = (list: unknown[]) =>
     list.map((raw) => {
-      if (isObject(raw) && raw.type === "compaction") throw new Error("no part of a conversation");
       const item = inputItem(raw, "item", () => "", reserve);
       if (!spoken(item)) throw new Error("no part of a conversation");
       return item;

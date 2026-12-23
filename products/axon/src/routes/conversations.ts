@@ -4,7 +4,7 @@ import { HttpError } from "../core.js";
 import type { ResponseStore } from "../store.js";
 import { MAX_BODY_BYTES } from "../translate.js";
 import { costOf } from "../json.js";
-import { CONVERSATION_ID, inputItem, isCall, isOutput, type Item, itemId, newOwner, type Reserve } from "./items.js";
+import { CONVERSATION_ID, inputItem, isCall, isOutput, type Item, itemId, newOwner, type Reserve, sinceWhole } from "./items.js";
 import { pageOf } from "./listed.js";
 import { bad, bodyOf, type Json, metadataOf, nowSeconds, organizationOf } from "./shared.js";
 
@@ -104,7 +104,7 @@ function add(c: Conversation, value: unknown, reserve: Reserve): Item[] {
     return item;
   });
   c.items.push(...items);
-  if (JSON.stringify(c).length > MAX_BODY_BYTES) throw bad("The conversation is too long.", "items", "context_length_exceeded");
+  if (JSON.stringify(sinceWhole(c.items)).length > MAX_BODY_BYTES) throw bad("The conversation is too long.", "items", "context_length_exceeded");
   return items;
 }
 

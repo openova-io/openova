@@ -782,7 +782,7 @@ test("the organizations take turns with the runs that nobody waits for", async (
   for (const [maxActive, most] of [[1, 1], [4, 2]]) {
     const gates = Array.from({ length: 12 }, gate);
     const order: string[] = [];
-    const { engine, upstream } = setup((spec, i) => (order.push(spec.model), [gates[i].promise, ...text("x"), end()]), { maxActive });
+    const { engine, upstream } = setup((spec) => [gates[order.push(spec.model) - 1].promise, ...text("x"), end()], { maxActive });
     const runs = [..."aaaaaabbc"].map((o) => engine.generate(gen({ model: o, patient: o })));
     await tick();
     assert.equal(upstream.open, most);

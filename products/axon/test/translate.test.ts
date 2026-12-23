@@ -604,12 +604,14 @@ test("a budget model does not think in the middle of a tool loop", () => {
 });
 
 test("the model table", () => {
-  assert.deepEqual(traitsOf("claude-haiku-4-5-20251001"), { adaptive: false, xhigh: false, sampling: true, forced: true, off: "disabled", strictTools: 20, smallGrammar: true, laterSystem: false });
+  assert.deepEqual(traitsOf("claude-haiku-4-5-20251001"), { adaptive: false, xhigh: false, sampling: true, forced: true, off: "disabled", strictTools: 20, smallGrammar: true, laterSystem: false, caches: 4096 });
   assert.deepEqual(traitsOf("claude-sonnet-4-20250514").adaptive, false);
-  assert.deepEqual(traitsOf("claude-haiku-5-5"), { adaptive: true, xhigh: true, sampling: false, forced: true, off: "disabled", strictTools: 20, smallGrammar: true, laterSystem: false });
-  assert.deepEqual(traitsOf("claude-opus-5"), { adaptive: true, xhigh: true, sampling: false, forced: true, off: "disabled", strictTools: 20, smallGrammar: true, laterSystem: true });
-  assert.deepEqual(traitsOf("claude-fable-5-2"), { adaptive: true, xhigh: true, sampling: false, forced: false, off: undefined, strictTools: 20, smallGrammar: true, laterSystem: true });
+  assert.deepEqual(traitsOf("claude-haiku-5-5"), { adaptive: true, xhigh: true, sampling: false, forced: true, off: "disabled", strictTools: 20, smallGrammar: true, laterSystem: false, caches: 512 });
+  assert.deepEqual(traitsOf("claude-opus-5"), { adaptive: true, xhigh: true, sampling: false, forced: true, off: "disabled", strictTools: 20, smallGrammar: true, laterSystem: true, caches: 512 });
+  assert.deepEqual(traitsOf("claude-fable-5-2"), { adaptive: true, xhigh: true, sampling: false, forced: false, off: undefined, strictTools: 20, smallGrammar: true, laterSystem: true, caches: 512 });
   assert.equal(traitsOf("sonnet").off, "disabled");
+  const caches = { "haiku-4-5": 4096, "opus-4-1": 1024, "opus-4-5": 4096, "opus-4-6": 4096, "opus-4-7": 2048, "opus-4-8": 1024, "sonnet-4-6": 1024, "sonnet-5": 1024, "sonnet-5-5": 512, "opus-5-6": 512, "mythos-5": 512 };
+  assert.deepEqual(Object.fromEntries(Object.keys(caches).map((m) => [m, traitsOf(`claude-${m}`).caches])), caches);
   for (const m of ["claude-opus-5-6", "sonnet"]) assert.deepEqual([traitsOf(m).strictTools, traitsOf(m).smallGrammar], [256, false]);
 });
 

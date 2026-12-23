@@ -142,7 +142,8 @@ test("compaction: all calls whose outputs are new stay whole, whatever stands be
 });
 
 test("compaction: a chain or a conversation is measured from the last one on", async () => {
-  const big = (tag: string) => user(`${tag} ${"x".repeat(18e6)}`);
+  const x = "x".repeat(1e6);
+  const big = (tag: string) => user(`${tag}-big ${x.repeat(18)}`);
   for (const how of ["previous_response_id", "conversation"]) {
     s.engine.seen = [];
     s.engine.script = both("the first was big", "ok");
@@ -157,11 +158,46 @@ test("compaction: a chain or a conversation is measured from the last one on", a
     const one = await turn([big("one"), assistant("ok"), user("go on")], compaction(1000));
     assert.deepEqual(kinds(one), ["compaction", "message"]);
     await turn([big("two")]);
+    // items may be added to it as well
+    if (how === "conversation") {
+      const added = await s.post(`/v1/conversations/${id}/items`, { items: [assistant("small"), user("smaller")] });
+      assert.deepEqual([added.status, (await json(added)).data?.length], [200, 2]);
+      assert.equal((await s.post(`/v1/conversations/${id}/items`, { items: [big("too much")] })).status, 400);
+    }
     await turn("three");
-    const messages = JSON.stringify(sent(s.engine.seen.length - 1));
-    assert.match(messages.replace(/x{100,}/g, "X"), /the first was big.*go on.*two X.*three/);
-    assert.doesNotMatch(messages, /one x/);
+    const messages = JSON.stringify(sent(s.engine.seen.length - 1)).split(x).join("");
+    assert.match(messages, /the first was big.*go on.*two-big.*three/);
+    assert.doesNotMatch(messages, /one-big/);
   }
+});
+
+test("compaction: what it stands for keeps its ids", async () => {
+  const list = async (path: string) => {
+    const ids: string[] = [];
+    for (let after = "", pages = 0; ; pages++) {
+      assert.ok(pages < 20, "the pages end");
+      const page = await json(fetch(`${s.url}${path}?limit=2${after}`));
+      ids.push(...page.data.map((i: Item) => i.id));
+      if (!page.has_more) return ids;
+      after = `&after=${page.last_id}`;
+    }
+  };
+  s.engine.script = both("a summary", "answer");
+  const first = [{ ...user("earlier"), id: "msg_0" }, { ...assistant(words("told", 1500)), id: "msg_1" }, { ...user("mine"), id: "msg_2" }];
+  // a conversation refuses the same turn sent again
+  const { id } = await json(s.post("/v1/conversations", {}));
+  assert.equal((await post({ conversation: id, input: first, ...compaction(1000) })).status, 200);
+  const again = await post({ conversation: id, input: first, ...compaction(1000) });
+  assert.deepEqual([again.status, /^Duplicate item found with id msg_0/.test((await json(again)).error.message)], [400, true]);
+  // a chain may bring one back, and lists it once
+  s.engine.seen = [];
+  const one = await json(post({ input: [user("earlier"), assistant(words("told", 1500)), user("mine")], ...compaction(1000) }));
+  assert.deepEqual(kinds(one), ["compaction", "message"]);
+  const told = (await json(fetch(`${s.url}/v1/responses/${one.id}/input_items`))).data.find((i: Item) => i.role === "assistant");
+  const two = await json(post({ previous_response_id: one.id, input: [{ type: "item_reference", id: told.id }, user("so?")] }));
+  assert.equal(two.error?.message ?? two.status, "completed");
+  const ids = await list(`/v1/responses/${two.id}/input_items`);
+  assert.deepEqual([ids.length, new Set(ids).size], [6, 6]);
 });
 
 test("compaction: not again before there is something new", async () => {
@@ -234,7 +270,7 @@ test("compaction on demand: the item alone, and only at the end", async () => {
 
 test("compaction: an item made up by the caller is checked like any other", async () => {
   const item = (value: unknown) => ({ type: "compaction", encrypted_content: `axon2.${Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url")}` });
-  for (const value of ["{", "null", "[]", {}, { said: [], summary: 1, open: [] }, { said: [{ type: "item_reference", id: "x" }], summary: "", open: [] }, { said: [{ role: "king", content: "x" }], summary: "", open: [] }, { said: {}, summary: "", open: [] }]) {
+  for (const value of ["{", "null", "[]", {}, { said: [item({ said: [], summary: "", open: [] })], summary: "", open: [] }, { said: [], summary: 1, open: [] }, { said: [{ type: "item_reference", id: "x" }], summary: "", open: [] }, { said: [{ role: "king", content: "x" }], summary: "", open: [] }, { said: {}, summary: "", open: [] }]) {
     const r = await post({ input: [item(value), user("x")] });
     assert.deepEqual([r.status, (await r.json()).error.param], [400, "input[0].encrypted_content"], JSON.stringify(value));
   }
@@ -253,9 +289,6 @@ test("compaction: what an item of the caller holds is counted", async () => {
       assert.deepEqual([r.status, (await json(r)).error.code], [413, "request_too_large"], path);
     }
     assert.equal((await t.post("/v1/responses", { model: "sim-default", input: [held('{"said":[],"summary":"s","open":[]}'), user("x")] })).status, 200);
-    // one in another is refused before it is opened
-    const inner = await t.post("/v1/responses", { model: "sim-default", input: [held(JSON.stringify({ said: [held(full)], summary: "", open: [] })), user("x")] });
-    assert.equal((await json(inner)).error.param, "input[0].encrypted_content");
   } finally {
     await t.close();
   }
@@ -270,6 +303,21 @@ test("a long chain counts the items of its turns, not the tools and instructions
       assert.equal(r.status, "completed", `turn ${turn}: ${JSON.stringify(r.error)}`);
       previous_response_id = r.id;
     }
+  } finally {
+    await t.close();
+  }
+});
+
+test("what a compaction stands for takes no memory twice", async () => {
+  const t = await serve({ maxBufferBytes: 5_000_000 });
+  try {
+    t.engine.script = both("a summary", "ok");
+    const { id } = await json(t.post("/v1/conversations", {}));
+    const turn = async (input: unknown, more = {}) => (await t.post("/v1/responses", { model: "sim-default", conversation: id, input, ...more })).status;
+    assert.equal(await turn([user("x".repeat(1_500_000)), assistant("ok"), user("go on")], compaction(1000)), 200);
+    assert.equal(await turn([user("x".repeat(1_500_000))]), 200);
+    // three megabytes are kept, and half of them are for the model
+    assert.equal(await turn("a word"), 200);
   } finally {
     await t.close();
   }

@@ -402,6 +402,8 @@ class Reader {
   private loaded = new Map<string, Loaded | undefined>();
   private sizes = new Map<Item, number>();
   private references = 0;
+  /** Of the items this turn goes on from; in a conversation also of those that a compaction stands for. */
+  readonly ids = new Set<string>();
   private added = 0;
 
   constructor(private store: ResponseStore, private runs: Runs, private request: FastifyRequest) {}
@@ -454,6 +456,7 @@ class Reader {
       const { response, input } = loaded.kept;
       const items = [...input, ...(response.output as Item[]).filter(usable)];
       const turn = all ? items : sinceWhole(items);
+      for (const item of turn) this.ids.add(item.id);
       const value = JSON.stringify(turn);
       this.add(value.length, "previous_response_id", "The conversation of 'previous_response_id' is");
       // The rest of it goes: a long chain has the same tools and instructions in each of its turns.
@@ -471,10 +474,14 @@ class Reader {
   async conversation(id: string): Promise<Item[]> {
     const loaded = CONVERSATION_ID.test(id) ? await this.load(id) : undefined;
     if (!loaded) throw noConversation(id, "conversation");
-    const items = sinceWhole(loaded.items.filter(seen));
-    this.add(JSON.stringify(items).length, "conversation", "The conversation is");
-    // It is read once more when the answer is added to it.
-    this.request.reserve(loaded.cost);
+    const every = loaded.items.filter(seen);
+    for (const item of every) this.ids.add(item.id);
+    const items = sinceWhole(every);
+    const value = JSON.stringify(items);
+    this.add(value.length, "conversation", "The conversation is");
+    // The rest of it goes; what it took is needed again when the answer is added to it.
+    this.loaded.delete(id);
+    this.request.reserve(costOf(value));
     return items;
   }
 
@@ -611,10 +618,9 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       input.push(item.type === "item_reference" ? await reader.resolve(item.id, param, conversation) : item);
     }
     const before = previous !== null ? await reader.history(previous) : conversation !== null ? await reader.conversation(conversation) : [];
-    const known = new Set(before.map((item) => item.id));
     for (const { id } of input) {
-      if (known.has(id)) throw bad(`Duplicate item found with id ${id}. Remove duplicate items from your input and try again.`, "input");
-      known.add(id);
+      if (reader.ids.has(id)) throw bad(`Duplicate item found with id ${id}. Remove duplicate items from your input and try again.`, "input");
+      reader.ids.add(id);
     }
     const context = current([...before, ...input], reserve);
     if (compactOnly && context.length === 0) throw bad("There is no conversation to compact.", "input");
@@ -971,7 +977,9 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
     const { response, input } = await reader.found();
     const previous = response.previous_response_id as string | null;
     const all = [...(previous === null ? [] : await reader.history(previous, true)), ...input];
-    return pageOf(all, request.query as Json, { limit: 20, max: 100, order: "desc" }, async (i) => i);
+    // A turn after a compaction may bring back an item that this stands for.
+    const once = [...new Map(all.map((item) => [item.id, item])).values()];
+    return pageOf(once, request.query as Json, { limit: 20, max: 100, order: "desc" }, async (i) => i);
   });
 
   await conversationsRoute(app, conversations);

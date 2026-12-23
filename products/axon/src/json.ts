@@ -22,8 +22,7 @@ function weigh(text: string): { cost: number; depth: number } {
     else if (c === 0x5c && quoted) {
       i++; // the character after a backslash is no quote
       if (text.startsWith("u00", i)) cost += COSTS[text.slice(i + 3, i + 5).toLowerCase()] ?? 0;
-    }
-    else if (c === 0x7b || c === 0x5b) { // { [
+    } else if (c === 0x7b || c === 0x5b) { // { [
       cost += 256;
       if (!quoted && ++open > depth) depth = open;
     } else if ((c === 0x7d || c === 0x5d) && !quoted) open--;
