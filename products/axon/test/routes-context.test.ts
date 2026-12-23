@@ -1,6 +1,7 @@
 // A context that is too long: compacted on the way, on demand, or cut at its beginning.
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
+import { type Item, lately, sizeOfAll } from "../src/routes/items.js";
 import { answer, events, fails, HttpError, says, type Script, serve, type Server, USAGE } from "./fake-engine.js";
 
 let s: Server;
@@ -28,10 +29,10 @@ const both = (summary: string, text: string): Script => (g, ...rest) => says(/Wr
 const takes = (most: number, text = "ok"): Script => (g, ...rest) => (JSON.stringify(g.spec.body.messages).length > most ? fails(TOO_LONG()) : says(text))(g, ...rest);
 
 test("compaction: one item takes the place of the context, and the next turns go on from it", async () => {
-  const one = await json(post({ input: [{ role: "developer", content: "Speak plainly." }, user(words("question-1", 100))], ...compaction(1000) }));
+  const one = await json(post({ input: [{ role: "developer", content: "Speak plainly." }, user(words("question-1", 400))], ...compaction(1000) }));
   assert.deepEqual(kinds(one), ["message"]);
   s.engine.script = says(words("answer-2", 1200));
-  const two = await json(post({ previous_response_id: one.id, input: words("question-2", 400), ...compaction(1000) }));
+  const two = await json(post({ previous_response_id: one.id, input: words("question-2", 100), ...compaction(1000) }));
   assert.deepEqual([kinds(two), s.engine.seen.length], [["message"], 2]);
 
   s.engine.script = both("They agreed on 42.", "third answer");
@@ -50,8 +51,8 @@ test("compaction: one item takes the place of the context, and the next turns go
   // and the answer has it in the place of what was there; the first question was over the limit for words that stay
   const now = JSON.stringify(sent(3));
   assert.match(JSON.stringify(s.engine.seen[3].spec), /Speak plainly/);
-  assert.match(now, /They agreed on 42\..*question-1.*question-3/);
-  assert.doesNotMatch(now, /answer-2|question-2|Write a summary/);
+  assert.match(now, /They agreed on 42\..*question-2.*question-3/);
+  assert.doesNotMatch(now, /answer-2|question-1|Write a summary/);
   assert.equal(s.engine.seen[3].spec.body.max_tokens, 77);
 
   // the next turn begins as this one did, with the answer after it
@@ -169,9 +170,6 @@ test("truncation auto: the beginning goes, in steps, and what the operator said 
   assert.match(JSON.stringify([system, messages]), /Be kind/);
   assert.match(JSON.stringify(messages), /question-19\..*last/);
   assert.doesNotMatch(JSON.stringify(messages), /question-0\./);
-  // some turns later it begins at the same place, so the provider finds it in its cache
-  await ask(20, { truncation: "auto" }, [user("short"), assistant("yes"), user("and"), assistant("so")]);
-  assert.deepEqual(sent(s.engine.seen.length - 1).slice(0, messages.length - 1), messages.slice(0, -1));
   // a context that fits is left alone, and nothing is named
   const small = await ask(2, { truncation: "auto" });
   assert.deepEqual([names(small, "emulated"), names(small, "ignored")], [[""], [""]]);
@@ -179,6 +177,21 @@ test("truncation auto: the beginning goes, in steps, and what the operator said 
   s.engine.script = fails(TOO_LONG());
   const none = await post({ input: words("x", 5000), truncation: "auto" });
   assert.deepEqual([none.status, (await none.json()).error.param], [400, "input"]);
+});
+
+test("a conversation that grows is cut at the same place for many turns, so the provider finds it in its cache", () => {
+  const item = (i: number, tokens: number): Item => ({ id: `m${i}`, type: "message", role: i % 2 ? "assistant" : "user", content: [{ type: "input_text", text: words(`${i}`, tokens) }] });
+  const items = Array.from({ length: 40 }, (_, i) => item(i, 100));
+  const [size, limit] = [sizeOfAll(items), 2000];
+  const places: string[] = [];
+  while (sizeOfAll(items) < size + limit) {
+    items.push(item(items.length, 10));
+    const rest = lately(items, limit);
+    assert.ok(sizeOfAll(rest) <= limit);
+    if (places.at(-1) !== rest[0].id) places.push(rest[0].id);
+  }
+  // it grew by the limit, and an eighth of that goes at once
+  assert.ok(places.length >= 8 && places.length <= 10, `${places}`);
 });
 
 test("truncation auto: no output without its call", async () => {

@@ -133,10 +133,13 @@ earlier messages as they were.
 - **Stickiness is bounded.** A login keeps its conversations until it has 3 runs more
   in flight than the least busy usable login; then the strategy picks, and the prefix
   is written once more.
-- **A shared prefix is written once per login.** New conversations are spread over
-  the logins. Send the same `prompt_cache_key` with those that share a large system
-  text, to keep them together while their login is no busier and no fuller than the
-  others; the key moves on as it fills.
+- **Conversations that begin alike stay together.** A new conversation goes to the
+  login that last served the same system text and tools (from 2,048 characters on),
+  so it reads them from the cache, while that login is no busier and no fuller than
+  the others; then they move on, and the prefix is written once more. With
+  `prompt_cache_key` the caller says itself which ones belong together. The provider
+  caches nothing shorter than 512 to 4,096 tokens, by the model: 1,024 on Sonnet 4.6,
+  4,096 on Haiku 4.5.
 - **Organizations do not share a cache.** For a request with the header
   `x-openova-organization`, the system text opens with one constant line,
   `[tenant <digest>]`, and the first tool carries it too, so that no Organization

@@ -234,7 +234,7 @@ test("a web search is an item between the texts, its sources are annotations", a
     s.engine.seen = [];
     assert.equal((await post({ input: "and", tools: [search], ...more })).status, 200);
     const cited = "Web search results, those cited in the answer:\n- A (https://a.example)";
-    assert.deepEqual(sent().map((m) => m.content.map((b: any) => b.text ?? b.input ?? b.content[0].text)), [["hi"], [{}], [cited], ["Look \ud83d\ude00", "\ud83d\ude00Muscat"], ["and"]]);
+    assert.deepEqual(sent().map((m) => m.content.map((b: any) => b.text ?? b.input ?? b.content[0].text)), [["hi"], ["Look \ud83d\ude00", {}], [cited], ["\ud83d\ude00Muscat"], ["and"]]);
     assert.deepEqual(s.engine.seen[0].spec.body.tools!.map((t: any) => t.name), ["web_search"]);
   }
 });

@@ -315,29 +315,34 @@ test("item references: the bytes and the number are bounded, and each response i
       const r = await t.post("/v1/responses", { model: "sim-default", input, ...more });
       return [r.status, await r.json()] as const;
     };
-    const itemOf = async (id: string) => (await (await fetch(`${t.url}/v1/responses/${id}/input_items`)).json()).data[0].id;
+    const itemsOf = async (id: string) => (await (await fetch(`${t.url}/v1/responses/${id}/input_items?limit=100`)).json()).data.map((i: any) => i.id);
     const refs = (id: string, n: number) => Array(n).fill({ type: "item_reference", id });
-    const big = await itemOf((await ask("x".repeat(2e6)))[1].id);
-    const small = await itemOf((await ask("hi"))[1].id);
+    const [big] = await itemsOf((await ask("x".repeat(2e6)))[1].id);
+    const many: string[] = await itemsOf((await ask(Array(100).fill({ role: "user", content: "hi" })))[1].id);
     reads = 0;
     const [status, body] = await ask(refs(big, 2000));
     assert.deepEqual([status, body.error?.code, body.error?.param, reads], [400, "context_length_exceeded", "input", 1]);
-    assert.equal((await ask(refs(small, 100)))[0], 200);
+    assert.equal((await ask(many.map((id) => ({ type: "item_reference", id }))))[0], 200);
     assert.equal(reads, 2);
-    assert.deepEqual((await ask(refs(small, MAX_REFERENCES + 1)))[1].error?.param, "input");
+    assert.match((await ask(refs(many[0], MAX_REFERENCES + 1)))[1].error?.message, /at most 4096 item references/);
+    assert.match((await ask(refs(many[0], 2)))[1].error?.message, /^Duplicate item/);
   } finally {
     await t.close();
   }
 });
 
 test("a kept conversation counts to the bytes held at once", async () => {
-  const t = await serve({ maxBufferBytes: 6000 });
+  const t = await serve({ maxBufferBytes: 600_000 });
   try {
-    const ask = async (more: object) => (await t.post("/v1/responses", { model: "sim-default", ...more })).json();
-    const one = await ask({ input: "x".repeat(3000) });
-    const two = await ask({ input: "x".repeat(1000), previous_response_id: one.id });
-    assert.equal(two.status, "completed");
-    assert.equal((await ask({ input: "more", previous_response_id: two.id })).error.code, "request_too_large");
+    let previous_response_id: string | undefined;
+    const ask = async () => (await t.post("/v1/responses", { model: "sim-default", input: "x".repeat(100_000), previous_response_id })).json();
+    for (let turn = 1; turn <= 5; turn++) {
+      const r = await ask();
+      assert.equal(r.status, "completed", `turn ${turn}`);
+      previous_response_id = r.id;
+    }
+    // with this one it would be six times the text, and what the objects take
+    assert.equal((await ask()).error.code, "request_too_large");
   } finally {
     await t.close();
   }

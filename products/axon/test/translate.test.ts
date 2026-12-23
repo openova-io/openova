@@ -491,6 +491,24 @@ test("keys are scoped to organization, model, system and tools; at most 32", () 
   refused({ prompt_cache_key: 5 }, "invalid_request", "prompt_cache_key");
 });
 
+test("conversations that begin alike share a key, where that is long enough for the cache", () => {
+  const ask = (system: string, content: string, o: object = {}, ctx = {}) => gen({ messages: [{ role: "system", content: system }, { role: "user", content }], ...o }, ctx);
+  const rules = "Be exact. ".repeat(500);
+  const [one, two] = [ask(rules, "one"), ask(rules, "two")];
+  assert.ok(one.loose);
+  assert.deepEqual([two.loose, one.affinity.at(-1), two.affinity.at(-1)], [one.loose, one.loose, one.loose]);
+  assert.ok(two.remember.includes(one.loose!));
+  assert.notEqual(one.affinity[0], two.affinity[0]);
+  assert.equal(ask("Be exact.", "one").loose, undefined);
+  // long tools count as well, and what is not the same prefix at the provider has another key
+  const wordy = { tools: [{ type: "function", function: { name: "a", description: rules, parameters: { type: "object", properties: {} } } }] };
+  assert.ok(ask("Be exact.", "one", wordy).loose);
+  const others = [ask(`${rules}!`, "one"), ask(rules, "one", { model: "mid" }), ask(rules, "one", {}, { organization: "other" }), ask(rules, "one", { tools: [fn("a")] }), ask(rules, "one", { prompt_cache_key: "k" })];
+  assert.equal(new Set([one, ...others].map((g) => g.loose)).size, 6);
+  // the caller's own key takes its place
+  assert.equal(ask(`${rules}!`, "two", { prompt_cache_key: "k" }).loose, others[4].loose);
+});
+
 // ── Numbers and stops ───────────────────────────────────────────────
 
 test("numbers out of range or of another type are 400 naming the field", () => {

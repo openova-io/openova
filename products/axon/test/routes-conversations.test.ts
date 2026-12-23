@@ -201,7 +201,7 @@ test("with a directory it survives a restart, and it counts to the bytes held at
   try {
     const { id } = await json(a.post("/v1/conversations", { items: [user("x".repeat(3000))] }));
     await a.close();
-    a = await serve({ store: new LruStore(o), maxBufferBytes: 6000 });
+    a = await serve({ store: new LruStore(o), maxBufferBytes: 17_000 });
     const ask = (input: string) => a.post("/v1/responses", { model: "sim-default", input, conversation: id });
     assert.equal((await ask("y".repeat(1000))).status, 200);
     assert.match(JSON.stringify(a.engine.seen[0].spec.body.messages), /xxx.*yyy/);

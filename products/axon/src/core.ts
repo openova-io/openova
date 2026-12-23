@@ -91,7 +91,7 @@ export interface Generation {
    * its cache. `remember` is recorded for the login that serves this request.
    */
   affinity: string[];
-  /** The one of the keys that many conversations may share (prompt_cache_key): it asks for a login only while that is no busier. */
+  /** The one of the keys that many conversations may share (prompt_cache_key, or the system text and tools): it asks for a login only while that is no busier. */
   loose?: string;
   remember: string[];
   /** Stop strings the provider cannot take (white space only, or past its limit); cut by the engine. */

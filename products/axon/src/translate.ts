@@ -834,6 +834,9 @@ function breakpoint(c: Conversation, at: number, ttl: CacheTtl): void {
   }
 }
 
+/** Characters of system text and tools below which no model caches them: about 512 tokens. Some models begin later. */
+const MIN_OPENING = 2048;
+
 /** Opens what is an organization's own: the provider's cache is by account, and its hits would tell one what another sent. */
 const tenantLine = (organization: string) =>
   `[tenant ${createHash("sha256").update(`axon tenant ${organization}`).digest("hex").slice(0, 16)}]`;
@@ -988,7 +991,10 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
   // Keys: the whole request first, for one sent again, then its earlier user turns. All are remembered,
   // because a client may leave its last message out of the next request, or change it.
   const [own, ...earlier] = c.keys.reverse();
-  const shared = cacheKey ? [createHash("sha256").update(JSON.stringify([...scope, "prompt_cache_key", cacheKey])).digest("hex")] : [];
+  // Without a key of the caller, conversations share what they all begin with, where it is long enough for the cache.
+  const opening = JSON.stringify([system, tools]);
+  const together = cacheKey ? ["prompt_cache_key", cacheKey] : opening.length >= MIN_OPENING ? ["opening", opening] : undefined;
+  const shared = together ? [createHash("sha256").update(JSON.stringify([...scope, ...together])).digest("hex")] : [];
   const affinity = [own, ...earlier].slice(0, MAX_AFFINITY - shared.length).concat(shared);
 
   // Breakpoints on what the next request still holds; the turn added below is of this request only.
