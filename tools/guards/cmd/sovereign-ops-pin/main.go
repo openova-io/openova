@@ -3,7 +3,7 @@
 // The image ghcr.io/openova-io/openova/sovereign-ops is built by
 // .github/workflows/build-sovereign-ops.yaml from a commit of main that changes one of the
 // workflow's push paths, and that run pins the commit's short hash at every path its deploy-bump
-// step names (eight today). Four are kit manifests, pinned on main at once; four are chart values,
+// step names (ten today). Four are kit manifests, pinned on main at once; six are chart values,
 // whose pin the release chain holds on release/pending until a cut applies it (FND-143).
 //
 // The cut runs this command as one of its guards (CUT_GUARDS of scripts/release-candidate.sh) in
