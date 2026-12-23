@@ -69,18 +69,6 @@ def self_test(root):
             "spec": {"version": "1.0.0", "class": "application", "lifecycle": "experimental", "visibility": "listed",
                      "card": {"title": "X", "tags": ["t"]}, "shareable": True, "contextSchema": {"kind": "db", "valuesKey": "dbs"}}}
 
-    def edit(path, value):
-        d = copy.deepcopy(good)
-        *head, last = path.split(".")
-        node = d
-        for k in head:
-            node = node[k]
-        if value is None:
-            del node[last]
-        else:
-            node[last] = value
-        return d
-
     def two(*edits):
         d = copy.deepcopy(good)
         for path, value in edits:
@@ -88,8 +76,14 @@ def self_test(root):
             *head, last = path.split(".")
             for k in head:
                 node = node[k]
-            node[last] = value
+            if value is None:
+                del node[last]
+            else:
+                node[last] = value
         return d
+
+    def edit(path, value):
+        return two((path, value))
 
     cases = [
         ("a valid file", good, False),
