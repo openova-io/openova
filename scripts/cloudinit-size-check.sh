@@ -483,7 +483,7 @@ fixture_worker_aws() {
     machine_resolver           = ""
     label_key_prefix           = "plat.example-labels"
     state_dir                  = "/var/lib/platdata"
-    registries_url             = "https://plat-boot-0123456789abcdef.s3.test-region-a.amazonaws.com/worker/registries.yaml"
+    registries_url             = "https://plat-boot-0123456789abcdef.s3.test-region-a.provider.test/worker/registries.yaml"
     registries_region          = "test-region-a"
     registries_sha256          = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 HCL
