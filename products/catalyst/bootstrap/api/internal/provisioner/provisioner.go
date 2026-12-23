@@ -4151,8 +4151,10 @@ func readOwnVariables(ctx context.Context) (upstream.Variables, bool, error) {
 // every proxy name from that parent, never from its provider's address; a
 // parent without a document keeps the provider's in-cloud address. The kit
 // keys of the request (kitKeys, SOV-761) are added to it: a contract key there
-// is refused, and upstream.FromMap refuses a key that is not a kit key. It
-// fails when the document breaks the contract.
+// is refused, and upstream.FromMap refuses a key that is not a kit key. For a
+// parent without a document, CATALOG_URL becomes the address of the kit at the
+// origin registry of req.Provider (catalogAtOrigin). It fails when the
+// document breaks the contract.
 //
 // The parent's document is req.OwnDoc, the one read of the create or the run:
 // the create handler (which passes it on to Provision), the Provision of a
@@ -4223,6 +4225,9 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 			return nil, fmt.Errorf("variables document: kitKeys holds %s, a key of contract C5", key)
 		}
 		doc[key] = value
+	}
+	if catalog := doc[CatalogKitKey]; catalog != "" && !found {
+		doc[CatalogKitKey] = catalogAtOrigin(catalog, own.LocalRegistryHost, v)
 	}
 	// SOV-330: the one switch of the child's writers of Organization names and
 	// the pool domains it serves, set by the parent's kept decision alone.

@@ -838,6 +838,7 @@ type registryGroup struct {
 	regions                  []string
 	from, key, pull          string // the region read from, its SOVEREIGN_REGION_KEY and REGISTRY_PULL_SECRET
 	own                      bool   // from is the region of the API's own cluster
+	open                     bool   // host is not from's REGISTRY_HOST but an origin registry (CATALOG_URL), which answers without a login
 }
 
 // registryLogin is a registry login and the chain its registry is trusted by,
@@ -884,7 +885,7 @@ func (rt *ReleaseRoute) closureCopied(ctx context.Context, cs kubernetes.Interfa
 		g := groups[i]
 		g.regions = append(g.regions, d.id)
 		if g.key == "" || reg[3] == ownKey {
-			g.from, g.key, g.own = d.id, reg[3], reg[3] == ownKey
+			g.from, g.key, g.own, g.open = d.id, reg[3], reg[3] == ownKey, host != reg[1]
 			g.pull = cmp.Or(strings.TrimSpace(data["REGISTRY_PULL_SECRET"]), defaultPullSecret)
 		}
 	}
@@ -929,7 +930,9 @@ func ownRegionKey(ctx context.Context, cs kubernetes.Interface) (string, error) 
 // loginOf reads the login for g.host and the chain of region g.from's
 // cluster. The API's own cluster holds neither before its cutover, so there
 // the registry is read without them; any other region's registry is its own
-// Harbor, so a missing kubeconfig or login refuses, naming the region.
+// Harbor, so a missing kubeconfig or login refuses, naming the region. A kit
+// at an origin registry (g.open) is read without a login when there is none,
+// as first boot read it.
 func (rt *ReleaseRoute) loginOf(ctx context.Context, cs kubernetes.Interface, g *registryGroup) (registryLogin, int, string, string) {
 	ctx, cancel := context.WithTimeout(ctx, releaseReadTimeout)
 	defer cancel()
@@ -956,7 +959,7 @@ func (rt *ReleaseRoute) loginOf(ctx context.Context, cs kubernetes.Interface, g 
 		return registryLogin{}, http.StatusBadGateway, "registry-login-unread", fmt.Sprintf("region %s: the Secret %s/%s holds no registry configuration", g.from, registryNamespace, g.pull)
 	}
 	entry := cfg.Auths[g.host]
-	if !g.own && entry.Username == "" {
+	if !g.own && !g.open && entry.Username == "" {
 		return registryLogin{}, http.StatusBadGateway, "registry-login-missing", fmt.Sprintf("region %s: the Secret %s/%s of its cluster holds no login for %s, the registry it reads releases from; nothing was committed", g.from, registryNamespace, g.pull, g.host)
 	}
 	chain := data[1][registryChainKey]
