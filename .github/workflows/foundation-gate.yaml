@@ -122,6 +122,9 @@ on:
       nodes_requested:
         description: "The nodes the deployment request asked for, per region id: <regionA>=6,<regionB>=6"
         default: ''
+      providers_requested:
+        description: "The provider the deployment request names, per region id: <regionA>=huawei,<regionB>=aws. An installation in two clouds must state it; empty: every region must report the provider of the first."
+        default: ''
       capabilities:
         description: Further capability flags this environment has, comma separated. multi-region is always declared.
         default: ''
@@ -155,6 +158,9 @@ on:
         type: string
         default: ''
       nodes_requested:
+        type: string
+        default: ''
+      providers_requested:
         type: string
         default: ''
       capabilities:
@@ -643,6 +649,7 @@ jobs:
           ACCEPT_PREVIOUS_WIPE_ORPHANS: ${{ inputs.previous_wipe_orphans }}
           ACCEPT_PREFLIGHT: ${{ inputs.preflight }}
           ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested }}
+          ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested }}
           ACCEPT_API_PORT_OUTSIDE: ${{ needs.outside.outputs.outcome }}
           ACCEPT_PEER_PORTS_OUTSIDE: ${{ needs.outside.outputs.peer }}
           # The body of the request for the child of gate check SOV-G15. The path is relative to the
