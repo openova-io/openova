@@ -31,18 +31,11 @@ Modes:
   python3 scripts/generate-catalog.py --check         write nothing; exit 1 when a committed output differs
   python3 scripts/generate-catalog.py --dry-run DIR   write the outputs under DIR at their repository paths
   python3 scripts/generate-catalog.py --self-test     prove every failure rule can fail
-  --gate-record FILE                                   the gate record that proves lifecycle supported; without it,
-                                                       the record platform/_catalog/gate-record.yaml names
 
-Exit codes: 0 done or in sync; 1 --check found a stale output; 2 an input is wrong (one line per error, naming
-the file): a blueprint.yaml that is not YAML or not a Blueprint (kind Blueprint, metadata.name bp-<folder> or
-<folder>); two Blueprints with one name; a depends entry that names no Blueprint; a missing input folder
-(platform/, products/ or the kit folder), which would otherwise write an empty catalogue or kit; a Blueprint file
-that carries spec.source; an exclusion that names no Blueprint file, names a Blueprint twice or outside its
-owner's file; a chart location whose Chart.yaml is missing or has another name; a seeded Blueprint with no chart
-folder, chart location or registered pin; a spec.class or spec.lifecycle that is missing or not one of its values; a
-platform-component or deprecated Blueprint that is not unlisted; lifecycle supported without the proof above, or with
-a platform/_catalog/gate-record.yaml whose run id is that of no record file or of more than one.
+Exit codes: 0 done or in sync; 1 --check found a stale output; 2 an input is wrong (one line per error, naming the
+file). --self-test prints the rules, one case each. A missing input folder (platform/, products/ or the kit folder) is
+one of them because it would write an empty catalogue or kit; a run id in platform/_catalog/gate-record.yaml that is
+that of no record file, or of more than one, is another.
 
 Each kit slot of outputs 1 and 2 carries ring: the label catalyst.openova.io/ring of the slot's release (its
 HelmRelease, or the Flux Kustomization of a slot that applies a folder), null when it has none.
@@ -300,23 +293,17 @@ def chart_version(root, name, spec, locations):
 
 
 def named_record(root, errors):
-    """The path of the gate record whose run id GATE_NAME names; None without that file, or with an error."""
-    if not os.path.isfile(os.path.join(root, GATE_NAME)):
-        return None
+    """The path of the one gate record whose run id GATE_NAME names; None without that file, or with an error."""
     doc = read_yaml(root, GATE_NAME, errors)
-    if doc is None:
+    if not doc:
         return None
-    run = doc.get("gateRecord")
-    if doc.get("schema") != GATE_NAME_SCHEMA or not isinstance(run, str) or not RUN_ID.fullmatch(run):
-        errors.append("%s: needs schema %s and gateRecord, the run id of a gate record" % (GATE_NAME, GATE_NAME_SCHEMA))
-        return None
-    folder = os.path.join(root, RECORDS)
+    run, folder = js_str(doc.get("gateRecord")), os.path.join(root, RECORDS)
     found = sorted(f for f in (os.listdir(folder) if os.path.isdir(folder) else []) if f.endswith("-%s.json" % run))
-    if len(found) != 1:
-        errors.append("%s: gateRecord %s is the run id of %s in %s, not of one record"
-                      % (GATE_NAME, run, ", ".join(found) or "no record", RECORDS))
-        return None
-    return os.path.join(folder, found[0])
+    if doc.get("schema") == GATE_NAME_SCHEMA and RUN_ID.fullmatch(run) and len(found) == 1:
+        return os.path.join(folder, found[0])
+    errors.append("%s: needs schema %s and gateRecord, the run id of one record in %s; %s is that of %s"
+                  % (GATE_NAME, GATE_NAME_SCHEMA, RECORDS, run, ", ".join(found) or "no record"))
+    return None
 
 
 def proof(root, docs, gate, errors):
@@ -326,10 +313,7 @@ def proof(root, docs, gate, errors):
     if not supported:
         return
     if gate is None:
-        before = len(errors)
         gate = named_record(root, errors)
-        if len(errors) > before:
-            return
     if gate is None:
         for n in supported:
             errors.append("%s: lifecycle supported needs a gate record: --gate-record, or its run id in %s" % (docs[n][0], GATE_NAME))
@@ -408,43 +392,25 @@ def data_files(root, docs, errors):
         pack = read_yaml(root, "%s/%s/pack.yaml" % (PROVIDERS, p), errors) or {}
         for c in (mapping(pack.get("spec")) or {}).get("charts") or []:
             owner["platform/%s/blueprint.yaml" % c] = "%s/%s" % (PROVIDERS, p)
-    homes = [CATALOG] + ["%s/%s" % (PROVIDERS, p) for p in packs]
-
-    def entries(name_of_file, key):
-        """[(file, name, reason)] of the list `key` of every data file of that name."""
-        out = []
-        for home in homes:
-            rel = "%s/%s" % (home, name_of_file)
-            doc = read_yaml(root, rel, errors)
-            if not doc:
-                continue
-            v = doc.get(key)
-            if isinstance(v, list):
-                for x in v:
-                    if isinstance(x, dict) and isinstance(x.get("blueprint"), str) and isinstance(x.get("reason"), str) and x["reason"].strip():
-                        out.append((rel, x["blueprint"], x["reason"]))
-                    else:
-                        errors.append("%s: an entry of exclusions needs a blueprint and a reason, got %r" % (rel, x))
-            elif v is not None:
-                errors.append("%s: %s must be a list" % (rel, key))
-        return out
-
-    def owned(rel, name, what):
-        if name not in docs:
-            errors.append("%s: %s names %s, which no blueprint.yaml declares" % (rel, what, name))
-            return False
-        home = owner.get(docs[name][0], CATALOG)
-        if not rel.startswith(home + "/"):
-            errors.append("%s: %s names %s; it is declared in %s/%s" % (rel, what, name, home, os.path.basename(rel)))
-            return False
-        return True
-
     excluded = {}
-    for rel, name, reason in entries(EXCLUSIONS, "exclusions"):
-        if owned(rel, name, "exclusions"):
-            if name in excluded:
+    for home in [CATALOG] + ["%s/%s" % (PROVIDERS, p) for p in packs]:
+        rel = "%s/%s" % (home, EXCLUSIONS)
+        listed = (read_yaml(root, rel, errors) or {}).get("exclusions")
+        if listed is not None and not isinstance(listed, list):
+            errors.append("%s: exclusions must be a list" % rel)
+            continue
+        for x in listed or []:
+            name, reason = (x.get("blueprint"), x.get("reason")) if isinstance(x, dict) else (None, None)
+            if not isinstance(name, str) or not isinstance(reason, str) or not reason.strip():
+                errors.append("%s: an entry of exclusions needs a blueprint and a reason, got %r" % (rel, x))
+            elif name not in docs:
+                errors.append("%s: exclusions names %s, which no blueprint.yaml declares" % (rel, name))
+            elif owner.get(docs[name][0], CATALOG) != home:
+                errors.append("%s: exclusions names %s; it is declared in %s/%s" % (rel, name, owner.get(docs[name][0], CATALOG), EXCLUSIONS))
+            elif name in excluded:
                 errors.append("%s: exclusions names %s twice" % (rel, name))
-            excluded[name] = reason
+            else:
+                excluded[name] = reason
     return excluded
 
 
@@ -484,12 +450,10 @@ def seed_text(root, docs, excluded, errors):
         if "source" in spec:
             errors.append("%s: spec.source is derived from the name and the version; delete it" % rel)
             continue
-        version = js_str(spec.get("version"))
+        version = chart_version(root, name, spec, locations)
         if locations.get(name, os.path.dirname(rel) + "/chart") == SEED_CHART:
             version = "seed-chart-version-0f3a"
-        elif name in locations:
-            version = js_str((read_yaml(root, "%s/Chart.yaml" % locations[name], []) or {}).get("version"))
-        elif not os.path.isfile(os.path.join(root, os.path.dirname(rel), "chart", "Chart.yaml")):
+        elif name not in locations and not os.path.isfile(os.path.join(root, os.path.dirname(rel), "chart", "Chart.yaml")):
             if name not in registered:
                 errors.append("%s: %s is seeded and has no chart folder, no entry in %s and no pin in %s; "
                               "add its chart or exclude it in %s" % (rel, name, CHART_LOCATIONS, UNPUBLISHED, EXCLUSIONS))

@@ -112,24 +112,20 @@ jobs:
           git fetch --quiet origin '+refs/heads/main:refs/remotes/origin/main' '+refs/heads/rc/*:refs/remotes/origin/rc/*'
           record="$(python3 - <<'PY'
           import importlib.util
-          import sys
-          import yaml
           spec = importlib.util.spec_from_file_location("gate", "scripts/acceptance-gate.py")
           gate = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(gate)
           counting = gate.counting_records(gate.load_records("."), gate.GitFacts("."))
-          newest = counting[-1][0] if counting else ""
-          with open("platform/_catalog/gate-record.yaml", encoding="utf-8") as f:
-              named = str(yaml.safe_load(f)["gateRecord"])
-          if not newest.endswith("-" + named + ".json"):
-              run = "-".join(newest[:-len(".json")].split("-")[-2:]) if newest else "none"
-              sys.exit("::error file=platform/_catalog/gate-record.yaml::it names the gate record " + named
-                       + ", and the newest counting one is " + run + ". One change names the new record and sets"
-                       + " the cards it does not prove back to lifecycle experimental.")
-          print("docs/ledger/acceptance/" + newest)
+          print("docs/ledger/acceptance/" + counting[-1][0] if counting else "")
           PY
           )"
           echo "newest counting gate record: ${record:-none}"
+          # A record is <env>-<run id>.json; the named one must be the newest one that counts.
+          named="$(yq -r '.gateRecord' platform/_catalog/gate-record.yaml)"
+          if [[ "$record" != *-"$named".json ]]; then
+            echo "::error file=platform/_catalog/gate-record.yaml::it names the gate record ${named}, and the newest counting one is ${record:-none}. One change names the new record and sets the cards it does not prove back to lifecycle experimental."
+            exit 1
+          fi
           echo "record=${record}" >> "$GITHUB_OUTPUT"
 
       - name: Fail if the committed generated files drifted
