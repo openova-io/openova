@@ -96,9 +96,9 @@ run "labels_and_taints_at_join" {
       token       = "agenttoken0123456789"
       node-label  = ["plat/role=worker", "topology.kubernetes.io/region=region-a", "topology.kubernetes.io/zone=eu-central-1b", "gpu.example.com/kind=a100", "node.kubernetes.io/exclude-from-external-load-balancers=", "plat/pool=gpu", "plat/provider=aws", "plat/region=aws-region-a-rtz-prod"]
       node-taint  = ["dedicated=gpu:NoSchedule", "spot:PreferNoSchedule"]
-      kubelet-arg = ["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
+      kubelet-arg = ["provider-id=aws:///eu-central-1b/{{ds.meta_data.instance_id+''}}", "feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
     })
-    error_message = "The k3s configuration of a node is not exactly the server, the token, the labels and taints of the pool and the gates of the bootstrap workers."
+    error_message = "The k3s configuration of a node is not exactly the server, the token, the labels and taints of the pool, the machine's provider ID and the gates of the bootstrap workers."
   }
   assert {
     condition     = strcontains(aws_instance.node[0].user_data, "'https://github.com/k3s-io/k3s/releases/download/${urlencode(regex("variable \"k3s_version\" \\{[^}]*default *= *\"([^\"]+)\"", file("${path.module}/../../variables.tf"))[0])}/k3s'")
@@ -106,7 +106,8 @@ run "labels_and_taints_at_join" {
   }
 }
 
-# Below k3s 1.35 the agent turns on no feature gate, as the bootstrap workers.
+# Below k3s 1.35 the agent turns on no feature gate, as the bootstrap workers;
+# the provider ID is given to every release.
 run "no_feature_gates_below_k3s_1_35" {
   command = plan
 
@@ -116,8 +117,12 @@ run "no_feature_gates_below_k3s_1_35" {
   }
 
   assert {
-    condition     = jsonencode(sort(keys(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))))) == jsonencode(["node-label", "server", "token"])
-    error_message = "A node of k3s 1.34 turns on a feature gate, or a pool without taints writes a node-taint list."
+    condition     = jsonencode(sort(keys(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))))) == jsonencode(["kubelet-arg", "node-label", "server", "token"])
+    error_message = "A pool without taints writes a node-taint list, or a node of k3s 1.34 has another key than its join and its provider ID."
+  }
+  assert {
+    condition     = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["kubelet-arg"]) == jsonencode(["provider-id=aws:///eu-central-1b/{{ds.meta_data.instance_id+''}}"])
+    error_message = "A node of k3s 1.34 turns on a feature gate, or does not give its kubelet its provider ID."
   }
   assert {
     condition     = strcontains(aws_instance.node[0].user_data, "'https://github.com/k3s-io/k3s/releases/download/v1.34.13%2Bk3s1/k3s'")
@@ -136,8 +141,20 @@ run "feature_gates_from_k3s_1_35" {
   }
 
   assert {
-    condition     = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["kubelet-arg"]) == jsonencode(["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"])
-    error_message = "A node of k3s 1.36 does not turn on exactly the Pod Certificate feature gates."
+    condition     = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["kubelet-arg"]) == jsonencode(["provider-id=aws:///eu-central-1b/{{ds.meta_data.instance_id+''}}", "feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"])
+    error_message = "A node of k3s 1.36 does not take exactly its provider ID and the Pod Certificate feature gates."
+  }
+}
+
+# cloud-init fills in the machine's own ID, which it read from the metadata
+# service, before it writes the k3s configuration. The first line turns that
+# on, and nothing else of the user data reads as such an expression.
+run "the_machine_declares_its_provider_id" {
+  command = plan
+
+  assert {
+    condition     = length(aws_instance.node) > 0 && alltrue([for n in aws_instance.node : startswith(n.user_data, "## template: jinja\n#cloud-config\n") && length(regexall("\\{\\{|\\{%|\\{#", n.user_data)) == 1])
+    error_message = "cloud-init does not fill in the machine's ID, or it reads another part of the user data as an expression."
   }
 }
 
@@ -272,7 +289,7 @@ run "second_region" {
       server      = "https://10.41.1.2:6443"
       token       = "agenttoken0123456789"
       node-label  = ["plat/role=worker", "topology.kubernetes.io/region=region-b", "topology.kubernetes.io/zone=eu-central-1c", "plat/pool=gpu", "plat/provider=aws", "plat/region=aws-region-b-rtz-prod"]
-      kubelet-arg = ["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
+      kubelet-arg = ["provider-id=aws:///eu-central-1c/{{ds.meta_data.instance_id+''}}", "feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
     })
     error_message = "The node of region region-b does not join that region's server with that region's and its subnet's labels."
   }
