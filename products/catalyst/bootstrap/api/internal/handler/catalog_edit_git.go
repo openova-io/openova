@@ -44,15 +44,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	yamlv3 "gopkg.in/yaml.v3"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
-	"github.com/openova-io/openova/core/controllers/pkg/render"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/blueprintedit"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sharedcatalog"
 )
 
 // catalogEditGitBranch is the branch the catalog-sovereign Blueprint CRs
@@ -280,9 +279,7 @@ func (h *Handler) writeCatalogEditToGit(ctx context.Context, session string, edi
 // shared card's full object (#3668 §5A), in the form the commit legs write;
 // nil when neither has it. A failed read is an error, never "absent"; a document
 // that does not parse is returned as it is, and blueprintedit.Check refuses it.
-//
-// session is the caller's own token: without one the catalog answers 401, which
-// a new card always met, since no cluster object could answer in its place.
+// session is the caller's own token: without one the catalog answers 401.
 func liveCatalogBlueprint(ctx context.Context, session string, h *Handler, repo, bpName string) ([]byte, error) {
 	var live []byte
 	if h.giteaClient != nil {
@@ -296,7 +293,7 @@ func liveCatalogBlueprint(ctx context.Context, session string, h *Handler, repo,
 		}
 	}
 	if len(bytes.TrimSpace(live)) == 0 && h.catalogClient != nil {
-		bp, err := h.sharedCatalogBlueprint(ctx, session, bpName)
+		bp, err := sharedCatalogBlueprint(ctx, session, h, bpName)
 		if err != nil && !errors.Is(err, ErrBlueprintNotFound) {
 			return nil, fmt.Errorf("get the live Blueprint %s: %w", bpName, err)
 		} else if err == nil && (bp == nil || len(bp.Raw) == 0) {
@@ -312,12 +309,10 @@ func liveCatalogBlueprint(ctx context.Context, session string, h *Handler, repo,
 }
 
 // sharedCatalogBlueprint returns the card every Organization sees, never the
-// caller's private one. The catalog answers with the first card of a name in the
-// order org-private, catalog-sovereign, public, so with the caller's session a
-// private card hides the shared card of its name. The cluster object, which only
-// the shared catalog writes, is therefore asked first; when the catalog then
-// still answers with a private card, the places behind it are read from Git.
-func (h *Handler) sharedCatalogBlueprint(ctx context.Context, session, bpName string) (*CatalogBlueprint, error) {
+// caller's private one, which the catalog answers with first. The cluster object,
+// which only the shared catalog writes, is therefore asked first; when the catalog
+// then still answers with a private card, the places behind it are read from Git.
+func sharedCatalogBlueprint(ctx context.Context, session string, h *Handler, bpName string) (*CatalogBlueprint, error) {
 	if c, ok := h.catalogClient.(*chainedCatalogClient); ok {
 		if bp, err := c.getFromCluster(ctx, bpName, ""); err == nil || !errors.Is(err, ErrBlueprintNotFound) {
 			return bp, err
@@ -327,46 +322,12 @@ func (h *Handler) sharedCatalogBlueprint(ctx context.Context, session, bpName st
 	if err != nil || bp == nil || bp.Source != blueprintPublishOriginPrivate {
 		return bp, err
 	}
-	return h.sharedBlueprintFromGit(ctx, bpName)
-}
-
-// sharedBlueprintFromGit reads a card where catalyst-catalog reads its shared
-// ones, in its order: catalog-sovereign, the platform repository, the public
-// Org. ErrBlueprintNotFound means every place answered "not there"; a place that
-// cannot be read is an error.
-func (h *Handler) sharedBlueprintFromGit(ctx context.Context, bpName string) (*CatalogBlueprint, error) {
-	if h.giteaClient == nil {
-		return nil, fmt.Errorf("a private card has the name %s and Git, which holds the shared one, is not configured", bpName)
+	doc, err := sharedcatalog.FromGit(ctx, h.giteaClient, envOr("CATALOG_PUBLIC_ORG", "catalog"), bpName)
+	if err == nil && doc == nil {
+		err = ErrBlueprintNotFound
 	}
-	bare := strings.TrimPrefix(bpName, "bp-")
-	publicOrg := envOr("CATALOG_PUBLIC_ORG", "catalog")
-	for _, at := range [][3]string{
-		{catalogSovereignOrg, "bp-" + bare, catalogEditBlueprintPath},
-		{catalogSovereignOrg, bare, catalogEditBlueprintPath},
-		{catalogSovereignAggOrg, catalogSovereignAggRepo, "platform/" + bare + "/blueprint.yaml"},
-		{catalogSovereignAggOrg, catalogSovereignAggRepo, "products/" + bare + "/blueprint.yaml"},
-		{publicOrg, "bp-" + bare, catalogEditBlueprintPath},
-		{publicOrg, bare, catalogEditBlueprintPath},
-	} {
-		where := strings.Join(at[:], "/")
-		f, err := h.giteaClient.GetFile(ctx, at[0], at[1], blueprintBranch, at[2])
-		if gitea.IsNotFound(err) {
-			continue
-		} else if err != nil {
-			return nil, fmt.Errorf("get %s: %w", where, err)
-		}
-		raw, err := f.Decoded()
-		if err != nil {
-			return nil, fmt.Errorf("decode %s: %w", where, err)
-		}
-		var doc map[string]interface{}
-		if err := yamlv3.Unmarshal(raw, &doc); err != nil {
-			return nil, fmt.Errorf("parse %s: %w", where, err)
-		}
-		spec, _ := doc["spec"].(map[string]interface{})
-		return &CatalogBlueprint{Name: bpName, Version: asString(spec["version"]), Raw: doc}, nil
-	}
-	return nil, ErrBlueprintNotFound
+	spec, _ := doc["spec"].(map[string]interface{})
+	return &CatalogBlueprint{Name: bpName, Version: asString(spec["version"]), Raw: doc}, err
 }
 
 // checkCatalogWrite checks a whole Blueprint for <repo> against the live one.
@@ -378,29 +339,7 @@ func checkCatalogWrite(ctx context.Context, session string, h *Handler, repo, bp
 	if err := blueprintedit.Check(live, stampBlueprintCRForFluxAggregator(proposed, bpName)); err != nil {
 		return err
 	}
-	return checkBlueprintSourceKind(proposed)
-}
-
-// checkBlueprintSourceKind refuses a spec.manifests.source.kind outside the
-// Blueprint CRD's enum: the commit would answer 200, and Flux could never apply
-// the card to the cluster.
-func checkBlueprintSourceKind(raw []byte) error {
-	var doc struct {
-		Spec struct {
-			Manifests struct {
-				Source map[string]interface{} `yaml:"source"`
-			} `yaml:"manifests"`
-		} `yaml:"spec"`
-	}
-	if err := yamlv3.Unmarshal(raw, &doc); err != nil {
-		return &blueprintedit.SchemaError{Detail: err.Error()}
-	}
-	kind, set := doc.Spec.Manifests.Source["kind"]
-	if s, ok := kind.(string); !set || (ok && slices.Contains(render.SourceKinds(), s)) {
-		return nil
-	}
-	return &blueprintedit.SchemaError{Detail: fmt.Sprintf("spec.manifests.source.kind %v is not one of %s",
-		kind, strings.Join(render.SourceKinds(), ", "))}
+	return blueprintedit.CheckSourceKind(proposed)
 }
 
 // catalogCardEditResult merges a card edit onto the live Blueprint and returns

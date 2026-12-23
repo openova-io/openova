@@ -351,17 +351,16 @@ func (h *Handler) recanonicalizeCommittedIaCSeed(ctx context.Context, session st
 	if err := yamlv3.Unmarshal(raw, &doc); err != nil || doc == nil {
 		return nil
 	}
-	if blueprintSpecVersionMissing(doc) && h.catalogClient != nil {
-		if bp, err := h.sharedCatalogBlueprint(ctx, session, bpName); err == nil && bp != nil {
-			fillBlueprintSpecVersion(doc, bp.Version)
+	if blueprintedit.VersionMissing(doc) && h.catalogClient != nil {
+		if bp, err := sharedCatalogBlueprint(ctx, session, h, bpName); err == nil && bp != nil {
+			blueprintedit.FillVersion(doc, bp.Version)
 		}
 	}
 	return stampBlueprintCRMapForFluxAggregator(doc, bpName)
 }
 
-// canonicalIaCSeedFromCatalog resolves the shared blueprint
-// (sharedCatalogBlueprint — the same full-spec source the card path's
-// first-edit seed uses, #3668 §5A) and renders it
+// canonicalIaCSeedFromCatalog renders the shared blueprint (sharedCatalogBlueprint,
+// the source of the card path's first-edit seed too, #3668 §5A)
 // through the canonical CR serializer, refilling spec.version from the
 // resolved catalog version when the Raw document lacks it. Returns nil when
 // the client is unwired or the blueprint cannot be resolved — the caller then
@@ -370,36 +369,13 @@ func (h *Handler) canonicalIaCSeedFromCatalog(ctx context.Context, session, bpNa
 	if h.catalogClient == nil {
 		return nil
 	}
-	bp, err := h.sharedCatalogBlueprint(ctx, session, bpName)
+	bp, err := sharedCatalogBlueprint(ctx, session, h, bpName)
 	if err != nil || bp == nil || len(bp.Raw) == 0 {
 		return nil
 	}
 	doc := deepCopyYAMLMap(bp.Raw)
-	fillBlueprintSpecVersion(doc, bp.Version)
+	blueprintedit.FillVersion(doc, bp.Version)
 	return stampBlueprintCRMapForFluxAggregator(doc, bpName)
-}
-
-// blueprintSpecVersionMissing reports whether a decoded Blueprint CR map lacks
-// a non-empty spec.version (the CRD-required field the pre-#5115 #4415 strip
-// removed from committed files).
-func blueprintSpecVersionMissing(doc map[string]interface{}) bool {
-	spec, _ := doc["spec"].(map[string]interface{})
-	return spec == nil || strings.TrimSpace(asString(spec["version"])) == ""
-}
-
-// fillBlueprintSpecVersion sets spec.version to the supplied version when the
-// document lacks one. Never overwrites an authored version.
-func fillBlueprintSpecVersion(doc map[string]interface{}, version string) {
-	v := strings.TrimSpace(version)
-	if v == "" || !blueprintSpecVersionMissing(doc) {
-		return
-	}
-	spec, _ := doc["spec"].(map[string]interface{})
-	if spec == nil {
-		spec = map[string]interface{}{}
-		doc["spec"] = spec
-	}
-	spec["version"] = v
 }
 
 // writeCatalogFullBlueprintToGit commits the FULL supplied blueprint.yaml to
