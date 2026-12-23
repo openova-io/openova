@@ -85,7 +85,7 @@ spec:
               extraHosts:
                 type: array
                 title: More hosts
-                description: Names the agents may reach over https beside Claude, GitHub, GitLab and Bitbucket, for example the Organization's own git server or a package registry. Write git.example.com, or *.example.com for the names one level under it.
+                description: Names the agents may reach over https, on port 443 only, beside Claude, GitHub, GitLab, Bitbucket, npm (registry.npmjs.org) and PyPI (pypi.org, files.pythonhosted.org). A call to any other host ends in a timeout. Add for example the Organization's own git server. Write git.example.com, or *.example.com for the names one level under it.
                 items:
                   type: string
                   pattern: '^([*]{1,2}[.])?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$'

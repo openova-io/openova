@@ -414,13 +414,20 @@ networkPolicy:
       - gitlab.com
       - bitbucket.org
       - api.bitbucket.org
+      # npm install and npx, then pip install (its index and its files). An agent
+      # that writes code installs packages, and a closed registry shows as a
+      # timeout that does not say why. An operator who wants them closed sets
+      # hosts to this list without these three.
+      - registry.npmjs.org
+      - pypi.org
+      - files.pythonhosted.org
     # More hosts for this Organization, added to the ones above. A name, or
     # *.example.com for the names one level under it. What does not work until
     # its host stands here:
     #   the Organization's own git server (the wizard's cards Gitea and
     #     On-prem): its name
-    #   npm install, npx: registry.npmjs.org
-    #   pip install: pypi.org and files.pythonhosted.org
+    #   a package that loads more while it installs, for example a browser or a
+    #     binary: the host it names
     #   Go modules: proxy.golang.org and sum.golang.org
     #   the wizard's card Built-in, which downloads its git server from Docker
     #     Hub: registry-1.docker.io, auth.docker.io and the host Docker Hub

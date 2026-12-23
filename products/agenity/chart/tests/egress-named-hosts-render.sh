@@ -4,7 +4,8 @@
 #   1. default: exactly the hosts of the workspace and the console, by name, on
 #      443; the platform's gateway by the entities ingress, host and
 #      remote-node; the cluster DNS through the DNS proxy; no world, no cluster;
-#   2. extraHosts adds to the default hosts, a name with * as a pattern;
+#   2. extraHosts adds to the default hosts, a name with * as a pattern; a list
+#      in hosts replaces them, which is how an operator closes the registries;
 #   3. without the tool server the console and the gateway are closed too;
 #   4. allowExternalHttps still does what it did for an installation that sets
 #      it: true opens 443 to every address, false renders no object;
@@ -38,7 +39,7 @@ names() { yq -p json '[.[] | select(has("toFQDNs")) | .toFQDNs[] | to_entries | 
 # The provider's hosts, in two pieces: scripts/check-agent-plane.py (rule G1)
 # counts the files that hold them.
 vendor="anthropic"".com"
-defaults="matchName=api.$vendor matchName=platform.claude.com matchName=console.$vendor matchName=github.com matchName=api.github.com matchName=gitlab.com matchName=bitbucket.org matchName=api.bitbucket.org"
+defaults="matchName=api.$vendor matchName=platform.claude.com matchName=console.$vendor matchName=github.com matchName=api.github.com matchName=gitlab.com matchName=bitbucket.org matchName=api.bitbucket.org matchName=registry.npmjs.org matchName=pypi.org matchName=files.pythonhosted.org"
 console="matchName=console.t1.example.org"
 https='[{"ports":[{"port":"443","protocol":"TCP"}]}]'
 dns='{"toEndpoints":[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"kube-system","k8s-app":"kube-dns"}}],"toPorts":[{"ports":[{"port":"53","protocol":"UDP"},{"port":"53","protocol":"TCP"}],"rules":{"dns":[{"matchPattern":"*"}]}}]}'
@@ -53,6 +54,8 @@ is "the other rules: the gateway and the DNS" "$(yq -p json -o json -I 0 '.[1:]'
 echo "[egress] Case 2: an Organization's own hosts"
 rules="$(egress --set 'networkPolicy.egress.extraHosts={git.example.com,*.pkg.example.com,github.com}')"
 is "they are added, and none twice" "$(names "$rules")" "$defaults matchName=git.example.com matchPattern=*.pkg.example.com $console"
+rules="$(egress --set 'networkPolicy.egress.hosts={github.com}')"
+is "a list in hosts replaces the default one" "$(names "$rules")" "matchName=github.com $console"
 
 echo "[egress] Case 3: without the tool server"
 rules="$(egress --set openovaMCP.enabled=false)"

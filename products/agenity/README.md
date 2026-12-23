@@ -143,11 +143,16 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   catalyst-api with the tool identity below — never a long-lived bearer.
 - **Egress**: outside the cluster the Pod reaches named hosts only, on 443:
   those of `networkPolicy.egress.hosts` (Claude Code at work and at sign-in, the
-  daemon's renewal, GitHub, GitLab and Bitbucket) and the public console host
-  (tool calls and the token route). An Organization adds its own, such as its
-  git server or a package registry, in `networkPolicy.egress.extraHosts`;
-  `chart/values.yaml` lists what does not work until then. The person's browser
-  alone reaches `claude.com`, to sign in.
+  daemon's renewal, GitHub, GitLab and Bitbucket, and the package registries
+  `registry.npmjs.org`, `pypi.org` and `files.pythonhosted.org`) and the public
+  console host (tool calls and the token route). The registries are open because
+  an agent that writes code installs packages, and a closed host answers with a
+  timeout that does not say why. An operator closes them by setting `hosts` to
+  the list without these three; a list given there replaces the default one. An
+  Organization adds its own hosts, such as its git server, in
+  `networkPolicy.egress.extraHosts`, for port 443 only; `chart/values.yaml` lists
+  what does not work until then. The person's browser alone reaches `claude.com`,
+  to sign in.
 
 ## Signing in: the Organization's own plan
 
