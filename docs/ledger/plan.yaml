@@ -22462,7 +22462,7 @@ packages:
   dropped: false
   delivers: bp-powerdns-admin reads its sign-on client secret through OIDC_OAUTH_SECRET_FILE from a file that the Secrets Store CSI driver mounts from the OpenBao path mounted/data/powerdns-admin/shared/sso-oidc/e1, which bp-sso-bridge writes with its write-only producer identity; the ExternalSecret, the Secret pda-sso-oidc-credentials, the init gate wait-for-oidc and the Reloader annotation are gone, kit slot 11a asks bp-sso-bridge for the mounted copy and for no ExternalSecret of its own, and the register entry pda-sso-oidc and the allow-list counts of it are deleted.
 - id: SEC-346
-  title: "The release cut signs a product's image given by digest"
+  title: "The release cut signs a product image given by digest"
   area: SEC
   epic: null
   type: fix
@@ -27242,7 +27242,7 @@ packages:
   dropped: false
   delivers: GET http://console.<fqdn>/ on port 80 of a gateway node answers 301 to https://console.<fqdn>/ instead of 404 (gate check NET-G17), because a redirect-only HTTPRoute on the port-80 listener of the shared Gateway holds the console host.
 - id: NET-332
-  title: "A product's public UDP port: who admits it and where its pod runs"
+  title: "The public UDP port of a product: who admits it and where its pod runs"
   area: NET
   epic: null
   type: decision
@@ -30440,7 +30440,7 @@ packages:
   dropped: false
   delivers: "An Organization turns on one replica of its Valkey instance, and writes go on through the same address after the primary dies."
 - id: SVC-369
-  title: "The platform's Valkey card declares only what its chart does"
+  title: "The Valkey card of the platform declares only what its chart does"
   area: SVC
   epic: null
   type: fix
@@ -55714,7 +55714,7 @@ packages:
   - id: A3
     run: "b=products/cinova/blueprint.yaml; grep -q -E '^  visibility: listed( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
   - id: A4
-    run: "d=\"$(mktemp -d)\" && cd products/cinova/graph-export && go vet ./... && go test -count=1 -v ./... > \"$d/out\" 2>&1 && for t in TestExportHasTheFourKinds TestRestoreGivesEqualCounts; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+    run: "set -o pipefail; c=products/cinova/chart; for k in graph-export:CronJob graph-restore:Job; do o=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" --show-only \"templates/${k%%:*}.yaml\")\" && printf '%s\\n' \"$o\" | grep -q -E \"^kind: ${k##*:}$\" && printf '%s\\n' \"$o\" | grep -q -E '^ +(- )?image: ' && test \"$(printf '%s\\n' \"$o\" | grep -E '^ +(- )?image: ' | grep -c -v -E '@sha256:[0-9a-f]{64}\"?$')\" = 0 || { echo \"not as asked: $k\"; exit 1; }; done; n=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" --show-only \"templates/graph-networkpolicy.yaml\")\" && printf '%s\\n' \"$n\" | grep -q -E '^kind: NetworkPolicy$' && printf '%s\\n' \"$n\" | grep -q -E '^ +- \"?Egress\"?$' && printf '%s\\n' \"$n\" | grep -q -E '^  egress: \\[\\]$' && printf '%s\\n' \"$n\" | grep -q -E '^ +- podSelector:$' && test \"$(printf '%s\\n' \"$n\" | grep -c -E 'ipBlock|namespaceSelector|podSelector: \\{\\}')\" = 0"
   rollback: revert
   adr: null
   due: null

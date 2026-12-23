@@ -26,7 +26,7 @@ Network pattern: a layer-4 balancer in front of a host port; least privilege per
 | U5 | **Huawei.** For each listed port one listener, one pool, one health monitor and one rule, with the edge nodes as members; the pool holds a caller to one member by the source address. |
 | U6 | **AWS.** For each listed port one more entry of the port map. A target group for a worker edge node comes first, because the only target today is the control-plane machine. The health check needs a TCP port on the pod. |
 | U7 | **Names.** An object on AWS carries a generic name, never a product's name. |
-| U8 | **When it is built.** When a product asks for its first port. NET-333 and CLD-223 are in the plan for that moment. |
+| U8 | **When it is built.** When a product asks for its first port. NET-333 and CLD-223 are in the plan for that moment; a third package, named under "Consequences", is written then. |
 
 ## Alternatives rejected
 
@@ -38,7 +38,8 @@ Network pattern: a layer-4 balancer in front of a host port; least privilege per
 
 ## Consequences
 
-- A product with a public UDP port can be planned and its Blueprint written before the port exists; it is not reachable by UDP until NET-333 and CLD-223 are done.
+- A product with a public UDP port can be planned and its Blueprint written before the port exists; it is not reachable by UDP until NET-333, CLD-223 and a third package are done.
+- Two things are open, and neither NET-333 nor CLD-223 brings them: how the pod of a product that is installed in an Organization's namespace comes to run in the edge namespace, and how the one list of U2 (`extraPublicUdpPorts`, NET-333) reaches the balancer's input (`extra_public_udp_ports`, CLD-223). The third package decides and builds both. It is written when a product asks for a port.
 - One replica means that a restart of the pod or the loss of its node ends the sessions; the protocol has to connect again.
 - Three things are not proven and are measured by CLD-223 before a product relies on them: that Huawei's balancer keeps the caller's address over UDP, that its pool holds a UDP caller to one member, and that the port map on AWS serves UDP on a worker node.
 
@@ -47,3 +48,4 @@ Network pattern: a layer-4 balancer in front of a host port; least privilege per
 - NET-332: `docs/SECURITY.md` states the rule of U2 and U3 where the public ports are described.
 - NET-333: the edge namespace, its admission rule and the field of the Blueprint.
 - CLD-223: the ports on both balancers.
+- Not in the plan yet: the third package that "Consequences" names.
