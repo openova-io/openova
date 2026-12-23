@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T12:45:02Z` |
+| Last refreshed | `2026-12-23T13:00:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-23T12:52 | [#11322](https://github.com/openova-io/openova/pull/11322) | #11303 | fix(certificates): a region with copies of the zones gets it |
+| 2026-12-23T12:52 | [#11321](https://github.com/openova-io/openova/pull/11321) | #11303 | docs(ledger): plan update |
 | 2026-12-23T11:10 | [#11320](https://github.com/openova-io/openova/pull/11320) | #7087 | docs(principles): the standards of a backend service are wri |
 | 2026-12-23T11:32 | [#11319](https://github.com/openova-io/openova/pull/11319) | #7087 | fix(release): five causes of image references the release bu |
 | 2026-12-23T11:34 | [#11318](https://github.com/openova-io/openova/pull/11318) | #11310 | fix(agenity): the workspace image is built from agenity 0.9. |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-22T18:20 | [#11286](https://github.com/openova-io/openova/pull/11286) | fix: two install stoppers of a pair in two clouds (pull secr |  |
 | 2026-12-22T21:58 | [#11285](https://github.com/openova-io/openova/pull/11285) | fix(pki): a new pair of regions joins without waiting for it |  |
 | 2026-12-22T18:09 | [#11284](https://github.com/openova-io/openova/pull/11284) | fix(release-cut): a cut is carried over a main that moved on |  |
-| 2026-12-22T18:12 | [#11283](https://github.com/openova-io/openova/pull/11283) | #7087 | docs(ledger): plan update |
-| 2026-12-22T17:41 | [#11282](https://github.com/openova-io/openova/pull/11282) | #7670 | docs(ledger): record the topology soak fix as done (FND-900) |
 
 ---
 
