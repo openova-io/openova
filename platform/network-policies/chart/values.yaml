@@ -138,7 +138,8 @@ meshPeers: []
 # The network registry, the JSON document of key NETWORK_REGISTRY_JSON of the
 # ConfigMap flux-system/sovereign-network-registry, as text. The allow file of
 # powerdns names regions[].edgeAddress for the PowerDNS server on 53 over UDP
-# and TCP. Empty (the default): the ConfigMap is read where the release
+# and TCP, for the zone transfers and for the signed updates of certificate
+# challenges a secondary forwards. Empty (the default): the ConfigMap is read where the release
 # renders, and without it there is no rule. The kit gives no value: Flux parses
 # a valuesFrom targetPath as --set and splits a JSON document at its commas.
 networkRegistry: ""

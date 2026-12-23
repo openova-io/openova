@@ -258,12 +258,14 @@ data:
   zones.json: |
     {{ .Values.zones | toJson }}
 {{- $tk := index (.Values.generatedSecrets | default dict) "zone-transfer-key" | default dict }}
+{{- $ck := index (.Values.generatedSecrets | default dict) "acme-solver-key" | default dict }}
 {{- if $multi }}
 {{- $baoAddr := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) }}
 ---
 # NET-200: the zone-transfer key, its own store entry (values.yaml
 # generatedSecrets.zone-transfer-key), read as a file by the CSI driver;
-# no Secret object.
+# no Secret object. The second file is the key of the certificate challenges
+# (values.yaml generatedSecrets.acme-solver-key).
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
 metadata:
@@ -281,6 +283,9 @@ spec:
     objects: |
       - objectName: key
         secretPath: {{ printf "mounted/data/%s/sa/%s/zone-transfer-key/e%d" .Release.Namespace (required "generatedSecrets.zone-transfer-key.serviceAccount is required" $tk.serviceAccount | toString) (int (required "generatedSecrets.zone-transfer-key.epoch is required" $tk.epoch)) }}
+        secretKey: password
+      - objectName: challenge
+        secretPath: {{ printf "mounted/data/%s/sa/%s/acme-solver-key/e%d" .Release.Namespace (toString $tk.serviceAccount) (int (required "generatedSecrets.acme-solver-key.epoch is required" $ck.epoch)) }}
         secretKey: password
 {{- end }}
 ---
@@ -814,7 +819,7 @@ new token.
 */}}
 {{- $zoneNames := list (trimSuffix "." (toString $dz.name)) }}
 {{- range .Values.zones }}{{- $zoneNames = append $zoneNames (trimSuffix "." (toString .name)) }}{{- end }}
-{{- $peerSpec := include "bp-powerdns.zonePeerSpec" (dict "ctx" . "secondary" $secondary "writerAddress" $writerAddress "ids" $regionIds "writerIndex" $writerIndex "zones" (uniq $zoneNames) "zone" $dz.name "ttl" (default 300 $dz.ttl) "keyEpoch" $tk.epoch) }}
+{{- $peerSpec := include "bp-powerdns.zonePeerSpec" (dict "ctx" . "secondary" $secondary "writerAddress" $writerAddress "ids" $regionIds "writerIndex" $writerIndex "zones" (uniq $zoneNames) "zone" $dz.name "ttl" (default 300 $dz.ttl) "keyEpoch" $tk.epoch "challengeKeyEpoch" $ck.epoch) }}
 {{- if $secondary }}
 ---
 # The one ConfigMap of flux-system the Job reads.
@@ -1140,17 +1145,23 @@ fi
 {{- define "bp-powerdns.replicateShell" -}}
 # ─── Two or more regions: one writer, the others Slaves (NET-200)
 {{ include "bp-powerdns.callShell" . }}
-# The TSIG key of transfers and updates: its own store entry,
-# the same in every region, mounted as the file TSIG_KEY_FILE.
+# install_key <name> <file>: a TSIG key, its own store entry, the
+# same in every region, mounted as a file.
+install_key() {
+  tsecret="$(cat "$2")"
+  [ -n "${tsecret}" ] || { echo "  [FAIL] $2 is empty"; exit 1; }
+  tk="{\"name\":\"$1\",\"algorithm\":\"hmac-sha256\",\"key\":\"${tsecret}\"}"
+  call POST /tsigkeys "${tk}"
+  call PUT "/tsigkeys/$1." "${tk}"
+}
+# The key of transfers and updates, and the key of the certificate
+# challenges, which signs updates only.
 tsig="${TSIG_KEY_NAME}"
-tsecret="$(cat "${TSIG_KEY_FILE}")"
-[ -n "${tsecret}" ] || { echo "  [FAIL] ${TSIG_KEY_FILE} is empty"; exit 1; }
-tk="{\"name\":\"${tsig}\",\"algorithm\":\"hmac-sha256\",\"key\":\"${tsecret}\"}"
-call POST /tsigkeys "${tk}"
-call PUT "/tsigkeys/${tsig}." "${tk}"
+install_key "${tsig}" "${TSIG_KEY_FILE}"
+install_key "${CHALLENGE_KEY_NAME}" "${CHALLENGE_KEY_FILE}"
 # replicate <zone>: the writer serves the zone as its Master,
 # unsigned; a secondary holds it as a Slave of WRITER_ADDRESS.
-# Both accept updates signed with the key from UPDATE_FROM; a
+# Both accept updates signed with either key from UPDATE_FROM; a
 # secondary forwards them to the writer.
 replicate() {
   z="$1."
@@ -1161,7 +1172,7 @@ replicate() {
     call POST /zones "{\"name\":\"${z}\",${slave},\"nameservers\":[]}"
     call PUT "/zones/${z}" "{${slave},\"dnssec\":false}"
   fi
-  for m in "TSIG-ALLOW-DNSUPDATE:[\"${tsig}\"]" 'NOTIFY-DNSUPDATE:["1"]' "ALLOW-DNSUPDATE-FROM:${UPDATE_FROM}"; do
+  for m in "TSIG-ALLOW-DNSUPDATE:[\"${tsig}\",\"${CHALLENGE_KEY_NAME}\"]" 'NOTIFY-DNSUPDATE:["1"]' "ALLOW-DNSUPDATE-FROM:${UPDATE_FROM}"; do
     call PUT "/zones/${z}/metadata/${m%%:*}" "{\"kind\":\"${m%%:*}\",\"metadata\":${m#*:}}"
   done
   if [ "${ZONE_ROLE}" = writer ]; then
@@ -1187,6 +1198,7 @@ template:
     annotations:
       # A new key is a new epoch: the Job runs again and installs it.
       catalyst.openova.io/zone-transfer-key-epoch: {{ .keyEpoch | quote }}
+      catalyst.openova.io/acme-solver-key-epoch: {{ .challengeKeyEpoch | quote }}
   spec:
     # Never: only a new pod gets a new token of the service account.
     restartPolicy: Never
@@ -1259,6 +1271,10 @@ template:
             value: {{ default "zone-transfer" $reg.tsigKeyName | quote }}
           - name: TSIG_KEY_FILE
             value: /var/run/secrets/zone-transfer/key
+          - name: CHALLENGE_KEY_NAME
+            value: {{ default "acme-challenge" $reg.challengeKeyName | quote }}
+          - name: CHALLENGE_KEY_FILE
+            value: /var/run/secrets/zone-transfer/challenge
           - name: UPDATE_FROM
             value: {{ toJson (default (list "10.0.0.0/8") $reg.updateFrom) | quote }}
         command:
