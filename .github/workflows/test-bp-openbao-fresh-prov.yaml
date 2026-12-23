@@ -188,6 +188,8 @@ jobs:
           echo "::add-mask::$tok"
           echo "INSPECTOR=$tok" >> "$GITHUB_ENV"
           kubectl create namespace "$NS"
+          # Flux's namespace on a Sovereign: the chart writes openbao-client-vars there.
+          kubectl create namespace flux-system
           cat > "$RUNNER_TEMP/inspector.hcl" <<EOF
           initialize "fresh-prov-test" {
             request "inspector-token" {
@@ -230,7 +232,6 @@ jobs:
             -f "$RUNNER_TEMP/test-values.yaml" > "$RUNNER_TEMP/render.yaml"
           helm install openbao platform/openbao/chart --namespace "$NS" \
             --set-file seal.stanza="$RUNNER_TEMP/stanza.hcl" \
-            --set baoAddress=http://openbao.openbao.svc.cluster.local:8200 \
             --set openbao.server.ha.replicas=1 --set openbao.server.affinity="" \
             --set sso.enabled=false \
             -f "$RUNNER_TEMP/test-values.yaml"
