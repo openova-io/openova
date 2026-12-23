@@ -141,9 +141,8 @@ type OrganizationDeps struct {
 	OTECHFQDN        string
 	OTECHIngressIPv4 string
 	// ParentDomains — the multi-domain pool config (epic #825 / MD-1
-	// #826). Wired at startup from MD-1's data-model output (or, while
-	// MD-1 is in flight, from CATALYST_ORG_POOL_DOMAINS env stub).
-	// Empty/nil means "single-domain Sovereign": the only parent is
+	// #826), wired at startup from CATALYST_ORG_POOL_DOMAINS.
+	// Empty/nil falls to the adopted deployment's entries, then to
 	// OTECHFQDN itself with role=org-pool, ns_flip_ready=true.
 	ParentDomains []OrganizationParentDomain
 	// MaxRetryCount — promoted to STSFailed at this many transient
@@ -601,7 +600,7 @@ func orgTenantRecordToResponse(rec store.OrganizationProvisionRecord) orgTenantR
 	// and the orchestrator only ever committed manifests for those. So the
 	// ladder alone reported `vcluster:"done"` + `bp_charts:"done"` zero
 	// seconds after create, against a CR that said `phase: Pending` and a
-	// cluster with no namespace at all (hw291, #5501).
+	// cluster with no namespace at all (#5501).
 	//
 	// rec.BoundaryPhase is the read-back of that CR (org_boundary_observation.go).
 	// The inference runs in ONE direction only: a boundary that is not up
@@ -814,7 +813,7 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 	// implicit OTECHFQDN entry — see Handler.ParentDomainsForOrgCreate).
 	//
 	// The pool is composed live (admin store from #829 + implicit
-	// primary + env stub) so an operator who adds a new org-pool entry
+	// primary + env seed) so an operator who adds a new org-pool entry
 	// via the #829 admin surface can bind tenants under it immediately,
 	// without restarting catalyst-api. The same composition is what
 	// the front-end's GET /api/v1/sovereign/parent-domains shows.
@@ -1397,7 +1396,7 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		// the CR this step just minted, which takes minutes. Stamping
 		// STSDone here is what made `POST /api/v1/organizations` answer
 		// `state:"done"` with six "done" steps in ZERO seconds over a
-		// Sovereign with no namespace and no vCluster (hw291, 2026-07-29).
+		// Sovereign with no namespace and no vCluster (2026-07-29).
 		//
 		// So: read the CR back and promote ONLY on an observed-Ready
 		// boundary. Anything else — Pending, Provisioning, Failed, or
@@ -1476,10 +1475,7 @@ var errBYOCNAMEMismatch = errors.New("byo cname does not resolve to otech ingres
 //     production wiring is the authoritative source.
 //  2. Admin store from #829 — entries added via the operator console
 //     after handover. Only consulted when (1) is empty.
-//  3. Env stub from CATALYST_ORG_POOL_DOMAINS — used while #826's
-//     data model is still in flight. Only consulted when (1) and (2)
-//     are both empty.
-//  4. OTECHFQDN — single-domain back-compat last-resort.
+//  3. OTECHFQDN — the Sovereign's own domain, when neither names one.
 //
 // Returns org-pool entries only — primary domains are not bookable
 // for Organization tenants per epic #825.
@@ -1512,7 +1508,7 @@ func (h *Handler) poolDomainsForOrgCreate(deps OrganizationDeps) []OrganizationP
 	if len(merged) > 0 {
 		return merged
 	}
-	// (3) + (4) — single-domain back-compat.
+	// (3) The Sovereign's own domain.
 	if strings.TrimSpace(deps.OTECHFQDN) != "" {
 		merged = append(merged, OrganizationParentDomain{
 			Name: strings.ToLower(deps.OTECHFQDN), Role: "org-pool", NSFlipReady: true,
