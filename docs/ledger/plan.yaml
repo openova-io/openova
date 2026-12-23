@@ -2869,8 +2869,12 @@ packages:
   - products/catalyst/bootstrap/api/internal/providers/provider.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/leftovers.go
   - products/catalyst/bootstrap/api/internal/providers/huawei/leftovers_test.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/nodes.go
+  - products/catalyst/bootstrap/api/internal/providers/huawei/nodes_test.go
   - products/catalyst/bootstrap/api/internal/providers/aws/leftovers.go
   - products/catalyst/bootstrap/api/internal/providers/aws/leftovers_test.go
+  - products/catalyst/bootstrap/api/internal/providers/aws/nodes.go
+  - products/catalyst/bootstrap/api/internal/providers/aws/nodes_test.go
   - products/catalyst/bootstrap/api/cmd/flight-sweep/**
   - tests/acceptance/sovereign/internal/suite/check_wipe.go
   - tests/acceptance/sovereign/internal/suite/check_wipe_test.go
@@ -2885,21 +2889,21 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/providers/... ./cmd/flight-sweep/ && NO_COLOR=1 go test -count=1 -v ./internal/providers/... ./cmd/flight-sweep/)\" && test \"$(grep -c -E '^--- PASS: (TestListLeftoversCleanAccount|TestListLeftoversNamesEveryKind|TestListLeftoversFailsClosed|TestRunExitCodes|TestTheRegisteredAdapterHasALister|TestAWSLeftoversCleanAccount|TestAWSLeftoversNamesEveryKind|TestAWSLeftoversFailsClosed|TestRunJudgesEachCloud|TestRunCountsDNSOnce|TestEveryRegisteredCloudHasALister|TestPreflightValuePerCloud|TestHeadroomPerCloud) ' <<<\"$out\")\" = 13"
+    run: "out=\"$(cd products/catalyst/bootstrap/api && go vet ./internal/providers/... ./cmd/flight-sweep/ && NO_COLOR=1 go test -count=1 -v ./internal/providers/... ./cmd/flight-sweep/)\" && test \"$(grep -c -E '^--- PASS: (TestListLeftoversCleanAccount|TestListLeftoversNamesEveryKind|TestListLeftoversFailsClosed|TestRunExitCodes|TestTheRegisteredAdapterHasALister|TestAWSLeftoversCleanAccount|TestAWSLeftoversNamesEveryKind|TestAWSLeftoversFailsClosed|TestRunJudgesEachCloud|TestRunCountsDNSOnce|TestEveryRegisteredCloudHasALister|TestPreflightValuePerCloud|TestHeadroomPerCloud|TestNodesPerCloud|TestNodesMatchTheModule|TestAWSNodesMatchTheModule) ' <<<\"$out\")\" = 16"
   - id: A2
-    run: "! grep -q -E '^(preflight_value|report_shape|headroom)\\(\\)' scripts/sovereign-lifecycle.sh && bash scripts/flight-sweep.sh --self-test && bash scripts/tests/test-sovereign-lifecycle-flight.sh && python3 scripts/check-provider-leaks.py --check"
+    run: "! grep -q -E '^(preflight_value|report_shape|headroom)\\(\\)' scripts/sovereign-lifecycle.sh && py=\"$(mktemp -d)\" && python3 -m pip install --quiet --target \"$py\" pyjwt cryptography && export PYTHONPATH=\"$py\" TRAIN_SSH_PUBLIC_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA fixture' && bash scripts/flight-sweep.sh --self-test && bash scripts/tests/test-sovereign-lifecycle-flight.sh && bash scripts/sovereign-lifecycle.sh --self-test && python3 scripts/check-provider-leaks.py --check"
   - id: A3
     run: "out=\"$(cd tests/acceptance/sovereign && go vet ./internal/suite/ && NO_COLOR=1 go test -count=1 -v -run '^(TestWipeCheck|TestPreflightStep|TestParsePreflight|TestParsePreflightPerCloud|TestPreflightJudgesEachCloud|TestPreflightNamesTheRecordsClouds)$' ./internal/suite/)\" && test \"$(grep -c -E '^--- PASS: (TestWipeCheck|TestPreflightStep|TestParsePreflight|TestParsePreflightPerCloud|TestPreflightJudgesEachCloud|TestPreflightNamesTheRecordsClouds) ' <<<\"$out\")\" = 6 && python3 scripts/acceptance-gate.py --self-test && grep -q -F '\"provider\": (False, \"str\")' scripts/acceptance-gate.py"
   rollback: revert
   adr: null
   due: null
   budget:
-    files: 18
-    lines: 2000
+    files: 22
+    lines: 2300
   repeatable: false
   ticket_rev: 2
   dropped: false
-  delivers: Every provider adapter that a Sovereign can run on (Huawei and AWS) lists every kind of resource the platform creates in a cloud account and names what a wiped deployment left, with the used count and the account's limit; the program cmd/flight-sweep and the script scripts/flight-sweep.sh take one variables document per cloud, report each cloud alone and exit 0 when nothing was left, 1 when something was, 2 on a usage error and 3 when an account could not be listed completely; the lifecycle script, the acceptance suite and the gate judge the pre-flight and the wipe per cloud.
+  delivers: Every provider adapter that a Sovereign can run on (Huawei and AWS) lists every kind of resource the platform creates in a cloud account and names what a wiped deployment left, with the used count and the account's limit; the program cmd/flight-sweep and the script scripts/flight-sweep.sh take one variables document per cloud, report each cloud alone and exit 0 when nothing was left, 1 when something was, 2 on a usage error and 3 when an account could not be listed completely; the lifecycle script, the acceptance suite and the gate judge the pre-flight and the wipe per cloud; the nodes command of the lifecycle script gives the region id and the number of machines of every region of a request on one cloud or two, each counted as its own cloud's module makes them.
 - id: FND-072
   title: 'Flight checklist in the lifecycle script: the sweep command and the fire that refuses without a clean sweep'
   area: FND
