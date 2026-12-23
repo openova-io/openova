@@ -110,11 +110,28 @@ jobs:
           set -euo pipefail
           dirname "$SYFT" >> "$GITHUB_PATH"
           echo "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+      # The verification of a GIVEN candidate reads the registry too: the coherence check lists the published
+      # versions of every chart (its check 3) and reads the first-party images (its check 5). The login above is a
+      # new cut's only, so a given candidate had none. On the self-hosted runner the list of versions is answered
+      # from the registry with the job's registry login, and without one it ends "could not be measured".
+      - name: "Flight: log in to ghcr.io (the verification reads the published charts and images)"
+        if: github.event_name == 'workflow_dispatch'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: "Flight: the candidate (cut, or the one given), verified"
         id: candidate
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          # Check 5 reads ghcr.io with GHCR_USER and GHCR_TOKEN, and takes GH_TOKEN when they are not set. On the
+          # self-hosted runner GH_TOKEN is the API token, which cannot read a package: the registry credential of
+          # that runner is OWNCI_REGISTRY_TOKEN, as in cut-release-candidate.yaml; on GitHub the name is not set
+          # and the workflow token is used.
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           ORIGIN_USER: 'robot$openova-warmup'
           ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
           # A new cut releases the charts of its commit here (release-candidate.sh cut).
