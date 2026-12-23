@@ -111,6 +111,9 @@ def self_test(root):
         ("an unlisted platform-component", two(("spec.class", "platform-component"), ("spec.visibility", "unlisted")), False),
         ("a listed deprecated Blueprint", edit("spec.lifecycle", "deprecated"), True),
         ("a shareable Blueprint without contextSchema", edit("spec.contextSchema", None), True),
+        ("a listed Blueprint whose image is not built", edit("metadata.annotations", {"catalyst.openova.io/image-state": "not-built"}), True),
+        ("an unlisted Blueprint whose image is not built", two(("metadata.annotations", {"catalyst.openova.io/image-state": "not-built"}), ("spec.visibility", "unlisted")), False),
+        ("another image-state", two(("metadata.annotations", {"catalyst.openova.io/image-state": "later"}), ("spec.visibility", "unlisted")), True),
     ]
     failed = 0
     for title, doc, refused in cases:
