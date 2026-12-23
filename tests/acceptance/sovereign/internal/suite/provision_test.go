@@ -75,6 +75,7 @@ func init() {
 	fakeAnswers["provision-chain-absent"] = with(map[string]string{"a configmaps catalyst": kubeList()})
 	fakeAnswers["provision-chain-no-time"] = with(map[string]string{"a configmaps catalyst": fakeHandover(obj{"cutoverComplete": "true"})})
 	fakeAnswers["provision-two-providers"] = with(map[string]string{"b configmaps flux-system": kubeList(fakeVariables("hetzner", "region-b"))})
+	fakeAnswers["provision-pair"] = with(map[string]string{"b configmaps flux-system": kubeList(fakeVariables("aws", "region-b"))})
 	fakeAnswers["provision-no-provider"] = with(map[string]string{"b configmaps flux-system": kubeList(fakeVariables("", ""))})
 	fakeAnswers["provision-no-variables"] = with(map[string]string{"b configmaps flux-system": kubeList()})
 	fakeAnswers["provision-bad-birth"] = with(map[string]string{"b namespaces": fakeKubeSystem("yesterday")})
@@ -88,13 +89,24 @@ const freshCandidate = "20261120T060000Z-4be7a11" // cut at 06:00; the installat
 // the provision in scenario. It returns the installation and step D0.11.
 func measureScenario(t *testing.T, scenario, start, end, candidate string) (*Installation, *Step) {
 	t.Helper()
+	return measureStated(t, scenario, start, end, candidate, "")
+}
+
+// measureStated is measureScenario of a run that is given --providers-requested.
+func measureStated(t *testing.T, scenario, start, end, candidate, providers string) (*Installation, *Step) {
+	t.Helper()
+	stated, err := parseProvidersRequested(providers)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var prior []*Step
 	if start != "" || end != "" {
 		prior = zeroTouchRun(t, start, end).run.Steps
 	}
 	t.Setenv(fakeKubectlEnv, scenario)
 	regions := fakeRegions(t)
-	r := &runner{out: io.Discard, run: &Run{Mode: "run", Steps: prior, Candidate: Candidate{ID: candidate}}, A: regions[0], B: regions[1]}
+	r := &runner{out: io.Discard, run: &Run{Mode: "run", Steps: prior, Candidate: Candidate{ID: candidate}}, A: regions[0], B: regions[1],
+		providersRequested: stated}
 	r.measureProvision(context.Background(), map[string]int{"region-a": 3, "region-b": 2})
 	last := r.run.Steps[len(r.run.Steps)-1]
 	if last.Journey != "D0" || last.ID != provisionStepID {
@@ -148,6 +160,48 @@ func TestProvisionFreshOnlyWhenEveryConditionHolds(t *testing.T) {
 	for want, steps := range map[string][]*Step{"at the start": onlyEnd, "at the end": onlyStart} {
 		if held, why := zeroTouchHeld(steps, fakeRegions(t)); held || !strings.Contains(why, "region region-a "+want) {
 			t.Errorf("no look %s: held=%v %q", want, held, why)
+		}
+	}
+}
+
+// Each region is compared with the provider requested for that region. A run
+// that states none is of a one-cloud installation.
+func TestProvisionComparesEachRegionWithItsRequestedProvider(t *testing.T) {
+	const pair = "region-a=huawei,region-b=aws"
+	for name, c := range map[string]struct{ scenario, stated, second, want string }{
+		"a pair as requested":                      {"provision-pair", pair, "aws", ""},
+		"a pair whose second region is huawei":     {"provision-installed", pair, "huawei", "provider: region region-b reports huawei and aws was requested for it"},
+		"a pair whose clouds are exchanged":        {"provision-pair", "region-a=aws,region-b=huawei", "aws", "provider: region region-a reports huawei and aws was requested for it"},
+		"one cloud, stated":                        {"provision-installed", "region-a=huawei,region-b=huawei", "huawei", ""},
+		"one cloud whose second region is aws":     {"provision-pair", "region-a=huawei,region-b=huawei", "aws", "provider: region region-b reports aws and huawei was requested for it"},
+		"a pair that its run does not state":       {"provision-pair", "", "aws", "provider: region region-b reports aws and region region-a reports huawei"},
+		"a region the request does not name":       {"provision-pair", "region-a=huawei", "aws", "provider: --providers-requested names no provider for region region-b"},
+		"a requested region the run does not have": {"provision-pair", pair + ",region-c=aws", "aws", "provider: aws was requested for region region-c and the run has no kubeconfig for it"},
+		"a pair with a region without a provider":  {"provision-no-provider", pair, "", "provider: the bootstrap variables of region region-b (ConfigMap flux-system/sovereign-variables) have no PROVIDER"},
+	} {
+		inst, step := measureStated(t, c.scenario, "zero-touch-clean", "zero-touch-clean", freshCandidate, c.stated)
+		if (c.want == "") != (step.Status == Pass) || !strings.Contains(step.Error, c.want) {
+			t.Errorf("%s: want an error naming %q, got %s %q", name, c.want, step.Status, step.Error)
+		}
+		reported, _ := step.Evidence["providers_reported"].(map[string]string)
+		if inst.Provider != "huawei" || len(inst.Regions) != 2 || reported["region-a"] != "huawei" || reported["region-b"] != c.second {
+			t.Errorf("%s: want the provider of each region as it reports it, got %+v and %v", name, *inst, reported)
+		}
+	}
+}
+
+func TestParseProvidersRequested(t *testing.T) {
+	if got, err := parseProvidersRequested(" , "); got != nil || err != nil {
+		t.Errorf("an empty value: got %v %v, want nil", got, err)
+	}
+	got, err := parseProvidersRequested(" region-a = huawei , region-b=aws")
+	if err != nil || len(got) != 2 || got["region-a"] != "huawei" || got["region-b"] != "aws" {
+		t.Errorf("two regions: got %v %v", got, err)
+	}
+	for value, want := range map[string]string{"region-a": "is not <region id>=<provider>", "=aws": "is not <region id>=<provider>",
+		"region-a=": "is not <region id>=<provider>", "a=b=c": "is not <region id>=<provider>", "a=aws,a=huawei": "region a is named twice"} {
+		if _, err := parseProvidersRequested(value); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: want an error naming %q, got %v", value, want, err)
 		}
 	}
 }

@@ -34,6 +34,11 @@ type Config struct {
 	// "<region id>=<nodes>,<region id>=<nodes>". Checks FND-G03, CLD-G14
 	// and CLD-G16 read it.
 	NodesRequested string
+	// ProvidersRequested is the provider the deployment request names per region:
+	// "<region id>=<provider>,<region id>=<provider>". Step D0.11 compares each
+	// region with it. An installation in two clouds must state it; when it is
+	// empty every region must report the provider of the first one.
+	ProvidersRequested string
 	// The wipe that this fire follows: the deployment that was wiped, and the
 	// number of its resources that a listing of the cloud account still found
 	// after the wipe. Both are given, or neither. Checks FND-G13, CLD-G14

@@ -47,6 +47,9 @@ on:
       nodes_requested:
         description: The nodes the fire body requested, as the flight printed it.
         default: ''
+      providers_requested:
+        description: "The provider the deployment request names, per region id: <regionA>=huawei,<regionB>=aws. An installation in two clouds must state it; empty: every region must report the provider of the first."
+        default: ''
       capabilities:
         description: The capabilities the gate run declares (comma-separated).
         default: ''
@@ -122,6 +125,7 @@ jobs:
       previous_wipe_orphans: ${{ inputs.previous_wipe_orphans }}
       preflight: ${{ inputs.preflight }}
       nodes_requested: ${{ inputs.nodes_requested }}
+      providers_requested: ${{ inputs.providers_requested }}
       capabilities: ${{ inputs.capabilities }}
       execution: parent
       discovery: ${{ inputs.discovery }}
