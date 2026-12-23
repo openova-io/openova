@@ -91,8 +91,9 @@ other plain one.
 openbao.baoAddr — the chart's own clients' address of the active instance:
 .Values.baoHost (default the listener certificate's name
 <listenerTLS.serviceName>.<namespace>.svc.cluster.local) at the stage. The
-value baoAddress is read by no template: the kit sets it for the published
-chart it pins. Input: (dict "ctx" <root context>).
+raw manifests of the kit read the same address from the ConfigMap
+openbao-client-vars (templates/client-vars.yaml). Input: (dict "ctx" <root
+context>).
 */ -}}
 {{- define "openbao.baoAddr" -}}
 {{- $host := .ctx.Values.baoHost | default (printf "%s.%s.svc.cluster.local" ((.ctx.Values.listenerTLS | default dict).serviceName | default "openbao") .ctx.Release.Namespace) -}}
