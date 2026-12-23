@@ -30,12 +30,15 @@ aws-cloud-controller-manager:
     - --v=2
     - --cloud-provider=aws
     # The node controller and the route controller. The node controller gives
-    # each node its provider ID and addresses. The route controller writes
-    # one route per node (the node's pod range to its machine) into the route
-    # table tagged kubernetes.io/cluster/<id>: the AWS pack tags the public
-    # table, the one of the control plane's subnet, so the control plane's
-    # own traffic (webhooks, health checks, the gateway's backends) reaches
-    # pods on workers in another zone, which are not on its link. The service
+    # each node its addresses and region, and lifts the taint of a node that
+    # is not taken over yet; the provider ID is declared by the machine itself
+    # at its first boot. The route controller finds the machine of a node by
+    # that ID, so a node without one gets no route. It writes one route per
+    # node (the node's pod range to its machine) into the route table tagged
+    # kubernetes.io/cluster/<id>: the AWS pack tags the public table, the one
+    # of the control plane's subnet, so the control plane's own traffic
+    # (webhooks, health checks, the gateway's backends) reaches pods on
+    # workers in another zone, which are not on its link. The service
     # controller (which would create a cloud load balancer for a Service of
     # type LoadBalancer) is not in this list, so it never starts: the
     # platform's front doors are served directly. The node-lifecycle

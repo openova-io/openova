@@ -5,9 +5,16 @@ package bootstrapkit
 // prerequisite of the pod network, so the first-boot chain applies it in front
 // of every consumer of the pod network. It once sat in the pack's overlay,
 // behind them, and a fresh environment never came up.
+//
+// One pod does run in front of it: the seed Job, whose Secrets the release
+// needs for its chart source. It needs no route as long as it stays on the
+// control plane. Every worker registers with the taint of an external cloud
+// provider, which only the controller lifts, so the Job stays there while it
+// does not tolerate that taint.
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,6 +42,35 @@ func rcReaches(ks map[string]fluxKustomization, from, to string) bool {
 	return false
 }
 
+// rcUninitialized is the taint of a node the cloud controller has not taken over.
+const rcUninitialized = "node.cloudprovider.kubernetes.io/uninitialized"
+
+// rcSeedJobProblems returns what lets the seed Job run where it has no route,
+// or leaves a failed run in the way of every later one.
+func rcSeedJobProblems(docs []map[string]any) []string {
+	var out []string
+	jobs := 0
+	for _, d := range docs {
+		if d["kind"] != "Job" {
+			continue
+		}
+		jobs++
+		if ttl, ok := ppGet(d, "spec", "ttlSecondsAfterFinished").(int); !ok || ttl <= 0 {
+			out = append(out, "the seed Job has no ttlSecondsAfterFinished: a failed one stops the install until a person deletes it")
+		}
+		for _, tol := range list(ppGet(d, "spec", "template", "spec", "tolerations")) {
+			key := ppGet(asMap(tol), "key")
+			if key == rcUninitialized || key == nil || key == "" {
+				out = append(out, fmt.Sprintf("the seed Job tolerates %v: it can run on a worker that has no route yet", tol))
+			}
+		}
+	}
+	if jobs != 1 {
+		out = append(out, fmt.Sprintf("%d Jobs in %s, want one", jobs, seedJobFile))
+	}
+	return out
+}
+
 // rcProblems returns what is wrong in the place of the route controller, given
 // the graph of the root children and the objects each pack child renders.
 func rcProblems(ks map[string]fluxKustomization, objects map[string][]map[string]any) []string {
@@ -59,13 +95,8 @@ func rcProblems(ks map[string]fluxKustomization, objects map[string][]map[string
 	if !rcReaches(ks, "bootstrap-kit", h) {
 		out = append(out, "bootstrap-kit does not depend on "+h)
 	}
-	for _, consumer := range []string{"bootstrap-kit", "bootstrap-seed"} {
-		if _, ok := ks[consumer]; !ok {
-			out = append(out, "no root child "+consumer)
-		}
-		if rcReaches(ks, h, consumer) {
-			out = append(out, h+" depends on "+consumer+", whose pods need the routes")
-		}
+	if rcReaches(ks, h, "bootstrap-kit") {
+		out = append(out, h+" depends on bootstrap-kit, whose pods need the routes")
 	}
 	source := false
 	for _, d := range objects[h] {
@@ -132,9 +163,41 @@ func TestRouteControllerStartsBeforeItsConsumers(t *testing.T) {
 	}
 	cycle := cloneKustomizations(base)
 	pv = cycle["provider-variables"]
-	pv.dependsOn = append(append([]string(nil), pv.dependsOn...), "bootstrap-seed")
+	pv.dependsOn = append(append([]string(nil), pv.dependsOn...), "bootstrap-kit")
 	cycle["provider-variables"] = pv
 	if len(rcProblems(cycle, objects)) == 0 {
-		t.Error("a route controller behind the seed job is not found")
+		t.Error("a route controller behind the kit is not found")
+	}
+}
+
+func TestSeedJobNeedsNoRoute(t *testing.T) {
+	file := filepath.Join(repoRoot(t), seedJobFile)
+	for _, p := range rcSeedJobProblems(readYAMLDocs(t, file)) {
+		t.Error(p)
+	}
+
+	// The check can fail: each toleration that opens a worker, and no ttl.
+	for name, tol := range map[string]map[string]any{
+		"the taint by name": {"key": rcUninitialized, "operator": "Exists"},
+		"every taint":       {"operator": "Exists"},
+	} {
+		docs := readYAMLDocs(t, file)
+		for _, d := range docs {
+			if d["kind"] == "Job" {
+				asMap(ppGet(d, "spec", "template", "spec"))["tolerations"] = []any{tol}
+			}
+		}
+		if len(rcSeedJobProblems(docs)) == 0 {
+			t.Errorf("a seed Job that tolerates %s is not found", name)
+		}
+	}
+	docs := readYAMLDocs(t, file)
+	for _, d := range docs {
+		if d["kind"] == "Job" {
+			delete(asMap(d["spec"]), "ttlSecondsAfterFinished")
+		}
+	}
+	if len(rcSeedJobProblems(docs)) == 0 {
+		t.Error("a seed Job without a ttl is not found")
 	}
 }
