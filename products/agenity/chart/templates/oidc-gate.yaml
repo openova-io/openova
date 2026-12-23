@@ -97,7 +97,7 @@ data:
       "webOrigins": [
         "https://{{ $hostname }}"
       ],
-      "defaultClientScopes": ["web-origins", "acr", "basic", "profile", "roles", "email", "groups"],
+      "defaultClientScopes": ["web-origins", "acr", "basic", "profile", "email", "groups"],
       "protocolMappers": [
         {
           "name": {{ printf "audience-%s" $cid | quote }},
