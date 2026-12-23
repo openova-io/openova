@@ -137,12 +137,15 @@ func run(mode string, args []string) int {
 	fs.StringVar(&cfg.KubeconfigB, "kubeconfig-b", env("ACCEPT_KUBECONFIG_B", ""), "kubeconfig of the region that starts as Standby (refused with the capability single-region)")
 	fs.StringVar(&cfg.RegionA, "region-a", env("ACCEPT_REGION_A", ""), "region id A (default: first region of the topology)")
 	fs.StringVar(&cfg.RegionB, "region-b", env("ACCEPT_REGION_B", ""), "region id B (default: second region of the topology; refused with the capability single-region)")
+	fs.StringVar(&cfg.WorkloadKubeconfig, "workload-kubeconfig", env("ACCEPT_WORKLOAD_KUBECONFIG", ""), "kubeconfig of a region that runs Applications and no control plane; given together with --workload-region and --workload-class")
+	fs.StringVar(&cfg.WorkloadRegion, "workload-region", env("ACCEPT_WORKLOAD_REGION", ""), "region id of --workload-kubeconfig")
+	fs.StringVar(&cfg.WorkloadClass, "workload-class", env("ACCEPT_WORKLOAD_CLASS", ""), "class file of the checkout that --workload-kubeconfig is judged against (check NET-G17)")
 	fs.StringVar(&cfg.Org, "org", env("ACCEPT_ORG", ""), "Organization (default: the Sovereign's own internal Organization)")
-	fs.StringVar(&cfg.Environment, "environment", env("ACCEPT_ENVIRONMENT", ""), "Environment (default: the Org's only multi-region Environment; with the capability single-region its only one-region Environment)")
+	fs.StringVar(&cfg.Environment, "environment", env("ACCEPT_ENVIRONMENT", ""), "Environment (default: the Org's only multi-region Environment; with the capability single-region or a workload region its only one-region Environment)")
 	fs.StringVar(&cfg.Blueprint, "blueprint", env("ACCEPT_BLUEPRINT", "bp-wordpress-tenant"), "Blueprint under test")
 	fs.StringVar(&cfg.AppName, "name", env("ACCEPT_APP_NAME", ""), "Application name (default accept-<unix-ts>)")
 	fs.StringVar(&cfg.RegionIPs, "region-ips", env("ACCEPT_REGION_IPS", ""), "region→public IPs map for the DNS assertion: '<regionA>=ip,ip;<regionB>=ip'")
-	fs.StringVar(&cfg.Journeys, "journeys", env("ACCEPT_JOURNEYS", ""), "comma list of journeys to run (default J1,J2,J3,J4,J5; J1,J2,J5 with the capability single-region)")
+	fs.StringVar(&cfg.Journeys, "journeys", env("ACCEPT_JOURNEYS", ""), "comma list of journeys to run (default J1,J2,J3,J4,J5; J1,J2,J5 with the capability single-region or a workload region)")
 	fs.DurationVar(&cfg.InstallTimeout, "install-timeout", envDur("ACCEPT_INSTALL_TIMEOUT", 25*time.Minute), "J1 convergence timeout")
 	fs.DurationVar(&cfg.MoveTimeout, "move-timeout", envDur("ACCEPT_MOVE_TIMEOUT", 20*time.Minute), "J3/J4 convergence timeout")
 	fs.DurationVar(&cfg.DeleteTimeout, "delete-timeout", envDur("ACCEPT_DELETE_TIMEOUT", 10*time.Minute), "J5 removal timeout")
@@ -171,7 +174,7 @@ func run(mode string, args []string) int {
 	fs.BoolVar(&cfg.KeepOnFail, "keep-on-fail", envBool("ACCEPT_KEEP_ON_FAIL"), "skip J5 cleanup when an earlier journey failed (leave the app for debugging)")
 	_ = fs.Parse(args)
 	if !journeysNamed(fs) {
-		cfg.Journeys = suite.DefaultJourneys(cfg.Capabilities)
+		cfg.Journeys = suite.DefaultJourneysFor(cfg)
 	}
 	cfg.Session = os.Getenv("CATALYST_SESSION")
 	cfg.ReadOnly = mode == "discover"

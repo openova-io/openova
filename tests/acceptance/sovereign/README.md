@@ -26,7 +26,8 @@ ACCEPT_MINT=1 scripts/acceptance-sovereign.sh hw307 --record
 | `ACCEPT_CONSOLE` | `https://console.<env>.omani.works` | |
 | `ACCEPT_REGION_IPS` | each region's bootstrap-kit `CILIUM_LB_IPAM_CIDRS` (TEMPORARY) | `regionA=ip,ip;regionB=ip`. Used by the DNS assertion. |
 | `ACCEPT_ORG` / `ACCEPT_ENVIRONMENT` | discovered | Discovery picks the Sovereign's own (`kind=internal`) Org and that Org's only multi-region Environment, or its only one-region Environment with the capability `single-region`. |
-| `ACCEPT_JOURNEYS` | `J1,J2,J3,J4,J5` | `J1,J2,J5` with the capability `single-region`. |
+| `ACCEPT_JOURNEYS` | `J1,J2,J3,J4,J5` | `J1,J2,J5` with the capability `single-region` or a workload region. |
+| `ACCEPT_WORKLOAD_KUBECONFIG` / `_REGION` / `_CLASS` | empty | `--workload-kubeconfig`, `--workload-region`, `--workload-class`: a region that runs Applications and no control plane. All three or none; see "A workload region of another cluster class". |
 | `ACCEPT_INSTALL_TIMEOUT` / `_MOVE_` / `_DELETE_` | `25m` / `20m` / `10m` | |
 | `ACCEPT_COMMIT_BUDGET` | `5s` | Maximum wall time for one WordPress write. |
 | `ACCEPT_KEEP_ON_FAIL=1` | off | Skips J5 cleanup after a failure, so the app stays up for debugging. |
@@ -76,6 +77,39 @@ same seven steps with another provider: the deployment is named and has one
 region, the provider is the expected one, the nodes asked for are Ready, the
 bootstrap kit is Ready, J1 passed, J5 passed, and the wipe of the previous
 deployment left no orphan.
+
+## A workload region of another cluster class
+
+A Sovereign may have a region that runs Applications and no control plane, for
+example a managed cluster. Three values name it, all three or none: its
+kubeconfig, its region id and the class file it is judged against. Add them to
+the flags of a normal run:
+
+```bash
+sovereign-acceptance run <the flags of a normal run> \
+  --workload-kubeconfig <file> --workload-region <region> \
+  --workload-class infra/providers/huawei/cluster-classes/cce-standard-vpc.yaml \
+  --journeys J1,J2,J5
+```
+
+NET-G17 then judges that region too, with the same probes and against its own
+class file. A class with `mayHostControlPlane: false` is accepted for this region
+alone; the control-plane regions keep the class
+`platform/cluster-classes/reference-k3s-cilium.yaml`. J1, J2 and J5 place the
+Application with the topology `singleton` in the workload region and look for its
+workloads there. The Application objects, the console and everything else of the
+control plane are read on the control-plane regions, which the topology and the
+mesh steps count without the workload region. The record holds the region, its
+class and the class file in `subject.workload_region`.
+
+The run stops with exit code `3` before any step when only some of the three
+values are given, when the class file is not one of the checkout of `--repo-root`,
+when the region or the kubeconfig is also one of the control plane, when the run
+is `--run-in self`, or when the journey J3 or J4 is requested: there is no second
+region to move the Primary to.
+
+The unit tests judge a fake cluster. The class of a real managed cluster is proven
+by the record of a run against one, and by nothing else.
 
 ## When the Sovereign cannot be reached
 
@@ -511,7 +545,7 @@ platform namespace is a namespace without the label `openova.io/organization`.
 | NET-G06 Default deny | `check_policy_dials.go` | In a region, a row of `policy-dials.yaml` does not give what it expects. Each row is dialed with busybox `nc` (TCP, 3 seconds) from a Pod in its `from.namespace` with its `from.labels`, to `<service>.<namespace>.svc.cluster.local` or an IP address, on its port: `allow` passes when the connection is made, `deny` when the dial times out. A `deny` row to a Service also needs a ready endpoint of that Service (its EndpointSlices), or it fails, because nothing listens. A refused connection fails both. The Pod first dials the cluster DNS service on TCP port 53; when that does not connect, the row fails, because nothing was measured. The table cannot be read, or a dial Pod is not Ready within 180 seconds. |
 | NET-G10 Instance metadata blocked | `check_metadata_blocked.go` | In a region, a dial Pod without the label `network.openova.io/metadata-access` connects to `169.254.169.254` on TCP port 80, or is refused there, instead of timing out; or a dial Pod with that label set to `"true"` does not connect there, because then nothing answers at the address and a timeout proves nothing. Both Pods are on the Pod network in a namespace `net-metadata-<run>` of the check's own and dial with busybox `nc` (TCP, 3 seconds), each after a dial of the cluster DNS service on TCP port 53 that must connect, or its step fails. A dial Pod is not Ready within 180 seconds. |
 | NET-G15 Firewall proof | `check_waf.go` | No region holds a WebApplicationFirewall object (`webapplicationfirewalls.compose.openova.io`), or none serves the kind: one step fails with the name "no web application firewall in the path". For an object: its Gateway (`spec.gatewayRef.name`, in the namespace of the object) has no listener, or no HTTPRoute whose parentRefs name it gives a host name without a wildcard. WAF-1: a GET of `https://<host>/` does not answer 200 or a redirect. WAF-2: a request of the corpus `tests/waf/corpus/` to a host in mode `block` (its entry of `spec.hostOverrides`, else `spec.mode`) does not answer 403; an exclusion that lets one through fails it too. WAF-3: a corpus request to a host in mode `detect` answers 403, or no line in the logs of the `cilium-envoy` Pods of all regions holds `Coraza` and the query argument `net-g15=<run>-<host>-<entry>-` that marks the request; an implementation other than `coraza` has no log reader yet. A request that gets no answer fails, and the other requests to its host are not sent. A mode that no host is in measured nothing and fails its step. WAF-4: a TCP dial (5 seconds) connects to an ExternalIP of a Node on a listener port of the Gateway, or on 80 or 443 for implementation `native`, or to an address that a host resolves to on a listener port other than 80 and 443; with implementation `coraza` a listener of the Gateway is on 80 or 443; or there was no address to dial. WAF-5: a server-side dry-run update of the object with one more exclusion that expired yesterday is accepted, or the same with tomorrow is refused. |
-| NET-G17 Conformance profile of the class | `check_cluster_class.go` | The class file of the regions, `platform/cluster-classes/reference-k3s-cilium.yaml` of the checkout of `--repo-root` (the regions run the Sovereign's control plane, which only a class with `mayHostControlPlane: true` may), breaks `platform/cluster-classes/schema.json`, declares `mayHostControlPlane: false`, or declares a flag `true` that the suite has no probe for. In a region: a node does not run the class's distribution (`k3s`: a kubelet version with `+k3s`); a probe Pod is not Ready within 180 seconds; the probe of a flag the class declares `true` fails (the table of `platform/cluster-classes/README.md`); or two Pods that are not on the host network and have not finished share an address. A flag declared `false` is not probed and is named in the evidence of step 1 as `not_applicable`. |
+| NET-G17 Conformance profile of the class | `check_cluster_class.go` | The class file of the regions, `platform/cluster-classes/reference-k3s-cilium.yaml` of the checkout of `--repo-root` (the regions run the Sovereign's control plane, which only a class with `mayHostControlPlane: true` may), breaks `platform/cluster-classes/schema.json`, declares `mayHostControlPlane: false`, or declares a flag `true` that the suite has no probe for. In a region: a node does not run the class's distribution (`k3s`: a kubelet version with `+k3s`); a probe Pod is not Ready within 180 seconds; the probe of a flag the class declares `true` fails (the table of `platform/cluster-classes/README.md`); or two Pods that are not on the host network and have not finished share an address. A flag declared `false` is not probed and is named in the evidence of step 1 as `not_applicable`. With a workload region the same is judged there against the class file of `--workload-class`, which may declare `mayHostControlPlane: false`; the distribution `cce-standard-vpc` is a kubelet version of the form `v1.32.9-r20`. |
 | NET-G18 Full-size transfers between workers | `check_network_full_size.go` | A region has fewer than two workers (Ready, schedulable, without the label `node-role.kubernetes.io/control-plane`): not measured. A probe Pod on the host network of one of the first two workers by name is not Ready within 180 seconds. On a worker, the MTU of `cilium_host` (`/sys/class/net`) differs from the MTU of the interface that holds the node's InternalIP. A worker's `wget` of `http://<InternalIP>:9965/metrics` (the Hubble metrics listener of the other worker of its region, or of the first worker of another region from the first worker of its own) under `timeout 5` does not exit 0 with at least 16384 bytes. Before each such GET the same GET of the control-plane node of the destination's region must pass, else the pair fails as not measured. Runs in the cloud only: the local pack has at most one worker per region. |
 | SEC-G01 etcd at rest | `check_sec_etcd.go` | On a control-plane node the value of the canary is in the clear in the etcd file `/var/lib/rancher/k3s/server/db/etcd/member/snap/db` or in a write-ahead log file beside it, or a record of the canary in the etcd file does not hold `k8s:enc:secretbox:v1:`. The canary is the Secret `etcd-canary` with a random value that the check creates in its namespace. A node whose files hold no record of the canary fails: nothing was measured. A probe Pod on each node reads the files (`sec_probe.go`). |
 | SEC-G02 Node hygiene | `check_sec_node.go` | On a control-plane node the part after `::server:` of `/var/lib/rancher/k3s/server/token` is 64 lower-case hexadecimal characters, the form of a token derived from identifiers; `/etc/rancher/k3s/k3s.yaml` is missing or its mode is not 600; or a file `/var/lib/catalyst/*-secret.yaml` or `/var/lib/catalyst/flux-bootstrap.yaml` remains. The probe prints the class of the token, never the token. |

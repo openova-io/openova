@@ -77,15 +77,16 @@ func (r *runner) regionIDs() []string {
 
 // topology is the topology that J1 creates the Application with.
 func (r *runner) topology() string {
-	if r.single {
+	if r.oneRegionApp() {
 		return topologyOneRegion
 	}
 	return topologyTwoRegions
 }
 
-// title gives the title of a step: a run with one region names one region.
+// title gives the title of a step: a run that places its Application in one
+// region names one region.
 func (r *runner) title(two, one string) string {
-	if r.single {
+	if r.oneRegionApp() {
 		return one
 	}
 	return two

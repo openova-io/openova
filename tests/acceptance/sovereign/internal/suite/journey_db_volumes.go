@@ -19,7 +19,7 @@ const dbVolumesKey = "db_volumes"
 // label cnpg.io/cluster with the name of a CNPG Cluster of the Application.
 func (r *runner) recordDBVolumes(ctx context.Context, ev Evidence) {
 	volumes, unread := map[string][]string{}, []string{}
-	for _, reg := range r.regions() {
+	for _, reg := range r.appRegions() {
 		clusters, err := r.cnpgFor(ctx, reg)
 		if err != nil {
 			unread = append(unread, err.Error())

@@ -35,6 +35,9 @@ type runner struct {
 	// single is true for a run on a Sovereign with one region
 	// (single_region.go). B stays empty, and nothing may read it.
 	single bool
+	// workload is the workload region of the run (workload_region.go), nil
+	// without one. It is no region of the control plane: regions leaves it out.
+	workload *WorkloadRegion
 	// reach holds the retry policies of the discovery (reach.go).
 	reach *reach
 
@@ -67,6 +70,10 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		cfg.Console = "https://console." + cfg.Env + ".omani.works"
 	}
 	single, err := singleRegionMode(cfg)
+	if err != nil {
+		return nil, err
+	}
+	workload, err := readWorkload(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -140,9 +147,13 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 			RunIn: cfg.RunIn, Capabilities: splitList(cfg.Capabilities), Checks: []CheckResult{},
 			Candidate: Candidate{ID: cfg.CandidateID, Commit: headCommit(cfg.RepoRoot)},
 			Producer:  producerFromEnv(os.Getenv)},
-		A:      kube.Region{Kubeconfig: cfg.KubeconfigA},
-		B:      kube.Region{Kubeconfig: cfg.KubeconfigB},
-		single: single,
+		A:        kube.Region{Kubeconfig: cfg.KubeconfigA},
+		B:        kube.Region{Kubeconfig: cfg.KubeconfigB},
+		single:   single,
+		workload: workload,
+	}
+	if workload != nil {
+		r.run.Subject[workloadRegionKey] = workload.evidence()
 	}
 	r.api.ReadOnly = cfg.ReadOnly
 	// The session outlives no long run: an answer HTTP 401 renews it once (signin.go).
@@ -196,7 +207,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		// The steps of the first look join the record after the journeys,
 		// so that no journey sees them.
 		r.run.Steps = append(r.run.Steps, firstLook...)
-		cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: r.regions(), API: r.api,
+		cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: r.regions(), Workload: r.workload, API: r.api,
 			Candidate: r.run.Candidate, RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, NodesRequested: nodesRequested,
 				PreviousDeploymentID: previousID, PreviousWipeOrphans: previousOrphans, Preflight: preflight, APIPortOutside: apiPortOutside,
 				PeerPortsOutside: peerPortsOutside, ParentCustody: parentCustody}, Caps: map[string]bool{}}
