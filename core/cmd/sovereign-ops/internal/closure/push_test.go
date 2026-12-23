@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"sigs.k8s.io/yaml"
@@ -176,6 +177,8 @@ func TestPackPushRefusals(t *testing.T) {
 	t.Cleanup(starting.Close)
 	gone := httptest.NewServer(http.NotFoundHandler())
 	gone.Close()
+	goneTLS := httptest.NewTLSServer(http.NotFoundHandler())
+	goneTLS.Close()
 	for name, c := range map[string]struct {
 		key, value, want string
 		transient        bool
@@ -187,6 +190,7 @@ func TestPackPushRefusals(t *testing.T) {
 		"unknown consume":             {"SOVEREIGN_CONSUME", "both", `SOVEREIGN_CONSUME is "both"`, false},
 		"Gitea still starts":          {"GITOPS_REPO_URL", starting.URL + "/openova/provider-pack", "answered HTTP 502", true},
 		"Gitea does not answer":       {"GITOPS_REPO_URL", gone.URL + "/openova/provider-pack", "--pack-repo: GET", true},
+		"registry does not answer":    {"ORIGIN_REGISTRY_HOST", goneTLS.Listener.Addr().String(), "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := pushGitea(t)
@@ -203,6 +207,85 @@ func TestPackPushRefusals(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// git writes warnings to the standard error and exits 0; the tag exists only
+// when the answer names it.
+func TestPackPushAWarningIsNotTheTag(t *testing.T) {
+	for name, c := range map[string]struct {
+		script string
+		want   bool
+	}{
+		"warning, no tag":      {"echo 'warning: something' >&2", false},
+		"warning with the tag": {`printf 'warning: 0123\trefs/tags/v1\n' >&2`, false},
+		"another tag":          {`printf '0123\trefs/tags/v10\n'`, false},
+		"the tag":              {`printf '0123\trefs/tags/v1\n'`, true},
+		"warning and a tag":    {`echo 'warning: something' >&2; printf '0123\trefs/tags/v1\n'`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			git := filepath.Join(t.TempDir(), "git")
+			err := os.WriteFile(git, []byte("#!/bin/sh\n"+c.script+"\nexit 0\n"), 0o700) //nolint:gosec // G306: a program of the test, it must be executable
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := newPackRepo("http://git.example.test/openova/provider-pack", "", "eA==", git)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := p.tagExists(context.Background(), "v1"); err != nil || got != c.want {
+				t.Fatalf("tag exists %v, error %v; want %v", got, err, c.want)
+			}
+		})
+	}
+}
+
+// Every request to Gitea can meet a server that restarts or is busy: the Job
+// tries again (exit code 75) and the pack arrives once Gitea answers.
+func TestPackPushTriesAgainWhenGiteaIsBusy(t *testing.T) {
+	x := newFixture(t)
+	for name, c := range map[string]struct {
+		part string // of the request that is refused
+		code int
+		want string
+	}{
+		"API 429":       {"/api/v1/", http.StatusTooManyRequests, "answered HTTP 429"},
+		"API 408":       {"/api/v1/", http.StatusRequestTimeout, "answered HTTP 408"},
+		"ls-remote 503": {"service=git-upload-pack", http.StatusServiceUnavailable, "git ls-remote"},
+		"push 503":      {"service=git-receive-pack", http.StatusServiceUnavailable, "git push"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := pushGitea(t)
+			var ready atomic.Bool
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !ready.Load() && strings.Contains(r.URL.RequestURI(), c.part) {
+					w.WriteHeader(c.code)
+					return
+				}
+				g.srv.Config.Handler.ServeHTTP(w, r)
+			}))
+			t.Cleanup(front.Close)
+			p := newPushRun(t, x, front.URL)
+			ev, err := p.run()
+			if !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("evidence %q, error %v; want %q, transient", ev, err, c.want)
+			}
+			ready.Store(true)
+			if ev, err := p.run(); err != nil || !has(ev, "pushed "+packRep) {
+				t.Fatalf("Gitea answers again: evidence %q, error %v", ev, err)
+			}
+		})
+	}
+}
+
+// A git that is not in the image is not repaired by a retry.
+func TestPackPushWithoutGitIsPermanent(t *testing.T) {
+	p, err := newPackRepo("http://git.example.test/openova/provider-pack", "", "eA==", filepath.Join(t.TempDir(), "absent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.tagExists(context.Background(), "v1"); err == nil || errors.Is(err, ops.ErrTransient) {
+		t.Fatalf("error %v; want a permanent one", err)
 	}
 }
 

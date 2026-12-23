@@ -10,8 +10,8 @@
 # finds the tag writes nothing and reads no registry.
 #
 # The pack comes from the registry the Sovereign consumes: the origin until the
-# cutover, its own registry after it. So a Sovereign adds machines from its own
-# NodePool before the cutover too.
+# cutover, its own registry after it. So the repository is filled before the
+# cutover too.
 #
 # A CronJob and not a Job: the local Gitea may start later than this folder, a
 # new release brings a new tag, and the writer region may move. In a follower

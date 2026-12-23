@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 )
@@ -145,9 +148,26 @@ func consumedRegistry(getenv func(string) string, loginFile, dir string) (*regis
 func (p *packRepo) tagExists(ctx context.Context, tag string) (bool, error) {
 	out, err := p.run(ctx, "", "ls-remote", "--tags", p.url, "refs/tags/"+tag)
 	if err != nil {
-		return false, fmt.Errorf("--pack-repo: git ls-remote %s: %v: %s", p.url, err, out)
+		return false, remoteFailed("ls-remote "+p.url, out, err)
 	}
-	return out != "", nil
+	for line := range strings.Lines(out) {
+		if strings.HasSuffix(strings.TrimSpace(line), "\trefs/tags/"+tag) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// remoteFailed is the error of a git command that speaks with the repository.
+// Git gives one exit code for a server that restarts, a connection that breaks
+// and a refusal, so a retry may change it: the caller asks again a few times.
+// A git that did not run at all is not changed by a retry.
+func remoteFailed(what, out string, err error) error {
+	failed := fmt.Errorf("--pack-repo: git %s: %w: %s", what, err, out)
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		return ops.Transient(failed)
+	}
+	return failed
 }
 
 func (p *packRepo) present(tag string) string {
@@ -155,10 +175,11 @@ func (p *packRepo) present(tag string) string {
 }
 
 // answered is the error of an answer of the Gitea API that is not the wanted
-// one: a retry may change a 5xx (a Gitea that still starts), nothing else.
+// one: a retry may change a 5xx (a Gitea that still starts), a 429 (too many
+// requests) and a 408 (a request that took too long), no other answer.
 func answered(code int, format string, args ...any) error {
 	err := fmt.Errorf(format, args...)
-	if code >= 500 {
+	if code >= 500 || code == http.StatusTooManyRequests || code == http.StatusRequestTimeout {
 		return ops.Transient(err)
 	}
 	return err

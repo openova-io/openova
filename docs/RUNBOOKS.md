@@ -569,14 +569,6 @@ Cilium's `reserved:ingress` endpoint is not covered by default-deny NotIn-namesp
 
 ### 2.10a Delivering a newly published chart or image to a cut-over Sovereign (#5640)
 
-The CronJob `catalyst/pack-push` (`clusters/_template/release-sync/pack-push.yaml`,
-the same slot `06c-release-sync`) fills the local repository
-`openova/provider-pack`, from which the Workspaces of the cloud take their
-module: every ten minutes, in the writer region, before and after the cutover,
-it pushes the provider pack of the running release as the tag `v<release>` when
-that tag is absent. A Workspace that reports that it cannot find the tag is
-answered by the log of the last Job of that CronJob.
-
 After cutover the Sovereign's local Harbor and local Gitea are the only sources
 it reconciles from. A new release reaches it through release-sync (SOV-520):
 the CronJob `flux-system/release-sync` (`clusters/_template/release-sync/cronjob.yaml`,
@@ -596,6 +588,16 @@ Sovereign that ran it, and nothing reads them. Delete them once:
 ```bash
 kubectl -n catalyst delete configmap self-sovereign-cutover-daytwo-request self-sovereign-cutover-daytwo-delivery self-sovereign-cutover-daytwo-missing --ignore-not-found
 ```
+
+### 2.10b The provider pack repository of the local Gitea
+
+The CronJob `catalyst/pack-push` (`clusters/_template/release-sync/pack-push.yaml`,
+bootstrap-kit slot `06c-release-sync`) fills the local repository
+`openova/provider-pack`, from which the Workspaces of the cloud take their
+module: every ten minutes, in the writer region, before and after the cutover,
+it pushes the provider pack of the running release as the tag `v<release>` when
+that tag is absent. When a Workspace reports that it cannot find the tag, read
+the log of the last Job of that CronJob.
 
 ### 2.11 Per-instance verification ledger
 

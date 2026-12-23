@@ -111,29 +111,36 @@ func (o Options) pushPack(ctx context.Context, rel *release.Release) (string, er
 	}
 	msg := fmt.Sprintf("provider pack %s@%s of the release %s", a.Path, a.Digest, rel.Version)
 	// add -A -f: every file of the pack, whatever a .gitignore of the pack names.
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A", "-f"}, {"commit", "-q", "-m", msg}, {"push", "-q", p.url, "HEAD:refs/tags/" + tag}} {
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A", "-f"}, {"commit", "-q", "-m", msg}} {
 		if out, err := p.run(ctx, tree, args...); err != nil {
-			return "", fmt.Errorf("--pack-repo: git %s: %v: %s", args[0], err, out)
+			return "", fmt.Errorf("--pack-repo: git %s: %w: %s", args[0], err, out)
 		}
+	}
+	if out, err := p.run(ctx, tree, "push", "-q", p.url, "HEAD:refs/tags/"+tag); err != nil {
+		return "", remoteFailed("push "+p.url, out, err)
 	}
 	sha, err := p.run(ctx, tree, "rev-parse", "HEAD")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("--pack-repo: git rev-parse: %w: %s", err, sha)
 	}
 	return fmt.Sprintf("pack repository %s: pushed %s@%s as the tag %s (commit %s)", p.url, a.Path, a.Digest, tag, strings.TrimSpace(sha)), nil
 }
 
 // run runs git with the login as an HTTP header given through the
 // environment (never on the command line, never in the address), a fixed
-// identity and fixed dates, so one pack always gives one commit.
+// identity and fixed dates, so one pack always gives one commit. The answer is
+// the standard output alone, because git exits 0 with a warning on the standard
+// error; of a run that failed it is both, because the reason stands there.
 func (p *packRepo) run(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, p.git, args...) // #nosec G204 -- git with fixed subcommands and the address of --pack-repo
 	cmd.Dir = dir
 	cmd.Env = gitEnv(os.Environ(), p.login, strings.HasPrefix(p.url, "https://"))
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	return strings.TrimSpace(out.String()), err
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	if err := cmd.Run(); err != nil {
+		return strings.TrimSpace(out.String() + "\n" + errs.String()), err
+	}
+	return strings.TrimSpace(out.String()), nil
 }
 
 // gitEnv is the environment of git: the process's without GIT_SSL_NO_VERIFY
