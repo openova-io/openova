@@ -17,7 +17,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 sts="$("$helm" template agenity "$chart_dir" --namespace acme \
   --set sovereignFqdn=acme.omani.homes \
   --set "httpRoute.hostnames[0]=agenity.acme.omani.homes" \
-  --set oidcGate.issuerHost=t99.omani.works 2>/dev/null | yq 'select(.kind == "StatefulSet")')"
+  --set oidcGate.issuerHost=t99.omani.works \
+  --set "oidcGate.allowedGroups[0]=acme" 2>/dev/null | yq 'select(.kind == "StatefulSet")')"
 [ -n "$sts" ] || fail "no StatefulSet rendered"
 chepherd='.spec.template.spec.containers[] | select(.name == "chepherd")'
 

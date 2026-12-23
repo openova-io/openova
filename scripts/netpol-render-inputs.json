@@ -110,7 +110,8 @@
     "set": [
       "networkPolicy.enabled=true",
       "sovereignFqdn=t99.omani.works",
-      "oidcGate.enabled=true"
+      "oidcGate.enabled=true",
+      "oidcGate.allowedGroups[0]=acme"
     ]
   },
   "products/continuum/chart": {
