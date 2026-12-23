@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T08:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-23T08:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -299,7 +299,7 @@ flowchart LR
 | [#11255](https://github.com/openova-io/openova/issues/11255) | feat(axon): OpenAI/vLLM parity, cache-aware stateless turns, cache-affine login  | Other |
 | [#11289](https://github.com/openova-io/openova/issues/11289) | CMP-154 Secrets axis: the signals of the secrets area | Other |
 | [#11301](https://github.com/openova-io/openova/issues/11301) | bp-agenity: a restart of the workspace Pod loses the daemon's data | Other |
-| [#11310](https://github.com/openova-io/openova/issues/11310) | bp-agenity: agents lose the runtime's own tools and the image reports no version | Other |
+| [#11310](https://github.com/openova-io/openova/issues/11310) | bp-agenity: the sign-in screen reports a failure after a sign-in that worked, an | Other |
 
 ---
 
@@ -307,13 +307,20 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-23T08:36 | [#11308](https://github.com/openova-io/openova/pull/11308) | fix(infra/aws): the control-plane machine can reach the publ |  |
+| 2026-12-23T08:39 | [#11307](https://github.com/openova-io/openova/pull/11307) | fix(ci): publish the listed OpenTofu provider packages from  |  |
+| 2026-12-23T08:38 | [#11306](https://github.com/openova-io/openova/pull/11306) | fix(gate): the foundation gate measures every region, API se |  |
+| 2026-12-23T08:38 | [#11305](https://github.com/openova-io/openova/pull/11305) | #11295 | test(acceptance): judge a workload region of a managed clust |
+| 2026-12-23T08:36 | [#11304](https://github.com/openova-io/openova/pull/11304) | fix(aws): a worker gets the registry map and login of its co |  |
 | 2026-12-23T08:19 | [#11302](https://github.com/openova-io/openova/pull/11302) | #11301 | fix(agenity): the daemon keeps its data on the persistent vo |
+| 2026-12-23T08:35 | [#11299](https://github.com/openova-io/openova/pull/11299) | fix(catalyst-api): the release check signs in to read a priv |  |
 | 2026-12-23T06:34 | [#11298](https://github.com/openova-io/openova/pull/11298) | fix(ci-runner): the repository's own runner stages and signs |  |
 | 2026-12-23T06:49 | [#11297](https://github.com/openova-io/openova/pull/11297) | #7087 | docs(runbooks): the virtual-machine migration runbook and it |
 | 2026-12-23T06:17 | [#11296](https://github.com/openova-io/openova/pull/11296) | fix(release-cut): the cut's job has the registry credential  |  |
 | 2026-12-23T06:49 | [#11295](https://github.com/openova-io/openova/pull/11295) | test(acceptance): judge a single-region Sovereign on a new c |  |
 | 2026-12-22T20:32 | [#11293](https://github.com/openova-io/openova/pull/11293) | #7087 | docs(ledger): plan update |
 | 2026-12-22T21:32 | [#11292](https://github.com/openova-io/openova/pull/11292) | fix(huawei): the sweep counts only the deployment's own, rea |  |
+| 2026-12-23T08:37 | [#11291](https://github.com/openova-io/openova/pull/11291) | feat(catalog): mark the 32 proven Blueprints as supported (S |  |
 | 2026-12-22T19:59 | [#11288](https://github.com/openova-io/openova/pull/11288) | #7087 | docs(ledger): plan update |
 | 2026-12-22T19:32 | [#11287](https://github.com/openova-io/openova/pull/11287) | fix(catalog): six Blueprint cards name no installation in th |  |
 | 2026-12-22T18:20 | [#11286](https://github.com/openova-io/openova/pull/11286) | fix: two install stoppers of a pair in two clouds (pull secr |  |
@@ -324,19 +331,12 @@ flowchart LR
 | 2026-12-22T17:59 | [#11281](https://github.com/openova-io/openova/pull/11281) | fix(continuum): the catalogue card is at v1, as the service  |  |
 | 2026-12-22T17:10 | [#11280](https://github.com/openova-io/openova/pull/11280) | fix(test): the encrypted-path check counts only after it saw |  |
 | 2026-12-22T16:51 | [#11279](https://github.com/openova-io/openova/pull/11279) | #8285 | docs(ledger): plan update |
+| 2026-12-23T08:37 | [#11277](https://github.com/openova-io/openova/pull/11277) | #11114 | feat(guards): hard-zero directories for provider names; reti |
+| 2026-12-23T08:36 | [#11276](https://github.com/openova-io/openova/pull/11276) | fix(blueprint): the Blueprint definition serves and stores v |  |
 | 2026-12-22T17:17 | [#11275](https://github.com/openova-io/openova/pull/11275) | #11257 | fix: everything the first two-cloud installation needs befor |
 | 2026-12-22T10:47 | [#11268](https://github.com/openova-io/openova/pull/11268) | #5762 | fix(marketplace): the storefront offers only credit and vouc |
 | 2026-12-22T10:09 | [#11260](https://github.com/openova-io/openova/pull/11260) | #915 | fix(organization): a new Organization's mail app reads the c |
 | 2026-12-22T09:56 | [#11258](https://github.com/openova-io/openova/pull/11258) | fix(catalyst-api): a restarted parent keeps every region's n |  |
-| 2026-12-22T10:25 | [#11257](https://github.com/openova-io/openova/pull/11257) | #4350 | fix(aws): the AWS overlay writes the kit keys its pack relie |
-| 2026-12-22T08:37 | [#11254](https://github.com/openova-io/openova/pull/11254) | #11167 | fix(aws): a region carries up to 80 workers, the 15 machines |
-| 2026-12-22T09:26 | [#11253](https://github.com/openova-io/openova/pull/11253) | fix(api): each region of a two-provider pair carries the clu |  |
-| 2026-12-22T01:16 | [#11251](https://github.com/openova-io/openova/pull/11251) | #11249 | fix(providers): the aws profile offers the two sizes a free- |
-| 2026-12-22T00:35 | [#11250](https://github.com/openova-io/openova/pull/11250) | #11245 | fix(guards): the direct-pin test reads the tag from the tree |
-| 2026-12-22T07:19 | [#11249](https://github.com/openova-io/openova/pull/11249) | #11252 | fix(aws): the control plane boots from the image of the pinn |
-| 2026-12-22T00:58 | [#11248](https://github.com/openova-io/openova/pull/11248) | #9492 | fix(ci): the runner runs a job that calls a reusable workflo |
-| 2026-12-21T22:10 | [#11247](https://github.com/openova-io/openova/pull/11247) | fix(ci): the runner records a dispatch from a job that runs  |  |
-| 2026-12-21T22:19 | [#11246](https://github.com/openova-io/openova/pull/11246) | #11242 | fix(firstboot): the program composes the release registry's  |
 
 ---
 
