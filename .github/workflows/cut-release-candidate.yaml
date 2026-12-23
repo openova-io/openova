@@ -146,6 +146,11 @@ jobs:
       # (scripts/ci-runner/run-workflow.sh rewrites secrets.GITHUB_TOKEN in the env of a step that
       # runs "helm registry login"), the one secret a dry cut is handed; on GitHub
       # secrets.GITHUB_TOKEN is the workflow token.
+      # The cut signs each chart it pushes with cosign, and cosign reads the login of the
+      # container tools (~/.docker/config.json), which "helm registry login" does not write: a
+      # cut with the helm login alone pushed a chart and its signature was refused, "accessing
+      # image: GET https://ghcr.io/token?scope=repository:...:pull: UNAUTHORIZED: authentication
+      # required". So the same credential is logged in for cosign, in the same step.
       - name: Log in to the chart registry
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
@@ -155,6 +160,7 @@ jobs:
           set -euo pipefail
           dirname "$SYFT" >> "$GITHUB_PATH"
           echo "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+          echo "$GH_TOKEN" | cosign login ghcr.io --username "$ACTOR" --password-stdin
       - name: Push access for rc/<id>
         if: ${{ !inputs.dry_run }}
         uses: ./.github/actions/use-release-writer
