@@ -257,10 +257,10 @@ ownZone:
     nameserver: powerdns.powerdns.svc.cluster.local:53
     # The TSIG key: its name in PowerDNS (bp-powerdns regions.challengeKeyName)
     # and the Secret with its hmac-sha256 secret, the reflector's mirror of the
-    # copy bp-powerdns writes (generatedSecrets.acme-challenge-key).
+    # copy bp-powerdns writes (generatedSecrets.acme-solver-key).
     keyName: acme-challenge
     keySecretRef:
-      name: acme-challenge-key
+      name: acme-solver-key
       key: password
 
 # ─── ClusterIssuer (paired with the webhook) ─────────────────────────────

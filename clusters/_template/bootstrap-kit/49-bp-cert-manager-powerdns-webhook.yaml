@@ -61,7 +61,7 @@
 # the other region here, and nothing of the parent.
 #
 # Credentials: `powerdns-webhook-api-key`, the key of the Sovereign's own
-# PowerDNS, and with two or more regions `acme-challenge-key`, the key of those
+# PowerDNS, and with two or more regions `acme-solver-key`, the key of those
 # updates, one value in every region; bp-powerdns writes both. SOV-311 removed
 # the Secret `powerdns-api-credentials` (the key of the parent's PowerDNS) from
 # the kit and from cloud-init.

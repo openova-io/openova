@@ -137,14 +137,14 @@ generatedSecrets:
   # not to names: it can change any record of the zones of this Sovereign.
   # The primary region generates it once, into its own store and each peer's.
   # cert-manager reads its key only from a Secret in its own namespace, so in
-  # every region the Secret acme-challenge-key is mirrored there and nowhere
+  # every region the Secret acme-solver-key is mirrored there and nowhere
   # else; the name server's Jobs read the mounted copy. 64 letters and digits,
   # a valid base64 secret for hmac-sha256. A new key is a new epoch.
   # onlyWithPeers: rendered when the own zone is delegated and `regions.json`
   # lists two or more regions, else not at all.
-  acme-challenge-key:
+  acme-solver-key:
     delivery: synced
-    registerId: acme-challenge-key
+    registerId: acme-solver-key
     epoch: 1
     onlyWithPeers: true
     sharedAcrossRegions: true
@@ -817,7 +817,7 @@ delegatedZone:
 #     the API key or anything else, one entry that reaches every region and
 #     that the Job reads as a file mounted by the CSI driver;
 #   - an update signed with that key or with `challengeKeyName`, whose secret
-#     is the store entry generatedSecrets.acme-challenge-key, sent from
+#     is the store entry generatedSecrets.acme-solver-key, sent from
 #     `updateFrom`, is accepted by every region; a secondary forwards it to
 #     the writer, over TCP to port 53, and answers with the writer's answer
 #     (forward-dnsupdate, the name server's default);

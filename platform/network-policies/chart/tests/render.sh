@@ -402,7 +402,7 @@ cat > "$TMP/expected-edge.yaml" <<'EOF'
 EOF
 
 # The egress of the cert-manager controller to that server.
-cat > "$TMP/expected-challenge-out.yaml" <<'EOF'
+cat > "$TMP/expected-solver-out.yaml" <<'EOF'
       - toEndpoints:
         - matchLabels:
             app.kubernetes.io/name: powerdns
@@ -417,7 +417,7 @@ EOF
 
 # The ingress of the PowerDNS server: the controller of cert-manager, whose
 # solver in a region with copies of the zones sends signed updates.
-cat > "$TMP/expected-challenge-in.yaml" <<'EOF'
+cat > "$TMP/expected-solver-in.yaml" <<'EOF'
     ingress:
       - fromEndpoints:
         - matchLabels:
@@ -793,8 +793,8 @@ check_chart() {
       local which
       for which in none two; do
         sed -n '/^    ingress:$/,$p' "$w/edge-$which-pod.yaml" | sed '/^    egress:$/,$d' > "$w/edge-$which-ingress.yaml"
-        if ! cmp -s "$w/edge-$which-ingress.yaml" "$TMP/expected-challenge-in.yaml"; then
-          echo "R4: the ingress of the PowerDNS server (registry: $which) is not exactly that of expected-challenge-in.yaml, so a region with copies of the zones gets no certificate"
+        if ! cmp -s "$w/edge-$which-ingress.yaml" "$TMP/expected-solver-in.yaml"; then
+          echo "R4: the ingress of the PowerDNS server (registry: $which) is not exactly that of expected-solver-in.yaml, so a region with copies of the zones gets no certificate"
           bad=1
         fi
       done
@@ -816,11 +816,11 @@ check_chart() {
       echo "R4: the render of cert-manager failed: $(tr '\n' ' ' < "$w/challenge.yaml.err" | cut -c1-200)"
       bad=1
     else
-      object "$w/challenge.yaml" allow-cert-manager "$w/challenge-obj.yaml"
-      podspec "$w/challenge-obj.yaml" '        app.kubernetes.io/component: controller' "$w/challenge-pod.yaml"
-      sed -n '/^      - toEndpoints:$/,$p' "$w/challenge-pod.yaml" > "$w/challenge-egress.yaml"
-      if ! cmp -s "$w/challenge-egress.yaml" "$TMP/expected-challenge-out.yaml"; then
-        echo "R4: the egress of the cert-manager controller to PowerDNS is not exactly that of expected-challenge-out.yaml"
+      object "$w/challenge.yaml" allow-cert-manager "$w/solver-obj.yaml"
+      podspec "$w/solver-obj.yaml" '        app.kubernetes.io/component: controller' "$w/solver-pod.yaml"
+      sed -n '/^      - toEndpoints:$/,$p' "$w/solver-pod.yaml" > "$w/solver-egress.yaml"
+      if ! cmp -s "$w/solver-egress.yaml" "$TMP/expected-solver-out.yaml"; then
+        echo "R4: the egress of the cert-manager controller to PowerDNS is not exactly that of expected-solver-out.yaml"
         bad=1
       fi
     fi

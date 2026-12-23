@@ -163,7 +163,7 @@ for i in 0 1; do
   for z in 0 1; do
     zone="$(echo "t1.sov.test pool.test" | cut -d ' ' -f $((z + 1)))"
     got="$(yq -N "select(di == $i) | [(.spec.acme.solvers | length | tostring), (.spec.acme.solvers[$z].selector.dnsZones | join(\",\")), (.spec.acme.solvers[$z].dns01 | keys | join(\",\")), .spec.acme.solvers[$z].dns01.rfc2136.nameserver, .spec.acme.solvers[$z].dns01.rfc2136.tsigKeyName, .spec.acme.solvers[$z].dns01.rfc2136.tsigAlgorithm, .spec.acme.solvers[$z].dns01.rfc2136.tsigSecretSecretRef.name, .spec.acme.solvers[$z].dns01.rfc2136.tsigSecretSecretRef.key] | join(\" \")" "$tmp/follower.yaml" | sed '/^$/d')"
-    want="2 $zone rfc2136 powerdns.powerdns.svc.cluster.local:53 acme-challenge HMACSHA256 acme-challenge-key password"
+    want="2 $zone rfc2136 powerdns.powerdns.svc.cluster.local:53 acme-challenge HMACSHA256 acme-solver-key password"
     [ "$got" = "$want" ] || fail "Z6 issuer $i solver $z of the other region is '$got', want '$want'"
   done
 done
