@@ -1,19 +1,64 @@
-// Lists of what an organization keeps: the store knows only ids, so each kind has one more value
-// there, with an entry for each kept object, the oldest first.
+// What an organization keeps of one kind, and the list of it: the store knows only ids, so each kind
+// has one more value there, with an entry for each kept object, the oldest first.
 import type { ResponseStore } from "../store.js";
 import { bad, type Json } from "./shared.js";
 
-/** Entries of one list; the oldest leave it first, and are still found by their id. */
-export const MAX_LISTED = 10_000;
+/** The longest list, in characters: it is read and written whole. The oldest entries leave it first, and are still found by their id. */
+export const MAX_LIST = 1024 * 1024;
 
 export class Listed<T extends { id: string }> {
-  /** The last change of each organization's list: the next one waits for it, so that none is lost. */
-  private last = new Map<string, Promise<void>>();
+  /** The last change of each organization: the next one waits for it, so that none is lost and nothing deleted comes back. */
+  private last = new Map<string, Promise<unknown>>();
+  private name: string;
 
-  constructor(private store: ResponseStore, private kind: string) {}
+  constructor(private store: ResponseStore, kind: string) {
+    this.name = `list-${kind}`;
+  }
 
+  /** The entries whose object is still there. */
   async all(organization: string): Promise<T[]> {
-    const value = await this.store.get(organization, `list-${this.kind}`);
+    return (await this.read(organization)).filter((e) => this.store.has(organization, e.id));
+  }
+
+  /** The value of an object. The list is used with it, so it lives as long as what it lists. */
+  async get(organization: string, id: string): Promise<string | undefined> {
+    const value = await this.store.get(organization, id);
+    if (value !== undefined) await this.store.touch(organization, this.name);
+    return value;
+  }
+
+  /** Keeps an object; false when the store has no room for it. */
+  keep(organization: string, entry: T, value: string): Promise<boolean> {
+    return this.alone(organization, async () => {
+      await this.store.put(organization, entry.id, value);
+      if (!this.store.has(organization, entry.id)) return false;
+      await this.write(organization, [...(await this.all(organization)), entry]);
+      return true;
+    });
+  }
+
+  /** Gives an object another value and entry, from its present value; undefined when there is none. */
+  change<R extends { entry: T; value: string }>(organization: string, id: string, to: (value: string) => R): Promise<R | undefined> {
+    return this.alone(organization, async () => {
+      const value = await this.store.get(organization, id);
+      if (value === undefined) return undefined;
+      const next = to(value);
+      await this.store.put(organization, id, next.value);
+      await this.write(organization, (await this.all(organization)).map((e) => (e.id === id ? next.entry : e)));
+      return next;
+    });
+  }
+
+  remove(organization: string, id: string): Promise<boolean> {
+    return this.alone(organization, async () => {
+      const there = await this.store.delete(organization, id);
+      if (there) await this.write(organization, await this.all(organization));
+      return there;
+    });
+  }
+
+  private async read(organization: string): Promise<T[]> {
+    const value = await this.store.get(organization, this.name);
     try {
       return value === undefined ? [] : (JSON.parse(value) as T[]);
     } catch {
@@ -22,22 +67,17 @@ export class Listed<T extends { id: string }> {
     }
   }
 
-  add(organization: string, entry: T): Promise<void> {
-    return this.change(organization, (list) => [...list.filter((e) => e.id !== entry.id), entry].slice(-MAX_LISTED));
+  private async write(organization: string, entries: T[]): Promise<void> {
+    const texts = entries.map((e) => JSON.stringify(e));
+    let size = texts.reduce((n, t) => n + t.length + 1, 0);
+    let first = 0;
+    while (size > MAX_LIST && first < texts.length) size -= texts[first++].length + 1;
+    await this.store.put(organization, this.name, `[${texts.slice(first).join(",")}]`);
   }
 
-  replace(organization: string, entry: T): Promise<void> {
-    return this.change(organization, (list) => list.map((e) => (e.id === entry.id ? entry : e)));
-  }
-
-  remove(organization: string, ids: ReadonlySet<string>): Promise<void> {
-    return this.change(organization, (list) => list.filter((e) => !ids.has(e.id)));
-  }
-
-  private change(organization: string, to: (list: T[]) => T[]): Promise<void> {
-    const before = this.last.get(organization) ?? Promise.resolve();
-    const next = before.then(async () => this.store.put(organization, `list-${this.kind}`, JSON.stringify(to(await this.all(organization)))));
-    const settled = next.catch(() => undefined).then(() => {
+  private alone<R>(organization: string, work: () => Promise<R>): Promise<R> {
+    const next = (this.last.get(organization) ?? Promise.resolve()).then(work);
+    const settled: Promise<unknown> = next.catch(() => undefined).then(() => {
       if (this.last.get(organization) === settled) this.last.delete(organization);
     });
     this.last.set(organization, settled);
@@ -47,7 +87,7 @@ export class Listed<T extends { id: string }> {
 
 export interface PageRules { limit: number; max: number; order: "asc" | "desc" }
 
-/** One page as OpenAI cuts it. `load` gives the object of an entry; one the store has dropped since is passed over. */
+/** One page as OpenAI cuts it. `load` gives the object of an entry, or undefined for one that is passed over: not asked for, or gone since. */
 export async function pageOf<T extends { id: string }>(entries: T[], query: Json, rules: PageRules, load: (entry: T) => Promise<Json | undefined>): Promise<Json> {
   const order = query.order ?? rules.order;
   if (order !== "asc" && order !== "desc") throw bad("Invalid value for 'order': supported values are 'asc' and 'desc'.", "order");

@@ -10,6 +10,10 @@ export interface ResponseStore {
   get(organization: string, id: string): Promise<string | undefined>;
   put(organization: string, id: string, value: string): Promise<void>;
   delete(organization: string, id: string): Promise<boolean>;
+  /** Whether there is one; this is no use. */
+  has(organization: string, id: string): boolean;
+  /** A use without a read. */
+  touch(organization: string, id: string): Promise<void>;
 }
 
 export interface StoreOptions {
@@ -61,12 +65,31 @@ export class LruStore implements ResponseStore {
       try {
         value = await readFile(this.path(key), "utf8");
       } catch {
+        value = undefined;
+      }
+      // Deleted while it was read, or replaced: then the new one is meant.
+      if (this.entries.get(key) !== entry) return this.get(organization, id);
+      if (value === undefined) {
         await this.drop(key);
         return undefined;
       }
-      // Deleted while it was read.
-      if (this.entries.get(key) !== entry) return undefined;
     }
+    await this.used(key, entry, value);
+    return value;
+  }
+
+  has(organization: string, id: string): boolean {
+    const entry = this.entries.get(this.key(organization, id) ?? "");
+    return entry !== undefined && entry.expiresAt > this.now();
+  }
+
+  async touch(organization: string, id: string): Promise<void> {
+    const key = this.key(organization, id) ?? "";
+    const entry = this.entries.get(key);
+    if (entry && entry.expiresAt > this.now()) await this.used(key, entry, entry.value);
+  }
+
+  private async used(key: string, entry: Entry, value: string | undefined): Promise<void> {
     this.forget(key);
     entry.expiresAt = this.now() + this.o.ttlMs;
     if (entry.size <= this.o.maxBytes) entry.value = value;
@@ -74,15 +97,14 @@ export class LruStore implements ResponseStore {
     this.trim();
     // The file's time is the time of its last use: that is what a restart reads.
     if (this.o.dir) await utimes(this.path(key), this.now() / 1000, this.now() / 1000).catch(() => undefined);
-    return value;
   }
 
   async put(organization: string, id: string, value: string): Promise<void> {
     const key = this.key(organization, id);
     if (key === undefined) throw new Error("unsafe response id");
-    this.forget(key);
     const size = Buffer.byteLength(value);
     if (!this.o.dir && size > this.o.maxBytes) return this.o.log?.("response not kept: larger than the store");
+    this.forget(key);
     const entry: Entry = { size, expiresAt: this.now() + this.o.ttlMs, value, writing: this.o.dir !== undefined };
     this.add(key, entry);
     this.sweep();
@@ -93,6 +115,8 @@ export class LruStore implements ResponseStore {
     try {
       await writeFile(temp, value, { mode: 0o600, flag: "wx" });
       await utimes(temp, this.now() / 1000, this.now() / 1000);
+      // Replaced while it was written: the newer one puts its own file there.
+      if (this.entries.has(key) && this.entries.get(key) !== entry) return await rm(temp, { force: true });
       await rename(temp, this.path(key));
       // Deleted or dropped while it was written.
       if (!this.entries.has(key)) await rm(this.path(key), { force: true });

@@ -8,6 +8,7 @@ import {
   type Answer,
   type AnswerToolCall,
   type CacheTtl,
+  type Citation,
   type Engine,
   type EngineStats,
   type Generation,
@@ -18,6 +19,7 @@ import {
   type Sink,
   type Upstream,
   type Usage,
+  type WebSearch,
 } from "./core.js";
 
 export interface EngineOptions {
@@ -346,6 +348,8 @@ class Assembler {
   private text = "";
   private reasoning = "";
   private calls: AnswerToolCall[] = [];
+  private searches: WebSearch[] = [];
+  private citations: Citation[] = [];
   /** The upstream's index of a tool use to its place among the calls. */
   private places = new Map<number, number>();
   private unwrap: Fences | Choice | undefined;
@@ -368,7 +372,12 @@ class Assembler {
       this.emit(this.stops.push(this.unwrap ? this.unwrap.push(e.text) : e.text));
       return this.stops.hit !== undefined;
     }
-    if (e.kind === "reasoning" && e.text !== "") {
+    if (e.kind === "search") {
+      this.searches.push(e.search);
+      this.send((s) => s.searched?.(this.choice, e.search));
+    } else if (e.kind === "cited") {
+      this.citations.push(e.citation);
+    } else if (e.kind === "reasoning" && e.text !== "") {
       this.reasoning += e.text;
       this.send((s) => s.reasoning(this.choice, e.text));
     } else if (e.kind === "tool_start") {
@@ -426,7 +435,7 @@ class Assembler {
       if (this.g.includeStop && stopReason) this.emit(stopReason);
     }
     // a call cut off in the middle is none, and the caller learns that the answer is cut
-    const whole = end === undefined || !["max_tokens", "model_context_window_exceeded", "refusal", "schema_enforcement_failed"].includes(end.stopReason);
+    const whole = end === undefined || !["max_tokens", "model_context_window_exceeded", "refusal", "schema_enforcement_failed", "pause_turn"].includes(end.stopReason);
     // what breaks its schema is not to be used, even where it parses
     const toolCalls = whole ? this.calls : this.calls.filter((c) => end.stopReason !== "schema_enforcement_failed" && parses(c.arguments));
     const dropped = toolCalls.length < this.calls.length;
@@ -436,7 +445,10 @@ class Assembler {
       : toolCalls.length > 0 && !dropped ? "tool_calls"
       : !whole && this.stops.hit === undefined ? "length"
       : "stop";
-    return { text: this.text, reasoning: this.reasoning, toolCalls, finishReason, stopReason, usage: end?.usage ?? this.estimate() };
+    // the places in the text are the provider's: they hold while nothing was unwrapped, and up to a cut
+    const citations = this.unwrap ? [] : this.citations.filter((c) => c.end <= this.text.length);
+    const found = { ...(this.searches.length > 0 && { searches: this.searches }), ...(citations.length > 0 && { citations }) };
+    return { text: this.text, reasoning: this.reasoning, toolCalls, ...found, finishReason, stopReason, usage: end?.usage ?? this.estimate() };
   }
 
   /** The provider counts its answer at the end; for a run cut before that, about four characters a token. The prompt too, when its counts are missing. */

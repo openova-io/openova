@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startup } from "@anthropic-ai/claude-agent-sdk";
 import type { Options, Query, SDKMessage, SDKRateLimitInfo, SDKUserMessage, WarmQuery } from "@anthropic-ai/claude-agent-sdk";
-import type { CacheTtl, LimitInfo, ProviderBody, RunEvent, RunSpec, Upstream, Usage } from "./core.js";
+import type { CacheTtl, Citation, LimitInfo, ProviderBody, RunEvent, RunSpec, Upstream, Usage } from "./core.js";
 
 // At its first start the kit asks Node for a report, to learn the C library. That report also looks up the
 // name behind each open connection, one after another, and nothing else runs meanwhile: 16 s were measured.
@@ -68,6 +68,12 @@ const REWRITTEN: [RegExp, string][] = [
 export class EventMapper {
   private usage: Usage | undefined;
   private tools = new Map<number, number>();
+  /** The searches of the provider that have not ended, by their id; their query arrives in pieces. */
+  private searches = new Map<string, { block: number; json: string }>();
+  /** The length of the text so far, and where its present block began. */
+  private length = 0;
+  private from = 0;
+  private sources: Pick<Citation, "url" | "title">[] = [];
 
   map(msg: SDKMessage): RunEvent[] {
     if (msg.type === "rate_limit_event") {
@@ -86,6 +92,9 @@ export class EventMapper {
         return [{ kind: "usage", usage: { ...this.usage } }];
       case "content_block_start": {
         const b = ev.content_block;
+        if (b.type === "text") this.from = this.length;
+        if (b.type === "server_tool_use") this.searches.set(b.id, { block: ev.index, json: "" });
+        if (b.type === "web_search_tool_result") return this.searched(b.tool_use_id, b.content);
         if (b.type !== "tool_use") return [];
         const index = this.tools.size;
         this.tools.set(ev.index, index);
@@ -93,11 +102,25 @@ export class EventMapper {
       }
       case "content_block_delta": {
         const d = ev.delta;
-        if (d.type === "text_delta") return d.text ? [{ kind: "text", text: d.text }] : [];
+        if (d.type === "text_delta") {
+          this.length += d.text.length;
+          return d.text ? [{ kind: "text", text: d.text }] : [];
+        }
+        if (d.type === "citations_delta") {
+          const c = d.citation;
+          if (c.type === "web_search_result_location" && !this.sources.some((s) => s.url === c.url)) this.sources.push({ url: c.url, title: c.title ?? "" });
+          return [];
+        }
+        if (d.type === "input_json_delta") for (const s of this.searches.values()) if (s.block === ev.index) s.json += d.partial_json;
         if (d.type === "thinking_delta") return d.thinking ? [{ kind: "reasoning", text: d.thinking }] : [];
         const index = this.tools.get(ev.index);
         if (d.type !== "input_json_delta" || index === undefined || !d.partial_json) return [];
         return [{ kind: "tool_args", index, json: d.partial_json }];
+      }
+      case "content_block_stop": {
+        const said: RunEvent[] = this.sources.map((s) => ({ kind: "cited", citation: { start: this.from, end: this.length, ...s } }));
+        this.sources = [];
+        return said;
       }
       case "message_delta":
         this.count(ev.usage);
@@ -109,6 +132,21 @@ export class EventMapper {
       default:
         return [];
     }
+  }
+
+  /** A search has ended: with its results, or with the code of an error. */
+  private searched(id: string, content: unknown): RunEvent[] {
+    let query = "";
+    try {
+      query = String((JSON.parse(this.searches.get(id)?.json ?? "") as { query?: unknown }).query ?? "");
+    } catch {
+      // the results are worth telling without their question
+    }
+    this.searches.delete(id);
+    const results = Array.isArray(content) ? (content as { url?: unknown; title?: unknown }[]) : [];
+    const sources = results.flatMap((r) => (typeof r.url === "string" ? [{ url: r.url, title: String(r.title ?? "") }] : []));
+    const error = Array.isArray(content) ? undefined : String((content as { error_code?: unknown } | null)?.error_code ?? "unavailable");
+    return [{ kind: "search", search: { id, query, sources, ...(error && { error }) } }];
   }
 
   /** The counts of a message_start, and of a message_delta where it repeats or completes them. */

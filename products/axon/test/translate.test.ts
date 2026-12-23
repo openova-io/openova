@@ -615,6 +615,40 @@ test("a caller that streams gets the input of a call as it is written, on every 
   assert.deepEqual([eager(true), eager(false), eager()], [[true, true, true], [undefined, undefined, undefined], [undefined, undefined, undefined]]);
 });
 
+test("web search is the provider's own tool, beside the caller's", () => {
+  const search = { type: "web_search_20250305", name: "web_search", max_uses: 5 };
+  const plain = gen({ web_search_options: {} });
+  assert.deepEqual([plain.spec.body.tools, plain.spec.body.tool_choice, plain.emulated], [[search], undefined, []]);
+  // it takes no description and streams by itself
+  const g = gen({ stream: true, tools: [fn("a")], web_search_options: { search_context_size: "low", user_location: { type: "approximate", approximate: { country: "OM", city: "Muscat", region: null } } } }, { organization: "org" });
+  assert.deepEqual(g.spec.body.tools![1], { ...search, max_uses: 2, user_location: { type: "approximate", country: "OM", city: "Muscat" } });
+  assert.deepEqual([(g.spec.body.tools![0] as Any).eager_input_streaming, g.emulated], [true, ["web_search_options.search_context_size"]]);
+  assert.deepEqual(gen({ web_search_options: {} }, { organization: "org" }).spec.body.tools, [search]);
+  // another conversation for the provider's cache
+  assert.notDeepEqual(plain.affinity, gen().affinity);
+  refused({ web_search_options: 5 }, "invalid_request", "web_search_options");
+  refused({ web_search_options: { search_context_size: "huge" } }, "invalid_request", "web_search_options.search_context_size");
+  refused({ web_search_options: { user_location: "Muscat" } }, "invalid_request", "web_search_options.user_location");
+  refused({ web_search_options: { user_location: { type: "approximate", approximate: { city: 5 } } } }, "invalid_request", "web_search_options.user_location");
+  refused({ web_search_options: {}, tools: [fn("web_search")] }, "invalid_request", "tools");
+});
+
+test("what is not allowed is not on offer, whatever the model can force, and costs the others nothing", () => {
+  const only = (mode: string, ...names: string[]) => ({ type: "allowed_tools", allowed_tools: { mode, tools: names.map((name) => ({ type: "function", function: { name } })) } });
+  const names = (g: Generation) => g.spec.body.tools!.map((t) => (t as Any).name);
+  assert.deepEqual(names(gen({ model: "strong", tools: [fn("safe"), fn("drop")], tool_choice: only("required", "safe") }, { modelMap: { strong: "claude-opus-5-5" } })), ["safe"]);
+  // 21 strict tools are too many for the provider, the two that are sent are not
+  const tools = Array.from({ length: 21 }, (_, i) => ({ type: "function", function: { name: `t${i}`, strict: true, parameters: { type: "object", properties: {}, additionalProperties: false } } }));
+  const g = gen({ tools, tool_choice: only("auto", "t0", "t1") });
+  assert.deepEqual([g.spec.body.tools!.map((t) => (t as Any).strict), g.emulated], [[true, true], []]);
+});
+
+test("a header names the field that the caller sent", () => {
+  const g = gen({ model: "strong", functions: [{ name: "a" }], function_call: { name: "a" } }, { modelMap: { strong: "claude-opus-5-5" } });
+  assert.deepEqual(g.emulated, ["function_call"]);
+  refused({ prompt_cache_options: { ttl: "12h" } }, "invalid_request", "prompt_cache_options.ttl");
+});
+
 test("bad tools are 400 naming the tool", () => {
   const name = "tools[0].function.name";
   for (const n of ["", "a b", "a.b", "x".repeat(65), "é", "a\n", 5, undefined, null]) refused({ tools: [fn(n as string)] }, "invalid_request", name);
@@ -910,7 +944,7 @@ test("a hostile schema is refused quickly", () => {
 test("fields whose silence would be a wrong answer are refused", () => {
   const cases: [object, string][] = [
     [{ logprobs: true }, "logprobs"], [{ top_logprobs: 3 }, "top_logprobs"], [{ prompt_logprobs: 1 }, "prompt_logprobs"], [{ echo: true }, "echo"], [{ use_beam_search: true }, "use_beam_search"],
-    [{ modalities: ["text", "audio"] }, "modalities"], [{ audio: { voice: "x" } }, "audio"], [{ web_search_options: {} }, "web_search_options"],
+    [{ modalities: ["text", "audio"] }, "modalities"], [{ audio: { voice: "x" } }, "audio"],
   ];
   for (const [o, param] of cases) refused(o, "unsupported_parameter", param);
   assert.deepEqual(gen({ logprobs: false, top_logprobs: 0, echo: false, use_beam_search: false, modalities: ["text"] }), gen());

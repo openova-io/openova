@@ -33,6 +33,8 @@ export class CustomInput {
   private open = false;
   private closed = false;
   private sent = "";
+  /** The first half of a character of two, until the second is there: alone it is no text. */
+  private half = "";
 
   /** The text this piece of the arguments adds. */
   push(json: string): string {
@@ -64,6 +66,9 @@ export class CustomInput {
       i += kind === "u" ? 6 : 2;
     }
     this.buffer = this.buffer.slice(i);
+    out = this.half + out;
+    this.half = /[\ud800-\udbff]$/.test(out) ? out.slice(-1) : "";
+    if (this.half) out = out.slice(0, -1);
     this.sent += out;
     return out;
   }

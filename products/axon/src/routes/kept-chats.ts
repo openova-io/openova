@@ -17,7 +17,7 @@ const TOLD = ["tools", "tool_choice", "response_format", "seed", "temperature", 
 export class KeptChats {
   private list: Listed<Entry>;
 
-  constructor(private store: ResponseStore) {
+  constructor(store: ResponseStore) {
     this.list = new Listed(store, "chats");
   }
 
@@ -27,14 +27,16 @@ export class KeptChats {
     const metadata = metadataOf(body.metadata);
     const told = Object.fromEntries(TOLD.map((f) => [f, body[f] ?? null]));
     const kept: Kept = { completion: { ...completion, request_id: request.id, ...told, input_user: body.user ?? null, metadata }, messages: JSON.parse(messages) };
-    await this.store.put(organization, completion.id, JSON.stringify(kept));
-    await this.list.add(organization, { id: completion.id, model: completion.model, metadata });
+    await this.list.keep(organization, { id: completion.id, model: completion.model, metadata }, JSON.stringify(kept));
   }
 
-  async load(organization: string, id: string): Promise<Kept | undefined> {
-    const value = CHAT_ID.test(id) ? await this.store.get(organization, id) : undefined;
+  /** `held`: what the request has counted already for the ones before, of which it holds none any more. */
+  private async load(request: FastifyRequest, id: string, held = 0): Promise<(Kept & { size: number }) | undefined> {
+    const value = CHAT_ID.test(id) ? await this.list.get(organizationOf(request), id) : undefined;
+    const size = (value?.length ?? 0) * 2;
+    if (size > held) request.reserve(size - held);
     try {
-      return value === undefined ? undefined : (JSON.parse(value) as Kept);
+      return value === undefined ? undefined : { ...(JSON.parse(value) as Kept), size };
     } catch {
       // A file cut short by a crash counts as lost.
       return undefined;
@@ -43,41 +45,50 @@ export class KeptChats {
 
   async find(request: FastifyRequest): Promise<Kept> {
     const { id } = request.params as { id: string };
-    const kept = await this.load(organizationOf(request), id);
-    if (!kept) throw new HttpError(404, "chat_completion_not_found", `Chat completion with id '${id.slice(0, 100)}' not found. Only completions made with 'store' set to true are kept.`);
+    const kept = await this.load(request, id);
+    if (!kept) throw this.missing(id);
     return kept;
+  }
+
+  private missing(id: string): HttpError {
+    return new HttpError(404, "chat_completion_not_found", `Chat completion with id '${id.slice(0, 100)}' not found. Only completions made with 'store' set to true are kept.`);
   }
 
   /** The kept completions that fit the query, the oldest first. */
   async page(request: FastifyRequest): Promise<Json> {
-    const organization = organizationOf(request);
     const query = request.query as Json;
     const wanted = Object.entries(query).flatMap(([key, value]) => {
       const name = /^metadata\[(.*)\]$/.exec(key)?.[1];
       return name === undefined ? [] : [[name, value] as const];
     });
     const fits = (e: Entry) => (query.model === undefined || e.model === query.model) && wanted.every(([k, v]) => Object.hasOwn(e.metadata, k) && e.metadata[k] === v);
-    const entries = (await this.list.all(organization)).filter(fits);
-    return pageOf(entries, query, { limit: 20, max: 100, order: "asc" }, async (e) => (await this.load(organization, e.id))?.completion);
+    let held = 0;
+    return pageOf(await this.list.all(organizationOf(request)), query, { limit: 20, max: 100, order: "asc" }, async (e) => {
+      const kept = fits(e) ? await this.load(request, e.id, held) : undefined;
+      if (!kept) return undefined;
+      held = Math.max(held, kept.size);
+      request.reserve(JSON.stringify(kept.completion).length);
+      return kept.completion;
+    });
   }
 
   async change(request: FastifyRequest): Promise<Json> {
-    const kept = await this.find(request);
-    const { metadata } = bodyOf(request);
-    if (metadata === undefined) throw bad("Missing required parameter: 'metadata'.", "metadata");
-    kept.completion.metadata = metadataOf(metadata);
-    const organization = organizationOf(request);
-    const { id, model } = kept.completion;
-    await this.store.put(organization, id, JSON.stringify(kept));
-    await this.list.replace(organization, { id, model, metadata: kept.completion.metadata as Json });
-    return kept.completion;
+    const { id } = (await this.find(request)).completion;
+    const { metadata: given } = bodyOf(request);
+    if (given === undefined) throw bad("Missing required parameter: 'metadata'.", "metadata");
+    const metadata = metadataOf(given);
+    const changed = await this.list.change(organizationOf(request), id, (value) => {
+      const kept = JSON.parse(value) as Kept;
+      const completion: Kept["completion"] = { ...kept.completion, metadata };
+      return { completion, entry: { id, model: completion.model, metadata }, value: JSON.stringify({ ...kept, completion }) };
+    });
+    if (!changed) throw this.missing(id);
+    return changed.completion;
   }
 
   async remove(request: FastifyRequest): Promise<Json> {
     const { id } = (await this.find(request)).completion;
-    const organization = organizationOf(request);
-    await this.store.delete(organization, id);
-    await this.list.remove(organization, new Set([id]));
+    if (!(await this.list.remove(organizationOf(request), id))) throw this.missing(id);
     return { object: "chat.completion.deleted", id, deleted: true };
   }
 

@@ -571,6 +571,34 @@ function toolsOf(body: Json, emulated: Set<string>, grammar = true): { tools: Js
   return { tools, size, custom };
 }
 
+/** How often the provider may search for one answer. OpenAI's field is about the amount read, which the provider does not let anyone choose. */
+const SEARCHES: Record<string, number> = { low: 2, medium: 5, high: 10 };
+
+/** The provider's own search tool, when the caller asks for web search. It runs within the one request. */
+function searchTool(body: Json, tools: Json[], emulated: Set<string>): Json | undefined {
+  const o = body.web_search_options;
+  if (absent(o)) return undefined;
+  if (!isObject(o)) throw invalid("web_search_options", "Invalid type for 'web_search_options': expected an object.");
+  if (tools.some((t) => t.name === "web_search")) throw invalid("tools", "Invalid 'tools': the name 'web_search' is taken by the web search itself.");
+  const size = o.search_context_size ?? "medium";
+  if (typeof size !== "string" || !Object.hasOwn(SEARCHES, size)) throw invalid("web_search_options.search_context_size", "Invalid 'web_search_options.search_context_size': expected 'low', 'medium' or 'high'.");
+  if (!absent(o.search_context_size)) emulated.add("web_search_options.search_context_size");
+  const at = "web_search_options.user_location";
+  const near = isObject(o.user_location) ? (o.user_location.approximate ?? o.user_location) : o.user_location;
+  if (!absent(near) && !isObject(near)) throw invalid(at, `Invalid type for '${at}': expected an object.`);
+  const place = Object.entries(near ?? {}).filter(([k, v]) => ["city", "region", "country", "timezone"].includes(k) && !absent(v));
+  if (place.some(([, v]) => typeof v !== "string")) throw invalid(at, `Invalid '${at}': expected texts.`);
+  const domains = o.allowed_domains;
+  if (!absent(domains) && !(Array.isArray(domains) && domains.every((d) => typeof d === "string"))) throw invalid("web_search_options.allowed_domains", "Invalid 'web_search_options.allowed_domains': expected a list of domains.");
+  return {
+    type: "web_search_20250305",
+    name: "web_search",
+    max_uses: SEARCHES[size],
+    ...(!absent(domains) && domains.length > 0 && { allowed_domains: domains }),
+    ...(place.length > 0 && { user_location: { type: "approximate", ...Object.fromEntries(place) } }),
+  };
+}
+
 /** The tools an earlier part of the conversation called; the provider wants a definition for them. */
 function toolsOfHistory(messages: unknown[]): Json[] {
   const names = new Set<string>();
@@ -609,7 +637,7 @@ function toolChoice(body: Json, tools: Json[]): Choice & { only?: Set<unknown> }
     }
     const allowed = new Set(a.tools.map((t: unknown) => known(isObject(t) ? nameOf(t) : undefined)));
     if (allowed.size === names.size) return { type: a.mode === "required" ? "any" : "auto" };
-    if (a.mode === "required" && allowed.size === 1) return { type: "tool", name: [...allowed][0] };
+    if (a.mode === "required" && allowed.size === 1) return { type: "tool", name: [...allowed][0], only: allowed };
     return { type: a.mode === "required" ? "any" : "auto", only: allowed };
   }
   if (isObject(v) && (v.type === "function" || v.type === "custom" || (v.type === undefined && isObject(v.function)))) return { type: "tool", name: known(nameOf(v)) };
@@ -692,7 +720,6 @@ function refuseUnsupported(body: Json): void {
     if (!Array.isArray(body.modalities)) throw invalid("modalities", "Invalid type for 'modalities': expected an array.");
     if (body.modalities.some((m) => m !== "text")) throw unsupportedParameter("modalities", "Only the modality 'text' is supported.");
   }
-  if (!absent(body.web_search_options)) throw unsupportedParameter("web_search_options", "Web search is not supported.");
 }
 
 /** The values at which a field nobody honours changes nothing; at any other value it is named in the ignored header. */
@@ -770,7 +797,7 @@ function ttlOf(body: Json, fallback: CacheTtl, ignored: Set<string>): CacheTtl {
   }
   // The breakpoints stay Axon's own: they are on every prefix the next turn can read.
   if (options.mode === "explicit") ignored.add("prompt_cache_options");
-  if (!absent(options.ttl) && options.ttl !== "30m" && options.ttl !== "12h") throw invalid("prompt_cache_options.ttl", "Invalid value for 'prompt_cache_options.ttl': expected '30m'.");
+  if (!absent(options.ttl) && options.ttl !== "30m") throw invalid("prompt_cache_options.ttl", "Invalid value for 'prompt_cache_options.ttl': expected '30m'.");
   const retention = retentionOf(body, fallback);
   return absent(options.ttl) ? retention : "1h";
 }
@@ -806,9 +833,10 @@ const tenantLine = (organization: string) =>
 /** One chat completion request as a Generation; throws HttpError 400 or 404 for a request that cannot be one. */
 export function chatToGeneration(req: unknown, ctx: TranslateContext): Generation {
   if (!isObject(req)) throw invalid(null, "The request body must be a JSON object.");
-  const { body, back } = modern(req);
+  const { body, back, field } = modern(req);
   try {
-    return generationOf(body, ctx);
+    const g = generationOf(body, ctx);
+    return { ...g, emulated: g.emulated.map(field), ignored: g.ignored.map(field) };
   } catch (err) {
     throw back(err);
   }
@@ -854,15 +882,17 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
   const system = [said || DEFAULT_SYSTEM_PROMPT, verbosity, format.instruction, traits.laterSystem ? "" : operatorNote(notes.operator)].filter(Boolean).join("\n\n");
 
   // tools and the choice between them
-  let { tools: given, size, custom } = toolsOf(req, emulated);
+  const all = toolsOf(req, new Set()).tools;
+  const { only, ...choice } = toolChoice(req, all);
+  // Left out, not only forbidden in words: what is not on offer cannot be called. A choice that the provider forces needs no less.
+  const offered = only && !(choice.type === "tool" && traits.forced) ? { ...req, tools: (req.tools as unknown[]).filter((_, i) => only.has(all[i].name)) } : req;
+  let { tools: given, size, custom } = toolsOf(offered, emulated);
   // too much for one grammar: the answer's format keeps its own, the tools go without
-  if (!fits(traits, size, ...(format.size ? [format.size] : []))) given = toolsOf(req, emulated, false).tools;
-  const { only, ...choice } = toolChoice(req, given);
-  // Left out, not only forbidden in words: what is not on offer cannot be called.
-  if (only) given = given.filter((t) => only.has(t.name));
-  const tools = given.length > 0 ? given : toolsOfHistory(list);
+  if (!fits(traits, size, ...(format.size ? [format.size] : []))) given = toolsOf(offered, emulated, false).tools;
+  const search = searchTool(req, given, emulated);
+  const tools = [...(given.length > 0 ? given : toolsOfHistory(list)), ...(search ? [search] : [])];
   // tools that only the history knows are not on offer
-  if (given.length === 0) choice.type = "none";
+  if (given.length === 0 && !search) choice.type = "none";
   let forced = choice.type === "any" || choice.type === "tool";
   let order: string | undefined;
   let providerChoice: Json = { ...choice };
@@ -970,7 +1000,7 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
     const line = tenantLine(ctx.organization);
     text = `${line}\n${text}`;
     // the tools come before the system text, and the kit ends a cache entry between them and the caller's text
-    if (tools.length > 0) body.tools = [{ ...tools[0], description: [tools[0].description, line].filter(Boolean).join("\n") }, ...tools.slice(1)];
+    if (tools.length > 0 && tools[0] !== search) body.tools = [{ ...tools[0], description: [tools[0].description, line].filter(Boolean).join("\n") }, ...tools.slice(1)];
   } else {
     // a caller without an organization must not write the line of one
     text = text.replace(/^\s*\[tenant /, "[ tenant ");
@@ -979,7 +1009,7 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
   }
   // The provider holds each argument of a call back until it is complete and checked; a caller that streams
   // wants it as it is written. It is no part of the keys above: the provider's cache serves both ways.
-  if (req.stream === true && body.tools) body.tools = body.tools.map((t) => ({ ...t, eager_input_streaming: true }));
+  if (req.stream === true && body.tools) body.tools = body.tools.map((t) => (t === search ? t : { ...t, eager_input_streaming: true }));
 
   return {
     spec: { model, system: text, body, cacheTtl },

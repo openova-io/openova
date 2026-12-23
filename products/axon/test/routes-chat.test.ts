@@ -208,3 +208,12 @@ test("known fields without effect are named, and the ones no chat rule looks at 
     assert.deepEqual([refused.status, (await refused.json()).error.param], [400, param]);
   }
 });
+
+test("the sources of a web search are annotations, whole and streamed", async () => {
+  s.engine.script = says("Muscat", { citations: [{ start: 0, end: 6, url: "https://a.example", title: "A" }] });
+  const annotations = [{ type: "url_citation", url_citation: { start_index: 0, end_index: 6, title: "A", url: "https://a.example" } }];
+  const whole = (await (await chat({ web_search_options: {} })).json()) as { choices: { message: { annotations: unknown } }[] };
+  assert.deepEqual(whole.choices[0]!.message.annotations, annotations);
+  const text = await (await chat({ web_search_options: {}, stream: true })).text();
+  assert.ok(text.includes(JSON.stringify({ annotations })), text);
+});

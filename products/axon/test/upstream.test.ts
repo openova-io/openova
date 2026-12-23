@@ -47,6 +47,30 @@ test("the stream maps to deltas and one end with the whole usage", () => {
   );
 });
 
+test("a search of the provider is told with its sources, and what is cited with its place in the text", () => {
+  const block = (index: number, content_block: object) => raw({ type: "content_block_start", index, content_block });
+  const delta = (index: number, d: object) => raw({ type: "content_block_delta", index, delta: d });
+  const stop = (index: number) => raw({ type: "content_block_stop", index });
+  const cites = (url: string) => ({ type: "citations_delta", citation: { type: "web_search_result_location", url, title: "T", encrypted_index: "e", cited_text: "c" } });
+  assert.deepEqual(
+    mapAll([
+      block(0, { type: "text", text: "" }), delta(0, { type: "text_delta", text: "Let me look. " }), stop(0),
+      block(1, { type: "server_tool_use", id: "s1", name: "web_search", input: {} }), delta(1, { type: "input_json_delta", partial_json: '{"query":' }), delta(1, { type: "input_json_delta", partial_json: '"oman"}' }), stop(1),
+      block(2, { type: "web_search_tool_result", tool_use_id: "s1", content: [{ type: "web_search_result", url: "https://a.example", title: "A", encrypted_content: "x" }] }), stop(2),
+      block(3, { type: "text", text: "" }), delta(3, cites("https://a.example")), delta(3, { type: "text_delta", text: "Muscat" }), delta(3, cites("https://a.example")), stop(3),
+      block(4, { type: "server_tool_use", id: "s2", name: "web_search", input: {} }), stop(4),
+      block(5, { type: "web_search_tool_result", tool_use_id: "s2", content: { type: "web_search_tool_result_error", error_code: "max_uses_exceeded" } }), stop(5),
+    ]),
+    [
+      { kind: "text", text: "Let me look. " },
+      { kind: "search", search: { id: "s1", query: "oman", sources: [{ url: "https://a.example", title: "A" }] } },
+      { kind: "text", text: "Muscat" },
+      { kind: "cited", citation: { start: 13, end: 19, url: "https://a.example", title: "T" } },
+      { kind: "search", search: { id: "s2", query: "", sources: [], error: "max_uses_exceeded" } },
+    ],
+  );
+});
+
 test("a stream closed without a stop reason, and the kit's own retry, are errors", () => {
   const start = raw({ type: "message_start", message: { usage: { input_tokens: 1, output_tokens: 1 } } });
   assert.deepEqual(mapAll([start, raw({ type: "message_stop" })]).slice(1), [{ kind: "error", message: "the provider's stream ended early" }]);

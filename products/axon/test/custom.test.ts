@@ -33,3 +33,13 @@ test("arguments of another form come whole at the end", () => {
   assert.equal(reader.push("5}"), "");
   assert.equal(reader.rest('{"input":5}'), '{"input":5}');
 });
+
+test("half a character is never sent alone", () => {
+  const args = '{"input":"a\\ud83d\\ude00b\\ud83d"}';
+  for (let cut = 1; cut < args.length; cut++) {
+    const r = new CustomInput();
+    const pieces = [r.push(args.slice(0, cut)), r.push(args.slice(cut))];
+    assert.ok(pieces.every((p) => (p as unknown as { isWellFormed(): boolean }).isWellFormed()), `${cut}: ${JSON.stringify(pieces)}`);
+    assert.equal(pieces.join("") + r.rest(args), "a\ud83d\ude00b\ud83d");
+  }
+});

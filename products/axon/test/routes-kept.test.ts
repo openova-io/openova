@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { connect } from "node:net";
 import { after, before, beforeEach, test } from "node:test";
 import { MAX_FILE_BYTES } from "../src/routes/files.js";
+import { LruStore } from "../src/store.js";
 import { answer, events, failsLate, HttpError, says, type Script, serve, type Server } from "./fake-engine.js";
 
 let s: Server;
@@ -219,4 +221,114 @@ test("what is no upload is a 400, too large a 413", async () => {
   assert.equal((await upload(Buffer.alloc(MAX_FILE_BYTES + 1, 97)))[0], 413);
   // only this route takes a form
   assert.equal((await fetch(`${s.url}/v1/chat/completions`, { method: "POST", body: form })).status, 415);
+});
+
+// ── The lists and what they list ────────────────────────────────────
+
+const on = (server: Server) => {
+  const get = async (path: string): Promise<[number, Any]> => {
+    const r = await fetch(server.url + path);
+    return [r.status, await r.json()];
+  };
+  const file = async (text: string): Promise<string> => {
+    const form = new FormData();
+    form.set("file", new File([text], "a.txt"));
+    form.set("purpose", "user_data");
+    return ((await (await fetch(`${server.url}/v1/files`, { method: "POST", body: form })).json()) as Any).id;
+  };
+  const kept = async (more: object = {}): Promise<string> => ((await (await server.post("/v1/chat/completions", { model: "sim-default", messages: [hi], store: true, ...more })).json()) as Any).id;
+  const listed = async (path: string) => (await get(path))[1].data.map((o: Any) => o.id);
+  return { get, file, kept, listed };
+};
+const having = async (options: Any, work: (server: Server) => Promise<void>) => {
+  const server = await serve(options);
+  try {
+    await work(server);
+  } finally {
+    await server.close();
+  }
+};
+
+test("a list has what is still there: not the evicted, not the expired, and all that is in use", async () => {
+  await having({ store: new LruStore({ maxBytes: 6000, ttlMs: 1e9 }) }, async (server) => {
+    const { get, file, listed } = on(server);
+    for (let i = 0; i < 4; i++) await file("x".repeat(1200));
+    const ids = await listed("/v1/files");
+    assert.ok(ids.length > 0 && ids.length < 4);
+    for (const id of ids) assert.equal((await get(`/v1/files/${id}`))[0], 200);
+  });
+  let now = 0;
+  await having({ store: new LruStore({ maxBytes: 1e6, ttlMs: 1000, now: () => now }) }, async (server) => {
+    const { get, file, kept, listed } = on(server);
+    const [used, idle, chatId] = [await file("used"), await file("idle"), await kept()];
+    for (let i = 0; i < 3; i++) {
+      now += 600;
+      assert.deepEqual([(await get(`/v1/files/${used}`))[0], (await get(`/v1/chat/completions/${chatId}`))[0]], [200, 200]);
+    }
+    assert.equal((await get(`/v1/files/${idle}`))[0], 404);
+    assert.deepEqual([await listed("/v1/files"), await listed("/v1/chat/completions")], [[used], [chatId]]);
+  });
+});
+
+test("a chat deleted while it is changed stays deleted", async () => {
+  await having({}, async (server) => {
+    const { get, kept, listed } = on(server);
+    for (let i = 0; i < 20; i++) {
+      const id = await kept();
+      const [changed, deleted] = await Promise.all([server.post(`/v1/chat/completions/${id}`, { metadata: { a: "1" } }), fetch(`${server.url}/v1/chat/completions/${id}`, { method: "DELETE" })]);
+      assert.equal(deleted.status, 200);
+      assert.ok(changed.status === 200 || changed.status === 404);
+      assert.equal((await get(`/v1/chat/completions/${id}`))[0], 404);
+    }
+    assert.deepEqual(await listed("/v1/chat/completions"), []);
+  });
+});
+
+test("the next page is found although the cursor no longer fits the query", async () => {
+  await having({}, async (server) => {
+    const { kept, listed } = on(server);
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) ids.push(await kept({ metadata: { state: "new" } }));
+    assert.deepEqual(await listed("/v1/chat/completions?metadata[state]=new&limit=2"), ids.slice(0, 2));
+    for (const id of ids.slice(0, 2)) await server.post(`/v1/chat/completions/${id}`, { metadata: { state: "done" } });
+    assert.deepEqual(await listed(`/v1/chat/completions?metadata[state]=new&limit=2&after=${ids[1]}`), ids.slice(2));
+  });
+});
+
+test("what is read counts against the memory of all requests", async () => {
+  await having({ maxBufferBytes: 4 * 1024 * 1024 }, async (server) => {
+    const { get, file, kept } = on(server);
+    const id = await file("x".repeat(1024 * 1024));
+    const chatId = await kept({ messages: [{ role: "user", content: "x".repeat(1024 * 1024) }] });
+    const paths = [`/v1/files/${id}/content`, `/v1/chat/completions/${chatId}/messages`, "/v1/chat/completions"];
+    // each alone has room
+    for (const path of paths) assert.equal((await fetch(server.url + path).then(async (r) => (await r.text(), r))).status, 200, path);
+    for (const path of paths) {
+      const sockets = Array.from({ length: 8 }, () => connect(Number(new URL(server.url).port), "127.0.0.1"));
+      for (const c of sockets) c.pause().write(`GET ${path} HTTP/1.1\r\nhost: x\r\n\r\n`);
+      // they do not read, so what they asked for stays held
+      let status = 0;
+      for (let i = 0; i < 100 && status !== 429; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+        [status] = await get(`/v1/files/${id}`);
+      }
+      for (const c of sockets) c.destroy();
+      assert.equal(status, 429, path);
+      for (let i = 0; i < 100 && status !== 200; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+        [status] = await get(`/v1/files/${id}`);
+      }
+      assert.equal(status, 200, path);
+    }
+  });
+});
+
+test("a form of very many parts, and a file id that is no string, are a 400", async () => {
+  const part = '--b\r\ncontent-disposition: form-data; name="a"; filename="a"\r\n\r\n\r\n';
+  const r = await fetch(`${s.url}/v1/files`, { method: "POST", headers: { "content-type": "multipart/form-data; boundary=b" }, body: `${part.repeat(17)}--b--\r\n` });
+  assert.deepEqual([r.status, ((await r.json()) as Any).error.message], [400, "The form has more than 16 parts."]);
+  for (const file_id of [{ toString: 1 }, [{ toString: 1 }], true]) {
+    const bad = await chat({ messages: [{ role: "user", content: [{ type: "file", file: { file_id } }] }] });
+    assert.deepEqual([bad.status, (await bad.json()).error.code], [400, "file_not_found"]);
+  }
 });

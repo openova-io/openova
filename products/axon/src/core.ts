@@ -52,11 +52,20 @@ export interface RunSpec { model: string; system: string; body: ProviderBody; ca
  */
 export interface LimitInfo { window: "five_hour" | "seven_day"; family?: string; utilization?: number; resetsAt?: number; rejected: boolean }
 
+/** A search the provider ran while it answered; `error` when it failed. */
+export interface WebSearch { id: string; query: string; sources: { url: string; title: string }[]; error?: string }
+
+/** The source of a part of the answer's text, from `start` up to `end`. */
+export interface Citation { start: number; end: number; url: string; title: string }
+
 export type RunEvent =
   | { kind: "text"; text: string }
   | { kind: "reasoning"; text: string }
   | { kind: "tool_start"; index: number; id: string; name: string }
   | { kind: "tool_args"; index: number; json: string }
+  | { kind: "search"; search: WebSearch }
+  /** After the text it is about. */
+  | { kind: "cited"; citation: Citation }
   | { kind: "limit"; info: LimitInfo }
   /** The prompt's exact counts, before the answer: what is known of a run that is cut or aborted. No delta. */
   | { kind: "usage"; usage: Usage }
@@ -103,6 +112,9 @@ export interface Answer {
   text: string;
   reasoning: string;
   toolCalls: AnswerToolCall[];
+  /** Only of an answer that searched the web. */
+  searches?: WebSearch[];
+  citations?: Citation[];
   finishReason: "stop" | "length" | "tool_calls" | "content_filter";
   /** The stop string that ended the answer, when one did (vLLM stop_reason). */
   stopReason: string | null;
@@ -115,6 +127,8 @@ export interface Sink {
   reasoning(choice: number, delta: string): void;
   toolStart(choice: number, index: number, id: string, name: string): void;
   toolArgs(choice: number, index: number, json: string): void;
+  /** A web search of the provider has ended; the text goes on. */
+  searched?(choice: number, search: WebSearch): void;
   /** Answer `choice` is complete. */
   done(choice: number, answer: Answer): void;
 }

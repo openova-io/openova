@@ -18,6 +18,8 @@ export interface Modern {
   body: Json;
   /** An error of the rewritten request, in the names and places of the caller's. */
   back(err: unknown): unknown;
+  /** A field of the rewritten request, as the caller calls it. */
+  field(name: string): string;
 }
 
 /** The list with tool calls and tool messages, and for each message the place of the one it comes from. */
@@ -64,7 +66,7 @@ export function modern(req: Json): Modern {
   const list = Array.isArray(req.messages) ? req.messages : [];
   const old = list.some((m) => isObject(m) && (m.role === "function" || !absent(m.function_call)));
   const legacy = isLegacy(req);
-  if (!old && !legacy) return { body: req, back: (err) => err };
+  if (!old && !legacy) return { body: req, back: (err) => err, field: (name) => name };
 
   const body = { ...req };
   let origin: number[] | undefined;
@@ -99,6 +101,7 @@ export function modern(req: Json): Modern {
   };
   return {
     body,
+    field: (name) => (legacy && name === "tool_choice" ? "function_call" : name),
     back: (err) => (err instanceof HttpError ? new HttpError(err.status, err.code, names(err.message), err.retryAfter, err.param === null ? null : names(err.param)) : err),
   };
 }
