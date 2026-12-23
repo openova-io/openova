@@ -1,9 +1,7 @@
-// secrets.go — the secrets signals of route R18 (CMP-154): per region, the
-// Secrets that no entry of the exception register covers, the entries whose
-// review is overdue, and the static secrets older than their rotation period.
-// They are shown beside the region and never scored: no check, finding or axis
-// reads them. The answer holds counts only: no name of a Secret, no namespace
-// of one and no content.
+// secrets.go — the secrets signals of route R18 (CMP-154), per region: Secrets
+// that no register entry covers, entries whose review is overdue, and static
+// secrets older than their rotation period. They are never scored: no check,
+// finding or axis reads them. The answer holds counts only, no name or content.
 package compliance
 
 import (
@@ -27,11 +25,9 @@ const (
 	kindPushSecret     = "pushsecret"
 	kindExternalSecret = "externalsecret"
 
-	// organizationNamespaceLabel marks a namespace of an Organization: it is
-	// not a platform namespace.
+	// A namespace with this label is an Organization's, not the platform's.
 	organizationNamespaceLabel = "openova.io/organization"
-	// libraryLabel with the value libraryName marks the PushSecrets of the
-	// secrets library: one per epoch of a static secret.
+	// The secrets library's PushSecrets: one per epoch of a static secret.
 	libraryLabel = "secrets.openova.io/library"
 	libraryName  = "secrets-lib"
 
@@ -55,8 +51,7 @@ var uncountedSecretTypes = map[string]bool{
 	"bootstrap.kubernetes.io/token":       true,
 }
 
-// epochName splits the name of a PushSecret of the secrets library into the
-// name of the static secret and the epoch.
+// epochName splits a library PushSecret's name into static secret and epoch.
 var epochName = regexp.MustCompile(`^(.+)-e([0-9]+)$`)
 
 // secretRegisterYAML is the copy of
@@ -128,9 +123,8 @@ func (reg *secretRegister) overdue(now time.Time) int {
 	return n
 }
 
-// SecretCount is one secrets signal of a region, in a state of the access
-// signals: AccessCounted with the count, its limit and whether it is over the
-// limit, or AccessNotInstalled or AccessNotKnown with the reason.
+// SecretCount is one secrets signal of a region: AccessCounted with the count
+// and its limit, or AccessNotInstalled or AccessNotKnown with the reason.
 type SecretCount struct {
 	State         string `json:"state"`
 	Count         *int   `json:"count,omitempty"`
@@ -156,8 +150,7 @@ func secretNotKnown(reason string) SecretCount {
 	return SecretCount{State: AccessNotKnown, Reason: reason}
 }
 
-// secrets answers the secrets signals of the cluster at now; sync and held are
-// those of rm.sync.
+// secrets answers the secrets signals at now; sync and held are of rm.sync.
 func (rm *ReadModel) secrets(cluster string, sync map[string]bool, held bool, now time.Time) SecretsAnswer {
 	a := SecretsAnswer{StaticOverAge: rm.staticOverAge(cluster, sync, held, now)}
 	reg, err := embeddedSecretRegister()
@@ -167,15 +160,13 @@ func (rm *ReadModel) secrets(cluster string, sync map[string]bool, held bool, no
 		return a
 	}
 	a.Unregistered = rm.unregistered(cluster, sync, held, reg)
-	// The register is one file, so this number needs no cache and is the same
-	// for every region.
+	// One file, no cache: this number is the same for every region.
 	a.ReviewsOverdue = secretCounted(reg.overdue(now), 0)
 	return a
 }
 
-// unregistered counts the Secrets of the platform namespaces of the cluster
-// that no register entry matches, by the rules of the census of
-// scripts/secret-object-register.py.
+// unregistered counts the Secrets of the platform namespaces that no register
+// entry matches, by the census rules of scripts/secret-object-register.py.
 func (rm *ReadModel) unregistered(cluster string, sync map[string]bool, held bool, reg *secretRegister) SecretCount {
 	namespaces, reason := rm.coreObjects(cluster, kindNamespace, sync, held)
 	if reason != "" {
@@ -227,8 +218,7 @@ type staticSecret struct {
 	created time.Time
 }
 
-// staticOverAge counts the static secrets of the cluster that are older than
-// their rotation period at now.
+// staticOverAge counts the static secrets past their rotation period at now.
 func (rm *ReadModel) staticOverAge(cluster string, sync map[string]bool, held bool, now time.Time) SecretCount {
 	var pushed, external []*unstructured.Unstructured
 	collect := func(into *[]*unstructured.Unstructured) func(*unstructured.Unstructured) int {
