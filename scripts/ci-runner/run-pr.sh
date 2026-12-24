@@ -24,6 +24,7 @@ set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/versions.env"
 . "$here/instance.sh"
+[ "${OWNCI_ROLE:-check}" = check ] || { echo "run-pr.sh: a publishing machine plays no pull request" >&2; exit 2; }
 CI=/var/lib/ci
 TOKEN_FILE=/root/.config/ownci/token
 HEADER_FILE=/root/.config/ownci/auth.header

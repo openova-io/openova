@@ -412,7 +412,8 @@ that no list of this repository is used for another one). Without the file nothi
 - **One machine serves one repository.** The mirror, the locks, the caches, the unit names and the
   sweeps of a machine are shared by all it runs, and every job can reach every file on it.
 - **Checks and publishing are two machines.** The one that may write images runs `run-push.sh` for
-  commits of `main` only and never a pull request.
+  commits of `main` only and never a pull request: its instance file says `OWNCI_ROLE=publish`, and
+  `run-pr.sh` refuses there.
 - **No GitHub token on it** (`OWNCI_OFFLINE`): the host that holds the login puts `repo.json` and
   `pull-<n>.json` there, starts `run-pr.sh <n>` or `run-push.sh <commit>`, reads `results.tsv` and
   writes the statuses. It treats what it reads as data from a machine that runs unreviewed code.

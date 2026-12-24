@@ -13,6 +13,7 @@
 #   OWNCI_OFFLINE=<folder>      no GitHub token is on the machine: repo.json and pull-<n>.json, as
 #                               the API gives them, are put there from outside by whoever starts
 #                               the run, reads its results.tsv and writes the statuses
+#   OWNCI_ROLE=check|publish    what the machine is for; run-pr.sh refuses on one that publishes
 INSTANCE_FILE="${OWNCI_INSTANCE_FILE:-/etc/ownci/instance.env}"
 if [ -f "$INSTANCE_FILE" ]; then . "$INSTANCE_FILE"; fi
 PLATFORM_REPO=openova-io/openova

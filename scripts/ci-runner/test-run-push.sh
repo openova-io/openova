@@ -313,6 +313,17 @@ grep -q -r -F "REPO=other/product" --include=head.env "$t/ci2" || fail "(g) no h
 ! grep -q -F "curl was called" "$t/log" || fail "(g) a read went to GitHub"
 shown
 
+# (h) A machine that publishes plays no pull request: run-pr.sh ends before it reads or fetches.
+cp "$here/run-pr.sh" "$t/runner/run-pr.sh"
+echo "OWNCI_ROLE=publish" >> "$t/instance.env"
+: > "$t/ran.txt"
+got=0
+OWNCI_INSTANCE_FILE="$t/instance.env" sh "$t/runner/run-pr.sh" 1 > "$t/log" 2>&1 || got=$?
+want "(h) pull request on a publishing machine exit" 2 "$got"
+has "(h) pull request on a publishing machine" "a publishing machine plays no pull request"
+want "(h) ran" "" "$(ran)"
+shown
+
 rm -rf "$t"
 if [ "$rc" = 0 ]; then echo "test-run-push: every case passed"; else echo "test-run-push: FAILED"; fi
 exit "$rc"

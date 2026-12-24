@@ -665,7 +665,13 @@ func (w *watcher) complete(e *entry, res, note string) {
 	// The log by its name in the head folder (/var/lib/ci/<pr>/<sha>/, known from the pull
 	// request and the head): the whole path cut the name off at GitHub's 140 characters.
 	d += "; log " + filepath.Base(e.logPath)
-	w.result(e.job.ID, e.context, state, e.seconds, e.logPath)
+	recorded := state
+	if res == "skipped" {
+		// The status of a skipped job is green, as at GitHub; the record says that it did not run,
+		// so that whoever sums up a run does not count it as a check that passed.
+		recorded = res
+	}
+	w.result(e.job.ID, e.context, recorded, e.seconds, e.logPath)
 	w.report(e, state, d)
 }
 
