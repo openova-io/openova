@@ -480,7 +480,8 @@
         "initialDelaySeconds": {"type": "integer", "minimum": 0},
         "periodSeconds": {"type": "integer", "minimum": 1},
         "timeoutSeconds": {"type": "integer", "minimum": 1},
-        "failureThreshold": {"type": "integer", "minimum": 1}
+        "failureThreshold": {"type": "integer", "minimum": 1},
+        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 600}
       }
     },
     "service": {
@@ -518,7 +519,7 @@
         },
         "secrets": {"$ref": "#/definitions/secrets"},
         "liveness": {"$ref": "#/definitions/probe"},
-        "readiness": {"$ref": "#/definitions/probe"},
+        "readiness": {"allOf": [{"$ref": "#/definitions/probe"}, {"not": {"required": ["terminationGracePeriodSeconds"]}}]},
         "startupSeconds": {"type": "integer", "minimum": 0},
         "resources": {"$ref": "#/definitions/resources"},
         "runAsUser": {"type": "integer", "minimum": 1},

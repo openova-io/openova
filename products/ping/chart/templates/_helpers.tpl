@@ -954,4 +954,7 @@ initialDelaySeconds: {{ int .initialDelaySeconds }}
 periodSeconds: {{ int .periodSeconds }}
 timeoutSeconds: {{ int .timeoutSeconds }}
 failureThreshold: {{ int .failureThreshold }}
+{{- with .terminationGracePeriodSeconds }}
+terminationGracePeriodSeconds: {{ int . }}
+{{- end }}
 {{- end }}

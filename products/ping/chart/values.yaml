@@ -539,7 +539,10 @@ services:
     # moment the new one is ready, and it stops by itself once nobody downloads any more. One in which
     # nothing moves ends after 300 seconds. The old pod keeps its share of the quota until then.
     terminationGracePeriodSeconds: 330
-    liveness: {path: /, initialDelaySeconds: 15, timeoutSeconds: 5}
+    # The first page is a file of the image: the server answers it alone, without GitHub, a service or
+    # the cache. One that hangs keeps its port open and does not hear the signal to stop, so it gets 10
+    # seconds for it, not the 330 of a download.
+    liveness: {path: /, initialDelaySeconds: 15, timeoutSeconds: 5, terminationGracePeriodSeconds: 10}
     readiness: {path: /, timeoutSeconds: 5}
     writable:
       /app/apps/web-claim/.next/cache: 256Mi

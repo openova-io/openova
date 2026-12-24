@@ -176,6 +176,8 @@ is "S9 the install page hands out the two files that are named" "$(j builds 'one
 is "S9 and none while none is named" "$(j none 'one("Deployment"; "ping-web-claim") | [env("IOS_BUILD"), env("ANDROID_BUILD")] | tostring')" "[null,null]"
 stops() { j "$1" '[.[] | select(.kind == "Deployment" and .spec.template.spec.terminationGracePeriodSeconds) | .metadata.name + " " + (.spec.template.spec.terminationGracePeriodSeconds | tostring) + " " + (.spec.strategy | tostring)] | join("; ")'; }
 is "S10 an app download may end while the new pod already answers, and no other service waits so long" "$(stops none)" 'ping-web-claim 330 {"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}'
+is "S11 one that hangs is found by a question and not given those 330 seconds" "$(j none 'one("Deployment"; "ping-web-claim").spec.template.spec.containers[0].livenessProbe | [.httpGet.path, .timeoutSeconds, .terminationGracePeriodSeconds] | join(" ")')" "/ 5 10"
+is "S11 no service is judged by its open port alone" "$(j pay '[.[] | select(.kind == "Deployment") | .metadata.name as $n | .spec.template.spec.containers[] | select(.livenessProbe.httpGet or .livenessProbe.exec | not) | $n] | join(" ")')" ""
 
 echo "L  the two lists"
 is "L1 the file of wallet: its own list, without what only the chart compares" "$(j pay 'one("ConfigMap"; "ping-wallet-merchants").data["merchants.json"]' | jq -cS .)" "{\"merchants\":[{\"formerWallets\":[\"$THIRD\"],\"id\":\"acme-books\",\"name\":\"Acme Books\",\"nameAr\":\"أكمي\",\"wallets\":[\"$BOOKS\"]}]}"
@@ -220,7 +222,8 @@ echo "V  wrong values"
 A=wallet.merchants.acme-books
 for wrong in "$A.wallet=$BOOKS" "$A.wallets=null" "$A.coins=null" "$A.name=null" "$A.name=" "$A.name= Acme Books" "$A.coins={USDT}" "$A.coins={USDC,USDC}" \
   "$A.wallets={0OIl11111111111111111111111111111}" "$A.wallets={1111}" "$A.wallets={$BOOKS,$BOOKS}" "wallet.merchants.Acme.name=x" "wallet.shops=x" \
-  "merchant.clusterIssuer=http://issuer.example.com" "services.web-claim.env.IOS_BUILD=adhoc-363/Ping.ipa" "services.web-claim.env.ANDROID_BUILD=android-latest/Ping.apk@sha256:$BUILDS"; do
+  "merchant.clusterIssuer=http://issuer.example.com" "services.web-claim.env.IOS_BUILD=adhoc-363/Ping.ipa" "services.web-claim.env.ANDROID_BUILD=android-latest/Ping.apk@sha256:$BUILDS" \
+  "services.web-claim.readiness.terminationGracePeriodSeconds=10"; do
   refused "$SCHEMA" "${PAY[@]}" --set "$wrong"
 done
 refused "$SCHEMA" "${PAY[@]}" --set-json "$A.wallets=[]" --set-json "$A.formerWallets=[]"

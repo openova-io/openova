@@ -143,9 +143,11 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
+          # A server that hangs keeps its port open. Any answer will do, also the one that a password is
+          # missing: so a changed password never ends the server.
           livenessProbe:
-            tcpSocket:
-              port: valkey
+            exec:
+              command: [valkey-cli, ping]
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 6
