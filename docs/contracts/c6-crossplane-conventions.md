@@ -93,9 +93,10 @@ or `unit`.
   `flux-system/sovereign-release`. That repository is filled from the pack
   artifact by the closure copy of area SOV (SOV-230), and by nothing else: the
   CronJob `catalyst/pack-push` of the writer region runs `sovereign-ops
-  pack-push`, which pushes the provider pack of the running release, a
-  candidate too, as the tag `GITOPS_REVISION` when the tag is absent. It reads
-  the pack from the registry `SOVEREIGN_CONSUME` names, so the repository is
+  pack-push`, which pushes the provider packs of the running release, a
+  candidate too, as the tag `GITOPS_REVISION` when the tag is absent, each
+  under `infra/providers/<pack>`, the path the module source names. It reads
+  the packs from the registry `SOVEREIGN_CONSUME` names, so the repository is
   filled before the cutover too.
   The first package that commits a remote module (CLD-174) depends on SOV-230.
 - `spec.providerConfigRef: {kind: ClusterProviderConfig, name: cloud}`.

@@ -31,7 +31,7 @@ const fluxContent = "application/vnd.cncf.flux.content.v1.tar+gzip"
 // <base>/<owner>/<name>, with the login of --git-credentials.
 type packRepo struct {
 	url, base, owner, name string
-	packPath               string // --pack-path, or "" for the one provider pack of the release
+	packPath               string // --pack-path, the Sovereign's own pack, or "" when the release lists one
 	login                  string // base64 user:password
 	git                    string // the git program
 	client                 *http.Client
@@ -71,27 +71,32 @@ func newPackRepo(address, packPath, login, git string) (*packRepo, error) {
 		packPath: packPath, login: login, git: git, client: client}, nil
 }
 
-// pushPack pushes the tree of the release's provider pack, read from --to,
-// as the tag v<version> of the pack repository.
+// pushPack pushes the provider packs of the release, read from --to, as the
+// tag v<version> of the pack repository. A Workspace names its module as
+// //infra/providers/<pack>/<folder> (contract C6), the path it has in the source
+// tree, and an artifact holds its files from the pack's own folder: so each
+// pack goes back to infra/providers/<pack>. The tag never moves, therefore it
+// holds every pack of the release, for a Sovereign of more than one provider.
+// The Sovereign's own pack (packPath) must be one of them.
 func (o Options) pushPack(ctx context.Context, rel *release.Release) (string, error) {
 	p := o.Pack
-	var packs []release.Artifact
+	var all []release.Artifact
+	var names []string
+	own := 0
 	for _, a := range rel.Artifacts {
-		if a.Kind == release.KindProviderPack && (p.packPath == "" || a.Path == p.packPath) {
-			packs = append(packs, a)
+		if a.Kind != release.KindProviderPack {
+			continue
+		}
+		all, names = append(all, a), append(names, a.Path)
+		if p.packPath == "" || a.Path == p.packPath {
+			own++
 		}
 	}
-	if len(packs) != 1 {
-		var names []string
-		for _, a := range rel.Artifacts {
-			if a.Kind == release.KindProviderPack {
-				names = append(names, a.Path)
-			}
-		}
+	if own != 1 {
 		return "", fmt.Errorf("--pack-repo: the release %s lists the provider packs [%s]; --pack-path %q must name one of them",
 			rel.Version, strings.Join(names, " "), p.packPath)
 	}
-	a, tag := packs[0], "v"+rel.Version
+	tag := "v" + rel.Version
 	if err := p.ensure(ctx); err != nil {
 		return "", err
 	}
@@ -106,10 +111,14 @@ func (o Options) pushPack(ctx context.Context, rel *release.Release) (string, er
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	tree := filepath.Join(tmp, "tree")
-	if err := o.extractPack(ctx, a, tree); err != nil {
-		return "", err
+	var pushed []string
+	for _, a := range all {
+		if err := o.extractPack(ctx, a, filepath.Join(tree, "infra", "providers", path.Base(a.Path))); err != nil {
+			return "", err
+		}
+		pushed = append(pushed, a.Path+"@"+a.Digest)
 	}
-	msg := fmt.Sprintf("provider pack %s@%s of the release %s", a.Path, a.Digest, rel.Version)
+	msg := fmt.Sprintf("provider packs %s of the release %s", strings.Join(pushed, ", "), rel.Version)
 	// add -A -f: every file of the pack, whatever a .gitignore of the pack names.
 	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A", "-f"}, {"commit", "-q", "-m", msg}} {
 		if out, err := p.run(ctx, tree, args...); err != nil {
@@ -123,7 +132,7 @@ func (o Options) pushPack(ctx context.Context, rel *release.Release) (string, er
 	if err != nil {
 		return "", fmt.Errorf("--pack-repo: git rev-parse: %w: %s", err, sha)
 	}
-	return fmt.Sprintf("pack repository %s: pushed %s@%s as the tag %s (commit %s)", p.url, a.Path, a.Digest, tag, strings.TrimSpace(sha)), nil
+	return fmt.Sprintf("pack repository %s: pushed %s as the tag %s (commit %s)", p.url, strings.Join(pushed, ", "), tag, strings.TrimSpace(sha)), nil
 }
 
 // run runs git with the login as an HTTP header given through the

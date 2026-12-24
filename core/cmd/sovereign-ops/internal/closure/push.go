@@ -29,14 +29,14 @@ const (
 
 // PackMain runs `sovereign-ops pack-push`: it brings the pack repository of
 // the Sovereign's Gitea (GITOPS_REPO_URL) to the state "holds the provider
-// pack of the running release as the tag GITOPS_REVISION", the address every
-// remote Workspace module names (contract C6).
+// packs of the running release, each under infra/providers/<pack>, as the tag
+// GITOPS_REVISION", the address every remote Workspace module names (contract C6).
 //
 // It is level-triggered: each run compares the repository with the running
 // release and pushes only when the tag is absent, so a repeated run writes
 // nothing and reads no registry. The running release may be a candidate: it is
 // read by its exact version, never through a channel, and its bill of materials
-// is verified with the release key. The pack comes from the registry the
+// is verified with the release key. The packs come from the registry the
 // Sovereign consumes (SOVEREIGN_CONSUME): the origin until the cutover, its
 // own after it, so the repository is filled before the cutover too. Only the
 // writer region pushes; its Gitea carries the repository to the others.

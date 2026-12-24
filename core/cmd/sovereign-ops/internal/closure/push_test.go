@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
 // pushRun is one pod of the CronJob pack-push: its environment and its mounts.
@@ -78,7 +80,7 @@ func TestPackPushBeforeCutover(t *testing.T) {
 		t.Fatalf("tags %q, want v%s alone", got, version)
 	}
 	for n, want := range x.packFiles {
-		if got := gitOut(t, bare, "show", "v"+version+":"+n); got+"\n" != want {
+		if got := gitOut(t, bare, "show", "v"+version+":infra/providers/local/"+n); got+"\n" != want {
 			t.Fatalf("%s holds %q, want %q", n, got, want)
 		}
 	}
@@ -100,6 +102,97 @@ func TestPackPushBeforeCutover(t *testing.T) {
 	}
 	if got := gitOut(t, bare, "rev-parse", "v"+version); got != commit {
 		t.Fatalf("the tag moved from %s to %s", commit, got)
+	}
+}
+
+const repoRoot = "../../../../.."
+
+// pushRealPacks runs pack-push on a Sovereign of the provider own, for a
+// release of the packs the tree holds (infra/providers/<pack> with a pack.yaml,
+// as the release builder packs them), and returns the filled repository.
+func pushRealPacks(t *testing.T, own string) string {
+	t.Helper()
+	x, g := newFixture(t), pushGitea(t)
+	var arts []release.Artifact
+	for _, a := range x.arts {
+		if a.Kind != release.KindProviderPack {
+			arts = append(arts, a)
+		}
+	}
+	for _, name := range realPacks(t) {
+		dir, files := filepath.Join(repoRoot, "infra", "providers", name), map[string]string{}
+		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			b, err := os.ReadFile(p) //nolint:gosec // G304: a file of the source tree
+			rel, rerr := filepath.Rel(dir, p)
+			files[filepath.ToSlash(rel)] = string(b)
+			return errors.Join(err, rerr)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := path.Dir(packRep) + "/" + name
+		arts = append(arts, release.Artifact{Path: at, Digest: x.origin.artifact(at, tgz(t, files)), Kind: release.KindProviderPack})
+	}
+	const v = "1.4.0"
+	x.publish(t, v, arts)
+	p := newPushRun(t, x, g.srv.URL)
+	p.env["RELEASE_RUNNING_VERSION"], p.env["GITOPS_REVISION"] = v, "v"+v
+	p.env["PROVIDER_OVERLAY_PATH"] = "./clusters/_template/providers/" + own
+	if _, err := p.run(); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(g.root, "openova", "provider-pack")
+}
+
+func realPacks(t *testing.T) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(repoRoot, "infra", "providers", "[^_]*", "pack.yaml"))
+	if err != nil || len(found) == 0 {
+		t.Fatalf("provider packs of the tree: %q, error %v", found, err)
+	}
+	var names []string
+	for _, p := range found {
+		names = append(names, filepath.Base(filepath.Dir(p)))
+	}
+	return names
+}
+
+// Contract C6: every module address a Workspace of the tree renders,
+// //infra/providers/<pack>/<folder>?ref=${GITOPS_REVISION}, is a folder with
+// OpenTofu files in the tag the tool pushes, on a Sovereign of each provider.
+func TestPackPushServesEveryWorkspaceAddress(t *testing.T) {
+	address := regexp.MustCompile(`//(infra/providers/[^?"'\s]+)\?ref=\$\{GITOPS_REVISION\}`)
+	addresses := map[string]string{} // the folder, and a file that names it
+	for _, root := range []string{"clusters/_template", "infra/providers"} {
+		err := filepath.WalkDir(filepath.Join(repoRoot, root), func(p string, d fs.DirEntry, err error) error {
+			if err != nil || filepath.Ext(p) != ".yaml" || !d.Type().IsRegular() {
+				return err
+			}
+			b, err := os.ReadFile(p) //nolint:gosec // G304: a file of the source tree
+			for _, m := range address.FindAllStringSubmatch(string(b), -1) {
+				addresses[m[1]] = p
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(addresses) == 0 {
+		t.Fatal("no Workspace module address found: the search no longer finds them")
+	}
+	for _, own := range realPacks(t) {
+		t.Run(own, func(t *testing.T) {
+			bare := pushRealPacks(t, own)
+			for folder, file := range addresses {
+				if out := gitOut(t, bare, "ls-tree", "--name-only", "v1.4.0", folder+"/"); !strings.Contains(out+"\n", ".tf\n") {
+					t.Errorf("%s names //%s, which holds no OpenTofu file in the tag: %q", file, folder, out)
+				}
+			}
+		})
 	}
 }
 

@@ -595,8 +595,9 @@ The CronJob `catalyst/pack-push` (`clusters/_template/release-sync/pack-push.yam
 bootstrap-kit slot `06c-release-sync`) fills the local repository
 `openova/provider-pack`, from which the Workspaces of the cloud take their
 module: every ten minutes, in the writer region, before and after the cutover,
-it pushes the provider pack of the running release as the tag `v<release>` when
-that tag is absent. When a Workspace reports that it cannot find the tag, read
+it pushes the provider packs of the running release as the tag `v<release>` when
+that tag is absent. Each pack lies under `infra/providers/<pack>` in the tag, the
+path the module addresses of the Workspaces name. When a Workspace reports that it cannot find the tag, read
 the log of the last Job of that CronJob.
 
 ### 2.11 Per-instance verification ledger

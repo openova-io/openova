@@ -128,8 +128,9 @@ func TestPackRepoPushIsIdempotent(t *testing.T) {
 	}
 	var files []string
 	for n := range x.packFiles {
-		files = append(files, n)
-		if got := gitOut(t, bare, "show", commit+":"+n); got+"\n" != x.packFiles[n] {
+		at := "infra/providers/local/" + n // contract C6: the path a Workspace names
+		files = append(files, at)
+		if got := gitOut(t, bare, "show", commit+":"+at); got+"\n" != x.packFiles[n] {
 			t.Fatalf("%s holds %q, want %q", n, got, x.packFiles[n])
 		}
 	}
@@ -177,7 +178,7 @@ func TestPackRepoRefusals(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(g.root, "openova", "provider-pack")); err == nil {
 		t.Fatal("a refused run created the repository")
 	}
-	// A release of two provider packs and no --pack-path: refused, naming both; with --pack-path, the one named is pushed.
+	// A release of two provider packs and no --pack-path: refused, naming both; with --pack-path, the tag is pushed.
 	other := x.origin.artifact("openova-io/provider-packs/other", tgz(t, map[string]string{"other.yaml": "o\n"}))
 	x.publish(t, "1.2.4", append(append([]release.Artifact{}, x.arts...),
 		release.Artifact{Path: "openova-io/provider-packs/other", Digest: other, Kind: release.KindProviderPack}))
@@ -197,8 +198,11 @@ func TestPackRepoRefusals(t *testing.T) {
 			t.Errorf("--pack-path %q: error %v; want %q", c.path, err, c.want)
 		}
 	}
-	if got := gitOut(t, filepath.Join(g.root, "openova", "provider-pack"), "show", "v1.2.4:other.yaml"); got != "o" {
-		t.Fatalf("the tag v1.2.4 holds other.yaml %q", got)
+	// Each pack of the release lies in its own folder.
+	for at, want := range map[string]string{"other/other.yaml": "o", "local/pack.yaml": "kind: ProviderPack"} {
+		if got := gitOut(t, filepath.Join(g.root, "openova", "provider-pack"), "show", "v1.2.4:infra/providers/"+at); got != want {
+			t.Fatalf("the tag v1.2.4 holds %s %q, want %q", at, got, want)
+		}
 	}
 	for _, c := range []struct{ address, want string }{
 		{"file:///srv/openova/provider-pack", "is not an http or https address"},
