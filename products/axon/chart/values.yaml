@@ -57,7 +57,9 @@ openbao:
   address: ""
 
 # The only hosts outside the cluster that Axon reaches, on port 443: the
-# provider's API host and its token host (TOKEN_URL of src/credential.ts).
+# provider's API host and its token host (TOKEN_URL of src/credential.ts). A key of
+# the provider's platform on AWS (README, "A key instead of a sign-in") needs
+# aws-external-anthropic.<region>.api.aws too.
 egress:
   hosts:
     - api.anthropic.com

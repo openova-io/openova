@@ -12,6 +12,7 @@ import {
   type Engine,
   type EngineStats,
   type Generation,
+  type Given,
   type Logins,
   type ProviderBody,
   type RunEvent,
@@ -140,7 +141,7 @@ interface RunError { status?: number; message: string; limited?: boolean }
 type Kind = "limit" | "credential" | "request" | "transient" | "caller";
 
 /** The provider's own sentence: without the kit's prefix, and out of its JSON when it came as such. */
-function plain(message: string): string {
+export function plain(message: string): string {
   let text = message.replace(/^\s*(?:Failed to authenticate\.\s*)?API Error:\s*(\d{3}\b)?[\s:]*/i, "").trim();
   if (text.startsWith("{")) {
     try {
@@ -163,27 +164,42 @@ const NOT_THE_LOGIN = /^extra usage is required|\b(not|n't) have access to (the 
  * request, and only another login that takes the same request shows which.
  */
 const THE_LOGIN = /^you(r account does not have access to claude\b|r organization has disabled|'ve hit your)|\boauth\b|\btoken (has )?(been )?(expired|revoked)|^this organization has been disabled/i;
+/** The same of a key: its role on AWS lacks the permission. */
+const THE_KEY = /\bnot authorized to perform\b/i;
+
+/** The account has nothing left to spend: its month is used up (429 by its tier, 400 by a limit of its owner), or its balance (400). */
+const SPENT = /^(you have reached your (specified )?(workspace )?api usage limits|your credit balance|credit balance is too low)/i;
+
+/** Until when a spent account rests, in the provider's words, or Infinity when it names no time; undefined when it is not spent. */
+function spentUntil(status: number | undefined, text: string): number | undefined {
+  if (status !== 402 && !SPENT.test(text)) return undefined;
+  const [, day, time] = /\bregain access on (\d{4}-\d{2}-\d{2}) at (\d{2}:\d{2}) UTC\b/.exec(text) ?? [];
+  return Date.parse(`${day}T${time}Z`) || Infinity;
+}
 
 function kindOf(status: number | undefined, text: string): Kind {
   if ((status === 403 || status === 429) && NOT_THE_LOGIN.test(text)) return "request";
-  if (status === 429) return "limit";
+  if (status === 429 || status === 402) return "limit";
   if (status === 401 || status === 403) return "credential";
   if (TOO_LONG.test(text)) return "caller";
   if (status === 400 || status === undefined) {
     // the login's fault in the dress of a bad request
-    if (/^(your credit balance|credit balance is too low|you're out of|third-party apps)/i.test(text)) return "limit";
+    if (SPENT.test(text) || /^(you're out of|third-party apps)/i.test(text)) return "limit";
     if (/^this organization has been disabled/i.test(text)) return "credential";
   }
   return status === undefined || status >= 500 || status === 408 ? "transient" : "caller";
 }
 
-function errorFor(kind: Kind, status: number | undefined, text: string, login: { name: string; token: string }, model: string): HttpError {
+/** A text of the provider without the token. */
+const hiding = (token: string, text: string) => (token ? text.replaceAll(token, "[redacted]") : text);
+
+function errorFor(kind: Kind, status: number | undefined, text: string, login: Given, model: string): HttpError {
   if (kind === "limit") return new HttpError(429, "rate_limit_exceeded", "the upstream rate limit was hit", 30);
   if (kind === "credential") return new HttpError(503, "simulation_credential_invalid", "the simulation credential was rejected");
   if (kind === "transient") return new HttpError(502, "backend_error", "the backend failed");
   const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const safe = (login.token ? text.replaceAll(login.token, "[redacted]") : text)
-    .replace(/\bsk-ant-[\w-]+/g, "[redacted]")
+  const safe = hiding(login.token, text)
+    .replace(/\bsk-ant-[\w-]+|\barn:\S+|\bwrkspc_\w+/g, "[redacted]")
     .replace(new RegExp(`(?<![\\w-])${literal(login.name)}(?![\\w-])`, "g"), "[redacted]")
     // the caller knows the served name only
     .replace(new RegExp(`(?<![\\w-])${literal(model.replace(/\[.*\]$/, ""))}(-\\d{8})?(?![\\w-])`, "g"), "this model")
@@ -191,7 +207,8 @@ function errorFor(kind: Kind, status: number | undefined, text: string, login: {
   if (TOO_LONG.test(text)) return new HttpError(400, "context_length_exceeded", safe, undefined, "messages");
   if (status === 413) return new HttpError(413, "request_too_large", safe || "the request is too large");
   if (status === 404) return new HttpError(404, "model_not_found", "model not found", undefined, "model");
-  if (status === 403) return new HttpError(403, "permission_denied", safe || "the request was refused");
+  // about a key the provider names its account, role or workspace
+  if (status === 403) return new HttpError(403, "permission_denied", (!login.key && safe) || "the provider refused the request");
   return new HttpError(400, "invalid_request", safe || "the request was refused", undefined, /^max_tokens:/.test(text) ? "max_tokens" : null);
 }
 
@@ -607,22 +624,33 @@ export class AxonEngine implements Engine {
     let again = false;
     /** The last run's login could not serve it, and another takes over. */
     let refused: HttpError | undefined;
-    /** Refused without a word on whether the login or the request is at fault. */
-    const doubted: { name: string; token: string; status: number }[] = [];
+    let last: Kind | undefined;
+    /** Refused with 403 without a word on whether the login or the request is at fault. */
+    const doubted: Given[] = [];
+    /** The answer when no login is left after two of them: it is about the request. */
+    let denied: HttpError | undefined;
     /** A login has refused the request itself. */
     let asked = false;
+    /** Sign-ins have; a key is another plan. */
+    let keysOnly = false;
     let looked = choice > 0 || g.affinity.length === 0;
     for (;;) {
       if (signal.aborted) throw signal.reason;
       const home = shared.home === undefined ? this.homeOf(g) : { login: shared.home, loose: false };
       const prefer = home?.login;
-      let login: { name: string; token: string };
+      let login: Given;
       try {
-        login = this.o.logins.acquire({ prefer, loose: home?.loose, exclude: tried, model: g.spec.model });
+        login = this.o.logins.acquire({ prefer, loose: home?.loose, exclude: tried, model: g.spec.model, keysOnly });
       } catch (err) {
-        // No login is left to show that the refusal was not about the request: none of them rests for it.
-        if (refused && (asked || doubted.length > 0)) throw refused;
-        if (tried.size === 0 && err instanceof HttpError && err.status === 429) this.count.rejected429++;
+        // The doubted ones do not rest: nobody showed that it was them.
+        if (denied) throw denied;
+        // The pool's error has the wait for a login that is back later. It is the answer unless a login refused the request.
+        const later = err instanceof HttpError && err.retryAfter !== undefined && (last === "limit" || !asked);
+        if (refused && !later) throw refused;
+        if (err instanceof HttpError && err.status === 429) {
+          err.retryAfter ??= 60;
+          if (tried.size === 0) this.count.rejected429++;
+        }
         throw err;
       }
       if (refused) {
@@ -643,8 +671,9 @@ export class AxonEngine implements Engine {
       let result: Answer | RunError | undefined;
       try {
         result = await this.read(spec, login, a, signal, ended, () => {
-          // the request is good, so those that refused it are at fault themselves
-          for (const d of doubted.splice(0)) this.o.logins.failed(d.name, d.token, d.status, g.spec.model);
+          // The request is good, so those that refused it are at fault themselves. But a key that takes it does not
+          // show that of a sign-in: it may ask for what no subscription allows.
+          for (const d of doubted.splice(0)) if (!d.key === !login.key) this.o.logins.failed(d.name, d.token, 403, g.spec.model);
           // the provider has begun to answer, so this login now holds the cache
           shared.home = login.name;
           this.remember(g, login.name);
@@ -666,12 +695,14 @@ export class AxonEngine implements Engine {
       const kind = kindOf(status, text);
       if (kind === "limit" || kind === "credential") {
         const as = kind === "limit" ? 429 : status === 401 ? 401 : 403;
-        if (status === 403 && !result.limited && !THE_LOGIN.test(text)) doubted.push({ ...login, status: as });
-        else this.o.logins.failed(login.name, login.token, as, g.spec.model);
+        const doubtful = status === 403 && !result.limited && !THE_LOGIN.test(text) && !(login.key && THE_KEY.test(text));
+        if (doubtful) doubted.push(login);
+        this.o.logins.failed(login.name, login.token, as, g.spec.model, { spentUntil: spentUntil(status, text), doubtful, said: hiding(login.token, text) });
       }
-      // two logins with the same 403 make it one of the request
-      const denied = status === 403 && doubted.filter((d) => d.status === 403).length > 1;
-      const error = errorFor(denied ? "request" : kind, status, text, login, g.spec.model);
+      // two logins with the same 403 make it one of the request; so does one with a key that has no permission
+      const twice = status === 403 && (doubted.length > 1 || (doubted.length === 1 && doubted[0].name !== login.name && login.key !== undefined));
+      const error = errorFor(twice ? "request" : kind, status, text, login, g.spec.model);
+      if (twice) denied = error;
       this.count.upstreamErrors += kind === "caller" || kind === "request" ? 0 : 1;
       if (a.sent) throw error;
       if (kind === "caller") {
@@ -681,19 +712,23 @@ export class AxonEngine implements Engine {
         again = true;
         await pause(this.o.backoffMs * (0.5 + Math.random()), signal);
       } else {
-        // Another plan may allow what this one does not; a second refusal of the kind is the answer.
-        if (kind === "request" && asked) throw error;
+        // Another plan may allow what this one does not; a second refusal of the kind is the answer, but for a key.
+        if (kind === "request" && asked) {
+          if (login.key) throw error;
+          keysOnly = true;
+        }
         asked ||= kind === "request";
         // The next acquire takes another login, or says itself why there is none: 429 with the wait, or 503.
         tried.add(login.name);
         if (shared.home === login.name) shared.home = undefined;
         refused = error;
+        last = kind;
       }
     }
   }
 
   /** Reads one run to its end: the answer, or the provider's error. Throws the signal's reason. */
-  private async read(spec: RunSpec, login: { name: string; token: string }, a: Assembler, signal: AbortSignal, ended: Promise<void>[], began: () => void): Promise<Answer | RunError> {
+  private async read(spec: RunSpec, login: Given, a: Assembler, signal: AbortSignal, ended: Promise<void>[], began: () => void): Promise<Answer | RunError> {
     let events: AsyncIterator<RunEvent> | undefined;
     let first = true;
     let limited = false;
@@ -701,7 +736,7 @@ export class AxonEngine implements Engine {
       for (;;) {
         let next: IteratorResult<RunEvent>;
         try {
-          events ??= this.o.upstream.run(spec, login.token, signal)[Symbol.asyncIterator]();
+          events ??= this.o.upstream.run(spec, login.token, signal, login.key)[Symbol.asyncIterator]();
           next = await until(events.next(), signal);
         } catch (err) {
           if (signal.aborted) throw signal.reason;
