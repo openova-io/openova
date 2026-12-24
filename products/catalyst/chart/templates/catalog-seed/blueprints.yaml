@@ -190,6 +190,7 @@ spec:
           name:
             type: string
             title: Name of the key
+            description: The name under which a sovereign-admin issued the key. Have a new key issued first, then change the name. The Application starts anew with it, and stays away while the key is not there.
             pattern: ^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$
             default: arsvp
       model:

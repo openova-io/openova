@@ -187,7 +187,7 @@
                 "driver": "secrets-store.csi.k8s.io",
                 "readOnly": true,
                 "volumeAttributes": {
-                  "secretProviderClass": "arsvp-model-key"
+                  "secretProviderClass": "arsvp-model-key-f2c569ae"
                 }
               },
               "name": "model-key"
@@ -521,7 +521,7 @@
             "driver": "secrets-store.csi.k8s.io",
             "readOnly": true,
             "volumeAttributes": {
-              "secretProviderClass": "arsvp-model-key"
+              "secretProviderClass": "arsvp-model-key-f2c569ae"
             }
           },
           "name": "model-key"
@@ -529,7 +529,7 @@
       ]
     }
   },
-  "SecretProviderClass/arsvp-model-key": {
+  "SecretProviderClass/arsvp-model-key-f2c569ae": {
     "apiVersion": "secrets-store.csi.x-k8s.io/v1",
     "metadata": {
       "labels": {
@@ -539,7 +539,7 @@
         "app.kubernetes.io/name": "bp-arsvp",
         "catalyst.openova.io/blueprint": "bp-arsvp"
       },
-      "name": "arsvp-model-key",
+      "name": "arsvp-model-key-f2c569ae",
       "namespace": "default"
     },
     "spec": {

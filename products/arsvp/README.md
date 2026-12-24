@@ -11,7 +11,7 @@ The server side of ARSVP, a browser extension that shows a web page as an adapti
 | Setting | Default | Meaning |
 |---|---|---|
 | `modelKey.enabled` | `false` | mounts the model gateway's key. While it is off, no page is sent to a model, and the extension keeps its own clean-up |
-| `modelKey.name` | `arsvp` | the name under which a sovereign-admin issued the key |
+| `modelKey.name` | `arsvp` | the name under which a sovereign-admin issued the key. A change starts the Pod anew, so have the new key issued first: without it there is no running Pod while the upgrade is tried and rolled back |
 | `model.alias` | `agent-fast` | the model gateway's name for the model |
 | `limits.pagesPerDay` | 20 | pages per reader and day that are sent to the model |
 

@@ -109,6 +109,16 @@ check "another collector: the setting and the network rule go there together" "h
 helm template arsvp "$CHART_DIR" --set modelKey.enabled=true,global.openbaoListenerStage=both-clients-plain > "$TMP/plain.yaml"
 check "the secret store is dialled as its listener stage says" "http://openbao.openbao.svc.cluster.local:8200" \
   "$(query "$TMP/plain.yaml" 'select(.kind == "SecretProviderClass") | .spec.parameters.openbaoAddress')"
+# classes <helm option...>: the name of the class, and the one that each Pod mounts
+classes() { helm template arsvp "$CHART_DIR" --set modelKey.enabled=true "$@" > "$TMP/class.yaml"; query "$TMP/class.yaml" '(select(.kind == "SecretProviderClass") | .metadata.name), (select(.kind == "Deployment") | .spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass), (select(.kind == "Pod") | .spec.volumes[].csi.volumeAttributes.secretProviderClass)'; }
+read -r class_a in_a test_a <<< "$(classes)"
+read -r class_b in_b test_b <<< "$(classes --set modelKey.name=other)"
+read -r class_c _ <<< "$(classes --set global.openbaoListenerStage=both-clients-plain)"
+read -r class_d _ <<< "$(classes --set model.alias=other,limits.pagesPerDay=5,image.tag=1.2.3)"
+read -r class_e _ <<< "$(classes --set openbao.role=other)"
+check "both Pods mount the class of the release" "$class_a $class_a $class_b $class_b" "${in_a:-none} ${test_a:-none} ${in_b:-none} ${test_b:-none}"
+check "another key, another address of the store and another role are each a class of their own" "4" "$(printf '%s\n' "$class_a" "$class_b" "$class_c" "$class_e" | sort -u | grep -c '^arsvp-model-key-[0-9a-f]\{8\}$')"
+check "a change beside the key keeps the class" "$class_a" "$class_d"
 stage_address() { helm template arsvp "$CHART_DIR" --set modelKey.enabled=true "$@" > "$TMP/stage.yaml"; query "$TMP/stage.yaml" 'select(.kind == "SecretProviderClass") | .spec.parameters.openbaoAddress'; }
 check "the store is dialled over TLS at the last stage" "https://openbao.openbao.svc.cluster.local:8202" "$(stage_address --set global.openbaoListenerStage=both-clients-tls)"
 check "an address of the store in the values wins" "https://store.example.org" "$(stage_address --set openbao.addr=https://store.example.org)"

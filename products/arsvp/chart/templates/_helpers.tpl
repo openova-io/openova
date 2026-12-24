@@ -99,6 +99,28 @@ readOnlyRootFilesystem: true
 capabilities: {drop: [ALL]}
 {{- end }}
 
+{{/* Where the model key lies, and how it becomes a file. */}}
+{{- define "arsvp.keyClassSpec" -}}
+{{- $name := toString .Values.modelKey.name }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$" $name) }}{{ fail (printf "bp-arsvp: modelKey.name %q is not a name" $name) }}{{ end -}}
+provider: openbao
+parameters:
+  openbaoAddress: {{ .Values.openbao.addr | default (include "arsvp.openbao.address" .) | quote }}
+  roleName: {{ .Values.openbao.role | quote }}
+  audience: openbao
+  objects: |
+    - objectName: "model-key"
+      secretPath: {{ printf "mounted/data/%s/shared/model-key-%s/e1" .Release.Namespace $name | quote }}
+      secretKey: "key"
+{{- end }}
+
+{{/* The name of that class holds a hash of it. An upgrade writes the class after the Deployment: under a fixed
+name a new Pod could mount the old one and use the old key. Under a new name it waits for the new one. It needs
+no "keep": with Recreate no old Pod is left that would read the old class. */}}
+{{- define "arsvp.keyClass" -}}
+{{- printf "%s-model-key-%s" .Release.Name (include "arsvp.keyClassSpec" . | sha256sum | trunc 8) }}
+{{- end }}
+
 {{/* The model key as a file, once it is stored. */}}
 {{- define "arsvp.mounts" -}}
 {{- if .Values.modelKey.enabled }}
@@ -114,6 +136,6 @@ volumes:
     csi:
       driver: secrets-store.csi.k8s.io
       readOnly: true
-      volumeAttributes: {secretProviderClass: {{ .Release.Name }}-model-key}
+      volumeAttributes: {secretProviderClass: {{ include "arsvp.keyClass" . }}}
 {{- end }}
 {{- end }}
