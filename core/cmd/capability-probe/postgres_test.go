@@ -295,7 +295,8 @@ func (f *fakePostgres) answer(be *pgproto3.Backend, query string) {
 	be.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
 }
 
-// postgresBindingFor is a binding of contract postgres v1 to the fake server.
+// postgresBindingFor is a binding of contract postgres v1 to the fake server. Without a CA the key
+// ca.crt is empty, as the producer writes it.
 func postgresBindingFor(t *testing.T, f *fakePostgres, sslmode string, ca []byte) map[string]string {
 	t.Helper()
 	host, port, err := net.SplitHostPort(f.addr)
@@ -311,9 +312,7 @@ func postgresBindingFor(t *testing.T, f *fakePostgres, sslmode string, ca []byte
 		"username": f.user,
 		"password": testSecret,
 		"sslmode":  sslmode,
-	}
-	if ca != nil {
-		m["ca.crt"] = string(ca)
+		"ca.crt":   string(ca),
 	}
 	return m
 }
@@ -429,7 +428,7 @@ func TestPostgresV1RefusesAMalformedBinding(t *testing.T) {
 		{"username with a space", func(m map[string]string) { m["username"] = "app owner" }, `key username "app owner" is not a role name`},
 		{"sslmode disable", func(m map[string]string) { m["sslmode"] = "disable" }, `key sslmode is "disable", want require, verify-ca or verify-full`},
 		{"sslmode prefer", func(m map[string]string) { m["sslmode"] = "prefer" }, `key sslmode is "prefer", want`},
-		{"verify-full without ca.crt", func(m map[string]string) { m["sslmode"] = "verify-full"; delete(m, "ca.crt") }, "key sslmode is verify-full and key ca.crt is missing or empty"},
+		{"verify-full without ca.crt", func(m map[string]string) { m["sslmode"] = "verify-full"; delete(m, "ca.crt") }, "key ca.crt missing"},
 		{"verify-ca with an empty ca.crt", func(m map[string]string) { m["sslmode"] = "verify-ca"; m["ca.crt"] = "" }, "key sslmode is verify-ca and key ca.crt is missing or empty"},
 		{"ca.crt not PEM", func(m map[string]string) { m["ca.crt"] = "not a certificate" }, "key ca.crt holds no PEM certificate"},
 	}
