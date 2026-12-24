@@ -27,11 +27,12 @@ func setGitEnv(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 }
 
-// mustGit runs git in dir and returns its trimmed output; a failure ends the test.
+// mustGit runs git in dir and returns its trimmed output; a failure ends the test. It starts no
+// background maintenance, as the tool's own git does not (gitRepo.git); the switch is on this
+// command alone, so it never stands in for the tool's.
 func mustGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
+	cmd := command(dir, "git", append([]string{"-c", "maintenance.auto=false"}, args...)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s in %s: %v\n%s", strings.Join(args, " "), dir, err, out)

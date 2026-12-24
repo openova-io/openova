@@ -68,8 +68,10 @@ grep -qE 'key: "sso/sovereign/agenity-acme"' <<<"$g"               || { echo "FA
 # read a per-region value — exactly the inert-copy trap hubble was carrying.
 grep -qE 'cookie-secret: "\{\{ \.cookie_secret \}\}"' <<<"$g"         || { echo "FAIL: -oidc ExternalSecret template does not publish a cookie-secret key (#5416)" >&2; echo "$g" >&2; exit 1; }
 grep -qE 'property: cookie_secret' <<<"$g"                            || { echo "FAIL: -oidc ExternalSecret does not resolve the shared bundle's cookie_secret (#5416)" >&2; exit 1; }
-grep -qzE 'name: OAUTH2_PROXY_COOKIE_SECRET[[:space:]]+valueFrom:[[:space:]]+secretKeyRef:[[:space:]]+name: "oidc-gate-agenity-acme-oidc"[[:space:]]+key: cookie-secret' <<<"$g" \
-  || { echo "FAIL: OAUTH2_PROXY_COOKIE_SECRET is not consumed from oidc-gate-agenity-acme-oidc#cookie-secret (#5416)" >&2; echo "$g" >&2; exit 1; }
+grep -qzE 'secretName: "oidc-gate-agenity-acme-oidc"[[:space:]]+defaultMode: 0440[[:space:]]+items:[[:space:]]+- key: client-secret[[:space:]]+path: client-secret[[:space:]]+- key: cookie-secret[[:space:]]+path: cookie-secret' <<<"$g" \
+  || { echo "FAIL: the gate does not mount oidc-gate-agenity-acme-oidc#cookie-secret (#5416)" >&2; echo "$g" >&2; exit 1; }
+grep -qE -- '--cookie-secret-file=/var/run/secrets/openova/cookie-secret$' <<<"$g" \
+  || { echo "FAIL: the proxy does not read the mounted cookie secret (#5416)" >&2; echo "$g" >&2; exit 1; }
 # Regression guard: no chart-minted per-region cookie value may come back.
 if grep -qE 'name: "oidc-gate-agenity-acme-cookie"' <<<"$g"; then
   echo "FAIL: a chart-minted cookie Secret rendered — that value is generated per region and breaks ~50% of requests behind the shared VIP (#5416)" >&2; exit 1
