@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T00:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
+| Last refreshed | `2026-12-24T01:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-24T00:52 | [#11330](https://github.com/openova-io/openova/pull/11330) | #9990 | fix(network-policy): admit the gateway by its entity, not by |
 | 2026-12-24T00:19 | [#11329](https://github.com/openova-io/openova/pull/11329) | #11233 | feat(axon): a login may be a key of the provider's API, and  |
 | 2026-12-23T22:40 | [#11328](https://github.com/openova-io/openova/pull/11328) | #11234 | feat(axon): the OpenAI API over a pool of logins, with the p |
 | 2026-12-23T20:47 | [#11327](https://github.com/openova-io/openova/pull/11327) | #7087 | fix(openbao): the raw manifests take the OpenBao address fro |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-23T08:50 | [#11294](https://github.com/openova-io/openova/pull/11294) | #11289 | feat(compliance): count the secrets signals of each region o |
 | 2026-12-22T20:32 | [#11293](https://github.com/openova-io/openova/pull/11293) | #7087 | docs(ledger): plan update |
 | 2026-12-22T21:32 | [#11292](https://github.com/openova-io/openova/pull/11292) | fix(huawei): the sweep counts only the deployment's own, rea |  |
-| 2026-12-23T08:37 | [#11291](https://github.com/openova-io/openova/pull/11291) | feat(catalog): mark the 32 proven Blueprints as supported (S |  |
 
 ---
 
