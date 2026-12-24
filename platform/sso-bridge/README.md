@@ -92,6 +92,15 @@ The ConfigMap is a request; the bridge decides:
 - A client that an Organization registers in the platform's realm is a plain
   browser login: https redirect addresses with a fixed host, no direct, implicit
   or service-account grant, only the audience mapper of the client itself.
+- Every client of a registration, in any realm, has a narrow scope: the bridge
+  writes `fullScopeAllowed: false` when it creates, adopts and updates the client,
+  on every tick. `data.client.json` may leave the field out or state it as
+  `false`; any other value is refused. A token of the client then holds what its
+  client scopes and mappers give (`groups`, `email`, `profile`, its audience) and
+  no role of the realm or of another client, also with the client scope `roles`.
+  An application decides by `groups`. One that needs a realm role in the token
+  needs that role in the client's scope mappings, which the bridge neither
+  writes nor removes.
 - A client belongs to the namespace that registered it. The bridge records it on
   the client as the attribute `bp-sso-bridge.owner-namespace` and refuses every
   other namespace. A client without the attribute (registered before the
