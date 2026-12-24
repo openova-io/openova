@@ -19,12 +19,16 @@
 #   (f) a merge starts two workflows push-run.txt has no line for: the one whose SECOND job pushes
 #       an image (the shape of access-controller-build.yaml) is named as publishing, never "a
 #       check"; a check is still "a check".
+#   (g) the runner of another repository (instance.sh): its own fetch URL and lists are used, no
+#       call goes to GitHub, and without lists of its own it refuses to start.
 # Needs git, jq, yq, flock and a POSIX shell; reaches no network and runs no workflow.
 # Usage: OWNCI_BIN=<ownci> sh scripts/ci-runner/test-run-push.sh
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 : "${OWNCI_BIN:?an ownci built from scripts/ci-runner/ownci}"
-unset OWNCI_PUSH_RETRIES OWNCI_PUSH_BEFORE OWNCI_PUSH_DRY
+OWNCI_INSTANCE_FILE=/nonexistent
+export OWNCI_INSTANCE_FILE
+unset OWNCI_REPO OWNCI_FETCH_URL OWNCI_LISTS OWNCI_OFFLINE OWNCI_PUSH_RETRIES OWNCI_PUSH_BEFORE OWNCI_PUSH_DRY
 t="$(mktemp -d)"
 TEST_DIR="$t"
 export TEST_DIR OWNCI_BIN
@@ -48,7 +52,7 @@ ran() { tr '\n' ',' < "$t/ran.txt"; }
 # The runner: run-push.sh as it is, its lists empty, stand-ins for run-workflow.sh, curl and
 # `ownci results` (the stand-in's exit is the run's result).
 mkdir -p "$t/runner" "$t/bin" "$t/gh/.github/workflows" "$t/ci/push"
-cp "$here/run-push.sh" "$here/versions.env" "$here/push-run.txt" "$t/runner/"
+cp "$here/run-push.sh" "$here/instance.sh" "$here/versions.env" "$here/push-run.txt" "$t/runner/"
 : > "$t/runner/host-jobs.txt"
 : > "$t/runner/not-run.txt"
 echo "# no job is dropped" > "$t/runner/job-drop-push.txt"
@@ -282,6 +286,31 @@ has "(f) dry push" "it publishes (job build asks to write packages) and push-run
 ! grep -F "not run here: pub-second-job.yaml" "$t/log" | grep -q -F "a check" || fail "(f) the workflow that pushes is called a check"
 grep -F "not run here: lint.yaml" "$t/log" | grep -q -F ": a check: it publishes and commits nothing" || fail "(f) the check is not called a check"
 want "(f) dry push ran" "" "$(ran)"
+shown
+
+# (g) Another repository: its list names pub-second-job.yaml, this repository's does not. The
+# stand-in for curl fails, so a read that is not answered from the offline folder ends the run.
+printf '#!/bin/sh\necho "curl was called" >&2\nexit 1\n' > "$t/bin/curl"
+mkdir -p "$t/lists" "$t/offline" "$t/ci2/push"
+for l in heavy-workflows host-jobs job-drop-push job-secrets not-run push-secrets push-vars step-drop uses-map; do
+  echo "# none" > "$t/lists/$l.txt"
+done
+echo '{"owner":{"login":"other"}}' > "$t/offline/repo.json"
+printf 'OWNCI_REPO=other/product\nOWNCI_FETCH_URL=%s\nOWNCI_LISTS=%s\nOWNCI_OFFLINE=%s\n' "$gh" "$t/lists" "$t/offline" > "$t/instance.env"
+: > "$t/ran.txt"
+got=0
+OWNCI_INSTANCE_FILE="$t/instance.env" OWNCI_PUSH_CI="$t/ci2" OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_BEFORE="$f0" sh "$t/runner/run-push.sh" "$f1" > "$t/log" 2>&1 || got=$?
+want "(g) no push-run.txt exit" 2 "$got"
+has "(g) no push-run.txt" "has no push-run.txt"
+shown
+echo "pub-second-job.yaml" > "$t/lists/push-run.txt"
+got=0
+OWNCI_INSTANCE_FILE="$t/instance.env" OWNCI_PUSH_CI="$t/ci2" OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_BEFORE="$f0" sh "$t/runner/run-push.sh" "$f1" > "$t/log" 2>&1 || got=$?
+want "(g) push exit" 0 "$got"
+want "(g) ran" "$(runs "$f1" pub-second-job.yaml)" "$(ran)"
+want "(g) fetched from" "$gh" "$(git -C "$t/ci2/repo.git" remote get-url origin)"
+grep -q -r -F "REPO=other/product" --include=head.env "$t/ci2" || fail "(g) no head.env names the repository"
+! grep -q -F "curl was called" "$t/log" || fail "(g) a read went to GitHub"
 shown
 
 rm -rf "$t"

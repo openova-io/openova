@@ -40,7 +40,7 @@
 # OWNCI_POLL_DRY=1 prints what it would stop and start and does nothing.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
-REPO="${OWNCI_REPO:-openova-io/openova}"
+. "$here/instance.sh"
 CI=/var/lib/ci
 MAX_ACTIVE="${OWNCI_MAX_ACTIVE:-12}"
 MAX_AGE_DAYS="${OWNCI_MAX_AGE_DAYS:-3}"
@@ -55,6 +55,8 @@ DRY="${OWNCI_POLL_DRY:-}"
 
 log() { printf '%s poll: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
+[ -z "$OWNCI_OFFLINE" ] || { log "the rounds of $REPO are started from outside this machine"; exit 0; }
+
 mkdir -p "$CI"
 exec 9> "$CI/poll.lock"
 flock -n 9 || { log "a poll is still running"; exit 0; }
@@ -62,7 +64,6 @@ flock -n 9 || { log "a poll is still running"; exit 0; }
 if [ ! -s "$HEADER_FILE" ]; then
   (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" > "$HEADER_FILE")
 fi
-api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -383,7 +384,7 @@ done < "$tmp/queue.tsv"
 # (/var/lib/ci/push/<commit>/.pushed: the release commits a chain makes and runs itself).
 # /var/lib/ci/push/last-main holds the main the last chain started from.
 LAST_MAIN="$CI/push/last-main"
-main_head="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2> /dev/null | cut -f 1)"
+main_head="$(git ls-remote "$FETCH_URL" refs/heads/main 2> /dev/null | cut -f 1)"
 last_main="$(cat "$LAST_MAIN" 2> /dev/null || true)"
 if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
   ! systemctl list-units 'ownci-push-*' --state=active,activating --no-legend --plain 2> /dev/null | grep -q .; then

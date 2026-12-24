@@ -23,7 +23,7 @@
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/versions.env"
-REPO="${OWNCI_REPO:-openova-io/openova}"
+. "$here/instance.sh"
 CI=/var/lib/ci
 TOKEN_FILE=/root/.config/ownci/token
 HEADER_FILE=/root/.config/ownci/auth.header
@@ -36,12 +36,17 @@ pr="${1:?usage: run-pr.sh <pull request number> [workflow file ...]}"
 shift
 only="$*"
 
+# gate: ci-gate, judged from the head's statuses at GitHub. Without a token here (OWNCI_OFFLINE)
+# whoever reads this run's results judges it.
+gate() {
+  [ -z "$OWNCI_OFFLINE" ] || return 0
+  ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+}
 log() { printf '%s run-pr %s: %s\n' "$(date -u +%H:%M:%S)" "$pr" "$*"; }
 
-if [ ! -s "$HEADER_FILE" ]; then
+if [ -z "$OWNCI_OFFLINE" ] && [ ! -s "$HEADER_FILE" ]; then
   (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$TOKEN_FILE")" > "$HEADER_FILE")
 fi
-api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
 
 mkdir -p "$CI"
 tmp="$(mktemp -d)"
@@ -95,14 +100,14 @@ find "$work" -mindepth 2 -maxdepth 2 -name src -path "$work/run-*" -mmin +1440 -
   flock 9
   if [ ! -d "$CI/repo.git" ]; then
     git init -q --bare "$CI/repo.git"
-    git -C "$CI/repo.git" remote add origin "https://github.com/$REPO.git"
+    git -C "$CI/repo.git" remote add origin "$FETCH_URL"
   fi
   git -C "$CI/repo.git" symbolic-ref HEAD "refs/heads/$base_ref"
   git -C "$CI/repo.git" fetch -q --prune origin '+refs/heads/*:refs/heads/*' "+refs/pull/$pr/head:refs/pull/$pr/head"
 ) 9> "$CI/repo.lock"
 src="$run/src"
 git clone -q "$CI/repo.git" "$src"
-git -C "$src" remote set-url origin "https://github.com/$REPO.git"
+git -C "$src" remote set-url origin "$FETCH_URL"
 git -C "$src" fetch -q "$CI/repo.git" "refs/pull/$pr/head"
 [ "$(git -C "$src" rev-parse FETCH_HEAD)" = "$head_sha" ] || { log "the mirror has another head than the API"; exit 1; }
 git -C "$src" checkout -q --detach "origin/$base_ref"
@@ -177,7 +182,7 @@ log "head $head_sha ($(jq -r .head.ref "$run/pr.json")), run $run; tests $tested
 mb="$(git -C "$src" merge-base "$base_sha" "$head_sha")"
 git -C "$src" diff --name-only --no-renames "$mb" "$head_sha" > "$run/changed.txt"
 ownci select -repo "$src" -changed "$run/changed.txt" -base-ref "$base_ref" -action synchronize \
-  -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-all.tsv"
+  -host-jobs "$LISTS/host-jobs.txt" -not-run "$LISTS/not-run.txt" -all > "$run/selection-all.tsv"
 if [ -n "$only" ]; then
   : > "$run/selection.tsv"
   for wf in $only; do
@@ -192,12 +197,12 @@ log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$ru
 # when /var/lib/ci/queue/install-prs lists the pull request (one number per line); elsewhere its
 # jobs are written as skipped and not run.
 if ! grep -q -x -F "$pr" /var/lib/ci/queue/install-prs 2> /dev/null; then
-  for w in $(awk '$1 !~ /^#/ && $3 == "install" {print $1}' "$here/host-jobs.txt"); do
+  for w in $(awk '$1 !~ /^#/ && $3 == "install" {print $1}' "$LISTS/host-jobs.txt"); do
     awk -F'\t' -v w="$w" '$2 == w {print $5}' "$run/selection.tsv" | sort -u > "$run/install-skipped.txt"
     awk -F'\t' -v w="$w" '$2 != w' "$run/selection.tsv" > "$run/selection.tsv.new" && mv "$run/selection.tsv.new" "$run/selection.tsv"
     while read -r job; do
       [ -n "$job" ] || continue
-      ownci status -repo "$REPO" -sha "$head_sha" -context "$job" -state success \
+      ownci status -dry="${OWNCI_DRY:-false}" -repo "$REPO" -sha "$head_sha" -context "$job" -state success \
         -description "skipped: the install is judged on main after merges, not on a pull request" || true
     done < "$run/install-skipped.txt"
   done
@@ -214,13 +219,13 @@ jq -n --slurpfile pr "$run/pr.json" --slurpfile repo "$run/repo.json" --arg base
   organization: {login: $repo[0].owner.login}, sender: $pr[0].user}' > "$run/event.json"
 
 # 4. Pending for every job, then the runs.
-ownci queue -select "$run/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO"
-ownci status -repo "$REPO" -sha "$head_sha" -context ci-gate -state pending \
+ownci queue -dry="${OWNCI_DRY:-false}" -select "$run/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO"
+ownci status -dry="${OWNCI_DRY:-false}" -repo "$REPO" -sha "$head_sha" -context ci-gate -state pending \
   -description "waits until every selected job of this head has ended ($(hostname))"
 awk -F'\t' '$4 == "host" {print $2}' "$run/selection.tsv" | sort -u > "$run/host-workflows.txt"
 awk -F'\t' '$4 == "light" {print $2}' "$run/selection.tsv" | sort -u | grep -v -x -F -f "$run/host-workflows.txt" > "$run/light-workflows.txt" || true
 # A "bind" workflow (host-jobs.txt) runs on the machine but is queued as a light one.
-for w in $(awk '$1 !~ /^#/ && $3 == "bind" {print $1}' "$here/host-jobs.txt"); do
+for w in $(awk '$1 !~ /^#/ && $3 == "bind" {print $1}' "$LISTS/host-jobs.txt"); do
   if grep -q -x -F "$w" "$run/host-workflows.txt"; then
     grep -v -x -F "$w" "$run/host-workflows.txt" > "$tmp/host-workflows" || true
     cat "$tmp/host-workflows" > "$run/host-workflows.txt"
@@ -235,7 +240,7 @@ if [ -s "$run/host-workflows.txt" ] && [ -f "$hold" ] && ! grep -q -x -F "$pr" "
   cp "$run/host-workflows.txt" "$work/.install-held"
   while read -r wf; do
     awk -F'\t' -v wf="$wf" '$2 == wf {print $5}' "$run/selection.tsv" | while read -r name; do
-      ownci status -repo "$REPO" -sha "$head_sha" -context "$name" -state pending \
+      ownci status -dry="${OWNCI_DRY:-false}" -repo "$REPO" -sha "$head_sha" -context "$name" -state pending \
         -description "held: the installs wait until main can install again; this one runs then ($(hostname))"
     done
   done < "$run/host-workflows.txt"
@@ -255,7 +260,7 @@ awk -F'\t' -v held=" $(tr '\n' ' ' < "$run/held.txt")" 'index(held, " " $2 " ") 
     code=0
     sh "$here/run-workflow.sh" "$run" "$wf" host $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 || code=$?
     [ "$code" = 0 ] || log "host workflow $wf failed"
-    ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$head_sha" -repo "$REPO" 2>&1 \
+    ownci unrun -dry="${OWNCI_DRY:-false}" -run "$run" -workflow "$wf" -code "$code" -sha "$head_sha" -repo "$REPO" 2>&1 \
       || log "host workflow $wf ended without a result for every job"
     log "host workflow $wf ended"
   done < "$run/host-workflows.txt"
@@ -285,7 +290,7 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
   r=ok
   [ "$code" = 0 ] || r=failed
   # Every job it was selected for has a final state now, or it is not ok (ownci/unrun.go).
-  ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$sha" -repo "$repo" 2>&1 || r=failed
+  ownci unrun -dry="${OWNCI_DRY:-false}" -run "$run" -workflow "$wf" -code "$code" -sha "$sha" -repo "$repo" 2>&1 || r=failed
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
 ' sh "$run" "$here" "$REPO" "$head_sha" || true
 
@@ -294,16 +299,16 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
 # install checks is success; its description names the install's state. Posted when the light
 # workflows have ended, and again when the install has.
 excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
-  ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
+  ($2 " " $3) in inst {print $5}' "$LISTS/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
 # A context two workflows share (a job of the same name in each) is written once more from the
 # run's results first: a part that ran on another machine was not known to the other's watcher.
 [ ! -e "$run/stopped" ] || exit 143
-ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+ownci restate -dry="${OWNCI_DRY:-false}" -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
+gate
 wait "$host_pid" || true
 [ ! -e "$run/stopped" ] || exit 143
-ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+ownci restate -dry="${OWNCI_DRY:-false}" -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
+gate
 
 # 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"

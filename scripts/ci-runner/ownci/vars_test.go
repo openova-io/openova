@@ -187,7 +187,7 @@ func TestRunWorkflowHandsActOnlyTheRunnersFiles(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`ownci vars -list "$here/push-vars.txt" -file "${OWNCI_VARS_FILE:-/etc/ownci/vars}" -workflow "$wf" -event-name "$EVENT"`,
+		`ownci vars -list "$LISTS/push-vars.txt" -file "${OWNCI_VARS_FILE:-/etc/ownci/vars}" -workflow "$wf" -event-name "$EVENT"`,
 		`set -- "$@" --var "$v"`,
 	} {
 		if !strings.Contains(s, want) {

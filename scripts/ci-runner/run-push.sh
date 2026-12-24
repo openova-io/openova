@@ -44,7 +44,7 @@
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/versions.env"
-REPO="${OWNCI_REPO:-openova-io/openova}"
+. "$here/instance.sh"
 CI="${OWNCI_PUSH_CI:-/var/lib/ci}"
 HEADER_FILE=/root/.config/ownci/auth.header
 DRY="${OWNCI_PUSH_DRY:-0}"
@@ -59,7 +59,6 @@ fi
 HOME="${HOME:-/root}"
 export HOME
 log() { printf '%s run-push: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
-api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
 # FND-143: the check of release-owned lines, judged per commit by `ownci push-judge`.
 OWNED_CHECK=check-release-owned-lines.yaml
 
@@ -77,7 +76,7 @@ fetch_main() {
     flock 9
     if [ ! -d "$CI/repo.git" ]; then
       git init -q --bare "$CI/repo.git"
-      git -C "$CI/repo.git" remote add origin "https://github.com/$REPO.git"
+      git -C "$CI/repo.git" remote add origin "$FETCH_URL"
     fi
     git -C "$CI/repo.git" fetch -q --prune origin '+refs/heads/*:refs/heads/*'
   ) 9> "$CI/repo.lock"
@@ -112,7 +111,7 @@ new_run() {
   mkdir -p "$run"
   : > "$run/judged.txt"
   git clone -q "$CI/repo.git" "$run/src"
-  git -C "$run/src" remote set-url origin "https://github.com/$REPO.git"
+  git -C "$run/src" remote set-url origin "$FETCH_URL"
   git -C "$run/src" checkout -q --detach "$1"
   {
     echo "REPO=$REPO"
@@ -208,7 +207,7 @@ while [ -s "$chain" ]; do
     # ownci push-judge, which runs no git.
     git -C "$run/src" log --first-parent -m --no-renames --name-only --format='commit %H' "$before..$sha" > "$run/range.log"
     ownci select -repo "$run/src" -changed "$run/changed.txt" -event push -base-ref main \
-      -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-all.tsv"
+      -host-jobs "$LISTS/host-jobs.txt" -not-run "$LISTS/not-run.txt" -all > "$run/selection-all.tsv"
     jq -n --slurpfile repo "$CI/push/repo.json" --arg before "$before" --arg after "$sha" \
       --arg msg "$(git -C "$run/src" log -1 --format=%B "$sha")" \
       --arg an "$(git -C "$run/src" log -1 --format=%an "$sha")" --arg ae "$(git -C "$run/src" log -1 --format=%ae "$sha")" \
@@ -231,7 +230,7 @@ while [ -s "$chain" ]; do
     done
     : > "$run/changed.txt"
     ownci select -repo "$run/src" -changed "$run/changed.txt" -event workflow_dispatch -base-ref main \
-      -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all |
+      -host-jobs "$LISTS/host-jobs.txt" -not-run "$LISTS/not-run.txt" -all |
       awk -F'\t' -v wf="$wf" '$2 == wf' > "$run/selection-all.tsv"
     jq -n --slurpfile repo "$CI/push/repo.json" --argjson inputs "$inputs" --arg wf "$wf" --arg actor "${OWNCI_PUSH_ACTOR:-hatiyildiz}" '{
       ref: "refs/heads/main", inputs: $inputs, workflow: (".github/workflows/" + $wf),
@@ -250,14 +249,14 @@ while [ -s "$chain" ]; do
     if [ -n "$only" ] && ! printf ' %s ' "$only" | grep -q -F " $wf "; then continue; fi
     if [ "$event" = push ] && [ "$skipci" = 1 ] && [ "$wf" != "$OWNED_CHECK" ]; then continue; fi
     echo "$wf" >> "$run/workflows.txt"
-  done < "$here/push-run.txt"
+  done < "$LISTS/push-run.txt"
   echo "  workflows GitHub would start for this $event:"
   while read -r wf; do
     reason="$(awk -F'\t' -v wf="$wf" '$2 == wf && $1 == "run" {print $8; exit}' "$run/selection-all.tsv")"
     if grep -q -x -F "$wf" "$run/workflows.txt"; then
       echo "    RUN  $wf ($reason)"
     else
-      why="$(awk -v wf="$wf" '$1 == "#" && $2 == wf {$1 = ""; $2 = ""; sub(/^ +/, ""); print; exit}' "$here/push-run.txt")"
+      why="$(awk -v wf="$wf" '$1 == "#" && $2 == wf {$1 = ""; $2 = ""; sub(/^ +/, ""); print; exit}' "$LISTS/push-run.txt")"
       if [ -z "$why" ]; then
         # Whether it publishes is judged on EVERY job by `ownci publishes` (publish.go), never on
         # the first job's permissions in $reason: access-controller-build.yaml's first job (test)
@@ -277,7 +276,7 @@ while [ -s "$chain" ]; do
   done < "$run/selected.txt"
   # The jobs of job-drop-push.txt are not run, so they are not waited for either.
   awk -F'\t' 'NR == FNR { if ($1 !~ /^#/ && NF >= 2) drop[$1 " " $2] = 1; next }
-    $1 == "run" && !(($2 " " $3) in drop)' FS=' ' "$here/job-drop-push.txt" FS='\t' "$run/selection-all.tsv" > "$run/selection.tsv"
+    $1 == "run" && !(($2 " " $3) in drop)' FS=' ' "$LISTS/job-drop-push.txt" FS='\t' "$run/selection-all.tsv" > "$run/selection.tsv"
 
   if [ "$DRY" = 1 ]; then
     if [ "$event" = workflow_dispatch ] && grep -q -x blueprint-release.yaml "$run/workflows.txt"; then
@@ -337,7 +336,7 @@ while [ -s "$chain" ]; do
         # FND-143: judged per commit (ownci push-judge, header item 4); the later items of the
         # chain still run.
         log "$OWNED_CHECK failed for the push of $sha (see $run/out-${wf%.y*ml}.txt)"
-        ownci push-judge -ci "$CI" -run "$run" -before "$before" -sha "$sha" -here "$here" -range "$run/range.log" > "$run/judged.txt" || {
+        ownci push-judge -ci "$CI" -run "$run" -before "$before" -sha "$sha" -here "$LISTS" -range "$run/range.log" > "$run/judged.txt" || {
           failed="ownci push-judge ($event of $sha), run $run"
           break 2
         }
@@ -352,7 +351,7 @@ while [ -s "$chain" ]; do
       break 2
     fi
     if [ "$wf" = "$OWNED_CHECK" ] && [ "$event" = push ]; then
-      ownci push-judge -ci "$CI" -run "$run" -before "$before" -sha "$sha" -here "$here" -range "$run/range.log" -passed > "$run/judged.txt" || {
+      ownci push-judge -ci "$CI" -run "$run" -before "$before" -sha "$sha" -here "$LISTS" -range "$run/range.log" -passed > "$run/judged.txt" || {
         failed="ownci push-judge ($event of $sha), run $run"
         break 2
       }

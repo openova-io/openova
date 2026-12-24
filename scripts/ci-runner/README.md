@@ -401,6 +401,24 @@ tool's tests run there (`<release>.stage/src/ownci`): a test of `ownci` reads on
 `scripts/ci-runner/`, so such a test fails there and not at the deploy (pull request 11196's two
 tests read `../../../.github/workflows` and refused the release of its merge).
 
+## The runner of another repository (`instance.sh`)
+
+`/etc/ownci/instance.env` makes a machine the runner of another repository: its name
+(`OWNCI_REPO`), where its commits are fetched from (`OWNCI_FETCH_URL`, for a private repository an
+ssh URL and a read-only deploy key) and a folder of its own lists (`OWNCI_LISTS`: all ten `.txt`
+files of this folder, an empty file is an empty list; the runner refuses to start without them, so
+that no list of this repository is used for another one). Without the file nothing changes.
+
+- **One machine serves one repository.** The mirror, the locks, the caches, the unit names and the
+  sweeps of a machine are shared by all it runs, and every job can reach every file on it.
+- **Checks and publishing are two machines.** The one that may write images runs `run-push.sh` for
+  commits of `main` only and never a pull request.
+- **No GitHub token on it** (`OWNCI_OFFLINE`): the host that holds the login puts `repo.json` and
+  `pull-<n>.json` there, starts `run-pr.sh <n>` or `run-push.sh <commit>`, reads `results.tsv` and
+  writes the statuses. It treats what it reads as data from a machine that runs unreviewed code.
+  `poll.sh` starts nothing there.
+- The release key and the signing action of this repository go into no other checkout.
+
 ## What it does not cover
 
 - **Statuses are not check runs.** `ci-gate.yaml` judges the Actions API's check runs, which
