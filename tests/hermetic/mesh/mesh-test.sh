@@ -43,6 +43,8 @@
 #   operator-log  the log of the Cilium operator is not empty and has no "Required GatewayAPI
 #                 resources are not found";
 #   gateway       the Gateway kube-system/cilium-gateway is Programmed (meshjudge programmed);
+#   node-ports    no Service that the operator made for a Gateway has the type NodePort or holds a
+#                 node port (meshjudge node-ports); a Gateway without an address fails "gateway" only;
 #   order         the first ReplicaSet of the operator on the tree's minor was created after
 #                 HelmRelease bp-gateway-api first deployed (meshjudge order), first region;
 #   refusal       the tree's bp-cilium, rendered as if the cluster served the v1 kinds of Gateway API
@@ -66,14 +68,18 @@
 #                 and 5 minutes in, every dial of the global Service echo (affinity local) from the
 #                 first cluster is answered by the first cluster's backend;
 #   resume        after the machines resume, every agent of both clusters reports the peer ready
-#                 within 10 minutes, and the global Services answer across both ways again;
+#                 within 10 minutes, and the global Services answer across both ways again; read
+#                 only once the restart that "restarts" expects is reported, or its wait is over;
 #   restarts      the pods of the mesh (the Cilium agents and clustermesh-apiserver) and of the test
 #                 are the same from before the pause to after resume, and every container of them has
 #                 exactly the restarts the platform makes: 0 before the pause; after the resume 0,
 #                 except when the second cluster was frozen longer than the lock lease (LOCK_LEASE):
 #                 then its clustermesh-apiserver container kvstoremesh has exactly 1, its last
 #                 termination exit code 255 and the last line of its previous log, past the JSON
-#                 lines of its etcd client, is LEASE_LOST (last_log_line). The
+#                 lines of its etcd client, is LEASE_LOST (last_log_line). That restart is certain,
+#                 but it comes seconds after the resume and the kubelet reports it later still, so
+#                 the test waits for it, at most RESTART_LIMIT seconds (await_restart), before it
+#                 reads the pods. A restart not reported by then fails: 0 is never accepted. The
 #                 cilium-operator is not judged: it leaves on purpose when it loses its leader lease,
 #                 which the pause of its own cluster's API server causes, and it carries no mesh state.
 #
@@ -120,6 +126,13 @@ DIAL_LIMIT=180
 # purpose (clustermesh-apiserver/kvstoremesh/root.go:98-100) with exit code 255 and this line.
 LOCK_LEASE=25
 LEASE_LOST='level=fatal msg="Leader election lost"'
+# How long after the resume that restart may take to be reported. etcd never renews an expired lease
+# (server/lease/lessor.go, Renew), and its client learns of the loss within 1 s of the wake, or at
+# its next keep-alive, a third of the lease (9 s) later, when an answer from before the freeze was
+# still under way (client/v3/lease.go, deadlineLoop and recvKeepAlive). KVStoreMesh then has up to
+# 60 s to stop (pkg/defaults/defaults.go:16, HiveStopTimeout), and the kubelet, frozen as well, must
+# start the container again and report it.
+RESTART_LIMIT=180
 # What a Cilium agent says of its peer clusters: "<cluster name>=<true|false>;" per peer, the read
 # of scripts/local-pack.sh.
 MESH_STATUS='jsonpath={range .cluster-mesh.clusters[*]}{.name}={.ready};{end}'
@@ -655,6 +668,31 @@ machines() {
   done
 }
 
+# kvstoremesh_restarted <region code>: the API server reports at least one restart of the container
+# kvstoremesh of the region's clustermesh-apiserver.
+kvstoremesh_restarted() {
+  kr "$1" get pods -A -o json 2> /dev/null | pod_lines "$NS" \
+    | grep -E '^kube-system/clustermesh-apiserver-[^ ]+ [^ ]+ ([^ ]*,)?kvstoremesh=[1-9]' > /dev/null
+}
+
+# await_restart <region code> <seconds frozen>: after a freeze longer than LOCK_LEASE, waits at most
+# RESTART_LIMIT seconds until the restart that restart_judge expects is reported. It judges nothing:
+# when the time is up it says so and keeps the log of the running kvstoremesh, which shows what
+# became of the lease, and restart_judge fails on the 0. Always exit 0.
+await_restart() {
+  local code=$1 t
+  [ "$2" -gt "$LOCK_LEASE" ] || return 0
+  t=$(date +%s)
+  if wait_for "$RESTART_LIMIT" kvstoremesh_restarted "$code"; then
+    rec "INFO kvstoremesh restart reported $(( $(date +%s) - t ))s after the resume"
+  else
+    rec "INFO no kvstoremesh restart reported within ${RESTART_LIMIT}s of the resume"
+    kr "$code" -n kube-system logs deployment/clustermesh-apiserver -c kvstoremesh --timestamps --tail=400 \
+      > "$OUT/kvstoremesh-$CASE.txt" 2>&1 || true
+  fi
+  log "case $CASE: $(tail -n 1 "$CASE_FILE")"
+}
+
 resume_paused() {
   local m
   [ -s "$OUT/paused.txt" ] || return 0
@@ -788,8 +826,11 @@ run_case() {
   frozen=$(( $(date +%s) - t ))
   log "case $c: $REGION_B resumed after ${frozen}s"
 
+  # The agents still report the peer ready from before the freeze, so a mesh that is ready at the
+  # first read says nothing of the restart: wait for that first. MESH_LIMIT counts from the resume.
   t=$(date +%s)
-  if wait_for "$MESH_LIMIT" mesh_ready; then
+  await_restart "$REGION_B" "$frozen"
+  if wait_for "$(( MESH_LIMIT - ($(date +%s) - t) ))" mesh_ready; then
     ms=$(( $(date +%s) - t ))
     rec "INFO reconnect in ${ms}s"
     if across "$REGION_A" solo-2 "$REGION_B" > "$OUT/across.txt" && across "$REGION_B" solo-1 "$REGION_A" >> "$OUT/across.txt"; then
@@ -837,6 +878,9 @@ versions_ok() {
 # gateway_ok <region code>: the Gateway that bp-cilium writes is Programmed. Writes gateway-<code>.txt.
 gateway_ok() { kr "$1" -n kube-system get gateway cilium-gateway -o json 2> /dev/null | "$MJ" programmed > "$OUT/gateway-$1.txt"; }
 
+# node_ports_ok <region code>: the Services of the Gateways hold no node port. Writes node-ports-<code>.txt.
+node_ports_ok() { kr "$1" get services -A -l io.cilium.gateway/owning-gateway -o json 2> /dev/null | "$MJ" node-ports > "$OUT/node-ports-$1.txt"; }
+
 # gateway_checks <tree minor>: what case E proves in both regions after the upgrade by Flux alone,
 # each assertion recorded on its own. Runs inside run_minor.
 gateway_checks() {
@@ -867,6 +911,7 @@ gateway_checks() {
     kr "$code" -n kube-system logs -l io.cilium/app=operator --tail=-1 --prefix > "$OUT/operator-$code.log" 2> "$OUT/operator-$code.err" || rc=$?
     if out=$("$MJ" operator-log "$rc" "$OUT/operator-$code.log" "$OUT/operator-$code.err"); then pass operator-log "$code: $out"; else miss operator-log "$code: $out"; fi
     if wait_for "$HR_LIMIT" gateway_ok "$code"; then pass gateway "$code: $(cat "$OUT/gateway-$code.txt")"; else miss gateway "$code: $(cat "$OUT/gateway-$code.txt" 2> /dev/null)"; fi
+    if wait_for "$HR_LIMIT" node_ports_ok "$code"; then pass node-ports "$code: $(cat "$OUT/node-ports-$code.txt")"; else miss node-ports "$code: $(cat "$OUT/node-ports-$code.txt" 2> /dev/null)"; fi
     if out=$(kr "$code" -n kube-system get replicasets -l io.cilium/app=operator -o json | "$MJ" order "$minor" "$hr"); then
       pass order "$code: $out"
     else
@@ -1142,6 +1187,49 @@ self_test() {
     restart_judge "$t/kvs1.txt" "$t/kvs1.txt" "$t/ev.txt" b 302
   check "restarts: no pod read fails" 1 "no pod read" restart_judge "$t/none.txt" "$t/none.txt" "$t/none.txt" b 302
 
+  # await_restart with kr stubbed and wait_for without its sleep: ar_case <dir> <seconds frozen>
+  # <limit> <reads> <restarted container>. The first reads fail, as from an API server that is not
+  # back yet, the next ones up to <reads> show 0 restarts, and the ones after that one restart of the
+  # container; <dir>/calls has one line per read of the pods, and lines put there before count too.
+  ar_case() {
+    mkdir -p "$1"
+    touch "$1/calls"
+    (
+      OUT=$1 NS=mesh-hermetic RESTART_LIMIT=$3 READS=$4 HIT=$5 CASE=ar CASE_FILE=$1/case.txt
+      sleep() { :; }
+      kr() {
+        local r=0
+        case "$*" in
+          "b get pods -A -o json") echo read >> "$OUT/calls" ;;
+          "b -n kube-system logs deployment/clustermesh-apiserver -c kvstoremesh "*) echo 'the log of the running kvstoremesh'; return 0 ;;
+          *) return 1 ;;
+        esac
+        [ "$(wc -l < "$OUT/calls")" -gt 1 ] || return 1
+        if [ "$(wc -l < "$OUT/calls")" -gt "$READS" ]; then r=1; fi
+        jq -n -c --arg hit "$HIT" --argjson r "$r" '{items: [{metadata: {namespace: "kube-system", name: "clustermesh-apiserver-z", uid: "u3", labels: {"k8s-app": "clustermesh-apiserver"}},
+          status: {containerStatuses: [("apiserver", "etcd", "kvstoremesh") | {name: ., restartCount: (if . == $hit then $r else 0 end)}]}}]}'
+      }
+      await_restart b "$2"
+      echo "exit $?" >> "$CASE_FILE"
+    ) > "$1/out.txt" 2>&1 || true
+  }
+  ar_case "$t/ar1" 302 60 4 kvstoremesh
+  ar_case "$t/ar2" 302 0 99 kvstoremesh
+  mkdir -p "$t/ar3" "$t/ar5"
+  printf 'read\nread\n' | tee "$t/ar3/calls" > "$t/ar5/calls"
+  ar_case "$t/ar3" 302 0 2 etcd
+  ar_case "$t/ar5" 302 0 2 kvstoremesh
+  ar_case "$t/ar4" 25 60 4 kvstoremesh
+  check "await_restart: frozen 302 s, reads on past an API server that is not back and past 0 restarts" 0 "" eval '[ "$(wc -l < "$t/ar1/calls")" = 5 ]'
+  check "await_restart: says when the restart was reported" 0 "INFO kvstoremesh restart reported " cat "$t/ar1/case.txt"
+  check "await_restart: a restart never reported is said, and left to the judge" 0 "" \
+    diff <(printf '%s\n' 'INFO no kvstoremesh restart reported within 0s of the resume' 'exit 0') "$t/ar2/case.txt"
+  check "await_restart: a restart never reported keeps the log of the running container" 0 "the log of the running kvstoremesh" cat "$t/ar2/kvstoremesh-ar.txt"
+  check "await_restart: one read that shows the restart is enough" 0 "INFO kvstoremesh restart reported " cat "$t/ar5/case.txt"
+  check "await_restart: the same read with a restart of etcd instead is not the one it waits for" 0 "INFO no kvstoremesh restart reported" cat "$t/ar3/case.txt"
+  check "await_restart: frozen 25 s, not longer than the lease, reads nothing and waits for nothing" 0 "" \
+    eval '[ ! -s "$t/ar4/calls" ] && [ "$(cat "$t/ar4/case.txt")" = "exit 0" ]'
+
   check "mesh: every agent reports the peer ready" 0 "" eval 'printf "cilium-1 sov-b=true;\ncilium-2 sov-b=true;\n" | mesh_judge sov-b'
   check "mesh: one agent not ready fails" 1 "cilium-2: not ready sov-b (reports sov-b=false)" eval 'printf "cilium-1 sov-b=true;\ncilium-2 sov-b=false;\n" | mesh_judge sov-b'
   check "mesh: an agent that reports no peer fails" 1 "reports no peer" eval 'printf "cilium-1 \n" | mesh_judge sov-b'
@@ -1297,6 +1385,7 @@ self_test() {
             if grep -q -F last-applied-configuration <<< "$in"; then echo 'metadata.annotations: Too long: may not be more than 262144 bytes' >&2; return 1
             elif grep -q -F v1.3.0 <<< "$in"; then answer "$c-v130"; else answer "$c-stored"; fi ;;
           *" logs "*) answer "$c-logs" ;;
+          "get services "*) answer "$c-services" ;;
           *) return 1 ;;
         esac
       }
@@ -1332,6 +1421,14 @@ self_test() {
   gw "$t/gw2" b v130 0 'replaced (server dry run)'
   gw "$t/gw2" b logs 0 'kube-system/cilium-operator-1/cilium-operator: level=error msg="Required GatewayAPI resources are not found"'
   gw "$t/gw2" x helm 1 '' 'Error: another error'
+  # The Services of the Gateways: gw1 has no node port (region b without an address, which is not
+  # this check's fault to name), gw2 a node port left in region a, gw3 no Service at all.
+  gw "$t/gw1" a services 0 '{"items":[{"metadata":{"name":"g","namespace":"n"},"spec":{"type":"LoadBalancer","loadBalancerClass":"io.cilium/node","ports":[{"port":443}]},"status":{"loadBalancer":{"ingress":[{"ip":"192.0.2.7"}]}}}]}'
+  gw "$t/gw1" b services 0 '{"items":[{"metadata":{"name":"g","namespace":"n"},"spec":{"type":"LoadBalancer","loadBalancerClass":"io.cilium/node","ports":[{"port":443}]},"status":{"loadBalancer":{}}}]}'
+  gw "$t/gw2" a services 0 '{"items":[{"metadata":{"name":"g","namespace":"n"},"spec":{"type":"NodePort","ports":[{"port":443,"nodePort":31234}]},"status":{"loadBalancer":{}}}]}'
+  gw "$t/gw2" b services 1 '' 'error: no answer'
+  gw "$t/gw3" a services 0 '{"items":[]}'
+  gw "$t/gw3" b services 0 '{"items":[]}'
   gw_case "$t/gw1"
   gw_case "$t/gw2"
   gw_case "$t/gw3"
@@ -1348,6 +1445,10 @@ self_test() {
   check "gateway_checks: an empty log fails" 0 'FAIL operator-log: b: no log of the Cilium operator was read' cat "$t/gw3/case.txt"
   check "gateway_checks: no package fails" 0 "FAIL refusal: no package of the tree's bp-cilium" cat "$t/gw3/case.txt"
   check "gateway_checks: the stored definition is admitted although its read carries a client-side apply's annotation" 0 "PASS denied a: " cat "$t/gw1/case.txt"
+  check "gateway_checks: node-ports passes on a Gateway's Service without a node port" 0 'PASS node-ports a: Service n/g: type LoadBalancer, class "io.cilium/node", no node port, 1 addresses' cat "$t/gw1/case.txt"
+  check "gateway_checks: node-ports says so when the Service has no address" 0 'PASS node-ports b: Service n/g: type LoadBalancer, class "io.cilium/node", no node port, 0 addresses' cat "$t/gw1/case.txt"
+  check "gateway_checks: a node port left on a Gateway's Service fails" 0 'FAIL node-ports: a: Service n/g: type NodePort, class "", node ports 443->31234, 0 addresses' cat "$t/gw2/case.txt"
+  check "gateway_checks: no Service of a Gateway fails" 0 'FAIL node-ports: b: no Service of a Gateway was found' cat "$t/gw3/case.txt"
 
   # write_layer with kr stubbed and wait_for without its sleep: wl_case <dir> <limit> <refusals>
   # refuses the first dry runs as Kyverno's webhook without endpoints; <dir>/calls is the order.

@@ -341,7 +341,11 @@ func (b *boot) k3s(ctx context.Context) error {
 	gates := ""
 	if k3sMinor(v("k3s_version")) >= 35 {
 		g := "ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"
-		gates = "--kube-apiserver-arg=feature-gates=" + g + " --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=" + g + " --kube-scheduler-arg=feature-gates=" + g + " --kubelet-arg=feature-gates=" + g + " "
+		// MutatingAdmissionPolicy: a gate and an API the API server alone reads,
+		// for the policy of bp-cilium that keeps a gateway Service free of node
+		// ports. Kubernetes serves both from 1.34 on and has them off by default.
+		gates = "--kube-apiserver-arg=feature-gates=MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=admissionregistration.k8s.io/v1beta1=true " +
+			"--kube-apiserver-arg=feature-gates=" + g + " --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=" + g + " --kube-scheduler-arg=feature-gates=" + g + " --kubelet-arg=feature-gates=" + g + " "
 	}
 	exec := "server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint" +
 		" --cluster-cidr=" + v("cluster_cidr") + " --service-cidr=" + v("service_cidr") + " --node-ip=" + ip + " --node-external-ip=" + ext + " --advertise-address=" + ip +

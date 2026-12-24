@@ -109,7 +109,7 @@ func manageHarness(t *testing.T, ownerEmail string, dynSeed ...runtime.Object) (
 
 func manageActionReq(depID, kind, ns, name, action string, claims *auth.Claims) *http.Request {
 	url := "/api/v1/deployments/" + depID + "/reconcilers/" + kind + "/" + ns + "/" + name + "/" + action
-	req := httptest.NewRequest(http.MethodPost, url, nil)
+	req := adminRequest(http.MethodPost, url, nil)
 	if claims != nil {
 		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims))
 		if claims.Email != "" {
@@ -127,7 +127,7 @@ func TestListReconcilers_StatusRevisionSuspended(t *testing.T) {
 		helmReleaseObj("bp-grafana", true, true /*suspended*/, "8.0.0"),
 	)
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+	r.ServeHTTP(rec, adminRequest(http.MethodGet,
 		"/api/v1/deployments/"+depID+"/reconcilers", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("want 200, got %d; body=%s", rec.Code, rec.Body.String())
@@ -274,7 +274,7 @@ func TestReconcilerAction_SuspendResumeRefused(t *testing.T) {
 		action    string
 		suspended bool // spec.suspend before the request, and after it
 	}{{"suspend", false}, {"resume", true}} {
-		r, h, depID := manageHarness(t, "", helmReleaseObj("bp-keycloak", true, c.suspended, "0.4.1"))
+		r, h, depID := manageHarness(t, "ops@t99.omani.works", helmReleaseObj("bp-keycloak", true, c.suspended, "0.4.1"))
 		pub := &resourceAuditRecorder{}
 		h.SetAuditBus(audit.NewBus(audit.BusConfig{Publisher: pub}))
 		rec := httptest.NewRecorder()
@@ -302,7 +302,7 @@ func TestReconcilerAction_SuspendResumeRefused(t *testing.T) {
 // patched.
 func TestReconcilerAction_Reconcile_Audited(t *testing.T) {
 	for _, durable := range []bool{true, false} {
-		r, h, depID := manageHarness(t, "", helmReleaseObj("bp-keycloak", true, false, "0.4.1"))
+		r, h, depID := manageHarness(t, "ops@t99.omani.works", helmReleaseObj("bp-keycloak", true, false, "0.4.1"))
 		pub, config := &resourceAuditRecorder{}, audit.BusConfig{}
 		if durable {
 			config.Publisher = pub
@@ -330,11 +330,12 @@ func TestReconcilerAction_Reconcile_Audited(t *testing.T) {
 	}
 }
 
-// A non-operator (viewer) session is denied 403. OwnerEmail empty +
-// OPERATOR_EMAIL cleared isolates the RBAC gate as the decision point.
+// A non-operator (viewer) session is denied 403. OwnerEmail empty on a
+// Sovereign + OPERATOR_EMAIL cleared isolates the RBAC gate as the decision point.
 func TestReconcilerAction_Forbidden_Viewer(t *testing.T) {
 	t.Setenv("OPERATOR_EMAIL", "")
-	r, _, depID := manageHarness(t, "",
+	t.Setenv("SOVEREIGN_FQDN", "console.example.com")
+	r, _, depID := manageHarness(t, "", /* no owner */
 		helmReleaseObj("bp-keycloak", true, false, "0.4.1"))
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, manageActionReq(depID, "HelmRelease", helmwatch.FluxNamespace, "bp-keycloak", "suspend",

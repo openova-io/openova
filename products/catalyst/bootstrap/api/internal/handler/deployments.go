@@ -18,13 +18,14 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,10 +38,12 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -1419,10 +1422,19 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// `"enableSharedPostgres": false` in the body still wins for the
 	// byte-identical dedicated-cluster path.
 	req := provisioner.Request{MarketplaceEnabled: true, EnableSharedPostgres: true}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	// The body is decoded twice: Request leaves out the registrar key and the
+	// registry tokens (json:"-"), which a caller may bring himself.
+	var body bytes.Buffer
+	if err := json.NewDecoder(io.TeeReader(r.Body, &body)).Decode(&req); err != nil {
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	var brought parentadmission.Brought
+	if err := json.NewDecoder(&body).Decode(&brought); err != nil {
+		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	brought.Stamp(&req)
 
 	// Issue #748 — orgEmail MUST equal the authenticated session's email.
 	// Background: until this fix landed, a signed-in user could POST a
@@ -1462,39 +1474,6 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Inject Dynadot credentials when the customer chose a pool domain so the
-	// OpenTofu module can write DNS records via the dynadot variables.
-	// Credentials come from environment variables mounted from the
-	// dynadot-api-credentials K8s secret in the openova-system namespace.
-	if req.SovereignDomainMode == "pool" {
-		req.DynadotAPIKey = h.dynadotAPIKey
-		req.DynadotAPISecret = h.dynadotAPISecret
-	}
-
-	// Stamp the GHCR pull token from CATALYST_GHCR_PULL_TOKEN onto the
-	// Request BEFORE Validate() so a missing-secret misconfiguration
-	// surfaces here as 400 with a clear pointer to docs/SECRET-ROTATION.md
-	// rather than 5 minutes into the runProvisioning goroutine. The
-	// provisioner.New() inside runProvisioning re-stamps the same env
-	// var as a defense-in-depth: if the env was missing here but the
-	// Pod was rolled in between, the late stamp picks it up.
-	//
-	// The wizard payload NEVER carries this field — Request.GHCRPullToken
-	// is `json:"-"` precisely so the wire format cannot inject it.
-	if tok := os.Getenv("CATALYST_GHCR_PULL_TOKEN"); tok != "" {
-		req.GHCRPullToken = tok
-	}
-	// Same fail-fast pattern for the Harbor proxy-cache robot token
-	// (issue #557). Empty token here = Validate() rejects the deployment
-	// at /api/v1/deployments POST, which is the right time to surface
-	// the missing CATALYST_HARBOR_ROBOT_TOKEN env var on the catalyst-
-	// api Pod. Falling through to docker.io is forbidden architecturally;
-	// the alternative is 5+ min of `tofu apply` followed by a stuck CP
-	// at Init:0/6 (caught live during otech24).
-	if tok := os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN"); tok != "" {
-		req.HarborRobotToken = tok
-	}
-
 	// Resolve the provider once, before any server-side stamp: the top-level
 	// field, else the one every regions[] entry names (the wizard's shape).
 	req.Provider = provisioner.ResolveProvider(&req)
@@ -1510,6 +1489,46 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": fe.Field, "message": fe.Message})
 		return
 	}
+	// From here on the parent fills what the body left empty from its own
+	// credentials: for a sovereign-admin only (package parentadmission).
+	if !admitParentCredentials(h, w, r, &req) {
+		return
+	}
+
+	// Inject Dynadot credentials when the customer chose a pool domain so the
+	// OpenTofu module can write DNS records via the dynadot variables.
+	// Credentials come from environment variables mounted from the
+	// dynadot-api-credentials K8s secret in the openova-system namespace.
+	// Key and secret are one pair: a body with only one of them brings none.
+	if req.SovereignDomainMode == "pool" && (req.DynadotAPIKey == "" || req.DynadotAPISecret == "") {
+		req.DynadotAPIKey = h.dynadotAPIKey
+		req.DynadotAPISecret = h.dynadotAPISecret
+	}
+
+	// Stamp the GHCR pull token from CATALYST_GHCR_PULL_TOKEN onto the
+	// Request BEFORE Validate() so a missing-secret misconfiguration
+	// surfaces here as 400 with a clear pointer to docs/SECRET-ROTATION.md
+	// rather than 5 minutes into the runProvisioning goroutine. The
+	// provisioner.New() inside runProvisioning re-stamps the same env
+	// var as a defense-in-depth: if the env was missing here but the
+	// Pod was rolled in between, the late stamp picks it up.
+	//
+	// Request.GHCRPullToken is `json:"-"`; a token the caller brought came
+	// through parentadmission.Brought and is kept.
+	if tok := os.Getenv("CATALYST_GHCR_PULL_TOKEN"); tok != "" && req.GHCRPullToken == "" {
+		req.GHCRPullToken = tok
+	}
+	// Same fail-fast pattern for the Harbor proxy-cache robot token
+	// (issue #557). Empty token here = Validate() rejects the deployment
+	// at /api/v1/deployments POST, which is the right time to surface
+	// the missing CATALYST_HARBOR_ROBOT_TOKEN env var on the catalyst-
+	// api Pod. Falling through to docker.io is forbidden architecturally;
+	// the alternative is 5+ min of `tofu apply` followed by a stuck CP
+	// at Init:0/6 (caught live during otech24).
+	if tok := os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN"); tok != "" && req.HarborRobotToken == "" {
+		req.HarborRobotToken = tok
+	}
+
 	operator, err := provisioner.OperatorCredentials(req.Provider)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "operator-credentials-unreadable", "message": err.Error()})
@@ -1616,7 +1635,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// only — never on the Deployment struct, never in the on-disk
 	// JSON record. The hash is what we persist; constant-time
 	// compared on PUT to verify the inbound bearer.
-	bearerToken, bearerHash, err := newBearerToken()
+	bearerToken, bearerHash, err := deploymentbearer.New()
 	if err != nil {
 		// crypto/rand failure is exceptional — the standard library
 		// only fails this when the OS RNG is unavailable. Surface as
@@ -2681,40 +2700,6 @@ func newID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// newBearerToken mints the cloud-init kubeconfig postback bearer
-// (issue #183, Option D). Returns (plaintextHex, sha256Hex, error).
-//
-// 32 bytes from crypto/rand → 64 hex chars. The plaintext NEVER
-// lands on disk on the catalyst-api side — it flows out via tfvars
-// into the new Sovereign's cloud-init user_data and is consumed
-// exactly once when the new control plane PUTs back its kubeconfig.
-// The SHA-256 hash is what we persist on the deployment record;
-// the PUT handler constant-time compares the inbound bearer's hash
-// to that value.
-//
-// Returns an error only when crypto/rand fails — the standard
-// library surfaces that exclusively when the OS RNG is unavailable,
-// which is catastrophic for the whole process. The
-// CreateDeployment caller translates the error into HTTP 500.
-func newBearerToken() (plaintext, hashHex string, err error) {
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return "", "", fmt.Errorf("crypto/rand: %w", err)
-	}
-	plaintext = hex.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(plaintext))
-	hashHex = hex.EncodeToString(sum[:])
-	return plaintext, hashHex, nil
-}
-
-// hashBearerToken returns the hex-encoded SHA-256 of the supplied
-// bearer plaintext. Used by the PUT /kubeconfig handler to compare
-// the inbound bearer to the persisted hash.
-func hashBearerToken(plaintext string) string {
-	sum := sha256.Sum256([]byte(plaintext))
-	return hex.EncodeToString(sum[:])
 }
 
 func mustJSON(v any) string {

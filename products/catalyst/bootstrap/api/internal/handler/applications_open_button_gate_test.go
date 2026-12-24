@@ -166,7 +166,7 @@ func TestExternalURLIfUserUI_GatesOnBlueprint(t *testing.T) {
 	uiRoute := newHTTPRoute("catalyst-system", "grafana", "grafana.hw124.omani.works", "grafana")
 
 	// The gate strips the `bp-` prefix before resolving (mirroring
-	// extractBlueprintFromApp), so the catalog resolves the stripped name —
+	// siblings.BlueprintOf), so the catalog resolves the stripped name —
 	// fixtures are keyed on `newapi` / `grafana`.
 	apiOnly := catalogBPWithEndpoints("newapi", []map[string]interface{}{
 		{"name": "api", "protocol": "https", "ssoEnabled": false, "launchDefault": false},

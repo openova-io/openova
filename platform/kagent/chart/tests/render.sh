@@ -5,7 +5,8 @@
 #
 #   R1  What each release renders. The Organization release renders exactly its
 #       objects, in its namespace; each cluster release renders its part, in
-#       ate-system, and nothing of an Organization. No release renders a Secret,
+#       ate-system, and nothing of an Organization. No release renders a Secret
+#       in plain (the Substrate writes two from the store, R6),
 #       an Ingress or route, a Namespace, a node port or a LoadBalancer; every
 #       image comes through the Harbor proxy, the Organization's by digest; the
 #       Organization release names no Secret anywhere and holds no ClusterRole.
@@ -145,13 +146,13 @@ for r in $CLUSTER; do
 done
 for r in $ALL; do
   f="$TMP/$r.yaml"
-  if grep -q -x -E 'kind: (Secret|ExternalSecret|Ingress|HTTPRoute|GRPCRoute|TCPRoute|TLSRoute|Gateway|Namespace)' "$f"; then fail "the release ($r) renders a Secret, an Ingress, a route, a Gateway or a Namespace"; else pass "the release ($r) renders no Secret, Ingress, route, Gateway or Namespace"; fi
+  if grep -q -x -E 'kind: (Secret|Ingress|HTTPRoute|GRPCRoute|TCPRoute|TLSRoute|Gateway|Namespace)' "$f"; then fail "the release ($r) renders a Secret, an Ingress, a route, a Gateway or a Namespace"; else pass "the release ($r) renders no Secret, Ingress, route, Gateway or Namespace"; fi
   if grep -q -E '^ *nodePort:' "$f"; then fail "the release ($r) sets a node port"; else pass "the release ($r) sets no node port"; fi
   is "every Service of the release ($r) is ClusterIP" "$(yq -N 'select(.kind == "Service") | .spec.type' "$f" | grep -v -x -E 'ClusterIP|null' | sort -u | tr '\n' ' ')" ""
   is "every image of the release ($r) comes through the Harbor proxy" \
     "$(images "$f" | grep -v -E '^harbor\.openova\.io/proxy-(ghcr|dockerhub)/' | sort -u | tr '\n' ' ')" ""
 done
-is "the cluster releases carry images" "$(images "$TMP/sub.yaml" "$TMP/atelet.yaml" | grep -c . || true)" "13"
+is "the cluster releases carry images" "$(images "$TMP/sub.yaml" "$TMP/atelet.yaml" | grep -c . || true)" "14"
 get "$TMP/org.yaml" ConfigMap kagent-controller '.data["controller.yaml"]' > "$TMP/harness.yaml"
 images "$TMP/org.yaml" > "$TMP/org-images.txt"
 get "$TMP/org.yaml" WorkerPool kagent-default '.spec.workerImage' >> "$TMP/org-images.txt"
@@ -469,7 +470,26 @@ for f in sub both; do
     "$(yq -N '.template.spec.serviceAccountName' "$TMP/job.yaml") $(yq -N '.template.spec.containers[0].env[] | select(.name == "BAO_ROLE") | .value' "$TMP/job.yaml") $(yq -N '.activeDeadlineSeconds' "$TMP/job.yaml")" \
     "substrate-secrets-birth secrets-birth null"
 done
+# What the Pods of the Substrate read beside them is made by the same release:
+# the actors' pools by one Job, two Secrets from the store, one ConfigMap.
+for f in sub both; do
+  F="$TMP/$f.yaml"
+  job="$(names "$F" Job | tr ' ' '\n' | grep -E '^actor-pools-[0-9a-f]{8}$' || true)"
+  is "R6 $f: one Job makes the actors' pools" "$(printf '%s' "$job" | grep -c . || true)" "1"
+  get "$F" Job "${job:-none}" '.spec' > "$TMP/job.yaml"
+  is "R6 $f: that Job logs in as a birth Job and waits without a deadline" \
+    "$(yq -N '.template.spec.serviceAccountName' "$TMP/job.yaml") $(yq -N '.template.spec.containers[0].env[] | select(.name == "BAO_ROLE") | .value' "$TMP/job.yaml") $(yq -N '.activeDeadlineSeconds' "$TMP/job.yaml")" \
+    "substrate-secrets-birth secrets-birth null"
+  for c in ate-api-server/ate-api-server-actor-id-jwt-pool ate-api-server/ate-api-server-actor-id-ca-pool ate-idp-server/ate-idp-server-actor-id-jwt-pool atenet-egress/atenet-egress-mitm atenet-egress/atenet-egress-actor-id-ca-certs; do
+    get "$F" SecretProviderClass "${c#*/}" '.spec.parameters.objects' > "$TMP/objects.yaml"
+    is "R6 $f: ${c#*/} reads the subtree of ${c%%/*}" "$(yq -N '.[].secretPath' "$TMP/objects.yaml" | sort -u)" "mounted/data/ate-system/sa/${c%%/*}/actor-pools"
+  done
+  is "R6 $f: the Secrets from the store" "$(names "$F" ExternalSecret)" "egress-mitm-ca-pool kagent-rustfs-credentials "
+  is "R6 $f: the issuer of the callers' tokens" "$(get "$F" ConfigMap ate-api-authentication '.data["authentication.yaml"]' | yq -N '.jwtProviders[].issuer')" "https://kubernetes.default.svc.cluster.local"
+done
+refuses "an issuer that is not https" 'apiAuthentication.issuer must be the https URL' substrate ate-system "${CL[@]}" --set clusterCRDs=false --set apiAuthentication.issuer=http://kubernetes.default.svc
 for r in org crds atelet; do
+  is "R6 $r: nothing of the actors' pools and no Secret from the store" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/$r.yaml" | grep -c -E '^(Job/actor-pools|SecretProviderClass/|ExternalSecret/|PushSecret/|SecretStore/|ConfigMap/ate-api-authentication)' || true)" "0"
   is "R6 $r: no Job of the CA pools" "$(names "$TMP/$r.yaml" Job | grep -c podcert-ca-pools || true)" "0"
 done
 

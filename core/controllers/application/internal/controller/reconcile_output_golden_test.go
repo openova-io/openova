@@ -11,6 +11,9 @@ package controller
 // region file carries the two labels that name its Application. The test
 // therefore removes those two label lines before it compares, and checks
 // separately that every HelmRelease carries them with the right values.
+//
+// One later change is in the golden itself: every release has its release
+// fence, a CiliumNetworkPolicy, beside its HelmRelease (release_fence.go).
 
 import (
 	"context"

@@ -30,6 +30,11 @@ spec:
     default: single-region
   manifests:
     chart: bp-ops-records
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      fullname:
+        name: ops-records
+      suffixes: ["-pg"]
   # The records live in PostgreSQL (the chart's own CloudNativePG cluster).
   # Declared as a dependency, not a requires entry of the postgres contract
   # (SVC-320): the chart reads no binding files (docs/ledger/plan/found/AIP-226.md).

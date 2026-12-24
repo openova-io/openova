@@ -24,6 +24,7 @@ package capools
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -102,10 +103,18 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 
 // ensure returns once the entry is in the store.
 func ensure(ctx context.Context, c config, client *http.Client, pause time.Duration, log io.Writer) ([]string, error) {
-	for {
+	return untilDone(ctx, pause, log, func() ([]string, error) {
 		evidence, err := attempt(ctx, c, client)
+		return []string{evidence}, err
+	})
+}
+
+// untilDone repeats an attempt until it succeeds or finds a deleted entry.
+func untilDone(ctx context.Context, pause time.Duration, log io.Writer, attempt func() ([]string, error)) ([]string, error) {
+	for {
+		evidence, err := attempt()
 		if err == nil {
-			return []string{evidence}, nil
+			return evidence, nil
 		}
 		if errors.Is(err, errGone) {
 			return nil, err
@@ -121,42 +130,15 @@ func ensure(ctx context.Context, c config, client *http.Client, pause time.Durat
 
 // attempt logs in, reads whether the entry is there, and creates it when not.
 func attempt(ctx context.Context, c config, client *http.Client) (string, error) {
-	jwt, err := os.ReadFile(c.jwtFile)
-	if err != nil {
-		return "", fmt.Errorf("read the service account token: %w", err)
-	}
-	s := store{client: client, addr: c.addr}
-	var login struct {
-		Auth struct {
-			ClientToken string `json:"client_token"`
-		} `json:"auth"`
-	}
-	in := map[string]string{"role": c.role, "jwt": strings.TrimSpace(string(jwt))}
-	if _, err := s.call(ctx, "log in as role "+c.role, http.MethodPost, "/v1/auth/kubernetes/login", in, &login); err != nil {
-		return "", err
-	}
-	if s.token = login.Auth.ClientToken; s.token == "" {
-		return "", fmt.Errorf("log in as role %s: the answer holds no client token", c.role)
-	}
-
-	var meta struct {
-		Data struct {
-			CurrentVersion int `json:"current_version"`
-			Versions       map[string]struct {
-				DeletionTime string `json:"deletion_time"`
-				Destroyed    bool   `json:"destroyed"`
-			} `json:"versions"`
-		} `json:"data"`
-	}
-	found, err := s.call(ctx, "read the metadata of mounted/"+c.path, http.MethodGet, "/v1/mounted/metadata/"+c.path, nil, &meta)
+	s, err := login(ctx, client, c.addr, c.role, c.jwtFile)
 	if err != nil {
 		return "", err
 	}
-	if n := meta.Data.CurrentVersion; found && n > 0 {
-		v, ok := meta.Data.Versions[fmt.Sprint(n)]
-		if !ok || v.Destroyed || v.DeletionTime != "" {
-			return "", fmt.Errorf("mounted/%s version %d: %w", c.path, n, errGone)
-		}
+	n, err := s.version(ctx, "mounted", c.path)
+	if err != nil {
+		return "", err
+	}
+	if n > 0 {
 		return fmt.Sprintf("mounted/%s is there, version %d; left as it is", c.path, n), nil
 	}
 
@@ -166,15 +148,66 @@ func attempt(ctx context.Context, c config, client *http.Client) (string, error)
 			return "", fmt.Errorf("make the CA of pool %s: %w", p, err)
 		}
 	}
-	body := map[string]any{"options": map[string]int{"cas": 0}, "data": data}
-	created, err := s.call(ctx, "create mounted/"+c.path, http.MethodPost, "/v1/mounted/data/"+c.path, body, nil)
-	if err != nil {
+	if err := s.create(ctx, "mounted", c.path, data); err != nil {
 		return "", err
 	}
-	if !created {
-		return "", fmt.Errorf("create mounted/%s: the answer is status 404", c.path)
-	}
 	return fmt.Sprintf("mounted/%s created with the pools %s", c.path, strings.Join(c.pools, ", ")), nil
+}
+
+// login reads the token file anew and logs in to OpenBao with one role.
+func login(ctx context.Context, client *http.Client, addr, role, jwtFile string) (store, error) {
+	s := store{client: client, addr: addr}
+	jwt, err := os.ReadFile(jwtFile) //nolint:gosec // the path of the projected token, set by the Job
+	if err != nil {
+		return s, fmt.Errorf("read the service account token: %w", err)
+	}
+	var out struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+		} `json:"auth"`
+	}
+	in := map[string]string{"role": role, "jwt": strings.TrimSpace(string(jwt))}
+	if _, err := s.call(ctx, "log in as role "+role, http.MethodPost, "/v1/auth/kubernetes/login", in, &out); err != nil {
+		return s, err
+	}
+	if s.token = out.Auth.ClientToken; s.token == "" {
+		return s, fmt.Errorf("log in as role %s: the answer holds no client token", role)
+	}
+	return s, nil
+}
+
+// version is the newest version of an entry, 0 when it was never written. An
+// entry whose newest version was deleted is errGone.
+func (s store) version(ctx context.Context, mount, path string) (int, error) {
+	var meta struct {
+		Data struct {
+			CurrentVersion int `json:"current_version"`
+			Versions       map[string]struct {
+				DeletionTime string `json:"deletion_time"`
+				Destroyed    bool   `json:"destroyed"`
+			} `json:"versions"`
+		} `json:"data"`
+	}
+	found, err := s.call(ctx, "read the metadata of "+mount+"/"+path, http.MethodGet, "/v1/"+mount+"/metadata/"+path, nil, &meta)
+	n := meta.Data.CurrentVersion
+	if err != nil || !found || n == 0 {
+		return 0, err
+	}
+	v, ok := meta.Data.Versions[fmt.Sprint(n)]
+	if !ok || v.Destroyed || v.DeletionTime != "" {
+		return n, fmt.Errorf("%s/%s version %d: %w", mount, path, n, errGone)
+	}
+	return n, nil
+}
+
+// create writes an entry that was never written (check-and-set 0).
+func (s store) create(ctx context.Context, mount, path string, data map[string]string) error {
+	body := map[string]any{"options": map[string]int{"cas": 0}, "data": data}
+	created, err := s.call(ctx, "create "+mount+"/"+path, http.MethodPost, "/v1/"+mount+"/data/"+path, body, nil)
+	if err == nil && !created {
+		err = fmt.Errorf("create %s/%s: the answer is status 404", mount, path)
+	}
+	return err
 }
 
 // pool and ca are the Substrate's localca.Pool: its Go field names are the
@@ -190,12 +223,17 @@ type ca struct {
 	RootCertificateDER []byte
 }
 
-// newPool makes a pool of one new CA.
+// newPool makes a pool of one new ED25519 CA.
 func newPool(now time.Time) (string, error) {
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return "", err
 	}
+	return poolOf(now, key)
+}
+
+// poolOf makes a pool of one new self-signed CA with the given key.
+func poolOf(now time.Time, key crypto.Signer) (string, error) {
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return "", err
@@ -208,7 +246,7 @@ func newPool(now time.Time) (string, error) {
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, t, t, pub, key)
+	der, err := x509.CreateCertificate(rand.Reader, t, t, key.Public(), key)
 	if err != nil {
 		return "", err
 	}
