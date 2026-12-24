@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T03:00:02Z` |
+| Last refreshed | `2026-12-24T03:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-24T03:10 | [#11337](https://github.com/openova-io/openova/pull/11337) | #7087 | fix(provisioner): stage the whole provider module into the w |
 | 2026-12-24T02:16 | [#11336](https://github.com/openova-io/openova/pull/11336) | fix(sso-bridge): bind every app registration to the namespac |  |
 | 2026-12-24T02:09 | [#11334](https://github.com/openova-io/openova/pull/11334) | #7087 | fix(aws): every node registers with the cloud and gets its r |
 | 2026-12-24T01:29 | [#11332](https://github.com/openova-io/openova/pull/11332) | fix(chargeback): a committed offer of version 0 means that n |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-23T08:35 | [#11299](https://github.com/openova-io/openova/pull/11299) | fix(catalyst-api): the release check signs in to read a priv |  |
 | 2026-12-23T06:34 | [#11298](https://github.com/openova-io/openova/pull/11298) | fix(ci-runner): the repository's own runner stages and signs |  |
 | 2026-12-23T06:49 | [#11297](https://github.com/openova-io/openova/pull/11297) | #7087 | docs(runbooks): the virtual-machine migration runbook and it |
-| 2026-12-23T06:17 | [#11296](https://github.com/openova-io/openova/pull/11296) | fix(release-cut): the cut's job has the registry credential  |  |
 
 ---
 
