@@ -13,42 +13,7 @@ to dash; it is `/bin/sh: Syntax error: "(" unexpected`, and both registry-pivot
 regression tests die on it (proven on PR #6025's first CI run). Comments here
 stay `#` until that test slices the RENDER instead of the template.
 
-This step is a DaemonSet, not a Job. The consumer (catalyst-api,
-issue #792) handles this via mode=daemonset-wait: when the cutover
-hits this step, it waits for the DaemonSet's
-`status.numberReady == status.desiredNumberScheduled` AND the per-node
-`node.<NODE>.registriesYaml` acks (#3671) on the cutover-status ConfigMap
-(v2 or local-only after registry-pivot, local-only after upstream-flip, v1 on
-the way back), then treats that as step success. A node acks only what it
-checked: every operation returned success and its file is the one the ack
-names (SOV-250); a failed one writes no ack and is applied again each sweep,
-in both directions. The DaemonSet is shipped
-HERE by the chart so it is already running by the time catalyst-api
-stamps the wait.
-
-WHAT IT DOES on registriesYamlActive=v2 (pivot.sh below), on its node: (1) containerd certs.d
-entries that send each upstream host of the offline-mirror map to the nodes' shared mirror first
-(SOV-137), then to the local registry (#4975), never to the origin, with registry.<fqdn> pinned in the
-node's /etc/hosts to its region's gateway (#5007). containerd re-reads certs.d per pull: no node
-restarts. It acks v2 only once the registry answers. v1 is the reverse. It touches only the certs.d
-files it wrote itself (SOV-132): the files k3s writes from registries.yaml are the node's whole
-registry configuration.
-
-LOCAL ONLY (SOV-250). Once the region's variables say SOVEREIGN_CONSUME=local (step upstream-flip),
-the node's registries.yaml is replaced by the file `sovereign-ops node-registries` renders from those
-variables in the init container: every name lists the local registry as its one endpoint, the
-origin is in none, and a name outside the list falls to the `*` entry, the local registry. The
-node acks `local-only`; catalyst-api waits for that ack from every node of every region after
-upstream-flip. The node's own file is kept as registries.yaml.pre-pivot and put back on v2 with
-origin, v1 or rollback. A missing key, a document not read or a value outside its set is "not
-known yet": the sweep changes nothing, writes no ack and reads again. No restart: k3s reads the
-file at its next start, containerd reads the certs.d entries above per pull. The Dragonfly proxy's
-upstream is the local registry from first boot (bootstrap-kit slot 06), so nothing flips it here.
-
-EVERY REGION (#7938). The chart runs in the primary region only. For each follower, step 03 applies
-this same DaemonSet (the define at the end of this file) with an account and a status ConfigMap of
-its own (cutover-follower-registry-pivot below) and waits for every node's ack. A rollback to v1
-reaches the primary only.
+What the step does, local only, every region: DESIGN.md, section of this file.
 
 Image phase: pre.
 */ -}}

@@ -23,6 +23,95 @@ Two choices of the step (SOV-240) that its header states without the reason:
   trusted. An added anchor changes no chain the system roots already verify,
   and the certificate renewed next may come from a staging issuer.
 
+## templates/04-registry-pivot-daemonset.yaml
+
+```text
+This step is a DaemonSet, not a Job. The consumer (catalyst-api,
+issue #792) handles this via mode=daemonset-wait: when the cutover
+hits this step, it waits for the DaemonSet's
+`status.numberReady == status.desiredNumberScheduled` AND the per-node
+`node.<NODE>.registriesYaml` acks (#3671) on the cutover-status ConfigMap
+(v2 or local-only after registry-pivot, local-only after upstream-flip, v1 on
+the way back), then treats that as step success. A node acks only what it
+checked: every operation returned success and its file is the one the ack
+names (SOV-250); a failed one writes no ack and is applied again each sweep,
+in both directions. The DaemonSet is shipped
+HERE by the chart so it is already running by the time catalyst-api
+stamps the wait.
+
+WHAT IT DOES on registriesYamlActive=v2 (pivot.sh below), on its node: (1) containerd certs.d
+entries that send each upstream host of the offline-mirror map to the nodes' shared mirror first
+(SOV-137), then to the local registry (#4975), never to the origin, with registry.<fqdn> pinned in the
+node's /etc/hosts to its region's gateway (#5007). containerd re-reads certs.d per pull: no node
+restarts. It acks v2 only once the registry answers. v1 is the reverse. It touches only the certs.d
+files it wrote itself (SOV-132): the files k3s writes from registries.yaml are the node's whole
+registry configuration.
+
+LOCAL ONLY (SOV-250). Once the region's variables say SOVEREIGN_CONSUME=local (step upstream-flip),
+the node's registries.yaml is replaced by the file `sovereign-ops node-registries` renders from those
+variables in the init container: every name lists the local registry as its one endpoint, the
+origin is in none, and a name outside the list falls to the `*` entry, the local registry. The
+node acks `local-only`; catalyst-api waits for that ack from every node of every region after
+upstream-flip. The node's own file is kept as registries.yaml.pre-pivot and put back on v2 with
+origin, v1 or rollback. A missing key, a document not read or a value outside its set is "not
+known yet": the sweep changes nothing, writes no ack and reads again. No restart: k3s reads the
+file at its next start, containerd reads the certs.d entries above per pull. The Dragonfly proxy's
+upstream is the local registry from first boot (bootstrap-kit slot 06), so nothing flips it here.
+
+EVERY REGION (#7938). The chart runs in the primary region only. For each follower, step 03 applies
+this same DaemonSet (the define at the end of this file) with an account and a status ConfigMap of
+its own (cutover-follower-registry-pivot below) and waits for every node's ack. A rollback to v1
+reaches the primary only.
+```
+
+## templates/04-registry-pivot-rbac.yaml
+
+```text
+The DaemonSet stays on every node after the cut-over, so its token is the one
+of this chart that is always in use: it opens exactly what the loop calls.
+
+  status     cm_url: get each sweep, patch for the node's ack
+  variables  vars_url: get SOVEREIGN_CONSUME; the init container `render` reads
+             the same document
+  gateway    svc_url: get the gateway Service for the /etc/hosts pin
+```
+
+## templates/rbac.yaml
+
+```text
+CRITICAL — feedback_rbac_create_no_resourcenames.md (auto-memory anchor):
+Kubernetes RBAC forbids combining `create` verbs with `resourceNames`.
+A POST request has no resource name yet; the apiserver MUST evaluate the
+rule against the request without a name match, and a `resourceNames` set
+with `create` produces a 403 every time. This caused the bp-openbao
+6+ provisioning loop. We split `create` into its own Rule with NO
+`resourceNames` and keep `update/patch/get/delete` in a separate Rule
+that may be name-scoped.
+
+The cutover runner needs cluster-scope reach because:
+  - Step 1 (harbor-prewarm, file 03-) reads the bp-harbor admin Secret in the
+    `harbor` namespace and the release signing key in `flux-system`; it writes
+    to the local Harbor over HTTP (no K8s API).
+  - Step 3 (upstream-flip, file 05-) does NOT run under this ServiceAccount: it
+    has its own, with only the rules of 05-upstream-flip-rbac.yaml (SOV-240).
+  - Step 4 (ownership-pivot, file 03x-) does NOT run under this ServiceAccount
+    either: it has its own, sovereign-ops, defined at the end of this file.
+  - Step 5 (parent-release, file 07-) runs under sovereign-ops too.
+  - Step 6 (egress-block-test, file 08-) creates+deletes a
+    CiliumNetworkPolicy cluster-wide, queries HelmRelease/Kustomization
+    status across all namespaces. (#3647) It ALSO force-deletes ONE openova-io-imaged Pod
+    under the deny-egress hold and watches its replacement reach Running
+    to prove a FRESH image pull resolves through local Harbor — needs
+    pods {delete} + replicasets {get,list} (pod→Deployment ownership map).
+  - Registry-pivot DaemonSet (step 2, file 04-) does NOT run under this
+    ServiceAccount: it has its own, with the three objects its loop reads and
+    the one it patches (04-registry-pivot-rbac.yaml).
+
+We use ClusterRole + ClusterRoleBinding because the namespaces touched
+are heterogeneous and cluster-scoped resources (CiliumNetworkPolicy)
+must be addressable.
+```
+
 ## The chain of steps (SOV-260)
 
 The cutover has six steps by design. Five are built and rendered by this chart,
