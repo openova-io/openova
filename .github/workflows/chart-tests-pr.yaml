@@ -178,6 +178,8 @@ on:
       - 'products/chargeback/README.md'
       - 'products/chargeback/cmd/chargeback/database.go'
       - 'products/ops-records/internal/judge/fixer.go'
+      - 'products/ping/README.md'
+      - 'products/ping/blueprint.yaml'
       - 'scripts/chart-tests-pr-matrix.sh'
       - 'scripts/check-kube-access-rendered.sh'
       - 'scripts/helm-dep.sh'

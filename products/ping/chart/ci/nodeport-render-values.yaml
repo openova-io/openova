@@ -1,0 +1,151 @@
+# Read by scripts/check-no-nodeports.sh only. At its defaults this chart renders its ServiceAccounts
+# and its network fence alone (nothing bound), so the guard renders it a second time with these
+# values, in namespace default, and scans that render for a NodePort. They are render-values.yaml,
+# which chart/tests/render.sh checks.
+global:
+  imageRegistry: registry.example.com
+cache: {install: true}
+secretsBirth: {enabled: true}
+functionTest: {enabled: true}
+bindings:
+  ledger:
+    capability: postgres
+    contract: v1
+    path: mounted/data/default/shared/binding-ledger/e1
+    mountPath: /bindings/ledger
+  transfer:
+    capability: postgres
+    contract: v1
+    path: mounted/data/default/shared/binding-transfer/e1
+    mountPath: /bindings/transfer
+  usersvc:
+    capability: postgres
+    contract: v1
+    path: mounted/data/default/shared/binding-usersvc/e1
+    mountPath: /bindings/usersvc
+openova:
+  application:
+    name: ping
+    namespace: default
+  endpoints:
+    - {name: app, hostname: ping.acme.example.com, port: 443, tls: true, launchDefault: true}
+    - {name: api, hostname: ping-api.acme.example.com, port: 443, tls: true, launchDefault: false}
+    - {name: site, hostname: ping-site.acme.example.com, port: 443, tls: true, launchDefault: false}
+    - {name: back-office, hostname: ping-office.acme.example.com, port: 443, tls: true, launchDefault: false}
+
+gate:
+  allowedGroups: [ping-operators]
+  realm: acme
+  issuerURL: https://auth.example.com/realms/acme
+
+settings:
+  # One gateway of ours stands before the services.
+  TRUSTED_PROXY_HOPS: "1"
+  OFFRAMP_TREASURY_USDC_ADDRESS: ExampLeTreasuryAddress1111111111111111111111
+  ACMEPAY_API_BASE_URL: https://payout.example.com
+
+testPhones:
+  enabled: true
+  numbers: ["+447700900000", "+447700900001"]
+
+# Every form an entry can have. The providers are invented: ACMESMS, ACMEPAY and ACMEOFF stand in the
+# place of a real one, before the part of the name that the chart holds closed.
+vendors:
+  # Two entries for one provider: the services need different credentials of it.
+  acme-sms:
+    enabled: true
+    services: [auth, claim]
+    hosts: [api.sms.example.com, verify.sms.example.com]
+    credentials:
+      ACMESMS_ACCOUNT_SID: ping-acme-sms-account
+      ACMESMS_AUTH_TOKEN: ping-acme-sms-token
+  acme-sms-sender:
+    enabled: true
+    services: [notify]
+    hosts: [api.sms.example.com]
+    credentials:
+      ACMESMS_ACCOUNT_SID: ping-acme-sms-account
+      ACMESMS_AUTH_TOKEN: ping-acme-sms-token
+      ACMESMS_FROM_NUMBER: ping-acme-sms-sender
+  # Its host is that of a setting.
+  acme-payout:
+    enabled: true
+    services: [offramp]
+    hosts: [ACMEPAY_API_BASE_URL]
+    credentials:
+      ACMEPAY_API_KEY: ping-acme-payout-api-key
+  # No hosts: it checks calls that come in.
+  acme-webhook:
+    enabled: true
+    services: [notify, wallet]
+    credentials:
+      ACMEPAY_WEBHOOK_SECRET: ping-acme-webhook-secret
+  # The address itself is the credential, so its host is named here.
+  acme-node:
+    enabled: true
+    services: [claim, gamification, offramp, wallet]
+    hosts: [solana.example.com]
+    credentials:
+      SOLANA_RPC_URL: ping-acme-node-url
+  # No credentials: the public address of each network, by the name of its setting.
+  public-nodes:
+    enabled: true
+    services: [earn-vault, wallet]
+    hosts: [DEVNET_SOLANA_RPC_URL, MAINNET_SOLANA_RPC_URL]
+  # Our own, not a provider's: it lets the staff change a setting.
+  office-token:
+    enabled: true
+    services: [config]
+    credentials:
+      BACK_OFFICE_ADMIN_TOKEN: ping-office-token
+  # A service without the shared settings.
+  app-releases:
+    enabled: true
+    services: [web-claim]
+    hosts: [releases.example.com]
+    credentials:
+      GITHUB_RELEASE_TOKEN: ping-app-releases-token
+  # No credentials: a host alone, for a public file.
+  acme-list:
+    enabled: true
+    services: [compliance]
+    hosts: [list.example.com]
+  # Off: no file and no host.
+  acme-off:
+    enabled: false
+    services: [compliance]
+    hosts: [off.example.com]
+    credentials:
+      ACMEOFF_API_KEY: ping-acme-off-api-key
+
+# The images are not published yet, so the names are the chart's and tag and digest are invented.
+services:
+  # Two pods, the largest number the code is known to allow, to render the budget and the spread.
+  auth:
+    replicas: 2
+    image: &published
+      tag: 0.0.0-test
+      digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  back-office: {enabled: true, image: *published}
+  offramp: {enabled: true, image: *published}
+  claim: {image: *published}
+  compliance: {image: *published}
+  config: {image: *published}
+  earn-vault: {image: *published}
+  fx: {image: *published}
+  gamification: {image: *published}
+  ledger: {image: *published}
+  notify: {image: *published}
+  token: {image: *published}
+  transfer: {image: *published}
+  user: {image: *published}
+  wallet: {image: *published}
+  web: {image: *published}
+  web-claim: {image: *published}
+
+jobs:
+  items:
+    cctp-rebalance: {enabled: true}
+    grid-scan: {enabled: true}
+    receive-scan: {enabled: true}
+    treasury-check: {enabled: true}

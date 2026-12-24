@@ -1,0 +1,35 @@
+apiVersion: v2
+name: bp-ping
+description: |
+  Ping, peer-to-peer money transfer settled in USDC on Solana: the back-end services, the claim
+  pages, the public site, the back office behind the sign-in gate, the scheduled jobs and, until a
+  cache item is in the catalog, one Valkey server. The three databases arrive as bindings of
+  capability postgres and every credential as a file of the Secrets Store driver. The chart renders
+  no Secret object, no ClusterRole and no database. See products/ping/README.md.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+annotations:
+  # No upstream chart: the workloads are the images of the Ping repository.
+  catalyst.openova.io/no-upstream: "true"
+  # The workloads render only when the three database bindings are set (the application controller
+  # writes them), so the default values render the ServiceAccounts and the network fence alone.
+  catalyst.openova.io/smoke-render-mode: default-off
+  # So a release cannot see an image in that render and reads them here, by their public names. It
+  # stops at a name no registry knows, so an image of Ping is added only with the change that fills
+  # its tag and digest in values.yaml; chart/tests/render.sh holds the list.
+  artifacthub.io/images: |
+    - name: curl
+      image: docker.io/curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b
+    - name: oauth2-proxy
+      image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+    - name: valkey
+      image: docker.io/valkey/valkey:8.1.13-alpine@sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1
+dependencies:
+  # The library that lets a birth Job write each generated value into OpenBao, create-only.
+  - name: secrets-lib
+    version: 0.1.0
+    repository: "file://../../../platform/secrets-lib/chart"
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io

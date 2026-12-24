@@ -1,0 +1,479 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Values of bp-ping",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {
+      "type": "object",
+      "properties": {
+        "imageRegistry": {
+          "description": "The registry address of the installation, without https://.",
+          "type": "string",
+          "pattern": "^([a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9._/-]*)?)?$"
+        }
+      }
+    },
+    "secrets-lib": {"type": "object"},
+    "openova": {"type": "object"},
+    "bindings": {"type": "object"},
+    "imagePullPolicy": {"enum": ["IfNotPresent", "Always", "Never"]},
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {"name": {"type": "string", "minLength": 1}}
+      }
+    },
+    "openbao": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1}
+      }
+    },
+    "hosts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "app": {"$ref": "#/definitions/hosts"},
+        "api": {"$ref": "#/definitions/hosts"},
+        "site": {"$ref": "#/definitions/hosts"},
+        "backOffice": {
+          "description": "The gate knows one address to send a browser back to.",
+          "type": "array",
+          "maxItems": 1,
+          "items": {"$ref": "#/definitions/host"}
+        }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "parentRefs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {"name": {"type": "string", "minLength": 1}}
+          }
+        }
+      }
+    },
+    "routes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "app": {"$ref": "#/definitions/routes"},
+        "api": {"$ref": "#/definitions/routes"},
+        "site": {"$ref": "#/definitions/routes"}
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowedGroups": {"description": "The gate reads a comma as the end of a name.", "type": "array", "items": {"type": "string", "pattern": "^/?[A-Za-z0-9][A-Za-z0-9._/-]*$"}},
+        "realm": {"type": "string"},
+        "issuerURL": {"type": "string"},
+        "keycloakURL": {"type": "string", "pattern": "^https?://[^/]+$"},
+        "keycloakNamespace": {"type": "string", "minLength": 1},
+        "upstreams": {"$ref": "#/definitions/routes"},
+        "image": {"$ref": "#/definitions/proxiedImage"},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "settings": {
+      "description": "A closed list, the same in blueprint.yaml and in the helper ping.names.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "LOG_LEVEL": {"type": "string", "pattern": "^(debug|info|warn|error)$"},
+        "TRUSTED_PROXY_HOPS": {"type": "string", "pattern": "^[01]$"},
+        "VENDORS_LIVE": {"type": "string", "pattern": "^(true|false)$"},
+        "SOLANA_CLUSTER": {"type": "string", "pattern": "^(devnet|mainnet-beta)$"},
+        "SOLANA_RPC_URL": {"$ref": "#/definitions/address"},
+        "DEVNET_SOLANA_RPC_URL": {"$ref": "#/definitions/address"},
+        "MAINNET_SOLANA_RPC_URL": {"$ref": "#/definitions/address"},
+        "OFFRAMP_TREASURY_USDC_ADDRESS": {"type": "string", "pattern": "^([1-9A-HJ-NP-Za-km-z]{32,44})?$"}
+      },
+      "patternProperties": {"^[A-Z]{2,20}_API_BASE_URL$": {"$ref": "#/definitions/address"}}
+    },
+    "solana": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "always": {
+          "type": "object",
+          "propertyNames": {"enum": ["DEVNET_SOLANA_RPC_URL", "MAINNET_SOLANA_RPC_URL", "DEVNET_USDC_MINT", "MAINNET_USDC_MINT", "DEVNET_PING_MINT"]},
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "networks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "devnet": {"$ref": "#/definitions/network"},
+            "mainnet-beta": {"$ref": "#/definitions/network"}
+          }
+        }
+      }
+    },
+    "testPhones": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "numbers": {
+          "description": "Complete numbers of the range reserved for fiction.",
+          "type": "array",
+          "maxItems": 10,
+          "items": {"type": "string", "pattern": "^\\+447700900[0-9]{3}$"}
+        }
+      }
+    },
+    "secretsBirth": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"enabled": {"type": "boolean"}}
+    },
+    "generatedSecrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jwt": {"$ref": "#/definitions/generated"},
+        "internal": {"$ref": "#/definitions/generated"},
+        "cache-password": {"$ref": "#/definitions/generated"},
+        "gate-client": {"$ref": "#/definitions/generated"},
+        "gate-cookie": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["epoch", "length"],
+          "properties": {
+            "epoch": {"type": "integer", "minimum": 1},
+            "length": {"description": "The key sizes of AES, which oauth2-proxy asks for.", "enum": [16, 24, 32]}
+          }
+        }
+      }
+    },
+    "vendorStore": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "pattern": "^mounted/data/.*%s"},
+        "key": {"type": "string", "minLength": 1}
+      }
+    },
+    "vendors": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9-]{0,29}$"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["services"],
+        "anyOf": [{"required": ["credentials"]}, {"required": ["hosts"], "properties": {"hosts": {"minItems": 1}}}],
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "services": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {"enum": ["auth", "claim", "compliance", "config", "earn-vault", "fx", "gamification", "notify", "offramp", "wallet", "web-claim"]}
+          },
+          "hosts": {
+            "description": "Each one a host outside the cluster, or the name of a setting that holds an address. No wildcard.",
+            "type": "array",
+            "uniqueItems": true,
+            "items": {"type": "string", "maxLength": 253, "pattern": "^((DEVNET_|MAINNET_)?SOLANA_RPC_URL|[A-Z]{2,20}_API_BASE_URL|([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,})$", "not": {"pattern": "(^|\\.)(svc|local|internal|localhost|default|openbao|keycloak)$"}}
+          },
+          "credentials": {
+            "description": "Variable to the name of an entry of the credential store, never its value.",
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {"pattern": "^((DEVNET_|MAINNET_)?SOLANA_RPC_URL|BACK_OFFICE_ADMIN_TOKEN|GITHUB_RELEASE_TOKEN|[A-Z]{2,20}_(ACCESS_TOKEN|ACCOUNT_SID|API_KEY|API_PASSWORD|APP_ID|APP_SECRET|AUTH_TOKEN|FROM_NUMBER|MID|PHONE_NUMBER_ID|PROFILE_ID|SECRET_KEY|SIGNING_SECRET|USERNAME|VERIFY_SID|WEBHOOK_SECRET|WEBHOOK_SECRET_HASH))$"},
+            "additionalProperties": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,39}$"}
+          }
+        }
+      }
+    },
+    "cache": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "install": {"type": "boolean"},
+        "external": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "url": {"type": "string", "pattern": "^(rediss?://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.svc(\\.cluster\\.local)?)?)?(:[0-9]{1,5})?(/[0-9]{1,2})?)?$"},
+            "passwordPath": {"type": "string", "pattern": "^(mounted/data/[a-z0-9-]+/shared/[a-z0-9-]+/e[1-9][0-9]*)?$", "not": {"pattern": "/shared/binding-"}},
+            "passwordKey": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"}
+          }
+        },
+        "image": {"$ref": "#/definitions/proxiedImage"},
+        "maxMemory": {"type": "string", "pattern": "^[0-9]+(kb|mb|gb)$"},
+        "appendFsync": {"description": "no is refused: it can lose half a minute of payout guards.", "enum": ["always", "everysec"]},
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "size": {"type": "string", "minLength": 1},
+            "className": {"type": "string"}
+          }
+        },
+        "runAsUser": {"type": "integer", "minimum": 1},
+        "runAsGroup": {"type": "integer", "minimum": 1},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "sharedSecrets": {"$ref": "#/definitions/secrets"},
+    "serviceDefaults": {"$ref": "#/definitions/service"},
+    "services": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9-]*$"},
+      "additionalProperties": {
+        "allOf": [
+          {"$ref": "#/definitions/service"},
+          {"required": ["image", "port"]}
+        ]
+      }
+    },
+    "jobs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {"$ref": "#/definitions/proxiedImage"},
+        "runAsUser": {"type": "integer", "minimum": 1},
+        "runAsGroup": {"type": "integer", "minimum": 1},
+        "resources": {"$ref": "#/definitions/resources"},
+        "startingDeadlineSeconds": {"type": "integer", "minimum": 10},
+        "items": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["enabled", "schedule", "service", "method", "path", "deadlineSeconds", "expect"],
+            "properties": {
+              "enabled": {"type": "boolean"},
+              "schedule": {"type": "string", "minLength": 9},
+              "service": {"type": "string", "minLength": 1},
+              "method": {"enum": ["GET", "POST"]},
+              "path": {"type": "string", "pattern": "^/"},
+              "body": {"type": "string"},
+              "deadlineSeconds": {"type": "integer", "minimum": 40},
+              "expect": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      }
+    },
+    "merchant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/image"},
+        "replicas": {"type": "integer", "minimum": 1, "maximum": 4},
+        "host": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/host"}]},
+        "database": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "ownerPath": {"type": "string", "pattern": "^(mounted/data/[a-z0-9-]+/shared/binding-[a-z][a-z0-9-]*/e[1-9][0-9]*)?$"},
+            "servicePath": {"type": "string", "pattern": "^(mounted/data/[a-z0-9-]+/shared/binding-[a-z][a-z0-9-]*/e[1-9][0-9]*)?$"},
+            "serviceRole": {"type": "string", "pattern": "^([a-z_][a-z0-9_]{0,62})?$"}
+          }
+        },
+        "shops": {
+          "description": "The list the program reads. It refuses an unknown field, so this one does too.",
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$"},
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["enabled", "name", "contact", "wallet", "walletSince", "returnDomains", "eventUrl", "methods", "maxPaymentMinor"],
+            "properties": {
+              "enabled": {"type": "boolean"},
+              "name": {"type": "string", "minLength": 1, "maxLength": 80},
+              "nameAr": {"type": "string", "maxLength": 80},
+              "contact": {"type": "string", "minLength": 1},
+              "wallet": {"type": "string", "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"},
+              "walletSince": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+              "returnDomains": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/host"}},
+              "eventUrl": {"type": "string", "pattern": "^https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}(/[A-Za-z0-9._~/-]*)?$"},
+              "methods": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["ping", "card", "apple_pay"]}},
+              "maxPaymentMinor": {"type": "object", "minProperties": 1, "propertyNames": {"enum": ["OMR", "USD", "GRID"]}, "additionalProperties": {"type": "integer", "minimum": 1}},
+              "maxOpenPayments": {"type": "integer", "minimum": 1},
+              "requestsPerSecond": {"type": "integer", "minimum": 1},
+              "tokenEpoch": {"type": "integer", "minimum": 1},
+              "eventKeyEpoch": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
+        "testShop": {"type": "string", "pattern": "^([a-z0-9][a-z0-9-]{1,38}[a-z0-9])?$"},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "gatewayEntities": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "stores": {"type": "array", "items": {"type": "object"}},
+        "denyOthers": {"type": "boolean"},
+        "testTarget": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]*[a-z0-9])?:[1-9][0-9]{0,4})?$"}
+      }
+    },
+    "functionTest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "timeoutSeconds": {"type": "integer", "minimum": 90}
+      }
+    }
+  },
+  "definitions": {
+    "tag": {"description": "Never latest.", "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]*$", "not": {"const": "latest"}},
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "image": {
+      "description": "An image of Ping. Tag and digest are empty until it is published.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag", "digest"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^[a-z0-9.-]+\\.[a-z]+/[a-z0-9._/-]+$"},
+        "tag": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/tag"}]},
+        "digest": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/digest"}]}
+      }
+    },
+    "proxiedImage": {
+      "description": "A public image, by its path behind global.imageRegistry.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "tag", "digest"],
+      "properties": {
+        "repository": {"type": "string", "pattern": "^(proxy-(dockerhub|quay|ghcr)|[a-z0-9.-]+\\.[a-z]+)/[a-z0-9._/-]+$"},
+        "tag": {"$ref": "#/definitions/tag"},
+        "digest": {"$ref": "#/definitions/digest"}
+      }
+    },
+    "host": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\\.[a-z]([a-z0-9-]*[a-z0-9])?$"},
+    "hosts": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/host"}},
+    "routes": {
+      "description": "The Gateway API allows 16 rules in one HTTPRoute.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "service"],
+        "properties": {
+          "path": {"type": "string", "pattern": "^/"},
+          "service": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "generated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["epoch", "length"],
+      "properties": {
+        "epoch": {"type": "integer", "minimum": 1},
+        "length": {"type": "integer", "minimum": 32, "maximum": 128}
+      }
+    },
+    "address": {
+      "description": "https and a host outside the cluster: what follows it can hold a key, and then the address is a credential.",
+      "type": "string",
+      "pattern": "^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,})?$",
+      "not": {"pattern": "(^|\\.)(svc|local|internal|localhost|default|openbao|keycloak)$"}
+    },
+    "network": {
+      "description": "Addresses of tokens and programs.",
+      "type": "object",
+      "propertyNames": {"enum": ["SOLANA_USDC_MINT", "PING_MINT", "PING_TOKEN_MINT", "IOGRID_TOKEN_MINT", "SWAP_POOL_ADDRESS", "EARN_VAULT_PROGRAM_ID", "EARN_VAULT_PDA", "V_USDC_MINT"]},
+      "additionalProperties": {"type": "string", "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"}
+    },
+    "secrets": {
+      "description": "Variable to a name of generatedSecrets.",
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Z][A-Z0-9_]*$"},
+      "additionalProperties": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"}
+    },
+    "quantities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu", "memory"],
+      "properties": {
+        "cpu": {"type": ["string", "integer"]},
+        "memory": {"type": "string"}
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": {"$ref": "#/definitions/quantities"},
+        "limits": {"$ref": "#/definitions/quantities"}
+      }
+    },
+    "probe": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "pattern": "^/"},
+        "initialDelaySeconds": {"type": "integer", "minimum": 0},
+        "periodSeconds": {"type": "integer", "minimum": 1},
+        "timeoutSeconds": {"type": "integer", "minimum": 1},
+        "failureThreshold": {"type": "integer", "minimum": 1}
+      }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/image"},
+        "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+        "replicas": {"type": "integer", "minimum": 0},
+        "strategy": {"enum": ["RollingUpdate", "Recreate"]},
+        "rollingUpdate": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxSurge": {"type": "integer", "minimum": 0},
+            "maxUnavailable": {"type": "integer", "minimum": 0}
+          }
+        },
+        "sharedSettings": {"type": "boolean"},
+        "internalOnly": {"type": "boolean"},
+        "requiredSettings": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}},
+        "calls": {"type": "array", "items": {"type": "string"}},
+        "urlPath": {"type": "string", "pattern": "^(/.*)?$"},
+        "cache": {"type": "boolean"},
+        "database": {"enum": ["", "ledger", "transfer", "usersvc"]},
+        "env": {"type": "object", "additionalProperties": {"type": "string"}},
+        "secrets": {"$ref": "#/definitions/secrets"},
+        "liveness": {"$ref": "#/definitions/probe"},
+        "readiness": {"$ref": "#/definitions/probe"},
+        "startupSeconds": {"type": "integer", "minimum": 0},
+        "resources": {"$ref": "#/definitions/resources"},
+        "runAsUser": {"type": "integer", "minimum": 1},
+        "runAsGroup": {"type": "integer", "minimum": 1},
+        "readOnlyRootFilesystem": {"type": "boolean"},
+        "writable": {
+          "type": "object",
+          "propertyNames": {"pattern": "^/"},
+          "additionalProperties": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  }
+}

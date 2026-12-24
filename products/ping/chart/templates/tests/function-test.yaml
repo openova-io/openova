@@ -1,0 +1,118 @@
+{{- /*
+Function test of bp-ping, as the platform asks of every chart. `helm test` runs it.
+
+It waits until the services that own a store answer that they reach it: the three databases and
+the cache, with the credentials of this release. Then it asks the user service who has
+a phone number nobody has. Without the internal secret the answer must be a refusal (401), with
+it "nobody" (404), which the service can only say after a look into its migrated table.
+
+It writes nothing and needs nothing outside the cluster. So it leaves out the wallet service,
+which is ready only once a Solana node has answered it.
+*/ -}}
+{{- if and .Values.functionTest.enabled (include "ping.bindings" . | fromJson) }}
+{{- $args := dict "root" . "component" "function-test" }}
+{{- $bound := int .Values.functionTest.timeoutSeconds }}
+{{- $ready := list }}
+{{- range $name := list "auth" "claim" "ledger" "transfer" "user" }}
+{{- $service := include "ping.service" (dict "root" $ "name" $name) | fromYaml }}
+{{- if $service.enabled }}
+{{- $ready = append $ready (printf "http://%s%s" (include "ping.name" (dict "root" $ "component" $name)) $service.readiness.path) }}
+{{- end }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: '-1'
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bp-ping
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [auth, claim, ledger, transfer, user]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "ping.selector" $args | nindent 14 }}
+---
+{{- end }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.podLabels" $args | nindent 4 }}
+    catalyst.openova.io/function-test: 'true'
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: {{ $bound }}
+  serviceAccountName: {{ .Release.Name | quote }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    {{- include "ping.podSecurity" (dict "user" .Values.jobs.runAsUser "group" .Values.jobs.runAsGroup) | nindent 4 }}
+  containers:
+    - name: function-test
+      image: {{ include "ping.proxied" (dict "root" . "image" .Values.jobs.image) | quote }}
+      imagePullPolicy: {{ .Values.imagePullPolicy }}
+      env:
+        - name: READY_URLS
+          value: {{ join " " $ready | quote }}
+        - name: USER_URL
+          value: http://{{ include "ping.name" (dict "root" . "component" "user") }}
+        - name: WAIT_SECONDS
+          value: {{ sub $bound 60 | quote }}
+      command: [/bin/sh, -c]
+      args:
+        - |
+          set -u
+          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          end=$(( $(date +%s) + WAIT_SECONDS ))
+          for url in $READY_URLS; do
+            until curl --silent --fail --max-time 5 --output /dev/null "$url"; do
+              [ "$(date +%s)" -lt "$end" ] || fail "no 200 from $url within $WAIT_SECONDS seconds"
+              sleep 3
+            done
+          done
+          nobody=0000000000000000000000000000000000000000000000000000000000000000
+          ask() {
+            curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' "$@" \
+              "$USER_URL/users/internal/by-phone-hash/$nobody"
+          }
+          code=$(ask)
+          [ "$code" = 401 ] || fail "an internal question without the secret got $code, not 401"
+          code=$(ask --variable internal@/run/secrets/ping/internal \
+            --expand-header {{ "'x-internal-secret: {{internal:trim}}'" }})
+          [ "$code" = 404 ] || fail "the question for an unknown phone number got $code, not 404"
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} the stores answer and the user service looks up a phone number"
+      resources:
+        {{- toYaml .Values.jobs.resources | nindent 8 }}
+      securityContext:
+        {{- include "ping.containerSecurity" (dict "readOnly" true) | nindent 8 }}
+      volumeMounts:
+        - name: internal
+          mountPath: /run/secrets/ping
+          readOnly: true
+  volumes:
+    {{- include "ping.secretVolume" (dict "root" . "component" "jobs" "volume" "internal") | nindent 4 }}
+{{- end }}

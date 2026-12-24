@@ -1,0 +1,280 @@
+{{- /*
+The payment gateway for merchants (merchant.enabled), a program of its own beside the services: its
+own ServiceAccount, database and settings, so nothing of it stands under `services`. A shop creates
+payments over /v1, a buyer sees the page, signed events tell the shop. Off, nothing of it renders.
+
+- The database has two logins. `merchant migrate` sets it up as the owner, in a container that ends
+  before the program starts; the owner's login is mounted there alone. The program runs as the second
+  login, which can delete no record and accept no wallet. The platform gives each login a database of
+  its own; the program takes the second login to the first database, and the other stays empty.
+- For each shop the birth Job makes a token and the key that signs its events. The shop mounts the
+  same two paths, so nobody reads or carries a value. That tier belongs to the namespace: every pod
+  in it can read both, hence the test network alone.
+- Port 8081 (calls from Ping's own services, the probes) has no Service and no route.
+- The program reads list, tokens and logins once, at its start: a change of one starts new pods.
+*/ -}}
+{{- if and (include "ping.merchantOn" .) (include "ping.bindings" . | fromJson) }}
+{{- $m := .Values.merchant }}
+{{- $args := dict "root" . "component" "merchant" }}
+{{- $settings := include "ping.settings" . | fromJson }}
+{{- if ne $settings.SOLANA_CLUSTER "devnet" }}
+{{- fail "bp-ping: merchant.enabled works on the test network alone: the token of a shop can be read by every pod of the namespace" }}
+{{- end }}
+{{- $node := $settings.SOLANA_RPC_URL }}
+{{- if not $node }}
+{{- fail "bp-ping: merchant.enabled needs the address of the node in settings: it does not take one from vendors" }}
+{{- end }}
+{{- if not $m.host }}{{ fail "bp-ping: merchant.enabled needs merchant.host: shops and buyers come by it" }}{{ end }}
+{{- if not (regexMatch "^[a-z_][a-z0-9_]{0,62}$" $m.database.serviceRole) }}
+{{- fail "bp-ping: merchant.database.serviceRole is not the name of a login: write the key username of merchant.database.servicePath" }}
+{{- end }}
+{{- $taken := include "ping.bindings" . | fromJson | values }}
+{{- range $name := list "ownerPath" "servicePath" }}
+{{- $path := get $m.database $name }}
+{{- if not (regexMatch (printf "^mounted/data/%s/shared/binding-[a-z][a-z0-9-]*/e[1-9][0-9]*$" $.Release.Namespace) $path) }}
+{{- fail (printf "bp-ping: merchant.database.%s: %q is not mounted/data/%s/shared/binding-<alias>/e<N>" $name $path $.Release.Namespace) }}
+{{- end }}
+{{- if has $path $taken }}{{ fail (printf "bp-ping: merchant.database.%s is the login of another database of Ping" $name) }}{{ end }}
+{{- $taken = append $taken $path }}
+{{- end }}
+{{- $owner := list }}
+{{- $service := list }}
+{{- range $key := list "host" "port" "database" "username" "password" "sslmode" "ca.crt" }}
+{{- $owner = append $owner (dict "file" $key "path" $m.database.ownerPath "key" $key) }}
+{{- $service = append $service (dict "file" $key "path" (ternary $m.database.servicePath $m.database.ownerPath (has $key (list "username" "password"))) "key" $key) }}
+{{- end }}
+{{- $files := list (include "ping.credential" (dict "root" . "ref" "merchant-ids") | fromJson) }}
+{{- $list := list }}
+{{- range $id := keys $m.shops | sortAlpha }}
+{{- $list = append $list (merge (dict "id" $id) (omit (get $m.shops $id) "tokenEpoch" "eventKeyEpoch")) }}
+{{- range $kind := list "token" "events" }}
+{{- $files = append $files (include "ping.credential" (dict "root" $ "ref" (printf "shop-%s-%s" $id $kind)) | fromJson) }}
+{{- end }}
+{{- end }}
+{{- $several := gt (int $m.replicas) 1 }}
+{{- $image := include "ping.imageOf" (dict "root" . "image" $m.image "at" "merchant.image") }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+data:
+  nodes: {{ $node | quote }}
+  merchants.json: |-
+    {{- dict "merchants" $list | toPrettyJson | nindent 4 }}
+---
+{{ include "ping.secretClass" (dict "root" . "component" "merchant" "files" $files) }}
+---
+{{ include "ping.secretClass" (dict "root" . "component" "merchant-owner" "files" $owner) }}
+---
+{{ include "ping.secretClass" (dict "root" . "component" "merchant-login" "files" $service) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+spec:
+  replicas: {{ int $m.replicas }}
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "ping.selector" $args | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ping.podLabels" $args | nindent 8 }}
+      annotations:
+        checksum/settings: {{ printf "%s %s" $node (toJson $list) | sha256sum | trunc 16 | quote }}
+        checksum/credentials: {{ toJson (list $files $owner $service) | sha256sum | trunc 16 | quote }}
+    spec:
+      serviceAccountName: {{ include "ping.name" $args }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "ping.podSecurity" (dict "user" 65534 "group" 65534) | nindent 8 }}
+      {{- if $several }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "ping.selector" $args | nindent 14 }}
+      {{- end }}
+      initContainers:
+        # Several pods may do this at once: they take turns in the database.
+        - name: migrate
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: [migrate]
+          env:
+            {{- include "ping.merchantEnv" . | nindent 12 }}
+            - name: MERCHANT_SERVICE_ROLE
+              value: {{ $m.database.serviceRole | quote }}
+            - name: POSTGRES_OWNER_BINDING_DIR
+              value: /bindings/owner
+          resources:
+            {{- toYaml $m.resources | nindent 12 }}
+          securityContext:
+            {{- include "ping.containerSecurity" (dict "readOnly" true) | nindent 12 }}
+          volumeMounts:
+            - name: list
+              mountPath: /etc/merchant
+              readOnly: true
+            - name: owner
+              mountPath: /bindings/owner
+              readOnly: true
+      containers:
+        - name: merchant
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args: [serve]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: internal
+              containerPort: 8081
+              protocol: TCP
+          env:
+            {{- include "ping.merchantEnv" . | nindent 12 }}
+            - name: POSTGRES_BINDING_DIR
+              value: /bindings/service
+            - name: MERCHANT_ID_SECRET_FILE
+              value: /run/secrets/merchant/merchant-ids
+            - name: MERCHANT_TOKENS_DIR
+              value: /run/merchant/tokens
+            - name: MERCHANT_EVENT_KEYS_DIR
+              value: /run/merchant/event-keys
+            - name: MERCHANT_NODES_FILE
+              value: /etc/merchant/nodes
+            - name: MERCHANT_MINT_USDC
+              value: {{ $settings.SOLANA_USDC_MINT | quote }}
+            - name: MERCHANT_MINT_GRID
+              value: {{ $settings.IOGRID_TOKEN_MINT | quote }}
+            - name: MERCHANT_CHECKOUT_URL
+              value: {{ printf "https://%s" $m.host | quote }}
+            - name: MERCHANT_APP_URL
+              value: {{ include "ping.origin" (dict "root" . "entry" "app" "component" "web-claim") | quote }}
+            # The program insists on these two. The wallet service does not know the calls yet, and the
+            # program makes none for the test network: so the pod gets no token and no rule for them.
+            - name: MERCHANT_WALLET_URL
+              value: {{ include "ping.serviceURL" (dict "root" . "name" "wallet") | quote }}
+            - name: MERCHANT_WALLET_TOKEN_FILE
+              value: /run/wallet/token
+            - name: MERCHANT_INTERNAL_AUDIENCE
+              value: {{ include "ping.name" $args | quote }}
+            - name: MERCHANT_INTERNAL_CALLER
+              value: {{ printf "system:serviceaccount:%s:%s" .Release.Namespace .Release.Name | quote }}
+          livenessProbe:
+            httpGet: {path: /healthz, port: internal}
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: internal}
+            initialDelaySeconds: 2
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml $m.resources | nindent 12 }}
+          securityContext:
+            {{- include "ping.containerSecurity" (dict "readOnly" true) | nindent 12 }}
+          volumeMounts:
+            - name: list
+              mountPath: /etc/merchant
+              readOnly: true
+            - name: service
+              mountPath: /bindings/service
+              readOnly: true
+            - name: merchant
+              mountPath: /run/secrets/merchant
+              readOnly: true
+            # A folder for each shop, as the program reads them; the driver writes files side by side.
+            {{- range $id := keys $m.shops | sortAlpha }}
+            - name: merchant
+              mountPath: /run/merchant/tokens/{{ $id }}/current
+              subPath: shop-{{ $id }}-token
+              readOnly: true
+            - name: merchant
+              mountPath: /run/merchant/event-keys/{{ $id }}/current
+              subPath: shop-{{ $id }}-events
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: list
+          configMap:
+            name: {{ include "ping.name" $args }}
+        {{- include "ping.secretVolume" (dict "root" . "component" "merchant-owner" "files" $owner "volume" "owner") | nindent 8 }}
+        {{- include "ping.secretVolume" (dict "root" . "component" "merchant-login" "files" $service "volume" "service") | nindent 8 }}
+        {{- include "ping.secretVolume" (dict "root" . "component" "merchant" "files" $files "volume" "merchant") | nindent 8 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ping.selector" $args | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "ping.name" (dict "root" . "component" "route-pay") }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" (dict "root" . "component" "route-pay") | nindent 4 }}
+spec:
+  parentRefs:
+    {{- include "ping.parentRefs" (dict "root" . "hosts" (list $m.host)) | nindent 4 }}
+  hostnames:
+    - {{ $m.host | quote }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ include "ping.name" $args }}
+          port: 80
+{{- if $several }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "ping.selector" $args | nindent 6 }}
+{{- end }}
+{{- end }}

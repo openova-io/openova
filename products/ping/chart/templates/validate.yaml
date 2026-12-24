@@ -1,0 +1,42 @@
+{{- /*
+Renders nothing, and stops the render when a switch is on without what it needs:
+- everything that runs an image which is not ours pulls it through the registry of the installation,
+  unless its repository names a host;
+- the back office needs the sign-in realm of the staff. The chart falls back to no realm of its own.
+And when two entry points have one host: their routes would compete for it, and the back office could
+answer without its gate.
+*/ -}}
+{{- $office := (include "ping.service" (dict "root" . "name" "back-office") | fromYaml).enabled }}
+{{- if not (include "ping.registry" .) }}
+{{- $on := list }}
+{{- $curl := not (include "ping.hosted" .Values.jobs.image) }}
+{{- if and .Values.cache.install (not (include "ping.hosted" .Values.cache.image)) }}{{ $on = append $on "cache.install" }}{{ end }}
+{{- if and $curl .Values.secretsBirth.enabled }}{{ $on = append $on "secretsBirth.enabled" }}{{ end }}
+{{- if and $curl .Values.functionTest.enabled }}{{ $on = append $on "functionTest.enabled" }}{{ end }}
+{{- if and $curl (include "ping.merchantTest" .) }}{{ $on = append $on "merchant.testShop" }}{{ end }}
+{{- if and $curl (include "ping.fenceTest" .) }}{{ $on = append $on "networkPolicy.testTarget" }}{{ end }}
+{{- if and $office (not (include "ping.hosted" .Values.gate.image)) }}{{ $on = append $on "services.back-office.enabled" }}{{ end }}
+{{- range $name, $job := .Values.jobs.items }}
+{{- if and $curl $job.enabled }}{{ $on = append $on (printf "jobs.items.%s.enabled" $name) }}{{ end }}
+{{- end }}
+{{- if $on }}
+{{- fail (printf "bp-ping: global.imageRegistry is empty, but needed for %s: name the registry address of the installation" (join ", " $on)) }}
+{{- end }}
+{{- end }}
+{{- if $office }}
+{{- $missing := list }}
+{{- range list "realm" "issuerURL" }}{{ if not (get $.Values.gate .) }}{{ $missing = append $missing (printf "gate.%s" .) }}{{ end }}{{ end }}
+{{- if $missing }}
+{{- fail (printf "bp-ping: services.back-office.enabled is on without %s: name the sign-in realm of the staff and its issuer, https://<host>/realms/<realm>" (join " and " $missing)) }}
+{{- end }}
+{{- end }}
+{{- $taken := list }}
+{{- if include "ping.merchantOn" . }}{{ $taken = append $taken .Values.merchant.host }}{{ end }}
+{{- range $entry := list "app" "api" "site" "backOffice" }}
+{{- if or $office (ne $entry "backOffice") }}
+{{- range include "ping.hosts" (dict "root" $ "entry" $entry) | fromJsonArray }}
+{{- if has . $taken }}{{ fail (printf "bp-ping: hosts: %s stands for more than one entry point" .) }}{{ end }}
+{{- $taken = append $taken . }}
+{{- end }}
+{{- end }}
+{{- end }}

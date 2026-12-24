@@ -1,0 +1,179 @@
+{{- /*
+The cache of the release, one Valkey server, until the catalog has a cache item (cache.install).
+It keeps the only copy of claims and payout guards, so it is run as a store: an append-only file on
+a volume, no eviction, no cluster mode (one script of Ping uses several keys).
+
+The password is on no command line and in no variable of the pod; the probes hand it to valkey-cli
+in one of their own. The start writes it into a file of its own, the list of users, on a memory
+volume. It does not stand in the configuration, because a server prints the line of its configuration
+that it cannot read. Of the list of users it prints at most a word it does not know, so the start takes
+no password with a space or a sign in it; the birth Job makes none. The start itself names the list, not
+the configuration: a server whose configuration lacks that line asks nobody for a password, and a way
+back puts the old configuration in place before the old pod. valkey-server then takes the place of the
+shell, so it gets the signal to stop and closes its file.
+
+Its volume stays when Ping is uninstalled or cache.install is turned off, and the same release name
+finds it again.
+*/ -}}
+{{- if and .Values.cache.install (include "ping.bindings" . | fromJson) }}
+{{- $v := .Values.cache }}
+{{- $args := dict "root" . "component" "valkey" }}
+{{- /* Healthy is a server that refuses whoever shows no password and answers whoever shows the right one. An
+open server answers PONG to any password, so the second question alone would call it healthy. */}}
+{{- $healthy := `case "$(valkey-cli ping 2>&1)" in NOAUTH*) ;; *) exit 1 ;; esac; [ "$(REDISCLI_AUTH=$(cat /run/secrets/ping/cache-password) valkey-cli ping)" = PONG ]` }}
+{{- $conf := printf "port 6379\nbind * -::*\ndir /data\nappendonly yes\nappendfsync %s\nsave \"\"\nmaxmemory %s\nmaxmemory-policy noeviction\n" $v.appendFsync $v.maxMemory }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+data:
+  valkey.conf: |-
+    {{- $conf | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ping.selector" $args | nindent 4 }}
+  ports:
+    - name: valkey
+      port: 6379
+      targetPort: valkey
+      protocol: TCP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+    # Declared in blueprint.yaml, regionLocalVolumes.
+    openova.io/volume-scope: region-local
+    openova.io/volume-name: cache
+  annotations:
+    openova.io/volume-replication: none
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $v.storage.className }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $v.storage.size | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ping.name" $args }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $args | nindent 4 }}
+spec:
+  # One server: a second one would be a second, empty store behind the same address.
+  replicas: 1
+  revisionHistoryLimit: 3
+  # The old server closes its file before the new one opens it.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "ping.selector" $args | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ping.podLabels" $args | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%s %s" $conf (include "ping.credential" (dict "root" . "ref" "cache-password")) | sha256sum | trunc 16 | quote }}
+    spec:
+      serviceAccountName: {{ .Release.Name | quote }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "ping.podSecurity" (dict "user" $v.runAsUser "group" $v.runAsGroup) | nindent 8 }}
+        # The volume belongs to this group.
+        fsGroup: {{ int64 $v.runAsGroup }}
+      containers:
+        - name: valkey
+          image: {{ include "ping.proxied" (dict "root" . "image" $v.image) | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [/bin/sh, -c]
+          args:
+            - |
+              set -eu
+              umask 077
+              password=$(cat /run/secrets/ping/cache-password)
+              case "$password" in ''|*[!A-Za-z0-9]*) echo "the password file is empty or holds more than letters and digits"; exit 1 ;; esac
+              printf 'user default on >%s ~* &* +@all\n' "$password" > /run/valkey/users.acl
+              exec valkey-server /etc/valkey/valkey.conf --aclfile /run/valkey/users.acl
+          ports:
+            - name: valkey
+              containerPort: 6379
+              protocol: TCP
+          # The server answers PONG only once it has read its file.
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - {{ $healthy | quote }}
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - {{ $healthy | quote }}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: valkey
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          securityContext:
+            {{- include "ping.containerSecurity" (dict "readOnly" true) | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /etc/valkey
+              readOnly: true
+            - name: credentials
+              mountPath: /run/secrets/ping
+              readOnly: true
+            - name: run
+              mountPath: /run/valkey
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "ping.name" $args }}
+        - name: config
+          configMap:
+            name: {{ include "ping.name" $args }}
+        - name: run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- include "ping.secretVolume" (dict "root" . "component" "valkey" "volume" "credentials") | nindent 8 }}
+{{- end }}

@@ -1,0 +1,671 @@
+# bp-ping: all of Ping in one release. products/ping/README.md explains the choices.
+#
+# The defaults are the test network (Solana devnet) without any provider. No value here is a
+# credential: a credential is named under generatedSecrets or vendors and reaches a pod as a file.
+
+# ── Images ──────────────────────────────────────────────────────────────────────────────────
+# The images of Ping are named under services.<name>.image. Their tag and digest are empty until the
+# platform has built and signed them: a bound release refuses a service without them.
+#
+# The three images that are not ours (Valkey, oauth2-proxy, curl) come through the registry of the
+# installation, so everything that runs one is off by default: cache.install, secretsBirth.enabled,
+# functionTest.enabled, services.back-office.enabled and each of jobs.items. For the same reason
+# merchant.testShop and networkPolicy.testTarget are empty.
+global:
+  # The registry address of the installation, without https://. The platform supplies it; it is no
+  # parameter of an order. It takes the place of ghcr.io for the images under ghcr.io/openova-io/;
+  # one from elsewhere keeps its address and may need a pull secret of its own (imagePullSecrets).
+  # With one of the switches above on, the render refuses an empty one.
+  imageRegistry: ""
+
+imagePullPolicy: IfNotPresent
+# The platform copies this Secret into every namespace.
+imagePullSecrets:
+  - name: ghcr-pull
+
+# ── What the platform writes ────────────────────────────────────────────────────────────────
+# The bound databases by alias (ledger, transfer, usersvc), written by the application controller:
+#   ledger: {capability: postgres, contract: v1,
+#            path: mounted/data/<namespace>/shared/binding-ledger/e<N>, mountPath: /bindings/ledger}
+# or binding-<release>-ledger, where products share a namespace.
+# Nothing bound: only the ServiceAccounts and the network fence render. All three or none.
+bindings: {}
+
+# Written by the application controller too: topology, application, endpoints and identity. The chart
+# reads the endpoints (see hosts).
+openova: {}
+
+# The Secrets Store driver reads every credential from OpenBao, as the role each pod may use. Its
+# address follows the stage of its listener, which the platform gives (global.openbaoListenerStage).
+openbao:
+  namespace: openbao
+  role: workload
+
+# ── Public addresses ────────────────────────────────────────────────────────────────────────
+# Host names per entry point; the first of a list is the one written into links. An empty list
+# takes the host of the endpoint of that name in openova.endpoints (app, api, site, back-office).
+# Without one, the entry point is not public. A host must lie directly under the domain of the
+# Organization, like those of the endpoints; for any other, name its listener in gateway.parentRefs.
+hosts:
+  # The app, the claim pages and the API the installed app calls.
+  app: []
+  # The API alone.
+  api: []
+  # The public site, for example [example.com, www.example.com].
+  site: []
+  # Staff only: this host leads to the sign-in gate (gate), never to a service.
+  backOffice: []
+
+gateway:
+  # The Gateway the routes attach to, as HTTPRoute.spec.parentRefs (name, namespace, sectionName).
+  # Without sectionName the chart fills in the encrypted listener of the Organization,
+  # console-https-<label>, from the hosts of the endpoints: never the one for plain http.
+  parentRefs:
+    - name: cilium-gateway-console
+      namespace: kube-system
+
+# Every public path, by host. What is not listed here is not public; a route to a service with
+# internalOnly fails the render.
+routes:
+  app:
+    - {path: /auth, service: auth}
+    - {path: /device, service: auth}
+    - {path: /users, service: user}
+    - {path: /kyc, service: user}
+    - {path: /wallet, service: wallet}
+    - {path: /fx, service: fx}
+    - {path: /claims, service: claim}
+    - {path: /transfers, service: transfer}
+    - {path: /offramp, service: offramp}
+    - {path: /notify, service: notify}
+    - {path: /gamification, service: gamification}
+    - {path: /, service: web-claim}
+  api:
+    - {path: /auth, service: auth}
+    - {path: /device, service: auth}
+    - {path: /users, service: user}
+    - {path: /kyc, service: user}
+    - {path: /wallet, service: wallet}
+    - {path: /fx, service: fx}
+    - {path: /claims, service: claim}
+    - {path: /transfers, service: transfer}
+    - {path: /offramp, service: offramp}
+    - {path: /notify, service: notify}
+    - {path: /gamification, service: gamification}
+  site:
+    - {path: /, service: web}
+
+# The sign-in gate of the back office: oauth2-proxy on a public client with PKCE in the realm of
+# the installation, which bp-sso-bridge registers. It renders when services.back-office is enabled
+# and the host is known, and it owns that host.
+gate:
+  # Who may pass: members of one of these Keycloak groups. No default: several Organizations can share
+  # a realm, and the token carries the short name of a group alone, so a name that two of them use lets
+  # the one's staff into the other's back office. With the back office on, the render refuses an empty
+  # list, which would admit every user of the realm.
+  allowedGroups: []
+  # The realm of the staff and its issuer, https://<host>/realms/<realm>. The platform supplies
+  # both; they are no parameters of an order. With the back office on, the render refuses an empty one.
+  realm: ""
+  issuerURL: ""
+  # Keycloak inside the cluster, for the calls the gate itself makes; browsers use the issuer.
+  keycloakURL: http://keycloak.keycloak.svc.cluster.local
+  keycloakNamespace: keycloak
+  # Exact paths, except a path that ends in "/". The page reads /admin/config and writes /config.
+  upstreams:
+    - {path: /config, service: config}
+    - {path: /admin/config, service: config}
+    - {path: /, service: back-office}
+  image:
+    repository: proxy-quay/oauth2-proxy/oauth2-proxy
+    # At least v7.15.5: every older one has a published notice (README, "Workloads").
+    tag: v7.15.6
+    digest: sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {cpu: 100m, memory: 64Mi}
+
+# ── Settings ────────────────────────────────────────────────────────────────────────────────
+# What an installation may choose, and nothing else: one ConfigMap, read by every service with
+# sharedSettings. The list is closed, in blueprint.yaml, in values.schema.json and in the helper
+# ping.names. One more name is a change of all three, with the question: who gets which secret or
+# whose data by it, and which check does it weaken? The one name that is not written here is
+# <PROVIDER>_API_BASE_URL, the address of a provider named in vendors.
+settings:
+  # Which lines the services log. The login of a provider is in none of them, on no level. An image
+  # older than Ping's change 409 can write the address of a Solana node when a call to it fails, with
+  # the key in it: with such an image and such a node, treat the log as a secret.
+  LOG_LEVEL: info
+  # How many proxies of ours stand before a service, 0 or 1. 0: X-Forwarded-For is never believed and
+  # limits per address count the gateway as one caller.
+  TRUSTED_PROXY_HOPS: "0"
+  # "true": the money is real. The services then refuse to start on a test address of a provider, and
+  # the render refuses the test network and the test phones.
+  VENDORS_LIVE: "false"
+  # The network of the server's own work: devnet, the test network, or mainnet-beta. The app names the
+  # network of a request itself. What follows from it stands under solana.
+  SOLANA_CLUSTER: devnet
+  # A Solana node of your own: https and a host, nothing after it. A node with a key in its address is
+  # a credential and belongs under vendors. Empty: the public node of the network.
+  DEVNET_SOLANA_RPC_URL: ""
+  MAINNET_SOLANA_RPC_URL: ""
+  # The node of the server's own work. Empty: that of SOLANA_CLUSTER.
+  SOLANA_RPC_URL: ""
+  # Where the money of a payout is collected before the provider pays, on the network of
+  # SOLANA_CLUSTER. Empty, the payout service does not render: no address of ours stands here, or
+  # another installation would collect its customers' money there.
+  OFFRAMP_TREASURY_USDC_ADDRESS: ""
+
+# What is the same in every installation of Ping, because the app holds the same: no part of an order.
+# The main network has no token, pool or vault of ours yet, so with mainnet-beta none is named.
+solana:
+  always:
+    DEVNET_SOLANA_RPC_URL: https://api.devnet.solana.com
+    MAINNET_SOLANA_RPC_URL: https://api.mainnet-beta.solana.com
+    DEVNET_USDC_MINT: 5cJxoAFcFJQk5H21aHuYonmKn824wSNDRptYXGjjTGWz
+    MAINNET_USDC_MINT: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
+    DEVNET_PING_MINT: CXreEqusXpJwoFeEGN3w8qewAMu35XnmwQHrRskWtVyU
+  networks:
+    devnet:
+      SOLANA_USDC_MINT: 5cJxoAFcFJQk5H21aHuYonmKn824wSNDRptYXGjjTGWz
+      PING_MINT: CXreEqusXpJwoFeEGN3w8qewAMu35XnmwQHrRskWtVyU
+      PING_TOKEN_MINT: CXreEqusXpJwoFeEGN3w8qewAMu35XnmwQHrRskWtVyU
+      IOGRID_TOKEN_MINT: BaQvWwb1wUGvWJXPEUbLEwPeeYMd4sKvp2S7obzTWorR
+      SWAP_POOL_ADDRESS: FqUTBJT9siYDjVBfTFTJZKtppQL44ovTHG8VBAb264v6
+      EARN_VAULT_PROGRAM_ID: 6rXJFpiHnSZ5ro5iYxQzzckX2kSEAqDbk3t3z3cBAUBG
+      EARN_VAULT_PDA: A7ryPSsz51Z8WAWH4opiCBQce4DSZxTP6Ac6BtKNsaW8
+      V_USDC_MINT: A2bDuKAqkCKX8qgwcQ7dGibP8CQcSDFSV9J7xfSNgmfF
+    mainnet-beta:
+      SOLANA_USDC_MINT: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
+
+# A fixed sign-in code for the test phones named here, so a back door. Only for a test
+# environment; the render refuses it together with VENDORS_LIVE, and on the main network.
+testPhones:
+  enabled: false
+  # At most ten complete numbers from +447700900000 to +447700900999, the range that is reserved for
+  # fiction: whoever knows one signs in to its account with a fixed code.
+  numbers: []
+
+# ── Credentials ─────────────────────────────────────────────────────────────────────────────
+# Every credential is one file under /run/secrets, mounted from OpenBao by the Secrets Store driver.
+# A service gets the path of each one it reads as <VARIABLE>_FILE.
+#
+# The Job of platform/secrets-lib that makes the generatedSecrets in OpenBao. While a value does not
+# exist, the pods that read it wait.
+secretsBirth:
+  enabled: false
+# Each is made once, for this release alone. Raise the epoch to change a value: that starts new pods
+# and, for jwt, signs every user out.
+generatedSecrets:
+  # Signs the session tokens; every service refuses to start without it.
+  jwt: {epoch: 1, length: 48}
+  # What the services show each other.
+  internal: {epoch: 1, length: 48}
+  # The password of the Valkey below. Unused when cache.install is false.
+  cache-password: {epoch: 1, length: 48}
+  # The gate's own: it seals the session cookie (16, 24 or 32 characters).
+  gate-cookie: {epoch: 1, length: 32}
+  # oauth2-proxy refuses to start without a client secret. The client is public, so Keycloak holds
+  # none and this value proves nothing: PKCE and the exact redirect address do.
+  gate-client: {epoch: 1, length: 32}
+
+# What lies outside the cluster: the providers of an installation, their credentials and every host
+# a service may call. Empty here, so no service reaches any address outside, also no public one: the
+# entries come with the order. An entry says which services get its credentials, which hosts those
+# services may then call on TCP 443, and per variable the NAME of one entry of the Organization's
+# credential store, never its value:
+#
+#   acme-payout:
+#     enabled: true
+#     services: [offramp]
+#     hosts: [api.acme.example]
+#     credentials:
+#       ACMEPAY_API_KEY: ping-acme-payout-api-key
+#
+# - The variables are those our code reads as a credential, a closed list (ping.names). This
+#   repository names no provider, so for theirs the first word is free and the rest is not:
+#   ACMEPAY_API_KEY, ACMESMS_AUTH_TOKEN.
+# - A host is a name without a wildcard, or the name of a setting that holds an address.
+#   Without hosts an entry opens nothing: right for a secret that only checks calls that come in.
+#   Without credentials it only opens hosts: right for a public address.
+# - Every pod of the namespace can mount an entry of that store by name, so the list has no signing
+#   key of a treasury.
+# - Every service of an entry gets all its credentials. One that needs fewer gets an entry of its
+#   own.
+# - A setting that is a credential here (an address with an access key in it) stays empty in
+#   settings. Every service with it in requiredSettings must be named, or the render fails.
+# - The volume with the files of an entry exists only while the entry is enabled. From then on a
+#   name missing in the store keeps the pods from starting, so a provider is never silently off.
+vendors: {}
+vendorStore:
+  # A template; %s is the name. The value lies under this key of the document.
+  path: "mounted/data/{{ .Release.Namespace }}/shared/user-%s/e1"
+  key: value
+
+# ── Cache ───────────────────────────────────────────────────────────────────────────────────
+# Ping keeps claims, payout records with their double-payment guards, sessions and run-time settings
+# here and nowhere else, so this is a store: an append-only file on a volume, and never an eviction.
+cache:
+  # One Valkey server of this release, until the catalog has a cache item. false: the address and
+  # the password file below, and without them a bound release does not render.
+  install: false
+  external:
+    # redis://host:port in the namespace of the release, without a user or a password.
+    url: ""
+    # Where OpenBao holds the password, in the shared tier of this namespace:
+    # mounted/data/<namespace>/shared/<name>/e<N>, and the key of the document.
+    passwordPath: ""
+    passwordKey: password
+  image:
+    # Behind global.imageRegistry, or as it stands when it begins with a host: a copy elsewhere.
+    repository: proxy-dockerhub/valkey/valkey
+    tag: 8.1.13-alpine
+    digest: sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1
+  # Refuses writes above it. The limit is twice as high: a rewrite of the file copies memory.
+  maxMemory: 1gb
+  # always: a write is on the disk before the answer, so a crash loses no payout guard. everysec is
+  # faster and can lose the last second.
+  appendFsync: always
+  storage:
+    size: 5Gi
+    # Empty: the default class of the cluster.
+    className: ""
+  runAsUser: 999
+  runAsGroup: 1000
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 2Gi}
+
+# ── Workloads ───────────────────────────────────────────────────────────────────────────────
+# Generated credentials of every service with sharedSettings: variable to name of generatedSecrets.
+sharedSecrets:
+  JWT_SECRET: jwt
+
+# What a service has unless it says otherwise.
+serviceDefaults:
+  enabled: true
+  replicas: 1
+  # An update adds a pod and stops the old one once the new one is ready, so nobody is refused
+  # meanwhile. It needs room for that pod. Recreate stops the old pod first: only for a service that
+  # two copies at once would harm, and none is known.
+  strategy: RollingUpdate
+  rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  # Reads the ConfigMap, sharedSecrets and API_PORT.
+  sharedSettings: true
+  # No public route may name it.
+  internalOnly: false
+  # Settings it must not run without: each is a value of settings or arrives as a credential.
+  requiredSettings: []
+  # The services it calls. One line gives both the address (<NAME>_SERVICE_URL) and the network
+  # rule at the other side, so the two cannot differ.
+  calls: []
+  # The path a caller's address of this service ends in.
+  urlPath: ""
+  # Uses the cache: REDIS_URL, REDIS_PASSWORD_FILE and the network rule at the cache.
+  cache: false
+  # The alias of its database: POSTGRES_BINDING_DIR and the mount /bindings/<alias>.
+  database: ""
+  env: {}
+  # Its own generated credentials, in the form of sharedSecrets.
+  secrets: {}
+  liveness:
+    path: /healthz
+    initialDelaySeconds: 10
+    periodSeconds: 30
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    path: /readyz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  # Above 0: how long a start may take before the liveness probe counts (database migrations).
+  startupSeconds: 0
+  resources:
+    requests: {cpu: 30m, memory: 48Mi}
+    limits: {cpu: 300m, memory: 256Mi}
+  # The images name their user; Kubernetes checks runAsNonRoot against a number only.
+  runAsUser: 1001
+  runAsGroup: 1001
+  readOnlyRootFilesystem: true
+  # Folders the program may write to, each an emptyDir with its size limit.
+  writable:
+    /tmp: 64Mi
+
+services:
+  auth:
+    image: {repository: ghcr.io/openova-io/openova/ping-auth-service, tag: "", digest: ""}
+    port: 3001
+    cache: true
+    calls: [user, wallet]
+    secrets:
+      INTERNAL_SERVICE_SECRET: internal
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+
+  # Runs its database migrations at start.
+  user:
+    image: {repository: ghcr.io/openova-io/openova/ping-user-service, tag: "", digest: ""}
+    port: 3002
+    database: usersvc
+    calls: [ledger]
+    env: &migrations
+      HOME: /tmp
+      NPM_CONFIG_CACHE: /tmp/.npm
+      NPM_CONFIG_UPDATE_NOTIFIER: "false"
+      CHECKPOINT_DISABLE: "1"
+    secrets:
+      INTERNAL_SERVICE_SECRET: internal
+    startupSeconds: 300
+    resources:
+      requests: {cpu: 20m, memory: 40Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+
+  wallet:
+    image: {repository: ghcr.io/openova-io/openova/ping-wallet-service, tag: "", digest: ""}
+    port: 3003
+    requiredSettings: [SOLANA_RPC_URL, DEVNET_SOLANA_RPC_URL, MAINNET_SOLANA_RPC_URL]
+    cache: true
+    calls: [compliance, notify, offramp, user]
+    secrets:
+      INTERNAL_SERVICE_SECRET: internal
+      COMPLIANCE_SERVICE_TOKEN: internal
+    # It waits for a Solana node that is slow at times.
+    liveness: {timeoutSeconds: 5, failureThreshold: 6}
+    readiness: {initialDelaySeconds: 10, timeoutSeconds: 5, failureThreshold: 6}
+    resources:
+      requests: {cpu: 50m, memory: 48Mi}
+      limits: {cpu: 1500m, memory: 256Mi}
+
+  fx:
+    image: {repository: ghcr.io/openova-io/openova/ping-fx-service, tag: "", digest: ""}
+    port: 3004
+    resources:
+      requests: {cpu: 30m, memory: 48Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+
+  # Runs its database migrations at start.
+  ledger:
+    image: {repository: ghcr.io/openova-io/openova/ping-ledger-service, tag: "", digest: ""}
+    port: 3005
+    internalOnly: true
+    database: ledger
+    env: *migrations
+    secrets:
+      INTERNAL_SERVICE_SECRET: internal
+    startupSeconds: 300
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 300m, memory: 512Mi}
+
+  claim:
+    image: {repository: ghcr.io/openova-io/openova/ping-claim-service, tag: "", digest: ""}
+    port: 3006
+    requiredSettings: [SOLANA_RPC_URL]
+    cache: true
+    calls: [compliance, notify, offramp]
+    secrets:
+      INTERNAL_SERVICE_SECRET: internal
+      COMPLIANCE_SERVICE_TOKEN: internal
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+
+  # Payouts. Off: without a provider its code still answers that a payout is under way, though
+  # nobody pays. Turn it on with a provider in vendors, once that is repaired.
+  offramp:
+    enabled: false
+    image: {repository: ghcr.io/openova-io/openova/ping-offramp-service, tag: "", digest: ""}
+    port: 3007
+    requiredSettings: [SOLANA_RPC_URL, OFFRAMP_TREASURY_USDC_ADDRESS]
+    cache: true
+    calls: [compliance, fx, notify]
+    secrets:
+      INTERNAL_SERVICE_SECRET: internal
+      COMPLIANCE_SERVICE_TOKEN: internal
+    readiness: {timeoutSeconds: 5, failureThreshold: 6}
+    resources:
+      requests: {cpu: 30m, memory: 48Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+
+  notify:
+    image: {repository: ghcr.io/openova-io/openova/ping-notify-service, tag: "", digest: ""}
+    port: 3008
+    cache: true
+    calls: [wallet]
+    secrets:
+      INTERNAL_SERVICE_SECRET: internal
+    resources:
+      requests: {cpu: 30m, memory: 48Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+
+  gamification:
+    image: {repository: ghcr.io/openova-io/openova/ping-gamification-service, tag: "", digest: ""}
+    port: 3009
+    requiredSettings: [SOLANA_RPC_URL]
+    cache: true
+    calls: [user]
+    secrets:
+      INTERNAL_SERVICE_SECRET: internal
+
+  # Nothing calls it today and it has no public route.
+  token:
+    image: {repository: ghcr.io/openova-io/openova/ping-token-service, tag: "", digest: ""}
+    port: 3010
+    internalOnly: true
+
+  # The run-time settings the back office changes. Reached through the gate alone.
+  config:
+    image: {repository: ghcr.io/openova-io/openova/ping-config-service, tag: "", digest: ""}
+    port: 3010
+    internalOnly: true
+    cache: true
+    secrets:
+      INTERNAL_SERVICE_SECRET: internal
+
+  # Ready once it has seen a whole sanctions list, in the cache or loaded anew: 116 MiB at most.
+  compliance:
+    image: {repository: ghcr.io/openova-io/openova/ping-compliance-service, tag: "", digest: ""}
+    port: 3011
+    cache: true
+    internalOnly: true
+    urlPath: /compliance
+    secrets:
+      COMPLIANCE_SERVICE_TOKEN: internal
+    resources:
+      requests: {cpu: 30m, memory: 128Mi}
+      limits: {cpu: 300m, memory: 256Mi}
+
+  # Nothing calls it today and it has no public route. It reads the vault of the test network,
+  # whatever SOLANA_CLUSTER says.
+  earn-vault:
+    image: {repository: ghcr.io/openova-io/openova/ping-earn-vault-service, tag: "", digest: ""}
+    port: 3015
+    requiredSettings: [DEVNET_SOLANA_RPC_URL]
+    internalOnly: true
+    resources:
+      requests: {cpu: 20m, memory: 48Mi}
+      limits: {cpu: 300m, memory: 256Mi}
+
+  # Runs its database migrations at start.
+  transfer:
+    image: {repository: ghcr.io/openova-io/openova/ping-transfer-service, tag: "", digest: ""}
+    port: 3000
+    cache: true
+    database: transfer
+    calls: [claim, user]
+    env: *migrations
+    secrets:
+      INTERNAL_SERVICE_SECRET: internal
+    liveness: {path: /health/live}
+    readiness: {path: /health/ready}
+    startupSeconds: 300
+    resources:
+      requests: {cpu: 20m, memory: 48Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+
+  # The claim and install pages (Next.js).
+  web-claim:
+    image: {repository: ghcr.io/openova-io/openova/ping-web-claim, tag: "", digest: ""}
+    port: 3100
+    sharedSettings: false
+    env:
+      NODE_ENV: production
+      PUBLIC_ORIGIN: '{{ include "ping.origin" (dict "root" . "entry" "app" "component" "web-claim") }}'
+      # The site, for its privacy, terms and help pages; left out while the site is not public. Then,
+      # and with an older image always, these links lead to the site of the live Ping.
+      SITE_ORIGIN: '{{ include "ping.siteOrigin" . }}'
+    liveness: {path: /, initialDelaySeconds: 15, timeoutSeconds: 5}
+    readiness: {path: /, timeoutSeconds: 5}
+    writable:
+      /app/apps/web-claim/.next/cache: 256Mi
+    resources:
+      requests: {cpu: 100m, memory: 64Mi}
+      limits: {cpu: 500m, memory: 512Mi}
+
+  # The public site (static files on nginx).
+  web:
+    image: {repository: ghcr.io/openova-io/openova/ping-web, tag: "", digest: ""}
+    port: 8080
+    sharedSettings: false
+    env:
+      # The app, for the claim links and the install page. An older image ignores it.
+      APP_ORIGIN: '{{ include "ping.origin" (dict "root" . "entry" "app" "component" "web-claim") }}'
+    liveness: &nginxLiveness {path: /, periodSeconds: 10}
+    readiness: &nginxReadiness {path: /, periodSeconds: 5}
+    writable: &nginxFolders
+      /var/cache/nginx: 64Mi
+      /run: 1Mi
+    resources: &nginxResources
+      requests: {cpu: 5m, memory: 16Mi}
+      limits: {cpu: 100m, memory: 64Mi}
+
+  # Reached through the gate alone. Its image must hold Ping's change 409: an older one sends the
+  # staff's token to the live Ping (products/ping/README.md, "Back office").
+  back-office:
+    enabled: false
+    image: {repository: ghcr.io/openova-io/openova/ping-back-office, tag: "", digest: ""}
+    port: 8080
+    internalOnly: true
+    sharedSettings: false
+    liveness: *nginxLiveness
+    readiness: *nginxReadiness
+    writable: *nginxFolders
+    resources: *nginxResources
+
+# ── Scheduled jobs ──────────────────────────────────────────────────────────────────────────
+# Each asks one internal route of one service, with the internal secret, at times in UTC. An
+# installation that asks these routes from outside stops doing so when the job here goes on.
+jobs:
+  # Also the image of the function test and of the Job of secretsBirth.
+  image:
+    # curl reads the secret from a file and puts it in the header itself, so no shell and no
+    # program of ours is needed; the image also holds awk, which reads the answer.
+    repository: proxy-dockerhub/curlimages/curl
+    tag: 8.10.1
+    digest: sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b
+  runAsUser: 100
+  runAsGroup: 101
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {cpu: 100m, memory: 64Mi}
+  # Skip a run that could not start within this time.
+  startingDeadlineSeconds: 300
+  items:
+    # Moves treasury USDC from Base to Solana. It needs signing keys that vendors does not take, so it
+    # only computes and reports, and the card does not offer it yet.
+    cctp-rebalance:
+      enabled: false
+      schedule: "0 6,18 * * *"
+      service: wallet
+      method: POST
+      path: /wallet/cron/cctp-rebalance
+      body: "{}"
+      deadlineSeconds: 600
+      # The answer is HTTP 200 also when money is stuck between the two chains, so the run
+      # succeeds only on an answer that matches this expression.
+      expect: '"outcome":"(stub|locked|no-action|bridged|resumed)"'
+    # Money that arrived while the app was closed: one message per receipt.
+    grid-scan:
+      enabled: false
+      schedule: "*/15 * * * *"
+      service: wallet
+      method: POST
+      path: /wallet/cron/grid-scan
+      body: "{}"
+      deadlineSeconds: 300
+      expect: .
+    receive-scan:
+      enabled: false
+      schedule: "*/15 * * * *"
+      service: wallet
+      method: POST
+      path: /wallet/cron/receive-scan
+      body: "{}"
+      deadlineSeconds: 300
+      expect: .
+    # Fails when the treasury that seeds test wallets holds less than 1 SOL. Fill it by hand at
+    # https://faucet.solana.com. It needs the key of that treasury, which vendors does not take, so
+    # the card does not offer it yet.
+    treasury-check:
+      enabled: false
+      schedule: "0 6,18 * * *"
+      service: wallet
+      method: GET
+      path: /wallet/internal/treasury
+      body: ""
+      deadlineSeconds: 60
+      expect: '"solBalance":"[1-9]'
+
+# ── Payments for other products ─────────────────────────────────────────────────────────────
+# The payment gateway for merchants (README, Payments for other products). Off, nothing of it renders.
+# No part of an order from the catalog yet, and it works on the test network alone.
+merchant:
+  enabled: false
+  image: {repository: ghcr.io/openova-io/openova/ping-merchant-service, tag: "", digest: ""}
+  replicas: 2
+  # Its own public name, for shops and buyers. The same rule as for hosts holds.
+  host: ""
+  # Two entries of one PostgreSQL server in this namespace, in the form
+  # mounted/data/<namespace>/shared/binding-<alias>/e<N>. The first one owns the database; the program
+  # runs as the login of the second, whose own database stays empty.
+  database:
+    ownerPath: ""
+    servicePath: ""
+    # The content of the key username at servicePath. It is no secret.
+    serviceRole: ""
+  # The shops by their id: enabled, name, contact, wallet, walletSince, returnDomains, eventUrl,
+  # methods, maxPaymentMinor and, when wanted, nameAr, maxOpenPayments, requestsPerSecond. A higher
+  # tokenEpoch or eventKeyEpoch makes a new token or key: the shop has to change its path with it.
+  shops: {}
+  # The id of a shop above. `helm test` then makes its first calls by the public name: it creates a
+  # payment, plays it paid, reads, refunds and lists it. Each run leaves that one payment. Empty: no test.
+  testShop: ""
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 300m, memory: 128Mi}
+
+# ── Network rules ───────────────────────────────────────────────────────────────────────────
+networkPolicy:
+  # Closes every pod of the release in both directions, then opens the namespace, DNS and OpenBao
+  # for outgoing traffic, and what calls, the jobs, the gate, the routes and vendors need.
+  enabled: true
+  # The gateway reaches a pod under a reserved identity of Cilium that no NetworkPolicy can
+  # name: a CiliumNetworkPolicy admits it, where the cluster serves that kind.
+  gatewayEntities: [ingress]
+  # Stores outside the namespace of the release, as NetworkPolicy peers.
+  stores: []
+  # Closes the pods of the release for every other pod, the other products of the namespace too, and
+  # keeps the pods that need nobody inside the cluster from all of it. Needs Cilium.
+  denyOthers: true
+  # <Service>:<port> of a pod of the namespace that is not of this release, the database server for
+  # example. `helm test` then tries both rules on the cluster, and this one must open. Empty: no test.
+  testTarget: ""
+
+# The Pod of `helm test`, on the image of jobs. The platform sets the time to the bound of its
+# own installation; the test waits for the services until 60 seconds before it.
+functionTest:
+  enabled: false
+  timeoutSeconds: 300
