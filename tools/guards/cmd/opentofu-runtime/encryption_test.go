@@ -44,7 +44,7 @@ import (
 )
 
 const (
-	baoAddress = "http://openbao.openbao.svc.cluster.local:8200"
+	baoAddress = "${OPENBAO_CLIENT_ADDRESS}"      // from the ConfigMap openbao-client-vars (SEC-330)
 	baoToken   = "s.the-token-of-role-tofu-state" //nolint:gosec // G101: the stand-in OpenBao's made-up token
 	stateKey   = "tofu-state"
 	marker     = "cld-171-plaintext-marker"

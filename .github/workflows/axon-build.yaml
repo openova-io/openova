@@ -111,6 +111,8 @@ jobs:
           jq -e '.status == "ok"' /tmp/health.json
           curl -fsS "http://127.0.0.1:${port}/healthz" | jq -e '.status == "alive"'
           curl -fsS "http://127.0.0.1:${port}/stats" | jq -e '.credential.state == "absent"'
+          # PID 1 must reap what killed children leave behind, which node does not.
+          docker exec "smoke-${GITHUB_RUN_ID}" grep -qx tini /proc/1/comm
           docker logs "smoke-${GITHUB_RUN_ID}"
           docker rm -f "smoke-${GITHUB_RUN_ID}"
           echo "Smoke test passed: /healthz, /health and /stats on the admin port, read-only root"

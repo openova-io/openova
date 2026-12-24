@@ -48,9 +48,10 @@ provider "huaweicloud" {
 # clusters/_template/infrastructure/providers/base/provider-opentofu.yaml mounts
 # at this path. The producer's policy may write a binding and delete its
 # metadata, nothing else: no child token is made, the version of OpenBao is not
-# asked, and the binding is never read back (main.tf).
+# asked, and the binding is never read back (main.tf). The address and the CA
+# are the engine pod's too, VAULT_ADDR and VAULT_CACERT, so they follow the
+# listener stage of OpenBao (SEC-330).
 provider "vault" {
-  address                = "http://openbao.openbao.svc.cluster.local:8200"
   skip_child_token       = true
   skip_get_vault_version = true
 

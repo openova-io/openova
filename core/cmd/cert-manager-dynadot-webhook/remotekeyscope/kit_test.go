@@ -191,8 +191,10 @@ func TestKitHandOverInputsShape(t *testing.T) {
 	}
 
 	store := find(t, objs, "SecretStore", infraNS, "openbao")
+	// The address and the CA follow the listener stage of OpenBao (SEC-330).
 	wantStore := map[string]any{"provider": map[string]any{"vault": map[string]any{
-		"server": "http://openbao.openbao.svc.cluster.local:8200", "path": "secret", "version": "v2",
+		"server": "${OPENBAO_CLIENT_ADDRESS}", "path": "secret", "version": "v2",
+		"caProvider": map[string]any{"type": "ConfigMap", "name": "openbao-listener-ca", "key": "ca.crt"},
 		"auth": map[string]any{"kubernetes": map[string]any{
 			"mountPath": "kubernetes", "role": "eso-ns", "serviceAccountRef": map[string]any{"name": "eso-reader"},
 		}},
