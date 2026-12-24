@@ -95,6 +95,12 @@ spec:
               value: {{ .Values.keycloak.masterAdminUser | quote }}
             - name: KC_MASTER_CREDENTIAL_FILE
               value: /var/run/secrets/keycloak-admin/password
+            - name: APP_REG_PLATFORM_NAMESPACES
+              value: {{ join " " .Values.appRegistration.platformNamespaces | quote }}
+            - name: APP_REG_RELEASE_NAMESPACES
+              value: {{ join " " .Values.appRegistration.releaseNamespaces | quote }}
+            - name: APP_REG_REALM_NAMESPACES
+              value: {{ join " " .Values.appRegistration.realmNamespaces | quote }}
             - name: OPENBAO_ADDR
               value: {{ .Values.openbao.addr | default (include "openova.openbao.address" $) | quote }}
             - name: OPENBAO_KV_MOUNT
