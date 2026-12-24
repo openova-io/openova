@@ -21,6 +21,12 @@
 #       check"; a check is still "a check".
 #   (g) the runner of another repository (instance.sh): its own fetch URL and lists are used, no
 #       call goes to GitHub, and without lists of its own it refuses to start.
+#   (h) a machine that publishes plays no pull request.
+#   (i) a pull request's job of another repository gets no Docker socket, no option that reaches the
+#       machine and a cache of its own, and never runs on the machine itself; a push run keeps the
+#       socket; this repository's own runs get no new argument.
+#   (j) a pull request of another repository is read from the source the machine has now, and no
+#       volume of an earlier round is left when its jobs start.
 # Needs git, jq, yq, flock and a POSIX shell; reaches no network and runs no workflow.
 # Usage: OWNCI_BIN=<ownci> sh scripts/ci-runner/test-run-push.sh
 set -u
@@ -322,6 +328,123 @@ OWNCI_INSTANCE_FILE="$t/instance.env" sh "$t/runner/run-pr.sh" 1 > "$t/log" 2>&1
 want "(h) pull request on a publishing machine exit" 2 "$got"
 has "(h) pull request on a publishing machine" "a publishing machine plays no pull request"
 want "(h) ran" "" "$(ran)"
+shown
+
+# (i) What a job of another repository can reach: the real run-workflow.sh with a folder of the test for
+# /var/lib/ci, the real ownci but for watch, whose arguments (act's own among them) are recorded, and a
+# stand-in for docker.
+#   play <instance file> <event> <workflow>: its exit code; one argument a line in args.txt.
+mkdir -p "$t/iso/bin" "$t/iso/work/run/src/.github/workflows" "$t/iso/ci"
+for f in versions.env instance.sh queue.sh run-workflow.sh; do
+  sed "s#/var/lib/ci#$t/iso/ci#g" "$here/$f" > "$t/iso/$f"
+done
+cp "$here"/*.txt "$t/iso/"
+printf '#!/bin/sh\nexit 0\n' > "$t/iso/bin/docker"
+cat > "$t/iso/bin/ownci" <<EOF
+#!/bin/sh
+if [ "\$1" = watch ]; then printf '%s\n' "\$@" > "$t/iso/args.txt"; exit 0; fi
+exec "$OWNCI_BIN" "\$@"
+EOF
+chmod +x "$t/iso/bin/docker" "$t/iso/bin/ownci"
+printf 'name: Check\non: pull_request\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n' > "$t/iso/work/run/src/.github/workflows/check.yaml"
+g -C "$t/iso/work/run/src" init -q -b main
+g -C "$t/iso/work/run/src" commit -q --allow-empty -m start
+echo '{}' > "$t/iso/work/run/event.json"
+printf 'check\tcheck.yaml\ta\tlight\ta\n' > "$t/iso/work/run/selection.tsv"
+grep -v OWNCI_ROLE "$t/instance.env" > "$t/iso/product.env"
+play() {
+  printf 'REPO=%s\nPR=7\nHEAD_SHA=%s\nBASE_SHA=%s\nMERGE_SHA=%s\nPR_AUTHOR=someone\n' "$4" "$f1" "$f0" "$f1" > "$t/iso/work/run/head.env"
+  rm -f "$t/iso/args.txt" "$t/iso/work/run/results.tsv"
+  : > "$t/iso/work/run/results.tsv"
+  got=0
+  PATH="$t/iso/bin:$PATH" OWNCI_INSTANCE_FILE="$1" OWNCI_EVENT="$2" OWNCI_DRY=true OWNCI_MAX_LOAD=99999 OWNCI_MIN_FREE_GB=0 OWNCI_LIGHT_GAP=0 \
+    timeout 120 sh "$t/iso/run-workflow.sh" "$t/iso/work/run" "$3" light 0 > "$t/log" 2>&1 || got=$?
+}
+# after <argument>: the argument that follows it; arg <argument>: how often it stands there.
+after() { awk -v a="$1" 'p {print; exit} $0 == a {p = 1}' "$t/iso/args.txt" 2> /dev/null; }
+arg() { grep -c -x -F -e "$1" "$t/iso/args.txt" 2> /dev/null || true; }
+play "$t/iso/product.env" pull_request check.yaml other/product
+want "(i) pull request exit" 0 "$got"
+want "(i) pull request: socket" - "$(after --container-daemon-socket)"
+want "(i) pull request: options policy" restrict "$(after --container-options-policy)"
+want "(i) pull request: cache" "$t/iso/ci/cache/pr-7" "$(after --cache-server-path)"
+want "(i) pull request: github.repository" 1 "$(arg GITHUB_REPOSITORY=other/product)"
+want "(i) pull request: its owner" 1 "$(arg GITHUB_REPOSITORY_OWNER=other)"
+shown
+play "$t/iso/product.env" push check.yaml other/product
+want "(i) push exit" 0 "$got"
+want "(i) push: the socket stays" 0 "$(arg --container-daemon-socket)"
+want "(i) push: cache" "$t/iso/ci/cache" "$(after --cache-server-path)"
+want "(i) push: github.repository" 1 "$(arg GITHUB_REPOSITORY=other/product)"
+shown
+play /nonexistent pull_request check.yaml openova-io/openova
+want "(i) this repository exit" 0 "$got"
+want "(i) this repository: act ran" pull_request "$(after act)"
+want "(i) this repository: no new argument" 0 "$(grep -c -E -e '^--container-(daemon-socket|options-policy)$|^GITHUB_REPOSITORY' "$t/iso/args.txt")"
+want "(i) this repository: cache" "$t/iso/ci/cache" "$(after --cache-server-path)"
+shown
+echo "check.yaml a bind" > "$t/lists/host-jobs.txt"
+play "$t/iso/product.env" pull_request check.yaml other/product
+want "(i) on the machine itself exit" 2 "$got"
+has "(i) on the machine itself" "refused for a pull request of another repository"
+[ ! -e "$t/iso/args.txt" ] || fail "(i) act ran on the machine itself"
+echo "# none" > "$t/lists/host-jobs.txt"
+shown
+
+# (j) The rest of a pull request's round of another repository: run-pr.sh reads its head from the
+# source the machine has now, also when its mirror was made with another one, and removes every volume
+# of an earlier round before a job starts; a volume still in use ends the run.
+mkdir -p "$t/pr/bin" "$t/pr/ci"
+for f in versions.env instance.sh queue.sh run-pr.sh; do
+  [ ! -f "$here/$f" ] || sed "s#/var/lib/ci#$t/pr/ci#g" "$here/$f" > "$t/pr/$f"
+done
+printf '#!/bin/sh\necho "$2" >> "%s/pr/jobs.txt"\n' "$t" > "$t/pr/run-workflow.sh"
+cat > "$t/pr/bin/docker" <<EOF
+#!/bin/sh
+case "\$1 \$2" in
+  "volume ls") cat "$t/pr/volumes" ;;
+  "volume rm") [ ! -e "$t/pr/busy" ] || exit 1; grep -v -x -F "\$3" "$t/pr/volumes" > "$t/pr/volumes.new"; mv "$t/pr/volumes.new" "$t/pr/volumes" ;;
+esac
+EOF
+# The claim of a head is a file of the machine itself (ownci/claim_test.go covers it).
+printf '#!/bin/sh\n[ "$1" != claim ] || exit 0\nexec "%s" "$@"\n' "$OWNCI_BIN" > "$t/pr/bin/ownci"
+chmod +x "$t/pr/bin/docker" "$t/pr/bin/ownci"
+git init -q --bare "$t/pr/source.git"
+g init -q -b main "$t/pr/tree"
+mkdir -p "$t/pr/tree/.github/workflows"
+cp "$t/iso/work/run/src/.github/workflows/check.yaml" "$t/pr/tree/.github/workflows/"
+g -C "$t/pr/tree" add .github/workflows/check.yaml
+g -C "$t/pr/tree" commit -q -m base
+g -C "$t/pr/tree" push -q "$t/pr/source.git" main
+b="$(git -C "$t/pr/tree" rev-parse HEAD)"
+echo change > "$t/pr/tree/a.txt"
+g -C "$t/pr/tree" add a.txt
+g -C "$t/pr/tree" commit -q -m head
+h="$(git -C "$t/pr/tree" rev-parse HEAD)"
+g -C "$t/pr/tree" push -q "$t/pr/source.git" HEAD:refs/pull/7/head
+sed -e "s#^OWNCI_FETCH_URL=.*#OWNCI_FETCH_URL=$t/pr/source.git#" -e "s#^OWNCI_OFFLINE=.*#OWNCI_OFFLINE=$t/pr#" "$t/iso/product.env" > "$t/pr/product.env"
+jq -n --arg h "$h" --arg b "$b" '{number: 7, state: "open", head: {sha: $h, ref: "topic", repo: {full_name: "other/product"}}, base: {sha: $b, ref: "main", repo: {full_name: "other/product"}}, user: {login: "someone"}, created_at: "2026-01-01T00:00:00Z", changed_files: 1}' > "$t/pr/pull-7.json"
+echo '{"owner":{"login":"other"},"default_branch":"main"}' > "$t/pr/repo.json"
+git init -q --bare "$t/pr/ci/repo.git"
+git -C "$t/pr/ci/repo.git" remote add origin ssh://nobody@example.invalid/old.git
+round() {
+  : > "$t/pr/jobs.txt"
+  got=0
+  PATH="$t/pr/bin:$PATH" OWNCI_INSTANCE_FILE="$t/pr/product.env" OWNCI_DRY=true timeout 120 sh "$t/pr/run-pr.sh" 7 > "$t/log" 2>&1 || got=$?
+}
+printf 'act-toolcache\nleft-by-a-job\n' > "$t/pr/volumes"
+round
+want "(j) read from" "$t/pr/source.git" "$(git -C "$t/pr/ci/repo.git" remote get-url origin)"
+want "(j) the head arrived" "$h" "$(git -C "$t/pr/ci/repo.git" rev-parse -q --verify refs/pull/7/head)"
+want "(j) volumes left" "" "$(cat "$t/pr/volumes")"
+want "(j) ran" check.yaml "$(cat "$t/pr/jobs.txt")"
+shown
+echo act-toolcache > "$t/pr/volumes"
+: > "$t/pr/busy"
+round
+want "(j) a volume in use exit" 1 "$got"
+has "(j) a volume in use" "is still in use: nothing runs"
+want "(j) a volume in use ran" "" "$(cat "$t/pr/jobs.txt")"
 shown
 
 rm -rf "$t"

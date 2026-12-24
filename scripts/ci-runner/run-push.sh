@@ -78,6 +78,7 @@ fetch_main() {
       git init -q --bare "$CI/repo.git"
       git -C "$CI/repo.git" remote add origin "$FETCH_URL"
     fi
+    [ "$REPO" = "$PLATFORM_REPO" ] || git -C "$CI/repo.git" remote set-url origin "$FETCH_URL"
     git -C "$CI/repo.git" fetch -q --prune origin '+refs/heads/*:refs/heads/*'
   ) 9> "$CI/repo.lock"
 }

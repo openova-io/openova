@@ -6,8 +6,10 @@
 #
 # /etc/ownci/instance.env (OWNCI_INSTANCE_FILE names another), written by the machine's owner:
 #   OWNCI_REPO=<owner>/<name>   the repository
-#   OWNCI_FETCH_URL=<url>       where its commits are fetched from; a private repository gives an
-#                               ssh URL, read with a read-only deploy key of that repository
+#   OWNCI_FETCH_URL=<url>       where its commits are fetched from; for a private repository a bare
+#                               repository of the machine itself (a path, root's own), which
+#                               whoever starts the run fills by a git push before it: the machine
+#                               holds no key, token or login of the repository whose code it runs
 #   OWNCI_LISTS=<folder>        its own lists (push-run.txt, push-secrets.txt, not-run.txt, ...); a
 #                               list it does not have is empty, never this repository's
 #   OWNCI_OFFLINE=<folder>      no GitHub token is on the machine: repo.json and pull-<n>.json, as

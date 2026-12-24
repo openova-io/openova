@@ -404,13 +404,22 @@ tests read `../../../.github/workflows` and refused the release of its merge).
 ## The runner of another repository (`instance.sh`)
 
 `/etc/ownci/instance.env` makes a machine the runner of another repository: its name
-(`OWNCI_REPO`), where its commits are fetched from (`OWNCI_FETCH_URL`, for a private repository an
-ssh URL and a read-only deploy key) and a folder of its own lists (`OWNCI_LISTS`: all ten `.txt`
+(`OWNCI_REPO`), where its commits are fetched from (`OWNCI_FETCH_URL`, for a private repository a bare
+repository on the machine itself) and a folder of its own lists (`OWNCI_LISTS`: all ten `.txt`
 files of this folder, an empty file is an empty list; the runner refuses to start without them, so
 that no list of this repository is used for another one). Without the file nothing changes.
 
 - **One machine serves one repository.** The mirror, the locks, the caches, the unit names and the
-  sweeps of a machine are shared by all it runs, and every job can reach every file on it.
+  sweeps of a machine are shared by all it runs.
+- **It holds no key, token or login of that repository.** The host that starts a run first pushes the
+  commits it needs over ssh into the machine's bare repository (root's own): `refs/heads/main`, and
+  for a pull request `refs/pull/<n>/head`. `run-pr.sh` reads them from there.
+- **A pull request's job reaches its own container only.** It works on a copy of its round's tree,
+  gets no Docker socket and no folder of the machine (`run-workflow.sh`: `--container-daemon-socket -`
+  and `--container-options-policy restrict`), a cache of its own pull request, and no volume of an
+  earlier round (`run-pr.sh`). So a step that calls `docker` fails there, and a workflow that
+  `host-jobs.txt` puts on the machine is refused. A push run keeps the socket, for its image builds:
+  it plays merged commits of `main` only.
 - **Checks and publishing are two machines.** The one that may write images runs `run-push.sh` for
   commits of `main` only and never a pull request: its instance file says `OWNCI_ROLE=publish`, and
   `run-pr.sh` refuses there.

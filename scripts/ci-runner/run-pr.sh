@@ -103,6 +103,7 @@ find "$work" -mindepth 2 -maxdepth 2 -name src -path "$work/run-*" -mmin +1440 -
     git init -q --bare "$CI/repo.git"
     git -C "$CI/repo.git" remote add origin "$FETCH_URL"
   fi
+  [ "$REPO" = "$PLATFORM_REPO" ] || git -C "$CI/repo.git" remote set-url origin "$FETCH_URL"
   git -C "$CI/repo.git" symbolic-ref HEAD "refs/heads/$base_ref"
   git -C "$CI/repo.git" fetch -q --prune origin '+refs/heads/*:refs/heads/*' "+refs/pull/$pr/head:refs/pull/$pr/head"
 ) 9> "$CI/repo.lock"
@@ -218,6 +219,17 @@ jq -n --slurpfile pr "$run/pr.json" --slurpfile repo "$run/repo.json" --arg base
   action: "synchronize", number: $pr[0].number, after: $pr[0].head.sha,
   pull_request: ($pr[0] | .base.sha = $base), repository: $repo[0],
   organization: {login: $repo[0].owner.login}, sender: $pr[0].user}' > "$run/event.json"
+
+# Docker keeps a named volume from one run to the next, and act mounts one (act-toolcache, the tools
+# a job's steps start) into every job: what a job of one pull request leaves there, a job of the next
+# would run. On another repository's machine, which plays one pull request at a time, none outlives
+# the round before.
+if [ "$REPO" != "$PLATFORM_REPO" ]; then
+  volumes="$(docker volume ls -q)" || { log "docker does not list its volumes: nothing runs"; exit 1; }
+  for v in $volumes; do
+    docker volume rm "$v" > /dev/null 2>&1 || { log "the volume $v of an earlier round is still in use: nothing runs"; exit 1; }
+  done
+fi
 
 # 4. Pending for every job, then the runs.
 ownci queue -dry="${OWNCI_DRY:-false}" -select "$run/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO"

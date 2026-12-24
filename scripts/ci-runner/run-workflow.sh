@@ -138,6 +138,22 @@ else
   platforms="-P ubuntu-latest=$RUNNER_IMAGE -P ubuntu-24.04=$RUNNER_IMAGE -P ubuntu-22.04=$RUNNER_IMAGE"
 fi
 
+# A pull request of another repository (instance.sh) plays code nobody has read, on a machine whose
+# source, lists and results judge the next pull request. Its jobs get no Docker socket (with it a
+# job is root on the machine) and no container option or mount that reaches the machine (play), and
+# a cache of their own pull request, as GitHub scopes one. A workflow that would run on the machine
+# itself is refused.
+isolated=false
+cache_path=/var/lib/ci/cache
+if [ "$REPO" != "$PLATFORM_REPO" ] && [ "$EVENT" = pull_request ]; then
+  isolated=true
+  cache_path="/var/lib/ci/cache/pr-$PR"
+  if [ "$onhost" = true ]; then
+    echo "run-workflow: $wf would run on the machine itself (host-jobs.txt): refused for a pull request of another repository"
+    exit 2
+  fi
+fi
+
 # The secrets of this workflow (job-secrets.txt; push-secrets.txt in push mode): act reads each one named by -s NAME from its
 # own environment, so a value never passes through a dotenv file (a regex would be mangled)
 # and never sits on a command line. A job gets no GITHUB_TOKEN unless its workflow has a line
@@ -198,6 +214,15 @@ play() {
   set -- --env "GITHUB_WORKFLOW=$WF_NAME" --env "GITHUB_WORKFLOW_REF=$REPO/.github/workflows/$wf@$ref" \
     --env "GITHUB_RUN_ID=$(date +%s)$$"
   copts="--label $label"
+  if [ "$REPO" != "$PLATFORM_REPO" ]; then
+    # act reads github.repository from the checkout's origin; of a path it makes "nektos/act".
+    set -- "$@" --env "GITHUB_REPOSITORY=$REPO" --env "GITHUB_REPOSITORY_OWNER=${REPO%%/*}"
+  fi
+  if [ "$isolated" = true ]; then
+    # "-" mounts no socket; restrict refuses privileged, added capabilities, devices, the machine's
+    # process or user namespace and its folders in a workflow's own container options and volumes.
+    set -- "$@" --container-daemon-socket - --container-options-policy restrict
+  fi
   if [ "$EVENT" != pull_request ]; then
     # gh workflow run is recorded here for the runner (image/gh-dispatch.sh).
     if [ "$onhost" = true ]; then
@@ -251,7 +276,7 @@ EOF
     --artifact-server-port 0 \
     --cache-server-addr "${SERVE_ADDR:-127.0.0.1}" \
     --network "${ACT_NETWORK:-host}" \
-    --cache-server-path /var/lib/ci/cache \
+    --cache-server-path "$cache_path" \
     --action-cache-path /var/lib/ci/actions \
     --use-new-action-cache \
     --container-options "$copts"
