@@ -6,8 +6,8 @@ host so EVERY agenity install automatically gets the Sovereign zero-click SSO
 contract (fresh browser → bare URL → Keycloak sovereign realm, silent via
 catalyst-pin → signed in) AND the spaTokenSeed no-paste landing.
 
-WHY HERE (not a hand-created live instance): the agnstar North-Star walk
-(#4553) hand-created a drift-disabled `oidc-gate-agenity-agnstar` HelmRelease,
+WHY HERE (not a hand-created live instance): a gate created by hand on one
+Organization (#4553) was a drift-disabled HelmRelease of its own,
 so a fresh agenity Org / a re-prov got NO gate (the host served the dashboard
 UN-gated). Templating the gate AS PART OF the bp-agenity chart makes the gate
 arrive WITH the agenity install — chart-managed, drift-detected, zero hand-
@@ -36,11 +36,26 @@ every values set that does not opt in). The fallback is NOT the safe default it
 looks like: the per-Org gitops producer sets `sovereignFqdn` to the ORG zone
 (<slug>.<pool>) so the MCP catalyst-api URL resolves to the Org console, which
 made this line render `auth.<slug>.<pool>` — a host with no HTTPRoute, envoy
-404, login dead-ended (measured hw296 2026-08-14). The back-channel legs below
+404, login dead-ended (#6314). The back-channel legs below
 already dial the SOVEREIGN Keycloak, so front- and back-channel must name the
 same realm on the same Sovereign. See values.yaml oidcGate.issuerHost.
 */ -}}
 {{- $issuerHost := $g.issuerHost | default .Values.sovereignFqdn }}
+{{- /*
+The realm is shared by every Organization of the Sovereign and any address that
+can read its mail gets an account in it, so "signed in" does not mean "member".
+The gate therefore admits only the groups named here, and a gate that names no
+group is refused: an open gate must never be the result of a forgotten value.
+*/ -}}
+{{- $groups := $g.allowedGroups }}
+{{- if not $groups }}
+{{- fail "bp-agenity: oidcGate.allowedGroups is empty: name the Keycloak group of the Organization this workspace belongs to (its slug). Without it the sign-in gate would admit every account of the Sovereign's shared realm." }}
+{{- end }}
+{{- range $groups }}
+{{- if not (trim (toString (. | default ""))) }}
+{{- fail "bp-agenity: oidcGate.allowedGroups holds an empty entry: every entry is the name of a Keycloak group." }}
+{{- end }}
+{{- end }}
 {{- $issuer := printf "https://auth.%s/realms/%s" $issuerHost $g.realm }}
 {{- /*
 The agenity Service the gate proxies to (same chart release, this namespace).
@@ -191,7 +206,12 @@ spec:
             - --client-id={{ $cid }}
             - --redirect-url=https://{{ $hostname }}/oauth2/callback
             - --upstream={{ $upstream }}
+            # Any mail domain, but only members: a user whose `groups` claim holds
+            # none of the groups below gets a 403 and never reaches the workspace.
             - --email-domain=*
+{{- range $groups }}
+            - --allowed-group={{ . }}
+{{- end }}
             - --scope=openid profile email groups
 {{- if $internalRealm }}
             # #3844 — skip discovery against the public EIP (unhairpinnable

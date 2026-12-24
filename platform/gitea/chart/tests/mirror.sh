@@ -8,6 +8,8 @@
 #
 # Cases:
 #   1. one region: allowedDomains is empty and no backfill Job renders
+#   1b. one region as the kit delivers it: an empty Flux variable reaches the
+#      chart as null, and the render is still that of case 1, without "<nil>"
 #   2. the writer of two regions: allowedDomains names the follower's stub
 #      Service, and one backfill Job renders in the shape below
 #   3. three regions: one host per follower, comma separated
@@ -44,6 +46,19 @@ echo "[mirror] Case 1: one region"
 render "$TMP/one.yaml"
 [ "$(domains "$TMP/one.yaml")" = "" ] || fail "one region: allowedDomains is '$(domains "$TMP/one.yaml")', want empty"
 [ "$(jobs "$TMP/one.yaml")" = "0" ] || fail "one region: a backfill Job renders"
+
+echo "[mirror] Case 1b: one region, with the null values the kit's empty variables become"
+cat > "$TMP/null-values.yaml" <<'YAML'
+platformRepos:
+  regionId:
+  writerRegionId:
+mirror:
+  followers:
+YAML
+render "$TMP/null.yaml" -f "$TMP/null-values.yaml"
+[ "$(domains "$TMP/null.yaml")" = "" ] || fail "one region (null followers): allowedDomains is '$(domains "$TMP/null.yaml")', want empty"
+[ "$(jobs "$TMP/null.yaml")" = "0" ] || fail "one region (null followers): a backfill Job renders and waits for a follower that does not exist"
+if grep -q -F '<nil>' "$TMP/null.yaml"; then fail "one region (null followers): the render holds the text <nil>"; fi
 
 echo "[mirror] Case 2: the writer of two regions"
 render "$TMP/two.yaml" --set mirror.followers=hw-b-rtz-prod --set platformRepos.regionId=hw-a-rtz-prod --set platformRepos.writerRegionId=hw-a-rtz-prod

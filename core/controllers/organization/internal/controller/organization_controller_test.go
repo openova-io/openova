@@ -59,6 +59,9 @@ type fakeKeycloak struct {
 	groupID   string
 	groupPath string
 
+	members    map[string][]string // group id -> e-mails last given
+	membersErr error               // when set, EnsureGroupMembers returns it
+
 	// Per-Org realm surface (#3084 Part 2).
 	realms           map[string]bool // realm name -> exists
 	realmEnsureCalls int
@@ -83,6 +86,19 @@ type fakeKeycloak struct {
 	profileApplyCalls int
 	profiles          map[string]RealmProfile
 	profileApplyErr   error // when set, ApplyRealmProfile returns it
+}
+
+func (f *fakeKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.membersErr != nil {
+		return f.membersErr
+	}
+	if f.members == nil {
+		f.members = map[string][]string{}
+	}
+	f.members[groupID] = emails
+	return nil
 }
 
 func (f *fakeKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error {

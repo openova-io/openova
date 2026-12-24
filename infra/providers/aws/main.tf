@@ -797,12 +797,24 @@ locals {
     registry_mirror_yaml          = local.registry_mirror_yaml_aws
     cloud_credentials_secret_yaml = local.cloud_credentials_secret_yaml
     crossplane_provider_yaml      = ""
-    provider_id_cmd               = ""
-    provider_prelude              = ""
     kubeconfig_put_block          = local.kubeconfig_put_block[r.code]
-    k3s_extra_args                = "--kube-apiserver-arg=oidc-issuer-url=https://auth.${var.sovereign_fqdn}/realms/sovereign --kube-apiserver-arg=oidc-client-id=kubectl --kube-apiserver-arg=oidc-username-claim=preferred_username --kube-apiserver-arg=oidc-username-prefix=oidc: --kube-apiserver-arg=oidc-groups-claim=groups --kube-apiserver-arg=oidc-groups-prefix=oidc: --disable-cloud-controller --node-label=topology.kubernetes.io/region=${r.code} --node-label=topology.kubernetes.io/zone=${local.zone_a[r.code]} --node-label=catalyst.openova.io/node-role=edge"
+    k3s_extra_args                = "--kube-apiserver-arg=oidc-issuer-url=https://auth.${var.sovereign_fqdn}/realms/sovereign --kube-apiserver-arg=oidc-client-id=kubectl --kube-apiserver-arg=oidc-username-claim=preferred_username --kube-apiserver-arg=oidc-username-prefix=oidc: --kube-apiserver-arg=oidc-groups-claim=groups --kube-apiserver-arg=oidc-groups-prefix=oidc: --disable-cloud-controller --node-label=topology.kubernetes.io/region=${local.cloud_region} --node-label=topology.kubernetes.io/zone=${local.zone_a[r.code]} --node-label=catalyst.openova.io/node-role=edge"
     node_ip_cmd                   = "printf '%s' '${local.control_plane_ip[r.code]}'"
     node_external_ip_cmd          = "printf '%s' '${aws_eip.cp[r.code].public_ip}'"
+    # The machine declares its provider ID to its kubelet before k3s starts, so
+    # the node carries it from its registration on and the cloud controller
+    # finds the machine on its first pass (the workers: cloudinit-worker.tftpl).
+    # The machine's ID is its own answer from the metadata service, which
+    # cloud-init read with a session token; without one the boot stops here.
+    # provider_id_cmd is for a cloud that names the node after it registered.
+    provider_id_cmd  = ""
+    provider_prelude = <<-EOT
+      - |
+        id=$(cloud-init query ds.meta_data.instance_id)
+        case "$id" in i-*) ;; *) echo "[provider-id] FATAL: the metadata service gave no machine ID" >&2; exit 89 ;; esac
+        mkdir -p /etc/rancher/k3s/config.yaml.d || exit 89
+        printf 'kubelet-arg+:\n  - provider-id=aws:///${local.zone_a[r.code]}/%s\n' "$id" > /etc/rancher/k3s/config.yaml.d/provider-id.yaml || exit 89
+    EOT
 
     # CLD-132 — the gateway binds the host ports: gateway_host_network equals
     # spec.network.loadBalancer.mode == "external-hostport" of profile.yaml.
@@ -840,7 +852,7 @@ locals {
       kubeconfig_retry_seconds     = 10
       k3s_oidc                     = true
       k3s_disable_cloud_controller = true
-      k3s_node_region              = r.code
+      k3s_node_region              = local.cloud_region
       k3s_node_zone                = local.zone_a[r.code]
       node_roles                   = ["edge"]
     }
@@ -868,7 +880,7 @@ locals {
   worker_user_data = { for name, m in local.workers : name => replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
     cp_private_ip     = local.control_plane_ip[m.region]
     node_ip           = m.ip
-    region            = m.region
+    region            = local.cloud_region
     zone              = local.zone_b[m.region]
     k3s_token         = random_password.k3s_agent_token[m.region].result
     k3s_release_url   = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"

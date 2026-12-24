@@ -13,8 +13,9 @@
 # set to true runs every check of the cut and pushes nothing: every step that pushes, signs or
 # writes a branch has !inputs.dry_run in its own condition, and the dry run has its own steps.
 #
-# Check 5 of the coherence script reads the origin's hosted project (every first-party image the
-# kit pins must be there with the digest ghcr has) as the warmup's robot, robot$openova-warmup
+# Check 5 of the coherence script copies to the origin's hosted project each first-party image
+# the kit pins that is absent there, then reads the project (every such image must be there with
+# the digest ghcr has), both as the warmup's robot, robot$openova-warmup
 # (the secret BASTION_HARBOR_ROBOT_TOKEN, the same one .github/workflows/warmup-bastion-harbor.yaml
 # pushes with), and ghcr with the registry credential of the self-hosted runner (on GitHub the
 # workflow token). Without them the cut is "could not be measured".
@@ -54,6 +55,8 @@ on:
       - '.github/workflows/cut-release-candidate.yaml'
       - 'platform/flux/chart/**'
       - '.github/workflows/build-node-content.yaml'
+      - 'scripts/check-train-coherent.sh'
+      - 'tools/guards/cmd/image-path/**'
       - 'tools/guards/cmd/release-cut/**'
       - 'tools/guards/cmd/kernel-exception/**'
       - 'tools/guards/internal/decisionrecord/**'
@@ -99,8 +102,9 @@ jobs:
     #   65 charts published and signed, 45 s each                          49 min  3 to 18 s each
     #     measured against a local registry with the release key; the rest is the network
     #   the whole coherence check after the push                           10 min  assumed
-    # is 102 minutes. A main that moves once in between repeats the two middle lines (38 min) and
-    # signs the charts again (15 s each, 16 min): 156. A run ended by this limit leaves charts
+    #   the images its check 5 copies to the origin, when some are absent  10 min  assumed
+    # is 112 minutes. A main that moves once in between repeats the two middle lines (38 min) and
+    # signs the charts again (15 s each, 16 min): 166. A run ended by this limit leaves charts
     # published and main not moved; the next cut uses them again.
     timeout-minutes: 180
     # The cut is the release writer: it publishes and signs the charts of its commit
@@ -193,6 +197,23 @@ jobs:
             exit 2
           fi
           echo "Dry run: line $n ($hash) of release/pending is not dropped." >> "$GITHUB_STEP_SUMMARY"
+      # Check 5 of the cut copies to the origin the first-party images its commit pins and the
+      # origin lacks. The skopeo is the warm-up's (warmup-bastion-harbor.yaml), version and
+      # checksum: tools/guards/cmd/image-path TestOneSkopeo holds the two pins equal.
+      - name: Install skopeo (pinned, sha256-checked)
+        if: ${{ inputs.drop_line == '' && !inputs.dry_run }}
+        env:
+          SKOPEO_VERSION: '1.16.1'
+          SKOPEO_URL: 'https://github.com/lework/skopeo-binary/releases/download/v1.16.1/skopeo-linux-amd64'
+          SKOPEO_SHA256: '8813fb7fcd7a723196ac287683dd929d280f6fe7f0782eace452fe1e3ff2b7eb'
+        run: |
+          set -euo pipefail
+          sd="${RUNNER_TEMP}/skopeo"; mkdir -p "$sd"
+          curl -fsSL --retry 3 --retry-all-errors --max-time 600 -o "$sd/skopeo" "$SKOPEO_URL"
+          echo "$SKOPEO_SHA256  $sd/skopeo" | sha256sum -c -
+          chmod 0755 "$sd/skopeo"
+          echo "$sd" >> "$GITHUB_PATH"
+          "$sd/skopeo" --version
       - name: Cut
         if: ${{ inputs.drop_line == '' && !inputs.dry_run }}
         env:

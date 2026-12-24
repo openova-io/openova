@@ -58,7 +58,7 @@ locals {
     server_url           = local.server
     node_labels          = local.label_args
     node_taints          = local.taint_args
-    region               = var.region_code
+    region               = var.regions[0].cloud_region # one for every region (variables.tf)
     zone                 = local.zone
     k3s_token            = var.k3s_token
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
