@@ -45,7 +45,7 @@ This template renders TWO CiliumNetworkPolicies:
          host-side synced Service endpoints are Pods in host ns
          `mgmt`, e.g. the CATALYST_MIMIR_URL query-frontend).
      Anything else is dropped. This is the "namespaced CNP only"
-     posture the issue prescribed — no CiliumClusterwideNetworkPolicy.
+     posture the issue prescribed for this namespace.
 
 DESIGN — mirror the working external-dns + qa-fixtures patterns
 ─────────────────────────────────────────────────────────────────────
@@ -137,13 +137,16 @@ spec:
     #    Console / API / Admin / Marketplace request enters via the
     #    Cilium Gateway listener (port 443) in kube-system and is
     #    forwarded to a Service in catalyst-system via HTTPRoute. The
-    #    selector matches the gateway endpoint labelled by Cilium with
-    #    `reserved.ingress: ""`. Without this allow, all public traffic
-    #    is dropped at the catalyst-system ingress hook even though
-    #    envoy itself accepted the request.
-    - fromEndpoints:
-        - matchLabels:
-            reserved.ingress: ""
+    #    gateway's proxy sends that traffic with Cilium's reserved
+    #    identity `ingress`, so the rule names the ENTITY. Never a label
+    #    selector here: since Cilium 1.20 the dotted label spelling of a
+    #    reserved identity is an ordinary label, the agent adds this
+    #    namespace to it, and it matches nothing. Without this allow, all
+    #    public traffic is dropped at the catalyst-system ingress hook
+    #    and envoy answers 503 (connection timeout) after it accepted the
+    #    request. Guard: tools/guards/cmd/reserved-identity-selector.
+    - fromEntities:
+        - ingress
     # 2. Allow ingress from same-namespace Pods (catalyst-api ↔
     #    catalyst-ui, org-orchestrator ↔ catalyst-api, organization-
     #    controller ↔ catalyst-api etc. — all intra-control-plane).
@@ -183,10 +186,10 @@ spec:
     #        beyond the kubelet-host probes already covered by
     #        rule 3, kube-system Pods (cilium-operator, hcloud-ccm,
     #        coredns recursive probes) need to be allowed for cluster
-    #        introspection. The reserved.ingress endpoint that handles
-    #        public traffic is also in kube-system but is matched by
-    #        rule 1's `reserved.ingress: ""` selector — this rule
-    #        covers the non-gateway kube-system Pods.
+    #        introspection. The gateway's proxy, which handles public
+    #        traffic, does not carry the kube-system namespace label: it
+    #        is the entity `ingress` of rule 1. This rule covers the
+    #        kube-system Pods.
     #
     #      - `oidc-gate` (the bp-oidc-gate auth-proxy host namespace,
     #        placement.yaml slot 13c, #3374) — the per-app oauth2-proxy

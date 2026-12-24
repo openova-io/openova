@@ -1,7 +1,9 @@
-# The seed builder (SEC-153, SEC-154). build-seed.sh runs once per change of
-# the Job's template. It reads which keys flux-system/bootstrap-seed holds (none
-# when it does not exist) and, for every value the seed lacks, reads the
-# bootstrap Secret that holds it, as that Secret holds it: each entry of
+# The seed builder (SEC-153, SEC-154). build-seed.sh runs at every interval of
+# the Kustomization bootstrap-seed and at every change of the Job's template: a
+# finished Job is removed after ttlSecondsAfterFinished, and Flux applies it
+# again. A run on a whole seed changes nothing. It reads which keys
+# flux-system/bootstrap-seed holds (none when it does not exist) and, for
+# every value the seed lacks, reads the bootstrap Secret that holds it, as that Secret holds it: each entry of
 # SEED_ENTRIES (the Job's environment) is a seed key, the namespace, name and
 # key of the Secret, and the form (below). It reads no other Secret.
 # Then it creates the seed (a Sovereign installed before SEC-153) or adds the
@@ -16,14 +18,19 @@
 # no loop polls. A Job that has failed holds the Kustomizations
 # bootstrap-secrets and bootstrap-kit, and the bootstrap Secrets stay as they
 # are: never is a live Secret rendered from a seed that lacks its value. Its
-# Pod's log names what is missing. Once that Secret is repaired, deleting the
-# failed Job lets Flux create it again.
+# Pod's log names what is missing. The failed Job is removed as well, so once
+# that Secret is repaired the next run writes the seed; nobody deletes a Job.
+#
+# The Job runs before the pod network reaches every node: on the third cloud
+# the cloud controller that writes the routes needs a Secret this seed feeds.
+# So it has no toleration for the taint of a node which that controller has
+# not taken over yet: until then it runs on the control plane.
 #
 # Why SEED_ENTRIES is in the Job and not in the script: the Job's template is
 # immutable, so a change of it makes Flux (force: true on bootstrap-seed)
 # replace the Job, and the new one runs on every installed Sovereign. A Secret
 # that joins the seed therefore joins this list. A change of the script alone
-# does not run it again.
+# replaces no Job; the next run reads it.
 #
 # The seed holds one key per value, the form first boot writes into
 # bootstrap-seed.env (infra/providers/_shared/cloudinit-control-plane.tftpl):
@@ -129,6 +136,7 @@ metadata:
     catalyst.openova.io/component: bootstrap-seed
 spec:
   backoffLimit: 4
+  ttlSecondsAfterFinished: 300
   template:
     metadata:
       labels:

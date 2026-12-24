@@ -1,8 +1,8 @@
 # Slot 55e, source part: the chart source of the release in
 # 55e-bp-aws-cloud-controller.yaml. Unlike the source parts the kit lists, the
-# overlay of the AWS provider pack
-# (clusters/_template/providers/aws/kustomization.yaml) lists this file next to
-# its release part, so a Sovereign on another cloud renders neither.
+# variables folder of the AWS provider pack
+# (clusters/_template/providers/aws/variables/kustomization.yaml) lists this
+# file next to its release part, so a Sovereign on another cloud renders neither.
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
