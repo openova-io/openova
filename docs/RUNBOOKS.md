@@ -1359,272 +1359,56 @@ With one replica each pod delete is an outage of the store. Its length was not m
 
 ## §3 — Blueprint authoring
 
-How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
-
-The end-to-end path from a source folder to a marketplace card that Flux can install:
-
-```mermaid
-flowchart LR
-  Src["Source folder<br/>platform/name/ or products/name/"] --> BY["blueprint.yaml<br/>CRD: card · configSchema · placement · depends"]
-  Src --> CH["chart/ umbrella<br/>Chart.yaml + values + templates"]
-  BY --> CI["blueprint-release CI<br/>helm dependency build · guards"]
-  CH --> CI
-  CI --> Sign["cosign sign + Syft SBOM"]
-  Sign --> OCI["Publish OCI<br/>ghcr.io/openova-io/bp-name:semver"]
-  OCI --> Mirror["Gitea catalog mirror<br/>per-Sovereign, default daily"]
-  Mirror --> Flux["Flux HelmRelease installs<br/>as an Application"]
-  Flux --> Card["One marketplace card<br/>when visibility: listed"]
-```
+The one source is [Publishing an application on OpenOva: the Blueprint guide](BLUEPRINTS.md). The headings below stay so that
+references to them keep working; each names the part of the guide that holds the subject.
 
 ### 3.1 What a Blueprint is
 
-A Blueprint is:
-
-- A **source location** (one of three Gitea-Org-scoped places, all using identical Blueprint shape):
-  - **Public Blueprints**: `platform/<name>/` or `products/<name>/` in `github.com/openova-io/openova` (this repository). Per-Blueprint isolation is provided by CI fan-out — each folder publishes its own signed OCI artifact. Visible to every Sovereign via the `catalog` Gitea Org mirror.
-  - **Sovereign-curated private Blueprints**: a Gitea Repo under the `catalog-sovereign` Gitea Org on a Sovereign. Authored by the Sovereign owner, visible to every Catalyst Organization on that Sovereign without being public upstream.
-  - **Org-private Blueprints**: a directory inside `gitea.<location-code>.<sovereign-domain>/<org>/shared-blueprints/bp-<name>/`. Visible only within that Org.
-- A **CRD manifest** (`blueprint.yaml`) declaring its identity, configSchema, placementSchema, dependencies, manifest pointers
-- A **set of manifests** (Helm chart, Kustomize base + overlays, or raw YAML) applied when the Blueprint is installed as an Application
-- A **set of Crossplane Compositions** (optional) for any non-Kubernetes resources
-- A **CI pipeline** that signs the artifact (cosign), generates SBOM (Syft), publishes to `ghcr.io/openova-io/bp-<name>:<semver>`
-
-One Blueprint = one card in the marketplace (when `visibility: listed`).
+[Part 1](BLUEPRINTS.md#1-what-you-get).
 
 ### 3.2 Folder layout
 
-```
-platform/<name>/                 ← OR products/<name>/ for composite Blueprints
-├── blueprint.yaml               ← the Blueprint CRD manifest
-├── README.md
-├── chart/                       ← Helm chart (preferred)
-│   ├── Chart.yaml
-│   ├── values.yaml
-│   └── templates/
-│   OR
-├── manifests/                   ← Kustomize base + overlays
-├── compositions/                ← (optional) Crossplane Compositions
-├── card/                        ← marketplace presentation
-└── tests/                       ← acceptance tests
-```
-
-CI workflow lives once at the monorepo root (`.github/workflows/blueprint-release.yaml`) with path-based matrix builds.
+[Part 3](BLUEPRINTS.md#3-the-folder-of-a-blueprint).
 
 ### 3.3 Blueprint CRD
 
-Annotated example for `bp-wordpress`:
-
-```yaml
-apiVersion: catalyst.openova.io/v1alpha1
-kind: Blueprint
-metadata:
-  name: bp-wordpress
-  version: 1.3.0
-spec:
-  card:
-    title: WordPress
-    tagline: Self-hosted CMS
-    category: cms
-    icon: ./card/icon.svg
-  visibility: listed                   # listed | unlisted | private
-  owner:
-    team: apps
-    contact: apps@openova.io
-  configSchema:                        # JSON Schema; drives console form
-    type: object
-    required: [domain, adminEmail]
-    properties:
-      domain: { type: string, format: hostname }
-      adminEmail: { type: string, format: email }
-      replicas: { type: integer, default: 2, minimum: 1, maximum: 20 }
-  placementSchema:
-    modes: [single-region, active-active, active-hotstandby]
-    minRegions: 1
-    maxRegions: 5
-  depends:
-    - blueprint: bp-postgres
-      version: ^1.4
-      alias: db
-      when: "{{ .config.postgres.mode == 'embedded' }}"
-  manifests:
-    source:
-      kind: HelmChart
-      ref: oci://ghcr.io/openova-io/bp-wordpress:1.3.0
-  upgrades:
-    from: [ 1.2.x, 1.1.x ]
-    blocks: [ 1.0.x ]
-  rotation:
-    - kind: oauth-client-secret
-      name: wp-keycloak-client
-      ttl: 90d
-  observability:
-    metrics: prometheus
-    logs: stdout
-    traces: otlp
-```
+[Part 4, the card](BLUEPRINTS.md#4-the-card-field-by-field).
 
 ### 3.4 configSchema design
 
-The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
+[Part 7, the order form](BLUEPRINTS.md#7-the-order-form).
 
 ### 3.5 Dependencies
 
-Hard, conditional, and reference dependencies all supported. Catalyst installs hard deps automatically; conditional deps are skipped if the predicate is false; reference deps resolve to a sibling Application in the same Environment.
+[Part 5](BLUEPRINTS.md#5-declaring-dependencies): `spec.requires` creates a database or a bucket; `spec.depends` only shows in the catalog.
 
 ### 3.6 Placement and multi-region
 
-`placementSchema.modes`: `single-region` (trivial), `active-active` (stateless trivial, stateful declares replication strategy), `active-hotstandby` (CNPG WAL streaming, SeaweedFS bucket replication, Valkey REPLICAOF).
+[Part 4](BLUEPRINTS.md#4-the-card-field-by-field) (`topology`, `placementSchema`) and [part 10](BLUEPRINTS.md#10-life-after-publishing).
 
 ### 3.7 Manifests source types
 
-| `manifests.source.kind` | When to use |
-|---|---|
-| `HelmChart` | Most third-party apps with existing Helm charts |
-| `Kustomize` | Small custom apps; full patch control |
-| `OAM` | (Future, not yet supported) |
+A Blueprint is a Helm chart. [Part 3](BLUEPRINTS.md#3-the-folder-of-a-blueprint).
 
 ### 3.8 Umbrella shape (HARD contract — CI-enforced)
 
-**Every Blueprint chart at `platform/<name>/chart/` (and `products/<name>/chart/`) MUST be an *umbrella chart*: it MUST declare its upstream chart(s) under `dependencies:` in `Chart.yaml` so `helm dependency build` pulls the upstream payload into the published OCI artifact.**
-
-Hollow charts — wrappers that carry only Catalyst overlay templates without an upstream subchart dependency — are **forbidden**. CI rejects them.
-
-**Why this rule exists:** earlier this cycle, `bp-cert-manager:1.0.0` shipped as a hollow chart — only a `ClusterIssuer` template, no upstream `cert-manager` subchart bytes. Flux installed it on every Sovereign. Phase 1 broke on every Sovereign because cert-manager itself was never deployed. The artifact looked legitimate (right name, right version, signed, SBOM-attested) but the upstream payload was simply not there.
-
-#### Dual-annotation requirement (PR #2087 + #2093)
-
-Two pre-merge guards run on every chart change. **BOTH are mandatory.**
-
-| Guard | Workflow | Rule | Why |
-|---|---|---|---|
-| **GUARD 1 — no-upstream** (pre-merge, PR [#2087](https://github.com/openova-io/openova/pull/2087)) | `.github/workflows/check-chart-annotations.yaml` → `scripts/check-chart-annotations.sh` | Every changed `chart/Chart.yaml` MUST EITHER declare a non-empty `dependencies:` block OR carry annotation `catalyst.openova.io/no-upstream: "true"` | Catches hollow shape **before the chart version is dead-reserved by a failed publish**. Pre-2026-05-20 each recurrence needed a follow-up version-bump PR. |
-| **GUARD 2 — smoke-render** (pre-merge, PR [#2093](https://github.com/openova-io/openova/pull/2093)) | Same workflow | `helm template` with default values must produce ≥5 lines OR chart must carry `catalyst.openova.io/smoke-render-mode: "default-off"` | Catches charts that render empty at defaults (`enabled.default: false` master gate) without opt-out annotation. |
-
-**Charts with `enabled.default: false` MUST carry BOTH annotations.**
-
-> **Real incident — bp-network-policies:1.0.1 (2026-05-20):** chart had `no-upstream: true` (GUARD 1 satisfied) but was MISSING `smoke-render-mode: default-off`. Smoke-render check at publish time tripped and **dead-reserved version 1.0.1** — a follow-up PR was needed to bump to 1.0.2 with the second annotation. PR #2093 elevated the smoke-render check to pre-merge so this can never recur silently. PRs #2090 + #2091 added the dual annotations.
-
-The four post-merge guards remain as belt-and-braces structural verification at publish time:
-
-| When | Guard | Failure mode caught |
-|---|---|---|
-| After `helm dependency build` | Working-tree `chart/charts/<dep>-<ver>.tgz` exists for every `dependencies:` entry | Missing/wrong repo URL, silently-skipped dep |
-| After `helm package` | `tar -tzf` listing contains `<chart_name>/charts/<dep>-<ver>.tgz` | `.helmignore` mishap, packaging-time stripping |
-| After `helm push` | `helm pull` round-trips the artifact; pulled `.tgz` listing again contains every declared subchart | Registry-side path mangling, OCI manifest rewriting |
-| Always | `helm template` smoke render produces non-trivial output OR `smoke-render-mode: default-off`; rendered manifests uploaded as workflow artifact | Render-broken templates, schema violations |
-
-**Any single guard failing fails the whole publish job.** A hollow Blueprint can never reach a Sovereign through the sanctioned CI path.
-
-The full guard gauntlet — two pre-merge gates, then four structural gates at publish:
-
-```mermaid
-flowchart TD
-  PR(["Chart change in a PR"]) --> G1{"GUARD 1 pre-merge<br/>dependencies: block OR<br/>no-upstream annotation?"}
-  G1 -- "No" --> Rej["Reject before merge"]
-  G1 -- "Yes" --> G2{"GUARD 2 pre-merge<br/>render 5+ lines OR<br/>smoke-render-mode default-off?"}
-  G2 -- "No" --> Rej
-  G2 -- "Yes" --> Merge["Merge → publish job runs 4 structural guards"]
-  Merge --> P["1 dependency-build tgz present<br/>2 package tarball contains the subchart<br/>3 helm pull round-trips the subchart<br/>4 smoke render non-trivial"]
-  P --> Any{"Any of the 4 fail?"}
-  Any -- "Yes" --> Fail["Whole publish job FAILS<br/>hollow Blueprint never reaches a Sovereign"]
-  Any -- "No" --> Ok(["Signed OCI artifact with real upstream payload"])
-```
-
-#### Authoring rule
-
-Every umbrella `Chart.yaml` declares the upstream chart(s) it wraps:
-
-```yaml
-# platform/cilium/chart/Chart.yaml
-apiVersion: v2
-name: bp-cilium
-version: 1.1.0
-type: application
-
-dependencies:
-  - name: cilium
-    version: "1.16.5"
-    repository: "https://helm.cilium.io"
-```
-
-The version pinned in `dependencies:` MUST match the version recorded in `platform/<name>/blueprint.yaml` and the `catalystBlueprint.upstream.version` field in `values.yaml` — all three together via PR + Blueprint release.
-
-#### Verifying an existing artifact
-
-```bash
-helm pull oci://ghcr.io/openova-io/bp-cilium --version 1.1.0
-tar -tzf bp-cilium-1.1.0.tgz | grep '^bp-cilium/charts/cilium/' | head
-```
-
-A non-empty result proves the upstream subchart is inside the OCI artifact.
+A chart that wraps an upstream declares it under `dependencies:`; a chart of its own carries the `no-upstream` annotation. [Part 6, the chart itself](BLUEPRINTS.md#the-chart-itself).
 
 ### 3.9 Observability toggles must default false (HARD contract — CI-enforced)
 
-**Every observability toggle in a Blueprint's `chart/values.yaml` — `serviceMonitor.enabled`, `metrics.enabled`, `prometheusRule.enabled`, `monitoring.enabled`, `tracing.enabled`, `prometheus.enabled` and analogues — MUST default to `false`.**
-
-The CRDs that back `ServiceMonitor` / `PrometheusRule` (`monitoring.coreos.com/v1`) ship with `kube-prometheus-stack`. If `bp-cilium` defaults `cilium.prometheus.serviceMonitor.enabled: true`, Helm renders a ServiceMonitor the apiserver immediately rejects:
-
-```
-no matches for kind "ServiceMonitor" in version "monitoring.coreos.com/v1"
-— ensure CRDs are installed first
-```
-
-Result: bp-cilium's HelmRelease enters InstallFailed, every downstream bp-* HelmRelease (`dependsOn: bp-cilium`) reports `dep is not ready`, the whole Sovereign bootstrap stalls. Verified failure on `omantel.omani.works` 2026-04-29 (issue #182).
-
-**Canonical pattern:**
-
-```yaml
-# platform/cilium/chart/values.yaml — DEFAULT OFF
-cilium:
-  prometheus:
-    enabled: false
-    serviceMonitor:
-      enabled: false
-```
-
-```yaml
-# clusters/<sovereign>/bootstrap-kit/01-cilium.yaml — OPERATOR OPT-IN
-spec:
-  values:
-    cilium:
-      prometheus:
-        enabled: true
-        serviceMonitor:
-          enabled: true
-```
-
-CI runs `tests/observability-toggle.sh` (when present under `platform/<name>/chart/tests/`) on every publish. The script asserts default-render produces zero `monitoring.coreos.com/v1` references, opt-in render succeeds AND produces a ServiceMonitor, explicit-off render succeeds AND produces zero references.
+[Part 6, observability](BLUEPRINTS.md#observability) and the test in [part 8](BLUEPRINTS.md#a-chart-test).
 
 ### 3.10 Visibility
 
-| Value | Where it appears | Who can install it |
-|---|---|---|
-| `listed` | Public marketplace card grid | Everyone in the Sovereign |
-| `unlisted` | Not on cards; reachable by direct URL or search | Anyone who knows the name |
-| `private` | Visible only within the Org that owns the Blueprint repo | Only that Org's users |
+[Part 4, required fields](BLUEPRINTS.md#required-fields).
 
 ### 3.11 Versioning
 
-- Semver (`MAJOR.MINOR.PATCH`).
-- Each release publishes a signed OCI artifact at `ghcr.io/openova-io/bp-<name>:<version>` (`bp-` prefix added to make it self-identifying as a Catalyst Blueprint).
-- The Blueprint declares which prior versions are upgrade-compatible (`upgrades.from`).
-- Customers pin to a version in their Application's `kustomization.yaml`. Upgrades are explicit (one-click console, or `git push` editing the version pin).
+The author sets the version once, then the release owns it. [Part 9](BLUEPRINTS.md#who-sets-the-version) and section 2.4 above.
 
 ### 3.12 Hard rules for Blueprint authors
 
-| Rule | Why |
-|---|---|
-| All container images cosigned | Supply-chain security; Kyverno admission policy denies unsigned. |
-| All artifacts SBOMed | Compliance (EU CRA, NIS2). |
-| No plaintext secrets; use ExternalSecret references | See [`SECURITY.md`](SECURITY.md). |
-| Workload identity via K8s SA TokenReview + Cilium WireGuard | SPIFFE/SPIRE dropped from bootstrap-kit by PR #665; opt-in for cross-Sovereign federation. See [`SECURITY.md`](SECURITY.md) §2. |
-| Health endpoints standardized: `/healthz` (liveness) + `/readyz` (readiness) | Catalyst observability assumes them. |
-| Metrics on `/metrics` (Prometheus exposition) | Catalyst Grafana stack scrapes them. |
-| Logs to stdout, structured JSON | Loki ingests them. |
-| Traces via OTel | Tempo ingests them. |
-| `app.kubernetes.io/*` labels set on every resource | Required for Catalyst projector to track. |
-| Acceptance tests in `tests/` | CI runs them on every PR. |
-| Upgrade tests against previous version | Required to declare upgrade compatibility. |
+Health endpoints (`/healthz`, `/readyz`), JSON logs on standard output, telemetry by OTLP, the standard labels, exact image tags, secrets as mounted files, no NodePort: [part 6](BLUEPRINTS.md#6-the-chart), each rule with its check. The release signs the chart and writes its bill of materials. The checklist: [part 12](BLUEPRINTS.md#12-the-checklist-and-what-gets-refused).
 
 ---
 

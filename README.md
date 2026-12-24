@@ -21,6 +21,7 @@ The `docs/` tree, in reading order. Every file under `docs/` appears exactly onc
 ### Build and operate
 
 - [`docs/RUNBOOKS.md`](docs/RUNBOOKS.md) — provisioning, chart bumps, Blueprint authoring, failover recovery, doc-integrity audit cadence, Sovereign bring-up, UI regression catalog, Catalyst-Zero waterfall, OpenovaFlow multi-region rendering verification (folds the former `docs/lessons-learned/`, `docs/runbooks/`, and `docs/proposals/`)
+- [`docs/BLUEPRINTS.md`](docs/BLUEPRINTS.md) — publishing an application as a Blueprint: the card, dependencies, the chart, tests, a complete example
 - [`docs/SRE.md`](docs/SRE.md) — operate a Sovereign in production (SLOs, incident response, GPU ops)
 - [`docs/SECURITY.md`](docs/SECURITY.md) — identity (Cilium WG + Keycloak), secrets (OpenBao + ESO), threat model, credential rotation + rollback (folds the former `docs/SECRET-ROTATION.md`)
 
@@ -180,7 +181,7 @@ Then follow the procedure in docs/RUNBOOKS.md §9 (Bring up a Sovereign).
 
 ### Build a Blueprint
 
-See [`docs/RUNBOOKS.md`](docs/RUNBOOKS.md). A Blueprint is a folder under `platform/<name>/` (or `products/<name>/`) in this monorepo containing `blueprint.yaml` + manifests (Helm chart or Kustomize base) + (optional) Crossplane Compositions. CI signs each folder's contents and publishes to OCI as `ghcr.io/openova-io/bp-<name>:<semver>`. Catalyst's `blueprint-controller` picks it up automatically. Org-private Blueprints follow the same shape inside per-Sovereign Gitea repos.
+See [`docs/BLUEPRINTS.md`](docs/BLUEPRINTS.md). A Blueprint is a folder with a card (`blueprint.yaml`) and a Helm chart, under `products/<name>/` for an application and `platform/<name>/` for a platform component. A release publishes the chart as a signed OCI artifact (`ghcr.io/openova-io/bp-<name>:<semver>`).
 
 ---
 
@@ -194,7 +195,7 @@ OpenOva charges for support, managed operations, and expert services — never f
 
 ## Contributing
 
-PRs welcome. The contribution path for Blueprints (including Crossplane Compositions) is documented in [`docs/RUNBOOKS.md`](docs/RUNBOOKS.md) §13. Issues and discussions on GitHub.
+PRs welcome. The contribution path for Blueprints is documented in [`docs/BLUEPRINTS.md`](docs/BLUEPRINTS.md). Issues and discussions on GitHub.
 
 ---
 
