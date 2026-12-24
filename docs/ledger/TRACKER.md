@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T10:00:05Z` |
+| Last refreshed | `2026-12-24T10:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-24T10:14 | [#11354](https://github.com/openova-io/openova/pull/11354) | #7087 | fix(bp-postgres): the database binding Jobs name their CPU l |
 | 2026-12-24T09:58 | [#11352](https://github.com/openova-io/openova/pull/11352) | #7087 | fix(sovereign-ops): fill the Sovereign's provider-pack repos |
 | 2026-12-24T08:35 | [#11351](https://github.com/openova-io/openova/pull/11351) | #4010 | fix(agenity): only the sign-in gate reaches the workspace, a |
 | 2026-12-24T08:16 | [#11350](https://github.com/openova-io/openova/pull/11350) | #7087 | fix(release-cut): a cut starts no background git maintenance |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-23T12:52 | [#11322](https://github.com/openova-io/openova/pull/11322) | #11303 | fix(certificates): a region with copies of the zones gets it |
 | 2026-12-23T12:52 | [#11321](https://github.com/openova-io/openova/pull/11321) | #11303 | docs(ledger): plan update |
 | 2026-12-23T11:10 | [#11320](https://github.com/openova-io/openova/pull/11320) | #7087 | docs(principles): the standards of a backend service are wri |
-| 2026-12-23T11:32 | [#11319](https://github.com/openova-io/openova/pull/11319) | #7087 | fix(release): five causes of image references the release bu |
 
 ---
 
