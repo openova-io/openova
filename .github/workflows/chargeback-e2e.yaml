@@ -33,25 +33,8 @@ jobs:
     name: chargeback console e2e (Chromium)
     runs-on: ubuntu-24.04  # Playwright has no chromium build for ubuntu-26.04 (ubuntu-latest since 2026-11)
     timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: chargeback
-          POSTGRES_PASSWORD: chargeback
-          POSTGRES_DB: chargeback
-        ports:
-          - 15432:5432
-        options: >-
-          --health-cmd "pg_isready -U chargeback"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     env:
-      CB_BASE: http://127.0.0.1:18080
-      CB_OPERATOR: e2e-operator@example.invalid
       CB_HEADER: X-Forwarded-Email
-      CB_PG: postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable
     steps:
       - uses: actions/checkout@v4
 
@@ -74,20 +57,44 @@ jobs:
         working-directory: products/chargeback
         run: CGO_ENABLED=0 go build -trimpath -o /tmp/chargeback ./cmd/chargeback
 
-      - name: Start chargeback against the Postgres service
+      # The database and the server share one network of their own, and docker
+      # chooses the two ports of the machine that lead into it. With fixed ports
+      # another program that held 18080 answered the seed step in place of this
+      # server. The server is a container so that its port, its log and its end
+      # belong to this run.
+      - name: Start the database and chargeback
         run: |
           set -euo pipefail
-          KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-          DATABASE_URL="$CB_PG" APP_ENCRYPTION_KEY="$KEY" OPERATOR_EMAILS="$CB_OPERATOR" \
-          TRUSTED_FORWARD_AUTH_HEADER="$CB_HEADER" COLLECTOR_ENABLED=false ADAPTER_ENABLED=false \
-          LISTEN_ADDR=":18080" PUBLIC_URL="$CB_BASE" PROFILE=sovereign \
-          CLOUD_API_ENDPOINT_TEMPLATE="https://%s.%s.example-cloud.test" \
-            nohup /tmp/chargeback > /tmp/chargeback.log 2>&1 &
-          for i in $(seq 1 40); do
-            curl -fsS "$CB_BASE/healthz" >/dev/null 2>&1 && { echo "up"; exit 0; }
+          db="cb-e2e-db-${GITHUB_RUN_ID}"
+          srv="cb-e2e-server-${GITHUB_RUN_ID}"
+          docker run -d --name "cb-e2e-db-${GITHUB_RUN_ID}" -p 127.0.0.1::5432 -p 127.0.0.1::8080 \
+            -e POSTGRES_USER=chargeback -e POSTGRES_PASSWORD=chargeback -e POSTGRES_DB=chargeback \
+            postgres:16-alpine
+          # Over TCP: the image's set-up server listens on its socket only.
+          ready=false
+          for _ in $(seq 1 60); do
+            if docker exec "$db" pg_isready -q -h 127.0.0.1 -U chargeback; then ready=true; break; fi
             sleep 1
           done
-          echo "chargeback never served /healthz"; cat /tmp/chargeback.log; exit 1
+          [ "$ready" = true ] || { echo "the database never became ready"; docker logs "$db"; exit 1; }
+          port="$(docker port "$db" 5432/tcp | sed -n 1p)"
+          CB_PG="postgres://chargeback:chargeback@127.0.0.1:${port##*:}/chargeback?sslmode=disable"
+          port="$(docker port "$db" 8080/tcp | sed -n 1p)"
+          CB_BASE="http://127.0.0.1:${port##*:}"
+          # Known to this server alone: own-server.sh recognises it by the address.
+          CB_OPERATOR="e2e-operator-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')@example.invalid"
+          KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+          docker create --name "cb-e2e-server-${GITHUB_RUN_ID}" --network "container:cb-e2e-db-${GITHUB_RUN_ID}" \
+            -e DATABASE_URL="postgres://chargeback:chargeback@127.0.0.1/chargeback?sslmode=disable" \
+            -e APP_ENCRYPTION_KEY="$KEY" -e OPERATOR_EMAILS="$CB_OPERATOR" \
+            -e TRUSTED_FORWARD_AUTH_HEADER="$CB_HEADER" -e COLLECTOR_ENABLED=false -e ADAPTER_ENABLED=false \
+            -e LISTEN_ADDR=":8080" -e PUBLIC_URL="$CB_BASE" -e PROFILE=sovereign \
+            -e CLOUD_API_ENDPOINT_TEMPLATE="https://%s.%s.example-cloud.test" \
+            --entrypoint /chargeback postgres:16-alpine
+          docker cp /tmp/chargeback "$srv:/chargeback"
+          docker start "$srv"
+          bash tests/e2e/chargeback/own-server.sh "$CB_BASE" "$srv" "$CB_HEADER" "$CB_OPERATOR"
+          printf '%s\n' "CB_BASE=$CB_BASE" "CB_PG=$CB_PG" "CB_OPERATOR=$CB_OPERATOR" >> "$GITHUB_ENV"
 
       - name: Seed a customer, price book and one week of usage
         run: |
@@ -121,7 +128,7 @@ jobs:
 
       - name: Binary log on failure
         if: failure()
-        run: tail -200 /tmp/chargeback.log
+        run: docker logs --tail 200 "cb-e2e-server-${GITHUB_RUN_ID}"
 
       - name: Upload Playwright artifacts on failure
         if: failure()
@@ -130,3 +137,7 @@ jobs:
           name: chargeback-e2e-artifacts
           path: tests/e2e/playwright/test-results
           if-no-files-found: ignore
+
+      - name: Stop chargeback and its database
+        if: always()
+        run: docker rm -f "cb-e2e-server-${GITHUB_RUN_ID}" "cb-e2e-db-${GITHUB_RUN_ID}" || true
