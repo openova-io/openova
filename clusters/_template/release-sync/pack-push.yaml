@@ -86,7 +86,7 @@ spec:
                 - name: PROVIDER_OVERLAY_PATH
                   value: "${PROVIDER_OVERLAY_PATH:=}"
                 - name: SOVEREIGN_WRITER_REGION_ID
-                  value: "${SOVEREIGN_WRITER_REGION_ID:=}"
+                  value: "${SOVEREIGN_WRITER_REGION_ID:=${SOVEREIGN_PRIMARY_REGION:=}}"
                 - name: SOVEREIGN_REGION_CANONICAL_LABEL
                   value: "${SOVEREIGN_REGION_CANONICAL_LABEL:=}"
                 - name: SOVEREIGN_CONSUME
