@@ -75,6 +75,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
 )
 
 // ApplicationGVR — the Namespaced Application CRD shipped at
@@ -519,6 +520,10 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	// CTL-162 — the Application is committed to the Organization's
 	// repository and Flux applies it; nothing is written to the cluster here.
 	d, err := intent.Ready(r.Context(), h.appIntent, appNS)
+	if err == nil {
+		// The other products of the Organization that the Blueprint's card depends on.
+		err = siblings.DeclareCard(r.Context(), d, appNS, obj, bp.Raw)
+	}
 	if err == nil {
 		var out intent.Outcome
 		if out, err = intent.CreateApplications(r.Context(), d, appNS, []*unstructured.Unstructured{obj}, intentAuthor(r.Context()), gitwrite.ViaAPI); err == nil {

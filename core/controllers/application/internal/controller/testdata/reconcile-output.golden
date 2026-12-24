@@ -56,6 +56,54 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-fsn-rtz-prod
     |     replicas: 3
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: site
+    |     catalyst.openova.io/app: site
+    |     catalyst.openova.io/app-uid: uid-site
+    |     catalyst.openova.io/application: site
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-site
+    |     catalyst.openova.io/blueprint: bp-wordpress
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: primary
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: site-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - site
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - site
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: site
   file delete regions/hetzner-nbg-rtz-prod/apps/site.yaml ifMatch=""
 -- pass 2: err=<nil>
 k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"site","namespace":"acme","uid":"uid-site"},"spec":{"blueprintRef":{"name":"bp-wordpress","version":"1.2.3"},"environmentRef":"acme-prod","parameters":{"replicas":3},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/site installed across 1 region(s); Ready=True from downstream HelmRelease(s)","reason":"Reconciled","status":"True","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"},{"lastTransitionTime":"<time>","message":"no identity values are passed: the application-controller runs without SOVEREIGN_FQDN, so it cannot name the issuer of any realm","reason":"NoSovereignFQDN","status":"False","type":"IdentityValues"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-wordpress","version":"1.2.3"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Ready","placement":{"mode":"singleton","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod"],"source":"host-default","standbyRegions":[],"vcluster":"host"},"placementReason":"","placementRecon":"Reconciled","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":3,"replicas":3,"role":"primary"}],"targets":[{"ready":true,"region":"hetzner-fsn-rtz-prod","role":"Primary"}]}}
@@ -116,6 +164,54 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-fsn-rtz-prod
     |     replicas: 2
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: api
+    |     catalyst.openova.io/app: api
+    |     catalyst.openova.io/app-uid: uid-api
+    |     catalyst.openova.io/application: api
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-api
+    |     catalyst.openova.io/blueprint: bp-api
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: active
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: api-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - api
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - api
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: api
   file upsert regions/hetzner-nbg-rtz-prod/apps/api.yaml ifMatch=""
     | apiVersion: helm.toolkit.fluxcd.io/v2
     | kind: HelmRelease
@@ -167,6 +263,54 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-nbg-rtz-prod
     |     replicas: 2
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: api
+    |     catalyst.openova.io/app: api
+    |     catalyst.openova.io/app-uid: uid-api
+    |     catalyst.openova.io/application: api
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-api
+    |     catalyst.openova.io/blueprint: bp-api
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: active
+    |     catalyst.openova.io/region: hetzner-nbg-rtz-prod
+    |   name: api-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - api
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - api
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: api
 -- pass 2: err=<nil>
 k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"api","namespace":"acme","uid":"uid-api"},"spec":{"blueprintRef":{"name":"bp-api","version":"2.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":2},"placement":{"mode":"active-active"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/api installed across 2 region(s); Ready=True from downstream HelmRelease(s)","reason":"Reconciled","status":"True","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"},{"lastTransitionTime":"<time>","message":"no identity values are passed: the application-controller runs without SOVEREIGN_FQDN, so it cannot name the issuer of any realm","reason":"NoSovereignFQDN","status":"False","type":"IdentityValues"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-api","version":"2.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Ready","placement":{"mode":"active-active","primaryRegion":"","regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"source":"host-default","standbyRegions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"vcluster":"host"},"placementReason":"","placementRecon":"Reconciled","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":2,"replicas":2,"role":"active"},{"conditions":[{"lastTransitionTime":"<time>","message":"region hetzner-nbg-rtz-prod is not observable from the application-controller in region hetzner-fsn-rtz-prod","reason":"ServingNotObservable","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-nbg-rtz-prod","ready":2,"replicas":2,"role":"active"}],"targets":[{"ready":true,"region":"hetzner-fsn-rtz-prod","role":"Primary"},{"ready":true,"region":"hetzner-nbg-rtz-prod","role":"Primary"}]}}
 == active-hotstandby
@@ -226,6 +370,54 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-fsn-rtz-prod
     |     replicas: 3
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: db
+    |     catalyst.openova.io/app: db
+    |     catalyst.openova.io/app-uid: uid-db
+    |     catalyst.openova.io/application: db
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-db
+    |     catalyst.openova.io/blueprint: bp-pg
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: primary
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: db-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - db
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - db
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: db
   file upsert regions/hetzner-nbg-rtz-prod/apps/db.yaml ifMatch=""
     | apiVersion: helm.toolkit.fluxcd.io/v2
     | kind: HelmRelease
@@ -278,6 +470,54 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-nbg-rtz-prod
     |     replicas: 0
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: db
+    |     catalyst.openova.io/app: db
+    |     catalyst.openova.io/app-uid: uid-db
+    |     catalyst.openova.io/application: db
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-db
+    |     catalyst.openova.io/blueprint: bp-pg
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: standby
+    |     catalyst.openova.io/region: hetzner-nbg-rtz-prod
+    |   name: db-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - db
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - db
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: db
 -- pass 2: err=<nil>
 k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"db","namespace":"acme","uid":"uid-db"},"spec":{"blueprintRef":{"name":"bp-pg","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":3},"placement":{"mode":"active-hot-standby"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/db installed across 2 region(s); Ready=True from downstream HelmRelease(s)","reason":"Reconciled","status":"True","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"},{"lastTransitionTime":"<time>","message":"no identity values are passed: the application-controller runs without SOVEREIGN_FQDN, so it cannot name the issuer of any realm","reason":"NoSovereignFQDN","status":"False","type":"IdentityValues"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-pg","version":"1.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Ready","placement":{"mode":"active-hot-standby","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"source":"host-default","standbyRegions":["hetzner-nbg-rtz-prod"],"vcluster":"host"},"placementReason":"","placementRecon":"Reconciled","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":3,"replicas":3,"role":"primary"},{"conditions":[{"lastTransitionTime":"<time>","message":"region hetzner-nbg-rtz-prod is not observable from the application-controller in region hetzner-fsn-rtz-prod","reason":"ServingNotObservable","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-nbg-rtz-prod","ready":0,"replicas":0,"role":"standby"}],"targets":[{"ready":true,"region":"hetzner-fsn-rtz-prod","role":"Primary"},{"ready":true,"region":"hetzner-nbg-rtz-prod","role":"Standby","standbyType":"Hot"}]}}
 == active-passive
@@ -337,6 +577,54 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-fsn-rtz-prod
     |     replicas: 1
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: cache
+    |     catalyst.openova.io/app: cache
+    |     catalyst.openova.io/app-uid: uid-cache
+    |     catalyst.openova.io/application: cache
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-cache
+    |     catalyst.openova.io/blueprint: bp-cache
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: primary
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: cache-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - cache
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - cache
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: cache
   file upsert regions/hetzner-nbg-rtz-prod/apps/cache.yaml ifMatch=""
     | apiVersion: helm.toolkit.fluxcd.io/v2
     | kind: HelmRelease
@@ -389,6 +677,54 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-nbg-rtz-prod
     |     replicas: 0
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: cache
+    |     catalyst.openova.io/app: cache
+    |     catalyst.openova.io/app-uid: uid-cache
+    |     catalyst.openova.io/application: cache
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-cache
+    |     catalyst.openova.io/blueprint: bp-cache
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: standby
+    |     catalyst.openova.io/region: hetzner-nbg-rtz-prod
+    |   name: cache-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - cache
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - cache
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: cache
 == topology-fan-out
 -- pass 1: err=<nil>
 k8s patch applications acme obs {"spec":{"placement":{"mode":"active-hot-standby"}}}
@@ -441,6 +777,52 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         - hetzner-nbg-rtz-prod
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-fsn-rtz-prod
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     catalyst.openova.io/app: obs
+    |     catalyst.openova.io/app-uid: uid-obs
+    |     catalyst.openova.io/cluster: mgmt-A
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |     catalyst.openova.io/role: active
+    |     catalyst.openova.io/topology: active-hot-standby
+    |   name: obs-mgmt-a-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - obs-mgmt-a
+    |         - obs-mgmt-b
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - obs-mgmt-a
+    |         - obs-mgmt-b
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: obs-mgmt-a
   file upsert regions/hetzner-nbg-rtz-prod/apps/obs.yaml ifMatch=""
     | apiVersion: helm.toolkit.fluxcd.io/v2
     | kind: HelmRelease
@@ -488,6 +870,52 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         - hetzner-fsn-rtz-prod
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-nbg-rtz-prod
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     catalyst.openova.io/app: obs
+    |     catalyst.openova.io/app-uid: uid-obs
+    |     catalyst.openova.io/cluster: mgmt-B
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/region: hetzner-nbg-rtz-prod
+    |     catalyst.openova.io/role: passive
+    |     catalyst.openova.io/topology: active-hot-standby
+    |   name: obs-mgmt-b-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - obs-mgmt-a
+    |         - obs-mgmt-b
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - obs-mgmt-a
+    |         - obs-mgmt-b
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: obs-mgmt-b
 -- pass 2: err=<nil>
 k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"obs","namespace":"acme","uid":"uid-obs"},"spec":{"blueprintRef":{"name":"bp-grafana","version":"1.0.6"},"environmentRef":"acme-prod","parameters":null,"placement":{"mode":"active-hot-standby"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/obs installed across 2 region(s); Ready=True from downstream HelmRelease(s)","reason":"Reconciled","status":"True","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"},{"lastTransitionTime":"<time>","message":"no identity values are passed: the application-controller runs without SOVEREIGN_FQDN, so it cannot name the issuer of any realm","reason":"NoSovereignFQDN","status":"False","type":"IdentityValues"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:topology-fixture","name":"bp-grafana","version":"1.0.6"},"lastReconciledAt":"<time>","observedGeneration":1,"perCluster":[{"cluster":"mgmt-A","hr":"obs-mgmt-a","namespace":"acme","region":"hetzner-fsn-rtz-prod","role":"active","status":"Ready"},{"cluster":"mgmt-B","hr":"obs-mgmt-b","namespace":"acme","region":"hetzner-nbg-rtz-prod","role":"passive","status":"Provisioning"}],"phase":"Ready","placement":{"mode":"active-hot-standby","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"source":"host-default","standbyRegions":["hetzner-nbg-rtz-prod"],"vcluster":"host"},"placementReason":"hetzner-nbg-rtz-prod Standby·Hot is reconciling","placementRecon":"Reconciling","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":1,"replicas":1,"role":"primary"},{"conditions":[{"lastTransitionTime":"<time>","message":"peer region answers","reason":"Serving","status":"True","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-nbg-rtz-prod","ready":0,"replicas":0,"role":"standby"}],"targets":[{"ready":true,"region":"hetzner-fsn-rtz-prod","role":"Primary"},{"ready":false,"region":"hetzner-nbg-rtz-prod","role":"Standby","standbyType":"Hot"}]}}
 == bootstrap-owned
@@ -550,6 +978,54 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-fsn-rtz-prod
     |     replicas: 1
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: blog
+    |     catalyst.openova.io/app: blog
+    |     catalyst.openova.io/app-uid: uid-blog
+    |     catalyst.openova.io/application: blog
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-blog
+    |     catalyst.openova.io/blueprint: bp-wp
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: primary
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: blog-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - blog
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - blog
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: blog
   file delete regions/hetzner-nbg-rtz-prod/apps/blog.yaml ifMatch=""
 -- pass 2: err=<nil>
 k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"deletionTimestamp":"<time>","finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"blog","namespace":"acme","uid":"uid-blog"},"spec":{"blueprintRef":{"name":"bp-wp","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":1},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"},{"lastTransitionTime":"<time>","message":"no identity values are passed: the application-controller runs without SOVEREIGN_FQDN, so it cannot name the issuer of any realm","reason":"NoSovereignFQDN","status":"False","type":"IdentityValues"},{"lastTransitionTime":"<time>","message":"removing manifests from Gitea; waiting for Flux to drain","reason":"AwaitingFluxDrain","status":"False","type":"Ready"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-wp","version":"1.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Uninstalling","placement":{"mode":"singleton","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod"],"source":"host-default","standbyRegions":[],"vcluster":"host"},"placementReason":"hetzner-fsn-rtz-prod Primary is reconciling","placementRecon":"Reconciling","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":0,"replicas":1,"role":"primary"}],"targets":[{"ready":false,"region":"hetzner-fsn-rtz-prod","role":"Primary"}]}}
@@ -615,6 +1091,54 @@ git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [region
     |         primary: hetzner-fsn-rtz-prod
     |         self: hetzner-fsn-rtz-prod
     |     replicas: 1
+    | ---
+    | apiVersion: cilium.io/v2
+    | kind: CiliumNetworkPolicy
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: shop
+    |     catalyst.openova.io/app: shop
+    |     catalyst.openova.io/app-uid: uid-shop
+    |     catalyst.openova.io/application: shop
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-shop
+    |     catalyst.openova.io/blueprint: bp-wordpress
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: primary
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: shop-release-fence
+    |   namespace: acme
+    | spec:
+    |   description: The pods of this release open no other release and no other database
+    |     of the same namespace.
+    |   egressDeny:
+    |   - toEndpoints:
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: Exists
+    |       - key: app.kubernetes.io/instance
+    |         operator: NotIn
+    |         values:
+    |         - shop
+    |     - matchExpressions:
+    |       - key: io.cilium.k8s.policy.cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: Exists
+    |       - key: cnpg.io/cluster
+    |         operator: NotIn
+    |         values:
+    |         - shop
+    |   enableDefaultDeny:
+    |     egress: false
+    |     ingress: false
+    |   endpointSelector:
+    |     matchLabels:
+    |       app.kubernetes.io/instance: shop
   file delete regions/hetzner-nbg-rtz-prod/apps/shop.yaml ifMatch=""
 == environment-missing
 -- pass 1: err=<nil>

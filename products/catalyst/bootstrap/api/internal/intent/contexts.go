@@ -13,6 +13,10 @@ import (
 // read after the mark (EpochsPath), and the commit carries the mark: see EpochsPath.
 var ErrPathTaken = errors.New("intent: a binding path is named by two Contexts")
 
+// ErrDependencyAmbiguous: a Blueprint's card depends on a Blueprint the Organization has several instances of, and
+// the request chose none of them.
+var ErrDependencyAmbiguous = errors.New("intent: a dependency has several instances")
+
 // pathUse is the binding path one Context names: the Application, the field of the Context, the path, and the
 // capability the Context names ("" when it names none).
 type pathUse struct{ app, field, path, capability string }

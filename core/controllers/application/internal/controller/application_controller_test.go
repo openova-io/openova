@@ -1014,8 +1014,8 @@ func TestReconcile_ADR0015_NoHostFluxObjectsCreated(t *testing.T) {
 	}
 	for _, region := range []string{testRegionA, testRegionB} {
 		objs := regionFileObjs(t, fg, "acme", region, "api")
-		if len(objs) != 1 || objs[0].GetKind() != "HelmRelease" {
-			t.Fatalf("region %s file = %d objects, want 1 HelmRelease", region, len(objs))
+		if len(objs) != 2 || objs[0].GetKind() != "HelmRelease" || objs[1].GetKind() != "CiliumNetworkPolicy" {
+			t.Fatalf("region %s file = %d objects, want the HelmRelease and its release fence", region, len(objs))
 		}
 		self, _, _ := unstructured.NestedString(objs[0].Object, "spec", "values", "openova", "topology", "self")
 		mode, _, _ := unstructured.NestedString(objs[0].Object, "spec", "values", "openova", "topology", "mode")
