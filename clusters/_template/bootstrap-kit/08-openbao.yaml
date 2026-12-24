@@ -321,7 +321,7 @@ spec:
           repository: proxy-quay/openbao/openbao-csi-provider
           tag: "2.0.3"
         resources:
-          requests: { cpu: 20m, memory: 64Mi }
+          requests: { cpu: 10m, memory: 64Mi }
           limits: { cpu: 200m, memory: 128Mi }
     # ADR-0015 (Refs #7067) — peer-region trust: every region keeps its own
     # OpenBao; a multi-region Application's primary writes its shared material
