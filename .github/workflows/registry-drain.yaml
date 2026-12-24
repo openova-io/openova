@@ -104,8 +104,16 @@ jobs:
       - name: Install yq v4.44.3 (the pin of blueprint-release.yaml)
         run: |
           set -euo pipefail
-          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
-          sudo chmod +x /usr/local/bin/yq
+          # This job runs on the machine itself, beside workflows that start yq: the program is
+          # never written in place ("Text file busy"), only renamed into place, and only when
+          # the machine does not have this version.
+          if ! yq --version 2> /dev/null | grep -E ' v4\.44\.3$' > /dev/null; then
+            d="$RUNNER_TEMP/yq-tool"
+            mkdir -p "$d"
+            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+            sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
+            sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
+          fi
           yq --version | grep -F 'v4.44.3'
 
       - name: Self-test
