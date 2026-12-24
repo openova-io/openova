@@ -18,6 +18,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -1419,10 +1421,19 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// `"enableSharedPostgres": false` in the body still wins for the
 	// byte-identical dedicated-cluster path.
 	req := provisioner.Request{MarketplaceEnabled: true, EnableSharedPostgres: true}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	// The body is decoded twice: Request leaves out the registrar key and the
+	// registry tokens (json:"-"), which a caller may bring himself.
+	var body bytes.Buffer
+	if err := json.NewDecoder(io.TeeReader(r.Body, &body)).Decode(&req); err != nil {
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	var brought broughtCredentials
+	if err := json.NewDecoder(&body).Decode(&brought); err != nil {
+		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	brought.stamp(&req)
 
 	// Issue #748 — orgEmail MUST equal the authenticated session's email.
 	// Background: until this fix landed, a signed-in user could POST a
@@ -1462,39 +1473,6 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Inject Dynadot credentials when the customer chose a pool domain so the
-	// OpenTofu module can write DNS records via the dynadot variables.
-	// Credentials come from environment variables mounted from the
-	// dynadot-api-credentials K8s secret in the openova-system namespace.
-	if req.SovereignDomainMode == "pool" {
-		req.DynadotAPIKey = h.dynadotAPIKey
-		req.DynadotAPISecret = h.dynadotAPISecret
-	}
-
-	// Stamp the GHCR pull token from CATALYST_GHCR_PULL_TOKEN onto the
-	// Request BEFORE Validate() so a missing-secret misconfiguration
-	// surfaces here as 400 with a clear pointer to docs/SECRET-ROTATION.md
-	// rather than 5 minutes into the runProvisioning goroutine. The
-	// provisioner.New() inside runProvisioning re-stamps the same env
-	// var as a defense-in-depth: if the env was missing here but the
-	// Pod was rolled in between, the late stamp picks it up.
-	//
-	// The wizard payload NEVER carries this field — Request.GHCRPullToken
-	// is `json:"-"` precisely so the wire format cannot inject it.
-	if tok := os.Getenv("CATALYST_GHCR_PULL_TOKEN"); tok != "" {
-		req.GHCRPullToken = tok
-	}
-	// Same fail-fast pattern for the Harbor proxy-cache robot token
-	// (issue #557). Empty token here = Validate() rejects the deployment
-	// at /api/v1/deployments POST, which is the right time to surface
-	// the missing CATALYST_HARBOR_ROBOT_TOKEN env var on the catalyst-
-	// api Pod. Falling through to docker.io is forbidden architecturally;
-	// the alternative is 5+ min of `tofu apply` followed by a stuck CP
-	// at Init:0/6 (caught live during otech24).
-	if tok := os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN"); tok != "" {
-		req.HarborRobotToken = tok
-	}
-
 	// Resolve the provider once, before any server-side stamp: the top-level
 	// field, else the one every regions[] entry names (the wizard's shape).
 	req.Provider = provisioner.ResolveProvider(&req)
@@ -1510,6 +1488,46 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": fe.Field, "message": fe.Message})
 		return
 	}
+	// From here on the parent fills what the body left empty from its own
+	// credentials: for a sovereign-admin only (parent_admission.go).
+	if !h.admitParentCredentials(w, r, &req) {
+		return
+	}
+
+	// Inject Dynadot credentials when the customer chose a pool domain so the
+	// OpenTofu module can write DNS records via the dynadot variables.
+	// Credentials come from environment variables mounted from the
+	// dynadot-api-credentials K8s secret in the openova-system namespace.
+	// Key and secret are one pair: a body with only one of them brings none.
+	if req.SovereignDomainMode == "pool" && (req.DynadotAPIKey == "" || req.DynadotAPISecret == "") {
+		req.DynadotAPIKey = h.dynadotAPIKey
+		req.DynadotAPISecret = h.dynadotAPISecret
+	}
+
+	// Stamp the GHCR pull token from CATALYST_GHCR_PULL_TOKEN onto the
+	// Request BEFORE Validate() so a missing-secret misconfiguration
+	// surfaces here as 400 with a clear pointer to docs/SECRET-ROTATION.md
+	// rather than 5 minutes into the runProvisioning goroutine. The
+	// provisioner.New() inside runProvisioning re-stamps the same env
+	// var as a defense-in-depth: if the env was missing here but the
+	// Pod was rolled in between, the late stamp picks it up.
+	//
+	// Request.GHCRPullToken is `json:"-"`; a token the caller brought came
+	// through broughtCredentials and is kept.
+	if tok := os.Getenv("CATALYST_GHCR_PULL_TOKEN"); tok != "" && req.GHCRPullToken == "" {
+		req.GHCRPullToken = tok
+	}
+	// Same fail-fast pattern for the Harbor proxy-cache robot token
+	// (issue #557). Empty token here = Validate() rejects the deployment
+	// at /api/v1/deployments POST, which is the right time to surface
+	// the missing CATALYST_HARBOR_ROBOT_TOKEN env var on the catalyst-
+	// api Pod. Falling through to docker.io is forbidden architecturally;
+	// the alternative is 5+ min of `tofu apply` followed by a stuck CP
+	// at Init:0/6 (caught live during otech24).
+	if tok := os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN"); tok != "" && req.HarborRobotToken == "" {
+		req.HarborRobotToken = tok
+	}
+
 	operator, err := provisioner.OperatorCredentials(req.Provider)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "operator-credentials-unreadable", "message": err.Error()})

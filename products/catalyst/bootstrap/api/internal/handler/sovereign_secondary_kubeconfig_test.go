@@ -117,6 +117,12 @@ func postSecondaryKubeconfig(t *testing.T, h *Handler, body map[string]string) *
 	t.Helper()
 	raw, _ := json.Marshal(body)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/sovereign/secondary-kubeconfig", bytes.NewReader(raw))
+	if !isChroot() {
+		// A parent takes the call only for a record it holds, with its bearer.
+		const token = "machine-token-of-the-test"
+		h.deployments.LoadOrStore(body["deploymentId"], &Deployment{ID: body["deploymentId"], kubeconfigBearerHash: hashBearerToken(token)})
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 	rec := httptest.NewRecorder()
 	h.HandleSovereignSecondaryKubeconfig(rec, req)
 	return rec

@@ -83,7 +83,7 @@ func marketplaceRequest(h *Handler, id string, body any) *httptest.ResponseRecor
 		b, _ := json.Marshal(body)
 		raw = string(b)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/sovereigns/"+id+"/marketplace", bytes.NewReader([]byte(raw)))
+	req := adminRequest(http.MethodPost, "/api/v1/sovereigns/"+id+"/marketplace", bytes.NewReader([]byte(raw)))
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec

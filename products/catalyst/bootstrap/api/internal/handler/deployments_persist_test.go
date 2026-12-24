@@ -98,7 +98,7 @@ func TestPersistence_CreateDeploymentWritesRowImmediately(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 
 	if w.Code != http.StatusCreated {
@@ -198,6 +198,7 @@ func TestPersistence_RestoreOnStartupRehydratesDeployments(t *testing.T) {
 
 	// Both ids must be reachable via the GET endpoint.
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Get("/api/v1/deployments/{id}", h2.GetDeployment)
 	r.Get("/api/v1/deployments/{id}/events", h2.GetDeploymentEvents)
 	r.Get("/api/v1/deployments/{id}/logs", h2.StreamLogs)
@@ -355,7 +356,7 @@ func TestPersistence_OnDiskJSONIsRedacted(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -485,6 +486,7 @@ func TestPersistence_DockerStyleRoundTrip(t *testing.T) {
 	h1 := NewWithStore(silentLogger(), &fakePDM{}, st1)
 
 	r1 := chi.NewRouter()
+	r1.Use(adminSession)
 	r1.Post("/api/v1/deployments", h1.CreateDeployment)
 	srv1 := httptest.NewServer(r1)
 
@@ -531,6 +533,7 @@ func TestPersistence_DockerStyleRoundTrip(t *testing.T) {
 	h2 := NewWithStore(silentLogger(), &fakePDM{}, st2)
 
 	r2 := chi.NewRouter()
+	r2.Use(adminSession)
 	r2.Get("/api/v1/deployments/{id}", h2.GetDeployment)
 	srv2 := httptest.NewServer(r2)
 	defer srv2.Close()

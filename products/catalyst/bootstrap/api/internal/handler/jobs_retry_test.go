@@ -95,7 +95,7 @@ func trimRetryPrefix(jobName string) string {
 
 func retryReq(depID, jobName string, claims *auth.Claims) *http.Request {
 	url := "/api/v1/deployments/" + depID + "/jobs/" + jobs.JobID(depID, jobName) + "/retry"
-	req := httptest.NewRequest(http.MethodPost, url, nil)
+	req := adminRequest(http.MethodPost, url, nil)
 	if claims != nil {
 		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, claims))
 		// Mirror auth.RequireSession: the session email is injected as the
@@ -109,13 +109,14 @@ func retryReq(depID, jobName string, claims *auth.Claims) *http.Request {
 }
 
 // DoD#12: 403 for a viewer (non-operator). The deployment carries an empty
-// OwnerEmail (legacy record) so checkOwnership passes through for any
+// OwnerEmail on a Sovereign, so checkOwnership passes through for any
 // session — isolating the RBAC gate as the decision point. A viewer-tier
 // caller who is not the registered operator must be denied. OPERATOR_EMAIL
 // is cleared so the operator-email fallback can't promote the viewer.
 func TestRetryJob_Forbidden_Viewer(t *testing.T) {
 	t.Setenv("OPERATOR_EMAIL", "")
-	r, _, depID := installRetryHarness(t, "" /* legacy: no owner */, "install-velero", jobs.StatusFailed)
+	t.Setenv("SOVEREIGN_FQDN", "console.example.com")
+	r, _, depID := installRetryHarness(t, "" /* no owner */, "install-velero", jobs.StatusFailed)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, retryReq(depID, "install-velero",
 		&auth.Claims{Email: "viewer@t99.omani.works", Tier: "viewer"}))
@@ -485,8 +486,9 @@ func TestRetryJob_Task_CronJobOwned_RunsViaCronJob(t *testing.T) {
 // preserved for the delete+recreate path.
 func TestRetryJob_Task_Forbidden_Viewer(t *testing.T) {
 	t.Setenv("OPERATOR_EMAIL", "")
+	t.Setenv("SOVEREIGN_FQDN", "console.example.com")
 	old := completedStandaloneJob("mimir", "syft-sbom")
-	r, _, depID := installRetryHarness(t, "" /* legacy: no owner */, "task-syft-sbom", jobs.StatusFailed, old)
+	r, _, depID := installRetryHarness(t, "" /* no owner */, "task-syft-sbom", jobs.StatusFailed, old)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, retryReq(depID, "task-syft-sbom",
 		&auth.Claims{Email: "viewer@t99.omani.works", Tier: "viewer"}))

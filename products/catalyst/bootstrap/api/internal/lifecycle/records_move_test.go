@@ -607,7 +607,8 @@ func TestCreateOfTheWalksChildNeedsNoPoolManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	h.CreateDeployment(w, httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	h.CreateDeployment(w, req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{Tier: "owner"})))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("the create of the walk's child: %d %s", w.Code, w.Body)
 	}

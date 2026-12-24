@@ -53,7 +53,7 @@ func TestDeleteDeployment_RecordOnly_HappyPath(t *testing.T) {
 	dep := newDepForDelete("dep-1", "failed", "", nil)
 	h.deployments.Store(dep.ID, dep)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/deployments/dep-1", nil)
+	req := adminRequest(http.MethodDelete, "/api/v1/deployments/dep-1", nil)
 	rec := httptest.NewRecorder()
 	routerForDelete(h).ServeHTTP(rec, req)
 
@@ -87,7 +87,7 @@ func TestDeleteDeployment_AdoptedReturns422(t *testing.T) {
 	dep := newDepForDelete("dep-adopted", "ready", "", &adopted)
 	h.deployments.Store(dep.ID, dep)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/deployments/dep-adopted", nil)
+	req := adminRequest(http.MethodDelete, "/api/v1/deployments/dep-adopted", nil)
 	rec := httptest.NewRecorder()
 	routerForDelete(h).ServeHTTP(rec, req)
 
@@ -106,7 +106,7 @@ func TestDeleteDeployment_InFlightReturns409(t *testing.T) {
 	dep := newDepForDelete("dep-running", "phase1-watching", "", nil)
 	h.deployments.Store(dep.ID, dep)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/deployments/dep-running", nil)
+	req := adminRequest(http.MethodDelete, "/api/v1/deployments/dep-running", nil)
 	rec := httptest.NewRecorder()
 	routerForDelete(h).ServeHTTP(rec, req)
 
@@ -141,7 +141,7 @@ func TestDeleteDeployment_TerminalWipedAllowed(t *testing.T) {
 	dep := newDepForDelete("dep-wiped", "wiped", "", nil)
 	h.deployments.Store(dep.ID, dep)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/deployments/dep-wiped", nil)
+	req := adminRequest(http.MethodDelete, "/api/v1/deployments/dep-wiped", nil)
 	rec := httptest.NewRecorder()
 	routerForDelete(h).ServeHTTP(rec, req)
 
@@ -185,7 +185,7 @@ func TestDeleteDeployment_WipedPoolReleasesSubdomain(t *testing.T) {
 	dep := newPoolDepForDelete("dep-wiped-pool", "wiped", "hw155")
 	h.deployments.Store(dep.ID, dep)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/deployments/dep-wiped-pool", nil)
+	req := adminRequest(http.MethodDelete, "/api/v1/deployments/dep-wiped-pool", nil)
 	rec := httptest.NewRecorder()
 	routerForDelete(h).ServeHTTP(rec, req)
 
@@ -215,7 +215,7 @@ func TestDeleteDeployment_LivePoolDoesNotReleaseSubdomain(t *testing.T) {
 	dep := newPoolDepForDelete("dep-live-pool", "ready", "hw160")
 	h.deployments.Store(dep.ID, dep)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/deployments/dep-live-pool", nil)
+	req := adminRequest(http.MethodDelete, "/api/v1/deployments/dep-live-pool", nil)
 	rec := httptest.NewRecorder()
 	routerForDelete(h).ServeHTTP(rec, req)
 

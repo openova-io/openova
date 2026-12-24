@@ -148,7 +148,7 @@ func TestValidateObjectStorageCredentials_ShortSecretKey(t *testing.T) {
 func postValidate(t *testing.T, body string) (int, validateResponse) {
 	t.Helper()
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/credentials/validate", strings.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/credentials/validate", strings.NewReader(body))
 	newCredentialsHandler().ValidateCredentials(w, r)
 	var got validateResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {

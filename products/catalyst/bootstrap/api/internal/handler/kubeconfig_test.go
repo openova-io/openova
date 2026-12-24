@@ -179,7 +179,7 @@ func putReq(t *testing.T, id, bearer string, body []byte) *http.Request {
 // getReq composes a GET *http.Request with the chi route param.
 func getReq(t *testing.T, id string) *http.Request {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodGet,
+	r := adminRequest(http.MethodGet,
 		"/api/v1/deployments/"+id+"/kubeconfig", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", id)
@@ -1191,7 +1191,7 @@ func TestGetKubeconfig_PerRegion_SlotSuffixGlobFallback(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodGet,
+			r := adminRequest(http.MethodGet,
 				"/api/v1/deployments/"+id+"/kubeconfig?region="+c.regionQuery, nil)
 			rctx := chi.NewRouteContext()
 			rctx.URLParams.Add("id", id)
@@ -1214,7 +1214,7 @@ func TestGetKubeconfig_PerRegion_SlotSuffixGlobFallback(t *testing.T) {
 	// name" path).
 	t.Run("unknown-region-still-409", func(t *testing.T) {
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodGet,
+		r := adminRequest(http.MethodGet,
 			"/api/v1/deployments/"+id+"/kubeconfig?region=does-not-exist", nil)
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("id", id)
@@ -1289,7 +1289,7 @@ func TestGetKubeconfig_PerRegion_PrimaryRegionResolvesViaBarePath(t *testing.T) 
 	// GET with `?region=<primary-region>` must succeed via the bare-
 	// path fallback. Pre-fix this returned 409 kubeconfig-file-missing.
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet,
+	r := adminRequest(http.MethodGet,
 		"/api/v1/deployments/"+id+"/kubeconfig?region="+primaryRegion, nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", id)
@@ -1309,7 +1309,7 @@ func TestGetKubeconfig_PerRegion_PrimaryRegionResolvesViaBarePath(t *testing.T) 
 	// silently resolve to the primary's bare path (that would be a
 	// classic "wrong region returns primary by accident" bug).
 	w2 := httptest.NewRecorder()
-	r2 := httptest.NewRequest(http.MethodGet,
+	r2 := adminRequest(http.MethodGet,
 		"/api/v1/deployments/"+id+"/kubeconfig?region=does-not-exist", nil)
 	rctx2 := chi.NewRouteContext()
 	rctx2.URLParams.Add("id", id)
@@ -1374,7 +1374,7 @@ func TestGetKubeconfig_RecordWithoutPathServesBarePrimaryFile(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+c.id+"/kubeconfig"+c.query, nil)
+			r := adminRequest(http.MethodGet, "/api/v1/deployments/"+c.id+"/kubeconfig"+c.query, nil)
 			rctx := chi.NewRouteContext()
 			rctx.URLParams.Add("id", c.id)
 			r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))

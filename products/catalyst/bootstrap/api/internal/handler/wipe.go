@@ -904,7 +904,7 @@ type releaseSubdomainResponse struct {
 // Response codes:
 //
 //	200 — release succeeded (or was a no-op)
-//	404 — unknown deployment id
+//	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; cannot release while running
 //	410 — deployment was already wiped
 //	422 — deployment has been adopted by a customer; protected
@@ -918,7 +918,7 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if refuseReleased(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
 

@@ -83,6 +83,7 @@ func waitForLine(t *testing.T, lines <-chan string, prefix string, d time.Durati
 func TestJobsStreamRouteChecksAccess(t *testing.T) {
 	h, st := pushTestHandler(t)
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Get("/api/v1/deployments/{depId}/jobs/stream", jobs.StreamHandler(h.JobsReadAccess))
 	srv := httptest.NewServer(r)
 	// Cleanups run last-in first-out: the stream bodies close before the server.

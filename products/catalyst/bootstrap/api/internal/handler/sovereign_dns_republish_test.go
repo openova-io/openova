@@ -75,7 +75,7 @@ func makeDepForRepublish(id, fqdn, lbIP string, parentDomains []string) *Deploym
 // returns the response recorder.
 func doRepublish(h *Handler, depID string) *httptest.ResponseRecorder {
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/internal/deployments/"+depID+"/republish-dns", nil)
+	req := adminRequest(http.MethodPost, "/internal/deployments/"+depID+"/republish-dns", nil)
 
 	r := chi.NewRouter()
 	r.Post("/internal/deployments/{id}/republish-dns", h.HandleRepublishDNS)

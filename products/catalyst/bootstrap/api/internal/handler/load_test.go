@@ -66,6 +66,7 @@ func newLoadTestServer(t *testing.T) (*httptest.Server, *Handler) {
 	log := slog.New(slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	h := New(log)
 	r := chi.NewRouter()
+	r.Use(adminSession)
 	r.Post("/api/v1/deployments", h.CreateDeployment)
 	r.Get("/api/v1/deployments/{id}", h.GetDeployment)
 	r.Get("/api/v1/deployments/{id}/logs", h.StreamLogs)

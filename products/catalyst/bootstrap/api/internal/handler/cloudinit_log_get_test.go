@@ -56,7 +56,7 @@ func TestGetCloudInitLog_RecordWiped_FileSurvives(t *testing.T) {
 	// NOTE: deliberately do NOT Store any deployment for id — this is the
 	// post-mortem-after-wipe state.
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+id+"/cloudinit-log", nil)
+	req := adminRequest(http.MethodGet, "/api/v1/deployments/"+id+"/cloudinit-log", nil)
 	rec := httptest.NewRecorder()
 	routerForCloudInitGet(h).ServeHTTP(rec, req)
 
@@ -128,7 +128,7 @@ func TestGetCloudInitLog_NoFile_404(t *testing.T) {
 	dir := t.TempDir()
 	h := &Handler{log: slog.Default(), kubeconfigsDir: dir}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/deadbeefdeadbeef/cloudinit-log", nil)
+	req := adminRequest(http.MethodGet, "/api/v1/deployments/deadbeefdeadbeef/cloudinit-log", nil)
 	rec := httptest.NewRecorder()
 	routerForCloudInitGet(h).ServeHTTP(rec, req)
 

@@ -241,14 +241,13 @@ func (h *Handler) PutCloudInitLog(w http.ResponseWriter, r *http.Request) {
 //     even for an authenticated caller).
 //   - If the record IS still in the map, we run the ownership check so
 //     a live deployment's log stays scoped to its creator (unchanged).
-//   - If the record is GONE, we fall through to the file directly —
-//     this is the post-mortem case the endpoint exists for. The route
-//     already sits behind RequireSession, so only authenticated
-//     operators reach here; a wiped deployment has no OwnerEmail left to
-//     scope against, and the log is pure diagnostics (no secrets — the
-//     PUT-side strips nothing but also logs only byte-length).
+//   - If the record is GONE, the file is still served (the post-mortem
+//     case the endpoint exists for), to a sovereign-admin only: a wiped
+//     deployment has no OwnerEmail left to scope against, and the log is
+//     what the machine printed, unfiltered.
 //
-// 404 fires ONLY when the file genuinely does not exist on disk.
+// 404 fires when the file does not exist on disk, or when the caller may not
+// read it: the two look the same from outside.
 func (h *Handler) GetCloudInitLog(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
@@ -265,16 +264,16 @@ func (h *Handler) GetCloudInitLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Ownership scoping applies ONLY while the record is live. A wiped
-	// deployment whose log survived has no record to scope against — the
-	// post-mortem read is the whole point. (RequireSession still gates
-	// the route, so this is an authenticated-operator surface either
-	// way.)
+	// While the record is live its owner reads the log. A wiped deployment
+	// whose log survived has no record to scope against: its post-mortem read
+	// is a sovereign-admin's.
 	if val, ok := h.deployments.Load(id); ok {
 		dep := val.(*Deployment)
 		if !h.checkOwnership(w, r, dep) {
 			return
 		}
+	} else if !h.admitUnowned(w, r, id) {
+		return
 	}
 
 	if h.kubeconfigsDir == "" {

@@ -162,6 +162,9 @@ func isConfiguredOperatorEmail(email string) bool {
 // admin-authority source (#3374 §2 law #4, Layer C) — PLUS an
 // owner-is-always-admin guarantee for the configured Sovereign owner.
 //
+// On a parent a mailbox named in CATALYST_PARENT_ADMIN_EMAILS is admin first of
+// all (isParentAdminEmail): a parent has no owner, so OPERATOR_EMAIL is empty.
+//
 // Resolution:
 //  1. If the Keycloak client exposes UserGroupPaths and the email is in
 //     /sovereign-admins → admin tier + [catalyst-admin] (the group also
@@ -191,6 +194,9 @@ func isConfiguredOperatorEmail(email string) bool {
 // elevated, never any other PIN-authenticated user.
 func (h *Handler) pinSessionAuthority(ctx context.Context, email string) (tier string, realmRoles []string) {
 	email = strings.ToLower(strings.TrimSpace(email))
+	if isParentAdminEmail(email) {
+		return pinSessionAdminTier, []string{"catalyst-admin"}
+	}
 	kc, _ := h.keycloakClientFor()
 	if reader, ok := kc.(userGroupReader); ok && reader != nil {
 		paths, err := reader.UserGroupPaths(ctx, email)

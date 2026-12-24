@@ -48,7 +48,7 @@ func callWipeDeployment(h *Handler, id, query, bodyJSON string) *httptest.Respon
 	if query != "" {
 		url += "?" + query
 	}
-	req := httptest.NewRequest(http.MethodPost, url, bytes.NewBufferString(bodyJSON))
+	req := adminRequest(http.MethodPost, url, bytes.NewBufferString(bodyJSON))
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
 	return w
@@ -556,7 +556,7 @@ func callWipeDeploymentConfirm(h *Handler, id, confirm, bodyJSON string) *httpte
 	r := chi.NewRouter()
 	r.Post("/api/v1/deployments/{id}/wipe", h.WipeDeployment)
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+id+"/wipe", bytes.NewBufferString(bodyJSON))
+	req := adminRequest(http.MethodPost, "/api/v1/deployments/"+id+"/wipe", bytes.NewBufferString(bodyJSON))
 	req.Header.Set("Content-Type", "application/json")
 	if confirm != "" {
 		req.Header.Set("X-Confirm-Sovereign-FQDN", confirm)

@@ -162,8 +162,8 @@ func TestWipeDeployment_PurgeSurvivesRequestContextCancellation(t *testing.T) {
 	router := chi.NewRouter()
 	router.Post("/api/v1/deployments/{id}/wipe", h.WipeDeployment)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+dep.ID+"/wipe", bytes.NewBufferString(hetznerWipeBody))
+	req := adminRequest(http.MethodPost, "/api/v1/deployments/"+dep.ID+"/wipe", bytes.NewBufferString(hetznerWipeBody))
+	ctx, cancel := context.WithCancel(req.Context())
 	req = req.WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

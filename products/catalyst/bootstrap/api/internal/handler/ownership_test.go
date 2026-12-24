@@ -126,13 +126,28 @@ func TestCheckOwnership_MothershipUnchanged(t *testing.T) {
 	}
 }
 
-// TestCheckOwnership_LegacyEmptyOwnerSkips — an empty OwnerEmail (legacy
-// pre-#689 record) still skips the check on both mother and chroot.
-func TestCheckOwnership_LegacyEmptyOwnerSkips(t *testing.T) {
+// TestCheckOwnership_EmptyOwner: a record that names no owner is open to a
+// sovereign-admin alone on a parent; a Sovereign holds only its own deployment
+// and lets its session through as before.
+func TestCheckOwnership_EmptyOwner(t *testing.T) {
 	h := &Handler{}
-	w := httptest.NewRecorder()
-	r := reqWithOwnerAndClaims("anyone@example.com", nil)
-	if !h.checkOwnership(w, r, ownedDep("")) {
-		t.Fatal("legacy empty-owner record must skip the ownership check")
+	for _, c := range []struct {
+		name, fqdn string
+		claims     *auth.Claims
+		want       bool
+	}{
+		{"parent, no session", "", nil, false},
+		{"parent, viewer", "", &auth.Claims{Email: "anyone@example.com", Tier: "viewer"}, false},
+		{"parent, administrator of one Organization", "", &auth.Claims{Email: "anyone@example.com", Tier: auth.OrgScopedTier, Org: "example"}, false},
+		{"parent, sovereign-admin", "", &auth.Claims{Email: "admin@example.com", Tier: "admin"}, true},
+		{"Sovereign, viewer", "console.example.com", &auth.Claims{Email: "anyone@example.com", Tier: "viewer"}, true},
+	} {
+		t.Setenv("SOVEREIGN_FQDN", c.fqdn)
+		w := httptest.NewRecorder()
+		if got := h.checkOwnership(w, reqWithOwnerAndClaims("anyone@example.com", c.claims), ownedDep("")); got != c.want {
+			t.Errorf("%s: admitted = %v, want %v", c.name, got, c.want)
+		} else if !got && w.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", c.name, w.Code)
+		}
 	}
 }

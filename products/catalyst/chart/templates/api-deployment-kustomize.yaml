@@ -910,6 +910,15 @@ spec:
                   name: sovereign-fqdn
                   key: orgEmail
                   optional: true
+            # The mailboxes, comma-separated, whose sign-in on this parent has the
+            # sovereign-admin tier. The parent's sovereign-admin provides the
+            # ConfigMap; without it nobody has the tier through this list.
+            - name: CATALYST_PARENT_ADMIN_EMAILS
+              valueFrom:
+                configMapKeyRef:
+                  name: catalyst-parent-admins
+                  key: emails
+                  optional: true
             - name: SOVEREIGN_CONTROL_PLANE_IP
               valueFrom:
                 configMapKeyRef:

@@ -95,7 +95,7 @@ func listJobs6045(t *testing.T, r http.Handler, depID, query string) []map[strin
 		url += "?" + query
 	}
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, url, nil))
+	r.ServeHTTP(w, adminRequest(http.MethodGet, url, nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET %s: want 200 got %d body=%s", url, w.Code, w.Body.String())
 	}

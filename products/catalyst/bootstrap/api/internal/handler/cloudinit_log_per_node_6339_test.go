@@ -137,7 +137,7 @@ func TestGetCloudInitLog_ByNode(t *testing.T) {
 	get := func(q string) *httptest.ResponseRecorder {
 		r := chi.NewRouter()
 		r.Get("/api/v1/deployments/{id}/cloudinit-log", h.GetCloudInitLog)
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+id+"/cloudinit-log"+q, nil)
+		req := adminRequest(http.MethodGet, "/api/v1/deployments/"+id+"/cloudinit-log"+q, nil)
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
 		return rec

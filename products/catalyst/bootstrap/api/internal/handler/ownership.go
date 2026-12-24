@@ -11,14 +11,12 @@
 // the surface looks identical from the outside regardless of which branch
 // fired.
 //
-// Backwards compatibility: a Deployment loaded from an on-disk record
-// persisted before this issue landed has OwnerEmail == "".  The check
-// MUST treat empty as "legacy — skip" so a catalyst-api upgrade does not
-// lock operators out of their own pre-existing deployments.  We log a
-// warning the first time we observe a legacy record on a request so an
-// operator can spot the migration window.  Newly created deployments
-// always populate OwnerEmail (CreateDeployment reads X-User-Email at
-// stamp time).
+// A record without an owner: a Deployment loaded from an on-disk record
+// persisted before this issue landed has OwnerEmail == "".  Nobody can prove
+// it is his, so on a parent only a sovereign-admin reaches it; everybody else
+// gets the same 404 (admitUnowned, parent_admission.go).  Newly created
+// deployments always populate OwnerEmail (CreateDeployment reads the session
+// at stamp time).
 //
 // SSE-stream caveat (GET /events): the helper writes the 404 body BEFORE
 // any SSE bytes are written.  Callers MUST invoke checkOwnership before
@@ -37,9 +35,8 @@ import (
 
 // checkOwnership returns true when the request's authenticated session
 // owns dep.  Returns false AND writes a 404 response when the session
-// email differs from dep.OwnerEmail.  Empty dep.OwnerEmail is treated as
-// a legacy pre-#689 record — the check is skipped (with a debug log) so
-// in-place upgrades don't break existing deployments.
+// email differs from dep.OwnerEmail.  With an empty dep.OwnerEmail (a
+// record from before #689) it admits, on a parent, only a sovereign-admin.
 //
 // The helper writes a JSON 404 body identical to the "deployment not
 // found" body emitted by callers when the id is genuinely unknown, so
@@ -48,8 +45,8 @@ import (
 // When auth.RequireSession is wired (production Catalyst-Zero), the
 // session-email header is always populated for an authenticated request;
 // requests that bypass the middleware (CI, tests) carry no header and
-// the helper treats those as "no session — skip" so test handlers that
-// build a Handler{} directly continue to work unchanged.
+// for an owned record the helper treats those as "no session — skip" so test
+// handlers that build a Handler{} directly continue to work unchanged.
 //
 // Caller must NOT have hijacked the ResponseWriter into SSE mode before
 // calling this helper.  The 404 path writes JSON via writeJSON.
@@ -58,16 +55,9 @@ func (h *Handler) checkOwnership(w http.ResponseWriter, r *http.Request, dep *De
 	owner := dep.OwnerEmail
 	dep.mu.Unlock()
 
-	// Legacy records persisted before #689 — log once per request and
-	// allow through.  The warning gives an operator visible evidence of
-	// the migration window without spamming on every read.
+	// A record persisted before #689 names no owner to compare with.
 	if strings.TrimSpace(owner) == "" {
-		if h.log != nil {
-			h.log.Warn("deployment has no OwnerEmail — legacy pre-#689 record, ownership check skipped",
-				"id", dep.ID,
-			)
-		}
-		return true
+		return h.admitUnowned(w, r, dep.ID)
 	}
 
 	// Read the session email injected by auth.RequireSession.  Empty
