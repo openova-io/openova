@@ -24,6 +24,10 @@ spec:
 
   manifests:
     chart: bp-gitea
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      value: postgres.cluster.name
+      default: gitea-pg
 
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md:

@@ -466,6 +466,52 @@ spec:
                             the chart's own post-install hooks populates (e.g. bp-newapi
                             DSN-gate). Default false.
                       x-kubernetes-preserve-unknown-fields: true
+                    databaseClusters:
+                      type: object
+                      description: |
+                        How the chart names the CNPG Clusters one release of it
+                        owns. The application-controller reads it for the release
+                        fence: a release reaches only the databases it owns, so
+                        their names must be known before the first pod starts.
+                        Required for a chart that renders a CNPG Cluster. The base
+                        name is the first that is set of value, applicationSuffix,
+                        default and fullname.
+                      properties:
+                        value:
+                          type: string
+                          description: Dotted path of the chart value that names the Cluster.
+                        applicationSuffix:
+                          type: string
+                          description: The base name is the value openova.application.name and this ending.
+                        default:
+                          type: string
+                          description: The name the chart uses when no value names one.
+                        fullname:
+                          type: object
+                          description: The fullname helper of the chart.
+                          required: [name]
+                          properties:
+                            name:
+                              type: string
+                              description: The name the helper adds to the release (value nameOverride).
+                            overridable:
+                              type: boolean
+                              description: The helper takes the value fullnameOverride.
+                          x-kubernetes-preserve-unknown-fields: true
+                        suffixes:
+                          type: array
+                          description: One Cluster per ending; the empty ending is the base name.
+                          items:
+                            type: string
+                        truncate:
+                          type: integer
+                          description: The length to which the chart cuts a name with an ending.
+                        regionNames:
+                          type: string
+                          description: |
+                            Dotted path of the map region to Cluster name, for a chart
+                            that names one Cluster per region.
+                      x-kubernetes-preserve-unknown-fields: true
                   x-kubernetes-preserve-unknown-fields: true
                 upgrades:
                   type: object

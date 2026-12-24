@@ -12,7 +12,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/yaml"
 )
+
+const repositoryRoot = "../../../../.."
 
 func fenceHR(name, namespace string, spec map[string]interface{}) *unstructured.Unstructured {
 	if spec == nil {
@@ -153,28 +156,102 @@ func TestDatabaseClusterNames(t *testing.T) {
 		{"bp-wordpress-tenant", "w", str("shop", "openova", "application", "name"), []string{"shop-db"}},
 	}
 	for _, c := range cases {
-		got, listed := DatabaseClusterNames(c.chart, c.release, c.values, nil)
-		if !listed || !reflect.DeepEqual(got, c.want) {
-			t.Errorf("%s %v: %v (listed %v), want %v", c.chart, c.values, got, listed, c.want)
+		got, declared, err := DatabaseClusterNames(repositoryBlueprint(t, c.chart), c.release, c.values, nil)
+		if err != nil || !declared || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s %v: %v (declared %v, %v), want %v", c.chart, c.values, got, declared, err, c.want)
 		}
 	}
-	if got, listed := DatabaseClusterNames("bp-from-elsewhere", "x", nil, nil); listed || got != nil {
-		t.Errorf("a chart outside the table: %v (listed %v)", got, listed)
+	elsewhere := declaringBlueprint("bp-from-elsewhere", nil)
+	for _, bp := range []*unstructured.Unstructured{nil, elsewhere} {
+		if got, declared, err := DatabaseClusterNames(bp, "x", nil, nil); err != nil || declared || got != nil {
+			t.Errorf("no declaration: %v (declared %v, %v)", got, declared, err)
+		}
 	}
 }
 
-// TestDatabaseNamersCoverEveryChart reads the charts of the repository: each
-// one that renders a CNPG Cluster is in databaseNamers. Without its entry the
-// product's own pods would be denied their database at the first start.
+// A declaration that cannot be read is an error. An empty answer would close
+// the release to its own database.
+func TestDatabaseClusterNames_BadDeclaration(t *testing.T) {
+	for _, declaration := range []map[string]interface{}{
+		{},
+		{"value": "instance.name"},
+		{"default": int64(3)},
+		{"default": "x-pg", "sufixes": []interface{}{"-a"}},
+	} {
+		got, _, err := DatabaseClusterNames(declaringBlueprint("bp-x", declaration), "x", nil, nil)
+		if err == nil || got != nil {
+			t.Errorf("%v: %v and no error", declaration, got)
+		}
+	}
+}
+
+func declaringBlueprint(name string, databaseClusters map[string]interface{}) *unstructured.Unstructured {
+	manifests := map[string]interface{}{"chart": name}
+	if databaseClusters != nil {
+		manifests["databaseClusters"] = databaseClusters
+	}
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"metadata": map[string]interface{}{"name": name},
+		"spec":     map[string]interface{}{"manifests": manifests},
+	}}
+}
+
+// repositoryBlueprint is the Blueprint file of this repository with the name.
+func repositoryBlueprint(t *testing.T, name string) *unstructured.Unstructured {
+	t.Helper()
+	bp, ok := repositoryBlueprints(t)[name]
+	if !ok {
+		t.Fatalf("no blueprint.yaml of the repository has the name %s", name)
+	}
+	return bp
+}
+
+func repositoryBlueprints(t *testing.T) map[string]*unstructured.Unstructured {
+	t.Helper()
+	out := map[string]*unstructured.Unstructured{}
+	for _, dir := range []string{"platform", "products"} {
+		files, err := filepath.Glob(filepath.Join(repositoryRoot, dir, "*", "blueprint.yaml"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("no Blueprints under %s (%v)", dir, err)
+		}
+		for _, file := range files {
+			raw, err := os.ReadFile(file) //nolint:gosec // G304: a blueprint.yaml of this repository, found by the glob above.
+			if err != nil {
+				t.Fatal(err)
+			}
+			bp := &unstructured.Unstructured{}
+			if err := yaml.Unmarshal(raw, &bp.Object); err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			out[bp.GetName()] = bp
+		}
+	}
+	return out
+}
+
+// TestDatabaseNamersCoverEveryChart reads the charts of the repository: the
+// Blueprint of each one that renders a CNPG Cluster declares the names
+// (spec.manifests.databaseClusters). Without the declaration the product's own
+// pods would be denied their database at the first start.
 func TestDatabaseNamersCoverEveryChart(t *testing.T) {
-	const root = "../../../../.."
 	cluster := regexp.MustCompile(`(?m)^\s*kind:\s*Cluster\s*$`)
 	// The platform's own umbrella chart is no product of an Organization.
 	notAProduct := map[string]bool{"bp-catalyst-platform": true}
 
+	declares := map[string]bool{}
+	for name, bp := range repositoryBlueprints(t) {
+		_, declared, err := DatabaseClusterNames(bp, "x", nil, nil)
+		if err != nil {
+			t.Error(err)
+		}
+		if declared {
+			declares[name] = true
+		}
+	}
+
 	found := map[string]bool{}
 	for _, dir := range []string{"platform", "products"} {
-		charts, err := filepath.Glob(filepath.Join(root, dir, "*", "chart", "Chart.yaml"))
+		charts, err := filepath.Glob(filepath.Join(repositoryRoot, dir, "*", "chart", "Chart.yaml"))
 		if err != nil || len(charts) == 0 {
 			t.Fatalf("no charts under %s (%v): this test would check nothing", dir, err)
 		}
@@ -216,14 +293,14 @@ func TestDatabaseNamersCoverEveryChart(t *testing.T) {
 				continue
 			}
 			found[name] = true
-			if _, ok := databaseNamers[name]; !ok {
-				t.Errorf("%s renders a CNPG Cluster and is missing in databaseNamers", name)
+			if !declares[name] {
+				t.Errorf("%s renders a CNPG Cluster and its Blueprint has no spec.manifests.databaseClusters", name)
 			}
 		}
 	}
-	for name := range databaseNamers {
+	for name := range declares {
 		if !found[name] {
-			t.Errorf("databaseNamers lists %s, and no chart of that name renders a CNPG Cluster", name)
+			t.Errorf("the Blueprint %s declares databaseClusters, and no chart of that name renders a CNPG Cluster", name)
 		}
 	}
 }

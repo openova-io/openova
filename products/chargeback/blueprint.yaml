@@ -33,6 +33,11 @@ spec:
     default: single-region
   manifests:
     chart: bp-chargeback
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      fullname:
+        name: chargeback
+      suffixes: ["-pg"]
   upgrades:
     from: ["0.x"]
   observability:

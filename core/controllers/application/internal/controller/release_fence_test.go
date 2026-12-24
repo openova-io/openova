@@ -103,13 +103,24 @@ func dependOn(app *unstructured.Unstructured, name string) *unstructured.Unstruc
 	return app
 }
 
+// declaresItsCluster gives bp the declaration that the Blueprint of a database
+// instance carries in the repository.
+func declaresItsCluster(bp *unstructured.Unstructured) *unstructured.Unstructured {
+	if err := unstructured.SetNestedMap(bp.Object, map[string]interface{}{"value": "instance.name", "default": "postgres"},
+		"spec", "manifests", "databaseClusters"); err != nil {
+		panic(err)
+	}
+	return bp
+}
+
 // ordersInstance is a bound database Application whose Cluster has a name that
 // neither its release nor its Application carries.
 func ordersInstance() []*unstructured.Unstructured {
+	bp := declaresItsCluster(makeBlueprintNoTopology("bp-postgres", "0.2.6", "singleton"))
 	return []*unstructured.Unstructured{
 		makeApp("acme", "orders", "acme-prod", "bp-postgres", "0.2.6", "single-region",
 			[]string{testRegionA}, map[string]interface{}{"instance": map[string]interface{}{"name": "orders-db"}}),
-		makeBlueprintNoTopology("bp-postgres", "0.2.6", "singleton"),
+		bp,
 	}
 }
 

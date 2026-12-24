@@ -16,6 +16,10 @@ spec:
     default: single-region
   manifests:
     chart: bp-powerdns
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      value: postgres.cluster.name
+      default: pdns-pg
   upgrades:
     from: ["0.x"]
   topology:

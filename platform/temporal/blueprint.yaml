@@ -26,6 +26,9 @@ spec:
     default: single-region
   manifests:
     chart: bp-temporal
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      default: bp-temporal-pg
   upgrades:
     from: ["0.x"]
   # ── G117.1 (Wave-1/B3) — topology + endpoints + sso + multiInstance ──

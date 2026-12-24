@@ -19,6 +19,10 @@ spec:
 
   manifests:
     chart: bp-harbor
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      value: postgres.cluster.name
+      default: harbor-pg
   upgrades:
     from: ["0.x", "1.0.x"]
 

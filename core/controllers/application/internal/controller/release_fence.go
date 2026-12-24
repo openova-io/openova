@@ -53,11 +53,15 @@ func (r *Reconciler) withReleaseFences(ctx context.Context, app, bp *unstructure
 // to it in spec.dependsOn, and the CNPG Clusters of all of them.
 func (r *Reconciler) ownReleaseNames(ctx context.Context, app, bp *unstructured.Unstructured, spec appSpec, deliveries []*unstructured.Unstructured) ([]string, error) {
 	names := map[string]bool{}
-	unlisted := false // a chart whose database names only the live read knows
-	databases := func(chart, release string, values map[string]interface{}) {
-		clusters, listed := topo.DatabaseClusterNames(chart, release, values, r.Cfg.Regions.IDs())
-		if !listed {
-			unlisted = true
+	undeclared := false // a Blueprint whose database names only the live read knows
+	var badDeclaration error
+	databases := func(bp *unstructured.Unstructured, release string, values map[string]interface{}) {
+		clusters, declared, err := topo.DatabaseClusterNames(bp, release, values, r.Cfg.Regions.IDs())
+		if err != nil {
+			badDeclaration = err
+		}
+		if !declared {
+			undeclared = true
 		}
 		for _, db := range clusters {
 			names[db] = true
@@ -66,12 +70,11 @@ func (r *Reconciler) ownReleaseNames(ctx context.Context, app, bp *unstructured.
 
 	// 1. The Application itself. A release that its status records and that is
 	// not rendered now still runs until Flux has pruned it.
-	chart := firstNonEmpty(blueprintChart(bp), spec.BlueprintName)
 	for _, hr := range deliveries {
 		release := topo.HelmReleaseName(hr)
 		names[release] = true
 		values, _, _ := unstructured.NestedMap(hr.Object, "spec", "values")
-		databases(chart, release, values)
+		databases(bp, release, values)
 	}
 	for _, recorded := range recordedReleaseNames(app) {
 		for _, release := range recorded {
@@ -90,8 +93,12 @@ func (r *Reconciler) ownReleaseNames(ctx context.Context, app, bp *unstructured.
 		}
 	}
 
+	if badDeclaration != nil {
+		return nil, fmt.Errorf("release fence: %w", badDeclaration)
+	}
+
 	// 3. The Clusters that run now under one of these releases. This is what
-	// answers for a chart outside the table of render.DatabaseClusterNames.
+	// answers for a Blueprint without spec.manifests.databaseClusters.
 	for _, release := range sortedNames(names) {
 		l, err := r.Dynamic.Resource(CNPGClusterGVR).Namespace(app.GetNamespace()).
 			List(ctx, metav1.ListOptions{LabelSelector: InstanceLabel + "=" + release})
@@ -99,8 +106,8 @@ func (r *Reconciler) ownReleaseNames(ctx context.Context, app, bp *unstructured.
 			break // This Sovereign serves no CNPG Cluster.
 		}
 		if err != nil {
-			if !unlisted {
-				break // Every chart is in the table: the names are known.
+			if !undeclared {
+				break // Every Blueprint declares its Clusters: the names are known.
 			}
 			return nil, fmt.Errorf("release fence: read the databases of release %s: %w", release, err)
 		}
@@ -123,7 +130,7 @@ func sortedNames(set map[string]bool) []string {
 // addBoundInstance adds the names of one Application that spec.dependsOn
 // binds. An instance that does not exist yet contributes the names the fan-out
 // would give it, the same convention the HelmRelease's own dependsOn follows.
-func (r *Reconciler) addBoundInstance(ctx context.Context, namespace, name string, deliveries []*unstructured.Unstructured, names map[string]bool, databases func(chart, release string, values map[string]interface{})) error {
+func (r *Reconciler) addBoundInstance(ctx context.Context, namespace, name string, deliveries []*unstructured.Unstructured, names map[string]bool, databases func(bp *unstructured.Unstructured, release string, values map[string]interface{})) error {
 	releases := map[string]bool{name: true}
 	for _, region := range r.Cfg.Regions.IDs() {
 		releases[topo.HRNameFor(name, region)] = true
@@ -138,7 +145,8 @@ func (r *Reconciler) addBoundInstance(ctx context.Context, namespace, name strin
 	if err != nil && !isNotFound(err) {
 		return fmt.Errorf("release fence: read the bound instance %s: %w", name, err)
 	}
-	chart, values := "", map[string]interface{}{}
+	var bp *unstructured.Unstructured
+	values := map[string]interface{}{}
 	if err == nil {
 		for _, recorded := range recordedReleaseNames(target) {
 			for _, release := range recorded {
@@ -148,17 +156,15 @@ func (r *Reconciler) addBoundInstance(ctx context.Context, namespace, name strin
 		if hr, _, _ := unstructured.NestedString(target.Object, "spec", "helmRelease", "name"); hr != "" && isBootstrapOwned(target) {
 			releases[hr] = true
 		}
-		chart, _, _ = unstructured.NestedString(target.Object, "spec", "blueprintRef", "name")
-		if chart != "" {
-			bp, err := r.fetchBlueprint(ctx, chart)
+		if ref, _, _ := unstructured.NestedString(target.Object, "spec", "blueprintRef", "name"); ref != "" {
+			bp, err = r.fetchBlueprint(ctx, ref)
 			if err != nil && !isNotFound(err) {
 				return fmt.Errorf("release fence: read the Blueprint of the bound instance %s: %w", name, err)
 			}
-			if err == nil {
-				chart = firstNonEmpty(blueprintChart(bp), chart)
-				if v, ok, _ := unstructured.NestedMap(bp.Object, "spec", "manifests", "values"); ok {
-					values = v
-				}
+			if err != nil {
+				bp = nil // Without its Blueprint only the live read names its databases.
+			} else if v, ok, _ := unstructured.NestedMap(bp.Object, "spec", "manifests", "values"); ok {
+				values = v
 			}
 		}
 		params, _, _ := unstructured.NestedMap(target.Object, "spec", "parameters")
@@ -166,7 +172,7 @@ func (r *Reconciler) addBoundInstance(ctx context.Context, namespace, name strin
 	}
 	for release := range releases {
 		names[release] = true
-		databases(chart, release, values)
+		databases(bp, release, values)
 	}
 	return nil
 }
