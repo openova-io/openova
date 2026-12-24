@@ -19,11 +19,11 @@ Rendered on the condition of the SecretProviderClass, with the same path.
 */ -}}
 {{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
 {{- $path := printf "%s/sa/%s/ca-pools" .Release.Namespace (include "podcert.fullname" (list "podcertificate-controller" .)) }}
-{{- $sa := printf "%s-secrets-birth" .Release.Name }}
-{{- $ca := printf "%s-openbao-ca" $sa }}
 {{- $image := printf "%s/%s:%s" (index .Values "substrate-podcert").image.registry .Values.podcertCAPools.image.repository .Values.podcertCAPools.image.tag }}
 {{- $bao := include "openova.openbao.address" . }}
 {{- $hash := printf "%s|%s|%s|%s" $path $image $bao .Chart.Version | sha256sum | trunc 8 }}
+{{- $sa := printf "%s-secrets-birth" .Release.Name }}
+{{- $ca := printf "%s-openbao-ca" $sa }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

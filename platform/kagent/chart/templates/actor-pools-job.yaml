@@ -21,11 +21,11 @@ on the same condition. The hash in the name makes a new Job when the chart, the
 image, a reader or the store's address changes, as a Job is immutable.
 */ -}}
 {{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
-{{- $sa := printf "%s-secrets-birth" .Release.Name }}
-{{- $ca := printf "%s-openbao-ca" $sa }}
 {{- $image := printf "%s/%s:%s" (index .Values "substrate-podcert").image.registry .Values.podcertCAPools.image.repository .Values.podcertCAPools.image.tag }}
 {{- $bao := include "openova.openbao.address" . }}
 {{- $hash := printf "actor-pools|%s|%s|%s|%s" .Release.Namespace $image $bao .Chart.Version | sha256sum | trunc 8 }}
+{{- $sa := printf "%s-secrets-birth" .Release.Name }}
+{{- $ca := printf "%s-openbao-ca" $sa }}
 apiVersion: batch/v1
 kind: Job
 metadata:
