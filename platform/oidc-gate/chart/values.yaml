@@ -57,7 +57,9 @@ image:
   # Rendered as <registryMirror>/<repository>:<tag> — matches the
   # harbor-proxy-pull `*/proxy-*/*` glob.
   repository: proxy-quay/oauth2-proxy/oauth2-proxy
-  tag: v7.6.0
+  # Before v7.15.5 the proxy writes the cookies and the authorization header
+  # of a failed sign-in to its log; the gate of bp-agenity runs the same version.
+  tag: v7.15.6
   pullPolicy: IfNotPresent
 
 externalSecretStoreName: vault-region1
