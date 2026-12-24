@@ -23,7 +23,10 @@
 #  (10) a HelmRelease gets a client only from a namespace of the platform's
 #       releases, and the ids of these releases are reserved;
 #  (11) an Organization's realm is created only from the realm namespace and only
-#       under the Organization's own name.
+#       under the Organization's own name;
+#  (12) every client of a registration is sent with fullScopeAllowed false: new,
+#       adopted, and an owned one on the next tick; a registration may state
+#       the field only as false.
 #
 # Usage: bash tests/app-registration-owner-guard.sh [CHART_DIR]
 # shellcheck disable=SC2015,SC2016  # pass/fail chains; ${T_DIR} is expanded by the script under test
@@ -109,7 +112,8 @@ EOF
 cat >"${TMP}/bin/curl" <<'EOF'
 #!/bin/sh
 # Keycloak and OpenBao in files: ${T_DIR}/kc/<realm>.json is the realm's client
-# list. Every write to Keycloak is a line "<method> <url>" in ${T_DIR}/writes.
+# list. Every write to Keycloak is a line "<method> <url>" in ${T_DIR}/writes, and
+# every client body it receives a line {method, client} in ${T_DIR}/bodies.
 # KC_LIST=fail fails the lookup by clientId; KC_POST=409 answers a POST so;
 # KC_DELETE=fail fails a DELETE.
 method=GET; data=""; wfmt=""; u=""
@@ -144,6 +148,9 @@ rest="${u#*/admin/realms/}"
 realm="${rest%%/*}"
 db="${T_DIR}/kc/${realm}.json"
 [ "${method}" = GET ] || printf '%s %s\n' "${method}" "${u}" >>"${T_DIR}/writes"
+case "${method}" in
+  POST|PUT) jq -c --arg m "${method}" '{method: $m, client: .}' "${body}" >>"${T_DIR}/bodies" ;;
+esac
 case "${rest}" in
   "${realm}") code=404; [ -f "${db}" ] && code=200; printf '%s' "${code}" ;;
   */clients\?clientId=*)
@@ -176,7 +183,7 @@ new_case() {
   N=$((N + 1))
   T_DIR="${TMP}/case-${N}"
   mkdir -p "${T_DIR}/tmp" "${T_DIR}/kc" "${T_DIR}/cluster" "${T_DIR}/events" "${T_DIR}/sa"
-  : >"${T_DIR}/requests"; : >"${T_DIR}/writes"; : >"${T_DIR}/openbao"; : >"${T_DIR}/applied"; : >"${T_DIR}/bao"
+  : >"${T_DIR}/requests"; : >"${T_DIR}/writes"; : >"${T_DIR}/openbao"; : >"${T_DIR}/applied"; : >"${T_DIR}/bao"; : >"${T_DIR}/bodies"
   local r o n
   for r in sovereign master acme globex; do echo '[]' >"${T_DIR}/kc/${r}.json"; done
   for o in acme globex hq; do
@@ -423,7 +430,8 @@ a mapper of another kind|.protocolMappers[0].protocolMapper = "oidc-hardcoded-cl
 an audience of another client|.protocolMappers[0].config["included.client.audience"] = "console"
 a redirect address with an open host|.redirectUris = ["https://*"]
 a redirect address without https|.redirectUris = ["http://a.example.test/"]
-another field|.fullScopeAllowed = true
+the full scope of roles|.fullScopeAllowed = true
+another field|.surrogateAuthRequired = true
 another attribute|.attributes["client.use.lightweight.access.token.enabled"] = "true"
 EOF
 
@@ -522,6 +530,50 @@ a realm that is not the one of the label|keycloak|newco|sovereign
 EOF
 new_case; org_realm keycloak newco newco; mv "${T_DIR}/cluster/ns-keycloak.json" "${T_DIR}/gone"; full_tick
 deferred "a failed read of the namespace"
+
+echo "(12) the scope of a client's tokens"
+narrow() {
+  # $1 = what, $2 = realm, $3 = clientId, $4 = the methods sent, in order: each
+  # body carried false, and so does the client that Keycloak now holds. The last
+  # PUT is the one that writes the drawn secrets (client_sso_secrets).
+  if [ "$(jq -rs 'map(.method) | join(" ")' "${T_DIR}/bodies")" = "$4" ] \
+    && jq -es 'length > 0 and all(.[]; .client.fullScopeAllowed == false)' "${T_DIR}/bodies" >/dev/null \
+    && jq -e --arg c "$3" 'map(select(.clientId == $c)) | length == 1 and .[0].fullScopeAllowed == false' "${T_DIR}/kc/$2.json" >/dev/null; then
+    pass "$1"
+  else fail "$1: sent $(jq -c '[.method, .client.fullScopeAllowed]' "${T_DIR}/bodies" | tr '\n' ' ')"; show; fi
+}
+while IFS='|' read -r ns cid realm; do
+  new_case; add "${ns}" "${cid}" "${realm}"; tick
+  served "${ns}: a registration without the field" "${ns}" "${cid}" "${realm}"
+  narrow "${ns}: the new client is sent with false" "${realm}" "${cid}" "POST PUT"
+  new_case; add "${ns}" "${cid}" "${realm}" '.fullScopeAllowed = false'; tick
+  served "${ns}: a registration that states false" "${ns}" "${cid}" "${realm}"
+  narrow "${ns}: it is sent with false" "${realm}" "${cid}" "POST PUT"
+  for value in true null '"false"' 0; do
+    new_case; add "${ns}" "${cid}" "${realm}" ".fullScopeAllowed = ${value}"; tick
+    refused "${ns}: a registration that states ${value}" "${ns}"
+    new_case; have "${realm}" "${cid}" "${ns}"; cp "${T_DIR}/kc/${realm}.json" "${T_DIR}/before"
+    add "${ns}" "${cid}" "${realm}" ".fullScopeAllowed = ${value}"; tick
+    refused "${ns}: the same with a client that is there" "${ns}"
+    cmp -s "${T_DIR}/before" "${T_DIR}/kc/${realm}.json" || fail "${ns}: the client was changed"
+  done
+  old="$(jq -nc --arg c "${cid}" '{id: "id-old", clientId: $c, fullScopeAllowed: true}')"
+  # An internal Organization adopts only what this path registered before.
+  new_case; echo "sso/${realm}/${cid}" >"${T_DIR}/bao"; seed "${realm}" "${old}"; add "${ns}" "${cid}" "${realm}"; tick
+  served "${ns}: an unmarked client with the full scope is adopted" "${ns}" "${cid}" "${realm}"
+  narrow "${ns}: the adoption is sent with false" "${realm}" "${cid}" "PUT PUT"
+  [ "$(kc_id "${realm}" "${cid}")" = id-old ] && pass "${ns}: it keeps its id" || fail "${ns}: it was created anew"
+  new_case; seed "${realm}" "$(jq -c --arg ns "${ns}" '.attributes = {"bp-sso-bridge.owner-namespace": $ns}' <<<"${old}")"
+  add "${ns}" "${cid}" "${realm}"; tick
+  served "${ns}: an owned client with the full scope" "${ns}" "${cid}" "${realm}"
+  narrow "${ns}: the next tick sends false, the registration unchanged" "${realm}" "${cid}" "PUT PUT"
+  [ "$(kc_id "${realm}" "${cid}")" = id-old ] && pass "${ns}: it keeps its id" || fail "${ns}: it was created anew"
+done <<'EOF'
+acme|agenity-acme|sovereign
+hq|langfuse|sovereign
+acme|librechat|acme
+kube-system|hubble-ui|sovereign
+EOF
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "FAIL: ${FAILURES} assertion(s)"; exit 1; fi
