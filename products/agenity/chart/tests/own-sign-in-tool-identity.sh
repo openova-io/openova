@@ -82,6 +82,7 @@ want='sh -c ln -sfn /var/chepherd/state/claude-home/.claude.json /home/chepherd/
 [ "$(yq '[.spec.template.spec.volumes[] | select(.name == "state")] | length' <<<"$sts")" = 0 ] || fail "state is an emptyDir in the default install"
 init="$(yq '.spec.template.spec.initContainers[] | select(.name == "workspace-home") | .command[2]' <<<"$sts")"
 grep -qF 'if [ -s "$h/.claude.json" ]; then' <<<"$init" || fail "the onboarding file is not written only when absent"
+grep -qF 'h=/workspace-state/claude-home' <<<"$init" || fail "the onboarding file is not written where the link leads"
 grep -qF '"hasCompletedOnboarding":true' <<<"$init" || fail "the onboarding file lost its first-run keys"
 ! grep -qF '.credentials.json' <<<"$init" || fail "the init container touches the credential file"
 
