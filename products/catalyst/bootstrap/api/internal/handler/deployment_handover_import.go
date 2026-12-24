@@ -9,13 +9,11 @@
 // This closes the data half of the mother→child contract. Combined with
 // PR #976's URL routing (clean /dashboard, /apps, /jobs etc on child),
 // the operator's Sovereign Console renders pixel-byte-byte identical to
-// the mother view at console.openova.io/sovereign/provision/<id>/<page>.
+// the mother view at <parent console>/sovereign/provision/<id>/<page>.
 //
-// Auth: NOT session-gated. The endpoint validates the request body by
-// checking that the deployment record's SovereignFQDN matches the
-// receiving cluster's own CATALYST_OTECH_FQDN env. A request to import
-// a record claiming a different FQDN is silently rejected — protects
-// against cross-cluster data poisoning.
+// Auth: no session; the route takes only a token the parent signed for this
+// Sovereign and this route (internal/parentcall). The handler then rejects a
+// record whose SovereignFQDN is not the cluster's own CATALYST_OTECH_FQDN.
 //
 // Idempotent: a record with the same id is OVERWRITTEN (the mother is the
 // source of truth; a re-fire of handover is a legitimate retry), except its

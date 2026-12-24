@@ -177,7 +177,7 @@ func main() {
 	// Handover JWT signer (issue #605) — RSA-2048 keypair lifecycle.
 	// CATALYST_HANDOVER_SIGNER_PATH must point at a writable path on the
 	// PVC; if absent the signer is nil and MintHandoverToken returns 503.
-	// Sovereign clusters leave this env unset; Catalyst-Zero sets it.
+	// The chart sets it on a parent and on a Sovereign: each signs with its own key.
 	//
 	// Backwards-compat: legacy env name CATALYST_HANDOVER_KEY_PATH is read
 	// as a fallback. Renamed (Kyverno deny-plaintext-secret-env, 2026-06-03)

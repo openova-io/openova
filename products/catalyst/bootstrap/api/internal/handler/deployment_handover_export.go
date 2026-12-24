@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -83,7 +84,7 @@ func (h *Handler) exportDeploymentToChild(dep *Deployment, fqdn string) {
 	// defaults to 20m (was a fixed 5m), retries connection errors + 5xx while
 	// the child's `api.<fqdn>` backend is still warming up, gives up on a 4xx.
 	// Most handovers succeed on attempt 2-4 (15-45s after first try).
-	outcome := postHandoverExportWithRetry(client, url, body, func(attempt int, kind string, status int, err error) {
+	outcome := postHandoverExportWithRetry(parentcall.Client(client, h.handoverSigner, fqdn, parentcall.DeploymentsImport), url, body, func(attempt int, kind string, status int, err error) {
 		switch kind {
 		case "request-error":
 			h.log.Error("deployment-export: NewRequest failed",
@@ -183,9 +184,9 @@ func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID
 	// polls a path that never appears, times out, and the chroot's kubeconfigs
 	// dir stays EMPTY forever → the placement resolver sees only the chroot's
 	// self-registered region-a → every multi-region app reads a false
-	// `singleton` (the hw174 ea30d1d816f2eee2 root cause: the real on-disk file
-	// was `…-me-east-215-b-1.yaml`, but the reconstructed key was
-	// `me-east-215-1`). Enumerating the on-disk files makes the export
+	// `singleton` (the root cause of #4000: the real on-disk file
+	// was `…-<region>-b-1.yaml`, but the reconstructed key was
+	// `<region>-1`). Enumerating the on-disk files makes the export
 	// key-agnostic — we forward whatever the secondary CPs actually deposited,
 	// regardless of how the key was derived.
 	for _, k := range onDiskSecondaryKubeconfigKeys(dir, depID) {
@@ -214,7 +215,7 @@ func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID
 		}
 	}
 
-	client := currentSecondaryKubeconfigForwardClient()
+	client := parentcall.Client(currentSecondaryKubeconfigForwardClient(), h.handoverSigner, fqdn, parentcall.SecondaryKubeconfig)
 	// Fan out one goroutine per secondary region. A slow region (whose
 	// CP cloud-init is still in flight) MUST NOT block another region
 	// that's already ready. The exec waits for all regions in a
@@ -247,7 +248,7 @@ func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID
 // catalyst-api journal shows progress instead of going silent.
 //
 // PRESENCE IS NOT USABILITY (#6015). The gate here used to be `len(raw) > 0`,
-// and that is how hw293 (dep a0077ba47e3720e5) ended up with the mothership
+// and that is how one install ended up with the mothership
 // holding a COMPLETE 2959-byte region-B kubeconfig while the only document
 // ever forwarded to the Sovereign was a 95-byte credential-less shell — no
 // contexts, no users, no CA data.
@@ -267,7 +268,7 @@ func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID
 //     os.WriteFile, which truncates before it writes, and its route is
 //     registered unconditionally in cmd/api/main.go.
 //
-// Which one produced the hw293 artefact is not decidable from here, and the
+// Which one produced that artefact is not decidable from here, and the
 // fix does not depend on the answer: a document that cannot build a client is
 // refused whichever way it arrived.
 //
@@ -430,7 +431,7 @@ func secondaryKubeconfigsDir() string {
 // source of which secondary regions exist: the secondary CPs themselves
 // deposited these files keyed by whatever `regionKey` their cloud-init chose,
 // so it is immune to the spec-reconstruction key mismatch that left the
-// chroot blind to region-b on hw174 (#4000).
+// chroot blind to region-b (#4000).
 //
 // Best-effort: an unreadable dir (e.g. the mothership has never received any
 // secondary kubeconfig) returns nil — the caller falls back to the
