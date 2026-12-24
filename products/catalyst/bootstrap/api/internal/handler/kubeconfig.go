@@ -74,11 +74,13 @@
 // bearer token, never logs the bearer hash. It logs deployment id,
 // byte length, and outcome class.
 //
-// The GET endpoint remains intentionally NOT authenticated at the
-// catalyst-api edge — it inherits whatever auth the franchise
-// console attaches. PUT is bearer-protected because the cloud-init
-// caller has no SSO context. Adding edge-auth to GET is out of
-// scope for this issue (separate ticket if needed).
+// GET needs a session and the ownership of the deployment
+// (checkOwnership). PUT is bearer-protected because the cloud-init
+// caller has no SSO context; that bearer ends when the hand-over of the
+// deployment is done (fireHandover). Both check a ?region= value against
+// the record's own regions before a path is built (package kubeconfigroute),
+// and PUT refuses a document that names a program or a file
+// (package kubeconfigrules).
 package handler
 
 import (
@@ -97,6 +99,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -138,6 +141,9 @@ func (h *Handler) GetKubeconfig(w http.ResponseWriter, r *http.Request) {
 	// fetch returned 89.167.22.182:6443 (primary), defeating D8/D9/D12
 	// per-region inspection from the CLI.
 	region := strings.TrimSpace(r.URL.Query().Get("region"))
+	if kubeconfigroute.RefuseForeignRegion(w, &dep.mu, &dep.Request, region) {
+		return
+	}
 
 	dep.mu.Lock()
 	var path string
@@ -514,6 +520,9 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	if !admitBearer(h, w, r, id, persistedHash, "to accept a kubeconfig") {
 		return
 	}
+	if kubeconfigroute.RefuseForeignRegion(w, &dep.mu, &dep.Request, region) {
+		return
+	}
 
 	if alreadySet {
 		// Single-use replay defence — once the kubeconfig has been
@@ -541,6 +550,9 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 			"error":  "empty-body",
 			"detail": "kubeconfig body is empty",
 		})
+		return
+	}
+	if kubeconfigroute.RefuseDocument(w, h.log, id, region, body) {
 		return
 	}
 

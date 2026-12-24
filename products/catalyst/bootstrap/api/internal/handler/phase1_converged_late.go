@@ -10,10 +10,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 )
 
 // Converged-late handover rescue (#3319, founder decision 2026-06-12).
@@ -330,7 +330,7 @@ var censusHelmReleases = func(kubeconfigPath string) (ready, total int, readyIDs
 	if err != nil {
 		return 0, 0, map[string]bool{}, err
 	}
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(raw)
+	cfg, err := kubeconfigrules.RESTConfig(raw)
 	if err != nil {
 		return 0, 0, map[string]bool{}, err
 	}

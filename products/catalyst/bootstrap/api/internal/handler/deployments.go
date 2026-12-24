@@ -417,6 +417,16 @@ func (d *Deployment) toRecord() store.Record {
 	}
 }
 
+// bearerHashOf is the hash of a stored record's post-back bearer, or nothing
+// when the hand-over of the deployment is done: the bearer ends there
+// (fireHandover), also for a record written before that rule existed.
+func bearerHashOf(rec store.Record) string {
+	if rec.Result != nil && (rec.Result.HandoverFiredAt != nil || rec.Result.HandoverCompletedAt != nil) {
+		return ""
+	}
+	return rec.KubeconfigBearerHash
+}
+
 // fromRecord rehydrates a Deployment from an on-disk record. Used by
 // Handler.restoreFromStore at startup.
 //
@@ -455,7 +465,7 @@ func fromRecord(rec store.Record) *Deployment {
 		pdmReservationToken:  rec.PDMReservationToken,
 		pdmPoolDomain:        rec.PDMPoolDomain,
 		pdmSubdomain:         rec.PDMSubdomain,
-		kubeconfigBearerHash: rec.KubeconfigBearerHash,
+		kubeconfigBearerHash: bearerHashOf(rec),
 		AdoptedAt:            rec.AdoptedAt,
 		OwnerEmail:           rec.OwnerEmail,
 		custody:              rec.Custody,

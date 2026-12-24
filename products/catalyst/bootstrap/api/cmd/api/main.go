@@ -231,16 +231,15 @@ func main() {
 	// and the RequireSession middleware becomes a transparent passthrough.
 	if kcAddr := os.Getenv("CATALYST_KC_ADDR"); kcAddr != "" {
 		realm := env("CATALYST_KC_REALM", "openova")
-		clientID := env("CATALYST_KC_CLIENT_ID", "catalyst-zero-ui")
-		redirectURI := os.Getenv("CATALYST_KC_REDIRECT_URI")
-		cookieSecret := os.Getenv("CATALYST_SESSION_COOKIE_SECRET")
 		jwksURL := kcAddr + "/realms/" + realm + "/protocol/openid-connect/certs"
 		authCfg := &auth.Config{
 			KeycloakAddr: kcAddr,
 			Realm:        realm,
-			ClientID:     clientID,
-			RedirectURI:  redirectURI,
-			CookieSecret: cookieSecret,
+			ClientID:     auth.ConsoleClientID(),
+			RealmIssuers: auth.RealmIssuers(realm),
+			LocalIssuer:  handler.SessionIssuer(),
+			RedirectURI:  os.Getenv("CATALYST_KC_REDIRECT_URI"),
+			CookieSecret: os.Getenv("CATALYST_SESSION_COOKIE_SECRET"),
 			JWKSCache:    auth.NewJWKSCache(jwksURL, 10*time.Minute),
 		}
 		// Wire the handover signer's public key as a fallback for self-signed
@@ -255,6 +254,7 @@ func main() {
 		log.Info("auth: Keycloak session gate enabled",
 			"addr", kcAddr,
 			"realm", realm,
+			"client", authCfg.ClientID,
 		)
 	}
 
@@ -603,7 +603,7 @@ func main() {
 				ExpectedClientID:         env("CATALYST_PIN_BROKER_CLIENT_ID", "catalyst-pin"),
 				ExpectedClientSecret:     clientSecret,
 				Signer:                   signer,
-				SessionSubjectFromCookie: makeSessionValidator(signer, log),
+				SessionSubjectFromCookie: makeSessionValidator(signer, handler.SessionIssuer(), log),
 			}
 			log.Info("oidc-provider: routes wired", "issuer", issuerURL)
 		} else {

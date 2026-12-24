@@ -94,6 +94,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/kubeconfig"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 )
 
 // envCutoverSecondaryKubeconfigsSecret overrides the Secret name (runtime-
@@ -468,6 +469,12 @@ func (h *Handler) materializeSecondaryKubeconfigsSecret(ctx context.Context, dep
 		if defects := secondaryKubeconfigDefects(string(raw)); len(defects) > 0 {
 			missing = append(missing, fmt.Sprintf("%s (%s: %d bytes, cannot build a client — missing %s)",
 				key, path, len(raw), strings.Join(defects, "+")))
+			continue
+		}
+		// The cutover Jobs give this document to kubectl, so it must hold its
+		// credentials inline like every other one the API stores.
+		if cerr := kubeconfigrules.Check(raw); cerr != nil {
+			missing = append(missing, fmt.Sprintf("%s (%s: %v)", key, path, cerr))
 			continue
 		}
 		data[sanitizeSecondaryRegionKey(key)+".yaml"] = raw

@@ -95,6 +95,9 @@ func (h *Handler) HandleDeploymentImport(w http.ResponseWriter, r *http.Request)
 		now := time.Now().UTC()
 		rec.AdoptedAt = &now
 	}
+	// The record arrives after the hand-over, where the post-back bearer has
+	// ended (see bearerHashOf).
+	rec.KubeconfigBearerHash = ""
 
 	if err := h.store.Save(rec); err != nil {
 		h.log.Error("deployment-import: store.Save failed",

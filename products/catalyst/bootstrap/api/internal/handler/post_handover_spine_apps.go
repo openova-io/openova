@@ -65,10 +65,10 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -259,7 +259,7 @@ func (h *Handler) runPostHandoverSpineApplications(dep *Deployment) {
 		h.log.Warn("spine-apps: read kubeconfig failed; skipping", "id", dep.ID, "path", kcPath, "err", err)
 		return
 	}
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(kcRaw)
+	cfg, err := kubeconfigrules.RESTConfig(kcRaw)
 	if err != nil {
 		h.log.Warn("spine-apps: parse kubeconfig failed", "id", dep.ID, "err", err)
 		return

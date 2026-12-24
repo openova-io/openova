@@ -2487,6 +2487,9 @@ func (h *Handler) fireHandover(dep *Deployment) {
 		dep.Result.HandoverFiredAt = &now
 		dep.Result.HandoverURL = handoverURL
 		dep.Result.HandoverCompletedAt = &now
+		// The post-back bearer was for the installation. It ends here, so
+		// no post-back route of this deployment admits it again.
+		dep.kubeconfigBearerHash = ""
 	}
 	dep.mu.Unlock()
 	h.persistDeployment(dep)
