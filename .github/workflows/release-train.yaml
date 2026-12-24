@@ -144,7 +144,7 @@ jobs:
           set -euo pipefail
           id="$GIVEN"
           if [ -z "$id" ]; then id="$(bash scripts/release-candidate.sh cut)"; fi
-          git fetch --quiet origin "+refs/heads/rc/$id:refs/remotes/origin/rc/$id"
+          git -c maintenance.auto=false fetch --quiet origin "+refs/heads/rc/$id:refs/remotes/origin/rc/$id"
           commit="$(bash scripts/release-candidate.sh verify "$id")"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::verify printed no commit"; exit 1; }
           # The week rule is the flight's (release-flight.yaml, on the verified commit of the candidate it installs).

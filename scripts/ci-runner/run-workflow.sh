@@ -52,7 +52,10 @@ done || true)"
 # job (pull request 10954). The time parts two plays of one process id: the disk-full requeue
 # below runs this script again by exec, same process and run folder; a reused id is another
 # run's. act has no option that names its containers.
-WF_NAME="$(yq -r '.name // ""' "$file")"
+WF_NAME="$(yq -r '.name // ""' "$file")" || {
+  echo "run-workflow: the name of $wf could not be read (yq, exit $?): the workflow does not run"
+  exit 1
+}
 [ -n "$WF_NAME" ] || WF_NAME=".github/workflows/$wf"
 mkdir -p "$run/variants"
 cp "$file" "$run/variants/$wf"

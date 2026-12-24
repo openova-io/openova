@@ -123,6 +123,7 @@ func TestListOrganizations_OrgScopedSessionSeesItsOwnOrg(t *testing.T) {
 // the guard never lets the request through.
 func TestOrgScopeGuard_OrgScoped_ReadsOrganizationsDirectory(t *testing.T) {
 	h := &Handler{log: quietLog()}
+	h.SetSovereignDepsFactory(rosterDeps("acme", "customer@acme"))
 
 	reached := false
 	guard := h.OrgScopeGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -148,7 +149,7 @@ func TestOrgScopeGuard_OrgScoped_ReadsOrganizationsDirectory(t *testing.T) {
 // holds the fix to opening a READ rather than a path.
 //
 // POST /api/v1/organizations (create) and DELETE /api/v1/organizations/{id}
-// share the read's path prefix, and pathIsOrgSafe is method-blind — so a
+// share the read's path prefix, and orgaccess.PathIsOrgSafe is method-blind — so a
 // prefix entry on the existing allowlist would hand every customer session
 // org-create AND org-delete. org_scope_test.go's wipe test states the rule this
 // control enforces from the other direction: the guard "must not become

@@ -56,6 +56,12 @@
 #      ORIGIN_USER/ORIGIN_TOKEN, and GHCR_TOKEN or GH_TOKEN for ghcr). Each
 #      missing image is named and the train is INCOHERENT; an origin that cannot
 #      be read, or no credential for it, is CANNOT READ, never a pass.
+#      With ORIGIN_COPY_MISSING=1 the images the origin lacks are first copied
+#      there from ghcr (image-path origin-copy, with the skopeo on PATH), from
+#      the same list, and then judged as always. Only the cut sets it
+#      (scripts/release-candidate.sh cut): most image builds publish to ghcr
+#      alone, so a new pin is absent at the origin until somebody brings it.
+#      Every other caller reads and writes nothing.
 #
 # ON DELEGATION — why this script calls guards instead of re-checking them
 # ───────────────────────────────────────────────────────────────────────
@@ -173,7 +179,7 @@ HISTORY_DEPTH=40
 TRAIN_OVERRIDE=""
 REF="HEAD"
 
-usage() { sed -n '2,140p' "$0"; }
+usage() { sed -n '2,147p' "$0"; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -638,6 +644,26 @@ tc_check_origin() { # <list> <origin-url> <ghcr-url>
   [ -n "$IMAGE_PATH_TOOL" ] && [ -s "$1" ] || { echo "CANNOT READ: no tool or no first-party image list"; return 2; }
   "$IMAGE_PATH_TOOL" origin-has -origin "$2" -ghcr "$3" < "$1"
 }
+# tc_copy_to_origin <list> <origin-url> <ghcr-url>: with ORIGIN_COPY_MISSING=1
+# runs image-path origin-copy on the list, and does nothing otherwise. A copy
+# that failed is a failure of check 5 with the registry's words; so is a run that
+# ended badly and named nothing. An unread registry is only noted: origin-has
+# reads it again after this and gives the verdict, whatever happened here.
+tc_copy_to_origin() { # <list> <origin-url> <ghcr-url>
+  [ "${ORIGIN_COPY_MISSING:-0}" = 1 ] || return 0
+  [ -n "$IMAGE_PATH_TOOL" ] && [ -s "$1" ] || return 0
+  local out rc=0 line named=0
+  out="$("$IMAGE_PATH_TOOL" origin-copy -origin "$2" -ghcr "$3" < "$1")" || rc=$?
+  while IFS= read -r line; do
+    case "$line" in
+      "COPY FAILED "*) fail "5 $line"; named=1 ;;
+      "CANNOT READ"*|"ORIGIN-COPY CANNOT READ"*) note "5 $line"; named=1 ;;
+      ?*) note "5 $line" ;;
+    esac
+  done <<< "$out"
+  [ "$rc" -eq 0 ] || [ "$named" -eq 1 ] || fail "5 origin-copy exited $rc and named no image (killed or crashed)"
+  return 0
+}
 # tc_judge_origin <rc> <stdout> records check 5's result from the exit code
 # AND the lines, and always records one: each MISSING line is a failure and
 # each CANNOT READ line an unread input; then 0 is ok only with the tool's
@@ -660,7 +686,7 @@ tc_judge_origin() { # <rc> <stdout>
          unread "5 origin-has exited 0 without its ORIGIN-HAS PASS line: nothing is concluded"
        fi ;;
     1) [ "$nfail" -gt 0 ] || fail "5 origin-has exited 1 and named no image"
-       note "5 a fresh install of this commit cannot pull the images named above: push them to the origin's hosted project (.github/workflows/warmup-bastion-harbor.yaml, by hand for this ref) and run again" ;;
+       note "5 a fresh install of this commit cannot pull the images named above: the cut copies the absent ones to the origin's hosted project itself (ORIGIN_COPY_MISSING=1), so read its COPY FAILED and LEFT lines above; a tag that carries another digest is never overwritten by the cut" ;;
     2) [ "$nread" -gt 0 ] || unread "5 origin-has exited 2 without a CANNOT READ line (a crash; its stderr is above): nothing is concluded" ;;
     *) fail "5 origin-has exited $rc (killed or crashed): whether the first-party images are at the origin was not measured, and the cut does not pass on that" ;;
   esac
@@ -909,6 +935,32 @@ run_self_test() {
   st_case "5 judge: the tool killed is a failure of the cut, never a pass"     1 st_judge "$T/tool-killed" "$T/fp-one"
   st_case "5 judge: exit 1 that names no image is still INCOHERENT"           1 st_judge "$T/tool-mute-1" "$T/fp-one"
   st_case "5 judge: exit 0 without the tool's PASS line is not a pass"        2 st_judge "$T/tool-no-pass" "$T/fp-one"
+  # The copy before the judgement: a stand-in tool whose origin has the image
+  # only after origin-copy ran.
+  cat > "$T/tool-copies" <<'TOOL'
+#!/bin/sh
+case "$1" in
+  origin-copy) echo "COPIED ghcr.io/openova-io/openova/catalyst-api:36440b2 sha256:0"; : > "$0.done" ;;
+  origin-has)
+    if [ -e "$0.done" ]; then echo "ORIGIN-HAS PASS 1 first-party image(s)"; exit 0; fi
+    echo "MISSING AT THE ORIGIN ghcr.io/openova-io/openova/catalyst-api:36440b2: absent"; exit 1 ;;
+esac
+TOOL
+  cat > "$T/tool-copy-fails" <<'TOOL'
+#!/bin/sh
+case "$1" in
+  origin-copy) echo "COPY FAILED ghcr.io/openova-io/openova/catalyst-api:36440b2: exit status 1: denied: quota exceeded"; exit 1 ;;
+  origin-has) echo "ORIGIN-HAS PASS 1 first-party image(s)" ;;
+esac
+TOOL
+  printf '#!/bin/sh\n[ "$1" = origin-copy ] && kill -9 $$\necho "ORIGIN-HAS PASS 1 first-party image(s)"\n' > "$T/tool-copy-killed"
+  chmod +x "$T/tool-copies" "$T/tool-copy-fails" "$T/tool-copy-killed"
+  st_case "5 copy: not asked for, nothing is written, the image is absent"    1 st_copy "" "$T/tool-copies" "$T/fp-one"
+  st_case "5 copy: ORIGIN_COPY_MISSING=0 writes nothing"                      1 st_copy 0 "$T/tool-copies" "$T/fp-one"
+  st_case "5 copy: ORIGIN_COPY_MISSING=1 copies first, then judges"           0 st_copy 1 "$T/tool-copies" "$T/fp-one"
+  st_case "5 copy: a failed copy is INCOHERENT"                               1 st_copy 1 "$T/tool-copy-fails" "$T/fp-one"
+  st_case "5 copy: a failed copy is said in the registry's words"             0 st_copy_says "$T/tool-copy-fails" "$T/fp-one" "denied: quota exceeded"
+  st_case "5 copy: the copy killed is a failure, never a pass"                1 st_copy 1 "$T/tool-copy-killed" "$T/fp-one"
   if tc_build_tool "$T"; then
     "$IMAGE_PATH_TOOL" stub -port-file "$T/ghcr.port" -indexed openova-io/openova/sovereign-ops & local ghcr_pid=$!
     "$IMAGE_PATH_TOOL" stub -port-file "$T/origin.port" -user 'robot$openova-warmup' -password origin-pw \
@@ -963,6 +1015,23 @@ st_judge() { # <tool> <list> [<origin> <ghcr>] → the verdict check 5 records f
   [ "$C_READ" -eq 0 ] || return 2
   [ "$C_FAIL" -eq 0 ] || return 1
   return 0
+}
+st_copy() { # <ORIGIN_COPY_MISSING> <tool> <list> → the verdict of check 5 with its copy step, as an exit code
+  local out rc
+  C_FAIL=0; C_READ=0; IMAGE_PATH_TOOL="$2"
+  export ORIGIN_COPY_MISSING="$1"
+  tc_copy_to_origin "$3" "http://127.0.0.1:1" "http://127.0.0.1:1" 2>/dev/null
+  out="$(tc_check_origin "$3" "http://127.0.0.1:1" "http://127.0.0.1:1" 2>/dev/null)"; rc=$?
+  unset ORIGIN_COPY_MISSING
+  tc_judge_origin "$rc" "$out"
+  [ "$C_READ" -eq 0 ] || return 2
+  [ "$C_FAIL" -eq 0 ] || return 1
+  return 0
+}
+st_copy_says() { # <tool> <list> <words> → 0 when the output of st_copy 1 holds the words
+  local out
+  out="$(st_copy 1 "$1" "$2" 2>&1)"
+  printf '%s\n' "$out" | grep -cF -- "$3" >/dev/null
 }
 st_origin_names() { # <as st_origin> <line> → 0 when the output holds the line
   local out
@@ -1392,6 +1461,7 @@ if [ "$DO_GHCR" = 1 ]; then
     export ORIGIN_USER="${ORIGIN_USER:-}" ORIGIN_TOKEN="${ORIGIN_TOKEN:-}"
     export GHCR_USER="${GHCR_USER:-openova-bot}" GHCR_TOKEN="${GHCR_TOKEN:-${GH_TOKEN:-$(gh auth token 2>/dev/null || true)}}"
     prev="$(tc_errexit_state)"; set +e
+    tc_copy_to_origin "$TMP/first-party" "$ORIGIN_REGISTRY_URL" "https://ghcr.io"
     oout="$(tc_check_origin "$TMP/first-party" "$ORIGIN_REGISTRY_URL" "https://ghcr.io" 2> "$TMP/origin.err")"; orc=$?
     tc_errexit_restore "$prev"
     if [ "$orc" -gt 1 ] && [ -s "$TMP/origin.err" ]; then sed 's/^/      | /' "$TMP/origin.err"; fi

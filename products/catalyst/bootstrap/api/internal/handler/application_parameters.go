@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
 
 // defaultedParameters returns the value to stamp into
@@ -47,7 +48,7 @@ import (
 // For bp-agenity specifically we additionally stamp `sovereignFqdn` from the
 // Sovereign's own FQDN (#4556 Item 2). The agenity chart derives the
 // openova-MCP catalyst-api URL as `https://console.<.Values.sovereignFqdn>`,
-// falling back to `console.openova.io` (the OpenOva MOTHERSHIP) when
+// falling back to the console of the mothership when
 // sovereignFqdn is empty (chart statefulset.yaml:230-231). The BSS-door
 // GitOps overlay (organization_gitops.go orgTenantBPAgenity) already stamps
 // sovereignFqdn, but the Application-CR install path here did NOT — so a
@@ -59,7 +60,7 @@ import (
 // overwrite a non-empty explicit value).
 //
 // For bp-agenity we ALSO stamp `openovaMCP.tenantHost` with the ORG's public
-// console host (#4624, live-proven on hw220 2026-07-04). The openova-MCP
+// console host (#4624, live-proven 2026-07-04). The openova-MCP
 // forwards this value as `X-Tenant-Host` on the org-scoped install path
 // (POST /api/v1/org/applications); catalyst-api resolves the caller's Org
 // namespace from it via the tenant registry. The catalyst-api base URL is the
@@ -82,10 +83,10 @@ import (
 // sovereignFQDN is the Sovereign's own FQDN (e.g. "omantel.biz"); empty on
 // the mothership / Catalyst-Zero, where the agenity install is not a
 // production path — leaving sovereignFqdn unset keeps the chart's existing
-// fail-closed default behaviour. The fourth argument, the caller's Org ref,
-// is not read: it scoped the two tool-bearer stamps that AIP-157 deleted, and
-// the two callers still pass it.
-func defaultedParameters(blueprint, topology, sovereignFQDN, _, orgConsoleHost string, explicit map[string]interface{}) map[string]interface{} {
+// fail-closed default behaviour. orgRef, the caller's Org ref, names the one
+// Organization whose members the sign-in gate of a bp-agenity admits; a value
+// the caller sent for that is replaced.
+func defaultedParameters(blueprint, topology, sovereignFQDN, orgRef, orgConsoleHost string, explicit map[string]interface{}) map[string]interface{} {
 	out := make(map[string]interface{}, len(explicit)+1)
 	for k, v := range explicit {
 		out[k] = v
@@ -95,6 +96,7 @@ func defaultedParameters(blueprint, topology, sovereignFQDN, _, orgConsoleHost s
 		stampAgenitySovereignFqdn(out, sovereignFQDN)
 		stampAgenityMCPTenantHost(out, orgConsoleHost)
 		stampAgenityGateHost(out, orgConsoleHost)
+		workspacegate.RestrictToMembers(out, orgRef)
 	}
 
 	// #5206 gap 2 — a standalone per-Org bp-openova-mcp install reuses this
@@ -161,7 +163,7 @@ const postgresModeActiveHotStandby = "active-hot-standby"
 // required nodeAffinity on — whenever the emitted parameters activate the
 // bp-postgres active-hot-standby shape.
 //
-// THE BUG IT FIXES (#5639, proven live on hw292 2026-08-03). The per-Org install
+// THE BUG IT FIXES (#5639, proven live 2026-08-03). The per-Org install
 // door emitted `{"topology":{"mode":"active-hot-standby"}}` and nothing else. The
 // chart read `.Values.topology.primary.region` off a values tree that had no such
 // key, so it rendered
@@ -169,12 +171,12 @@ const postgresModeActiveHotStandby = "active-hot-standby"
 //	openova.io/region: ""                      (the Cluster label)
 //	values: [""]                               (the required nodeAffinity)
 //
-// while all four nodes carried `openova.io/region=hw-me-east-215-a-rtz-prod`. The
-// Cluster `hw292-omani-works/postgres` sat at phase="Setting up primary" for over
+// while all four nodes carried `openova.io/region=<cloud>-<region>-a-rtz-prod`. The
+// Organization's Cluster `postgres` sat at phase="Setting up primary" for over
 // seven hours with `FailedScheduling: 0/4 nodes are available: 4 node(s) didn't
 // match Pod's node affinity/selector` — unschedulable forever, not slow. The
 // CONTROL that pins the mechanism: the cnpg/cnpg-pair primary on the same cluster
-// carried `openova.io/region=[hw-me-east-215-a-rtz-prod]` and was healthy.
+// carried `openova.io/region=[<cloud>-<region>-a-rtz-prod]` and was healthy.
 //
 // And nothing upstream noticed: Helm rendered valid YAML, the apiserver accepted
 // the Cluster, and the HelmRelease reported `install succeeded`. A customer-visible
@@ -190,9 +192,9 @@ const postgresModeActiveHotStandby = "active-hot-standby"
 // the proven host path pins. Same env, same read, same precedent as
 // renderOrganizationOverlay's D31 block (organization_gitops.go).
 //
-// Deliberately NOT used: `Application.spec.regions[0]`. On hw292 that field held
-// `me-east-215-a` — the CLOUD region — while the node label was
-// `hw-me-east-215-a-rtz-prod` (#5482 recorded all three divergent spellings on one
+// Deliberately NOT used: `Application.spec.regions[0]`. Live, that field held
+// `<region>-a` — the CLOUD region — while the node label was
+// `<cloud>-<region>-a-rtz-prod` (#5482 recorded all three divergent spellings on one
 // Application). The seed door defaults it to the literal string "primary"
 // (endpoint_handler.go), which is not a node label at all. A near-miss region is
 // exactly as unschedulable as an empty one.
@@ -282,8 +284,8 @@ func stampAgenitySovereignFqdn(params map[string]interface{}, sovereignFQDN stri
 // Org's public console host (console.<slug>.<poolParentDomain>, e.g.
 // console.nstar.omani.homes) so the chart's OPENOVA_MCP_TENANT_HOST env — the
 // X-Tenant-Host the MCP forwards on org-scoped calls — targets the ORG host,
-// not the Sovereign console host (#4624, live-proven on hw220: with
-// TENANT_HOST=console.hw220.omani.works every create_application 404'd; the
+// not the Sovereign console host (#4624, live-proven: with
+// TENANT_HOST=console.<sovereignFqdn> every create_application 404'd; the
 // moment it was set to console.nstar.omani.homes the same call returned 201).
 // The chart's `agenity.mcpTenantHost` helper prefers an explicit
 // openovaMCP.tenantHost over any derivation, so this value flows straight to
@@ -319,9 +321,9 @@ func stampAgenityMCPTenantHost(params map[string]interface{}, orgConsoleHost str
 // public agenity app host (agenity.<slug>.<poolParentDomain>, e.g.
 // agenity.nstar.omani.homes) so the chart's `agenity.gateHostname` helper
 // resolves to the ORG host instead of falling back to `agenity.<sovereignFqdn>`
-// (#4739 W-3). Live-confirmed on hw220: the MCP `create_application` door never
+// (#4739 W-3). Live-confirmed: the MCP `create_application` door never
 // sets httpRoute.hostnames, so the gate/oidc-gate HTTPRoute rendered on
-// `agenity.hw220.omani.works` — a host with NO DNS record — while the resolvable
+// `agenity.<sovereignFqdn>` — a host with NO DNS record — while the resolvable
 // Org host `agenity.nstar.omani.homes` had no route → agenity unreachable
 // externally (the API-side North Star still passed; only the human front door
 // was split-brained).
@@ -574,9 +576,7 @@ func leadingDNSLabel(ref string) string {
 // isAgenityBlueprint reports whether the blueprint id refers to bp-agenity
 // (with or without the `bp-` prefix).
 func isAgenityBlueprint(blueprint string) bool {
-	b := strings.TrimSpace(strings.ToLower(blueprint))
-	b = strings.TrimPrefix(b, "bp-")
-	return b == "agenity"
+	return workspacegate.IsWorkspace(blueprint)
 }
 
 // isPostgresBlueprint reports whether the blueprint id refers to
@@ -617,10 +617,10 @@ const stalwartTenantSharedRealm = "sovereign"
 
 // stampStalwartTenantParameters populates the two parameter groups
 // bp-stalwart-tenant needs to actually converge on this Application-CR
-// install door — #5752, live-diagnosed on hw292 funnel Org `uatco`
+// install door — #5752, live-diagnosed on a funnel Organization
 // (2026-08-06).
 //
-// THE BUG IT FIXES. `uatco-mail`'s Application CR installed through this
+// THE BUG IT FIXES. The mail Application CR installed through this
 // door with `spec.parameters: {}`. The chart's
 // `bp-stalwart-tenant.tenantDomain` helper reads `domain.primary` (or the
 // legacy/forward-looking aliases) and resolves to "" when none are set;
@@ -630,7 +630,7 @@ const stalwartTenantSharedRealm = "sovereign"
 // domain the Certificate is never created, cert-manager never materialises
 // the `stalwart-tls` Secret, and the StatefulSet's non-optional `tls`
 // Secret volume mount blocks the Pod at ContainerCreating FOREVER — live
-// kubelet Events on hw292: `MountVolume.SetUp failed for volume "tls":
+// kubelet Events: `MountVolume.SetUp failed for volume "tls":
 // secret "stalwart-tls" not found`, repeated x1737 over 2d10h. Separately,
 // the chart's OWN configSchema (platform/stalwart-tenant/blueprint.yaml)
 // declares `required: [keycloak]` + `keycloak.required: [realmURL]` — an

@@ -29,7 +29,9 @@
 #     and publishes nothing: the commit of the cut is made and judged but not pushed. Each pin
 #     whose chart it would not publish is read, and one the registry lacks is refused (exit 1);
 #     scripts/check-train-coherent.sh runs before the push without the registry and the origin,
-#     and whole once the commit is pushed. A dry run signs nothing, so it needs
+#     and whole once the commit is pushed; that whole run first copies to the origin the
+#     first-party images the commit pins and the origin lacks (skopeo on PATH, ORIGIN_USER and
+#     ORIGIN_TOKEN), and a copy that fails is exit 1 with the registry's words. A dry run signs nothing, so it needs
 #     none of the signing key, its password, keyless signing, the release writer's SSH key,
 #     cosign, syft or a git identity; with RC_REGISTRY it reads the published versions for
 #     real and says each version it would publish and sign, and that the cut's commit is not
@@ -109,8 +111,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Without git's background maintenance: its worktree prune, still running after the fetch, can
+# delete the entry of the work tree that the cut or the coherence check adds next.
 fetch() {
-  git fetch --quiet --prune origin '+refs/heads/main:refs/remotes/origin/main' \
+  git -c maintenance.auto=false fetch --quiet --prune origin '+refs/heads/main:refs/remotes/origin/main' \
     '+refs/heads/rc/*:refs/remotes/origin/rc/*'
 }
 
@@ -119,20 +123,24 @@ candidates() {
   git for-each-ref --format='%(refname:strip=4)' refs/remotes/origin/rc/ | { grep -E "$ID_RE" || true; } | sort
 }
 
-# coherence <sha>: run the coherence command in a checkout of <sha> and return its exit code.
+# coherence <sha> [1]: run the coherence command in a checkout of <sha> and return its exit code.
+# With 1 its check 5 first copies to the origin the first-party images the commit pins and the
+# origin lacks (ORIGIN_COPY_MISSING of scripts/check-train-coherent.sh; a commit older than that
+# variable ignores it). Only a cut that is no dry run asks for it; every other call sets 0, so an
+# inherited value writes nothing.
 # COHERENCE_RAN is 0 when the command could not be started at all.
 COHERENCE_RAN=0
 coherence() {
-  local rc=0
+  local rc=0 copy="${2:-0}"
   COHERENCE_RAN=0
   TMP="$(mktemp -d)"
   git worktree add --quiet --detach "$TMP/tree" "$1" >&2 || return 1
   if [ -n "${RC_COHERENCE_CMD:-}" ]; then
     COHERENCE_RAN=1
-    (cd "$TMP/tree" && bash -c "$RC_COHERENCE_CMD") >&2 || rc=$?
+    (cd "$TMP/tree" && ORIGIN_COPY_MISSING="$copy" bash -c "$RC_COHERENCE_CMD") >&2 || rc=$?
   elif [ -f "$TMP/tree/scripts/check-train-coherent.sh" ]; then
     COHERENCE_RAN=1
-    (cd "$TMP/tree" && bash scripts/check-train-coherent.sh) >&2 || rc=$?
+    (cd "$TMP/tree" && ORIGIN_COPY_MISSING="$copy" bash scripts/check-train-coherent.sh) >&2 || rc=$?
   else
     say "scripts/check-train-coherent.sh does not exist at $1"
     rc=1
@@ -298,7 +306,7 @@ cmd_cut() {
   if [ "$pushed" -eq 0 ]; then
     say "dry run: the commit of the cut is not pushed, so the versions it would publish are not in the registry: each chart pin it does not publish was read above; the coherence checks that read the registry and the origin run when it is pushed"
   else
-    coherence "$sha" || rc=$?
+    coherence "$sha" "$((1 - dry))" || rc=$?
     [ "$COHERENCE_RAN" -eq 1 ] || die "the coherence command could not run at $sha"
   fi
   if [ "$rc" -eq 2 ]; then
@@ -416,6 +424,6 @@ case "${1:-}" in
   cut) shift; cmd_cut "$@" ;;
   verify) shift; cmd_verify "$@" ;;
   prune) shift; cmd_prune "$@" ;;
-  -h|--help) sed -n '2,50p' "$0" ;;
+  -h|--help) sed -n '2,52p' "$0" ;;
   *) say "usage: release-candidate.sh cut [--commit <sha>] [--dry-run] | verify <id> | prune [--dry-run]"; exit 4 ;;
 esac

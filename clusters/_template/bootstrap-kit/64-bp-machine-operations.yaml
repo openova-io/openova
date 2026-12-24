@@ -104,9 +104,9 @@ spec:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     enabled: true
-    image: ghcr.io/openova-io/openova/catalyst-api:63f9868
+    image: ghcr.io/openova-io/openova/catalyst-api:3bb3914
     runner:
-      image: ghcr.io/openova-io/openova/machine-runner:7cb22e1@sha256:623900b82925c2f3e8bfe57a72a216c4d11d39fcd5ce135a1b3e2a058474da3c
+      image: ghcr.io/openova-io/openova/machine-runner:3bb3914@sha256:ea9e3e52d953874f044d7dd1fce6189d5499a981921a3ae5a52d081d5f26bb11
     evidence:
       endpoint: http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333
       region: us-east-1
