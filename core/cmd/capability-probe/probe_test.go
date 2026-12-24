@@ -59,6 +59,7 @@ func TestRunRefusesAMalformedBinding(t *testing.T) {
 		{"path-style missing", func(m map[string]string) { delete(m, "path-style") }, "key path-style missing"},
 		{"access key missing", func(m map[string]string) { delete(m, "access-key-id") }, "key access-key-id missing"},
 		{"secret key missing", func(m map[string]string) { delete(m, "secret-access-key") }, "key secret-access-key missing"},
+		{"ca.crt missing", func(m map[string]string) { delete(m, "ca.crt") }, "key ca.crt missing"},
 		{"secret key empty", func(m map[string]string) { m["secret-access-key"] = "\n" }, "key secret-access-key empty"},
 		{"region empty", func(m map[string]string) { m["region"] = "" }, "key region empty"},
 		{"type not s3", func(m map[string]string) { m["type"] = "gcs" }, `key type is "gcs", want s3`},
@@ -90,9 +91,39 @@ func TestRunRefusesAMalformedBinding(t *testing.T) {
 	}
 }
 
-func TestRunAcceptsAnOptionalKeyAbsentAndAClusterLocalHTTPEndpoint(t *testing.T) {
+// TestReadBindingWantsEveryKeyOfTheContract: an empty ca.crt is a binding, an absent one is not. A
+// consumer chart lists every key in its mount and the store's CSI provider fails the whole mount on an
+// absent one, so a producer that leaves a key out breaks its consumers.
+func TestReadBindingWantsEveryKeyOfTheContract(t *testing.T) {
+	for contract, c := range map[string]struct {
+		keys   []bindingKey
+		values map[string]string
+	}{
+		"object-storage v1": {objectStorageV1Keys, validBinding()},
+		"postgres v1": {postgresV1Keys, map[string]string{"type": "postgresql", "provider": "p", "host": "h", "port": "5432",
+			"database": "d", "username": "u", "password": "x", "sslmode": "require", "ca.crt": ""}},
+	} {
+		if _, err := readBinding(writeBinding(t, c.values), c.keys); err != nil {
+			t.Errorf("%s with an empty ca.crt: %v", contract, err)
+		}
+		for _, k := range c.keys {
+			less := map[string]string{}
+			for name, v := range c.values {
+				if name != k.name {
+					less[name] = v
+				}
+			}
+			want := "key " + k.name + " missing"
+			if _, err := readBinding(writeBinding(t, less), c.keys); err == nil || err.Error() != want {
+				t.Errorf("%s without %s: error %v, want %q", contract, k.name, err, want)
+			}
+		}
+	}
+}
+
+func TestRunAcceptsAnEmptyCAAndAClusterLocalHTTPEndpoint(t *testing.T) {
 	keys := validBinding()
-	delete(keys, "ca.crt")
+	keys["ca.crt"] = ""
 	keys["endpoint"] = "http://seaweedfs-s3.seaweedfs.svc.cluster.local:1"
 	b, err := readBinding(writeBinding(t, keys), objectStorageV1Keys)
 	if err != nil {

@@ -370,11 +370,17 @@ capabilityBinding:
     role: postgres-binding
   # How long the binder waits for the role and the database to exist.
   wait: 8m
+  # Of the binding Job and of the removal Job. Both limits are written here: the
+  # baseline policy resource-limits (platform/kyverno-policies) reads the Job,
+  # not the Pod, so a LimitRange default does not satisfy it. The probe mostly
+  # waits (one look at the cluster every 10 seconds); the limit is the one of
+  # the chart's other Jobs.
   resources:
     requests:
       cpu: 10m
       memory: 32Mi
     limits:
+      cpu: 200m
       memory: 64Mi
 
 # ── Role passwords (SEC-231) ────────────────────────────────────────────

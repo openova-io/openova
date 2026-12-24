@@ -61,6 +61,7 @@ func TestDispatch(t *testing.T) {
 		{[]string{"independence-begin"}, 1, `{"command":"independence-begin","result":"failed","evidence":[],"error":"usage: independence-begin --run <id> [--status-namespace <ns>] [--status-configmap <name>]"}`},
 		{[]string{"origin-login-drop", "--run", "r1"}, 1, `{"command":"origin-login-drop","result":"failed","evidence":[],"error":"usage: origin-login-drop --run <id> --variables-name <configmap> [--variables-namespace <ns>] [--pull-secret-namespace <ns>] [--secondary-kubeconfigs <dir>] [--status-namespace <ns>] [--status-configmap <name>]"}`},
 		{[]string{"release-sync", "--channel", "stable"}, 1, `{"command":"release-sync","result":"failed","evidence":[],"error":"usage: release-sync"}`},
+		{[]string{"pack-push", "x"}, 1, `{"command":"pack-push","result":"failed","evidence":[],"error":"usage: pack-push"}`},
 		{[]string{"release-login", "x"}, 1, `{"command":"release-login","result":"failed","evidence":[],"error":"usage: release-login"}`},
 		{[]string{"ca-pools"}, 1, `{"command":"ca-pools","result":"failed","evidence":[],"error":"usage: ca-pools <pool> [<pool> ...]"}`},
 		{[]string{"seed-repo"}, 1, `{"command":"seed-repo","result":"failed","evidence":[],"error":"usage: seed-repo --region <id> --git-url <url> (--git-token-file <file> | --git-token-secret <namespace>/<name>) [--followers <id>,...] [--peer-kubeconfigs <folder>] [--repo <owner>/<name>]"}`},

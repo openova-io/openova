@@ -111,8 +111,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Without git's background maintenance: its worktree prune, still running after the fetch, can
+# delete the entry of the work tree that the cut or the coherence check adds next.
 fetch() {
-  git fetch --quiet --prune origin '+refs/heads/main:refs/remotes/origin/main' \
+  git -c maintenance.auto=false fetch --quiet --prune origin '+refs/heads/main:refs/remotes/origin/main' \
     '+refs/heads/rc/*:refs/remotes/origin/rc/*'
 }
 

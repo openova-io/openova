@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 40
+adr_next: 44
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -10871,6 +10871,41 @@ packages:
   ticket_rev: 4
   dropped: false
   delivers: A PostgresInstance on a Huawei Sovereign gets a managed PostgreSQL server in the network of one region, per database its own login role, the database it owns and its extensions, and the nine keys of postgres v1 at the binding path of its consumer in OpenBao, through the unit module day2/postgresinstance and the Composition postgresinstance-native, and gate check CLD-G19 gets its check.
+- id: CLD-223
+  title: "Extra public UDP ports on the balancer, both clouds"
+  area: CLD
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: [NET-333]
+  after: []
+  touches:
+  - infra/providers/huawei/**
+  - infra/providers/aws/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -qsE '^ +(- )?protocol: \"?udp\"?$' products/*/blueprint.yaml && echo present || echo absent"
+    expect: "present"
+  acceptance:
+  - id: A1
+    run: "cd infra/providers/huawei && test -f tests/public-udp-ports.tftest.hcl && tofu init -backend=false -input=false > /dev/null && tofu validate && tofu test -filter=tests/public-udp-ports.tftest.hcl"
+  - id: A2
+    run: "cd infra/providers/aws && test -f tests/public-udp-ports.tftest.hcl && tofu init -backend=false -input=false > /dev/null && tofu validate && tofu test -filter=tests/public-udp-ports.tftest.hcl"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 15
+    lines: 600
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "A UDP port in the input `extra_public_udp_ports` reaches the pod in the edge namespace on both clouds, with the caller's own address and without a node port."
 - id: SOV-010
   title: Record the cutover result of the baseline provision and correct the lifecycle documents
   area: SOV
@@ -22426,6 +22461,41 @@ packages:
   ticket_rev: 1
   dropped: false
   delivers: bp-powerdns-admin reads its sign-on client secret through OIDC_OAUTH_SECRET_FILE from a file that the Secrets Store CSI driver mounts from the OpenBao path mounted/data/powerdns-admin/shared/sso-oidc/e1, which bp-sso-bridge writes with its write-only producer identity; the ExternalSecret, the Secret pda-sso-oidc-credentials, the init gate wait-for-oidc and the Reloader annotation are gone, kit slot 11a asks bp-sso-bridge for the mounted copy and for no ExternalSecret of its own, and the register entry pda-sso-oidc and the allow-list counts of it are deleted.
+- id: SEC-346
+  title: "The release cut signs a product image given by digest"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: [PRD-801]
+  after: []
+  touches:
+  - scripts/release-candidate.sh
+  - tools/guards/cmd/release-cut/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -rqs TestProductImageByDigestIsSigned tools/guards/cmd/release-cut && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && cd tools/guards && go vet ./cmd/release-cut/ && go test -count=1 -v ./cmd/release-cut/ > \"$d/out\" 2>&1 && for t in TestProductImageByDigestIsSigned TestProductImageWithoutDigestFails TestUnlistedProductImageFails; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+  - id: A2
+    run: "bash -n scripts/release-candidate.sh && grep -q -F 'product-images' scripts/release-candidate.sh"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 15
+    lines: 600
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "The release cut signs a product image that is listed by digest and stops on one that is not listed or has no digest."
 - id: NET-010
   title: Close peer and stale ports on the reference provider
   area: NET
@@ -27171,6 +27241,76 @@ packages:
   ticket_rev: 1
   dropped: false
   delivers: GET http://console.<fqdn>/ on port 80 of a gateway node answers 301 to https://console.<fqdn>/ instead of 404 (gate check NET-G17), because a redirect-only HTTPRoute on the port-80 listener of the shared Gateway holds the console host.
+- id: NET-332
+  title: "The public UDP port of a product: who admits it and where its pod runs"
+  area: NET
+  epic: null
+  type: decision
+  wave: W2
+  size: XS
+  lane: CONTRACTS
+  depends_on: []
+  after: []
+  touches:
+  - docs/SECURITY.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c '0043-a-public-udp-port' docs/SECURITY.md"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "for w in 0043-a-public-udp-port-of-a-product.md extraPublicUdpPorts NET-333 CLD-223; do grep -q -F \"$w\" docs/SECURITY.md || { echo \"$w\"; exit 1; }; done"
+  - id: A2
+    run: "grep -q -F extraPublicUdpPorts docs/SECURITY.md && python3 scripts/check-doc-state.py && python3 scripts/check-repo-hygiene.py paths"
+  rollback: revert
+  adr: 43
+  due: null
+  budget:
+    files: 5
+    lines: 150
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "The security document states the rule of ADR-0043 for a public UDP port of a product, and says that it is not built yet."
+- id: NET-333
+  title: "An edge namespace admits only the listed public UDP ports"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: [NET-332]
+  after: []
+  touches:
+  - platform/kyverno-policies/**
+  - products/catalyst/chart/crds/blueprint.yaml
+  - products/catalyst/chart/crds/tests/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -qsE '^ +(- )?protocol: \"?udp\"?$' products/*/blueprint.yaml && echo present || echo absent"
+    expect: "present"
+  acceptance:
+  - id: A1
+    run: "bash platform/kyverno-policies/chart/tests/edge-udp-host-ports.sh && bash platform/kyverno-policies/chart/tests/suites-current.sh"
+  - id: A2
+    run: "grep -q -E '^ +clientAddress:' products/catalyst/chart/crds/blueprint.yaml && python3 scripts/check-blueprint-schema.py"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 15
+    lines: 600
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "A pod opens a UDP port of its node only in the edge namespace and only when the sovereign-admin listed that port."
 - id: SVC-010
   title: Decision record and glossary edits
   area: SVC
@@ -30185,6 +30325,312 @@ packages:
   ticket_rev: 1
   dropped: false
   delivers: "The v1alpha1 entry leaves the versions list of the Blueprint definition, so v1 is the only version served and stored. The files generated from the definition and the valid sample follow, and the workflow that applies the definition to a real API server proves it. It starts when every Blueprint card is on v1 and SVC-040 has been on main for one release train: a gate record of the cloud environment, written by the gate workflow, names a candidate whose tree holds the done marker of SVC-040. Stop condition: Go code outside tests still writes a Blueprint object as v1alpha1."
+- id: SVC-366
+  title: "An Organization orders its own Valkey instance from the catalog"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W2
+  size: M
+  lane: CHARTS
+  depends_on: [SEC-264]
+  after: [SVC-373]
+  touches:
+  - platform/valkey-instance/**
+  - docs/generated/components.md
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
+  - docs/ARCHITECTURE.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e platform/valkey-instance && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; c=platform/valkey-instance/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template vk \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -x 'kind: StatefulSet')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: Secret$|type: NodePort|type: LoadBalancer')\" = 0 && for t in no-secret-object no-nodeport own-namespace-only two-instances; do bash \"$c/tests/$t.sh\" || exit 1; done"
+  - id: A2
+    run: "b=platform/valkey-instance/blueprint.yaml; grep -q -x '  visibility: unlisted' \"$b\" && grep -q -x '    sold: false' \"$b\" && grep -q -x '  multiInstance:' \"$b\" && grep -q -F '\"id\": \"bp-valkey-instance\"' products/catalyst/bootstrap/api/internal/catalog/blueprints.json"
+  - id: A3
+    run: "test -f platform/valkey-instance/chart/Chart.yaml && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 60
+    lines: 3000
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "An Organization installs its own Valkey server from the catalog, as a cache or as a durable store, with its own mounted password and no shared instance."
+- id: SVC-367
+  title: "One write address follows the primary of a Valkey pair"
+  area: SVC
+  epic: null
+  type: spike
+  wave: W2
+  size: S
+  lane: SPIKE
+  depends_on: [SVC-366]
+  after: []
+  touches:
+  - docs/ledger/plan/spikes/SVC-367.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e docs/ledger/plan/spikes/SVC-367.md && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "f=docs/ledger/plan/spikes/SVC-367.md; for h in Question Setup Result Decision 'Not measured'; do grep -q -x \"## $h\" \"$f\" || exit 1; done; test \"$(grep -c -E '^\\| ([1-9]|10) \\|' \"$f\")\" = 10"
+  - id: A2
+    run: "test -f docs/ledger/plan/spikes/SVC-367.md && python3 scripts/check-doc-state.py && python3 scripts/check-repo-hygiene.py paths"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 15
+    lines: 600
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "A measured record states whether one write address can follow the primary of a Valkey pair, with the seconds without writes and the lost writes of ten kills."
+- id: SVC-368
+  title: "A Valkey instance with one replica and failover"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W3
+  size: S
+  lane: CHARTS
+  depends_on: [SVC-366, SVC-367]
+  after: []
+  touches:
+  - platform/valkey-instance/**
+  - docs/generated/components.md
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -f platform/valkey-instance/chart/tests/replica-on.sh && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "c=platform/valkey-instance/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && bash \"$c/tests/replica-off-is-unchanged.sh\" && bash \"$c/tests/replica-on.sh\""
+  - id: A2
+    run: "test -f platform/valkey-instance/chart/tests/replica-on.sh && for t in no-secret-object no-nodeport own-namespace-only two-instances; do bash \"platform/valkey-instance/chart/tests/$t.sh\" || exit 1; done && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 15
+    lines: 600
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "An Organization turns on one replica of its Valkey instance, and writes go on through the same address after the primary dies."
+- id: SVC-369
+  title: "The Valkey card of the platform declares only what its chart does"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W2
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - platform/valkey/blueprint.yaml
+  - docs/generated/components.md
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c 'sentinel-failover' platform/valkey/blueprint.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "test \"$(grep -c -i sentinel platform/valkey/blueprint.yaml)\" = 0 && python3 scripts/check-blueprint-schema.py"
+  - id: A2
+    run: "test \"$(grep -c 'sentinel-failover' platform/valkey/blueprint.yaml)\" = 0 && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 5
+    lines: 150
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "The card of the platform's Valkey declares one server without failover, which is what its chart runs."
+- id: SVC-370
+  title: "A Blueprint whose chart another repository builds enters by a register"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: [PRD-801, SEC-346]
+  after: []
+  touches:
+  - platform/_catalog/external.yaml
+  - scripts/generate-catalog.py
+  - tools/guards/cmd/release-cut/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e platform/_catalog/external.yaml && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "test -f platform/_catalog/external.yaml && grep -q -F 'external.yaml' scripts/generate-catalog.py && python3 scripts/generate-catalog.py --self-test && python3 scripts/generate-catalog.py --check"
+  - id: A2
+    run: "d=\"$(mktemp -d)\" && cd tools/guards && go vet ./cmd/release-cut/ && go test -count=1 -v ./cmd/release-cut/ > \"$d/out\" 2>&1 && for t in TestExternalChartByDigest TestExternalChartWrongDigestFails; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 60
+    lines: 3000
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "A chart built in another repository enters the catalog by one register entry with its digests, and a digest that does not match fails the release cut."
+- id: SVC-371
+  title: "The documents name NATS JetStream for the events of a product"
+  area: SVC
+  epic: null
+  type: doc
+  wave: W2
+  size: XS
+  lane: CONTRACTS
+  depends_on: []
+  after: []
+  touches:
+  - docs/ARCHITECTURE.md
+  - docs/STATUS.md
+  - platform/nats-jetstream/README.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c 'bp-strimzi' docs/ARCHITECTURE.md"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "for f in docs/ARCHITECTURE.md docs/STATUS.md platform/nats-jetstream/README.md; do test \"$(grep -c -i strimzi \"$f\")\" = 0 && grep -q -F '0041-product-events-on-an-own-jetstream-instance.md' \"$f\" || { echo \"$f\"; exit 1; }; done"
+  - id: A2
+    run: "test \"$(grep -c -i strimzi docs/ARCHITECTURE.md)\" = 0 && python3 scripts/check-doc-state.py && python3 scripts/check-repo-hygiene.py paths"
+  rollback: revert
+  adr: 41
+  due: null
+  budget:
+    files: 5
+    lines: 150
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "The architecture, the status page and the README of NATS JetStream tell a product to run its events on its own NATS JetStream instance, as ADR-0041 decides."
+- id: SVC-372
+  title: "A product installs its own NATS JetStream instance with a mounted credential"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W2
+  size: M
+  lane: CHARTS
+  depends_on: [SEC-264]
+  after: [SVC-371]
+  touches:
+  - platform/nats-jetstream/**
+  - docs/generated/components.md
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/upstream-literals-baseline.txt
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e platform/nats-jetstream/chart/tests/product-instance.sh && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "for t in platform-render-unchanged product-instance; do bash \"platform/nats-jetstream/chart/tests/$t.sh\" || exit 1; done"
+  - id: A2
+    run: "c=platform/nats-jetstream/chart; test -f \"$c/tests/product-instance.sh\" && helm lint \"$c\" > /dev/null && for t in \"$c\"/tests/*.sh; do bash \"$t\" || exit 1; done"
+  - id: A3
+    run: "grep -q -E '^  visibility: listed( |$)' platform/nats-jetstream/blueprint.yaml && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 60
+    lines: 3000
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "A product installs its own instance of the NATS JetStream Blueprint with a mounted credential, and nobody outside its namespace or without the credential can use it."
+- id: SVC-373
+  title: "The documents name no graph database as a catalog item"
+  area: SVC
+  epic: null
+  type: doc
+  wave: W2
+  size: XS
+  lane: CONTRACTS
+  depends_on: []
+  after: [SVC-371]
+  touches:
+  - docs/ARCHITECTURE.md
+  - docs/BUSINESS-STRATEGY.md
+  - docs/ROADMAP.md
+  - docs/SRE.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c 'bp-neo4j' docs/ARCHITECTURE.md"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "for f in docs/ARCHITECTURE.md docs/BUSINESS-STRATEGY.md docs/ROADMAP.md docs/SRE.md; do test \"$(grep -c -i neo4j \"$f\")\" = 0 || { echo \"$f\"; exit 1; }; done; grep -q -F '0042-no-graph-database-in-the-catalog.md' docs/ARCHITECTURE.md"
+  - id: A2
+    run: "test \"$(grep -c 'bp-neo4j' docs/ARCHITECTURE.md)\" = 0 && python3 scripts/check-doc-state.py && python3 scripts/check-repo-hygiene.py paths"
+  rollback: revert
+  adr: 42
+  due: null
+  budget:
+    files: 5
+    lines: 150
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "The architecture, the strategy, the roadmap and the reliability guide list no graph database, and the architecture sends a product's graph to PostgreSQL, as ADR-0042 decides."
 - id: CTL-010
   title: 'Guard: no new direct cluster write'
   area: CTL
@@ -34928,6 +35374,42 @@ packages:
   ticket_rev: 2
   dropped: false
   delivers: 'Check CTL-G10 registers itself with RegisterCheck and runs as expected-fail: on a Sovereign of two regions it measures, read-only, the bound behind each number of decision record 0027 R1 (each Git server on its own database, no one-minute copy job, the follower at most 60 seconds behind the writer, every database pair at dataDurability required in synchronous streaming out of its region, each OpenBao serving its own store), and it fails on its last step until a loss drill measures the recovery times; the package that implements promotion by commit adds the drill and sets the check to required.'
+- id: CTL-821
+  title: "Publish refuses a chart archive it would drop, and says what happens next"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W2
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/blueprints.go
+  - products/catalyst/bootstrap/api/internal/handler/blueprints_test.go
+  - products/catalyst/bootstrap/api/internal/handler/blueprints_wire_compat_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c 'blueprint-controller will reconcile within' products/catalyst/bootstrap/api/internal/handler/blueprints.go"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && cd products/catalyst/bootstrap/api && go vet ./internal/handler/ && go test -count=1 -v -run 'Publish|Blueprint' ./internal/handler/ > \"$d/out\" 2>&1 && for t in TestPublishRefusesChartArchive TestPublishAnswerNamesNoController; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+  - id: A2
+    run: "test \"$(grep -c 'blueprint-controller will reconcile' products/catalyst/bootstrap/api/internal/handler/blueprints.go)\" = 0"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 5
+    lines: 150
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "A publish that carries a chart archive is refused with the reason, and the answer to a publish states the real next step."
 - id: CMP-005
   title: 'Decision record: the compliance plane'
   area: CMP
@@ -55122,3 +55604,303 @@ packages:
   ticket_rev: 1
   dropped: false
   delivers: The open-banking product has an adapter template, a Go program that serves the ledger port and answers UNIMPLEMENTED for every operation, and a guide that maps each operation of the port to what a core-banking system must supply.
+- id: PRD-801
+  title: "bp-ping: chart, card and function test"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: [SEC-264, SVC-366]
+  after: []
+  touches:
+  - products/ping/**
+  - docs/generated/components.md
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e products/ping && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; c=products/ping/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+  - id: A2
+    run: "set -o pipefail; c=products/ping/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart ping --release p"
+  - id: A3
+    run: "b=products/ping/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 35
+    lines: 3400
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "An Organization installs Ping from the catalog with one chart, one card and one function test, and signs in through the platform."
+- id: PRD-802
+  title: "bp-talentmesh: chart, card and function test"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: [PRD-801, SVC-372]
+  after: []
+  touches:
+  - products/talentmesh/**
+  - docs/generated/components.md
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e products/talentmesh && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; c=products/talentmesh/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+  - id: A2
+    run: "set -o pipefail; c=products/talentmesh/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart talentmesh --release p"
+  - id: A3
+    run: "b=products/talentmesh/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 35
+    lines: 3400
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "An Organization installs TalentMesh from the catalog with one chart, one card and one function test, and signs in through the platform."
+- id: PRD-803
+  title: "bp-cinova: chart, card and function test"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: [PRD-801]
+  after: []
+  touches:
+  - products/cinova/**
+  - docs/generated/components.md
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e products/cinova && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; c=products/cinova/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+  - id: A2
+    run: "set -o pipefail; c=products/cinova/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart cinova --release p"
+  - id: A3
+    run: "b=products/cinova/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+  - id: A4
+    run: "set -o pipefail; c=products/cinova/chart; for k in graph-export:CronJob graph-restore:Job; do o=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" --show-only \"templates/${k%%:*}.yaml\")\" && test \"$(printf '%s\\n' \"$o\" | grep -c -E \"^kind: ${k##*:}$\")\" != 0 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^ +(- )?image: ')\" != 0 && test \"$(printf '%s\\n' \"$o\" | grep -E '^ +(- )?image: ' | grep -c -v -E '@sha256:[0-9a-f]{64}\"?$')\" = 0 || { echo \"not as asked: $k\"; exit 1; }; done; n=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" --show-only \"templates/graph-networkpolicy.yaml\")\" && printf '%s\\n' \"$n\" | grep -q -E '^kind: NetworkPolicy$' && printf '%s\\n' \"$n\" | grep -q -E '^ +- \"?Egress\"?$' && printf '%s\\n' \"$n\" | grep -q -E '^  egress: \\[\\]$' && printf '%s\\n' \"$n\" | grep -q -E '^ +- podSelector:$' && test \"$(printf '%s\\n' \"$n\" | grep -c -E 'ipBlock|namespaceSelector|podSelector: \\{\\}')\" = 0"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 35
+    lines: 3400
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "An Organization installs Cinova from the catalog with one chart, one card and one function test, and signs in through the platform."
+- id: PRD-804
+  title: "bp-iogrid: chart, card and function test"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: [PRD-801]
+  after: []
+  touches:
+  - products/iogrid/**
+  - docs/generated/components.md
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e products/iogrid && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; c=products/iogrid/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+  - id: A2
+    run: "set -o pipefail; c=products/iogrid/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart iogrid --release p"
+  - id: A3
+    run: "b=products/iogrid/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 35
+    lines: 3400
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "An Organization installs ioGrid from the catalog with one chart, one card and one function test, and signs in through the platform."
+- id: PRD-805
+  title: "bp-vcard: chart, card and function test"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: [PRD-801]
+  after: []
+  touches:
+  - products/vcard/**
+  - docs/generated/components.md
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e products/vcard && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; c=products/vcard/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+  - id: A2
+    run: "set -o pipefail; c=products/vcard/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart vcard --release p"
+  - id: A3
+    run: "b=products/vcard/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 35
+    lines: 3400
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "An Organization installs vCard from the catalog with one chart, one card and one function test, and signs in through the platform."
+- id: PRD-806
+  title: "bp-arsvp: chart, card and function test"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: [PRD-801]
+  after: []
+  touches:
+  - products/arsvp/**
+  - docs/generated/components.md
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "test -e products/arsvp && echo present || echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; c=products/arsvp/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Deployment|StatefulSet)$')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: (Secret|ClusterRole)$|type: NodePort|image: .*:latest')\" = 0"
+  - id: A2
+    run: "set -o pipefail; c=products/arsvp/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart arsvp --release p"
+  - id: A3
+    run: "b=products/arsvp/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 35
+    lines: 3400
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "An Organization installs ARSVP from the catalog with one chart, one card and one function test, and signs in through the platform."
+- id: PRD-807
+  title: "The runbook says how a product becomes a catalog item"
+  area: PRD
+  epic: null
+  type: doc
+  wave: W4
+  size: XS
+  lane: CONTRACTS
+  depends_on: [PRD-801]
+  after: []
+  touches:
+  - docs/RUNBOOKS.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c '^### Product as a catalog item$' docs/RUNBOOKS.md"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && awk '/^##+ /{p=0} /^### Product as a catalog item$/{p=1} p' docs/RUNBOOKS.md > \"$d/s\" && for w in ADR-0018 ADR-0020 ADR-0041 ADR-0042 ADR-0043 bp-postgres bp-valkey-instance bp-nats-jetstream; do grep -q -F \"$w\" \"$d/s\" || { echo \"$w\"; exit 1; }; done"
+  - id: A2
+    run: "grep -q -x '### Product as a catalog item' docs/RUNBOOKS.md && python3 scripts/check-doc-state.py && python3 scripts/check-repo-hygiene.py paths"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 5
+    lines: 150
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "One section of the runbook takes a product team from its image to an installed catalog item, with inputs, rules and checks."

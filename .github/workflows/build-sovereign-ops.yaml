@@ -65,6 +65,10 @@ on:
       # reference (release_forms_test.go).
       - 'platform/*/blueprint.yaml'
       - 'products/*/blueprint.yaml'
+      # read by the releasebuild package's test of the images a controller
+      # starts (handed_test.go).
+      - 'platform/guacamole/chart/**'
+      - 'platform/machine-operations/chart/**'
       - 'platform/_capabilities/object-storage.yaml'
       - 'platform/openbao/chart/values.yaml'
       - 'platform/kagent/chart/values.yaml'
