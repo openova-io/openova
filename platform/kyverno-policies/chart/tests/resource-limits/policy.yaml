@@ -40,8 +40,6 @@ spec:
         object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec :
         object.spec.template.spec
   validations:
-    # Read at spec.template for every kind. A CronJob has no spec.template, so
-    # it never complies (the legacy pattern read the same path; measured).
     - expression: >-
         has(variables.podSpec.containers) && variables.podSpec.containers.all(c,
         string(c.?resources.?limits.?cpu.orValue('')) != '' &&

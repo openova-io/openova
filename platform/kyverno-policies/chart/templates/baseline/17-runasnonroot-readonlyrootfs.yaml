@@ -47,9 +47,6 @@ spec:
   matchConditions:
     - name: exclude-namespaces
       expression: {{ include "bp-kyverno-policies.excludeNamespacesExpr" .Values.compliancePolicies.runAsNonRootReadonlyRootFs.excludeNamespaces | quote }}
-  # Both validations read spec.template for every kind. A CronJob has no
-  # spec.template, so it never complies (the legacy patterns read the same
-  # path; measured).
   variables:
     # The Pod spec at the real path of each kind.
     - name: podSpec
