@@ -65,15 +65,15 @@ check "the function test has the backend's settings" \
   "$(yq ea 'select(.kind == "Pod") | .spec.containers[0].env' "$TMP/full.yaml")"
 check "no environment value comes from a Secret" "0" "$(grep -c 'valueFrom\|secretKeyRef\|envFrom' "$TMP/full.yaml" || true)"
 yq ea 'select(.kind == "ConfigMap") | .data."client.json"' "$TMP/full.yaml" > "$TMP/client.json"
-check "the sign-in client goes to the realm of the Organization" "acme default.arsvp" \
+check "the sign-in client goes to the realm of the Organization" "acme default-arsvp" \
   "$(query "$TMP/full.yaml" 'select(.kind == "ConfigMap") | (.data.realm, .metadata.labels."sso.openova.io/app-registration")')"
-check "the client, the audience of its tokens and the backend's setting are one id" "default.arsvp default.arsvp default.arsvp" \
+check "the client, the audience of its tokens and the backend's setting are one id" "default-arsvp default-arsvp default-arsvp" \
   "$(yq -p json '[.clientId, .protocolMappers[0].config."included.client.audience"] | join(" ")' "$TMP/client.json") $(env_of "$TMP/full.yaml" CLIENT_ID)"
 check "the client is public with PKCE and has no groups or roles" "true S256 false basic email offline_access" \
   "$(yq -p json '[.publicClient, .attributes."pkce.code.challenge.method", .fullScopeAllowed, .defaultClientScopes[], .optionalClientScopes[]] | join(" ")' "$TMP/client.json")"
-check "one exact redirect address and origin per extension" \
-  "https://lkbcgfglbiglkbjefmbfdgpkcaohcpkc.chromiumapp.org/ chrome-extension://lkbcgfglbiglkbjefmbfdgpkcaohcpkc" \
-  "$(yq -p json '[.redirectUris[], .webOrigins[]] | join(" ")' "$TMP/client.json")"
+check "one exact redirect address per extension, and no web origin" \
+  "https://lkbcgfglbiglkbjefmbfdgpkcaohcpkc.chromiumapp.org/ false" \
+  "$(yq -p json '[.redirectUris[], has("webOrigins")] | join(" ")' "$TMP/client.json")"
 
 helm template arsvp "$CHART_DIR" -f "$CHART_DIR/ci/render-values.yaml" \
   --set global.imageRegistry=registry.example.org/proxy --set image.tag=1.2.3 > "$TMP/mirror.yaml"
@@ -97,10 +97,13 @@ read -r id_b label_b <<< "$(client_of arsvp-with-quite-a-long-name-of-its-own-b)
 check "a long client id is cut to a label, the same in both places" "63 $id_a 63 $id_b" "${#id_a} $label_a ${#id_b} $label_b"
 check "two long names that differ only at the end keep two client ids" "different" "$([ "$id_a" = "$id_b" ] && echo same || echo different)"
 
+helm template arsvp "$CHART_DIR" --set identity.issuerURL=https://auth.example.org/realms/sovereign > "$TMP/staff.yaml"
+check "the platform's realm is taken; bp-sso-bridge decides who may register there" "sovereign default-arsvp default-arsvp" \
+  "$(query "$TMP/staff.yaml" 'select(.kind == "ConfigMap") | (.data.realm, .metadata.labels."sso.openova.io/app-registration")') $(env_of "$TMP/staff.yaml" CLIENT_ID)"
+refused "a client id that is no DNS label" 'is not a lower-case DNS label' --set identity.clientID=Acme.arsvp
 refused "an issuer without https" 'the issuer "http://auth.example.org/realms/acme" is not' --set identity.issuerURL=http://auth.example.org/realms/acme
 refused "an issuer that is no realm" 'the issuer "https://auth.example.org" is not' --set identity.issuerURL=https://auth.example.org
-refused "the realm sovereign" 'is the platform.s own' --set identity.issuerURL=https://auth.example.org/realms/sovereign
-refused "the realm master" 'is the platform.s own' --set identity.issuerURL=https://auth.example.org/realms/master
+refused "the realm master" 'administers Keycloak' --set identity.issuerURL=https://auth.example.org/realms/master
 helm template arsvp "$CHART_DIR" --set telemetry.endpoint= > "$TMP/quiet.yaml"
 check "without a collector nothing is sent and no way there is open" "0" "$(grep -c 'OTEL_\|opentelemetry' "$TMP/quiet.yaml" || true)"
 helm template arsvp "$CHART_DIR" --set telemetry.endpoint=http://otel.obs.svc.cluster.local:14317 > "$TMP/otel.yaml"

@@ -28,7 +28,8 @@ identity:
   # install through the platform can set it yet.
   issuerURL: ""
   # The extension's client in that realm, and the audience its access tokens must carry. Empty:
-  # <namespace>.<release>, cut to 63 characters, because two installs may share a realm. The extension asks the backend for it.
+  # <namespace>-<release>, cut to 63 characters, because two installs may share a realm. One lower-case DNS
+  # label. The extension asks the backend for it.
   clientID: ""
   # Where a Pod reads the realm's signing keys.
   keycloakURL: http://keycloak.keycloak.svc.cluster.local

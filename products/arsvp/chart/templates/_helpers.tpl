@@ -23,23 +23,26 @@ catalyst.openova.io/blueprint: bp-arsvp
 {{- with .Values.image.digest }}@{{ . }}{{ end }}
 {{- end }}
 
-{{/* The address of the readers' realm, or empty. The two realms that are never one of readers are refused. */}}
+{{/* The address of the readers' realm, or empty. Which Organization may register a client in which realm is
+decided by bp-sso-bridge; Keycloak's administration realm is never one of readers. */}}
 {{- define "arsvp.issuer" -}}
 {{- $issuer := .Values.identity.issuerURL }}
 {{- if and $issuer (not (regexMatch "^https://[^/?#@\\s]+/realms/[A-Za-z0-9_-]+$" $issuer)) }}
 {{- fail (printf "bp-arsvp: the issuer %q is not https://<host>/realms/<realm>" $issuer) }}
 {{- end }}
-{{- if has (last (splitList "/" $issuer) | lower) (list "master" "sovereign") }}
-{{- fail (printf "bp-arsvp: the realm of %q is the platform's own, not one of readers" $issuer) }}
+{{- if eq (last (splitList "/" $issuer) | lower) "master" }}
+{{- fail (printf "bp-arsvp: the realm of %q administers Keycloak, it is not one of readers" $issuer) }}
 {{- end }}
 {{- $issuer }}
 {{- end }}
 
-{{/* The id of the extension's client. A namespace holds no dot, so two installs never get one id. It is
-also a label, which holds 63 characters. */}}
+{{/* The id of the extension's client: one lower-case DNS label, bp-sso-bridge takes nothing else. Two
+namespaces could still come to one id (a-b with c, a with b-c); then the bridge refuses the second,
+because the client belongs to the first. */}}
 {{- define "arsvp.clientID" -}}
-{{- $id := .Values.identity.clientID | default (printf "%s.%s" .Release.Namespace .Release.Name) }}
+{{- $id := .Values.identity.clientID | default (printf "%s-%s" .Release.Namespace .Release.Name) }}
 {{- if gt (len $id) 63 }}{{ $id = printf "%s-%s" (trunc 52 $id) (sha256sum $id | trunc 10) }}{{ end }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $id) }}{{ fail (printf "bp-arsvp: the client id %q is not a lower-case DNS label" $id) }}{{ end }}
 {{- $id }}
 {{- end }}
 

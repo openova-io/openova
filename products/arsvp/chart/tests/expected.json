@@ -2,7 +2,7 @@
   "ConfigMap/arsvp-sso-registration": {
     "apiVersion": "v1",
     "data": {
-      "client.json": "{\n  \"attributes\": {\n    \"pkce.code.challenge.method\": \"S256\"\n  },\n  \"clientId\": \"default.arsvp\",\n  \"defaultClientScopes\": [\n    \"basic\",\n    \"email\"\n  ],\n  \"directAccessGrantsEnabled\": false,\n  \"enabled\": true,\n  \"fullScopeAllowed\": false,\n  \"implicitFlowEnabled\": false,\n  \"name\": \"ARSVP\",\n  \"optionalClientScopes\": [\n    \"offline_access\"\n  ],\n  \"protocolMappers\": [\n    {\n      \"config\": {\n        \"access.token.claim\": \"true\",\n        \"id.token.claim\": \"false\",\n        \"included.client.audience\": \"default.arsvp\"\n      },\n      \"name\": \"default.arsvp-audience\",\n      \"protocol\": \"openid-connect\",\n      \"protocolMapper\": \"oidc-audience-mapper\"\n    }\n  ],\n  \"publicClient\": true,\n  \"redirectUris\": [\n    \"https://lkbcgfglbiglkbjefmbfdgpkcaohcpkc.chromiumapp.org/\"\n  ],\n  \"serviceAccountsEnabled\": false,\n  \"standardFlowEnabled\": true,\n  \"webOrigins\": [\n    \"chrome-extension://lkbcgfglbiglkbjefmbfdgpkcaohcpkc\"\n  ]\n}\n",
+      "client.json": "{\n  \"attributes\": {\n    \"pkce.code.challenge.method\": \"S256\"\n  },\n  \"clientId\": \"default-arsvp\",\n  \"defaultClientScopes\": [\n    \"basic\",\n    \"email\"\n  ],\n  \"directAccessGrantsEnabled\": false,\n  \"enabled\": true,\n  \"fullScopeAllowed\": false,\n  \"implicitFlowEnabled\": false,\n  \"name\": \"ARSVP\",\n  \"optionalClientScopes\": [\n    \"offline_access\"\n  ],\n  \"protocolMappers\": [\n    {\n      \"config\": {\n        \"access.token.claim\": \"true\",\n        \"id.token.claim\": \"false\",\n        \"included.client.audience\": \"default-arsvp\"\n      },\n      \"name\": \"default-arsvp-audience\",\n      \"protocol\": \"openid-connect\",\n      \"protocolMapper\": \"oidc-audience-mapper\"\n    }\n  ],\n  \"publicClient\": true,\n  \"redirectUris\": [\n    \"https://lkbcgfglbiglkbjefmbfdgpkcaohcpkc.chromiumapp.org/\"\n  ],\n  \"serviceAccountsEnabled\": false,\n  \"standardFlowEnabled\": true\n}\n",
       "realm": "acme"
     },
     "metadata": {
@@ -13,7 +13,7 @@
         "app.kubernetes.io/name": "bp-arsvp",
         "catalyst.openova.io/blueprint": "bp-arsvp",
         "catalyst.openova.io/org-slug": "acme",
-        "sso.openova.io/app-registration": "default.arsvp"
+        "sso.openova.io/app-registration": "default-arsvp"
       },
       "name": "arsvp-sso-registration",
       "namespace": "default"
@@ -69,7 +69,7 @@
                 },
                 {
                   "name": "CLIENT_ID",
-                  "value": "default.arsvp"
+                  "value": "default-arsvp"
                 },
                 {
                   "name": "EXTENSION_IDS",
@@ -427,7 +427,7 @@
             },
             {
               "name": "CLIENT_ID",
-              "value": "default.arsvp"
+              "value": "default-arsvp"
             },
             {
               "name": "EXTENSION_IDS",

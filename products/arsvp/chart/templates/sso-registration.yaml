@@ -3,6 +3,7 @@ Asks the platform for a sign-in client in the realm of the readers; bp-sso-bridg
 sends client.json to Keycloak. The one who signs in is the browser extension, not a web page, so:
 - the redirect address is the one the browser keeps for that extension alone, and the client is public
   with PKCE;
+- there is no web origin: the reader lets the extension read the answers of the sign-in host;
 - no scope brings groups or roles, and the token's audience is this backend alone;
 - "basic" brings the claim sub, by which the backend counts pages; "offline_access" keeps a reader
   signed in until the reader signs out.
@@ -11,10 +12,8 @@ sends client.json to Keycloak. The one who signs in is the browser extension, no
 {{- $realm := last (splitList "/" .) }}
 {{- $client := include "arsvp.clientID" $ }}
 {{- $redirects := list }}
-{{- $origins := list }}
 {{- range $.Values.extensionIDs }}
 {{- $redirects = append $redirects (printf "https://%s.chromiumapp.org/" .) }}
-{{- $origins = append $origins (printf "chrome-extension://%s" .) }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
@@ -39,7 +38,6 @@ data:
       "serviceAccountsEnabled" false
       "fullScopeAllowed" false
       "redirectUris" $redirects
-      "webOrigins" $origins
       "attributes" (dict "pkce.code.challenge.method" "S256")
       "defaultClientScopes" (list "basic" "email")
       "optionalClientScopes" (list "offline_access")
