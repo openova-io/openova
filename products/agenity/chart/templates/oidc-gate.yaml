@@ -6,13 +6,13 @@ host so EVERY agenity install automatically gets the Sovereign zero-click SSO
 contract (fresh browser → bare URL → Keycloak sovereign realm, silent via
 catalyst-pin → signed in) AND the spaTokenSeed no-paste landing.
 
-WHY HERE (not a hand-created live instance): the agnstar North-Star walk
-(#4553) hand-created a drift-disabled `oidc-gate-agenity-agnstar` HelmRelease,
+WHY HERE (not a hand-created live instance): a gate created by hand on one
+Organization (#4553) was a drift-disabled HelmRelease of its own,
 so a fresh agenity Org / a re-prov got NO gate (the host served the dashboard
 UN-gated). Templating the gate AS PART OF the bp-agenity chart makes the gate
 arrive WITH the agenity install — chart-managed, drift-detected, zero hand-
-creation. The resource set is byte-equivalent to a bp-oidc-gate instances[]
-entry (#3374): AppRegistration ConfigMap (bp-sso-bridge mints the KC client) +
+creation. The resource set is that of a bp-oidc-gate instances[] entry
+(#3374): AppRegistration ConfigMap (bp-sso-bridge mints the KC client) +
 ExternalSecret (client secret AND cookie secret from OpenBao — #5416) +
 oauth2-proxy
 Deployment (the WALKED hubble-ui arg set, #2744) + Service + HTTPRoute that
@@ -36,11 +36,26 @@ every values set that does not opt in). The fallback is NOT the safe default it
 looks like: the per-Org gitops producer sets `sovereignFqdn` to the ORG zone
 (<slug>.<pool>) so the MCP catalyst-api URL resolves to the Org console, which
 made this line render `auth.<slug>.<pool>` — a host with no HTTPRoute, envoy
-404, login dead-ended (measured hw296 2026-08-14). The back-channel legs below
+404, login dead-ended (#6314). The back-channel legs below
 already dial the SOVEREIGN Keycloak, so front- and back-channel must name the
 same realm on the same Sovereign. See values.yaml oidcGate.issuerHost.
 */ -}}
 {{- $issuerHost := $g.issuerHost | default .Values.sovereignFqdn }}
+{{- /*
+The realm is shared by every Organization of the Sovereign and any address that
+can read its mail gets an account in it, so "signed in" does not mean "member".
+The gate therefore admits only the groups named here, and a gate that names no
+group is refused: an open gate must never be the result of a forgotten value.
+*/ -}}
+{{- $groups := $g.allowedGroups }}
+{{- if not $groups }}
+{{- fail "bp-agenity: oidcGate.allowedGroups is empty: name the Keycloak group of the Organization this workspace belongs to (its slug). Without it the sign-in gate would admit every account of the Sovereign's shared realm." }}
+{{- end }}
+{{- range $groups }}
+{{- if not (trim (toString (. | default ""))) }}
+{{- fail "bp-agenity: oidcGate.allowedGroups holds an empty entry: every entry is the name of a Keycloak group." }}
+{{- end }}
+{{- end }}
 {{- $issuer := printf "https://auth.%s/realms/%s" $issuerHost $g.realm }}
 {{- /*
 The agenity Service the gate proxies to (same chart release, this namespace).
@@ -82,7 +97,7 @@ data:
       "webOrigins": [
         "https://{{ $hostname }}"
       ],
-      "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email", "groups"],
+      "defaultClientScopes": ["web-origins", "acr", "basic", "profile", "email", "groups"],
       "protocolMappers": [
         {
           "name": {{ printf "audience-%s" $cid | quote }},
@@ -111,8 +126,10 @@ regions' bp-sso-bridge read the one Keycloak, so the two gates behind the one
 shared wildcard VIP seal and open the AES-encrypted session cookie with the
 same value. A cookie secret drawn per region in this chart (the shape before
 #5416) made each region reject the other's cookie ("cookie signature not
-valid" / "CSRF token mismatch"); no per-region value may come back. Kept
-byte-aligned with platform/oidc-gate.
+valid" / "CSRF token mismatch"); no per-region value may come back.
+
+The gate mounts both keys as files (below), so no variable of the container
+holds one, and a client secret that Keycloak renews is read without a restart.
 */ -}}
 # ── client + cookie secret — LIVE KC values via bp-sso-bridge + OpenBao ─
 apiVersion: external-secrets.io/v1
@@ -123,6 +140,8 @@ metadata:
   labels:
     {{- include "agenity.labels" . | nindent 4 }}
     bp-sso-bridge.openova.io/consumer: bp-oidc-gate
+  annotations:
+    secrets.openova.io/register-id: agenity-gate-oidc
 spec:
   refreshInterval: {{ $g.refreshInterval | default "1h" }}
   secretStoreRef:
@@ -168,9 +187,12 @@ spec:
         app.kubernetes.io/name: bp-oidc-gate
         catalyst.openova.io/component: {{ $gateName | quote }}
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 2000
+        # The group that may read the two secret files (mode 0440).
+        fsGroup: 2000
         seccompProfile:
           type: RuntimeDefault
       {{- with .Values.imagePullSecrets }}
@@ -179,7 +201,7 @@ spec:
       {{- end }}
       containers:
         - name: oauth2-proxy
-          image: {{ printf "%s/%s:%s" $g.image.registryMirror $g.image.repository $g.image.tag | quote }}
+          image: {{ include "agenity.imageRef" (dict "root" . "repository" (printf "%s/%s" $g.image.registryMirror $g.image.repository) "tag" $g.image.tag) | quote }}
           imagePullPolicy: {{ $g.image.pullPolicy }}
           args:
             - --http-address=0.0.0.0:4180
@@ -189,9 +211,32 @@ spec:
             # carry this `iss` even when the backchannel is dialed in-cluster.
             - --oidc-issuer-url={{ $issuer }}
             - --client-id={{ $cid }}
+            - --client-secret-file=/var/run/secrets/openova/client-secret
+            - --cookie-secret-file=/var/run/secrets/openova/cookie-secret
             - --redirect-url=https://{{ $hostname }}/oauth2/callback
             - --upstream={{ $upstream }}
+            # Any mail domain, but only members: a user whose `groups` claim holds
+            # none of the groups below gets a 403 and never reaches the workspace.
             - --email-domain=*
+{{- range $groups }}
+            - --allowed-group={{ . }}
+{{- end }}
+            # The proxy compares the groups of its own cookie, which lives for a
+            # week. It asks Keycloak for new tokens, and so for the groups of
+            # now, at the first request after this time; a person who left the
+            # group is refused then. Keep it below access.token.lifespan of the
+            # client above: once that token has ended, a session that Keycloak
+            # does not renew has to sign in again. Keycloak may be away for the
+            # rest of that time.
+            - --cookie-refresh=5m
+            # An open page asks /api every few seconds. Without a session such a
+            # call gets a plain 401, as at the hubble gate (#4507). A redirect
+            # would write a new CSRF cookie each time, and the sign-in under way
+            # would end with a 403.
+            - --api-route=^/api
+            # Several tabs loaded at once each sign in with a cookie of their own.
+            - --cookie-csrf-per-request=true
+            - --cookie-csrf-per-request-limit=20
             - --scope=openid profile email groups
 {{- if $internalRealm }}
             # #3844 — skip discovery against the public EIP (unhairpinnable
@@ -212,18 +257,10 @@ spec:
             - --set-xauthrequest=true
             - --reverse-proxy=true
             - --whitelist-domain={{ $hostname }}
-          env:
-            - name: OAUTH2_PROXY_CLIENT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ printf "%s-oidc" $gateName | quote }}
-                  key: client-secret
-            # #5416 — same Secret as the client secret; region-consistent.
-            - name: OAUTH2_PROXY_COOKIE_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ printf "%s-oidc" $gateName | quote }}
-                  key: cookie-secret
+          volumeMounts:
+            - name: sign-on
+              mountPath: /var/run/secrets/openova
+              readOnly: true
           ports:
             - name: http
               containerPort: 4180
@@ -247,6 +284,17 @@ spec:
               drop: ["ALL"]
           resources:
             {{- toYaml $g.resources | nindent 12 }}
+      volumes:
+        # #5416 — one Secret for both keys; region-consistent.
+        - name: sign-on
+          secret:
+            secretName: {{ printf "%s-oidc" $gateName | quote }}
+            defaultMode: 0440
+            items:
+              - key: client-secret
+                path: client-secret
+              - key: cookie-secret
+                path: cookie-secret
 ---
 # ── Service ────────────────────────────────────────────────────────────
 apiVersion: v1
@@ -317,6 +365,19 @@ a cloud ELB). VERIFIED live on agnstar (#4556).
         - path:
             type: PathPrefix
             value: /
+      # These names say who the proxy signed in. It overwrites X-Forwarded-User
+      # and its kind in each request, but passes these on as the caller sent them.
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove:
+              - X-Auth-Request-User
+              - X-Auth-Request-Email
+              - X-Auth-Request-Groups
+              - X-Auth-Request-Preferred-Username
+              - X-Auth-Request-Access-Token
+              - X-Auth-Request-Redirect
+              - X-Forwarded-Access-Token
       backendRefs:
         - name: {{ $gateName | quote }}
           port: 80
