@@ -1692,6 +1692,9 @@ spec:
             # in the manifest itself rather than only in Go source.
             - name: CATALYST_CATALOG_URL
               value: "http://catalyst-catalog.catalyst-system.svc.cluster.local:8080"
+            # The public catalog Organization, the value the catalog service reads.
+            - name: CATALOG_PUBLIC_ORG
+              value: '{{ .Values.services.catalog.publicOrg | default "catalog" }}'
             # CATALYST_MIMIR_URL — bp-mimir (bootstrap-kit slot 23)
             # query-frontend HTTP API base. Consumed by
             # internal/handler/k8s_resource_metrics_mimir.go to drive a

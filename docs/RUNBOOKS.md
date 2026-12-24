@@ -1462,7 +1462,7 @@ spec:
   manifests:
     source:
       kind: HelmChart
-      ref: oci://ghcr.io/openova-io/bp-wordpress:1.3.0
+      ref: openova-catalog   # the NAME of a HelmRepository; omit for the catalog's own
   upgrades:
     from: [ 1.2.x, 1.1.x ]
     blocks: [ 1.0.x ]
@@ -1508,9 +1508,11 @@ Hard, conditional, and reference dependencies all supported. Catalyst installs h
 
 | `manifests.source.kind` | When to use |
 |---|---|
-| `HelmChart` | Most third-party apps with existing Helm charts |
-| `Kustomize` | Small custom apps; full patch control |
-| `OAM` | (Future, not yet supported) |
+| `HelmChart` | Most third-party apps with existing Helm charts; the release reads a Flux `HelmRepository` |
+| `Kustomize` | Small custom apps; full patch control; the release reads a Flux `GitRepository` |
+| `OAM` | (Future, not yet supported: the application controller refuses it) |
+
+`manifests.source.ref` is the **name** of that Flux object in the source namespace (`flux-system`), not a chart address: a card with its own chart repository names its `HelmRepository` there, and a card without `ref` uses the catalog's own, `openova-catalog`. The object must exist on the cluster; a card does not create it. The chart's name is `manifests.chart` and its version is `spec.version`. The Flux word `HelmRepository` is not a value of `manifests.source.kind`: the CRD refuses it.
 
 ### 3.8 Umbrella shape (HARD contract — CI-enforced)
 
