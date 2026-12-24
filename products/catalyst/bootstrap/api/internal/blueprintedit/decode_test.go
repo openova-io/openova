@@ -1,8 +1,8 @@
 package blueprintedit
 
 import (
+	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -42,14 +42,14 @@ func TestDecodeCard(t *testing.T) {
 // TestDecodeCardAcceptsEveryCardOfTheRepository: the stricter reading refuses no
 // card that the platform ships.
 func TestDecodeCardAcceptsEveryCardOfTheRepository(t *testing.T) {
-	n := 0
+	repo, n := os.DirFS("../../../../../.."), 0
 	for _, tree := range []string{"platform", "products"} {
-		cards, err := filepath.Glob("../../../../../../" + tree + "/*/blueprint.yaml")
+		cards, err := fs.Glob(repo, tree+"/*/blueprint.yaml")
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, path := range cards {
-			raw, err := os.ReadFile(path)
+			raw, err := fs.ReadFile(repo, path)
 			if err != nil {
 				t.Fatal(err)
 			}
