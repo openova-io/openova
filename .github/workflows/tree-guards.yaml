@@ -444,6 +444,12 @@ jobs:
       - name: 'pipe-cannot-break | No test script and no workflow step under pipefail pipes a command or a variable into awk with exit, head, sed with q or grep -q, -m or -l'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/pipe-cannot-break
+      - name: 'secret-arguments | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/secret-arguments
+      - name: 'secret-arguments | No script of a chart gives a program a token or a password as an argument'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/secret-arguments
       # cronjob-jobs renders the kit (helm, and the yq and jq of the runner), so it sets up the
       # Helm of the release. The render writes only what .gitignore ignores (charts/ and
       # Chart.lock of each chart), so the guards after it read the same tracked tree.

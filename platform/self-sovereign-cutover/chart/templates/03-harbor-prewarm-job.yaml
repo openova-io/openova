@@ -858,8 +858,9 @@ data:
       if [ -n "${HARBOR_PASSWORD:-}" ]; then
         _sec_pw_b64=$(printf '%s' "${HARBOR_PASSWORD}" | base64 | tr -d '\n')
         if kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" get secret harbor-admin >/dev/null 2>&1; then
-          if kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" patch secret harbor-admin --type=merge \
-               -p "{\"data\":{\"HARBOR_ADMIN_PASSWORD\":\"${_sec_pw_b64}\"}}" >/dev/null 2>&1; then
+          if printf '{"data":{"HARBOR_ADMIN_PASSWORD":"%s"}}' "${_sec_pw_b64}" \
+               | kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" patch secret harbor-admin --type=merge \
+               --patch-file=/dev/stdin >/dev/null 2>&1; then
             echo "[harbor-prewarm] #6764 secondary region ${region}: harbor-admin converged on the primary's admin password (shared Harbor DB)"
           else
             echo "[harbor-prewarm] FATAL: #6764 secondary region ${region}: could not converge ${SECONDARY_HARBOR_NAMESPACE}/harbor-admin on the primary's admin password — the region-local pushes would 401." >&2
