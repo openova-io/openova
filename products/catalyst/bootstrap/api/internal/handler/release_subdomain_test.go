@@ -36,7 +36,7 @@ func callReleaseSubdomain(h *Handler, id string) *httptest.ResponseRecorder {
 	r := chi.NewRouter()
 	r.Delete("/api/v1/deployments/{id}/release-subdomain", h.ReleaseSubdomain)
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/deployments/"+id+"/release-subdomain", nil)
+	req := adminRequest(http.MethodDelete, "/api/v1/deployments/"+id+"/release-subdomain", nil)
 	r.ServeHTTP(w, req)
 	return w
 }

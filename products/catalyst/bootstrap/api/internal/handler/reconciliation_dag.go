@@ -256,6 +256,9 @@ func (h *Handler) GetReconciliationDAG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if !readableHere(h, w, r, dep) {
+		return
+	}
 
 	components, watching := h.reconciliationComponents(r.Context(), dep)
 	kustomizations := h.reconciliationKustomizations(depID)

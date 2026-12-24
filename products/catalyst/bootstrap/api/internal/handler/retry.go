@@ -88,7 +88,9 @@ var rewatchPhases = map[string]bool{
 //
 //	200 — retry accepted, streamURL points to the (refreshed) SSE channel
 //	400 — unknown phase id
-//	404 — unknown deployment id
+//	403 — a Phase-0 retry whose request lacks a credential that only a
+//	      sovereign-admin may have filled from the parent's own
+//	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; can't retry while running
 //	409 — `phase1-watch` only: a watch is already attached, or the
 //	      watcher's inputs (Result + kubeconfig) were never produced;
@@ -103,11 +105,12 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if refuseReleased(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
 
 	dep.mu.Lock()
+	request := dep.Request
 	stillRunning := dep.Status == "provisioning" || dep.Status == "tofu-applying"
 	dep.mu.Unlock()
 	if stillRunning {
@@ -119,6 +122,11 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case phase0Phases[phase]:
+		// The provisioner fills an empty credential of the stored request from
+		// the parent's own, exactly as the create does.
+		if !admitParentCredentials(h, w, r, &request) {
+			return
+		}
 		RecordRetryCall(h, dep, "", retrycall.RoutePhase, "phase "+phase, r)
 		h.retryPhase0(w, dep, phase)
 	case phase1Phases[phase]:

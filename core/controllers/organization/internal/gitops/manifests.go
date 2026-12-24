@@ -1509,8 +1509,11 @@ spec:
 //   - default-deny: an empty podSelector selects all pods; absent Ingress
 //     rules deny all ingress. The companion allow re-opens same-namespace.
 //   - same-Org-allow: pods may talk to pods in the same namespace (the Org's
-//     own Environments/Applications) + DNS egress. Cross-Org traffic — which
-//     would land in a DIFFERENT host ns after sync — is denied.
+//     own Environments/Applications) and ask the cluster DNS pods, port 53 to
+//     no other address. Cross-Org traffic — which would land in a DIFFERENT
+//     host ns after sync — is denied. Products installed as releases beside
+//     each other in the host ns are closed to each other by the release fence
+//     of the application-controller.
 const networkPolicyTemplate = `apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -1545,8 +1548,22 @@ spec:
     # Same-Org pod-to-pod.
     - to:
         - podSelector: {}
-    # DNS resolution (cluster CoreDNS).
-    - ports:
+    # DNS resolution: the DNS pods of the cluster and of the virtual cluster,
+    # and no other address.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: vcluster-kube-dns
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP

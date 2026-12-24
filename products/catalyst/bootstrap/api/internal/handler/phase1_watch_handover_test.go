@@ -340,7 +340,7 @@ func TestStreamLogs_HandoverReadyEventTypedSSE(t *testing.T) {
 	h.deployments.Store(dep.ID, dep)
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+dep.ID+"/logs", nil)
+	r := adminRequest(http.MethodGet, "/api/v1/deployments/"+dep.ID+"/logs", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", dep.ID)
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
@@ -388,7 +388,7 @@ func TestGetDeployment_LiftsHandoverFieldsToTopLevel(t *testing.T) {
 	h.deployments.Store(dep.ID, dep)
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+dep.ID, nil)
+	r := adminRequest(http.MethodGet, "/api/v1/deployments/"+dep.ID, nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", dep.ID)
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))

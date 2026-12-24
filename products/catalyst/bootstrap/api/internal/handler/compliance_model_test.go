@@ -146,7 +146,13 @@ func TestCompliance_ModelEvent_CMP042(t *testing.T) {
 	publishToFactory(f, "policyreport", mkPolicyReport("ns1", "web", []map[string]any{
 		goldenResult("require-probes", "r", "pass", "", "Deployment", "ns1", "web"),
 		goldenResult("require-requests", "r", "fail", "", "Deployment", "ns1", "web")}))
-	waitFor(t, time.Second, func() bool { _, ok := scores.Get("resource.deployment/ns1/web"); return ok })
+	// The watch records the resource's score first and the sovereign rollup last:
+	// wait for the rollup's value, not for the resource's key.
+	waitFor(t, time.Second, func() bool {
+		_, ok := scores.Get("resource.deployment/ns1/web")
+		sov, _ := scores.Get("sovereign.acme")
+		return ok && strings.Contains(string(sov), `"total":null`)
+	})
 	if s := score(); s.Total != nil || s.Score != nil || s.Denominator != 0 || reason() != compliance.ReasonModelNotLoaded {
 		t.Fatalf("before the model: %+v, reason %q", s, reason())
 	}

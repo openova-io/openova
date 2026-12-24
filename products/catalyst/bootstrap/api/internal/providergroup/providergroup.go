@@ -42,7 +42,7 @@ func (c Call) Provider() string { return c.Group.Provider }
 // Resolve resolves the credentials of provider for the adapter cp (nil when
 // none is registered) from body, the request req and the variables file of
 // the working directory dir. The handlers pass their own resolution
-// (deploymentCallCredentials).
+// (CallCredentials, OwnCallCredentials).
 type Resolve func(cp providers.CloudProvider, provider string, body map[string]string, req provisioner.Request, dir string) (map[string]string, *providers.FieldError)
 
 // RequestOf is the request group k of groups builds, as the engine builds it:

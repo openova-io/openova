@@ -742,6 +742,8 @@ func Refusal(err error) (int, map[string]any) {
 		status, code = http.StatusConflict, "application-exists"
 	case errors.Is(err, ErrPathTaken):
 		status, code = http.StatusConflict, "binding-path-taken"
+	case errors.Is(err, ErrDependencyAmbiguous):
+		status, code = http.StatusConflict, "dependency-ambiguous"
 	case errors.As(err, &conflict):
 		status, code = http.StatusConflict, "conflict"
 		body["currentRevision"] = conflict.Current
