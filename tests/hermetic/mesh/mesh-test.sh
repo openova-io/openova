@@ -43,6 +43,8 @@
 #   operator-log  the log of the Cilium operator is not empty and has no "Required GatewayAPI
 #                 resources are not found";
 #   gateway       the Gateway kube-system/cilium-gateway is Programmed (meshjudge programmed);
+#   node-ports    no Service that the operator made for a Gateway has the type NodePort or holds a
+#                 node port (meshjudge node-ports); a Gateway without an address fails "gateway" only;
 #   order         the first ReplicaSet of the operator on the tree's minor was created after
 #                 HelmRelease bp-gateway-api first deployed (meshjudge order), first region;
 #   refusal       the tree's bp-cilium, rendered as if the cluster served the v1 kinds of Gateway API
@@ -837,6 +839,9 @@ versions_ok() {
 # gateway_ok <region code>: the Gateway that bp-cilium writes is Programmed. Writes gateway-<code>.txt.
 gateway_ok() { kr "$1" -n kube-system get gateway cilium-gateway -o json 2> /dev/null | "$MJ" programmed > "$OUT/gateway-$1.txt"; }
 
+# node_ports_ok <region code>: the Services of the Gateways hold no node port. Writes node-ports-<code>.txt.
+node_ports_ok() { kr "$1" get services -A -l io.cilium.gateway/owning-gateway -o json 2> /dev/null | "$MJ" node-ports > "$OUT/node-ports-$1.txt"; }
+
 # gateway_checks <tree minor>: what case E proves in both regions after the upgrade by Flux alone,
 # each assertion recorded on its own. Runs inside run_minor.
 gateway_checks() {
@@ -867,6 +872,7 @@ gateway_checks() {
     kr "$code" -n kube-system logs -l io.cilium/app=operator --tail=-1 --prefix > "$OUT/operator-$code.log" 2> "$OUT/operator-$code.err" || rc=$?
     if out=$("$MJ" operator-log "$rc" "$OUT/operator-$code.log" "$OUT/operator-$code.err"); then pass operator-log "$code: $out"; else miss operator-log "$code: $out"; fi
     if wait_for "$HR_LIMIT" gateway_ok "$code"; then pass gateway "$code: $(cat "$OUT/gateway-$code.txt")"; else miss gateway "$code: $(cat "$OUT/gateway-$code.txt" 2> /dev/null)"; fi
+    if wait_for "$HR_LIMIT" node_ports_ok "$code"; then pass node-ports "$code: $(cat "$OUT/node-ports-$code.txt")"; else miss node-ports "$code: $(cat "$OUT/node-ports-$code.txt" 2> /dev/null)"; fi
     if out=$(kr "$code" -n kube-system get replicasets -l io.cilium/app=operator -o json | "$MJ" order "$minor" "$hr"); then
       pass order "$code: $out"
     else
@@ -1297,6 +1303,7 @@ self_test() {
             if grep -q -F last-applied-configuration <<< "$in"; then echo 'metadata.annotations: Too long: may not be more than 262144 bytes' >&2; return 1
             elif grep -q -F v1.3.0 <<< "$in"; then answer "$c-v130"; else answer "$c-stored"; fi ;;
           *" logs "*) answer "$c-logs" ;;
+          "get services "*) answer "$c-services" ;;
           *) return 1 ;;
         esac
       }
@@ -1332,6 +1339,14 @@ self_test() {
   gw "$t/gw2" b v130 0 'replaced (server dry run)'
   gw "$t/gw2" b logs 0 'kube-system/cilium-operator-1/cilium-operator: level=error msg="Required GatewayAPI resources are not found"'
   gw "$t/gw2" x helm 1 '' 'Error: another error'
+  # The Services of the Gateways: gw1 has no node port (region b without an address, which is not
+  # this check's fault to name), gw2 a node port left in region a, gw3 no Service at all.
+  gw "$t/gw1" a services 0 '{"items":[{"metadata":{"name":"g","namespace":"n"},"spec":{"type":"LoadBalancer","loadBalancerClass":"io.cilium/node","ports":[{"port":443}]},"status":{"loadBalancer":{"ingress":[{"ip":"192.0.2.7"}]}}}]}'
+  gw "$t/gw1" b services 0 '{"items":[{"metadata":{"name":"g","namespace":"n"},"spec":{"type":"LoadBalancer","loadBalancerClass":"io.cilium/node","ports":[{"port":443}]},"status":{"loadBalancer":{}}}]}'
+  gw "$t/gw2" a services 0 '{"items":[{"metadata":{"name":"g","namespace":"n"},"spec":{"type":"NodePort","ports":[{"port":443,"nodePort":31234}]},"status":{"loadBalancer":{}}}]}'
+  gw "$t/gw2" b services 1 '' 'error: no answer'
+  gw "$t/gw3" a services 0 '{"items":[]}'
+  gw "$t/gw3" b services 0 '{"items":[]}'
   gw_case "$t/gw1"
   gw_case "$t/gw2"
   gw_case "$t/gw3"
@@ -1348,6 +1363,10 @@ self_test() {
   check "gateway_checks: an empty log fails" 0 'FAIL operator-log: b: no log of the Cilium operator was read' cat "$t/gw3/case.txt"
   check "gateway_checks: no package fails" 0 "FAIL refusal: no package of the tree's bp-cilium" cat "$t/gw3/case.txt"
   check "gateway_checks: the stored definition is admitted although its read carries a client-side apply's annotation" 0 "PASS denied a: " cat "$t/gw1/case.txt"
+  check "gateway_checks: node-ports passes on a Gateway's Service without a node port" 0 'PASS node-ports a: Service n/g: type LoadBalancer, class "io.cilium/node", no node port, 1 addresses' cat "$t/gw1/case.txt"
+  check "gateway_checks: node-ports says so when the Service has no address" 0 'PASS node-ports b: Service n/g: type LoadBalancer, class "io.cilium/node", no node port, 0 addresses' cat "$t/gw1/case.txt"
+  check "gateway_checks: a node port left on a Gateway's Service fails" 0 'FAIL node-ports: a: Service n/g: type NodePort, class "", node ports 443->31234, 0 addresses' cat "$t/gw2/case.txt"
+  check "gateway_checks: no Service of a Gateway fails" 0 'FAIL node-ports: b: no Service of a Gateway was found' cat "$t/gw3/case.txt"
 
   # write_layer with kr stubbed and wait_for without its sleep: wl_case <dir> <limit> <refusals>
   # refuses the first dry runs as Kyverno's webhook without endpoints; <dir>/calls is the order.

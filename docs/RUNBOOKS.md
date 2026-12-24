@@ -591,6 +591,17 @@ Sovereign that ran it, and nothing reads them. Delete them once:
 kubectl -n catalyst delete configmap self-sovereign-cutover-daytwo-request self-sovereign-cutover-daytwo-delivery self-sovereign-cutover-daytwo-missing --ignore-not-found
 ```
 
+### 2.10b The provider pack repository of the local Gitea
+
+The CronJob `catalyst/pack-push` (`clusters/_template/release-sync/pack-push.yaml`,
+bootstrap-kit slot `06c-release-sync`) fills the local repository
+`openova/provider-pack`, from which the Workspaces of the cloud take their
+module: every ten minutes, in the writer region, before and after the cutover,
+it pushes the provider packs of the running release as the tag `v<release>` when
+that tag is absent. Each pack lies under `infra/providers/<pack>` in the tag, the
+path the module addresses of the Workspaces name. When a Workspace reports that it cannot find the tag, read
+the log of the last Job of that CronJob.
+
 ### 2.11 Per-instance verification ledger
 
 Every Sovereign instance carries a `docs/ledger/TRUST.md` ledger of claimed-done items in 4 states:
@@ -893,6 +904,8 @@ A fresh install from this tree runs k3s **v1.35.10+k3s1**, the default of `k3s_v
 7. **Compare.** `kubectl get nodes` shows every node at `v1.35.10+k3s1`. `kubectl get --raw /apis/certificates.k8s.io/v1beta1` lists the resources `clustertrustbundles` and `podcertificaterequests`. `flux get kustomizations -A` and `flux get helmreleases -A` show every object Ready. `kubectl get pods -A` shows no Pod in `CrashLoopBackOff` or `ImagePullBackOff`. Then delete `/root/k3s-v1.35.10`, `/root/k3s-v1.34`, `/root/pod-certificates.flags` and the kept unit on every node.
 
 The key `K3S_VERSION` of the region's variables document (`flux-system/sovereign-variables`) keeps the release of the install, as in §2.15b; this procedure does not change it.
+
+The settings of `MutatingAdmissionPolicy` are not part of this procedure. Where the Gateways listen in the host network, the Plan `api-admission-gate` of `bp-system-upgrade-controller` writes them to `/etc/rancher/k3s/config.yaml.d/admission-policy.yaml` on every control-plane node and restarts `k3s`, one node after another. A region below 1.34 has no such API, so the Plan changes nothing there; it runs again when the pin of its image moves. Before a move to a Kubernetes version that no longer knows the feature gate, take the gate out of the boot template and this file, because an API server does not start with an unknown gate.
 
 No step goes back in place. Before the first server restarts in step 5, nothing has changed. After it, the way back is the snapshot of step 3 with the 1.34 binary and unit: on every node that moved, put `/root/k3s-v1.34` back as `/usr/local/bin/k3s` and the kept unit back in `/etc/systemd/system/`, then run `systemctl daemon-reload`; stop k3s on every server, run `k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` on the server that took it, delete `/var/lib/rancher/k3s/server/db` on the other servers and start k3s on each. Every write after the snapshot is lost. Until a CI job runs these steps, the train's upgrade proof on a Sovereign is their test.
 

@@ -17,7 +17,7 @@ proxyCacheIntegrity.metricsPort at /metrics.txt.
 A hosted project (no registry_id) is never listed, read or changed. A read that
 answers anything but 200 or 404, or no answer, deletes nothing for that index
 and counts in harbor_proxy_cache_integrity_read_failures_total.
-Why: Harbor (v2.14.3) serves a pull by digest from its own storage whenever its
+Why: Harbor (v2.14.6) serves a pull by digest from its own storage whenever its
 database lists the artifact (src/controller/proxy/controller.go:177-180), and
 never falls back to upstream when the storage has lost the object, so such an
 entry stays broken until the cached artifact is deleted. See README.md

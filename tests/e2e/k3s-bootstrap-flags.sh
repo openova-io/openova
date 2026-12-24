@@ -14,6 +14,8 @@
 #   controller manager, scheduler and kubelet, and
 #   --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true
 #   (the template sets them from k3s 1.35 on, SOV-724)
+#   MutatingAdmissionPolicy=true and admissionregistration.k8s.io/v1beta1=true
+#   on the API server, in the same feature-gates and runtime-config entries
 #
 # The agent joins with K3S_TOKEN=<agent token> and the gates on its kubelet.
 # Both tokens are random, 64 characters each, and differ. Five assertions:
@@ -327,7 +329,8 @@ prove() {
   local flags=(--disable=traefik --disable=servicelb --disable=local-storage --disable=metrics-server
                --secrets-encryption --secrets-encryption-provider=secretbox
                "--agent-token=$agent_token"
-               "--kube-apiserver-arg=feature-gates=$GATES" --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true
+               "--kube-apiserver-arg=feature-gates=$GATES,MutatingAdmissionPolicy=true"
+               --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true
                "--kube-controller-manager-arg=feature-gates=$GATES" "--kube-scheduler-arg=feature-gates=$GATES"
                "--kubelet-arg=feature-gates=$GATES" --write-kubeconfig-mode=0600)
 

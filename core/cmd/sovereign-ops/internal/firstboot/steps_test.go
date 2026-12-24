@@ -361,6 +361,11 @@ func TestSecretsNeverInArgumentsOrLog(t *testing.T) {
 		}
 		for _, e := range c.Env {
 			name, val, _ := strings.Cut(e, "=")
+			// The API server serves the policy that keeps a gateway Service free
+			// of node ports from its first start.
+			if name == "INSTALL_K3S_EXEC" && !strings.Contains(val, " --kube-apiserver-arg=feature-gates=MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=admissionregistration.k8s.io/v1beta1=true ") {
+				t.Error("the k3s installer starts the API server without MutatingAdmissionPolicy")
+			}
 			if !allowed[name] {
 				t.Errorf("%s: environment name %s is not one the contract allows", c.Name, name)
 			}

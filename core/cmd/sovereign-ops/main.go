@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/admissiongate"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bundle"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/capools"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
@@ -42,6 +43,7 @@ import (
 // the scratch OpenBao of restore-drill and runs on the owner's machine,
 // never in a Pod.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
+	"api-admission-gate": admissiongate.Main,
 	"bundle-load":        bundle.LoadMain,
 	"bundle-make":        bundle.MakeMain,
 	"ca-pools":           capools.Main,
@@ -56,6 +58,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"node-ssh-trust":     nodesshtrust.Main,
 	"origin-login-drop":  proof.DropMain,
 	"ownership-pivot":    pivot.Main,
+	"pack-push":          closure.PackMain,
 	"parent-release":     release.Main,
 	"release-build":      releasebuild.Main,
 	"release-login":      releaselogin.Main,

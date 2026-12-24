@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/release"
 )
 
@@ -30,7 +31,7 @@ const fluxContent = "application/vnd.cncf.flux.content.v1.tar+gzip"
 // <base>/<owner>/<name>, with the login of --git-credentials.
 type packRepo struct {
 	url, base, owner, name string
-	packPath               string // --pack-path, or "" for the one provider pack of the release
+	packPath               string // --pack-path, the Sovereign's own pack, or "" when the release lists one
 	login                  string // base64 user:password
 	git                    string // the git program
 	client                 *http.Client
@@ -70,34 +71,39 @@ func newPackRepo(address, packPath, login, git string) (*packRepo, error) {
 		packPath: packPath, login: login, git: git, client: client}, nil
 }
 
-// pushPack pushes the tree of the release's provider pack, read from --to,
-// as the tag v<version> of the pack repository.
+// pushPack pushes the provider packs of the release, read from --to, as the
+// tag v<version> of the pack repository. A Workspace names its module as
+// //infra/providers/<pack>/<folder> (contract C6), the path it has in the source
+// tree, and an artifact holds its files from the pack's own folder: so each
+// pack goes back to infra/providers/<pack>. The tag never moves, therefore it
+// holds every pack of the release, for a Sovereign of more than one provider.
+// The Sovereign's own pack (packPath) must be one of them.
 func (o Options) pushPack(ctx context.Context, rel *release.Release) (string, error) {
 	p := o.Pack
-	var packs []release.Artifact
+	var all []release.Artifact
+	var names []string
+	own := 0
 	for _, a := range rel.Artifacts {
-		if a.Kind == release.KindProviderPack && (p.packPath == "" || a.Path == p.packPath) {
-			packs = append(packs, a)
+		if a.Kind != release.KindProviderPack {
+			continue
+		}
+		all, names = append(all, a), append(names, a.Path)
+		if p.packPath == "" || a.Path == p.packPath {
+			own++
 		}
 	}
-	if len(packs) != 1 {
-		var names []string
-		for _, a := range rel.Artifacts {
-			if a.Kind == release.KindProviderPack {
-				names = append(names, a.Path)
-			}
-		}
+	if own != 1 {
 		return "", fmt.Errorf("--pack-repo: the release %s lists the provider packs [%s]; --pack-path %q must name one of them",
 			rel.Version, strings.Join(names, " "), p.packPath)
 	}
-	a, tag := packs[0], "v"+rel.Version
+	tag := "v" + rel.Version
 	if err := p.ensure(ctx); err != nil {
 		return "", err
 	}
-	if out, err := p.run(ctx, "", "ls-remote", "--tags", p.url, "refs/tags/"+tag); err != nil {
-		return "", fmt.Errorf("--pack-repo: git ls-remote %s: %v: %s", p.url, err, out)
-	} else if strings.TrimSpace(out) != "" {
-		return fmt.Sprintf("pack repository %s: the tag %s exists; nothing pushed", p.url, tag), nil
+	if ok, err := p.tagExists(ctx, tag); err != nil {
+		return "", err
+	} else if ok {
+		return p.present(tag), nil
 	}
 	tmp, err := os.MkdirTemp(o.TempDir, "pack-")
 	if err != nil {
@@ -105,34 +111,45 @@ func (o Options) pushPack(ctx context.Context, rel *release.Release) (string, er
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	tree := filepath.Join(tmp, "tree")
-	if err := o.extractPack(ctx, a, tree); err != nil {
-		return "", err
-	}
-	msg := fmt.Sprintf("provider pack %s@%s of the release %s", a.Path, a.Digest, rel.Version)
-	// add -A -f: every file of the pack, whatever a .gitignore of the pack names.
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A", "-f"}, {"commit", "-q", "-m", msg}, {"push", "-q", p.url, "HEAD:refs/tags/" + tag}} {
-		if out, err := p.run(ctx, tree, args...); err != nil {
-			return "", fmt.Errorf("--pack-repo: git %s: %v: %s", args[0], err, out)
+	var pushed []string
+	for _, a := range all {
+		if err := o.extractPack(ctx, a, filepath.Join(tree, "infra", "providers", path.Base(a.Path))); err != nil {
+			return "", err
 		}
+		pushed = append(pushed, a.Path+"@"+a.Digest)
+	}
+	msg := fmt.Sprintf("provider packs %s of the release %s", strings.Join(pushed, ", "), rel.Version)
+	// add -A -f: every file of the pack, whatever a .gitignore of the pack names.
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"add", "-A", "-f"}, {"commit", "-q", "-m", msg}} {
+		if out, err := p.run(ctx, tree, args...); err != nil {
+			return "", fmt.Errorf("--pack-repo: git %s: %w: %s", args[0], err, out)
+		}
+	}
+	if out, err := p.run(ctx, tree, "push", "-q", p.url, "HEAD:refs/tags/"+tag); err != nil {
+		return "", remoteFailed("push "+p.url, out, err)
 	}
 	sha, err := p.run(ctx, tree, "rev-parse", "HEAD")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("--pack-repo: git rev-parse: %w: %s", err, sha)
 	}
-	return fmt.Sprintf("pack repository %s: pushed %s@%s as the tag %s (commit %s)", p.url, a.Path, a.Digest, tag, strings.TrimSpace(sha)), nil
+	return fmt.Sprintf("pack repository %s: pushed %s as the tag %s (commit %s)", p.url, strings.Join(pushed, ", "), tag, strings.TrimSpace(sha)), nil
 }
 
 // run runs git with the login as an HTTP header given through the
 // environment (never on the command line, never in the address), a fixed
-// identity and fixed dates, so one pack always gives one commit.
+// identity and fixed dates, so one pack always gives one commit. The answer is
+// the standard output alone, because git exits 0 with a warning on the standard
+// error; of a run that failed it is both, because the reason stands there.
 func (p *packRepo) run(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, p.git, args...) // #nosec G204 -- git with fixed subcommands and the address of --pack-repo
 	cmd.Dir = dir
 	cmd.Env = gitEnv(os.Environ(), p.login, strings.HasPrefix(p.url, "https://"))
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	return strings.TrimSpace(out.String()), err
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	if err := cmd.Run(); err != nil {
+		return strings.TrimSpace(out.String() + "\n" + errs.String()), err
+	}
+	return strings.TrimSpace(out.String()), nil
 }
 
 // gitEnv is the environment of git: the process's without GIT_SSL_NO_VERIFY
@@ -176,14 +193,14 @@ func (p *packRepo) ensure(ctx context.Context) error {
 		return err
 	}
 	if code != http.StatusNotFound {
-		return fmt.Errorf("--pack-repo: GET %s/repos/%s/%s answered HTTP %d", api, p.owner, p.name, code)
+		return answered(code, "--pack-repo: GET %s/repos/%s/%s answered HTTP %d", api, p.owner, p.name, code)
 	}
 	body, _ := json.Marshal(map[string]interface{}{"name": p.name, "private": true, "auto_init": true, "default_branch": "main"})
 	if code, err = p.api(ctx, http.MethodPost, api+"/orgs/"+p.owner+"/repos", body); err != nil {
 		return err
 	}
 	if code != http.StatusCreated && code != http.StatusConflict {
-		return fmt.Errorf("--pack-repo: the repository %s/%s is absent and POST %s/orgs/%s/repos answered HTTP %d", p.owner, p.name, api, p.owner, code)
+		return answered(code, "--pack-repo: the repository %s/%s is absent and POST %s/orgs/%s/repos answered HTTP %d", p.owner, p.name, api, p.owner, code)
 	}
 	return nil
 }
@@ -197,7 +214,13 @@ func (p *packRepo) api(ctx context.Context, method, u string, body []byte) (int,
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := p.client.Do(req) // #nosec G107 -- the Gitea of --pack-repo
 	if err != nil {
-		return 0, fmt.Errorf("--pack-repo: %s %s: %w", method, u, err)
+		var verify *tls.CertificateVerificationError
+		refused := errors.As(err, &verify) || errors.Is(err, errLeavesTLS)
+		err = fmt.Errorf("--pack-repo: %s %s: %w", method, u, err)
+		if refused {
+			return 0, err
+		}
+		return 0, ops.Transient(err)
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	_ = resp.Body.Close()
