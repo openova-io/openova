@@ -35,10 +35,15 @@ package bootstrapkit
 //	    through the kit's dependsOn, so the mirror is created after the source
 //	    holds ca.crt and reflector fills it at its creation.
 //	L4  every slot whose chart renders secret stores (openova.secretStores of
-//	    secrets-lib) or names the source depends on bp-openbao.
+//	    secrets-lib) or names the source depends on bp-openbao. A slot that
+//	    does not is judged by its own render: one chart may be released in
+//	    parts, and a part whose values leave every such object out (the
+//	    definitions of slot 86) trusts nothing. A render that fails is a
+//	    finding, never an exemption.
 //
 // TestListenerCAOrder_OnTheRender applies L1 to L4; TestListenerCAOrder_
-// EachRuleCanFail shows L1 and L2 fail on renders that break them.
+// EachRuleCanFail shows L1 and L2 fail on renders that break them, and
+// TestListenerCAOrder_L4CanFail shows it of L4.
 
 import (
 	"fmt"
@@ -120,7 +125,7 @@ func lcaReaches(kit map[string]lcaSlot, from, to string) bool {
 
 // lcaRender renders a slot's chart with its values, every valuesFrom target
 // given a stand-in, as the release does.
-func lcaRender(t *testing.T, helmBin string, dirs map[string]string, s lcaSlot) ([]map[string]any, error) {
+func lcaRender(t *testing.T, helmBin string, dirs map[string]string, s lcaSlot, apis ...string) ([]map[string]any, error) {
 	t.Helper()
 	chart, _ := ftbDig(s.hr, "spec", "chart", "spec", "chart").(string)
 	dir, ok := dirs[chart]
@@ -144,7 +149,7 @@ func lcaRender(t *testing.T, helmBin string, dirs map[string]string, s lcaSlot) 
 		"values":          given,
 		"releaseName":     ftbDig(s.hr, "spec", "releaseName"),
 		"targetNamespace": ftbDig(s.hr, "spec", "targetNamespace"),
-	}})
+	}}, apis...)
 }
 
 // lcaArgs is the args of a Job's first container.
@@ -298,6 +303,52 @@ func lcaTrusts(dir string) bool {
 	return found
 }
 
+// lcaTrustingObjects is the objects of a render that trust the listener CA:
+// every secret store, and every object that names the source.
+func lcaTrustingObjects(docs []map[string]any) ([]string, error) {
+	var out []string
+	for _, d := range docs {
+		kind, _ := d["kind"].(string)
+		text, err := yaml.Marshal(d)
+		if err != nil {
+			return nil, err
+		}
+		if kind == "SecretStore" || kind == "ClusterSecretStore" || strings.Contains(string(text), lcaSource) {
+			name, _ := ftbDig(d, "metadata", "name").(string)
+			out = append(out, kind+"/"+name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// lcaJudgeTrust applies L4 to slot n, whose chart lcaTrusts. It gives the
+// finding, or "" when n depends on bp-openbao or its render trusts nothing;
+// exempt says it is the latter.
+func lcaJudgeTrust(t *testing.T, helmBin string, dirs map[string]string, kit map[string]lcaSlot, n string) (finding string, exempt bool) {
+	t.Helper()
+	if lcaReaches(kit, n, lcaOpenbao) {
+		return "", false
+	}
+	// The kinds of External Secrets are given, so a template that asks for
+	// them renders as it does on a Sovereign.
+	docs, err := lcaRender(t, helmBin, dirs, kit[n], "external-secrets.io/v1", "external-secrets.io/v1/SecretStore", "external-secrets.io/v1/ClusterSecretStore")
+	if err != nil {
+		return fmt.Sprintf("L4 %s (%s) does not depend on %s and its render cannot be judged: %v", n, kit[n].file, lcaOpenbao, err), false
+	}
+	if len(docs) == 0 {
+		return fmt.Sprintf("L4 %s (%s) does not depend on %s and renders no object: nothing to judge", n, kit[n].file, lcaOpenbao), false
+	}
+	objects, err := lcaTrustingObjects(docs)
+	if err != nil {
+		return fmt.Sprintf("L4 %s (%s): %v", n, kit[n].file, err), false
+	}
+	if len(objects) > 0 {
+		return fmt.Sprintf("L4 %s (%s) renders %v, which trust %s, and does not depend on %s", n, kit[n].file, objects, lcaSource, lcaOpenbao), false
+	}
+	return "", true
+}
+
 func TestListenerCAOrder_OnTheRender(t *testing.T) {
 	helmBin := os.Getenv("HELM_BIN")
 	if helmBin == "" {
@@ -367,12 +418,50 @@ func TestListenerCAOrder_OnTheRender(t *testing.T) {
 			if !ok || !lcaTrusts(dir) {
 				continue
 			}
-			trusting = append(trusting, n)
-			if !lcaReaches(kit, n, lcaOpenbao) {
-				t.Errorf("(%s) L4 %s (%s) renders secret stores that trust %s and does not depend on %s", side, n, kit[n].file, lcaSource, lcaOpenbao)
+			finding, exempt := lcaJudgeTrust(t, helmBin, dirs, kit, n)
+			if finding != "" {
+				t.Errorf("(%s) %s", side, finding)
 			}
+			if exempt {
+				t.Logf("(%s) %s: its chart can render secret stores, its own render holds none", side, n)
+				continue
+			}
+			trusting = append(trusting, n)
 		}
 		t.Logf("(%s) %d slots trust the listener CA: %v", side, len(trusting), trusting)
+	}
+}
+
+// TestListenerCAOrder_L4CanFail: the Substrate of slot 86 without its
+// dependencies is a finding, and so is a render that fails; the definitions,
+// released from the same chart, trust nothing.
+func TestListenerCAOrder_L4CanFail(t *testing.T) {
+	helmBin := os.Getenv("HELM_BIN")
+	if helmBin == "" {
+		helmBin = "helm"
+	}
+	if _, err := exec.LookPath(helmBin); err != nil {
+		t.Skipf("helm not on PATH (%v)", err)
+	}
+	dirs := ftbChartDirs(t, repoRoot(t))
+	kit := lcaKit(t, "primary")
+	for _, n := range []string{"bp-kagent", "bp-kagent-crds"} {
+		spec, _ := ftbDig(kit[n].hr, "spec").(map[string]any)
+		if spec == nil {
+			t.Fatalf("the kit holds no HelmRelease %s", n)
+		}
+		delete(spec, "dependsOn")
+	}
+	if finding, _ := lcaJudgeTrust(t, helmBin, dirs, kit, "bp-kagent"); !strings.Contains(finding, "SecretStore/openbao") {
+		t.Errorf("the Substrate without dependsOn: want a finding that names SecretStore/openbao, got %q", finding)
+	}
+	if finding, exempt := lcaJudgeTrust(t, helmBin, dirs, kit, "bp-kagent-crds"); finding != "" || !exempt {
+		t.Errorf("the definitions: want an exemption, got %q", finding)
+	}
+	spec, _ := ftbDig(kit["bp-kagent-crds"].hr, "spec").(map[string]any)
+	spec["values"] = map[string]any{"cluster": "neither"}
+	if finding, _ := lcaJudgeTrust(t, helmBin, dirs, kit, "bp-kagent-crds"); !strings.Contains(finding, "cannot be judged") {
+		t.Errorf("a render that fails: want a finding, got %q", finding)
 	}
 }
 
