@@ -58,6 +58,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"node-ssh-trust":     nodesshtrust.Main,
 	"origin-login-drop":  proof.DropMain,
 	"ownership-pivot":    pivot.Main,
+	"pack-push":          closure.PackMain,
 	"parent-release":     release.Main,
 	"release-build":      releasebuild.Main,
 	"release-login":      releaselogin.Main,
