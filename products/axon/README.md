@@ -88,10 +88,12 @@ than 256 levels is a 400 wherever it stands.
 | `guided_regex`, `guided_grammar`, `structural_tag` | refused |
 | `reasoning_effort`; vLLM `chat_template_kwargs.enable_thinking` or `.thinking` | native on models with effort levels, a token budget on others; the reasoning comes back as `reasoning_content` and `reasoning`. Ignored beside a forced tool choice, and, on a model with a token budget (`sim-fast`), in a request that ends with a tool result; there each switch makes the provider read the messages uncached, so leave it out to keep the cache. Emulated where a model lacks the level or cannot stop thinking |
 | `temperature`, `top_p`, `top_k` | native where the model takes them, else ignored. A `temperature` above 1 becomes 1 (emulated); `top_p` beside `temperature`, and all three beside reasoning, are ignored |
-| `seed`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `min_p`, `logit_bias`, `min_tokens`, `ignore_eos`, `stop_token_ids`, `length_penalty`, `typical_p`, `priority`, `prediction`, `service_tier`, `moderation`, `truncate_prompt_tokens`, `bad_words`, `allowed_token_ids`, `logits_processors`, `return_token_ids`, `return_tokens_as_token_ids`, `chat_template`, `documents`, the `name` of a message, a `detail` of an image other than `auto` | ignored |
+| `seed`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `min_p`, `logit_bias`, `min_tokens`, `ignore_eos`, `stop_token_ids`, `length_penalty`, `typical_p`, `prediction`, `moderation`, `truncate_prompt_tokens`, `bad_words`, `allowed_token_ids`, `logits_processors`, `return_token_ids`, `return_tokens_as_token_ids`, `chat_template`, `documents`, the `name` of a message, a `detail` of an image other than `auto` | ignored |
 | `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options.ttl` | native: a hint for the login, and the cache lifetime (`in_memory` 5 minutes; `24h` and `30m` 1 hour, the longest there is). The mode `explicit` and `prompt_cache_breakpoint` are ignored: Axon sets the breakpoints |
 | `verbosity` | emulated by an instruction; `medium` adds nothing |
 | `store`, `metadata` | native (above) |
+| `service_tier` | native: who goes first when places are short. `priority` goes before `default`, `flex` after it, and `flex` and background runs together take at most half of the places, so bulk work never holds up a talk for long. The answer names the tier. It has no price and Axon does not check who asks: send `priority` only for a person who waits, `flex` for work that can wait. `auto` is `default`; another value is ignored. A background run cannot go first |
+| vLLM `priority` | native: a whole number, the lower goes first among the waiting requests of one organization and one tier; it passes nobody of another organization |
 | `user`, `safety_identifier` | accepted, not used |
 | `logprobs`, `top_logprobs`, `prompt_logprobs`, `echo` (chat), `use_beam_search`, `audio`, audio `modalities` | refused |
 | Completions: `suffix` | emulated by an instruction |
@@ -202,7 +204,7 @@ A wrong value stops the start with the name of its variable.
 | `AXON_CACHE_TTL` | `5m` | `5m` or `1h` |
 | `AXON_AFFINITY_MAX` | `10000` | conversation keys remembered with their login |
 | `AXON_MAX_ACTIVE` | `4` | answers generated at once |
-| `AXON_QUEUE_MAX`, `AXON_QUEUE_WAIT_MS` | `16`, `30000` | requests waiting for a slot, and how long; beyond either, 429 |
+| `AXON_QUEUE_MAX`, `AXON_QUEUE_WAIT_MS` | `16`, `30000` | requests waiting for a slot, for each `service_tier`, and how long; beyond either, 429. The organizations take turns |
 | `AXON_MAX_BUFFER_MB` | `256` | request bodies, and the stored conversations, chats and files that are read, held at once, counted by what they take in memory once parsed; beyond it, 429, and 413 for one request alone. The chart sets 128 |
 | `AXON_STEP_TIMEOUT_MS` | `1800000` | the longest answer; beyond it, 504 |
 | `AXON_WARM_MAX`, `AXON_WARM_IDLE_MS` | `2`, `300000` | children kept warm (0: none), and how long an unused one lives |

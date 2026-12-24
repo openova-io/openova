@@ -376,12 +376,19 @@ test("a tool that does not name strict is strict when its schema allows it", asy
 
 test("fields without effect are named, under the name they have here", async () => {
   const r = await post({
-    service_tier: "priority", moderation: { model: "x" }, prompt_cache_options: { mode: "explicit" }, logit_bias: { 5: 1 }, stream_options: { include_obfuscation: true },
+    service_tier: "scale", moderation: { model: "x" }, prompt_cache_options: { mode: "explicit" }, logit_bias: { 5: 1 }, stream_options: { include_obfuscation: true },
     reasoning: { effort: "low", summary: "detailed" }, temperature: 0.5, text: { format: { type: "json_schema", name: "x", schema: { type: "object", additionalProperties: { type: "string" } } } },
   });
   assert.equal(r.status, 200);
   assert.deepEqual(r.headers.get("x-openova-ignored")!.split(",").sort(), ["logit_bias", "moderation", "prompt_cache_options", "service_tier", "stream_options.include_obfuscation", "temperature"]);
   assert.deepEqual(r.headers.get("x-openova-emulated")!.split(",").sort(), ["reasoning.summary", "text.format"]);
+});
+
+test("service_tier and priority reach the queue, and the tier comes back", async () => {
+  const r = await post({ service_tier: "priority", priority: -3 });
+  assert.deepEqual([r.status, (await r.json()).service_tier, r.headers.get("x-openova-ignored")], [200, "priority", null]);
+  const seen = s.engine.seen.at(-1)!;
+  assert.deepEqual([seen.tier, seen.priority], ["priority", -3]);
 });
 
 test("a response that cannot be kept ends its stream with an error", async () => {

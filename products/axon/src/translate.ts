@@ -750,14 +750,13 @@ const NEUTRAL: Record<string, unknown[]> = {
   seed: [],
   min_tokens: [0],
   ignore_eos: [false],
-  priority: [0],
   best_of: [1],
   truncate_prompt_tokens: [-1],
   return_token_ids: [false],
   return_tokens_as_token_ids: [false],
   chat_template: [],
   prediction: [],
-  service_tier: ["auto", "default"],
+  service_tier: ["auto", "default", "flex", "priority"],
   moderation: [],
 };
 
@@ -871,6 +870,8 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
 
   refuseUnsupported(req);
   noteIgnored(req, ignored);
+  const tier = req.service_tier === "priority" || req.service_tier === "flex" ? req.service_tier : undefined;
+  const priority = numberOf(req, "priority", Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, true);
   const n = numberOf(req, "n", 1, MAX_N, true) ?? 1;
   const older = numberOf(req, "max_tokens", 1, Number.MAX_SAFE_INTEGER, true);
   const newer = numberOf(req, "max_completion_tokens", 1, Number.MAX_SAFE_INTEGER, true);
@@ -1046,6 +1047,9 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
     includeStop,
     ...(format.unwrap ? { unwrap: format.unwrap } : {}),
     ...(custom.length > 0 ? { custom } : {}),
+    ...(tier ? { tier } : {}),
+    ...(priority ? { priority } : {}),
+    organization: ctx.organization,
     emulated: [...emulated],
     ignored: [...ignored],
   };

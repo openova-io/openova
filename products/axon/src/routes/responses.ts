@@ -166,7 +166,7 @@ const SAME = [
   "priority", "structured_outputs", "chat_template_kwargs",
 ];
 /** What a request for a summary keeps of these. */
-const SAME_FOR_SUMMARY = ["user", "safety_identifier", "service_tier", "prompt_cache_key", "prompt_cache_retention", "prompt_cache_options"];
+const SAME_FOR_SUMMARY = ["user", "safety_identifier", "service_tier", "priority", "prompt_cache_key", "prompt_cache_retention", "prompt_cache_options"];
 /** Known at OpenAI, without a meaning here. */
 const UNUSED = ["access_programs", "storage_routing", "image"];
 /** A response is generated as soon as there is a place for it, which is within each of these. */
@@ -658,10 +658,15 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       if (summary === "concise" || summary === "detailed") g.emulated.push("reasoning.summary");
       if (include.some((what) => what !== SOURCES)) g.ignored.push("include");
       g.ignored.push(...UNUSED.filter((f) => body[f] !== undefined && body[f] !== null));
-      if (background) g.patient = organizationOf(request);
+      if (background) {
+        // nobody waits for it: it cannot go first
+        if (g.tier === "priority") g.ignored.push("service_tier");
+        g.tier = "background";
+      }
       return g;
     };
     const g = await build(context, compactOnly ? SUMMARIZE_ALL : order);
+    const service_tier = body.service_tier === "flex" || (body.service_tier === "priority" && !background) ? body.service_tier : "default";
 
     const created_at = nowSeconds();
     const response = (status: string, output: Item[], rest: Json = {}): Json => ({
@@ -685,7 +690,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       prompt_cache_retention: body.prompt_cache_retention ?? null,
       reasoning: { effort: reasoning.effort ?? null, summary },
       safety_identifier: body.safety_identifier ?? null,
-      service_tier: "default",
+      service_tier,
       store: keep,
       temperature: body.temperature ?? 1,
       text: { format: textOptions.format ?? { type: "text" }, verbosity: textOptions.verbosity ?? "medium" },
@@ -924,7 +929,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       created_at: nowSeconds(),
       output: [...said, { id: itemId(a.id, "compaction", 0), type: "compaction", encrypted_content: sealed(answer.text) }],
       safety_identifier: safety_identifier ?? null,
-      service_tier: "default",
+      service_tier: a.g.tier ?? "default",
       usage: usageOf(tokensOf([answer])),
     };
   });
