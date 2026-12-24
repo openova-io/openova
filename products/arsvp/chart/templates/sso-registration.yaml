@@ -3,7 +3,7 @@ Asks the platform for a sign-in client in the realm of the readers; bp-sso-bridg
 sends client.json to Keycloak. The one who signs in is the browser extension, not a web page, so:
 - the redirect address is the one the browser keeps for that extension alone, and the client is public
   with PKCE;
-- there is no web origin: the reader lets the extension read the answers of the sign-in host;
+- no web origin is asked for: the reader lets the extension read the answers of the sign-in host;
 - no scope brings groups or roles, and the token's audience is this backend alone;
 - "basic" brings the claim sub, by which the backend counts pages; "offline_access" keeps a reader
   signed in until the reader signs out.

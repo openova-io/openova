@@ -21,8 +21,8 @@ These are all that an Organization can set. Everything else exists in the chart 
 
 1. Install it. Without a realm and a key it runs, refuses every page, and its function test says what is missing.
 2. A sovereign-admin issues the model key (`POST /api/v1/organizations/{id}/model-keys` with `{"name": "arsvp"}`); then `modelKey.enabled` is switched on. Not the other way round: a Pod waits for a key that does not exist.
-3. **Sign-in does not work yet**, so `identity.issuerURL` stays empty and every page is refused. Realms per Organization are off. In the platform's own realm, which is open to internal Organizations, `bp-sso-bridge` refuses this chart's client, because it does not know the field `fullScopeAllowed`. The chart keeps it at false: with it a token carries no right of the reader in the realm. The refusal is an Event `AppRegistrationRefused` on the ConfigMap `<release>-sso-registration`. The chart itself refuses only the realm `master`.
-4. After that, a reader opens the extension's options, enters the address of the Application and signs in.
+3. **An install from the catalog has no sign-in yet**: the order form does not offer `identity.issuerURL`, so it stays empty and every page is refused. Where the value is set, the chart asks `bp-sso-bridge` by the ConfigMap `<release>-sso-registration` for the extension's client. The bridge takes it in the platform's own realm for an internal Organization; realms per Organization are off. A refusal, also of an id that the bridge keeps for itself (`agenity-*`, `*-broker`), is an Event `AppRegistrationRefused` on that ConfigMap; a realm that does not exist is only a line in the bridge's log. The client is public, so there is no secret to wait for, and `fullScopeAllowed` is false: a token carries no right of the reader in the realm. The chart itself refuses only the realm `master`.
+4. After that, a reader opens the extension's options, enters the address of the Application, allows the browser's question about two sites (this Application and the sign-in host) and signs in.
 
 ## Operation
 
