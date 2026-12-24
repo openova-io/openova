@@ -57,6 +57,10 @@ kyverno:
   # doesn't take down the entire fail-closed admission path. Per-Sovereign
   # overlays may bump to 3 for true HA on regional Sovereigns.
   admissionController:
+    # A Pod that is not Ready never holds the drain of its machine. Upstream renders a
+    # budget for a controller with more than one replica.
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     replicas: 2
     # #3735 (2026-06-17): MIRROR-EVERYTHING for ALL Kyverno image pulls. Every
     # Kyverno image used to resolve to a NON-Harbor registry — slow-direct on the
@@ -243,6 +247,8 @@ kyverno:
           runAsUser: 65532
 
   backgroundController:
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     replicas: 1
     # #3735: proxy-ghcr (was ghcr.io) — see admissionController.image comment.
     image:
@@ -261,6 +267,8 @@ kyverno:
       enabled: false
 
   cleanupController:
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     enabled: true
     replicas: 1
     # #3735: proxy-ghcr (was ghcr.io) — see admissionController.image comment.
@@ -280,6 +288,8 @@ kyverno:
       enabled: false
 
   reportsController:
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     replicas: 1
     # #3735: proxy-ghcr (was ghcr.io) — see admissionController.image comment.
     image:

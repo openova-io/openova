@@ -43,6 +43,15 @@ Each render is judged on its own:
       CNPG switches the primary over to a replica before a drain evicts it (CNPG 1.29,
       "Kubernetes upgrade and maintenance"); with one instance no switchover is possible
       and no drain of its node can finish.
+  B3  A PodDisruptionBudget, also one that selects no workload of the render, whose
+      spec.unhealthyPodEvictionPolicy is not AlwaysAllow. B1 counts every Pod as healthy.
+      When the Pods run and are not Ready the budget allows 0 disruptions at every size,
+      and without the field (IfHealthyBudget, the API's default) it then refuses to let
+      even those Pods go: a workload that never became Ready stops the drain of its node
+      for ever. With AlwaysAllow a Pod that is not Ready always goes and a Ready one is
+      still counted. A budget of an upstream chart that offers no value for the field is
+      named in NO_VALUE_FOR_FIELD ("<chart folder> <end of the budget's name>") with its
+      reason; an entry that excuses nothing in a judged chart is reported.
 A render that fails judges nothing. When the chart's sources (its templates or its
 dependency archives) name a PodDisruptionBudget or a CNPG Cluster, or its dependency
 archives could not be fetched, that render cannot be judged and fails the guard, unless
@@ -78,6 +87,24 @@ SOURCE_MARKERS = (b"PodDisruptionBudget", b"postgresql.cnpg.io")
 # that fail for a reason outside the chart. Each entry gives the reason. The list may only
 # shrink: an entry that renders is reported.
 UNRENDERABLE = {
+}
+
+# Budgets B3 excuses: "<chart folder> <end of the budget's name>" (the front of the name is the
+# release's) -> why the platform cannot state the field. The list may only shrink.
+NO_VALUE_FOR_FIELD = {
+    "platform/kagent/chart ate-api-server": "substrate 1.0.0 offers no value; slot 86 states the field by a patch after the render (kagent_slot86_aip204_test.go)",
+    "platform/kagent/chart ate-idp-server": "substrate 1.0.0 offers no value; slot 86 states the field by a patch after the render (kagent_slot86_aip204_test.go)",
+    "platform/cluster-autoscaler-hcloud/chart hetzner-cluster-autoscaler": "cluster-autoscaler 9.46.6 offers no value for the field",
+    "platform/dragonfly/chart mysql": "dragonfly 1.7.0, its bundled mysql offers no value for the field",
+    "platform/dragonfly/chart redis-master": "dragonfly 1.7.0, its bundled redis offers no value for the field",
+    "platform/dragonfly/chart redis-replicas": "dragonfly 1.7.0, its bundled redis offers no value for the field",
+    "platform/keycloak/chart keycloak": "keycloak 25.2.0 offers no value for the field",
+    "platform/keycloak/chart postgresql": "keycloak 25.2.0, its bundled postgresql offers no value for the field",
+    "platform/langfuse/chart web-pdb": "langfuse 1.5.28 offers no value for the field",
+    "platform/langfuse/chart worker-pdb": "langfuse 1.5.28 offers no value for the field",
+    "platform/openbao/chart openbao": "openbao 0.30.7 offers no value for the field",
+    "platform/valkey/chart valkey-primary": "valkey 5.5.1 offers no value for the field",
+    "platform/valkey/chart valkey-replicas": "valkey 5.5.1 offers no value for the field",
 }
 
 
@@ -202,6 +229,18 @@ def judge(docs, namespace):
                             "%s-primary, minAvailable 1 on its only Pod, and no drain of its node can finish"
                             % (ns(c), name(c), name(c)))
     return findings, judged_budgets, len(clusters)
+
+
+def hold_unready(docs, namespace):
+    """The budgets of one render that may refuse to let a Pod go that is not Ready: (namespace, name, policy)."""
+    held = []
+    for d in docs:
+        if d.get("kind") != "PodDisruptionBudget" or not str(d.get("apiVersion") or "").startswith("policy/"):
+            continue
+        meta, policy = d.get("metadata") or {}, (d.get("spec") or {}).get("unhealthyPodEvictionPolicy")
+        if policy != "AlwaysAllow":
+            held.append((meta.get("namespace") or namespace, meta.get("name") or "?", policy))
+    return held
 
 
 # ---- the kit
@@ -378,15 +417,16 @@ def carries_budget_source(chart):
     return False
 
 
-def sweep(root, chart_dirs, kit_dir, env, unrenderable, log=print):
+def sweep(root, chart_dirs, kit_dir, env, unrenderable, no_value=None, log=print):
     """Render and judge every chart. Returns (findings, cannot, stats)."""
     releases = kit_releases(kit_dir, env)
     by_chart = {}
     for r in releases:
         by_chart.setdefault(r[1], []).append(r)
-    findings, cannot, stale = [], [], []
+    no_value = no_value or {}
+    findings, cannot, stale, excused, judged_charts = [], [], [], set(), set()
     stats = {"charts": 0, "rendered_charts": 0, "renders": 0, "failed_renders": 0, "budgets": 0, "clusters": 0,
-             "library": 0}
+             "library": 0, "excused": 0}
     tmp = tempfile.mkdtemp(prefix=ME + "-")
     repo_config = os.path.join(tmp, "repositories.yaml")
     with open(repo_config, "w") as f:
@@ -420,9 +460,19 @@ def sweep(root, chart_dirs, kit_dir, env, unrenderable, log=print):
                 stats["clusters"] += nc
                 for f in found:
                     findings.append("%s %s" % (key, f))
+                for budget_ns, budget, policy in hold_unready(docs, ns):
+                    entry = next((e for e in no_value if e.split(" ")[0] == rel and budget.endswith(e.split(" ")[1])), None)
+                    if entry:
+                        excused.add(entry)
+                        stats["excused"] += 1
+                        continue
+                    findings.append("%s B3 PodDisruptionBudget %s/%s (unhealthyPodEvictionPolicy %s) does not state "
+                                    "AlwaysAllow: Pods that run and never became Ready would stop the drain of their node"
+                                    % (key, budget_ns, budget, policy or "absent"))
             if len(failed) < len(plans):
                 stats["rendered_charts"] += 1
             if not failed:
+                judged_charts.add(rel)
                 log("OK      %s: %d of %d renders judged" % (rel, len(plans), len(plans)))
                 continue
             # A render that failed judged nothing. That is no verdict only when the chart carries no
@@ -443,6 +493,9 @@ def sweep(root, chart_dirs, kit_dir, env, unrenderable, log=print):
         shutil.rmtree(tmp, ignore_errors=True)
     for key in stale:
         log("NOTE    %s is in UNRENDERABLE but rendered: remove it from the list" % key)
+    for entry in sorted(set(no_value) - excused):
+        if entry.split(" ")[0] in judged_charts:
+            log("NOTE    %s is in NO_VALUE_FOR_FIELD but excuses no budget: remove it from the list" % entry)
     return findings, cannot, stats
 
 
@@ -522,6 +575,14 @@ def self_test():
         except CannotJudge as e:
             got = "cannot judge: %s" % e
         expect("rule: %s: %r findings, want %d" % (label, got, want), got == want)
+    for label, doc, want in [
+            ("absent", pdb("p", L, maxUnavailable=1), [("default", "p", None)]),
+            ("IfHealthyBudget", pdb("p", L, maxUnavailable=1, unhealthyPodEvictionPolicy="IfHealthyBudget"),
+             [("default", "p", "IfHealthyBudget")]),
+            ("AlwaysAllow", pdb("p", L, maxUnavailable=1, unhealthyPodEvictionPolicy="AlwaysAllow"), []),
+            ("no budget", dep("w", 1, L), [])]:
+        got = hold_unready([doc], "default")
+        expect("B3: %s: %r, want %r" % (label, got, want), got == want)
     try:
         judge([dep("w", "{{ .Values.n }}", L), pdb("p", L, minAvailable=1)], "default")
         expect("rule: a templated replica count was judged", False)
@@ -567,12 +628,13 @@ def self_test():
             kit = os.path.join(tmp, "repo", "kit")
             os.makedirs(kit)
             open(os.path.join(chart, "Chart.yaml"), "w").write("apiVersion: v2\nname: bp-fixture\nversion: 0.1.0\n")
-            open(os.path.join(chart, "values.yaml"), "w").write("replicas: 2\ninstances: 2\n")
+            open(os.path.join(chart, "values.yaml"), "w").write("replicas: 2\ninstances: 2\nunready: AlwaysAllow\n")
             open(os.path.join(chart, "templates", "w.yaml"), "w").write(
                 "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: w\nspec:\n  replicas: {{ .Values.replicas }}\n"
                 "  selector:\n    matchLabels: {app: w}\n  template:\n    metadata:\n      labels: {app: w}\n"
                 "    spec:\n      containers: [{name: c, image: x}]\n---\n"
                 "apiVersion: policy/v1\nkind: PodDisruptionBudget\nmetadata:\n  name: w\nspec:\n  minAvailable: 1\n"
+                "  {{- with .Values.unready }}\n  unhealthyPodEvictionPolicy: {{ . }}\n  {{- end }}\n"
                 "  selector:\n    matchLabels: {app: w}\n"
                 "{{- if .Capabilities.APIVersions.Has \"postgresql.cnpg.io/v1\" }}\n---\n"
                 "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nmetadata:\n  name: db\nspec:\n"
@@ -592,11 +654,23 @@ def self_test():
                    not [f for f in findings if "[defaults]" in f])
             expect("render: 2 renders judged, 2 budgets, 2 clusters: %r" % stats,
                    stats["renders"] == 2 and stats["budgets"] == 2 and stats["clusters"] == 2)
+            # The same chart without the field: each render is caught, a listed budget is excused, and
+            # an entry that excuses nothing is reported.
+            rel, notes = os.path.relpath(chart, os.path.join(tmp, "repo")), []
+            open(os.path.join(chart, "values.yaml"), "w").write("replicas: 2\ninstances: 2\n")
+            findings, _, _ = sweep(os.path.join(tmp, "repo"), [chart], kit, {}, {}, log=lambda *_: None)
+            expect("render: a budget without the field is caught in both renders: %r" % findings,
+                   len([f for f in findings if " B3 PodDisruptionBudget " in f]) == 2)
+            findings, _, stats = sweep(os.path.join(tmp, "repo"), [chart], kit, {}, {},
+                                       {rel + " w": "fixture", rel + " gone": "fixture"}, log=notes.append)
+            expect("render: a listed budget is excused, B1 and B2 stay: %r" % findings,
+                   not [f for f in findings if " B3 " in f] and stats["excused"] == 2 and len(findings) == 2)
+            expect("render: only the entry that excuses nothing is reported: %r" % notes,
+                   [n.split()[2] for n in notes if n.startswith("NOTE")] == ["gone"])
             # A chart that carries a budget and renders nothing cannot be judged, unless it is listed.
             open(os.path.join(chart, "templates", "fail.yaml"), "w").write('{{ fail "values required" }}\n')
             findings, cannot, stats = sweep(os.path.join(tmp, "repo"), [chart], kit, {}, {}, log=lambda *_: None)
             expect("render: each failed render of a chart with a budget is reported: %r" % cannot, len(cannot) == 2)
-            rel = os.path.relpath(chart, os.path.join(tmp, "repo"))
             listed = {"%s [defaults]" % rel: "fixture", "%s [kit 01-fixture.yaml]" % rel: "fixture"}
             findings, cannot, stats = sweep(os.path.join(tmp, "repo"), [chart], kit, {}, listed, log=lambda *_: None)
             expect("render: a listed render that fails is skipped: %r" % cannot, not cannot)
@@ -611,7 +685,7 @@ def self_test():
         for f in failures:
             print("SELF-TEST FAIL: %s" % f, file=sys.stderr)
         return 2
-    print("%s self-test: PASS (%d rule cases, 11 substitutions, the kit parse, the render path)" % (ME, len(cases)))
+    print("%s self-test: PASS (%d rule cases, 4 of the field, 11 substitutions, the kit parse, the render path)" % (ME, len(cases)))
     return 0
 
 
@@ -632,7 +706,7 @@ def main(argv):
         return 2
     try:
         findings, cannot, stats = sweep(root, chart_dirs, os.path.join(root, KIT), read_env(os.path.join(root, FIXTURE)),
-                                        UNRENDERABLE)
+                                        UNRENDERABLE, NO_VALUE_FOR_FIELD)
     except CannotJudge as e:
         print("%s: CANNOT JUDGE: %s" % (ME, e), file=sys.stderr)
         return 2
@@ -640,9 +714,9 @@ def main(argv):
         print("%s: CANNOT JUDGE: %s: %s" % (ME, type(e).__name__, e), file=sys.stderr)
         return 2
     print("%s: %d charts (%d rendered, %d library charts left to their consumers), %d renders judged "
-          "(%d failed), %d budgets and %d CNPG Clusters judged"
+          "(%d failed), %d budgets and %d CNPG Clusters judged, %d budgets excused from B3"
           % (ME, stats["charts"], stats["rendered_charts"], stats["library"], stats["renders"],
-             stats["failed_renders"], stats["budgets"], stats["clusters"]))
+             stats["failed_renders"], stats["budgets"], stats["clusters"], stats["excused"]))
     for f in findings:
         print("FAIL: %s" % f, file=sys.stderr)
     for c in cannot:
@@ -651,7 +725,7 @@ def main(argv):
         print("%s: CANNOT JUDGE: no render, or no budget and no CNPG Cluster in any render" % ME, file=sys.stderr)
         return 2
     if findings or cannot:
-        print("%s: %d budgets block a drain, %d charts cannot be judged (#7922)" % (ME, len(findings), len(cannot)),
+        print("%s: %d budgets block a drain or may, %d charts cannot be judged (#7922)" % (ME, len(findings), len(cannot)),
               file=sys.stderr)
         return 1
     print("%s: PASS - every budget lets a drain finish" % ME)

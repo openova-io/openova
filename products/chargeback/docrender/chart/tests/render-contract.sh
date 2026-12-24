@@ -82,6 +82,7 @@ has "$on" 'instrumentation.opentelemetry.io/inject-go: "opentelemetry/default"' 
 has "$on" 'topologyKey: "kubernetes.io/hostname"' "enabled: hostname topology spread missing"
 has "$on" 'kind: PodDisruptionBudget' "enabled: PodDisruptionBudget missing"
 has "$on" 'maxUnavailable: 1' "enabled: PDB maxUnavailable is not 1"
+has "$on" 'unhealthyPodEvictionPolicy: AlwaysAllow' "enabled: PDB may hold a Pod that is not Ready"
 has "$on" 'automountServiceAccountToken: false' "enabled: a ServiceAccount token is mounted — the renderer reads nothing from the API"
 
 # requests == limits (Guaranteed QoS — the per-Org LimitRange requires 1:1, #4362)
