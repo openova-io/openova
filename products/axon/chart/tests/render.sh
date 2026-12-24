@@ -47,7 +47,8 @@ if ! ls "$CHART_DIR"/charts/*.tgz >/dev/null 2>&1; then
   [ "$had_lock" = 1 ] || rm -f "$CHART_DIR/Chart.lock"
 fi
 
-render() { helm template axon "$CHART_DIR" --namespace axon "$@"; }
+# Without the function test, which has a check of its own (function-test-render.sh).
+render() { helm template axon "$CHART_DIR" --namespace axon --skip-tests "$@"; }
 # doc <render file> <kind>: the one object of that kind.
 doc() { K="$2" yq ea -N 'select(.kind == strenv(K))' "$1"; }
 # refuses <message part> <helm args...>: the render fails and names the reason.

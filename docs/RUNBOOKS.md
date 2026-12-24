@@ -1762,6 +1762,7 @@ What each test asserts:
 | `bp-valkey` | `SET`, `GET` and `DEL` of a random key on the address consumers dial return the value written. |
 | `bp-seaweedfs` | Through the S3 endpoint it creates a scratch bucket, puts, gets and deletes one object, and deletes the bucket. It renders only when the chart renders its S3 Secret with authentication on. |
 | `bp-model-gateway` | The meter's `/readyz` answers 200 (it has listed the Organization objects) and the gateway answers a chat request without a credential with 401. It renders only where the gateway runs, the primary region. |
+| `bp-axon` | The model port lists every name of `axon.modelMap`, and a small file kept through it comes back byte for byte and is deleted. It asks no model, so it passes before a login is stored. It renders only where Axon runs, the primary region. |
 | `bp-nats-jetstream` | A scratch stream acknowledges one published message, a pull consumer reads it back, and the stream is deleted. |
 
 ---
