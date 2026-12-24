@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T05:45:04Z` |
+| Last refreshed | `2026-12-24T06:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -314,6 +314,7 @@ flowchart LR
 | 2026-12-24T03:10 | [#11337](https://github.com/openova-io/openova/pull/11337) | #7087 | fix(provisioner): stage the whole provider module into the w |
 | 2026-12-24T02:16 | [#11336](https://github.com/openova-io/openova/pull/11336) | fix(sso-bridge): bind every app registration to the namespac |  |
 | 2026-12-24T02:09 | [#11334](https://github.com/openova-io/openova/pull/11334) | #7087 | fix(aws): every node registers with the cloud and gets its r |
+| 2026-12-24T05:54 | [#11333](https://github.com/openova-io/openova/pull/11333) | #7087 | fix: eight read repairs of the release checks, the cut, node |
 | 2026-12-24T01:29 | [#11332](https://github.com/openova-io/openova/pull/11332) | fix(chargeback): a committed offer of version 0 means that n |  |
 | 2026-12-24T01:21 | [#11331](https://github.com/openova-io/openova/pull/11331) | fix(application-controller): every rendered release carries  |  |
 | 2026-12-24T00:52 | [#11330](https://github.com/openova-io/openova/pull/11330) | #9990 | fix(network-policy): admit the gateway by its entity, not by |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-23T08:39 | [#11307](https://github.com/openova-io/openova/pull/11307) | fix(ci): publish the listed OpenTofu provider packages from  |  |
 | 2026-12-23T08:38 | [#11306](https://github.com/openova-io/openova/pull/11306) | fix(gate): the foundation gate measures every region, API se |  |
 | 2026-12-23T08:38 | [#11305](https://github.com/openova-io/openova/pull/11305) | #11295 | test(acceptance): judge a workload region of a managed clust |
-| 2026-12-23T08:36 | [#11304](https://github.com/openova-io/openova/pull/11304) | fix(aws): a worker gets the registry map and login of its co |  |
 
 ---
 
