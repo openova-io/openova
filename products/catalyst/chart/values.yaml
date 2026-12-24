@@ -62,6 +62,11 @@ global:
   wildcardCertIssuer: ""
   # sovereignMode (SOVEREIGN_MODE): only `mothership` renders POOL_DOMAIN_MANAGER_URL.
   sovereignMode: sovereign
+  # parentAdminEmails (CATALYST_PARENT_ADMIN_EMAILS, rendered for a `mothership`
+  # only): the mailboxes, comma-separated, whose sign-in on this parent has the
+  # sovereign-admin tier. Only that tier may create with the parent's own
+  # credentials or open a deployment record without an owner. Empty = nobody.
+  parentAdminEmails: ""
   # orgPoolDomains (ORG_POOL_DOMAINS): the pool domains this Sovereign serves,
   # comma-separated; empty serves the apps pool only on a local Sovereign, and
   # orgServices.provisioning.seededPoolDomains on a central one recorded before.

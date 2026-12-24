@@ -83,7 +83,7 @@ func TestCreateDeployment_Huawei_DispatchesToHuaweiAdapter(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -178,7 +178,7 @@ func TestCreateDeployment_Huawei_EnforcesResourceFloor(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -240,7 +240,7 @@ func TestCreateDeployment_Huawei_MissingAccessKey_Rejected(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s; want 400", w.Code, w.Body.String())
@@ -277,7 +277,7 @@ func TestCreateDeployment_Huawei_UnknownProviderRejected(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s; want 400", w.Code, w.Body.String())

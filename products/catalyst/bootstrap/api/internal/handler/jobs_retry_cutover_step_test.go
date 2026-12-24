@@ -209,11 +209,12 @@ func TestRetryJob_CutoverStep_NonFailedStatuses_409(t *testing.T) {
 // cutover step on a customer cluster.
 func TestRetryJob_CutoverStep_Viewer_403(t *testing.T) {
 	t.Setenv("OPERATOR_EMAIL", "")
+	t.Setenv("SOVEREIGN_FQDN", "console.example.com")
 	objs := []k8sruntime.Object{
 		makeCutoverStepCM("cutover-step-01-gitea-mirror", "gitea-mirror", 1, cutoverModeJob, minimalPodSpecYAML, ""),
 	}
 	jobName := jobs.ActivityStepJobName(jobs.GroupCutover, "gitea-mirror")
-	r, _, _, depID := cutoverStepRetryHarness(t, "" /* legacy: no owner */, jobName, jobs.StatusFailed, objs...)
+	r, _, _, depID := cutoverStepRetryHarness(t, "" /* no owner */, jobName, jobs.StatusFailed, objs...)
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, retryReq(depID, jobName,
