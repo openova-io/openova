@@ -41,11 +41,27 @@ nats:
     # applies. `nats` is an OFFICIAL (library) dockerhub image, so the proxy
     # path is `proxy-dockerhub/library/nats` (mirrors platform/openbao +
     # keycloak `proxy-dockerhub/library/*`). The nats.image helper composes
-    # `<registry>/<repository>:<tag>` → harbor.openova.io/proxy-dockerhub/
-    # library/nats:2.10.16-alpine. Tag unchanged.
+    # `<registry>/<repository>:<tag>`.
+    #
+    # The tag is the server version of the platform; it does not follow the
+    # appVersion of the nats subchart (1.2.0 ships 2.10.16). Server 2.10 keeps
+    # the position of a consumer that is ahead of its stream, which is the
+    # state after the files of a stream came back from an older copy, and skips
+    # every new event up to that position for good. Server 2.14.0 repaired it
+    # (nats-server pull request 7692). The form is <version>-alpine@<digest of
+    # the image index>: tests/server-version.sh holds it, and the Go tests of
+    # products/catalyst/bootstrap/api run the version they read here
+    # (internal/natstest). README.md, "Server version", says how a running
+    # Sovereign moves to a new one.
     image:
       registry: harbor.openova.io
       repository: proxy-dockerhub/library/nats
+      tag: "2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
+    # Since 2.12 the server keeps its read cache as long as the Go runtime sees
+    # free memory, and gives it back near GOMEMLIMIT. Without this the runtime
+    # knows no limit and the container meets limits.memory (1Gi) first.
+    env:
+      GOMEMLIMIT: 850MiB
     # #4343 — the vendored nats 1.2.0 chart renders each container via the
     # file-based `loadMergePatch` helper, which consumes ONLY `.merge` (and
     # `.patch`) — NOT the top-level container dict. A bare `container.resources`
@@ -63,6 +79,13 @@ nats:
       resources:
         requests: { cpu: 100m, memory: 256Mi }
         limits: { memory: 1Gi }
+  # The subchart lets a member drain its clients for 10 s + 30 s (lame duck) and
+  # sets no grace period, so the kubelet killed it after the default 30 s, in
+  # the middle of the drain. 60 s lets the server end by itself.
+  podTemplate:
+    merge:
+      spec:
+        terminationGracePeriodSeconds: 60
   # #4343 — the config-reloader sidecar (upstream default `reloader.enabled:
   # true`) shares the StatefulSet pod and its base container template ships NO
   # resources. Set them via the same `merge` knob so the sidecar carries
