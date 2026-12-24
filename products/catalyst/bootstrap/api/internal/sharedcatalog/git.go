@@ -9,9 +9,8 @@ import (
 	"fmt"
 	"strings"
 
-	yamlv3 "gopkg.in/yaml.v3"
-
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/blueprintedit"
 )
 
 const (
@@ -54,8 +53,8 @@ func FromGit(ctx context.Context, git Git, publicOrg, bpName string) (map[string
 		if err != nil {
 			return nil, fmt.Errorf("decode %s: %w", where, err)
 		}
-		var doc map[string]interface{}
-		if err := yamlv3.Unmarshal(raw, &doc); err != nil {
+		doc, err := blueprintedit.AsServed(raw)
+		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", where, err)
 		} else if len(doc) == 0 {
 			return nil, fmt.Errorf("%s holds no Blueprint", where)

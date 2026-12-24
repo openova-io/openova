@@ -504,9 +504,9 @@ func stampBlueprintCRMapForFluxAggregator(doc map[string]interface{}, bpName str
 // file); spec present with a non-empty spec.version. Returns ("", true) when
 // valid, else (reason, false).
 func validateCatalogBlueprintYAML(raw []byte, bpName string) (string, bool) {
-	var doc map[string]interface{}
-	if err := yamlv3.Unmarshal(raw, &doc); err != nil {
-		return fmt.Sprintf("blueprintYaml parse: %v", err), false
+	doc, err := blueprintedit.DecodeCard(raw)
+	if err != nil {
+		return err.Error(), false
 	}
 	if apiVersion, _ := doc["apiVersion"].(string); strings.TrimSpace(apiVersion) == "" {
 		return "blueprint.yaml missing apiVersion", false
@@ -527,11 +527,7 @@ func validateCatalogBlueprintYAML(raw []byte, bpName string) (string, bool) {
 	if catalogEditBlueprintName(metaName) != bpName {
 		return fmt.Sprintf("blueprint.yaml metadata.name=%q does not address %q", metaName, bpName), false
 	}
-	spec, _ := doc["spec"].(map[string]interface{})
-	if spec == nil {
-		return "blueprint.yaml missing spec", false
-	}
-	if v, _ := spec["version"].(string); strings.TrimSpace(v) == "" {
+	if blueprintedit.VersionMissing(doc) {
 		return "blueprint.yaml missing spec.version", false
 	}
 	return "", true

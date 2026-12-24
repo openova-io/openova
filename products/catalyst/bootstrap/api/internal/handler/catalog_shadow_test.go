@@ -185,8 +185,8 @@ func TestAPrivateCardNeverHidesTheSharedCard(t *testing.T) {
 }
 
 // TestCurateRefusesAFolderThatNamesAnotherCard: curate commits the stored bytes
-// as they are, so a card must name the folder it lies in, and the folder must
-// have a valid name. The plain card of the last case is curated.
+// as they are, so a card must name the folder it lies in, letter by letter, and
+// the folder must have a valid name. The plain card of the last case is curated.
 func TestCurateRefusesAFolderThatNamesAnotherCard(t *testing.T) {
 	for _, tc := range []struct {
 		folder, cardName, wantText string
@@ -195,9 +195,12 @@ func TestCurateRefusesAFolderThatNamesAnotherCard(t *testing.T) {
 		{"bp-innocent", "bp-seeded", "metadata.name", http.StatusBadRequest},
 		{"bp-bp-seeded", "bp-seeded", "metadata.name", http.StatusBadRequest},
 		{"bp-Not_Valid", "bp-Not_Valid", "blueprintName", http.StatusBadRequest},
+		{"bp-new", "BP-New", "metadata.name", http.StatusBadRequest},
+		{"bp-new", "new", "metadata.name", http.StatusBadRequest},
+		{"bp-new", `"bp-new "`, "metadata.name", http.StatusBadRequest},
 		{"bp-new", "bp-new", "", http.StatusOK},
 	} {
-		t.Run(tc.folder, func(t *testing.T) {
+		t.Run(tc.folder+"/"+tc.cardName, func(t *testing.T) {
 			fx := newShadowFixture(t, sharedInPublic)
 			doc := validBlueprintYAML(tc.cardName, "9.9.9")
 			fx.gc.files[giteaKey("acme", sharedBlueprintsRepo, blueprintBranch, tc.folder+"/blueprint.yaml")] = []byte(doc)
@@ -216,7 +219,7 @@ func TestCurateRefusesAFolderThatNamesAnotherCard(t *testing.T) {
 	}
 }
 
-// TestAPrivateCardIsNotTheBaseOfAnEdit:the card edit and the IaC editor start
+// TestAPrivateCardIsNotTheBaseOfAnEdit: the card edit and the IaC editor start
 // from the shared card, so no later step can carry a private contract field in.
 func TestAPrivateCardIsNotTheBaseOfAnEdit(t *testing.T) {
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -323,6 +326,49 @@ func TestCatalogWrite_RefusesASourceKindTheClusterRefuses(t *testing.T) {
 					}
 				}
 				if fx.committed("bp-new") != "" {
+					t.Error("the refused card was committed")
+				}
+			})
+		}
+	}
+}
+
+// TestCatalogWrite_RefusesACardTwoReadersReadDifferently: the catalog service
+// decodes the committed bytes with another YAML library than the check, so every
+// route refuses a document that the two can read as two cards.
+func TestCatalogWrite_RefusesACardTwoReadersReadDifferently(t *testing.T) {
+	card := validBlueprintYAML("bp-new", "0.1.0")
+	with := func(old, repl string) string { return strings.Replace(card, old, repl, 1) }
+	for name, tc := range map[string]struct{ doc, want string }{
+		"merge key in metadata": {with("metadata:\n", "metadata:\n  <<: {name: bp-seeded}\n"), "merge key"},
+		"merge key in spec":     {with("spec:\n", "spec:\n  <<: {version: 9.9.9}\n"), "merge key"},
+		"anchor and alias":      {with("title: Test Blueprint", "title: &t Test\n    summary: *t"), "anchor or alias"},
+		"repeated key":          {with("  name: bp-new\n", "  name: bp-seeded\n  name: bp-new\n"), "already defined"},
+		"second document":       {card + "---\n" + validBlueprintYAML("bp-seeded", "9.9.9"), "more than one YAML document"},
+		"byte-order mark":       {"\uFEFF" + card, "byte-order mark"},
+		"old boolean":           {with("title: Test Blueprint", "title: yes"), ".spec.card.title"},
+	} {
+		for _, route := range []string{"publish", "curate", "put"} {
+			t.Run(name+"/"+route, func(t *testing.T) {
+				fx := newShadowFixture(t, sharedNowhere)
+				if route == "curate" {
+					fx.gc.files[giteaKey("acme", sharedBlueprintsRepo, blueprintBranch, "bp-new/blueprint.yaml")] = []byte(tc.doc)
+				}
+				before := len(fx.gc.files)
+				var rec *httptest.ResponseRecorder
+				switch route {
+				case "publish":
+					rec = fx.do(ownerWithoutRole, http.MethodPost, "/api/v1/sovereigns/"+fx.depID+"/blueprints/publish",
+						blueprintPublishRequest{Org: "acme", Name: "bp-new", Version: "0.1.0", BlueprintYAML: tc.doc})
+				case "curate":
+					rec = fx.curate(sovereignAdmin, "bp-new")
+				case "put":
+					rec = fx.put(sovereignAdmin, "bp-new", tc.doc)
+				}
+				if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) {
+					t.Errorf("got %d %s; want 400 naming %q", rec.Code, rec.Body.String(), tc.want)
+				}
+				if len(fx.gc.files) != before {
 					t.Error("the refused card was committed")
 				}
 			})

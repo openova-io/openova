@@ -42,6 +42,11 @@ func TestFromGit(t *testing.T) {
 			t.Errorf("got %v, %v; want the card of %s", doc, err, order[i])
 		}
 	}
+	// The live card is read as the catalog service reads it: its library takes yes for true.
+	served := fakeGit{files: map[string]string{order[0]: "flag: yes"}}
+	if doc, err := FromGit(context.Background(), served, "public", "bp-x"); err != nil || doc["flag"] != true {
+		t.Errorf("got %v, %v; want the flag as the catalog serves it: true", doc, err)
+	}
 	if doc, err := FromGit(context.Background(), fakeGit{}, "public", "bp-x"); doc != nil || err != nil {
 		t.Errorf("a card that is nowhere: got %v, %v; want nil, nil", doc, err)
 	}

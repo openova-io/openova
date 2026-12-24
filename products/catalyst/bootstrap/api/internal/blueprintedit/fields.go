@@ -55,3 +55,14 @@ func FillVersion(doc map[string]interface{}, version string) {
 	}
 	spec["version"] = v
 }
+
+// Name returns the literal metadata.name, the key the catalog lists a card by.
+func Name(raw []byte) string {
+	var doc struct {
+		Metadata struct {
+			Name string `yaml:"name"`
+		} `yaml:"metadata"`
+	}
+	_ = yamlv3.Unmarshal(raw, &doc) // an unreadable document has no name
+	return doc.Metadata.Name
+}

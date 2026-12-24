@@ -409,6 +409,10 @@ func (h *Handler) HandleBlueprintCurate(w http.ResponseWriter, r *http.Request) 
 		writeBadRequest(w, "invalid-blueprint-curate", reason)
 		return
 	}
+	if name := blueprintedit.Name(srcBytes); name != body.BlueprintName {
+		writeBadRequest(w, "invalid-blueprint-curate", fmt.Sprintf("blueprint.yaml metadata.name=%q is not %q", name, body.BlueprintName))
+		return
+	}
 	// Checked before the Org and repo are ensured: a refused curate leaves nothing behind.
 	if blueprintedit.Answer(w, checkCatalogWrite(ctx, applicationSessionToken(r), h, body.BlueprintName, body.BlueprintName, srcBytes)) {
 		return
@@ -740,9 +744,9 @@ func validateBlueprintPublishRequest(req blueprintPublishRequest) (string, bool)
 // random YAML; the blueprint-controller does deeper schema validation
 // downstream.
 func validateBlueprintYAML(req blueprintPublishRequest) (string, bool) {
-	var doc map[string]interface{}
-	if err := yamlv3.Unmarshal([]byte(req.BlueprintYAML), &doc); err != nil {
-		return fmt.Sprintf("blueprintYaml parse: %v", err), false
+	doc, err := blueprintedit.DecodeCard([]byte(req.BlueprintYAML))
+	if err != nil {
+		return err.Error(), false
 	}
 	apiVersion, _ := doc["apiVersion"].(string)
 	if apiVersion == "" {
