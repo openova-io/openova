@@ -124,7 +124,7 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 	case phase0Phases[phase]:
 		// The provisioner fills an empty credential of the stored request from
 		// the parent's own, exactly as the create does.
-		if !h.admitParentCredentials(w, r, &request) {
+		if !admitParentCredentials(h, w, r, &request) {
 			return
 		}
 		RecordRetryCall(h, dep, "", retrycall.RoutePhase, "phase "+phase, r)

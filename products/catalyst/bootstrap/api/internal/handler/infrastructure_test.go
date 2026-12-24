@@ -53,7 +53,7 @@ func callInfra(t *testing.T, h *Handler, method, suffix, depID string, handler h
 	t.Helper()
 	r := chi.NewRouter()
 	r.Method(method, "/api/v1/deployments/{depId}/infrastructure/"+suffix, handler)
-	req := httptest.NewRequest(method, "/api/v1/deployments/"+depID+"/infrastructure/"+suffix, nil)
+	req := adminRequest(method, "/api/v1/deployments/"+depID+"/infrastructure/"+suffix, nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec

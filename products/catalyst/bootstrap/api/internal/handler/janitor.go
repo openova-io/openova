@@ -547,12 +547,12 @@ func (h *Handler) destroyFailedDeploymentInfra(ctx context.Context, dep *Deploym
 }
 
 // janitorWipeCredsRaw is the wipe handler's body-less credential resolution
-// (deploymentCredentials) for the janitor's background probe + destroy: the
+// (providergroup.Credentials) for the janitor's background probe + destroy: the
 // record, then the durable per-deployment variables file on the PVC (#5135 —
 // the failed dep's workdir still exists precisely BECAUSE gateFailedReap
 // preserved it), then the operator's configuration (#5193).
 func (h *Handler) janitorWipeCredsRaw(cp providers.CloudProvider, providerName string, dep *Deployment, tofuWorkDir string) map[string]string {
-	creds, fe := deploymentCallCredentials(cp, providerName, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
+	creds, fe := providergroup.CallCredentials(cp, providerName, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
 	if fe != nil {
 		h.log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "err", fe.Error())
 	}
@@ -561,7 +561,7 @@ func (h *Handler) janitorWipeCredsRaw(cp providers.CloudProvider, providerName s
 
 // janitorCalls is janitorWipeCredsRaw per provider group of dep, in the group's own directory.
 func janitorCalls(log *slog.Logger, dep *Deployment, tofuWorkDir string) []providergroup.Call {
-	calls := providergroup.Calls(dep.ID, dep.Request, tofuWorkDir, nil, deploymentCallCredentials)
+	calls := providergroup.Calls(dep.ID, dep.Request, tofuWorkDir, nil, providergroup.CallCredentials)
 	for _, c := range calls {
 		if c.Err != nil {
 			log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "provider", c.Provider(), "err", c.Err.Error())
@@ -748,20 +748,20 @@ func (h *Handler) sweepCredentials(cp providers.CloudProvider, name, tofuWorkDir
 	slices.SortFunc(deps, func(a, b *Deployment) int { return strings.Compare(a.ID, b.ID) })
 	for _, dep := range deps {
 		groups := provisioner.ProviderGroups(&dep.Request)
-		c := providergroup.CallFor(dep.ID, dep.Request, groups, providergroup.IndexOf(&dep.Request, name), tofuWorkDir, nil, cp, deploymentCallCredentials)
+		c := providergroup.CallFor(dep.ID, dep.Request, groups, providergroup.IndexOf(&dep.Request, name), tofuWorkDir, nil, cp, providergroup.CallCredentials)
 		if c.Err != nil {
 			h.log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "err", c.Err.Error())
 		}
-		if missingCredential(name, c.Request.Installation, c.Creds) == nil {
+		if providergroup.MissingCredential(name, c.Request.Installation, c.Creds) == nil {
 			return c.Creds, true
 		}
 	}
-	creds, fe := deploymentCallCredentials(cp, name, nil, provisioner.Request{}, "")
+	creds, fe := providergroup.CallCredentials(cp, name, nil, provisioner.Request{}, "")
 	if fe != nil {
 		h.log.Warn("[JANITOR] the orphan sweep of the operator's account gets no installation", "provider", name, "err", fe.Error())
 		return nil, false
 	}
-	return creds, missingCredential(name, "", creds) == nil
+	return creds, providergroup.MissingCredential(name, "", creds) == nil
 }
 
 // cleanOrphanTofuWorkdirs walks tofuWorkDir and deletes any sub-dir

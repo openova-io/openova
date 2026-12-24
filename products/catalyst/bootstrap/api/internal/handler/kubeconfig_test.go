@@ -41,6 +41,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -133,7 +134,7 @@ func makePutFixture(t *testing.T, status string) (*Handler, string, string, stri
 	h.suppressPostHandoverHooks = true
 
 	id := "putkc-" + status
-	bearer, hash, err := newBearerToken()
+	bearer, hash, err := deploymentbearer.New()
 	if err != nil {
 		t.Fatalf("newBearerToken: %v", err)
 	}
@@ -569,7 +570,7 @@ func TestGetKubeconfig_PathPointerSetButFileMissingReturns409(t *testing.T) {
 // ─────────────────────────────────────────────────────────────────
 
 func TestNewBearerToken_HashRoundTrips(t *testing.T) {
-	plaintext, hashHex, err := newBearerToken()
+	plaintext, hashHex, err := deploymentbearer.New()
 	if err != nil {
 		t.Fatalf("newBearerToken: %v", err)
 	}
@@ -579,9 +580,9 @@ func TestNewBearerToken_HashRoundTrips(t *testing.T) {
 	if len(hashHex) != 64 {
 		t.Errorf("hashHex length = %d, want 64 hex chars", len(hashHex))
 	}
-	got := hashBearerToken(plaintext)
+	got := deploymentbearer.Hash(plaintext)
 	if got != hashHex {
-		t.Errorf("hashBearerToken(%q) = %q, want %q", plaintext, got, hashHex)
+		t.Errorf("deploymentbearer.Hash(%q) = %q, want %q", plaintext, got, hashHex)
 	}
 	if hashHex == plaintext {
 		t.Error("hashHex equals plaintext — hash function is identity")
@@ -589,11 +590,11 @@ func TestNewBearerToken_HashRoundTrips(t *testing.T) {
 }
 
 func TestNewBearerToken_DistinctTokensProduceDistinctHashes(t *testing.T) {
-	p1, h1, err := newBearerToken()
+	p1, h1, err := deploymentbearer.New()
 	if err != nil {
 		t.Fatalf("newBearerToken 1: %v", err)
 	}
-	p2, h2, err := newBearerToken()
+	p2, h2, err := deploymentbearer.New()
 	if err != nil {
 		t.Fatalf("newBearerToken 2: %v", err)
 	}
@@ -874,9 +875,9 @@ func TestExtractBearer_RFC6750(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := extractBearer(c.header)
+			got := deploymentbearer.Token(c.header)
 			if got != c.want {
-				t.Errorf("extractBearer(%q) = %q, want %q", c.header, got, c.want)
+				t.Errorf("deploymentbearer.Token(%q) = %q, want %q", c.header, got, c.want)
 			}
 		})
 	}

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"io"
@@ -277,7 +278,7 @@ func TestCallSites_StampTheInstallationOrRefuse(t *testing.T) {
 	// A record from before this story stores no installation: the single
 	// document of the parent.
 	old := record("0000aaaa11112222", "")
-	creds, err := deploymentCallCredentials(cp, "huawei", nil, old.Request, "")
+	creds, err := providergroup.CallCredentials(cp, "huawei", nil, old.Request, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +328,7 @@ func TestCallSites_StampTheInstallationOrRefuse(t *testing.T) {
 		t.Errorf("janitor: creds = %v; want no domain, so that the adapter refuses", creds)
 	}
 	stored := record("0000bbbb11112222", "test-installation")
-	if _, err := deploymentCallCredentials(cp, "huawei", nil, stored.Request, ""); err != nil {
+	if _, err := providergroup.CallCredentials(cp, "huawei", nil, stored.Request, ""); err != nil {
 		t.Errorf("a record that stores its installation: %v; want its document by name", err)
 	}
 }

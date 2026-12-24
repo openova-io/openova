@@ -333,7 +333,7 @@ func TestComponentsState_LiveWatcherShape(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+	r.ServeHTTP(rec, adminRequest(http.MethodGet,
 		"/api/v1/deployments/"+dep.ID+"/components/state", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -386,7 +386,7 @@ func TestComponentsState_FallsBackToPersistedStates(t *testing.T) {
 	h.deployments.Store(dep.ID, dep)
 
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+	r.ServeHTTP(rec, adminRequest(http.MethodGet,
 		"/api/v1/deployments/dep-state-fallback/components/state", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -481,7 +481,7 @@ func TestComponentsState_LiveReadHealsStaleFailed(t *testing.T) {
 	// No live watcher attached → the no-watcher live-re-read path fires.
 
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+	r.ServeHTTP(rec, adminRequest(http.MethodGet,
 		"/api/v1/deployments/dep-live-heal/components/state", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -545,7 +545,7 @@ func TestComponentsState_LiveReadUnavailableFallsBack(t *testing.T) {
 	h.deployments.Store(dep.ID, dep)
 
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+	r.ServeHTTP(rec, adminRequest(http.MethodGet,
 		"/api/v1/deployments/dep-no-kc/components/state", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())

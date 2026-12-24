@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -53,14 +54,14 @@ var huaweiOperator = map[string]string{"access_key": "TESTAK1234567890", "secret
 // the handler: the adapter owns its default region.
 func TestDeploymentCredentials_OperatorFilesFallback_5193(t *testing.T) {
 	operatorCredentialFiles(t, "huawei", map[string]string{"access_key": "AK-OP", "secret_key": "SK-OP", "project_id": "PID-OP"})
-	got := deploymentCredentials(huaweiAdapter(t), "huawei", nil, provisioner.Request{}, t.TempDir())
+	got := providergroup.Credentials(huaweiAdapter(t), "huawei", nil, provisioner.Request{}, t.TempDir())
 	if got["access_key"] != "AK-OP" || got["secret_key"] != "SK-OP" || got["project_id"] != "PID-OP" {
 		t.Fatalf("the operator's files did not fill: %v", got)
 	}
 	if got["region"] != "" {
 		t.Fatalf("region = %q, want no handler default", got["region"])
 	}
-	if fe := missingCredential("huawei", "", got); fe != nil {
+	if fe := providergroup.MissingCredential("huawei", "", got); fe != nil {
 		t.Fatalf("complete operator creds reported missing %s", fe.Field)
 	}
 }
@@ -70,7 +71,7 @@ func TestDeploymentCredentials_OperatorFilesFallback_5193(t *testing.T) {
 func TestDeploymentCredentials_NotFromTheEnvironment_CLD106(t *testing.T) {
 	operatorCredentialFiles(t, "huawei", nil)
 	t.Setenv("CATALYST_HUAWEI_ACCESS_KEY", "AK-ENV")
-	if got := deploymentCredentials(huaweiAdapter(t), "huawei", nil, provisioner.Request{}, t.TempDir()); got["access_key"] != "" {
+	if got := providergroup.Credentials(huaweiAdapter(t), "huawei", nil, provisioner.Request{}, t.TempDir()); got["access_key"] != "" {
 		t.Fatalf("access_key = %q from the environment; want none without a credential file", got["access_key"])
 	}
 }
@@ -80,7 +81,7 @@ func TestDeploymentCredentials_NotFromTheEnvironment_CLD106(t *testing.T) {
 // it leaves out are filled.
 func TestDeploymentCredentials_BodyWinsOverTheOperatorFiles_5193(t *testing.T) {
 	operatorCredentialFiles(t, "huawei", map[string]string{"access_key": "AK-OP", "secret_key": "SK-OP"})
-	got := deploymentCredentials(huaweiAdapter(t), "huawei", map[string]string{"access_key": " AK-BODY "}, provisioner.Request{}, "")
+	got := providergroup.Credentials(huaweiAdapter(t), "huawei", map[string]string{"access_key": " AK-BODY "}, provisioner.Request{}, "")
 	if got["access_key"] != "AK-BODY" || got["secret_key"] != "SK-OP" {
 		t.Fatalf("got %v, want the body's access_key and the operator file's secret_key", got)
 	}
@@ -100,7 +101,7 @@ func TestDeploymentCredentials_VariablesFileAfterPodRoll_5135(t *testing.T) {
 		"access_key": provisioner.RedactedMarker, "secret_key": provisioner.RedactedMarker,
 		"project_id": provisioner.RedactedMarker, "region": provisioner.RedactedMarker,
 	}}
-	got := deploymentCredentials(huaweiAdapter(t), "huawei", nil, rec, work)
+	got := providergroup.Credentials(huaweiAdapter(t), "huawei", nil, rec, work)
 	want := map[string]string{"access_key": "AK-FILE", "secret_key": "SK-FILE", "project_id": "PID-FILE", "region": "region-file"}
 	for k, v := range want {
 		if got[k] != v {
@@ -121,7 +122,7 @@ func TestDeploymentCredentials_RecordFirst_NoFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(work, "tofu.auto.tfvars.json"), []byte(`{"huawei_access_key":"AK-FILE"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := deploymentCredentials(huaweiAdapter(t), "huawei", nil, rec, work); got["access_key"] != "AK-REC" {
+	if got := providergroup.Credentials(huaweiAdapter(t), "huawei", nil, rec, work); got["access_key"] != "AK-REC" {
 		t.Fatalf("access_key = %q, want the record's", got["access_key"])
 	}
 	if got := provisioner.WorkdirCredentials(huaweiAdapter(t), []string{"access_key"}, t.TempDir()); len(got) != 0 {
@@ -161,10 +162,10 @@ func TestWipeDeployment_LegacyFieldCarriesNoCredential(t *testing.T) {
 // TestMissingCredential — the fields the profile marks required; nothing
 // when no profile can be read.
 func TestMissingCredential(t *testing.T) {
-	if fe := missingCredential("huawei", "", map[string]string{"access_key": "a", "project_id": "p"}); fe == nil || fe.Field != "secret_key" {
+	if fe := providergroup.MissingCredential("huawei", "", map[string]string{"access_key": "a", "project_id": "p"}); fe == nil || fe.Field != "secret_key" {
 		t.Fatalf("got %v, want secret_key", fe)
 	}
-	if fe := missingCredential("no-such-provider", "", map[string]string{}); fe != nil {
+	if fe := providergroup.MissingCredential("no-such-provider", "", map[string]string{}); fe != nil {
 		t.Fatalf("a provider without a profile reported %v", fe)
 	}
 }

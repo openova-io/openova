@@ -33,6 +33,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -41,7 +42,7 @@ import (
 func cloudInitLogFixture(t *testing.T) (h *Handler, dir, id, bearer string) {
 	t.Helper()
 	dir = t.TempDir()
-	bearer, hash, err := newBearerToken()
+	bearer, hash, err := deploymentbearer.New()
 	if err != nil {
 		t.Fatalf("newBearerToken: %v", err)
 	}

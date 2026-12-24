@@ -26,7 +26,7 @@
 //
 // Auth: two machines call it, neither with a session. On a parent the caller is
 // a region's first-boot script, which proves itself with the bearer token of its
-// deployment (requireDeploymentBearer). On a Sovereign the caller is the
+// deployment (admitBearer). On a Sovereign the caller is the
 // parent's hand-over, which sends no token yet: the Sovereign holds no hash to
 // compare one with, so that delivery is judged by the shape of its fields only.
 //
@@ -36,7 +36,6 @@
 package handler
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -196,46 +195,6 @@ func persistSecondaryKubeconfig(dir, clusterID, raw string) (string, error) {
 	return path, nil
 }
 
-// requireDeploymentBearer returns true when r carries the bearer token that the
-// deployment id was given at its creation, the rule of PutKubeconfig: 404 for an
-// id this parent does not hold, 401 without a token, 403 for a record without a
-// hash or a token that does not match.
-func (h *Handler) requireDeploymentBearer(w http.ResponseWriter, r *http.Request, id string) bool {
-	val, ok := h.deployments.Load(id)
-	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
-		return false
-	}
-	bearer := extractBearer(r.Header.Get("Authorization"))
-	if bearer == "" {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{
-			"error":  "missing-bearer",
-			"detail": "Authorization: Bearer <token> header is required",
-		})
-		return false
-	}
-	dep := val.(*Deployment)
-	dep.mu.Lock()
-	hash := dep.kubeconfigBearerHash
-	dep.mu.Unlock()
-	if hash == "" {
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error":  "no-bearer-hash",
-			"detail": "this deployment has no bearer hash on record; refusing to accept a kubeconfig",
-		})
-		return false
-	}
-	if subtle.ConstantTimeCompare([]byte(hashBearerToken(bearer)), []byte(hash)) != 1 {
-		h.log.Warn("secondary-kubeconfig rejected: bearer mismatch", "id", id)
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error":  "invalid-bearer",
-			"detail": "bearer token does not match the deployment's expected hash",
-		})
-		return false
-	}
-	return true
-}
-
 // HandleSovereignSecondaryKubeconfig handles POST
 // /api/v1/sovereign/secondary-kubeconfig.
 //
@@ -274,11 +233,22 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		})
 		return
 	}
-	if val, ok := h.deployments.Load(body.DeploymentID); ok && refuseReleased(w, val.(*Deployment)) {
+	val, known := h.deployments.Load(body.DeploymentID)
+	if known && refuseReleased(w, val.(*Deployment)) {
 		return
 	}
-	if !isChroot() && !h.requireDeploymentBearer(w, r, body.DeploymentID) {
-		return
+	if !isChroot() {
+		if !known {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
+			return
+		}
+		dep := val.(*Deployment)
+		dep.mu.Lock()
+		hash := dep.kubeconfigBearerHash
+		dep.mu.Unlock()
+		if !admitBearer(h, w, r, body.DeploymentID, hash, "to accept a kubeconfig") {
+			return
+		}
 	}
 	raw := strings.TrimSpace(body.KubeconfigYAML)
 	if raw == "" {

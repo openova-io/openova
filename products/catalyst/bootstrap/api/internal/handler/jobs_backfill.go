@@ -535,6 +535,9 @@ func (h *Handler) GetComponentsState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if !readableHere(h, w, r, dep) {
+		return
+	}
 
 	dep.mu.Lock()
 	watcher := dep.liveWatcher

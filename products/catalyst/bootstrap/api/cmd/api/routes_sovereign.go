@@ -19,7 +19,7 @@ func registerPublicSovereign(r chi.Router, d routeDeps) {
 	// component to map clean `/console/<page>` URLs on a Sovereign to the
 	// canonical deployment-scoped `/provision/<self-id>/<page>` pages
 	// that render the same byte-byte data the mothership serves at
-	// console.openova.io/sovereign/provision/<id>/<page>.
+	// /sovereign/provision/<id>/<page>.
 	//
 	// Outside RequireSession: the response carries only public
 	// identifiers (deployment id + FQDN — both visible in URLs anyway).

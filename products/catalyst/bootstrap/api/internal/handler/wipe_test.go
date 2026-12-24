@@ -29,6 +29,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -423,7 +424,7 @@ func TestWipeBody_CredentialsMapReachesTheCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := deploymentCredentials(cp, "hetzner", body.Credentials, provisioner.Request{}, "")
+	got := providergroup.Credentials(cp, "hetzner", body.Credentials, provisioner.Request{}, "")
 	want := map[string]string{
 		"hcloud_token":              "fake-hetzner-token-1234567890",
 		"object_storage_access_key": "FAKEACCESSKEY1234567",

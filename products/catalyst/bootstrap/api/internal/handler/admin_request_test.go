@@ -11,7 +11,7 @@ import (
 
 // adminRequest is httptest.NewRequest with the session of a sovereign-admin
 // that names no mailbox, for the tests that act on a record without an owner or
-// let the parent fill its own credentials (parent_admission.go). A test may
+// let the parent fill its own credentials (package parentadmission). A test may
 // still put other claims, or none, over these.
 func adminRequest(method, target string, body io.Reader) *http.Request {
 	return withAdmin(httptest.NewRequest(method, target, body))

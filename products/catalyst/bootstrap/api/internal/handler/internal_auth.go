@@ -31,6 +31,7 @@ import (
 
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
 )
 
@@ -123,7 +124,7 @@ func validateInternalBearer(ctx context.Context, core kubernetes.Interface, bear
 //     caller's retry loop is the right response.
 //   - 403 unauthorized-sa     — authenticated, but not on this route's list.
 func (h *Handler) authenticateInternalCaller(w http.ResponseWriter, r *http.Request, core kubernetes.Interface, allow internalSAAllowList) (string, bool) {
-	bearer := extractBearer(r.Header.Get("Authorization"))
+	bearer := deploymentbearer.Token(r.Header.Get("Authorization"))
 	if bearer == "" {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{
 			"error":  "missing-bearer",
