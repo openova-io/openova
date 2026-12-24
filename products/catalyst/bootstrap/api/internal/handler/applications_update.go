@@ -171,7 +171,7 @@ func applicationUpdateRequestNormalize(b applicationUpdateRequest) applicationUp
 // so every Save stored a bare STRING and discarded the rest of what the console
 // sent — `targets[]` (the whole #3969 per-region model the PlacementEditor
 // submits: region, cluster, vcluster, role, standbyType), plus `vcluster` and
-// `clusters` (#3373). Two consequences, both measured on hw293
+// `clusters` (#3373). Two consequences, both measured on a Sovereign
 // (dep a0077ba47e3720e5):
 //
 //  1. `spec.placement.targets` was never written by anything, while the
@@ -455,7 +455,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 	// #6136 — read through placementFromSpec, the dual-form seam (#5422), NOT a
 	// raw NestedString. `spec.placement` is dual-form by CRD design, and a raw
 	// string read returns ok=false against the object form — so on any
-	// object-form Application (hw293's `uat50-ahs-pg`) curMode was "" and the
+	// object-form Application (measured on a Sovereign) curMode was "" and the
 	// destructive-transition gate below compared against an empty current
 	// posture. `topologyTransitionAllowed("", …)` cannot see an active-active →
 	// singleton scale-down, so the `?force=true` confirmation silently never
@@ -632,7 +632,7 @@ func applicationUpdatePatch(patched *unstructured.Unstructured, body application
 		// (defaultedParameters); this door never re-derived it, so a Save that
 		// moved an Application to active-hot-standby left
 		// `spec.parameters.topology.mode: singleton` in place and the
-		// HelmRelease went on rendering a singleton. Measured on hw293: PUT
+		// HelmRelease went on rendering a singleton. Measured: PUT
 		// 200, generation bumped, parameters.topology still singleton.
 		//
 		// Only on a placement-ONLY edit: a caller who sent `parameters`

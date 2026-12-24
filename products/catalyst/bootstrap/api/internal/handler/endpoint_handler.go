@@ -1043,7 +1043,7 @@ func (h *Handler) HandleListBlueprintInstances(w http.ResponseWriter, r *http.Re
 		})
 	}
 
-	// #3188 (hw129/hw130 round-1): bootstrap-kit installs of this
+	// #3188: bootstrap-kit installs of this
 	// blueprint ship as Flux HelmReleases. Since #3370 those carry a
 	// chart-self-registered Application CR (bp-postgres 0.1.6
 	// bootstrapOwned) — already projected above — but the CR only
@@ -2001,8 +2001,8 @@ func newApplicationCRFromSeed(seed instances.ApplicationSeed) *unstructured.Unst
 	// label). Neither derived spelling on this CR is a substitute: both
 	// metadata.namespace and spec.environmentRef are deliberately slugged
 	// because the CRD pattern forbids dots, and the chip prints what it
-	// reads — a slugged value would paint `hw293-omantel-biz` where the
-	// operator expects `hw293.omantel.biz`.
+	// reads — a slugged value would paint `sovereign-example-org` where the
+	// operator expects `sovereign.example.org`.
 	//
 	// Omitted when empty, matching producer 1: an empty ref claims an
 	// Org with no name, while an absent one honestly reads as
