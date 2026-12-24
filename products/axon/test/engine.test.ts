@@ -914,6 +914,8 @@ async function orderOf(asked: Partial<Generation & { model: string }>[]): Promis
 
 test("tiers go in their order, whoever came first", async () => {
   assert.equal(await orderOf([{ model: "b", tier: "background" }, { model: "f", tier: "flex" }, { model: "d" }, { model: "p", tier: "priority" }, { model: "e", tier: "default" }, { model: "q", tier: "priority" }]), "pqdefb");
+  // the further answers of a request keep its tier
+  assert.equal(await orderOf([{ model: "d", principal: "other" }, { model: "p", tier: "priority", n: 3 }]), "pppd");
 });
 
 test("a lower priority goes first among one caller's requests of one tier, and passes nobody else's", async () => {
