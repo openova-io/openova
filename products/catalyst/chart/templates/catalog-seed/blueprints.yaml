@@ -3502,7 +3502,12 @@ spec:
   - name: cache
     template: chart/templates/valkey.yaml
     mountPath: /data
-    contents: [claims, payout records, sessions, paired devices, run-time settings]
+    contents: [claims, payout records, run-time settings]
+    replication: none
+  - name: auth-cache
+    template: chart/templates/valkey.yaml
+    mountPath: /data
+    contents: [sessions, paired devices]
     replication: none
   endpoints:
   - name: app
@@ -3548,7 +3553,7 @@ spec:
           install:
             type: boolean
             default: false
-            description: The Valkey server of this chart, on a volume of 5Gi. Ping does not run without a cache.
+            description: The two Valkey servers of this chart, on volumes of 5Gi and 1Gi. Ping does not run without a cache.
           external:
             type: object
             additionalProperties: false
@@ -3634,9 +3639,9 @@ spec:
             default: info
           TRUSTED_PROXY_HOPS:
             type: string
-            pattern: ^[01]$
+            pattern: ^0$
             default: "0"
-            description: How many proxies of ours stand before a service.
+            description: No address of a caller is believed. No other value until the gateway passes the real one on.
           VENDORS_LIVE:
             type: string
             pattern: ^(true|false)$
