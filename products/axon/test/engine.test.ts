@@ -945,9 +945,13 @@ test("what a caller has at work does not push its next request back", async () =
   await Promise.all([...long, ...others]);
 });
 
-test("a request that is answered already is finished before others of its tier begin", async () => {
-  assert.equal(await orderOf([{ model: "a", n: 3 }, { model: "b", organization: "two", n: 2 }, { model: "p", tier: "priority", n: 2 }, { model: "c", priority: -9 }]), "ppbbcaaa"); // p took the turn of the first caller
-  // and it holds no place in the waiting room of the others
+test("a caller's begun request is finished before its next one, and each answer is a turn", async () => {
+  assert.equal(await orderOf([{ model: "a", n: 3 }, { model: "b", priority: -9, tier: "flex" }, { model: "c" }]), "aaacb");
+  assert.equal(await orderOf([{ model: "a", n: 3, organization: "one" }, { model: "b", organization: "two" }, { model: "c", organization: "two" }]), "abaca");
+  // many prompts of one request pass nobody
+  const [more, two] = [(model: string) => ({ model, organization: "one", further: true }), { model: "d", organization: "two" }];
+  assert.equal(await orderOf([more("a"), more("b"), more("c"), two]), "adbc");
+  // and what waits of a begun request takes no room of the others
   const held = gate();
   const { engine } = setup([...text("x"), held.promise, end()], { maxActive: 1, queueMax: 1 });
   const all = [engine.generate(gen({ n: 5 }))];
@@ -959,7 +963,7 @@ test("a request that is answered already is finished before others of its tier b
   assert.deepEqual((await Promise.all(all)).map((a) => a.length), [5, 1]);
 });
 
-test("its further answers go before everybody once they have waited as long as a request may", async () => {
+test("further answers come through behind steady callers of a higher tier", async () => {
   const { engine } = setup((spec) => [...text("x"), new Promise((r) => setTimeout(r, 2)), end()], { maxActive: 2, queueWaitMs: 40 });
   let busy = true;
   const many = engine.generate(gen({ n: 3 }));
@@ -974,7 +978,36 @@ test("its further answers go before everybody once they have waited as long as a
   await Promise.all(others);
 });
 
-test("one that goes before everybody and has no room yet holds nobody up", async () => {
+test("overdue answers take at most every second place", async () => {
+  const held = gate();
+  const order: string[] = [];
+  const { engine } = setup((spec) => [...text("x"), order.push(spec.model) === 1 ? held.promise : Promise.resolve(), end()], { maxActive: 1, queueWaitMs: 300 });
+  const runs: Promise<unknown>[] = [engine.generate(gen({ model: "a", n: 4 }))];
+  await new Promise((r) => setTimeout(r, 350));
+  runs.push(...[1, 2, 3].map(() => engine.generate(gen({ model: "p", tier: "priority" }))));
+  held.open();
+  await Promise.all(runs);
+  assert.equal(order.join(""), "aapapap");
+});
+
+test("callers that come anew do not pass one that waits, and nobody is remembered who does not wait", async () => {
+  const { engine } = setup([...text("x"), new Promise((r) => setTimeout(r, 1)), end()], { maxActive: 1 });
+  const { turns } = engine as unknown as { turns: Map<string, number> };
+  let [busy, name, most] = [true, 0, 0];
+  const strangers = Array.from({ length: 8 }, async () => {
+    while (busy) {
+      await engine.generate(gen({ principal: `new-${name++}` }));
+      most = Math.max(most, turns.size);
+    }
+  });
+  for (let i = 0; i < 10; i++) assert.equal((await engine.generate(gen({ principal: "steady" })))[0].text, "x");
+  busy = false;
+  await Promise.all(strangers);
+  assert.ok(name > 40 && most <= 10, `${name} callers, ${most} remembered`);
+  assert.equal(turns.size, 0);
+});
+
+test("an overdue answer that has no room yet holds nobody up", async () => {
   const [low, other] = [gate(), gate()];
   const { engine } = setup((spec) => [...text("x"), spec.model === "low" ? low.promise : spec.model === "held" ? other.promise : Promise.resolve(), end()], { maxActive: 2, queueWaitMs: 20 });
   const flex = engine.generate(gen({ model: "low", tier: "flex", n: 2 })); // one runs in the half of the places, one waits
@@ -996,8 +1029,6 @@ test("background runs share the half of flex, and wait longer than a caller", as
   assert.deepEqual([upstream.open, engine.stats().queued], [2, 2]);
   held.open();
   assert.equal((await Promise.all(runs)).length, 4);
-  // whose turn was when is forgotten once nobody waits
-  assert.equal((engine as unknown as { turns: Map<string, number> }).turns.size, 0);
 });
 
 test("flex requests leave half of the places free, their further answers too, and wait as long as any caller", async () => {

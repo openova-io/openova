@@ -207,7 +207,7 @@ The gateway sets these headers from the verified credential, after it has remove
 | `x-openova-alias` | the `model` that the caller sent | the same |
 | `x-request-id` | the caller's value if it matches `^[A-Za-z0-9._-]{8,64}$`, otherwise a new ULID | the same |
 
-Every header is required. Readers: the usage event reads the Organization and the alias; the counters and the log line of the meter read the principal kind and the principal; gate checks read `x-request-id`. A header with no reader is not added.
+Every header is required. Readers: the usage event reads the Organization and the alias; the counters and the log line of the meter read the principal kind and the principal; the simulation back end reads the Organization and the principal, who take turns when its places are taken; gate checks read `x-request-id`. A header with no reader is not added.
 
 ## 4. Usage event
 

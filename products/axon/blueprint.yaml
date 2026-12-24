@@ -32,7 +32,7 @@ spec:
         another back end, and the application does not change.
 
       How much it carries: 8 answers at the same time, for all applications of the Sovereign together. When they
-      are taken, a request with service_tier priority gets the next free one: send it for a person who waits,
+      are taken, a request with service_tier priority goes before the others: send it for a person who waits,
       such as a talk. Send flex for work that can wait: it goes last and takes at most half of the places. Of
       each kind 16 requests wait, each up to 30 seconds. After that a request gets 429 with Retry-After: wait
       that long and a growing, random pause. When every login has used up its quota, that can be hours or days:

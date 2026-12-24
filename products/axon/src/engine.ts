@@ -517,11 +517,9 @@ class Assembler {
 
 /** The order of the tiers. Those behind "default" take at most half of the places together. */
 const RANKS: Record<Tier, number> = { priority: 0, default: 1, flex: 2, background: 3 };
-/** Before them all: a further answer that has waited long. */
-const OVERDUE = -1;
 
-/** What a run asks of the queue. `further`: a further answer of a request that is answered already; its caller may be reading. */
-interface Want { rank: number; low: boolean; further: boolean; priority: number; organization: string; caller: string }
+/** What a run asks of the queue. `further`: a further answer of a request that is answered already; its caller may be reading. `overdue`: one that has waited as long as a request may. */
+interface Want { rank: number; low: boolean; further: boolean; overdue: boolean; priority: number; organization: string; caller: string }
 interface Waiter { want: Want; grant(): void }
 
 /** A background run that found no place within this time is refused. */
@@ -533,9 +531,11 @@ export class AxonEngine implements Engine {
   private queue: Waiter[] = [];
   /** Runs at work of the tiers that take at most half of the places. */
   private lowActive = 0;
-  /** Organizations and callers, and when each got its last place, counted in places given. */
+  /** The organizations and callers that wait, and when each had its last turn, or began to wait; counted in places given. */
   private turns = new Map<string, number>();
   private granted = 0;
+  /** Who got the last place. */
+  private last?: Want;
   /** One controller per generation at work; the shutdown aborts them. */
   private live = new Set<AbortController>();
   /** Runs told to end that have not ended yet. */
@@ -786,7 +786,7 @@ export class AxonEngine implements Engine {
 
   private wantOf(g: Generation, choice: number): Want {
     const { tier = "default", priority = 0, organization = "", principal = "" } = g;
-    return { rank: RANKS[tier], low: RANKS[tier] > RANKS.default, further: choice > 0 || g.further === true, priority, organization, caller: `${organization}\n${principal}` };
+    return { rank: RANKS[tier], low: RANKS[tier] > RANKS.default, further: choice > 0 || g.further === true, overdue: false, priority, organization, caller: `${organization}\n${principal}` };
   }
 
   /** Whether a place is free for it. Nobody who could have it waits then: each freed place is given on at once. */
@@ -794,27 +794,38 @@ export class AxonEngine implements Engine {
     return this.active < this.o.maxActive && (!low || this.lowActive < Math.max(1, Math.floor(this.o.maxActive / 2)));
   }
 
-  private take({ low, organization, caller }: Want): void {
+  private take(want: Want): void {
     this.active++;
-    if (low) this.lowActive++;
+    if (want.low) this.lowActive++;
     this.granted++;
-    this.turns.set(organization, this.granted).set(caller, this.granted);
+    for (const key of [want.organization, want.caller]) if (this.turns.has(key)) this.turns.set(key, this.granted);
+    this.last = want;
+  }
+
+  /** Who begins to wait stands behind all who wait already, and before the one who was served last. */
+  private join({ organization, caller }: Want): void {
+    const last = [this.last?.organization, this.last?.caller];
+    for (const key of [organization, caller]) if (!this.turns.has(key)) this.turns.set(key, last.includes(key) ? this.granted : this.granted - 0.5);
   }
 
   /**
-   * The next one there is room for: by tier; what completes a begun request first; then of the organization, and of its
-   * caller, whose last turn is longest ago; of one caller by priority; then the one that came first. Runs at work do not
-   * count against anybody: who has a long one would wait behind everybody else for as long as it takes.
+   * The next one there is room for: by tier, but at most every second place goes to an overdue one before all tiers; then
+   * the organizations take turns, and the callers of one; of one caller what completes a begun request, then by priority,
+   * then the one that came first. A turn is one answer. What a caller has at work does not count: who has a long answer
+   * would wait behind everybody else for as long as it takes.
    */
   private next(): Waiter | undefined {
-    const turn = (key: string) => this.turns.get(key) ?? 0;
+    const rank = (w: Want) => (w.overdue && !this.last?.overdue ? -1 : w.rank);
+    const turn = (key: string) => this.turns.get(key)!;
     const order = (a: Want, b: Want) =>
-      a.rank - b.rank || Number(b.further) - Number(a.further) || turn(a.organization) - turn(b.organization) || turn(a.caller) - turn(b.caller) ||
-      (a.caller === b.caller ? a.priority - b.priority : 0);
+      rank(a) - rank(b) ||
+      (a.organization !== b.organization ? turn(a.organization) - turn(b.organization)
+        : a.caller !== b.caller ? turn(a.caller) - turn(b.caller)
+        : Number(b.further) - Number(a.further) || a.priority - b.priority);
     return this.queue.filter((w) => this.hasRoom(w.want)).reduce<Waiter | undefined>((a, b) => (a && order(a.want, b.want) <= 0 ? a : b), undefined);
   }
 
-  /** A slot, at once while one is free; else in order. After the longest wait a request is refused, and a further answer goes before everybody. */
+  /** A slot, at once while one is free; else in order. After the longest wait a request is refused, and a further answer is overdue. */
   private slot(signal: AbortSignal, want: Want): Promise<void> {
     if (signal.aborted) return Promise.reject(signal.reason);
     if (this.hasRoom(want)) {
@@ -831,6 +842,7 @@ export class AxonEngine implements Engine {
         clearTimeout(timer);
         signal.removeEventListener("abort", gone);
         this.queue.splice(this.queue.indexOf(waiter), 1);
+        for (const key of [want.organization, want.caller]) if (!this.queue.some((w) => w.want.organization === key || w.want.caller === key)) this.turns.delete(key);
       };
       const waiter: Waiter = {
         want,
@@ -845,12 +857,13 @@ export class AxonEngine implements Engine {
         reject(signal.reason);
       };
       const timer = setTimeout(() => {
-        if (further) return void (want.rank = OVERDUE);
+        if (further) return void (want.overdue = true);
         leave();
         this.count.rejected429++;
         reject(busy());
       }, !further && rank === RANKS.background ? PATIENCE_MS : this.o.queueWaitMs);
       signal.addEventListener("abort", gone, { once: true });
+      this.join(want);
       this.queue.push(waiter);
     });
   }
@@ -859,8 +872,6 @@ export class AxonEngine implements Engine {
     this.active--;
     if (low) this.lowActive--;
     for (let next = this.next(); next; next = this.next()) next.grant();
-    // whose turn was when matters only while somebody waits
-    if (this.queue.length === 0) this.turns.clear();
   }
 
   // ---- Where a conversation lives
