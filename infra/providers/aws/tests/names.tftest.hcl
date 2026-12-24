@@ -692,10 +692,11 @@ run "each_control_plane_reads_only_its_own_document" {
     error_message = "The bucket of the documents is not private, encrypted and read over TLS only."
   }
 
-  # The workers' identity reads one object, their node registry file.
+  # The workers' identity reads their node registry file and the region label
+  # files, and nothing else.
   assert {
-    condition     = jsonencode(jsondecode(aws_iam_role_policy.worker_registries.policy).Statement) == jsonencode([{ Action = "s3:GetObject", Effect = "Allow", Resource = "arn:aws:s3:::contract-test-bucket/worker/registries.yaml" }]) && aws_s3_object.worker_registries.key == "worker/registries.yaml" && aws_s3_object.worker_registries.server_side_encryption == "AES256"
-    error_message = "The workers' identity reads more than the node registry file, or the file is not encrypted."
+    condition     = jsonencode(jsondecode(aws_iam_role_policy.worker_registries.policy).Statement) == jsonencode([{ Action = "s3:GetObject", Effect = "Allow", Resource = ["arn:aws:s3:::contract-test-bucket/worker/registries.yaml", "arn:aws:s3:::contract-test-bucket/worker/config.yaml.d/region-0.yaml", "arn:aws:s3:::contract-test-bucket/worker/config.yaml.d/region-1.yaml"] }]) && aws_s3_object.worker_registries.key == "worker/registries.yaml" && aws_s3_object.worker_registries.server_side_encryption == "AES256"
+    error_message = "The workers' identity reads more than the node registry file and the region label files, or the registry file is not encrypted."
   }
 
   assert {
@@ -709,8 +710,29 @@ run "each_control_plane_reads_only_its_own_document" {
   }
 
   assert {
-    condition     = length(local.worker_user_data) > 0 && alltrue([for u in local.worker_user_data : strcontains(u, "https://node-boot-0001.s3.cloud-region-1.amazonaws.com/worker/registries.yaml") && strcontains(u, sha256(aws_s3_object.worker_registries.content)) && !strcontains(u, var.harbor_robot_token) && length(regexall("(?i)openova|catalyst", u)) == 0])
+    condition     = length(local.worker_user_data) > 0 && alltrue([for u in local.worker_user_data : strcontains(u, "-o $1.new https://node-boot-0001.s3.cloud-region-1.amazonaws.com/worker/$1 ") && strcontains(u, "get registries.yaml ${sha256(aws_s3_object.worker_registries.content)} ") && !strcontains(u, var.harbor_robot_token) && length(regexall("(?i)openova|catalyst", u)) == 0])
     error_message = "A worker's user data does not name its registry file and the file's sha256, or it holds the login or a name of the installation."
+  }
+
+  # The region label reaches a worker as the object of its own region: its user
+  # data names that object and the sha256 of its content, and no other region's.
+  assert {
+    condition = length(distinct([for m in local.workers : m.region])) == 2 && alltrue(flatten([for name, m in local.workers : [for code, o in aws_s3_object.worker_label :
+      strcontains(local.worker_user_data[name], "get ${trimprefix(o.key, "worker/")} ${sha256(o.content)} ") == (code == m.region)
+      && strcontains(local.worker_user_data[name], trimprefix(o.key, "worker/")) == (code == m.region)
+      && strcontains(local.worker_user_data[name], sha256(o.content)) == (code == m.region)
+    ]]))
+    error_message = "A worker's user data does not read the region label file of its own region, or it names another region's."
+  }
+
+  # A day-2 pool reads the same objects with the same identity.
+  assert {
+    condition = jsondecode(output.day2_facts.node_label_files_json) == { for code, o in aws_s3_object.worker_label : code => {
+      url              = "https://node-boot-0001.s3.cloud-region-1.amazonaws.com/${o.key}"
+      sha256           = sha256(o.content)
+      instance_profile = aws_iam_instance_profile.node.name
+    } }
+    error_message = "The facts do not hold the region label file of every region with its sha256 and the workers' instance profile."
   }
 }
 

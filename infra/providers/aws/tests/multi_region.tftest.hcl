@@ -187,6 +187,17 @@ run "follower_harbor_shares_the_primarys_registry_store" {
     )
     error_message = "The follower region must receive the role secondary and the labels from which the program renders the root multi-region-follower-secondary, which deletes infrastructure-providers: with any other role it runs the Workspaces and needs the provider packages that step 03 copies in the primary only."
   }
+  # The workers of a region carry the label openova.io/region with the value the
+  # region's control plane registers with: a pod bound to the region by that
+  # label (a database cluster's instances) finds every node of the region.
+  assert {
+    condition = toset(keys(aws_s3_object.worker_label)) == toset(["region-a", "region-b"]) && alltrue([for code, o in aws_s3_object.worker_label :
+      yamldecode(o.content) == { "node-label+" = ["openova.io/region=aws-${code}-rtz-prod"] }
+      && yamldecode(o.content)["node-label+"][0] == "openova.io/region=${jsondecode(one([for f in yamldecode(local.control_plane_render[code]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).region_canonical_label}"
+      && o.server_side_encryption == "AES256"
+    ])
+    error_message = "The region label file of a region does not hold exactly the label its control plane carries."
+  }
   # A worker joins as an external-cloud node with its provider ID, so it is
   # tainted until the cloud controller took it over; the control plane is not.
   assert {
