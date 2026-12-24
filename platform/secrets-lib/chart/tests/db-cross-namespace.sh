@@ -9,8 +9,8 @@
 #       SEC-292: the binder of one region (namespace acme, Cluster
 #       wordpress-db, a static and a dynamic entry), the binder across
 #       regions in the owner and in a standby region, and the consumer of a
-#       static role and of a dynamic user; each render's sha256 is the one
-#       the library gave before the change;
+#       static role and of a dynamic user; each render's sha256 is pinned (a
+#       change of the binder for every caller moves the pins with it);
 #   C2  one region, Cluster shared-pg of namespace shared-data, the static
 #       entries of Keycloak and Harbor: the roles ConfigMap holds each with
 #       its namespace; a ServiceAccount of the consumer's name in
@@ -79,11 +79,11 @@ while read -r label want args; do
   if ! eval "render acme $args" > "$TMP/c1.yaml" 2> "$TMP/c1.err"; then fail "C1 $label: the render errors: $(tail -n 1 "$TMP/c1.err")"; continue; fi
   grep -q "^kind: " "$TMP/c1.yaml" || { fail "C1 $label renders no object"; continue; }
   got="$(sha256sum < "$TMP/c1.yaml" | cut -c1-64)"
-  if [ "$got" = "$want" ]; then pass "C1 $label renders as before SEC-292, with the OpenBao listener trust of SEC-330"
+  if [ "$got" = "$want" ]; then pass "C1 $label renders as before SEC-292, with the OpenBao listener trust of SEC-330 and a binder Job that never gives up"
   else fail "C1 $label: the render changed (sha256 $got, before $want): a use that names no other namespace must render byte for byte as before"; fi
 done <<EOF
-binder,one-region 812ff998bc1253c62ec273fd7be6bae341d2c6dd8e3a1ba1962bc331dc8f0cb1 --set cluster=wordpress-db --set-json '$WP' --set-json '$RP'
-binder,owner 74517b728461a3c91f0749b9cf2e0d750cab6e604bfee10ee5eae9e9a418d81d --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg a a b)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
+binder,one-region 31772e1b11470a5bcc7f15fae9e90dda505b631d2fcee0fb0b2098f9811b77d7 --set cluster=wordpress-db --set-json '$WP' --set-json '$RP'
+binder,owner 1d8ca7fd6b85d89927080f40a72e6f9fbf87985dfc3d083dced180506e9e4fce --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg a a b)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
 binder,standby a66db0531c6ce3df958c16357feacdf0951afe08996b1a3d5800ae783b1ff5a9 --set cluster=app-db --set-json '$AP' --set-json '$AR' --set-json 'regions=$(reg b a a)' --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
 consumer,static 63e971eec9ecead059553e4ed9b6919cd93e4a66d2534aa5de1cadc704bf65aa --set-json 'consumer={"serviceAccount":"app","database":"appdb","mode":"static"}'
 consumer,ro 99b67c272f32d59f5cb6496591d5fdf87f74408fbfec316acf7107daf2f42d46 --set-json 'consumer={"serviceAccount":"reports","database":"appdb","mode":"ro"}'

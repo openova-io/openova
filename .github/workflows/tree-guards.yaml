@@ -468,6 +468,13 @@ jobs:
       - name: 'pull-credentials | Every Pod of the kit that runs a first-party image names a pull secret, itself or through its ServiceAccount'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/pull-credentials -render "$RUNNER_TEMP/kit-render"
+      # db-binder-reach reads the same render.
+      - name: 'db-binder-reach | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/db-binder-reach
+      - name: 'db-binder-reach | OpenBao reaches the database of every database-binding Job of the kit on 5432, and no such Job gives up'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/db-binder-reach -render "$RUNNER_TEMP/kit-render"
       # openbao-plain-address (SEC-330) reads the source and the render of the kit written above.
       - name: 'openbao-plain-address | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}

@@ -46,9 +46,15 @@ member of group role `<database>_<mode>` and takes that role at login.
 It renders ConfigMap `<cluster>-openbao-db-roles` (one key per OpenBao role,
 its JSON object: the work list, readable by any other controller), the
 binder's identity `<release>-openbao-db-binder` (ServiceAccount, and Role and
-RoleBinding with get and list on pods and create on `pods/exec`) and Job
-`openbao-db-bind-<hash>`, whose name carries a hash of every input. The Job
-runs psql as the superuser inside the Cluster's primary instance (local
+RoleBinding with get and list on pods and create on `pods/exec`), the network
+rule `<cluster>-openbao-db-engine` (a CiliumNetworkPolicy, where the cluster
+has that API: the server pods of OpenBao, in `openova.secrets.openbaoNamespace`,
+default `openbao`, reach this Cluster's instances on 5432; it only adds and
+starts no default deny, so no calling chart has to open that flow) and Job
+`openbao-db-bind-<hash>`, whose name carries a hash of every input. A
+prerequisite that is not there yet ends the run, and kubelet starts it again
+in the same pod after its growing pause (at most 5 minutes) until it succeeds.
+The Job runs psql as the superuser inside the Cluster's primary instance (local
 socket: no Secret holds a superuser password), makes the management role
 `openbao_dbadmin` outside `managed.roles` with a new random password and only
 the ADMIN OPTION (INHERIT FALSE, SET FALSE) on the group roles and the static
