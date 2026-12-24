@@ -22,7 +22,10 @@
 // pack that holds it), and with the values of each patch of the slot's release
 // over them (patches.go); a required targetPath of valuesFrom gets the value
 // of the Sovereign variable it reads, else a placeholder for the value only
-// the Sovereign holds (targets.go); every image of its Chart.yaml annotation
+// the Sovereign holds (targets.go); every first-party image those renderings
+// hand to a container in an argument or an environment variable, which is the
+// image of the Jobs and Pods a controller starts (refs.go, handedImages);
+// every image of its Chart.yaml annotation
 // artifacthub.io/images, of the kit's plain manifests and of its image
 // overrides; every Crossplane package of the kit;
 // every line of each pack's tofu-providers.txt; and the provider packs. Each

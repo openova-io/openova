@@ -735,6 +735,12 @@ jobs:
       - name: 'provider-hard-zero | The provider-leak baseline holds no line under the seven hard-zero directories (API, console, shared template, shared kit, core, Cilium chart, claims chart), so the scanner fails any shared file there that names a provider'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/provider-hard-zero
+      - name: 'crd-schema-fields | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/crd-schema-fields
+      - name: 'crd-schema-fields | Every CustomResourceDefinition file of the tree holds only the fields its type declares, at every depth of its schema, so a server-side apply on a fresh install accepts it'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/crd-schema-fields
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

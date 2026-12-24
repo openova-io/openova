@@ -44,6 +44,24 @@ func target(run *v1alpha1.MachineRun, machine string) v1alpha1.RunTarget {
 	return v1alpha1.RunTarget{}
 }
 
+// pinnedNode is the one Node on which the scheduler may place the pod, by its name.
+// It is empty for a pod that names its Node itself: the kubelet refuses such a pod
+// (OutOfcpu) on a Node without room, where a scheduled one waits.
+func pinnedNode(pod corev1.PodSpec) string {
+	if pod.NodeName != "" || pod.Affinity == nil || pod.Affinity.NodeAffinity == nil {
+		return ""
+	}
+	required := pod.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+	if required == nil || len(required.NodeSelectorTerms) != 1 || len(required.NodeSelectorTerms[0].MatchFields) != 1 {
+		return ""
+	}
+	f := required.NodeSelectorTerms[0].MatchFields[0]
+	if f.Key != "metadata.name" || f.Operator != corev1.NodeSelectorOpIn || len(f.Values) != 1 {
+		return ""
+	}
+	return f.Values[0]
+}
+
 // One run over two nodes with maxParallel 1: one Job at a time, each as the runner
 // contract says; the report, the bill-of-materials reference and the run's end follow
 // from the result documents; the finished run is deleted after its retention time.
@@ -60,7 +78,7 @@ func TestRunScansEachNodeAndRecordsTheResult(t *testing.T) {
 		*job.Spec.BackoffLimit != 0 || *job.Spec.ActiveDeadlineSeconds != 3600 || *job.Spec.TTLSecondsAfterFinished != 86400 {
 		t.Errorf("the Job is %s/%s with spec %+v", job.Namespace, job.Name, job.Spec)
 	}
-	if pod.NodeName != "cp-1" || pod.ServiceAccountName != "mr-node" || *pod.AutomountServiceAccountToken || pod.HostNetwork || pod.HostPID || pod.HostIPC ||
+	if pinnedNode(pod) != "cp-1" || pod.ServiceAccountName != "mr-node" || *pod.AutomountServiceAccountToken || pod.HostNetwork || pod.HostPID || pod.HostIPC ||
 		pod.RestartPolicy != corev1.RestartPolicyNever || len(pod.Tolerations) != 1 || pod.Tolerations[0].Operator != corev1.TolerationOpExists {
 		t.Errorf("the pod is not a node-mode runner pod: %+v", pod)
 	}
@@ -223,7 +241,7 @@ func TestQuarantinedMachineGetsNoJob(t *testing.T) {
 	w := newWorld(t, nil, nodesPolicy("inventory"), machineObject("cp-1", "22.04", false), machineObject("cp-2", "22.04", true),
 		runObject("r1"), runObject("r2", ns+"/cp-1", ns+"/cp-2"))
 	run, _ := w.step("r1")
-	if len(run.Status.Targets) != 1 || run.Status.Targets[0].Machine != ns+"/cp-1" || len(w.jobs()) != 1 || w.jobs()[0].Spec.Template.Spec.NodeName != "cp-1" {
+	if len(run.Status.Targets) != 1 || run.Status.Targets[0].Machine != ns+"/cp-1" || len(w.jobs()) != 1 || pinnedNode(w.jobs()[0].Spec.Template.Spec) != "cp-1" {
 		t.Fatalf("targets %+v, %d Jobs", run.Status.Targets, len(w.jobs()))
 	}
 	run, wait := w.step("r2")

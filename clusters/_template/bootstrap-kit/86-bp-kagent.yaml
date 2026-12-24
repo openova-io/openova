@@ -23,7 +23,8 @@
 # CSI driver (no Secret object; the SecretProviderClass is a template of the
 # chart, platform/kagent/chart/templates/podcert-ca-pools.yaml, because a raw
 # object of a kind a release of the kit installs fails the kit's dry-run on a
-# fresh cluster), and narrows upstream's cluster-wide rights:
+# fresh cluster; the Job of podcert-ca-pools-job.yaml beside it makes the pools
+# once OpenBao answers), and narrows upstream's cluster-wide rights:
 #   - the credential provider's cluster-wide read of every Secret is removed;
 #     it reads Secrets only in a namespace the Organization controller binds
 #     (an Organization's namespace);
@@ -166,7 +167,8 @@ spec:
         name: bp-flux
         namespace: flux-system
   # No wait, as bp-kagent-atelet: the Substrate's Pods wait for the Pod
-  # Certificate CA pools in OpenBao and the database, and that wait must never
+  # Certificate CA pools, which this release's own Job makes in OpenBao, and for
+  # the database, and that wait must never
   # hold the kit, phase 1 or the hand-over.
   install:
     timeout: 10m
@@ -179,6 +181,10 @@ spec:
     remediation:
       retries: 3
   values:
+    global:
+      # The stage of the store's listener (SEC-330): the Job of the CA pools
+      # dials it.
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     cluster: true
     clusterCRDs: false
     substrate:

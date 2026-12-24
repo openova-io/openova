@@ -7,9 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +29,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
 
 var intentTestGVR = schema.GroupVersionResource{Group: "apps.openova.io", Version: "v1", Resource: "applications"}
@@ -257,19 +256,12 @@ func TestIntentSubmitThroughCache(t *testing.T) {
 	}
 }
 
-// entitlementTestBus runs the server of the chart (nats-server v2.10.16,
-// built once with go install) with the stream CATALYST_ORG, and returns its
+// entitlementTestBus runs the server of the chart
+// (natstest.Binary) with the stream CATALYST_ORG, and returns its
 // URL and a JetStream client of it.
 func entitlementTestBus(t *testing.T) (string, jetstream.JetStream) {
 	t.Helper()
-	bin := filepath.Join(os.TempDir(), "offer-consumer-nats-server-2.10.16", "nats-server")
-	if _, err := os.Stat(bin); err != nil {
-		cmd := exec.Command("go", "install", "github.com/nats-io/nats-server/v2@v2.10.16")
-		cmd.Dir, cmd.Env = os.TempDir(), append(os.Environ(), "GOBIN="+filepath.Dir(bin), "GOFLAGS=", "GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("go install nats-server: %v\n%s", err, out)
-		}
-	}
+	bin := natstest.Binary(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
