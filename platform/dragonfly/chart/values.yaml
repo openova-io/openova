@@ -150,12 +150,14 @@ dragonfly:
   # hostNetwork/hostPID/hostIPC are upstream defaults (the proxy must be
   # reachable on the node's 127.0.0.1 and the dfinit must edit the host
   # containerd config). Requests are modest; the per-node proxy is mostly
-  # network + disk bound.
+  # network + disk bound: 7m CPU at the most outside a large pull
+  # (rule and ceiling: tools/guards/cmd/kit-policies/agents.go).
+  # A pull takes more, up to the limit, from what the machine has free.
   client:
     enable: true
     resources:
       requests:
-        cpu: 100m
+        cpu: 25m
         memory: 256Mi
       limits:
         cpu: "2"
@@ -293,7 +295,7 @@ dragonfly:
     # redis 19.5.5 inside dragonfly 1.7.0) probes it with
     # /health/ping_liveness_local_and_master.sh, which also pings the master: the
     # kubelet then restarts a healthy replica for as long as its master cannot be
-    # reached (hw309 region b, 20 Nov 2026: 7 restarts, gate check FND-G04 red).
+    # reached (second region of a pair, 20 Nov 2026: 7 restarts, FND-G04 red).
     # 19.5.5 has no switch for that script, only replica.customLivenessProbe
     # (charts/redis/values.yaml, replica section), so this is the subchart's own
     # probe with the same timing and the local-only script the master runs.

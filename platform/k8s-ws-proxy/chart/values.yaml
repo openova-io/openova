@@ -75,9 +75,11 @@ k8sWsProxy:
   serviceAccount:
     create: true
     name: ""
+  # One Pod per machine, 1m CPU without a session; no CPU limit, so a session
+  # takes what the machine has free (rule and ceiling: tools/guards/cmd/kit-policies/agents.go).
   resources:
     requests:
-      cpu: 50m
+      cpu: 10m
       memory: 64Mi
     limits:
       memory: 256Mi

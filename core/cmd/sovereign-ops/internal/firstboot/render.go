@@ -196,7 +196,7 @@ operator:
 resources:
   requests:
     cpu: 100m
-    memory: 256Mi
+    memory: 384Mi
   limits:
     memory: 1Gi
 prometheus:

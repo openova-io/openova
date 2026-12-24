@@ -63,10 +63,11 @@ falco:
     log_level: info
     priority: notice
 
-  # Resources — DaemonSet pod per host, modest defaults.
+  # Resources — DaemonSet pod per host; 16m CPU used at the most
+  # (rule and ceiling: tools/guards/cmd/kit-policies/agents.go).
   resources:
     requests:
-      cpu: 100m
+      cpu: 50m
       memory: 512Mi
     limits:
       cpu: 1
