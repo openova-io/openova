@@ -157,7 +157,7 @@ func attempt(ctx context.Context, c config, client *http.Client) (string, error)
 // login reads the token file anew and logs in to OpenBao with one role.
 func login(ctx context.Context, client *http.Client, addr, role, jwtFile string) (store, error) {
 	s := store{client: client, addr: addr}
-	jwt, err := os.ReadFile(jwtFile)
+	jwt, err := os.ReadFile(jwtFile) //nolint:gosec // the path of the projected token, set by the Job
 	if err != nil {
 		return s, fmt.Errorf("read the service account token: %w", err)
 	}
