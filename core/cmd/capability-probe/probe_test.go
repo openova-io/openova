@@ -59,6 +59,7 @@ func TestRunRefusesAMalformedBinding(t *testing.T) {
 		{"path-style missing", func(m map[string]string) { delete(m, "path-style") }, "key path-style missing"},
 		{"access key missing", func(m map[string]string) { delete(m, "access-key-id") }, "key access-key-id missing"},
 		{"secret key missing", func(m map[string]string) { delete(m, "secret-access-key") }, "key secret-access-key missing"},
+		{"ca.crt missing", func(m map[string]string) { delete(m, "ca.crt") }, "key ca.crt missing"},
 		{"secret key empty", func(m map[string]string) { m["secret-access-key"] = "\n" }, "key secret-access-key empty"},
 		{"region empty", func(m map[string]string) { m["region"] = "" }, "key region empty"},
 		{"type not s3", func(m map[string]string) { m["type"] = "gcs" }, `key type is "gcs", want s3`},
