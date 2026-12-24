@@ -20,7 +20,13 @@ import (
 // the form the slot reads it.
 func TestProviderPack_AWSWritesTheCloudAPIDomain(t *testing.T) {
 	fsys := ppRead(t)
-	docs, err := ppFluxBuild(ppMem(t, fsys), "./"+ppProviders+"/aws/variables", nil, types.LoadRestrictionsRootOnly)
+	built, err := ppFluxBuild(ppMem(t, fsys), "./"+ppProviders+"/aws/variables", nil, types.LoadRestrictionsNone)
+	var docs []map[string]any
+	for _, d := range built {
+		if d["kind"] == "ConfigMap" {
+			docs = append(docs, d)
+		}
+	}
 	if err != nil || len(docs) != 1 || ppGet(docs[0], "metadata", "name") != "provider-variables" {
 		t.Fatalf("aws/variables builds %d objects, not the one ConfigMap provider-variables (%v)", len(docs), err)
 	}

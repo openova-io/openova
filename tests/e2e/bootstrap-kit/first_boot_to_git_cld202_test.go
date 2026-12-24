@@ -142,7 +142,16 @@ func TestFirstBootToGitCLD202(t *testing.T) {
 	tree := ppRead(t)
 	_, components := ppPackSpec(t)
 	for _, pack := range packs {
-		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack+"/variables", nil, types.LoadRestrictionsRootOnly)
+		built, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack+"/variables", nil, types.LoadRestrictionsNone)
+		// The third cloud also starts its route controller here, in front of
+		// the kit (route_controller_first_test.go); no other pack adds anything.
+		var docs []map[string]any
+		for _, d := range built {
+			if pack == "aws" && ppGet(d, "metadata", "name") == rcRelease {
+				continue
+			}
+			docs = append(docs, d)
+		}
 		if err != nil {
 			t.Errorf("%s/variables does not build: %v", pack, err)
 		} else if len(docs) != 1 || docs[0]["kind"] != "ConfigMap" || ppGet(docs[0], "metadata", "name") != "provider-variables" || ppGet(docs[0], "metadata", "namespace") != "flux-system" {

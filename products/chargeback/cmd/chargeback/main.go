@@ -105,7 +105,8 @@ func main() {
 	// publication follows the cluster's version. An offer that cannot be read
 	// or imported never stops the process: the engine starts without
 	// packages, records why (not imported), and the watch imports the offer
-	// once the cluster holds it.
+	// once the cluster holds it. Version 0 is no offer to import: nobody has
+	// published yet, and the default offer below is taken.
 	//
 	// DESIGN.md §22.12 — the default offer. Before the API serves and before
 	// the adapter creates the plans book: a plans book with no offer gets the
@@ -228,8 +229,9 @@ func main() {
 	}
 	// BSS-106 — the offer is published while the bus is on: at start, after
 	// every write of the features or a price book (the API), and by a daily tick.
-	if p := startOffer(ctx, cfg, adapterOn, st); p != nil {
-		deps.Offer = p
+	offers := startOffer(ctx, cfg, adapterOn, st)
+	if offers != nil {
+		deps.Offer = offers
 	}
 	handler := api.New(deps)
 
@@ -328,8 +330,10 @@ func main() {
 			go platform.Run(ctx)
 			// BSS-107 — the store learns which published version the
 			// cluster holds (committed_at); one left open is reported; an
-			// engine that waits for the committed offer imports it here.
-			go (&openova.OfferWatch{Client: clientset, Repo: st, Metrics: reg, Import: importWhenWanted(st)}).Run(ctx)
+			// engine that waits for the committed offer imports it here, or
+			// takes and publishes its default offer when the cluster holds
+			// version 0.
+			go (&openova.OfferWatch{Client: clientset, Repo: st, Metrics: reg, Import: importWhenWanted(st, cfg.DefaultOffer, offers)}).Run(ctx)
 			slog.Info("openova adapter started", "reason", why)
 		}
 	} else {
@@ -622,17 +626,24 @@ func startOffer(ctx context.Context, cfg config.Config, adapterOn bool, st *stor
 }
 
 // settleOffer runs the committed-offer import, then the default offer when
-// defaultOn. An engine is in one of three states, decided here: the adapter
+// defaultOn. An engine is in one of four states, decided here: the adapter
 // off (no committed offer exists, the default offer is taken as before); the
-// adapter on and the committed offer read (the one-time import); the adapter
-// on and the offer absent or unreadable (the engine waits: not imported and
-// why, no package setting, no plan price, the default offer stays out with
-// store.ErrOfferImportPending, the watch imports the offer when it appears).
+// adapter on and a published offer read (the one-time import); the adapter on
+// and version 0 read (nobody has published: the default offer is taken, and
+// startOffer publishes it as version 1); the adapter on and the offer absent
+// or unreadable (the engine waits: not imported and why, no package setting,
+// no plan price, the default offer stays out with
+// store.ErrOfferImportPending, the watch settles it when the offer appears).
 // It returns only an error the engine cannot start without: the database, or
 // the default offer's own file.
 func settleOffer(ctx context.Context, defaultOn, adapterOn bool, st *store.Store, newClient func() (kubernetes.Interface, error)) error {
-	if err := adoptCommittedOffer(ctx, adapterOn, st, newClient); err != nil {
+	unpublished, err := adoptCommittedOffer(ctx, adapterOn, st, newClient)
+	if err != nil {
 		return fmt.Errorf("committed offer: %w", err)
+	}
+	if unpublished {
+		_, err := takeUnpublished(ctx, defaultOn, st)
+		return err
 	}
 	if !defaultOn {
 		return nil
@@ -643,7 +654,7 @@ func settleOffer(ctx context.Context, defaultOn, adapterOn bool, st *store.Store
 	}
 	offerCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	res, err := st.EnsureDefaultOffer(offerCtx, o, "system:default-offer")
+	res, err := st.EnsureDefaultOffer(offerCtx, o, defaultOfferActor)
 	if errors.Is(err, store.ErrOfferImportPending) {
 		slog.Warn("default offer: left out while the committed offer is not imported; the engine serves without packages until the watch imports it", "detail", res.Detail)
 		return nil
@@ -653,6 +664,48 @@ func settleOffer(ctx context.Context, defaultOn, adapterOn bool, st *store.Store
 	}
 	slog.Info("default offer", "state", res.State, "wrote", res.Wrote, "detail", res.Detail)
 	return nil
+}
+
+// defaultOfferActor is the audit actor of the default offer's one write.
+const defaultOfferActor = "system:default-offer"
+
+// takeUnpublished settles an engine whose cluster holds version 0 of the
+// committed offer: no engine has published here, catalyst-api commits version
+// 1 only after this engine published it, so waiting would never end. With
+// defaultOn the default offer is written once (store.TakeDefaultOffer);
+// without it only a recorded wait is released and the plans book stays the
+// sovereign-admin's. It is called at start and at every observation of
+// version 0 and repeats safely. An import of a published version that has
+// started keeps waiting for that version.
+func takeUnpublished(ctx context.Context, defaultOn bool, st *store.Store) (store.DefaultOfferResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if !defaultOn {
+		state, detail, err := st.DefaultOfferOutcome(ctx)
+		if err != nil {
+			return store.DefaultOfferResult{}, err
+		}
+		// A default write that has started (no detail) is finished also with
+		// the default offer off: half an offer is never published.
+		if state != store.DefaultOfferStarted || detail != "" {
+			return store.DefaultOfferResult{}, st.ReleaseUnpublishedWait(ctx)
+		}
+	}
+	o, err := offer.Default()
+	if err != nil {
+		return store.DefaultOfferResult{}, fmt.Errorf("default offer: %w", err)
+	}
+	res, err := st.TakeDefaultOffer(ctx, o, defaultOfferActor)
+	if errors.Is(err, store.ErrOfferImportPending) {
+		return res, notImported(ctx, st, "the cluster holds version 0")
+	}
+	if err != nil {
+		return res, err
+	}
+	if res.Wrote {
+		slog.Info("default offer: the cluster holds version 0, no offer was published yet", "state", res.State, "detail", res.Detail)
+	}
+	return res, nil
 }
 
 // offerReadWithin and offerReadEvery bound the start's read of the committed
@@ -666,39 +719,43 @@ var offerReadWithin, offerReadEvery = time.Minute, 5 * time.Second
 // earlier start recorded is released and the default offer is taken as
 // before. With the adapter on, an offer that is absent or that it cannot read
 // or import is recorded as not imported with the reason (notImported) and the
-// engine starts and waits for it. It returns only the store's error.
-// newClient is called only when the store wants the offer and the adapter is
-// on.
-func adoptCommittedOffer(ctx context.Context, adapterOn bool, st *store.Store, newClient func() (kubernetes.Interface, error)) error {
+// engine starts and waits for it. unpublished is true when the cluster holds
+// version 0: nothing to import, nothing recorded, the caller settles the
+// engine (takeUnpublished). The error is only the store's. newClient is
+// called only when the store wants the offer and the adapter is on.
+func adoptCommittedOffer(ctx context.Context, adapterOn bool, st *store.Store, newClient func() (kubernetes.Interface, error)) (unpublished bool, err error) {
 	offerCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	wanted, err := st.OfferImportWanted(offerCtx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !wanted {
-		return nil
+		return false, nil
 	}
 	if !adapterOn {
-		return st.ReleaseOfferWait(offerCtx)
+		return false, st.ReleaseOfferWait(offerCtx)
 	}
 	client, err := newClient()
 	if err != nil {
-		return notImported(ctx, st, "build the Kubernetes client: "+err.Error())
+		return false, notImported(ctx, st, "build the Kubernetes client: "+err.Error())
 	}
 	c, ok, err := openova.ReadCommittedOfferWithin(offerCtx, client, offerReadWithin, offerReadEvery)
 	if err != nil {
-		return notImported(ctx, st, err.Error())
+		return false, notImported(ctx, st, err.Error())
 	}
 	if !ok {
-		return notImported(ctx, st, "the cluster holds no committed offer")
+		return false, notImported(ctx, st, "the cluster holds no committed offer")
+	}
+	if !c.Published() {
+		return true, nil
 	}
 	res, err := offerpub.Import(offerCtx, st, c, "system:committed-offer")
 	if err != nil {
-		return notImported(ctx, st, "import: "+err.Error())
+		return false, notImported(ctx, st, "import: "+err.Error())
 	}
 	slog.Info("committed offer", "version", c.Version, "state", res.State, "wrote", res.Wrote, "detail", res.Detail)
-	return nil
+	return false, nil
 }
 
 // notImported records why the committed offer was not imported
@@ -723,9 +780,28 @@ func notImported(ctx context.Context, st *store.Store, reason string) error {
 // wants the committed offer (an import pending), the offer the cluster now
 // holds is imported; one that fails is recorded as not imported, and the
 // next observation tries again. An engine whose offer is settled only reads
-// its decision.
-func importWhenWanted(st *store.Store) func(context.Context, offerpub.Committed) {
+// its decision. Version 0 says that nobody has published: the engine takes
+// its default offer (takeUnpublished) and publishes it through p, nil while
+// the bus is off. Every observation of version 0 repeats both, so a write or
+// a publication that failed is finished by the next one; an offer that is
+// taken and published already is left as it is.
+func importWhenWanted(st *store.Store, defaultOn bool, p api.OfferPublisher) func(context.Context, offerpub.Committed) {
 	return func(ctx context.Context, c offerpub.Committed) {
+		if !c.Published() {
+			if _, err := takeUnpublished(ctx, defaultOn, st); err != nil {
+				slog.Warn("default offer: not taken; the next observation of version 0 tries again", "error", err)
+				return
+			}
+			if p == nil {
+				return
+			}
+			pctx, cancel := context.WithTimeout(ctx, 30*time.Second) // as a write's (api.publishOffer)
+			defer cancel()
+			if _, err := p.PublishIfChanged(pctx); err != nil {
+				slog.Warn("offer: publication failed; the next write, tick or observation publishes it", "error", err)
+			}
+			return
+		}
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		wanted, err := st.OfferImportWanted(ctx)

@@ -100,14 +100,7 @@ self_test() {
     for d in "$ROOT"/infra/providers/*/; do
       n="$(basename "$d")"
       case "$n" in _*) continue ;; esac
-      mkdir -p "$tmp/p/$n/tests"
-      cp "$d/profile.yaml" "$d/pack.yaml" "$d"/*.tf "$d"/*.tftpl "$tmp/p/$n/"
-      cp "$d/tests/contract.tftest.hcl" "$tmp/p/$n/tests/"
-      if [ -f "$d/tests/not-offered.tftest.hcl" ]; then cp "$d/tests/not-offered.tftest.hcl" "$tmp/p/$n/tests/"; fi
-      if [ -f "$d/tests/peers.tftest.hcl" ]; then cp "$d/tests/peers.tftest.hcl" "$tmp/p/$n/tests/"; fi
-      if [ -f "$d/tests/site-tunnel.tftest.hcl" ]; then cp "$d/tests/site-tunnel.tftest.hcl" "$tmp/p/$n/tests/"; fi
-      if [ -d "$d/seal" ]; then cp -R "$d/seal" "$tmp/p/$n/seal"; fi
-      if [ -d "$d/day2" ]; then cp -R "$d/day2" "$tmp/p/$n/day2"; fi
+      cp -R "$d" "$tmp/p/$n"
     done
   }
   expect() { # expect <pass|fail> <name>
