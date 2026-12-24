@@ -46,6 +46,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"api-admission-gate": admissiongate.Main,
 	"bundle-load":        bundle.LoadMain,
 	"bundle-make":        bundle.MakeMain,
+	"actor-pools":        capools.ActorPoolsMain,
 	"ca-pools":           capools.Main,
 	"closure-copy":       closure.Main,
 	"decommission":       restore.DecommissionMain,

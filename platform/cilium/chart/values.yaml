@@ -232,7 +232,28 @@ cilium:
   # values overlay once bp-kube-prometheus-stack reconciles (issue #182).
   hubble:
     enabled: true
+    # What a flow record of an HTTP request may hold: the names of its headers,
+    # never their values, and never the query. An empty allow list hides the
+    # value of EVERY header (upstream, pkg/hubble/parser/seven/http.go). No
+    # consumer of the records in this repository reads a header; one that does
+    # adds the name of a harmless header here. The path cannot be hidden by a
+    # value: envoy.log.accessLogEnabled below keeps such records from existing.
+    redact:
+      enabled: true
+      http:
+        urlQuery: true
+        userInfo: true
+        headers:
+          allow: []
+          deny: []
     relay:
+      # The relay serves over TLS and asks its caller for a certificate of the
+      # Hubble authority. The page (hubble-ui) is its one caller; the upstream
+      # chart issues both certificates beside those of the agents.
+      tls:
+        server:
+          enabled: true
+          mtls: true
       # Default false — every Sovereign in production runs without the relay.
       # EPIC-5 (#1100) flips this on per-Sovereign via clusters/<sov>/bootstrap-kit/01-cilium.yaml
       # values overlay alongside the catalystOverlay.hubbleUI block below.
@@ -328,6 +349,12 @@ cilium:
     # minutes return. A client that vanished is found by the TCP keepalive of
     # the listener, not by this value.
     streamIdleTimeoutDurationSeconds: 3600
+    # The proxy writes no record of a request into Hubble: not for a listener of
+    # a Gateway, not for an HTTP rule of a network policy. Nothing in this
+    # repository reads such a record. Flows, drops, policy verdicts and DNS
+    # queries do not come from this log and stay.
+    log:
+      accessLogEnabled: false
     # #4706 — REQUIRED for the gateway-api hostNetwork host bind on
     # privileged ports (node:443/:80). Two knobs, both live-proven on hw217:
     #   1. NET_BIND_SERVICE must be ADDED to the envoy container caps (the

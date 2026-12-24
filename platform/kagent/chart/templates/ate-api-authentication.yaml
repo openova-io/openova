@@ -1,0 +1,31 @@
+{{- /*
+The callers' token issuers of ate-api-server, which mounts this ConfigMap by
+name and does not start without it. Upstream's installer writes it with the
+issuer it reads from the cluster; the kit runs no installer, so it is rendered
+here. It holds no secret.
+
+The issuer is the one the API servers of a Sovereign state in their tokens. Its
+discovery document and keys are served by the API server itself, under the
+cluster's own CA and to authenticated ServiceAccounts, hence the two files of
+the Pod's own ServiceAccount.
+*/ -}}
+{{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
+{{- $issuer := toString .Values.apiAuthentication.issuer }}
+{{- if not (regexMatch "^https://[^ ?#\"]+$" $issuer) }}
+{{- fail (printf "apiAuthentication.issuer must be the https URL of the cluster's ServiceAccount token issuer, without a query, not %q" $issuer) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ate-api-authentication
+  namespace: {{ .Release.Namespace }}
+data:
+  authentication.yaml: |
+    jwtProviders:
+    - name: kubernetes
+      issuer: {{ $issuer | quote }}
+      audiences:
+      - api.{{ .Release.Namespace }}.svc
+      certificateAuthorityFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+      discoveryTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+{{- end }}

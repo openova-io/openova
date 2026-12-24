@@ -223,6 +223,12 @@ components:
                                    # (role machine-runner). Without this carve-out the read is
                                    # dropped and the enrolment fails, and the erase is dropped
                                    # and the password stays held, on one region too.
+      - ate-system                 # The birth Jobs of kit slot 86 (bp-kagent, release
+                                   # substrate) write the agent platform's CA and signing
+                                   # pools at openbao.openbao.svc (auth role secrets-birth).
+                                   # Without this carve-out no pool is born, every CSI mount
+                                   # of them fails and the agent platform never starts, on
+                                   # one region too.
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
       # the store as auth role org-birth-<tier> (bp-openbao values
