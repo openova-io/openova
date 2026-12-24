@@ -1,0 +1,34 @@
+{{- /*
+The Secret egress-mitm-ca-pool, the one pool that cannot be a mounted file:
+upstream's ate-controller reads it by name through the Kubernetes API to publish
+the CA certificate as a ClusterTrustBundle, and has no argument for a file. Its
+parser refuses a pool without the key, so the Secret holds the whole pool.
+Entry egress-mitm-ca-pool of the exception register
+(scripts/secret-guard-baselines/secret-object-register.yaml).
+
+The Job of actor-pools-job.yaml writes the store entry; the ExternalSecret has
+no value until then and tries again by itself. The namespace's SecretStore
+openbao is rendered by generated-secrets.yaml.
+*/ -}}
+{{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: egress-mitm-ca-pool
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    secrets.openova.io/register-id: egress-mitm-ca-pool
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: openbao
+  target:
+    name: egress-mitm-ca-pool
+    creationPolicy: Owner
+  data:
+    - secretKey: pool
+      remoteRef:
+        key: openova/apps/{{ .Release.Namespace }}/egress-mitm-ca-pool
+        property: pool
+{{- end }}

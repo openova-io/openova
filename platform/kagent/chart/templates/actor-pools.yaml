@@ -1,0 +1,40 @@
+{{- /*
+The signing pools of the Substrate's actors as mounted files, read from OpenBao
+by the CSI driver with no Secret object. Kit slot 86 patches the volumes of the
+three workloads onto these classes, in place of upstream's Secret volumes, with
+the same file names. The entries are written by the Job of actor-pools-job.yaml.
+
+One class per volume, not per workload: ate-api-server mounts two pools in two
+directories, each under the file name pool.json. Each class reads the subtree
+of its workload's own ServiceAccount, which no other ServiceAccount may read
+(the role workload of platform/openbao). atenet-egress gets the certificate of
+the actors' CA only, never its key.
+*/ -}}
+{{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
+{{- $classes := list
+  (dict "name" "ate-api-server-actor-id-jwt-pool" "sa" "ate-api-server" "files" (dict "pool.json" "actor-id-jwt-pool"))
+  (dict "name" "ate-api-server-actor-id-ca-pool" "sa" "ate-api-server" "files" (dict "pool.json" "actor-id-ca-pool"))
+  (dict "name" "ate-idp-server-actor-id-jwt-pool" "sa" "ate-idp-server" "files" (dict "pool.json" "actor-id-jwt-pool"))
+  (dict "name" "atenet-egress-mitm" "sa" "atenet-egress" "files" (dict "tls.crt" "egress-mitm-tls.crt" "tls.key" "egress-mitm-tls.key"))
+  (dict "name" "atenet-egress-actor-id-ca-certs" "sa" "atenet-egress" "files" (dict "ca.crt" "actor-id-ca.crt"))
+}}
+{{- range $c := $classes }}
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ $c.name }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  provider: openbao
+  parameters:
+    roleName: workload
+    audience: openbao
+    objects: |
+{{- range $file, $key := $c.files }}
+      - objectName: {{ $file }}
+        secretPath: mounted/data/{{ $.Release.Namespace }}/sa/{{ $c.sa }}/actor-pools
+        secretKey: {{ $key }}
+{{- end }}
+{{- end }}
+{{- end }}
