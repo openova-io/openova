@@ -173,17 +173,15 @@ toolIdentity:
 # This Agenity Application is already isolated per-Org behind the Cilium
 # Gateway + the Org's own host (agenity.<org>.<sovereign-fqdn>), reachable
 # only by the signed-in User — so the daemon's own per-request Bearer is
-# redundant defense. Setting authMode to a non-{local,oidc} value makes
-# chepherd's auth.New() return an error, the daemon logs "server is
-# unauthenticated", rs.AuthToken stays empty, and authMiddleware becomes a
-# no-op — the browser chat box works with zero 401s. The openova-mcp →
+# redundant defense. With authMode "none" the daemon asks nobody for a token,
+# and the browser chat box works with zero 401s. The openova-mcp →
 # catalyst-api path is UNAFFECTED (it carries the separate tool identity,
 # toolIdentity above, not this daemon token).
 daemon:
   # "none" → daemon runs unauthenticated so the in-browser chat box works.
-  # Set to "local" to restore the per-request Bearer (chat box then 401s in
-  # the browser until the SPA is taught to attach the token). "oidc" requires
-  # CHEPHERD_OIDC_ISSUER.
+  # "local" asks for the token that the daemon writes to auth.printed in its
+  # state folder; the dashboard then opens with a field for it. Any other word
+  # stops the daemon, and the Pod restarts again and again.
   authMode: none
 
 # ── Service (Agenity web UI + dashboard WS + MCP) ─────────────────────────
@@ -355,8 +353,9 @@ httpRoute:
     namespace: kube-system
   # Stamp Cache-Control: no-cache on the SPA HTML entry points (/app/, /,
   # index.html) so a browser ALWAYS revalidates the document and picks up
-  # newly-rolled content-hashed assets. Without it the daemon sets no
-  # Cache-Control header, browsers heuristic-cache the HTML, and a User who
+  # newly-rolled content-hashed assets. Image 0.9.17 and newer set the
+  # same header themselves. Older ones set none, so browsers heuristic-cache the
+  # HTML, and a User who
   # opened the dashboard before a fresh image rolled keeps rendering the OLD
   # (archaic) dashboard from cache even though the pod serves the new build
   # (the #4118 symptom). The hashed /_astro/* assets are
@@ -439,9 +438,6 @@ networkPolicy:
     #   a package that loads more while it installs, for example a browser or a
     #     binary: the host it names
     #   Go modules: proxy.golang.org and sum.golang.org
-    #   the wizard's card Built-in, which downloads its git server from Docker
-    #     Hub: registry-1.docker.io, auth.docker.io and the host Docker Hub
-    #     sends the download to
     #   a web page an agent opens (WebFetch, curl): the host of that page. The
     #     agent's web search runs at the model's provider and needs no host.
     #   an Application of the Organization, called by its public name: that name
