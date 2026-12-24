@@ -140,7 +140,11 @@ data:
       "registrationAllowed": false,
       "loginWithEmailAllowed": true,
       "duplicateEmailsAllowed": false,
-      "resetPasswordAllowed": true,
+      {{- /* Off in every realm: the carried Keycloak release has a published
+           fault in this flow (GHSA-6qm4-x97f-55fh), and the maker's mitigation
+           is to keep it off. True again only with a release that closes it;
+           tests/reset-password-flow-off.sh holds this. */}}
+      "resetPasswordAllowed": false,
       "editUsernameAllowed": false,
       "bruteForceProtected": true,
       "accessTokenLifespan": 900,
