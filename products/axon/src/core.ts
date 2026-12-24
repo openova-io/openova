@@ -104,10 +104,13 @@ export interface Generation {
   unwrap?: "fences" | "choice";
   /** Absent: default. */
   tier?: Tier;
-  /** vLLM's priority: of one organization's requests of one tier the lower goes first. Absent: 0. */
+  /** vLLM's priority: of one caller's requests of one tier the lower goes first. Absent: 0. */
   priority?: number;
-  /** Whom it is for: the organizations take turns. */
+  /** Whom it is for: the organizations take turns, and so do the callers of one (its keys and agents). */
   organization?: string;
+  principal?: string;
+  /** Part of a request that is answered already: it is not refused for want of a place. */
+  further?: boolean;
   /** Names of the tools of type "custom": the arguments of their calls hold a text (see custom.ts). */
   custom?: string[];
   /** Fields honoured only in part, or not at all; named in response header x-openova-emulated / x-openova-ignored. */

@@ -385,10 +385,12 @@ test("fields without effect are named, under the name they have here", async () 
 });
 
 test("service_tier and priority reach the queue, and the tier comes back", async () => {
-  const r = await post({ service_tier: "priority", priority: -3 });
-  assert.deepEqual([r.status, (await r.json()).service_tier, r.headers.get("x-openova-ignored")], [200, "priority", null]);
-  const seen = s.engine.seen.at(-1)!;
-  assert.deepEqual([seen.tier, seen.priority], ["priority", -3]);
+  for (const [path, service_tier, told] of [["", "priority", "priority"], ["", "fast", "priority"], ["", "flex", "flex"], ["/compact", "flex", "flex"], ["/compact", undefined, "default"], ["/input_tokens", "flex", undefined]] as const) {
+    const r = await s.post(`/v1/responses${path}`, { model: "sim-default", input: "hi", service_tier, priority: -3 });
+    assert.deepEqual([r.status, ((await r.json()) as any).service_tier, r.headers.get("x-openova-ignored")], [200, told, null]);
+    const seen = s.engine.seen.at(-1)!;
+    assert.deepEqual([seen.tier ?? "default", seen.priority], [told ?? "flex", -3]);
+  }
 });
 
 test("a response that cannot be kept ends its stream with an error", async () => {

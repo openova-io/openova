@@ -67,7 +67,7 @@ A request whose `model` is not an alias gets HTTP 404 with the error code `model
 | `n` | native, up to 8 | native |
 | `temperature`, `top_p` | native where the model takes them, else ignored; a `temperature` above 1 becomes 1 (emulated), and `top_p` beside `temperature` is ignored | native |
 | `seed`, `presence_penalty`, `frequency_penalty`, `logit_bias` | ignored | native |
-| `service_tier` | native: `priority` goes before `default` when places are short, `flex` after it and into at most half of the places; the answer names the tier | ignored |
+| `service_tier` | native: when all places are taken, `priority` (or `fast`) goes before `default`, and `flex` after it and into at most half of the places; the answer names the tier | ignored |
 | `prediction`, `moderation`, `messages[].name`, `image_url.detail` other than `auto` | ignored | ignored |
 | `verbosity` | emulated by an instruction | ignored |
 | `store` | the completion is kept, but the gateway has no route to read it | ignored |

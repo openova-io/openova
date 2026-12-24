@@ -92,8 +92,8 @@ than 256 levels is a 400 wherever it stands.
 | `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options.ttl` | native: a hint for the login, and the cache lifetime (`in_memory` 5 minutes; `24h` and `30m` 1 hour, the longest there is). The mode `explicit` and `prompt_cache_breakpoint` are ignored: Axon sets the breakpoints |
 | `verbosity` | emulated by an instruction; `medium` adds nothing |
 | `store`, `metadata` | native (above) |
-| `service_tier` | native: who goes first when places are short. `priority` goes before `default`, `flex` after it, and `flex` and background runs together take at most half of the places, so bulk work never holds up a talk for long. The answer names the tier. It has no price and Axon does not check who asks: send `priority` only for a person who waits, `flex` for work that can wait. `auto` is `default`; another value is ignored. A background run cannot go first |
-| vLLM `priority` | native: a whole number, the lower goes first among the waiting requests of one organization and one tier; it passes nobody of another organization |
+| `service_tier` | native: who goes first when all places are taken. `priority` (or `fast`, OpenAI's newer name) goes before `default`, `flex` after it; `flex` and background runs together take at most half of the places, or the only one where there is one. Nothing that runs is stopped, and no place is kept free: a `priority` request waits until one of the running answers ends. Chat and Responses name the tier in the answer; a background response cannot go first. It has no price and Axon does not check who asks: send `priority` for a person who waits, `flex` for work that can wait. `auto` is `default`; another value is ignored |
+| vLLM `priority` | native: a whole number, the lower goes first among the waiting requests of one caller (its key or agent) and one tier; it passes nobody else |
 | `user`, `safety_identifier` | accepted, not used |
 | `logprobs`, `top_logprobs`, `prompt_logprobs`, `echo` (chat), `use_beam_search`, `audio`, audio `modalities` | refused |
 | Completions: `suffix` | emulated by an instruction |
@@ -204,7 +204,7 @@ A wrong value stops the start with the name of its variable.
 | `AXON_CACHE_TTL` | `5m` | `5m` or `1h` |
 | `AXON_AFFINITY_MAX` | `10000` | conversation keys remembered with their login |
 | `AXON_MAX_ACTIVE` | `4` | answers generated at once |
-| `AXON_QUEUE_MAX`, `AXON_QUEUE_WAIT_MS` | `16`, `30000` | requests waiting for a slot, for each `service_tier`, and how long; beyond either, 429. The organizations take turns |
+| `AXON_QUEUE_MAX`, `AXON_QUEUE_WAIT_MS` | `16`, `30000` | requests waiting for a slot, for each `service_tier`, and how long; beyond either, 429. Among those that wait the organizations take turns, and so do the callers of one. The further answers of a request (`n`, several prompts) are not refused: after this wait they go first |
 | `AXON_MAX_BUFFER_MB` | `256` | request bodies, and the stored conversations, chats and files that are read, held at once, counted by what they take in memory once parsed; beyond it, 429, and 413 for one request alone. The chart sets 128 |
 | `AXON_STEP_TIMEOUT_MS` | `1800000` | the longest answer; beyond it, 504 |
 | `AXON_WARM_MAX`, `AXON_WARM_IDLE_MS` | `2`, `300000` | children kept warm (0: none), and how long an unused one lives |

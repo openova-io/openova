@@ -197,12 +197,15 @@ test("bad stream fields are 400 with their param", async () => {
 
 test("service_tier and priority reach the queue, and the tier comes back", async () => {
   const ask = (more: object) => s.post("/v1/chat/completions", { model: "sim-default", messages: [{ role: "user", content: "hi" }], ...more });
-  for (const [service_tier, told] of [["priority", "priority"], ["flex", "flex"], ["default", "default"], ["auto", "default"], [null, "default"]]) {
+  for (const [service_tier, told] of [["priority", "priority"], ["fast", "priority"], ["flex", "flex"], ["default", "default"], ["auto", "default"], [null, "default"]]) {
     const r = await ask({ service_tier, priority: 7 });
     assert.deepEqual([r.status, (await r.json()).service_tier, r.headers.get("x-openova-ignored")], [200, told, null]);
     const seen = s.engine.seen.at(-1)!;
     assert.deepEqual([seen.tier ?? "default", seen.priority], [told, 7]);
   }
+  // whom it is for: the gateway names the organization and the key
+  await s.post("/v1/chat/completions", { model: "sim-default", messages: [{ role: "user", content: "hi" }] }, { "x-openova-organization": "acme", "x-openova-principal": "talks" });
+  assert.deepEqual([s.engine.seen.at(-1)!.organization, s.engine.seen.at(-1)!.principal], ["acme", "talks"]);
   const chunks = await (await ask({ service_tier: "flex", stream: true })).text();
   assert.ok(chunks.includes('"service_tier":"flex"') && !chunks.includes('"service_tier":"default"'));
   for (const priority of [1.5, "high"]) {

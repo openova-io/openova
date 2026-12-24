@@ -666,7 +666,7 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
       return g;
     };
     const g = await build(context, compactOnly ? SUMMARIZE_ALL : order);
-    const service_tier = body.service_tier === "flex" || (body.service_tier === "priority" && !background) ? body.service_tier : "default";
+    const service_tier = g.tier !== "background" ? (g.tier ?? "default") : body.service_tier === "flex" ? "flex" : "default";
 
     const created_at = nowSeconds();
     const response = (status: string, output: Item[], rest: Json = {}): Json => ({
@@ -892,8 +892,8 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
   });
 
   app.post("/v1/responses/input_tokens", { bodyLimit: MAX_BODY_BYTES }, async (request, reply) => {
-    const { model, input, previous_response_id, conversation, instructions, tools, tool_choice, parallel_tool_calls, text, reasoning, truncation } = bodyOf(request);
-    const { g } = await ask(request, { model, input, previous_response_id, conversation, instructions, tools, tool_choice, parallel_tool_calls, text, reasoning, truncation });
+    const { model, input, previous_response_id, conversation, instructions, tools, tool_choice, parallel_tool_calls, text, reasoning, truncation, service_tier, priority } = bodyOf(request);
+    const { g } = await ask(request, { model, input, previous_response_id, conversation, instructions, tools, tool_choice, parallel_tool_calls, text, reasoning, truncation, service_tier, priority });
     // The provider tells the size of a prompt it answers. One token is answer enough; a budget for thinking would ask for more.
     const { body } = g.spec;
     body.max_tokens = 1;
@@ -911,8 +911,8 @@ export async function responsesRoute(app: FastifyInstance, deps: RouteDeps): Pro
 
   // What the user and the operator said stays word for word, as at OpenAI; the model writes the rest as a summary.
   app.post("/v1/responses/compact", { bodyLimit: MAX_BODY_BYTES }, async (request, reply) => {
-    const { model, input, previous_response_id, instructions, tools, reasoning, safety_identifier, service_tier, prompt_cache_key, prompt_cache_retention, prompt_cache_options } = bodyOf(request);
-    const asked = { model, input, previous_response_id, instructions, tools, reasoning, safety_identifier, service_tier, prompt_cache_key, prompt_cache_retention, prompt_cache_options };
+    const { model, input, previous_response_id, instructions, tools, reasoning, safety_identifier, service_tier, priority, prompt_cache_key, prompt_cache_retention, prompt_cache_options } = bodyOf(request);
+    const asked = { model, input, previous_response_id, instructions, tools, reasoning, safety_identifier, service_tier, priority, prompt_cache_key, prompt_cache_retention, prompt_cache_options };
     const a = await ask(request, asked, SUMMARIZE);
     let answer: Answer;
     try {
