@@ -204,8 +204,8 @@ test("service_tier and priority reach the queue, and the tier comes back", async
     assert.deepEqual([seen.tier ?? "default", seen.priority], [told, 7]);
   }
   // whom it is for: the gateway names the organization and the key
-  await s.post("/v1/chat/completions", { model: "sim-default", messages: [{ role: "user", content: "hi" }] }, { "x-openova-organization": "acme", "x-openova-principal": "talks" });
-  assert.deepEqual([s.engine.seen.at(-1)!.organization, s.engine.seen.at(-1)!.principal], ["acme", "talks"]);
+  await s.post("/v1/chat/completions", { model: "sim-default", messages: [{ role: "user", content: "hi" }] }, { "x-openova-organization": "acme", "x-openova-principal": "talks", "x-openova-principal-kind": "agent" });
+  assert.deepEqual([s.engine.seen.at(-1)!.organization, s.engine.seen.at(-1)!.principal], ["acme", "agent/talks"]);
   const chunks = await (await ask({ service_tier: "flex", stream: true })).text();
   assert.ok(chunks.includes('"service_tier":"flex"') && !chunks.includes('"service_tier":"default"'));
   for (const priority of [1.5, "high"]) {

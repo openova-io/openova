@@ -931,6 +931,11 @@ test("the organizations take turns, and the callers of one with its turns", asyn
   assert.equal(await orderOf([a("1"), a("2"), a("3"), b("4"), c("5"), c("6")]), "154623");
 });
 
+test("what an organization gets in one tier takes none of its turns in another", async () => {
+  const [one, two] = [{ organization: "one" }, { organization: "two" }];
+  assert.equal(await orderOf([{ model: "p", tier: "priority", ...one }, { model: "d", ...one }, { model: "e", ...two }, { model: "f", ...two }]), "pdef");
+});
+
 test("what a caller has at work does not push its next request back", async () => {
   const held = gate();
   const { engine } = setup((spec) => [...text("x"), spec.model === "long" ? held.promise : new Promise((r) => setTimeout(r, 2)), end()], { maxActive: 4, queueWaitMs: 300 });
@@ -953,6 +958,7 @@ test("a caller's begun request is finished before its next one, and each answer 
   // many prompts of one request pass nobody
   const [more, two] = [(model: string) => ({ model, organization: "one", further: true }), { model: "d", organization: "two" }];
   assert.equal(await orderOf([more("a"), more("b"), more("c"), two]), "adbc");
+  assert.equal(await orderOf([{ model: "d", organization: "one" }, more("a")]), "da");
   // and what waits of a begun request takes no room of the others
   const held = gate();
   const { engine } = setup([...text("x"), held.promise, end()], { maxActive: 1, queueMax: 1 });

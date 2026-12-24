@@ -109,7 +109,7 @@ export interface Generation {
   /** Whom it is for: the organizations take turns, and so do the callers of one (its keys and agents). */
   organization?: string;
   principal?: string;
-  /** Part of a request that is answered already: it is not refused for want of a place. */
+  /** Part of a request that has begun: it is not refused for want of a place. */
   further?: boolean;
   /** Names of the tools of type "custom": the arguments of their calls hold a text (see custom.ts). */
   custom?: string[];

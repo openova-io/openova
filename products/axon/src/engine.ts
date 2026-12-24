@@ -518,8 +518,12 @@ class Assembler {
 /** The order of the tiers. Those behind "default" take at most half of the places together. */
 const RANKS: Record<Tier, number> = { priority: 0, default: 1, flex: 2, background: 3 };
 
-/** What a run asks of the queue. `further`: a further answer of a request that is answered already; its caller may be reading. `overdue`: one that has waited as long as a request may. */
-interface Want { rank: number; low: boolean; further: boolean; overdue: boolean; priority: number; organization: string; caller: string }
+/**
+ * What a run asks of the queue. `further`: part of a request that has begun, so it is not refused; `overdue`: one of these
+ * that has waited as long as a request may; `sibling`: a further answer to one prompt. The organization and the caller are
+ * those of one tier: what they get in one takes no turn of theirs in another.
+ */
+interface Want { rank: number; low: boolean; further: boolean; sibling: boolean; overdue: boolean; priority: number; organization: string; caller: string }
 interface Waiter { want: Want; grant(): void }
 
 /** A background run that found no place within this time is refused. */
@@ -786,7 +790,8 @@ export class AxonEngine implements Engine {
 
   private wantOf(g: Generation, choice: number): Want {
     const { tier = "default", priority = 0, organization = "", principal = "" } = g;
-    return { rank: RANKS[tier], low: RANKS[tier] > RANKS.default, further: choice > 0 || g.further === true, overdue: false, priority, organization, caller: `${organization}\n${principal}` };
+    const [rank, sibling, own] = [RANKS[tier], choice > 0, `${tier}\n${organization}`];
+    return { rank, low: rank > RANKS.default, further: sibling || g.further === true, sibling, overdue: false, priority, organization: own, caller: `${own}\n${principal}` };
   }
 
   /** Whether a place is free for it. Nobody who could have it waits then: each freed place is given on at once. */
@@ -810,7 +815,7 @@ export class AxonEngine implements Engine {
 
   /**
    * The next one there is room for: by tier, but at most every second place goes to an overdue one before all tiers; then
-   * the organizations take turns, and the callers of one; of one caller what completes a begun request, then by priority,
+   * the organizations take turns, and the callers of one; of one caller the further answers to a prompt, then by priority,
    * then the one that came first. A turn is one answer. What a caller has at work does not count: who has a long answer
    * would wait behind everybody else for as long as it takes.
    */
@@ -821,7 +826,7 @@ export class AxonEngine implements Engine {
       rank(a) - rank(b) ||
       (a.organization !== b.organization ? turn(a.organization) - turn(b.organization)
         : a.caller !== b.caller ? turn(a.caller) - turn(b.caller)
-        : Number(b.further) - Number(a.further) || a.priority - b.priority);
+        : Number(b.sibling) - Number(a.sibling) || a.priority - b.priority);
     return this.queue.filter((w) => this.hasRoom(w.want)).reduce<Waiter | undefined>((a, b) => (a && order(a.want, b.want) <= 0 ? a : b), undefined);
   }
 
