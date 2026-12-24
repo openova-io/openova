@@ -931,9 +931,10 @@ test("the organizations take turns, and the callers of one with its turns", asyn
   assert.equal(await orderOf([a("1"), a("2"), a("3"), b("4"), c("5"), c("6")]), "154623");
 });
 
-test("what an organization gets in one tier takes none of its turns in another", async () => {
-  const [one, two] = [{ organization: "one" }, { organization: "two" }];
-  assert.equal(await orderOf([{ model: "p", tier: "priority", ...one }, { model: "d", ...one }, { model: "e", ...two }, { model: "f", ...two }]), "pdef");
+test("what an organization or a caller gets in one tier takes none of its turns in another", async () => {
+  for (const [one, two] of [[{ organization: "one" }, { organization: "two" }], [{ principal: "one" }, { principal: "two" }]]) {
+    assert.equal(await orderOf([{ model: "p", tier: "priority", ...one }, { model: "d", ...one }, { model: "e", ...two }, { model: "f", ...two }]), "pdef");
+  }
 });
 
 test("what a caller has at work does not push its next request back", async () => {
