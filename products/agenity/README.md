@@ -192,7 +192,9 @@ back.
 
 The onboarding file `~/.claude.json` (first-run gates and the `openova` tool
 server for a `claude` started by hand) is written only when it is absent:
-once it exists, Claude Code owns it.
+once it exists, Claude Code owns it. In the workspace it is a link to the file
+on the volume, so that Claude Code can replace it in one step while other
+agents read it.
 
 ## The tool identity: an agent token of at most one hour
 
