@@ -1,8 +1,10 @@
 {{- /*
 Every enabled entry of jobs.items. The first container asks the route and keeps the answer: curl
 reads the internal secret from a mounted file, so it is on no command line and in no log. The
-second prints the answer and fails the run unless it matches `expect`. A run is never repeated by
-itself: the next time of the schedule is the retry.
+second fails the run unless the answer matches `expect`, and prints the part that does. Never the whole
+answer: that of a scan names each person with the wallet, and a log goes to other places than our
+databases. What a run found stands in the log of the service. A run is never repeated by itself: the
+next time of the schedule is the retry.
 */ -}}
 {{- if include "ping.bindings" . | fromJson }}
 {{- $jobs := .Values.jobs }}
@@ -97,7 +99,7 @@ spec:
               args:
                 - -v
                 - {{ printf "expect=%s" $job.expect | quote }}
-                - '{ print } $0 ~ expect { met = 1 } END { exit !met }'
+                - 'match($0, expect) { print substr($0, RSTART, RLENGTH); met = 1 } END { if (!met) print "the answer does not hold " expect ", see the log of the service"; exit !met }'
                 - /work/answer
               resources:
                 {{- toYaml $jobs.resources | nindent 16 }}

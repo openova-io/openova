@@ -532,7 +532,7 @@ judge() {
 for o in stub locked no-action bridged resumed; do is "J4 cctp-rebalance passes on $o" "$(judge cctp-rebalance "{\"live\":true,\"outcome\":\"$o\"}")" passed; done
 for o in burn-stranded error; do is "J4 cctp-rebalance fails on $o" "$(judge cctp-rebalance "{\"live\":true,\"outcome\":\"$o\"}")" failed; done
 is "J4 treasury-check passes on 1 SOL and fails on less or on no balance" "$(judge treasury-check '{"solBalance":"1.0000"}') $(judge treasury-check '{"solBalance":"0.9999"}') $(judge treasury-check '{"solBalance":null}')" "passed failed failed"
-is "J4 a scan passes on an answer and fails on none" "$(judge grid-scan '{"scanned":2}') $(judge grid-scan '') $(judge receive-scan '{"scanned":2}') $(judge receive-scan '')" "passed failed passed failed"
+is "J4 a scan passes on an answer that says how it ended and fails on none" "$(judge grid-scan '{"outcome":"done"}') $(judge grid-scan '') $(judge receive-scan '{"outcome":"locked"}') $(judge receive-scan '')" "passed failed passed failed"
 
 echo "P  the values the platform adds"
 yq -o=json '.openova' "$CI" | jq '{openova: (. + {topology: {mode: "singleton", self: "r1", primary: "r1", peers: []}, identity: {realm: "customers", issuerURL: "https://auth.example.com/realms/customers", idpHint: "x"}})}' >"$TMP/platform.json"

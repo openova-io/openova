@@ -14,6 +14,7 @@
 # V  The values: what the schema refuses.
 # E  Claim links: who is told what with each word of claimLinks, and that none opens without an escrow.
 # B  The lowest build of the app that may move money: needed on the main network.
+# J  The scheduled jobs: what their logs hold.
 # G  The gate of the back office: the id of its sign-in client. The rest of it is tested in the catalog.
 # K  The classes of the credentials: kept by an update, and for one update under their old names too.
 # H  The cache: its data stay, its password is on no command line and in no log, and an open server or one
@@ -327,6 +328,22 @@ for wrong in 0 0364 1.0 adhoc-364 1234567890; do
   refused "$SCHEMA" "${MAIN[@]}" --set-string "settings.MIN_APP_BUILD_IOS=$wrong"
   refused "settings.MIN_APP_BUILD_ANDROID does not match" "${MAIN[@]}" --skip-schema-validation --set-string "settings.MIN_APP_BUILD_ANDROID=$wrong"
 done
+
+echo "J  the scheduled jobs"
+render jobs "${BASE[@]}" --set jobs.items.cctp-rebalance.enabled=true,jobs.items.grid-scan.enabled=true,jobs.items.receive-scan.enabled=true,jobs.items.treasury-check.enabled=true
+# check <job> <answer>: what its second step prints about that answer, and its exit code
+check() {
+  local a code=0
+  printf '%s' "$2" >"$TMP/answer"
+  mapfile -t a < <(j jobs "one(\"CronJob\"; \"ping-$1\") | pod.containers[0].args[]")
+  awk "${a[@]:0:3}" "$TMP/answer" >"$TMP/log" || code=$?
+  tr -d '"' <"$TMP/log"; echo "$code"
+}
+ANSWER='{"outcome":"done","scanned":1,"perUser":[{"userId":"5b1f","walletAddress":"'$BOOKS'","newReceipts":1}]}'
+NOT="the answer does not hold outcome:[a-z-]+, see the log of the service"
+is "J1 a scan says how it ended, and no person and no wallet stands in its log" "$(check receive-scan "$ANSWER" | xargs) $(check grid-scan "$ANSWER" | xargs)" "outcome:done 0 outcome:done 0"
+is "J1 and an answer that does not say it is red, and is not shown either" "$(check receive-scan "${ANSWER/outcome/result}" | xargs) $(check grid-scan '' | xargs)" "$NOT 1 $NOT 1"
+is "J2 so it is with the two jobs of the treasury" "$(check cctp-rebalance '{"live":true,"outcome":"stub"}' | xargs) $(check cctp-rebalance '{"live":true,"outcome":"burn-stranded"}' | tail -n 1) $(check treasury-check '{"address":"x","solBalance":"1.0000"}' | xargs) $(check treasury-check '{"address":"x","solBalance":"0.9999"}' | tail -n 1)" "outcome:stub 0 1 solBalance:1 0 1"
 
 echo "G  the gate of the back office"
 render gate "${BASE[@]}" --set 'services.back-office.enabled=true,gate.realm=acme,gate.issuerURL=https://auth.example.com/realms/acme,gate.allowedGroups={ping-operators},hosts.backOffice={ping-office.acme.example.com}'

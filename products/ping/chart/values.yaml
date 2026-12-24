@@ -604,7 +604,8 @@ services:
 
 # ── Scheduled jobs ──────────────────────────────────────────────────────────────────────────
 # Each asks one internal route of one service, with the internal secret, at times in UTC. An
-# installation that asks these routes from outside stops doing so when the job here goes on.
+# installation that asks these routes from outside stops doing so when the job here goes on. The log of a
+# run holds the part of the answer that `expect` matches and nothing else of it.
 jobs:
   # Also the image of the function test and of the Job of secretsBirth.
   image:
@@ -634,7 +635,9 @@ jobs:
       # The answer is HTTP 200 also when money is stuck between the two chains, so the run
       # succeeds only on an answer that matches this expression.
       expect: '"outcome":"(stub|locked|no-action|bridged|resumed)"'
-    # Money that arrived while the app was closed: one message per receipt.
+    # Money that arrived while the app was closed: one message per receipt. A scan that failed answers 502,
+    # and any other says how it ended, but for images from before Ping's commit 215652e1:
+    # not with those.
     grid-scan:
       enabled: false
       schedule: "*/15 * * * *"
@@ -643,7 +646,7 @@ jobs:
       path: /wallet/cron/grid-scan
       body: "{}"
       deadlineSeconds: 300
-      expect: .
+      expect: '"outcome":"[a-z-]+"'
     receive-scan:
       enabled: false
       schedule: "*/15 * * * *"
@@ -652,7 +655,7 @@ jobs:
       path: /wallet/cron/receive-scan
       body: "{}"
       deadlineSeconds: 300
-      expect: .
+      expect: '"outcome":"[a-z-]+"'
     # Fails when the treasury that seeds test wallets holds less than 1 SOL. Fill it by hand at
     # https://faucet.solana.com. It needs the key of that treasury, which vendors does not take, so
     # the card does not offer it yet.

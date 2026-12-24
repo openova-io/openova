@@ -462,10 +462,14 @@ asks these routes from outside stops doing so when the job here goes on.
 
 | Job | An order can turn it on | Fails when |
 |---|---|---|
-| `grid-scan` | Yes | The service is away or gives no answer |
+| `grid-scan` | Yes | The service is away, the scan failed, or the answer does not say how it ended |
 | `receive-scan` | Yes | The same |
 | `cctp-rebalance` | Not yet | The service is away, or its answer says that money is stuck or a step failed |
 | `treasury-check` | Not yet | The treasury of the test network holds less than 1 SOL, or its balance is unread |
+
+The log of a run holds the part of the answer that `expect` matches and nothing else: the answer of a scan
+names each person with the wallet. What a run found stands in the log of `wallet`. The two scans need images
+that contain Ping's commit `215652e1`; older ones do not say how a scan ended.
 
 The last two need the signing key of a treasury, for which there is no place yet
 ([Credentials](#credentials)). `treasury-check` only looks: fill the treasury by hand at
