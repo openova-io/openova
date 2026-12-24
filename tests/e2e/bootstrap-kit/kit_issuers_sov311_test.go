@@ -130,6 +130,7 @@ var kiOthers = []kiOther{
 	{"bp-powerdns", "delegatedZone.issuer", "a switch of the delegated zone's issuer pair, not a name: the webhook chart's ownZone renders the pair"},
 	{"bp-stalwart-sovereign", "certificate.issuerKind", "the kind of certificate.issuerName"},
 	{"bp-kyverno", "kyverno.admissionController.certManager.createSelfSignedIssuer", "a switch: the chart writes its own self-signed Issuer for its webhook"},
+	{"bp-kagent", "apiAuthentication.issuer", "the iss claim of the tokens the API server accepts, not a certificate issuer"},
 	{"bp-model-gateway", "auth.issuer", "the iss claim of agent tokens, not a certificate issuer"},
 	{"bp-openova-mcp", "auth.expectedIssuer", "the iss claim of the sessions it accepts, not a certificate issuer"},
 	{"bp-ops-records", "tokenIssuer", "the iss claim of agent tokens, not a certificate issuer"},

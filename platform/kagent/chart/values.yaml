@@ -163,8 +163,8 @@ substrate-atelet:
   # The release of the Substrate, whose plain names the node agent uses.
   substrateReleaseName: substrate
   # The Substrate's object store (rustfs in ate-system), as upstream: the access
-  # key is read from the Secret kagent-rustfs-credentials, which the install of
-  # the runtime creates; this chart renders no Secret.
+  # key is read from the Secret kagent-rustfs-credentials, which the release of
+  # the Substrate writes from OpenBao (generatedSecrets below).
   objectStore:
     backend: s3
     endpoint: http://rustfs.ate-system.svc:9000
@@ -187,7 +187,8 @@ substrate-podcert:
     tag: ""
 
 # The Job that makes the signer's CA pools in OpenBao
-# (templates/podcert-ca-pools-job.yaml); it renders with the Substrate.
+# (templates/podcert-ca-pools-job.yaml), and the one that makes the pools of the
+# actors (templates/actor-pools-job.yaml); both render with the Substrate.
 podcertCAPools:
   image:
     # In the registry of the signer it serves, substrate-podcert.image.registry.
@@ -197,6 +198,34 @@ podcertCAPools:
   # The reflected registry login every kit namespace holds.
   imagePullSecrets:
     - name: ghcr-pull
+
+# The tokens ate-api-server accepts from its callers: the issuer the API server
+# of the cluster states in a ServiceAccount token
+# (templates/ate-api-authentication.yaml).
+apiAuthentication:
+  issuer: https://kubernetes.default.svc.cluster.local
+
+# Born once in OpenBao by the secrets library (platform/secrets-lib) and written
+# as a Secret, because the object store, its bucket Job and the node agent read
+# the key only from environment variables
+# (scripts/secret-guard-baselines/secret-object-register.yaml). Rendered with
+# the Substrate (templates/generated-secrets.yaml).
+generatedSecrets:
+  kagent-rustfs-credentials:
+    delivery: synced
+    registerId: kagent-rustfs-credentials
+    epoch: 1
+    length: 32
+    # Each region's Substrate has its own object store.
+    sharedAcrossRegions: false
+    template:
+      type: Opaque
+      labels:
+        catalyst.openova.io/blueprint: bp-kagent
+        catalyst.openova.io/component: kagent
+      data:
+        AWS_ACCESS_KEY_ID: "substrate-store"
+        AWS_SECRET_ACCESS_KEY: "{{ .password }}"
 
 global:
   # The stage of OpenBao's listener, which chooses the address the Job dials
