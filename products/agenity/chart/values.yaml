@@ -1,8 +1,8 @@
 # bp-agenity — default values
 #
 # Deploys Agenity as an OpenOva Application into a User's Organization /
-# Environment. The User installs this from the catalog; its solo agent
-# (Claude Opus 4.7) then creates more Applications in the User's own Org
+# Environment. The User installs this from the catalog and starts an agent in
+# its dashboard, which then creates more Applications in the User's own Org
 # via the RBAC-scoped openova MCP server.
 #
 # Agenity packages the upstream chepherd multi-agent runtime daemon; the
@@ -15,10 +15,17 @@
 # with its own plan (the home is on the persistent volume), and the tool server
 # gets a short-lived tool identity from catalyst-api (toolIdentity below).
 
-# Sovereign primary FQDN (e.g. omantel.biz). Used to derive the public
+# Sovereign primary FQDN (e.g. sovereign.example.com). Used to derive the public
 # console URL the openova MCP forwards calls to when openovaMCP.catalystApiUrl
 # is empty (#4111). The provisioning/install path stamps this per-Sovereign.
 sovereignFqdn: ""
+
+# The registry of the Sovereign itself. Set, every image of this chart (the
+# workspace and its sign-in gate) is taken from there, at the path where the
+# release puts it: ghcr.io/openova-io/agenity becomes
+# <imageRegistry>/proxy-ghcr/openova-io/agenity. Empty = the names below.
+global:
+  imageRegistry: ""
 
 # ── Agenity runtime image (upstream chepherd daemon + openova-mcp) ─────────
 image:
@@ -34,10 +41,9 @@ image:
 # every per-Org `org-*` / pool namespace, but a reflected Secret is INERT
 # unless the Pod spec references it — without this default the StatefulSet
 # rendered `imagePullSecrets: []`, the Pod pulled anonymously, ghcr returned
-# 401, and the Pod wedged at Init:ImagePullBackOff on a fresh Org (live on the
-# omantel.biz demo Org `uatwalk91` namespace, 2026-06-27: pod
-# agenity-rtz-a-bp-agenity-0 0/1 Init:ImagePullBackOff while `ghcr-pull` WAS
-# reflected into the ns — the missing piece was the pod-spec reference).
+# 401, and the Pod wedged at Init:ImagePullBackOff on a fresh Org (seen live,
+# while `ghcr-pull` WAS reflected into the ns — the missing piece was the
+# pod-spec reference).
 # Defaulting to `ghcr-pull` makes both containers reference the already-
 # reflected Secret so the private image pulls. An install into a Sovereign
 # that mirrors the image into a public/custom registry can override this list.
@@ -45,16 +51,19 @@ imagePullSecrets:
   - name: ghcr-pull
 
 # ── Solo-agent profile ────────────────────────────────────────────────────
-# chepherd boots with a single solo worker agent the User chats with. The
-# journey requires Claude Opus 4.7: `agent.model` is passed to the spawned
-# claude-code as `--model`, so the agent runs on Opus 4.7.
+# The daemon starts no agent by itself: a person starts one in the dashboard's
+# wizard, and picks its model there.
 agent:
   flavor: claude-code      # the spawned agent CLI flavor
-  model: claude-opus-4-7   # NORTH-STAR: the solo agent runs on Claude Opus 4.7
+  # The model of an agent that is started without one: by another agent's
+  # `spawn` tool. The wizard always sends its own choice (Claude Opus 4.7 comes
+  # first there), so this value changes nothing for a person, and the order form
+  # does not ask for it. A change restarts the workspace.
+  model: claude-opus-4-7
   # Optional system-prompt the solo agent boots with. Empty = chepherd default.
   systemPrompt: ""
-  # When true, NO shepherd/supervisor is spawned — a single solo agent only
-  # (matches the catalog/solo recipe). The journey is a 1:1 chat with one agent.
+  # When true, NO shepherd/supervisor is spawned: the workspace starts empty and
+  # holds only the agents a person starts. The journey is a 1:1 chat with one.
   solo: true
   # When true, blank the in-cluster KUBERNETES_SERVICE_HOST/PORT env so the
   # chepherd daemon does NOT auto-select the `operator` (K8s-Job) spawner —
@@ -97,7 +106,7 @@ openovaMCP:
   # (POST /api/v1/org/applications, #4116) so the catalyst-api resolves the
   # caller's OWN Org namespace from the tenant registry. CRITICAL (#4610): the
   # catalyst-api base URL (catalystApiUrl) is the SOVEREIGN host
-  # (console.<sovereign-fqdn>, e.g. console.omantel.biz) — the Cilium Gateway
+  # (console.<sovereign-fqdn>, e.g. console.sovereign.example.com) — the Gateway
   # routes /api/v1/* there — but that host is NOT a registered TENANT, so if
   # the MCP defaults X-Tenant-Host to the api-URL host the org-scoped install
   # 404s `tenant-not-registered`. This value pins the Org console host
@@ -181,7 +190,9 @@ daemon:
 service:
   type: ClusterIP
   port: 8080            # Agenity web UI + dashboard WS + MCP HTTP
-  metricsPort: 9090     # Prometheus scrape
+  # The daemon's MCP server, the agents' tools. The workspace serves no metrics.
+  # The key was named metricsPort; a value under that name is still read.
+  mcpPort: 9090
 
 # ── Zero-click SSO gate (bp-oidc-gate companion, #4553/#4556) ─────────────
 # Every per-Org agenity install lands behind a bp-oidc-gate oauth2-proxy that
@@ -191,8 +202,8 @@ service:
 # workspace with NO paste prompt.
 #
 # WHY this lives in the bp-agenity chart (not a hand-created live instance):
-# the agnstar North-Star walk (#4553) hand-created a drift-disabled
-# `oidc-gate-agenity-agnstar` HelmRelease, so a fresh agenity Org or a re-prov
+# an early walk of the journey (#4553) hand-created a drift-disabled
+# `oidc-gate-agenity-acme` HelmRelease, so a fresh agenity Org or a re-prov
 # got NO gate (the host served the dashboard un-gated, anyone reaching it saw
 # it). Templating the gate AS PART OF the agenity install makes EVERY per-Org
 # agenity install automatically get its companion gate — chart-managed, drift
@@ -239,9 +250,13 @@ oidcGate:
   image:
     registryMirror: harbor.openova.io
     repository: proxy-quay/oauth2-proxy/oauth2-proxy
-    tag: v7.6.0
+    # Before v7.15.5 the proxy writes the cookies and the authorization header
+    # of a failed sign-in to its log; before v7.13.0 it also passes a caller's
+    # X_Forwarded_User on to the workspace.
+    tag: v7.15.6
     pullPolicy: IfNotPresent
-  # Keycloak realm the gated client lives in (the Sovereign shared realm).
+  # Keycloak realm the gated client lives in (the Sovereign shared realm). It
+  # stays this one: allowedGroups names groups of this realm.
   realm: sovereign
   # BROWSER-FACING Keycloak issuer host, WITHOUT the `auth.` prefix (#6314).
   # Empty (default) → falls back to `.Values.sovereignFqdn`, so every existing
@@ -293,7 +308,7 @@ oidcGate:
   # SSO, to `<dashboardPath>?token=<value>` so the agenity `/app/` SPA seeds
   # localStorage and lands authenticated with NO paste. value is a SENTINEL
   # (the daemon runs authMode=none, so it is never verified — it only satisfies
-  # the SPA's localStorage presence-check). VERIFIED live on agnstar (#4556).
+  # the SPA's localStorage presence-check). VERIFIED live (#4556).
   spaTokenSeed:
     dashboardPath: /app/
     value: sso
@@ -304,7 +319,7 @@ oidcGate:
   # quota), so a Burstable gate spec (e.g. cpu 10m->100m = 10:1) is REJECTED at
   # pod admission: `max limit to request ratio per Container is 1, but provided
   # ratio is N` → the gate Deployment's ReplicaSet FailedCreate and the gate
-  # never serves (live on the agnstar Org 2026-06-27, same trap the agenity
+  # never serves (seen live, same trap the agenity
   # StatefulSet hit in #4362). 1:1 keeps the oauth2-proxy admissible and is
   # plenty for a single-Org auth proxy.
   resources:
@@ -332,8 +347,8 @@ httpRoute:
   # attach point; this default now matches it. There is NO `catalyst-gateway`
   # on a Catalyst Sovereign — the old default attached to a non-existent
   # Gateway, so the route was Accepted=False/InvalidHTTPRoute and the host
-  # 404'd until the parentRef was hand-overridden (agnstar North-Star walk,
-  # #4553). Override per-install only for a non-isolated single-gateway test
+  # 404'd until the parentRef was hand-overridden
+  # (#4553). Override per-install only for a non-isolated single-gateway test
   # cluster.
   parentRef:
     name: cilium-gateway-console
@@ -344,7 +359,7 @@ httpRoute:
   # Cache-Control header, browsers heuristic-cache the HTML, and a User who
   # opened the dashboard before a fresh image rolled keeps rendering the OLD
   # (archaic) dashboard from cache even though the pod serves the new build
-  # (the #4118 omantel.biz symptom). The hashed /_astro/* assets are
+  # (the #4118 symptom). The hashed /_astro/* assets are
   # untouched (immutable, safe to cache forever). Disable only if a CDN in
   # front already manages document caching.
   noCacheHtml: true
@@ -380,24 +395,63 @@ networkPolicy:
     # reserved `ingress` entity (the Cilium Gateway Envoy) to service.port.
     # Disable only on a non-Cilium overlay that fronts agenity differently.
     allowGatewayEntity: true
-  # ── External-HTTPS egress (#4604, AIP-250) ───────────────────────────────
-  # Off-cluster :443 hops to addresses no K8s selector can name: Claude Code
-  # calls api.anthropic.com (the model, the profile at every start) and
-  # refreshes the Organization's sign-in at platform.claude.com; the openova
-  # MCP child and the tool-identity sidecar reach catalyst-api at the public
-  # console host. The person's browser alone reaches claude.com, to sign in.
-  # On a Cilium Sovereign that needs a CiliumNetworkPolicy
-  # `toEntities:[world]:443` egress carve-out
-  # (templates/cilium-egress-networkpolicy.yaml). DEFAULT-ON for the agentic
-  # app: without it a fresh Org / re-prov silently loses the model and
-  # catalyst-api (the nstar2 North-Star walk only worked after a hand-applied
-  # stopgap CNP — this makes it chart-durable).
+  # ── Where the workspace may call out ─────────────────────────────────────
+  # The daemon, the agents and every program they start reach the hosts named
+  # here on httpsPort, and no other host outside the cluster. A call to a host
+  # that is not named gets no answer: the program waits and then reports a
+  # timeout, not a refusal. The console of the platform is added by the chart.
+  # (templates/cilium-egress-networkpolicy.yaml)
   egress:
-    # allowExternalHttps → emit the egress CNP (world:443 + DNS preserved).
-    # Disable only on an air-gapped Sovereign that reaches the model and the
-    # console through an in-cluster proxy without world egress.
-    allowExternalHttps: true
-    # External HTTPS port of the model, sign-in and console hops (443).
+    # What the workspace itself needs. To add a host, use extraHosts: a list
+    # given here replaces this one.
+    hosts:
+      # Claude Code: every answer of the model, the profile at each start, and
+      # the check of a site before it opens a page. Without it no agent works.
+      - api.anthropic.com
+      # Claude Code: the sign-in and its renewal every few hours. Without it
+      # nobody can sign in, and a running workspace stops within hours. The
+      # pages of the sign-in open in the person's browser, not here.
+      - platform.claude.com
+      # The daemon: the renewal of an account added in its dashboard. Without
+      # it such an account works until its access ends, a few hours.
+      - console.anthropic.com
+      # The git hosts the wizard offers, over https: the list of repositories,
+      # clone, fetch and push. Without them the wizard's card for that host
+      # fails. GitHub and Bitbucket list their repositories at an api host of
+      # their own; GitLab uses one host for everything.
+      - github.com
+      - api.github.com
+      - gitlab.com
+      - bitbucket.org
+      - api.bitbucket.org
+      # npm install and npx, then pip install (its index and its files). An agent
+      # that writes code installs packages, and a closed registry shows as a
+      # timeout that does not say why. An operator who wants them closed sets
+      # hosts to this list without these three.
+      - registry.npmjs.org
+      - pypi.org
+      - files.pythonhosted.org
+    # More hosts for this Organization, added to the ones above. A name, or
+    # *.example.com for the names one level under it. What does not work until
+    # its host stands here:
+    #   the Organization's own git server (the wizard's cards Gitea and
+    #     On-prem): its name
+    #   a package that loads more while it installs, for example a browser or a
+    #     binary: the host it names
+    #   Go modules: proxy.golang.org and sum.golang.org
+    #   the wizard's card Built-in, which downloads its git server from Docker
+    #     Hub: registry-1.docker.io, auth.docker.io and the host Docker Hub
+    #     sends the download to
+    #   a web page an agent opens (WebFetch, curl): the host of that page. The
+    #     agent's web search runs at the model's provider and needs no host.
+    #   an Application of the Organization, called by its public name: that name
+    #   connectors set up at claude.ai: mcp-proxy.anthropic.com
+    extraHosts: []
+    # Not set: the named hosts above. true: port httpsPort to every address,
+    # outside and inside the cluster, and the lists are not read: what this
+    # chart did before it had names. false: no egress policy of this chart at
+    # all, for an installation that brings its own.
+    allowExternalHttps: null
     httpsPort: 443
 
 # ── Persistence — chepherd runtime state + per-agent repo/cache ───────────
@@ -426,7 +480,7 @@ persistence:
 # so a Burstable spec (e.g. cpu 200m->2 = 10:1, memory 512Mi->4Gi = 8:1) is
 # REJECTED at pod admission: `max limit to request ratio per Container is 1,
 # but provided ratio is N` → the StatefulSet never creates a Pod and the
-# Application wedges Provisioning (live on the omantel.biz demo Org post-#4325
+# Application wedges Provisioning (seen live post-#4325
 # de-vcluster, when agenity moved host-native into the Org namespace under the
 # plan LimitRange). Pinning requests == limits keeps the pod admissible AND
 # right-sizes the singleton dashboard + one solo claude REPL.
