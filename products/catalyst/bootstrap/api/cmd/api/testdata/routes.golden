@@ -1,8 +1,8 @@
 ANY /metrics InstrumentHandlerCounter.(closure) 1
 DELETE /api/v1/auth/session handler.(*Handler).HandleAuthLogout-fm 1
-DELETE /api/v1/deployments/{depId}/admin/user-access/{name} handler.(*Handler).DeleteUserAccess-fm 2
-DELETE /api/v1/deployments/{id} handler.(*Handler).DeleteDeployment-fm 5
-DELETE /api/v1/deployments/{id}/release-subdomain handler.(*Handler).ReleaseSubdomain-fm 5
+DELETE /api/v1/deployments/{depId}/admin/user-access/{name} handler.(*Handler).DeleteUserAccess-fm 5
+DELETE /api/v1/deployments/{id} handler.(*Handler).DeleteDeployment-fm 6
+DELETE /api/v1/deployments/{id}/release-subdomain handler.(*Handler).ReleaseSubdomain-fm 6
 DELETE /api/v1/internal/organizations/{id} orgintake.(*Route).HandleDelete-fm 1
 DELETE /api/v1/internal/organizations/{id}/applications/{product} orgintake.(*Route).HandleApplications-fm 1
 DELETE /api/v1/migration/{kind}/{name} migration.(*Route).Delete-fm 2
@@ -39,7 +39,7 @@ GET /api/v1/commerce/offer commerce.(*OfferRoute).ServeHTTP-fm 1
 GET /api/v1/dashboard/treemap handler.(*Handler).GetDashboardTreemap-fm 2
 GET /api/v1/deployments handler.(*Handler).ListDeployments-fm 2
 GET /api/v1/deployments/in-flight-count handler.(*Handler).InFlightCount-fm 1
-GET /api/v1/deployments/{depId}/admin/user-access handler.(*Handler).ListUserAccess-fm 2
+GET /api/v1/deployments/{depId}/admin/user-access handler.(*Handler).ListUserAccess-fm 5
 GET /api/v1/deployments/{depId}/components/state handler.(*Handler).GetComponentsState-fm 2
 GET /api/v1/deployments/{depId}/infrastructure/compute handler.(*Handler).GetInfrastructureCompute-fm 2
 GET /api/v1/deployments/{depId}/infrastructure/network handler.(*Handler).GetInfrastructureNetwork-fm 2
@@ -53,9 +53,9 @@ GET /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/logs handler.(*Ha
 GET /api/v1/deployments/{depId}/reconciliation handler.(*Handler).GetReconciliationDAG-fm 2
 GET /api/v1/deployments/{id} handler.(*Handler).GetDeployment-fm 2
 GET /api/v1/deployments/{id}/cloudinit-log handler.(*Handler).GetCloudInitLog-fm 2
-GET /api/v1/deployments/{id}/custody lifecycle.(*Custody).Report-fm 5
+GET /api/v1/deployments/{id}/custody lifecycle.(*Custody).Report-fm 6
 GET /api/v1/deployments/{id}/events handler.(*Handler).GetDeploymentEvents-fm 2
-GET /api/v1/deployments/{id}/kubeconfig handler.(*Handler).GetKubeconfig-fm 5
+GET /api/v1/deployments/{id}/kubeconfig handler.(*Handler).GetKubeconfig-fm 6
 GET /api/v1/deployments/{id}/logs handler.(*Handler).StreamLogs-fm 2
 GET /api/v1/fleet/applications handler.(*Handler).HandleFleetApplications-fm 2
 GET /api/v1/fleet/continuum handler.(*Handler).HandleFleetContinuum-fm 2
@@ -113,12 +113,12 @@ GET /api/v1/sovereign/machine-images routes.(*Images).Get-fm 2
 GET /api/v1/sovereign/parent-domains handler.(*Handler).ListParentDomains-fm 2
 GET /api/v1/sovereign/parent-domains/{name}/propagation handler.(*Handler).GetPropagation-fm 2
 GET /api/v1/sovereign/pools lifecycle.(*PoolsRoute).List-fm 2
-GET /api/v1/sovereign/rbac/matrix handler.(*Handler).HandleSovereignRBACMatrix-fm 2
+GET /api/v1/sovereign/rbac/matrix handler.(*Handler).HandleSovereignRBACMatrix-fm 5
 GET /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Status-fm 2
 GET /api/v1/sovereign/self sovself.(*Route).Serve-fm 1
 GET /api/v1/sovereign/simulation-credential modelsim.(*Route).Status-fm 2
 GET /api/v1/sovereign/status handler.(*Handler).HandleSovereignStatus-fm 2
-GET /api/v1/sovereign/users handler.(*Handler).HandleSovereignUsers-fm 2
+GET /api/v1/sovereign/users handler.(*Handler).HandleSovereignUsers-fm 5
 GET /api/v1/sovereigns/{id}/access/grants accessintent.(*Routes).listGrants-fm 2
 GET /api/v1/sovereigns/{id}/access/targets accessintent.(*Routes).listTargets-fm 2
 GET /api/v1/sovereigns/{id}/applications handler.(*Handler).HandleApplicationList-fm 2
@@ -185,7 +185,7 @@ GET /api/v1/sovereigns/{id}/networking/clustermesh handler.(*Handler).HandleNetw
 GET /api/v1/sovereigns/{id}/networking/hubble handler.(*Handler).HandleNetworkingHubble-fm 2
 GET /api/v1/sovereigns/{id}/networking/netbird handler.(*Handler).HandleNetworkingNetBird-fm 2
 GET /api/v1/sovereigns/{id}/networking/policies handler.(*Handler).HandleNetworkingPolicies-fm 2
-GET /api/v1/sovereigns/{id}/rbac/access-matrix handler.(*Handler).HandleRBACAccessMatrix-fm 2
+GET /api/v1/sovereigns/{id}/rbac/access-matrix handler.(*Handler).HandleRBACAccessMatrix-fm 5
 GET /api/v1/sovereigns/{id}/regions topologyread.(*Routes).Regions-fm 2
 GET /api/v1/tenant/discover handler.(*Handler).HandleTenantDiscover-fm 1
 GET /api/v1/version handler.(*Handler).HandleVersion-fm 1
@@ -211,23 +211,23 @@ POST /api/v1/auth/test-session handler.(*Handler).HandleAuthTestSession-fm 1
 POST /api/v1/billing/purchase handler.(*Handler).HandleOrgBillingPurchase-fm 2
 POST /api/v1/credentials/object-storage/validate handler.(*Handler).ValidateObjectStorageCredentials-fm 1
 POST /api/v1/credentials/validate handler.(*Handler).ValidateCredentials-fm 1
-POST /api/v1/deployments handler.(*Handler).CreateDeployment-fm 5
-POST /api/v1/deployments/{depId}/admin/user-access handler.(*Handler).CreateUserAccess-fm 2
+POST /api/v1/deployments handler.(*Handler).CreateDeployment-fm 6
+POST /api/v1/deployments/{depId}/admin/user-access handler.(*Handler).CreateUserAccess-fm 5
 POST /api/v1/deployments/{depId}/jobs/{jobId}/retry handler.(*Handler).RetryJob-fm 2
 POST /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/{action} handler.(*Handler).ReconcilerAction-fm 2
 POST /api/v1/deployments/{depId}/refresh-watch handler.(*Handler).RefreshWatch-fm 2
-POST /api/v1/deployments/{id}/mint-handover-token handler.(*Handler).MintHandoverToken-fm 5
-POST /api/v1/deployments/{id}/network-registry lifecycle.(*NetworkRegistry).Serve-fm 5
-POST /api/v1/deployments/{id}/phases/{phase}/retry handler.(*Handler).RetryPhase-fm 5
-POST /api/v1/deployments/{id}/republish-dns handler.(*Handler).HandleRepublishDNS-fm 5
-POST /api/v1/deployments/{id}/wipe handler.(*Handler).WipeDeployment-fm 5
-POST /api/v1/fleet/move-records lifecycle.(*RecordsMove).Export-fm 5
-POST /api/v1/handover/finalise/{id} lifecycle.(*Custody).Finalise-fm 6
+POST /api/v1/deployments/{id}/mint-handover-token handler.(*Handler).MintHandoverToken-fm 6
+POST /api/v1/deployments/{id}/network-registry lifecycle.(*NetworkRegistry).Serve-fm 6
+POST /api/v1/deployments/{id}/phases/{phase}/retry handler.(*Handler).RetryPhase-fm 6
+POST /api/v1/deployments/{id}/republish-dns handler.(*Handler).HandleRepublishDNS-fm 6
+POST /api/v1/deployments/{id}/wipe handler.(*Handler).WipeDeployment-fm 6
+POST /api/v1/fleet/move-records lifecycle.(*RecordsMove).Export-fm 6
+POST /api/v1/handover/finalise/{id} lifecycle.(*Custody).Finalise-fm 7
 POST /api/v1/handover/tofu-archive handler.(*Handler).ReceiveTofuArchive-fm 1
 POST /api/v1/internal/agent-tokens agenttoken.(*Tokens).HandleIssue-fm 1
 POST /api/v1/internal/cutover/trigger handler.(*Handler).HandleCutoverInternalTrigger-fm 1
 POST /api/v1/internal/deployments/import handler.(*Handler).HandleDeploymentImport-fm 1
-POST /api/v1/internal/deployments/import-released lifecycle.(*RecordsMove).Import-fm 6
+POST /api/v1/internal/deployments/import-released lifecycle.(*RecordsMove).Import-fm 7
 POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 1
 POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
 POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleApplications-fm 1
@@ -255,7 +255,7 @@ POST /api/v1/organizations/{id}/model-keys modelkeys.(*Route).Create-fm 2
 POST /api/v1/organizations/{id}/reconcile handler.(*Handler).HandleReconcileOrganization-fm 4
 POST /api/v1/organizations/{id}/resume handler.(*Handler).HandleResumeOrganization-fm 4
 POST /api/v1/organizations/{id}/suspend handler.(*Handler).HandleSuspendOrganization-fm 4
-POST /api/v1/registrar/{registrar}/set-ns handler.(*Handler).SetNSRegistrar-fm 5
+POST /api/v1/registrar/{registrar}/set-ns handler.(*Handler).SetNSRegistrar-fm 6
 POST /api/v1/registrar/{registrar}/validate handler.(*Handler).ValidateRegistrar-fm 1
 POST /api/v1/sovereign/cutover/start handler.(*Handler).HandleCutoverStart-fm 2
 POST /api/v1/sovereign/infrastructure/base/window lifecycle.(*WindowRoute).Open-fm 2
@@ -306,7 +306,7 @@ POST /catalyst/v1/apps/instances handler.(*Handler).HandleCreateInstance-fm 2
 POST /oidc/token oidcprovider.(*Provider).Token-fm 1
 PUT /api/v1/catalog/policy capabilityapi.(*Routes).PutPolicy-fm 2
 PUT /api/v1/catalog/{name}/iac handler.(*Handler).HandleCatalogBlueprintIaCEdit-fm 2
-PUT /api/v1/deployments/{depId}/admin/user-access/{name} handler.(*Handler).UpdateUserAccess-fm 2
+PUT /api/v1/deployments/{depId}/admin/user-access/{name} handler.(*Handler).UpdateUserAccess-fm 5
 PUT /api/v1/deployments/{id}/cloudinit-log handler.(*Handler).PutCloudInitLog-fm 1
 PUT /api/v1/deployments/{id}/kubeconfig handler.(*Handler).PutKubeconfig-fm 1
 PUT /api/v1/migration/source-providers/{name}/credentials migration.(*Route).Credentials-fm 2
@@ -334,5 +334,6 @@ chain 1: middleware.RequestID middleware.RealIP RequestLogger.(closure) middlewa
 chain 2: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict
 chain 3: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict RequireSovereignAdminOrOwnOrg.(closure)
 chain 4: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict handler.RequireSovereignAdmin
-chain 5: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict sovself.(*Route).MothershipOnly-fm
-chain 6: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm sovself.(*Route).MothershipOnly-fm
+chain 5: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict orgaccess.RequireGrantAdmin
+chain 6: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict sovself.(*Route).MothershipOnly-fm
+chain 7: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm sovself.(*Route).MothershipOnly-fm

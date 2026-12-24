@@ -10,6 +10,7 @@ import (
 	machineroutes "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/routes"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelsim"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 func registerPublicSovereign(r chi.Router, d routeDeps) {
@@ -84,7 +85,7 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// and response shape as the per-deployment endpoint, so the
 	// AccessMatrixPage in the chroot can call this path without
 	// first round-tripping to /sovereign/self.
-	rg.Get("/api/v1/sovereign/rbac/matrix", h.HandleSovereignRBACMatrix)
+	rg.With(orgaccess.RequireGrantAdmin).Get("/api/v1/sovereign/rbac/matrix", h.HandleSovereignRBACMatrix)
 
 	// C6-006 / #1739 — Sovereign-prefix RBAC assign surface. Same
 	// wire contract as /api/v1/sovereigns/{id}/rbac/assign but the
@@ -106,7 +107,7 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// single stable URL without first round-tripping
 	// /sovereign/self. Same response shape as the per-deployment
 	// endpoint (userAccessListResponse).
-	rg.Get("/api/v1/sovereign/users", h.HandleSovereignUsers)
+	rg.With(orgaccess.RequireGrantAdmin).Get("/api/v1/sovereign/users", h.HandleSovereignUsers)
 
 	// Self-Sovereignty Cutover (issue #792 — parent epic #790). The
 	// post-handover step that severs a Sovereign's remaining
