@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-23T22:45:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-24T00:30:15Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 10m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-24T00:19 | [#11329](https://github.com/openova-io/openova/pull/11329) | #11233 | feat(axon): a login may be a key of the provider's API, and  |
 | 2026-12-23T22:40 | [#11328](https://github.com/openova-io/openova/pull/11328) | #11234 | feat(axon): the OpenAI API over a pool of logins, with the p |
 | 2026-12-23T20:47 | [#11327](https://github.com/openova-io/openova/pull/11327) | #7087 | fix(openbao): the raw manifests take the OpenBao address fro |
 | 2026-12-23T15:20 | [#11325](https://github.com/openova-io/openova/pull/11325) | fix(release-train): the verification of a given candidate lo |  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-22T20:32 | [#11293](https://github.com/openova-io/openova/pull/11293) | #7087 | docs(ledger): plan update |
 | 2026-12-22T21:32 | [#11292](https://github.com/openova-io/openova/pull/11292) | fix(huawei): the sweep counts only the deployment's own, rea |  |
 | 2026-12-23T08:37 | [#11291](https://github.com/openova-io/openova/pull/11291) | feat(catalog): mark the 32 proven Blueprints as supported (S |  |
-| 2026-12-22T19:59 | [#11288](https://github.com/openova-io/openova/pull/11288) | #7087 | docs(ledger): plan update |
 
 ---
 

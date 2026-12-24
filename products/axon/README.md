@@ -1,6 +1,7 @@
 # Axon
 
-An OpenAI and vLLM compatible API in front of a pool of subscription logins.
+An OpenAI and vLLM compatible API in front of a pool of logins: subscription
+sign-ins, and keys of the provider's API.
 Until a Sovereign runs its own models, Axon is the simulation back end of the
 model plane. Blueprint `bp-axon` (chart `products/axon/chart`).
 
@@ -168,11 +169,19 @@ For each request that is not bound to a login by its cache, the strategy picks:
   concerns the request and not the login rests no login. While nothing has reached
   the caller, the request is run again on another login. When every login is at its
   limit the answer is 429 with `Retry-After`; with no valid credential, 503.
+- **Keys.** A login may be a key instead of a sign-in (below). Each of its runs is
+  paid for, so whatever the strategy, a key takes a run only when no sign-in can:
+  each rests, is refused, or is at the caps above. A sign-in that is overloaded
+  (529) is asked once more, not replaced by a key. With keys alone they take all.
+  A key has no windows and no meter. A 429 rests it for 10 seconds, a refusal (401,
+  or a 403 about the key) for 5 minutes, and an account with nothing left to spend
+  (its month or its balance) for 10 minutes at a time.
 
 A login is **owned** or **followed**:
 
 - **Owned** (a Sovereign): a document in OpenBao that this Axon alone refreshes.
-  `AXON_CREDENTIAL_LOGINS` (`e1,e2`) lists them, each another account.
+  `AXON_CREDENTIAL_LOGINS` (`e1,e2`) lists them, each another account. A key is an
+  owned login too; its document is only read.
 - **Followed** (`AXON_LOGINS_DIR`, a lab host): each folder of that directory
   holding a `.credentials.json` is a login, one per account. Another party renews
   the files; Axon only reads them, so two parties never race on one refresh token.
@@ -222,7 +231,7 @@ Chart values:
 | `axon.maxActive`, `axon.warmMax`, `axon.warmIdleMs` | `8`, `2`, `300000` | as the variables |
 | `axon.rssActiveMi`, `axon.rssWarmMi` | `223`, `200` | memory of one child. The limit is 512Mi + `rssActiveMi` x `maxActive` + `rssWarmMi` x `warmMax`: 2696Mi at the defaults |
 | `openbao.address` | empty | empty: this region's OpenBao at the stage of `global.openbaoListenerStage`. With https the Pod trusts the CA of its listener |
-| `egress.hosts` | the provider's API host and token host | the only hosts outside the cluster that Axon reaches |
+| `egress.hosts` | the provider's API host and token host | the only hosts outside the cluster that Axon reaches; a key of the platform on AWS needs one more (below) |
 | `generatedSecrets` | `{}` | values for the birth Job of `secrets-lib`; kit slot 82 lists the placeholder |
 
 ## In a Sovereign
@@ -253,11 +262,37 @@ role `axon-credential`. A child receives the access token alone.
 mount fails whole when one path is missing, so each path must exist first: from the
 one placeholder of `generatedSecrets` the chart makes a birth Job per login that
 creates an empty document, and never replaces a stored one. Then store the
-document of the second account at its path and restart `axon/axon`. Until then
-the login is passed over. The route of catalyst-api stores `e1` only; another
-login's document is written by an identity that may update its path. That route
-shows the summary of `/stats` beside the stored version of `e1`; the state of each
-login is under `pool` in `/stats`.
+document of the second account, as a sovereign-admin, and restart `axon/axon`.
+Until then the login is passed over. The route is catalyst-api's
+`PUT /api/v1/sovereign/simulation-credential?login=e2`; `GET` of the same address
+gives the stored version and that login's state. Without `login` the route stores
+`e1`, and its `GET` shows the summary of the pool.
+
+**A key instead of a sign-in.** The document of any login may hold a key; what it
+holds decides what the login is, and no setting changes:
+
+```json
+{"apiKey": {"key": "<the key>", "platform": "aws", "region": "eu-west-1", "workspaceId": "wrkspc_..."}}
+```
+
+- `"platform": "aws"` is a workspace key of the provider's platform on AWS, billed
+  through the AWS account. Its host must be let out in slot 82 of that Sovereign.
+  Helm replaces a list, so `hosts` under `egress` names that host beside the two of
+  `chart/values.yaml`, or the sign-ins lose theirs: `aws-external-anthropic.<region>.api.aws`.
+  A short-term key of that platform lives 12 hours at most: use a long-term one.
+- `"platform": "anthropic"`, or none, is a key of the provider's own API. It needs
+  no further host, `region` or `workspaceId`.
+- Amazon Bedrock is not supported: it has other model names and no web search.
+
+The models and everything a request may ask for are the same as with a sign-in.
+Nothing is refreshed or written back; a new key needs a restart. A document with
+`apiKey` is a key, whatever else it holds. The route above stores it as it stores a
+sign-in, and refuses a malformed one with the name of the member; one that came
+another way leaves the login `absent`, and the log names the member. `/stats` shows
+`key` with the platform at such a login. Set a monthly spend limit at the provider:
+Axon counts tokens and does not bound cost, and what a key cost is read off there.
+While a key serves, `credential` in `/stats` is `valid` though a sign-in has failed:
+the state of each is under `pool`.
 
 **Operations.**
 
@@ -269,7 +304,8 @@ login is under `pool` in `/stats`.
 - State `conflict`: another writer changed the document, and Axon stopped
   refreshing it. Store a fresh document and restart Axon.
 - State `rejected`: the provider refused the refresh. Sign in again, store the
-  document and restart. The other logins go on.
+  document and restart. The other logins go on. Of a key: the provider refused it,
+  and it is tried again every 5 minutes; the log has the provider's words.
 - Backups: none. Stored responses are in memory unless `AXON_STATE_DIR` is set.
 
 ## Limits

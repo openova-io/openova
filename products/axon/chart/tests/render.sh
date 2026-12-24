@@ -185,6 +185,8 @@ want_hosts="$(yq '.egress.hosts[0] + " " + .egress.hosts[1]' "$CHART_DIR/values.
 is "egress 3: egress.hosts by DNS name on 443" "$(yq '.spec.egress[2].toFQDNs[0].matchName + " " + .spec.egress[2].toFQDNs[1].matchName + " " + (.spec.egress[2].toFQDNs | length | tostring) + " " + .spec.egress[2].toPorts[0].ports[0].port' "$TMP/cnp.yaml")" "$want_hosts 2 443"
 render --set 'egress.hosts[0]=a.example.org' --set 'egress.hosts[1]=b.example.org' --show-only templates/ciliumnetworkpolicy.yaml > "$TMP/cnp-other.yaml"
 is "the names follow egress.hosts" "$(yq '.spec.egress[2].toFQDNs[0].matchName + " " + .spec.egress[2].toFQDNs[1].matchName' "$TMP/cnp-other.yaml")" "a.example.org b.example.org"
+render --set 'egress.hosts={a.example.org,b.example.org,aws-external-anthropic.eu-west-1.api.aws}' --show-only templates/ciliumnetworkpolicy.yaml > "$TMP/cnp-aws.yaml"
+is "a third host, for a key of the platform on AWS" "$(yq '(.spec.egress[2].toFQDNs | length | tostring) + " " + .spec.egress[2].toFQDNs[2].matchName' "$TMP/cnp-aws.yaml")" "3 aws-external-anthropic.eu-west-1.api.aws"
 
 echo "[bp-axon] R9: the refusals"
 refuses "secondary must be true or false" --set-string secondary=true
@@ -212,7 +214,7 @@ refuses "axon.logins names a login twice" --set 'axon.logins={e1,e2,e1}'
 for bad in e0 e01 E2 second e2/x '../e2' e1234; do refuses "is not a login name" --set-json "axon.logins=[\"e1\",\"$bad\"]"; done
 refuses "is not a login name" --set-json 'axon.logins=["e1","e2\n      - objectName: x"]'
 refuses "axon.modelMap must map at least one model name" --set axon.modelMap=null
-refuses "egress.hosts must list exactly two host names" --set 'egress.hosts={api.example.org}'
+refuses "egress.hosts must list the provider's API host, its token host" --set 'egress.hosts={api.example.org}'
 refuses "is not a DNS name" --set 'egress.hosts={api.example.org,https://token.example.org}'
 refuses "openbao.address must be empty or http(s)://" --set openbao.address=openbao:8202
 
