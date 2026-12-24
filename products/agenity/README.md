@@ -22,9 +22,8 @@ Organization / Application / Blueprint canon.
 
 > **Brand vs runtime.** *Agenity* is the OpenOva product/catalog brand. It
 > packages the upstream *chepherd* multi-agent runtime daemon; the daemon's
-> own contract — the `chepherd run` CLI, the `CHEPHERD_*` env vars, the
-> `chepherd` MCP-server namespace — is passed through unchanged so the
-> overlaid image keeps working. Only the product identity is rebranded.
+> own contract — the `chepherd run` CLI, the `CHEPHERD_*` env vars — is passed
+> through unchanged so the overlaid image keeps working. Only the product identity is rebranded.
 
 ## The journey this enables (UAT 218–223)
 
@@ -36,9 +35,10 @@ Organization / Application / Blueprint canon.
 3. The User opens the Agenity console. The dashboard is **empty**: no agent runs
    until a person starts one. The button **Spawn** opens a wizard of six steps
    that does not go on without a git repository and, for each Claude agent, a
-   Claude account. The repository lies at GitHub, GitLab or Bitbucket and needs
-   an access token of that host (the cards Gitea and On-prem need their host
-   opened first, see Egress below). In the step Accounts the User **signs in to
+   Claude account. The card Built-in makes a new repository in the workspace and
+   needs nothing else. One at GitHub, GitLab or Bitbucket needs an access token of
+   that host (the cards Gitea and On-prem need their host opened first, see Egress
+   below). In the step Accounts the User **signs in to
    Claude** with the Organization's own plan (see
    [Signing in](#signing-in-the-organizations-own-plan)). The sign-in stays on
    the workspace's persistent volume.
@@ -131,8 +131,10 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   StorageClass** (leave `storageClass` empty). Never local-path (#3971). The
   state claim holds the daemon's data (its database, vault, teams, skills and
   messages; the chart passes it as `--state-dir`) and the workspace home
-  (folder `claude-home`). A restart of the Pod keeps both. It ends the running
-  agent sessions, which a person starts again.
+  (folder `claude-home`). A restart of the Pod keeps both. The agents that ran
+  and their teams come back by themselves, Claude Code with its conversation.
+  Agents that ran in an image before 0.9.17 do not: a person starts them once more
+  after the update.
 - **Backups**: none. The platform copies no volume of a Pod today, so what
   must not be lost belongs in a git repository. The state claim holds session
   history and the Organization's sign-in: treat a copy of it as a credential.
@@ -148,8 +150,9 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   Sovereign's Keycloak SSO (silent login). The gate asks Keycloak again every
   5 minutes while the console is in use. When the person's session there has
   ended, the next page load goes through the sign-in; a page that was still
-  open asks for a token until it is loaded again. The agent's openova MCP calls
-  catalyst-api with the tool identity below — never a long-lived bearer.
+  open says that the person has to sign in again and load it again (before image
+  0.9.17 it asked for a token). The agent's openova MCP calls catalyst-api with the
+  tool identity below — never a long-lived bearer.
 - **Egress**: outside the cluster the Pod reaches named hosts only, on 443:
   those of `networkPolicy.egress.hosts` (Claude Code at work and at sign-in, the
   daemon's renewal, GitHub, GitLab and Bitbucket, and the package registries
@@ -182,13 +185,12 @@ answers, the sign-in worked. Images before 0.9.16 could report a failure
 (`504 credentials never appeared`) after a sign-in that worked.
 
 **Why the daemon gets a placeholder.** Before each spawn the daemon checks for a
-credential, and it refreshes one that expires within 60 s itself without
-writing the new pair back. A refresh token works once, so that spent the
-Organization's sign-in. The chart therefore points `CHEPHERD_CLAUDE_CREDS_PATH`
+credential. Images before 0.9.16 refreshed one that expired within 60 s
+themselves, without writing the new pair back. A refresh token works once, so that
+spent the Organization's sign-in. The chart therefore points `CHEPHERD_CLAUDE_CREDS_PATH`
 at a placeholder that expires in 2100 and has no refresh token: the daemon
 finds a credential, never refreshes it, and the agent signs in from the home
-file. Remove it once the daemon stops refreshing credentials it does not write
-back.
+file. It can go once no workspace runs an image before 0.9.16.
 
 The onboarding file `~/.claude.json` (first-run gates and the `openova` tool
 server for a `claude` started by hand) is written only when it is absent:
@@ -235,5 +237,5 @@ On a fresh prov, after a User installs bp-agenity:
 1. `kubectl -n <org> get statefulset,svc,serviceaccount -l catalyst.openova.io/blueprint=bp-agenity` → all present, and **no** `ExternalSecret` or `Secret` of the workspace; the Pod becomes `Ready` (`/healthz` 200).
 2. The `tool-identity` log reads `renewed the tool bearer, valid until …`; `/var/run/agenity-tools/bearer` exists in the Pod.
 3. The Agenity console loads at `agenity.<org>.<pool>` (SSO); a person signs in to Claude with the Organization's plan, and the agent answers.
-4. Spawning the solo agent → its `.mcp.json` lists **both** the `chepherd` runtime MCP and the `openova` MCP servers, and the agent was launched with `--model claude-opus-4-7`.
+4. Spawning the solo agent → its `.mcp.json` lists **both** tool servers, `agenity` (the runtime's own) and `openova`, and the agent was launched with `--model claude-opus-4-7`.
 5. Asking the agent to install an app → a new `Application` CR appears in the Org namespace, created via the openova MCP `create_application` tool, and catalyst-api's audit event `agent-token.issue` names the acting person.

@@ -46,12 +46,11 @@ spec:
         fsGroup: {{ .Values.podSecurityContext.fsGroup }}
       {{- end }}
       {{- if .Values.agent.forceLocalSpawner }}
-      # chepherd writes each spawned agent's chepherd-MCP server URL as
-      # ws://host.containers.internal:9090 (the podman-pod gateway name). In
-      # BareExec/local-spawner mode the agent forks ON the chepherd host, where
-      # that name is NXDOMAIN — so the chepherd MCP never connects and the agent
-      # reports "/mcp not connected, can't reach peers" (#4111). Pin it to the
-      # loopback the daemon's MCP listener actually binds (0.0.0.0:9090).
+      # Images before 0.9.17 gave every agent the address
+      # ws://host.containers.internal:9090 for its own tools, a name that only
+      # podman knows. Here the agents run beside the daemon, so the name has to
+      # lead to the loopback where the daemon listens (#4111). Since image 0.9.17
+      # they get 127.0.0.1; the entry stays for an older one.
       hostAliases:
         - ip: "127.0.0.1"
           hostnames: ["host.containers.internal"]
@@ -90,11 +89,12 @@ spec:
         #      server for a claude started by hand in the pod (#4604);
         #   2. the daemon's lookup file (CHEPHERD_CLAUDE_CREDS_PATH below): an
         #      access token placeholder that expires in 2100 and NO refresh
-        #      token. The daemon checks for a credential before each spawn and
-        #      refreshes one that expires within 60 s itself, without writing
-        #      the new pair back, which spent the Organization's refresh token
-        #      (AIP-250, E4). Pointed at this file it finds a credential, never
-        #      refreshes, and the agent uses the home file (E4B).
+        #      token. The daemon checks for a credential before each spawn.
+        #      Images before 0.9.16 refreshed one that expired within 60 s
+        #      themselves, without writing the new pair back, which spent the
+        #      Organization's refresh token (AIP-250, E4). Pointed at this file
+        #      the daemon finds a credential, never refreshes, and the agent uses
+        #      the home file (E4B).
         - name: workspace-home
           image: {{ include "agenity.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -219,10 +219,9 @@ spec:
               value: {{ .Values.agent.model | quote }}
             {{- if .Values.daemon.authMode }}
             # ── Daemon HTTP auth mode (browser chat-box trust mode, #4122) ──
-            # "none" (or any non-{local,oidc} value) makes chepherd's
-            # auth.New() error → rs.AuthToken stays empty → authMiddleware is a
-            # no-op → the in-browser dashboard chat box no longer 401s on
-            # GET /api/v1/*. Safe here: the Application is per-Org-isolated
+            # "none": the daemon asks nobody for a token, so the in-browser
+            # dashboard no longer 401s on GET /api/v1/*. A word it does not know
+            # stops it. Safe here: the Application is per-Org-isolated
             # behind the sign-in gate + the Org host, reachable only by a
             # signed-in User. The tool server's calls to catalyst-api carry the
             # separate tool identity, unaffected by this.
