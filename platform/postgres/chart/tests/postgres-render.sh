@@ -2462,6 +2462,7 @@ both="$(comm -12 "$TMP/c24-shop-db.names" "$TMP/c24-crm-db.names")"
 [ -z "$both" ] || fail "two orders in one namespace both render: $both"
 # A release installed without a name keeps the server it has.
 helm template old-order "$CHART_DIR" --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/c24-old.yaml"
-yq ea -N 'select(.kind == "Cluster") | .metadata.name' "$TMP/c24-old.yaml" | grep -qx postgres \
+old_name="$(yq ea -N 'select(.kind == "Cluster") | .metadata.name' "$TMP/c24-old.yaml")"
+grep -qx postgres <<<"$old_name" \
   || fail "a release without instance.name no longer renders the Cluster postgres: an upgrade would replace a running server by an empty one"
 echo "  PASS (no kind/name in common; a release without a name keeps the Cluster postgres)"
