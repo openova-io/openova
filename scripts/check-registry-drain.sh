@@ -89,9 +89,18 @@
 # GAP_MAX s, a pull answered within PULL_LIMIT s) are never multiplied. A busy runner that stalls
 # the probe's own client is told apart instead (see probe_once): a stalled pull is not counted as
 # a gap of the registry, and a roll the client stalled through fails as not measured.
+# The teardown is bounded too: each of its commands has a limit of its own (under 230 s in all), and
+# one that does not return or fails is named in a line "TEARDOWN: ...". After a case it does not
+# change the case's result; what is still there when the next case starts fails that case by name.
+#
+# The images come from the machine when it has them, otherwise from docker.io's public mirror
+# mirror.gcr.io, otherwise from docker.io. When docker.io refuses the pull because of its rate limit
+# (429), nothing was tested: the script says "NOT RUN" with the registry's words and ends with 3,
+# never with 0.
 #
 # Usage:
-#   check-registry-drain.sh --self-test     ten cases; no Docker, no cluster, no firewall
+#   check-registry-drain.sh --self-test     twelve cases; no Docker, no cluster, no firewall
+#   check-registry-drain.sh --images        fetch the images of all cases, then stop
 #   check-registry-drain.sh <case>          shared | control | restart | roll | roll-control |
 #                                           silent-peer | silent-peer-control
 # Environment:
@@ -143,6 +152,8 @@ SINGLE='{"replicas": 1, "strategy": {"type": "Recreate"}, "topologySpreadConstra
 # spegel v0.0.30) bounds the peer lookup but no request to a peer; the limits of the pull and of
 # the TLS answer.
 SILENT_CONTROL_K3S=v1.31.8+k3s1 SILENT_MAX=60 SILENT_HOLD=120 TLS_WAIT=10 TCP_WAIT=5
+# The limits of the teardown's commands in seconds, and the exit code of "NOT RUN".
+TEARDOWN_RM=60 TEARDOWN_NET=30 TEARDOWN_FW=20 NOT_RUN=3
 CASE="" MODE="" CASE_DIR="" PROBE_PID="" PROBE_STOP="" BLOCKED="" T="" SYSTEM_TAR=""
 
 say() { echo "[registry-drain] $*"; }
@@ -381,14 +392,64 @@ facts() {
 
 # ── The cluster ──────────────────────────────────────────────────────────────────────────────
 
+# fw <arguments...>: iptables, waiting at most 10 s for its lock. The limit runs inside sudo: from
+# outside, an unprivileged timeout cannot end a root process.
+fw() { sudo -n timeout -k 5 "$TEARDOWN_FW" iptables -w 10 "$@"; }
+
+# torn <what> <seconds> <exit> <output file> <words of "was not there">: 0 when the teardown's
+# command did its work or had none; otherwise one line that names it, and 1.
+torn() {
+  case "$3" in
+    0) return 0 ;;
+    124|137) echo "TEARDOWN: $1 did not return within $2 s; it had said: $(words "$(tail -c 300 "$4")")" ;;
+    *)
+      if grep -q -E -e "$5" "$4"; then return 0; fi
+      echo "TEARDOWN: $1 failed with exit $3: $(words "$(tail -c 300 "$4")")"
+      ;;
+  esac
+  return 1
+}
+
+# held <container> <file>: why a removal may hang: the container's state for Docker, and every
+# process the kernel holds in an uninterruptible wait (state D) with the place it waits in.
+held() {
+  timeout -k 2 10 docker inspect -f '{{.Name}}: {{.State.Status}}, pid {{.State.Pid}}, error "{{.State.Error}}"' "$1" > "$2" 2>&1 \
+    || echo "docker inspect of $1 gave no answer (exit $?)" >> "$2"
+  timeout -k 2 10 ps -eo pid,ppid,stat,wchan:32,etimes,comm 2>/dev/null | awk 'NR == 1 || ($3 ~ /^D/ && ++n <= 20)' >> "$2" || true
+  cut -c1-300 "$2"
+}
+
+# cleanup: removes what a case made; 1 when something could not be removed. Every command has its
+# own limit and writes into a file, so neither it nor a child it leaves holds this script's output.
 cleanup() {
-  local i
+  local d="$WORK/teardown.$$" c i rc left=0 pids=() names=()
+  mkdir -p "$d"
   [ -z "$PROBE_STOP" ] || touch "$PROBE_STOP"
   [ -z "$PROBE_PID" ] || kill "$PROBE_PID" 2>/dev/null || true
-  # shellcheck disable=SC2086
-  docker rm -f -v $NODES "$SEED" > /dev/null 2>&1 || true
-  docker network rm "$NET" > /dev/null 2>&1 || true
-  for i in 1 2 3 4 5; do sudo -n iptables -D DOCKER-USER "${RULE[@]}" 2>/dev/null || break; done
+  say "teardown: the containers"
+  for c in $NODES "$SEED"; do
+    timeout -k 5 "$TEARDOWN_RM" docker rm -f -v "$c" > "$d/$c" 2>&1 < /dev/null &
+    pids+=("$!") names+=("$c")
+  done
+  for i in "${!pids[@]}"; do
+    c="${names[$i]}" rc=0
+    wait "${pids[$i]}" || rc=$?
+    torn "docker rm of $c" "$TEARDOWN_RM" "$rc" "$d/$c" 'No such container' || { left=1; held "$c" "$d/held"; }
+  done
+  say "teardown: the network"
+  rc=0
+  timeout -k 5 "$TEARDOWN_NET" docker network rm "$NET" > "$d/net" 2>&1 < /dev/null || rc=$?
+  torn "docker network rm $NET" "$TEARDOWN_NET" "$rc" "$d/net" 'not found|No such network' || left=1
+  say "teardown: the firewall rule"
+  for i in 1 2 3 4 5; do
+    rc=0
+    fw -D DOCKER-USER "${RULE[@]}" > "$d/fw" 2>&1 < /dev/null || rc=$?
+    [ "$rc" != 0 ] || continue
+    torn "the removal of the firewall rule" "$TEARDOWN_FW" "$rc" "$d/fw" 'matching rule exist|RULE_DELETE failed|No chain/target/match' || left=1
+    break
+  done
+  say "teardown: ended"
+  return "$left"
 }
 diagnose() {
   local n
@@ -414,26 +475,51 @@ diagnose() {
 on_exit() {
   local rc=$?
   if [ "$rc" != 0 ] && [ -n "$BLOCKED" ]; then diagnose; fi
-  cleanup
+  cleanup || echo "::warning title=registry-drain teardown::case $CASE ended with exit $rc, but its teardown left something behind: see the TEARDOWN lines"
   exit "$rc"
 }
 
-# images: the k3s images of the case's release and the test images as files, pulled once per job
+# fetch <image of docker.io>: the image in the machine's Docker, asked from a registry only when it
+# is not there: "docker pull" asks the registry even for an image the machine holds. The tags are
+# versions, so a held one is the image. The mirror is the one the local pack's nodes use for
+# docker.io (scripts/local-pack.sh, MIRROR).
+fetch() {
+  local image="$1" from log="$WORK/pull.log" rc=0
+  if timeout -k 5 30 docker image inspect "$image" > /dev/null 2>&1; then say "image $image: on this machine"; return 0; fi
+  for from in "mirror.gcr.io/${image#docker.io/}" "$image"; do
+    rc=0
+    timeout -k 5 300 docker pull -q "$from" > "$log" 2>&1 || rc=$?
+    if [ "$rc" = 0 ]; then
+      [ "$from" = "$image" ] || bounded 30 "docker tag $from" docker tag "$from" "$image"
+      say "image $image: fetched as $from"
+      return 0
+    fi
+    say "image $image: docker pull $from ended with exit $rc: $(words "$(tail -c 600 "$log")")"
+  done
+  case "$rc" in 124|137) fail "HANG: docker pull $image did not return within 300 s" ;; esac
+  if grep -q -i -E -e '429 too many requests|toomanyrequests|pull rate limit' "$log"; then
+    echo "NOT RUN ${CASE:-registry-drain}: docker.io refused $image because of its rate limit, and the mirror did not give it; nothing was tested: $(words "$(tail -c 600 "$log")")" >&2
+    exit "$NOT_RUN"
+  fi
+  fail "docker pull $image: $(words "$(tail -c 600 "$log")")"
+}
+
+# images: the k3s images of the case's release and the test images as files, saved once per job
 # (the k3s images once per release: silent-peer-control runs another one).
 images() {
   local i
   mkdir -p "$WORK/cache"
   SYSTEM_TAR="$WORK/cache/k3s-images-$K3S_VERSION.tar"
   if [ ! -s "$SYSTEM_TAR" ]; then
-    for i in $SYSTEM_IMAGES; do bounded 300 "docker pull $i" docker pull -q "$i" > /dev/null; done
+    for i in $SYSTEM_IMAGES; do fetch "$i"; done
     # shellcheck disable=SC2086
     bounded 300 "docker save of the k3s images" docker save -o "$SYSTEM_TAR" $SYSTEM_IMAGES
   fi
   if [ ! -s "$WORK/cache/test-images.tar" ]; then
-    for i in "$REG_IMAGE" "$TEST_IMAGE"; do bounded 300 "docker pull $i" docker pull -q "$i" > /dev/null; done
+    for i in "$REG_IMAGE" "$TEST_IMAGE"; do fetch "$i"; done
     bounded 300 "docker save of the test images" docker save -o "$WORK/cache/test-images.tar" "$REG_IMAGE" "$TEST_IMAGE"
   fi
-  bounded 300 "docker pull $K3S_IMAGE" docker pull -q "$K3S_IMAGE" > /dev/null
+  fetch "$K3S_IMAGE"
 }
 
 # seed: the probe image, made here and pushed into the registry's folder by a registry on the
@@ -452,7 +538,7 @@ seed() {
   tar -C "$CASE_DIR/probe" -cf "$CASE_DIR/probe.tar" probe.txt
   bounded 60 "docker import of the probe image" docker import "$CASE_DIR/probe.tar" 127.0.0.1:5139/probe/drain:1 > /dev/null
   bounded 120 "docker push of the probe image" docker push -q 127.0.0.1:5139/probe/drain:1 > /dev/null
-  docker rm -f "$SEED" > /dev/null
+  bounded 60 "docker rm of the seed registry" docker rm -f "$SEED" > /dev/null
 }
 
 # start <node> <ip> <k3s arguments...>
@@ -522,7 +608,7 @@ sweep() {
 # up <holders>: the three nodes, the outside cut and proven cut, the test images on <holders> only.
 up() {
   local n ip i out rc=0
-  cleanup
+  cleanup || fail "something of an earlier case could not be removed: see the TEARDOWN lines"
   images
   CASE_DIR="$(mktemp -d "$WORK/$CASE.XXXXXX")"
   for n in $NODES; do
@@ -536,8 +622,8 @@ up() {
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$REG_HOST" -addext "subjectAltName=DNS:$REG_HOST" \
     -keyout "$CASE_DIR/tls.key" -out "$CASE_DIR/tls.crt" 2> /dev/null
   bounded 30 "docker network create" docker network create --subnet "$SUBNET" "$NET" > /dev/null
-  sudo -n iptables -L DOCKER-USER -n > /dev/null || fail "the runner's firewall has no chain DOCKER-USER"
-  sudo -n iptables -I DOCKER-USER "${RULE[@]}"
+  fw -L DOCKER-USER -n > /dev/null || fail "cannot read the chain DOCKER-USER of the runner's firewall"
+  fw -I DOCKER-USER "${RULE[@]}" || fail "cannot write the rule that cuts the nodes' route to the outside"
   BLOCKED=1
   # shellcheck disable=SC2086
   start rd-server "$IP_SERVER" server --node-ip "$IP_SERVER" --disable=traefik --disable=servicelb \
@@ -896,7 +982,7 @@ case_silent() {
 
 st() { n=$((n + 1)); if [ "$1" = 0 ]; then pass=$((pass + 1)); echo "ok - $2"; else echo "not ok - $2: $(words "$3")"; fi; }
 self_test() {
-  local F out rc out11 rc11 refused name silent v
+  local F out rc out11 rc11 refused name silent v t0
   n=0 pass=0
   T="$(mktemp -d)"
   trap 'rm -rf "$T"' EXIT
@@ -1015,6 +1101,76 @@ self_test() {
     st 0 "$name"
   else st 1 "$name" "exit $rc; kit $out; silent-peer: $(cat "$T/silent.out"); control: $(cat "$T/silent-control.out")"; fi
 
+  # The two cases below run the script's own functions against a docker, a sudo and an iptables of
+  # their own, first in PATH: they write each call to $T/calls and touch nothing.
+  mkdir -p "$T/bin"
+  cat > "$T/bin/docker" <<'FAKE'
+#!/usr/bin/env bash
+echo "docker $*" >> "$FAKE_CALLS"
+answer() {
+  case "$1" in
+    ok) exit 0 ;;
+    429) echo 'unexpected status from HEAD request: 429 Too Many Requests' >&2; exit 1 ;;
+    *) echo 'manifest unknown' >&2; exit 1 ;;
+  esac
+}
+case "$*" in
+  "image inspect "*) [ "${FAKE_HELD:-}" = 1 ] ;;
+  "pull -q mirror.gcr.io/"*) answer "$FAKE_MIRROR" ;;
+  "pull -q "*) answer "$FAKE_HUB" ;;
+  "rm -f -v ${FAKE_HANG:-none}") sleep 60 ;;
+  "rm -f -v "*) echo "Error response from daemon: No such container: $4" >&2; exit 1 ;;
+  "network rm "*) echo "Error response from daemon: network $3 not found" >&2; exit 1 ;;
+esac
+FAKE
+  # shellcheck disable=SC2016 # the text of a script
+  printf '#!/usr/bin/env bash\n[ "$1" = -n ] && shift\nexec "$@"\n' > "$T/bin/sudo"
+  cat > "$T/bin/iptables" <<'FAKE'
+#!/usr/bin/env bash
+echo "iptables $*" >> "$FAKE_CALLS"
+[ "$(grep -c '^iptables' "$FAKE_CALLS")" -gt 1 ] || exit 0
+echo 'iptables: Bad rule (does a matching rule exist in that chain?).' >&2
+exit 1
+FAKE
+  chmod +x "$T/bin/docker" "$T/bin/sudo" "$T/bin/iptables"
+
+  name="the teardown names a removal that does not return, goes on with the others, the network and the firewall rule, and says nothing when nothing is left"
+  rc=0 rc11=0
+  t0=$(now)
+  : > "$T/calls"
+  # shellcheck disable=SC2030,SC2031 # for this one call only
+  out="$( (export PATH="$T/bin:$PATH" FAKE_CALLS="$T/calls" FAKE_HANG=rd-agent-1; WORK="$T" TEARDOWN_RM=2; cleanup) 2>&1)" || rc=$?
+  t0=$(($(now) - t0))
+  v="$(grep -c -E -e '^docker rm -f -v rd-' "$T/calls") $(grep -c -F -x -e "docker network rm $NET" "$T/calls") $(grep -c -e '^iptables -w 10 -D DOCKER-USER ' "$T/calls")"
+  : > "$T/calls"
+  # shellcheck disable=SC2030,SC2031 # for this one call only
+  out11="$( (export PATH="$T/bin:$PATH" FAKE_CALLS="$T/calls"; WORK="$T" TEARDOWN_RM=20; cleanup) 2>&1)" || rc11=$?
+  if [ "$rc" = 1 ] && [ "$t0" -lt 30 ] && [ "$v" = "4 1 2" ] && [ "$(grep -c '^TEARDOWN: ' <<< "$out")" = 1 ] \
+    && grep -q -F -e 'TEARDOWN: docker rm of rd-agent-1 did not return within 2 s' <<< "$out" && grep -q -F -e 'teardown: ended' <<< "$out" \
+    && [ "$rc11" = 0 ] && ! grep -q '^TEARDOWN: ' <<< "$out11"; then
+    st 0 "$name"
+  else st 1 "$name" "exit $rc after $t0 s, calls (rm, network, rule) $v: $out; nothing left: exit $rc11 $out11"; fi
+
+  name="an image the machine holds is not pulled, one it lacks comes from the mirror and then from docker.io; a 429 of docker.io is NOT RUN with exit $NOT_RUN, another refusal a FAIL"
+  out=""
+  # <held> <mirror's answer> <docker.io's answer> <exit> <pulls> <words of the output>
+  while read -r held mirror hub want pulls v; do
+    rc=0
+    : > "$T/calls"
+    # shellcheck disable=SC2030,SC2031 # for this one call only
+    out11="$( (export PATH="$T/bin:$PATH" FAKE_CALLS="$T/calls" FAKE_HELD="$held" FAKE_MIRROR="$mirror" FAKE_HUB="$hub"; WORK="$T"; fetch "$REG_IMAGE") 2>&1)" || rc=$?
+    if [ "$rc" != "$want" ] || [ "$(grep -c '^docker pull' "$T/calls")" != "$pulls" ] || ! grep -q -F -e "$v" <<< "$out11"; then
+      out+="held $held, mirror $mirror, docker.io $hub: exit $rc: $out11; "
+    fi
+  done <<EOF
+1 429 429 0 0 image $REG_IMAGE: on this machine
+0 ok 429 0 1 image $REG_IMAGE: fetched as mirror.gcr.io/library/registry:2.8.3
+0 429 ok 0 2 image $REG_IMAGE: fetched as $REG_IMAGE
+0 429 429 $NOT_RUN 2 NOT RUN registry-drain: docker.io refused $REG_IMAGE because of its rate limit
+0 429 unknown 1 2 FAIL registry-drain: docker pull $REG_IMAGE: manifest unknown
+EOF
+  if [ -z "$out" ]; then st 0 "$name"; else st 1 "$name" "$out"; fi
+
   echo "$pass of $n self-test cases passed"
   [ "$pass" = "$n" ]
 }
@@ -1023,13 +1179,20 @@ self_test() {
 
 case "${1:-}" in
   --self-test) self_test; exit ;;
+  --images) CASE=images MODE=kit ;;
   shared|restart|roll|roll-control|silent-peer|silent-peer-control) CASE="$1" MODE=kit ;;
   control) CASE="$1" MODE=control ;;
-  *) echo "usage: $0 --self-test | shared | control | restart | roll | roll-control | silent-peer | silent-peer-control" >&2; exit 2 ;;
+  *) echo "usage: $0 --self-test | --images | shared | control | restart | roll | roll-control | silent-peer | silent-peer-control" >&2; exit 2 ;;
 esac
+# shellcheck disable=SC2031 # only the self-test sets it in a subshell
 WORK="${WORK:-${RUNNER_TEMP:-}/registry-drain}"
 [ "$WORK" != /registry-drain ] || fail "set WORK or RUNNER_TEMP"
 mkdir -p "$WORK"
+if [ "$CASE" = images ]; then
+  # Two releases of k3s: the kit's and the one of silent-peer-control.
+  for c in shared silent-peer-control; do facts "$c"; images; done
+  exit 0
+fi
 facts "$CASE"
 if [ "${REGISTRY_DRAIN_DRY:-}" = 1 ]; then say "dry run: the facts of case $CASE hold"; exit 0; fi
 [ "${GITHUB_ACTIONS:-}" = true ] || [ "${REGISTRY_DRAIN_ANY_HOST:-}" = 1 ] \
