@@ -10,7 +10,6 @@ import (
 	"go/parser"
 	"go/token"
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -30,6 +29,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
 
 // phaseEvent is the message the migration product publishes when machine vm of migration
@@ -520,20 +520,12 @@ func (b *logbook) next(t *testing.T, parts ...string) {
 	}
 }
 
-// jetStreamServer runs nats-server v2.10.16 (the server of the chart, built once with go
-// install) with JetStream in a folder of the test, and returns its URL and the functions that
+// jetStreamServer runs the server of the chart (natstest.Binary) with JetStream in a folder of the test, and returns its URL and the functions that
 // kill it and start it again on the same port and folder. A start returns once the server
 // logged "Server is ready".
 func jetStreamServer(t *testing.T) (string, func(), func()) {
 	t.Helper()
-	bin := filepath.Join(os.TempDir(), "machine-ops-nats-server-2.10.16", "nats-server")
-	if _, err := os.Stat(bin); err != nil {
-		cmd := exec.Command("go", "install", "github.com/nats-io/nats-server/v2@v2.10.16")
-		cmd.Dir, cmd.Env = os.TempDir(), append(os.Environ(), "GOBIN="+filepath.Dir(bin), "GOFLAGS=", "GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("go install nats-server: %v\n%s", err, out)
-		}
-	}
+	bin := natstest.Binary(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
