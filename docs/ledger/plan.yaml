@@ -30342,6 +30342,9 @@ packages:
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
   - docs/ARCHITECTURE.md
   resources: []
   flips: []
@@ -55617,6 +55620,9 @@ packages:
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
   resources: []
   flips: []
   implements: []
@@ -55658,6 +55664,9 @@ packages:
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
   resources: []
   flips: []
   implements: []
@@ -55699,6 +55708,9 @@ packages:
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
   resources: []
   flips: []
   implements: []
@@ -55742,6 +55754,9 @@ packages:
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
   resources: []
   flips: []
   implements: []
@@ -55783,6 +55798,9 @@ packages:
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
   resources: []
   flips: []
   implements: []
@@ -55824,6 +55842,9 @@ packages:
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
   - scripts/upstream-literals-baseline.txt
+  - scripts/expected-unpublished-catalog-seed-pins.yaml
+  - scripts/network-guards-exceptions.tsv
+  - scripts/service-model-baseline.yaml
   resources: []
   flips: []
   implements: []
