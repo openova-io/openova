@@ -8,10 +8,14 @@
 #      binding, in the version the server serves (v1 before v1beta1);
 #   2. it matches the operator's Services at CREATE and at UPDATE, by the label
 #      of their Gateway, and fails closed;
-#   3. it states the type LoadBalancer, no allocation, a class of its own and
-#      nodePort 0 for every port;
+#   3. it states the type LoadBalancer, no allocation, the class of Cilium's
+#      Node IPAM and nodePort 0 for every port, and keeps the agents from
+#      building a load-balancer entry for the node addresses;
 #   4. a Gateway behind a cloud load balancer (host-network mode off) and a
-#      server without the kind render neither.
+#      server without the kind render neither;
+#   5. the Gateway gets its address: Node IPAM is on in the operator's settings,
+#      for the nodes of the host network's selector, and the operator restarts
+#      when its settings change (it registers Node IPAM only at its start).
 #
 # Usage: bash gateway-service-without-node-ports.sh [CHART_DIR]; needs helm, yq v4.
 set -euo pipefail
@@ -51,7 +55,7 @@ check() { # check <what> <got> <want>
 policies() { yq ea '[select(.kind == "MutatingAdmissionPolicy*") | .apiVersion + "/" + .kind + "/" + .metadata.name] | join(" ")' "$1"; }
 policy() { yq ea -o=json -I=0 "select(.kind == \"MutatingAdmissionPolicy\") | $1" "$2"; }
 
-HOST=(--set cilium.gatewayAPI.enabled=true --set cilium.gatewayAPI.hostNetwork.enabled=true)
+HOST=(--set cilium.gatewayAPI.enabled=true --set cilium.gatewayAPI.hostNetwork.enabled=true --set cilium.nodeIPAM.enabled=true)
 BETA="$ADM/v1beta1/MutatingAdmissionPolicy,$ADM/v1beta1/MutatingAdmissionPolicyBinding"
 GA="$ADM/v1/MutatingAdmissionPolicy,$ADM/v1/MutatingAdmissionPolicyBinding"
 
@@ -75,9 +79,22 @@ check "2. only the type with node ports" "$(policy '[.spec.matchConditions[].exp
   "[\"object.spec.type == 'NodePort'\"]"
 check "3. no node port is left" \
   "$(policy '.spec.mutations[].applyConfiguration.expression' "$TMP/beta.yaml" | tr -s ' ')" \
-  '"Object{\n spec: Object.spec{\n type: \"LoadBalancer\",\n allocateLoadBalancerNodePorts: false,\n loadBalancerClass: \"bp.openova.io/host-ports\",\n ports: object.spec.ports.map(p, Object.spec.ports{\n port: p.port,\n protocol: p.protocol,\n nodePort: 0\n })\n }\n}"'
+  '"Object{\n metadata: Object.metadata{\n annotations: {\n \"service.cilium.io/type\": \"ClusterIP\"\n }\n },\n spec: Object.spec{\n type: \"LoadBalancer\",\n allocateLoadBalancerNodePorts: false,\n loadBalancerClass: \"io.cilium/node\",\n ports: object.spec.ports.map(p, Object.spec.ports{\n port: p.port,\n protocol: p.protocol,\n nodePort: 0\n })\n }\n}"'
 check "4. a server without the kind gets no policy" "$(policies "$TMP/none.yaml")" ""
 check "4. a Gateway behind a cloud load balancer gets no policy" "$(policies "$TMP/lb.yaml")" ""
+
+setting() { yq ea "select(.kind == \"ConfigMap\" and .metadata.name == \"cilium-config\") | .data[\"$1\"] // \"absent\"" "$2"; }
+# The values of the managed class: the listeners on the edge nodes only.
+render "$TMP/edge.yaml" "$BETA" -f "$CHART/ci/nodeport-render-values.yaml"
+SELECTOR="$(setting gateway-api-hostnetwork-nodelabelselector "$TMP/edge.yaml")"
+check "5. the host network's selector is rendered" "$SELECTOR" "catalyst.openova.io/node-role=edge"
+check "5. the address comes from the same nodes" \
+  "$(policy '.spec.mutations[].applyConfiguration.expression' "$TMP/edge.yaml" | grep -o 'match-node-labels[^,]*,' || true)" \
+  "match-node-labels\\\": \\\"$SELECTOR\\\","
+check "5. Node IPAM is on with the host network" "$(setting enable-node-ipam "$TMP/edge.yaml")" "true"
+check "5. Node IPAM is off without it" "$(setting enable-node-ipam "$TMP/lb.yaml")" "absent"
+check "5. the operator restarts when its settings change" \
+  "$(yq ea 'select(.kind == "Deployment" and .metadata.name == "cilium-operator") | .spec.template.metadata.annotations | has("cilium.io/cilium-configmap-checksum")' "$TMP/edge.yaml")" "true"
 
 [ "$FAIL" -eq 0 ] || exit 1
 echo "PASS  a Gateway on host ports has a Service without a node port"

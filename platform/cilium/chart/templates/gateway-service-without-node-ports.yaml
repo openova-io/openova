@@ -16,16 +16,26 @@ operator also writes the whole spec at every pass, so a change made after the
 write is put back.
 
 This policy changes the write itself, in the API server. The type becomes
-LoadBalancer without node ports, for a load balancer class that nothing serves:
-no cloud controller and no LB-IPAM pool answers it. nodePort is stated as 0
-because an omitted one keeps the port that was allocated before. The operator
-keeps a loadBalancerClass it finds, so its next pass writes the same object and
-changes nothing. ClusterIP would be shorter, but the operator of 1.20 cannot
-read a Gateway's status from it and retries without end.
+LoadBalancer without node ports. nodePort is stated as 0 because an omitted one
+keeps the port that was allocated before. The operator keeps a
+loadBalancerClass and the annotations it finds, so its next pass writes the
+same object and changes nothing. ClusterIP would be shorter, but the operator
+of 1.20 cannot read a Gateway's status from it and retries without end.
 
-The Gateway then reports Programmed=False with the reason AddressNotAssigned, as
-it does in every region whose Gateway has no address of its own; nothing in the
-platform waits for that condition.
+The Gateway needs an address, or it stays Programmed=False with the reason
+AddressNotAssigned. For a NodePort Service the operator reads the addresses of
+the nodes itself; for a LoadBalancer it copies status.loadBalancer.ingress and
+nothing else (operator/pkg/gateway-api/status_gateway.go). So the class is
+io.cilium/node, Cilium's own Node IPAM: it writes the addresses of the nodes
+into that field, needs no address pool, and opens nothing. Cloud controllers and
+LB-IPAM leave the class alone. It runs in the operator, only with
+cilium.nodeIPAM.enabled=true: set that wherever the host network is on.
+
+  io.cilium.nodeipam/match-node-labels  the nodes on which Envoy listens, the
+                                        same selector as the host network's
+  service.cilium.io/type: ClusterIP     the agents build no load-balancer entry
+                                        for the node addresses, which would take
+                                        ports 80 and 443 away from the listener
 
 A webhook could not do this: Kyverno's leaves kube-system out, because a
 webhook that answers through the network must not stand in the way of the
@@ -44,6 +54,10 @@ this chart rendered again. A server without the kind gets no policy.
 {{- if $.Capabilities.APIVersions.Has (printf "admissionregistration.k8s.io/%s/MutatingAdmissionPolicy" $v) -}}
 {{- $version = $v -}}
 {{- end -}}
+{{- end -}}
+{{- $nodes := list -}}
+{{- range $k, $v := dig "hostNetwork" "nodes" "matchLabels" (dict) $gwapi -}}
+{{- $nodes = append $nodes (printf "%s=%s" $k $v) -}}
 {{- end -}}
 {{- if $version -}}
 apiVersion: admissionregistration.k8s.io/{{ $version }}
@@ -75,10 +89,18 @@ spec:
       applyConfiguration:
         expression: >-
           Object{
+            metadata: Object.metadata{
+              annotations: {
+                {{- if $nodes }}
+                "io.cilium.nodeipam/match-node-labels": {{ join "," $nodes | quote }},
+                {{- end }}
+                "service.cilium.io/type": "ClusterIP"
+              }
+            },
             spec: Object.spec{
               type: "LoadBalancer",
               allocateLoadBalancerNodePorts: false,
-              loadBalancerClass: "bp.openova.io/host-ports",
+              loadBalancerClass: "io.cilium/node",
               ports: object.spec.ports.map(p, Object.spec.ports{
                 port: p.port,
                 protocol: p.protocol,

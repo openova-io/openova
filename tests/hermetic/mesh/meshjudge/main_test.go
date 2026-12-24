@@ -522,6 +522,36 @@ func TestProgrammed(t *testing.T) {
 	expect(t, call(t, `{"metadata":{"name":"g","namespace":"n","generation":1},"status":{"conditions":[{"type":"Accepted","status":"True","observedGeneration":1}]}}`, "programmed"), 1, "Programmed=None")
 }
 
+// --- node-ports -----------------------------------------------------------------------------
+
+func gatewayServices(t *testing.T, spec map[string]any, ips ...string) string {
+	ingress := []any{}
+	for _, ip := range ips {
+		ingress = append(ingress, map[string]any{"ip": ip})
+	}
+	return mustJSON(t, map[string]any{"items": []any{map[string]any{
+		"metadata": map[string]any{"name": "cilium-gateway-g", "namespace": "kube-system"},
+		"spec":     spec,
+		"status":   map[string]any{"loadBalancer": map[string]any{"ingress": ingress}},
+	}}})
+}
+
+func TestNodePorts(t *testing.T) {
+	clean := []any{map[string]any{"port": 443}, map[string]any{"port": 80}}
+	held := []any{map[string]any{"port": 443, "nodePort": 31234}, map[string]any{"port": 80}}
+	lb := func(ports []any) map[string]any {
+		return map[string]any{"type": "LoadBalancer", "loadBalancerClass": "io.cilium/node", "ports": ports}
+	}
+	expect(t, call(t, gatewayServices(t, lb(clean), "192.0.2.7"), "node-ports"), 0, "no node port, 1 addresses")
+	// An address is the matter of `programmed`; this command names the count and judges the ports.
+	expect(t, call(t, gatewayServices(t, lb(clean)), "node-ports"), 0, "0 addresses")
+	// Mutants: the type NodePort accepted, a port that a LoadBalancer kept from its time as a
+	// NodePort accepted, an empty list taken for a clean one.
+	expect(t, call(t, gatewayServices(t, map[string]any{"type": "NodePort", "ports": held}), "node-ports"), 1, "443->31234")
+	expect(t, call(t, gatewayServices(t, lb(held), "192.0.2.7"), "node-ports"), 1, "443->31234")
+	expect(t, call(t, `{"items":[]}`, "node-ports"), 1, "no Service of a Gateway was found")
+}
+
 // --- order ----------------------------------------------------------------------------------
 
 func replicaSets(t *testing.T, sets ...[2]string) string {

@@ -24,11 +24,12 @@
 #   - gatewayAPI.hostNetwork (MC7, NET-325): the gateway's Envoy listeners
 #     bind host ports 443 and 80 on the nodes labelled
 #     catalyst.openova.io/node-role=edge only, the members of the public
-#     load balancer of infra/providers/huawei/managed_cluster.tf. In this mode
-#     Cilium makes every Gateway's Service a ClusterIP, so no Service of type
-#     LoadBalancer reaches the service's own load-balancer controller, which
-#     allocates node ports. The Envoy capabilities that the bind needs are the
+#     load balancer of infra/providers/huawei/managed_cluster.tf. The Envoy capabilities that the bind needs are the
 #     reference values (envoy.securityContext of platform/cilium/chart).
+#   - nodeIPAM with it: the chart gives a Gateway's Service the class
+#     io.cilium/node and no node port, and Cilium's Node IPAM writes the edge
+#     nodes' addresses into it. A Service with a class is not one for the
+#     service's own load-balancer controller, which allocates node ports.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -57,3 +58,5 @@ spec:
           nodes:
             matchLabels:
               catalyst.openova.io/node-role: edge
+      nodeIPAM:
+        enabled: true

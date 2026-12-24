@@ -57,7 +57,8 @@ const (
 )
 
 // mcNamed are the fields ADR-0037 MC1 and MC7 name, with the value the class
-// holds (MC7: the gateway's host-network listeners on the edge nodes, NET-325).
+// holds (MC7: the gateway's host-network listeners on the edge nodes, NET-325, and
+// Node IPAM, which gives those Gateways their address).
 // Every other value of the release is the reference slot's.
 var mcNamed = []struct {
 	path string
@@ -75,6 +76,7 @@ var mcNamed = []struct {
 	{"cilium.encryption.enabled", false},
 	{"cilium.gatewayAPI.hostNetwork.enabled", true},
 	{"cilium.gatewayAPI.hostNetwork.nodes.matchLabels", map[string]any{"catalyst.openova.io/node-role": "edge"}},
+	{"cilium.nodeIPAM.enabled", true},
 }
 
 // mcBuildText builds a kustomization folder as Flux's kustomize-controller

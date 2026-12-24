@@ -36,6 +36,8 @@ const usage = `usage: meshjudge <command> [arguments]
   owned <helmrelease.json>          stdin: the policy and its binding (a List); both belong to the
                                     release of the HelmRelease and carry no resource policy
   programmed                        stdin: a Gateway; Programmed for its generation
+  node-ports                        stdin: the Services of the Gateways (a List); at least one, none
+                                    of type NodePort and none that holds a node port
   order <minor> <helmrelease.json>  stdin: the ReplicaSets of the Cilium operator (a List); the first
                                     one of the minor came after the HelmRelease deployed its release
   denied <exit> <file> <exit> <file> the dry runs of HTTPRoute's definition as stored (admitted) and
@@ -95,7 +97,7 @@ func run(args []string, stdin io.Reader) result {
 	case "refusal":
 		return refusal(rest)
 	}
-	known := map[string]bool{"images": true, "versions": true, "stored": true, "owned": true, "programmed": true, "order": true}
+	known := map[string]bool{"images": true, "versions": true, "stored": true, "owned": true, "programmed": true, "node-ports": true, "order": true}
 	if !known[cmd] {
 		return wrong("meshjudge: no command %s\n%s", quote(cmd), usage)
 	}
@@ -114,6 +116,8 @@ func run(args []string, stdin io.Reader) result {
 		return owned(rest, in)
 	case "programmed":
 		return programmed(rest, in)
+	case "node-ports":
+		return nodePorts(rest, in)
 	default:
 		return order(rest, in)
 	}
@@ -774,6 +778,68 @@ func programmed(args []string, in []byte) result {
 	line := fmt.Sprintf("Gateway %s/%s: Programmed=%s for generation %d of %d, %s: %s", g.Metadata.Namespace, g.Metadata.Name,
 		c.Status, c.ObservedGeneration, g.Metadata.Generation, c.Reason, msg)
 	return judged([]string{line}, c.Status != "True" || g.Metadata.Generation == 0 || c.ObservedGeneration != g.Metadata.Generation)
+}
+
+// --- node-ports -----------------------------------------------------------------------------
+
+// nodePorts passes when the Services of the Gateways hold no node port. It prints one line that
+// names each Service with its type, class, node ports and number of addresses, so that a node port
+// left behind and a Service that got no address are told apart.
+func nodePorts(args []string, in []byte) result {
+	if len(args) != 0 {
+		return wrong("usage: meshjudge node-ports < services.json")
+	}
+	var l struct {
+		Items []struct {
+			Metadata struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+			Spec struct {
+				Type                string `json:"type"`
+				LoadBalancerClass   string `json:"loadBalancerClass"`
+				HealthCheckNodePort int    `json:"healthCheckNodePort"`
+				Ports               []struct {
+					Port     int `json:"port"`
+					NodePort int `json:"nodePort"`
+				} `json:"ports"`
+			} `json:"spec"`
+			Status struct {
+				LoadBalancer struct {
+					Ingress []json.RawMessage `json:"ingress"`
+				} `json:"loadBalancer"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(in, &l); err != nil {
+		return wrong("meshjudge node-ports: stdin is not a List of Services: %v", err)
+	}
+	if len(l.Items) == 0 {
+		return bad("no Service of a Gateway was found")
+	}
+	var out []string
+	failed := false
+	for _, s := range l.Items {
+		var held []string
+		for _, p := range s.Spec.Ports {
+			if p.NodePort != 0 {
+				held = append(held, fmt.Sprintf("%d->%d", p.Port, p.NodePort))
+			}
+		}
+		if s.Spec.HealthCheckNodePort != 0 {
+			held = append(held, fmt.Sprintf("health check->%d", s.Spec.HealthCheckNodePort))
+		}
+		ports := "no node port"
+		if len(held) > 0 {
+			ports = "node ports " + strings.Join(held, ", ")
+		}
+		if len(held) > 0 || s.Spec.Type == "NodePort" {
+			failed = true
+		}
+		out = append(out, fmt.Sprintf("Service %s/%s: type %s, class %s, %s, %d addresses", s.Metadata.Namespace, s.Metadata.Name,
+			s.Spec.Type, quote(s.Spec.LoadBalancerClass), ports, len(s.Status.LoadBalancer.Ingress)))
+	}
+	return judged([]string{strings.Join(out, "; ")}, failed)
 }
 
 // --- order ----------------------------------------------------------------------------------

@@ -380,6 +380,12 @@ spec:
             matchLabels:
               catalyst.openova.io/node-role: edge
 
+      # Node IPAM gives those Gateways their address, so it is on exactly
+      # where the host network is (bp-cilium,
+      # templates/gateway-service-without-node-ports.yaml).
+      nodeIPAM:
+        enabled: ${CILIUM_GATEWAY_HOSTNETWORK_ENABLED:=false}
+
       # The edge nodes carry the taint catalyst.openova.io/edge=true:
       # NoSchedule, so the agent and cilium-envoy (the process that binds
       # the listeners) must tolerate it. An explicit list replaces the

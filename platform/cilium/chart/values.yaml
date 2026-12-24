@@ -299,6 +299,14 @@ cilium:
     hostNetwork:
       enabled: false
 
+  # Node IPAM gives a Gateway on host ports its address (the addresses of the
+  # nodes that listen). Set it true wherever gatewayAPI.hostNetwork is on,
+  # otherwise the Gateway stays Programmed=False, AddressNotAssigned; see
+  # templates/gateway-service-without-node-ports.yaml. It serves only Services
+  # of the class io.cilium/node.
+  nodeIPAM:
+    enabled: false
+
   # L7 proxy via Envoy — for HTTPRoute, gRPCRoute, L7 NetworkPolicy
   envoy:
     enabled: true
@@ -337,6 +345,9 @@ cilium:
   # Operator HA — single replica is fine for solo, bump to 2-3 for HA
   operator:
     replicas: 1
+    # The operator reads cilium-config only at its start: restart it when a
+    # setting changes, or the change (nodeIPAM, gatewayAPI) has no effect.
+    rollOutPods: true
 
   # Pod resource requests/limits — tuned for k3s on cx32 (8 vCPU / 16 GB)
   resources:

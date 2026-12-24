@@ -15,3 +15,5 @@ cilium:
       nodes:
         matchLabels:
           catalyst.openova.io/node-role: edge
+  nodeIPAM:
+    enabled: true
