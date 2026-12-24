@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The rules of the secret guards G1 to G7 and G9 (SEC-090).
+"""The rules of the secret guards G1 to G3, G5 to G7 and G9 (SEC-090).
+G4 is the Go program tools/guards/cmd/derived-credentials.
 
 Each guard is a script scripts/check-<guard>.sh that runs this file with its
 guard name. The scripts are what CI runs and what the meta-guard
@@ -103,7 +104,6 @@ SECRET_KIND = re.compile(r"^\s*kind:\s*Secret\s*$")
 RANDOM_SECRET = re.compile(
     r"randAlphaNum|randAlpha |randNumeric|randAscii|genCA|genPrivateKey"
     r"|genSelfSignedCert|genSignedCert|htpasswd|derivePassword")
-CREDENTIAL_WORD = re.compile(r"secret|password|token|seed|salt", re.IGNORECASE)
 SECRET_WRITE_CALL = re.compile(r"Secrets\([^)]*\)\.(Create|Update|Patch|Apply)\(")
 SECRET_KIND_IN_GO = re.compile(r"^\s*kind: Secret\s*$")
 REFLECT_NAMESPACES = re.compile(r'reflection-auto-namespaces"?\s*[:=]\s*(.*)$')
@@ -131,17 +131,6 @@ def in_files_of_kind(kind, pattern):
             return []
         return [i + 1 for i, l in enumerate(lines) if pattern.search(l) and not is_comment(l)]
     return rule
-
-
-def derived_credentials(lines):
-    """G4: a line with sha256sum (not a checksum/ annotation) whose own line or
-    one of the four lines above it names a secret, password, token, seed or salt."""
-    found = []
-    for i, l in enumerate(lines):
-        if "sha256sum" in l and "checksum/" not in l:
-            if any(CREDENTIAL_WORD.search(x) for x in lines[max(0, i - 4): i + 1]):
-                found.append(i + 1)
-    return found
 
 
 def wide_reflection(lines):
@@ -420,11 +409,6 @@ GUARDS = {
         "allow_list": True,
         "rules": [(own_templates, lines_matching(SECRET_KIND))],
     },
-    "no-derived-credentials": {
-        "title": "G4: no new credential derived by sha256sum in an own chart template",
-        "allow_list": True,
-        "rules": [(own_templates, derived_credentials)],
-    },
     "no-secret-writers": {
         "title": "G5: no new Secret writer in Go code",
         "allow_list": True,
@@ -604,21 +588,6 @@ FIXTURES = {
         },
         "bad": [("a Secret manifest in an own chart template",
                  {"products/b/chart/Chart.yaml": CHART, "products/b/chart/templates/n.yaml": "  kind: Secret\n"})],
-    },
-    "no-derived-credentials": {
-        "allowed": ("platform/a/chart/templates/_h.tpl", '{{- $seed := printf "%s" .Release.Name -}}\n{{- $seed | sha256sum -}}\n'),
-        "extra_site": "password: {{ .Values.p | sha256sum }}\n",
-        "controls": {
-            "platform/a/chart/Chart.yaml": CHART,
-            "platform/a/chart/templates/d.yaml": 'checksum/secret: {{ include "x" . | sha256sum }}\n',
-            "platform/a/chart/templates/far.yaml": "token: x\n1\n2\n3\n4\nv: {{ .Values.v | sha256sum }}\n",
-        },
-        "bad": [("sha256sum on its own credential line",
-                 {"products/b/chart/Chart.yaml": CHART,
-                  "products/b/chart/templates/n.yaml": "password: {{ .Values.p | sha256sum }}\n"}),
-                ("sha256sum four lines below a credential word",
-                 {"products/b/chart/Chart.yaml": CHART,
-                  "products/b/chart/templates/m.yaml": "salt: x\n1\n2\n3\nv: {{ .Values.v | sha256sum }}\n"})],
     },
     "no-secret-writers": {
         "allowed": ("core/a/w.go", "package a\n\nfunc f() { c.CoreV1().Secrets(ns).Create(ctx, s, o) }\n"),
