@@ -23,7 +23,14 @@
 #  (10) a HelmRelease gets a client only from a namespace of the platform's
 #       releases, and the ids of these releases are reserved;
 #  (11) an Organization's realm is created only from the realm namespace and only
-#       under the Organization's own name.
+#       under the Organization's own name;
+#  (12) every client of a registration is sent with fullScopeAllowed false: new,
+#       adopted, and an owned one on the next tick; a registration may state
+#       the field only as false;
+#  (13) a client without a secret states the code flow alone, PKCE with S256,
+#       exact redirect addresses and exact https origins (a browser extension's
+#       origin is refused for every client); its path in OpenBao holds no secret
+#       and no tick warns; a change of publicClient updates the client in place.
 #
 # Usage: bash tests/app-registration-owner-guard.sh [CHART_DIR]
 # shellcheck disable=SC2015,SC2016  # pass/fail chains; ${T_DIR} is expanded by the script under test
@@ -62,7 +69,10 @@ REALM_NS="$(rendered APP_REG_REALM_NAMESPACES)"
 
 cat >"${TMP}/overrides.sh" <<'EOF'
 sovereign_fqdn() { echo sov.example.test; }
-openbao_put() { printf '%s\n' "$1" >>"${T_DIR}/openbao"; }
+openbao_put() {
+  printf '%s' "$2" | jq -c --arg p "$1" '{path: $p, bundle: .}' >>"${T_DIR}/bundles"
+  printf '%s\n' "$1" >>"${T_DIR}/openbao"
+}
 EOF
 cat "${TMP}/funcs.sh" "${TMP}/overrides.sh" >"${TMP}/tick.sh"
 printf 'reconcile_app_registrations\n' >>"${TMP}/tick.sh"
@@ -109,9 +119,11 @@ EOF
 cat >"${TMP}/bin/curl" <<'EOF'
 #!/bin/sh
 # Keycloak and OpenBao in files: ${T_DIR}/kc/<realm>.json is the realm's client
-# list. Every write to Keycloak is a line "<method> <url>" in ${T_DIR}/writes.
+# list. Every write to Keycloak is a line "<method> <url>" in ${T_DIR}/writes, and
+# every client body it receives a line {method, client} in ${T_DIR}/bodies.
 # KC_LIST=fail fails the lookup by clientId; KC_POST=409 answers a POST so;
-# KC_DELETE=fail fails a DELETE.
+# KC_DELETE=fail fails a DELETE, KC_PUT=fail a PUT. As Keycloak, a PUT removes the
+# secret of a public client and mints one for a confidential client without one.
 method=GET; data=""; wfmt=""; u=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -144,6 +156,9 @@ rest="${u#*/admin/realms/}"
 realm="${rest%%/*}"
 db="${T_DIR}/kc/${realm}.json"
 [ "${method}" = GET ] || printf '%s %s\n' "${method}" "${u}" >>"${T_DIR}/writes"
+case "${method}" in
+  POST|PUT) jq -c --arg m "${method}" '{method: $m, client: .}' "${body}" >>"${T_DIR}/bodies" ;;
+esac
 case "${rest}" in
   "${realm}") code=404; [ -f "${db}" ] && code=200; printf '%s' "${code}" ;;
   */clients\?clientId=*)
@@ -153,14 +168,19 @@ case "${rest}" in
     if [ "${KC_POST:-}" = 409 ]; then printf 409; exit 0; fi
     jq -c --slurpfile n "${body}" '. + [$n[0] + {id: ("id-" + $n[0].clientId)}]' "${db}" >"${db}.new" \
       && mv "${db}.new" "${db}" && printf 201 ;;
-  */client-secret) printf '{"value":"kc-secret"}' ;;
+  */client-secret)
+    # As Keycloak: a public client has no secret.
+    id="${u%/client-secret}"
+    jq -c --arg i "${id##*/}" '[.[] | select(.id == $i)][0] | if .publicClient == true then {type: "secret"} else {type: "secret", value: (.secret // "kc-secret")} end' "${db}" ;;
   */clients/*)
     id="${u##*/}"
     if [ "${method}" = DELETE ]; then
       [ "${KC_DELETE:-}" = fail ] && exit 22
       jq -c --arg i "${id}" 'map(select(.id != $i))' "${db}" >"${db}.new" && mv "${db}.new" "${db}"
     elif [ "${method}" = PUT ]; then
-      jq -c --arg i "${id}" --slurpfile n "${body}" 'map(if .id == $i then . * $n[0] else . end)' "${db}" >"${db}.new" && mv "${db}.new" "${db}"
+      [ "${KC_PUT:-}" = fail ] && exit 22
+      jq -c --arg i "${id}" --slurpfile n "${body}" 'map(if .id == $i then . * $n[0]
+        | if .publicClient == true then del(.secret) else .secret //= "kc-secret" end else . end)' "${db}" >"${db}.new" && mv "${db}.new" "${db}"
     else
       jq -ce --arg i "${id}" '.[] | select(.id == $i)' "${db}"
     fi ;;
@@ -176,7 +196,7 @@ new_case() {
   N=$((N + 1))
   T_DIR="${TMP}/case-${N}"
   mkdir -p "${T_DIR}/tmp" "${T_DIR}/kc" "${T_DIR}/cluster" "${T_DIR}/events" "${T_DIR}/sa"
-  : >"${T_DIR}/requests"; : >"${T_DIR}/writes"; : >"${T_DIR}/openbao"; : >"${T_DIR}/applied"; : >"${T_DIR}/bao"
+  : >"${T_DIR}/requests"; : >"${T_DIR}/writes"; : >"${T_DIR}/openbao"; : >"${T_DIR}/applied"; : >"${T_DIR}/bao"; : >"${T_DIR}/bodies"; : >"${T_DIR}/bundles"
   local r o n
   for r in sovereign master acme globex; do echo '[]' >"${T_DIR}/kc/${r}.json"; done
   for o in acme globex hq; do
@@ -248,7 +268,7 @@ bridge() {
 tick() { bridge tick.sh APP_REG_RELEASE_CIDS= "$@"; }
 # One pass of the main loop: releases, realms, registrations.
 full_tick() { bridge loop.sh "$@"; }
-show() { grep -m5 -E 'REFUSED|WARN|line [0-9]+' "${T_DIR}/log" | sed 's/^/         /'; }
+show() { grep -m5 -E 'REFUSED|WARN|updated existing|line [0-9]+' "${T_DIR}/log" | sed 's/^/         /'; }
 owner() { jq -r --arg c "$2" '.[] | select(.clientId == $c) | .attributes["bp-sso-bridge.owner-namespace"] // "none"' "${T_DIR}/kc/$1.json"; }
 served() {
   # $1 = what, $2 = namespace, $3 = clientId, $4 = realm
@@ -272,6 +292,9 @@ deferred() {
   else fail "$1: something was written, or it was reported as a refusal"; show; fi
 }
 
+# A client without a secret as the platform's own charts register it.
+PUB='. * {publicClient: true, implicitFlowEnabled: false, serviceAccountsEnabled: false, redirectUris: ["https://app.example.test/"], attributes: {"pkce.code.challenge.method": "S256"}}'
+
 echo "(1) the registrations of the platform's own charts"
 ES='{"name":"hubble-ui-oidc","namespace":"kube-system","data":[{"secretKey":"client-secret","property":"client_secret"},{"secretKey":"cookie-secret","property":"cookie_secret"}]}'
 while IFS='|' read -r ns cid realm edit es; do
@@ -294,10 +317,10 @@ acme|temporal-frontend|acme|.|
 acme|langfuse|acme|.attributes["backchannel.logout.url"] = "https://x.example.test/out"|
 acme|matrix-synapse|acme|.|
 acme|librechat|acme|.|
-acme|cortex|acme|.publicClient = true|
-acme|fingate-portal|acme|.publicClient = true|
+acme|cortex|acme|${PUB}|
+acme|fingate-portal|acme|${PUB} * {attributes: {"access.token.signed.response.alg": "PS256"}}|
 hq|langfuse|sovereign|.attributes["post.logout.redirect.uris"] = "+"|
-hq|fingate-portal|sovereign|. * {publicClient: true, attributes: {"access.token.signed.response.alg": "PS256"}}|
+hq|fingate-portal|sovereign|${PUB} * {attributes: {"access.token.signed.response.alg": "PS256"}}|
 EOF
 
 echo "(2) the realm"
@@ -423,7 +446,8 @@ a mapper of another kind|.protocolMappers[0].protocolMapper = "oidc-hardcoded-cl
 an audience of another client|.protocolMappers[0].config["included.client.audience"] = "console"
 a redirect address with an open host|.redirectUris = ["https://*"]
 a redirect address without https|.redirectUris = ["http://a.example.test/"]
-another field|.fullScopeAllowed = true
+the full scope of roles|.fullScopeAllowed = true
+another field|.surrogateAuthRequired = true
 another attribute|.attributes["client.use.lightweight.access.token.enabled"] = "true"
 EOF
 
@@ -522,6 +546,251 @@ a realm that is not the one of the label|keycloak|newco|sovereign
 EOF
 new_case; org_realm keycloak newco newco; mv "${T_DIR}/cluster/ns-keycloak.json" "${T_DIR}/gone"; full_tick
 deferred "a failed read of the namespace"
+
+echo "(12) the scope of a client's tokens"
+narrow() {
+  # $1 = what, $2 = realm, $3 = clientId, $4 = the methods sent, in order: each
+  # body carried false, and so does the client that Keycloak now holds. The last
+  # PUT is the one that writes the drawn secrets (client_sso_secrets).
+  if [ "$(jq -rs 'map(.method) | join(" ")' "${T_DIR}/bodies")" = "$4" ] \
+    && jq -es 'length > 0 and all(.[]; .client.fullScopeAllowed == false)' "${T_DIR}/bodies" >/dev/null \
+    && jq -e --arg c "$3" 'map(select(.clientId == $c)) | length == 1 and .[0].fullScopeAllowed == false' "${T_DIR}/kc/$2.json" >/dev/null; then
+    pass "$1"
+  else fail "$1: sent $(jq -c '[.method, .client.fullScopeAllowed]' "${T_DIR}/bodies" | tr '\n' ' ')"; show; fi
+}
+while IFS='|' read -r ns cid realm; do
+  new_case; add "${ns}" "${cid}" "${realm}"; tick
+  served "${ns}: a registration without the field" "${ns}" "${cid}" "${realm}"
+  narrow "${ns}: the new client is sent with false" "${realm}" "${cid}" "POST PUT"
+  new_case; add "${ns}" "${cid}" "${realm}" '.fullScopeAllowed = false'; tick
+  served "${ns}: a registration that states false" "${ns}" "${cid}" "${realm}"
+  narrow "${ns}: it is sent with false" "${realm}" "${cid}" "POST PUT"
+  for value in true null '"false"' 0; do
+    new_case; add "${ns}" "${cid}" "${realm}" ".fullScopeAllowed = ${value}"; tick
+    refused "${ns}: a registration that states ${value}" "${ns}"
+    new_case; have "${realm}" "${cid}" "${ns}"; cp "${T_DIR}/kc/${realm}.json" "${T_DIR}/before"
+    add "${ns}" "${cid}" "${realm}" ".fullScopeAllowed = ${value}"; tick
+    refused "${ns}: the same with a client that is there" "${ns}"
+    cmp -s "${T_DIR}/before" "${T_DIR}/kc/${realm}.json" || fail "${ns}: the client was changed"
+  done
+  old="$(jq -nc --arg c "${cid}" '{id: "id-old", clientId: $c, fullScopeAllowed: true}')"
+  # An internal Organization adopts only what this path registered before.
+  new_case; echo "sso/${realm}/${cid}" >"${T_DIR}/bao"; seed "${realm}" "${old}"; add "${ns}" "${cid}" "${realm}"; tick
+  served "${ns}: an unmarked client with the full scope is adopted" "${ns}" "${cid}" "${realm}"
+  narrow "${ns}: the adoption is sent with false" "${realm}" "${cid}" "PUT PUT"
+  [ "$(kc_id "${realm}" "${cid}")" = id-old ] && pass "${ns}: it keeps its id" || fail "${ns}: it was created anew"
+  new_case; seed "${realm}" "$(jq -c --arg ns "${ns}" '.attributes = {"bp-sso-bridge.owner-namespace": $ns}' <<<"${old}")"
+  add "${ns}" "${cid}" "${realm}"; tick
+  served "${ns}: an owned client with the full scope" "${ns}" "${cid}" "${realm}"
+  narrow "${ns}: the next tick sends false, the registration unchanged" "${realm}" "${cid}" "PUT PUT"
+  [ "$(kc_id "${realm}" "${cid}")" = id-old ] && pass "${ns}: it keeps its id" || fail "${ns}: it was created anew"
+done <<'EOF'
+acme|agenity-acme|sovereign
+hq|langfuse|sovereign
+acme|librechat|acme
+kube-system|hubble-ui|sovereign
+EOF
+
+echo "(13) a client without a secret"
+EXT=chrome-extension://abcdefghijklmnopabcdefghijklmnop
+EXT_CB=https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/cb
+APP=https://app.example.test
+bundle_is() {
+  # $1 = what, $2 = path, $3 = jq over the last bundle written there
+  if jq -es --arg p "$2" "map(select(.path == \$p)) | last | .bundle | $3" "${T_DIR}/bundles" >/dev/null 2>&1; then pass "$1"
+  else fail "$1: the bundle has $(jq -cs 'last | .bundle | keys' "${T_DIR}/bundles")"; fi
+}
+NO_SECRET='(keys - ["authorize_url", "client_id", "end_session_url", "issuer_url", "public_client", "realm", "token_url", "userinfo_url"]) == [] and .public_client == "true" and (.issuer_url | length > 0)'
+A_SECRET='.client_secret == "kc-secret" and (has("public_client") | not) and ([.session_secret, .cookie_secret, .crypto_secret] | all(length > 0))'
+quiet() { ! grep -qE 'WARN|REFUSED' "${T_DIR}/log"; }
+sent() { jq -rs 'map(.method) | join(" ")' "${T_DIR}/bodies"; }
+
+while IFS='|' read -r ns cid realm; do
+  new_case; add "${ns}" "${cid}" "${realm}" "${PUB} * {redirectUris: [\"${EXT_CB}\"], webOrigins: [\"${APP}\"]}"; tick
+  served "${ns}: a browser extension with the address of its sign-in flow" "${ns}" "${cid}" "${realm}"
+  jq -e --arg o "${APP}" --arg r "${EXT_CB}" '.[0] | .webOrigins == [$o] and .redirectUris == [$r] and .publicClient == true
+    and .attributes["pkce.code.challenge.method"] == "S256" and .fullScopeAllowed == false' "${T_DIR}/kc/${realm}.json" >/dev/null \
+    && pass "${ns}: Keycloak holds both, S256 and the narrow scope" || fail "${ns}: Keycloak holds another client"
+  [ "$(sent)" = POST ] && quiet && pass "${ns}: one write and no warning" || { fail "${ns}: sent $(sent)"; show; }
+  bundle_is "${ns}: the path holds no secret and says that the client is public" "sso/${realm}/${cid}" "${NO_SECRET}"
+  tick
+  [ "$(sent)" = "POST PUT" ] && quiet && pass "${ns}: the second tick is one update and no warning" || { fail "${ns}: sent $(sent)"; show; }
+  bundle_is "${ns}: the path still holds no secret" "sso/${realm}/${cid}" "${NO_SECRET}"
+  [ "$(wc -l <"${T_DIR}/openbao")" = 2 ] && ! grep -q client-secret "${T_DIR}/requests" \
+    && pass "${ns}: Keycloak is never asked for a secret" || fail "${ns}: Keycloak was asked for a secret"
+done <<'EOF'
+acme|reader|acme
+hq|reader|sovereign
+EOF
+new_case; add acme reader acme "${PUB} * {webOrigins: [\"${APP}\", \"${APP}:8443\"]}"; tick
+served "two exact https origins, one with a port" acme reader acme
+new_case; add acme reader acme "${PUB} * {webOrigins: []}"; tick
+served "a client without a secret and without an origin" acme reader acme
+
+for ns in acme hq; do
+  realm=acme; [ "${ns}" = acme ] || realm=sovereign
+  # What no client gets, with or without a secret.
+  while IFS='|' read -r what edit; do
+    new_case; add "${ns}" reader "${realm}" ". * {serviceAccountsEnabled: false} | ${edit}"; tick
+    refused "${ns}: ${what}, a client with a secret" "${ns}"
+    new_case; add "${ns}" reader "${realm}" "${PUB} | ${edit}"; tick
+    refused "${ns}: ${what}, a client without one" "${ns}"
+  done <<EOF
+an extension's exact origin|.webOrigins = ["${EXT}"]
+an extension's exact origin beside an https origin|.webOrigins += ["${EXT}"]
+an extension's origin with a path|.webOrigins = ["${EXT}/x"]
+an extension's origin with a trailing slash|.webOrigins = ["${EXT}/"]
+an extension's origin with a wildcard|.webOrigins = ["chrome-extension://*"]
+an extension id of 31 letters|.webOrigins = ["${EXT%p}"]
+an extension id of 33 letters|.webOrigins = ["${EXT}a"]
+an extension id with a letter outside a to p|.webOrigins = ["${EXT%p}q"]
+an extension id with an upper-case letter|.webOrigins = ["${EXT%p}P"]
+an extension id with a digit|.webOrigins = ["${EXT%p}1"]
+an extension id with a line break after it|.webOrigins = ["${EXT}\\n"]
+the scheme of another browser|.webOrigins = ["moz-extension://abcdefghijklmnopabcdefghijklmnop"]
+an extension's origin as redirect address|.redirectUris = ["${EXT}"]
+a page of an extension as redirect address|.redirectUris = ["${EXT}/cb.html"]
+the same in upper case|.redirectUris = ["CHROME-EXTENSION://abcdefghijklmnopabcdefghijklmnop/cb"]
+the origins of all redirect addresses|.webOrigins = ["+"]
+every origin|.webOrigins = ["*"]
+every origin beside an exact one|.webOrigins += ["*"]
+an https origin with a path|.webOrigins = ["https://app.example.test/x"]
+an https origin with a trailing slash|.webOrigins = ["https://app.example.test/"]
+an https origin with a wildcard|.webOrigins = ["https://*.example.test"]
+an http origin|.webOrigins = ["http://app.example.test"]
+origins that are no list|.webOrigins = "https://app.example.test"
+publicClient as a string|.publicClient = "true"
+EOF
+  new_case; add "${ns}" reader "${realm}" ".webOrigins = [\"${EXT}\"]"; tick
+  refused "${ns}: an extension's origin for a client with a secret" "${ns}"
+  new_case; add "${ns}" reader "${realm}" "del(.publicClient) | .webOrigins = [\"${EXT}\"]"; tick
+  refused "${ns}: the same where publicClient is not stated" "${ns}"
+  # What a client without a secret must state.
+  while IFS='|' read -r what edit; do
+    new_case; add "${ns}" reader "${realm}" "${PUB} | ${edit}"; tick
+    refused "${ns}: without a secret, ${what}" "${ns}"
+  done <<'EOF'
+no PKCE method|del(.attributes["pkce.code.challenge.method"])
+PKCE method plain|.attributes["pkce.code.challenge.method"] = "plain"
+no attributes|del(.attributes)
+no word on the code flow|del(.standardFlowEnabled)
+the code flow off|.standardFlowEnabled = false
+no word on the implicit flow|del(.implicitFlowEnabled)
+the implicit flow|.implicitFlowEnabled = true
+no word on direct grants|del(.directAccessGrantsEnabled)
+direct grants|.directAccessGrantsEnabled = true
+no word on a service account|del(.serviceAccountsEnabled)
+a service account|.serviceAccountsEnabled = true
+no redirect address|.redirectUris = []
+no list of redirect addresses|del(.redirectUris)
+a wildcard redirect address|.redirectUris = ["https://app.example.test/*"]
+an http redirect address|.redirectUris = ["http://app.example.test/cb"]
+a redirect address with a fragment|.redirectUris = ["https://app.example.test/cb#x"]
+no word on origins|del(.webOrigins)
+a wildcard address after the sign-out|.attributes["post.logout.redirect.uris"] = "https://app.example.test/*"
+the device grant|.attributes["oauth2.device.authorization.grant.enabled"] = "true"
+the exchange of tokens|.attributes["standard.token.exchange.enabled"] = "true"
+authorization services|.authorizationServicesEnabled = true
+the full scope|.fullScopeAllowed = true
+EOF
+done
+
+# A grant set in Keycloak on an owned client is closed at the next tick.
+new_case; seed acme '{"id":"id-old","clientId":"reader","publicClient":true,"implicitFlowEnabled":true,"directAccessGrantsEnabled":true,"webOrigins":["*"],"attributes":{"bp-sso-bridge.owner-namespace":"acme","oauth2.device.authorization.grant.enabled":"true","oidc.ciba.grant.enabled":"true","standard.token.exchange.enabled":"true"}}'
+add acme reader acme "${PUB}"; tick
+served "an owned client without a secret" acme reader acme
+jq -e '.[0] | .id == "id-old" and .implicitFlowEnabled == false and .directAccessGrantsEnabled == false and .webOrigins == ["https://reader.example.test"]
+  and .attributes["pkce.code.challenge.method"] == "S256" and ([.attributes["oauth2.device.authorization.grant.enabled",
+  "oidc.ciba.grant.enabled", "standard.token.exchange.enabled"]] == ["false", "false", "false"])' "${T_DIR}/kc/acme.json" >/dev/null \
+  && pass "another grant and origin set in Keycloak are closed" || fail "another grant or origin stays"
+
+# The owner, and the move to another namespace (README): kube-system first, then
+# oidc-gate, both of which may register in the platform's realm.
+new_case; add kube-system reader sovereign "${PUB}"; tick
+served "its first namespace" kube-system reader sovereign
+cp "${T_DIR}/kc/sovereign.json" "${T_DIR}/first"; cp "${T_DIR}/openbao" "${T_DIR}/first-bao"
+new_case; cp "${TMP}/case-$((N - 1))/first" "${T_DIR}/kc/sovereign.json"; cp "${TMP}/case-$((N - 1))/first-bao" "${T_DIR}/bao"
+add oidc-gate reader sovereign "${PUB}"; tick
+refused "another namespace while the client carries the first one's mark" oidc-gate
+new_case; jq -c 'map(del(.attributes["bp-sso-bridge.owner-namespace"]))' "${TMP}/case-$((N - 2))/first" >"${T_DIR}/kc/sovereign.json"
+cp "${TMP}/case-$((N - 2))/first-bao" "${T_DIR}/bao"; add oidc-gate reader sovereign "${PUB}"; tick
+served "the other namespace after the mark is removed" oidc-gate reader sovereign
+[ "$(sent)" = PUT ] && quiet && pass "the move updates the client that is there" || { fail "the move sent $(sent)"; show; }
+bundle_is "the path holds no secret after the move" sso/sovereign/reader "${NO_SECRET}"
+new_case; seed sovereign "$(jq -nc '{id: "id-old", clientId: "reader", publicClient: true, attributes: {"bp-sso-bridge.owner-namespace": ""}}')"
+echo sso/sovereign/reader >"${T_DIR}/bao"; add hq reader sovereign "${PUB}"; tick
+served "the move to an internal Organization" hq reader sovereign
+[ "$(kc_id sovereign reader)" = id-old ] && pass "the client keeps its id" || fail "the client was created anew"
+
+# The state measured on a running installation: a client without a secret, S256
+# set, the default scopes narrowed, one audience mapper. Two ticks, no warning.
+new_case; seed acme '{"id":"id-old","clientId":"reader","enabled":true,"publicClient":true,"fullScopeAllowed":false,"standardFlowEnabled":true,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":false,"redirectUris":["https://app.example.test/"],"webOrigins":["https://reader.example.test"],"defaultClientScopes":["basic","email"],"optionalClientScopes":["offline_access"],"attributes":{"bp-sso-bridge.owner-namespace":"acme","realm_client":"false","pkce.code.challenge.method":"S256"},"protocolMappers":[{"name":"aud","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","config":{"included.client.audience":"reader","access.token.claim":"true"}}]}'
+add acme reader acme "${PUB} * {defaultClientScopes: [\"basic\", \"email\"], optionalClientScopes: [\"offline_access\"]}"
+for t in first second; do
+  tick
+  grep -q 'app-registration\[reader\]: updated existing client in realm acme (kc_id=id-old)' "${T_DIR}/log" && quiet \
+    && pass "the measured client, ${t} tick: updated and no warning" || { fail "the measured client, ${t} tick: a warning, or no update"; show; }
+done
+[ "$(sent)" = "PUT PUT" ] && [ "$(wc -l <"${T_DIR}/openbao")" = 2 ] && pass "one update and one write of the path at each tick" \
+  || fail "the measured client: sent $(sent), OpenBao=$(wc -l <"${T_DIR}/openbao")"
+bundle_is "the path of the measured client holds no secret" sso/acme/reader "${NO_SECRET}"
+
+# A registration that changes publicClient, by the owner: one update in place.
+again() { echo '{"items":[]}' >"${T_DIR}/cluster/cms.json"; : >"${T_DIR}/writes"; : >"${T_DIR}/bodies"; add "$@"; }
+writes() { cut -d' ' -f1 "${T_DIR}/writes" | tr '\n' ' '; }
+while IFS='|' read -r ns realm; do
+  mark="{id: \"id-old\", clientId: \"reader\", description: \"kept\", attributes: {\"bp-sso-bridge.owner-namespace\": \"${ns}\"}}"
+  for edit in . 'del(.publicClient)'; do
+    new_case; seed "${realm}" "$(jq -nc "${mark} + {publicClient: false, secret: \"old\"}")"; add "${ns}" reader "${realm}" "${edit}"; tick
+    bundle_is "${ns}: a client with a secret" "sso/${realm}/reader" '.client_secret == "old"'
+    session="$(jq -rs 'last | .bundle.session_secret' "${T_DIR}/bundles")"
+
+    again "${ns}" reader "${realm}" "${PUB}"; tick
+    served "${ns}: from a secret to none" "${ns}" reader "${realm}"
+    [ "$(writes)" = "PUT " ] && quiet && jq -e '.[0] | .id == "id-old" and .description == "kept" and .publicClient == true and (has("secret") | not)' "${T_DIR}/kc/${realm}.json" >/dev/null \
+      && jq -es 'all(.client | has("secret") | not)' "${T_DIR}/bodies" >/dev/null \
+      && pass "${ns}: one update; the client stays and its secret is gone" || { fail "${ns}: writes $(writes)"; show; }
+    bundle_is "${ns}: the old secret is not in the path" "sso/${realm}/reader" "${NO_SECRET}"
+
+    again "${ns}" reader "${realm}" "${edit}"; tick
+    served "${ns}: back to a secret (${edit})" "${ns}" reader "${realm}"
+    [ "$(writes)" = "PUT " ] && quiet && jq -e '.[0] | .id == "id-old" and .description == "kept" and .publicClient == false' "${T_DIR}/kc/${realm}.json" >/dev/null \
+      && pass "${ns}: one update; the client stays" || { fail "${ns}: writes $(writes)"; show; }
+    bundle_is "${ns}: the path holds a new secret, not the old one" "sso/${realm}/reader" "${A_SECRET}"
+    bundle_is "${ns}: the generated values are the earlier ones" "sso/${realm}/reader" ".session_secret == \"${session}\""
+  done
+  # A client that never had a secret: the generated values are drawn once more.
+  new_case; seed "${realm}" "$(jq -nc "${mark} + {publicClient: true}")"; add "${ns}" reader "${realm}"; tick
+  [ "$(writes)" = "PUT PUT " ] && quiet && [ "$(kc_id "${realm}" reader)" = id-old ] \
+    && pass "${ns}: from none to a first secret, in place" || { fail "${ns}: writes $(writes)"; show; }
+  bundle_is "${ns}: the first secret is in the path" "sso/${realm}/reader" "${A_SECRET}"
+
+  new_case; seed "${realm}" "$(jq -nc "${mark} + {publicClient: false, secret: \"old\"}")"; cp "${T_DIR}/kc/${realm}.json" "${T_DIR}/before"
+  add "${ns}" reader "${realm}" "${PUB}"; tick KC_PUT=fail
+  cmp -s "${T_DIR}/before" "${T_DIR}/kc/${realm}.json" && [ ! -s "${T_DIR}/openbao" ] && grep -q WARN "${T_DIR}/log" \
+    && pass "${ns}: a failed update changes nothing" || fail "${ns}: a failed update went on"
+  tick
+  served "${ns}: the next tick makes the change" "${ns}" reader "${realm}"
+done <<'EOF'
+acme|acme
+hq|sovereign
+kube-system|sovereign
+EOF
+new_case; have acme reader globex; add acme reader acme "${PUB}"; tick
+refused "the change by a namespace that does not own the client" acme
+
+# An ExternalSecret may ask for what the path holds, and for nothing else.
+new_case; add acme reader acme "${PUB}" '{"name":"x","namespace":"acme","data":[{"secretKey":"id","property":"client_id"},{"secretKey":"issuer","property":"issuer_url"}]}'; tick
+served "an ExternalSecret with the client id and the issuer" acme reader acme
+grep -q 'property: issuer_url$' "${T_DIR}/applied" && pass "it is applied" || fail "it is not applied"
+while IFS='|' read -r what es; do
+  new_case; add acme reader acme "${PUB}" "${es}"; tick
+  refused "an ExternalSecret, ${what}" acme
+done <<'EOF'
+client_secret|{"name":"x","namespace":"acme","secretKey":"k","property":"client_secret"}
+no property, which means client_secret|{"name":"x","namespace":"acme","secretKey":"k"}
+cookie_secret beside the client id|{"name":"x","namespace":"acme","data":[{"secretKey":"id","property":"client_id"},{"secretKey":"c","property":"cookie_secret"}]}
+EOF
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "FAIL: ${FAILURES} assertion(s)"; exit 1; fi

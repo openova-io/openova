@@ -25,12 +25,22 @@ Gated on the cilium.io/v2 Capabilities check (the #2988/#3102 idiom) so
 the chart still installs on CRD-less clusters (kind CI), and on
 networkPolicy.ingress.allowGatewayEntity so a non-Cilium overlay can opt
 out.
+
+With the sign-in gate the gateway calls the gate, and only the gate calls the
+workspace, which asks nobody who he is (daemon.authMode none). The
+Organization's own policy admits every Pod of the namespace and the gateway to
+every Pod, so an allow rule cannot close this: with the gate this policy denies
+in place of admitting, and a deny wins. Not closed: a Pod that carries the
+gate's own label and was made in this namespace itself, here or in another
+region, and the node, which runs the probes.
 */ -}}
-{{- if and .Values.networkPolicy.enabled .Values.networkPolicy.ingress.allowGatewayEntity (.Capabilities.APIVersions.Has "cilium.io/v2") }}
+{{- $cilium := and .Values.networkPolicy.enabled (.Capabilities.APIVersions.Has "cilium.io/v2") }}
+{{- $gated := include "agenity.gateEnabled" . }}
+{{- if and $cilium (or $gated .Values.networkPolicy.ingress.allowGatewayEntity) }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ include "agenity.fullname" . }}-gateway-ingress
+  name: {{ include "agenity.fullname" . }}-{{ ternary "only-the-gate" "gateway-ingress" (not (empty $gated)) }}
   labels:
     {{- include "agenity.labels" . | nindent 4 }}
     catalyst.openova.io/component: agenity-gateway-netpol
@@ -38,6 +48,7 @@ spec:
   endpointSelector:
     matchLabels:
       {{- include "agenity.selectorLabels" . | nindent 6 }}
+  {{- if not $gated }}
   ingress:
     - fromEntities:
         - ingress
@@ -45,4 +56,55 @@ spec:
         - ports:
             - port: {{ .Values.service.port | quote }}
               protocol: TCP
+  {{- else }}
+  enableDefaultDeny:
+    ingress: false
+    egress: false
+  ingressDeny:
+    - fromEntities:
+        - ingress
+        - remote-node
+        - world
+    # Every Pod that is not the gate. The key of the cluster is in each selector
+    # because Cilium means only its own cluster when none is named.
+    - fromEndpoints:
+        # Pods of the vCluster run in this namespace too, with the labels that
+        # they were given there, so the gate's label proves nothing for them.
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: vcluster.loft.sh/managed-by
+              operator: Exists
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: NotIn
+              values:
+                - {{ .Release.Namespace | quote }}
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: catalyst.openova.io/component
+              operator: NotIn
+              values:
+                - {{ printf "oidc-gate-%s" (include "agenity.gateClientId" .) | quote }}
+    # The agents' tools are for the agents in this Pod, not for the gate.
+    - fromEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: {{ include "agenity.mcpPort" . | quote }}
+              protocol: TCP
+  {{- end }}
 {{- end }}

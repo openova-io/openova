@@ -51,7 +51,10 @@
 #       the bus of nats-system on 4222; each rule is judged with its own port. The
 #       file openbao.yaml admits machine-ops on 8200 and 8202 alone, in one rule, and
 #       the file nats-system.yaml the operations controller of machine-ops
-#       alone, by its labels, on 4222 alone.
+#       alone, by its labels, on 4222 alone. The file falco.yaml lets falcoctl
+#       out by name to exactly four hosts, on 443 alone: its index, its
+#       registry, the registry's blob host and the Sigstore mirror its
+#       signature check reads.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
@@ -959,6 +962,34 @@ check_chart() {
       if [ "$(grep -c -F 'io.kubernetes.pod.namespace:machine-ops' "$w/nats-in.txt")" != 1 ] \
         || ! grep -q -x -F '"4222" app.kubernetes.io/component:operations app.kubernetes.io/name:bp-machine-operations io.kubernetes.pod.namespace:machine-ops' "$w/nats-in.txt"; then
         echo "R4: nats-system does not admit the operations controller of machine-ops alone on 4222 alone: $(tr '\n' '|' < "$w/nats-in.txt" | cut -c1-300)"
+        bad=1
+      fi
+    fi
+  fi
+  # The init step falcoctl-artifact-install of every falco pod fetches the
+  # rules and the plugin and verifies their signatures before it ends. One host
+  # short, and the pod waits in that step for ever: without the Sigstore mirror
+  # it stops at "error updating to TUF remote mirror".
+  if [ -e "$chart/templates/allow/falco.yaml" ]; then
+    if ! render "$chart" "$w/falco.yaml" --skip-tests --set 'enforcedNamespaces={falco}'; then
+      echo "R4: the render of falco failed: $(tr '\n' ' ' < "$w/falco.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/falco.yaml" allow-falco "$w/falco-obj.yaml"
+      # One line per name of a rule by name, with the ports of that rule.
+      awk '
+        function flush() {
+          for (i = 1; i <= n; i++) print name[i] port
+          n = 0; port = ""; byname = 0
+        }
+        /^ *- to(FQDNs|Endpoints|Entities|CIDR|CIDRSet):/ { flush(); byname = /toFQDNs/; next }
+        byname && /match(Name|Pattern): / { v = $NF; gsub(/"/, "", v); name[++n] = v; next }
+        byname && /^ *- port: / { port = port " " $3 }
+        END { flush() }
+      ' "$w/falco-obj.yaml" | LC_ALL=C sort > "$w/falco-names.txt"
+      printf '%s "443"\n' falcosecurity.github.io ghcr.io pkg-containers.githubusercontent.com tuf-repo-cdn.sigstore.dev > "$w/falco-want.txt"
+      if ! cmp -s "$w/falco-names.txt" "$w/falco-want.txt"; then
+        echo "R4: falco is not let out by name to exactly the index, the registry, its blob host and the Sigstore mirror on 443: $(tr '\n' '|' < "$w/falco-names.txt" | cut -c1-300)"
         bad=1
       fi
     fi
