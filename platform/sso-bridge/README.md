@@ -111,6 +111,36 @@ The ConfigMap is a request; the bridge decides:
   bridge removes it once and creates it anew from the registration. Its client
   secret changes: the bridge writes the new one to OpenBao in the same tick, and
   the application signs in again once it has read it.
+- The origins of a client (`webOrigins`), in any realm, are exact: each entry is
+  `https://<host>` or `https://<host>:<port>`, without a path and without a
+  trailing slash. `+` (Keycloak: the origins of all redirect addresses) and `*`
+  (every origin) are refused, and so is every address of a browser extension's own
+  scheme (`chrome-extension://...`), in `webOrigins` and in `redirectUris`.
+- A client without a secret (`publicClient: true`), in any realm, must state all
+  of this, or it is refused: `standardFlowEnabled: true`; `implicitFlowEnabled`,
+  `directAccessGrantsEnabled` and `serviceAccountsEnabled` `false`; the attribute
+  `pkce.code.challenge.method: S256`; at least one entry in `redirectUris`, each
+  an https address with a fixed host and no wildcard; `webOrigins` (it may be
+  empty). `post.logout.redirect.uris` is absent, `+` or exact https addresses.
+  Other grants, attributes and fields than the ones of a browser login are
+  refused, and the bridge closes the device, CIBA and token-exchange grants on
+  the client at every tick.
+- A browser extension registers as a client without a secret. Its sign-in does not
+  need the extension's own origin: `webOrigins` holds https origins or is empty.
+  The redirect address of the browser's own web-auth flow is an https address,
+  `https://<extension id>.chromiumapp.org/<path>`, and is accepted in
+  `redirectUris` as any other, letter for letter.
+- The OpenBao path `sso/<realm>/<client-id>` of a client without a secret holds
+  `client_id`, `public_client` (`"true"`), `issuer_url`, `realm` and the four
+  endpoint addresses. It has no `client_secret`, `session_secret`,
+  `cookie_secret` or `crypto_secret`; an `externalSecret.json` that asks for one
+  of these is refused. A workload that reads the path finds no such field, so it
+  must not ask for one.
+- When its owner changes `publicClient` in the registration, in either direction,
+  the bridge updates the client in place: its id and what a sovereign-admin added
+  to it stay. Keycloak removes the secret of a client that becomes public and
+  generates a new one for a client that becomes confidential; the bridge writes
+  the path in OpenBao in the same tick. An absent `publicClient` means `false`.
 - `externalSecret.json` may name only the ConfigMap's own namespace.
 - A refusal writes nothing to Keycloak or OpenBao. It is a line `REFUSED` in the
   bridge's log and a Warning Event `AppRegistrationRefused` on the ConfigMap
