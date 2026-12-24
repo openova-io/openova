@@ -377,9 +377,9 @@ func (h *Handler) HandleBlueprintCurate(w http.ResponseWriter, r *http.Request) 
 		writeBadRequest(w, "invalid-blueprint-curate", "sourceOrg and blueprintName are required")
 		return
 	}
-	if !isValidK8sName(body.SourceOrg) || !strings.HasPrefix(body.BlueprintName, "bp-") {
+	if !isValidK8sName(body.SourceOrg) || !isValidK8sName(body.BlueprintName) || !strings.HasPrefix(body.BlueprintName, "bp-") {
 		writeBadRequest(w, "invalid-blueprint-curate",
-			"sourceOrg must be a valid K8s name; blueprintName must start with bp-")
+			"sourceOrg and blueprintName must be valid K8s names; blueprintName must start with bp-")
 		return
 	}
 
@@ -407,6 +407,12 @@ func (h *Handler) HandleBlueprintCurate(w http.ResponseWriter, r *http.Request) 
 			"error":  "gitea-decode",
 			"detail": fmt.Sprintf("decode source blueprint.yaml: %v", decErr),
 		})
+		return
+	}
+	// The bytes are committed as they are and the catalog names a card by its
+	// metadata.name, so they must name the folder they are committed under.
+	if reason, ok := validateCatalogBlueprintYAML(srcBytes, body.BlueprintName); !ok {
+		writeBadRequest(w, "invalid-blueprint-curate", reason)
 		return
 	}
 	// Checked before the Org and repo are ensured: a refused curate leaves nothing behind.

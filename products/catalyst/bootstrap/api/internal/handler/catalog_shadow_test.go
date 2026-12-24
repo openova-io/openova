@@ -184,7 +184,39 @@ func TestAPrivateCardNeverHidesTheSharedCard(t *testing.T) {
 	}
 }
 
-// TestAPrivateCardIsNotTheBaseOfAnEdit: the card edit and the IaC editor start
+// TestCurateRefusesAFolderThatNamesAnotherCard: curate commits the stored bytes
+// as they are, so a card must name the folder it lies in, and the folder must
+// have a valid name. The plain card of the last case is curated.
+func TestCurateRefusesAFolderThatNamesAnotherCard(t *testing.T) {
+	for _, tc := range []struct {
+		folder, cardName, wantText string
+		want                       int
+	}{
+		{"bp-innocent", "bp-seeded", "metadata.name", http.StatusBadRequest},
+		{"bp-bp-seeded", "bp-seeded", "metadata.name", http.StatusBadRequest},
+		{"bp-Not_Valid", "bp-Not_Valid", "blueprintName", http.StatusBadRequest},
+		{"bp-new", "bp-new", "", http.StatusOK},
+	} {
+		t.Run(tc.folder, func(t *testing.T) {
+			fx := newShadowFixture(t, sharedInPublic)
+			doc := validBlueprintYAML(tc.cardName, "9.9.9")
+			fx.gc.files[giteaKey("acme", sharedBlueprintsRepo, blueprintBranch, tc.folder+"/blueprint.yaml")] = []byte(doc)
+			rec := fx.curate(ownerWithoutRole, tc.folder)
+			if rec.Code != tc.want || !strings.Contains(rec.Body.String(), tc.wantText) {
+				t.Errorf("got %d %s; want %d naming %q", rec.Code, rec.Body.String(), tc.want, tc.wantText)
+			}
+			wantDoc := ""
+			if tc.want == http.StatusOK {
+				wantDoc = doc
+			}
+			if got := fx.committed(tc.folder); got != wantDoc {
+				t.Errorf("committed %q; want %q", got, wantDoc)
+			}
+		})
+	}
+}
+
+// TestAPrivateCardIsNotTheBaseOfAnEdit:the card edit and the IaC editor start
 // from the shared card, so no later step can carry a private contract field in.
 func TestAPrivateCardIsNotTheBaseOfAnEdit(t *testing.T) {
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
