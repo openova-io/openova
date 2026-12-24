@@ -365,6 +365,8 @@ echo "Fresh-prov bootstrap-kit chart set: ${#CHART_DIR[@]} charts resolved." >&2
 # neither the image list nor a guard that reads KIT_RENDER_DIR would see its
 # Pod. The tunnel list stays empty: the Pod is the same without an entry.
 # A release whose chart cannot be rendered leaves the list incomplete: exit 2.
+# KIT_IMAGE_ORIGINS: a file that receives the same refs with the kit file whose
+# release names each, "<file><TAB><ref>" (a caller that judges a ref names it).
 if [ "$LIST_MODE" = "1" ]; then
   for t in helm yq jq; do
     command -v "$t" >/dev/null 2>&1 || { echo "FATAL: $t not on PATH — cannot render the image set." >&2; exit 2; }
@@ -392,7 +394,7 @@ if [ "$LIST_MODE" = "1" ]; then
   VALUES_FROM_PLACEHOLDERS='(.spec.values // {}) as $v | reduce ((.spec.valuesFrom // [])[] | select((.targetPath // "") | test("^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$")) | select((.optional // false) | not)) as $f ($v; ($f.targetPath | split(".")) as $p | if (try getpath($p) catch true) == null then setpath($p; "valuesFrom \($f.kind)/\($f.name) \($f.valuesKey // "values.yaml")") else . end)'
   declare -A RENDERED_KEY=()
   LIST_EMPTY=(); LIST_FAILED=(); LIST_RENDERED=0; LIST_SUSPENDED=0; LIST_RELEASES=0
-  : > "$LIST_TMP/images"
+  : > "$LIST_TMP/images"; : > "${KIT_IMAGE_ORIGINS:=$LIST_TMP/origins.tsv}"
   printf 'SITE_TUNNEL_ENABLED=true\n' > "$LIST_TMP/site-tunnel.env"
   # The default is held by the self-test of check-mothership-proxy-image-path.sh
   # (a fixture component only the overlay switches on must be in the list).
@@ -445,7 +447,9 @@ if [ "$LIST_MODE" = "1" ]; then
         if [ -n "${KIT_RENDER_DIR:-}" ] && ! yq -o=json -I=0 '.' <<<"$rendered" > "$KIT_RENDER_DIR/$LIST_RENDERED.$chart.$ns.jsonl"; then
           LIST_FAILED+=("$chart ($set): its render is not YAML, so it cannot be written to KIT_RENDER_DIR"); continue
         fi
-        printf '%s\n' "$rendered" | extract_install_images packages >> "$LIST_TMP/images"
+        printf '%s\n' "$rendered" | extract_install_images packages > "$LIST_TMP/release-images"
+        cat "$LIST_TMP/release-images" >> "$LIST_TMP/images"
+        at="$BK_DIR/$f" awk '{print ENVIRON["at"] "\t" $0}' "$LIST_TMP/release-images" >> "$KIT_IMAGE_ORIGINS"
       done < "$LIST_TMP/hr.jsonl"
     done
   done

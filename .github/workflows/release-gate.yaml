@@ -139,6 +139,7 @@ jobs:
       ACCEPTANCE_PARENT_KUBECONFIG: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
       RELEASE_WRITER_KEY: ${{ secrets.RELEASE_WRITER_KEY }}
       BASTION_HARBOR_ROBOT_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
 
   end:
     name: shred the parent kubeconfig and end the flight store (also when the gate fails)
