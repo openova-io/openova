@@ -1,13 +1,14 @@
+## template: jinja
 #cloud-config
 # Node of an additional pool of the AWS provider pack: a copy of the bootstrap
 # module's worker template (../../cloudinit-worker.tftpl). Only these lines
 # differ: the node joins the server address of the facts (server_url), takes
 # its address from the cloud (no node-ip line), and carries the pool's labels
 # (node_labels) and taints (node_taints) from its join on. Everything else, the
-# registry file, the k3s release and its checksum, the feature gates from k3s
-# 1.35 on and the agent unit, is the bootstrap worker's to the line. The node
-# label key prefix and the marks directory are the installation's (main.tf
-# local.naming).
+# registry file, the k3s release and its checksum, the kubelet's external cloud
+# provider and provider ID, the feature gates from k3s 1.35 on and the agent
+# unit, is the bootstrap worker's to the line. The node label key prefix and the
+# marks directory are the installation's (main.tf local.naming).
 write_files:
   - path: /etc/rancher/k3s/registries.yaml
     permissions: '0600'
@@ -31,12 +32,13 @@ write_files:
         - "${t}"
 %{ endfor ~}
 %{ endif ~}
-%{ if tonumber(split(".", k3s_version)[1]) >= 35 ~}
       kubelet-arg:
+        - cloud-provider=external
+        - provider-id=aws:///${zone}/{{ds.meta_data.instance_id+''}}
+%{ if tonumber(split(".", k3s_version)[1]) >= 35 ~}
         - feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
 %{ endif ~}
   - path: /etc/systemd/system/k3s-agent.service
-    permissions: '0644'
     content: |
       [Unit]
       Description=k3s agent
@@ -70,11 +72,10 @@ runcmd:
         && curl -fsSL --max-time 60 -o k3s.sha256 '${k3s_release_url}/sha256sum-amd64.txt' \
         && grep ' k3s$' k3s.sha256 | sha256sum -c - \
         && break
-      [ "$i" = 5 ] && { echo "[k3s] FATAL: download or checksum failed after 5 attempts" >&2; touch ${state_dir}/k3s-install-FAILED; exit 88; }
+      [ "$i" = 5 ] && { echo "[k3s] FATAL: download or checksum failed" >&2; touch ${state_dir}/k3s-install-FAILED; exit 88; }
       sleep $((i*10))
     done
     install -m 0755 k3s /usr/local/bin/k3s
     rm -f k3s k3s.sha256
-  - systemctl daemon-reload
   - systemctl enable --now k3s-agent.service
   - touch ${state_dir}/cloud-init-complete

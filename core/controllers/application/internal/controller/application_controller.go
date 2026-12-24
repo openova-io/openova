@@ -1229,9 +1229,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			OwnerAppUID:      string(app.GetUID()),
 			OwnerAppGen:      app.GetGeneration(),
 			DisableWait:      bpDisableWait,
-			// SEC-330: the Sovereign's store listener stage, the one value
-			// every store client's address derives from.
-			OpenBaoListenerStage: r.Cfg.OpenBaoListenerStage,
 		})
 		if err != nil {
 			return r.markDegraded(ctx, app, ReasonRenderError,
@@ -1264,6 +1261,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	//     two labels: the controller's HelmRelease watch maps a change of
 	//     the release to exactly this Application by them.
 	regionfile.SetApplicationOwner(deliveries, app.GetName(), app.GetNamespace())
+	// SEC-330: the Sovereign's store listener stage, the one value every store
+	// client's address derives from. Written here, where the fan-out's and the
+	// per-region releases are one list, so no render path can leave it out.
+	if serr := render.SetListenerStage(deliveries, r.Cfg.OpenBaoListenerStage); serr != nil {
+		return r.markDegraded(ctx, app, ReasonRenderError, serr.Error())
+	}
 	files, ferr := topo.RegionFiles(deliveries)
 	if ferr != nil {
 		return r.markDegraded(ctx, app, ReasonRenderError, ferr.Error())

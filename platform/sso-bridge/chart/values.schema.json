@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "bp-sso-bridge values",
+  "type": "object",
+  "properties": {
+    "appRegistration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platformNamespaces", "releaseNamespaces", "realmNamespaces"],
+      "properties": {
+        "platformNamespaces": {
+          "description": "Namespaces of the platform that may register sign-in clients in keycloak.realm. Closed list: a new platform namespace is added here by a reviewed change of this chart.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["kube-system", "oidc-gate"]
+          }
+        },
+        "releaseNamespaces": {
+          "description": "Namespaces whose HelmReleases may get a sign-in client in keycloak.realm. Closed list: a new platform namespace is added here by a reviewed change of this chart.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["flux-system"]
+          }
+        },
+        "realmNamespaces": {
+          "description": "Namespaces whose ConfigMaps may create the realm of an Organization. Closed list: a new platform namespace is added here by a reviewed change of this chart.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["keycloak"]
+          }
+        }
+      }
+    }
+  }
+}
