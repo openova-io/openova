@@ -74,8 +74,8 @@ export type RunEvent =
   | { kind: "error"; status?: number; message: string };
 
 export interface Upstream {
-  /** One provider request on the given access token; ends the child when iteration ends or signal aborts. */
-  run(spec: RunSpec, token: string, signal: AbortSignal): AsyncIterable<RunEvent>;
+  /** One provider request on the given access token, or on a key when its place is given; ends the child when iteration ends or signal aborts. */
+  run(spec: RunSpec, token: string, signal: AbortSignal, key?: KeyPlace): AsyncIterable<RunEvent>;
   stats(): { warm: number; warmHits: number; coldStarts: number };
   close(): Promise<void>;
 }
@@ -156,6 +156,22 @@ export interface Engine {
   shutdown(): Promise<void>;
 }
 
+/** Where the key of a login is used, when the login is a key of the provider's API and not a sign-in. */
+export type KeyPlace = { platform: "anthropic" } | { platform: "aws"; region: string; workspaceId: string };
+
+/** What more is known of a login's refusal. */
+export interface Why {
+  /** Its account has nothing left to spend: until this time, or Infinity when the provider named none. */
+  spentUntil?: number;
+  /** The request may as well be the reason: the login goes on, and this is only logged. */
+  doubtful?: boolean;
+  /** The provider's words, for the log; without the token. */
+  said?: string;
+}
+
+/** What one run gets of its login. `key` is set when the token is a key. */
+export interface Given { name: string; token: string; key?: KeyPlace }
+
 /** The pool as the engine sees it. */
 export interface Logins {
   readonly size: number;
@@ -163,10 +179,10 @@ export interface Logins {
    * prefer: the login holding the conversation's cache; taken while it is usable and not far busier
    * than the others; with loose, only while its load is level with theirs. exclude: logins already tried. model: passes over logins whose limit for it is used up.
    */
-  acquire(o?: { prefer?: string; loose?: boolean; exclude?: ReadonlySet<string>; model?: string }): { name: string; token: string };
+  acquire(o?: { prefer?: string; loose?: boolean; exclude?: ReadonlySet<string>; model?: string; keysOnly?: boolean }): Given;
   /** One run of a login ended (whatever the outcome). */
   release(name: string): void;
   /** A run showed that the login itself cannot serve (401, 403, 429), not only this request. */
-  failed(name: string, token: string, status?: number, model?: string): void;
+  failed(name: string, token: string, status?: number, model?: string, why?: Why): void;
   observe(name: string, info: LimitInfo): void;
 }

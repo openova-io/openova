@@ -4,12 +4,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
-import { Credential, DOCUMENT_KEY, PERSIST_RETRY_MS, RETRY_LAST_MS, RETRY_MS, TOKEN_URL } from "../src/credential.js";
+import { Credential, DOCUMENT_KEY, PERSIST_RETRY_MS, KEY_MEMBER, RETRY_LAST_MS, RETRY_MS, TOKEN_URL } from "../src/credential.js";
 import { HttpError } from "../src/core.js";
 import { OwnedLogin } from "../src/pool.js";
 
-const SECRETS = ["acc-old-7f3a", "ref-old-91c2", "acc-new-55d0", "ref-new-0b8e", "sa-jwt-c4e1", "bao-tok-3a9f"];
-const [ACCESS, REFRESH, NEW_ACCESS, NEW_REFRESH, JWT, BAO] = SECRETS;
+const SECRETS = ["acc-old-7f3a", "ref-old-91c2", "acc-new-55d0", "ref-new-0b8e", "sa-jwt-c4e1", "bao-tok-3a9f", "key-one-44b7"];
+const [ACCESS, REFRESH, NEW_ACCESS, NEW_REFRESH, JWT, BAO, KEY] = SECRETS;
 const T0 = Date.parse("2026-12-01T09:00:00Z");
 const HOUR = 3600000;
 const [CFG, SECOND] = loadConfig({ AXON_CREDENTIAL_LOGINS: "e1,e2" }).credentials;
@@ -209,6 +209,41 @@ test("two owned logins are refreshed apart, each written back to its own path, a
   assert.equal(second.credential.accessToken(), NEW_ACCESS);
   assert.deepEqual(second.writes().map((c) => c.url), [`${CFG.openbaoAddr}/v1/mounted/data/axon/sa/axon/model-credential/e2`]);
   assert.ok(!second.calls.some((c) => c.url.endsWith("/e1")));
+});
+
+test("a document with a key is valid as it stands: no timer, no request, nothing written back", async () => {
+  const aws = { platform: "aws", region: "eu-west-1", workspaceId: "wrkspc_01Ab" };
+  for (const [more, place] of [[{}, { platform: "anthropic" }], [{ platform: "anthropic", region: "x" }, { platform: "anthropic" }], [aws, aws]] as const) {
+    const r = rig(JSON.stringify({ [KEY_MEMBER]: { key: `${KEY}\n`, ...more } }));
+    r.credential.load();
+    await r.credential.start();
+    const login = new OwnedLogin("e1", r.credential);
+    assert.deepEqual([login.token(), login.key, login.state()], [KEY, place, { state: "valid" }]);
+    assert.deepEqual([r.timers.length, r.calls.length], [0, 0]);
+  }
+  const signIn = rig(doc(T0 + HOUR));
+  signIn.credential.load();
+  assert.equal(new OwnedLogin("e1", signIn.credential).key, undefined);
+});
+
+test("a key that cannot be used leaves the login absent, and the log says what is wrong", () => {
+  const good = { key: KEY, platform: "aws", region: "eu-west-1", workspaceId: "wrkspc_01Ab" };
+  for (const [more, wrong] of [
+    [{ key: "" }, "key"], [{ key: undefined }, "key"], [{ key: `${KEY}\nx: y` }, "key"], [{ platform: "elsewhere" }, "platform"],
+    [{ region: undefined }, "region"], [{ region: "evil.example/eu-west-1" }, "region"], [{ region: "eu-west-1.evil.example" }, "region"], [{ workspaceId: undefined }, "workspaceId"], [{ workspaceId: "a b" }, "workspaceId"],
+  ] as [object, string][]) {
+    const r = rig(JSON.stringify({ [KEY_MEMBER]: { ...good, ...more } }));
+    r.credential.load();
+    assert.deepEqual([r.credential.state(), r.credential.key], [{ state: "absent" }, undefined], JSON.stringify(more));
+    assert.throws(() => r.credential.accessToken(), invalid);
+    assert.match(logs.at(-1)!, new RegExp(`cannot be used \\(${wrong} `));
+  }
+  for (const whole of [KEY, null, 7]) {
+    const r = rig(JSON.stringify({ [KEY_MEMBER]: whole }));
+    r.credential.load();
+    assert.deepEqual(r.credential.state(), { state: "absent" });
+    assert.match(logs.at(-1)!, /it is no object with a member key/);
+  }
 });
 
 test("no log line of these tests contains a token", () => {
