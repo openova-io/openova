@@ -281,6 +281,7 @@
         "enabled": {"type": "boolean"},
         "image": {"$ref": "#/definitions/image"},
         "replicas": {"type": "integer", "minimum": 1, "maximum": 4},
+        "payInApp": {"type": "boolean"},
         "host": {"anyOf": [{"const": ""}, {"$ref": "#/definitions/host"}]},
         "database": {
           "type": "object",

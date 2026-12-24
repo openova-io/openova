@@ -801,12 +801,13 @@ without the rules the test wants every target open. Argument: the root.
 {{- end }}
 
 {{- /*
-ping.payments: "true" when wallet and the payment gateway talk to each other, else nothing: both run
-and wallet.merchants names a merchant. Until then no pod gets a token, a rule or a Service for it.
+ping.payments: "true" when wallet and the payment gateway talk to each other, else nothing: both run,
+wallet.merchants names a merchant, and merchant.payInApp says that their images can. Until then no pod
+gets a token, a rule or a Service for it.
 Argument: the root.
 */ -}}
 {{- define "ping.payments" -}}
-{{- if and (include "ping.merchantOn" .) .Values.wallet.merchants (include "ping.bindings" . | fromJson) -}}
+{{- if and (include "ping.merchantOn" .) .Values.merchant.payInApp .Values.wallet.merchants (include "ping.bindings" . | fromJson) -}}
 {{- if (include "ping.service" (dict "root" . "name" "wallet") | fromYaml).enabled }}true{{ end -}}
 {{- end -}}
 {{- end }}

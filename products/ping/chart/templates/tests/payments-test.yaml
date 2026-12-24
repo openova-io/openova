@@ -98,7 +98,7 @@ spec:
             case "$from.$to" in .*|*.|*[!0-9.]*) fail "the token $file does not say how long it lives" ;; esac
             life=$(( to - from ))
             echo "life of $file: $life seconds"
-            [ "$life" -le "$LIFE" ] || fail "the token $file lives $life seconds, and $LIFE were asked for. So it is with pods that carry the label vcluster.loft.sh/managed-by: there this check must not be built. Take wallet.merchants out and tell the platform, whose own service has to check the tokens then"
+            [ "$life" -le "$LIFE" ] || fail "the token $file lives $life seconds, and $LIFE were asked for. So it is with pods that carry the label vcluster.loft.sh/managed-by: there this check must not be built. Set merchant.payInApp to false and tell the platform, whose own service has to check the tokens then"
             issuer=$(says "$file" iss)
             [ "$issuer" = "$ISSUER" ] || fail "the tokens of this cluster are made by $issuer, both programs expect $ISSUER: set merchant.clusterIssuer"
           done

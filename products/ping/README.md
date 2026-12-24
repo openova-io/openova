@@ -253,7 +253,8 @@ money are paid out with every word. It is no part of an order, and neither is th
 - `wallet` and `open` need the address of the program,
   `solana.networks.<network>.CLAIM_ESCROW_PROGRAM_ID`, and `claim`, `transfer` and `wallet` switched on, or the
   render stops. The chart names no address by itself. **Name it only together with images that contain Ping's
-  commit `404e1320`:** older ones open claim links as soon as they see it, whatever `claimLinks` says.
+  commit `404e1320`:** older ones open claim links as soon as they see it, whatever `claimLinks` says, and those from
+  before `ab92c2c6` have the address on the test network built in and open them in any case.
 - **From `wallet` on there is no way back** to a chart, values or images from before, nor to a network without
   the address: a link that holds money could not be paid out.
 
@@ -395,6 +396,7 @@ refuses it on the main network. The program and its contract live in the reposit
 | Two logins of one PostgreSQL server | `merchant.database` | Two entries of `bp-postgres`, each with a login and a database. The first owns the database: only the container `migrate` mounts it, which ends before the program starts. The program enters that database with the second login, which can delete no record; the second database stays empty. That login gets its rights when the tables are made, once: a different one later gets none |
 | The shops | `merchant.shops` | The program reads the list at its start, so a change starts new pods. `eventUrl` is the only thing that opens a way out, to its host on port 443. The program refuses an address inside the cluster, so a shop beside it is reached by its public name. The first `wallet` of a shop is written into the database and stays: another one for the same id stops the start, and so does one wallet for two shops |
 | The shops once more | `wallet.merchants` | The list that `wallet` keeps for itself: it lets nobody pay a receiver that this list does not name. A second person writes it, nobody copies it, and the render stops when the two differ. A shop that is off needs its entry too, with the same wallet, because the program writes down the first wallet of that one as well. With a shop in it `wallet` and the gateway show each other a token of their account, for ten minutes, and check it with the public keys of the cluster, so the cluster has to serve `cilium.io/v2`, and `networkPolicy.denyOthers` has to stay on |
+| Whether the app pays them | `merchant.payInApp` | `true`. With `false` `wallet` and the gateway have no way to each other: no token, no rule, no Service for port 8081, and `helm test` does not ask for one. The two lists are compared all the same. It is `false` as long as the image of one of the two does not hold these payments (that of `wallet` does when its source reads `MERCHANT_LIST_PATH`), and where the tokens of the cluster live longer than ten minutes |
 
 **The birth Job makes the two secrets of a shop**, 48 letters and digits each, and nobody carries
 them. The shop mounts the same paths with a SecretProviderClass of its own, key `password`:

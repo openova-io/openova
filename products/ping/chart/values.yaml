@@ -195,8 +195,9 @@ solana:
       V_USDC_MINT: A2bDuKAqkCKX8qgwcQ7dGibP8CQcSDFSV9J7xfSNgmfF
       # CLAIM_ESCROW_PROGRAM_ID, the program that keeps the money of a claim link, is not here: an image that
       # does not know CLAIM_LINKS_PAUSED opens claim links as soon as it sees the address, whatever claimLinks
-      # says. An installation names it together with images that do. From then on it is never taken out and
-      # never changed: a link that holds money could not be paid out.
+      # says. (Those from before Ping's commit ab92c2c6 have the address of this network built in and open them
+      # in any case.) An installation names it together with images that do. From then on it is never taken out
+      # and never changed: a link that holds money could not be paid out.
     mainnet-beta:
       SOLANA_USDC_MINT: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
 
@@ -672,6 +673,11 @@ merchant:
   enabled: false
   image: {repository: ghcr.io/openova-io/openova/ping-merchant-service, tag: "", digest: ""}
   replicas: 2
+  # Whether the app pays the shops below. false: wallet and this program have no way to each other, as with no
+  # merchant named, and `helm test` asks for none. The two lists are compared all the same. It is false as long
+  # as one of the two images does not hold these payments, and where the tokens of the cluster live longer
+  # than ten minutes: `helm test` says so.
+  payInApp: true
   # Its own public name, for shops and buyers. The same rule as for hosts holds.
   host: ""
   # Two entries of one PostgreSQL server in this namespace, in the form
@@ -717,8 +723,8 @@ merchant:
 # the same change `ping` leaves the methods of the shop. An image that knows it also takes
 # {wallet: <address>, lostSince: "2027-01-31T09:30:00Z"} there; an older one does not start with it.
 #
-# Empty, and while the payment gateway is off, wallet and the gateway have no way to each other: no token,
-# no rule, no Service for port 8081. With a merchant named the cluster has to serve cilium.io/v2.
+# Empty, and while the payment gateway or its payInApp is off, wallet and the gateway have no way to each
+# other: no token, no rule, no Service for port 8081. With a merchant named the cluster has to serve cilium.io/v2.
 wallet:
   merchants: {}
 

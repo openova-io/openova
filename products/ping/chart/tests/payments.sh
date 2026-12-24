@@ -138,6 +138,8 @@ render listed "${BASE[@]}" -f "$TMP/list.yaml"
 is "O4 with the gateway off wallet still knows whose wallets it protects, and has no way to anybody" "$(j listed 'one("Deployment"; "ping-wallet") | [env("MERCHANT_LIST_PATH"), env("MERCHANT_SERVICE_URL"), env("CLUSTER_KEYS")] | tostring') $(j listed '[runs | tokens[] | select(.audience != "openbao")] | length') $(j listed '[.[] | select(tostring | test("8081"))] | length')" '["/etc/merchants/merchants.json",null,null] 0 0'
 render nowallet "${PAY[@]}" --set services.wallet.enabled=false
 is "O5 without wallet no way opens for the gateway either" "$(j nowallet '[runs | tokens[] | select(.audience != "openbao")] | length') $(j nowallet '[policy | select(tostring | test("8081")) | .metadata.name] | names')" "0 "
+render before "${PAY[@]}" --set merchant.payInApp=false,networkPolicy.testTarget=db-rw:5432,merchant.testShop=acme-books,functionTest.enabled=true
+is "O6 with images that cannot pay from the app no way opens, and no Pod of helm test asks for one" "$(j before '[runs | tokens[] | select(.audience != "openbao")] | length') $(j before '[.[] | select(.kind != "Deployment") | select(tostring | test("8081")) | .metadata.name] | names'); $(j before '[.[] | select(.kind == "Pod") | .metadata.name] | names')" "0 ; ping-alone-test ping-fence-test ping-function-test ping-merchant-test"
 
 echo "T  tokens"
 render tested "${PAY[@]}" --set networkPolicy.testTarget=db-rw:5432,merchant.testShop=acme-books,functionTest.enabled=true --set jobs.items.grid-scan.enabled=true
@@ -248,6 +250,7 @@ refused "${DIFFER}$OFF.wallet $FOURTH is not one of $OWN.wallets." "${PAY[@]}" -
 refused "${DIFFER}$OFF.wallet $FILMS is not one of $OWN.wallets." "${PAY[@]}" --set "$OWN.wallets={$FOURTH}"
 less list ".$OWN"
 refused "${DIFFER}$OFF is off and wallet.merchants has no acme-films." "${LESS[@]}"
+refused "${DIFFER}$OFF is off and wallet.merchants has no acme-films." "${LESS[@]}" --set merchant.payInApp=false
 # One wallet at two shops, in one list and in both.
 refused "${DIFFER}$OFF.wallet $BOOKS is not one of $OWN.wallets." "${PAY[@]}" --set "$OFF.wallet=$BOOKS"
 refused "${DIFFER}wallet.merchants names $BOOKS twice, in acme-books and in acme-films." "${PAY[@]}" --set "$OFF.wallet=$BOOKS,$OWN.wallets={$BOOKS}"
@@ -263,7 +266,7 @@ A=wallet.merchants.acme-books
 for wrong in "$A.wallet=$BOOKS" "$A.wallets=null" "$A.coins=null" "$A.name=null" "$A.name=" "$A.name= Acme Books" "$A.coins={USDT}" "$A.coins={USDC,USDC}" \
   "$A.wallets={0OIl11111111111111111111111111111}" "$A.wallets={1111}" "$A.wallets={$BOOKS,$BOOKS}" "wallet.merchants.Acme.name=x" "wallet.shops=x" \
   "merchant.clusterIssuer=http://issuer.example.com" "services.web-claim.env.IOS_BUILD=adhoc-363/Ping.ipa" "services.web-claim.env.ANDROID_BUILD=android-latest/Ping.apk@sha256:$BUILDS" \
-  "services.web-claim.readiness.terminationGracePeriodSeconds=10"; do
+  "services.web-claim.readiness.terminationGracePeriodSeconds=10" "merchant.payInApp=no"; do
   refused "$SCHEMA" "${PAY[@]}" --set "$wrong"
 done
 refused "$SCHEMA" "${PAY[@]}" --set-json "$A.wallets=[]" --set-json "$A.formerWallets=[]"
@@ -414,7 +417,7 @@ for p in wallet-way-test merchant-way-test; do
 done
 is "C5 the token of the API goes to the API alone, and no token stands on a command line" "$(grep -c "token@$TMP/cluster/token .*https://api/jwks" "$TMP/asked") $(grep -c "token@$TMP/nobody .*http://other" "$TMP/asked") $(wc -l <"$TMP/asked") $(grep -c eyJ "$TMP/asked" || true)" "1 1 3 0"
 P=wallet-way-test
-VCLUSTER="So it is with pods that carry the label vcluster.loft.sh/managed-by: there this check must not be built. Take wallet.merchants out and tell the platform, whose own service has to check the tokens then"
+VCLUSTER="So it is with pods that carry the label vcluster.loft.sh/managed-by: there this check must not be built. Set merchant.payInApp to false and tell the platform, whose own service has to check the tokens then"
 way $P 403 401 401 1 "PAYMENTS-TEST fail bp-ping $P: the token $TMP/cluster/token lives 315360000 seconds, and 600 were asked for. $VCLUSTER" "" "${CLAIMS/1766570000/2081929400}"
 is "C5 that is the first question: nobody was asked before it" "$(wc -l <"$TMP/asked")" 0
 way $P 200 401 401 1 "PAYMENTS-TEST fail bp-ping $P: the token $TMP/cluster/token does not say how long it lives" "" "${CLAIMS/\"iat\":1766569400,/}"
