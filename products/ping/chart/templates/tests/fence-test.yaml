@@ -15,7 +15,8 @@ It is tried first, until it opens, because a new pod is unknown to the other mac
 once more at the end. Closed is only a connection that nobody answered in time: a name that does not
 exist or comes late and a port where nobody listens are faults of the test and fail it.
 With denyOthers off each target must be open instead, and the last line says so. That is the way to see
-that these rules close them and nothing else does.
+that these rules close them and nothing else does. With ping.payments the chart refuses it: turn
+merchant.enabled off for that run.
 No Pod mounts anything. They stay after the test, until the next one, because a tool that finds
 Pods by the release does not find the first: the result is its exit code and its termination message.
 Helm stops at the first Pod that fails, and the others may then be from an earlier test. So the last

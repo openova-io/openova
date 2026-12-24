@@ -820,6 +820,7 @@ merchant:
 wallet:
   merchants:
     acme-books: {name: Acme Books, wallets: ["11111111111111111111111111111111"], coins: [USDC]}
+    acme-films: {name: Acme Films, wallets: ["11111111111111111111111111111112"], coins: [USDC, GRID]}
 EOF
 # The node of ci/render-values.yaml is a credential, which this program does not take.
 PAY=(-f "$CI" -f "$TMP/shops.yaml" --set vendors.acme-node.enabled=false --api-versions cilium.io/v2)
@@ -929,7 +930,7 @@ is "X11 its order is one the shop may give" "$(j paytest 'one("Pod"; "ping-merch
 render payfence "${PAY[@]}" --set networkPolicy.testTarget=db-rw:5432 --api-versions cilium.io/v2
 is "X11 the test of the fence tries the payment gateway too" "$(j payfence 'one("Pod"; "ping-fence-test").spec.containers[0].env[1].value')" "ping-valkey:6379 ping-auth:80 ping-user:80 ping-merchant:80 ping-merchant-internal:8081"
 is "X11 the test of a shop names a class of its own release" "$(strangers paytest)" ""
-refused "wallet.merchants needs networkPolicy.enabled and a cluster with cilium.io/v2" -f "$CI" -f "$TMP/shops.yaml" --set vendors.acme-node.enabled=false
+refused "wallet.merchants needs networkPolicy.enabled, networkPolicy.denyOthers and a cluster with cilium.io/v2" -f "$CI" -f "$TMP/shops.yaml" --set vendors.acme-node.enabled=false
 refused "merchant.testShop: acme-toys is no entry of merchant.shops that is on" "${PAY[@]}" --set merchant.testShop=acme-toys
 refused "merchant.testShop: acme-films is no entry of merchant.shops that is on" "${PAY[@]}" --set merchant.testShop=acme-films
 refused "meet the specifications of the schema" "${PAY[@]}" --set merchant.testShop=../acme-books

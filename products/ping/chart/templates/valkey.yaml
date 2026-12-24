@@ -143,11 +143,12 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
-          # A server that hangs keeps its port open. Any answer will do, also the one that a password is
-          # missing: so a changed password never ends the server.
+          # A server that hangs keeps its port open, so `valkey-cli ping` is the better question. But every
+          # change of this pod replaces the cache, and images of transfer and wallet from before ac7e86f2 give
+          # a cache up for good after 1.2 seconds. The question comes with an update that has newer ones.
           livenessProbe:
-            exec:
-              command: [valkey-cli, ping]
+            tcpSocket:
+              port: valkey
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 6

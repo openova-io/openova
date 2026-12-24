@@ -777,26 +777,28 @@ alone compares. The program refuses a field that it does not know. Argument: the
 ping.merchantsDiffer: how the two lists of merchants differ, as a JSON list of sentences. merchant.shops
 goes to the payment gateway and wallet.merchants to wallet, which lets nobody pay when both do not name
 the same receiver. Two people write them, so the chart makes none from the other and repairs nothing:
-it says which shop and which field. Only a shop that is on is compared, because an entry of wallet stays
-when its shop is gone. A shop without the method ping gets no new money from the app, so its wallet may
-be a former one and its coins do not count. A wallet that stands in two entries is told too: wallet does
-not start with it. Argument: the root.
+it says which shop and which field. An entry of wallet may stay when its shop is gone. The wallet of a
+shop that is off is compared as well: the gateway writes down the first wallet of every shop in its list
+and refuses another one from then on, and open payments of the shop still need the entry of wallet. Its
+name and its coins do not count. A shop that is off, or without the method ping, gets no new money from
+the app, so its wallet may be a former one. A wallet that stands in two entries is told too: wallet does
+not start with it, and so no two shops can have one wallet. Argument: the root.
 */ -}}
 {{- define "ping.merchantsDiffer" -}}
 {{- $out := list -}}
 {{- range $id := keys .Values.merchant.shops | sortAlpha -}}
 {{- $shop := get $.Values.merchant.shops $id -}}
 {{- $own := get $.Values.wallet.merchants $id -}}
-{{- if and $shop.enabled (not $own) -}}
-{{- $out = append $out (printf "merchant.shops.%s is on and wallet.merchants has no %s" $id $id) -}}
-{{- else if $shop.enabled -}}
+{{- if not $own -}}
+{{- $out = append $out (printf "merchant.shops.%s is %s and wallet.merchants has no %s" $id (ternary "on" "off" $shop.enabled) $id) -}}
+{{- else -}}
 {{- range $field := list "name" "nameAr" -}}
 {{- $a := get $shop $field -}}{{- $b := get $own $field -}}
-{{- if ne $a $b }}{{ $out = append $out (printf "merchant.shops.%s.%s is %q, wallet.merchants.%s.%s is %q" $id $field $a $id $field $b) }}{{ end -}}
+{{- if and $shop.enabled (ne $a $b) }}{{ $out = append $out (printf "merchant.shops.%s.%s is %q, wallet.merchants.%s.%s is %q" $id $field $a $id $field $b) }}{{ end -}}
 {{- end -}}
 {{- $former := list -}}
 {{- range $own.formerWallets }}{{ if kindIs "map" . }}{{ $former = append $former .wallet }}{{ else }}{{ $former = append $former . }}{{ end }}{{ end -}}
-{{- $pays := has "ping" $shop.methods -}}
+{{- $pays := and $shop.enabled (has "ping" $shop.methods) -}}
 {{- if and $pays (has $shop.wallet $former) -}}
 {{- $out = append $out (printf "merchant.shops.%s.wallet is one of wallet.merchants.%s.formerWallets, where no new money goes: take ping out of merchant.shops.%s.methods" $id $id $id) -}}
 {{- else if not (has $shop.wallet (concat $own.wallets $former)) -}}

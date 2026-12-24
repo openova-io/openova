@@ -2,6 +2,7 @@
 # bp-ping chart test: bash <chart dir>/tests/payments.sh [<chart dir>]
 # The way between wallet and the payment gateway (wallet.merchants, ping.payments). Needs helm, yq, jq.
 #
+# R  The pod of the cache: no update changes it before the images on offer survive that.
 # O  Off while no merchant is named: no token, no rule, no Service, and wallet and the gateway as before.
 # T  Tokens: one pod holds a token that the gateway accepts and one a token that wallet accepts, for ten
 #    minutes, and those two alone one for the API of the cluster. No account gets a right.
@@ -32,7 +33,7 @@ jq --argjson image "$IMAGE" '{global: {imageRegistry: "registry.example.com"}, c
   services: (.services | map_values({image: $image})),
   bindings: ([("ledger", "transfer", "usersvc") | {(.): {capability: "postgres", contract: "v1", path: "mounted/data/default/shared/binding-\(.)/e1", mountPath: "/bindings/\(.)"}}] | add),
   openova: {endpoints: [{name: "app", hostname: "ping.acme.example.com"}]}}' "$TMP/values.json" >"$TMP/base.json"
-BOOKS=11111111111111111111111111111111 FILMS=11111111111111111111111111111112 THIRD=11111111111111111111111111111113
+BOOKS=11111111111111111111111111111111 FILMS=11111111111111111111111111111112 THIRD=11111111111111111111111111111113 FOURTH=11111111111111111111111111111114
 cat >"$TMP/gateway.yaml" <<YAML
 merchant:
   enabled: true
@@ -64,6 +65,7 @@ cat >"$TMP/list.yaml" <<YAML
 wallet:
   merchants:
     acme-books: {name: Acme Books, nameAr: أكمي, wallets: ["$BOOKS"], formerWallets: ["$THIRD"], coins: [USDC, GRID]}
+    acme-films: {name: Acme Films, nameAr: أكمي, wallets: ["$FILMS"], coins: [USDC, GRID]}
 YAML
 CILIUM=(--api-versions cilium.io/v2)
 BASE=(-f "$TMP/base.json" "${CILIUM[@]}")
@@ -96,8 +98,19 @@ refused() {
 }
 SCHEMA="don't meet the specifications of the schema"
 
-echo "O  off"
+echo "R  the cache"
+# Every change of this pod replaces the cache, and an image that does not find a cache again stays down or
+# goes silent until somebody starts it anew. So a change is red here until somebody has written into this
+# list which images are on offer and why they survive it. Only then the new sums go in, each beside its old one.
+#   0.1.0   the pod of the first entry of the catalog. Images of transfer and wallet from before Ping's commit
+#           ac7e86f2 do NOT survive a change: they give a cache up for good after 1.2 seconds. Those that
+#           contain it try again for ever. The trial versions from before the catalog have another pod, so
+#           the step from one of them to this chart needs such images too.
+CACHE=408ca08db8fd0815
 render none "${BASE[@]}"
+is "R1 its pod is the one of 0.1.0: an update leaves it alone. Another one? Read the list above this line" "$(j none 'one("Deployment"; "ping-valkey").spec.template' | jq -cS . | sha256sum | cut -c1-16)" "$CACHE"
+
+echo "O  off"
 render gateway "${BASE[@]}" -f "$TMP/gateway.yaml"
 render pay "${PAY[@]}"
 # The Job that makes our values has the only other token, and OpenBao is the only one to take it.
@@ -177,13 +190,12 @@ is "S9 and none while none is named" "$(j none 'one("Deployment"; "ping-web-clai
 stops() { j "$1" '[.[] | select(.kind == "Deployment" and .spec.template.spec.terminationGracePeriodSeconds) | .metadata.name + " " + (.spec.template.spec.terminationGracePeriodSeconds | tostring) + " " + (.spec.strategy | tostring)] | join("; ")'; }
 is "S10 an app download may end while the new pod already answers, and no other service waits so long" "$(stops none)" 'ping-web-claim 330 {"type":"RollingUpdate","rollingUpdate":{"maxSurge":1,"maxUnavailable":0}}'
 is "S11 one that hangs is found by a question and not given those 330 seconds" "$(j none 'one("Deployment"; "ping-web-claim").spec.template.spec.containers[0].livenessProbe | [.httpGet.path, .timeoutSeconds, .terminationGracePeriodSeconds] | join(" ")')" "/ 5 10"
-is "S11 no service is judged by its open port alone" "$(j pay '[.[] | select(.kind == "Deployment") | .metadata.name as $n | .spec.template.spec.containers[] | select(.livenessProbe.httpGet or .livenessProbe.exec | not) | $n] | join(" ")')" ""
 
 echo "L  the two lists"
-is "L1 the file of wallet: its own list, without what only the chart compares" "$(j pay 'one("ConfigMap"; "ping-wallet-merchants").data["merchants.json"]' | jq -cS .)" "{\"merchants\":[{\"formerWallets\":[\"$THIRD\"],\"id\":\"acme-books\",\"name\":\"Acme Books\",\"nameAr\":\"أكمي\",\"wallets\":[\"$BOOKS\"]}]}"
+is "L1 the file of wallet: its own list, without what only the chart compares" "$(j pay 'one("ConfigMap"; "ping-wallet-merchants").data["merchants.json"]' | jq -cS .)" "{\"merchants\":[{\"formerWallets\":[\"$THIRD\"],\"id\":\"acme-books\",\"name\":\"Acme Books\",\"nameAr\":\"أكمي\",\"wallets\":[\"$BOOKS\"]},{\"id\":\"acme-films\",\"name\":\"Acme Films\",\"nameAr\":\"أكمي\",\"wallets\":[\"$FILMS\"]}]}"
 # started <render> <render>: the Deployments whose pods the step replaces
 started() { jq -rn --slurpfile a "$OUT/$1.json" --slurpfile b "$OUT/$2.json" '($a[0] | map(select(.kind == "Deployment") | {(.metadata.name): .spec.template}) | add) as $old | [$b[0][] | select(.kind == "Deployment" and .spec.template != $old[.metadata.name]) | .metadata.name] | sort | join(" ")'; }
-render pay2 "${PAY[@]}" --set "wallet.merchants.acme-books.wallets={$BOOKS,$FILMS}"
+render pay2 "${PAY[@]}" --set "wallet.merchants.acme-books.wallets={$BOOKS,$FOURTH}"
 render pay3 "${PAY[@]}" --set merchant.shops.acme-books.maxOpenPayments=5
 is "L2 a change of one list starts the pods that read it, and no others" "$(started pay pay2); $(started pay pay3)" "ping-wallet; ping-merchant"
 # less <file> <yq path>...: the installation without these values. Helm has no way to take one away.
@@ -193,9 +205,10 @@ less() {
   yq "explode(.) | del($(IFS=,; echo "$*"))" "$TMP/$f.yaml" >"$TMP/less-$f.yaml"
 }
 LESS=("${BASE[@]}" -f "$TMP/gateway.yaml" -f "$TMP/less-shops.yaml" -f "$TMP/less-list.yaml")
-DIFFER="the two lists of merchants differ, so nobody could pay: "
-refused "${DIFFER}merchant.shops.acme-films is on and wallet.merchants has no acme-films." "${PAY[@]}" --set merchant.shops.acme-films.enabled=true
-refused "${DIFFER}merchant.shops.acme-books is on and wallet.merchants has no acme-books." "${BASE[@]}" -f "$TMP/gateway.yaml" -f "$TMP/shops.yaml"
+DIFFER="the two lists of merchants differ: "
+less list .wallet.merchants.acme-books
+refused "${DIFFER}merchant.shops.acme-books is on and wallet.merchants has no acme-books." "${LESS[@]}"
+refused "${DIFFER}merchant.shops.acme-books is on and wallet.merchants has no acme-books; merchant.shops.acme-films is off and wallet.merchants has no acme-films." "${BASE[@]}" -f "$TMP/gateway.yaml" -f "$TMP/shops.yaml"
 refused "${DIFFER}merchant.shops.acme-books.name is \"Acme Boooks\", wallet.merchants.acme-books.name is \"Acme Books\"." "${PAY[@]}" --set merchant.shops.acme-books.name="Acme Boooks"
 less list .wallet.merchants.acme-books.nameAr
 refused "merchant.shops.acme-books.nameAr is \"أكمي\", wallet.merchants.acme-books.nameAr is \"\"." "${LESS[@]}"
@@ -213,10 +226,29 @@ LOST="[{\"lostSince\":\"2026-12-24T09:30:00Z\",\"wallet\":\"$BOOKS\"}]"
 render lost "${PAY[@]}" --set 'merchant.shops.acme-books.methods={card}' --set-json 'wallet.merchants.acme-books.wallets=[]' --set-json "wallet.merchants.acme-books.formerWallets=$LOST"
 is "L3 a lost wallet: no new money, and it stays on the list with its hour" "$(j lost 'one("ConfigMap"; "ping-wallet-merchants").data["merchants.json"] | fromjson | .merchants[0] | [.wallets, .formerWallets] | tostring')" "[[],$LOST]"
 refused "acme-books.formerWallets, where no new money goes" "${PAY[@]}" --set-json 'wallet.merchants.acme-books.wallets=[]' --set-json "wallet.merchants.acme-books.formerWallets=$LOST"
-render gone "${PAY[@]}" --set merchant.shops.acme-books.enabled=false,merchant.shops.acme-books.name=Old,merchant.shops.acme-books.wallet="$FILMS"
-ok "L4 the entry of wallet may outlive the shop, and a shop that is off is not compared" test -s "$OUT/gone.json"
-refused "wallet.merchants needs networkPolicy.enabled and a cluster with cilium.io/v2" -f "$TMP/base.json" -f "$TMP/gateway.yaml" -f "$TMP/shops.yaml" -f "$TMP/list.yaml"
-refused "wallet.merchants needs networkPolicy.enabled and a cluster with cilium.io/v2" "${PAY[@]}" --set networkPolicy.enabled=false
+less shops .merchant.shops.acme-films
+render gone "${LESS[@]}"
+is "L4 the entry of wallet may outlive the shop" "$(j gone '[one("ConfigMap"; "ping-merchant", "ping-wallet-merchants").data["merchants.json"] | fromjson | .merchants | map(.id) | join(" ")] | join("; ")')" "acme-books; acme-books acme-films"
+# The gateway writes down the first wallet of every shop in its list, for good, also of one that is off.
+OFF=merchant.shops.acme-films OWN=wallet.merchants.acme-films
+less shops ".$OFF.maxPaymentMinor.GRID"
+render off "${LESS[@]}" --set "$OFF.name=Old,$OFF.nameAr="
+is "L5 the name and the coins of a shop that is off do not count" "$(j off 'one("ConfigMap"; "ping-merchant").data["merchants.json"] | fromjson | .merchants[1] | [.enabled, .name, .maxPaymentMinor.USD] | tostring')" '[false,"Old",19900]'
+render past "${PAY[@]}" --set-json "$OWN.wallets=[]" --set-json "$OWN.formerWallets=[{\"lostSince\":\"2026-12-24T09:30:00Z\",\"wallet\":\"$FILMS\"}]"
+is "L5 and its wallet may be a former one" "$(j past 'one("ConfigMap"; "ping-wallet-merchants").data["merchants.json"] | fromjson | .merchants[1].wallets | tostring')" "[]"
+refused "${DIFFER}$OFF.wallet $FOURTH is not one of $OWN.wallets." "${PAY[@]}" --set "$OFF.wallet=$FOURTH"
+refused "${DIFFER}$OFF.wallet $FILMS is not one of $OWN.wallets." "${PAY[@]}" --set "$OWN.wallets={$FOURTH}"
+less list ".$OWN"
+refused "${DIFFER}$OFF is off and wallet.merchants has no acme-films." "${LESS[@]}"
+# One wallet at two shops, in one list and in both.
+refused "${DIFFER}$OFF.wallet $BOOKS is not one of $OWN.wallets." "${PAY[@]}" --set "$OFF.wallet=$BOOKS"
+refused "${DIFFER}wallet.merchants names $BOOKS twice, in acme-books and in acme-films." "${PAY[@]}" --set "$OFF.wallet=$BOOKS,$OWN.wallets={$BOOKS}"
+NEEDS="wallet.merchants needs networkPolicy.enabled, networkPolicy.denyOthers and a cluster with cilium.io/v2"
+refused "$NEEDS" -f "$TMP/base.json" -f "$TMP/gateway.yaml" -f "$TMP/shops.yaml" -f "$TMP/list.yaml"
+refused "$NEEDS" "${PAY[@]}" --set networkPolicy.enabled=false
+refused "$NEEDS" "${PAY[@]}" --set networkPolicy.denyOthers=false
+render nodeny "${PAY[@]}" --set networkPolicy.denyOthers=false,merchant.enabled=false
+is "L6 with the gateway off the deny rules may go, for the test that shows what they do" "$(j nodeny '[policy | select(.spec.ingressDeny or .spec.egressDeny)] | length')" 0
 
 echo "V  wrong values"
 A=wallet.merchants.acme-books

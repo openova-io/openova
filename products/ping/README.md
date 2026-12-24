@@ -143,14 +143,18 @@ list. So it waits for a class of its own, and the old pod serves until the new o
 
 - **Not so the cache and the gate:** their old pod stops first. Until the new one runs, `auth`, `claim`
   and `transfer` are not ready without the cache, and the back office is away without the gate.
-- **The old class goes with the update.** An old pod keeps its files. But one that is evicted, drained or
-  deleted before the new pod is ready, or whose machine restarts, does not come back: only the new one
-  does. The pod of a scheduled job that has not mounted its files by then waits until its time limit and
-  the job fails. Its next time is the second try.
+- **The old class stays.** An old pod that is evicted, drained or deleted before the new one is ready
+  still finds its own list, and so does the pod of a scheduled job. No later update removes a class, nor
+  does an uninstall: they hold paths and no values, and whoever removes a release names those that stay.
+- **The way back needs two settings in the HelmRelease**, `upgrade: {serverSideApply: enabled}` and
+  `rollback: {serverSideApply: enabled}`, or it stops at a class that was kept. The words of that fault
+  and the way by hand stand in [values.yaml](chart/values.yaml), at `openbao`.
 - **A class that changes replaces its pods.** The address of OpenBao stands in every class. When the
   platform changes `global.openbaoListenerStage` and the address changes with it, every Deployment with
-  a credential gets new pods at once, the cache too.
-- `helm rollback` brings the old classes back, and what is said here holds for it as well.
+  a credential gets new pods at once, the cache too. **So the stage stays as it is until the images of
+  `transfer` and `wallet` contain Ping's commit `ac7e86f2`:** older ones give a cache up for good after 1.2
+  seconds, and somebody has to start them anew. No test of the chart sees that change, because the value
+  comes from the platform.
 
 **Only an update shows such a fault.** A render, a test with the images and a first installation all pass,
 because there every pod waits for a class that does not exist yet. So a change to what a pod mounts is
@@ -363,7 +367,7 @@ refuses it on the main network. The program and its contract live in the reposit
 | A public name | `merchant.host` | One name for shops and buyers. Port 8081 is for `wallet` and the probes: it has a Service of its own, no route, and only the pod of `wallet` reaches it |
 | Two logins of one PostgreSQL server | `merchant.database` | Two entries of `bp-postgres`, each with a login and a database. The first owns the database: only the container `migrate` mounts it, which ends before the program starts. The program enters that database with the second login, which can delete no record; the second database stays empty. That login gets its rights when the tables are made, once: a different one later gets none |
 | The shops | `merchant.shops` | The program reads the list at its start, so a change starts new pods. `eventUrl` is the only thing that opens a way out, to its host on port 443. The program refuses an address inside the cluster, so a shop beside it is reached by its public name. The first `wallet` of a shop is written into the database and stays: another one for the same id stops the start, and so does one wallet for two shops |
-| The shops once more | `wallet.merchants` | The list that `wallet` keeps for itself: it lets nobody pay a receiver that this list does not name. A second person writes it, nobody copies it, and the render stops when it differs from a shop that is on. With a shop in it `wallet` and the gateway show each other a token of their account, for ten minutes, and check it with the public keys of the cluster, so the cluster has to serve `cilium.io/v2` |
+| The shops once more | `wallet.merchants` | The list that `wallet` keeps for itself: it lets nobody pay a receiver that this list does not name. A second person writes it, nobody copies it, and the render stops when the two differ. A shop that is off needs its entry too, with the same wallet, because the program writes down the first wallet of that one as well. With a shop in it `wallet` and the gateway show each other a token of their account, for ten minutes, and check it with the public keys of the cluster, so the cluster has to serve `cilium.io/v2`, and `networkPolicy.denyOthers` has to stay on |
 
 **The birth Job makes the two secrets of a shop**, 48 letters and digits each, and nobody carries
 them. The shop mounts the same paths with a SecretProviderClass of its own, key `password`:
@@ -409,7 +413,8 @@ it from the same namespace.
 
 The result is the exit code, the last line of the log and the termination message of each Pod. With
 `denyOthers` off the same test wants every target open, and its last line says `WITHOUT the deny rules`:
-that shows that these rules close them and nothing else does.
+that shows that these rules close them and nothing else does. With a shop in `wallet.merchants` turn
+`merchant.enabled` off for that run, or the chart refuses it.
 
 Both Pods stay until the next test, also after `helm uninstall`. Helm stops at the first Pod that fails,
 so read the revision and the time in the last line: the other Pod may be from an earlier test.

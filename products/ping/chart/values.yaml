@@ -681,7 +681,10 @@ merchant:
 # not name, and it takes the name on the buyer's screen from here, whatever the payment gateway says. An
 # address has no check digit, and money that went to a wrong one is gone. So this list is written by a
 # second person, from what the merchant said, never copied from merchant.shops, and the chart makes none
-# of the two from the other. The render stops when a shop that is on differs, and names shop and field.
+# of the two from the other. The render stops when they differ, and names shop and field. For a shop that
+# is off only the wallet counts: the payment gateway accepts the first one of each shop for good, also of
+# one that is off. So a new shop starts with a wallet that is current, never with a former one: the chart
+# cannot know that it is new. An entry here may stay when its shop is gone.
 #
 #   acme-books:
 #     name: Acme Books              # as in merchant.shops, and nameAr if it has one
@@ -709,7 +712,8 @@ networkPolicy:
   # Stores outside the namespace of the release, as NetworkPolicy peers.
   stores: []
   # Closes the pods of the release for every other pod, the other products of the namespace too, and
-  # keeps the pods that need nobody inside the cluster from all of it. Needs Cilium.
+  # keeps the pods that need nobody inside the cluster from all of it. Needs Cilium. With a merchant in
+  # wallet.merchants and the payment gateway on it cannot be turned off.
   denyOthers: true
   # <Service>:<port> of a pod of the namespace that is not of this release, the database server for
   # example. `helm test` then tries the rules on the cluster, and this one must open, and with
