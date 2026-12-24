@@ -156,6 +156,17 @@ spec:
         - name: chepherd
           image: {{ include "agenity.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # ~/.claude.json is a link to the file on the volume, and not a mount
+          # of that one file. All agents share the file. Claude Code writes a
+          # new one beside it and renames it over the old one; over a mount
+          # that cannot be done, so it emptied the file and wrote it anew, and
+          # an agent that started in that moment stopped at "Configuration
+          # error".
+          command:
+            - sh
+            - -c
+            - ln -sfn /var/chepherd/state/claude-home/.claude.json /home/chepherd/.claude.json && exec /usr/local/bin/chepherd-entrypoint "$@"
+            - workspace
           args:
             - run
             - --headless          # Pod mode: no TUI, runtime + WS + MCP HTTP
@@ -277,9 +288,6 @@ spec:
             - name: state
               mountPath: /home/chepherd/.claude
               subPath: claude-home/.claude
-            - name: state
-              mountPath: /home/chepherd/.claude.json
-              subPath: claude-home/.claude.json
             - name: daemon-lookup
               mountPath: /var/chepherd/daemon-lookup
               readOnly: true

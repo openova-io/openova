@@ -69,10 +69,15 @@ names="$(yq '[.spec.template.spec.initContainers[].name, .spec.template.spec.con
 
 echo "[own-sign-in] 2. the home is on the persistent volume"
 chepherd='.spec.template.spec.containers[] | select(.name == "chepherd")'
-for m in /home/chepherd/.claude:claude-home/.claude /home/chepherd/.claude.json:claude-home/.claude.json; do
+for m in /home/chepherd/.claude:claude-home/.claude /var/chepherd/state:; do
   got="$(yq "$chepherd | .volumeMounts[] | select(.mountPath == \"${m%%:*}\") | .name + \" \" + .subPath" <<<"$sts")"
   [ "$got" = "state ${m#*:}" ] || fail "${m%%:*} is mounted as '$got', not from the state claim"
 done
+# A mount of the one file could only be emptied and written anew, not replaced.
+[ "$(yq "[$chepherd | .volumeMounts[] | select(.mountPath == \"/home/chepherd/.claude.json\")] | length" <<<"$sts")" = 0 ] || fail "~/.claude.json is a mount of one file"
+got="$(yq "$chepherd | .command | join(\" \")" <<<"$sts")"
+want='sh -c ln -sfn /var/chepherd/state/claude-home/.claude.json /home/chepherd/.claude.json && exec /usr/local/bin/chepherd-entrypoint "$@" workspace'
+[ "$got" = "$want" ] || fail "the workspace starts with '$got', so ~/.claude.json does not lead to the volume"
 [ "$(yq '.spec.volumeClaimTemplates[0].metadata.name' <<<"$sts")" = state ] || fail "state is not a volume claim"
 [ "$(yq '[.spec.template.spec.volumes[] | select(.name == "state")] | length' <<<"$sts")" = 0 ] || fail "state is an emptyDir in the default install"
 init="$(yq '.spec.template.spec.initContainers[] | select(.name == "workspace-home") | .command[2]' <<<"$sts")"
@@ -97,7 +102,7 @@ grep -qF 'OPENOVA_MCP_RS256_PUBKEY_SET=$(cat' <<<"$(yq -p json '.mcpServers.open
 echo "[own-sign-in] 5. the account and the request"
 [ "$(yq '.spec.template.spec.serviceAccountName' <<<"$sts")" = agenity ] || fail "the workspace does not run as agenity"
 [ "$(yq '.spec.template.spec.automountServiceAccountToken' <<<"$sts")" = false ] || fail "the account token is mounted into every container"
-[ "$(yq 'select(.kind == "ServiceAccount") | .metadata.name + " " + (.automountServiceAccountToken | tostring)' <<<"$all")" = "agenity false" ] || fail "no account agenity without a mounted token"
+[ "$(yq -N 'select(.kind == "ServiceAccount" and .metadata.name != "agenity-gate") | .metadata.name + " " + (.automountServiceAccountToken | tostring)' <<<"$all")" = "agenity false" ] || fail "no account agenity without a mounted token"
 mounts="$(yq '[(.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | select(.volumeMounts[]?.name == "tool-identity-account") | .name] | join(" ")' <<<"$sts")"
 [ "$mounts" = "tool-identity-init tool-identity" ] || fail "the account token is mounted by '$mounts'"
 [ "$(yq '.spec.template.spec.volumes[] | select(.name == "tool-identity-account") | .projected.sources[0].serviceAccountToken.expirationSeconds' <<<"$sts")" = 3600 ] || fail "the account token is not projected"
