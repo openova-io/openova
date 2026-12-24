@@ -114,8 +114,7 @@ done
 # Without the negative cases a detector that flags everything would also pass.
 detect() {
   # stdin: a Service-list JSON.
-  # stdout: one "ns/name<TAB>type<TAB>ports<TAB>age_seconds<TAB>gateway|-" line
-  # per hit; "gateway" is a Service that a gateway controller made.
+  # stdout: one "ns/name<TAB>type<TAB>ports<TAB>age_seconds" line per hit.
   #
   # age_seconds is -1 when metadata.creationTimestamp is absent or unparseable.
   # -1 must never be treated as "young": an unknown age is exactly the case
@@ -142,13 +141,87 @@ for s in d.get("items",[]):
     nps=[p.get("nodePort") for p in (sp.get("ports") or []) if p.get("nodePort")]
     if sp.get("type")=="NodePort" or nps:
         m=s.get("metadata",{}) or {}
-        gw="io.cilium.gateway/owning-gateway" in (m.get("labels") or {}) or any(
-            o.get("kind")=="Gateway" for o in (m.get("ownerReferences") or []))
-        print("%s/%s\t%s\t%s\t%d\t%s" % (m.get("namespace","?"), m.get("name","?"),
+        print("%s/%s\t%s\t%s\t%d" % (m.get("namespace","?"), m.get("name","?"),
                                      sp.get("type","?"),
-                                     ",".join(str(n) for n in nps) or "-", age(m),
-                                     "gateway" if gw else "-"))
+                                     ",".join(str(n) for n in nps) or "-", age(m)))
 '
+}
+
+# Which Services did a gateway controller make? A second pass over the same
+# list, in awk, because the conformance image has bash, python3 and kubectl but
+# no jq, and the repository takes no new Python.
+#
+# It walks the JSON by structure, so the layout does not matter (kubectl
+# indents, a fixture may not) and the same words in an annotation, a selector or
+# a string do not count. A Service is marked when, in its own metadata,
+#   - labels has the key io.cilium.gateway/owning-gateway, or
+#   - one of ownerReferences has the kind Gateway.
+gateway_services() {
+  # stdin: a Service-list JSON.
+  # stdout: one "ns/name" line per marked Service.
+  # Exit 2 when the input is not one complete JSON document.
+  LC_ALL=C awk '
+    function enter(c,   step) {
+      step = kind[depth]=="{" ? key[depth] : "[]"
+      path[depth+1] = depth ? path[depth] SEP step : ""
+      depth++; kind[depth] = c; key[depth] = ""; wantkey[depth] = (c=="{")
+      if (path[depth]==ITEM) { ns = "?"; name = "?"; gateway = 0 }
+    }
+    function leave(c) {
+      if (!depth || kind[depth]!=c) { broken = 1; exit 2 }
+      if (path[depth]==ITEM && gateway) print ns "/" name
+      depth--
+    }
+    function text(s) {
+      if (!depth) { broken = 1; exit 2 }
+      if (wantkey[depth]) {
+        key[depth] = s; wantkey[depth] = 0
+        if (path[depth]==META SEP "labels" && s=="io.cilium.gateway/owning-gateway") gateway = 1
+        return
+      }
+      if (path[depth]==META && key[depth]=="namespace") ns = s
+      if (path[depth]==META && key[depth]=="name") name = s
+      if (path[depth]==META SEP "ownerReferences" SEP "[]" && key[depth]=="kind" && s=="Gateway") gateway = 1
+    }
+    BEGIN { SEP = "\t"; ITEM = SEP "items" SEP "[]"; META = ITEM SEP "metadata" }
+    {
+      rest = $0
+      while (1) {
+        sub(/^[ \t\r]+/, "", rest)
+        if (rest=="") break
+        c = substr(rest, 1, 1); used = 1
+        if (c=="\"") {
+          if (!match(rest, /^"[^"\\]*(\\.[^"\\]*)*"/)) { broken = 1; exit 2 }
+          used = RLENGTH; text(substr(rest, 2, used-2))
+        }
+        else if (c=="{" || c=="[") { enter(c); documents += (depth==1) }
+        else if (c=="}") leave("{")
+        else if (c=="]") leave("[")
+        else if (c==",") wantkey[depth] = (kind[depth]=="{")
+        else if (c!=":") {
+          if (!match(rest, /^[-+.0-9A-Za-z]+/)) { broken = 1; exit 2 }
+          used = RLENGTH
+        }
+        rest = substr(rest, used+1)
+      }
+    }
+    END { if (broken || depth || documents!=1) exit 2 }
+  '
+}
+
+# The rows of detect with a fifth column, "gateway" or "-". $1 is the Service
+# list, $2 the rows. It fails when the list cannot be walked: a Gateway whose
+# mark is unknown must not be reported as somebody else's Service.
+with_maker() {
+  local marked row nl=$'\n'
+  marked="$(printf '%s' "$1" | gateway_services)" || return 2
+  [ -n "$2" ] || return 0
+  printf '%s\n' "$2" | while IFS= read -r row; do
+    case "${nl}${marked}${nl}" in
+      *"${nl}${row%%$'\t'*}${nl}"*) printf '%s\tgateway\n' "${row}" ;;
+      *)                            printf '%s\t-\n' "${row}" ;;
+    esac
+  done
 }
 
 # seconds -> compact human age, for the report only.
@@ -195,11 +268,30 @@ FIXTURE='{"items":[
  {"metadata":{"namespace":"t","name":"cm-acme-http-solver-fresh","creationTimestamp":"'"${FRESH_TS}"'"},"spec":{"type":"NodePort","ports":[{"nodePort":30111}]}},
  {"metadata":{"namespace":"t","name":"cm-acme-http-solver-stuck","creationTimestamp":"2026-05-23T10:00:00Z"},"spec":{"type":"NodePort","ports":[{"nodePort":30222}]}},
  {"metadata":{"namespace":"kube-system","name":"cilium-gateway-x","ownerReferences":[{"kind":"Gateway","name":"x"}]},"spec":{"type":"NodePort","ports":[{"nodePort":30333}]}},
- {"metadata":{"namespace":"kube-system","name":"someone-elses"},"spec":{"type":"NodePort","ports":[{"nodePort":30444}]}}
+ {"metadata":{"namespace":"kube-system","name":"someone-elses"},"spec":{"type":"NodePort","ports":[{"nodePort":30444}]}},
+ {
+   "metadata": {
+     "labels": {
+       "io.cilium.gateway/owning-gateway": "y"
+     },
+     "name": "cilium-gateway-y",
+     "namespace": "kube-system"
+   },
+   "spec": {
+     "ports": [
+       {
+         "nodePort": 30555
+       }
+     ],
+     "type": "LoadBalancer"
+   }
+ },
+ {"metadata":{"namespace":"kube-system","name":"only-mentions-a-gateway","annotations":{"io.cilium.gateway/owning-gateway":"z","note":"}]} \"ownerReferences\":[{\"kind\":\"Gateway\"}]"},"ownerReferences":[{"kind":"DaemonSet","name":"Gateway"}]},"spec":{"type":"NodePort","selector":{"io.cilium.gateway/owning-gateway":"z"},"ports":[{"nodePort":30666}]}}
 ]}'
 
 ST="$(printf '%s' "$FIXTURE" | detect || true)"
 st_fail() { echo "SELF-TEST FAIL: $1" >&2; echo "detector output was:" >&2; printf '%s\n' "$ST" >&2; exit 2; }
+ST="$(with_maker "$FIXTURE" "$ST")" || st_fail "the gateway pass could not read the fixture"
 
 printf '%s' "$ST" | grep -q 'typed-nodeport'   || st_fail "a type=NodePort Service was NOT detected"
 printf '%s' "$ST" | grep -q 'lb-with-nodeport' || st_fail "a LoadBalancer carrying a nodePort was NOT detected (the #5348 shape)"
@@ -231,12 +323,20 @@ A_STUCK="$(printf '%s' "$ST" | awk -F'\t' '$1=="t/cm-acme-http-solver-stuck"{pri
   || st_fail "an owned non-solver was misclassified"
 
 # --- the Service of a Gateway in kube-system is ours -----------------------
-M_GATEWAY="$(printf '%s' "$ST" | awk -F'\t' '$1=="kube-system/cilium-gateway-x"{print $5}')"
-M_OTHER="$(printf '%s' "$ST" | awk -F'\t' '$1=="kube-system/someone-elses"{print $5}')"
-[ "$(classify kube-system cilium-gateway-x 999999 "${M_GATEWAY}")" = "OURS" ] \
-  || st_fail "a node port on the Service of a Gateway in kube-system passes as foreign"
-[ "$(classify kube-system someone-elses 999999 "${M_OTHER}")" = "FOREIGN" ] \
-  || st_fail "a kube-system Service that no Gateway owns was misclassified"
+# Marked by its owner (x) or by its label (y, in the layout kubectl prints);
+# never by the same words elsewhere in the Service.
+maker_in_st() { printf '%s\n' "$ST" | awk -F'\t' -v s="kube-system/$1" '$1==s{print $5}'; }
+for gw_svc in cilium-gateway-x cilium-gateway-y; do
+  [ "$(classify kube-system "${gw_svc}" 999999 "$(maker_in_st "${gw_svc}")")" = "OURS" ] \
+    || st_fail "a node port on the Service of a Gateway in kube-system passes as foreign (${gw_svc})"
+done
+for other_svc in someone-elses only-mentions-a-gateway; do
+  [ "$(maker_in_st "${other_svc}")" = "-" ] \
+    || st_fail "a kube-system Service that no Gateway owns has no '-' mark (${other_svc})"
+  [ "$(classify kube-system "${other_svc}" 999999 "$(maker_in_st "${other_svc}")")" = "FOREIGN" ] \
+    || st_fail "a kube-system Service that no Gateway owns was misclassified (${other_svc})"
+done
+with_maker "${FIXTURE%?}" "" && st_fail "a cut-off Service list was accepted by the gateway pass"
 
 echo "OK — detector self-test passed (catches typed + LB-carried, ignores 0 and"
 echo "   ClusterIP, and separates a transient solver from a stuck one by age)."
@@ -268,6 +368,10 @@ fi
 
 TOTAL="$(printf '%s' "${RAW}" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("items",[])))')"
 HITS="$(printf '%s' "${RAW}" | detect || true)"
+HITS="$(with_maker "${RAW}" "${HITS}")" || {
+  echo "ERROR: the Service list could not be walked for the Services of Gateways." >&2
+  exit 2
+}
 
 OWNED=""; FOREIGN=""; EPHEMERAL=""; STUCK_OURS=""; STUCK_FOREIGN=""; FATAL=0
 if [ -n "${HITS}" ]; then
