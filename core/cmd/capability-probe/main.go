@@ -2,7 +2,7 @@
 // (docs/adr/0020, S7 and S11; contract files platform/_capabilities/<name>.yaml).
 //
 //	capability-probe --probe <name> --binding-dir <dir>   read the contract keys as files in <dir>, check
-//	                                                      every required key is present and well formed,
+//	                                                      every key is present and well formed,
 //	                                                      then exercise the service
 //	capability-probe --probe <name> --binding-dir <dir> --keys-only   only check the keys (readiness)
 //	capability-probe --idle                               wait until the pod is stopped (the idle consumer

@@ -459,21 +459,20 @@ spec:
     # Keycloak sovereign-realm SSO (silent via catalyst-pin), and seeds the
     # SPA bootstrap token (spaTokenSeed -> /app/?token=sso) so the User lands
     # on the workspace with NO paste. clientId is pinned per-Org so each Org
-    # registers a distinct KC client (matches the live agnstar
-    # agenity-agnstar). The chart derives the same agenity-<slug> from the
-    # hostname when clientId is empty; pinning it makes the contract explicit.
+    # registers a distinct KC client. allowedGroups admits the members of
+    # this Org only: the realm is the whole Sovereign's (workspacegate).
     oidcGate:
       enabled: true
       clientId: agenity-{{.Subdomain}}
+      allowedGroups:
+        - {{.Subdomain}}
       # #6314 — the gate's BROWSER-facing Keycloak issuer is auth.<issuerHost>,
       # and it must name the SOVEREIGN, not this Org's zone. Without this key
       # the chart falls back to sovereignFqdn (set two lines above to
       # <slug>.<pool> so the MCP catalyst-api URL reaches the ORG console), and
       # the gate rendered --oidc-issuer-url/--login-url against
-      # auth.<slug>.<pool> — a host with NO HTTPRoute on any Sovereign. Measured
-      # on hw296 2026-08-14: auth.walkthree.omani.trade → envoy 404 (bare, no
-      # Keycloak body) while auth.hw296.omani.works → 200, so the User's
-      # agenity console login dead-ended at the redirect and the workspace was
+      # auth.<slug>.<pool> — a host with NO HTTPRoute on any Sovereign, so the
+      # User's agenity console login ended at a 404 and the workspace was
       # unreachable in a browser (UAT row 219). The gate's BACK-channel already
       # dials the sovereign Keycloak Service + the sovereign realm, so this makes
       # the two channels agree. Proven live by the Application-CR install path,

@@ -29,7 +29,8 @@ var tenantSlugRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)
 
 // reservedSlugs are the slugs no Organization may take: platform names,
 // provider codes, retired zone codes, environment types, and every namespace
-// of the bootstrap kit. An Organization's slug names its namespace on the
+// of the bootstrap kit, and the groups and roles of the Sovereign's realm (the
+// slug also names the Organization's group there). An Organization's slug names its namespace on the
 // host cluster, so a slug equal to a platform namespace would take that
 // namespace over. The words are those of the not.enum list of spec.slug in
 // products/catalyst/chart/crds/organization.yaml without the words that name
@@ -50,6 +51,9 @@ var reservedSlugs = func() map[string]bool {
 		oidc-gate openbao opentelemetry ops-records powerdns powerdns-admin reflector
 		reloader seaweedfs shared-data sigstore-system sso-bridge
 		tempo trivy-system valkey velero vllm vpa
+		admin catalyst-admin catalyst-developer catalyst-operator catalyst-owner catalyst-viewer
+		developer openova-users operator org-admin owner sovereign-admin sovereign-admins sovereign-ops
+		sovereign-viewers viewer
 	`) {
 		m[s] = true
 	}
@@ -296,7 +300,7 @@ type createOrgRequest struct {
 	// stays `pending_payment` until billing settlement calls the internal
 	// launch endpoint. The marketplace funnel sets this so a checkout that
 	// 400s (bad/unseeded voucher, payment declined) can NEVER leave a
-	// provisioned Org behind — the integrity gap from the hw235 walk. All
+	// provisioned Org behind — the integrity gap from a live walk. All
 	// other callers (BSS door, direct API) omit it and keep launching
 	// immediately, so this change is inert for every non-funnel path.
 	DeferLaunch bool `json:"defer_launch"`

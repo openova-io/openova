@@ -37,6 +37,11 @@ metadata:
   labels:
     catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
     catalyst.openova.io/component: cilium-gateway
+  annotations:
+    # external-dns skips a route whose controller is another one. The console's
+    # name is published from the gateway that serves the console; read from this
+    # route too, it would carry the shared gateway's address as a second target.
+    external-dns.alpha.kubernetes.io/controller: cilium-gateway-console
 spec:
   parentRefs:
     - group: gateway.networking.k8s.io

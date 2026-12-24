@@ -477,6 +477,27 @@ func TestRunEdgeMissing(t *testing.T) {
 		"2 finding(s).")
 }
 
+// The switch stands only in a values document of the kit, which the release
+// reads through valuesFrom: the render must see it, as the cluster does.
+func TestRunSwitchInAValuesDocument(t *testing.T) {
+	needTools(t)
+	f := fixture()
+	f["clusters/_template/bootstrap-kit/25-app.yaml"] = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-defaults
+  namespace: flux-system
+data:
+  values.yaml: |
+    sso:
+      enabled: ${APP_SSO:=false}
+---
+` + hr("25", "bp-app", "bp-app", "  valuesFrom:\n    - kind: ConfigMap\n      name: app-defaults\n")
+	expect(t, f, 1,
+		"kit-spc-depends: FINDING "+shared+" (pack alpha, primary): flux-system/bp-app (clusters/_template/bootstrap-kit/25-app.yaml, chart bp-app) renders SecretProviderClass app/app-sso, and its spec.dependsOn does not name flux-system/bp-secrets-store-csi",
+		"2 finding(s).")
+}
+
 func TestRunPackKitWithoutTheDriver(t *testing.T) {
 	needTools(t)
 	f := fixture()

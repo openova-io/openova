@@ -49,6 +49,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/workspacegate"
 )
 
 // previewDefaultRegion — placeholder region stamped on a topology
@@ -171,8 +172,8 @@ func applicationUpdateRequestNormalize(b applicationUpdateRequest) applicationUp
 // so every Save stored a bare STRING and discarded the rest of what the console
 // sent — `targets[]` (the whole #3969 per-region model the PlacementEditor
 // submits: region, cluster, vcluster, role, standbyType), plus `vcluster` and
-// `clusters` (#3373). Two consequences, both measured on hw293
-// (dep a0077ba47e3720e5):
+// `clusters` (#3373). Two consequences, both measured live
+// on a Sovereign:
 //
 //  1. `spec.placement.targets` was never written by anything, while the
 //     TopologyTab reads it as rung 2 of its resolution chain — so the per-target
@@ -455,7 +456,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 	// #6136 — read through placementFromSpec, the dual-form seam (#5422), NOT a
 	// raw NestedString. `spec.placement` is dual-form by CRD design, and a raw
 	// string read returns ok=false against the object form — so on any
-	// object-form Application (hw293's `uat50-ahs-pg`) curMode was "" and the
+	// object-form Application (measured live) curMode was "" and the
 	// destructive-transition gate below compared against an empty current
 	// posture. `topologyTransitionAllowed("", …)` cannot see an active-active →
 	// singleton scale-down, so the `?force=true` confirmation silently never
@@ -605,6 +606,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 
 // applicationUpdatePatch makes the edit of body on patched.
 func applicationUpdatePatch(patched *unstructured.Unstructured, body applicationUpdateRequest) {
+	defer workspacegate.Keep(patched)()
 	curPlacementRaw, _, _ := unstructured.NestedFieldCopy(patched.Object, "spec", "placement")
 	if body.BlueprintRef != nil && strings.TrimSpace(body.BlueprintRef.Version) != "" {
 		_ = unstructured.SetNestedField(patched.Object, body.BlueprintRef.Version, "spec", "blueprintRef", "version")
@@ -636,8 +638,7 @@ func applicationUpdatePatch(patched *unstructured.Unstructured, body application
 		// (defaultedParameters); this door never re-derived it, so a Save that
 		// moved an Application to active-hot-standby left
 		// `spec.parameters.topology.mode: singleton` in place and the
-		// HelmRelease went on rendering a singleton. Measured on hw293: PUT
-		// 200, generation bumped, parameters.topology still singleton.
+		// HelmRelease went on rendering a singleton.
 		//
 		// Only on a placement-ONLY edit: a caller who sent `parameters`
 		// explicitly is authoritative over their own tree and is never

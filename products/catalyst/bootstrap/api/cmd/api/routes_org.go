@@ -60,7 +60,7 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// the shared install core, so the bp-agenity solo agent's openova-mcp
 	// create_application tool can install Applications in the User's own
 	// Org. `/api/v1/org/applications` is already on the OrgScopeGuard
-	// allowlist (org_scope.go orgSafePathPrefixes) — no surface widening.
+	// allowlist (internal/orgaccess orgSafePathPrefixes) — no surface widening.
 	rg.Post("/api/v1/org/applications", h.HandleOrgApplicationInstall)
 
 	// #4113 — the TRUE per-Org Apps projection. GET companion to the
@@ -73,7 +73,7 @@ func registerSessionOrg(rg chi.Router, d routeDeps) {
 	// #4110 own-org binding) and projects each as a card with its open URL
 	// derived from the Org namespace's HTTPRoute set — so agenity surfaces
 	// with a working Open link. Already on the OrgScopeGuard allowlist
-	// (org_scope.go orgSafePathPrefixes) — no surface widening.
+	// (internal/orgaccess orgSafePathPrefixes) — no surface widening.
 	rg.Get("/api/v1/org/applications", h.HandleOrgApplications)
 
 	// A customer reads, upgrades and uninstalls their OWN Application. The

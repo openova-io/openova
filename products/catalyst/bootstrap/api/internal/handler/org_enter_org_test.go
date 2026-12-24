@@ -19,6 +19,7 @@ import (
 
 	auth "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	handoverjwt "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	store "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -37,8 +38,8 @@ func TestEnterOrgCallerIsAdmin(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := enterOrgCallerIsAdmin(tc.claims); got != tc.want {
-				t.Errorf("enterOrgCallerIsAdmin = %v, want %v", got, tc.want)
+			if got := orgaccess.HasAdminRole(tc.claims); got != tc.want {
+				t.Errorf("HasAdminRole = %v, want %v", got, tc.want)
 			}
 		})
 	}
