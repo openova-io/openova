@@ -144,6 +144,7 @@ on:
       - 'platform/postgres/blueprint.yaml'
       - 'platform/virtual-machine/blueprint.yaml'
       - 'platform/wordpress-tenant/image/Dockerfile'
+      - 'products/agenity/blueprint.yaml'
       - 'products/axon/src/config.ts'
       - 'products/axon/src/credential.ts'
       - 'products/catalyst/bootstrap/api/cmd/api/main.go'
