@@ -399,11 +399,15 @@ cilium:
     # agent or the proxy on every node.
     rollOutPods: true
 
-  # Pod resource requests/limits — tuned for k3s on cx32 (8 vCPU / 16 GB)
+  # Pod resource requests/limits. The agent uses 54m CPU and 310Mi at the
+  # most: the memory request stands above that use, because a Pod above its
+  # request is evicted first when a machine runs short, and the machine's
+  # network goes with it (rule and ceiling: tools/guards/cmd/kit-policies/agents.go).
+  # The values cloud-init and the first boot install Cilium with are the same.
   resources:
     requests:
       cpu: 100m
-      memory: 256Mi
+      memory: 384Mi
     limits:
       memory: 1Gi
 
@@ -716,7 +720,7 @@ catalystOverlay:
     # with its other pins.
     placer:
       repository: "ghcr.io/openova-io/openova/sovereign-ops"
-      tag: "4e71291"  # sovereign-ops pin
+      tag: "3f384bf"  # sovereign-ops pin
     # The placer image is in the private project openova-io of the Sovereign's
     # registry after the cutover: the pod pulls it with ghcr-pull, which the
     # reflector mirrors into kube-system.

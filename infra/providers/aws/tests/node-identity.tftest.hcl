@@ -217,3 +217,52 @@ run "every_control_plane_declares_its_provider_id" {
     error_message = "A control plane does not give its kubelet the provider ID of its machine in the zone of its subnet, or goes on without one."
   }
 }
+
+# Every machine raises the kernel's three file-watch limits before k3s starts:
+# the default of 128 inotify instances per user is too few for a full node, and
+# a pod that watches a file then ends with "too many open files". The file
+# stands in /etc/sysctl.d, so the limits hold after a stop and start as well.
+run "every_worker_raises_the_file_watch_limits_before_k3s" {
+  command = plan
+
+  assert {
+    condition = length(local.worker_user_data) > 0 && alltrue([for u in local.worker_user_data :
+      try(tomap({
+        for l in compact(split("\n", one([for f in yamldecode(u).write_files : f.content if f.path == "/etc/sysctl.d/99-inotify.conf"]))) :
+        trimspace(split("=", l)[0]) => trimspace(split("=", l)[1])
+        }), tomap({})) == tomap({
+        "fs.inotify.max_user_instances" = "8192"
+        "fs.inotify.max_user_watches"   = "1048576"
+        "fs.inotify.max_queued_events"  = "16384"
+      })
+    ])
+    error_message = "A worker does not write the three file-watch limits below /etc/sysctl.d."
+  }
+
+  assert {
+    condition = alltrue([for u in local.worker_user_data :
+      try(index(yamldecode(u).runcmd, "sysctl --system") < index(yamldecode(u).runcmd, "systemctl enable --now k3s-agent.service"), false)
+    ])
+    error_message = "A worker does not make the file-watch limits live before the k3s agent starts."
+  }
+}
+
+# The control plane does it in its prelude, which the first-boot program runs
+# before its k3s step; a limit the kernel does not take stops the boot.
+run "every_control_plane_raises_the_file_watch_limits_before_k3s" {
+  command = plan
+
+  variables {
+    node_content_digest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    node_content_version = "v9.99.0-k3s1-1"
+  }
+
+  assert {
+    condition = length(local.control_plane_render) == 2 && alltrue([for r in local.control_plane_render :
+      length([for step in yamldecode(one([for f in yamldecode(r).write_files : jsondecode(f.content).provider_prelude if endswith(f.path, "/values.json")])) : step
+        if length(regexall("(?s)^limits=/etc/sysctl\\.d/99-inotify\\.conf\nprintf 'fs\\.inotify\\.%s\\\\n' max_user_instances=8192 max_user_watches=1048576 max_queued_events=16384 > \"\\$limits\" \\|\\| exit 89\nsysctl -p \"\\$limits\" \\|\\| \\{.*exit 89; \\}\n?$", step)) == 1
+      ]) == 1
+    ])
+    error_message = "A control plane does not write the three file-watch limits below /etc/sysctl.d and make them live before k3s starts."
+  }
+}
