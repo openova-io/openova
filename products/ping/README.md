@@ -360,9 +360,10 @@ refuses it on the main network. The program and its contract live in the reposit
 
 | It needs | Value | |
 |---|---|---|
-| A public name | `merchant.host` | One name for shops and buyers. Port 8081, for calls inside Ping and the probes, has no Service and no route |
+| A public name | `merchant.host` | One name for shops and buyers. Port 8081 is for `wallet` and the probes: it has a Service of its own, no route, and only the pod of `wallet` reaches it |
 | Two logins of one PostgreSQL server | `merchant.database` | Two entries of `bp-postgres`, each with a login and a database. The first owns the database: only the container `migrate` mounts it, which ends before the program starts. The program enters that database with the second login, which can delete no record; the second database stays empty. That login gets its rights when the tables are made, once: a different one later gets none |
 | The shops | `merchant.shops` | The program reads the list at its start, so a change starts new pods. `eventUrl` is the only thing that opens a way out, to its host on port 443. The program refuses an address inside the cluster, so a shop beside it is reached by its public name. The first `wallet` of a shop is written into the database and stays: another one for the same id stops the start, and so does one wallet for two shops |
+| The shops once more | `wallet.merchants` | The list that `wallet` keeps for itself: it lets nobody pay a receiver that this list does not name. A second person writes it, nobody copies it, and the render stops when it differs from a shop that is on. With a shop in it `wallet` and the gateway show each other a token of their account, for ten minutes, and check it with the public keys of the cluster, so the cluster has to serve `cilium.io/v2` |
 
 **The birth Job makes the two secrets of a shop**, 48 letters and digits each, and nobody carries
 them. The shop mounts the same paths with a SecretProviderClass of its own, key `password`:

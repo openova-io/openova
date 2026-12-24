@@ -560,23 +560,37 @@ ping.secretName: the name of a SecretProviderClass, with a hash of what it asks 
 files once, at its start, and an update applies the kinds Helm does not know after the Deployments.
 Under a fixed name a new pod would so start with the list of the last release, without the file it came
 for. Under this name it waits until its own class is there, and the old pod keeps what it has mounted.
+An update leaves the class of the last release on the cluster, because an old pod may start once more and
+a release may go back. Going back needs Helm 4.2 with server-side apply: see openbao in values.yaml.
 Arguments: those of ping.secretSpec.
 */ -}}
 {{- define "ping.secretName" -}}
 {{ include "ping.name" . }}-{{ include "ping.nameHash" (include "ping.secretSpec" .) }}
 {{- end }}
 
-{{- /* ping.secretClass: one SecretProviderClass. Arguments: those of ping.secretSpec. */ -}}
+{{- /*
+ping.secretClass: one SecretProviderClass, and with openbao.oldClassNames a second one with the same
+content under the name without the hash. Arguments: those of ping.secretSpec.
+*/ -}}
 {{- define "ping.secretClass" -}}
+{{- $names := list (include "ping.secretName" .) }}
+{{- if .root.Values.openbao.oldClassNames }}{{ $names = append $names (include "ping.name" .) }}{{ end }}
+{{- range $i, $name := $names }}
+{{- if $i }}
+---
+{{ end -}}
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
 metadata:
-  name: {{ include "ping.secretName" . }}
-  namespace: {{ .root.Release.Namespace | quote }}
+  name: {{ $name }}
+  namespace: {{ $.root.Release.Namespace | quote }}
   labels:
-    {{- include "ping.labels" . | nindent 4 }}
+    {{- include "ping.labels" $ | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
-  {{- include "ping.secretSpec" . | nindent 2 }}
+  {{- include "ping.secretSpec" $ | nindent 2 }}
+{{- end }}
 {{- end }}
 
 {{- /*
@@ -616,8 +630,8 @@ redis://{{ include "ping.name" (dict "root" . "component" "valkey") }}:6379
 
 {{- /*
 ping.env: the environment variables of a service: its port, the addresses of the services it
-calls, its cache and database, its own plain values, the test phones (sign-in alone) and the path
-of each credential. Arguments: root, name.
+calls, its cache and database, its own plain values, the test phones (sign-in alone), the way to the
+payment gateway (wallet alone) and the path of each credential. Arguments: root, name.
 */ -}}
 {{- define "ping.env" -}}
 {{- $root := .root -}}
@@ -654,6 +668,7 @@ of each credential. Arguments: root, name.
 - name: ALLOW_TEST_PHONES_IN_PROD
   value: "true"
 {{- end }}
+{{- if eq .name "wallet" }}{{ include "ping.walletEnv" $root }}{{ end }}
 {{- $files := include "ping.files" . | fromJsonArray }}
 {{- $settings := include "ping.settings" $root | fromJson }}
 {{- range $setting := $service.requiredSettings }}
@@ -733,6 +748,174 @@ without the rules the test wants every target open. Argument: the root.
 */ -}}
 {{- define "ping.fenceTest" -}}
 {{- if and .Values.networkPolicy.enabled .Values.networkPolicy.testTarget (include "ping.bindings" . | fromJson) }}true{{ end -}}
+{{- end }}
+
+{{- /*
+ping.payments: "true" when wallet and the payment gateway talk to each other, else nothing: both run
+and wallet.merchants names a merchant. Until then no pod gets a token, a rule or a Service for it.
+Argument: the root.
+*/ -}}
+{{- define "ping.payments" -}}
+{{- if and (include "ping.merchantOn" .) .Values.wallet.merchants (include "ping.bindings" . | fromJson) -}}
+{{- if (include "ping.service" (dict "root" . "name" "wallet") | fromYaml).enabled }}true{{ end -}}
+{{- end -}}
+{{- end }}
+
+{{- /*
+ping.walletMerchants: the file of wallet's own list, as JSON: wallet.merchants without what the chart
+alone compares. The program refuses a field that it does not know. Argument: the root.
+*/ -}}
+{{- define "ping.walletMerchants" -}}
+{{- $list := list -}}
+{{- range $id := keys .Values.wallet.merchants | sortAlpha -}}
+{{- $list = append $list (merge (dict "id" $id) (omit (get $.Values.wallet.merchants $id) "coins")) -}}
+{{- end -}}
+{{- dict "merchants" $list | toPrettyJson -}}
+{{- end }}
+
+{{- /*
+ping.merchantsDiffer: how the two lists of merchants differ, as a JSON list of sentences. merchant.shops
+goes to the payment gateway and wallet.merchants to wallet, which lets nobody pay when both do not name
+the same receiver. Two people write them, so the chart makes none from the other and repairs nothing:
+it says which shop and which field. Only a shop that is on is compared, because an entry of wallet stays
+when its shop is gone. A shop without the method ping gets no new money from the app, so its wallet may
+be a former one and its coins do not count. A wallet that stands in two entries is told too: wallet does
+not start with it. Argument: the root.
+*/ -}}
+{{- define "ping.merchantsDiffer" -}}
+{{- $out := list -}}
+{{- range $id := keys .Values.merchant.shops | sortAlpha -}}
+{{- $shop := get $.Values.merchant.shops $id -}}
+{{- $own := get $.Values.wallet.merchants $id -}}
+{{- if and $shop.enabled (not $own) -}}
+{{- $out = append $out (printf "merchant.shops.%s is on and wallet.merchants has no %s" $id $id) -}}
+{{- else if $shop.enabled -}}
+{{- range $field := list "name" "nameAr" -}}
+{{- $a := get $shop $field -}}{{- $b := get $own $field -}}
+{{- if ne $a $b }}{{ $out = append $out (printf "merchant.shops.%s.%s is %q, wallet.merchants.%s.%s is %q" $id $field $a $id $field $b) }}{{ end -}}
+{{- end -}}
+{{- $former := list -}}
+{{- range $own.formerWallets }}{{ if kindIs "map" . }}{{ $former = append $former .wallet }}{{ else }}{{ $former = append $former . }}{{ end }}{{ end -}}
+{{- $pays := has "ping" $shop.methods -}}
+{{- if and $pays (has $shop.wallet $former) -}}
+{{- $out = append $out (printf "merchant.shops.%s.wallet is one of wallet.merchants.%s.formerWallets, where no new money goes: take ping out of merchant.shops.%s.methods" $id $id $id) -}}
+{{- else if not (has $shop.wallet (concat $own.wallets $former)) -}}
+{{- $out = append $out (printf "merchant.shops.%s.wallet %s is not one of wallet.merchants.%s.wallets" $id $shop.wallet $id) -}}
+{{- end -}}
+{{- /* A price in USD is paid in USDC and one in GRID in GRID. OMR is for cards. */ -}}
+{{- $coins := list -}}
+{{- if hasKey $shop.maxPaymentMinor "GRID" }}{{ $coins = append $coins "GRID" }}{{ end -}}
+{{- if hasKey $shop.maxPaymentMinor "USD" }}{{ $coins = append $coins "USDC" }}{{ end -}}
+{{- if and $pays (ne (toJson $coins) (toJson (sortAlpha $own.coins))) -}}
+{{- $out = append $out (printf "merchant.shops.%s.maxPaymentMinor takes %s, wallet.merchants.%s.coins says %s" $id (join " and " $coins | default "no coin") $id (sortAlpha $own.coins | join " and " | default "none")) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $seen := dict -}}
+{{- range $id := keys .Values.wallet.merchants | sortAlpha -}}
+{{- $own := get $.Values.wallet.merchants $id -}}
+{{- range concat $own.wallets ($own.formerWallets | default list) -}}
+{{- $address := . -}}
+{{- if kindIs "map" . }}{{ $address = .wallet }}{{ end -}}
+{{- with get $seen $address }}{{ $out = append $out (printf "wallet.merchants names %s twice, in %s and in %s" $address . $id) }}{{ end -}}
+{{- $_ := set $seen $address $id -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end }}
+
+{{- /* ping.account: a ServiceAccount of the release as a token names it. Arguments: root, account. */ -}}
+{{- define "ping.account" -}}
+system:serviceaccount:{{ .root.Release.Namespace }}:{{ .account }}
+{{- end }}
+
+{{- /*
+ping.clusterKeys, ping.clusterIssuer, ping.clusterDir: how wallet and the payment gateway check a token
+of each other: with the public keys of the cluster, from its API, and no right in the cluster. The
+folder is the one where wallet looks for its own token. Argument of the issuer: the root.
+*/ -}}
+{{- define "ping.clusterKeys" }}https://kubernetes.default.svc/openid/v1/jwks{{ end }}
+{{- define "ping.clusterIssuer" }}{{ .Values.merchant.clusterIssuer | default "https://kubernetes.default.svc.cluster.local" }}{{ end }}
+{{- /* wallet and the gateway refuse a token that was made for longer. */}}
+{{- define "ping.tokenLife" }}600{{ end }}
+{{- define "ping.clusterDir" }}/var/run/secrets/kubernetes.io/serviceaccount{{ end }}
+
+{{- /*
+ping.tokenVolume: a volume with one token of the pod's account, for ten minutes, which the cluster
+renews in time. Without an audience it opens the API of the cluster, where the account has no right
+but to read the public keys, and the certificate of the cluster lies beside it; OpenBao takes neither
+kind. Arguments: volume, audience (or none).
+*/ -}}
+{{- define "ping.tokenVolume" -}}
+- name: {{ .volume }}
+  projected:
+    sources:
+      - serviceAccountToken:
+          {{- with .audience }}
+          audience: {{ . | quote }}
+          {{- end }}
+          expirationSeconds: {{ include "ping.tokenLife" . }}
+          path: token
+      {{- if not .audience }}
+      - configMap:
+          name: kube-root-ca.crt
+          items: [{key: ca.crt, path: ca.crt}]
+      {{- end }}
+{{- end }}
+
+{{- /*
+ping.walletEnv, ping.walletMounts, ping.walletVolumes: what wallet has beyond the other services: its own
+list of merchants, which also protects their wallets while the payment gateway is off, and with
+ping.payments the way to the gateway and back. Nothing without a merchant. Argument: the root.
+*/ -}}
+{{- define "ping.walletEnv" -}}
+{{- if .Values.wallet.merchants }}
+- name: MERCHANT_LIST_PATH
+  value: /etc/merchants/merchants.json
+{{- end }}
+{{- if include "ping.payments" . }}
+- name: MERCHANT_SERVICE_URL
+  value: http://{{ include "ping.name" (dict "root" . "component" "merchant-internal") }}:8081
+- name: MERCHANT_SERVICE_TOKEN_PATH
+  value: /run/merchant/token
+- name: MERCHANT_SERVICE_ACCOUNT
+  value: {{ include "ping.account" (dict "root" . "account" (include "ping.name" (dict "root" . "component" "merchant"))) | quote }}
+- name: CLUSTER_KEYS
+  value: {{ include "ping.clusterKeys" . }}
+- name: CLUSTER_ISSUER
+  value: {{ include "ping.clusterIssuer" . | quote }}
+- name: NODE_EXTRA_CA_CERTS
+  value: {{ include "ping.clusterDir" . }}/ca.crt
+# The coin that the payment gateway takes, from the same value.
+- name: DEVNET_GRID_MINT
+  value: {{ (include "ping.settings" . | fromJson).IOGRID_TOKEN_MINT | quote }}
+{{- end }}
+{{- end }}
+{{- define "ping.walletMounts" -}}
+{{- if .Values.wallet.merchants }}
+- name: merchants
+  mountPath: /etc/merchants
+  readOnly: true
+{{- end }}
+{{- if include "ping.payments" . }}
+- name: merchant-token
+  mountPath: /run/merchant
+  readOnly: true
+- name: cluster
+  mountPath: {{ include "ping.clusterDir" . }}
+  readOnly: true
+{{- end }}
+{{- end }}
+{{- define "ping.walletVolumes" -}}
+{{- if .Values.wallet.merchants }}
+- name: merchants
+  configMap:
+    name: {{ include "ping.name" (dict "root" . "component" "wallet-merchants") }}
+{{- end }}
+{{- if include "ping.payments" . }}
+{{ include "ping.tokenVolume" (dict "volume" "merchant-token" "audience" (include "ping.name" (dict "root" . "component" "merchant"))) }}
+{{ include "ping.tokenVolume" (dict "volume" "cluster") }}
+{{- end }}
 {{- end }}
 
 {{- /* ping.merchantEnv: what both commands of the payment gateway read. The hash names the test network. Argument: the root. */ -}}

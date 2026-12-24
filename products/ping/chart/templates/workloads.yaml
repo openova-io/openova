@@ -59,11 +59,18 @@ spec:
         checksum/settings: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum | trunc 16 | quote }}
         {{- end }}
         checksum/credentials: {{ printf "%s %s" (toJson $files) (get $bindings $service.database) | sha256sum | trunc 16 | quote }}
+        {{- if and (eq $name "wallet") $.Values.wallet.merchants }}
+        # The program reads its list of merchants once, at its start.
+        checksum/merchants: {{ include "ping.walletMerchants" $ | sha256sum | trunc 16 | quote }}
+        {{- end }}
     spec:
       serviceAccountName: {{ $.Release.Name | quote }}
       automountServiceAccountToken: false
       # Without this Kubernetes adds variables such as PING_WALLET_PORT for every Service.
       enableServiceLinks: false
+      {{- with $service.terminationGracePeriodSeconds }}
+      terminationGracePeriodSeconds: {{ int . }}
+      {{- end }}
       {{- with $.Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -128,6 +135,7 @@ spec:
             - name: writable-{{ $i }}
               mountPath: {{ $path | quote }}
             {{- end }}
+            {{- if eq $name "wallet" }}{{ with include "ping.walletMounts" $ | trim }}{{ . | nindent 12 }}{{ end }}{{ end }}
       volumes:
         {{- range uniq $folders | sortAlpha }}
         {{- $class := ternary $name (replace "/" "-" .) (eq . "ping") }}
@@ -141,6 +149,7 @@ spec:
           emptyDir:
             sizeLimit: {{ get $service.writable $path | quote }}
         {{- end }}
+        {{- if eq $name "wallet" }}{{ with include "ping.walletVolumes" $ | trim }}{{ . | nindent 8 }}{{ end }}{{ end }}
 ---
 apiVersion: v1
 kind: Service

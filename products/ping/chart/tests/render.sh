@@ -42,7 +42,7 @@
 # X  Payments for other products: off, nothing of it; on, an identity, a database login and network
 #    rules of its own, the owner of the database only where the tables are made, and to the letter
 #    what the program reads. Its test plays one shop, by the public name and with its token alone;
-#    function-test-render.sh runs the script of it.
+#    function-test-render.sh runs the script of it. The way between it and wallet: payments.sh.
 # B  blueprint.yaml agrees with the chart.
 #
 # The tables (ports, callers, users of a credential) follow from the code of the Ping repository.
@@ -817,28 +817,37 @@ merchant:
       maxPaymentMinor: {USD: 2000, GRID: 500000}
       requestsPerSecond: 5
       eventKeyEpoch: 3
+wallet:
+  merchants:
+    acme-books: {name: Acme Books, wallets: ["11111111111111111111111111111111"], coins: [USDC]}
 EOF
 # The node of ci/render-values.yaml is a credential, which this program does not take.
-PAY=(-f "$CI" -f "$TMP/shops.yaml" --set vendors.acme-node.enabled=false)
-render pay "${PAY[@]}" --api-versions cilium.io/v2
+PAY=(-f "$CI" -f "$TMP/shops.yaml" --set vendors.acme-node.enabled=false --api-versions cilium.io/v2)
+render pay "${PAY[@]}"
 render nopay -f "$CI" --set vendors.acme-node.enabled=false --api-versions cilium.io/v2
 is "X1 off, nothing of it" "$(grep -c -i merchant "$TMP/on.yaml" || true)" 0
-OWN='(.metadata.name | test("^ping-(merchant|route-pay)"))' BORN='(.metadata.name | test("^ping-secrets-birth-[0-9a-f]"))'
-is "X2 its objects" "$(j pay "[.[] | select($OWN) | .kind + \"/\" + .metadata.name] | names" | tr ' ' '\n')" "CiliumNetworkPolicy/ping-merchant-gateway
+OWN='(.metadata.name | test("^ping-(merchant|route-pay|wallet-merchants|cluster-keys)"))' BORN='(.metadata.name | test("^ping-secrets-birth-[0-9a-f]"))'
+is "X2 its objects" "$(j pay "[.[] | select($OWN) | .kind + \"/\" + .metadata.name] | names" | tr ' ' '\n')" "CiliumNetworkPolicy/ping-cluster-keys
+CiliumNetworkPolicy/ping-merchant-gateway
+CiliumNetworkPolicy/ping-merchant-internal-deny
 CiliumNetworkPolicy/ping-merchant-internet
 ConfigMap/ping-merchant
+ConfigMap/ping-wallet-merchants
 Deployment/ping-merchant
 HTTPRoute/ping-route-pay
+NetworkPolicy/ping-merchant-internal
 PodDisruptionBudget/ping-merchant
 SecretProviderClass/ping-merchant
 SecretProviderClass/ping-merchant-login
 SecretProviderClass/ping-merchant-owner
 Service/ping-merchant
+Service/ping-merchant-internal
 ServiceAccount/ping-merchant"
-is "X2 it changes nothing else of Ping but the birth Job" "$(j pay "[.[] | select(($OWN or $BORN) | not)] | tostring" | sha256sum)" "$(j nopay "[.[] | select($BORN | not)] | tostring" | sha256sum)"
+WALLET='(.metadata.name == "ping-wallet" and (.kind == "Deployment" or .kind == "NetworkPolicy"))'
+is "X2 it changes nothing else of Ping but the birth Job and wallet, its pod and who may call it" "$(j pay "[.[] | select(($OWN or $BORN or $WALLET) | not)] | tostring" | sha256sum)" "$(j nopay "[.[] | select(($BORN or $WALLET) | not)] | tostring" | sha256sum)"
 safe pay
 is "X2 it runs as an identity of its own, for which its values are born" "$(j pay 'one("Deployment"; "ping-merchant").spec.template.spec.serviceAccountName')" ping-merchant
-is "X3 the owner of the database is mounted where the tables are made, and not where the program runs" "$(j pay 'one("Deployment"; "ping-merchant").spec.template.spec | [(.initContainers[], .containers[]) | .name + " " + (.args | join(" ")) + ": " + ([.volumeMounts[].name] | unique | join(","))] | join("; ")')" "migrate migrate: list,owner; merchant serve: list,merchant,service"
+is "X3 the owner of the database is mounted where the tables are made, and not where the program runs" "$(j pay 'one("Deployment"; "ping-merchant").spec.template.spec | [(.initContainers[], .containers[]) | .name + " " + (.args | join(" ")) + ": " + ([.volumeMounts[].name] | unique | join(","))] | join("; ")')" "migrate migrate: list,owner; merchant serve: cluster,list,merchant,service,wallet-token"
 is "X3 the program enters the first database with the second login" "$(j pay '[of("SecretProviderClass") | select(.metadata.name | test("merchant-")) | .metadata.name + ": " + ([files[] | select(.[0] == .[2]) | .[0] + "=" + (.[1] | ltrimstr("mounted/data/default/shared/"))] | join(" "))] | sort | .[]')" "ping-merchant-login: host=binding-pay/e1 port=binding-pay/e1 database=binding-pay/e1 username=binding-pay-service/e2 password=binding-pay-service/e2 sslmode=binding-pay/e1 ca.crt=binding-pay/e1
 ping-merchant-owner: host=binding-pay/e1 port=binding-pay/e1 database=binding-pay/e1 username=binding-pay/e1 password=binding-pay/e1 sslmode=binding-pay/e1 ca.crt=binding-pay/e1"
 is "X4 its credentials: the ids for it alone, two of each shop where the shop can mount them" "$(j pay '[of("SecretProviderClass") | select(.metadata.name == "ping-merchant") | files[] | .[0] + " " + .[1] + " " + .[2]] | .[]')" "merchant-ids mounted/data/default/sa/ping-merchant/ping-merchant-ids/e1 password
@@ -870,15 +879,21 @@ MERCHANT_MINT_USDC=$(value .solana.networks.devnet.SOLANA_USDC_MINT)
 MERCHANT_MINT_GRID=$(value .solana.networks.devnet.IOGRID_TOKEN_MINT)
 MERCHANT_CHECKOUT_URL=https://ping-pay.acme.example.com
 MERCHANT_APP_URL=https://ping.acme.example.com
+MERCHANT_VAULT_PROGRAM=$(value .solana.networks.devnet.EARN_VAULT_PROGRAM_ID)
+MERCHANT_VAULT_SHARE_MINT=$(value .solana.networks.devnet.V_USDC_MINT)
+MERCHANT_VAULT_ADDRESS=$(value .solana.networks.devnet.EARN_VAULT_PDA)
 MERCHANT_WALLET_URL=http://ping-wallet
 MERCHANT_WALLET_TOKEN_FILE=/run/wallet/token
 MERCHANT_INTERNAL_AUDIENCE=ping-merchant
-MERCHANT_INTERNAL_CALLER=system:serviceaccount:default:ping"
-is "X6 every path in them is mounted, but the token for the wallet service, which nothing asks for yet" "$(j pay '[one("Deployment"; "ping-merchant").spec.template.spec | .initContainers[0], .containers[0] | [.volumeMounts[].mountPath] as $m | .env[].value | select(startswith("/")) | . as $p | select(any($m[]; . as $x | $p == $x or ($p | startswith($x + "/")) or ($x | startswith($p + "/"))) | not)] | join(" ")')" /run/wallet/token
+MERCHANT_INTERNAL_CALLER=system:serviceaccount:default:ping
+MERCHANT_CLUSTER_KEYS=https://kubernetes.default.svc/openid/v1/jwks
+MERCHANT_CLUSTER_ISSUER=https://kubernetes.default.svc.cluster.local
+MERCHANT_CLUSTER_DIR=/var/run/secrets/kubernetes.io/serviceaccount"
+is "X6 every path in them is mounted" "$(j pay '[one("Deployment"; "ping-merchant").spec.template.spec | .initContainers[0], .containers[0] | [.volumeMounts[].mountPath] as $m | .env[].value | select(startswith("/")) | . as $p | select(any($m[]; . as $x | $p == $x or ($p | startswith($x + "/")) or ($x | startswith($p + "/"))) | not)] | join(" ")')" ""
 is "X6 the node" "$(j pay 'one("ConfigMap"; "ping-merchant").data.nodes')" https://api.devnet.solana.com
 is "X7 one public name, on the encrypted listener, to the port for shops" "$(j pay 'one("HTTPRoute"; "ping-route-pay").spec | [.parentRefs, .hostnames, .rules] | tostring') $(j pay 'one("Service"; "ping-merchant").spec | [.type, .ports] | tostring') $(j pay '[one("Deployment"; "ping-merchant").spec.template.spec.containers[0].ports[] | .name + "=" + (.containerPort | tostring)] | join(" ")')" '[[{"name":"cilium-gateway-console","namespace":"kube-system","sectionName":"console-https-acme"}],["ping-pay.acme.example.com"],[{"matches":[{"path":{"type":"PathPrefix","value":"/"}}],"backendRefs":[{"name":"ping-merchant","port":80}]}]] ["ClusterIP",[{"name":"http","port":80,"targetPort":"http","protocol":"TCP"}]] http=8080 internal=8081'
-is "X7 the gateway reaches that port alone, and no rule or Service names the other one" "$(j pay 'one("CiliumNetworkPolicy"; "ping-merchant-gateway").spec | tostring') $(j pay '[.[] | select(.kind != "Deployment") | tostring | select(test("8081"))] | length')" '{"endpointSelector":{"matchLabels":{"app.kubernetes.io/name":"bp-ping","app.kubernetes.io/instance":"ping","app.kubernetes.io/component":"merchant"}},"ingress":[{"fromEntities":["ingress"],"toPorts":[{"ports":[{"port":"8080","protocol":"TCP"}]}]}]} 0'
-is "X8 the fence closes it for every other product too: a shop comes by the public name" "$(j pay '[of("CiliumNetworkPolicy") | select(.spec.ingressDeny or .spec.egressDeny) | .metadata.name + " " + ((.spec.endpointSelector.matchExpressions[0].values // []) | map(select(. == "merchant")) | join(""))] | join("; ")')" "ping-fence-deny ; ping-alone-deny "
+is "X7 the gateway reaches that port alone, and the other one has a Service and rules of its own" "$(j pay 'one("CiliumNetworkPolicy"; "ping-merchant-gateway").spec | tostring') $(j pay '[.[] | select(.kind != "Deployment" and (tostring | test("8081"))) | .kind + "/" + .metadata.name] | names')" '{"endpointSelector":{"matchLabels":{"app.kubernetes.io/name":"bp-ping","app.kubernetes.io/instance":"ping","app.kubernetes.io/component":"merchant"}},"ingress":[{"fromEntities":["ingress"],"toPorts":[{"ports":[{"port":"8080","protocol":"TCP"}]}]}]} CiliumNetworkPolicy/ping-merchant-internal-deny NetworkPolicy/ping-merchant-internal Service/ping-merchant-internal'
+is "X8 the fence closes it for every other product too: a shop comes by the public name" "$(j pay '[of("CiliumNetworkPolicy") | select(.spec.ingressDeny or .spec.egressDeny) | .metadata.name + " " + ((.spec.endpointSelector.matchExpressions[0].values // []) | map(select(. == "merchant")) | join(""))] | join("; ")')" "ping-fence-deny ; ping-alone-deny ; ping-merchant-internal-deny "
 is "X8 it reaches the shops outside and nothing else there" "$(j pay '[one("CiliumNetworkPolicy"; "ping-merchant-internet").spec.egress[] | (.toFQDNs // [])[]] | tostring') $(j pay 'one("CiliumNetworkPolicy"; "ping-merchant-internet").spec.egress | length')" '[{"matchName":"books.example.com"},{"matchName":"films.example.com"}] 2'
 sums() { j "$1" 'one("Deployment"; "ping-merchant").spec.template.metadata.annotations | to_entries | sort_by(.key) | map(.value) | join(" ")'; }
 render pay2 "${PAY[@]}" --set merchant.shops.acme-books.tokenEpoch=2; render pay3 "${PAY[@]}" --set merchant.shops.acme-books.enabled=false
@@ -889,7 +904,7 @@ render fewer -f "$CI" -f "$TMP/one-shop.yaml" --set vendors.acme-node.enabled=fa
 is "X9 one shop more: a class with a new name for the new pod, and no other pod of Ping starts anew" "$(renamed fewer pay)$(restarted fewer pay)" "ping-merchant ping-merchant"
 is "X9 every pod names a class of its own release" "$(strangers pay)$(strangers fewer)" ""
 refused "merchant.enabled works on the test network alone" "${PAY[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta --set testPhones.enabled=false
-refused "merchant.enabled needs the address of the node in settings" -f "$TMP/shops.yaml"
+refused "merchant.enabled needs the address of the node in settings" -f "$TMP/shops.yaml" --api-versions cilium.io/v2
 refused "merchant.enabled needs merchant.host" "${PAY[@]}" --set merchant.host=
 refused "hosts: ping.acme.example.com stands for more than one entry point" "${PAY[@]}" --set merchant.host=ping.acme.example.com
 refused "pay.example.org does not lie directly under the domain of the Organization" "${PAY[@]}" --set merchant.host=pay.example.org
@@ -912,10 +927,9 @@ is "X11 it mounts the token of that shop, from the path the shop mounts, and not
 is "X11 it goes by the public name" "$(j paytest 'one("Pod"; "ping-merchant-test").spec.containers[0].env[0] | .name + "=" + .value') $(j paytest '[one("CiliumNetworkPolicy"; "ping-merchant-test-internet").spec | .endpointSelector.matchLabels["app.kubernetes.io/component"], (.egress[] | (.toFQDNs // [])[].matchName)] | join(" ")')" "PAY_URL=https://ping-pay.acme.example.com merchant-test ping-pay.acme.example.com"
 is "X11 its order is one the shop may give" "$(j paytest 'one("Pod"; "ping-merchant-test").spec.containers[0].env[1].value' | jq -cS .)" '{"description":"Played payment of helm test","merchantReference":"helm-test","prices":[{"currency":"USD","listUnitMinor":100,"method":"ping","unitMinor":100}],"quantity":1,"returnUrl":"https://books.example.com/"}'
 render payfence "${PAY[@]}" --set networkPolicy.testTarget=db-rw:5432 --api-versions cilium.io/v2
-is "X11 the test of the fence tries the payment gateway too" "$(j payfence 'one("Pod"; "ping-fence-test").spec.containers[0].env[1].value')" "ping-valkey:6379 ping-auth:80 ping-user:80 ping-merchant:80"
+is "X11 the test of the fence tries the payment gateway too" "$(j payfence 'one("Pod"; "ping-fence-test").spec.containers[0].env[1].value')" "ping-valkey:6379 ping-auth:80 ping-user:80 ping-merchant:80 ping-merchant-internal:8081"
 is "X11 the test of a shop names a class of its own release" "$(strangers paytest)" ""
-render paytest2 "${PAY[@]}" --set merchant.testShop=acme-books
-is "X11 where no rule can name a host, it is among those that may leave" "$(j paytest2 'one("NetworkPolicy"; "ping-internet").spec.podSelector.matchExpressions[0].values | map(select(startswith("merchant"))) | join(" ")')" "merchant merchant-test"
+refused "wallet.merchants needs networkPolicy.enabled and a cluster with cilium.io/v2" -f "$CI" -f "$TMP/shops.yaml" --set vendors.acme-node.enabled=false
 refused "merchant.testShop: acme-toys is no entry of merchant.shops that is on" "${PAY[@]}" --set merchant.testShop=acme-toys
 refused "merchant.testShop: acme-films is no entry of merchant.shops that is on" "${PAY[@]}" --set merchant.testShop=acme-films
 refused "meet the specifications of the schema" "${PAY[@]}" --set merchant.testShop=../acme-books

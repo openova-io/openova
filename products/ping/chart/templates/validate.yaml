@@ -4,7 +4,8 @@ Renders nothing, and stops the render when a switch is on without what it needs:
   unless its repository names a host;
 - the back office needs the sign-in realm of the staff. The chart falls back to no realm of its own.
 And when two entry points have one host: their routes would compete for it, and the back office could
-answer without its gate.
+answer without its gate. And when the two lists of merchants differ, or when no rule could keep the way
+between wallet and the payment gateway to those two.
 */ -}}
 {{- $office := (include "ping.service" (dict "root" . "name" "back-office") | fromYaml).enabled }}
 {{- if not (include "ping.registry" .) }}
@@ -28,6 +29,16 @@ answer without its gate.
 {{- range list "realm" "issuerURL" }}{{ if not (get $.Values.gate .) }}{{ $missing = append $missing (printf "gate.%s" .) }}{{ end }}{{ end }}
 {{- if $missing }}
 {{- fail (printf "bp-ping: services.back-office.enabled is on without %s: name the sign-in realm of the staff and its issuer, https://<host>/realms/<realm>" (join " and " $missing)) }}
+{{- end }}
+{{- end }}
+{{- if include "ping.merchantOn" . }}
+{{- with include "ping.merchantsDiffer" . | fromJsonArray }}
+{{- fail (printf "bp-ping: the two lists of merchants differ, so nobody could pay: %s. One person writes each, and nobody copies: ask the merchant again what is right" (join "; " .)) }}
+{{- end }}
+{{- end }}
+{{- if include "ping.payments" . }}
+{{- if not (and .Values.networkPolicy.enabled (.Capabilities.APIVersions.Has "cilium.io/v2")) }}
+{{- fail "bp-ping: wallet.merchants needs networkPolicy.enabled and a cluster with cilium.io/v2: no other rule keeps port 8081 of the payment gateway for wallet and opens the API of the cluster for these two alone" }}
 {{- end }}
 {{- end }}
 {{- $taken := list }}

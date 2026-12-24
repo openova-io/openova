@@ -32,7 +32,8 @@
       "additionalProperties": false,
       "properties": {
         "namespace": {"type": "string", "minLength": 1},
-        "role": {"type": "string", "minLength": 1}
+        "role": {"type": "string", "minLength": 1},
+        "oldClassNames": {"type": "boolean"}
       }
     },
     "hosts": {
@@ -300,8 +301,8 @@
               "name": {"type": "string", "minLength": 1, "maxLength": 80},
               "nameAr": {"type": "string", "maxLength": 80},
               "contact": {"type": "string", "minLength": 1},
-              "wallet": {"type": "string", "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"},
-              "walletSince": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+              "wallet": {"$ref": "#/definitions/walletAddress"},
+              "walletSince": {"$ref": "#/definitions/moment"},
               "returnDomains": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/host"}},
               "eventUrl": {"type": "string", "pattern": "^https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}(/[A-Za-z0-9._~/-]*)?$"},
               "methods": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["ping", "card", "apple_pay"]}},
@@ -314,7 +315,52 @@
           }
         },
         "testShop": {"type": "string", "pattern": "^([a-z0-9][a-z0-9-]{1,38}[a-z0-9])?$"},
+        "clusterIssuer": {"description": "Empty: the issuer of a cluster with the usual settings.", "type": "string", "pattern": "^(https://[a-z0-9][A-Za-z0-9./_:-]*)?$"},
         "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "wallet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "merchants": {
+          "description": "The list wallet reads. It refuses an unknown field and an empty entry, so this one does too.",
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$"},
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "wallets", "coins"],
+            "anyOf": [
+              {"properties": {"wallets": {"minItems": 1}}},
+              {"required": ["formerWallets"], "properties": {"formerWallets": {"minItems": 1}}}
+            ],
+            "properties": {
+              "name": {"type": "string", "maxLength": 80, "pattern": "^\\S(.*\\S)?$"},
+              "nameAr": {"type": "string", "maxLength": 80, "pattern": "^\\S(.*\\S)?$"},
+              "wallets": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/walletAddress"}},
+              "formerWallets": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "anyOf": [
+                    {"$ref": "#/definitions/walletAddress"},
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["wallet", "lostSince"],
+                      "properties": {
+                        "wallet": {"$ref": "#/definitions/walletAddress"},
+                        "lostSince": {"$ref": "#/definitions/moment"}
+                      }
+                    }
+                  ]
+                }
+              },
+              "coins": {"type": "array", "uniqueItems": true, "items": {"enum": ["USDC", "GRID"]}}
+            }
+          }
+        }
       }
     },
     "networkPolicy": {
@@ -362,6 +408,8 @@
         "digest": {"$ref": "#/definitions/digest"}
       }
     },
+    "walletAddress": {"type": "string", "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"},
+    "moment": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
     "host": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\\.[a-z]([a-z0-9-]*[a-z0-9])?$"},
     "hosts": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/host"}},
     "routes": {
@@ -452,6 +500,7 @@
             "maxUnavailable": {"type": "integer", "minimum": 0}
           }
         },
+        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 600},
         "sharedSettings": {"type": "boolean"},
         "internalOnly": {"type": "boolean"},
         "requiredSettings": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"}},
@@ -459,7 +508,14 @@
         "urlPath": {"type": "string", "pattern": "^(/.*)?$"},
         "cache": {"type": "boolean"},
         "database": {"enum": ["", "ledger", "transfer", "usersvc"]},
-        "env": {"type": "object", "additionalProperties": {"type": "string"}},
+        "env": {
+          "type": "object",
+          "properties": {
+            "IOS_BUILD": {"type": "string", "pattern": "^(adhoc-[0-9]+/[A-Za-z0-9_.-]+\\.ipa@sha256:[0-9a-f]{64})?$"},
+            "ANDROID_BUILD": {"type": "string", "pattern": "^(android-[0-9]+/[A-Za-z0-9_.-]+\\.apk@sha256:[0-9a-f]{64})?$"}
+          },
+          "additionalProperties": {"type": "string"}
+        },
         "secrets": {"$ref": "#/definitions/secrets"},
         "liveness": {"$ref": "#/definitions/probe"},
         "readiness": {"$ref": "#/definitions/probe"},

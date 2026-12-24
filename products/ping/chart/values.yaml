@@ -37,9 +37,22 @@ openova: {}
 
 # The Secrets Store driver reads every credential from OpenBao, as the role each pod may use. Its
 # address follows the stage of its listener, which the platform gives (global.openbaoListenerStage).
+#
+# What a pod mounts is a SecretProviderClass, whose name carries a hash of its content. Neither an update
+# nor an uninstall removes one. They hold paths and no values, and whoever removes a release names those
+# that stay. Because of them the way back needs two settings in the HelmRelease, both, or a rollback stops
+# at a class that was kept (`no SecretProviderClass with the name ... found`, or `metadata.resourceVersion:
+# Invalid value: 0`):
+#   upgrade: {serverSideApply: enabled}
+#   rollback: {serverSideApply: enabled}
+# By hand: `helm rollback <release> <revision> --server-side=true --force-conflicts`, with Helm 4.2 or
+# newer, never with Helm 3. The next upgrade repairs a rollback that failed this way.
 openbao:
   namespace: openbao
   role: workload
+  # For one update of a release that was made before 0.1.0-poc.6, when the names had no hash: each class
+  # is there under both names, so an old pod that starts once more still finds its own. False after it.
+  oldClassNames: false
 
 # ── Public addresses ────────────────────────────────────────────────────────────────────────
 # Host names per entry point; the first of a list is the one written into links. An empty list
@@ -517,6 +530,15 @@ services:
       # The site, for its privacy, terms and help pages; left out while the site is not public. Then,
       # and with an older image always, these links lead to the site of the live Ping.
       SITE_ORIGIN: '{{ include "ping.siteOrigin" . }}'
+      # The one iPhone app and the one Android app that the install page hands out, each by the
+      # SHA-256 of its file: adhoc-<n>/<file>.ipa@sha256:<64 hex digits> and
+      # android-<n>/<file>.apk@sha256:<64 hex digits>. Empty: the page says that no app is there.
+      IOS_BUILD: ""
+      ANDROID_BUILD: ""
+    # An app download that runs when an update comes may end: the old pod gets no new visitor from the
+    # moment the new one is ready, and it stops by itself once nobody downloads any more. One in which
+    # nothing moves ends after 300 seconds. The old pod keeps its share of the quota until then.
+    terminationGracePeriodSeconds: 330
     liveness: {path: /, initialDelaySeconds: 15, timeoutSeconds: 5}
     readiness: {path: /, timeoutSeconds: 5}
     writable:
@@ -639,13 +661,39 @@ merchant:
   # The shops by their id: enabled, name, contact, wallet, walletSince, returnDomains, eventUrl,
   # methods, maxPaymentMinor and, when wanted, nameAr, maxOpenPayments, requestsPerSecond. A higher
   # tokenEpoch or eventKeyEpoch makes a new token or key: the shop has to change its path with it.
+  # maxPaymentMinor in USD is in cents, and on the main network 19900 is the most the program takes.
+  # Whoever writes a shop here does not write it into wallet.merchants: see there.
   shops: {}
   # The id of a shop above. `helm test` then makes its first calls by the public name: it creates a
   # payment, plays it paid, reads, refunds and lists it. Each run leaves that one payment. Empty: no test.
   testShop: ""
+  # Who makes the service-account tokens of this cluster, as it stands in them. wallet and the gateway
+  # refuse every token that says another one. Empty: https://kubernetes.default.svc.cluster.local.
+  clusterIssuer: ""
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: 300m, memory: 128Mi}
+
+# The list of merchants that wallet keeps for itself. It lets nobody pay a receiver that this list does
+# not name, and it takes the name on the buyer's screen from here, whatever the payment gateway says. An
+# address has no check digit, and money that went to a wrong one is gone. So this list is written by a
+# second person, from what the merchant said, never copied from merchant.shops, and the chart makes none
+# of the two from the other. The render stops when a shop that is on differs, and names shop and field.
+#
+#   acme-books:
+#     name: Acme Books              # as in merchant.shops, and nameAr if it has one
+#     wallets: [<address>]          # what can be paid; two of them around a change of the wallet
+#     formerWallets: [<address>]    # optional; no new money goes there, and none ever leaves the list
+#     coins: [USDC, GRID]           # what the shop takes: USDC for a price in USD, GRID for one in GRID
+#
+# A wallet that is lost or stolen goes to formerWallets at once, also when `wallets` is empty then, and in
+# the same change `ping` leaves the methods of the shop. An image that knows it also takes
+# {wallet: <address>, lostSince: "2027-01-31T09:30:00Z"} there; an older one does not start with it.
+#
+# Empty, and while the payment gateway is off, wallet and the gateway have no way to each other: no token,
+# no rule, no Service for port 8081. With a merchant named the cluster has to serve cilium.io/v2.
+wallet:
+  merchants: {}
 
 # ── Network rules ───────────────────────────────────────────────────────────────────────────
 networkPolicy:
@@ -661,7 +709,8 @@ networkPolicy:
   # keeps the pods that need nobody inside the cluster from all of it. Needs Cilium.
   denyOthers: true
   # <Service>:<port> of a pod of the namespace that is not of this release, the database server for
-  # example. `helm test` then tries both rules on the cluster, and this one must open. Empty: no test.
+  # example. `helm test` then tries the rules on the cluster, and this one must open, and with
+  # wallet.merchants the way between wallet and the payment gateway. Empty: no test.
   testTarget: ""
 
 # The Pod of `helm test`, on the image of jobs. The platform sets the time to the bound of its

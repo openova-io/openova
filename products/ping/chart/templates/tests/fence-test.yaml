@@ -1,20 +1,24 @@
 {{- /*
-Proves on the cluster what the two deny rules of networkpolicies.yaml promise, with two Pods of
-`helm test` that only open connections and send nothing:
+Proves on the cluster what the deny rules of networkpolicies.yaml promise, with Pods of `helm test`
+that only open connections and send nothing:
 - fence-test is a pod of somebody else: it carries another release in its labels. The cache and our
   services must stay closed for it, although the namespace admits all its pods to each other.
 - alone-test carries the labels of the claim pages. It must reach no service, no database and not the
   Kubernetes API. It is never ready, so no Service sends it a buyer.
-A connection that fails proves nothing alone. So each has a target that must be open: for the first one
-networkPolicy.testTarget, a pod of the namespace that is not ours; for the second the DNS of the cluster.
+- with ping.payments, sibling-test carries the labels and the account of our sign-in service, which is
+  the account of wallet too. The port of the payment gateway for wallet must stay closed for it. That
+  the same port opens for wallet is shown by payments-test.yaml, in the same run.
+A connection that fails proves nothing alone. So each has a target that must be open: for the first and
+the third networkPolicy.testTarget, a pod of the namespace that is not ours; for the second the DNS of
+the cluster.
 It is tried first, until it opens, because a new pod is unknown to the other machines for a moment, and
 once more at the end. Closed is only a connection that nobody answered in time: a name that does not
 exist or comes late and a port where nobody listens are faults of the test and fail it.
 With denyOthers off each target must be open instead, and the last line says so. That is the way to see
 that these rules close them and nothing else does.
-Neither Pod mounts anything. Both stay after the test, until the next one, because a tool that finds
+No Pod mounts anything. They stay after the test, until the next one, because a tool that finds
 Pods by the release does not find the first: the result is its exit code and its termination message.
-Helm stops at the first Pod that fails, and the other one may then be from an earlier test. So the last
+Helm stops at the first Pod that fails, and the others may then be from an earlier test. So the last
 line carries the revision and the time.
 */ -}}
 {{- if and (include "ping.fenceTest" .) (.Capabilities.APIVersions.Has "cilium.io/v2") }}
@@ -25,11 +29,16 @@ line carries the revision and the time.
 {{- $closed = append $closed (printf "%s:80" (include "ping.name" (dict "root" $ "component" $name))) }}
 {{- end }}
 {{- if include "ping.merchantOn" . }}{{ $closed = append $closed (printf "%s:80" (include "ping.name" (dict "root" . "component" "merchant"))) }}{{ end }}
+{{- $internal := printf "%s:8081" (include "ping.name" (dict "root" . "component" "merchant-internal")) }}
+{{- if include "ping.payments" . }}{{ $closed = append $closed $internal }}{{ end }}
 {{- $foreign := printf "%s-somebody-else" .Release.Name }}
 {{- $rules := .Values.networkPolicy.denyOthers }}
 {{- $pods := list
   (dict "name" "fence-test" "labels" (dict "app.kubernetes.io/name" "fence-test" "app.kubernetes.io/instance" $foreign "policy.cilium.io/enforced" "true") "open" .Values.networkPolicy.testTarget "closed" $closed)
   (dict "name" "alone-test" "labels" (include "ping.podLabels" (dict "root" . "component" "web-claim") | fromYaml) "open" "kube-dns.kube-system.svc:53" "closed" (list $user .Values.networkPolicy.testTarget "kubernetes.default.svc:443")) }}
+{{- if include "ping.payments" . }}
+{{- $pods = append $pods (dict "name" "sibling-test" "labels" (include "ping.podLabels" (dict "root" . "component" "auth") | fromYaml) "open" .Values.networkPolicy.testTarget "closed" (list $internal)) }}
+{{- end }}
 {{- range $pod := $pods }}
 ---
 apiVersion: v1

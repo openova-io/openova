@@ -83,10 +83,11 @@ merchant:
   shops:
     acme-books: {enabled: true, name: Acme Books, contact: help@books.example.com, wallet: "11111111111111111111111111111111", walletSince: "2026-12-24T00:00:00Z", returnDomains: [books.example.com], eventUrl: https://books.example.com/hooks, methods: [ping], maxPaymentMinor: {USD: 10000}}
   testShop: acme-books
+wallet: {merchants: {acme-books: {name: Acme Books, wallets: ["11111111111111111111111111111111"], coins: [USDC]}}}
 YAML
-helm template ping "$CHART_DIR" -f "$CI" -f "$TMP/shop.yaml" > "$TMP/shops.yaml"
+helm template ping "$CHART_DIR" -f "$CI" -f "$TMP/shop.yaml" --api-versions cilium.io/v2 > "$TMP/shops.yaml"
 python3 "$CHECK" --chart bp-ping --release ping < "$TMP/shops.yaml"
-helm template ping "$CHART_DIR" -f "$CI" -f "$TMP/shop.yaml" --show-only templates/tests/merchant-test.yaml > "$TMP/test.yaml"
+helm template ping "$CHART_DIR" -f "$CI" -f "$TMP/shop.yaml" --api-versions cilium.io/v2 --show-only templates/tests/merchant-test.yaml > "$TMP/test.yaml"
 pod '.spec.containers[0].args[0]' > "$TMP/shop.sh"
 # A gateway of our own. $WRONG names the one question it answers wrongly; what it was asked goes to $ASKED.
 cat > "$TMP/bin/curl" <<'CURL'

@@ -12,6 +12,8 @@ rest of the namespace (the databases too), DNS, OpenBao and the stores as target
   the DNS rule beside it. Where the cluster does not serve CiliumNetworkPolicy no rule can name a
   host: the same services may then call every public address on 443, without the private ranges;
 - for the payment gateway, the hosts its shops take events at, and for its test its public name;
+- between wallet and the payment gateway (ping.payments): wallet to port 8081, the gateway to wallet, and
+  both to the API of the cluster for its public keys, in the form of the platform's own policies;
 - for the gate, Keycloak.
 Each of these also names DNS, so none relies on another one for the first lookup of its pods.
 Policies only add up, and the Organization's baseline lets all pods of its namespace talk to each
@@ -19,7 +21,8 @@ other, whatever product they belong to. In Cilium a deny wins over every allow, 
 more objects take that back, in the shape of the platform's org-fence: fence-deny closes every pod of
 the release for the pods of everybody else, and alone-deny keeps the pods that need nobody inside the
 cluster (no database, no cache, no calls) from every pod but DNS and from the Kubernetes API. Like the
-others it names DNS itself. The gateway and the internet are no pods, so neither object touches them.
+others it names DNS itself. With ping.payments a third one, merchant-internal-deny, keeps port 8081 for
+wallet among our own pods. The gateway and the internet are no pods, so neither object touches them.
 The fence renders bound or not.
 */ -}}
 {{- if .Values.networkPolicy.enabled }}
@@ -48,6 +51,7 @@ The fence renders bound or not.
 {{- $_ := set $callers $job.service (append (get $callers $job.service | default list) $name) }}
 {{- end }}
 {{- end }}
+{{- if include "ping.payments" . }}{{ $_ := set $callers "wallet" (append (get $callers "wallet" | default list) "merchant") }}{{ end }}
 {{- if $gateHost }}
 {{- range .Values.gate.upstreams }}
 {{- $_ := set $callers .service (append (get $callers .service | default list) "gate" | uniq) }}
@@ -150,6 +154,64 @@ spec:
             - {key: "k8s:io.kubernetes.pod.namespace", operator: NotIn, values: [kube-system]}
     - toEntities: [kube-apiserver]
 {{- end }}
+{{- if include "ping.payments" . }}
+---
+{{- /* The pods of others are closed out by fence-deny already, whatever component they say they are. */}}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "ping.name" (dict "root" . "component" "merchant-internal") }}-deny
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $network | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "ping.selector" (dict "root" . "component" "merchant") | nindent 6 }}
+  enableDefaultDeny: {ingress: false, egress: false}
+  ingressDeny:
+    - fromEndpoints:
+        - matchExpressions:
+            - {key: "k8s:io.kubernetes.pod.namespace", operator: Exists}
+            - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+            - {key: "k8s:app.kubernetes.io/component", operator: NotIn, values: [wallet]}
+      toPorts:
+        - ports:
+            - {port: "8081", protocol: TCP}
+{{- end }}
+{{- end }}
+{{- if include "ping.payments" . }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "ping.name" (dict "root" . "component" "cluster-keys") }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $network | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: bp-ping
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [merchant, wallet]
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - {port: "53", protocol: UDP}
+            - {port: "53", protocol: TCP}
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports:
+            - {port: "443", protocol: TCP}
+            - {port: "6443", protocol: TCP}
 {{- end }}
 {{- range $name, $hosts := $internet }}
 {{- $args := dict "root" $ "component" $name }}
@@ -241,6 +303,30 @@ spec:
                 values: {{ toJson $cached }}
       ports:
         - {protocol: TCP, port: 6379}
+{{- end }}
+{{- if include "ping.payments" . }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ping.name" (dict "root" . "component" "merchant-internal") }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "ping.labels" $network | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ping.selector" (dict "root" . "component" "merchant") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- include "ping.dnsRule" . | nindent 4 }}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "ping.selector" (dict "root" . "component" "wallet") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 8081}
 {{- end }}
 {{- range $name := keys .Values.services | sortAlpha }}
 {{- $service := include "ping.service" (dict "root" $ "name" $name) | fromYaml }}
