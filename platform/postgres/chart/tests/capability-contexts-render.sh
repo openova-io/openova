@@ -278,4 +278,38 @@ helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$T
 got="$(trust_of "$TMP/addr.yaml" "$JOB")$(mirrors "$TMP/addr.yaml")"
 [ "$got" = --openbao-addr=https://store.example.com:8200 ] || fail "an address of the caller's own: got '$got'"
 
+echo "[capability-contexts] Case 13: every container of every Job and test Pod of the chart names its CPU and memory limit"
+# The baseline policy resource-limits (platform/kyverno-policies) reads the Job
+# object, so a default that a LimitRange gives the Pod does not count.
+unlimited() { # <file>: one line "Kind/name container resource" per limit that is not named
+  yq ea -o=json -I=0 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Pod")' "$1" | jq -r '
+    (.kind + "/" + .metadata.name) as $o
+    | (.spec.jobTemplate.spec.template.spec // .spec.template.spec // .spec)
+    | (.containers + (.initContainers // []))[] | . as $c | ("cpu", "memory")
+    | select(($c.resources.limits[.] // "") == "") | "\($o) \($c.name) \(.)"'
+}
+cat > "$TMP/gate.values.yaml" <<'YAML'
+enabled: false
+retireGate:
+  enabled: true
+  consumers:
+    - { namespace: shop, kind: Deployment, name: shop, secrets: [shop-db], static: shop-static }
+YAML
+helm template shared-pg-retire . --namespace shared-data "${API[@]}" -f "$TMP/gate.values.yaml" > "$TMP/gate.yaml"
+helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" \
+  --set databaseCredentials.functionTest=true > "$TMP/login.yaml"
+# rm.yaml holds the binding Job, the removal Job and the function test, gate.yaml
+# the retire gate, login.yaml the Job that declares the database logins in OpenBao.
+for f in rm gate login; do
+  got="$(unlimited "$TMP/$f.yaml")"; [ -z "$got" ] || fail "a container names no limit: $got"
+done
+[ "$(count "$TMP/gate.yaml" 'select(.kind == "Job")')" = 1 ] || fail "the retire gate's Job is not rendered (the case misses it)"
+[ "$(count "$TMP/login.yaml" 'select(.kind == "Job")')" -ge 2 ] || fail "the Job of the database logins is not rendered (the case misses it)"
+[ "$(count "$TMP/rm.yaml" 'select(.kind == "Pod")')" -ge 1 ] || fail "the function test's Pod is not rendered (the case misses it)"
+# Control: without the CPU limit both binding Jobs are named.
+helm template shared-pg "$TMP/chart" --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" -f "$TMP/prev.values.yaml" \
+  --set capabilityBinding.resources.limits.cpu=null > "$TMP/nolimit.yaml"
+[ "$(unlimited "$TMP/nolimit.yaml" | grep -c '^Job/.* binding cpu$')" = 2 ] \
+  || fail "without the CPU limit the case does not name the binding Job and the removal Job: $(unlimited "$TMP/nolimit.yaml")"
+
 echo "[capability-contexts] PASS"
