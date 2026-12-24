@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T11:15:06Z` |
+| Last refreshed | `2026-12-24T11:30:11Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,9 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-24T11:20 | [#11360](https://github.com/openova-io/openova/pull/11360) | #11335 | test(mesh): wait for the restart of KVStoreMesh before judgi |
 | 2026-12-24T11:10 | [#11359](https://github.com/openova-io/openova/pull/11359) | #7087 | fix(cilium): flow records hold no header value and no query, |
 | 2026-12-24T10:36 | [#11357](https://github.com/openova-io/openova/pull/11357) | #7087 | fix(harbor,keycloak): carry Harbor 2.14.6 and keep the passw |
 | 2026-12-24T10:34 | [#11356](https://github.com/openova-io/openova/pull/11356) | #7087 | fix(catalyst-api): the list of curatable Blueprints asks the |
+| 2026-12-24T11:18 | [#11355](https://github.com/openova-io/openova/pull/11355) | #7087 | fix(kagent): the agent platform's release makes the four oth |
 | 2026-12-24T10:14 | [#11354](https://github.com/openova-io/openova/pull/11354) | #7087 | fix(bp-postgres): the database binding Jobs name their CPU l |
 | 2026-12-24T09:58 | [#11352](https://github.com/openova-io/openova/pull/11352) | #7087 | fix(sovereign-ops): fill the Sovereign's provider-pack repos |
 | 2026-12-24T08:35 | [#11351](https://github.com/openova-io/openova/pull/11351) | #4010 | fix(agenity): only the sign-in gate reaches the workspace, a |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-24T00:19 | [#11329](https://github.com/openova-io/openova/pull/11329) | #11233 | feat(axon): a login may be a key of the provider's API, and  |
 | 2026-12-23T22:40 | [#11328](https://github.com/openova-io/openova/pull/11328) | #11234 | feat(axon): the OpenAI API over a pool of logins, with the p |
 | 2026-12-23T20:47 | [#11327](https://github.com/openova-io/openova/pull/11327) | #7087 | fix(openbao): the raw manifests take the OpenBao address fro |
-| 2026-12-23T15:20 | [#11325](https://github.com/openova-io/openova/pull/11325) | fix(release-train): the verification of a given candidate lo |  |
-| 2026-12-23T14:03 | [#11323](https://github.com/openova-io/openova/pull/11323) | fix(release-cut): a version tag in a chart's package that is |  |
 
 ---
 
