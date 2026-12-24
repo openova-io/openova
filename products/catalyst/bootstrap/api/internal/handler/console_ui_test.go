@@ -37,6 +37,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/consolemenu"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 func intPtr(i int) *int { return &i }
@@ -907,7 +908,7 @@ func TestConsoleUISidebar_OverridesGate(t *testing.T) {
 		t.Fatalf("an Org-scoped session must see source=blueprint only: %v", got)
 	}
 	// And the OrgScopeGuard admits exactly that read — not the mapping store.
-	if !requestIsOrgSafe(http.MethodGet, "/api/v1/sovereigns/alpha/console-ui/sidebar-entries") {
+	if !orgaccess.RequestIsOrgSafe(http.MethodGet, "/api/v1/sovereigns/alpha/console-ui/sidebar-entries") {
 		t.Fatalf("OrgScopeGuard must admit GET sidebar-entries for an Org session")
 	}
 	for _, denied := range []struct{ method, path string }{
@@ -916,7 +917,7 @@ func TestConsoleUISidebar_OverridesGate(t *testing.T) {
 		{http.MethodPut, "/api/v1/sovereigns/alpha/console-ui/sidebar-entries"},
 		{http.MethodGet, "/api/v1/sovereigns/alpha/console-ui/sidebar-entries/extra"},
 	} {
-		if requestIsOrgSafe(denied.method, denied.path) {
+		if orgaccess.RequestIsOrgSafe(denied.method, denied.path) {
 			t.Fatalf("OrgScopeGuard must deny %s %s for an Org session", denied.method, denied.path)
 		}
 	}

@@ -923,7 +923,8 @@ data:
     #
     #   - label sso.openova.io/app-registration = <client-id>   (the natural key)
     #   - data.realm        = per-Org KC realm name (== Org slug under G117.6)
-    #   - data.client.json  = full KC Client representation (POSTable as-is)
+    #   - data.client.json  = full KC Client representation (the bridge sets the
+    #                         owner attribute and fullScopeAllowed itself)
     #
     # Unlike the legacy Tier-1/2 path (which discovers apps via HR-watcher
     # `.spec.values.sso.enabled=true` and mints into the SOVEREIGN realm),
@@ -983,6 +984,11 @@ data:
     # The master realm and Keycloak's built-in clients are never a target. A
     # client belongs to the namespace that registered it (APP_REG_OWNER_ATTR on
     # the client, the same namespace name in every region of a Sovereign).
+    #
+    # The client of a registration, in any realm, has a narrow scope
+    # (fullScopeAllowed false): its tokens carry the claims of its client scopes
+    # and mappers (groups, email, profile, audience) and no role of the user
+    # that is not mapped to the client's scope. An application decides by groups.
     APP_REG_OWNER_ATTR="bp-sso-bridge.owner-namespace"
     APP_REG_RESERVED=""
 
@@ -1032,8 +1038,54 @@ data:
       return 0
     }
 
-    # What an Organization may ask for in the staff realm: a confidential
-    # browser login on named https hosts, with an audience mapper for itself.
+    # The origins of a registration, in every realm. Keycloak compares an entry
+    # of webOrigins with the Origin header as a whole string, so an entry with a
+    # path, a trailing slash or an upper-case letter never matches; "*" admits
+    # every origin and "+" stands for the origins of all redirect addresses.
+    # Neither is an exact origin. An address of a browser extension's own scheme
+    # is refused in both lists: the sign-in of an extension needs none, its
+    # redirect address is an https address.
+    APP_REG_ORIGINS_JQ='
+      ((has("publicClient") | not) or (.publicClient | type) == "boolean")
+      and ((has("webOrigins") | not) or (.webOrigins | type == "array"
+        and all(.[]; type == "string"
+          and test("^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?\\z"))))
+      and ((.redirectUris // []) | type == "array" and all(.[]; type == "string"
+        and (ascii_downcase | startswith("chrome-extension:") | not)))'
+
+    # What a client without a secret must state, in every realm (OAuth 2.1): the
+    # code flow alone, PKCE with S256, exact redirect addresses, exact origins.
+    # Each is stated, never assumed: Keycloak keeps the old value of a field
+    # that an update omits, and without the attribute PKCE is optional.
+    APP_REG_PUBLIC_CLIENT_JQ='
+      def only(ks): (keys - ks) == [];
+      def exact: type == "string"
+        and test("^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[^*#\\\\\\s]*)?\\z");
+      only(["clientId", "name", "description", "enabled", "protocol", "publicClient",
+            "standardFlowEnabled", "directAccessGrantsEnabled", "implicitFlowEnabled",
+            "serviceAccountsEnabled", "redirectUris", "webOrigins", "defaultClientScopes",
+            "optionalClientScopes", "protocolMappers", "attributes", "fullScopeAllowed"])
+      and (.protocol // "openid-connect") == "openid-connect"
+      and .standardFlowEnabled == true
+      and .implicitFlowEnabled == false
+      and .directAccessGrantsEnabled == false
+      and .serviceAccountsEnabled == false
+      and (.redirectUris | type == "array" and length > 0 and all(.[]; exact))
+      and (.webOrigins | type) == "array"
+      and (.attributes | type == "object" and only(["access.token.lifespan",
+        "access.token.signed.response.alg",
+        "pkce.code.challenge.method", "post.logout.redirect.uris", "backchannel.logout.url"])
+        and .["pkce.code.challenge.method"] == "S256"
+        and ((.["post.logout.redirect.uris"] // "+") | type == "string"
+          and (. == "+" or (split("##") | length > 0 and all(.[]; exact)))))'
+
+    # The fields of the bundle of a client without a secret.
+    APP_REG_PUBLIC_BUNDLE_KEYS='["client_id", "public_client", "issuer_url", "realm",
+      "authorize_url", "token_url", "userinfo_url", "end_session_url"]'
+
+    # What an Organization may ask for in the staff realm: a browser login on
+    # named https hosts, with an audience mapper for itself. The two rules above
+    # hold as well.
     APP_REG_STAFF_CLIENT_JQ='
       def only(ks): (keys - ks) == [];
       def urls: type == "array" and all(.[]; type == "string"
@@ -1042,13 +1094,12 @@ data:
       only(["clientId", "name", "description", "enabled", "protocol", "publicClient",
             "standardFlowEnabled", "directAccessGrantsEnabled", "implicitFlowEnabled",
             "serviceAccountsEnabled", "redirectUris", "webOrigins", "defaultClientScopes",
-            "optionalClientScopes", "protocolMappers", "attributes"])
+            "optionalClientScopes", "protocolMappers", "attributes", "fullScopeAllowed"])
       and (.protocol // "openid-connect") == "openid-connect"
       and (.directAccessGrantsEnabled // false) == false
       and (.implicitFlowEnabled // false) == false
       and (.serviceAccountsEnabled // false) == false
       and ((.redirectUris // []) | urls)
-      and ((.webOrigins // []) | urls)
       and ((.defaultClientScopes // []) | strings)
       and ((.optionalClientScopes // []) | strings)
       and ((.protocolMappers // []) | type == "array" and all(.[]; type == "object"
@@ -1087,6 +1138,18 @@ data:
       printf '%s' "${client}" | jq -se --arg cid "${cid}" \
         'length == 1 and (.[0] | type == "object" and .clientId == $cid and ((.attributes // {}) | type == "object"))' >/dev/null 2>&1 || {
         APP_REG_DENY="data.client.json is not one client object whose clientId is the label's value"; return 1; }
+      if [ "${request}" = "registration" ] && ! printf '%s' "${client}" \
+        | jq -e '(has("fullScopeAllowed") | not) or .fullScopeAllowed == false' >/dev/null 2>&1; then
+        APP_REG_DENY="data.client.json asks for the full scope of roles (allowed: fullScopeAllowed false, or no such field)"; return 1
+      fi
+      if [ "${request}" = "registration" ]; then
+        printf '%s' "${client}" | jq -e "${APP_REG_ORIGINS_JQ}" >/dev/null 2>&1 || {
+          APP_REG_DENY="data.client.json names an origin that is not exact (allowed in webOrigins: https://<host>[:port] in lower case, without a path; no chrome-extension address in webOrigins or redirectUris; publicClient is true, false or absent)"; return 1; }
+        if printf '%s' "${client}" | jq -e '.publicClient == true' >/dev/null 2>&1; then
+          printf '%s' "${client}" | jq -e "${APP_REG_PUBLIC_CLIENT_JQ}" >/dev/null 2>&1 || {
+            APP_REG_DENY="data.client.json asks for a client without a secret and does not state all it must: standardFlowEnabled true; implicitFlowEnabled, directAccessGrantsEnabled and serviceAccountsEnabled false; attribute pkce.code.challenge.method S256; exact https redirectUris without a wildcard; webOrigins; and no other grant"; return 1; }
+        fi
+      fi
 
       nsobj="$(kubectl --request-timeout=15s get namespace "${ns}" -o json 2>/dev/null)" \
         && printf '%s' "${nsobj}" | jq -e --arg ns "${ns}" '.metadata.name == $ns' >/dev/null 2>&1 || {
@@ -1304,6 +1367,20 @@ data:
         return 1
       fi
 
+      # A client without a secret: its path in OpenBao holds none, so an
+      # ExternalSecret that asks for one could never be served.
+      local public=false
+      if printf '%s' "${client_json}" | jq -e '.publicClient == true' >/dev/null 2>&1; then
+        public=true
+        if ! printf '%s' "${cm_json}" | jq -e --argjson keys "${APP_REG_PUBLIC_BUNDLE_KEYS}" '
+            def entries: if (.data | type) == "array" then .data else [{secretKey: .secretKey, property: .property}] end;
+            (.data["externalSecret.json"] // "") | . == "" or (fromjson
+              | all(entries[] | (.property // "client_secret"); IN($keys[])))' >/dev/null 2>&1; then
+          app_reg_refuse "${cm_ns}" "${cm_name}" "externalSecret.json asks for a field that a client without a secret does not have"
+          return 1
+        fi
+      fi
+
       # Validate realm exists before we try to POST a client into it.
       # KC returns 200 if the realm exists, 404 otherwise. We don't
       # auto-create per-Org realms here — that's reconcile_per_org_realms'
@@ -1319,7 +1396,7 @@ data:
       fi
 
       # Look up existing Client by clientId (natural key).
-      local existing kc_id secret
+      local existing kc_id secret=""
       existing="$(app_reg_lookup "${realm}" "${cid}")" || {
         warn "app-registration[${cid}]: lookup in realm ${realm} failed; deferring to next tick"
         return 1; }
@@ -1353,11 +1430,21 @@ data:
       fi
 
       # The template never carries Keycloak's id or an attribute of the bridge;
-      # the bridge sets the owner itself.
+      # the bridge sets the owner itself. It also states fullScopeAllowed on every
+      # POST and PUT: Keycloak's default is true, and the PUT below merges the
+      # template into the client as it is, so an omitted field keeps the old value.
+      # publicClient is stated for the same reason: absent means a client with a
+      # secret. For a client without one it states the three grants of the
+      # attributes as well, so that one of them set in Keycloak does not stay.
       local template_path="/tmp/app-reg-${realm}-${cid}.json"
       printf '%s' "${client_json}" | jq -c --arg a "${APP_REG_OWNER_ATTR}" --arg ns "${cm_ns}" \
-        'del(.id) | .attributes = ((.attributes // {})
-          | with_entries(select(.key | startswith("bp-sso-bridge.") | not)) | .[$a] = $ns)' \
+        'del(.id) | .publicClient = (.publicClient == true)
+          | .fullScopeAllowed = false | .attributes = ((.attributes // {})
+          | with_entries(select(.key | startswith("bp-sso-bridge.") | not)) | .[$a] = $ns)
+          | if .publicClient == true then .attributes += {
+              "oauth2.device.authorization.grant.enabled": "false",
+              "oidc.ciba.grant.enabled": "false",
+              "standard.token.exchange.enabled": "false"} else . end' \
         > "${template_path}" || {
         warn "app-registration[${cid}]: the client template could not be built"
         return 1; }
@@ -1365,8 +1452,12 @@ data:
       if [ "${existing}" != "null" ]; then
         kc_id="$(printf '%s' "${existing}" | jq -r '.id')"
         # PUT update — preserve KC's id, merge in template (template wins).
+        # The same PUT carries a change of publicClient: Keycloak removes the
+        # secret of a client that becomes public and mints a new one for a
+        # client that has none and becomes confidential. No secret goes along.
         local updated
-        updated="$(jq -s '.[1] * .[0]' "${template_path}" <(printf '%s' "${existing}"))"
+        updated="$(jq -s '.[1] * .[0] | if .publicClient == true then del(.secret) else . end' \
+          "${template_path}" <(printf '%s' "${existing}"))"
         printf '%s' "${updated}" > "${template_path}.updated"
         curl --max-time 20 --connect-timeout 7 -fsS -X PUT \
           -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
@@ -1374,11 +1465,9 @@ data:
           --data-binary "@${template_path}.updated" \
           "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}" >/dev/null || {
           warn "app-registration[${cid}]: PUT client in realm ${realm} failed"; return 1; }
-        secret="$(curl --max-time 20 --connect-timeout 7 -fsS \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
-          "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}/client-secret" \
-          | jq -r '.value // empty')"
         log "app-registration[${cid}]: updated existing client in realm ${realm} (kc_id=${kc_id})"
+        printf '%s' "${existing}" | jq -e --argjson public "${public}" '(.publicClient // false) == $public' >/dev/null 2>&1 \
+          || log "app-registration[${cid}]: publicClient of the client in realm ${realm} is now ${public}"
       else
         # POST new. Swallow 409 (raced with another pod or KC dedupe).
         local post_code
@@ -1402,15 +1491,18 @@ data:
           warn "app-registration[${cid}]: client lookup after POST returned empty; deferring secret persist"
           return 1
         fi
+      fi
+
+      # Keycloak holds no secret for a public client: none is asked for.
+      if [ "${public}" != "true" ]; then
         secret="$(curl --max-time 20 --connect-timeout 7 -fsS \
           -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
           "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}/client-secret" \
           | jq -r '.value // empty')"
-      fi
-
-      if [ -z "${secret}" ]; then
-        warn "app-registration[${cid}]: KC returned empty client_secret; deferring OpenBao PUT"
-        return 1
+        if [ -z "${secret}" ]; then
+          warn "app-registration[${cid}]: KC returned empty client_secret; deferring OpenBao PUT"
+          return 1
+        fi
       fi
 
       # Persist to OpenBao at `sso/<realm>/<cid>` so the chart-side
@@ -1432,9 +1524,15 @@ data:
       # (measured on hw290 for the three bp-oidc-gate instances and on hw291
       # for bp-newapi, UAT rows 37/38). Consumers that do not reference a key
       # ignore it.
-      local issuer born
+      # A client without a secret gets public_client in place of client_secret
+      # and the three generated values. The write replaces the path as a whole,
+      # so no secret from before a change of publicClient stays in its
+      # current version.
+      local issuer born=null
       issuer="https://auth.$(sovereign_fqdn)/realms/${realm}"
-      born="$(client_sso_secrets "${realm}" "${kc_id}" "${cid}")" || return 1
+      if [ "${public}" != "true" ]; then
+        born="$(client_sso_secrets "${realm}" "${kc_id}" "${cid}")" || return 1
+      fi
       local bundle
       bundle="$(jq -nc \
         --arg cid "${cid}" \
@@ -1442,9 +1540,12 @@ data:
         --argjson born "${born}" \
         --arg issuer "${issuer}" \
         --arg realm "${realm}" \
-        '{client_id:$cid, client_secret:$secret, session_secret:$born.session,
-          cookie_secret:$born.cookie, crypto_secret:$born.crypto,
-          issuer_url:$issuer, realm:$realm,
+        --argjson public "${public}" \
+        '{client_id:$cid}
+          + (if $public then {public_client:"true"}
+             else {client_secret:$secret, session_secret:$born.session,
+               cookie_secret:$born.cookie, crypto_secret:$born.crypto} end)
+          + {issuer_url:$issuer, realm:$realm,
           authorize_url:($issuer+"/protocol/openid-connect/auth"),
           token_url:($issuer+"/protocol/openid-connect/token"),
           userinfo_url:($issuer+"/protocol/openid-connect/userinfo"),
@@ -1452,7 +1553,7 @@ data:
         warn "app-registration[${cid}]: the OpenBao bundle could not be built; OpenBao keeps sso/${realm}/${cid}"
         return 1; }
       openbao_put "sso/${realm}/${cid}" "${bundle}" \
-        && log "app-registration[${cid}]: secret persisted to OpenBao ${OPENBAO_KV_MOUNT}/data/sso/${realm}/${cid}" \
+        && log "app-registration[${cid}]: $([ "${public}" = "true" ] && printf 'client without a secret' || printf 'secret') persisted to OpenBao ${OPENBAO_KV_MOUNT}/data/sso/${realm}/${cid}" \
         || { warn "app-registration[${cid}]: OpenBao PUT failed"; return 1; }
 
       # #3374 (2026-06-14) — OPTIONAL chart-declared ExternalSecret.

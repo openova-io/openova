@@ -61,7 +61,19 @@ unit of its own in that machine's queue, the priority file first, and its output
 results come back; when it does not answer, the workflow runs where its head runs). Its limits
 are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`, `OWNCI_MAX_LOAD=32`; the
 memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that have
-not started yet to it.
+not started yet to it. The unit there is kept when it fails, until its exit status is read: a unit
+that systemd has unloaded answers with status 0.
+
+**A workflow that did not run.** When a workflow of a run has ended, `ownci unrun` looks for a
+result of every job it was selected for. A job without one gets the status `error` "the workflow
+did not run:" with the first line of the workflow's output (or "the workflow ended (exit N)
+without judging this job:" with the last line, when act had begun), and the log of the run says
+that the workflow failed. Nothing is run again by itself. A run that was stopped is left as it is.
+
+**Programs of the machine.** The host workflows (`host-jobs.txt`) run on the machine, beside the
+light workflows of other pull requests. One that needs a program in `/usr/local/bin` writes it
+there under a name that starts with a dot and renames it into place, and only when the version is
+not there yet: a program that is open for writing cannot be started ("Text file busy").
 
 **Time limits.** A job that runs longer than its `timeout-minutes` (90 minutes when its workflow
 sets none, or an expression) is ended by `ownci watch`: its status becomes `error` "timed out on
@@ -252,7 +264,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   runner's release signing key (rotated by pull request 9494), handed only to the workflows whose
   own file declares them (one line per workflow, not `*`). `BASTION_HARBOR_ROBOT_TOKEN`
   (`/etc/ownci/bastion-harbor-robot.token`) is the robot of the parent cluster's Harbor:
-  `cut-release-candidate.yaml` reads that Harbor with it in its check 5,
+  `cut-release-candidate.yaml` copies the images its commit pins to that Harbor and then reads
+  it, both with it in its check 5,
   `warmup-bastion-harbor.yaml` pushes with it, and `catalyst-build.yaml` and
   `blueprint-release.yaml` receive it to pass to their warm-up job (a called workflow receives
   only what its caller passes); each refuses to start while the file is missing or empty. The

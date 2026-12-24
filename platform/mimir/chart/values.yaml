@@ -445,9 +445,16 @@ mimir-distributed:
   # — SA + Role/RoleBinding + webhook ClusterRole/Binding + Service + Deployment
   # (with BOTH probes on `/ready`) + the proxied image — is rendered by this
   # umbrella in `templates/devcluster-workloads.yaml`. It keeps the exact
-  # `<release>-rollout-operator` Service name that the webhook-gate hook polls
-  # and that the upstream `prepare-downscale-mimir.grafana.com` MutatingWebhook
-  # routes to.
+  # `<release>-rollout-operator` Service name that the webhook-gate hook polls.
+  #
+  # A disabled subchart installs no crds/, so the two kinds this operator
+  # watches are shipped in this chart's own crds/, unchanged from the subchart.
+  # tests/rollout-operator-kinds.sh fails when the image tag below, those files
+  # and the bundled subchart are not of one version.
+  #
+  # The subchart's four webhook configurations are NOT rendered here. They act
+  # on zone-aware StatefulSets and on ZoneAwarePodDisruptionBudgets; this chart
+  # renders neither. Turning zone awareness on needs them.
   rollout_operator:
     enabled: false
     replicas: 1
