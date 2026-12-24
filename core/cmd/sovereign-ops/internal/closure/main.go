@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"strings"
 )
 
 const usage = "usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> " +
-	"(--from <host> [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) " +
+	"(--from <host> [--candidate <id> --candidate-kit <address>] [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) " +
 	"[--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"
 
 // Workers and Attempts of a run: eight artifacts at once, three tries each.
@@ -23,6 +24,7 @@ const (
 type config struct {
 	version, channel, from, to, fromScheme, toScheme, fromCA, toCA, releasePath string
 	setChannel, packRepo, packPath, gitCreds, toLoginDir, listCharts            string
+	candidate, candidateKit                                                     string
 	verifyOnly                                                                  bool
 	authFiles                                                                   []string
 }
@@ -37,7 +39,8 @@ func (f *files) Set(v string) error { *f = append(*f, v); return nil }
 // them is needed. --verify-only reads only --to and writes nothing, so it is
 // refused beside --from, --set-channel or --pack-repo. --list-charts reads the
 // bill (on --from, or on --to with --verify-only) and writes only a file, so it
-// is refused beside --set-channel or --pack-repo.
+// is refused beside --set-channel or --pack-repo. --candidate and --candidate-kit
+// say where --from holds the release, so --verify-only refuses them.
 func parse(args []string, stderr io.Writer) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("closure-copy", flag.ContinueOnError)
@@ -59,12 +62,14 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.toLoginDir, "to-login-dir", "", "a directory with the files username and password for --to")
 	fs.Var((*files)(&c.authFiles), "auth-file", "a Docker configuration with registry logins (repeatable)")
 	fs.StringVar(&c.listCharts, "list-charts", "", "write the release's chart pins (<chart>\\t<tag> per line) to this file and copy nothing")
+	fs.StringVar(&c.candidate, "candidate", "", "the id of the release when it is a candidate that is not promoted; any other value names none")
+	fs.StringVar(&c.candidateKit, "candidate-kit", "", "the address <scheme>://<host>/<repository>/<kit> of the candidate's kit on --from")
 	err := fs.Parse(args)
 	bad := err != nil || fs.NArg() != 0 || (c.version == "" && c.channel == "") || c.to == "" || c.releasePath == "" ||
 		(c.packPath != "" && c.packRepo == "") || (c.gitCreds != "" && c.packRepo == "") || (c.packRepo != "" && c.gitCreds == "") ||
 		(c.listCharts != "" && (c.setChannel != "" || c.packRepo != ""))
 	if c.verifyOnly {
-		bad = bad || c.from != "" || c.setChannel != "" || c.packRepo != ""
+		bad = bad || c.from != "" || c.candidate != "" || c.candidateKit != "" || c.setChannel != "" || c.packRepo != ""
 	} else {
 		bad = bad || c.from == ""
 	}
@@ -74,10 +79,37 @@ func parse(args []string, stderr io.Writer) (config, error) {
 	return c, nil
 }
 
+// staged is the candidate the flags name on --from, or nil: a --candidate that
+// is not a candidate's id names a promoted release, also beside the address of a
+// kit that was left over.
+func (c config) staged() (*candidate, error) {
+	if !candidateForm.MatchString(c.candidate) {
+		return nil, nil
+	}
+	if c.version == "" {
+		return nil, fmt.Errorf("the candidate %s is copied only as the release --version names, and --version is empty: refused", c.candidate)
+	}
+	if c.candidateKit == "" {
+		return nil, fmt.Errorf("the candidate %s is staged beside its kit, and --candidate-kit is empty: refused", c.candidate)
+	}
+	kit, err := kitAddress("--candidate-kit", c.candidateKit)
+	if err != nil {
+		return nil, err
+	}
+	if kit.Host != c.from || kit.Scheme != c.fromScheme {
+		return nil, fmt.Errorf("the kit of the candidate %s is on %s://%s, not on the origin %s://%s the release is copied from: refused", c.candidate, kit.Scheme, kit.Host, c.fromScheme, c.from)
+	}
+	return candidateOf(c.candidate, kit), nil
+}
+
 // Main runs closure-copy with the release key of the environment variable
 // RELEASE_PUBLIC_KEY_B64.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	c, err := parse(args, stderr)
+	if err != nil {
+		return nil, err
+	}
+	cand, err := c.staged()
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +136,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
-	o := Options{Version: c.version, Channel: c.channel, To: to, ReleasePath: c.releasePath, Key: key, VerifyOnly: c.verifyOnly,
+	o := Options{Version: c.version, Channel: c.channel, To: to, ReleasePath: c.releasePath, Candidate: cand, Key: key, VerifyOnly: c.verifyOnly,
 		SetChannel: c.setChannel, ListCharts: c.listCharts, Workers: Workers, Attempts: Attempts, TempDir: tmp, Log: stderr}
 	if !c.verifyOnly {
 		if o.From, err = newRegistry(c.from, c.fromScheme, c.fromCA, logins[c.from]); err != nil {

@@ -11,6 +11,16 @@
 // whose signature does not verify with the key, is refused before anything
 // is written.
 //
+// --candidate <id> with --candidate-kit <address> copies a release the release
+// train has not promoted yet. The train stages the bill, the kit and the
+// provider packs beside each other, under the id and without a version tag;
+// every other artifact is at its release path from the cut on. So those three
+// are read beside the kit, the bill at the tag <id>, and must be of the release
+// --version and verify with the same key. On --to they are written at the
+// release paths with the version tag, as those of a promoted release are, and
+// nothing is written on --from. A --candidate that is not the id of a candidate
+// (a version, or empty) names a promoted release and changes nothing.
+//
 // The hosts it dials are --from and --to, and the addresses those two name:
 // the token service of a Bearer challenge, the target of a redirect of a
 // read, the upload address of a write; with --pack-repo, that Gitea. No proxy
@@ -73,7 +83,7 @@ type Options struct {
 	Version, Channel string     // the tag of the bill of materials: Version when it is set, else Channel
 	From, To         *registry  // the origin (nil with VerifyOnly) and the Sovereign's registry
 	ReleasePath      string     // REGISTRY_PATH_RELEASE: catalyst-bom lies at <ReleasePath>/catalyst-bom
-	Candidate        *candidate // nil: the release is read below ReleasePath
+	Candidate        *candidate // nil: the release is read below ReleasePath, else its bill, kit and packs where they are staged
 	Key              crypto.PublicKey
 	VerifyOnly       bool
 	SetChannel       string
@@ -85,10 +95,13 @@ type Options struct {
 	Log              io.Writer
 }
 
-// item is one artifact of the closure. signed: it must carry a signature
-// that verifies with the release key (the bill and the kit).
+// item is one artifact of the closure. from: the repository that holds it on
+// --from, which is another one than Path for what a candidate has staged.
+// signed: it must carry a signature that verifies with the release key (the
+// bill and the kit).
 type item struct {
 	release.Artifact
+	from   string
 	signed bool
 }
 
@@ -111,11 +124,11 @@ func Run(ctx context.Context, o Options) ([]string, error) {
 			return nil, err
 		}
 		return []string{fmt.Sprintf("release %s (channel %s): %s/%s@%s and the kit verify with the release key; %d chart pins written to %s, nothing copied",
-			rel.Version, rel.Channel, src, bomRepo, bomDigest, n, o.ListCharts)}, nil
+			rel.Version, rel.Channel, src, o.at(bomRepo), bomDigest, n, o.ListCharts)}, nil
 	}
-	items := closureOf(rel, bomRepo, bomDigest)
+	items := o.closureOf(rel, bomRepo, bomDigest)
 	ev := []string{fmt.Sprintf("release %s (channel %s): %s/%s@%s and the kit %s@%s verify with the release key; %d artifacts",
-		rel.Version, rel.Channel, src, bomRepo, bomDigest, rel.Kit.Path, rel.Kit.Digest, len(items))}
+		rel.Version, rel.Channel, src, o.at(bomRepo), bomDigest, o.at(rel.Kit.Path), rel.Kit.Digest, len(items))}
 	if !o.VerifyOnly {
 		e, err := o.copyAll(ctx, items)
 		ev = append(ev, e)
@@ -128,7 +141,9 @@ func Run(ctx context.Context, o Options) ([]string, error) {
 	}
 	ev = append(ev, fmt.Sprintf("on %s: all %d digests are present, every listed tag holds its digest, catalyst-bom and catalyst-kit verify with the release key", o.To, len(items)))
 	if o.Pack != nil {
-		e, err := o.pushPack(ctx, rel)
+		copied := o
+		copied.Candidate = nil // pushPack reads --to, where the packs are at their release paths
+		e, err := copied.pushPack(ctx, rel)
 		if err != nil {
 			return ev, err
 		}
@@ -184,9 +199,10 @@ func (o Options) readRelease(ctx context.Context, src *registry) (*release.Relea
 // it names the release paths and its version is not a tag anywhere yet.
 type candidate struct{ repo, id string }
 
-// at is the repository that holds the artifact a bill of materials names at p:
-// p itself, or for a candidate the place the release train stages it at
-// (candOf in tools/guards/cmd/release-publish).
+// at is the repository that holds the bill, the kit or the provider pack that a
+// bill of materials names at p: p itself, or for a candidate the place the
+// release train stages it at (planOf and candOf in
+// tools/guards/cmd/release-publish). Nothing else of a candidate is staged.
 func (o Options) at(p string) string {
 	if o.Candidate == nil {
 		return p
@@ -267,8 +283,8 @@ func listCharts(rel *release.Release, file string) (int, error) {
 // closureOf lists what the copy writes: every artifact once, then the kit,
 // then the bill of materials last. The kit and the bill carry the version
 // tag and must be signed.
-func closureOf(rel *release.Release, bomRepo, bomDigest string) []item {
-	tags := map[string][]string{}
+func (o Options) closureOf(rel *release.Release, bomRepo, bomDigest string) []item {
+	tags, packs := map[string][]string{}, map[string]bool{}
 	var keys []string
 	add := func(a release.Artifact) {
 		k := a.Path + "@" + a.Digest
@@ -277,6 +293,7 @@ func closureOf(rel *release.Release, bomRepo, bomDigest string) []item {
 			tags[k] = nil
 		}
 		tags[k] = append(tags[k], a.Tags...)
+		packs[k] = packs[k] || a.Kind == release.KindProviderPack
 	}
 	for _, a := range rel.Artifacts {
 		add(a)
@@ -288,12 +305,16 @@ func closureOf(rel *release.Release, bomRepo, bomDigest string) []item {
 	for _, k := range keys {
 		if t, ok := tags[k]; ok {
 			p, d, _ := strings.Cut(k, "@")
-			out = append(out, item{Artifact: release.Artifact{Path: p, Digest: d, Tags: uniq(t)}})
+			from := p
+			if packs[k] {
+				from = o.at(p)
+			}
+			out = append(out, item{Artifact: release.Artifact{Path: p, Digest: d, Tags: uniq(t)}, from: from})
 		}
 	}
 	return append(out,
-		item{Artifact: release.Artifact{Path: rel.Kit.Path, Digest: rel.Kit.Digest, Tags: uniq(kitTags)}, signed: true},
-		item{Artifact: release.Artifact{Path: bomRepo, Digest: bomDigest, Tags: []string{rel.Version}}, signed: true})
+		item{Artifact: release.Artifact{Path: rel.Kit.Path, Digest: rel.Kit.Digest, Tags: uniq(kitTags)}, from: o.at(rel.Kit.Path), signed: true},
+		item{Artifact: release.Artifact{Path: bomRepo, Digest: bomDigest, Tags: []string{rel.Version}}, from: o.at(bomRepo), signed: true})
 }
 
 func uniq(in []string) []string {
@@ -388,7 +409,7 @@ func (o Options) copyOne(ctx context.Context, it item) (bool, int, error) {
 		return false, 0, err
 	}
 	if !present {
-		if err := o.copyManifest(ctx, it.Path, it.Digest); err != nil {
+		if err := o.copyManifest(ctx, it.from, it.Path, it.Digest); err != nil {
 			return false, 0, err
 		}
 		o.logf("closure-copy: copied %s", it)
@@ -396,14 +417,14 @@ func (o Options) copyOne(ctx context.Context, it item) (bool, int, error) {
 	atts := 0
 	for _, s := range attachmentSuffixes {
 		t := attachmentTag(it.Digest, s)
-		d, err := o.From.headTag(ctx, it.Path, t)
+		d, err := o.From.headTag(ctx, it.from, t)
 		if err != nil {
 			return false, 0, err
 		}
 		if d == "" {
 			continue
 		}
-		if err := o.copyManifest(ctx, it.Path, d); err != nil {
+		if err := o.copyManifest(ctx, it.from, it.Path, d); err != nil {
 			return false, 0, fmt.Errorf("the attachment %s: %w", t, err)
 		}
 		// An attachment follows the origin: cosign rewrites the tag when it adds a signature.
@@ -425,14 +446,15 @@ type descriptor struct {
 	Digest    string `json:"digest"`
 }
 
-// copyManifest copies repo@d and everything it names: the manifests of an
-// index, the config and layers of a manifest. Each is skipped when --to has
-// it, and the manifest is written last, so a manifest on --to is whole.
-func (o Options) copyManifest(ctx context.Context, repo, d string) error {
+// copyManifest copies from@d of --from to repo@d of --to, with everything it
+// names: the manifests of an index, the config and layers of a manifest. Each
+// is skipped when --to has it, and the manifest is written last, so a manifest
+// on --to is whole.
+func (o Options) copyManifest(ctx context.Context, from, repo, d string) error {
 	if ok, err := o.To.has(ctx, "manifests", repo, d); err != nil || ok {
 		return err
 	}
-	b, mt, _, err := o.From.manifest(ctx, repo, d)
+	b, mt, _, err := o.From.manifest(ctx, from, d)
 	if err != nil {
 		return err
 	}
@@ -442,13 +464,13 @@ func (o Options) copyManifest(ctx context.Context, repo, d string) error {
 		Layers    []descriptor `json:"layers"`
 	}
 	if err := json.Unmarshal(b, &m); err != nil {
-		return fmt.Errorf("%s/%s@%s is not a manifest: %w", o.From, repo, d, err)
+		return fmt.Errorf("%s/%s@%s is not a manifest: %w", o.From, from, d, err)
 	}
 	for _, c := range m.Manifests {
 		if !digestRe.MatchString(c.Digest) {
-			return fmt.Errorf("%s/%s@%s names the manifest %q, not a sha256 digest", o.From, repo, d, c.Digest)
+			return fmt.Errorf("%s/%s@%s names the manifest %q, not a sha256 digest", o.From, from, d, c.Digest)
 		}
-		if err := o.copyManifest(ctx, repo, c.Digest); err != nil {
+		if err := o.copyManifest(ctx, from, repo, c.Digest); err != nil {
 			return err
 		}
 	}
@@ -461,20 +483,20 @@ func (o Options) copyManifest(ctx context.Context, repo, d string) error {
 			continue // a layer a registry never holds; the node reads it from where the manifest says
 		}
 		if !digestRe.MatchString(bl.Digest) {
-			return fmt.Errorf("%s/%s@%s names the blob %q, not a sha256 digest", o.From, repo, d, bl.Digest)
+			return fmt.Errorf("%s/%s@%s names the blob %q, not a sha256 digest", o.From, from, d, bl.Digest)
 		}
-		if err := o.copyBlob(ctx, repo, bl.Digest); err != nil {
+		if err := o.copyBlob(ctx, from, repo, bl.Digest); err != nil {
 			return err
 		}
 	}
 	return o.To.putManifest(ctx, repo, d, mt, b)
 }
 
-func (o Options) copyBlob(ctx context.Context, repo, d string) error {
+func (o Options) copyBlob(ctx context.Context, from, repo, d string) error {
 	if ok, err := o.To.has(ctx, "blobs", repo, d); err != nil || ok {
 		return err
 	}
-	p, err := o.From.fetchBlob(ctx, repo, d, o.TempDir)
+	p, err := o.From.fetchBlob(ctx, from, d, o.TempDir)
 	if err != nil {
 		return err
 	}

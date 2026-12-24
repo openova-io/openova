@@ -25,6 +25,10 @@ func ReadRelease(ctx context.Context, args []string, stderr io.Writer) (*release
 	if c.setChannel != "" || c.packRepo != "" || c.listCharts != "" {
 		return nil, errors.New("a read of the release takes neither --set-channel, --pack-repo nor --list-charts: " + usage)
 	}
+	cand, err := c.staged()
+	if err != nil {
+		return nil, err
+	}
 	key, err := parseKey(os.Getenv("RELEASE_PUBLIC_KEY_B64"))
 	if err != nil {
 		return nil, err
@@ -41,7 +45,7 @@ func ReadRelease(ctx context.Context, args []string, stderr io.Writer) (*release
 	if err != nil {
 		return nil, err
 	}
-	o := Options{Version: c.version, Channel: c.channel, ReleasePath: c.releasePath, Key: key, Log: stderr}
+	o := Options{Version: c.version, Channel: c.channel, ReleasePath: c.releasePath, Candidate: cand, Key: key, Log: stderr}
 	rel, _, err := o.readRelease(ctx, src)
 	return rel, err
 }

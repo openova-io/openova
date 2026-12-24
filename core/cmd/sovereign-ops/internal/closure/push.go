@@ -102,7 +102,7 @@ func packPush(ctx context.Context, getenv func(string) string, gitLogin, registr
 	var src *registry
 	var cand *candidate
 	if kit != nil {
-		cand = &candidate{repo: path.Dir(strings.Trim(kit.Path, "/")), id: getenv("RELEASE_VERSION")}
+		cand = candidateOf(getenv("RELEASE_VERSION"), kit)
 		src, err = originRegistry(getenv, kit.Host, kit.Scheme, tmp)
 	} else {
 		src, err = consumedRegistry(getenv, registryLogin, tmp)
@@ -139,14 +139,24 @@ func candidateKit(getenv func(string) string) (*url.URL, error) {
 	if getenv("SOVEREIGN_CONSUME") != "origin" || raw == "" || !candidateForm.MatchString(getenv("RELEASE_VERSION")) {
 		return nil, nil
 	}
+	return kitAddress("CATALOG_URL", raw)
+}
+
+// kitAddress reads raw, the value of name, as the address of a candidate's kit.
+func kitAddress(name, raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("CATALOG_URL: %w", err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || path.Dir(strings.Trim(u.Path, "/")) == "." {
-		return nil, fmt.Errorf("CATALOG_URL is %q, not the address <http|https>://<host>/<repository>/<kit> of the candidate's kit", raw)
+		return nil, fmt.Errorf("%s is %q, not the address <http|https>://<host>/<repository>/<kit> of the candidate's kit", name, raw)
 	}
 	return u, nil
+}
+
+// candidateOf is the candidate id, staged beside kit.
+func candidateOf(id string, kit *url.URL) *candidate {
+	return &candidate{repo: path.Dir(strings.Trim(kit.Path, "/")), id: id}
 }
 
 // consumedRegistry is the registry SOVEREIGN_CONSUME names: the origin, read
