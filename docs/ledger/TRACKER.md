@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T07:00:04Z` |
+| Last refreshed | `2026-12-24T07:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-24T07:13 | [#11347](https://github.com/openova-io/openova/pull/11347) | #7087 | fix(sso-bridge): serve a client without a secret, and only w |
 | 2026-12-24T06:45 | [#11346](https://github.com/openova-io/openova/pull/11346) | #7087 | fix(network-policies): let the falco detector read the Sigst |
 | 2026-12-24T06:59 | [#11344](https://github.com/openova-io/openova/pull/11344) | #7087 | fix(release): the machine scan Jobs run on an installed envi |
 | 2026-12-24T04:58 | [#11343](https://github.com/openova-io/openova/pull/11343) | #7087 | fix(sso-bridge): the client of an app registration no longer |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-23T10:50 | [#11316](https://github.com/openova-io/openova/pull/11316) | #7087 | fix(release): sign only the charts and images that do not ve |
 | 2026-12-23T10:26 | [#11315](https://github.com/openova-io/openova/pull/11315) | #7087 | fix(release-cut): the cut asks again when the registry does  |
 | 2026-12-23T10:39 | [#11314](https://github.com/openova-io/openova/pull/11314) | fix(organizations): the Create Organization form offers only |  |
-| 2026-12-23T09:37 | [#11313](https://github.com/openova-io/openova/pull/11313) | #7087 | fix(first-boot): the size check's worker fixture names no pr |
 
 ---
 
