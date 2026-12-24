@@ -5,8 +5,10 @@ Renders nothing, and stops the render when a switch is on without what it needs:
 - the back office needs the sign-in realm of the staff. The chart falls back to no realm of its own.
 And when two entry points have one host: their routes would compete for it, and the back office could
 answer without its gate. And when the two lists of merchants differ, or when no rule could keep the way
-between wallet and the payment gateway to those two.
+between wallet and the payment gateway to those two. And when claimLinks says that links may hold money,
+on a network where the escrow has no address or without one of the three services that move it.
 */ -}}
+{{- $_ := include "ping.claimLinks" . }}
 {{- $office := (include "ping.service" (dict "root" . "name" "back-office") | fromYaml).enabled }}
 {{- if not (include "ping.registry" .) }}
 {{- $on := list }}

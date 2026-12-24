@@ -100,7 +100,9 @@
         "SOLANA_RPC_URL": {"$ref": "#/definitions/address"},
         "DEVNET_SOLANA_RPC_URL": {"$ref": "#/definitions/address"},
         "MAINNET_SOLANA_RPC_URL": {"$ref": "#/definitions/address"},
-        "OFFRAMP_TREASURY_USDC_ADDRESS": {"type": "string", "pattern": "^([1-9A-HJ-NP-Za-km-z]{32,44})?$"}
+        "OFFRAMP_TREASURY_USDC_ADDRESS": {"type": "string", "pattern": "^([1-9A-HJ-NP-Za-km-z]{32,44})?$"},
+        "MIN_APP_BUILD_IOS": {"type": "string", "pattern": "^([1-9][0-9]{0,8})?$"},
+        "MIN_APP_BUILD_ANDROID": {"type": "string", "pattern": "^([1-9][0-9]{0,8})?$"}
       },
       "patternProperties": {"^[A-Z]{2,20}_API_BASE_URL$": {"$ref": "#/definitions/address"}}
     },
@@ -123,6 +125,7 @@
         }
       }
     },
+    "claimLinks": {"enum": ["closed", "wallet", "open"]},
     "testPhones": {
       "type": "object",
       "additionalProperties": false,
@@ -445,7 +448,7 @@
     "network": {
       "description": "Addresses of tokens and programs.",
       "type": "object",
-      "propertyNames": {"enum": ["SOLANA_USDC_MINT", "PING_MINT", "PING_TOKEN_MINT", "IOGRID_TOKEN_MINT", "SWAP_POOL_ADDRESS", "EARN_VAULT_PROGRAM_ID", "EARN_VAULT_PDA", "V_USDC_MINT"]},
+      "propertyNames": {"enum": ["SOLANA_USDC_MINT", "PING_MINT", "PING_TOKEN_MINT", "IOGRID_TOKEN_MINT", "SWAP_POOL_ADDRESS", "EARN_VAULT_PROGRAM_ID", "EARN_VAULT_PDA", "V_USDC_MINT", "CLAIM_ESCROW_PROGRAM_ID"]},
       "additionalProperties": {"type": "string", "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$"}
     },
     "secrets": {
@@ -511,6 +514,7 @@
         "database": {"enum": ["", "ledger", "transfer", "usersvc"]},
         "env": {
           "type": "object",
+          "propertyNames": {"not": {"enum": ["CLAIM_ESCROW_PROGRAM_ID", "CLAIM_LINKS_PAUSED"]}},
           "properties": {
             "IOS_BUILD": {"type": "string", "pattern": "^(adhoc-[0-9]+/[A-Za-z0-9_.-]+\\.ipa@sha256:[0-9a-f]{64})?$"},
             "ANDROID_BUILD": {"type": "string", "pattern": "^(android-[0-9]+/[A-Za-z0-9_.-]+\\.apk@sha256:[0-9a-f]{64})?$"}

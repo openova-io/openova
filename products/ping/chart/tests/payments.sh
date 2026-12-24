@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # bp-ping chart test: bash <chart dir>/tests/payments.sh [<chart dir>]
-# The way between wallet and the payment gateway (wallet.merchants, ping.payments). Needs helm, yq, jq.
+# The way between wallet and the payment gateway (wallet.merchants, ping.payments), claim links, and what an
+# update meets. Needs helm, yq, jq.
 #
 # R  The pod of the cache: no update changes it before the images on offer survive that.
 # O  Off while no merchant is named: no token, no rule, no Service, and wallet and the gateway as before.
@@ -11,7 +12,12 @@
 # S  What both programs are told, and that each word means the same at both sides.
 # L  The two lists: written separately, compared, and the shop and the field named when they differ.
 # V  The values: what the schema refuses.
+# E  Claim links: who is told what with each word of claimLinks, and that none opens without an escrow.
+# B  The lowest build of the app that may move money: needed on the main network.
+# G  The gate of the back office: the id of its sign-in client. The rest of it is tested in the catalog.
 # K  The classes of the credentials: kept by an update, and for one update under their old names too.
+# H  The cache: its data stay, its password is on no command line and in no log, and an open server or one
+#    that hangs is not healthy. The start and the probes run here over stand-ins for the two programs.
 # C  The Pods of `helm test`, whose scripts run here with answers of our choice.
 set -euo pipefail
 CHART=$(cd "${1:-$(dirname "$0")/..}" && pwd)
@@ -106,9 +112,11 @@ echo "R  the cache"
 #           ac7e86f2 do NOT survive a change: they give a cache up for good after 1.2 seconds. Those that
 #           contain it try again for ever. The trial versions from before the catalog have another pod, so
 #           the step from one of them to this chart needs such images too.
-CACHE=408ca08db8fd0815
+#   the version after   the liveness probe asks a question, because a server that hangs keeps its port open
+#           (0.1.0: 408ca08db8fd0815). Only for images that contain ac7e86f2.
+CACHE=dd6b9bcdb602da62
 render none "${BASE[@]}"
-is "R1 its pod is the one of 0.1.0: an update leaves it alone. Another one? Read the list above this line" "$(j none 'one("Deployment"; "ping-valkey").spec.template' | jq -cS . | sha256sum | cut -c1-16)" "$CACHE"
+is "R1 its pod is the one that this list names. Another one? Read the list above this line" "$(j none 'one("Deployment"; "ping-valkey").spec.template' | jq -cS . | sha256sum | cut -c1-16)" "$CACHE"
 
 echo "O  off"
 render gateway "${BASE[@]}" -f "$TMP/gateway.yaml"
@@ -262,6 +270,65 @@ refused "$SCHEMA" "${PAY[@]}" --set-json "$A.wallets=[]" --set-json "$A.formerWa
 refused "$SCHEMA" "${PAY[@]}" --set-json "$A.formerWallets=[{\"wallet\":\"$BOOKS\"}]"
 refused "$SCHEMA" "${PAY[@]}" --set-json "$A.formerWallets=[{\"wallet\":\"$BOOKS\",\"lostSince\":\"yesterday\"}]"
 
+echo "E  claim links"
+# The address decides where the money of a link goes, so it stands here word for word a second time.
+PROGRAM=66zKuioNYyJEun61rBre63KdqT6T17r5QcsvuEZ6yB1L
+ALL=("${BASE[@]}" --set services.offramp.enabled=true,settings.OFFRAMP_TREASURY_USDC_ADDRESS="$BOOKS")
+# told <render>: every service that is told something about claim links, each value as JSON writes it. The
+# address of the claim service is none of it.
+told() { j "$1" '[.[] | select(.kind == "Deployment") | .metadata.name as $n | pod.containers[].env[]? | select(.name | startswith("CLAIM_") and . != "CLAIM_SERVICE_URL") | $n + " " + .name + "=" + (.value | tojson)] | sort | .[]'; }
+# links <transfer paused> <wallet paused>: what told says then
+links() { printf 'ping-claim CLAIM_ESCROW_PROGRAM_ID="%s"\nping-transfer CLAIM_ESCROW_PROGRAM_ID="%s"\nping-transfer CLAIM_LINKS_PAUSED="%s"\nping-wallet CLAIM_ESCROW_PROGRAM_ID="%s"\nping-wallet CLAIM_LINKS_PAUSED="%s"\n' "$PROGRAM" "$PROGRAM" "$1" "$PROGRAM" "$2"; }
+NAMED="solana.networks.devnet.CLAIM_ESCROW_PROGRAM_ID=$PROGRAM"
+render silent "${ALL[@]}" --set "$NAMED"
+for word in closed wallet open; do render "$word" "${ALL[@]}" --set "$NAMED,claimLinks=$word"; done
+is "E1 closed: nobody begins a link, and those that hold money are paid out" "$(told closed)" "$(links true true)"
+is "E1 wallet: whoever has begun one can still put its money aside" "$(told wallet)" "$(links true false)"
+is "E1 open" "$(told open)" "$(links false false)"
+is "E2 nothing said is closed" "$(cmp "$OUT/silent.yaml" "$OUT/closed.yaml" && echo same)" same
+is "E3 each step starts one service: first wallet, then transfer" "$(started closed wallet), $(started wallet open)" "ping-wallet, ping-transfer"
+is "E4 neither of the two in the settings that every container reads anew when it starts" "$(j open 'one("ConfigMap"; "ping-settings").data | keys | map(select(test("ESCROW|PAUSED"))) | tostring')" "[]"
+MAIN=("${BASE[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25)
+render main "${MAIN[@]}"
+PAUSED='ping-transfer CLAIM_LINKS_PAUSED="true"
+ping-wallet CLAIM_LINKS_PAUSED="true"'
+is "E5 the chart names no escrow by itself, on neither network: an image from before the pause would open claim links" "$(told none) $(told main)" "$PAUSED $PAUSED"
+for word in wallet open; do
+  refused "claimLinks is $word, and solana.networks.mainnet-beta has no CLAIM_ESCROW_PROGRAM_ID: links may hold money here" "${MAIN[@]}" --set "claimLinks=$word"
+  refused "claimLinks is $word, and solana.networks.devnet has no CLAIM_ESCROW_PROGRAM_ID: links may hold money here" "${BASE[@]}" --set "claimLinks=$word"
+  for off in claim transfer wallet; do
+    refused "claimLinks is $word, and services.$off is off" "${BASE[@]}" --set "$NAMED,claimLinks=$word,services.$off.enabled=false"
+  done
+done
+is "E6 images from before Ping's commit f1ed2825 still learn where a link leads" "$(j none "$SETTINGS | [.CLAIM_URL, .CLAIM_URL_BASE] | unique | tostring")" '["https://ping.acme.example.com/c"]'
+# Each wrong word at the schema, and at the chart behind it.
+for wrong in claimLinks=true claimLinks=Open claimLinks=transfer claimLinks=; do
+  refused "$SCHEMA" "${BASE[@]}" --set "$wrong"
+  refused "claimLinks is none of closed, wallet and open" "${BASE[@]}" --skip-schema-validation --set "$wrong"
+done
+refused "$SCHEMA" "${BASE[@]}" --set-string claimLinks=true
+refused "claimLinks is none of closed, wallet and open" "${BASE[@]}" --set claimLinks=null
+for name in CLAIM_LINKS_PAUSED CLAIM_ESCROW_PROGRAM_ID; do
+  refused "$SCHEMA" "${BASE[@]}" --set-string "settings.$name=false"
+  refused "settings.$name is not a setting of this chart" "${BASE[@]}" --skip-schema-validation --set-string "settings.$name=false"
+  refused "$SCHEMA" "${BASE[@]}" --set-string "services.wallet.env.$name=false"
+  refused "services.wallet.env.$name is not a setting of this chart" "${BASE[@]}" --skip-schema-validation --set-string "services.wallet.env.$name=false"
+done
+
+echo "B  the lowest build of the app"
+is "B1 on the main network the services get both" "$(j main "$SETTINGS | [.MIN_APP_BUILD_IOS, .MIN_APP_BUILD_ANDROID] | tostring")" '["364","25"]'
+is "B2 on the test network nobody needs one" "$(j none "$SETTINGS | [.MIN_APP_BUILD_IOS, .MIN_APP_BUILD_ANDROID] | tostring")" "[null,null]"
+refused "settings.MIN_APP_BUILD_IOS is empty: on mainnet-beta wallet, transfer, claim and offramp do not start without" "${MAIN[@]}" --set-string settings.MIN_APP_BUILD_IOS=
+refused "settings.MIN_APP_BUILD_ANDROID is empty: on mainnet-beta wallet, transfer, claim and offramp do not start without" "${MAIN[@]}" --set-string settings.MIN_APP_BUILD_ANDROID=
+for wrong in 0 0364 1.0 adhoc-364 1234567890; do
+  refused "$SCHEMA" "${MAIN[@]}" --set-string "settings.MIN_APP_BUILD_IOS=$wrong"
+  refused "settings.MIN_APP_BUILD_ANDROID does not match" "${MAIN[@]}" --skip-schema-validation --set-string "settings.MIN_APP_BUILD_ANDROID=$wrong"
+done
+
+echo "G  the gate of the back office"
+render gate "${BASE[@]}" --set 'services.back-office.enabled=true,gate.realm=acme,gate.issuerURL=https://auth.example.com/realms/acme,gate.allowedGroups={ping-operators},hosts.backOffice={ping-office.acme.example.com}'
+is "G1 its sign-in client has one id everywhere, one word as the bridge takes it, the same as in the catalog" "$(j gate '[(.[] | select(.kind == "ConfigMap" and .metadata.name == "ping-gate-sso-registration") | .metadata.labels["sso.openova.io/app-registration"], (.data["client.json"] | fromjson | .clientId, .protocolMappers[0].config["included.client.audience"], (.protocolMappers[0].name | rtrimstr("-audience")))),(one("Deployment"; "ping-gate") | pod.containers[0].args[] | select(startswith("--client-id=")) | ltrimstr("--client-id="))] | (length | tostring) + " " + (unique | join(" "))')" "5 ping-default-2f3d8729"
+
 echo "K  the classes"
 render old "${PAY[@]}" --set openbao.oldClassNames=true
 CLASSES='[.[] | select(.kind == "SecretProviderClass")]'
@@ -270,6 +337,36 @@ is "K2 the name says the content, and a pod mounts no other" "$(j old '([.[] | s
 is "K3 for one update each is there twice, with one content" "$(j old "$CLASSES | (map({key: .metadata.name, value: .spec}) | from_entries) as \$all | [\$all | to_entries[] | select(.key | test(\"-[0-9a-f]{8}$\")) | \$all[.key[:-9]] == .value] | unique | tostring")" "[true]"
 is "K3 and otherwise once" "$(j pay "$CLASSES | map(.metadata.name | test(\"-[0-9a-f]{8}$\")) | unique | tostring") $(j pay "$CLASSES | length * 2")" "[true] $(j old "$CLASSES | length")"
 is "K4 the pods are the same with and without the second name" "$(started pay old)" ""
+
+echo "H  the cache"
+is "H1 the data are written before the answer, never pushed out, and lie on a volume that an uninstall leaves" "$(j none 'one("Deployment"; "ping-valkey") as $d | one("PersistentVolumeClaim"; "ping-valkey") as $c | ($d | pod.containers[0].volumeMounts[] | select(.mountPath == "/data").name) as $n | (one("ConfigMap"; "ping-valkey").data["valkey.conf"] | split("\n") | map(select(test("^(dir|append|save|maxmemory-policy)"))) | join(", ")) + "; " + ($d | pod.volumes[] | select(.name == $n).persistentVolumeClaim.claimName) + " " + $c.metadata.annotations["helm.sh/resource-policy"] + " " + $d.spec.strategy.type')" 'dir /data, appendonly yes, appendfsync always, save "", maxmemory-policy noeviction; ping-valkey keep Recreate'
+mkdir -p "$TMP/cache/bin"
+printf '#!/bin/sh\necho "$@" | sed "s#%s/##g" >"%s"\n' "$TMP/cache" "$TMP/cache/asked" >"$TMP/cache/bin/valkey-server"
+# Lets in everybody ($OPEN) or whoever has the password, and then gives $ANSWER.
+printf '%s\n' '#!/bin/sh' 'if [ "$OPEN" = yes ] || [ "${REDISCLI_AUTH:-}" = example ]; then echo "$ANSWER"; else echo "NOAUTH Authentication required."; fi' >"$TMP/cache/bin/valkey-cli"
+chmod +x "$TMP/cache/bin/valkey-server" "$TMP/cache/bin/valkey-cli"
+# start <password>: the start of the cache with that password file
+start() {
+  rm -rf "$TMP/cache/run"; mkdir "$TMP/cache/run"
+  printf '%s' "$1" >"$TMP/cache/password"
+  j none 'one("ConfigMap"; "ping-valkey").data["valkey.conf"]' >"$TMP/cache/valkey.conf"
+  j none 'one("Deployment"; "ping-valkey") | pod.containers[0].args[0]' | sed "s#/run/secrets/ping/cache-password#$TMP/cache/password#; s#/etc/valkey/#$TMP/cache/#; s#/run/valkey/#$TMP/cache/run/#g" >"$TMP/cache/start.sh"
+  if PATH="$TMP/cache/bin:$PATH" sh "$TMP/cache/start.sh" >"$TMP/cache/said" 2>&1; then echo "starts on $(cat "$TMP/cache/asked") with $(cat "$TMP/cache/run/users.acl")"; else echo "no: $(cat "$TMP/cache/said")"; fi
+}
+NO="no: the password file is empty or holds more than letters and digits"
+is "H2 the server asks for the password of the file, and does not start on none or on one that could break the line" "$(start example); $(start ''); $(start 'exam +ple')" "starts on valkey.conf --aclfile run/users.acl with user default on >example ~* &* +@all; $NO; $NO"
+start example >/dev/null
+is "H3 the password stands in the list of users alone, for nobody else to read" "$(grep -rl example "$TMP/cache/run" "$TMP/cache/valkey.conf" "$TMP/cache/asked" "$TMP/cache/said" | sed "s#$TMP/cache/##"; stat -c %a "$TMP/cache/run/users.acl")" "$(printf 'run/users.acl\n600')"
+is "H3 in memory" "$(j none 'one("Deployment"; "ping-valkey") | pod | (.containers[0].volumeMounts[] | select(.mountPath == "/run/valkey").name) as $n | .volumes[] | select(.name == $n).emptyDir.medium')" Memory
+# healthy <OPEN> <ANSWER>: what the start probe and the readiness probe say
+healthy() {
+  for probe in startupProbe readinessProbe; do
+    j none "one(\"Deployment\"; \"ping-valkey\") | pod.containers[0].$probe.exec.command[2]" | sed "s#/run/secrets/ping/cache-password#$TMP/cache/password#" >"$TMP/cache/probe.sh"
+    if OPEN=$1 ANSWER=$2 PATH="$TMP/cache/bin:$PATH" sh "$TMP/cache/probe.sh"; then echo yes; else echo no; fi
+  done | xargs
+}
+is "H4 healthy is a server that refuses without the password and answers with it: not one that is open, loads or is away" "$(healthy no PONG); $(healthy yes PONG); $(healthy no LOADING); $(healthy yes 'Could not connect')" "yes yes; no no; no no; no no"
+is "H5 one that hangs is ended after a minute without an answer, and any answer will do" "$(j none 'one("Deployment"; "ping-valkey") | pod.containers[0].livenessProbe | tostring')" '{"exec":{"command":["valkey-cli","ping"]},"periodSeconds":10,"timeoutSeconds":5,"failureThreshold":6}'
 
 echo "C  the Pods of helm test"
 is "C1 there while the test of the fence is" "$(j tested '[.[] | select(.kind == "Pod") | .metadata.name] | names') | $(j pay '[.[] | select(.kind == "Pod") | .metadata.name] | names')" "ping-alone-test ping-fence-test ping-function-test ping-merchant-test ping-merchant-way-test ping-sibling-test ping-wallet-way-test | "

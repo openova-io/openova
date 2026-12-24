@@ -264,7 +264,9 @@ The card and values.schema.json hold the same; chart/tests/render.sh compares th
   "SOLANA_RPC_URL" $address
   "DEVNET_SOLANA_RPC_URL" $address
   "MAINNET_SOLANA_RPC_URL" $address
-  "OFFRAMP_TREASURY_USDC_ADDRESS" `^([1-9A-HJ-NP-Za-km-z]{32,44})?$` -}}
+  "OFFRAMP_TREASURY_USDC_ADDRESS" `^([1-9A-HJ-NP-Za-km-z]{32,44})?$`
+  "MIN_APP_BUILD_IOS" `^([1-9][0-9]{0,8})?$`
+  "MIN_APP_BUILD_ANDROID" `^([1-9][0-9]{0,8})?$` -}}
 {{- toJson (dict
   "settings" $settings
   "address" $address
@@ -277,8 +279,9 @@ The card and values.schema.json hold the same; chart/tests/render.sh compares th
 {{- /*
 ping.settings: the settings of the services as a JSON map: what the order gives, each checked against
 ping.names, and what follows from it: the links and browser origins from the hosts, the addresses of
-tokens and programs from the network. An address that an entry of `vendors` gives as a credential
-takes the place of the chart's own. The refusals never repeat a value, it may hold a password.
+tokens and programs from the network, but for that of the escrow (ping.claimLinks). An address that an
+entry of `vendors` gives as a credential takes the place of the chart's own. The refusals never repeat a
+value, it may hold a password.
 
 An order can write any value here, so a value is text and never goes through tpl: as a template it
 could change every other value of the release. Argument: the root.
@@ -300,9 +303,13 @@ could change every other value of the release. Argument: the root.
 {{- if and (eq (toString $given.VENDORS_LIVE) "true") (ne $cluster "mainnet-beta") -}}
 {{- fail (printf "bp-ping: settings.VENDORS_LIVE cannot go with settings.SOLANA_CLUSTER %s: real money would be paid for test money" $cluster) -}}
 {{- end -}}
+{{- range $name := list "MIN_APP_BUILD_IOS" "MIN_APP_BUILD_ANDROID" -}}
+{{- if and (eq $cluster "mainnet-beta") (not (hasKey $given $name)) }}{{ fail (printf "bp-ping: settings.%s is empty: on mainnet-beta wallet, transfer, claim and offramp do not start without the lowest build of the app that may move money" $name) }}{{ end -}}
+{{- end -}}
+{{- /* Only images from before Ping's commit f1ed2825 read the two CLAIM_URLs: they go in the version after this one. */ -}}
 {{- $claims := printf "%s/c" (include "ping.origin" (dict "root" . "entry" "app" "component" "web-claim")) -}}
 {{- $follows := dict "CORS_ALLOWED_ORIGINS" (include "ping.publicOrigins" .) "CLAIM_URL_BASE" $claims "CLAIM_URL" $claims "SOLANA_CLUSTER" $cluster -}}
-{{- $out := merge (deepCopy $given) $follows (deepCopy .Values.solana.always) (deepCopy (get .Values.solana.networks $cluster)) -}}
+{{- $out := merge (deepCopy $given) $follows (deepCopy .Values.solana.always) (omit (get .Values.solana.networks $cluster) "CLAIM_ESCROW_PROGRAM_ID") -}}
 {{- $node := ternary "DEVNET_SOLANA_RPC_URL" "MAINNET_SOLANA_RPC_URL" (eq $cluster "devnet") -}}
 {{- $secret := list -}}
 {{- range $vendor := .Values.vendors }}{{ if $vendor.enabled }}{{ $secret = concat $secret (keys ($vendor.credentials | default dict)) }}{{ end }}{{ end -}}
@@ -311,6 +318,30 @@ could change every other value of the release. Argument: the root.
 {{- $_ := set $out "SOLANA_RPC_URL" (get $out $node) -}}
 {{- end -}}
 {{- toJson $out -}}
+{{- end }}
+
+{{- /*
+ping.claimLinks: what claimLinks means for the services, as a JSON map: program, the address of the
+escrow on the network of the server, or nothing; and paused, per service that can begin a link, the text
+it is told. Three words and no switch per service: transfer opened before wallet accepts a transfer
+whose money wallet then refuses. Links are made where the escrow has an address and nowhere else, and it
+takes all three services to get their money out again, so the render refuses wallet and open without one of
+these four. Argument: the root.
+*/ -}}
+{{- define "ping.claimLinks" -}}
+{{- $words := dict
+  "closed" (dict "transfer" "true" "wallet" "true")
+  "wallet" (dict "transfer" "true" "wallet" "false")
+  "open" (dict "transfer" "false" "wallet" "false") -}}
+{{- $word := toString .Values.claimLinks -}}
+{{- if not (hasKey $words $word) }}{{ fail "bp-ping: claimLinks is none of closed, wallet and open" }}{{ end -}}
+{{- $cluster := (include "ping.settings" . | fromJson).SOLANA_CLUSTER -}}
+{{- $program := get (get .Values.solana.networks $cluster) "CLAIM_ESCROW_PROGRAM_ID" -}}
+{{- if and (ne $word "closed") (not $program) }}{{ fail (printf "bp-ping: claimLinks is %s, and solana.networks.%s has no CLAIM_ESCROW_PROGRAM_ID: links may hold money here, and nothing could pay them out" $word $cluster) }}{{ end -}}
+{{- range $name := list "claim" "transfer" "wallet" -}}
+{{- if and (ne $word "closed") (not (include "ping.service" (dict "root" $ "name" $name) | fromYaml).enabled) }}{{ fail (printf "bp-ping: claimLinks is %s, and services.%s is off: transfer begins a link, wallet puts its money aside and claim pays it out" $word $name) }}{{ end -}}
+{{- end -}}
+{{- toJson (dict "program" $program "paused" (get $words $word)) -}}
 {{- end }}
 
 {{- /*
@@ -630,8 +661,12 @@ redis://{{ include "ping.name" (dict "root" . "component" "valkey") }}:6379
 
 {{- /*
 ping.env: the environment variables of a service: its port, the addresses of the services it
-calls, its cache and database, its own plain values, the test phones (sign-in alone), the way to the
-payment gateway (wallet alone) and the path of each credential. Arguments: root, name.
+calls, its cache and database, its own plain values, the test phones (sign-in alone), what it needs for
+claim links, the way to the payment gateway (wallet alone) and the path of each credential.
+
+What belongs to claim links stands here and never in the shared settings: a container that starts again
+reads those anew, so one with the image from before would get the address of the escrow, and that image
+opens links as soon as it sees it. Arguments: root, name.
 */ -}}
 {{- define "ping.env" -}}
 {{- $root := .root -}}
@@ -655,6 +690,9 @@ payment gateway (wallet alone) and the path of each credential. Arguments: root,
 - name: POSTGRES_BINDING_DIR
   value: /bindings/{{ . }}
 {{- end }}
+{{- range list "CLAIM_ESCROW_PROGRAM_ID" "CLAIM_LINKS_PAUSED" }}
+{{- if hasKey $service.env . }}{{ fail (printf "bp-ping: services.%s.env.%s is not a setting of this chart: claimLinks and solana.networks say it" $.name .) }}{{ end }}
+{{- end }}
 {{- range $variable, $value := $service.env }}
 {{- /* A template that gives nothing leaves its variable out. */}}
 {{- with tpl $value $root }}
@@ -667,6 +705,18 @@ payment gateway (wallet alone) and the path of each credential. Arguments: root,
   value: {{ join "," $root.Values.testPhones.numbers | quote }}
 - name: ALLOW_TEST_PHONES_IN_PROD
   value: "true"
+{{- end }}
+{{- if has .name (list "claim" "transfer" "wallet") }}
+{{- $links := include "ping.claimLinks" $root | fromJson }}
+{{- with $links.program }}
+- name: CLAIM_ESCROW_PROGRAM_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- /* Always written: not set means open to the programs. */}}
+{{- with get $links.paused .name }}
+- name: CLAIM_LINKS_PAUSED
+  value: {{ . | quote }}
+{{- end }}
 {{- end }}
 {{- if eq .name "wallet" }}{{ include "ping.walletEnv" $root }}{{ end }}
 {{- $files := include "ping.files" . | fromJsonArray }}

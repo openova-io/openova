@@ -144,10 +144,10 @@ ALWAYS="CORS_ALLOWED_ORIGINS= DEVNET_PING_MINT=$(value .solana.always.DEVNET_PIN
 lines() { echo "$*" | tr ' ' '\n' | grep -v '^CORS_ALLOWED_ORIGINS=$' | LC_ALL=C sort; }
 is "M10 the settings of an order that names none, whole: the test network, and no money leaves a treasury" "$(settings min | LC_ALL=C sort)" \
   "$(lines "$ALWAYS" VENDORS_LIVE=false SOLANA_CLUSTER=devnet SOLANA_RPC_URL=https://api.devnet.solana.com "$(value '.solana.networks.devnet | to_entries | map(.key + "=" + .value) | join(" ")')")"
-render live "${BOUND[@]}" "${ORDER[@]}" --set-string settings.VENDORS_LIVE=true,settings.SOLANA_CLUSTER=mainnet-beta
+render live "${BOUND[@]}" "${ORDER[@]}" --set-string settings.VENDORS_LIVE=true,settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25
 is "M10 of a live order on the main network, whole: nothing of the test network but under its own name" "$(settings live | LC_ALL=C sort)" \
-  "$(lines "$ALWAYS" VENDORS_LIVE=true SOLANA_CLUSTER=mainnet-beta SOLANA_RPC_URL=https://api.mainnet-beta.solana.com SOLANA_USDC_MINT=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v)"
-render node "${BOUND[@]}" "${ORDER[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MAINNET_SOLANA_RPC_URL=https://node.example.com
+  "$(lines "$ALWAYS" VENDORS_LIVE=true SOLANA_CLUSTER=mainnet-beta SOLANA_RPC_URL=https://api.mainnet-beta.solana.com SOLANA_USDC_MINT=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v MIN_APP_BUILD_IOS=364 MIN_APP_BUILD_ANDROID=25)"
+render node "${BOUND[@]}" "${ORDER[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MAINNET_SOLANA_RPC_URL=https://node.example.com,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25
 is "M10 a node of the order's own is that of the server's work too" "$(settings node | grep SOLANA_RPC_URL= | LC_ALL=C sort | tr '\n' ' ')" "DEVNET_SOLANA_RPC_URL=https://api.devnet.solana.com MAINNET_SOLANA_RPC_URL=https://node.example.com SOLANA_RPC_URL=https://node.example.com "
 is "M8 nothing has the address of the payout service" "$(grep -c -E 'OFFRAMP_SERVICE_URL|ping-offramp' "$TMP/min.yaml" || true)" 0
 is "M7 the birth Job writes the three values something reads" "$(grep -o 'default/sa/[^ ]* [0-9]* 0 - self' "$TMP/min.yaml" | tr '\n' '|')" "default/sa/ping/ping-cache-password/e1 48 0 - self|default/sa/ping/ping-internal/e1 48 0 - self|default/sa/ping/ping-jwt/e1 48 0 - self|"
@@ -590,7 +590,7 @@ OFFRAMP_SERVICE_URL COMPLIANCE_SERVICE_URL USER_SERVICE_URL KYC_SERVICE_URL KYC_
 NPM_CONFIG_NODE_OPTIONS NPM_CONFIG_SCRIPT_SHELL NPM_CONFIG_REGISTRY DEBUG NODE_ENV NODE_OPTIONS NODE_TLS_REJECT_UNAUTHORIZED NODE_EXTRA_CA_CERTS LD_PRELOAD PRISMA_ENGINES_MIRROR OPENSSL_CONF SSL_CERT PATH HOME
 OTP_TEST_PHONES ALLOW_TEST_PHONES_IN_PROD AUTH_TEST_BYPASS_SECRET JWT_SECRET JWT_ACCESS_TOKEN_TTL INTERNAL_SERVICE_SECRET COMPLIANCE_SERVICE_TOKEN
 POSTGRES_URL POSTGRES_BINDING_DIR REDIS_URL REDIS_PASSWORD API_PORT KAFKA_BROKERS
-CORS_ALLOWED_ORIGINS CLAIM_URL_BASE CLAIM_URL MAINNET_USDC_MINT SOLANA_USDC_MINT OFFRAMP_FEE_BPS
+CORS_ALLOWED_ORIGINS CLAIM_URL_BASE CLAIM_URL CLAIM_ESCROW_PROGRAM_ID CLAIM_LINKS_PAUSED MAINNET_USDC_MINT SOLANA_USDC_MINT OFFRAMP_FEE_BPS
 TREASURY_FUND_ENABLED CCTP_ENABLED TREASURY_PRIVATE_KEY_BASE64 CCTP_BASE_TREASURY_PRIVATE_KEY BASE_RPC_URL
 APNS_KEY DB_PASS AWS_CREDENTIALS PRIVATE_KEY_PEM SENTRY_DSN ACMEPAY_SIGNING_KEY ACMEPAY_API_KEY_FILE
 ACME_PAY_API_KEY API_KEY API_BASE_URL SOMETHING_NEW log_level"
@@ -608,7 +608,7 @@ is "L2 and the helper behind it, name by name" "$(for name in $INSETTINGS; do [ 
 is "L2 for credentials too, also in an entry that is off" "$(for name in $INVENDORS; do [ "$(helper "{\"vendors\": {\"x\": {\"services\": [\"auth\"], \"credentials\": {\"$name\": \"x\"}}}}")" = "bp-ping: vendors.x.credentials.$name is not a credential of this chart (products/ping/README.md, Outside providers and hosts)" ] || echo "$name"; done | xargs)" ""
 is "L2 and a service that uses no provider" "$(helper '{"vendors": {"x": {"services": ["back-office"], "hosts": ["a.example"]}}}')" "bp-ping: vendors.x.services: back-office is no service that uses a provider"
 # What is on the lists: every name with a value it takes, in all three.
-TAKEN='{"settings": {"LOG_LEVEL": "debug", "TRUSTED_PROXY_HOPS": "1", "VENDORS_LIVE": "true", "SOLANA_CLUSTER": "mainnet-beta", "SOLANA_RPC_URL": "https://a.example", "DEVNET_SOLANA_RPC_URL": "https://b.example", "MAINNET_SOLANA_RPC_URL": "https://c.example", "OFFRAMP_TREASURY_USDC_ADDRESS": "ExampLeTreasuryAddress1111111111111111111111", "ACMEPAY_API_BASE_URL": "https://pay.example"}, "testPhones": {"enabled": false}}'
+TAKEN='{"settings": {"LOG_LEVEL": "debug", "TRUSTED_PROXY_HOPS": "1", "VENDORS_LIVE": "true", "SOLANA_CLUSTER": "mainnet-beta", "SOLANA_RPC_URL": "https://a.example", "DEVNET_SOLANA_RPC_URL": "https://b.example", "MAINNET_SOLANA_RPC_URL": "https://c.example", "OFFRAMP_TREASURY_USDC_ADDRESS": "ExampLeTreasuryAddress1111111111111111111111", "MIN_APP_BUILD_IOS": "364", "MIN_APP_BUILD_ANDROID": "25", "ACMEPAY_API_BASE_URL": "https://pay.example"}, "testPhones": {"enabled": false}}'
 is "L3 the example holds every setting of the list" "$(jq -r '.settings | keys - ["ACMEPAY_API_BASE_URL"] | sort | join(" ")' <<<"$TAKEN")" "$(jq -r '.settings // {} | keys | sort | join(" ")' "$TMP/names.json")"
 is "L3 card, schema and helper take it" "$(form "$TAKEN") $(schema "$(jq -c '.vendors = {"acme-node": {enabled: false}}' <<<"$TAKEN")") $(helper "$TAKEN")" "taken taken taken"
 KINDS=$(jq -r '.credential // ""' "$TMP/names.json" | grep -o '(ACCESS_TOKEN[^)]*)' | tr -d '()' | tr '|' '\n' | sed 's/^/ACMEPAY_/')
@@ -639,6 +639,8 @@ ACMEPAY_API_BASE_URL=https://user:S3CRET@pay.example.com
 ACMEPAY_API_BASE_URL=https://pay.example.com\nx
 ACMEPAY_API_BASE_URL=https://10.0.0.1
 OFFRAMP_TREASURY_USDC_ADDRESS=0xS3CRET
+MIN_APP_BUILD_IOS=0364
+MIN_APP_BUILD_ANDROID=adhoc-S3CRET
 LINES
 )" ""
 # asks <host>: card, schema and helper about it, as the address of a node, of a provider, and as a host
@@ -703,7 +705,7 @@ refused "SOLANA_RPC_URL of claim is both a plain value and a credential" --set s
 refused "vendors.acme-webhook: notify has another credential ACMESMS_AUTH_TOKEN already" --set vendors.acme-webhook.credentials.ACMESMS_AUTH_TOKEN=ping-x
 refused "meet the specifications of the schema" --set-json 'vendors.acme-list.hosts=[]'
 refused "is not an entry of generatedSecrets" --set services.fx.secrets.X=nothing
-MAIN=(--set-string settings.SOLANA_CLUSTER=mainnet-beta)
+MAIN=(--set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25)
 refused "real money would be paid for test money" --set-string settings.VENDORS_LIVE=true
 refused "cannot go with settings.VENDORS_LIVE or the main network" "${MAIN[@]}"
 refused "cannot go with settings.VENDORS_LIVE or the main network" "${MAIN[@]}" --set-string settings.VENDORS_LIVE=true
@@ -904,7 +906,7 @@ yq 'del(.merchant.shops.acme-films)' "$TMP/shops.yaml" >"$TMP/one-shop.yaml"
 render fewer -f "$CI" -f "$TMP/one-shop.yaml" --set vendors.acme-node.enabled=false --api-versions cilium.io/v2
 is "X9 one shop more: a class with a new name for the new pod, and no other pod of Ping starts anew" "$(renamed fewer pay)$(restarted fewer pay)" "ping-merchant ping-merchant"
 is "X9 every pod names a class of its own release" "$(strangers pay)$(strangers fewer)" ""
-refused "merchant.enabled works on the test network alone" "${PAY[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta --set testPhones.enabled=false
+refused "merchant.enabled works on the test network alone" "${PAY[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25 --set testPhones.enabled=false
 refused "merchant.enabled needs the address of the node in settings" -f "$TMP/shops.yaml" --api-versions cilium.io/v2
 refused "merchant.enabled needs merchant.host" "${PAY[@]}" --set merchant.host=
 refused "hosts: ping.acme.example.com stands for more than one entry point" "${PAY[@]}" --set merchant.host=ping.acme.example.com
@@ -947,7 +949,7 @@ is "B7 no order names the registry of the images" "$(form '{"global": {"imageReg
 is "B7 no order carries global at all" "$(form '{"global": {}}')" refused
 is "B8 an order names the group of the staff" "$(form '{"gate": {"allowedGroups": ["staff"]}, "services": {"back-office": {"enabled": true}}}')" taken
 is "B8 and no realm to register a client in" "$(form '{"gate": {"realm": "sovereign"}}') $(form '{"gate": {"issuerURL": "https://auth.example.com/realms/sovereign"}}')" "refused refused"
-is "B8 nor anything else that is the platform's" "$(for v in '{"openova": {}}' '{"solana": {}}' '{"openbao": {}}' '{"vendorStore": {}}' '{"gateway": {}}' '{"networkPolicy": {}}' '{"imagePullSecrets": []}' '{"gate": {"image": {}}}' '{"cache": {"image": {}}}' '{"jobs": {"image": {}}}' '{"services": {"fx": {}}}' '{"services": {"offramp": {"image": {}}}}'; do form "$v"; done | sort | uniq -c | xargs)" "12 refused"
+is "B8 nor anything else that is the platform's" "$(for v in '{"openova": {}}' '{"solana": {}}' '{"claimLinks": "open"}' '{"openbao": {}}' '{"vendorStore": {}}' '{"gateway": {}}' '{"networkPolicy": {}}' '{"imagePullSecrets": []}' '{"gate": {"image": {}}}' '{"cache": {"image": {}}}' '{"jobs": {"image": {}}}' '{"services": {"fx": {}}}' '{"services": {"offramp": {"image": {}}}}'; do form "$v"; done | sort | uniq -c | xargs)" "13 refused"
 is "B9 no order writes a value that goes through tpl" "$(for v in '{"vendorStore": {"path": "mounted/data/x/%s"}}' '{"serviceDefaults": {"env": {"X": "y"}}}' '{"services": {"web-claim": {"env": {"X": "y"}}}}' '{"services": {"offramp": {"env": {"X": "y"}}}}' '{"services": {"back-office": {"env": {"X": "y"}}}}'; do form "$v"; done | sort | uniq -c | xargs)" "5 refused"
 is "B10 two complete test numbers" "$(form '{"testPhones": {"enabled": true, "numbers": ["+447700900000", "+447700900999"]}}')" taken
 is "B10 no beginning of a number, no other number, not eleven, no free text" "$({ for number in $SHORT; do form "{\"testPhones\": {\"numbers\": [$number]}}"; done; form "{\"testPhones\": {\"numbers\": $ELEVEN}}"; form '{"testPhones": {"prefixes": "+968"}}'; } | sort | uniq -c | xargs)" "8 refused"
@@ -956,8 +958,9 @@ is "B11 nor another address, path or schedule for one" "$(form '{"jobs": {"items
 OFFICE='"services": {"back-office": {"enabled": true}}' PAYOUT='"services": {"offramp": {"enabled": true}}' PHONES='"testPhones": {"enabled": true, "numbers": ["+447700900000"]}'
 is "B12 no back office without a group" "$(form "{$OFFICE}") $(form "{$OFFICE, \"gate\": {}}") $(form "{$OFFICE, \"gate\": {\"allowedGroups\": []}}") $(form "{$OFFICE, \"gate\": {\"allowedGroups\": [\"staff\"]}}")" "refused refused refused taken"
 is "B12 no payouts without the address that collects the money" "$(form "{$PAYOUT}") $(form "{$PAYOUT, \"settings\": {\"OFFRAMP_TREASURY_USDC_ADDRESS\": \"\"}}") $(form "{$PAYOUT, \"settings\": {\"OFFRAMP_TREASURY_USDC_ADDRESS\": \"ExampLeTreasuryAddress1111111111111111111111\"}}")" "refused refused taken"
-is "B12 nothing live on the test network" "$(form '{"settings": {"VENDORS_LIVE": "true"}}') $(form '{"settings": {"VENDORS_LIVE": "true", "SOLANA_CLUSTER": "devnet"}}') $(form '{"settings": {"VENDORS_LIVE": "true", "SOLANA_CLUSTER": "mainnet-beta"}}')" "refused refused taken"
-is "B12 no test phones on the main network, live or not, and none without a number" "$(form "{$PHONES, \"settings\": {\"SOLANA_CLUSTER\": \"mainnet-beta\"}}") $(form "{$PHONES, \"settings\": {\"VENDORS_LIVE\": \"true\", \"SOLANA_CLUSTER\": \"mainnet-beta\"}}") $(form '{"testPhones": {"enabled": true}}') $(form "{$PHONES}")" "refused refused refused taken"
+is "B12 nothing live on the test network" "$(form '{"settings": {"VENDORS_LIVE": "true"}}') $(form '{"settings": {"VENDORS_LIVE": "true", "SOLANA_CLUSTER": "devnet"}}') $(form '{"settings": {"VENDORS_LIVE": "true", "SOLANA_CLUSTER": "mainnet-beta", "MIN_APP_BUILD_IOS": "364", "MIN_APP_BUILD_ANDROID": "25"}}')" "refused refused taken"
+is "B12 no main network without the lowest build of both apps" "$(form '{"settings": {"SOLANA_CLUSTER": "mainnet-beta"}}') $(form '{"settings": {"SOLANA_CLUSTER": "mainnet-beta", "MIN_APP_BUILD_IOS": "364"}}') $(form '{"settings": {"SOLANA_CLUSTER": "mainnet-beta", "MIN_APP_BUILD_IOS": "364", "MIN_APP_BUILD_ANDROID": ""}}') $(form '{"settings": {"SOLANA_CLUSTER": "mainnet-beta", "MIN_APP_BUILD_IOS": "364", "MIN_APP_BUILD_ANDROID": "25"}}')" "refused refused refused taken"
+is "B12 no test phones on the main network, live or not, and none without a number" "$(form "{$PHONES, \"settings\": {\"SOLANA_CLUSTER\": \"mainnet-beta\", \"MIN_APP_BUILD_IOS\": \"364\", \"MIN_APP_BUILD_ANDROID\": \"25\"}}") $(form "{$PHONES, \"settings\": {\"VENDORS_LIVE\": \"true\", \"SOLANA_CLUSTER\": \"mainnet-beta\", \"MIN_APP_BUILD_IOS\": \"364\", \"MIN_APP_BUILD_ANDROID\": \"25\"}}") $(form '{"testPhones": {"enabled": true}}') $(form "{$PHONES}")" "refused refused refused taken"
 is "B6 the card names no sign-in realm either" "$(yq '.spec.sso' "$BP")" null
 is "B4 every parameter is a value of the chart, with the same default" "$(jq -r --slurpfile v "$TMP/values.json" 'def walk($s; $x; $p): ($s.properties // {} | to_entries[]) as $e | ($p + $e.key) as $at | if ($x | type) != "object" or ($x | has($e.key) | not) then $at elif ($e.value | has("default")) and $e.value.default != $x[$e.key] then $at + " (another default)" else walk($e.value; $x[$e.key]; $at + ".") end; [walk(.; $v[0]; "")] | join(" ")' "$TMP/schema.json")" ""
 

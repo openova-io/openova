@@ -160,6 +160,8 @@ spec:
           DEVNET_SOLANA_RPC_URL: {type: string, pattern: '^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$', not: {pattern: '(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$'}, default: "", description: "A node of your own, https and a host alone. One with a key in its address is a credential: name it under vendors."}
           MAINNET_SOLANA_RPC_URL: {type: string, pattern: '^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$', not: {pattern: '(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$'}, default: "", description: "The same for the main network."}
           OFFRAMP_TREASURY_USDC_ADDRESS: {type: string, pattern: '^([1-9A-HJ-NP-Za-km-z]{32,44})?$', default: "", description: "Where the money of a payout is collected. Payouts need it."}
+          MIN_APP_BUILD_IOS: {type: string, pattern: '^([1-9][0-9]{0,8})?$', default: "", description: "The lowest build of the iPhone app that may move money, a whole number. The main network needs it."}
+          MIN_APP_BUILD_ANDROID: {type: string, pattern: '^([1-9][0-9]{0,8})?$', default: "", description: "The same for the Android app."}
         patternProperties:
           '^[A-Z]{2,20}_API_BASE_URL$': {type: string, pattern: '^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$', not: {pattern: '(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$'}, description: "The address of a provider named in vendors, https and a host alone."}
       vendors:
@@ -256,6 +258,9 @@ spec:
       - description: "Real money is not paid for test money."
         if: {required: [settings], properties: {settings: {required: [VENDORS_LIVE], properties: {VENDORS_LIVE: {const: "true"}}}}}
         then: {properties: {settings: {required: [SOLANA_CLUSTER], properties: {SOLANA_CLUSTER: {const: mainnet-beta}}}}}
+      - description: "On the main network an app that is too old is told to update: the lowest build of each is needed."
+        if: {required: [settings], properties: {settings: {required: [SOLANA_CLUSTER], properties: {SOLANA_CLUSTER: {const: mainnet-beta}}}}}
+        then: {properties: {settings: {required: [MIN_APP_BUILD_IOS, MIN_APP_BUILD_ANDROID], properties: {MIN_APP_BUILD_IOS: {minLength: 1}, MIN_APP_BUILD_ANDROID: {minLength: 1}}}}}
       - description: "Test phones need a number, and only the test network has them."
         if: {required: [testPhones], properties: {testPhones: {required: [enabled], properties: {enabled: {const: true}}}}}
         then:

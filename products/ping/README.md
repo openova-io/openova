@@ -215,6 +215,7 @@ no other**, and of each only the values named here. An order with anything else 
 | `SOLANA_CLUSTER` | `devnet`, `mainnet-beta` | The network of the server's own work. The default is the test network |
 | `SOLANA_RPC_URL`, `DEVNET_SOLANA_RPC_URL`, `MAINNET_SOLANA_RPC_URL` | `https://<host>` | A Solana node of its own. Empty: the public one |
 | `OFFRAMP_TREASURY_USDC_ADDRESS` | An address on Solana | Where the money of a payout is collected. Required by the payout service |
+| `MIN_APP_BUILD_IOS`, `MIN_APP_BUILD_ANDROID` | A whole number | The lowest build of each app that may move money: an older one is told to update. The main network needs both, the test network does not look at them |
 | `<PROVIDER>_API_BASE_URL` | `https://<host>` | The test or the live address of a provider in `vendors`. With `VENDORS_LIVE` no service starts on a test address, and two providers have one built in: a live order names the live address of each |
 
 An address ends with its host. What follows one, or a user before it, can hold a key, and every pod of
@@ -233,6 +234,28 @@ of its own on it yet. `testPhones.numbers` takes at most ten complete numbers fr
 `+447700900999`, the range reserved for fiction, because each of them signs in with a fixed code.
 
 A value is text: `{{` in it stays as it is written.
+
+## Claim links
+
+A claim link sends money to somebody who is not on Ping: a program on the chain keeps it until the link is
+opened. `claimLinks` says whether new links are made, for `transfer` and `wallet` at once. Links that hold
+money are paid out with every word. It is no part of an order, and neither is the address of that program.
+
+| Word | |
+|---|---|
+| `closed` | No new link. The default |
+| `wallet` | No new link, but whoever has begun a transfer can still put its money aside |
+| `open` | New links |
+
+- **From `closed` to `wallet` to `open` and back, one word at a time, each an update of its own.** Helm
+  changes the two services in no fixed order, and `transfer` opened first shows "sent" while no money has
+  left. To stop new links, `wallet` is enough.
+- `wallet` and `open` need the address of the program,
+  `solana.networks.<network>.CLAIM_ESCROW_PROGRAM_ID`, and `claim`, `transfer` and `wallet` switched on, or the
+  render stops. The chart names no address by itself. **Name it only together with images that contain Ping's
+  commit `404e1320`:** older ones open claim links as soon as they see it, whatever `claimLinks` says.
+- **From `wallet` on there is no way back** to a chart, values or images from before, nor to a network without
+  the address: a link that holds money could not be paid out.
 
 `TRUSTED_PROXY_HOPS` is `"0"`: no `X-Forwarded-For` is believed, and limits per address count
 everybody behind the gateway as one caller. The balancer in front of the gateway can lose the
@@ -253,6 +276,10 @@ same name, Ping finds the old records.
 
 **What a backup must hold:** the databases `ledger`, `transfer` and `usersvc`, and this volume, all of
 one moment. The platform makes none by installing Ping.
+
+**A change of its pod starts the server anew, on the same data.** Only with images of `transfer` and
+`wallet` that contain Ping's commit `ac7e86f2`: older ones do not find it again. `tests/payments.sh` (R1) stops
+such a change until somebody has written down why the images on offer survive it.
 
 `cache.install: false` takes another cache of the same namespace by `cache.external`: its address, and
 the place of its password in OpenBao. It must keep the four properties above.

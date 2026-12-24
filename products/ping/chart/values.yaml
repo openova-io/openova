@@ -168,9 +168,14 @@ settings:
   # SOLANA_CLUSTER. Empty, the payout service does not render: no address of ours stands here, or
   # another installation would collect its customers' money there.
   OFFRAMP_TREASURY_USDC_ADDRESS: ""
+  # The lowest build of each app that may move money, a whole number: an older app is told to update. On
+  # mainnet-beta both are needed, or wallet, transfer, claim and offramp do not start. The test network
+  # does not look at them.
+  MIN_APP_BUILD_IOS: ""
+  MIN_APP_BUILD_ANDROID: ""
 
 # What is the same in every installation of Ping, because the app holds the same: no part of an order.
-# The main network has no token, pool or vault of ours yet, so with mainnet-beta none is named.
+# The main network has no token, pool, vault or escrow of ours yet, so with mainnet-beta none is named.
 solana:
   always:
     DEVNET_SOLANA_RPC_URL: https://api.devnet.solana.com
@@ -188,8 +193,24 @@ solana:
       EARN_VAULT_PROGRAM_ID: 6rXJFpiHnSZ5ro5iYxQzzckX2kSEAqDbk3t3z3cBAUBG
       EARN_VAULT_PDA: A7ryPSsz51Z8WAWH4opiCBQce4DSZxTP6Ac6BtKNsaW8
       V_USDC_MINT: A2bDuKAqkCKX8qgwcQ7dGibP8CQcSDFSV9J7xfSNgmfF
+      # CLAIM_ESCROW_PROGRAM_ID, the program that keeps the money of a claim link, is not here: an image that
+      # does not know CLAIM_LINKS_PAUSED opens claim links as soon as it sees the address, whatever claimLinks
+      # says. An installation names it together with images that do. From then on it is never taken out and
+      # never changed: a link that holds money could not be paid out.
     mainnet-beta:
       SOLANA_USDC_MINT: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
+
+# Money sent by a link to somebody who is not on Ping: whether new links are made. Those that hold money
+# are paid out with every word. No part of an order.
+#   closed   no new link
+#   wallet   no new link, but whoever has begun a transfer can still put its money aside
+#   open     new links
+# From closed to wallet to open and back, one word at a time, each an update of its own: Helm changes
+# transfer and wallet in no fixed order, and a transfer that is open before wallet shows people "sent"
+# while no money has left. To stop new links, wallet is enough.
+# wallet and open also mean that links may hold money here. From then on this installation never goes back
+# to a chart, values or images from before the escrow, and never to a network without its address.
+claimLinks: closed
 
 # A fixed sign-in code for the test phones named here, so a back door. Only for a test
 # environment; the render refuses it together with VENDORS_LIVE, and on the main network.
