@@ -468,6 +468,13 @@ jobs:
       - name: 'pull-credentials | Every Pod of the kit that runs a first-party image names a pull secret, itself or through its ServiceAccount'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/pull-credentials -render "$RUNNER_TEMP/kit-render"
+      # budget-unready reads the same render.
+      - name: 'budget-unready | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/budget-unready
+      - name: 'budget-unready | No disruption budget of the kit keeps a Pod on its node that is not Ready'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/budget-unready -render "$RUNNER_TEMP/kit-render"
       # db-binder-reach reads the same render.
       - name: 'db-binder-reach | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
