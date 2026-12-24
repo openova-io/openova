@@ -107,6 +107,7 @@ func TestOfferSourceStartsWhenTheClusterIsKnown(t *testing.T) {
 	if got.Namespace != "catalyst-system" || got.Data["offer.json"] != string(v7) {
 		t.Fatalf("read %s/%s; want catalyst-system/commerce-offer with the published offer", got.Namespace, got.Name)
 	}
+	awaitWatch(t, cs.Actions, "configmaps", "catalyst-system")
 	if err := cs.CoreV1().ConfigMaps("catalyst-system").Delete(context.Background(), "commerce-offer", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +155,7 @@ func TestCommerceOfferRoute(t *testing.T) {
 	if rec.Body.String() != string(v7) || rec.Header().Get("ETag") != `"`+h7+`"` || rec.Header().Get("X-Offer-Version") != "7" {
 		t.Fatalf("served ETag %s version %s; want the committed offer, ETag %q, version 7", rec.Header().Get("ETag"), rec.Header().Get("X-Offer-Version"), `"`+h7+`"`)
 	}
+	awaitWatch(t, cs.Actions, "configmaps", "catalyst-system")
 	if err := cs.CoreV1().ConfigMaps("catalyst-system").Delete(context.Background(), "commerce-offer", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
