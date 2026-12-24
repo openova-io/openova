@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T06:30:04Z` |
+| Last refreshed | `2026-12-24T06:45:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-24T04:58 | [#11343](https://github.com/openova-io/openova/pull/11343) | #7087 | fix(sso-bridge): the client of an app registration no longer |
 | 2026-12-24T04:09 | [#11342](https://github.com/openova-io/openova/pull/11342) | #11328 | feat(axon): a function test for the chart, and a card for th |
+| 2026-12-24T06:32 | [#11341](https://github.com/openova-io/openova/pull/11341) | #7087 | fix(first-boot): five repairs from the last fresh install: p |
 | 2026-12-24T03:46 | [#11340](https://github.com/openova-io/openova/pull/11340) | #7087 | fix: the certificate bootstrap names the listener issuer on  |
 | 2026-12-24T03:17 | [#11338](https://github.com/openova-io/openova/pull/11338) | #11327 | fix(powerdns): the DNS front takes its place on a node that  |
 | 2026-12-24T03:10 | [#11337](https://github.com/openova-io/openova/pull/11337) | #7087 | fix(provisioner): stage the whole provider module into the w |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-23T08:36 | [#11308](https://github.com/openova-io/openova/pull/11308) | fix(infra/aws): the control-plane machine can reach the publ |  |
 | 2026-12-23T08:39 | [#11307](https://github.com/openova-io/openova/pull/11307) | fix(ci): publish the listed OpenTofu provider packages from  |  |
 | 2026-12-23T08:38 | [#11306](https://github.com/openova-io/openova/pull/11306) | fix(gate): the foundation gate measures every region, API se |  |
-| 2026-12-23T08:38 | [#11305](https://github.com/openova-io/openova/pull/11305) | #11295 | test(acceptance): judge a workload region of a managed clust |
 
 ---
 
