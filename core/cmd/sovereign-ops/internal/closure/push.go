@@ -8,10 +8,12 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
@@ -34,12 +36,13 @@ const (
 //
 // It is level-triggered: each run compares the repository with the running
 // release and pushes only when the tag is absent, so a repeated run writes
-// nothing and reads no registry. The running release may be a candidate: it is
-// read by its exact version, never through a channel, and its bill of materials
-// is verified with the release key. The packs come from the registry the
-// Sovereign consumes (SOVEREIGN_CONSUME): the origin until the cutover, its
-// own after it, so the repository is filled before the cutover too. Only the
-// writer region pushes; its Gitea carries the repository to the others.
+// nothing and reads no registry. The release is read by its exact version,
+// never through a channel, and its bill of materials is verified with the
+// release key. The packs come from the registry the Sovereign consumes
+// (SOVEREIGN_CONSUME): the origin until the cutover, its own after it, so the
+// repository is filled before the cutover too. The running release may be a
+// candidate, whose version has no tag before its promotion: see candidateKit.
+// Only the writer region pushes; its Gitea carries the repository to the others.
 func PackMain(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	if len(args) != 0 {
 		return nil, errors.New(pushUsage)
@@ -92,12 +95,23 @@ func packPush(ctx context.Context, getenv func(string) string, gitLogin, registr
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
-	src, err := consumedRegistry(getenv, registryLogin, tmp)
+	kit, err := candidateKit(getenv)
+	if err != nil {
+		return nil, err
+	}
+	var src *registry
+	var cand *candidate
+	if kit != nil {
+		cand = &candidate{repo: path.Dir(strings.Trim(kit.Path, "/")), id: getenv("RELEASE_VERSION")}
+		src, err = originRegistry(getenv, kit.Host, kit.Scheme, tmp)
+	} else {
+		src, err = consumedRegistry(getenv, registryLogin, tmp)
+	}
 	if err != nil {
 		return nil, err
 	}
 	// To is the registry pushPack reads the pack from; this run copies nothing.
-	o := Options{Version: version, To: src, ReleasePath: getenv("REGISTRY_PATH_RELEASE"), Key: key, Pack: repo,
+	o := Options{Version: version, To: src, ReleasePath: getenv("REGISTRY_PATH_RELEASE"), Candidate: cand, Key: key, Pack: repo,
 		Workers: Workers, Attempts: Attempts, TempDir: tmp, Log: stderr}
 	rel, _, err := o.readRelease(ctx, src)
 	if err != nil {
@@ -110,23 +124,37 @@ func packPush(ctx context.Context, getenv func(string) string, gitLogin, registr
 	return []string{line}, nil
 }
 
+// candidateForm is the form of the id of a candidate of the release train
+// (core/controllers/pkg/upstream, IsCandidateID; a test compares the two).
+var candidateForm = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}$`)
+
+// candidateKit is the address of the kit (CATALOG_URL) of a Sovereign that was
+// made from a candidate and still consumes the origin, else nil. The parent
+// hands the environment the candidate's id as RELEASE_VERSION and the kit's
+// repository as CATALOG_URL. The bill of materials and the packs lie beside
+// that kit, under the same id; the release repository gains the version only
+// with the promotion, and the candidate stays as it is after it.
+func candidateKit(getenv func(string) string) (*url.URL, error) {
+	raw := getenv("CATALOG_URL")
+	if getenv("SOVEREIGN_CONSUME") != "origin" || raw == "" || !candidateForm.MatchString(getenv("RELEASE_VERSION")) {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("CATALOG_URL: %w", err)
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || path.Dir(strings.Trim(u.Path, "/")) == "." {
+		return nil, fmt.Errorf("CATALOG_URL is %q, not the address <http|https>://<host>/<repository>/<kit> of the candidate's kit", raw)
+	}
+	return u, nil
+}
+
 // consumedRegistry is the registry SOVEREIGN_CONSUME names: the origin, read
 // without a login, or the region's own, with its login when one is mounted.
 func consumedRegistry(getenv func(string) string, loginFile, dir string) (*registry, error) {
 	switch consume := getenv("SOVEREIGN_CONSUME"); consume {
 	case "origin":
-		ca := ""
-		if b64 := getenv("ORIGIN_REGISTRY_CA_B64"); b64 != "" {
-			pem, err := base64.StdEncoding.DecodeString(b64)
-			if err != nil {
-				return nil, fmt.Errorf("ORIGIN_REGISTRY_CA_B64 is not base64: %w", err)
-			}
-			ca = filepath.Join(dir, "origin-ca.pem")
-			if err := os.WriteFile(ca, pem, 0o600); err != nil {
-				return nil, err
-			}
-		}
-		return newRegistry(getenv("ORIGIN_REGISTRY_HOST"), getenv("ORIGIN_REGISTRY_SCHEME"), ca, "")
+		return originRegistry(getenv, getenv("ORIGIN_REGISTRY_HOST"), getenv("ORIGIN_REGISTRY_SCHEME"), dir)
 	case "local":
 		host, login := getenv("LOCAL_REGISTRY_HOST"), ""
 		if _, err := os.Stat(loginFile); err == nil {
@@ -142,6 +170,23 @@ func consumedRegistry(getenv func(string) string, loginFile, dir string) (*regis
 	default:
 		return nil, fmt.Errorf("SOVEREIGN_CONSUME is %q, want origin or local", consume)
 	}
+}
+
+// originRegistry is a registry of the origin, read without a login; the CA of
+// the origin (ORIGIN_REGISTRY_CA_B64) is trusted when one is given.
+func originRegistry(getenv func(string) string, host, scheme, dir string) (*registry, error) {
+	ca := ""
+	if b64 := getenv("ORIGIN_REGISTRY_CA_B64"); b64 != "" {
+		pem, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			return nil, fmt.Errorf("ORIGIN_REGISTRY_CA_B64 is not base64: %w", err)
+		}
+		ca = filepath.Join(dir, "origin-ca.pem")
+		if err := os.WriteFile(ca, pem, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return newRegistry(host, scheme, ca, "")
 }
 
 // tagExists tells whether the repository holds the tag.

@@ -59,6 +59,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -69,9 +70,10 @@ import (
 
 // Options is one run of closure-copy.
 type Options struct {
-	Version, Channel string    // the tag of the bill of materials: Version when it is set, else Channel
-	From, To         *registry // the origin (nil with VerifyOnly) and the Sovereign's registry
-	ReleasePath      string    // REGISTRY_PATH_RELEASE: catalyst-bom lies at <ReleasePath>/catalyst-bom
+	Version, Channel string     // the tag of the bill of materials: Version when it is set, else Channel
+	From, To         *registry  // the origin (nil with VerifyOnly) and the Sovereign's registry
+	ReleasePath      string     // REGISTRY_PATH_RELEASE: catalyst-bom lies at <ReleasePath>/catalyst-bom
+	Candidate        *candidate // nil: the release is read below ReleasePath
 	Key              crypto.PublicKey
 	VerifyOnly       bool
 	SetChannel       string
@@ -154,7 +156,10 @@ func (o Options) readRelease(ctx context.Context, src *registry) (*release.Relea
 	if tag == "" {
 		tag = o.Channel
 	}
-	bomRepo := o.ReleasePath + "/catalyst-bom"
+	if o.Candidate != nil {
+		tag = o.Candidate.id
+	}
+	bomRepo := o.at(o.ReleasePath + "/catalyst-bom")
 	rel, bomDigest, err := readBom(ctx, src, bomRepo, tag, o.Key)
 	if err != nil {
 		return nil, "", err
@@ -167,10 +172,31 @@ func (o Options) readRelease(ctx context.Context, src *registry) (*release.Relea
 	case o.SetChannel != "" && rel.Channel != o.SetChannel:
 		return nil, "", fmt.Errorf("--set-channel %s: the release %s is of the channel %s, so the channel tag %s is not moved to it: refused", o.SetChannel, rel.Version, rel.Channel, o.SetChannel)
 	}
-	if err := verifySigned(ctx, src, rel.Kit.Path, rel.Kit.Digest, o.Key); err != nil {
+	if err := verifySigned(ctx, src, o.at(rel.Kit.Path), rel.Kit.Digest, o.Key); err != nil {
 		return nil, "", err
 	}
 	return rel, bomDigest, nil
+}
+
+// candidate is a release the release train has staged and not promoted: its
+// artifacts lie below repo, apart from the releases, and its bill of materials
+// has the tag id. The bill is the one of the later release, byte for byte, so
+// it names the release paths and its version is not a tag anywhere yet.
+type candidate struct{ repo, id string }
+
+// at is the repository that holds the artifact a bill of materials names at p:
+// p itself, or for a candidate the place the release train stages it at
+// (candOf in tools/guards/cmd/release-publish).
+func (o Options) at(p string) string {
+	if o.Candidate == nil {
+		return p
+	}
+	for _, root := range []string{o.ReleasePath, path.Dir(o.ReleasePath)} {
+		if rest, ok := strings.CutPrefix(p, root+"/"); ok {
+			return o.Candidate.repo + "/" + rest
+		}
+	}
+	return p
 }
 
 // ErrNoRelease marks a read whose tag of the bill of materials does not exist
