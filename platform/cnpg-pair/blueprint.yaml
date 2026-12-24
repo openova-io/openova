@@ -23,15 +23,15 @@ spec:
   # liveness gate (pg_isready of `-primary-mesh` over the mesh) + startup grace
   # so the actor no longer false-promotes a healthy replica against a live
   # region-A, and (B) a durable SUSPEND latch + anti-flap divergence guard so a
-  # real promotion sticks instead of flapping the timeline away (hw266 G12).
-  # 0.2.15 (#5218): dr-promoter durable-suspend RACE fix — on hw271 G12 the
+  # real promotion sticks instead of flapping the timeline away.
+  # 0.2.15 (#5218): dr-promoter durable-suspend RACE fix — in a region-kill test the
   # promote fired but was re-demoted mid-outage because the 0.2.14 latch only
   # suspended the HR on the NEXT actor tick, leaving a window for kustomize to
   # revert spec.values and re-render replica.enabled=true. The actor now
   # suspends IN THE SAME TICK as the promote (once helm renders) and re-asserts
   # spec.suspend every loop while promoted/diverged (self-heal), with readback
   # verification. All decision gates unchanged.
-  # 0.2.16 (#5220): dr-promoter FALSE-POSITIVE fix — on hw273 G12 the 0.2.15
+  # 0.2.16 (#5220): dr-promoter FALSE-POSITIVE fix — in a region-kill test the 0.2.15
   # promoter false-promoted region-B during a transient region-A blip while
   # region-A stayed ALIVE on TL1, and #5219's suspend latch cemented it (region-B
   # TL2, walreceiver FATAL-loop forever). (A) an ARM GATE makes the actor
@@ -43,13 +43,13 @@ spec:
   # pg_isready gate + sync fence unchanged.
   # 0.2.17 (#5239): the #5220 arm gate NEVER armed — it read "streaming" from
   # pg_stat_wal_receiver.status, unreadable to the streaming_replica probe role
-  # (no pg_read_all_stats → status ALWAYS NULL, live-confirmed hw274), so the pair
+  # (no pg_read_all_stats → status ALWAYS NULL, confirmed live), so the pair
   # never armed and the actor refused every promote (DR failover dead). Fix:
   # detect streaming from PUBLIC-readable signals — a live pg_stat_wal_receiver
   # ROW (EXISTS visible to all) AND pg_last_wal_receive_lsn() non-null. A GRANT
   # was not viable (streaming_replica is CNPG-reserved and absent at postInitSQL
   # time). All #5220/#5219/#5178 gates unchanged; script-only.
-  # 0.2.18 (#5245): region-kill FAILBACK — the missing return leg. hw275 G12:
+  # 0.2.18 (#5245): region-kill FAILBACK — the missing return leg. Seen live:
   # after a clean forward promote, recovered region-A resumed its stale TL1
   # primary role while promoted region-B FATAL-looped as a TL2 standby —
   # replication permanently dead. (1) latch durability: every actor write uses
@@ -68,7 +68,7 @@ spec:
   # Shared client CA on the replica Cluster (clientCASecret=-primary-ca) lets
   # region-A's own cert authenticate the rejoin stream.
   # 0.2.19 (#5245): dr-failback TL-EQUALITY deadlock + fail-loud peer probe.
-  # hw277 G12 live-proved the 0.2.18 failback wedge is NOT DNS (the
+  # A live test proved the 0.2.18 failback wedge is NOT DNS (the
   # `-replica-mesh` stub existed on cluster-A since install and the bare name
   # resolves from the actor pod — the same proven form the WAL path uses):
   # region-A's os-start HA failover bumped its timeline to the SAME number as
@@ -81,8 +81,8 @@ spec:
   # (2) fail-loud peer probe: NXDOMAIN / unreachable / in-recovery /
   # TL-unreadable / TL-behind each log on transition + ~5-min heartbeat —
   # no more silent wedge. Script-only; no schema/RBAC/resource delta.
-  # 0.2.20 (#5245): dr-failback RE-CLONE CONVERGENCE — the hw278 residual.
-  # hw278 G12 live-proved the 0.2.19 chain fires clean (demote at 122s held
+  # 0.2.20 (#5245): dr-failback RE-CLONE CONVERGENCE — what 0.2.19 left open.
+  # A live test proved the 0.2.19 chain fires clean (demote at 122s held
   # on the -ge gate, wedge escalation + bounded delete at +10min) and the
   # RE-CLONE ITSELF then wedged silently for 5+ hours: the pgbasebackup
   # bootstrap FATAL-looped on `x509: certificate signed by unknown
@@ -98,8 +98,8 @@ spec:
   # default 180, pre-episode-bounded) + episode-marker self-heal +
   # post-re-clone convergence watch + psql-dark writable probe — a wedged
   # re-clone can never be silent again.
-  # 0.2.21 (#5331): dr-failback VERIFIED CONVERGENCE — the hw285 residual.
-  # hw285 G12 had a clean failover (region-B RPO=0) but a FALSE failback: a
+  # 0.2.21 (#5331): dr-failback VERIFIED CONVERGENCE — what 0.2.20 left open.
+  # A live test had a clean failover (region-B RPO=0) but a FALSE failback: a
   # divergent in-place-demoted region-A (ConsistentSystemID=False) was
   # declared "CONVERGED: re-cloned and streaming" 10s into the 180s divergence
   # grace with NO re-clone, because the CONVERGED gate keyed off the local
@@ -117,12 +117,12 @@ spec:
   # (catalyst-system) to the primary -rw:5432 so its standby probe can read
   # pg_stat_replication and surface status.standbyAvailable on a TRUE 2-region
   # topology (the #5335 Secret-RBAC fix was necessary-not-sufficient; the
-  # connection was still NetworkPolicy-dropped — hw287 residual). NetworkPolicy
+  # connection was still NetworkPolicy-dropped). NetworkPolicy
   # + values only; no schema/RBAC/resource delta to the Cluster CRs.
   # 0.2.25 (#6874 D1): dr-failback re-creates the Cluster it deletes — the actor
   # forces the HR render (reconcile.fluxcd.io/forceAt = requestedAt) right after
   # every recloned-at record and re-forces every ~120s while the Cluster is
-  # absent. hw307: the annotation alone left the Cluster absent for 75 min because
+  # absent. Seen live: the annotation alone left the Cluster absent for 75 min because
   # the HR's stored release already held the demoted manifest ("in-sync").
   # Script-only.
   # 0.2.24 (#6148): dr-failback peer-ahead write-guard — region-A stays
@@ -131,13 +131,13 @@ spec:
   # of the hold via a CiliumNetworkPolicy, exempting replication and its own
   # timeline probe, and removes it on clear_hold.
   # 0.2.23 (#5388): dr-failback starvation surfacing — when the post-failover
-  # geometry candidate persists with the peer unobservable (the hw290 G12 leg-6
+  # geometry candidate persists with the peer unobservable (the
   # rebooted-region datapath shape, #5339), the actor records
   # dr-failback-starved-at + reason on the HR instead of idling silently at D0
   # while a split-brain persists. Script + env + value only.
   # 0.2.26 (#6874 D2): dr-promoter two-clock primary-loss classification —
   # `-primary-mesh` is the primary-only alias, so it went dark with no elected
-  # primary and a CNPG LOCAL failover (hw307, on bp-postgres's port of this actor)
+  # primary and a CNPG LOCAL failover (seen on bp-postgres's port of this actor)
   # outlasted the 120s hold. New `-primary-mesh-any` all-instances alias (both
   # sides) + autoPromote.primaryMissingHoldSeconds (600s) for "region-A alive but
   # primary-less"; "no instance answers" keeps the 120s hold. +1 Service per side.
@@ -146,7 +146,7 @@ spec:
   # (replica.enabled=true + ConsistentSystemID=True + walreceiver streaming); the
   # actor releases its own stale suspend latch when no promotion drives the HR,
   # and the diverged arms of the self-heal AND the #5245 handoff no longer fire
-  # on a consistent replica (hw307: a stale marker re-froze the HR after the
+  # on a consistent replica (seen live: a stale marker re-froze the HR after the
   # switchback; here it would also re-promote via the substitute). Script only.
   # 0.2.29: opt-in CNPG distributed topology (cnpgPair.distributed) — the seam the
   # continuum-controller drives for a LOSSLESS planned cross-region switchover
@@ -254,6 +254,13 @@ spec:
 
   manifests:
     chart: bp-cnpg-pair
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      fullname:
+        name: bp-cnpg-pair
+        overridable: true
+      suffixes: ["-primary", "-replica"]
+      truncate: 63
 
 
   upgrades:

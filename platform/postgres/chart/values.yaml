@@ -470,9 +470,9 @@ retireGate:
 # account <release>-function-test on the first database, owner of schema
 # function_test only), and the test logs in with it, read as a file, before
 # and after the owners retire; false, the default, leaves the test at
-# pg_isready, with no login. Kit slots 16a, 16c and 16d set it: their
-# namespace is the one OpenBao reaches on 5432 (platform/network-policies,
-# the flow shared-data <- openbao).
+# pg_isready, with no login. Kit slots 16a, 16c and 16d set it. OpenBao
+# reaches the instances on 5432 through the rule the binder renders beside
+# its Job (platform/secrets-lib, openova.dbBinder).
 databaseCredentials:
   static: []
   dynamic: []

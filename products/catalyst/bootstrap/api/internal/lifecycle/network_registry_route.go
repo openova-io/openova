@@ -30,6 +30,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -142,12 +143,16 @@ type networkRegistryResponse struct {
 
 // owns applies the ownership rule of the neighbouring deployment routes
 // (handler/ownership.go, the mothership arm; this route is mothership-only):
-// a record without an owner and a request without a session email pass;
-// otherwise the session email must be the owner's, ignoring case.
+// a record without an owner opens to a sovereign-admin only; a request without a
+// session email passes for an owned record; otherwise the session email must be
+// the owner's, ignoring case.
 func owns(r *http.Request, rec DeploymentRecord) bool {
 	owner := strings.TrimSpace(rec.OwnerEmail)
 	session := strings.TrimSpace(r.Header.Get("X-User-Email"))
-	return owner == "" || session == "" || strings.EqualFold(owner, session)
+	if owner == "" {
+		return auth.IsSovereignAdmin(auth.ClaimsFromContext(r.Context()))
+	}
+	return session == "" || strings.EqualFold(owner, session)
 }
 
 // Serve handles POST /api/v1/deployments/{id}/network-registry: the

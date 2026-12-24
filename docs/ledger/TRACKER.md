@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T11:45:05Z` |
+| Last refreshed | `2026-12-24T14:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-24T12:07 | [#11361](https://github.com/openova-io/openova/pull/11361) | #7087 | fix(catalyst-api): a parent uses its own credentials for a s |
 | 2026-12-24T11:20 | [#11360](https://github.com/openova-io/openova/pull/11360) | #11335 | test(mesh): wait for the restart of KVStoreMesh before judgi |
 | 2026-12-24T11:10 | [#11359](https://github.com/openova-io/openova/pull/11359) | #7087 | fix(cilium): flow records hold no header value and no query, |
 | 2026-12-24T10:36 | [#11357](https://github.com/openova-io/openova/pull/11357) | #7087 | fix(harbor,keycloak): carry Harbor 2.14.6 and keep the passw |
@@ -317,8 +318,10 @@ flowchart LR
 | 2026-12-24T08:35 | [#11351](https://github.com/openova-io/openova/pull/11351) | #4010 | fix(agenity): only the sign-in gate reaches the workspace, a |
 | 2026-12-24T08:16 | [#11350](https://github.com/openova-io/openova/pull/11350) | #7087 | fix(release-cut): a cut starts no background git maintenance |
 | 2026-12-24T08:34 | [#11349](https://github.com/openova-io/openova/pull/11349) | #7087 | docs(ledger): plan update for products as catalog items |
+| 2026-12-24T12:13 | [#11348](https://github.com/openova-io/openova/pull/11348) | #8442 | fix: a bound database is reachable for the secret store, the |
 | 2026-12-24T07:13 | [#11347](https://github.com/openova-io/openova/pull/11347) | #7087 | fix(sso-bridge): serve a client without a secret, and only w |
 | 2026-12-24T06:45 | [#11346](https://github.com/openova-io/openova/pull/11346) | #7087 | fix(network-policies): let the falco detector read the Sigst |
+| 2026-12-24T14:08 | [#11345](https://github.com/openova-io/openova/pull/11345) | #7087 | fix(catalog): a new card reaches the catalog, and its chart  |
 | 2026-12-24T06:59 | [#11344](https://github.com/openova-io/openova/pull/11344) | #7087 | fix(release): the machine scan Jobs run on an installed envi |
 | 2026-12-24T04:58 | [#11343](https://github.com/openova-io/openova/pull/11343) | #7087 | fix(sso-bridge): the client of an app registration no longer |
 | 2026-12-24T04:09 | [#11342](https://github.com/openova-io/openova/pull/11342) | #11328 | feat(axon): a function test for the chart, and a card for th |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-24T01:29 | [#11332](https://github.com/openova-io/openova/pull/11332) | fix(chargeback): a committed offer of version 0 means that n |  |
 | 2026-12-24T01:21 | [#11331](https://github.com/openova-io/openova/pull/11331) | fix(application-controller): every rendered release carries  |  |
 | 2026-12-24T00:52 | [#11330](https://github.com/openova-io/openova/pull/11330) | #9990 | fix(network-policy): admit the gateway by its entity, not by |
-| 2026-12-24T00:19 | [#11329](https://github.com/openova-io/openova/pull/11329) | #11233 | feat(axon): a login may be a key of the provider's API, and  |
-| 2026-12-23T22:40 | [#11328](https://github.com/openova-io/openova/pull/11328) | #11234 | feat(axon): the OpenAI API over a pool of logins, with the p |
-| 2026-12-23T20:47 | [#11327](https://github.com/openova-io/openova/pull/11327) | #7087 | fix(openbao): the raw manifests take the OpenBao address fro |
 
 ---
 

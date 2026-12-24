@@ -181,7 +181,7 @@ func TestWriteCatalogEditToGit_CommitsAndReadsBack(t *testing.T) {
 		IconDark:            "https://cdn/cilium-dark.svg",
 		SupportedTopologies: []string{"single-region", "active-active"},
 	}
-	committed, err := h.writeCatalogEditToGit(context.Background(), edit)
+	committed, err := h.writeCatalogEditToGit(context.Background(), "", edit)
 	if err != nil {
 		t.Fatalf("writeCatalogEditToGit: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestWriteCatalogEditToGit_CommitsAndReadsBack(t *testing.T) {
 func TestWriteCatalogEditToGit_UnwiredIsRefused(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	// no SetGiteaClient → h.giteaClient == nil
-	committed, err := h.writeCatalogEditToGit(context.Background(), catalogEdit{
+	committed, err := h.writeCatalogEditToGit(context.Background(), "", catalogEdit{
 		Slug: "grafana", Name: "X",
 	})
 	if !errors.Is(err, gitwrite.ErrUnavailable) {
@@ -241,7 +241,7 @@ func TestFetchCatalogEditsMerged_GitSourceWinsOverStore(t *testing.T) {
 	seedLiveBlueprint(fg, "grafana")
 
 	// Seed the git source: grafana carries a git-committed edit.
-	if _, err := h.writeCatalogEditToGit(context.Background(), catalogEdit{
+	if _, err := h.writeCatalogEditToGit(context.Background(), "", catalogEdit{
 		Slug:    "grafana",
 		Name:    "Grafana (from git)",
 		Tagline: "git is the source",
@@ -290,7 +290,7 @@ func TestCommitCatalogAppEditToGit_DecodesCommerceAppBody(t *testing.T) {
 
 	// Body shape == commerce.api.ts CommerceApp $set (a full merged row).
 	body := []byte(`{"_id":"abc","slug":"redis","name":"Redis (Edited)","tagline":"In-memory KV","published":true,"icon_light":"l.svg","icon_dark":"d.svg","supported_topologies":["single-region"]}`)
-	h.commitCatalogAppEditToGit(context.Background(), body)
+	h.commitCatalogAppEditToGit(context.Background(), "", body)
 
 	key := giteaKey(catalogSovereignOrg, "bp-redis", catalogEditGitBranch, catalogEditBlueprintPath)
 	raw, ok := fg.files[key]
@@ -327,7 +327,7 @@ func TestCommitCatalogAppEditToGit_CanonicalizesHotStandby(t *testing.T) {
 	seedLiveBlueprint(fg, "postgres", "active-active", "active-hot-standby")
 
 	body := []byte(`{"slug":"postgres","name":"Postgres","published":true,"supported_topologies":["active-active","active-hotstandby"]}`)
-	h.commitCatalogAppEditToGit(context.Background(), body)
+	h.commitCatalogAppEditToGit(context.Background(), "", body)
 
 	key := giteaKey(catalogSovereignOrg, "bp-postgres", catalogEditGitBranch, catalogEditBlueprintPath)
 	raw, ok := fg.files[key]
@@ -351,7 +351,7 @@ func TestCommitCatalogAppEditToGit_EmptyOverlayIsNoop(t *testing.T) {
 	fg := newFakeGitea()
 	h.SetGiteaClient(fg)
 
-	h.commitCatalogAppEditToGit(context.Background(),
+	h.commitCatalogAppEditToGit(context.Background(), "",
 		[]byte(`{"slug":"redis","published":true,"category":"data"}`))
 
 	if len(fg.files) != 0 {
@@ -375,7 +375,7 @@ func TestWriteCatalogEditToGit_FirstEditSeedsFullCRFromLiveSpec(t *testing.T) {
 
 	// A first edit changing only the card summary (no Gitea file yet).
 	edit := catalogEdit{Slug: "wordpress", Tagline: "Edited via console"}
-	committed, err := h.writeCatalogEditToGit(context.Background(), edit)
+	committed, err := h.writeCatalogEditToGit(context.Background(), "", edit)
 	if err != nil {
 		t.Fatalf("writeCatalogEditToGit: %v", err)
 	}
@@ -435,7 +435,7 @@ func TestCommitCatalogAppEditToGit_SlowGiteaStillCommits(t *testing.T) {
 	seedLiveBlueprint(fg, "alloy", "singleton")
 
 	body := []byte(`{"slug":"alloy","name":"Alloy (IaC write test)","tagline":"telemetry","supported_topologies":["single-region"]}`)
-	committed, reason := h.commitCatalogAppEditToGit(context.Background(), body)
+	committed, reason := h.commitCatalogAppEditToGit(context.Background(), "", body)
 	if !committed {
 		t.Fatalf("a 3s PutFile must still commit under the dedicated git budget; reason=%q", reason)
 	}
@@ -460,7 +460,7 @@ func TestCommitCatalogAppEditToGit_ErroringGiteaReportsNotCommitted(t *testing.T
 	h.SetGiteaClient(fg)
 
 	body := []byte(`{"slug":"alloy","name":"Alloy","tagline":"telemetry"}`)
-	committed, reason := h.commitCatalogAppEditToGit(context.Background(), body)
+	committed, reason := h.commitCatalogAppEditToGit(context.Background(), "", body)
 	if committed {
 		t.Fatalf("an erroring PutFile must report committed=false")
 	}
@@ -476,7 +476,7 @@ func TestCommitCatalogAppEditToGit_ErroringGiteaReportsNotCommitted(t *testing.T
 func TestCommitCatalogAppEditToGit_UnwiredReportsCacheOnly(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	// no SetGiteaClient → h.giteaClient == nil
-	committed, reason := h.commitCatalogAppEditToGit(context.Background(),
+	committed, reason := h.commitCatalogAppEditToGit(context.Background(), "",
 		[]byte(`{"slug":"alloy","name":"Alloy"}`))
 	if committed {
 		t.Fatalf("an unwired client must report committed=false")
@@ -497,11 +497,11 @@ func TestCommitCatalogAppEditToGit_ByteIdenticalIsDurable(t *testing.T) {
 	seedLiveBlueprint(fg, "alloy")
 
 	body := []byte(`{"slug":"alloy","name":"Alloy","tagline":"telemetry"}`)
-	if c, _ := h.commitCatalogAppEditToGit(context.Background(), body); !c {
+	if c, _ := h.commitCatalogAppEditToGit(context.Background(), "", body); !c {
 		t.Fatalf("first commit must report committed=true")
 	}
 	// Second identical edit — PutFile short-circuits (no new bytes written).
-	committed, reason := h.commitCatalogAppEditToGit(context.Background(), body)
+	committed, reason := h.commitCatalogAppEditToGit(context.Background(), "", body)
 	if !committed {
 		t.Fatalf("a byte-identical re-edit is durable and must report committed=true; reason=%q", reason)
 	}
@@ -534,7 +534,7 @@ func TestWriteCatalogEditToGit_MirrorsToFluxAggregator(t *testing.T) {
 		Name:    "WordPress (Edited)",
 		Tagline: "RECONCILE-PROOF",
 	}
-	if _, err := h.writeCatalogEditToGit(context.Background(), edit); err != nil {
+	if _, err := h.writeCatalogEditToGit(context.Background(), "", edit); err != nil {
 		t.Fatalf("writeCatalogEditToGit: %v", err)
 	}
 
@@ -609,7 +609,7 @@ func TestWriteCatalogEditToGit_NoAggregatorOnMothership(t *testing.T) {
 	h.SetGiteaClient(fg)
 	seedLiveBlueprint(fg, "alloy")
 
-	if _, err := h.writeCatalogEditToGit(context.Background(),
+	if _, err := h.writeCatalogEditToGit(context.Background(), "",
 		catalogEdit{Slug: "alloy", Name: "X", Tagline: "y"}); err != nil {
 		t.Fatalf("writeCatalogEditToGit: %v", err)
 	}
@@ -822,7 +822,7 @@ spec:
 	fg.orgs[catalogSovereignOrg] = true
 
 	edit := catalogEdit{Slug: "wordpress", IconLight: "new-icon.svg"}
-	if _, err := h.writeCatalogEditToGit(context.Background(), edit); err != nil {
+	if _, err := h.writeCatalogEditToGit(context.Background(), "", edit); err != nil {
 		t.Fatalf("writeCatalogEditToGit: %v", err)
 	}
 
@@ -889,7 +889,7 @@ func TestCommitCatalogAppEditToGit_AggregatorFailureSurfaced(t *testing.T) {
 	seedLiveBlueprint(fg, "wordpress")
 
 	body := []byte(`{"slug":"wordpress","name":"WordPress","tagline":"edited"}`)
-	committed, reason := h.commitCatalogAppEditToGit(context.Background(), body)
+	committed, reason := h.commitCatalogAppEditToGit(context.Background(), "", body)
 	if committed {
 		t.Fatalf("a failed Flux reconcile leg must report committed=false (the edit never reaches the live CR)")
 	}
@@ -967,7 +967,7 @@ func TestCatalogFluxLeg_PartialOverASeedWrittenBlueprint(t *testing.T) {
 			h.SetCatalogClient(clusterBlueprintCatalog(t, c.owners))
 			var err error
 			if leg == "card edit" {
-				_, err = h.writeCatalogEditToGit(context.Background(), catalogEdit{Slug: "wordpress", Name: "WordPress (Edited)"})
+				_, err = h.writeCatalogEditToGit(context.Background(), "", catalogEdit{Slug: "wordpress", Name: "WordPress (Edited)"})
 			} else {
 				_, err = h.writeCatalogSovereignAggregator(context.Background(), "bp-wordpress",
 					[]byte(strings.Replace(stale, "title: WordPress\n", "title: WordPress (Edited)\n", 1)))
@@ -1032,12 +1032,12 @@ func TestWriteCatalogEditToGit_ContractFieldEditIsRefused(t *testing.T) {
 	h.SetGiteaClient(fg)
 	seedLiveBlueprint(fg, "alloy", "singleton")
 	before := fileKeys(fg)
-	_, err := h.writeCatalogEditToGit(context.Background(), catalogEdit{Slug: "alloy", Name: "A", SupportedTopologies: []string{"active-active"}})
+	_, err := h.writeCatalogEditToGit(context.Background(), "", catalogEdit{Slug: "alloy", Name: "A", SupportedTopologies: []string{"active-active"}})
 	var cf *blueprintedit.ContractFieldError
 	if !errors.As(err, &cf) || strings.Join(cf.Paths, ",") != "spec.topology.supported" {
 		t.Fatalf("a topology change must be contract-field-read-only; got %v", err)
 	}
-	_, err = h.writeCatalogEditToGit(context.Background(), catalogEdit{Slug: "ghost", Name: "Ghost"})
+	_, err = h.writeCatalogEditToGit(context.Background(), "", catalogEdit{Slug: "ghost", Name: "Ghost"})
 	var se *blueprintedit.SchemaError
 	if !errors.As(err, &se) || len(fg.changes) != 0 || len(fileKeys(fg)) != len(before) {
 		t.Fatalf("an edit with no live Blueprint must fail the schema check and commit nothing; got %v, %d commits", err, len(fg.changes))

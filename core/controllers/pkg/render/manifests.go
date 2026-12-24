@@ -90,15 +90,14 @@ type Inputs struct {
 	// HelmRelease.spec.chart.spec.version.
 	BlueprintVersion string
 
-	// SourceKind is the Flux source kind from
-	// Blueprint.spec.manifests.source.kind. One of {HelmChart,
-	// Kustomize, OAM}. Defaults to HelmChart when unset (matches the
-	// CRD's enum).
+	// SourceKind is Blueprint.spec.manifests.source.kind, in the
+	// Blueprint CRD's words. Defaults to HelmChart when unset.
+	// FluxSourceKind translates it into the Flux kind.
 	SourceKind string
 
 	// SourceRef is the source ref from Blueprint.spec.manifests.source.ref
-	// — the Flux GitRepository / HelmRepository / OCIRepository name
-	// the source-controller resolves. For the legacy `chart` short-form
+	// — the name of the Flux HelmRepository / GitRepository in
+	// SourceNamespace, never a chart address. For the legacy `chart` short-form
 	// (Blueprint authored without `source` block) this falls back to
 	// the chart name verbatim and the renderer points at the catalog
 	// HelmRepository.
@@ -184,13 +183,6 @@ type Inputs struct {
 	// (byte-identical legacy shape for every chart that doesn't need it).
 	DisableWait bool
 }
-
-// Source kind constants — mirror the Blueprint CRD enum.
-const (
-	SourceKindHelmChart = "HelmChart"
-	SourceKindKustomize = "Kustomize"
-	SourceKindOAM       = "OAM"
-)
 
 // Result is the per-region rendered manifest set.
 type Result struct {
@@ -429,17 +421,9 @@ func renderHelmRelease(in Inputs, valuesYAML string) ([]byte, error) {
 		return nil, fmt.Errorf("parse template: %w", err)
 	}
 
-	// Map source.kind enum → Flux sourceRef kind. HelmChart per the
-	// Blueprint CRD is shorthand for "the catalog HelmRepository";
-	// the controller maps it to the Flux CR `HelmRepository`.
-	sourceKindCR := "HelmRepository"
-	switch in.SourceKind {
-	case SourceKindKustomize:
-		sourceKindCR = "GitRepository"
-	case SourceKindOAM:
-		sourceKindCR = "OCIRepository"
-	default:
-		sourceKindCR = "HelmRepository"
+	sourceKindCR, err := FluxSourceKind(in.SourceKind, in.SourceRef)
+	if err != nil {
+		return nil, err
 	}
 
 	indented := indentYAMLBlock(valuesYAML, 4)
