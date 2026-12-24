@@ -373,13 +373,8 @@ func (h *Handler) HandleBlueprintCurate(w http.ResponseWriter, r *http.Request) 
 		writeBadRequest(w, "invalid-body", decodeErr.Error())
 		return
 	}
-	if strings.TrimSpace(body.SourceOrg) == "" || strings.TrimSpace(body.BlueprintName) == "" {
-		writeBadRequest(w, "invalid-blueprint-curate", "sourceOrg and blueprintName are required")
-		return
-	}
 	if !isValidK8sName(body.SourceOrg) || !isValidK8sName(body.BlueprintName) || !strings.HasPrefix(body.BlueprintName, "bp-") {
-		writeBadRequest(w, "invalid-blueprint-curate",
-			"sourceOrg and blueprintName must be valid K8s names; blueprintName must start with bp-")
+		writeBadRequest(w, "invalid-blueprint-curate", "sourceOrg and blueprintName are required and must be valid K8s names; blueprintName must start with bp-")
 		return
 	}
 
@@ -409,8 +404,7 @@ func (h *Handler) HandleBlueprintCurate(w http.ResponseWriter, r *http.Request) 
 		})
 		return
 	}
-	// The bytes are committed as they are and the catalog names a card by its
-	// metadata.name, so they must name the folder they are committed under.
+	// The catalog names a card by the metadata.name of these bytes, not by its folder.
 	if reason, ok := validateCatalogBlueprintYAML(srcBytes, body.BlueprintName); !ok {
 		writeBadRequest(w, "invalid-blueprint-curate", reason)
 		return
