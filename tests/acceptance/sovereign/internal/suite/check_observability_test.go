@@ -75,7 +75,7 @@ type obsPosted struct {
 func newObsRegion(id string) *obsRegionFake {
 	return &obsRegionFake{id: id, nodes: []string{id + "-n1", id + "-n2", id + "-n3"},
 		ds:         map[string]int{"generation": 3, "observedGeneration": 3, "desired": 3, "ready": 3, "updated": 3, "available": 3},
-		collectors: []string{"DaemonSet opentelemetry/opentelemetry-opentelemetry-collector"},
+		collectors: []string{"DaemonSet opentelemetry/opentelemetry-opentelemetry-collector-agent"},
 		series:     map[string]string{id + "-n1": "41", id + "-n2": "38", id + "-n3": "40"},
 		samples:    map[string]string{}, logs: map[string][]string{}, traces: map[string][]string{}, calls: map[string]int{}}
 }
@@ -102,7 +102,7 @@ func (f *obsFake) kubectl(r kube.Region, _ context.Context, _ io.Reader, args ..
 			items = append(items, map[string]any{"kind": "Node", "metadata": map[string]any{"name": n}})
 		}
 		return list(items)
-	case "-n opentelemetry get daemonset opentelemetry-opentelemetry-collector -o json":
+	case "-n opentelemetry get daemonset opentelemetry-opentelemetry-collector-agent -o json":
 		if g.ds == nil {
 			return nil, fmt.Errorf("[%s] kubectl get daemonset: NotFound", r.ID)
 		}
@@ -587,10 +587,10 @@ func TestObservabilityCollectorFails(t *testing.T) {
 			g.ds["desired"], g.ds["ready"], g.ds["updated"], g.ds["available"] = 2, 2, 2, 2
 		}},
 		{"a new spec is not observed", "observed at generation 2, its spec is at 3", func(g *obsRegionFake) { g.ds["observedGeneration"] = 2 }},
-		{"a second collector runs", "want only DaemonSet opentelemetry/opentelemetry-opentelemetry-collector", func(g *obsRegionFake) {
+		{"a second collector runs", "want only DaemonSet opentelemetry/opentelemetry-opentelemetry-collector-agent", func(g *obsRegionFake) {
 			g.collectors = append(g.collectors, "Deployment alloy/alloy")
 		}},
-		{"the collector is missing", "read the DaemonSet opentelemetry/opentelemetry-opentelemetry-collector", func(g *obsRegionFake) {
+		{"the collector is missing", "read the DaemonSet opentelemetry/opentelemetry-opentelemetry-collector-agent", func(g *obsRegionFake) {
 			g.ds, g.collectors = nil, nil
 		}},
 		{"the region lists no node", "the region lists no node", func(g *obsRegionFake) { g.nodes = nil }},
