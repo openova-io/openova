@@ -71,9 +71,9 @@ check "the client, the audience of its tokens and the backend's setting are one 
   "$(yq -p json '[.clientId, .protocolMappers[0].config."included.client.audience"] | join(" ")' "$TMP/client.json") $(env_of "$TMP/full.yaml" CLIENT_ID)"
 check "the client is public with PKCE and has no groups or roles" "true S256 false basic email offline_access" \
   "$(yq -p json '[.publicClient, .attributes."pkce.code.challenge.method", .fullScopeAllowed, .defaultClientScopes[], .optionalClientScopes[]] | join(" ")' "$TMP/client.json")"
-check "one exact redirect address per extension, and no web origin" \
-  "https://lkbcgfglbiglkbjefmbfdgpkcaohcpkc.chromiumapp.org/ false" \
-  "$(yq -p json '[.redirectUris[], has("webOrigins")] | join(" ")' "$TMP/client.json")"
+check "one exact redirect address per extension, and a stated, empty list of web origins" \
+  "https://lkbcgfglbiglkbjefmbfdgpkcaohcpkc.chromiumapp.org/ []" \
+  "$(yq -p json '[.redirectUris[], (.webOrigins | @json)] | join(" ")' "$TMP/client.json")"
 
 helm template arsvp "$CHART_DIR" -f "$CHART_DIR/ci/render-values.yaml" \
   --set global.imageRegistry=registry.example.org/proxy --set image.tag=1.2.3 > "$TMP/mirror.yaml"
