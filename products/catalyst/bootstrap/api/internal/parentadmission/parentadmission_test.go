@@ -27,6 +27,8 @@ func TestDecide(t *testing.T) {
 		{"a visitor leaves it out", Input{Needs: []Need{token("", true)}}, []string{"ghcrPullToken"}, []string{"send your own ghcrPullToken"}},
 		{"blanks are nothing", Input{Needs: []Need{token("  ", true)}}, []string{"ghcrPullToken"}, nil},
 		{"a redacted value is nothing", Input{Needs: []Need{token(provisioner.RedactedMarker, true)}}, []string{"ghcrPullToken"}, nil},
+		{"the parent's own value is not brought", Input{Needs: []Need{{Field: "ghcrPullToken", Brought: "parents", ParentHas: true, Held: " parents\n"}}}, []string{"ghcrPullToken"}, nil},
+		{"another value than the parent's is brought", Input{Needs: []Need{{Field: "ghcrPullToken", Brought: "own", ParentHas: true, Held: "parents"}}}, nil, nil},
 		{"no request may carry it", Input{Needs: []Need{serverOnly}}, []string{"credentials.access_key"}, []string{"credentials.access_key cannot be sent in a request"}},
 		{"a pool domain, everything else brought", Input{Needs: []Need{token("own", true)}, PoolDomain: true}, []string{PoolDomainField}, []string{"Organization pool domain"}},
 		{"all three", Input{Needs: []Need{token("", true), serverOnly}, PoolDomain: true}, []string{"ghcrPullToken", "credentials.access_key", PoolDomainField}, []string{"send your own", "cannot be sent", "pool domain"}},

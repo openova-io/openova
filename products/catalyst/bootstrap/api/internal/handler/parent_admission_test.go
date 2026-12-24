@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -224,7 +225,8 @@ func TestWipe_ParentCloudKeysNeedASovereignAdmin(t *testing.T) {
 			operatorCredentialFiles(t, "hetzner", parent)
 			v, _ := h.deployments.Load("dep-1")
 			dep := v.(*Deployment)
-			dep.Request.Credentials, dep.Request.ObjectStorageRegion = c.record, "test-region-1"
+			dep.Request.Credentials, dep.Request.ObjectStorageRegion = maps.Clone(c.record), "test-region-1"
+			dep.Request.SetCredential("object_storage_region", "test-region-1")
 			body, _ := json.Marshal(map[string]any{"credentials": c.sent})
 			w := httptest.NewRecorder()
 			admissionRouter(h).ServeHTTP(w, sessionRequest(http.MethodPost, "/d/dep-1/wipe", string(body), admissionOwner, c.tier))
@@ -285,6 +287,51 @@ func TestRetry_ParentCredentialsNeedASovereignAdmin(t *testing.T) {
 	wantCredentialsRequired(t, w, "ghcrPullToken", "harborRobotToken")
 	if dep.Status != "failed" || dep.Request.GHCRPullToken != "" {
 		t.Fatalf("a refused retry changed the record: status %q", dep.Status)
+	}
+}
+
+// A record that still holds what the parent filled in for a sovereign-admin
+// brings nothing of the caller's, so a retry below that tier is refused; a
+// record with the User's own values is retried.
+func TestRetry_TheParentsValuesInTheRecordAreNotTheCallersOwn(t *testing.T) {
+	parent := map[string]string{"hcloud_token": "parent-cloud-PLACEHOLDER", "hcloud_project_id": "parent-project"}
+	own := map[string]string{"hcloud_token": "own", "hcloud_project_id": "own"}
+	all := []string{"ghcrPullToken", "harborRobotToken", "credentials.hcloud_project_id", "credentials.hcloud_token"}
+	for _, c := range []struct {
+		name, tier, pull, robot string
+		record                  map[string]string
+		refused                 []string
+	}{
+		{"viewer, the parent's values", "viewer", "parent-pull-PLACEHOLDER", "parent-robot-PLACEHOLDER", parent, all},
+		{"operator, the parent's values", "operator", "parent-pull-PLACEHOLDER", "parent-robot-PLACEHOLDER", parent, all},
+		{"no tier, the parent's values", "", "parent-pull-PLACEHOLDER", "parent-robot-PLACEHOLDER", parent, all},
+		{"viewer, his own values", "viewer", "own-pull", "own-robot", own, nil},
+		{"sovereign-admin, the parent's values", "admin", "parent-pull-PLACEHOLDER", "parent-robot-PLACEHOLDER", parent, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, _ := parentWithTokens(t)
+			operatorCredentialFiles(t, "hetzner", parent)
+			t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
+			t.Setenv("PATH", t.TempDir()) // no tofu: an accepted retry ends before any network call
+			t.Cleanup(func() { waitForProvisioningRuns(t, h) })
+			dep := &Deployment{ID: "retry-1", Status: "failed", OwnerEmail: admissionOwner, Request: provisioner.Request{
+				Provider: "hetzner", SovereignFQDN: "admission.example.com", SovereignDomainMode: "byo",
+				GHCRPullToken: c.pull, HarborRobotToken: c.robot, Credentials: maps.Clone(c.record),
+			}}
+			h.deployments.Store(dep.ID, dep)
+			w := httptest.NewRecorder()
+			admissionRouter(h).ServeHTTP(w, sessionRequest(http.MethodPost, "/d/retry-1/phases/tofu-apply/retry", "{}", admissionOwner, c.tier))
+			if c.refused == nil {
+				if w.Code != http.StatusOK {
+					t.Fatalf("got %d %s; want 200", w.Code, w.Body)
+				}
+				return
+			}
+			wantCredentialsRequired(t, w, c.refused...)
+			if dep.Status != "failed" {
+				t.Errorf("a refused retry changed the record: status %q", dep.Status)
+			}
+		})
 	}
 }
 

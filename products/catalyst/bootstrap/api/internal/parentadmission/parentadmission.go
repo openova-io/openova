@@ -70,6 +70,7 @@ type Need struct {
 	Field      string // its name in the request body
 	Brought    string // what the request, or its deployment, carries
 	ParentHas  bool   // the parent would fill it in
+	Held       string // the value the parent holds: carrying it is not bringing one
 	ServerOnly bool   // no request may carry it
 }
 
@@ -95,7 +96,7 @@ func Decide(in Input) *Refusal {
 	}
 	var send, serverOnly, missing, says []string
 	for _, n := range in.Needs {
-		if v := strings.TrimSpace(n.Brought); !n.ParentHas || (v != "" && v != provisioner.RedactedMarker) {
+		if v := strings.TrimSpace(n.Brought); !n.ParentHas || (v != "" && v != provisioner.RedactedMarker && v != strings.TrimSpace(n.Held)) {
 			continue
 		}
 		missing = append(missing, n.Field)
@@ -140,10 +141,10 @@ func Create(sovereignAdmin bool, p Parent, req *provisioner.Request) *Refusal {
 	pool := req.SovereignDomainMode == "pool"
 	in := Input{
 		Needs: []Need{
-			{Field: "dynadotAPIKey", Brought: req.DynadotAPIKey, ParentHas: pool && p.RegistrarKey != ""},
-			{Field: "dynadotAPISecret", Brought: req.DynadotAPISecret, ParentHas: pool && p.RegistrarSecret != ""},
-			{Field: "ghcrPullToken", Brought: req.GHCRPullToken, ParentHas: os.Getenv("CATALYST_GHCR_PULL_TOKEN") != ""},
-			{Field: "harborRobotToken", Brought: req.HarborRobotToken, ParentHas: os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN") != ""},
+			{Field: "dynadotAPIKey", Brought: req.DynadotAPIKey, ParentHas: pool && p.RegistrarKey != "", Held: p.RegistrarKey},
+			{Field: "dynadotAPISecret", Brought: req.DynadotAPISecret, ParentHas: pool && p.RegistrarSecret != "", Held: p.RegistrarSecret},
+			{Field: "ghcrPullToken", Brought: req.GHCRPullToken, ParentHas: os.Getenv("CATALYST_GHCR_PULL_TOKEN") != "", Held: os.Getenv("CATALYST_GHCR_PULL_TOKEN")},
+			{Field: "harborRobotToken", Brought: req.HarborRobotToken, ParentHas: os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN") != "", Held: os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN")},
 		},
 		// The delegation of a pool domain always signs with the parent's own
 		// registrar account, also when the request brings one.
@@ -203,7 +204,7 @@ func cloudNeeds(i int, provider string, brought map[string]string) ([]Need, *Ref
 			continue
 		}
 		needs = append(needs, Need{
-			Field: providergroup.CredentialField(i, provider, key), Brought: brought[key], ParentHas: true,
+			Field: providergroup.CredentialField(i, provider, key), Brought: brought[key], ParentHas: true, Held: operator[key],
 			ServerOnly: slices.Contains(provisioner.ServerOnlyCredentialKeys, key),
 		})
 	}
