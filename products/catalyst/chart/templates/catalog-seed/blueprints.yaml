@@ -578,6 +578,10 @@ spec:
     default: single-region
   manifests:
     chart: bp-chargeback
+    databaseClusters:
+      fullname:
+        name: chargeback
+      suffixes: [-pg]
   source:
     kind: HelmRepository
     type: oci
@@ -884,6 +888,12 @@ spec:
     maxRegions: 2
   manifests:
     chart: bp-cnpg-pair
+    databaseClusters:
+      fullname:
+        name: bp-cnpg-pair
+        overridable: true
+      suffixes: [-primary, -replica]
+      truncate: 63
   source:
     kind: HelmRepository
     type: oci
@@ -1856,6 +1866,9 @@ spec:
     defaultOnMultiRegion: active-hot-standby
   manifests:
     chart: bp-gitea
+    databaseClusters:
+      value: postgres.cluster.name
+      default: gitea-pg
   source:
     kind: HelmRepository
     type: oci
@@ -2105,6 +2118,9 @@ spec:
     defaultOnMultiRegion: active-hot-standby
   manifests:
     chart: bp-harbor
+    databaseClusters:
+      value: postgres.cluster.name
+      default: harbor-pg
   source:
     kind: HelmRepository
     type: oci
@@ -3493,6 +3509,10 @@ spec:
     default: single-region
   manifests:
     chart: bp-ops-records
+    databaseClusters:
+      fullname:
+        name: ops-records
+      suffixes: [-pg]
   source:
     kind: HelmRepository
     type: oci
@@ -3605,6 +3625,11 @@ spec:
     default: singleton
   manifests:
     chart: bp-postgres
+    databaseClusters:
+      value: instance.name
+      default: postgres
+      suffixes: ["", -replica]
+      truncate: 63
   source:
     kind: HelmRepository
     type: oci
@@ -3716,6 +3741,9 @@ spec:
     default: single-region
   manifests:
     chart: bp-powerdns
+    databaseClusters:
+      value: postgres.cluster.name
+      default: pdns-pg
   source:
     kind: HelmRepository
     type: oci
@@ -3771,6 +3799,9 @@ spec:
   lifecycle: experimental
   manifests:
     chart: bp-powerdns-admin
+    databaseClusters:
+      value: postgres.cluster.name
+      default: pda-pg
   source:
     kind: HelmRepository
     type: oci
@@ -4569,6 +4600,8 @@ spec:
     default: single-region
   manifests:
     chart: bp-temporal
+    databaseClusters:
+      default: bp-temporal-pg
   source:
     kind: HelmRepository
     type: oci
@@ -5306,6 +5339,11 @@ spec:
     defaultOnMultiRegion: active-passive
   manifests:
     chart: bp-wordpress-tenant
+    databaseClusters:
+      value: database.cnpgClusterName
+      applicationSuffix: -db
+      default: wordpress-db
+      regionNames: database.topology.clusterNames
   source:
     kind: HelmRepository
     type: oci

@@ -376,7 +376,7 @@ func TestGetDeployment_SurfacesComponentStatesAtTopLevel(t *testing.T) {
 	h.deployments.Store(dep.ID, dep)
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+dep.ID, nil)
+	r := adminRequest(http.MethodGet, "/api/v1/deployments/"+dep.ID, nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", dep.ID)
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
@@ -421,7 +421,7 @@ func TestGetDeploymentEvents_ReturnsComponentEventsInBuffer(t *testing.T) {
 	h.runPhase1Watch(dep)
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+dep.ID+"/events", nil)
+	r := adminRequest(http.MethodGet, "/api/v1/deployments/"+dep.ID+"/events", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", dep.ID)
 	r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))

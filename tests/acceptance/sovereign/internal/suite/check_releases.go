@@ -16,6 +16,8 @@ import (
 //     spec.suspend true is counted and not judged;
 //   - no pod of a platform namespace has a container in CrashLoopBackOff;
 //   - no container of a platform namespace has more than maxRestarts restarts.
+//     A pod that Succeeded is listed and not judged: a Job that retries in its
+//     pod until its prerequisite is there has finished, and never restarts again.
 //
 // A platform namespace is a namespace without the Organization label
 // (kube.OrganizationLabel). A region that cannot be read fails its steps.
@@ -109,7 +111,7 @@ func (releasesCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 					}
 					name := pod.Namespace() + "/" + pod.Name() + "/" + c.Str("name")
 					restarts[name] = count
-					if count > maxRestarts {
+					if count > maxRestarts && pod.Str("status", "phase") != "Succeeded" {
 						over = append(over, name+" ("+strconv.Itoa(count)+")")
 					}
 				}

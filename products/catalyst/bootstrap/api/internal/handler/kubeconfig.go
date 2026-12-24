@@ -13,8 +13,8 @@
 // Bearer verification:
 //
 //   - The handler reads the bearer from `Authorization: Bearer ...`
-//     (case-insensitive), computes SHA-256, hex-encodes, and uses
-//     `subtle.ConstantTimeCompare` against the persisted
+//     (case-insensitive) and compares its SHA-256 in constant time
+//     (package deploymentbearer) with the persisted
 //     `Deployment.kubeconfigBearerHash`. A mismatch returns 403 with
 //     `{"error":"invalid-bearer"}`.
 //   - The bearer is single-use: once `Result.KubeconfigPath` is set
@@ -83,7 +83,6 @@ package handler
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -492,18 +491,6 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Extract bearer token. RFC 6750 §2.1 — case-insensitive scheme,
-	// single space separator. We trim aggressively to tolerate
-	// trailing whitespace from curl variants.
-	bearer := extractBearer(r.Header.Get("Authorization"))
-	if bearer == "" {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{
-			"error":  "missing-bearer",
-			"detail": "Authorization: Bearer <token> header is required",
-		})
-		return
-	}
-
 	// Snapshot the persisted hash + already-set state under the
 	// lock so a concurrent retry/double-PUT can't observe the old
 	// hash while we write the new file.
@@ -524,32 +511,7 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	}
 	dep.mu.Unlock()
 
-	if persistedHash == "" {
-		// CreateDeployment always mints a hash, so a missing one
-		// means this deployment was created before #183 landed (or
-		// some upstream bug). Refuse — accepting a kubeconfig
-		// against an unverifiable bearer would silently accept
-		// arbitrary YAML.
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error":  "no-bearer-hash",
-			"detail": "this deployment has no bearer hash on record; refusing to accept a kubeconfig",
-		})
-		return
-	}
-
-	// Constant-time compare on the SHA-256 hex strings. We hash
-	// the inbound bearer first so timing differences in the
-	// comparison can't leak the prefix of the persisted hash.
-	inboundHash := hashBearerToken(bearer)
-	if subtle.ConstantTimeCompare([]byte(inboundHash), []byte(persistedHash)) != 1 {
-		h.log.Warn("kubeconfig PUT rejected: bearer mismatch",
-			"id", id,
-			"sovereignFQDN", dep.Request.SovereignFQDN,
-		)
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error":  "invalid-bearer",
-			"detail": "bearer token does not match the deployment's expected hash",
-		})
+	if !admitBearer(h, w, r, id, persistedHash, "to accept a kubeconfig") {
 		return
 	}
 
@@ -729,24 +691,6 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// extractBearer returns the bearer plaintext from an Authorization
-// header value. Empty string indicates "no bearer present" — every
-// caller treats that as 401 unauthenticated.
-func extractBearer(authHeader string) string {
-	authHeader = strings.TrimSpace(authHeader)
-	if authHeader == "" {
-		return ""
-	}
-	const prefix = "bearer "
-	if len(authHeader) <= len(prefix) {
-		return ""
-	}
-	if !strings.EqualFold(authHeader[:len(prefix)], prefix) {
-		return ""
-	}
-	return strings.TrimSpace(authHeader[len(prefix):])
 }
 
 // writeFileAtomic0600 writes data to path atomically with mode 0600.

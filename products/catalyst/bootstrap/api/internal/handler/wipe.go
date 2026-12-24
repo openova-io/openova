@@ -47,7 +47,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,13 +56,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgrecords"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 
 	// Side-effect import — registers every cloud-provider adapter so
@@ -168,7 +166,7 @@ func shouldRefuseWipe(status string, startedAt, now time.Time, threshold time.Du
 // re-prompted because catalyst-api GCs secrets from the in-memory Request
 // after writeTfvars. The map is the only field of the body that carries a
 // credential (CLD-124). A key the body leaves out comes from the
-// record, the workdir variables file or the operator (deploymentCredentials).
+// record, the workdir variables file or the operator (providergroup.Credentials).
 type wipeRequest struct {
 	Credentials map[string]string `json:"credentials,omitempty"`
 }
@@ -240,7 +238,7 @@ func providerPurgeTotal(p map[string][]string) int {
 //   - 400 Bad Request when the body cannot be parsed, when the record
 //     names no provider ("provider unknown"; it is read from the record,
 //     never inferred or defaulted), or when a credential the cloud profile
-//     requires resolves from no source (deploymentCredentials).
+//     requires resolves from no source (providergroup.Credentials).
 //   - 404 Not Found when the deployment id is unknown
 //   - 409 Conflict if a purge goroutine is ALREADY running for this
 //     deployment in this process (dep.wipeInFlight==true), OR (issue
@@ -281,7 +279,8 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// #5193: an environment the platform created must always be wipeable,
 	// so a credential the body leaves out comes from the record, the
 	// per-deployment variables file on the PVC (a partial destroy may have
-	// deleted it) or the operator's configuration, never a 400 loop.
+	// deleted it) or, for a sovereign-admin only, the operator's
+	// configuration, never a 400 loop.
 	var body wipeRequest
 	raw, rerr := []byte(nil), errors.New("empty body")
 	if r.Body != nil {
@@ -297,13 +296,20 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Per provider group: its own adapter, credentials and working directory (one group as before).
-	calls := providergroup.Calls(id, dep.Request, h.tofuWorkDir(), body.Credentials, deploymentCallCredentials)
+	admin, resolve := callerIsSovereignAdmin(r), providergroup.OwnCallCredentials
+	if admin {
+		resolve = providergroup.CallCredentials
+	}
+	calls := providergroup.Calls(id, dep.Request, h.tofuWorkDir(), body.Credentials, resolve)
+	if !noRefusal(h, w, r, parentadmission.Wipe(admin, calls)) {
+		return
+	}
 	for k, c := range calls {
 		if c.Err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": c.Err.Field, "message": c.Err.Message})
 			return
 		}
-		if fe := missingCredential(c.Provider(), c.Request.Installation, c.Creds); fe != nil {
+		if fe := providergroup.MissingCredential(c.Provider(), c.Request.Installation, c.Creds); fe != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": providergroup.CredentialField(k, c.Provider(), fe.Field), "message": fe.Message + ": not in the body, the record, its variables file or the operator's configuration"})
 			return
 		}
@@ -312,7 +318,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// Issue #914 — minimum-life guard against externally-triggered
 	// wipes that destroy still-converging Sovereigns.
 	//
-	// otech106.omani.works (2026-05-05) was 28/40 components installed,
+	// One Sovereign (2026-05-05) was 28/40 components installed,
 	// 4 actively installing in their 15m install windows, when an
 	// external POST /wipe at T+24m destroyed it. Same shape as B2 #910
 	// (orchestrator marking deployment FAILED prematurely) but on the
@@ -904,7 +910,7 @@ type releaseSubdomainResponse struct {
 // Response codes:
 //
 //	200 — release succeeded (or was a no-op)
-//	404 — unknown deployment id
+//	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; cannot release while running
 //	410 — deployment was already wiped
 //	422 — deployment has been adopted by a customer; protected
@@ -918,7 +924,7 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if refuseReleased(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
 
@@ -1047,100 +1053,6 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 		Subdomain:    subdomain,
 		PDMReleased:  true,
 	})
-}
-
-// deploymentCredentials resolves the credentials of an existing deployment of
-// provider name (a wipe, the janitor), key by key, the first non-blank value
-// winning:
-//
-//  1. body, the credentials map of a wipe body (credentialsOf);
-//  2. the record, dep.Request.Credential: everything until a Pod roll, then
-//     only the keys the profile marks not secret;
-//  3. the variables file the adapter wrote into workdir (#5135,
-//     provisioner.WorkdirCredentials);
-//  4. the operator's configuration (#5193): the files cloud-credential.<provider>.<key>
-//     of --cloud-credentials-dir (CLD-106); one that cannot be read fills nothing.
-//
-// The keys are those of the cloud profile, the server-only keys, and every
-// key of the body or the record. No value is defaulted: the settings of the
-// cloud calls, and the region when none is found, are stamped from the
-// installation (deploymentCallCredentials). cp nil (no adapter) skips the variables file.
-func deploymentCredentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string) map[string]string {
-	creds := credentialsOf(body).Raw
-	keys := map[string]bool{}
-	if profile := profileOf(name, depReq.Installation); profile != nil {
-		for _, f := range profile.Spec.Credentials.Fields {
-			keys[f.Key] = true
-		}
-	}
-	for _, k := range provisioner.ServerOnlyCredentialKeys {
-		keys[k] = true
-	}
-	for k := range creds {
-		keys[k] = true
-	}
-	for k := range depReq.Credentials {
-		keys[k] = true
-	}
-	sorted := slices.Sorted(maps.Keys(keys))
-	fill := func(get func(string) string) {
-		for _, k := range sorted {
-			if creds[k] == "" {
-				if v := strings.TrimSpace(get(k)); v != "" {
-					creds[k] = v
-				}
-			}
-		}
-	}
-	fill(depReq.Credential)
-	if cp != nil && workdir != "" {
-		file := provisioner.WorkdirCredentials(cp, sorted, workdir)
-		fill(func(k string) string { return file[k] })
-	}
-	operator, _ := provisioner.OperatorCredentials(name)
-	fill(func(k string) string { return operator[k] })
-	return creds
-}
-
-// deploymentCallCredentials is deploymentCredentials stamped with the settings
-// of the cloud calls of the deployment's installation, or the error that says
-// why it has none (provisioner.StampRecordCloudCall, CLD-162); a body that
-// names a setting is refused and nothing is resolved.
-func deploymentCallCredentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string) (map[string]string, *providers.FieldError) {
-	if fe := provisioner.RefuseCloudCallKeys(body); fe != nil {
-		return nil, fe
-	}
-	creds := deploymentCredentials(cp, name, body, depReq, workdir)
-	return creds, provisioner.StampRecordCloudCall(context.Background(), name, depReq.Installation, creds)
-}
-
-// missingCredential returns the first credential field that the cloud
-// profile of name marks required and that creds leaves blank, or nil. A
-// provider whose profile cannot be read is not checked: its adapter's Wipe
-// refuses missing credentials itself.
-func missingCredential(name, installation string, creds map[string]string) *providers.FieldError {
-	profile := profileOf(name, installation)
-	if profile == nil {
-		return nil
-	}
-	for _, f := range profile.Spec.Credentials.Fields {
-		if f.Required && strings.TrimSpace(creds[f.Key]) == "" {
-			return &providers.FieldError{Field: f.Key, Message: "required (" + f.Label + ")"}
-		}
-	}
-	return nil
-}
-
-// profileOf returns the effective cloud profile of provider name for the
-// installation, else its pack profile, else nil.
-func profileOf(name, installation string) *cloudprofile.Profile {
-	if p, err := provisioner.EffectiveProfile(name, installation); err == nil {
-		return p
-	}
-	if p, err := provisioner.EffectiveProfile(name, ""); err == nil {
-		return p
-	}
-	return nil
 }
 
 // kindCountSummary returns a stable "kind=N, kind=N, ..." string for

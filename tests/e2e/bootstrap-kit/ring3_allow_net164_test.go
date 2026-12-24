@@ -1084,13 +1084,19 @@ var n164Also = map[string][]string{
 // upstream (upstream.repoURL, release-region.sh); harbor-prewarm and the
 // release (which runs the candidate's step 03 as its prewarm) copy from the
 // origin registry with sovereign-ops closure-copy (closureCopy.originHost).
+// The CronJob pack-push of the kit is no template of the cutover, but its pod
+// runs in the same namespace and reads the provider pack from the same origin
+// (ORIGIN_REGISTRY_HOST) until the cutover.
 // The day-two reconciler is deleted (SOV-540): no row names it, so a rule of
 // allow-catalyst for its label admits no edge and fails step 3. The test Job of egress-block-test is in no row:
 // what it must find closed is a row of intended-denials.yaml.
 var n164CutoverDialers = map[string][]string{
 	"upstream.repoURL":       {"app.kubernetes.io/component=sovereign-release"},
-	"closureCopy.originHost": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release"},
+	"closureCopy.originHost": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release", n164PackPush},
 }
+
+// n164PackPush is the pod label by which allow-catalyst selects pack-push.
+const n164PackPush = "app.kubernetes.io/name=pack-push"
 
 // n164Reference is the text by which a template of the cutover reads each
 // key of n164CutoverDialers.
@@ -1279,6 +1285,11 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Error("the release Jobs (internal/lifecycle/release_job.go) no longer carry the pod label app.kubernetes.io/component=sovereign-release, by which allow-catalyst selects them")
 	}
 	podFile["app.kubernetes.io/component=sovereign-release"] = releaseGo
+	packPush := n164Read(t, root, "clusters", "_template", "release-sync", "pack-push.yaml")
+	if !regexp.MustCompile(`(?m)^      template:\n        metadata:\n          labels:\n            app\.kubernetes\.io/name: pack-push$`).MatchString(packPush) || !strings.Contains(packPush, "- name: ORIGIN_REGISTRY_HOST\n") {
+		t.Error("the pod of the CronJob pack-push (release-sync/pack-push.yaml) no longer carries the label app.kubernetes.io/name=pack-push, by which allow-catalyst selects it, or reads no ORIGIN_REGISTRY_HOST")
+	}
+	podFile[n164PackPush] = packPush
 	for key, pods := range n164CutoverDialers {
 		if len(urls[key]) == 0 {
 			t.Errorf("the cutover's values hold no %s: the outside sources it names are not checked", key)
@@ -1289,7 +1300,7 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 				t.Errorf("no template of the cutover gives a pod the label %s", pod)
 				continue
 			}
-			if pod != "app.kubernetes.io/component=sovereign-release" && !strings.Contains(text, n164Reference[key]) {
+			if pod != "app.kubernetes.io/component=sovereign-release" && pod != n164PackPush && !strings.Contains(text, n164Reference[key]) {
 				t.Errorf("the pod %s reads no %s (%s): it is not a dialer of that source", pod, key, n164Reference[key])
 			}
 			for _, u := range urls[key] {
@@ -1340,8 +1351,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Error("the cutover's values hold no egressTest.callHomeAssertion.hosts or no egressTest.blockedDomains: the hosts of the hold are not checked")
 	}
 	// The outside hosts other pods of namespace catalyst are granted (the
-	// release fetches github.com; harbor-prewarm and the release copy from
-	// ghcr.io): the pods of egress-block-test must find
+	// release fetches github.com; harbor-prewarm, the release and pack-push
+	// read ghcr.io): the pods of egress-block-test must find
 	// them closed too.
 	grantedElsewhere := []string{"github.com", "ghcr.io", "pkg-containers.githubusercontent.com"}
 	for _, h := range append(append([]string{}, holdHosts...), grantedElsewhere...) {

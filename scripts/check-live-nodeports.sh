@@ -60,7 +60,10 @@ SELF_TEST_ONLY=0
 #   cinova          — ⛔ never-touch (fix belongs in foundrylab-app/cinova)
 #   iogrid / ping / ping-marketing — separate projects on shared infra
 #   stalwart        — ⛔ founder mailbox, never touched from here
-#   kube-system     — shared cluster infra not authored by this repo
+#   kube-system     — shared cluster infra not authored by this repo, with one
+#                     exception: the Service of a Gateway. Our Gateways live
+#                     there and our Cilium chart decides that Service's shape,
+#                     so its node port is ours and FATAL.
 NOT_OURS_RE='^(cinova|iogrid|ping|ping-marketing|stalwart|kube-system)$'
 
 # cert-manager HTTP-01 challenge solvers are created and reaped per Challenge.
@@ -144,6 +147,83 @@ for s in d.get("items",[]):
 '
 }
 
+# Which Services did a gateway controller make? A second pass over the same
+# list, in awk, because the conformance image has bash, python3 and kubectl but
+# no jq, and the repository takes no new Python.
+#
+# It walks the JSON by structure, so the layout does not matter (kubectl
+# indents, a fixture may not) and the same words in an annotation, a selector or
+# a string do not count. A Service is marked when, in its own metadata,
+#   - labels has the key io.cilium.gateway/owning-gateway, or
+#   - one of ownerReferences has the kind Gateway.
+gateway_services() {
+  # stdin: a Service-list JSON.
+  # stdout: one "ns/name" line per marked Service.
+  # Exit 2 when the input is not one complete JSON document.
+  LC_ALL=C awk '
+    function enter(c,   step) {
+      step = kind[depth]=="{" ? key[depth] : "[]"
+      path[depth+1] = depth ? path[depth] SEP step : ""
+      depth++; kind[depth] = c; key[depth] = ""; wantkey[depth] = (c=="{")
+      if (path[depth]==ITEM) { ns = "?"; name = "?"; gateway = 0 }
+    }
+    function leave(c) {
+      if (!depth || kind[depth]!=c) { broken = 1; exit 2 }
+      if (path[depth]==ITEM && gateway) print ns "/" name
+      depth--
+    }
+    function text(s) {
+      if (!depth) { broken = 1; exit 2 }
+      if (wantkey[depth]) {
+        key[depth] = s; wantkey[depth] = 0
+        if (path[depth]==META SEP "labels" && s=="io.cilium.gateway/owning-gateway") gateway = 1
+        return
+      }
+      if (path[depth]==META && key[depth]=="namespace") ns = s
+      if (path[depth]==META && key[depth]=="name") name = s
+      if (path[depth]==META SEP "ownerReferences" SEP "[]" && key[depth]=="kind" && s=="Gateway") gateway = 1
+    }
+    BEGIN { SEP = "\t"; ITEM = SEP "items" SEP "[]"; META = ITEM SEP "metadata" }
+    {
+      rest = $0
+      while (1) {
+        sub(/^[ \t\r]+/, "", rest)
+        if (rest=="") break
+        c = substr(rest, 1, 1); used = 1
+        if (c=="\"") {
+          if (!match(rest, /^"[^"\\]*(\\.[^"\\]*)*"/)) { broken = 1; exit 2 }
+          used = RLENGTH; text(substr(rest, 2, used-2))
+        }
+        else if (c=="{" || c=="[") { enter(c); documents += (depth==1) }
+        else if (c=="}") leave("{")
+        else if (c=="]") leave("[")
+        else if (c==",") wantkey[depth] = (kind[depth]=="{")
+        else if (c!=":") {
+          if (!match(rest, /^[-+.0-9A-Za-z]+/)) { broken = 1; exit 2 }
+          used = RLENGTH
+        }
+        rest = substr(rest, used+1)
+      }
+    }
+    END { if (broken || depth || documents!=1) exit 2 }
+  '
+}
+
+# The rows of detect with a fifth column, "gateway" or "-". $1 is the Service
+# list, $2 the rows. It fails when the list cannot be walked: a Gateway whose
+# mark is unknown must not be reported as somebody else's Service.
+with_maker() {
+  local marked row nl=$'\n'
+  marked="$(printf '%s' "$1" | gateway_services)" || return 2
+  [ -n "$2" ] || return 0
+  printf '%s\n' "$2" | while IFS= read -r row; do
+    case "${nl}${marked}${nl}" in
+      *"${nl}${row%%$'\t'*}${nl}"*) printf '%s\tgateway\n' "${row}" ;;
+      *)                            printf '%s\t-\n' "${row}" ;;
+    esac
+  done
+}
+
 # seconds -> compact human age, for the report only.
 human_age() {
   local s="$1"
@@ -163,7 +243,7 @@ human_age() {
 #   FOREIGN       ordinary node port outside our namespaces
 #   OURS          ordinary node port in a namespace we own          -> FATAL
 classify() {
-  local ns="$1" name="$2" age="$3"
+  local ns="$1" name="$2" age="$3" maker="${4:--}"
   if printf '%s' "${name}" | grep -qE "${EPHEMERAL_RE}"; then
     # age -1 (unknown) deliberately falls through to STUCK, not TRANSIENT.
     if [ "${age}" -ge 0 ] && [ "${age}" -lt "${STUCK_AFTER_SECONDS}" ]; then
@@ -174,6 +254,7 @@ classify() {
     fi
     echo "STUCK-OURS"; return
   fi
+  if [ "${ns}" = kube-system ] && [ "${maker}" = gateway ]; then echo "OURS"; return; fi
   if printf '%s' "${ns}" | grep -qE "${NOT_OURS_RE}"; then echo "FOREIGN"; return; fi
   echo "OURS"
 }
@@ -185,11 +266,32 @@ FIXTURE='{"items":[
  {"metadata":{"namespace":"t","name":"lb-zero-sentinel"},"spec":{"type":"LoadBalancer","ports":[{"nodePort":0}]}},
  {"metadata":{"namespace":"t","name":"plain-clusterip"},"spec":{"type":"ClusterIP","ports":[{"port":80}]}},
  {"metadata":{"namespace":"t","name":"cm-acme-http-solver-fresh","creationTimestamp":"'"${FRESH_TS}"'"},"spec":{"type":"NodePort","ports":[{"nodePort":30111}]}},
- {"metadata":{"namespace":"t","name":"cm-acme-http-solver-stuck","creationTimestamp":"2026-05-23T10:00:00Z"},"spec":{"type":"NodePort","ports":[{"nodePort":30222}]}}
+ {"metadata":{"namespace":"t","name":"cm-acme-http-solver-stuck","creationTimestamp":"2026-05-23T10:00:00Z"},"spec":{"type":"NodePort","ports":[{"nodePort":30222}]}},
+ {"metadata":{"namespace":"kube-system","name":"cilium-gateway-x","ownerReferences":[{"kind":"Gateway","name":"x"}]},"spec":{"type":"NodePort","ports":[{"nodePort":30333}]}},
+ {"metadata":{"namespace":"kube-system","name":"someone-elses"},"spec":{"type":"NodePort","ports":[{"nodePort":30444}]}},
+ {
+   "metadata": {
+     "labels": {
+       "io.cilium.gateway/owning-gateway": "y"
+     },
+     "name": "cilium-gateway-y",
+     "namespace": "kube-system"
+   },
+   "spec": {
+     "ports": [
+       {
+         "nodePort": 30555
+       }
+     ],
+     "type": "LoadBalancer"
+   }
+ },
+ {"metadata":{"namespace":"kube-system","name":"only-mentions-a-gateway","annotations":{"io.cilium.gateway/owning-gateway":"z","note":"}]} \"ownerReferences\":[{\"kind\":\"Gateway\"}]"},"ownerReferences":[{"kind":"DaemonSet","name":"Gateway"}]},"spec":{"type":"NodePort","selector":{"io.cilium.gateway/owning-gateway":"z"},"ports":[{"nodePort":30666}]}}
 ]}'
 
 ST="$(printf '%s' "$FIXTURE" | detect || true)"
 st_fail() { echo "SELF-TEST FAIL: $1" >&2; echo "detector output was:" >&2; printf '%s\n' "$ST" >&2; exit 2; }
+ST="$(with_maker "$FIXTURE" "$ST")" || st_fail "the gateway pass could not read the fixture"
 
 printf '%s' "$ST" | grep -q 'typed-nodeport'   || st_fail "a type=NodePort Service was NOT detected"
 printf '%s' "$ST" | grep -q 'lb-with-nodeport' || st_fail "a LoadBalancer carrying a nodePort was NOT detected (the #5348 shape)"
@@ -219,6 +321,22 @@ A_STUCK="$(printf '%s' "$ST" | awk -F'\t' '$1=="t/cm-acme-http-solver-stuck"{pri
   || st_fail "a foreign non-solver was misclassified — the classifier is stuck-on"
 [ "$(classify openova-system powerdns-anycast 999999)" = "OURS" ] \
   || st_fail "an owned non-solver was misclassified"
+
+# --- the Service of a Gateway in kube-system is ours -----------------------
+# Marked by its owner (x) or by its label (y, in the layout kubectl prints);
+# never by the same words elsewhere in the Service.
+maker_in_st() { printf '%s\n' "$ST" | awk -F'\t' -v s="kube-system/$1" '$1==s{print $5}'; }
+for gw_svc in cilium-gateway-x cilium-gateway-y; do
+  [ "$(classify kube-system "${gw_svc}" 999999 "$(maker_in_st "${gw_svc}")")" = "OURS" ] \
+    || st_fail "a node port on the Service of a Gateway in kube-system passes as foreign (${gw_svc})"
+done
+for other_svc in someone-elses only-mentions-a-gateway; do
+  [ "$(maker_in_st "${other_svc}")" = "-" ] \
+    || st_fail "a kube-system Service that no Gateway owns has no '-' mark (${other_svc})"
+  [ "$(classify kube-system "${other_svc}" 999999 "$(maker_in_st "${other_svc}")")" = "FOREIGN" ] \
+    || st_fail "a kube-system Service that no Gateway owns was misclassified (${other_svc})"
+done
+with_maker "${FIXTURE%?}" "" && st_fail "a cut-off Service list was accepted by the gateway pass"
 
 echo "OK — detector self-test passed (catches typed + LB-carried, ignores 0 and"
 echo "   ClusterIP, and separates a transient solver from a stuck one by age)."
@@ -250,14 +368,18 @@ fi
 
 TOTAL="$(printf '%s' "${RAW}" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("items",[])))')"
 HITS="$(printf '%s' "${RAW}" | detect || true)"
+HITS="$(with_maker "${RAW}" "${HITS}")" || {
+  echo "ERROR: the Service list could not be walked for the Services of Gateways." >&2
+  exit 2
+}
 
 OWNED=""; FOREIGN=""; EPHEMERAL=""; STUCK_OURS=""; STUCK_FOREIGN=""; FATAL=0
 if [ -n "${HITS}" ]; then
-  while IFS=$'\t' read -r nsname stype ports age; do
+  while IFS=$'\t' read -r nsname stype ports age maker; do
     [ -z "${nsname}" ] && continue
     ns="${nsname%%/*}"; name="${nsname##*/}"
     row="  ${nsname}	${stype}	${ports}	$(human_age "${age}")"$'\n'
-    case "$(classify "${ns}" "${name}" "${age}")" in
+    case "$(classify "${ns}" "${name}" "${age}" "${maker}")" in
       TRANSIENT)     EPHEMERAL="${EPHEMERAL}${row}" ;;
       STUCK-OURS)    STUCK_OURS="${STUCK_OURS}${row}" ;;
       STUCK-FOREIGN) STUCK_FOREIGN="${STUCK_FOREIGN}${row}" ;;
@@ -327,7 +449,7 @@ fi
 # clean "OK: zero live node ports". Scan-clean and ban-enforcing are two
 # different properties, and only one of them was ever being checked.
 #
-# Not hypothetical. Measured live on hw292 (2026-08-04): region-a ran 9
+# Not hypothetical. Measured live on a two-region Sovereign (2026-08-04): region-a ran 9
 # ClusterPolicies at Enforce while region-b ran 1, because the Wave 5.90
 # phase-2b `bootstrapMode` flip reached only the primary region. Both
 # regions passed the literal scan, so for days every §854 audit reported
