@@ -9,19 +9,22 @@ import (
 )
 
 // agentCeiling is the CPU, in millicores, that the per-machine agents of the
-// kit may ask for on one machine together: a quarter of a machine of 2 CPUs.
-// What the agents ask for no other Pod can have, on every machine of the
-// Sovereign, used or not.
+// kit may ask for on one machine together: little more than a quarter of a
+// machine of 2 CPUs. What the agents ask for no other Pod can have, on every
+// machine of the Sovereign, used or not.
 //
 // The rule for one agent: its CPU request is three times the highest use read
 // from the running Pods, rounded up to 5m, at least 10m for a container and
-// never raised by the rule alone (the Cilium agent keeps its 100m). A request
-// limits nothing; it decides where a Pod fits and what share it gets on a busy
-// machine, so three times leaves an agent its share when the machine is busier
-// than it was at the reading. The memory request is never below the highest
-// use. An agent that needs more is read first, and the ceiling rises in the
-// change that says what was read.
-const agentCeiling = 500
+// never raised by the rule alone (the Cilium agent keeps its 100m). Falco keeps
+// 100m too: its use grows with the load of the other Pods, and without CPU it
+// drops events. The first numbers rest on two readings, minutes apart, of an
+// installation without a product: read again when products run. A request limits
+// nothing; it decides where a Pod fits and what share it gets on a busy machine,
+// so three times leaves an agent its share when the machine is busier than it
+// was at the reading. The memory request is never below the highest use. An
+// agent that needs more is read first, and the ceiling rises in the change that
+// says what was read.
+const agentCeiling = 550
 
 // agent is one DaemonSet that puts a Pod on every machine.
 type agent struct {
