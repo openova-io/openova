@@ -1,0 +1,57 @@
+{{/*
+baseline-hubble-relay: of all pods only the Hubble page reaches the Hubble
+relay.
+
+The relay (bp-cilium, kube-system) answers with the flow records of every
+machine. Its one caller is the page hubble-ui, on port 4245 of the pod. The
+machine that runs the relay probes its health port 4222. `enableDefaultDeny`
+closes every other way in; what the relay itself sends stays as it was.
+
+The deny rule keeps this true when kube-system is enforced: allow-kube-system
+then admits every pod of the namespace to every other one, and in Cilium a
+deny rule wins over every allow rule. NotIn matches a pod without the label.
+
+The agents' own Hubble port is on the host network, where no pod policy
+applies; it asks for a client certificate instead.
+
+Renders whenever .Values.enabled is true. It does not depend on
+.Values.enforcedNamespaces, and it selects nothing where the relay is off.
+*/}}
+{{- if .Values.enabled }}
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: baseline-hubble-relay
+spec:
+  endpointSelector:
+    matchLabels:
+      io.kubernetes.pod.namespace: kube-system
+      k8s-app: hubble-relay
+  enableDefaultDeny:
+    ingress: true
+    egress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: hubble-ui
+      toPorts:
+        - ports:
+            - port: "4245"
+              protocol: TCP
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "4222"
+              protocol: TCP
+  ingressDeny:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+          matchExpressions:
+            - key: k8s-app
+              operator: NotIn
+              values:
+                - hubble-ui
+{{- end }}
