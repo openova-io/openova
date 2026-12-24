@@ -116,8 +116,8 @@ func hardeningSSH(ctx context.Context, cfg Config, env Env, e evaluation) taskRe
 		t = s.put(ctx, fileTailoring, bytes.NewReader(tailoring), false)
 	}
 	if t == nil {
-		command := "sudo -n " + shellLine(oscapArgs(e, s.dir, scanBudgetSeconds, p.results.DataStream, profile, tailored))
-		t = s.step(ctx, "oscap", command, nil, nil, oscapResults...)
+		command := stoppable(shellLine(oscapArgs(e, s.dir, scanBudgetSeconds, p.results.DataStream, profile, tailored)))
+		t = s.writingStep(ctx, "oscap", command, nil, oscapResults...)
 	}
 	if t == nil {
 		t = s.fetch(ctx, e.arf, env)
