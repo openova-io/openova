@@ -1,0 +1,35 @@
+# ARSVP
+
+The server side of ARSVP, a browser extension that shows a web page as an adaptive reading stream, word for word. The extension cleans up most pages by itself. Where it cannot tell the article from the menus and adverts around it, it sends the title, the address without the part after `?`, and the first 300 characters of each block here. The backend asks a language model which blocks are clutter, headings or captions, and answers with their numbers. It never returns text, so the author's words cannot change.
+
+- **Role:** Application Blueprint, one per Organization. It is not part of the control plane.
+- **Model:** [the architecture](../../docs/ARCHITECTURE.md) and [the contract of model calls](../../docs/contracts/model-contract.md). This folder holds the card and the chart; the program is built elsewhere, and its image is not published yet.
+- **Model calls:** through Axon (`bp-axon`), by the platform's model gateway, with this Application's own key.
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `modelKey.enabled` | `false` | mounts the model gateway's key. While it is off, no page is sent to a model, and the extension keeps its own clean-up |
+| `modelKey.name` | `arsvp` | the name under which a sovereign-admin issued the key |
+| `model.alias` | `agent-fast` | the model gateway's name for the model |
+| `limits.pagesPerDay` | 20 | pages per reader and day that are sent to the model |
+
+These are all that an Organization can set. Everything else exists in the chart only. `global.imageRegistry`, `identity` and `extensionIDs` decide whose image runs, and in which realm the platform registers a sign-in client for which extension; `openbao`, `telemetry` and `networkPolicy` decide where the key is read and what the Pod may reach. No install through the platform can set them today, not even one by a sovereign-admin, because every install is checked against the same form.
+
+## The order of a first install
+
+1. Install it. Without a realm and a key it runs, refuses every page, and its function test says what is missing.
+2. A sovereign-admin issues the model key (`POST /api/v1/organizations/{id}/model-keys` with `{"name": "arsvp"}`); then `modelKey.enabled` is switched on. Not the other way round: a Pod waits for a key that does not exist.
+3. **Sign-in does not work yet.** The chart registers the extension's client by a ConfigMap, but the platform cannot write clients into an Organization's realm so far, and realms per Organization are off. When that is repaired, this chart still needs a change, because nobody can set `identity.issuerURL` on an install. Until then it stays empty. The chart refuses the realms `master` and `sovereign`.
+4. After that, a reader opens the extension's options, enters the address of the Application and signs in.
+
+## Operation
+
+- **Data:** none is stored. The daily counts, and the answers for pages that were opened lately (block numbers under a hash of the page), live in the memory of the Pod; a restart clears them. The model gateway passes the start of each block on to the model.
+- **Backup:** nothing to save.
+- **Scaling:** one Pod, on purpose: the limits are counted in its memory. One model call runs at a time; the function test makes one of its own beside it.
+- **Regions:** one region (`singleton`).
+- **Logs:** one JSON line per page with status, time and token counts. No address, title, text or reader. While the collector does not answer, repeated warnings `OpenTelemetry`.
+- **Traces and metrics:** over OTLP to the cluster's OpenTelemetry Collector (`telemetry.endpoint`; empty: none). They hold numbers and fixed words, never a page or its reader. While the collector does not answer, they are dropped and pages are served as before.
+- **Outgoing calls:** the realm's signing keys at Keycloak, the model gateway, and the OpenTelemetry Collector. `chart/templates/networkpolicy.yaml` opens these three, DNS, and the backend itself for the function test.

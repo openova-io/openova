@@ -1,0 +1,62 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- /*
+Everything the Pods of this release call. The Organization's own rules open DNS, the model gateway and
+the Pods of the same namespace already; policies add up, so this one names them only to be complete on
+its own. Keycloak is not open there: without its rule no token can be checked. The label
+io.cilium.k8s.policy.cluster is named because a selector without it matches the own cluster alone,
+and both services may answer from another region.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-egress
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "arsvp.labels" (dict "root" . "component" "backend") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bp-arsvp
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    # The realm's signing keys: the Service listens on 80, its Pods on 8080.
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.networkPolicy.keycloakNamespace | quote }}}
+          podSelector:
+            matchExpressions:
+              - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+      ports:
+        - {protocol: TCP, port: 80}
+        - {protocol: TCP, port: 8080}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ .Values.networkPolicy.modelGatewayNamespace | quote }}}
+          podSelector:
+            matchLabels: {catalyst.openova.io/model-plane: gateway}
+            matchExpressions:
+              - {key: io.cilium.k8s.policy.cluster, operator: Exists}
+      ports:
+        - {protocol: TCP, port: 8080}
+    {{- with include "arsvp.collector" . }}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ index (splitList "." .) 1 | quote }}}
+      ports:
+        - {protocol: TCP, port: {{ last (splitList ":" .) }}}
+    {{- end }}
+    # The function test asks the backend.
+    - to:
+        - podSelector:
+            matchLabels: {{- include "arsvp.selectorLabels" (dict "root" . "component" "backend") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 8080}
+{{- end }}

@@ -1,0 +1,7 @@
+# An install with sign-in and a model key, and what the platform adds to it, for the chart's tests.
+modelKey: {enabled: true}
+identity: {issuerURL: https://auth.example.org/realms/acme}
+openova:
+  application: {name: arsvp, namespace: default}
+  endpoints:
+    - {name: api, hostname: arsvp.acme.example.org, port: 443, tls: true, launchDefault: false}

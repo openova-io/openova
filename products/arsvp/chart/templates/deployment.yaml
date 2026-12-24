@@ -1,0 +1,64 @@
+# The identity that reads the mounted key. It gets no Kubernetes token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "arsvp.labels" (dict "root" . "component" "backend") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "arsvp.labels" (dict "root" . "component" "backend") | nindent 4 }}
+spec:
+  # One, and never two during an update: the limits live in the Pod's memory.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "arsvp.selectorLabels" (dict "root" . "component" "backend") | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "arsvp.labels" (dict "root" . "component" "backend") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- include "arsvp.podSecurity" . | nindent 8 }}
+      # A page in work is finished first; that takes at most limits.answerTimeout.
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: backend
+          image: {{ include "arsvp.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env: {{- include "arsvp.env" . | nindent 12 }}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: health, containerPort: 9090}
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 5
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: {{- include "arsvp.containerSecurity" . | nindent 12 }}
+          {{- include "arsvp.mounts" . | nindent 10 }}
+      {{- include "arsvp.volumes" . | nindent 6 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "arsvp.labels" (dict "root" . "component" "backend") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "arsvp.selectorLabels" (dict "root" . "component" "backend") | nindent 4 }}
+  ports:
+    - {name: http, port: 8080, targetPort: http}

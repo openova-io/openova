@@ -1,0 +1,14 @@
+apiVersion: v2
+name: bp-arsvp
+description: The server side of the ARSVP reading extension. It names the blocks of a page that are not its article.
+type: application
+version: 0.1.0
+# The version of the backend, and the tag of its image.
+appVersion: "0.1.0"
+keywords: [reading, accessibility, browser-extension]
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io
+annotations:
+  # No upstream chart: the templates are all here.
+  catalyst.openova.io/no-upstream: "true"
