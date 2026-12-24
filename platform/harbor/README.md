@@ -285,9 +285,9 @@ config blob answers 404, although the upstream registry serves both. Every pull
 of that image then fails, on every node that pulls it, until the cached
 artifact is deleted; the next pull then fetches the image whole.
 
-Why Harbor does not recover by itself (pinned upstream Harbor v2.14.3, chart
-goharbor/harbor-helm 1.18.3; source at
-<https://github.com/goharbor/harbor/tree/v2.14.3>):
+Why Harbor does not recover by itself (pinned upstream Harbor v2.14.6, chart
+goharbor/harbor-helm 1.18.6; source at
+<https://github.com/goharbor/harbor/tree/v2.14.6>):
 
 - A pull by digest is served from the registry's own storage as soon as
   Harbor's database lists the artifact (`src/controller/proxy/controller.go`
