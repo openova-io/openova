@@ -13,8 +13,8 @@
 #   R1  No rendered object is a Helm hook: Helm always waits for a hook, and a hook Job that
 #       does not finish holds the release and the bootstrap kit.
 #   R2  Exactly one Job, named <fullname>-setup-<10 hex>: the suffix is a checksum of its pod
-#       template, so a changed template gets a new Job and an unchanged one is left alone.
-#       Changing the script changes the name.
+#       template and its bounds, so a change of them gets a new Job and an unchanged one is
+#       left alone. Changing the script changes the name.
 #   R3  The Job is bounded: activeDeadlineSeconds and backoffLimit are set.
 #   R4  The mirror Secret carries every key its readers use (smtp-*, user, password, SMTP_*)
 #       and the reflector annotations, with the default reflection namespace chargeback.
@@ -54,6 +54,9 @@
 #   R20 A ClusterIP mail Service carries no externalTrafficPolicy and no node port.
 #   R21 No env entry of the Job with a plain value has a name that the admission policy
 #       secret-not-in-env reads as a secret (PASSWORD, TOKEN, KEY, SECRET).
+#   R22 The Job outlasts a first boot, on a Sovereign of one region and of a pair (whose follower
+#       suspends the release in the kit; the chart has no region value): the deadline is at least
+#       4 h, the retries of 300 s each do not end before it, and a changed bound changes the name.
 # Exit 0 when every rule holds, 1 when one fails.
 set -euo pipefail
 
@@ -464,6 +467,19 @@ check() { # <chart dir>; prints one line per failed rule
     echo "FAIL R21: the Job has a plain env value under a secret-like name: $(tr '\n' ' ' <<<"$plain")"; fail=1
   fi
 
+  # R22: the certificate the server pod waits for is issued late in a first boot.
+  local deadline retries bound
+  deadline="$(awk '/^  activeDeadlineSeconds: /{print $2; exit}' <<<"$spec")"
+  retries="$(awk '/^  backoffLimit: /{print $2; exit}' <<<"$spec")"
+  if [ "${deadline:-0}" -lt 14400 ] || [ $(( ${retries:-0} * 300 )) -lt "${deadline:-0}" ]; then
+    echo "FAIL R22: the Job gives up before a first boot is over (activeDeadlineSeconds ${deadline:-unset}, backoffLimit ${retries:-unset})"; fail=1
+  fi
+  bound="$(mktemp)"
+  if ! render "$dir" "$bound" --set setupJob.activeDeadlineSeconds=30000 || [ "$(job_name "$bound")" = "$name" ]; then
+    echo "FAIL R22: the Job name does not change with its deadline, so a failed Job is not run again"; fail=1
+  fi
+  rm -f "$bound"
+
   # R20: a ClusterIP mail Service carries no externalTrafficPolicy (the API server refuses it)
   # and no node port.
   local cip
@@ -501,7 +517,10 @@ PY
     rm -rf "$tmp"
   }
   mutate R1 setup-job.yaml $'kind: Job\nmetadata:\n' $'kind: Job\nmetadata:\n  annotations:\n    "helm.sh/hook": post-install\n'
-  mutate R2 setup-job.yaml '($pod | sha256sum | trunc 10)' '"fixed"'
+  mutate R2 setup-job.yaml '($hashed | sha256sum | trunc 10)' '"fixed"'
+  mutate R22 setup-job.yaml '($hashed | sha256sum | trunc 10)' '($pod | sha256sum | trunc 10)'
+  mutate R22 setup-job.yaml '{{ .Values.setupJob.activeDeadlineSeconds }}' '1800'
+  mutate R22 setup-job.yaml '{{ .Values.setupJob.backoffLimit }}' '6'
   mutate R3 setup-job.yaml $'  activeDeadlineSeconds: {{ .Values.setupJob.activeDeadlineSeconds }}\n' ''
   mutate R4 setup-job.yaml '"SMTP_PASS": "${B64_PASS}"' '"OTHER": "${B64_PASS}"'
   mutate R5 setup-job.yaml 'log "principal ${SUBMISSION_USER} confirmed"' 'log "principal checked"'
