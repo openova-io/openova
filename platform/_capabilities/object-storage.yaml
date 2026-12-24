@@ -50,9 +50,11 @@ spec:
           secret: true
           description: Secret key of that access key.
         - name: ca.crt
-          required: false
+          required: true
           secret: false
-          description: PEM bundle; present and not empty when the endpoint certificate is not publicly trusted.
+          description: >-
+            PEM bundle of the endpoint certificate's issuer. Always written; empty when the endpoint is
+            HTTP or its certificate is publicly trusted.
       contextFields:
         - name: versioning
           type: boolean

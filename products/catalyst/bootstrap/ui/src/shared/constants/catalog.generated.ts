@@ -133,8 +133,8 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-agenity",
     "slug": "agenity",
     "title": "Agenity",
-    "summary": "Your AI engineering team — chat with a built-in solo agent (Claude Opus 4.7) that creates Applications in your Organization for you.",
-    "icon": "agenity.svg",
+    "summary": "Your AI engineering team — sign in to Claude with your Organization's own plan, start an agent on one of your git repositories, and chat with it. It also creates Applications in your Organization for you.",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==",
     "tagline": null,
     "tags": [
       "agenity",
@@ -296,7 +296,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "id": "bp-axon",
     "slug": "axon",
     "title": "Axon",
-    "summary": "The simulation back end of the model plane — serves the model contract through the agent kit of a subscription login until the Sovereign's own models run.",
+    "summary": "The simulation back end of the model plane — serves the model contract through subscription sign-ins or keys of the provider's API until the Sovereign's own models run.",
     "icon": null,
     "tagline": null,
     "tags": [

@@ -717,6 +717,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return fail("KeycloakGroupFailed", err.Error())
 	}
+	// Its members are the owner roster: the `groups` claim of a sign-in
+	// carries the group's name, and the workspace's gate admits by it.
+	if err := r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org)); err != nil {
+		return fail("KeycloakGroupMembersFailed", err.Error())
+	}
 
 	// 1b. Per-Org Keycloak realm (#3084 Part 2). Find-or-create a realm
 	// named after the Org slug so Tier-3 per-Org SSO has its own

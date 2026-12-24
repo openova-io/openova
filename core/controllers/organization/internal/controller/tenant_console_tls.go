@@ -4,7 +4,7 @@
 // 4635277cae4ffed9): a customer Organization that picks a free-subdomain
 // hostname under a pool parent zone — e.g. `console.demo.omani.works`
 // under the `omani.works` org-pool parent — resolves in DNS to the
-// console LoadBalancer (212.72.24.33) and routes over HTTP, but the
+// console LoadBalancer and routes over HTTP, but the
 // HTTPS handshake fails the cert SAN match:
 //
 //	curl: (60) SSL: no alternative certificate subject name matches
@@ -392,7 +392,7 @@ func (r *Reconciler) consoleTLS(ctx context.Context, org *orgapi.Organization, n
 	// The organization-controller Deployment exists in region A only, so the
 	// manager's client can structurally only ever reach region A; the console
 	// ELB pool forwards customer TLS to every region's nodes. A region with no
-	// per-Org listener resets the handshake, which is the measured hw292
+	// per-Org listener resets the handshake, which is the measured
 	// 5/10-vs-10/10 split. See tenant_console_tls_regions.go.
 	res := r.consoleRegionTargets(ctx)
 	for _, tgt := range res.Targets {
@@ -526,7 +526,11 @@ func (r *Reconciler) reconcileOrgWildcardCert(ctx context.Context, org *orgapi.O
 // pool spans every region's nodes, so the pair must be appended to every
 // region's console Gateway; the caller fans this over consoleRegionTargets.
 //
-// NET-191 — both listeners admit HTTPRoutes only from the Organization's
+// The plain listener admits only the Gateway's own namespace, and the redirect
+// route to https is written there first (tenant_http_redirect.go): nothing an
+// Organization runs is served unencrypted.
+//
+// NET-191 — the HTTPS listener admits HTTPRoutes only from the Organization's
 // namespace and the console route namespace (orglistener.AllowedRoutes), so a
 // route of another Organization never attaches to this Organization's host
 // names. The Organization's namespace is names.Slug: every door that creates
@@ -588,8 +592,15 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 			"hostname":      hostname,
 			"port":          httpPort,
 			"protocol":      "HTTP",
-			"allowedRoutes": orglistener.AllowedRoutes(names.Slug, r.consoleRouteNamespace()),
+			"allowedRoutes": orglistener.RedirectOnlyRoutes(),
 		},
+	}
+
+	// The redirect is written before the listener that admits nothing else, so
+	// port 80 goes from the former answer to the 301 with no 404 in between.
+	redirectChanged, err := r.ensureHTTPRedirectRoute(ctx, c, names)
+	if err != nil {
+		return false, fmt.Errorf("redirect to https of %q: %w", hostname, err)
 	}
 
 	// Pass 1 — repair drift IN PLACE on a listener we already own.
@@ -644,8 +655,8 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 	if !changed {
 		// Both listeners present AND already carrying the desired hostname,
 		// port, protocol and certificateRef, and the passthrough listeners as
-		// listed — idempotent no-op.
-		return false, nil
+		// listed — no write to the Gateway.
+		return redirectChanged, nil
 	}
 
 	if err := unstructured.SetNestedSlice(gw.Object, listeners, "spec", "listeners"); err != nil {
@@ -687,7 +698,7 @@ func (r *Reconciler) teardownTenantConsoleTLS(ctx context.Context, org *orgapi.O
 func (r *Reconciler) teardownConsoleTLSNames(ctx context.Context, names orgConsoleTLSNames, withListeners bool) (bool, error) {
 	// #5246 — strip the pair in EVERY region the up-path may have written it
 	// into. A region-A-only teardown is what leaves a deleted Org's listeners
-	// on a peer region's Gateway forever: measured on hw292, region B's
+	// on a peer region's Gateway forever: as measured, region B's
 	// console Gateway still carried `console-https-r17probe` /
 	// `console-http-r17probe` days after that Org was deleted, while carrying
 	// nothing for either LIVE Org.
@@ -702,6 +713,12 @@ func (r *Reconciler) teardownConsoleTLSNames(ctx context.Context, names orgConso
 				continue
 			}
 			listenerChanged = listenerChanged || removed
+			gone, err := deleteRouteNamed(ctx, tgt.Client, r.consoleGatewayNamespace(), httpRedirectRouteName(names))
+			if err != nil {
+				errs = append(errs, fmt.Sprintf("region %q redirect to https: %s", tgt.Region, err))
+				continue
+			}
+			listenerChanged = listenerChanged || gone
 		}
 		if tgt.Host {
 			continue
@@ -734,10 +751,10 @@ func (r *Reconciler) teardownConsoleTLSNames(ctx context.Context, names orgConso
 	// "cert-manager-GC'd with it". That is only true when cert-manager runs with
 	// `--enable-certificate-owner-ref`, which stamps an ownerRef from the Secret
 	// to its Certificate. That flag is OFF by default and is absent from the
-	// cert-manager Deployment args on hw292, so deleting the Certificate leaves
+	// cert-manager Deployment args, so deleting the Certificate leaves
 	// the Secret behind with no owner and nothing to collect it.
 	//
-	// Measured on hw292 2026-08-08, Org `r17probe` deleted 4d21h earlier:
+	// Measured on 2026-08-08, Org `r17probe` deleted 4d21h earlier:
 	//   Certificate org-wildcard-tls-r17probe-omani-homes   -> 0 (teardown worked)
 	//   Secret      org-wildcard-tls-r17probe-omani-homes   -> 1 (survived)
 	// with a live-Org control still showing both, so this is a real orphan and

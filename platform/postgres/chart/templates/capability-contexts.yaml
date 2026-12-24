@@ -9,7 +9,7 @@ login role (cluster.yaml, managed roles, no passwordSecret) and its database
 which may write only the shared bindings of its own namespace, sets the role's
 password through psql in the primary and writes the contract keys (type,
 provider, host, port, database, username, password, sslmode, and ca.crt empty:
-the consumer mounts every key, an empty file stands for an absent key) to the
+the contract promises every key, an empty one is a key without a value) to the
 Context's binding path. No Kubernetes Secret holds them.
 
 The bind Job is not a hook, and a Job's pod template cannot change. Its name is

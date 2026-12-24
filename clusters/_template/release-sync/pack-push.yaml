@@ -1,0 +1,144 @@
+# pack-push: `sovereign-ops pack-push`, every ten minutes, in the writer region.
+#
+# The Workspaces of the cloud (the pool machines, the base) take their OpenTofu
+# module from the repository openova/provider-pack of the Sovereign's own Gitea,
+# at the tag GITOPS_REVISION (contract C6). The install creates that repository
+# empty; this CronJob is the one that fills it and its only writer. One run
+# looks for the tag of the running release and, when it is absent, reads that
+# release (a candidate too) by its version, verifies its signature with
+# RELEASE_PUBLIC_KEY_B64 and pushes its provider pack as the tag. A run that
+# finds the tag writes nothing and reads no registry.
+#
+# The pack comes from the registry the Sovereign consumes: the origin until the
+# cutover, its own registry after it. So the repository is filled before the
+# cutover too.
+#
+# A CronJob and not a Job: the local Gitea may start later than this folder, a
+# new release brings a new tag, and the writer region may move. In a follower
+# region it is suspended (SECONDARY_HR_SUSPEND); the writer's Gitea carries the
+# repository there.
+#
+# Namespace catalyst: the login of the local Gitea (gitea-admin-secret) is
+# reflected to that namespace alone. The pod asks nothing of the API server.
+# Exit code 1 fails the Job at once and the next run tries again; any other
+# failure (75, transient) is retried up to backoffLimit.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: pack-push
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: pack-push
+    app.kubernetes.io/part-of: sovereign-ops
+spec:
+  schedule: "*/10 * * * *"
+  timeZone: Etc/UTC
+  suspend: ${SECONDARY_HR_SUSPEND:=false}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pack-push
+        app.kubernetes.io/part-of: sovereign-ops
+    spec:
+      backoffLimit: 3
+      activeDeadlineSeconds: 540
+      podFailurePolicy:
+        rules:
+          - action: FailJob
+            onExitCodes:
+              containerName: pack-push
+              operator: In
+              values: [1]
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: pack-push
+            app.kubernetes.io/part-of: sovereign-ops
+        spec:
+          automountServiceAccountToken: false
+          # The node may hold no login for the registry of this image.
+          imagePullSecrets:
+            - name: ghcr-pull
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: pack-push
+              image: ghcr.io/openova-io/openova/sovereign-ops
+              args: [pack-push]
+              # Substituted by Flux and not read with envFrom: the ConfigMaps
+              # of the variables live in flux-system.
+              env:
+                - name: RELEASE_RUNNING_VERSION
+                  value: "${RELEASE_RUNNING_VERSION:=}"
+                - name: GITOPS_REVISION
+                  value: "${GITOPS_REVISION:=}"
+                - name: GITOPS_REPO_URL
+                  value: "${GITOPS_REPO_URL:=http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack}"
+                - name: PROVIDER_OVERLAY_PATH
+                  value: "${PROVIDER_OVERLAY_PATH:=}"
+                - name: SOVEREIGN_WRITER_REGION_ID
+                  value: "${SOVEREIGN_WRITER_REGION_ID:=${SOVEREIGN_PRIMARY_REGION:=}}"
+                - name: SOVEREIGN_REGION_CANONICAL_LABEL
+                  value: "${SOVEREIGN_REGION_CANONICAL_LABEL:=}"
+                - name: SOVEREIGN_CONSUME
+                  value: "${SOVEREIGN_CONSUME:=origin}"
+                - name: ORIGIN_REGISTRY_HOST
+                  value: "${ORIGIN_REGISTRY_HOST:=}"
+                - name: ORIGIN_REGISTRY_SCHEME
+                  value: "${ORIGIN_REGISTRY_SCHEME:=https}"
+                - name: ORIGIN_REGISTRY_CA_B64
+                  value: "${ORIGIN_REGISTRY_CA_B64:=}"
+                - name: LOCAL_REGISTRY_HOST
+                  value: "${LOCAL_REGISTRY_HOST:=}"
+                - name: REGISTRY_PATH_RELEASE
+                  value: "${REGISTRY_PATH_RELEASE:=openova-io/release}"
+                - name: REGISTRY_PATH_PROVIDER_PACKS
+                  value: "${REGISTRY_PATH_PROVIDER_PACKS:=openova-io/provider-packs}"
+                - name: RELEASE_PUBLIC_KEY_B64
+                  value: "${RELEASE_PUBLIC_KEY_B64:=}"
+                - name: TMPDIR
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              terminationMessagePolicy: FallbackToLogsOnError
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                - name: gitea
+                  mountPath: /var/run/pack-push/gitea
+                  readOnly: true
+                - name: registry
+                  mountPath: /var/run/pack-push/registry
+                  readOnly: true
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 256Mi
+            - name: gitea
+              secret:
+                secretName: gitea-admin-secret
+            - name: registry
+              secret:
+                secretName: ${REGISTRY_PULL_SECRET:=ghcr-pull}
+                optional: true
+                items:
+                  - key: .dockerconfigjson
+                    path: config.json

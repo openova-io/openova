@@ -25,6 +25,7 @@ type env struct {
 	charts           map[string]string
 	renders          map[string]rendered
 	built            map[string]bool
+	configMaps       []obj // those of the kit being read, substituted
 }
 
 // rendered is what the guard keeps of one render of a chart.
@@ -151,6 +152,21 @@ func (e *env) readKit(kit string, vars []string) ([]release, []raw, error) {
 	var vargs []string
 	for _, v := range vars {
 		vargs = append(vargs, "-vars", v)
+	}
+	// The ConfigMaps of the kit first: a release may read its values from one
+	// (fluxvalues). A path that is not a file is refused by the loop below.
+	e.configMaps = nil
+	for _, f := range files {
+		full := filepath.Clean(filepath.Join(filepath.Dir(path), f))
+		b, err := os.ReadFile(full) // #nosec G304 -- a file of the kit
+		if err != nil || !bytes.Contains(b, []byte("kind: ConfigMap")) {
+			continue
+		}
+		cms, err := e.substituted(full, `select(.kind == "ConfigMap")`, vargs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %v", f, err)
+		}
+		e.configMaps = append(e.configMaps, cms...)
 	}
 	seen := map[string]string{}
 	var out []release
@@ -285,7 +301,11 @@ func (e *env) render(file string, r release, hr obj, dir string) (rendered, erro
 	if target == "" {
 		target = r.namespace
 	}
-	values, err := json.Marshal(fluxvalues.Of(hr))
+	merged, err := fluxvalues.Of(hr, e.configMaps, e.objects)
+	if err != nil {
+		return rendered{}, fmt.Errorf("%s: %s: %v", file, r.id(), err)
+	}
+	values, err := json.Marshal(merged)
 	if err != nil {
 		return rendered{}, err
 	}

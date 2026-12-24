@@ -671,6 +671,18 @@ func TestRestoreFromStore_ResumesHelmwatchWhenKubeconfigPathExists(t *testing.T)
 	)
 	h.phase1WatchTimeout = 2 * time.Second
 
+	// The resumed watch sets ComponentStates first and saves the
+	// deployment into deploymentsDir after it. A test that returns on the
+	// states alone lets that save race the removal of its t.TempDir()
+	// ("TempDir RemoveAll cleanup: directory not empty"). So the watch
+	// joins a WaitGroup, and the hooks that would outlive it stay off, as
+	// in makePutFixture. The cleanup is registered after both t.TempDir()
+	// calls, so it runs before their removal, also when the test stops early.
+	var phase1WG sync.WaitGroup
+	h.phase1WatchWG = &phase1WG
+	h.suppressPostHandoverHooks = true
+	t.Cleanup(phase1WG.Wait)
+
 	// Now drive the restore. The shouldResumePhase1 predicate
 	// passes for our seeded record (KubeconfigPath set, file
 	// exists, Phase1FinishedAt nil, status="ready"), so the
@@ -684,16 +696,10 @@ func TestRestoreFromStore_ResumesHelmwatchWhenKubeconfigPathExists(t *testing.T)
 	}
 	dep := val.(*Deployment)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		dep.mu.Lock()
-		populated := dep.Result != nil && len(dep.Result.ComponentStates) > 0
-		dep.mu.Unlock()
-		if populated {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// Wait for the resumed watch to end, save included. The watch's own
+	// timeout above bounds the wait; when no watch was resumed the wait
+	// returns at once and the check below fails.
+	phase1WG.Wait()
 
 	dep.mu.Lock()
 	defer dep.mu.Unlock()

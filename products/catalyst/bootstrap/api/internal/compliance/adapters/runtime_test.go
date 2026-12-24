@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -27,6 +26,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
 
 // detection is the detection lab test CMP-S2 captured from the side-car (run
@@ -424,9 +424,6 @@ func TestRuntimeANamespaceThatNoLongerExistsHasNoFinding(t *testing.T) {
 	}
 }
 
-// natsServerModule: the server built by `go install` as internal/natspub does (the nats chart's appVersion).
-const natsServerModule = "github.com/nats-io/nats-server/v2@v2.10.16"
-
 // until fails the test when ok does not hold within d.
 func until(t *testing.T, d time.Duration, what string, ok func() bool) {
 	t.Helper()
@@ -442,12 +439,7 @@ func until(t *testing.T, d time.Duration, what string, ok func() bool) {
 // of all, and known again, with one, only once the reading after the reconnect is complete:
 // the first known answer holds the event that reached the stream during the outage.
 func TestRuntimeIsNotKnownFromADisconnectUntilTheReplayAfterTheReconnect(t *testing.T) {
-	dir, store := t.TempDir(), t.TempDir()
-	install := exec.Command("go", "install", natsServerModule)
-	install.Dir, install.Env = dir, append(os.Environ(), "GOBIN="+dir, "GOFLAGS=", "GOWORK=off")
-	if out, err := install.CombinedOutput(); err != nil {
-		t.Fatalf("go install %s: %v\n%s", natsServerModule, err, out)
-	}
+	bin, store := natstest.Binary(t), t.TempDir()
 	var ports [2]int
 	for i := range ports {
 		l, _ := net.Listen("tcp", "127.0.0.1:0") // a free port
@@ -455,7 +447,6 @@ func TestRuntimeIsNotKnownFromADisconnectUntilTheReplayAfterTheReconnect(t *test
 		_ = l.Close()
 	}
 	serve := func(port int, body string) func() { // the server on port with the store; publishes body when given
-		bin := filepath.Join(dir, "nats-server")
 		cmd := &exec.Cmd{Path: bin, Args: []string{bin, "-js", "-a", "127.0.0.1", "-p", fmt.Sprint(port), "-sd", store}}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)

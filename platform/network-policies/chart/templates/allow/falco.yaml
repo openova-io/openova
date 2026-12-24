@@ -3,14 +3,23 @@ falco: bp-falco (kit slot 31). One pod per node: Falco, its web server on 8765
 (health), and falcoctl, which installs and follows the rules and the plugin.
 Falco reads the container runtime through the node's sockets; its plugin is
 container, so no API server and no audit webhook (nothing listens on 9765 of
-the Service falco-k8saudit-webhook). Written from the charts, not yet from a
-measured flow report: the 24-hour audit run is its proof
-(platform/network-policies/audit/README.md).
+the Service falco-k8saudit-webhook). Written from the charts and from one
+measured fact, the signature check below; there is no flow report yet: the
+24-hour audit run is its proof (platform/network-policies/audit/README.md).
 In: the kubelet probes 8765.
 Out: falcoctl (the ConfigMap falco-falcoctl of the chart's render) reads its
 index at https://falcosecurity.github.io/falcoctl/index.yaml and pulls
 falco-rules and ghcr.io/falcosecurity/plugins/plugin/container from ghcr.io,
-which serves every blob from pkg-containers.githubusercontent.com. The
+which serves every blob from pkg-containers.githubusercontent.com. It verifies
+the signature of both, keyless, before it installs them, and for that reads the
+Sigstore trust root (the keys of Rekor and of the certificate log, the roots of
+Fulcio) from the mirror tuf-repo-cdn.sigstore.dev. Measured: with these rules
+in force and that host absent, every pod started afterwards stayed in the init
+step falcoctl-artifact-install ("getting Rekor public keys: ... error updating
+to TUF remote mirror"), and with it added every pod became ready. A pod
+keeps no copy of the trust root, so each start reads it again. No other Sigstore
+host is called: falcoctl 0.14.3 gives cosign no Rekor client
+(internal/cosign/verify.go), and the log entry comes with the signature. The
 side-car falcosidekick publishes every event of the sensor on the bus of the
 region, nats-jetstream.nats-system.svc:4222 (falcosidekick.config.nats.hostport,
 platform/falco/chart/values.yaml line 125; CMP-101).
@@ -20,7 +29,7 @@ ingress:
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8765", protocol: TCP}]}]
 egress:
-  - toFQDNs: [{matchName: "falcosecurity.github.io"}, {matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
+  - toFQDNs: [{matchName: "falcosecurity.github.io"}, {matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}, {matchName: "tuf-repo-cdn.sigstore.dev"}]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
     toPorts: [{ports: [{port: "4222", protocol: TCP}]}]

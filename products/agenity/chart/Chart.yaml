@@ -121,10 +121,11 @@ name: bp-agenity
 description: |
   Agenity — multi-agent runtime + dashboard, packaged as an installable
   OpenOva Application Blueprint. A User installs Agenity into their own
-  Organization from the catalog, then chats with its solo agent (Claude
-  Opus 4.7, token pre-configured). The agent reaches the openova MCP server
-  (RBAC-scoped to the User's rights) to create more Applications in the
-  User's own Organization — the north-star self-service journey.
+  Organization from the catalog, starts an agent in the dashboard's wizard on a
+  git repository and with a sign-in to Claude on the Organization's own plan,
+  then chats with it. No agent runs before that. The agent reaches the openova
+  MCP server, on behalf of the Organization's owner, to create more Applications
+  in that Organization — the north-star self-service journey.
 type: application
 # 0.5.16 -> 0.5.17 (#4604, Pillar-4 North Star — durable egress + standalone-
 # claude MCP discovery): two ADDITIVE chart changes, both proven gaps on the
@@ -404,3 +405,10 @@ sources:
 annotations:
   catalyst.openova.io/no-upstream: "true"
   openova.io/blueprint-type: thirdparty
+  # The images the default render does not show, by their public names: without a
+  # host name the sign-in gate renders nothing. The release mirrors what it finds
+  # in that render and what stands here; chart/tests/image-registry-render.sh
+  # compares both.
+  artifacthub.io/images: |
+    - name: oauth2-proxy
+      image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6

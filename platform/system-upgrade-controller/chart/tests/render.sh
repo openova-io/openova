@@ -26,6 +26,10 @@
 #    in the node's root; its own ServiceAccount may only read the ConfigMap of
 #    the authority's keys; switched off it renders nothing; the chart refuses a
 #    tag, a login or a principal that is not one.
+# C10 The Plan api-admission-gate: absent by default; switched on it is one Plan
+#    for the control-plane nodes, one at a time, at the image and pin of the Plan
+#    node-ssh-trust, and its ServiceAccount may read the one policy, list and
+#    patch Services in the namespace of the Gateways, and patch the one release.
 set -euo pipefail
 CHART=${1:?usage: render.sh <chart dir>}
 TMP=$(mktemp -d)
@@ -183,6 +187,23 @@ check "C9 refuses a principal that is not one" refused 'nodeSSHTrust.principal m
   --set-string 'nodeSSHTrust.principal=a\,b'
 check "C9 refuses a ConfigMap without a name" refused "nodeSSHTrust.configMap must name the namespace and the name of the ConfigMap of the authority's keys" \
   --set nodeSSHTrust.configMap.name=
+
+check "C10 the defaults render no Plan api-admission-gate" \
+  test "$(grep -c 'api-admission-gate' "$TMP/none.yaml" || true)" = 0
+render "$TMP/admission.yaml" --set gatewayAdmission.enabled=true
+AG='select(.kind == "Plan" and .metadata.name == "api-admission-gate") | .spec'
+check "C10 the control-plane nodes, one at a time" \
+  test "$(q "$AG"' | (.concurrency | tostring) + " " + (.nodeSelector.matchExpressions[0] | .key + " " + .operator + " " + (.values | join(",")))' "$TMP/admission.yaml")" = \
+  "1 node-role.kubernetes.io/control-plane In true"
+check "C10 it runs the subcommand on the policy, the release and the namespace" \
+  test "$(q "$AG"' | .upgrade.args | join(" ")' "$TMP/admission.yaml")" = \
+  "api-admission-gate --host /host --policy gateway-service-without-node-ports --release flux-system/bp-cilium --namespace kube-system"
+check "C10 the image and the pin of the Plan node-ssh-trust" \
+  test "$(q "$AG"' | .upgrade.image + ":" + .version' "$TMP/admission.yaml")" = \
+  "$(q 'select(.kind == "Plan" and .metadata.name == "node-ssh-trust") | .spec | .upgrade.image + ":" + .version' "$TMP/admission.yaml")"
+check "C10 its rights: Services in the namespace of the Gateways, the one release, the API servers' addresses, the one policy" \
+  test "$(q 'select((.kind == "Role" or .kind == "ClusterRole") and (.metadata.name | test("api-admission-gate$"))) | .rules[] | (.resources | join(",")) + ":" + ((.resourceNames // []) | join(",")) + ":" + (.verbs | join(","))' "$TMP/admission.yaml" | sort | tr '\n' ' ')" = \
+  "endpointslices::list helmreleases:bp-cilium:patch mutatingadmissionpolicies:gateway-service-without-node-ports:get services::list,patch "
 
 if [ "$FAIL" -ne 0 ]; then
   echo "bp-system-upgrade-controller chart test: FAIL"

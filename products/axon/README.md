@@ -296,6 +296,10 @@ the state of each is under `pool`.
 
 **Operations.**
 
+- `helm test axon --namespace flux-system --timeout 10m` asks the model port for its
+  models, and keeps a small file, reads it back and deletes it. It asks no model, so it
+  passes before a login is stored. The namespace is the one in which Flux keeps the
+  release record of slot 82; the test Pod runs beside Axon.
 - With no document stored, `/stats` reports `absent` and every answer is 503
   `simulation_credential_invalid`.
 - State `conflict`: another writer changed the document, and Axon stopped

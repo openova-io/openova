@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -112,6 +113,9 @@ func k86Load(t *testing.T) *k86Kit {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Flux fills in the listener stage before Helm reads the values; a stage the
+	// chart does not know is refused.
+	raw = regexp.MustCompile(`\$\{OPENBAO_LISTENER_STAGE:=([a-z-]+)\}`).ReplaceAll(raw, []byte("$1"))
 	k := &k86Kit{docs: k86Docs(t, raw), releases: map[string]k86Release{}, upstream: map[string][]map[string]any{}}
 	dir := filepath.Join(root, k86Chart)
 	k86Deps(t, helmBin, dir)
@@ -364,6 +368,31 @@ func k86Findings(sub, up, atelet, docs []map[string]any) []string {
 				add("ca-pools", "the pool %v is read from %q, want the signer's own subtree %q", o["objectName"], p, wantPath)
 			}
 		}
+	}
+	// The entry has its writer in the same release, a Job that waits for the
+	// store: nothing else makes the pools.
+	writers := 0
+	for _, j := range k86All(sub, "Job") {
+		pod := k86Get(j, "spec", "template", "spec")
+		for _, c := range k86List(k86Get(pod, "containers")) {
+			env := map[string]string{}
+			for _, e := range k86List(k86Get(c, "env")) {
+				env[k86Str(k86Get(e, "name"))] = k86Str(k86Get(e, "value"))
+			}
+			if env["CA_POOLS_PATH"] == "" || "mounted/data/"+env["CA_POOLS_PATH"] != wantPath {
+				continue
+			}
+			writers++
+			if got := k86Str(k86Get(pod, "serviceAccountName")); got != "substrate-secrets-birth" || env["BAO_ROLE"] != "secrets-birth" {
+				add("ca-pools", "the writer of the CA pools logs in as %q with the role %q, want a birth Job's", got, env["BAO_ROLE"])
+			}
+			if k86Get(j, "spec", "activeDeadlineSeconds") != nil {
+				add("ca-pools", "the writer of the CA pools has a deadline; it must wait for the store")
+			}
+		}
+	}
+	if writers != 1 {
+		add("ca-pools", "%d Jobs of the release write %s, want one", writers, wantPath)
 	}
 
 	// enforced-label and atelet-label: every workload under Cilium's mutual authentication.

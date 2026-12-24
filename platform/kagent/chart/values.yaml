@@ -185,3 +185,20 @@ substrate-podcert:
     registry: harbor.openova.io
     repository: proxy-ghcr/kagent-dev/substrate
     tag: ""
+
+# The Job that makes the signer's CA pools in OpenBao
+# (templates/podcert-ca-pools-job.yaml); it renders with the Substrate.
+podcertCAPools:
+  image:
+    # In the registry of the signer it serves, substrate-podcert.image.registry.
+    repository: proxy-ghcr/openova-io/openova/sovereign-ops
+    # Moved by the image build (.github/workflows/build-sovereign-ops.yaml).
+    tag: "4e71291"  # sovereign-ops pin
+  # The reflected registry login every kit namespace holds.
+  imagePullSecrets:
+    - name: ghcr-pull
+
+global:
+  # The stage of OpenBao's listener, which chooses the address the Job dials
+  # (secrets-lib, openova.openbao.address); the kit slot passes the Sovereign's.
+  openbaoListenerStage: ""

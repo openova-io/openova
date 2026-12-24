@@ -43,6 +43,9 @@ Format: lightweight ADR (Status / Context / Decision / Consequences / Shipped-vi
 | [0038](0038-firewall-mechanism.md) | Firewall mechanism: Coraza in the Envoy of Cilium through a listener the platform writes, the native firewall as the second implementation, and the packages of epic NET-250 | Accepted |
 | [0039](0039-environment-objects-one-writer.md) | Environment objects have one writer: Flux applies them from files that the API of the Sovereign commits; CTL-182 moves the two writers of today and CTL-213 moves their lock stage to deny | Accepted |
 | [0040](0040-one-recorded-exception-to-the-one-kernel-component-rule.md) | One recorded exception to the one-kernel-component rule of ADR-0022: the first candidate after rc/20261128T193956Z-2a14ae1 may carry the four kernel moves of the coding phase, once, proven by a fresh install; the cut reads the exception from the record | Accepted |
+| [0041](0041-product-events-on-an-own-jetstream-instance.md) | A product's events run on its own instance of the NATS JetStream Blueprint, with its credential as a mounted file. No Kafka and no Strimzi Blueprint; no temporary broker in a product's chart. | Accepted |
+| [0042](0042-no-graph-database-in-the-catalog.md) | No graph database and no graph extension is a catalog item. A product keeps its graph in PostgreSQL; until its move is proven it may carry Neo4j Community inside its own chart under fixed conditions. | Accepted |
+| [0043](0043-a-public-udp-port-of-a-product.md) | How a product gets a public UDP port: declared in its card, admitted by the platform, served on a host port by one pod in an edge namespace, and opened on the balancer of each cloud. | Accepted |
 
 > **Numbering note:** numbers 0005–0008 were reserved for records that were never written (see the ADR-0009 header). They are never used. Record 0019, allocated below, closes them.
 

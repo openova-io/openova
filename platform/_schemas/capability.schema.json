@@ -81,7 +81,7 @@
       "required": ["name", "required", "secret", "description"],
       "properties": {
         "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$", "description": "File name."},
-        "required": {"type": "boolean"},
+        "required": {"type": "boolean", "description": "true = every implementation always writes the key, so a consumer chart may list it in its mount; the description says when its value is empty. A mount that lists an absent key fails whole."},
         "secret": {"type": "boolean", "description": "true = a credential."},
         "description": {"type": "string", "minLength": 1}
       }

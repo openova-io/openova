@@ -4,9 +4,13 @@
 # CronJob's service account (it reads the nodes), the SecretProviderClass of
 # the local registry's login, and the CronJob that runs `sovereign-ops
 # release-sync` on RELEASE_SYNC_SCHEDULE (core/cmd/sovereign-ops/internal/
-# releasesync, whose package comment says what a run does).
+# releasesync, whose package comment says what a run does). The folder also
+# holds the CronJob pack-push of the namespace catalyst, which pushes the
+# provider pack of the running release to the local Gitea.
 #
-# No suspend and no region condition: every region keeps its own registry.
+# No suspend and no region condition here: every region keeps its own registry.
+# pack-push alone is suspended outside the writer region, which the optional
+# ConfigMap sovereign-writer (ADR-0027) names once the writer has moved.
 # Ring foundation, like slot 12b; wait: false, so a failing run never holds
 # bootstrap-kit. sovereign-variables is a required source: it exists once
 # bootstrap-secrets is ready, and a non-empty set of variables is what makes
@@ -35,11 +39,14 @@ spec:
     name: catalog
   images:
     - name: ghcr.io/openova-io/openova/sovereign-ops
-      newTag: 4e71291
+      newTag: 3bb3914
   postBuild:
     substituteFrom:
       - kind: ConfigMap
         name: sovereign-variables
       - kind: ConfigMap
         name: sovereign-release
+        optional: true
+      - kind: ConfigMap
+        name: sovereign-writer
         optional: true

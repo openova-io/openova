@@ -274,6 +274,38 @@ spec:
         backoff: 100ms
 ```
 
+### HTTP/2 and long streams
+
+Every TLS listener offers HTTP/2, then HTTP/1.1 (`cilium.gatewayAPI.enableAlpn`),
+and the client chooses. The connection to the backend is a separate one: it stays
+HTTP/1.1 unless the Blueprint asks for HTTP/2. WebSockets keep working: the
+gateway does not offer WebSocket over HTTP/2, so a browser opens a second
+connection with HTTP/1.1 for them.
+
+What a Blueprint sets for a stream that stays open (gRPC in both directions,
+server-sent events, a WebSocket):
+
+| Need | Setting |
+|---|---|
+| gRPC or HTTP/2 up to the backend | A `GRPCRoute`, or an `HTTPRoute` to a Service port with `appProtocol: kubernetes.io/h2c` |
+| No limit on the total length | Leave `timeouts` out of the `HTTPRoute` rule of the stream; `timeouts.request` ends the stream at that age |
+| No cut while the stream is silent | Send a message of the application more often than the idle time, for example every 30 seconds. An HTTP/2 PING does not count: Envoy counts bytes of the stream |
+
+The idle time is `cilium.envoy.streamIdleTimeoutDurationSeconds`, 3600 seconds
+here (upstream 300). It holds for the whole gateway: Cilium 1.20.4 translates the
+`timeouts` of an `HTTPRoute` to a total time only and has no idle time per route.
+A client must reconnect in any case, because a stream also ends when the proxy or
+the backend restarts. Where the listener of the web application firewall
+(`waf-coraza`) stands in front of the gateway, that listener decides: it offers
+HTTP/1.1 only and keeps Envoy's idle time of 5 minutes.
+
+`cilium-operator` reads these settings at its start, so
+`cilium.operator.rollOutPods` restarts it when they change. Neither the proxy nor
+the agent restarts. The changed listener reaches the running proxy, which closes
+the connections of the old listener within its drain time: clients reconnect once.
+
+`chart/tests/gateway-http2-clients.sh` fails when one of these settings is lost.
+
 ### `gateway-api-controller-watchdog` (#6255)
 
 `cilium-operator` decides **once, at process start**, whether to run its

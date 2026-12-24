@@ -249,6 +249,16 @@ cilium:
   # Gateway API — replaces traditional ingress controllers
   gatewayAPI:
     enabled: true
+    # HTTP/2 to clients. Upstream default false: the gateway then names no
+    # protocol in the TLS handshake, every client stays on HTTP/1.1 and no gRPC
+    # call passes. True offers h2, then http/1.1, on every TLS listener of every
+    # Gateway. Backends keep HTTP/1.1: the proxy speaks HTTP/2 only to a backend
+    # of a GRPCRoute or a Service port with appProtocol kubernetes.io/h2c, which
+    # is what enableAppProtocol switches on (enableAlpn implies it; stated so
+    # that neither is lost without the other). cilium-operator reads both at its
+    # start: see operator.rollOutPods below.
+    enableAlpn: true
+    enableAppProtocol: true
     gatewayClass:
       # Force GatewayClass creation regardless of CRD presence at Helm
       # render time. Upstream default is "auto" which skips creation when
@@ -299,9 +309,25 @@ cilium:
     hostNetwork:
       enabled: false
 
+  # Node IPAM gives a Gateway on host ports its address (the addresses of the
+  # nodes that listen). Set it true wherever gatewayAPI.hostNetwork is on,
+  # otherwise the Gateway stays Programmed=False, AddressNotAssigned; see
+  # templates/gateway-service-without-node-ports.yaml. It serves only Services
+  # of the class io.cilium/node.
+  nodeIPAM:
+    enabled: false
+
   # L7 proxy via Envoy — for HTTPRoute, gRPCRoute, L7 NetworkPolicy
   envoy:
     enabled: true
+    # Seconds a stream may stay without a byte in either direction before the
+    # gateway closes it. Upstream default 300 cut control streams and quiet
+    # WebSockets every five minutes. It holds for every listener of every
+    # Gateway: this Cilium version translates no idle time of a single route.
+    # Not 0: the operator then leaves the setting out and Envoy's own five
+    # minutes return. A client that vanished is found by the TCP keepalive of
+    # the listener, not by this value.
+    streamIdleTimeoutDurationSeconds: 3600
     # #4706 — REQUIRED for the gateway-api hostNetwork host bind on
     # privileged ports (node:443/:80). Two knobs, both live-proven on hw217:
     #   1. NET_BIND_SERVICE must be ADDED to the envoy container caps (the
@@ -337,6 +363,14 @@ cilium:
   # Operator HA — single replica is fine for solo, bump to 2-3 for HA
   operator:
     replicas: 1
+    # The operator reads ConfigMap cilium-config once, at its start. True puts
+    # the checksum of that ConfigMap on the operator's pod template, so an
+    # upgrade that changes a setting also restarts the operator that applies it.
+    # nodeIPAM and gatewayAPI are such settings: without the restart they have
+    # no effect.
+    # The same switch of the agent and of envoy stays off: it would restart the
+    # agent or the proxy on every node.
+    rollOutPods: true
 
   # Pod resource requests/limits — tuned for k3s on cx32 (8 vCPU / 16 GB)
   resources:

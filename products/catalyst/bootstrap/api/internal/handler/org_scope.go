@@ -23,7 +23,7 @@
 //
 //  2. OrgScopeGuard / claimsAreOrgScoped(claims) — the authorization guard.
 //     A session whose JWT carries the org-scoped tier is a customer; it is
-//     FORBIDDEN (deny-by-default outside orgSafePathPrefixes) from the
+//     FORBIDDEN (deny-by-default outside orgaccess.RequestIsOrgSafe) from the
 //     sovereign-admin + cross-org surfaces (the deployments API, parent-
 //     domains, the all-orgs directory, sovereign settings, the whole-cluster
 //     estate). Enforced as middleware on the RequireSession group so the API
@@ -41,11 +41,15 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
-	"regexp"
 	"strings"
 
+	"k8s.io/client-go/dynamic"
+
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -223,168 +227,107 @@ func (h *Handler) orgNamespaceForRequest(r *http.Request) string {
 	return ""
 }
 
-// orgSafePathPrefixes is the DENY-BY-DEFAULT allowlist: the ONLY API path
-// prefixes an Org-scoped customer session may reach. Everything else under
-// the RequireSession group (deployments + deployment-stream, the whole-
-// cluster /sovereigns/{id}/k8s estate, BSS/billing/commerce, parent-domains,
-// the cross-org organizations directory, sovereign settings) is 403'd.
-//
-// Deny-by-default is the secure posture for a privilege-escalation fix: a
-// new sovereign-admin endpoint added later is locked to customers by
-// default and must be EXPLICITLY allowlisted here to reach an Org session —
-// the inverse of an allow-by-default block-list, which silently re-leaks on
-// every new route. Each entry below is an Org-OWN surface:
-//
-//   - /api/v1/whoami            — identity + scope (the SPA bootstrap)
-//   - /api/v1/auth/             — login/logout/session lifecycle
-//   - /api/v1/tenant/discover   — host→tenant bootstrap (public anyway)
-//   - /api/v1/org/users         — the Org's OWN users (scoped by X-Tenant-Host)
-//   - /api/v1/org/roles         — the Org's OWN role assignments
-//   - /api/v1/org/apps          — the Org's OWN application estate
-//   - /api/v1/org/applications  — alias of the above
-//   - /api/v1/org/self          — the Org's identity card
-//   - /api/v1/org/compliance    — the Org's OWN posture (scope forced to it)
-//   - /api/v1/org/change-proposals, /machine-test-runs — a PR on the Org's OWN repository; a test run under a TestScope of the Org's OWN namespace (Org from the claim)
-//   - /api/v1/catalog           — the read-only blueprint catalog (browse)
-//   - /api/v1/sovereign/self    — self-discovery (deployment id + FQDN) the
-//     SovereignConsoleLayout + Apps page bootstrap read; carries no per-org secrets.
-//   - /api/v1/sovereign/apps    — the Apps grid feed. This is the blueprint
-//     CATALOG + per-app install status + launch URL (NOT another Org's
-//     secrets/resources); the Org console needs it to render its Apps page
-//     incl. the agenity Open link. A true per-Org apps PROJECTION (filtering
-//     to the Org's own namespaces + vClusters) is the #4113 follow-up.
-//   - /catalyst/v1/catalog/     — the per-Blueprint instances drill-down feed
-//     (getApplicationInstances). The customer
-//     console's AppDetail / Instances section lists a
-//     Blueprint's installed instances here. The
-//     handler (HandleListBlueprintInstances) FORCES
-//     the org filter to the caller's OWN Org for an
-//     Org-scoped session and 403s an explicit
-//     cross-Org query, so the allowlist entry never
-//     leaks another Org's estate (#4937).
-//   - /catalyst/v1/apps/instances — the self-service install seam
-//     (createApplicationInstance). HandleCreateInstance
-//     FORCES the target Org to the caller's OWN Org for
-//     an Org-scoped session (a customer can never
-//     create outside its own Org) and drops the
-//     Sovereign-tier gate for that confined case (#4937).
-//
-// NOTE: BSS / billing / commerce / consumption / organizations-directory /
-// the deployments API / the whole-cluster /sovereigns/{id}/k8s estate /
-// parent-domains are Sovereign-WIDE operator surfaces (some despite an
-// `/org/` path prefix) — they are intentionally NOT allowlisted and 403 for
-// an Org session.
-var orgSafePathPrefixes = []string{
-	"/api/v1/whoami",
-	"/api/v1/auth/",
-	"/api/v1/tenant/discover",
-	"/api/v1/org/users",
-	"/api/v1/org/roles",
-	"/api/v1/org/apps",
-	"/api/v1/org/applications",
-	"/api/v1/org/self",
-	"/api/v1/org/compliance",
-	"/api/v1/org/change-proposals",
-	"/api/v1/org/machine-test-runs",
-	"/api/v1/catalog",
-	"/api/v1/sovereign/self",
-	"/api/v1/sovereign/apps",
-	// #4937 — self-service app list + install for a customer's OWN Org.
-	// Both handlers below server-side-confine an Org-scoped session to its
-	// own Org, so these entries can never span Orgs (see handler comments).
-	"/catalyst/v1/catalog/",
-	"/catalyst/v1/apps/instances",
-}
-
-// pathIsOrgSafe reports whether the request path is on the Org-scoped
-// allowlist. Matches an exact path or a path under an allowlisted prefix.
-func pathIsOrgSafe(p string) bool {
-	for _, pre := range orgSafePathPrefixes {
-		if p == pre || strings.HasPrefix(p, strings.TrimSuffix(pre, "/")+"/") {
-			return true
-		}
+// orgAccess is internal/orgaccess over the records this handler holds.
+func orgAccess(h *Handler) orgaccess.Records {
+	return orgaccess.Records{
+		Log: h.log, Users: h.orgDeps.UserProvisionStore, Provisioning: h.orgTenantDeps.Store, SlugOfHost: orgSlugFromHost,
+		Registrations: func() []store.TenantRegistration {
+			if h.tenants == nil {
+				return nil
+			}
+			return h.tenants.List()
+		},
+		Cluster: func() (dynamic.Interface, error) {
+			if h.sovereignDepsFactory == nil {
+				return orgroster.InCluster()
+			}
+			deps, err := h.sovereignDepsFactory()
+			if err != nil {
+				return nil, err
+			}
+			if deps == nil || deps.dyn == nil {
+				return nil, errors.New("no client for the Organization objects")
+			}
+			return deps.dyn, nil
+		},
 	}
-	return false
 }
 
-// orgSafeExactReadPaths is the METHOD-AWARE, EXACT-PATH half of the allowlist:
-// collections whose READ is an Org-OWN surface while every WRITE on the same
-// path — and every SUB-path — stays Sovereign-only.
-//
-//   - /api/v1/organizations — the Organization directory. The console's
-//     `listOrganizations()` reads it for the SUB-ORG rows that populate the
-//     install wizard's target-Org select; without it a per-Org console cannot
-//     name the Organization it is scoped to (#6081, UAT row 218).
-//     HandleListOrganizations confines an Org-scoped caller to its own row via
-//     orgScopeForRequest, so this entry cannot span Orgs — the same
-//     server-side-confinement contract the #4937 entries above rely on.
-//
-// WHY A SEPARATE LIST INSTEAD OF A PREFIX ENTRY. orgSafePathPrefixes is
-// prefix-matched and method-blind, and this path's siblings are the most
-// destructive routes on the Organization API: POST /api/v1/organizations
-// (create), DELETE /api/v1/organizations/{id} (delete) and POST
-// .../{id}/reconcile. A prefix entry would hand every customer session all
-// three. org_scope_test.go's wipe test states the rule from the other
-// direction — the guard "must not become method-sensitive in a way that lets a
-// write through on a path whose reads are denied". Admitting a read on a path
-// whose writes stay denied is the inverse of that, and it is deliberately
-// narrow: exact path only (no {id} detail route) and read methods only.
-var orgSafeExactReadPaths = []string{
-	"/api/v1/organizations",
-}
-
-// orgSafeReadPatterns is the METHOD-AWARE, PATTERN half of the allowlist
-// for read-only, deployment-addressed surfaces whose handler confines an
-// Org-scoped session server-side. Read methods only, anchored patterns
-// only — a sibling path or a write on the same path stays denied.
-//
-//   - /api/v1/sovereigns/{id}/console-ui/sidebar-entries — the MERGED
-//     console left-menu (EPIC #6723 lane C). Blueprint-sourced entries
-//     (bp-agenity's spec.consoleUI) are not Organization-specific and the
-//     Org console renders them exactly as the former static Agenity row;
-//     HandleConsoleUISidebarEntries FORCES an Org-scoped session to
-//     source=blueprint, so the Sovereign-level Application candidates
-//     (app:<name>, which name Applications from every Organization) never
-//     reach it. The sibling …/sidebar-overrides (the sovereign-admin's
-//     mapping store) is NOT matched by this pattern and stays denied.
-//   - /api/v1/refs/{organizations,organizations/{org}/environments,regions}
-//     — the install dialog's option lists (ADR-0015 D4). The handlers
-//     confine an Org-scoped session to its OWN Organization (list filter /
-//     403 forbidden-cross-org); the region registry is not Org-specific.
-var orgSafeReadPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`^/api/v1/sovereigns/[^/]+/console-ui/sidebar-entries$`),
-	regexp.MustCompile(`^/api/v1/refs/(organizations|organizations/[^/]+/environments|regions)$`),
-}
-
-// requestIsOrgSafe is the guard's verdict for one request. The method-blind
-// prefix allowlist is consulted first and unchanged; the exact-path and
-// pattern read allowlists apply to GET/HEAD only.
-func requestIsOrgSafe(method, p string) bool {
-	if pathIsOrgSafe(p) {
+// admitToOrg reports whether the person with email may enter the Organization
+// of scope, and answers the request when they may not.
+func admitToOrg(h *Handler, w http.ResponseWriter, r *http.Request, scope orgaccess.Scope, email string) bool {
+	status, code, detail := orgAccess(h).RefusalOf(r.Context(), scope, email)
+	if status == 0 {
 		return true
 	}
-	if method != http.MethodGet && method != http.MethodHead {
-		return false
+	if status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "5")
 	}
-	for _, re := range orgSafeReadPatterns {
-		if re.MatchString(p) {
-			return true
-		}
-	}
-	for _, exact := range orgSafeExactReadPaths {
-		if p == exact {
-			return true
-		}
-	}
+	writeJSON(w, status, map[string]string{"error": code, "detail": detail})
 	return false
+}
+
+// memberMayPass is OrgScopeGuard's check of the person on an allowlisted path.
+// Without claims there is no session gate either (RequireSession without a
+// configuration). An agent token is bound to its Organization by its signature.
+func memberMayPass(h *Handler, w http.ResponseWriter, r *http.Request) bool {
+	claims := auth.ClaimsFromContext(r.Context())
+	if claims == nil || strings.EqualFold(strings.TrimSpace(claims.Typ), "agent") ||
+		orgaccess.IsSovereignAdmin(claims) || orgaccess.IsIdentityPath(r.URL.Path) {
+		return true
+	}
+	if scope, ok := h.resolveOrgScope(r); ok {
+		return admitToOrg(h, w, r, orgaccess.Scope(scope), claims.Email)
+	}
+	return admitToOrg(h, w, r, orgAccess(h).ScopeOfSession(claims), claims.Email)
+}
+
+// RequireSovereignAdmin guards a route that acts on any Organization.
+func RequireSovereignAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if claims := auth.ClaimsFromContext(r.Context()); claims != nil && !orgaccess.IsSovereignAdmin(claims) {
+			writeSovereignAdminRequired(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RequireSovereignAdminOrOwnOrg is RequireSovereignAdmin for a read that
+// answers an Organization's session with its own row only.
+func RequireSovereignAdminOrOwnOrg(h *Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		admin := RequireSovereignAdmin(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, scoped := h.orgScopeForRequest(r); scoped {
+				next.ServeHTTP(w, r)
+				return
+			}
+			admin.ServeHTTP(w, r)
+		})
+	}
+}
+
+func writeSovereignAdminRequired(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, map[string]string{
+		"error":  "sovereign-admin-required",
+		"detail": "only a sovereign-admin may act on the Organizations of this Sovereign",
+	})
+}
+
+// SovereignDepsWith is a test-only factory over a given dynamic client, for the
+// tests of another package (the route tests of cmd/api).
+func SovereignDepsWith(dyn dynamic.Interface) SovereignDepsFactory {
+	return func() (*sovereignDeps, error) { return &sovereignDeps{dyn: dyn}, nil }
 }
 
 // OrgScopeGuard is the chi middleware on the whole RequireSession group
 // (cmd/api/routes.go), installed by rg.Use(h.OrgScopeGuard) after
 // RequireSession. A sovereign-admin session off an Organization host passes
-// through; a session of one Organization on the host of another gets 403
-// org-scope-mismatch; any other Org-scoped request outside the allowlist
-// gets 403 org-scoped-forbidden.
+// through, a viewer's only to read; a session of one Organization on the host
+// of another gets 403 org-scope-mismatch; any other Org-scoped request outside
+// the allowlist gets 403 org-scoped-forbidden, and inside it 403
+// org-membership-required when the person is not of the Organization.
 func (h *Handler) OrgScopeGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// OPTIONS pre-flights pass through (CORS).
@@ -397,19 +340,29 @@ func (h *Handler) OrgScopeGuard(next http.Handler) http.Handler {
 		// STALE sovereign-admin cookie on console.<org>.<zone> is still
 		// confined. A session of one Organization on the host of another is
 		// refused outright. The Sovereign's OWN console host (tenant_kind=otech)
-		// leaves the genuine sovereign-admin session a transparent passthrough.
+		// leaves the genuine sovereign-admin session a transparent passthrough;
+		// a viewer there may read only (orgaccess.MayWrite).
 		_, scoped, refused := orgScopeOf(h, r)
 		if refused {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "org-scope-mismatch", "detail": orgScopeMismatch})
 			return
 		}
 		if !scoped {
+			if !orgaccess.MayWrite(r, auth.ClaimsFromContext(r.Context())) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "read-only-session", "detail": "a viewer may read; this change needs a higher role"})
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
 		// Org-scoped customer session: deny-by-default outside the allowlist.
-		if requestIsOrgSafe(r.Method, r.URL.Path) {
-			next.ServeHTTP(w, r)
+		// The host or the claim says which Organization; its record says
+		// whether the person belongs to it, asked on every request so that a
+		// removed person is out at once.
+		if orgaccess.RequestIsOrgSafe(r.Method, r.URL.Path) {
+			if memberMayPass(h, w, r) {
+				next.ServeHTTP(w, r)
+			}
 			return
 		}
 		writeJSON(w, http.StatusForbidden, map[string]string{
