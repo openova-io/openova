@@ -9,6 +9,7 @@ package bootstrapkit
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,6 +236,61 @@ func TestAwsCloudControllerNodeOnlyNoServiceController(t *testing.T) {
 func TestAwsCloudControllerWithoutPodRangeRunsTheNodeController(t *testing.T) {
 	docs := awsKitRender(t, map[string]string{})
 	awsCloudControllerArgs(t, docs, []string{"--controllers=cloud-node,route", "--configure-cloud-routes=false", "--cluster-cidr=", "--allow-untagged-cloud=true"})
+}
+
+// awsRoutesListedSince is, per minor version 1.x of the upstream controller,
+// the first patch release whose ListRoutes works with more than one route to a
+// machine in the table. Before it the listing asks for all machines in one call
+// of a batcher that takes one ("expected to receive a single instance only,
+// found N"), so the route controller writes its routes in its first pass and
+// fails every later one: a node added later gets no route and a removed node
+// keeps its route. kubernetes/cloud-provider-aws issue 1351, pull request 1388;
+// commits f1c1606 (1.34), 36e4399 (1.35), c0ed16e (1.36), 7e2c805 (1.37).
+var awsRoutesListedSince = map[int]int{34: 4, 35: 3, 36: 1}
+
+// awsListsManyRoutes reports whether a controller image reference carries a
+// released version tag that lists a table with many routes.
+func awsListsManyRoutes(image string) bool {
+	ref, _, _ := strings.Cut(image, "@")
+	tag := ref[strings.LastIndex(ref, ":")+1:]
+	var minor, patch int
+	if _, err := fmt.Sscanf(tag, "v1.%d.%d", &minor, &patch); err != nil || tag != fmt.Sprintf("v1.%d.%d", minor, patch) {
+		return false
+	}
+	if first, ok := awsRoutesListedSince[minor]; ok {
+		return patch >= first
+	}
+	return minor >= 37
+}
+
+// TestAwsCloudControllerListsManyRoutes holds that the controller slot 55e
+// installs is a release whose route controller keeps working after its first
+// pass, with any number of nodes.
+func TestAwsCloudControllerListsManyRoutes(t *testing.T) {
+	for image, want := range map[string]bool{
+		"r/ccm:v1.35.0@sha256:00": false,
+		"r/ccm:v1.35.2":           false,
+		"r/ccm:v1.35.3@sha256:00": true,
+		"r/ccm:v1.36.0":           false,
+		"r/ccm:v1.37.0":           true,
+		"r/ccm:v1.33.5":           false,
+		"r/ccm:v1.36.1-rc.0":      false,
+		"r/ccm:latest":            false,
+	} {
+		if got := awsListsManyRoutes(image); got != want {
+			t.Errorf("awsListsManyRoutes(%q) = %v, want %v", image, got, want)
+		}
+	}
+	docs := awsKitRender(t, map[string]string{"REGION_POD_CIDR": "10.43.0.0/16", "REGION_CLOUD_ROUTES": "true"})
+	containers := awsContainers(docs)
+	if len(containers) == 0 {
+		t.Fatal("the render with the values of slot 55e has no container")
+	}
+	for _, ct := range containers {
+		if image, _ := ct["image"].(string); !awsListsManyRoutes(image) {
+			t.Errorf("container %v runs %q: its route controller fails every pass once the table has two routes to machines (awsRoutesListedSince)", ct["name"], image)
+		}
+	}
 }
 
 // awsCloudControllerArgs holds that the cloud controller of a render has each

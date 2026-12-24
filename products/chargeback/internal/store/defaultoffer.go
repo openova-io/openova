@@ -77,6 +77,13 @@ import (
 //     setup and a customer's money are always written; usage is still
 //     taken in), the watch imports the offer when the cluster holds it, and
 //     the next run rates the whole period;
+//   - a committed offer of version 0 ends that wait: it is the document
+//     catalyst-api commits to a Sovereign that has none, so the cluster says
+//     that nobody has published, and only this engine's first publication
+//     makes it version 1. The engine takes the default offer
+//     (TakeDefaultOffer), at start or when the watch sees version 0, under
+//     the same lock and with the same decision row. A recorded decision and
+//     an import of a published version that has started are never replaced;
 //   - with the adapter off no committed offer exists: the default offer is
 //     the engine's as before, and a wait an earlier start recorded is
 //     released (ReleaseOfferWait).
@@ -127,6 +134,22 @@ type DefaultOfferResult struct {
 // the top of this file). actor is the audit actor of the one audit entry the
 // write records.
 func (s *Store) EnsureDefaultOffer(ctx context.Context, o offer.Offer, actor string) (DefaultOfferResult, error) {
+	return s.ensureDefaultOffer(ctx, o, actor, false)
+}
+
+// TakeDefaultOffer is EnsureDefaultOffer for an engine whose cluster holds
+// version 0 of the committed offer, so no engine has published one: a
+// recorded wait (not imported) is no reason to leave the default offer out.
+// It is safe to call at every observation: a decision stays, an import of a
+// published version that has started still answers ErrOfferImportPending, and
+// a default offer half written is finished.
+func (s *Store) TakeDefaultOffer(ctx context.Context, o offer.Offer, actor string) (DefaultOfferResult, error) {
+	return s.ensureDefaultOffer(ctx, o, actor, true)
+}
+
+// ensureDefaultOffer is the one writer of the default offer. unpublished says
+// that the cluster holds version 0: a plain wait then counts as no decision.
+func (s *Store) ensureDefaultOffer(ctx context.Context, o offer.Offer, actor string, unpublished bool) (DefaultOfferResult, error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return DefaultOfferResult{}, err
@@ -144,14 +167,15 @@ func (s *Store) EnsureDefaultOffer(ctx context.Context, o offer.Offer, actor str
 	switch {
 	case err == nil && state != DefaultOfferStarted:
 		return DefaultOfferResult{State: state, Detail: detail}, nil
-	case err == nil && importPending(state, detail):
+	case err == nil && importPending(state, detail) && (!unpublished || importStarted(detail)):
 		// An import of the committed offer is pending (it died mid-way, or
 		// could not read the offer): only the import settles it, never the
 		// default offer over the committed packages.
 		return DefaultOfferResult{State: state, Detail: detail}, fmt.Errorf("default offer: %w (%s)", ErrOfferImportPending, detail)
-	case err == nil:
+	case err == nil && !importPending(state, detail):
 		// A previous start died mid-way: finish its writes.
-	case errors.Is(err, sql.ErrNoRows):
+	case err == nil, errors.Is(err, sql.ErrNoRows):
+		// No decision yet, or a wait for an offer nobody has published.
 		present, why, err := s.offerPresent(ctx)
 		if err != nil {
 			return DefaultOfferResult{}, err
@@ -651,6 +675,19 @@ func (s *Store) NoteOfferNotImported(ctx context.Context, reason string) (waits 
 // offer is the engine's again, as before the committed offer was read. A
 // recorded decision stays.
 func (s *Store) ReleaseOfferWait(ctx context.Context) error {
+	return s.releaseOfferWait(ctx, false)
+}
+
+// ReleaseUnpublishedWait frees an engine that waits for the committed offer
+// and takes no default offer (DEFAULT_OFFER=false) when the cluster holds
+// version 0: nobody has published, so the plans book is the
+// sovereign-admin's to fill. A decision, and an import of a published
+// version that has started, stay.
+func (s *Store) ReleaseUnpublishedWait(ctx context.Context) error {
+	return s.releaseOfferWait(ctx, true)
+}
+
+func (s *Store) releaseOfferWait(ctx context.Context, keepStarted bool) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -673,6 +710,9 @@ func (s *Store) ReleaseOfferWait(ctx context.Context) error {
 		return nil
 	}
 	if importStarted(detail) {
+		if keepStarted {
+			return nil
+		}
 		// Its writes may have landed: the default offer finishes them, as it
 		// finishes any start that died.
 		return setDefaultOffer(ctx, conn, DefaultOfferStarted, "")

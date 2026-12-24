@@ -120,8 +120,21 @@ func (p *Publisher) PublishIfChanged(ctx context.Context) (Result, error) {
 	return Result{Version: version}, nil
 }
 
-// document is the plans book's document and Complete's refusal.
+// document is the plans book's document and Complete's refusal. While the
+// default or the committed offer is being written, or is waited for, the plans
+// book is not an offer yet and is never published half written: the decision
+// row says so (store.DefaultOfferStarted), recorded before the first write.
 func (p *Publisher) document(ctx context.Context) (Document, string, error) {
+	state, detail, err := p.Store.DefaultOfferOutcome(ctx)
+	if err != nil {
+		return Document{}, "", err
+	}
+	if state == store.DefaultOfferStarted {
+		if detail == "" {
+			detail = "the default offer is being written"
+		}
+		return Document{}, "the offer of the plans book is not settled: " + detail, nil
+	}
 	pb, err := p.Store.GetPriceBookByName(ctx, store.PlanBookName)
 	if errors.Is(err, store.ErrNotFound) {
 		return Document{}, "there is no price book named " + store.PlanBookName, nil

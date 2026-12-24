@@ -97,7 +97,8 @@ context>).
 */ -}}
 {{- define "openbao.baoAddr" -}}
 {{- $host := .ctx.Values.baoHost | default (printf "%s.%s.svc.cluster.local" ((.ctx.Values.listenerTLS | default dict).serviceName | default "openbao") .ctx.Release.Namespace) -}}
-{{- include "openbao.listenerAddress" (dict "stage" (include "openbao.listenerStage" .ctx) "host" $host) -}}
+{{- /* An input "stage" gives the address at that stage instead of the chart's own. */ -}}
+{{- include "openbao.listenerAddress" (dict "stage" (.stage | default (include "openbao.listenerStage" .ctx)) "host" $host) -}}
 {{- end -}}
 
 {{- /*
