@@ -8,9 +8,11 @@ holds it) is never held by mail. The Job runs in the background and is
 bounded by activeDeadlineSeconds and backoffLimit (setupJob in values.yaml).
 
 The Job name ends in the first 10 hex characters of the SHA-256 of its pod
-template. A Job's pod template cannot be changed in place, so a changed
-template gives a new name: Helm creates the new Job and deletes the old one.
-An unchanged template keeps the name, and an upgrade leaves the Job as it is.
+template and its two bounds. A Job's pod template cannot be changed in place,
+and a Job that failed at its bounds is not run again when they change, so a
+change of either gives a new name: Helm creates the new Job and deletes the
+old one. Without a change the name stays, and an upgrade leaves the Job as it
+is.
 
 The Job's pod carries the selector labels, so the chart's NetworkPolicy
 selects it, but not the label app.kubernetes.io/component of the server's
@@ -395,10 +397,11 @@ spec:
 {{- end -}}
 {{- if and (include "bp-stalwart-sovereign.active" .) .Values.setupJob.enabled }}
 {{- $pod := include "bp-stalwart-sovereign.setupPodTemplate" . }}
+{{- $hashed := printf "%s/%v/%v" $pod .Values.setupJob.activeDeadlineSeconds .Values.setupJob.backoffLimit }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ printf "%s-setup-%s" (include "bp-stalwart-sovereign.fullname" .) ($pod | sha256sum | trunc 10) }}
+  name: {{ printf "%s-setup-%s" (include "bp-stalwart-sovereign.fullname" .) ($hashed | sha256sum | trunc 10) }}
   labels:
     {{- include "bp-stalwart-sovereign.labels" . | nindent 4 }}
 spec:
