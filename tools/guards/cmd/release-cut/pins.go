@@ -280,7 +280,7 @@ func readPending(g gitRepo, ref string) (pendingFile, error) {
 
 // input runs git with stdin.
 func (g gitRepo) input(in string, args ...string) (string, error) {
-	cmd := command(g.dir, "git", args...)
+	cmd := g.git(args...)
 	cmd.Stdin = strings.NewReader(in)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
