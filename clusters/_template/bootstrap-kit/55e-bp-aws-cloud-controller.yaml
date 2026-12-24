@@ -1,8 +1,9 @@
 # Slot 55e: the cloud controller of an AWS region (bp-aws-cloud-controller,
-# the upstream AWS cloud controller manager). The overlay of the AWS provider
-# pack (clusters/_template/providers/aws/kustomization.yaml) applies this
-# release and its source part 55e-bp-aws-cloud-controller-source.yaml; the kit
-# lists neither, so the first and second cloud never render it.
+# the upstream AWS cloud controller manager). The variables folder of the AWS
+# provider pack (clusters/_template/providers/aws/variables) applies this
+# release and its source part 55e-bp-aws-cloud-controller-source.yaml in front
+# of the kit; the kit lists neither, so the first and second cloud never
+# render it.
 #
 # The node controller and the route controller run (--controllers=
 # cloud-node,route); the service controller never starts, so no cloud load

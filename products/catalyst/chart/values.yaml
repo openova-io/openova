@@ -2411,17 +2411,18 @@ qaFixtures:
     enabled: true
 
 # ─── Security — baseline CNP bundle (issue #1746, WBS row C12-009) ────────
-# Two-CNP baseline shipped on EVERY Sovereign install, independent of
-# qaFixtures. Both CNPs are NAMESPACED (no CiliumClusterwideNetworkPolicy)
-# per the architecture ruling on issue #1746 — Sovereign uses namespaced
-# CNP only.
+# Two-policy baseline shipped on EVERY Sovereign install, independent of
+# qaFixtures. The policy of catalyst-system is NAMESPACED, per the
+# architecture ruling on issue #1746. The policy of the gateway is
+# cluster-wide, because the gateway's endpoint belongs to no namespace and a
+# namespaced policy cannot select it.
 #
 #   - templates/network-policies/baseline-catalyst-system.yaml renders a
 #     CiliumNetworkPolicy in catalyst-system with default-deny + explicit
 #     allow for cilium-gateway ingress + control-plane egress.
 #   - templates/network-policies/baseline-cilium-gateway.yaml renders a
-#     CiliumNetworkPolicy in kube-system scoped to the cilium-gateway
-#     reserved:ingress endpoint allowing world ingress + envoy egress.
+#     CiliumClusterwideNetworkPolicy on the gateway's reserved:ingress
+#     endpoint allowing world ingress + envoy egress; no default deny.
 #
 # Operators may disable the bundle by flipping `enabled: false`, or tune
 # the platform-namespace allow list on the catalyst-system CNP via
@@ -2490,8 +2491,8 @@ security:
     #     Service readiness for HelmRelease health rollups.
     #   - kube-system — Cilium operator + hcloud-ccm + CoreDNS that
     #     do cluster introspection calls into catalyst-system. The
-    #     reserved.ingress gateway endpoint also in kube-system is
-    #     matched by a separate rule via reserved.ingress: "" label.
+    #     gateway's proxy is not one of them: a separate rule admits it
+    #     by the entity `ingress`.
     #   - oidc-gate — the bp-oidc-gate auth-proxy host namespace
     #     (placement.yaml slot 13c, #3374). The per-app oauth2-proxy
     #     reverse-proxies authenticated traffic to its upstream Service
