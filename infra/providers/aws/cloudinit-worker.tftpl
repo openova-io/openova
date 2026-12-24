@@ -13,6 +13,11 @@
 # (first-boot.tf): the first step asks the machine's metadata for that identity,
 # reads the object and checks its sha256. The keys reach curl on its standard
 # input. Without the file k3s could pull nothing, so the boot stops there.
+# The region label is such an object too: its key names the product, which user
+# data may not. It lands in config.yaml.d, whose node-label+ adds to the labels
+# below; a node without it would never get a pod bound to its region. Each
+# object is named by its path below /etc/rancher/k3s, so the bytes hold the
+# bucket's address once.
 # The kubelet declares the machine's provider ID, the identity the cloud
 # controller finds a node's machine by. cloud-init fills in the machine's ID
 # from its own metadata service (the first line turns that on). The +'' raises
@@ -69,29 +74,30 @@ runcmd:
 %{ endif }  - mkdir -p ${state_dir}
   - |
     md=http://169.254.169.254/latest
-    f=/etc/rancher/k3s/registries.yaml
+    cd /etc/rancher/k3s
     val() { printf '%s' "$c" | sed -n 's/.*"'$1'" *: *"\([^"]*\)".*/\1/p'; }
-    ask() { printf 'header = "X-aws-ec2-metadata-token: %s"\n' "$t" | curl -fsS --max-time 10 -K - "$md/meta-data/iam/security-credentials/$1"; }
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      t=$(curl -fsS --max-time 10 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' $md/api/token)
-      c=$(ask "$(ask)")
-      install -m 0600 /dev/null $f.new
+    ask() { printf 'header = "X-aws-ec2-metadata-token: %s"\n' "$t" | curl -fsSm 10 -K - "$md/meta-data/iam/security-credentials/$1"; }
+    get() {
+      install -Dm 0600 /dev/null $1.new
       printf 'user = "%s:%s"\nheader = "x-amz-security-token: %s"\n' "$(val AccessKeyId)" "$(val SecretAccessKey)" "$(val Token)" \
-        | curl -fsS --max-time 60 --aws-sigv4 'aws:amz:${registries_region}:s3' -K - -o $f.new '${registries_url}' \
-        && echo "${registries_sha256}  $f.new" | sha256sum -c - \
-        && mv $f.new $f \
-        && break
+        | curl -fsSm 60 --aws-sigv4 'aws:amz:${registries_region}:s3' -K - -o $1.new ${worker_files_url}/$1 \
+        && echo "$2  $1.new" | sha256sum -c - && mv $1.new $1
+    }
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      t=$(curl -fsSm 10 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' $md/api/token)
+      c=$(ask "$(ask)")
+      get registries.yaml ${registries_sha256} && get ${label_path} ${label_sha256} && break
       [ "$i" = 10 ] && { echo "[registries] FATAL: not read" >&2; touch ${state_dir}/registries-FAILED; exit 87; }
       sleep $((i*5))
     done
     unset t c
   - |
     cd /tmp
+    u=${k3s_release_url}
     for i in 1 2 3 4 5; do
-      curl -fsSL --max-time 300 -o k3s '${k3s_release_url}/k3s' \
-        && curl -fsSL --max-time 60 -o k3s.sha256 '${k3s_release_url}/sha256sum-amd64.txt' \
-        && grep ' k3s$' k3s.sha256 | sha256sum -c - \
-        && break
+      curl -fsSLm 300 -o k3s $u/k3s \
+        && curl -fsSLm 60 -o k3s.sha256 $u/sha256sum-amd64.txt \
+        && grep ' k3s$' k3s.sha256 | sha256sum -c - && break
       [ "$i" = 5 ] && { echo "[k3s] FATAL: download or checksum failed" >&2; touch ${state_dir}/k3s-install-FAILED; exit 88; }
       sleep $((i*10))
     done

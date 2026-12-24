@@ -4,11 +4,13 @@
 # module's worker template (../../cloudinit-worker.tftpl). Only these lines
 # differ: the node joins the server address of the facts (server_url), takes
 # its address from the cloud (no node-ip line), and carries the pool's labels
-# (node_labels) and taints (node_taints) from its join on. Everything else, the
-# registry file, the k3s release and its checksum, the kubelet's external cloud
-# provider and provider ID, the feature gates from k3s 1.35 on and the agent
-# unit, is the bootstrap worker's to the line. The node label key prefix and the
-# marks directory are the installation's (main.tf local.naming).
+# (node_labels) and taints (node_taints) from its join on; its registry file
+# stands here, so the signed read fetches the region label file alone, and is
+# left out when the facts hold none. Everything else, the k3s release and its
+# checksum, the kubelet's external cloud provider and provider ID, the feature
+# gates from k3s 1.35 on and the agent unit, is the bootstrap worker's to the
+# line. The node label key prefix and the marks directory are the installation's
+# (main.tf local.naming).
 write_files:
   - path: /etc/rancher/k3s/registries.yaml
     permissions: '0600'
@@ -65,6 +67,29 @@ write_files:
 runcmd:
 %{ if machine_resolver != "" }  ${indent(2, machine_resolver)}
 %{ endif }  - mkdir -p ${state_dir}
+%{ if label_url != "" ~}
+  - |
+    md=http://169.254.169.254/latest
+    cd /etc/rancher/k3s
+    val() { printf '%s' "$c" | sed -n 's/.*"'$1'" *: *"\([^"]*\)".*/\1/p'; }
+    ask() { printf 'header = "X-aws-ec2-metadata-token: %s"\n' "$t" | curl -fsS --max-time 10 -K - "$md/meta-data/iam/security-credentials/$1"; }
+    get() {
+      install -Dm 0600 /dev/null $1.new
+      printf 'user = "%s:%s"\nheader = "x-amz-security-token: %s"\n' "$(val AccessKeyId)" "$(val SecretAccessKey)" "$(val Token)" \
+        | curl -fsS --max-time 60 --aws-sigv4 'aws:amz:${region}:s3' -K - -o $1.new "$2" \
+        && echo "$3  $1.new" | sha256sum -c - \
+        && mv $1.new $1
+    }
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      t=$(curl -fsS --max-time 10 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' $md/api/token)
+      c=$(ask "$(ask)")
+      get config.yaml.d/region.yaml '${label_url}' ${label_sha256} \
+        && break
+      [ "$i" = 10 ] && { echo "[label] FATAL: not read" >&2; touch ${state_dir}/label-FAILED; exit 87; }
+      sleep $((i*5))
+    done
+    unset t c
+%{ endif ~}
   - |
     cd /tmp
     for i in 1 2 3 4 5; do
