@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T20:15:02Z` |
+| Last refreshed | `2026-12-24T20:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-24T20:28 | [#11363](https://github.com/openova-io/openova/pull/11363) | #7087 | fix(aws): every machine raises the file-watch limits before  |
 | 2026-12-24T14:49 | [#11362](https://github.com/openova-io/openova/pull/11362) | #7087 | fix(infra): give AWS worker nodes their region label |
 | 2026-12-24T12:07 | [#11361](https://github.com/openova-io/openova/pull/11361) | #7087 | fix(catalyst-api): a parent uses its own credentials for a s |
 | 2026-12-24T11:20 | [#11360](https://github.com/openova-io/openova/pull/11360) | #11335 | test(mesh): wait for the restart of KVStoreMesh before judgi |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-24T09:47 | [#11335](https://github.com/openova-io/openova/pull/11335) | #9990 | fix(cilium): a gateway Service in host-network mode holds no |
 | 2026-12-24T02:09 | [#11334](https://github.com/openova-io/openova/pull/11334) | #7087 | fix(aws): every node registers with the cloud and gets its r |
 | 2026-12-24T05:54 | [#11333](https://github.com/openova-io/openova/pull/11333) | #7087 | fix: eight read repairs of the release checks, the cut, node |
-| 2026-12-24T01:29 | [#11332](https://github.com/openova-io/openova/pull/11332) | fix(chargeback): a committed offer of version 0 means that n |  |
 
 ---
 
