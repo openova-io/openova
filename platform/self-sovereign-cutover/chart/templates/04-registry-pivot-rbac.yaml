@@ -1,0 +1,60 @@
+{{- /*
+The account of the registry-pivot DaemonSet (04-registry-pivot-daemonset.yaml).
+The DaemonSet stays on every node after the cut-over, so its token is the one
+of this chart that is always in use: it opens exactly what the loop calls.
+
+  status     cm_url: get each sweep, patch for the node's ack
+  variables  vars_url: get SOVEREIGN_CONSUME; the init container `render` reads
+             the same document
+  gateway    svc_url: get the gateway Service for the /etc/hosts pin
+
+A new call in pivot.sh needs its verb here; tests/registry-pivot-own-account.sh
+compares the two.
+*/ -}}
+{{- if .Values.registryPivot.enabled }}
+{{- $sa := include "bp-self-sovereign-cutover.registryPivotServiceAccountName" . }}
+{{- $vars := .Values.registryPivot.variables }}
+{{- $pin := .Values.registryPivot.localRegistryHostPin }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- range $r := list
+  (dict "ns" .Release.Namespace "suffix" "status" "resource" "configmaps" "name" .Values.status.configMapName "verbs" (list "get" "patch"))
+  (dict "ns" $vars.namespace "suffix" "variables" "resource" "configmaps" "name" $vars.configMapName "verbs" (list "get"))
+  (dict "ns" $pin.gatewayServiceNamespace "suffix" "gateway" "resource" "services" "name" $pin.gatewayServiceName "verbs" (list "get")) }}
+{{- if and $r.ns $r.name }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}-{{ $r.suffix }}
+  namespace: {{ $r.ns }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [{{ $r.resource }}]
+    resourceNames: [{{ $r.name | quote }}]
+    verbs: {{ toJson $r.verbs }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}-{{ $r.suffix }}
+  namespace: {{ $r.ns }}
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" $ | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $sa }}-{{ $r.suffix }}}
+subjects: [{kind: ServiceAccount, name: {{ $sa }}, namespace: {{ $.Release.Namespace }}}]
+{{- end }}
+{{- end }}
+{{- end }}

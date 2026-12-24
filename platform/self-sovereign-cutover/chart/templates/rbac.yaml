@@ -25,21 +25,9 @@ The cutover runner needs cluster-scope reach because:
     under the deny-egress hold and watches its replacement reach Running
     to prove a FRESH image pull resolves through local Harbor — needs
     pods {delete} + replicasets {get,list} (pod→Deployment ownership map).
-  - Registry-pivot DaemonSet (step 2, file 04-, #4639 Dragonfly rewrite) writes the
-    containerd `_default/hosts.toml` catch-all on the host filesystem
-    (hostPath → the node-local dfdaemon proxy), patches the bp-dragonfly
-    dfdaemon ConfigMap upstream + DaemonSet/StatefulSet hostAliases, reads
-    the cilium-gateway Service ClusterIP, and writes per-node acks +
-    the cluster-wide flip guard on the cutover-status ConfigMap. The #4652
-    finisher ADDS two coupled moves: (a) it patches/creates the kube-system
-    `coredns-custom` ConfigMap with a `registry.<fqdn> -> gateway ClusterIP`
-    `*.server` block (no fallthrough) and EXECs `grep` in the Running CoreDNS
-    pod to confirm the CM-volume sync before trusting the override; (b) it
-    READS the in-cluster Harbor wildcard TLS Secret in `kube-system` and
-    CREATES/patches/deletes an Opaque `dragonfly-harbor-ca` Secret (tls.crt)
-    in the `dragonfly` namespace so bp-dragonfly mounts it for the dfdaemon
-    `registryMirror.cert` trust anchor. The ConfigMap create/patch, Secret
-    read/create/patch/delete, and pods/exec verbs below cover these.
+  - Registry-pivot DaemonSet (step 2, file 04-) does NOT run under this
+    ServiceAccount: it has its own, with the three objects its loop reads and
+    the one it patches (04-registry-pivot-rbac.yaml).
 
 We use ClusterRole + ClusterRoleBinding because the namespaces touched
 are heterogeneous and cluster-scoped resources (CiliumNetworkPolicy)

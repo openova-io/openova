@@ -53,7 +53,7 @@ reaches the primary only.
 Image phase: pre.
 */ -}}
 {{- if .Values.registryPivot.enabled }}
-{{ include "bp-self-sovereign-cutover.registryPivotDaemonSet" (dict "root" . "sa" (include "bp-self-sovereign-cutover.serviceAccountName" .) "status" .Values.status.configMapName) }}
+{{ include "bp-self-sovereign-cutover.registryPivotDaemonSet" (dict "root" . "sa" (include "bp-self-sovereign-cutover.registryPivotServiceAccountName" .) "status" .Values.status.configMapName) }}
 ---
 # Step ConfigMap for catalyst-api consumer (mode=daemonset-wait).
 # The handler resolves the DaemonSet name from the `bp.openova.io/cutover-daemonset`
