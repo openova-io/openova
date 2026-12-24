@@ -26,18 +26,19 @@ helm test ping
 
 | Need | Where it is named | What it must be |
 |---|---|---|
+| A cluster with Cilium | `networkPolicy.enabled` | An install without `cilium.io/v2` is refused, see [Network rules](#network-rules) |
 | Three PostgreSQL databases | `requires` of the card: the aliases `ledger`, `transfer`, `usersvc` | Ordered with Ping, see [The order](#the-order). The role owns its database: three services run their migrations with it |
-| Images of Ping | `services.<name>.image` | Built and signed by the platform as `ghcr.io/openova-io/openova/ping-<name>`, by tag and digest. A bound release refuses a service whose image is not published |
+| Images of Ping | `services.<name>.image` | Built and signed by the platform as `ghcr.io/openova-io/openova/ping-<name>`, by tag and digest. A bound release refuses a service whose image is not published. All of one commit, and one that knows the seeds of the [sign-in](#sign-in): older ones do not start |
 | The registry address of the installation | `global.imageRegistry` of the chart | The platform supplies it; an order that names it is refused. It takes the place of `ghcr.io` in every image under `ghcr.io/openova-io/`, and Valkey, oauth2-proxy and curl come through its proxy paths. An image whose repository names a host of its own keeps its address and may need a further name in `imagePullSecrets`; so can a private copy of one of the three. The render refuses an empty registry as soon as something that runs one of the three without such a copy is on |
 | The four switches below | `cache.install`, `secretsBirth.enabled`, `functionTest.enabled`, `services.back-office.enabled` | All off by default |
 | Every address outside the cluster | Entries of `vendors` | None is open by default, not even the public Solana network. Without a provider of text messages, which carry the sign-in code, nobody can sign in |
 | A Gateway and hosts | `gateway.parentRefs`; `hosts`, or the endpoints of the card | Without a host an entry point is not public. A route hangs on the encrypted listener alone, see [Public paths](#public-paths) |
 
-Nothing bound, the chart renders its two ServiceAccounts and the network fence, and no workload.
+Nothing bound, the chart renders its ServiceAccounts and the network fence, and no workload.
 
 | Switch | Turns on | While it is off |
 |---|---|---|
-| `cache.install` | The Valkey server and its volume | `cache.external` must name another cache, or the render fails |
+| `cache.install` | Two Valkey servers with a volume each: one for `auth`, one for all others | `cache.external` must name another cache, or the render fails |
 | `secretsBirth.enabled` | The Job that makes the random values in OpenBao, once | The pods wait for values nobody makes |
 | `functionTest.enabled` | The Pod of `helm test` | Nothing tests the release |
 | `services.back-office.enabled` | The back office and its sign-in gate | See [Back office](#back-office) |
@@ -53,8 +54,8 @@ names the address of that check gets the phone number and country of every custo
 alone lifts the limit, so it is no setting. It comes as a service of this chart or as an item of the
 catalog.
 
-Size with the cache on: 16 pods, requests of 595m CPU and 888 MiB, limits of 7.15 CPU and 6.1 GiB, and
-a volume of 5 GiB. The payout service adds 30m CPU and 48 MiB, the back office and its gate 25m and
+Size with the caches on: 17 pods, requests of 615m CPU and 920 MiB, limits of 7.4 CPU and 6.6 GiB, and
+volumes of 5 GiB and 1 GiB. The payout service adds 30m CPU and 48 MiB, the back office and its gate 25m and
 48 MiB. Each server of `bp-postgres` comes on top. An update of every service needs 545m CPU and 824 MiB
 more for its time. The requests must fit the quota of the Organization's plan. They are what a system
 with few users asks for; of the memory only that of `compliance` is measured, while it loads its list.
@@ -134,15 +135,15 @@ namespace that mounts them by name can read them. **So the signing key of a trea
 names `vendors` takes**, not before the platform has a place for values from outside that one
 ServiceAccount alone can read.
 
-To change a generated value, raise its `epoch`: the affected services get new pods. A new `jwt`
-signs every user out.
+To change a generated value, raise its `epoch`: the affected services get new pods. How to change the
+seeds of the sign-in without signing anybody out stands [below](#sign-in).
 
 The name of each SecretProviderClass ends with a hash of its content. An update applies the classes after
 the Deployments, and a pod mounts its files once: under a fixed name a new pod could start with the old
 list. So it waits for a class of its own, and the old pod serves until the new one is ready.
 
-- **Not so the cache and the gate:** their old pod stops first. Until the new one runs, `auth`, `claim`
-  and `transfer` are not ready without the cache, and the back office is away without the gate.
+- **Not so the caches and the gate:** their old pod stops first. Until the new one runs, `auth`, `claim`
+  and `transfer` are not ready without their cache, and the back office is away without the gate.
 - **The old class stays.** An old pod that is evicted, drained or deleted before the new one is ready
   still finds its own list, and so does the pod of a scheduled job. No later update removes a class, nor
   does an uninstall: they hold paths and no values, and whoever removes a release names those that stay.
@@ -159,6 +160,36 @@ list. So it waits for a class of its own, and the old pod serves until the new o
 **Only an update shows such a fault.** A render, a test with the images and a first installation all pass,
 because there every pod waits for a class that does not exist yet. So a change to what a pod mounts is
 tried as an update of an installation that runs.
+
+## Sign-in
+
+`auth` signs every sign-in, and seven services check it: `user`, `wallet`, `transfer`, `notify`,
+`gamification`, `offramp` and `earn-vault`. They share no secret for that.
+
+- **Two seeds, `sign-seed-a` and `sign-seed-b`.** The birth Job makes both, nobody ever sees one, and `auth`
+  works a pair of keys out from each. `auth` has a ServiceAccount of its own, and the store shows the seeds
+  to that one alone.
+- **The seven ask `auth` for the public halves** at `http://<release>-auth/.well-known/jwks.json`, at their
+  start and every five minutes. Until the first answer they are not ready. When `auth` is away later, they go
+  on for an hour.
+- **Whoever answered at that address in the place of `auth` could sign in as anybody.** So no value names
+  another one, no public path leads there, and `tests/payments.sh` (A2, A3) is red when it leads to any pod but
+  those of `auth`. The border is the right to create pods and Services in the namespace.
+- **`auth` calls `user` and `wallet` with a token of its account** that lives ten minutes, and has none of the
+  secrets of the others. They check it with the public keys of the cluster.
+
+**Change the key, and nobody is signed out:** two updates, never both in one.
+
+1. The other word in `signInSeed` (`a` or `b`): that seed signs from now on. Then wait seven days, as long as a
+   session can be renewed.
+2. One more at the `epoch` of the seed that no longer signs. The next change can begin when every pod of
+   `auth` is new and five minutes have passed.
+
+**Somebody may have seen a seed:** then he may have seen both. One more at both epochs, in one update. That
+signs every user out.
+
+**In a vCluster it does not work.** There a token lives ten years, whatever is asked, and `user` refuses that
+of `auth`: people sign in, and a new customer gets no record. The [function test](#function-test) finds that.
 
 ## Outside providers and hosts
 
@@ -210,7 +241,7 @@ no other**, and of each only the values named here. An order with anything else 
 | Name | Value | Why an installation chooses it |
 |---|---|---|
 | `LOG_LEVEL` | `debug`, `info`, `warn`, `error` | More lines while a fault is looked for |
-| `TRUSTED_PROXY_HOPS` | `"0"`, `"1"` | The balancer before the gateway may keep or lose the caller's address, see below |
+| `TRUSTED_PROXY_HOPS` | `"0"` | Nothing to choose until the gateway passes the caller's address on, see below |
 | `VENDORS_LIVE` | `"true"`, `"false"` | Whether money is real. Only with the main network and without test phones |
 | `SOLANA_CLUSTER` | `devnet`, `mainnet-beta` | The network of the server's own work. The default is the test network |
 | `SOLANA_RPC_URL`, `DEVNET_SOLANA_RPC_URL`, `MAINNET_SOLANA_RPC_URL` | `https://<host>` | A Solana node of its own. Empty: the public one |
@@ -258,32 +289,36 @@ money are paid out with every word. It is no part of an order, and neither is th
 - **From `wallet` on there is no way back** to a chart, values or images from before, nor to a network without
   the address: a link that holds money could not be paid out.
 
-`TRUSTED_PROXY_HOPS` is `"0"`: no `X-Forwarded-For` is believed, and limits per address count
-everybody behind the gateway as one caller. The balancer in front of the gateway can lose the
-caller's address, so set it to `"1"` only once a live request is seen to carry it in the last place
-of that header. The web server of the public site shows it: send
-`curl -H 'X-Forwarded-For: 192.0.2.1' https://<host of the site>/` from an address you know, and read
-the last field of that line in the log of `web`. Only if it ends with your own address, set `"1"`.
+`TRUSTED_PROXY_HOPS` is `"0"` and takes nothing else: no `X-Forwarded-For` is believed. The balancer in
+front of the gateway passes its own address on, not that of the caller, so everybody behind the gateway
+counts as one caller, and the limits are made for that. With `"1"` they would be those of a single
+person: five sign-ins in ten minutes for all customers together.
+
+The value `"1"` comes back into the chart when the gateway passes the address on. The web server of the public
+site shows it: send `curl -H 'X-Forwarded-For: 192.0.2.1' https://<host of the site>/` from an address you
+know, and read the last field of that line in the log of `web`. It has to end with your own address.
 
 ## Cache
 
-Ping keeps claims, payout records with their guards against a double payment, sessions, paired
-devices and run-time settings in the cache and nowhere else. So the Valkey of this chart is a store:
+Ping keeps claims, payout records with their guards against a double payment and run-time settings in
+the cache and nowhere else. `auth` keeps sessions and paired devices in one of its own (`cache.ofAuth`),
+because its account cannot read the password of the other. So each Valkey of this chart is a store:
 an append-only file on a volume, written to the disk before each answer, `noeviction`, one server,
-no cluster mode because one script uses several keys. **Losing the volume can pay out twice.** No
-backup of it exists; until one does and was restored once, move test money only. Helm leaves the
-volume in place when Ping is uninstalled or `cache.install` is turned off: installed again under the
-same name, Ping finds the old records.
+no cluster mode because one script uses several keys. **Losing the volume of the first can pay out
+twice;** losing that of `auth` signs every user out. No backup of either exists; until one does and was
+restored once, move test money only. Helm leaves the volumes in place when Ping is uninstalled or
+`cache.install` is turned off: installed again under the same name, Ping finds the old records.
 
-**What a backup must hold:** the databases `ledger`, `transfer` and `usersvc`, and this volume, all of
-one moment. The platform makes none by installing Ping.
+**What a backup must hold:** the databases `ledger`, `transfer` and `usersvc`, and the volume of the first,
+all of one moment. The platform makes none by installing Ping.
 
-**A change of its pod starts the server anew, on the same data.** Only with images of `transfer` and
+**A change of its pod starts a server anew, on the same data.** For the first one only with images of `transfer` and
 `wallet` that contain Ping's commit `ac7e86f2`: older ones do not find it again. `tests/payments.sh` (R1) stops
 such a change until somebody has written down why the images on offer survive it.
 
-`cache.install: false` takes another cache of the same namespace by `cache.external`: its address, and
-the place of its password in OpenBao. It must keep the four properties above.
+`cache.install: false` takes another cache of the same namespace by `cache.external`, for `auth` too: its
+address, and the place of its password in OpenBao. It must keep the four properties above. That place is one
+which every pod of the namespace can read, and so are the sessions then.
 
 ## Public paths
 
@@ -348,7 +383,7 @@ One template makes every Deployment and its Service from `services` on top of `s
 
 - **One pod each.** `services.<name>.replicas: 2` adds a second one, a spread over two machines and
   a disruption budget.
-- **One region.** The card allows `singleton` alone: the cache runs once, on one volume.
+- **One region.** The card allows `singleton` alone: each cache runs once, on one volume.
 - **An update stops nothing.** The new pod must be ready before the old one goes
   (`serviceDefaults.rollingUpdate`), and one that never becomes ready replaces nothing. This needs
   room for a second pod of what changes: a changed setting restarts the 14 back-end services, new
@@ -362,9 +397,10 @@ One template makes every Deployment and its Service from `services` on top of `s
 - **Two copies of a service do no harm** in that time. Two of them do something by themselves: the
   claim repair of `transfer` never makes a second claim, and `compliance` replaces the sanctions
   list in one step. `strategy: Recreate` is there for a service of which this is not true.
-- **The cache and the gate stop first:** the volume of the cache takes one server, and with one pod
+- **The caches and the gate stop first:** the volume of a cache takes one server, and with one pod
   the platform's own check asks it of the gate. An update of the gate leaves only the back office
-  away for a moment. An update of the cache leaves nine services without it until it is back.
+  away for a moment. An update of the first cache leaves eight services without it until it is back, and
+  while that of `auth` is away nobody can sign in.
 - **The images of the gate, the cache and curl are not ours.** They stand in
   [values.yaml](chart/values.yaml) and [Chart.yaml](chart/Chart.yaml) by tag and digest, and no bot of
   this repository reads them there. The team of Ping, which maintains this card, follows the security
@@ -379,7 +415,7 @@ One template makes every Deployment and its Service from `services` on top of `s
   size limit.
 
 `services.<name>.enabled: false` takes a service away with its public paths and its address at the
-services that call it.
+services that call it. `auth` cannot go while one of the seven that check a sign-in is on.
 
 To add a service: an entry under `services` with its `calls` and `secrets`, a line under `routes` if
 it is public, and the tables of [chart/tests/render.sh](chart/tests/render.sh).
@@ -395,8 +431,8 @@ refuses it on the main network. The program and its contract live in the reposit
 | A public name | `merchant.host` | One name for shops and buyers. Port 8081 is for `wallet` and the probes: it has a Service of its own, no route, and only the pod of `wallet` reaches it |
 | Two logins of one PostgreSQL server | `merchant.database` | Two entries of `bp-postgres`, each with a login and a database. The first owns the database: only the container `migrate` mounts it, which ends before the program starts. The program enters that database with the second login, which can delete no record; the second database stays empty. That login gets its rights when the tables are made, once: a different one later gets none |
 | The shops | `merchant.shops` | The program reads the list at its start, so a change starts new pods. `eventUrl` is the only thing that opens a way out, to its host on port 443. The program refuses an address inside the cluster, so a shop beside it is reached by its public name. The first `wallet` of a shop is written into the database and stays: another one for the same id stops the start, and so does one wallet for two shops |
-| The shops once more | `wallet.merchants` | The list that `wallet` keeps for itself: it lets nobody pay a receiver that this list does not name. A second person writes it, nobody copies it, and the render stops when the two differ. A shop that is off needs its entry too, with the same wallet, because the program writes down the first wallet of that one as well. With a shop in it `wallet` and the gateway show each other a token of their account, for ten minutes, and check it with the public keys of the cluster, so the cluster has to serve `cilium.io/v2`, and `networkPolicy.denyOthers` has to stay on |
-| Whether the app pays them | `merchant.payInApp` | `true`. With `false` `wallet` and the gateway have no way to each other: no token, no rule, no Service for port 8081, and `helm test` does not ask for one. The two lists are compared all the same. It is `false` as long as the image of one of the two does not hold these payments (that of `wallet` does when its source reads `MERCHANT_LIST_PATH`), and where the tokens of the cluster live longer than ten minutes |
+| The shops once more | `wallet.merchants` | The list that `wallet` keeps for itself: it lets nobody pay a receiver that this list does not name. A second person writes it, nobody copies it, and the render stops when the two differ. A shop that is off needs its entry too, with the same wallet, because the program writes down the first wallet of that one as well. With a shop in it `wallet` and the gateway show each other a token of their account, for ten minutes, and check it with the public keys of the cluster, so `networkPolicy.denyOthers` has to stay on |
+| Whether the app pays them | `merchant.payInApp` | `true`. With `false` `wallet` and the gateway have no way to each other: no token, no rule, no Service for port 8081, and `helm test` does not ask for one. The two lists are compared all the same. It is `false` as long as the image of one of the two does not hold these payments (that of `wallet` does when its source reads `MERCHANT_LIST_PATH`), and for no other reason |
 
 **The birth Job makes the two secrets of a shop**, 48 letters and digits each, and nobody carries
 them. The shop mounts the same paths with a SecretProviderClass of its own, key `password`:
@@ -417,7 +453,8 @@ are asked and with which setting `migrate` runs, as a Job by hand, before it is 
 ## Network rules
 
 Every pod is closed in both directions, but for the namespace, DNS and OpenBao as targets. Open are
-the calls of `calls`, the users of the cache, the jobs that are on, the gate, the gateway for the
+the calls of `calls`, the users of each cache, the API of the cluster for those that check a token with its
+public keys (`user`, `wallet` and the payment gateway), the jobs that are on, the gate, the gateway for the
 public services, and the hosts of `vendors`, by name on TCP 443.
 
 Rules only add up, and the baseline of an Organization lets all pods of its namespace talk to each
@@ -427,7 +464,7 @@ other, those of another product too. In Cilium a deny wins over every allow, so
 | Object | Closes |
 |---|---|
 | `<release>-fence-deny` | Every pod of Ping, for every pod that is not of this release. The gateway is no pod and still reaches the public services |
-| `<release>-alone-deny` | The way from the claim pages, the site, the cache and every service without database, cache and `calls` to any pod but DNS, and to the Kubernetes API |
+| `<release>-alone-deny` | The way from the claim pages, the site, the caches and every service without database, cache and `calls` to any pod but DNS, and to the Kubernetes API |
 
 Neither one covers the PostgreSQL server: its pods belong to another release, and its own Jobs reach
 it from the same namespace.
@@ -437,7 +474,7 @@ it from the same namespace.
 
 | Pod | It is | Must be closed | Must be open |
 |---|---|---|---|
-| `<release>-fence-test` | A pod of somebody else, by its labels | The cache, `auth`, `user`, the payment gateway | The PostgreSQL server |
+| `<release>-fence-test` | A pod of somebody else, by its labels | Both caches, `auth`, `user`, the payment gateway | The PostgreSQL server |
 | `<release>-alone-test` | A claim page, by its labels, that no Service sends a buyer to | `user`, the PostgreSQL server, the Kubernetes API | DNS |
 
 The result is the exit code, the last line of the log and the termination message of each Pod. With
@@ -452,8 +489,9 @@ The hosts of a service come from each enabled entry of `vendors` that names it. 
 stands there for the host in its value, so a new address in `settings` opens its own host and closes
 the old one. A host inside the cluster is refused in both, by the last word of its name.
 
-Where the cluster does not serve `CiliumNetworkPolicy`, no rule can name a host. The same services
-may then call every public address on port 443.
+**An install on a cluster that does not serve `CiliumNetworkPolicy` is refused.** No other rule can name a
+host, or open the API of the cluster for a few pods alone. A render without a cluster contains every rule.
+`networkPolicy.enabled: false` takes all of them away, for a cluster whose rules somebody else writes.
 
 ## Jobs
 
@@ -485,6 +523,11 @@ With `functionTest.enabled`, `helm test` starts one Pod. It waits until `auth`, 
 number nobody has: without the internal secret it must be refused, with it the answer must be
 "nobody". So a wrong secret, a database that is away or a missing table is found. The test writes
 nothing and needs no internet, so it says nothing about Solana or a provider.
+
+Last it asks `user` with a token of its own account, which must be refused with 401. The token has to live as
+long as was asked and to name the issuer that Ping expects (`clusterIssuer`). When one of these fails, `user`
+refuses the token of `auth` as well. Nothing else shows that: `auth` goes on, and only its log says that a new
+customer has no record.
 
 With the payment gateway on, `merchant.testShop` names a shop, and a second Pod makes the first calls
 of that shop by the public name, with the token from the path the shop mounts: without a token and with

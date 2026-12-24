@@ -29,10 +29,13 @@ python3 "$CHECK" --chart bp-ping --release ping < "$TMP/on.yaml"
 helm template ping "$CHART_DIR" -f "$CI" --show-only templates/tests/function-test.yaml > "$TMP/test.yaml"
 pod() { yq ea -N "select(.kind == \"Pod\") | $1" "$TMP/test.yaml"; }
 rule() { yq ea -N "select(.kind == \"NetworkPolicy\") | $1" "$TMP/test.yaml"; }
-[ "$(pod '.spec.containers[0].env[] | .name + "=" + .value' | tr '\n' '|')" = "READY_URLS=http://ping-auth/readyz http://ping-claim/readyz http://ping-ledger/readyz http://ping-transfer/health/ready http://ping-user/readyz|USER_URL=http://ping-user|WAIT_SECONDS=240|" ] \
+[ "$(pod '.spec.containers[0].env[] | .name + "=" + .value' | tr '\n' '|')" = "READY_URLS=http://ping-auth/readyz http://ping-claim/readyz http://ping-ledger/readyz http://ping-transfer/health/ready http://ping-user/readyz|USER_URL=http://ping-user|WAIT_SECONDS=240|ISSUER=https://kubernetes.default.svc.cluster.local|LIFE=600|" ] \
   || fail "the test does not wait for the five services that own a store"
-[ "$(pod '.spec.volumes[] | .name + "=" + .csi.volumeAttributes.secretProviderClass' | sed 's/-[0-9a-f]\{8\}$//' | tr '\n' ' ')" = "internal=ping-jobs " ] \
+[ "$(pod '.spec.volumes[] | select(.csi) | .name + "=" + .csi.volumeAttributes.secretProviderClass' | sed 's/-[0-9a-f]\{8\}$//' | tr '\n' ' ')" = "internal=ping-jobs " ] \
   || fail "the test does not mount the internal secret, and it alone, as a file"
+[ "$(pod '.spec.volumes[] | select(.projected) | .projected.sources[].serviceAccountToken | .audience + " " + (.expirationSeconds | tostring) + " " + .path')" = "user 600 token" ] \
+  || fail "the test does not hold one token, for the user service and ten minutes"
+[ "$(pod '.spec.serviceAccountName')" = ping ] || fail "the test runs as another account than one that the user service has to refuse"
 [ "$(rule '.spec.podSelector.matchExpressions[0].values | join(" ")')" = "auth claim ledger transfer user" ] \
   || fail "the network rule of the test opens another set of services than the test asks"
 [ "$(rule '.spec.ingress[0].from[0].podSelector.matchLabels."app.kubernetes.io/component"')" = "$(pod '.metadata.labels."app.kubernetes.io/component"')" ] \
@@ -40,21 +43,26 @@ rule() { yq ea -N "select(.kind == \"NetworkPolicy\") | $1" "$TMP/test.yaml"; }
 [ "$(rule '.metadata.annotations."helm.sh/hook"')" = "test" ] || fail "the network rule outlives the test"
 
 echo "[function-test] Case 1b: its script, with answers of our choice"
-# A curl of our own: each address is ready, and the question gets $WITH or $WITHOUT the internal secret.
+# A curl of our own: each address is ready, the question gets $WITH or $WITHOUT the internal secret, and the
+# token of another account than that of auth gets $STRANGER. What the token itself says: payments.sh, C6.
 mkdir "$TMP/bin"
 cat > "$TMP/bin/curl" <<'CURL'
 #!/bin/sh
 case "$*" in
+  *"token@$TOKEN"*'Authorization: Bearer {{token:trim}}'*/users/internal/create-or-fetch) printf %s "${STRANGER:-401}" ;;
   *http_code*x-internal-secret*) printf %s "$WITH" ;;
   *http_code*) printf %s "$WITHOUT" ;;
 esac
 CURL
 chmod +x "$TMP/bin/curl"
-pod '.spec.containers[0].args[0]' > "$TMP/script.sh"
+export TOKEN="$TMP/token"
+printf 'x.%s.x' "$(printf '{"iss":"https://kubernetes.default.svc.cluster.local","iat":1766569400,"exp":1766570000}' | base64 -w0 | tr -d '=' | tr '/+' '_-')" > "$TOKEN"
+pod '.spec.containers[0].args[0]' | sed "s#=/run/tokens/user/token#=$TOKEN#" > "$TMP/script.sh"
 # answers <code without the secret> <code with it> <exit code> <what the last line says>
 answers() {
   local code=0
   env PATH="$TMP/bin:$PATH" WITHOUT="$1" WITH="$2" READY_URLS=http://ping-user/readyz USER_URL=http://ping-user WAIT_SECONDS=1 \
+    ISSUER=https://kubernetes.default.svc.cluster.local LIFE=600 \
     sh "$TMP/script.sh" > "$TMP/said.txt" 2>&1 || code=$?
   [ "$code" = "$3" ] && grep -q -F -- "$4" <<<"$(tail -1 "$TMP/said.txt")" || fail "with the answers $1 and $2 it ends with $code: $(cat "$TMP/said.txt")"
 }
@@ -63,6 +71,7 @@ answers 404 404 1 "FUNCTION-TEST fail bp-ping an internal question without the s
 answers 200 404 1 "without the secret got 200, not 401"
 answers 401 401 1 "the question for an unknown phone number got 401, not 404"
 answers 401 503 1 "the question for an unknown phone number got 503, not 404"
+STRANGER=503 answers 401 404 1 "a token of another account than that of auth got 503 from the user service, not 401"
 
 echo "[function-test] Case 2: nothing bound, no test"
 helm template ping "$CHART_DIR" > "$TMP/off.yaml"

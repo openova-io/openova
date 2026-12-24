@@ -2,16 +2,16 @@
 # bp-ping chart test: bash products/ping/chart/tests/render.sh [<chart dir>]
 # Without an argument it tests the chart it lives in. Needs helm, yq, jq and awk.
 #
-# U  Nothing bound (the defaults): the two ServiceAccounts and the network fence, whole; no workload.
+# U  Nothing bound (the defaults): the three ServiceAccounts and the network fence, whole; no workload.
 # D  The defaults: whatever runs an image that is not ours is off, no host outside is open, and the
 #    images of Ping are the platform's, by tag and digest once they are published.
-# M  The three bindings, published images, the cache and the birth Job alone: 15 services and the
-#    cache, one pod each, on the test network, with no payout, public route, job, gate or fixed
+# M  The three bindings, published images, the caches and the birth Job alone: 15 services and the
+#    two caches, one pod each, on the test network, with no payout, public route, job, gate or fixed
 #    sign-in code. And the same with a cache from elsewhere: no switch on, no registry needed.
 # W  Every pod of ci/render-values.yaml (everything on): non-root by number, read-only root, no
 #    privilege, no API token, requests and limits, probes, an image by tag and digest through the
 #    registry of the installation, listed for a release, with the pull secret; the port of each
-#    service; on an update the new pod of a service is ready before the old one goes, only the cache
+#    service; on an update the new pod of a service is ready before the old one goes, only the caches
 #    and the gate stop first; a budget and a spread with two pods only.
 # S  Services: ClusterIP only, each selecting its own pods; no NodePort, LoadBalancer or Ingress.
 # C  Credentials: no Secret object, no reference to one, no ExternalSecret, no RBAC object. A
@@ -21,7 +21,7 @@
 #    that reads it. The database files are the keys of the postgres v1 contract in its order,
 #    wherever they lie. No setting is given both as a value and as a file. A raised epoch starts new
 #    pods.
-# V  The cache: a store (append-only, fsync always, no eviction), its password in no argument, one
+# V  The cache of all services but auth, whose own is the same (payments.sh, A10): a store (append-only, fsync always, no eviction), its password in no argument, one
 #    volume that stays, a probe that an open server fails; and with cache.install false the address and
 #    the password's place by value.
 # R  The public paths, exactly the table below, and nothing inside made public. Every route, the
@@ -29,7 +29,7 @@
 # G  The gate of the back office: its arguments whole and quoted, the client public with PKCE and one
 #    exact redirect, an id of its own for each release, no other way to the back office or the config
 #    service.
-# N  Network rules: the fence, the callers of each service, the users of the cache, the hosts
+# N  Network rules: the fence, the callers of each service, the users of each cache, the hosts
 #    outside the cluster each service calls, the gateway for exactly the public services.
 # J  Jobs: off by default; no overlap, no retry, no shell; the answer each accepts and refuses.
 # P  The values the platform adds to those of an order: admitted, and OpenBao is asked at the
@@ -112,8 +112,8 @@ done
 
 echo "U  nothing bound"
 render off
-is "U1 the two ServiceAccounts and the fence, nothing else" \
-  "$(j off '[.[].kind] | unique | join(" ")') $(j off '[of("ServiceAccount") | .metadata.name] | names')" "NetworkPolicy ServiceAccount ping ping-gate"
+is "U1 the three ServiceAccounts and the fence, nothing else" \
+  "$(j off '[.[].kind] | unique | join(" ")') $(j off '[of("ServiceAccount") | .metadata.name] | names')" "CiliumNetworkPolicy NetworkPolicy ServiceAccount ping ping-auth ping-gate"
 is "U2 no account mounts a token of the Kubernetes API" "$(j off '[of("ServiceAccount") | .automountServiceAccountToken] | unique | tostring')" "[false]"
 
 echo "D  the defaults"
@@ -130,7 +130,7 @@ is "D4 a bound release names the first image that is not published" "$(helm temp
 echo "M  bound, everything else left out"
 render min "${BOUND[@]}" "${ORDER[@]}"
 BACKEND="auth claim compliance config earn-vault fx gamification ledger notify offramp token transfer user wallet"
-is "M1 15 services and the cache, no payout service" "$(j min '[of("Deployment") | comp] | names')" "$(echo "${BACKEND/ offramp/} web web-claim valkey" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+is "M1 15 services and the two caches, no payout service" "$(j min '[of("Deployment") | comp] | names')" "$(echo "${BACKEND/ offramp/} web web-claim valkey auth-valkey" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')"
 is "M2 one pod each" "$(j min '[of("Deployment") | .spec.replicas] | unique | tostring')" "[1]"
 is "M3 no route, job, gate or budget" "$(j min '[.[] | select(.kind == "HTTPRoute" or .kind == "CronJob" or .kind == "PodDisruptionBudget" or (.metadata.name | test("sso-registration|gate-cookie")))] | length')" 0
 is "M4 the test network, no broker, nothing live" "$(j min 'one("ConfigMap"; "ping-settings").data | [.SOLANA_CLUSTER, .SOLANA_RPC_URL, .KAFKA_BROKERS, .VENDORS_LIVE] | join("|")')" "devnet|https://api.devnet.solana.com||false"
@@ -150,7 +150,7 @@ is "M10 of a live order on the main network, whole: nothing of the test network 
 render node "${BOUND[@]}" "${ORDER[@]}" --set-string settings.SOLANA_CLUSTER=mainnet-beta,settings.MAINNET_SOLANA_RPC_URL=https://node.example.com,settings.MIN_APP_BUILD_IOS=364,settings.MIN_APP_BUILD_ANDROID=25
 is "M10 a node of the order's own is that of the server's work too" "$(settings node | grep SOLANA_RPC_URL= | LC_ALL=C sort | tr '\n' ' ')" "DEVNET_SOLANA_RPC_URL=https://api.devnet.solana.com MAINNET_SOLANA_RPC_URL=https://node.example.com SOLANA_RPC_URL=https://node.example.com "
 is "M8 nothing has the address of the payout service" "$(grep -c -E 'OFFRAMP_SERVICE_URL|ping-offramp' "$TMP/min.yaml" || true)" 0
-is "M7 the birth Job writes the three values something reads" "$(grep -o 'default/sa/[^ ]* [0-9]* 0 - self' "$TMP/min.yaml" | tr '\n' '|')" "default/sa/ping/ping-cache-password/e1 48 0 - self|default/sa/ping/ping-internal/e1 48 0 - self|default/sa/ping/ping-jwt/e1 48 0 - self|"
+is "M7 the birth Job writes the five values something reads" "$(grep -o 'default/sa/[^ ]* [0-9]* 0 - self' "$TMP/min.yaml" | tr '\n' '|')" "default/sa/ping-auth/ping-auth-cache-password/e1 48 0 - self|default/sa/ping/ping-cache-password/e1 48 0 - self|default/sa/ping/ping-internal/e1 48 0 - self|default/sa/ping-auth/ping-sign-seed-a/e1 64 0 - self|default/sa/ping-auth/ping-sign-seed-b/e1 64 0 - self|"
 render bare "${BOUND[@]}" --set cache.external.url=redis://cache.default.svc:6379,cache.external.passwordPath=mounted/data/default/shared/cache/e1 --api-versions cilium.io/v2
 is "M9 with a cache from elsewhere no switch is on: only images of Ping, from where they are published" "$(j bare '[images | sub("ping-[a-z-]+:0[.]0[.]0-test@sha256:0{64}$"; "ping-<name>")] | unique | join(" ")')" "ghcr.io/openova-io/openova/ping-<name>"
 is "M9 and no Job, no test, no volume" "$(j bare '[.[] | select(.kind == "Job" or .kind == "Pod" or .kind == "CronJob" or .kind == "PersistentVolumeClaim") | .kind + "/" + .metadata.name] | names')" ""
@@ -159,8 +159,7 @@ is "M9 and no Job, no test, no volume" "$(j bare '[.[] | select(.kind == "Job" o
 ways_out() { j "$1" '[.[] | select(.kind == "NetworkPolicy" or .kind == "CiliumNetworkPolicy" or .kind == "CiliumClusterwideNetworkPolicy") | . as $p | (.spec, .specs[]?) | .egress[]?
   | select(if $p.kind == "NetworkPolicy" then (.to // []) | length == 0 or any(.[]; has("ipBlock")) else ((.toEndpoints // []) | length == 0) or (keys - ["toEndpoints", "toPorts"] != []) end)
   | $p.kind + "/" + $p.metadata.name] | unique | join(" ")'; }
-is "M9 no way out of the cluster, in no policy" "$(ways_out bare)" ""
-is "M9 nor where the cluster serves no Cilium rules" "$(ways_out min)" ""
+is "M9 no way out of the cluster: the one rule that names no pods leads to its API, for those that check a token" "$(ways_out bare) $(j bare 'one("CiliumNetworkPolicy"; "ping-cluster-keys").spec | [.egress[] | keys[] | select(IN("toEndpoints", "toPorts") | not)], [.egress[].toEntities[]?], [.endpointSelector.matchExpressions[].values[]] | names' | xargs)" "CiliumNetworkPolicy/ping-cluster-keys toEntities kube-apiserver user wallet"
 
 echo "W  every pod, everything on"
 render on -f "$CI" --api-versions cilium.io/v2
@@ -218,13 +217,13 @@ is "W4 the images that are not ours are the three of values.yaml, the birth Job'
 is "W4 the cache is the image the platform names" "$(value '.cache.image | .repository + ":" + .tag + "@" + .digest')" "proxy-dockerhub/valkey/valkey:8.1.13-alpine@sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1"
 is "W4 Chart.yaml lists their public names, and an image of Ping exactly when it is published" "$(yq '.annotations["artifacthub.io/images"]' "$CHART/Chart.yaml" | yq -r '.[].image' | LC_ALL=C sort)" \
   "$({ echo "$PROXIED" | sed 's|^proxy-dockerhub/|docker.io/|; s|^proxy-quay/|quay.io/|'; value '.services[].image | select(.tag != "" and .digest != "") | .repository + ":" + .tag + "@" + .digest'; } | LC_ALL=C sort)"
-PORTS="auth=3001 back-office=8080 claim=3006 compliance=3011 config=3010 earn-vault=3015 fx=3004 gamification=3009 gate=4180 ledger=3005 notify=3008 offramp=3007 token=3010 transfer=3000 user=3002 valkey=6379 wallet=3003 web-claim=3100 web=8080"
+PORTS="auth=3001 auth-valkey=6379 back-office=8080 claim=3006 compliance=3011 config=3010 earn-vault=3015 fx=3004 gamification=3009 gate=4180 ledger=3005 notify=3008 offramp=3007 token=3010 transfer=3000 user=3002 valkey=6379 wallet=3003 web-claim=3100 web=8080"
 is "W5 the port of each Deployment" "$(j on '[of("Deployment") | comp + "=" + (.spec.template.spec.containers[0].ports[0].containerPort | tostring)] | names')" "$(echo "$PORTS" | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 is "W5 each back-end service is told that port" "$(j on '[of("Deployment") | .spec.template.spec.containers[0] | select(.envFrom) | select(.ports[0].containerPort != ((.env[] | select(.name == "API_PORT").value) | tonumber)) | .name] | names')" ""
 is "W5 the 14 back-end services read the settings" "$(j on '[of("Deployment") | select(.spec.template.spec.containers[0].envFrom) | comp] | names')" "$BACKEND"
 UPDATE='[of("Deployment") | comp + "=" + (.spec.strategy | if .type == "RollingUpdate" then .rollingUpdate | "\(.maxSurge)/\(.maxUnavailable)" else .type end)]'
 is "W6 on an update the new pod of compliance is ready before the old one goes" "$(j on "$UPDATE"' | map(select(startswith("compliance="))) | names')" "compliance=1/0"
-is "W6 so it is with every service; only the cache and the gate stop first" "$(j on "$UPDATE"' | map(select(endswith("=1/0") | not)) | names')" "gate=0/1 valkey=Recreate"
+is "W6 so it is with every service; only the caches and the gate stop first" "$(j on "$UPDATE"' | map(select(endswith("=1/0") | not)) | names')" "auth-valkey=Recreate gate=0/1 valkey=Recreate"
 render first -f "$CI" --set services.fx.rollingUpdate.maxSurge=0,services.fx.rollingUpdate.maxUnavailable=1,services.token.strategy=Recreate
 is "W6 one service can be told to stop first" "$(j first "$UPDATE"' | map(select(test("^(fx|token|user)="))) | names')" "fx=0/1 token=Recreate user=1/0"
 is "W6 the memory of compliance: 116 MiB while it loads the list" "$(j on 'one("Deployment"; "ping-compliance").spec.template.spec.containers[0].resources | .requests.memory + " " + .limits.memory')" "128Mi 256Mi"
@@ -237,7 +236,7 @@ is "W9 the health paths are those each program answers" "$(j on '[of("Deployment
 /ping /ready: oauth2-proxy"
 is "W10 every folder a program writes to is a volume" "$(j on '[of("Deployment") | {name: comp, at: ([.spec.template.spec.containers[0].volumeMounts[]? | select(.readOnly != true) | .mountPath] | names)}] | group_by(.at)[] | .[0].at + ": " + ([.[].name] | names)')" ": gate
 /app/apps/web-claim/.next/cache /tmp: web-claim
-/data /run/valkey: valkey
+/data /run/valkey: auth-valkey valkey
 /run /tmp /var/cache/nginx: back-office web
 /tmp: $BACKEND"
 
@@ -253,24 +252,25 @@ is "C1 no address with a password in it" "$(grep -c -E '://[^/ "]*:[^/ "]+@' "$T
 SECRETISH='(SECRET|SECRET_KEY|PASSWORD|TOKEN|API_KEY|PRIVATE_KEY|PRIVATE_KEY_BASE64|_SID|_NUMBER)$|^(POSTGRES|SOLANA_RPC)_URL$'
 is "C2 no variable holds a credential" "$(j on "[pods | . as \$o | pod | all_containers[] | .env[]? | select(.name | test(\"$SECRETISH\")) | \$o.metadata.name + \":\" + .name] | names")" ""
 is "C2 no setting is a credential" "$(j on "[one(\"ConfigMap\"; \"ping-settings\").data | keys[] | select(test(\"$SECRETISH\"))] | names")" ""
-is "C2 every *_FILE variable is a path of a mounted folder" "$(j on '[of("Deployment") | .spec.template.spec.containers[0].env[]? | select(.name | endswith("_FILE")) | select(.value | test("^/run/secrets/(ping/[a-z][a-z0-9-]*|vendors/[a-z-]+/[A-Z][A-Z0-9_]*)$") | not) | .name] | names')" ""
+is "C2 every *_FILE variable is a path of a mounted folder, the seeds of the sign-in two" "$(j on '[of("Deployment") | .spec.template.spec.containers[0].env[]? | select(.name | endswith("_FILE")) | select(.value | test("^/run/secrets/(ping/[a-z][a-z0-9-]*|vendors/[a-z-]+/[A-Z][A-Z0-9_]*|ping/sign-seed-a,/run/secrets/ping/sign-seed-b)$") | not) | .name] | names')" ""
 is "C3 the class of each service lists exactly the generated values its variables name" \
-  "$(j on '[of("SecretProviderClass") | select(comp | test("^(binding-|vendors-|jobs$|valkey$|gate$)") | not) | comp + ":" + ([files[][0]] | sort | join(","))] | sort | .[]')" \
-  "$(j on '[of("Deployment") | [.spec.template.spec.containers[0].env[]? | select(.name | endswith("_FILE")) | .value | select(startswith("/run/secrets/ping/")) | sub("^.*/"; "")] as $f | select($f | length > 0) | comp + ":" + ($f | unique | join(","))] | sort | .[]')"
+  "$(j on '[of("SecretProviderClass") | select(comp | test("^(binding-|vendors-|jobs$|(auth-)?valkey$|gate$)") | not) | comp + ":" + ([files[][0]] | sort | join(","))] | sort | .[]')" \
+  "$(j on '[of("Deployment") | [.spec.template.spec.containers[0].env[]? | select(.name | endswith("_FILE")) | .value | split(",")[] | select(startswith("/run/secrets/ping/")) | sub("^.*/"; "")] as $f | select($f | length > 0) | comp + ":" + ($f | unique | join(","))] | sort | .[]')"
 is "C3 the class of each entry of vendors that is on lists exactly its credentials, and one that is off has none" \
   "$(j on '[of("SecretProviderClass") | select(comp | startswith("vendors-")) | (comp | ltrimstr("vendors-")) + ":" + ([files[] | .[0] + "=" + .[1] + "#" + .[2]] | join(","))] | sort | .[]')" \
   "$(yq -o=json '.vendors' "$CI" | jq -r '[to_entries[] | select(.value.enabled and .value.credentials) | .key + ":" + ([.value.credentials | to_entries | sort_by(.key)[] | .key + "=mounted/data/default/shared/user-" + .value + "/e1#value"] | join(","))] | sort | .[]')"
 is "C3 each pod mounts the classes its variables lead to, its database and nothing else, each at its folder" \
   "$(j on '[of("Deployment") | . as $o | .spec.template.spec | . as $s | .volumes[]? | select(.csi) | . as $v | if .csi.driver != "secrets-store.csi.k8s.io" or .csi.readOnly != true then "?" else $o.metadata.name + " " + .csi.volumeAttributes.secretProviderClass + " " + ([$s.containers[0].volumeMounts[] | select(.name == $v.name and .readOnly) | .mountPath] | join(",")) end] | sort | .[]')" \
-  "$(j on '[of("Deployment") | . as $o | ([.spec.template.spec.containers[0].env[]? | if .name == "POSTGRES_BINDING_DIR" then "ping-binding-" + (.value | ltrimstr("/bindings/")) + " " + .value elif (.name | endswith("_FILE")) then (.value | capture("^/run/secrets/(?<d>.*)/[^/]+$").d) as $d | (if $d == "ping" then $o.metadata.name else "ping-" + ($d | gsub("/"; "-")) end) + " /run/secrets/" + $d else empty end] | unique | .[]), (select(comp == "gate" or comp == "valkey") | $o.metadata.name + " /run/secrets/ping") | $o.metadata.name + " " + .] | sort | .[]')"
+  "$(j on '[of("Deployment") | . as $o | ([.spec.template.spec.containers[0].env[]? | if .name == "POSTGRES_BINDING_DIR" then "ping-binding-" + (.value | ltrimstr("/bindings/")) + " " + .value elif (.name | endswith("_FILE")) then (.value | split(",")[] | capture("^/run/secrets/(?<d>.*)/[^/]+$").d) as $d | (if $d == "ping" then $o.metadata.name else "ping-" + ($d | gsub("/"; "-")) end) + " /run/secrets/" + $d else empty end] | unique | .[]), (select(comp | IN("gate", "valkey", "auth-valkey")) | $o.metadata.name + " /run/secrets/ping") | $o.metadata.name + " " + .] | sort | .[]')"
 render vendoroff -f "$CI" --set vendors.acme-payout.enabled=false
 is "C3 an entry turned off takes its volume, its class, its variable and its host along" "$(grep -c -E 'acme-payout|ACMEPAY_API_KEY|matchName: "payout\.example\.com"' "$TMP/vendoroff.yaml" || true)" 0
 users() { j on "[of(\"Deployment\") | select(any(.spec.template.spec.containers[0].env[]?; .name == \"$1\")) | comp] | names"; }
 CACHED="auth claim compliance config gamification notify offramp transfer wallet"
-is "C4 the token secret reaches all 14 services" "$(users JWT_SECRET_FILE)" "$BACKEND"
-is "C4 the internal secret" "$(users INTERNAL_SERVICE_SECRET_FILE)" "auth claim config gamification ledger notify offramp transfer user wallet"
+is "C4 the seeds of the sign-in reach auth alone, and nobody has the old secret" "$(users JWT_KEY_SEEDS_FILE), $(users JWT_SECRET_FILE)" "auth, "
+INTERNAL="claim config gamification ledger notify offramp transfer user wallet"
+is "C4 the internal secret, which auth does not have" "$(users INTERNAL_SERVICE_SECRET_FILE)" "$INTERNAL"
 is "C4 the same value for compliance and its callers" "$(users COMPLIANCE_SERVICE_TOKEN_FILE)" "claim compliance offramp wallet"
-is "C4 the cache address and its password go to the same nine" "$(users REDIS_URL)|$(users REDIS_PASSWORD_FILE)" "$CACHED|$CACHED"
+is "C4 the address of a cache and its password go to the same nine" "$(users REDIS_URL)|$(users REDIS_PASSWORD_FILE)" "$CACHED|$CACHED"
 is "C4 a provider's credential reaches exactly the services its entry of vendors names, one that is off nobody" \
   "$(j on '[of("Deployment") | [.spec.template.spec.containers[0].env[]? | select(.value | startswith("/run/secrets/vendors/")) | if .name == (.value | sub("^.*/"; "")) + "_FILE" then .name else .name + "?" end] as $v | select($v | length > 0) | comp + ": " + ($v | names)] | sort | .[]')" "auth: ACMESMS_ACCOUNT_SID_FILE ACMESMS_AUTH_TOKEN_FILE
 claim: ACMESMS_ACCOUNT_SID_FILE ACMESMS_AUTH_TOKEN_FILE SOLANA_RPC_URL_FILE
@@ -291,14 +291,15 @@ is "C5 each database is read at the place the platform names, one server or thre
 is "C5 no object names a database server" "$(grep -c -i -E 'postgresql?://|:5432|-rw\.' "$TMP/far.yaml" || true)" 0
 is "C6 OpenBao is asked as the role workload with a token of audience openbao" "$(j on '[of("SecretProviderClass") | .spec | [.provider, .parameters.openbaoAddress, .parameters.roleName, .parameters.audience] | join(" ")] | unique | join("|")')" "openbao https://openbao.openbao.svc.cluster.local:8202 workload openbao"
 BORN=$(grep -o 'default/sa/[^ ]*' "$TMP/on.yaml" | grep -v '"' | sort -u | tr '\n' ' ')
-is "C7 the birth Job writes five values" "$BORN" "default/sa/ping-gate/ping-gate-client/e1 default/sa/ping-gate/ping-gate-cookie/e1 default/sa/ping/ping-cache-password/e1 default/sa/ping/ping-internal/e1 default/sa/ping/ping-jwt/e1 "
+is "C7 the birth Job writes seven values" "$BORN" "default/sa/ping-auth/ping-auth-cache-password/e1 default/sa/ping-auth/ping-sign-seed-a/e1 default/sa/ping-auth/ping-sign-seed-b/e1 default/sa/ping-gate/ping-gate-client/e1 default/sa/ping-gate/ping-gate-cookie/e1 default/sa/ping/ping-cache-password/e1 default/sa/ping/ping-internal/e1 "
 is "C7 the pods read them there, under the key password" "$(j on '[of("SecretProviderClass") | files[] | select(.[1] | contains("/sa/")) | (.[1] | ltrimstr("mounted/data/")) + "=" + .[2]] | unique | join(" ")')" "$(echo "$BORN" | sed 's/ $//; s/ /=password /g')=password"
-is "C7 only the gate runs as the gate's account" "$(j on '[pods | . as $o | pod | select(.spec.serviceAccountName == "ping-gate") | $o.metadata.name] | names') $(j on '[pods | pod | .spec.serviceAccountName] | unique | join(" ")')" "ping-gate ping ping-gate"
+is "C7 only the gate runs as the gate's account" "$(j on '[pods | . as $o | pod | select(.spec.serviceAccountName == "ping-gate") | $o.metadata.name] | names') $(j on '[pods | pod | .spec.serviceAccountName] | unique | join(" ")')" "ping-gate ping ping-auth ping-gate"
+is "C7 and only auth and its cache as that of auth" "$(j on '[pods | . as $o | pod | select(.spec.serviceAccountName == "ping-auth") | $o.metadata.name] | names')" "ping-auth ping-auth-valkey"
 is "C9 no service gets a setting both as a value and as a file" "$(j on '(one("ConfigMap"; "ping-settings").data | keys) as $s | [of("Deployment") | .spec.template.spec.containers[0] | . as $c | ((if .envFrom then $s else [] end) + [.env[]?.name]) as $plain | $plain[] | select(endswith("_FILE")) | rtrimstr("_FILE") | select(IN($plain[])) | $c.name + ":" + .] | names')" ""
 is "C9 an address with an access key stands in no ConfigMap, and no public one takes its place" "$(settings on | grep SOLANA_RPC_URL= | tr '\n' ' ')" "DEVNET_SOLANA_RPC_URL=https://api.devnet.solana.com MAINNET_SOLANA_RPC_URL=https://api.mainnet-beta.solana.com "
-render epoch -f "$CI" --set generatedSecrets.jwt.epoch=2 --set bindings.usersvc.path=mounted/data/default/shared/binding-usersvc/e2
+render epoch -f "$CI" --set generatedSecrets.internal.epoch=2 --set bindings.usersvc.path=mounted/data/default/shared/binding-usersvc/e2
 sums() { j "$1" '[of("Deployment") | comp + "=" + .spec.template.metadata.annotations["checksum/credentials"]] | sort | .[]'; }
-is "C10 a raised epoch starts new pods of the services that read the value" "$(comm -13 <(sums on | LC_ALL=C sort) <(sums epoch | LC_ALL=C sort) | sed 's/=.*//' | tr '\n' ' ')" "$BACKEND "
+is "C10 a raised epoch starts new pods of the services that read the value" "$(comm -13 <(sums on | LC_ALL=C sort) <(sums epoch | LC_ALL=C sort) | sed 's/=.*//' | tr '\n' ' ')" "${INTERNAL/ config/ compliance config} "
 render louder -f "$CI" --set settings.LOG_LEVEL=debug
 read_settings() { j "$1" '[of("Deployment") | comp + "=" + (.spec.template.metadata.annotations["checksum/settings"] // "none")] | sort | .[]'; }
 is "C10 a changed setting starts new pods of the 14 services that read the settings" "$(comm -13 <(read_settings on | LC_ALL=C sort) <(read_settings louder | LC_ALL=C sort) | sed 's/=.*//' | tr '\n' ' ')" "$BACKEND "
@@ -308,7 +309,7 @@ is "C11 the name of a class ends with a hash, and the same values give the same 
 for n in min on epoch vendoroff role; do is "C11 every pod of $n names a class of its own release" "$(strangers $n)" ""; done
 is "C11 one name never has two contents, one content of a component never two names" "$(cd "$TMP" && jq -rn '[inputs[] | select(.kind == "SecretProviderClass") | {name: .metadata.name, of: [.metadata.labels["app.kubernetes.io/component"], .spec]}] | unique
   | [(group_by(.name), group_by(.of))[] | select(length > 1) | .[].name] | unique | join(" ")' min.raw.json on.raw.json far.raw.json epoch.raw.json vendoroff.raw.json role.raw.json address.raw.json)" ""
-is "C11 a raised epoch renames exactly the classes that ask for the value, and so starts new pods" "$(renamed on epoch)" "$(for a in $BACKEND; do printf 'ping-%s\n' "$a"; done | cat - <(echo ping-binding-usersvc) | LC_ALL=C sort | tr '\n' ' ')"
+is "C11 a raised epoch renames exactly the classes that ask for the value, and so starts new pods" "$(renamed on epoch)" "$(for a in $INTERNAL compliance jobs; do printf 'ping-%s\n' "$a"; done | cat - <(echo ping-binding-usersvc) | LC_ALL=C sort | tr '\n' ' ')"
 is "C11 the hash of a name is made of names alone: its three callers" "$(grep -rhoE 'include "ping.nameHash" .*' "$CHART/templates" | LC_ALL=C sort)" 'include "ping.nameHash" (include "ping.secretSpec" .) }}
 include "ping.nameHash" (printf "%s/%s" .Release.Namespace .Release.Name) -}}
 include "ping.nameHash" (printf "%s|%s|%s" $name (toJson .Values.imagePullSecrets) $stage) }}'
@@ -438,14 +439,16 @@ is "N1 the fence: closed, but for the namespace, DNS and OpenBao as targets" "$(
 is "N1 the same fence stands before anything is bound" "$(j off 'one("NetworkPolicy"; "ping-fence").spec | tostring')" "$(j on 'one("NetworkPolicy"; "ping-fence").spec | tostring')"
 none "N1 it selects every pod" on 'select(.metadata.labels["app.kubernetes.io/name"] != "bp-ping" or .metadata.labels["app.kubernetes.io/instance"] != "ping")'
 callers() { j "$1" '[of("NetworkPolicy") | select(comp != "network" and comp != "gate" and comp != "function-test") | comp + "<" + ([.spec.ingress[].from[].podSelector.matchExpressions[0].values[]] | sort | join(",")) + "@" + (.spec.ingress[0].ports[0].port | tostring)] | sort | .[]'; }
-CALLS="claim<transfer@3006
+CALLS="auth-valkey<auth@6379
+auth<earn-vault,gamification,notify,offramp,transfer,user,wallet@3001
+claim<transfer@3006
 compliance<claim,offramp,wallet@3011
 fx<offramp@3004
 ledger<user@3005
 notify<claim,offramp,wallet@3008
 offramp<claim,wallet@3007
 user<auth,gamification,transfer,wallet@3002
-valkey<$(echo "$CACHED" | tr ' ' ',')@6379
+valkey<$(echo "${CACHED#auth }" | tr ' ' ',')@6379
 wallet<auth,notify@3003"
 is "N2 exactly the callers of the code, without the payout service" "$(callers min)" "$(echo "$CALLS" | sed '/^offramp</d; /^fx</d; s/,offramp//')"
 is "N2 and, everything on, the jobs and the gate" "$(callers on)" "$(printf '%s\nback-office<gate@8080\nconfig<gate@3010\n' "$CALLS" | sed 's/^wallet<.*/wallet<auth,cctp-rebalance,grid-scan,notify,receive-scan,treasury-check@3003/' | LC_ALL=C sort)"
@@ -467,7 +470,7 @@ user<transfer=http://ping-user
 user<wallet=http://ping-user
 wallet<auth=http://ping-wallet
 wallet<notify=http://ping-wallet"
-hosts() { j "$1" '[of("CiliumNetworkPolicy") | select(.spec.egress and .spec.egressDeny == null) | comp + ": " + ([.spec.egress[].toFQDNs[]?.matchName] | join(" "))] | sort | .[]'; }
+hosts() { j "$1" '[of("CiliumNetworkPolicy") | select(any(.spec.egress[]?; .toFQDNs)) | comp + ": " + ([.spec.egress[].toFQDNs[]?.matchName] | join(" "))] | sort | .[]'; }
 is "N4 each service calls exactly the hosts of the entries that name it" "$(hosts on)" "auth: api.sms.example.com verify.sms.example.com
 claim: api.sms.example.com solana.example.com verify.sms.example.com
 compliance: list.example.com
@@ -477,25 +480,19 @@ notify: api.sms.example.com
 offramp: payout.example.com solana.example.com
 wallet: api.devnet.solana.com api.mainnet-beta.solana.com solana.example.com
 web-claim: releases.example.com"
-is "N4 by name, HTTPS only, with the lookups Cilium learns the names from" "$(j on '[of("CiliumNetworkPolicy") | select(.spec.egress and .spec.egressDeny == null) | .spec.egress | map(if .toFQDNs then .toFQDNs = (.toFQDNs | map(keys) | add | unique) else . end) | tostring] | unique | .[]')" '[{"toEndpoints":[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"kube-system","k8s:k8s-app":"kube-dns"}}],"toPorts":[{"ports":[{"port":"53","protocol":"UDP"},{"port":"53","protocol":"TCP"}],"rules":{"dns":[{"matchPattern":"*"}]}}]},{"toFQDNs":["matchName"],"toPorts":[{"ports":[{"port":"443","protocol":"TCP"}]}]}]'
-is "N4 each of these rules selects its own service alone" "$(j on '[of("CiliumNetworkPolicy") | select(.spec.egress and .spec.egressDeny == null and (.spec.endpointSelector.matchLabels != {"app.kubernetes.io/name": "bp-ping", "app.kubernetes.io/instance": "ping", "app.kubernetes.io/component": comp})) | comp] | names')" ""
-is "N4 no other policy leads out of the cluster" "$(ways_out on)" "$(for s in auth claim compliance earn-vault gamification notify offramp wallet web-claim; do echo "CiliumNetworkPolicy/ping-$s-internet"; done | xargs)"
-is "N4 no rule by address where names can be used" "$(j on '[of("NetworkPolicy") | select(.metadata.name == "ping-internet")] | length')" 0
-render nocilium -f "$CI"
-is "N4 without Cilium: the same services, public addresses only, HTTPS only" "$(j nocilium 'one("NetworkPolicy"; "ping-internet").spec | (.podSelector.matchExpressions[0].values | join(" ")) + " " + (.policyTypes | tostring) + " " + (.egress | tostring)')" 'auth claim compliance earn-vault gamification notify offramp wallet web-claim ["Egress"] [{"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}],"ports":[{"protocol":"UDP","port":53},{"protocol":"TCP","port":53}]},{"to":[{"ipBlock":{"cidr":"0.0.0.0/0","except":["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","100.64.0.0/10","127.0.0.0/8"]}}],"ports":[{"protocol":"TCP","port":443}]}]'
-is "N4 and there too no other policy leads out" "$(ways_out nocilium)" "NetworkPolicy/ping-internet"
-is "N4 and no such rule where no entry names a host" "$(j min '[of("NetworkPolicy") | select(.metadata.name == "ping-internet")] | length')" 0
+is "N4 by name, HTTPS only, with the lookups Cilium learns the names from" "$(j on '[of("CiliumNetworkPolicy") | select(any(.spec.egress[]?; .toFQDNs)) | .spec.egress | map(if .toFQDNs then .toFQDNs = (.toFQDNs | map(keys) | add | unique) else . end) | tostring] | unique | .[]')" '[{"toEndpoints":[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"kube-system","k8s:k8s-app":"kube-dns"}}],"toPorts":[{"ports":[{"port":"53","protocol":"UDP"},{"port":"53","protocol":"TCP"}],"rules":{"dns":[{"matchPattern":"*"}]}}]},{"toFQDNs":["matchName"],"toPorts":[{"ports":[{"port":"443","protocol":"TCP"}]}]}]'
+is "N4 each of these rules selects its own service alone" "$(j on '[of("CiliumNetworkPolicy") | select(any(.spec.egress[]?; .toFQDNs) and (.spec.endpointSelector.matchLabels != {"app.kubernetes.io/name": "bp-ping", "app.kubernetes.io/instance": "ping", "app.kubernetes.io/component": comp})) | comp] | names')" ""
+is "N4 no other policy leads out of the cluster, and one to its API" "$(ways_out on)" "$(for s in auth claim cluster-keys compliance earn-vault gamification notify offramp wallet web-claim; do echo "CiliumNetworkPolicy/ping-$s-internet"; done | sed s/cluster-keys-internet/cluster-keys/ | xargs)"
 is "N5 the gateway reaches the public services and the gate, on their port" "$(j on '[of("CiliumNetworkPolicy") | select(.spec.ingress) | comp + "@" + ([.spec.ingress[] | select(.fromEntities == ["ingress"]) | .toPorts[0].ports[0].port] | join(","))] | sort | join(" ")')" "auth@3001 claim@3006 fx@3004 gamification@3009 gate@4180 notify@3008 offramp@3007 transfer@3000 user@3002 wallet@3003 web-claim@3100 web@8080"
 is "N7 every rule for one service names DNS itself" "$(j on --arg dns '{"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}],"ports":[{"protocol":"UDP","port":53},{"protocol":"TCP","port":53}]}' '[of("NetworkPolicy") | select(comp != "function-test") | select(any(.spec.egress[]?; tostring == $dns) | not) | .metadata.name] | names')" ""
-is "N5 no Cilium object where the cluster serves none" "$(j min '[of("CiliumNetworkPolicy")] | length')" 0
 ALL='{"key":"k8s:io.kubernetes.pod.namespace","operator":"Exists"},{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}'
 is "N8 no pod of anybody else reaches a pod of this release, whatever the namespace admits" "$(j on 'one("CiliumNetworkPolicy"; "ping-fence-deny").spec | tostring')" '{"endpointSelector":{"matchLabels":{"app.kubernetes.io/name":"bp-ping","app.kubernetes.io/instance":"ping"}},"enableDefaultDeny":{"ingress":false,"egress":false},"ingressDeny":[{"fromEndpoints":[{"matchExpressions":['"$ALL"',{"key":"k8s:app.kubernetes.io/instance","operator":"NotIn","values":["ping"]}]}]}]}'
 is "N8 a pod that needs nobody inside reaches DNS there and nothing else" "$(j on 'one("CiliumNetworkPolicy"; "ping-alone-deny").spec | del(.endpointSelector) | tostring')" '{"enableDefaultDeny":{"ingress":false,"egress":false},"egress":[{"toEndpoints":[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"kube-system","k8s:k8s-app":"kube-dns"}}],"toPorts":[{"ports":[{"port":"53","protocol":"UDP"},{"port":"53","protocol":"TCP"}]}]}],"egressDeny":[{"toEndpoints":[{"matchExpressions":['"$ALL"',{"key":"k8s:io.kubernetes.pod.namespace","operator":"NotIn","values":["kube-system"]}]}]},{"toEntities":["kube-apiserver"]}]}'
 alone() { j "$1" 'one("CiliumNetworkPolicy"; "ping-alone-deny").spec.endpointSelector | [.matchLabels["app.kubernetes.io/instance"], (.matchExpressions[] | .key, .operator, .values)] | flatten | join(" ")'; }
-is "N8 these pods" "$(alone on)" "ping app.kubernetes.io/component In back-office earn-vault fx token web web-claim valkey"
+is "N8 these pods" "$(alone on)" "ping app.kubernetes.io/component In back-office fx token web web-claim auth-valkey valkey"
 is "N8 none of them is told of a database, a cache or another service" "$(j on 'one("CiliumNetworkPolicy"; "ping-alone-deny").spec.endpointSelector.matchExpressions[0].values as $alone | [of("Deployment") | select(comp | IN($alone[])) | select(any(.spec.template.spec.containers[].env[]?; .name | test("_SERVICE_URL$|^POSTGRES|^REDIS"))) | .metadata.name] | names')" ""
 render calling -f "$CI" --api-versions cilium.io/v2 --set 'services.fx.calls={notify}'
-is "N8 a service that only calls another one is none of them" "$(alone calling)" "ping app.kubernetes.io/component In back-office earn-vault token web web-claim valkey"
+is "N8 a service that only calls another one is none of them" "$(alone calling)" "ping app.kubernetes.io/component In back-office token web web-claim auth-valkey valkey"
 render others -f "$CI" --api-versions cilium.io/v2 --set networkPolicy.denyOthers=false
 is "N8 one value takes both back, and nothing else" "$(j on '[.[] | select(.metadata.name | test("-(fence|alone)-deny$") | not)] | tostring' | sha256sum)" "$(j others . | jq -r tostring | sha256sum)"
 render fences -f "$CI" --api-versions cilium.io/v2 --set networkPolicy.testTarget=db-rw:5432
@@ -506,13 +503,11 @@ safe fences
 is "N9 the first is no pod of this release, for its rules and for its Services" "$(j fences 'one("Pod"; "ping-fence-test").metadata.labels | tostring')" '{"app.kubernetes.io/instance":"ping-somebody-else","app.kubernetes.io/name":"fence-test","policy.cilium.io/enforced":"true"}'
 is "N9 the second is a claim page to every rule" "$(j fences 'one("Pod"; "ping-alone-test").metadata.labels' | jq -cS .)" "$(j fences 'one("Deployment"; "ping-web-claim").spec.template.metadata.labels' | jq -cS .)"
 is "N9 what each must reach and must not" "$(j fences '[of("Pod") | select(.metadata.name | test("(fence|alone)-test$")) | [.metadata.name, (.spec.containers[0].env[:2][].value)] | join(" ")] | sort | .[]')" "ping-alone-test kube-dns.kube-system.svc:53 ping-user:80 db-rw:5432 kubernetes.default.svc:443
-ping-fence-test db-rw:5432 ping-valkey:6379 ping-auth:80 ping-user:80"
+ping-fence-test db-rw:5432 ping-auth-valkey:6379 ping-valkey:6379 ping-auth:80 ping-user:80"
 is "N9 helm test alone starts them, no Service sends them anything, and they mount nothing" "$(j fences '[of("Pod") | select(.metadata.name | test("(fence|alone)-test$")) | [.metadata.annotations["helm.sh/hook"], .spec.containers[0].readinessProbe.exec.command[0], (.spec.volumes // [] | length), (.spec.containers[0].volumeMounts // [] | length)] | join(" ")] | unique | join("; ")')" "test false 0 0"
 is "N9 with the rules it wants the targets closed" "$(j fences '[of("Pod") | select(.metadata.name | test("(fence|alone)-test$")) | .spec.containers[0].env[2] | .name + "=" + .value] | unique | join(" ")')" "WANT=closed"
 render openfence -f "$CI" --api-versions cilium.io/v2 --set networkPolicy.testTarget=db-rw:5432 --set networkPolicy.denyOthers=false
 is "N9 it renders without the rules too, and then wants them open" "$(j openfence "[.[] | select($FENCES) | .metadata.name + \" \" + .spec.containers[0].env[2].value] | sort | join(\"; \")")" "ping-alone-test open; ping-fence-test open"
-render plain -f "$CI" --set networkPolicy.testTarget=db-rw:5432
-is "N9 no rule of Cilium, no test" "$(j plain "[.[] | select($FENCES)] | length")" 0
 is "N6 the gate reaches Keycloak, in either region" "$(j on 'one("NetworkPolicy"; "ping-gate").spec | (.policyTypes | tostring) + (.egress | tostring)')" '["Egress"][{"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}],"ports":[{"protocol":"UDP","port":53},{"protocol":"TCP","port":53}]},{"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"keycloak"}},"podSelector":{"matchExpressions":[{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}]}}],"ports":[{"protocol":"TCP","port":80},{"protocol":"TCP","port":8080}]}]'
 
 echo "J  jobs"
@@ -586,9 +581,9 @@ is "L1 both are closed" "$(jq -c "$BARE | [.settings.additionalProperties, (.set
 # own services and what is sent to them, the runtime with npm and Prisma, the sign-in, the stores,
 # what the chart fixes itself, a credential in clear text, and names nobody knows.
 CLOSED="VENDORS_ALLOW_INVENTED_DEMO CLAIM_ALLOW_UNFUNDED_DEMO OFAC_SDN_XML_URL
-OFFRAMP_SERVICE_URL COMPLIANCE_SERVICE_URL USER_SERVICE_URL KYC_SERVICE_URL KYC_SERVICE_TOKEN EXPO_PUSH_URL
+OFFRAMP_SERVICE_URL COMPLIANCE_SERVICE_URL USER_SERVICE_URL KYC_SERVICE_URL KYC_SERVICE_TOKEN ACMEPUSH_PUSH_URL
 NPM_CONFIG_NODE_OPTIONS NPM_CONFIG_SCRIPT_SHELL NPM_CONFIG_REGISTRY DEBUG NODE_ENV NODE_OPTIONS NODE_TLS_REJECT_UNAUTHORIZED NODE_EXTRA_CA_CERTS LD_PRELOAD PRISMA_ENGINES_MIRROR OPENSSL_CONF SSL_CERT PATH HOME
-OTP_TEST_PHONES ALLOW_TEST_PHONES_IN_PROD AUTH_TEST_BYPASS_SECRET JWT_SECRET JWT_ACCESS_TOKEN_TTL INTERNAL_SERVICE_SECRET COMPLIANCE_SERVICE_TOKEN
+OTP_TEST_PHONES ALLOW_TEST_PHONES_IN_PROD AUTH_TEST_BYPASS_SECRET JWT_SECRET JWT_PRIVATE_KEY JWT_PUBLIC_KEYS JWT_PUBLIC_KEYS_URL JWT_KEY_SEEDS AUTH_SERVICE_ACCOUNT CLUSTER_KEYS CLUSTER_ISSUER JWT_ACCESS_TOKEN_TTL INTERNAL_SERVICE_SECRET COMPLIANCE_SERVICE_TOKEN
 POSTGRES_URL POSTGRES_BINDING_DIR REDIS_URL REDIS_PASSWORD API_PORT KAFKA_BROKERS
 CORS_ALLOWED_ORIGINS CLAIM_URL_BASE CLAIM_URL CLAIM_ESCROW_PROGRAM_ID CLAIM_LINKS_PAUSED MAINNET_USDC_MINT SOLANA_USDC_MINT OFFRAMP_FEE_BPS
 TREASURY_FUND_ENABLED CCTP_ENABLED TREASURY_PRIVATE_KEY_BASE64 CCTP_BASE_TREASURY_PRIVATE_KEY BASE_RPC_URL
@@ -608,7 +603,7 @@ is "L2 and the helper behind it, name by name" "$(for name in $INSETTINGS; do [ 
 is "L2 for credentials too, also in an entry that is off" "$(for name in $INVENDORS; do [ "$(helper "{\"vendors\": {\"x\": {\"services\": [\"auth\"], \"credentials\": {\"$name\": \"x\"}}}}")" = "bp-ping: vendors.x.credentials.$name is not a credential of this chart (products/ping/README.md, Outside providers and hosts)" ] || echo "$name"; done | xargs)" ""
 is "L2 and a service that uses no provider" "$(helper '{"vendors": {"x": {"services": ["back-office"], "hosts": ["a.example"]}}}')" "bp-ping: vendors.x.services: back-office is no service that uses a provider"
 # What is on the lists: every name with a value it takes, in all three.
-TAKEN='{"settings": {"LOG_LEVEL": "debug", "TRUSTED_PROXY_HOPS": "1", "VENDORS_LIVE": "true", "SOLANA_CLUSTER": "mainnet-beta", "SOLANA_RPC_URL": "https://a.example", "DEVNET_SOLANA_RPC_URL": "https://b.example", "MAINNET_SOLANA_RPC_URL": "https://c.example", "OFFRAMP_TREASURY_USDC_ADDRESS": "ExampLeTreasuryAddress1111111111111111111111", "MIN_APP_BUILD_IOS": "364", "MIN_APP_BUILD_ANDROID": "25", "ACMEPAY_API_BASE_URL": "https://pay.example"}, "testPhones": {"enabled": false}}'
+TAKEN='{"settings": {"LOG_LEVEL": "debug", "TRUSTED_PROXY_HOPS": "0", "VENDORS_LIVE": "true", "SOLANA_CLUSTER": "mainnet-beta", "SOLANA_RPC_URL": "https://a.example", "DEVNET_SOLANA_RPC_URL": "https://b.example", "MAINNET_SOLANA_RPC_URL": "https://c.example", "OFFRAMP_TREASURY_USDC_ADDRESS": "ExampLeTreasuryAddress1111111111111111111111", "MIN_APP_BUILD_IOS": "364", "MIN_APP_BUILD_ANDROID": "25", "ACMEPAY_API_BASE_URL": "https://pay.example"}, "testPhones": {"enabled": false}}'
 is "L3 the example holds every setting of the list" "$(jq -r '.settings | keys - ["ACMEPAY_API_BASE_URL"] | sort | join(" ")' <<<"$TAKEN")" "$(jq -r '.settings // {} | keys | sort | join(" ")' "$TMP/names.json")"
 is "L3 card, schema and helper take it" "$(form "$TAKEN") $(schema "$(jq -c '.vendors = {"acme-node": {enabled: false}}' <<<"$TAKEN")") $(helper "$TAKEN")" "taken taken taken"
 KINDS=$(jq -r '.credential // ""' "$TMP/names.json" | grep -o '(ACCESS_TOKEN[^)]*)' | tr -d '()' | tr '|' '\n' | sed 's/^/ACMEPAY_/')
@@ -623,7 +618,7 @@ is "L4 values that none of the three takes" "$(while IFS='=' read -r name text; 
 done <<'LINES'
 LOG_LEVEL=trace
 LOG_LEVEL=info\nNODE_ENV: development
-TRUSTED_PROXY_HOPS=50
+TRUSTED_PROXY_HOPS=1
 TRUSTED_PROXY_HOPS=2
 VENDORS_LIVE= true
 VENDORS_LIVE=TRUE
@@ -829,9 +824,8 @@ PAY=(-f "$CI" -f "$TMP/shops.yaml" --set vendors.acme-node.enabled=false --api-v
 render pay "${PAY[@]}"
 render nopay -f "$CI" --set vendors.acme-node.enabled=false --api-versions cilium.io/v2
 is "X1 off, nothing of it" "$(grep -c -i merchant "$TMP/on.yaml" || true)" 0
-OWN='(.metadata.name | test("^ping-(merchant|route-pay|wallet-merchants|cluster-keys)"))' BORN='(.metadata.name | test("^ping-secrets-birth-[0-9a-f]"))'
-is "X2 its objects" "$(j pay "[.[] | select($OWN) | .kind + \"/\" + .metadata.name] | names" | tr ' ' '\n')" "CiliumNetworkPolicy/ping-cluster-keys
-CiliumNetworkPolicy/ping-merchant-gateway
+OWN='(.metadata.name | test("^ping-(merchant|route-pay|wallet-merchants)"))' BORN='(.metadata.name | test("^ping-secrets-birth-[0-9a-f]"))'
+is "X2 its objects" "$(j pay "[.[] | select($OWN) | .kind + \"/\" + .metadata.name] | names" | tr ' ' '\n')" "CiliumNetworkPolicy/ping-merchant-gateway
 CiliumNetworkPolicy/ping-merchant-internal-deny
 CiliumNetworkPolicy/ping-merchant-internet
 ConfigMap/ping-merchant
@@ -846,8 +840,8 @@ SecretProviderClass/ping-merchant-owner
 Service/ping-merchant
 Service/ping-merchant-internal
 ServiceAccount/ping-merchant"
-WALLET='(.metadata.name == "ping-wallet" and (.kind == "Deployment" or .kind == "NetworkPolicy"))'
-is "X2 it changes nothing else of Ping but the birth Job and wallet, its pod and who may call it" "$(j pay "[.[] | select(($OWN or $BORN or $WALLET) | not)] | tostring" | sha256sum)" "$(j nopay "[.[] | select(($BORN or $WALLET) | not)] | tostring" | sha256sum)"
+WALLET='((.metadata.name == "ping-wallet" and (.kind == "Deployment" or .kind == "NetworkPolicy")) or .metadata.name == "ping-cluster-keys")'
+is "X2 it changes nothing else of Ping but the birth Job, wallet, its pod and who may call it, and who asks the API of the cluster" "$(j pay "[.[] | select(($OWN or $BORN or $WALLET) | not)] | tostring" | sha256sum)" "$(j nopay "[.[] | select(($BORN or $WALLET) | not)] | tostring" | sha256sum)"
 safe pay
 is "X2 it runs as an identity of its own, for which its values are born" "$(j pay 'one("Deployment"; "ping-merchant").spec.template.spec.serviceAccountName')" ping-merchant
 is "X3 the owner of the database is mounted where the tables are made, and not where the program runs" "$(j pay 'one("Deployment"; "ping-merchant").spec.template.spec | [(.initContainers[], .containers[]) | .name + " " + (.args | join(" ")) + ": " + ([.volumeMounts[].name] | unique | join(","))] | join("; ")')" "migrate migrate: list,owner; merchant serve: cluster,list,merchant,service,wallet-token"
@@ -930,9 +924,9 @@ is "X11 it mounts the token of that shop, from the path the shop mounts, and not
 is "X11 it goes by the public name" "$(j paytest 'one("Pod"; "ping-merchant-test").spec.containers[0].env[0] | .name + "=" + .value') $(j paytest '[one("CiliumNetworkPolicy"; "ping-merchant-test-internet").spec | .endpointSelector.matchLabels["app.kubernetes.io/component"], (.egress[] | (.toFQDNs // [])[].matchName)] | join(" ")')" "PAY_URL=https://ping-pay.acme.example.com merchant-test ping-pay.acme.example.com"
 is "X11 its order is one the shop may give" "$(j paytest 'one("Pod"; "ping-merchant-test").spec.containers[0].env[1].value' | jq -cS .)" '{"description":"Played payment of helm test","merchantReference":"helm-test","prices":[{"currency":"USD","listUnitMinor":100,"method":"ping","unitMinor":100}],"quantity":1,"returnUrl":"https://books.example.com/"}'
 render payfence "${PAY[@]}" --set networkPolicy.testTarget=db-rw:5432 --api-versions cilium.io/v2
-is "X11 the test of the fence tries the payment gateway too" "$(j payfence 'one("Pod"; "ping-fence-test").spec.containers[0].env[1].value')" "ping-valkey:6379 ping-auth:80 ping-user:80 ping-merchant:80 ping-merchant-internal:8081"
+is "X11 the test of the fence tries the payment gateway too" "$(j payfence 'one("Pod"; "ping-fence-test").spec.containers[0].env[1].value')" "ping-auth-valkey:6379 ping-valkey:6379 ping-auth:80 ping-user:80 ping-merchant:80 ping-merchant-internal:8081"
 is "X11 the test of a shop names a class of its own release" "$(strangers paytest)" ""
-refused "wallet.merchants needs networkPolicy.enabled, networkPolicy.denyOthers and a cluster with cilium.io/v2" -f "$CI" -f "$TMP/shops.yaml" --set vendors.acme-node.enabled=false
+refused "wallet.merchants needs networkPolicy.enabled and networkPolicy.denyOthers" "${PAY[@]}" --set networkPolicy.denyOthers=false
 refused "merchant.testShop: acme-toys is no entry of merchant.shops that is on" "${PAY[@]}" --set merchant.testShop=acme-toys
 refused "merchant.testShop: acme-films is no entry of merchant.shops that is on" "${PAY[@]}" --set merchant.testShop=acme-films
 refused "meet the specifications of the schema" "${PAY[@]}" --set merchant.testShop=../acme-books
@@ -943,13 +937,13 @@ echo "B  blueprint.yaml"
 is "B1 one name and one version" "$(yq '.metadata.name + " " + .spec.manifests.chart + " " + .spec.version' "$BP")" "$(yq '.name + " " + .name + " " + .version' "$CHART/Chart.yaml")"
 is "B2 it requires the three databases" "$(yq '.spec.requires[] | .capability + "/" + .contract + " " + .alias' "$BP" | tr '\n' '|')" "postgres/v1 ledger|postgres/v1 transfer|postgres/v1 usersvc|"
 is "B3 its endpoints are the entry points of the chart" "$(yq '.spec.endpoints[].name' "$BP" | sort | tr '\n' ' ')" "$(yq '.hosts | keys | .[]' "$CHART/values.yaml" | sed 's/backOffice/back-office/' | sort | tr '\n' ' ')"
-is "B5 the volume of the cache is declared, with what happens to it" "$(j on '[of("PersistentVolumeClaim") | .metadata | .labels["openova.io/volume-scope"] + " " + .labels["openova.io/volume-name"] + " " + .annotations["openova.io/volume-replication"]] | join("|")')" "region-local $(yq '.spec.regionLocalVolumes[] | .name + " " + .replication' "$BP")"
+is "B5 the volume of each cache is declared, with what happens to it" "$(j on '[of("PersistentVolumeClaim") | .metadata | .labels["openova.io/volume-scope"] + " " + .labels["openova.io/volume-name"] + " " + .annotations["openova.io/volume-replication"]] | sort | .[]')" "$(yq '.spec.regionLocalVolumes[] | "region-local " + .name + " " + .replication' "$BP" | LC_ALL=C sort)"
 is "B7 the form takes an order" "$(form '{"cache": {"install": true}}')" taken
 is "B7 no order names the registry of the images" "$(form '{"global": {"imageRegistry": "registry.example"}}')" refused
 is "B7 no order carries global at all" "$(form '{"global": {}}')" refused
 is "B8 an order names the group of the staff" "$(form '{"gate": {"allowedGroups": ["staff"]}, "services": {"back-office": {"enabled": true}}}')" taken
 is "B8 and no realm to register a client in" "$(form '{"gate": {"realm": "sovereign"}}') $(form '{"gate": {"issuerURL": "https://auth.example.com/realms/sovereign"}}')" "refused refused"
-is "B8 nor anything else that is the platform's" "$(for v in '{"openova": {}}' '{"solana": {}}' '{"claimLinks": "open"}' '{"openbao": {}}' '{"vendorStore": {}}' '{"gateway": {}}' '{"networkPolicy": {}}' '{"imagePullSecrets": []}' '{"gate": {"image": {}}}' '{"cache": {"image": {}}}' '{"jobs": {"image": {}}}' '{"services": {"fx": {}}}' '{"services": {"offramp": {"image": {}}}}'; do form "$v"; done | sort | uniq -c | xargs)" "13 refused"
+is "B8 nor anything else that is the platform's" "$(for v in '{"openova": {}}' '{"solana": {}}' '{"claimLinks": "open"}' '{"openbao": {}}' '{"vendorStore": {}}' '{"gateway": {}}' '{"networkPolicy": {}}' '{"imagePullSecrets": []}' '{"gate": {"image": {}}}' '{"cache": {"image": {}}}' '{"cache": {"ofAuth": {}}}' '{"signInSeed": "b"}' '{"generatedSecrets": {}}' '{"clusterIssuer": "https://issuer.example.com"}' '{"jobs": {"image": {}}}' '{"services": {"fx": {}}}' '{"services": {"offramp": {"image": {}}}}'; do form "$v"; done | sort | uniq -c | xargs)" "17 refused"
 is "B9 no order writes a value that goes through tpl" "$(for v in '{"vendorStore": {"path": "mounted/data/x/%s"}}' '{"serviceDefaults": {"env": {"X": "y"}}}' '{"services": {"web-claim": {"env": {"X": "y"}}}}' '{"services": {"offramp": {"env": {"X": "y"}}}}' '{"services": {"back-office": {"env": {"X": "y"}}}}'; do form "$v"; done | sort | uniq -c | xargs)" "5 refused"
 is "B10 two complete test numbers" "$(form '{"testPhones": {"enabled": true, "numbers": ["+447700900000", "+447700900999"]}}')" taken
 is "B10 no beginning of a number, no other number, not eleven, no free text" "$({ for number in $SHORT; do form "{\"testPhones\": {\"numbers\": [$number]}}"; done; form "{\"testPhones\": {\"numbers\": $ELEVEN}}"; form '{"testPhones": {"prefixes": "+968"}}'; } | sort | uniq -c | xargs)" "8 refused"

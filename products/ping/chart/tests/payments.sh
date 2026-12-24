@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # bp-ping chart test: bash <chart dir>/tests/payments.sh [<chart dir>]
-# The way between wallet and the payment gateway (wallet.merchants, ping.payments), claim links, and what an
-# update meets. Needs helm, yq, jq.
+# Who is signed in, the way between wallet and the payment gateway (wallet.merchants, ping.payments), claim
+# links, and what an update meets. Needs helm, yq, jq.
 #
 # R  The pod of the cache: no update changes it before the images on offer survive that.
 # O  Off while no merchant is named: no token, no rule, no Service, and wallet and the gateway as before.
-# T  Tokens: one pod holds a token that the gateway accepts and one a token that wallet accepts, for ten
-#    minutes, and those two alone one for the API of the cluster. No account gets a right.
+# T  Tokens: who holds one, for whom, and for ten minutes each. One for the API of the cluster have only those
+#    that check a token of others. No account gets a right.
 # N  Port 8081: a Service of its own, no route, open for wallet's pod and closed for every other one. The
-#    API of the cluster opens for these two pods and for nothing else.
+#    API of the cluster opens for the pods that check a token, and for nothing else.
 # S  What both programs are told, and that each word means the same at both sides.
 # L  The two lists: written separately, compared, and the shop and the field named when they differ.
 # V  The values: what the schema refuses.
@@ -19,6 +19,8 @@
 # K  The classes of the credentials: kept by an update, and for one update under their old names too.
 # H  The cache: its data stay, its password is on no command line and in no log, and an open server or one
 #    that hangs is not healthy. The start and the probes run here over stand-ins for the two programs.
+# A  Who is signed in: auth alone has the seeds, seven services check with its public keys, and nobody else can
+#    answer in its place. user and wallet know auth by a token of its account.
 # C  The Pods of `helm test`, whose scripts run here with answers of our choice.
 set -euo pipefail
 CHART=$(cd "${1:-$(dirname "$0")/..}" && pwd)
@@ -74,7 +76,8 @@ wallet:
     acme-books: {name: Acme Books, nameAr: أكمي, wallets: ["$BOOKS"], formerWallets: ["$THIRD"], coins: [USDC, GRID]}
     acme-films: {name: Acme Films, nameAr: أكمي, wallets: ["$FILMS"], coins: [USDC, GRID]}
 YAML
-CILIUM=(--api-versions cilium.io/v2)
+# The kinds of a cluster, as an install knows them. A render without them knows none.
+CILIUM=(--api-versions cilium.io/v2 --api-versions apps/v1/Deployment)
 BASE=(-f "$TMP/base.json" "${CILIUM[@]}")
 PAY=("${BASE[@]}" -f "$TMP/gateway.yaml" -f "$TMP/shops.yaml" -f "$TMP/list.yaml")
 
@@ -93,6 +96,10 @@ def pod: .spec.jobTemplate.spec.template.spec // .spec.template.spec // .spec;
 def runs: .[] | select(.kind | IN("Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "Pod"));
 def tokens: [pod.volumes[]?.projected.sources[]?.serviceAccountToken | select(.)];
 def env($n): [pod.containers[].env[]? | select(.name == $n) | .value][0];
+def labels: (.spec.jobTemplate.spec.template // .spec.template // .).metadata.labels // {};
+def classes: pod.volumes[]?.csi.volumeAttributes.secretProviderClass | select(.);
+# reads: by the name of a class, the paths in OpenBao that it asks for
+def reads: [.[] | select(.kind == "SecretProviderClass") | {(.metadata.name): [.spec.parameters.objects | scan("secretPath: \"([^\"]+)\"") | .[0]]}] | add;
 def names: sort | join(" ");
 def policy: .[] | select(.kind | IN("NetworkPolicy", "CiliumNetworkPolicy"));
 '
@@ -122,31 +129,46 @@ is "R1 its pod is the one that this list names. Another one? Read the list above
 echo "O  off"
 render gateway "${BASE[@]}" -f "$TMP/gateway.yaml"
 render pay "${PAY[@]}"
-# The Job that makes our values has the only other token, and OpenBao is the only one to take it.
-is "O1 without a merchant no pod has a token, with the gateway off or on" "$(j none '[runs | tokens[].audience] | unique | tostring') $(j gateway '[runs | tokens[].audience] | unique | tostring')" '["openbao"] ["openbao"]'
-is "O1 and nothing opens port 8081 or the API of the cluster" "$(j gateway '[.[] | select(.kind != "Deployment") | select(tostring | test("8081"))] | length') $(j gateway '[policy | select(tostring | test("kube-apiserver")) | .metadata.name] | names')" "0 ping-alone-deny"
+# holders <render>: every pod that holds a token, and for whom. Only OpenBao takes that of the Job.
+holders() { j "$1" '[runs | select(tokens | length > 0) | (.metadata.name | sub("-[0-9a-f]{8,10}$"; "")) + ": " + (tokens | map(.audience // "the API") | names)] | sort | .[]'; }
+SIGN_IN='ping-auth: user wallet
+ping-secrets-birth: openbao
+ping-user: the API
+ping-wallet: the API'
+is "O1 without a merchant no pod has a token but for the sign-in, with the gateway off or on" "$(holders none)
+$(holders gateway)" "$SIGN_IN
+$SIGN_IN"
+is "O1 and nothing opens port 8081" "$(j gateway '[.[] | select(.kind != "Deployment") | select(tostring | test("8081"))] | length')" 0
 is "O2 the gateway changes nothing at wallet as long as no merchant is named" "$(j gateway '[one("Deployment"; "ping-wallet"), one("NetworkPolicy"; "ping-wallet")] | tostring')" "$(j none '[one("Deployment"; "ping-wallet"), one("NetworkPolicy"; "ping-wallet")] | tostring')"
-is "O3 what a named merchant adds" "$(jq -rn --slurpfile a "$OUT/gateway.json" --slurpfile b "$OUT/pay.json" '[$a[0][] | .kind + "/" + .metadata.name] as $old | [$b[0][] | .kind + "/" + .metadata.name | select(test("secrets-birth|SecretProviderClass|merchant-internet$") | not) | select(IN($old[]) | not)] | sort | .[]')" "CiliumNetworkPolicy/ping-cluster-keys
-CiliumNetworkPolicy/ping-merchant-internal-deny
+is "O3 what a named merchant adds" "$(jq -rn --slurpfile a "$OUT/gateway.json" --slurpfile b "$OUT/pay.json" '[$a[0][] | .kind + "/" + .metadata.name] as $old | [$b[0][] | .kind + "/" + .metadata.name | select(test("secrets-birth|SecretProviderClass|merchant-internet$") | not) | select(IN($old[]) | not)] | sort | .[]')" "CiliumNetworkPolicy/ping-merchant-internal-deny
 ConfigMap/ping-wallet-merchants
 NetworkPolicy/ping-merchant-internal
 Service/ping-merchant-internal"
-is "O3 and what it changes of the objects that were there" "$(jq -rn --slurpfile a "$OUT/gateway.json" --slurpfile b "$OUT/pay.json" '($a[0] | map({(.kind + "/" + .metadata.name): .}) | add) as $old | [$b[0][] | (.kind + "/" + .metadata.name) as $n | select($old[$n] and $old[$n] != .) | $n] | sort | .[]')" "ConfigMap/ping-merchant
+is "O3 and what it changes of the objects that were there" "$(jq -rn --slurpfile a "$OUT/gateway.json" --slurpfile b "$OUT/pay.json" '($a[0] | map({(.kind + "/" + .metadata.name): .}) | add) as $old | [$b[0][] | (.kind + "/" + .metadata.name) as $n | select($old[$n] and $old[$n] != .) | $n] | sort | .[]')" "CiliumNetworkPolicy/ping-cluster-keys
+ConfigMap/ping-merchant
 Deployment/ping-merchant
 Deployment/ping-wallet
 NetworkPolicy/ping-wallet"
 render listed "${BASE[@]}" -f "$TMP/list.yaml"
-is "O4 with the gateway off wallet still knows whose wallets it protects, and has no way to anybody" "$(j listed 'one("Deployment"; "ping-wallet") | [env("MERCHANT_LIST_PATH"), env("MERCHANT_SERVICE_URL"), env("CLUSTER_KEYS")] | tostring') $(j listed '[runs | tokens[] | select(.audience != "openbao")] | length') $(j listed '[.[] | select(tostring | test("8081"))] | length')" '["/etc/merchants/merchants.json",null,null] 0 0'
+is "O4 with the gateway off wallet still knows whose wallets it protects, and has no way to anybody" "$(j listed 'one("Deployment"; "ping-wallet") | [env("MERCHANT_LIST_PATH"), env("MERCHANT_SERVICE_URL"), env("MERCHANT_SERVICE_ACCOUNT")] | tostring') $(j listed '[.[] | select(tostring | test("8081"))] | length')
+$(holders listed)" '["/etc/merchants/merchants.json",null,null] 0
+'"$SIGN_IN"
 render nowallet "${PAY[@]}" --set services.wallet.enabled=false
-is "O5 without wallet no way opens for the gateway either" "$(j nowallet '[runs | tokens[] | select(.audience != "openbao")] | length') $(j nowallet '[policy | select(tostring | test("8081")) | .metadata.name] | names')" "0 "
+is "O5 without wallet no way opens for the gateway either" "$(holders nowallet) $(j nowallet '[policy | select(tostring | test("8081")) | .metadata.name] | names')" "${SIGN_IN%
+*} "
 render before "${PAY[@]}" --set merchant.payInApp=false,networkPolicy.testTarget=db-rw:5432,merchant.testShop=acme-books,functionTest.enabled=true
-is "O6 with images that cannot pay from the app no way opens, and no Pod of helm test asks for one" "$(j before '[runs | tokens[] | select(.audience != "openbao")] | length') $(j before '[.[] | select(.kind != "Deployment") | select(tostring | test("8081")) | .metadata.name] | names'); $(j before '[.[] | select(.kind == "Pod") | .metadata.name] | names')" "0 ; ping-alone-test ping-fence-test ping-function-test ping-merchant-test"
+is "O6 with images that cannot pay from the app no way opens, and no Pod of helm test asks for one" "$(holders before | grep -v function-test)
+$(j before '[.[] | select(.kind != "Deployment") | select(tostring | test("8081")) | .metadata.name] | names'); $(j before '[.[] | select(.kind == "Pod") | .metadata.name] | names')" "$SIGN_IN
+; ping-alone-test ping-fence-test ping-function-test ping-merchant-test"
 
 echo "T  tokens"
 render tested "${PAY[@]}" --set networkPolicy.testTarget=db-rw:5432,merchant.testShop=acme-books,functionTest.enabled=true --set jobs.items.grid-scan.enabled=true
-is "T1 the audiences of every pod that holds a token, those of helm test too" "$(j tested '[runs | select(tokens | length > 0) | (.metadata.name | sub("-[0-9a-f]{8,10}$"; "")) + ": " + (tokens | map(.audience // "the API") | names)] | sort | .[]')" "ping-merchant-way-test: ping-nobody the API
+is "T1 the audiences of every pod that holds a token, those of helm test too" "$(holders tested)" "ping-auth: user wallet
+ping-function-test: user
+ping-merchant-way-test: ping-nobody the API
 ping-merchant: the API wallet
 ping-secrets-birth: openbao
+ping-user: the API
 ping-wallet-way-test: ping-nobody the API
 ping-wallet: ping-merchant the API"
 is "T2 each for ten minutes" "$(j tested '[runs | tokens[] | select(.audience != "openbao") | .expirationSeconds] | unique | tostring')" "[600]"
@@ -164,7 +186,10 @@ is "N3 a rule opens it for the pods of wallet alone" "$(j pay '[policy | . as $p
 is "N4 a deny closes it for every other pod, whatever else admits the pods of the namespace" "$(j pay 'one("CiliumNetworkPolicy"; "ping-merchant-internal-deny").spec | tostring')" '{"endpointSelector":{"matchLabels":{"app.kubernetes.io/name":"bp-ping","app.kubernetes.io/instance":"ping","app.kubernetes.io/component":"merchant"}},"enableDefaultDeny":{"ingress":false,"egress":false},"ingressDeny":[{"fromEndpoints":[{"matchExpressions":[{"key":"k8s:io.kubernetes.pod.namespace","operator":"Exists"},{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"},{"key":"k8s:app.kubernetes.io/component","operator":"NotIn","values":["wallet"]}]}],"toPorts":[{"ports":[{"port":"8081","protocol":"TCP"}]}]}]}'
 is "N4 and the pods of others stay closed out by the rule of the release" "$(j pay 'one("CiliumNetworkPolicy"; "ping-fence-deny").spec.ingressDeny | tostring | test("NotIn.*ping")')" true
 is "N5 the gateway may ask wallet" "$(j gateway '[one("NetworkPolicy"; "ping-wallet").spec.ingress[].from[].podSelector.matchExpressions[].values[]] | names') -> $(j pay '[one("NetworkPolicy"; "ping-wallet").spec.ingress[].from[].podSelector.matchExpressions[].values[]] | names')" "auth notify -> auth merchant notify"
-is "N6 the API of the cluster opens for these two pods, by one rule" "$(j pay '[policy | . as $p | .spec.egress[]? | select(.toEntities) | $p.metadata.name + " " + ($p.spec.endpointSelector | tostring) + " " + tostring] | .[]')" 'ping-cluster-keys {"matchLabels":{"app.kubernetes.io/name":"bp-ping","app.kubernetes.io/instance":"ping"},"matchExpressions":[{"key":"app.kubernetes.io/component","operator":"In","values":["merchant","wallet"]}]} {"toEntities":["kube-apiserver"],"toPorts":[{"ports":[{"port":"443","protocol":"TCP"},{"port":"6443","protocol":"TCP"}]}]}'
+# opened <render>: the rules that open the API of the cluster, and for whom
+opened() { j "$1" '[policy | . as $p | .spec.egress[]? | select(.toEntities) | $p.metadata.name + " " + ($p.spec.endpointSelector | tostring) + " " + tostring] | .[]'; }
+is "N6 the API of the cluster opens for the pods that check a token, by one rule" "$(opened pay)" 'ping-cluster-keys {"matchLabels":{"app.kubernetes.io/name":"bp-ping","app.kubernetes.io/instance":"ping"},"matchExpressions":[{"key":"app.kubernetes.io/component","operator":"In","values":["merchant","user","wallet"]}]} {"toEntities":["kube-apiserver"],"toPorts":[{"ports":[{"port":"443","protocol":"TCP"},{"port":"6443","protocol":"TCP"}]}]}'
+is "N6 and without a merchant not for the gateway" "$(opened gateway)" "$(opened pay | sed 's/"merchant",//')"
 is "N7 no Service has a port at the nodes" "$(j tested '[.[] | select(.kind == "Service") | select(.spec.type != "ClusterIP" or (.spec.ports | any(has("nodePort"))))] | length')" 0
 is "N8 no pod asks for more than 500m, all its containers together" "$(j tested 'def m: tostring | if endswith("m") then rtrimstr("m") | tonumber else tonumber * 1000 end; [runs | . as $o | (pod | [([.containers[].resources.requests.cpu | m] | add), ([.initContainers[]?.resources.requests.cpu | m] | max // 0)] | max) as $sum | select($sum > 500) | $o.metadata.name + " " + ($sum | tostring)] | names')" ""
 
@@ -177,10 +202,10 @@ is "S2 the token of wallet is made for what the gateway asks for" "$(j pay 'one(
 is "S2 and the gateway answers the account that the pod of wallet has" "$(m MERCHANT_INTERNAL_CALLER)" "system:serviceaccount:default:$(j pay 'one("Deployment"; "ping-wallet") | pod.serviceAccountName')"
 is "S3 wallet answers the account that the pod of the gateway has" "$(w MERCHANT_SERVICE_ACCOUNT)" "system:serviceaccount:default:$(j pay 'one("Deployment"; "ping-merchant") | pod.serviceAccountName')"
 is "S4 both read the same keys and expect the same issuer" "$(w CLUSTER_KEYS) $(w CLUSTER_ISSUER)" "$(m MERCHANT_CLUSTER_KEYS) $(m MERCHANT_CLUSTER_ISSUER)"
-render issuer "${PAY[@]}" --set merchant.clusterIssuer=https://issuer.example.com/id/ABC --set networkPolicy.testTarget=db-rw:5432
-is "S4 the issuer of a cluster that has another one, at both and in the test" "$(j issuer '[one("Deployment"; "ping-wallet") | env("CLUSTER_ISSUER")] + [one("Deployment"; "ping-merchant") | env("MERCHANT_CLUSTER_ISSUER")] + [one("Pod"; "ping-wallet-way-test", "ping-merchant-way-test") | env("ISSUER")] | unique | join(" ")')" "https://issuer.example.com/id/ABC"
+render issuer "${PAY[@]}" --set clusterIssuer=https://issuer.example.com/id/ABC --set networkPolicy.testTarget=db-rw:5432
+is "S4 the issuer of a cluster that has another one, at all that check a token and in the test" "$(j issuer '[one("Deployment"; "ping-user", "ping-wallet") | env("CLUSTER_ISSUER")] + [one("Deployment"; "ping-merchant") | env("MERCHANT_CLUSTER_ISSUER")] + [one("Pod"; "ping-wallet-way-test", "ping-merchant-way-test") | env("ISSUER")] | unique | join(" ")')" "https://issuer.example.com/id/ABC"
 # files <render> <Deployment>: every path in its variables that no mount holds
-files() { j "$1" "one(\"Deployment\"; \"$2\") | pod.containers[0] | [.volumeMounts[].mountPath] as \$m | [.env[] | select(.value | startswith(\"/\")) | select(.value as \$p | any(\$m[]; . as \$x | \$p == \$x or (\$p | startswith(\$x + \"/\")) or (\$x | startswith(\$p + \"/\"))) | not) | .name] | names"; }
+files() { j "$1" "one(\"Deployment\"; \"$2\") | pod.containers[0] | [.volumeMounts[]?.mountPath] as \$m | [.env[]? | select(.value | startswith(\"/\")) | select(any(.value | split(\",\")[]; . as \$p | any(\$m[]; . as \$x | \$p == \$x or (\$p | startswith(\$x + \"/\")) or (\$x | startswith(\$p + \"/\"))) | not)) | .name] | names"; }
 is "S5 every path that they are told is mounted" "$(files pay ping-wallet)$(files pay ping-merchant)" ""
 is "S5 and before a shop is named the gateway has the paths of three that it does not need yet" "$(files gateway ping-merchant)" "MERCHANT_EVENT_KEYS_DIR MERCHANT_TOKENS_DIR MERCHANT_WALLET_TOKEN_FILE"
 is "S6 the token and the certificate of the cluster lie where both programs look" "$(j pay '[one("Deployment"; "ping-wallet", "ping-merchant") | (pod.containers[0].volumeMounts[] | select(.name == "cluster").mountPath), (pod.volumes[] | select(.name == "cluster").projected.sources | map(.serviceAccountToken.path // .configMap.items[0].path) | names)] | join(" ")') $(w NODE_EXTRA_CA_CERTS) $(m MERCHANT_CLUSTER_DIR)" "/var/run/secrets/kubernetes.io/serviceaccount ca.crt token /var/run/secrets/kubernetes.io/serviceaccount ca.crt token /var/run/secrets/kubernetes.io/serviceaccount/ca.crt /var/run/secrets/kubernetes.io/serviceaccount"
@@ -255,8 +280,7 @@ refused "${DIFFER}$OFF is off and wallet.merchants has no acme-films." "${LESS[@
 # One wallet at two shops, in one list and in both.
 refused "${DIFFER}$OFF.wallet $BOOKS is not one of $OWN.wallets." "${PAY[@]}" --set "$OFF.wallet=$BOOKS"
 refused "${DIFFER}wallet.merchants names $BOOKS twice, in acme-books and in acme-films." "${PAY[@]}" --set "$OFF.wallet=$BOOKS,$OWN.wallets={$BOOKS}"
-NEEDS="wallet.merchants needs networkPolicy.enabled, networkPolicy.denyOthers and a cluster with cilium.io/v2"
-refused "$NEEDS" -f "$TMP/base.json" -f "$TMP/gateway.yaml" -f "$TMP/shops.yaml" -f "$TMP/list.yaml"
+NEEDS="wallet.merchants needs networkPolicy.enabled and networkPolicy.denyOthers"
 refused "$NEEDS" "${PAY[@]}" --set networkPolicy.enabled=false
 refused "$NEEDS" "${PAY[@]}" --set networkPolicy.denyOthers=false
 render nodeny "${PAY[@]}" --set networkPolicy.denyOthers=false,merchant.enabled=false
@@ -266,13 +290,18 @@ echo "V  wrong values"
 A=wallet.merchants.acme-books
 for wrong in "$A.wallet=$BOOKS" "$A.wallets=null" "$A.coins=null" "$A.name=null" "$A.name=" "$A.name= Acme Books" "$A.coins={USDT}" "$A.coins={USDC,USDC}" \
   "$A.wallets={0OIl11111111111111111111111111111}" "$A.wallets={1111}" "$A.wallets={$BOOKS,$BOOKS}" "wallet.merchants.Acme.name=x" "wallet.shops=x" \
-  "merchant.clusterIssuer=http://issuer.example.com" "services.web-claim.env.IOS_BUILD=adhoc-363/Ping.ipa" "services.web-claim.env.ANDROID_BUILD=android-latest/Ping.apk@sha256:$BUILDS" \
+  "clusterIssuer=http://issuer.example.com" "signInSeed=c" "signInSeed=" "generatedSecrets.sign-seed-b.length=48" "services.web-claim.env.IOS_BUILD=adhoc-363/Ping.ipa" "services.web-claim.env.ANDROID_BUILD=android-latest/Ping.apk@sha256:$BUILDS" \
   "services.web-claim.readiness.terminationGracePeriodSeconds=10" "merchant.payInApp=no"; do
   refused "$SCHEMA" "${PAY[@]}" --set "$wrong"
 done
 refused "$SCHEMA" "${PAY[@]}" --set-json "$A.wallets=[]" --set-json "$A.formerWallets=[]"
 refused "$SCHEMA" "${PAY[@]}" --set-json "$A.formerWallets=[{\"wallet\":\"$BOOKS\"}]"
 refused "$SCHEMA" "${PAY[@]}" --set-json "$A.formerWallets=[{\"wallet\":\"$BOOKS\",\"lostSince\":\"yesterday\"}]"
+# The limits of a single person must not count everybody together. The second line asks the chart itself, for a
+# render that leaves the schema out.
+refused "$SCHEMA" "${PAY[@]}" --set-string settings.TRUSTED_PROXY_HOPS=1
+refused "settings.TRUSTED_PROXY_HOPS does not match ^0\$" "${PAY[@]}" --set-string settings.TRUSTED_PROXY_HOPS=1 --skip-schema-validation
+is "V no service believes the address that a caller names" "$(j pay '[.[] | select(.kind == "ConfigMap" and .metadata.name == "ping-settings") | .data.TRUSTED_PROXY_HOPS], [.[] | select(.kind == "Deployment") | pod.containers[].env[]? | select(.name == "TRUSTED_PROXY_HOPS")] | tojson' | xargs)" "[0] []"
 
 echo "E  claim links"
 # The address decides where the money of a link goes, so it stands here word for word a second time.
@@ -388,10 +417,77 @@ healthy() {
 is "H4 healthy is a server that refuses without the password and answers with it: not one that is open, loads or is away" "$(healthy no PONG); $(healthy yes PONG); $(healthy no LOADING); $(healthy yes 'Could not connect')" "yes yes; no no; no no; no no"
 is "H5 one that hangs is ended after a minute without an answer, and any answer will do" "$(j none 'one("Deployment"; "ping-valkey") | pod.containers[0].livenessProbe | tostring')" '{"exec":{"command":["valkey-cli","ping"]},"periodSeconds":10,"timeoutSeconds":5,"failureThreshold":6}'
 
+echo "A  who is signed in"
+# Everything is on, so that no pod is forgotten: the payouts, the jobs, the gate, the gateway and helm test.
+render all "${PAY[@]}" --set "services.offramp.enabled=true,settings.OFFRAMP_TREASURY_USDC_ADDRESS=$BOOKS" \
+  --set jobs.items.cctp-rebalance.enabled=true,jobs.items.grid-scan.enabled=true,jobs.items.receive-scan.enabled=true,jobs.items.treasury-check.enabled=true \
+  --set networkPolicy.testTarget=db-rw:5432,merchant.testShop=acme-books,functionTest.enabled=true \
+  --set 'services.back-office.enabled=true,gate.realm=acme,gate.issuerURL=https://auth.example.com/realms/acme,gate.allowedGroups={ping-operators}' \
+  --set 'hosts.backOffice={ping-office.acme.example.com},hosts.api={ping-api.acme.example.com},hosts.site={ping-site.acme.example.com}'
+SEVEN="earn-vault gamification notify offramp transfer user wallet"
+PUBLISHED=/.well-known/jwks.json
+is "A1 seven services check a sign-in, all with the public keys of one address" "$(j all '[.[] | select(.kind == "Deployment") | env("JWT_PUBLIC_KEYS_URL") as $at | select($at) | .metadata.name + " " + $at] | sort | .[]')" "$(for name in $SEVEN; do echo "ping-$name http://ping-auth$PUBLISHED"; done)"
+# Whoever answers there can sign in as anybody. So the Service behind the name has nothing but a selector, no
+# list of addresses beside it, and the selector finds the pods of auth alone, also among those of helm test.
+answers() {
+  j "$1" '. as $all | [runs | env("JWT_PUBLIC_KEYS_URL") | select(.) | capture("^http://(?<name>[a-z0-9-]+)/").name] | unique
+    | map(. as $name | $all | one("Service"; $name).spec as $s | ($s | keys | join(" ")) + " -> "
+      + ([runs | labels as $l | select($s.selector | to_entries | all(.value == $l[.key])) | .kind + "/" + .metadata.name] | names))
+    + ($all | map(select(.kind | IN("Endpoints", "EndpointSlice")) | .metadata.name)) | join("; ")'
+}
+is "A2 the address leads to the pods of auth and to no other" "$(answers all)" "ports selector type -> Deployment/ping-auth"
+is "A2 and they answer the seven" "$(j all '[one("NetworkPolicy"; "ping-auth").spec.ingress[] | select(.ports) | .from[].podSelector.matchExpressions[].values[]] | names')" "$SEVEN"
+for name in JWT_PUBLIC_KEYS_URL JWT_PUBLIC_KEYS JWT_PUBLIC_KEYS_FILE JWT_SECRET JWT_KEY_SEEDS JWT_PRIVATE_KEY_FILE AUTH_SERVICE_ACCOUNT CLUSTER_KEYS CLUSTER_ISSUER; do
+  refused "$SCHEMA" "${BASE[@]}" --set "services.user.env.$name=x"
+  refused "services.user.env.$name is not a setting of this chart" "${BASE[@]}" --skip-schema-validation --set "services.user.env.$name=x"
+done
+refused "settings.JWT_PUBLIC_KEYS_URL is not a setting of this chart" "${BASE[@]}" --skip-schema-validation --set settings.JWT_PUBLIC_KEYS_URL=x
+# opens <render>: the public paths that lead to auth, and which of them would lead to the public keys too
+opens() {
+  j "$1" 'def covers: (.type // "PathPrefix") as $t | (.value // "/") as $v | "'"$PUBLISHED"'"
+      | . == $v or ($t == "PathPrefix" and startswith(($v | rtrimstr("/")) + "/")) or ($t | IN("PathPrefix", "Exact") | not);
+    [.[] | select(.kind == "HTTPRoute") | .spec.rules[] | select(any(.backendRefs[]?; .name == "ping-auth")) | (.filters // [] | length) as $changed
+      | (.matches // [{}])[] | (.path // {}) | (.value // "/") + (if covers then " OPENS THE KEYS" else "" end) + (if $changed > 0 then " CHANGES THE PATH" else "" end)] | unique | join(", ")'
+}
+is "A3 no public path leads to them" "$(opens all)" "/auth, /device"
+is "A3 nor the gate of the back office" "$(j all '[one("Deployment"; "ping-gate") | pod.containers[].args[]? | select(test("//ping-auth[:/]"))] | length')" 0
+is "A4 no pod asks for a file outside the folder of its account and the shared tier: it would wait for ever" "$(j all 'reads as $reads | [runs | .metadata.name as $n | pod.serviceAccountName as $a | classes | $reads[.][] | capture("/sa/(?<of>[^/]+)/").of | select(. != $a) | $n + " in " + .] | unique | join("; ")')" ""
+is "A4 the seeds are read by auth, and nobody else has its account but its cache" "$(j all 'reads as $reads | ([runs | select([classes | $reads[.][]] | any(test("sign-seed"))) | .metadata.name] | names) + "; " + ([runs | select(pod.serviceAccountName == "ping-auth") | .metadata.name] | names)')" "ping-auth; ping-auth ping-auth-valkey"
+is "A4 auth reads nothing that others read" "$(j all 'reads as $reads | [one("Deployment"; "ping-auth") | classes | $reads[.][]] | join(" ")')" "mounted/data/default/sa/ping-auth/ping-auth-cache-password/e1 mounted/data/default/sa/ping-auth/ping-sign-seed-a/e1 mounted/data/default/sa/ping-auth/ping-sign-seed-b/e1"
+is "A4 the Job makes them there, 64 letters and digits" "$(j none '[.[] | select(.kind | IN("Job", "ConfigMap")) | tostring | scan("default/sa/ping-auth/ping-sign-seed-[ab]/e1 [0-9]+ [0-9]+")] | unique | join("; ")')" "default/sa/ping-auth/ping-sign-seed-a/e1 64 0; default/sa/ping-auth/ping-sign-seed-b/e1 64 0"
+render other "${BASE[@]}" --set signInSeed=b
+render anew "${BASE[@]}" --set generatedSecrets.sign-seed-a.epoch=2
+seeds() { j "$1" 'one("Deployment"; "ping-auth") | env("JWT_KEY_SEEDS_FILE")'; }
+is "A5 the first of the two signs, and signInSeed says which that is" "$(seeds none) $(seeds other)" "/run/secrets/ping/sign-seed-a,/run/secrets/ping/sign-seed-b /run/secrets/ping/sign-seed-b,/run/secrets/ping/sign-seed-a"
+is "A5 a change of the key starts auth alone" "$(started none other), $(started none anew)" "ping-auth, ping-auth"
+refused '"sign-seed-c" is not an entry of generatedSecrets' "${BASE[@]}" --skip-schema-validation --set signInSeed=c
+is "A6 the old secret is gone from every pod" "$(grep -c JWT_SECRET "$OUT/all.yaml" || true)" 0
+is "A6 auth has no secret in common with the others, and both paths to a token" "$(j all 'one("Deployment"; "ping-auth") | [env("INTERNAL_SERVICE_SECRET", "INTERNAL_SERVICE_SECRET_FILE", "USER_SERVICE_TOKEN_PATH", "WALLET_SERVICE_TOKEN_PATH")] | tostring')" '[null,null,"/run/tokens/user/token","/run/tokens/wallet/token"]'
+is "A6 at each path lies the token for that service" "$(j all 'one("Deployment"; "ping-auth") | pod as $p | [$p.containers[0].volumeMounts[] | select(.mountPath | startswith("/run/tokens/")) | .name as $n | .mountPath + "/" + ($p.volumes[] | select(.name == $n).projected.sources[].serviceAccountToken | .path + " for " + .audience)] | join(", ")')" "/run/tokens/user/token for user, /run/tokens/wallet/token for wallet"
+is "A7 user and wallet, and they alone, answer the account that the pod of auth has, also without a merchant" "$(j none '[.[] | select(.kind == "Deployment") | env("AUTH_SERVICE_ACCOUNT") as $a | select($a) | .metadata.name + " " + $a] | sort | join(", ")')" "$(j none 'one("Deployment"; "ping-auth") | pod.serviceAccountName | "ping-user system:serviceaccount:default:\(.), ping-wallet system:serviceaccount:default:\(.)"')"
+is "A7 and check its token with the keys of the cluster" "$(j none '[one("Deployment"; "ping-user", "ping-wallet") | [env("CLUSTER_KEYS", "CLUSTER_ISSUER", "NODE_EXTRA_CA_CERTS")] | join(" ")] | unique | join("; ")')" "https://kubernetes.default.svc/openid/v1/jwks https://kubernetes.default.svc.cluster.local /var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+is "A8 every path that a service is told is mounted" "$(for name in $(j all '.[] | select(.kind == "Deployment") | .metadata.name'); do files all "$name"; done | xargs)" ""
+is "A9 the seven are not ready before they have the keys, and are asked every ten seconds or more often" "$(j all '[.[] | select(.kind == "Deployment" and env("JWT_PUBLIC_KEYS_URL")) | . as $d | pod.containers[0].readinessProbe | select((.httpGet.path | IN("/readyz", "/health/ready") | not) or .periodSeconds > 10) | $d.metadata.name] | names')" ""
+OF_AUTH='one("Deployment"; "ping-auth-valkey")'
+is "A10 auth has a cache of its own, and each cache admits its own readers" "$(j all 'one("Deployment"; "ping-auth") | env("REDIS_URL")') $(j all '[one("NetworkPolicy"; "ping-auth-valkey", "ping-valkey").spec.ingress[].from[].podSelector.matchExpressions[].values | names] | join("; ")')" "redis://ping-auth-valkey:6379 auth; claim compliance config gamification notify offramp transfer wallet"
+# same <render>: the pod of a cache without its name, its account, its size and its password
+same() { j "$1" "$2"' | .spec | del(.template.spec.containers[0].resources, .template.metadata.annotations) | tostring | gsub("auth-(?<name>valkey|cache-password)"; .name) | gsub("ping-valkey-[0-9a-f]{8}"; "CLASS") | sub("\"serviceAccountName\":\"ping-auth\""; "\"serviceAccountName\":\"ping\"")'; }
+is "A10 it is the same server as the other one, so what H says holds for it too" "$(same all "$OF_AUTH" | sha256sum)" "$(same all 'one("Deployment"; "ping-valkey")' | sha256sum)"
+is "A10 with the same rules for its data" "$(j all '[one("ConfigMap"; "ping-auth-valkey", "ping-valkey").data["valkey.conf"] | sub("maxmemory [0-9a-z]+"; "")] | unique | length') $(j all 'one("PersistentVolumeClaim"; "ping-auth-valkey") | .metadata.annotations["helm.sh/resource-policy"] + " " + .metadata.labels["openova.io/volume-name"] + " " + .spec.resources.requests.storage')" "1 keep auth-cache 1Gi"
+render external "${BASE[@]}" --set cache.install=false,cache.external.url=redis://cache:6379,cache.external.passwordPath=mounted/data/default/shared/cache/e3
+is "A11 with a cache from elsewhere auth uses that one, as all do" "$(j external '[.[] | select(.kind == "Deployment") | env("REDIS_URL") | select(.)] | unique | join(" ")') $(j external 'reads as $reads | [one("Deployment"; "ping-auth") | classes | $reads[.][]] | .[0]') $(j external '[.[] | select(.metadata.name | test("valkey"))] | length')" "redis://cache:6379 mounted/data/default/shared/cache/e3 0"
+refused "services.earn-vault calls auth, and services.auth is off" "${BASE[@]}" --set services.auth.enabled=false
+refused "networkPolicy.enabled needs a cluster with cilium.io/v2: user and wallet check" -f "$TMP/base.json" --api-versions apps/v1/Deployment
+refused "networkPolicy.enabled needs a cluster with cilium.io/v2: user and wallet check" --api-versions apps/v1/Deployment
+render unfenced -f "$TMP/base.json" --api-versions apps/v1/Deployment --set networkPolicy.enabled=false
+is "A12 without the rules it needs no Cilium" "$(j unfenced '[policy] | length')" 0
+render offline -f "$TMP/base.json"
+is "A12 a render without a cluster contains the same objects as an install" "$(j offline tostring | sha256sum)" "$(j none tostring | sha256sum)"
+
 echo "C  the Pods of helm test"
 is "C1 there while the test of the fence is" "$(j tested '[.[] | select(.kind == "Pod") | .metadata.name] | names') | $(j pay '[.[] | select(.kind == "Pod") | .metadata.name] | names')" "ping-alone-test ping-fence-test ping-function-test ping-merchant-test ping-merchant-way-test ping-sibling-test ping-wallet-way-test | "
 c() { j tested "one(\"Pod\"; \"ping-$1\") | $2"; }
-is "C2 a pod of another product and one of ours with the account of wallet find the port closed" "$(c fence-test '.metadata.labels["app.kubernetes.io/instance"] + " " + env("TARGETS")'); $(c sibling-test '.metadata.labels["app.kubernetes.io/component"] + " " + .spec.serviceAccountName + " " + env("CONTROL") + " " + env("TARGETS") + " " + env("WANT")')" "ping-somebody-else ping-valkey:6379 ping-auth:80 ping-user:80 ping-merchant:80 ping-merchant-internal:8081; auth ping db-rw:5432 ping-merchant-internal:8081 closed"
+is "C2 a pod of another product and one of ours with the account of wallet find the port closed" "$(c fence-test '.metadata.labels["app.kubernetes.io/instance"] + " " + env("TARGETS")'); $(c sibling-test '.metadata.labels["app.kubernetes.io/component"] + " " + .spec.serviceAccountName + " " + env("CONTROL") + " " + env("TARGETS") + " " + env("WANT")')" "ping-somebody-else ping-auth-valkey:6379 ping-valkey:6379 ping-auth:80 ping-user:80 ping-merchant:80 ping-merchant-internal:8081; user ping db-rw:5432 ping-merchant-internal:8081 closed"
 is "C3 the pods that try the way carry the labels and the account of the two programs" "$(for p in wallet-way-test merchant-way-test; do c $p '[.metadata.labels["app.kubernetes.io/component"], .spec.serviceAccountName, env("OTHER")] | join(" ")'; done)" "wallet ping http://ping-merchant-internal:8081/internal/v1/payments
 merchant ping-merchant http://ping-wallet/internal/v1/payer-checks"
 is "C4 no Pod of helm test is ever ready" "$(j tested '[.[] | select(.kind == "Pod" and (.metadata.name | test("way|sibling|alone|fence-test"))) | .spec.containers[].readinessProbe.exec.command] | unique | tostring')" '[["false"]]'
@@ -434,18 +530,35 @@ for p in wallet-way-test merchant-way-test; do
 done
 is "C5 the token of the API goes to the API alone, and no token stands on a command line" "$(grep -c "token@$TMP/cluster/token .*https://api/jwks" "$TMP/asked") $(grep -c "token@$TMP/nobody .*http://other" "$TMP/asked") $(wc -l <"$TMP/asked") $(grep -c eyJ "$TMP/asked" || true)" "1 1 3 0"
 P=wallet-way-test
-VCLUSTER="So it is with pods that carry the label vcluster.loft.sh/managed-by: there this check must not be built. Set merchant.payInApp to false and tell the platform, whose own service has to check the tokens then"
+VCLUSTER="So it is with pods that carry the label vcluster.loft.sh/managed-by: there nobody can pay from the app, and a new customer gets no record. Go back to the version before and tell the platform: its own service has to check the tokens then"
 way $P 403 401 401 1 "PAYMENTS-TEST fail bp-ping $P: the token $TMP/cluster/token lives 315360000 seconds, and 600 were asked for. $VCLUSTER" "" "${CLAIMS/1766570000/2081929400}"
 is "C5 that is the first question: nobody was asked before it" "$(wc -l <"$TMP/asked")" 0
 way $P 200 401 401 1 "PAYMENTS-TEST fail bp-ping $P: the token $TMP/cluster/token does not say how long it lives" "" "${CLAIMS/\"iat\":1766569400,/}"
 way $P 403 401 401 1 "PAYMENTS-TEST fail bp-ping $P: https://api/jwks answered 403, not 200"
 way $P never 401 401 1 "PAYMENTS-TEST fail bp-ping $P: no answer from https://api/jwks within 60 seconds: curl ended with 28"
 way $P 200 401 401 1 "PAYMENTS-TEST fail bp-ping $P: https://api/jwks answered without a key" 'KEYS_ARE={"keys":[]}'
-way $P 200 401 401 1 "PAYMENTS-TEST fail bp-ping $P: the tokens of this cluster are made by https://kubernetes.default.svc.cluster.local, both programs expect https://elsewhere: set merchant.clusterIssuer" ISSUER=https://elsewhere
+way $P 200 401 401 1 "PAYMENTS-TEST fail bp-ping $P: the tokens of this cluster are made by https://kubernetes.default.svc.cluster.local, both programs expect https://elsewhere: set clusterIssuer" ISSUER=https://elsewhere
 way $P 200 never 401 1 "PAYMENTS-TEST fail bp-ping $P: no answer from http://other within 60 seconds: curl ended with 28"
 way $P 200 404 404 1 "PAYMENTS-TEST fail bp-ping $P: http://other, without a token: 404, its image does not know these calls"
 way $P 200 200 401 1 "PAYMENTS-TEST fail bp-ping $P: http://other, without a token: 200, not 401"
 way $P 200 401 503 1 "PAYMENTS-TEST fail bp-ping $P: http://other, with a token for nobody: 503, it cannot check a token: no keys, or a setting is missing"
 way $P 200 401 200 1 "PAYMENTS-TEST fail bp-ping $P: http://other, with a token for nobody: 200, not 401"
+
+# The last part of the function test. The parts before it are tested in the catalog.
+printf '%s\n' '#!/bin/sh' 'case "$*" in *create-or-fetch) printf %s "$USER_SAYS" ;; *http_code*x-internal-secret*) printf 404 ;; *http_code*) printf 401 ;; esac' >"$TMP/bin/curl"
+c function-test '.spec.containers[0].args[0]' | sed "s#/run/tokens/user/token#$TMP/nobody#" >"$TMP/function.sh"
+# signs <answer of user> <exit code> <the last line> [<claims of its token>]
+signs() {
+  local code=0
+  token "${4:-$CLAIMS}" >"$TMP/nobody"
+  PATH="$TMP/bin:$PATH" USER_SAYS="$1" READY_URLS='' USER_URL=http://user WAIT_SECONDS=1 LIFE="$(c function-test 'env("LIFE")')" ISSUER="$(c function-test 'env("ISSUER")')" sh "$TMP/function.sh" >"$TMP/said" 2>&1 || code=$?
+  is "C6 user says $1: ${3:0:70}" "$code $(tail -1 "$TMP/said")" "$2 FUNCTION-TEST $3"
+}
+signs 401 0 "pass bp-ping the stores answer, the user service looks up a phone number and checks who calls"
+signs 503 1 "fail bp-ping a token of another account than that of auth got 503 from the user service, not 401"
+signs 200 1 "fail bp-ping a token of another account than that of auth got 200 from the user service, not 401"
+signs 401 1 "fail bp-ping a token of the cluster lives 315360000 seconds, and 600 were asked for: the user service refuses that of auth, and a new customer gets no record. So it is in a vCluster: tell the platform" "${CLAIMS/1766570000/2081929400}"
+signs 401 1 "fail bp-ping a token of the cluster does not say how long it lives" "${CLAIMS/\"iat\":1766569400,/}"
+signs 401 1 "fail bp-ping the tokens of this cluster are made by https://elsewhere, our programs expect https://kubernetes.default.svc.cluster.local: set clusterIssuer" "${CLAIMS/kubernetes.default.svc.cluster.local/elsewhere}"
 
 [ "$FAIL" = 0 ] && echo "payments: all passed" || { echo "payments: FAILED"; exit 1; }

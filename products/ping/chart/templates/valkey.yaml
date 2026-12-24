@@ -1,7 +1,9 @@
 {{- /*
-The cache of the release, one Valkey server, until the catalog has a cache item (cache.install).
-It keeps the only copy of claims and payout guards, so it is run as a store: an append-only file on
-a volume, no eviction, no cluster mode (one script of Ping uses several keys).
+The caches of the release, one Valkey server each, until the catalog has a cache item (cache.install):
+one for all services but auth, and one for auth alone (ping.caches). They keep the only copy of what
+lies in them, the first one claims and payout guards, the second one who is signed in. So each is run as
+a store: an append-only file on a volume, no eviction, no cluster mode (one script of Ping uses several
+keys).
 
 The password is on no command line and in no variable of the pod; the probes hand it to valkey-cli
 in one of their own. The start writes it into a file of its own, the list of users, on a memory
@@ -13,20 +15,23 @@ back puts the old configuration in place before the old pod. valkey-server then 
 shell, so it gets the signal to stop and closes its file.
 
 Its volume stays when Ping is uninstalled or cache.install is turned off, and the same release name
-finds it again.
+finds it again. A new password changes nothing in it.
 */ -}}
-{{- if and .Values.cache.install (include "ping.bindings" . | fromJson) }}
-{{- $v := .Values.cache }}
-{{- $args := dict "root" . "component" "valkey" }}
+{{- if include "ping.bindings" . | fromJson }}
+{{- range $component, $cache := include "ping.caches" . | fromJson }}
+{{- $v := $cache.settings }}
+{{- $args := dict "root" $ "component" $component }}
+{{- $file := printf "/run/secrets/ping/%s" $cache.ref }}
 {{- /* Healthy is a server that refuses whoever shows no password and answers whoever shows the right one. An
 open server answers PONG to any password, so the second question alone would call it healthy. */}}
-{{- $healthy := `case "$(valkey-cli ping 2>&1)" in NOAUTH*) ;; *) exit 1 ;; esac; [ "$(REDISCLI_AUTH=$(cat /run/secrets/ping/cache-password) valkey-cli ping)" = PONG ]` }}
+{{- $healthy := printf `case "$(valkey-cli ping 2>&1)" in NOAUTH*) ;; *) exit 1 ;; esac; [ "$(REDISCLI_AUTH=$(cat %s) valkey-cli ping)" = PONG ]` $file }}
 {{- $conf := printf "port 6379\nbind * -::*\ndir /data\nappendonly yes\nappendfsync %s\nsave \"\"\nmaxmemory %s\nmaxmemory-policy noeviction\n" $v.appendFsync $v.maxMemory }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "ping.name" $args }}
-  namespace: {{ .Release.Namespace | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "ping.labels" $args | nindent 4 }}
 data:
@@ -37,7 +42,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "ping.name" $args }}
-  namespace: {{ .Release.Namespace | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "ping.labels" $args | nindent 4 }}
 spec:
@@ -54,12 +59,12 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ include "ping.name" $args }}
-  namespace: {{ .Release.Namespace | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "ping.labels" $args | nindent 4 }}
     # Declared in blueprint.yaml, regionLocalVolumes.
     openova.io/volume-scope: region-local
-    openova.io/volume-name: cache
+    openova.io/volume-name: {{ $cache.volume }}
   annotations:
     openova.io/volume-replication: none
     helm.sh/resource-policy: keep
@@ -76,7 +81,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "ping.name" $args }}
-  namespace: {{ .Release.Namespace | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
   labels:
     {{- include "ping.labels" $args | nindent 4 }}
 spec:
@@ -94,12 +99,12 @@ spec:
       labels:
         {{- include "ping.podLabels" $args | nindent 8 }}
       annotations:
-        checksum/config: {{ printf "%s %s" $conf (include "ping.credential" (dict "root" . "ref" "cache-password")) | sha256sum | trunc 16 | quote }}
+        checksum/config: {{ printf "%s %s" $conf (include "ping.credential" (dict "root" $ "ref" $cache.ref)) | sha256sum | trunc 16 | quote }}
     spec:
-      serviceAccountName: {{ .Release.Name | quote }}
+      serviceAccountName: {{ $cache.account | quote }}
       automountServiceAccountToken: false
       enableServiceLinks: false
-      {{- with .Values.imagePullSecrets }}
+      {{- with $.Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -109,14 +114,14 @@ spec:
         fsGroup: {{ int64 $v.runAsGroup }}
       containers:
         - name: valkey
-          image: {{ include "ping.proxied" (dict "root" . "image" $v.image) | quote }}
-          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          image: {{ include "ping.proxied" (dict "root" $ "image" $v.image) | quote }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
           command: [/bin/sh, -c]
           args:
             - |
               set -eu
               umask 077
-              password=$(cat /run/secrets/ping/cache-password)
+              password=$(cat {{ $file }})
               case "$password" in ''|*[!A-Za-z0-9]*) echo "the password file is empty or holds more than letters and digits"; exit 1 ;; esac
               printf 'user default on >%s ~* &* +@all\n' "$password" > /run/valkey/users.acl
               exec valkey-server /etc/valkey/valkey.conf --aclfile /run/valkey/users.acl
@@ -177,5 +182,6 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
-        {{- include "ping.secretVolume" (dict "root" . "component" "valkey" "volume" "credentials") | nindent 8 }}
+        {{- include "ping.secretVolume" (dict "root" $ "component" $component "volume" "credentials") | nindent 8 }}
+{{- end }}
 {{- end }}

@@ -40,7 +40,7 @@ gate:
 
 settings:
   # One gateway of ours stands before the services.
-  TRUSTED_PROXY_HOPS: "1"
+  TRUSTED_PROXY_HOPS: "0"
   OFFRAMP_TREASURY_USDC_ADDRESS: ExampLeTreasuryAddress1111111111111111111111
   ACMEPAY_API_BASE_URL: https://payout.example.com
 

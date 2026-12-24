@@ -18,6 +18,8 @@ nothing of it renders.
 {{- $args := dict "root" $ "component" $name }}
 {{- $several := gt (int $service.replicas) 1 }}
 {{- $files := include "ping.files" (dict "root" $ "name" $name) | fromJsonArray }}
+{{- $tokens := include "ping.tokensOf" (dict "root" $ "name" $name) | fromJsonArray }}
+{{- $merchants := and (eq $name "wallet") $.Values.wallet.merchants }}
 {{- $folders := list }}
 {{- range $files }}{{ $folders = append $folders .folder }}{{ end }}
 {{- if and $service.database (not (hasKey $bindings $service.database)) }}
@@ -59,12 +61,12 @@ spec:
         checksum/settings: {{ include (print $.Template.BasePath "/configmap.yaml") $ | sha256sum | trunc 16 | quote }}
         {{- end }}
         checksum/credentials: {{ printf "%s %s" (toJson $files) (get $bindings $service.database) | sha256sum | trunc 16 | quote }}
-        {{- if and (eq $name "wallet") $.Values.wallet.merchants }}
+        {{- if $merchants }}
         # The program reads its list of merchants once, at its start.
         checksum/merchants: {{ include "ping.walletMerchants" $ | sha256sum | trunc 16 | quote }}
         {{- end }}
     spec:
-      serviceAccountName: {{ $.Release.Name | quote }}
+      serviceAccountName: {{ include "ping.accountOf" (dict "root" $ "name" $name) | quote }}
       automountServiceAccountToken: false
       # Without this Kubernetes adds variables such as PING_WALLET_PORT for every Service.
       enableServiceLinks: false
@@ -135,7 +137,16 @@ spec:
             - name: writable-{{ $i }}
               mountPath: {{ $path | quote }}
             {{- end }}
-            {{- if eq $name "wallet" }}{{ with include "ping.walletMounts" $ | trim }}{{ . | nindent 12 }}{{ end }}{{ end }}
+            {{- if $merchants }}
+            - name: merchants
+              mountPath: /etc/merchants
+              readOnly: true
+            {{- end }}
+            {{- range $tokens }}
+            - name: {{ .volume }}
+              mountPath: {{ .path }}
+              readOnly: true
+            {{- end }}
       volumes:
         {{- range uniq $folders | sortAlpha }}
         {{- $class := ternary $name (replace "/" "-" .) (eq . "ping") }}
@@ -149,7 +160,14 @@ spec:
           emptyDir:
             sizeLimit: {{ get $service.writable $path | quote }}
         {{- end }}
-        {{- if eq $name "wallet" }}{{ with include "ping.walletVolumes" $ | trim }}{{ . | nindent 8 }}{{ end }}{{ end }}
+        {{- if $merchants }}
+        - name: merchants
+          configMap:
+            name: {{ include "ping.name" (dict "root" $ "component" "wallet-merchants") }}
+        {{- end }}
+        {{- range $tokens }}
+        {{- include "ping.tokenVolume" . | nindent 8 }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

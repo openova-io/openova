@@ -40,7 +40,7 @@ spec:
   manifests:
     chart: bp-ping
   topology:
-    # One region: the cache runs once, on one volume.
+    # One region: each cache runs once, on one volume.
     supported: [singleton]
     defaults: {single-region: singleton, multi-region: singleton}
     perTopology:
@@ -50,12 +50,17 @@ spec:
           tier: ''
           clusters: [A]
           roles: {A: singleton}
-  # The cache holds records that stand nowhere else. Nothing copies its volume.
+  # Both caches hold records that stand nowhere else. Nothing copies their volumes.
   regionLocalVolumes:
     - name: cache
       template: chart/templates/valkey.yaml
       mountPath: /data
-      contents: [claims, payout records, sessions, paired devices, run-time settings]
+      contents: [claims, payout records, run-time settings]
+      replication: none
+    - name: auth-cache
+      template: chart/templates/valkey.yaml
+      mountPath: /data
+      contents: [sessions, paired devices]
       replication: none
   # The chart takes the host of each entry point from the endpoint of the same name.
   endpoints:
@@ -108,7 +113,7 @@ spec:
         type: object
         additionalProperties: false
         properties:
-          install: {type: boolean, default: false, description: "The Valkey server of this chart, on a volume of 5Gi. Ping does not run without a cache."}
+          install: {type: boolean, default: false, description: "The two Valkey servers of this chart, on volumes of 5Gi and 1Gi. Ping does not run without a cache."}
           external:
             type: object
             additionalProperties: false
@@ -153,7 +158,7 @@ spec:
         description: "What an installation may choose for the services. products/ping/README.md says why each is here and what is refused."
         properties:
           LOG_LEVEL: {type: string, pattern: '^(debug|info|warn|error)$', default: info}
-          TRUSTED_PROXY_HOPS: {type: string, pattern: '^[01]$', default: "0", description: "How many proxies of ours stand before a service."}
+          TRUSTED_PROXY_HOPS: {type: string, pattern: '^0$', default: "0", description: "No address of a caller is believed. No other value until the gateway passes the real one on."}
           VENDORS_LIVE: {type: string, pattern: '^(true|false)$', default: "false", description: "true: the money is real. Only with SOLANA_CLUSTER mainnet-beta."}
           SOLANA_CLUSTER: {type: string, pattern: '^(devnet|mainnet-beta)$', default: devnet, description: "devnet is the test network."}
           SOLANA_RPC_URL: {type: string, pattern: '^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$', not: {pattern: '(^|\.)(svc|local|internal|localhost|default|openbao|keycloak)$'}, default: "", description: "The node of the server's own work. Empty: that of SOLANA_CLUSTER."}

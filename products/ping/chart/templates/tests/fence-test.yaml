@@ -5,9 +5,9 @@ that only open connections and send nothing:
   services must stay closed for it, although the namespace admits all its pods to each other.
 - alone-test carries the labels of the claim pages. It must reach no service, no database and not the
   Kubernetes API. It is never ready, so no Service sends it a buyer.
-- with ping.payments, sibling-test carries the labels and the account of our sign-in service, which is
-  the account of wallet too. The port of the payment gateway for wallet must stay closed for it. That
-  the same port opens for wallet is shown by payments-test.yaml, in the same run.
+- with ping.payments, sibling-test carries the labels and the account of our user service, which is the
+  account of wallet too. The port of the payment gateway for wallet must stay closed for it. That the
+  same port opens for wallet is shown by payments-test.yaml, in the same run.
 A connection that fails proves nothing alone. So each has a target that must be open: for the first and
 the third networkPolicy.testTarget, a pod of the namespace that is not ours; for the second the DNS of
 the cluster.
@@ -22,10 +22,10 @@ Pods by the release does not find the first: the result is its exit code and its
 Helm stops at the first Pod that fails, and the others may then be from an earlier test. So the last
 line carries the revision and the time.
 */ -}}
-{{- if and (include "ping.fenceTest" .) (.Capabilities.APIVersions.Has "cilium.io/v2") }}
+{{- if include "ping.fenceTest" . }}
 {{- $user := printf "%s:80" (include "ping.name" (dict "root" . "component" "user")) }}
 {{- $closed := list }}
-{{- if .Values.cache.install }}{{ $closed = append $closed (printf "%s:6379" (include "ping.name" (dict "root" . "component" "valkey"))) }}{{ end }}
+{{- range $component, $_ := include "ping.caches" . | fromJson }}{{ $closed = append $closed (printf "%s:6379" (include "ping.name" (dict "root" $ "component" $component))) }}{{ end }}
 {{- range $name := list "auth" "user" }}
 {{- $closed = append $closed (printf "%s:80" (include "ping.name" (dict "root" $ "component" $name))) }}
 {{- end }}
@@ -38,7 +38,7 @@ line carries the revision and the time.
   (dict "name" "fence-test" "labels" (dict "app.kubernetes.io/name" "fence-test" "app.kubernetes.io/instance" $foreign "policy.cilium.io/enforced" "true") "open" .Values.networkPolicy.testTarget "closed" $closed)
   (dict "name" "alone-test" "labels" (include "ping.podLabels" (dict "root" . "component" "web-claim") | fromYaml) "open" "kube-dns.kube-system.svc:53" "closed" (list $user .Values.networkPolicy.testTarget "kubernetes.default.svc:443")) }}
 {{- if include "ping.payments" . }}
-{{- $pods = append $pods (dict "name" "sibling-test" "labels" (include "ping.podLabels" (dict "root" . "component" "auth") | fromYaml) "open" .Values.networkPolicy.testTarget "closed" (list $internal)) }}
+{{- $pods = append $pods (dict "name" "sibling-test" "labels" (include "ping.podLabels" (dict "root" . "component" "user") | fromYaml) "open" .Values.networkPolicy.testTarget "closed" (list $internal)) }}
 {{- end }}
 {{- range $pod := $pods }}
 ---

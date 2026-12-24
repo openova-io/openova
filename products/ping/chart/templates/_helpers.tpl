@@ -258,7 +258,7 @@ The card and values.schema.json hold the same; chart/tests/render.sh compares th
 {{- $address := `^(https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})?$` -}}
 {{- $settings := dict
   "LOG_LEVEL" `^(debug|info|warn|error)$`
-  "TRUSTED_PROXY_HOPS" `^[01]$`
+  "TRUSTED_PROXY_HOPS" `^0$`
   "VENDORS_LIVE" `^(true|false)$`
   "SOLANA_CLUSTER" `^(devnet|mainnet-beta)$`
   "SOLANA_RPC_URL" $address
@@ -356,19 +356,64 @@ office enabled and a host. Argument: the root.
 {{- end }}
 
 {{- /*
+ping.accountOf: the ServiceAccount of a service. It decides what its pod can read in OpenBao: the folder
+of that account and the shared tier, no more. The services have that of the release, and auth has its
+own: whoever reads its seeds can sign in as anybody. Arguments: root, name.
+*/ -}}
+{{- define "ping.accountOf" -}}
+{{- if eq .name "auth" }}{{ include "ping.name" (dict "root" .root "component" "auth") }}{{ else }}{{ .root.Release.Name }}{{ end -}}
+{{- end }}
+
+{{- /*
+ping.caches: the cache servers of the release as a JSON map, by component: ref (the generated value that
+is the password), account (of the pod), volume (its name in the card) and settings. auth has a server of
+its own, because its account cannot read the password of the other one. No other service uses a name that
+auth writes, and auth none of theirs. Empty without cache.install: then all use the one from elsewhere,
+whose password lies in the shared tier. Argument: the root.
+*/ -}}
+{{- define "ping.caches" -}}
+{{- $out := dict -}}
+{{- if .Values.cache.install -}}
+{{- $common := omit .Values.cache "ofAuth" -}}
+{{- $_ := set $out "valkey" (dict "ref" "cache-password" "account" .Release.Name "volume" "cache" "settings" $common) -}}
+{{- if (include "ping.service" (dict "root" . "name" "auth") | fromYaml).enabled -}}
+{{- $own := mergeOverwrite (deepCopy $common) (deepCopy .Values.cache.ofAuth) -}}
+{{- $_ := set $out "auth-valkey" (dict "ref" "auth-cache-password" "account" (include "ping.accountOf" (dict "root" . "name" "auth")) "volume" "auth-cache" "settings" $own) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end }}
+
+{{- /* ping.cacheOf: the component of the cache that a service uses. Arguments: root, name. */ -}}
+{{- define "ping.cacheOf" -}}
+{{- if and (eq .name "auth") .root.Values.cache.install }}auth-valkey{{ else }}valkey{{ end -}}
+{{- end }}
+
+{{- /*
 ping.generatedSecrets: the values the birth Job writes, in the form of platform/secrets-lib, as
 JSON. Each belongs to one ServiceAccount, so no pod of another Application can mount it: the gate's
-two to the gate, the payment gateway's to it, the others to the services. The two of a shop are the
-exception. A value nothing reads is left out. Argument: the root.
+two to the gate, the payment gateway's to it, the seeds of the sign-in and the password of its cache to
+auth, the others to the services. The two of a shop are the exception. A value nothing reads is left
+out. Argument: the root.
 */ -}}
 {{- define "ping.generatedSecrets" -}}
 {{- $out := dict -}}
 {{- $gate := include "ping.gateHost" . -}}
+{{- $auth := (include "ping.service" (dict "root" . "name" "auth") | fromYaml).enabled -}}
+{{- $passwords := dict -}}
+{{- range include "ping.caches" . | fromJson }}{{ $_ := set $passwords .ref true }}{{ end -}}
 {{- range $name, $spec := .Values.generatedSecrets -}}
-{{- $ofGate := hasPrefix "gate-" $name -}}
-{{- if or (and $ofGate $gate) (and (eq $name "cache-password") $.Values.cache.install) (not (or $ofGate (eq $name "cache-password"))) -}}
 {{- $account := $.Release.Name -}}
-{{- if $ofGate }}{{ $account = include "ping.name" (dict "root" $ "component" "gate") }}{{ end -}}
+{{- $read := true -}}
+{{- if hasPrefix "gate-" $name -}}
+{{- $account = include "ping.name" (dict "root" $ "component" "gate") -}}
+{{- $read = $gate -}}
+{{- else if or (hasPrefix "sign-seed-" $name) (eq $name "auth-cache-password") -}}
+{{- $account = include "ping.accountOf" (dict "root" $ "name" "auth") -}}
+{{- $read = $auth -}}
+{{- end -}}
+{{- if hasSuffix "cache-password" $name }}{{ $read = hasKey $passwords $name }}{{ end -}}
+{{- if $read -}}
 {{- $_ := set $out $name (dict "delivery" "mounted" "scope" "sa" "serviceAccount" $account "epoch" (int $spec.epoch) "length" (int $spec.length) "sharedAcrossRegions" false "perRelease" true) -}}
 {{- end -}}
 {{- end -}}
@@ -455,15 +500,14 @@ Arguments: root, vendor.
 ping.files: the credentials of a service as a JSON list of variable, folder, file, path and key, in
 the order of the variables. The generated ones lie in the folder ping, each in a file of its own
 name, which two variables may share; those of a provider in a folder of its entry, which is a volume
-of its own. Arguments: root, name.
+of its own. auth has the two seeds of the sign-in as well, last and under one variable: the first of
+them signs, so their order counts. Arguments: root, name.
 */ -}}
 {{- define "ping.files" -}}
 {{- $root := .root -}}
 {{- $service := include "ping.service" . | fromYaml -}}
-{{- $refs := dict -}}
-{{- if $service.sharedSettings }}{{ $refs = mergeOverwrite $refs $root.Values.sharedSecrets }}{{ end -}}
-{{- $refs = mergeOverwrite $refs $service.secrets -}}
-{{- if $service.cache }}{{ $_ := set $refs "REDIS_PASSWORD" "cache-password" }}{{ end -}}
+{{- $refs := deepCopy $service.secrets -}}
+{{- if $service.cache }}{{ $_ := set $refs "REDIS_PASSWORD" (ternary "auth-cache-password" "cache-password" (eq (include "ping.cacheOf" .) "auth-valkey")) }}{{ end -}}
 {{- $found := dict -}}
 {{- range $variable, $ref := $refs -}}
 {{- $_ := set $found $variable (set (include "ping.credential" (dict "root" $root "ref" $ref) | fromJson) "folder" "ping") -}}
@@ -477,6 +521,12 @@ of its own. Arguments: root, name.
 {{- $out := list -}}
 {{- range $variable := keys $found | sortAlpha -}}
 {{- $out = append $out (set (get $found $variable) "variable" $variable) -}}
+{{- end -}}
+{{- if eq .name "auth" -}}
+{{- $signs := $root.Values.signInSeed -}}
+{{- range $seed := list $signs (ternary "b" "a" (eq $signs "a")) -}}
+{{- $out = append $out (merge (dict "variable" "JWT_KEY_SEEDS" "folder" "ping") (include "ping.credential" (dict "root" $root "ref" (printf "sign-seed-%s" $seed)) | fromJson)) -}}
+{{- end -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end }}
@@ -530,14 +580,14 @@ be read here, so its entry must name the host. Arguments: root, name.
 {{- end }}
 
 {{- /*
-ping.classFiles: the files of a component, as a JSON list of file, path and key: of the jobs, the cache
+ping.classFiles: the files of a component, as a JSON list of file, path and key: of the jobs, a cache
 or the gate, of a bound database, of an entry of `vendors`, or the generated values a service reads.
 Arguments: root, component.
 */ -}}
 {{- define "ping.classFiles" -}}
 {{- $root := .root -}}
 {{- $out := list -}}
-{{- $refs := get (dict "jobs" (list "internal") "valkey" (list "cache-password") "gate" (list "gate-cookie" "gate-client")) .component -}}
+{{- $refs := get (dict "jobs" (list "internal") "valkey" (list "cache-password") "auth-valkey" (list "auth-cache-password") "gate" (list "gate-cookie" "gate-client")) .component -}}
 {{- if $refs -}}
 {{- range $refs }}{{ $out = append $out (include "ping.credential" (dict "root" $root "ref" .) | fromJson) }}{{ end -}}
 {{- else if hasPrefix "binding-" .component -}}
@@ -643,17 +693,18 @@ by the words with which platform/secrets-lib finds it for the birth Job. Argumen
 {{- end }}
 
 {{- /*
-ping.cacheURL: the address of the cache, never with a password. One from elsewhere lies in the
-namespace of the release: the fence opens no other one, and what another namespace holds is not the
-order's to name. Argument: the root.
+ping.cacheURL: the address of the cache of a service, never with a password. One from elsewhere lies in
+the namespace of the release: the fence opens no other one, and what another namespace holds is not the
+order's to name. Arguments: root, name.
 */ -}}
 {{- define "ping.cacheURL" -}}
-{{- if .Values.cache.install -}}
-redis://{{ include "ping.name" (dict "root" . "component" "valkey") }}:6379
+{{- if .root.Values.cache.install -}}
+redis://{{ include "ping.name" (dict "root" .root "component" (include "ping.cacheOf" .)) }}:6379
 {{- else -}}
-{{- $url := .Values.cache.external.url -}}
-{{- if not (regexMatch (printf `^rediss?://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.%s(\.svc(\.cluster\.local)?)?)?(:[0-9]{1,5})?(/[0-9]{1,2})?$` (regexQuoteMeta .Release.Namespace)) $url) -}}
-{{- fail (printf "bp-ping: cache.install is false: cache.external.url is not redis://<service>:<port> in the namespace %s, without a user or a password" .Release.Namespace) -}}
+{{- $url := .root.Values.cache.external.url -}}
+{{- $namespace := .root.Release.Namespace -}}
+{{- if not (regexMatch (printf `^rediss?://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.%s(\.svc(\.cluster\.local)?)?)?(:[0-9]{1,5})?(/[0-9]{1,2})?$` (regexQuoteMeta $namespace)) $url) -}}
+{{- fail (printf "bp-ping: cache.install is false: cache.external.url is not redis://<service>:<port> in the namespace %s, without a user or a password" $namespace) -}}
 {{- end -}}
 {{- $url -}}
 {{- end -}}
@@ -661,8 +712,13 @@ redis://{{ include "ping.name" (dict "root" . "component" "valkey") }}:6379
 
 {{- /*
 ping.env: the environment variables of a service: its port, the addresses of the services it
-calls, its cache and database, its own plain values, the test phones (sign-in alone), what it needs for
-claim links, the way to the payment gateway (wallet alone) and the path of each credential.
+calls, its cache and database, its own plain values, the test phones (sign-in alone), how auth shows and
+user and wallet check who calls, what it needs for claim links, the way to the payment gateway (wallet
+alone) and the path of each credential.
+
+Of auth the others want one thing: the public halves of the keys that a sign-in is signed with. So
+`calls: [auth]` gives their address and not that of the service. Whoever answers there can sign in as
+anybody, so no value can name another address.
 
 What belongs to claim links stands here and never in the shared settings: a container that starts again
 reads those anew, so one with the image from before would get the address of the escrow, and that image
@@ -677,23 +733,28 @@ opens links as soon as it sees it. Arguments: root, name.
 {{- end }}
 {{- range $service.calls }}
 {{- /* A service that is off has no address, so its caller refuses at once. */}}
-{{- if (include "ping.service" (dict "root" $root "name" .) | fromYaml).enabled }}
+{{- if not (include "ping.service" (dict "root" $root "name" .) | fromYaml).enabled }}
+{{- if eq . "auth" }}{{ fail (printf "bp-ping: services.%s calls auth, and services.auth is off: without its public keys no sign-in can be checked, and the service is never ready" $.name) }}{{ end }}
+{{- else if eq . "auth" }}
+- name: JWT_PUBLIC_KEYS_URL
+  value: {{ include "ping.serviceURL" (dict "root" $root "name" .) }}/.well-known/jwks.json
+{{- else }}
 - name: {{ . | upper | replace "-" "_" }}_SERVICE_URL
   value: {{ include "ping.serviceURL" (dict "root" $root "name" .) | quote }}
 {{- end }}
 {{- end }}
 {{- if $service.cache }}
 - name: REDIS_URL
-  value: {{ include "ping.cacheURL" $root | quote }}
+  value: {{ include "ping.cacheURL" . | quote }}
 {{- end }}
 {{- with $service.database }}
 - name: POSTGRES_BINDING_DIR
   value: /bindings/{{ . }}
 {{- end }}
-{{- range list "CLAIM_ESCROW_PROGRAM_ID" "CLAIM_LINKS_PAUSED" }}
-{{- if hasKey $service.env . }}{{ fail (printf "bp-ping: services.%s.env.%s is not a setting of this chart: claimLinks and solana.networks say it" $.name .) }}{{ end }}
-{{- end }}
 {{- range $variable, $value := $service.env }}
+{{- if regexMatch "^(CLAIM_(ESCROW_PROGRAM_ID|LINKS_PAUSED)|JWT_(SECRET|PRIVATE_KEY|PUBLIC_KEYS|KEY_SEEDS)(_.*)?|AUTH_SERVICE_ACCOUNT|CLUSTER_(KEYS|ISSUER))$" $variable }}
+{{- fail (printf "bp-ping: services.%s.env.%s is not a setting of this chart: it follows from other values, for claim links from claimLinks and solana.networks" $.name $variable) }}
+{{- end }}
 {{- /* A template that gives nothing leaves its variable out. */}}
 {{- with tpl $value $root }}
 - name: {{ $variable }}
@@ -705,6 +766,22 @@ opens links as soon as it sees it. Arguments: root, name.
   value: {{ join "," $root.Values.testPhones.numbers | quote }}
 - name: ALLOW_TEST_PHONES_IN_PROD
   value: "true"
+{{- end }}
+{{- if eq .name "auth" }}
+{{- range include "ping.tokensOf" . | fromJsonArray }}
+- name: {{ upper .audience }}_SERVICE_TOKEN_PATH
+  value: {{ .path }}/token
+{{- end }}
+{{- end }}
+{{- if has .name (list "user" "wallet") }}
+- name: AUTH_SERVICE_ACCOUNT
+  value: {{ include "ping.account" (dict "root" $root "account" (include "ping.accountOf" (dict "root" $root "name" "auth"))) | quote }}
+- name: CLUSTER_KEYS
+  value: {{ include "ping.clusterKeys" $root }}
+- name: CLUSTER_ISSUER
+  value: {{ include "ping.clusterIssuer" $root | quote }}
+- name: NODE_EXTRA_CA_CERTS
+  value: {{ include "ping.clusterDir" $root }}/ca.crt
 {{- end }}
 {{- if has .name (list "claim" "transfer" "wallet") }}
 {{- $links := include "ping.claimLinks" $root | fromJson }}
@@ -726,13 +803,17 @@ opens links as soon as it sees it. Arguments: root, name.
 {{- range $files }}{{ if eq .variable $setting }}{{ $given = .path }}{{ end }}{{ end }}
 {{- if not $given }}{{ fail (printf "bp-ping: %s has no %s: neither settings nor an entry of vendors gives it" $.name $setting) }}{{ end }}
 {{- end }}
+{{- $paths := dict }}
 {{- range $files }}
 {{- /* The programs refuse a setting that is given twice, as a value and as a file. */}}
 {{- if or (hasKey $service.env .variable) (and $service.sharedSettings (get $settings .variable)) }}
 {{- fail (printf "bp-ping: %s of %s is both a plain value and a credential" .variable $.name) }}
 {{- end }}
-- name: {{ .variable }}_FILE
-  value: /run/secrets/{{ .folder }}/{{ .file }}
+{{- $_ := set $paths .variable (append (get $paths .variable | default list) (printf "/run/secrets/%s/%s" .folder .file)) }}
+{{- end }}
+{{- range $variable := keys $paths | sortAlpha }}
+- name: {{ $variable }}_FILE
+  value: {{ get $paths $variable | join "," }}
 {{- end }}
 {{- end }}
 
@@ -883,13 +964,14 @@ system:serviceaccount:{{ .root.Release.Namespace }}:{{ .account }}
 {{- end }}
 
 {{- /*
-ping.clusterKeys, ping.clusterIssuer, ping.clusterDir: how wallet and the payment gateway check a token
-of each other: with the public keys of the cluster, from its API, and no right in the cluster. The
-folder is the one where wallet looks for its own token. Argument of the issuer: the root.
+ping.clusterKeys, ping.clusterIssuer, ping.clusterDir: how user and wallet check a token of auth, and
+wallet and the payment gateway one of each other: with the public keys of the cluster, from its API, and
+no right in the cluster. The folder is the one where wallet looks for its own token. Argument of the
+issuer: the root.
 */ -}}
 {{- define "ping.clusterKeys" }}https://kubernetes.default.svc/openid/v1/jwks{{ end }}
-{{- define "ping.clusterIssuer" }}{{ .Values.merchant.clusterIssuer | default "https://kubernetes.default.svc.cluster.local" }}{{ end }}
-{{- /* wallet and the gateway refuse a token that was made for longer. */}}
+{{- define "ping.clusterIssuer" }}{{ .Values.clusterIssuer | default "https://kubernetes.default.svc.cluster.local" }}{{ end }}
+{{- /* user, wallet and the gateway refuse a token that was made for longer. */}}
 {{- define "ping.tokenLife" }}600{{ end }}
 {{- define "ping.clusterDir" }}/var/run/secrets/kubernetes.io/serviceaccount{{ end }}
 
@@ -917,9 +999,27 @@ kind. Arguments: volume, audience (or none).
 {{- end }}
 
 {{- /*
-ping.walletEnv, ping.walletMounts, ping.walletVolumes: what wallet has beyond the other services: its own
-list of merchants, which also protects their wallets while the payment gateway is off, and with
-ping.payments the way to the gateway and back. Nothing without a merchant. Argument: the root.
+ping.tokensOf: the tokens that a service holds, as a JSON list of volume, path and audience for
+ping.tokenVolume. auth shows one to user and one to wallet, whose code names these audiences. Those two
+check it, so they have the one without an audience, for the API of the cluster. With ping.payments wallet
+shows one to the payment gateway. Arguments: root, name.
+*/ -}}
+{{- define "ping.tokensOf" -}}
+{{- $out := list -}}
+{{- if eq .name "auth" -}}
+{{- range list "user" "wallet" }}{{ $out = append $out (dict "volume" (printf "%s-token" .) "path" (printf "/run/tokens/%s" .) "audience" .) }}{{ end -}}
+{{- end -}}
+{{- if and (eq .name "wallet") (include "ping.payments" .root) -}}
+{{- $out = append $out (dict "volume" "merchant-token" "path" "/run/merchant" "audience" (include "ping.name" (dict "root" .root "component" "merchant"))) -}}
+{{- end -}}
+{{- if has .name (list "user" "wallet") }}{{ $out = append $out (dict "volume" "cluster" "path" (include "ping.clusterDir" .root)) }}{{ end -}}
+{{- toJson $out -}}
+{{- end }}
+
+{{- /*
+ping.walletEnv: what wallet has beyond the other services: its own list of merchants, which also protects
+their wallets while the payment gateway is off, and with ping.payments the way to the gateway and back.
+Nothing without a merchant. Argument: the root.
 */ -}}
 {{- define "ping.walletEnv" -}}
 {{- if .Values.wallet.merchants }}
@@ -933,42 +1033,23 @@ ping.payments the way to the gateway and back. Nothing without a merchant. Argum
   value: /run/merchant/token
 - name: MERCHANT_SERVICE_ACCOUNT
   value: {{ include "ping.account" (dict "root" . "account" (include "ping.name" (dict "root" . "component" "merchant"))) | quote }}
-- name: CLUSTER_KEYS
-  value: {{ include "ping.clusterKeys" . }}
-- name: CLUSTER_ISSUER
-  value: {{ include "ping.clusterIssuer" . | quote }}
-- name: NODE_EXTRA_CA_CERTS
-  value: {{ include "ping.clusterDir" . }}/ca.crt
 # The coin that the payment gateway takes, from the same value.
 - name: DEVNET_GRID_MINT
   value: {{ (include "ping.settings" . | fromJson).IOGRID_TOKEN_MINT | quote }}
 {{- end }}
 {{- end }}
-{{- define "ping.walletMounts" -}}
-{{- if .Values.wallet.merchants }}
-- name: merchants
-  mountPath: /etc/merchants
-  readOnly: true
-{{- end }}
-{{- if include "ping.payments" . }}
-- name: merchant-token
-  mountPath: /run/merchant
-  readOnly: true
-- name: cluster
-  mountPath: {{ include "ping.clusterDir" . }}
-  readOnly: true
-{{- end }}
-{{- end }}
-{{- define "ping.walletVolumes" -}}
-{{- if .Values.wallet.merchants }}
-- name: merchants
-  configMap:
-    name: {{ include "ping.name" (dict "root" . "component" "wallet-merchants") }}
-{{- end }}
-{{- if include "ping.payments" . }}
-{{ include "ping.tokenVolume" (dict "volume" "merchant-token" "audience" (include "ping.name" (dict "root" . "component" "merchant"))) }}
-{{ include "ping.tokenVolume" (dict "volume" "cluster") }}
-{{- end }}
+
+{{- /*
+ping.says: a function of the shell for the Pods of `helm test`: what a token says about itself. It prints
+no token. Arguments: none.
+*/ -}}
+{{- define "ping.says" -}}
+# says <file of a token> <claim>: its value, a text or a number.
+says() {
+  claims=$(cut -d. -f2 "$1" | tr '_-' '/+')
+  while [ $(( ${#claims} % 4 )) -ne 0 ]; do claims="$claims="; done
+  printf %s "$claims" | base64 -d 2>/dev/null | sed -n 's/.*"'"$2"'":"\{0,1\}\([^",}]*\).*/\1/p'
+}
 {{- end }}
 
 {{- /* ping.merchantEnv: what both commands of the payment gateway read. The hash names the test network. Argument: the root. */ -}}

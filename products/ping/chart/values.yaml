@@ -149,8 +149,11 @@ settings:
   # older than Ping's change 409 can write the address of a Solana node when a call to it fails, with
   # the key in it: with such an image and such a node, treat the log as a secret.
   LOG_LEVEL: info
-  # How many proxies of ours stand before a service, 0 or 1. 0: X-Forwarded-For is never believed and
-  # limits per address count the gateway as one caller.
+  # No address of a caller is believed, and no other value is taken: none is the real one. A service sees
+  # the gateway, the last entry of X-Forwarded-For is the balancer in front of it, and the caller writes the
+  # others himself. So all callers count as one, and the limits are made for that. With "1" they would be
+  # those of a single person: five sign-ins in ten minutes for all customers together. "1" comes back when
+  # the gateway passes the address on, and not before somebody has seen his own in a live request.
   TRUSTED_PROXY_HOPS: "0"
   # "true": the money is real. The services then refuse to start on a test address of a provider, and
   # the render refuses the test network and the test phones.
@@ -229,20 +232,32 @@ testPhones:
 # exist, the pods that read it wait.
 secretsBirth:
   enabled: false
-# Each is made once, for this release alone. Raise the epoch to change a value: that starts new pods
-# and, for jwt, signs every user out.
+# Each is made once, for this release alone. Raise the epoch to change a value: that starts new pods.
 generatedSecrets:
-  # Signs the session tokens; every service refuses to start without it.
-  jwt: {epoch: 1, length: 48}
-  # What the services show each other.
+  # The keys that sign a sign-in come from these two, for auth alone: see signInSeed. At least 64.
+  sign-seed-a: {epoch: 1, length: 64}
+  sign-seed-b: {epoch: 1, length: 64}
+  # What the services show each other. auth does not have it: it shows a token of its own account.
   internal: {epoch: 1, length: 48}
-  # The password of the Valkey below. Unused when cache.install is false.
+  # The passwords of the two Valkey servers below. Unused when cache.install is false.
   cache-password: {epoch: 1, length: 48}
+  auth-cache-password: {epoch: 1, length: 48}
   # The gate's own: it seals the session cookie (16, 24 or 32 characters).
   gate-cookie: {epoch: 1, length: 32}
   # oauth2-proxy refuses to start without a client secret. The client is public, so Keycloak holds
   # none and this value proves nothing: PKCE and the exact redirect address do.
   gate-client: {epoch: 1, length: 32}
+
+# Which of the two seeds signs, a or b. auth makes a pair of keys from each and hands out both public halves,
+# so a sign-in made with either counts. No other pod can read a seed, and nobody ever sees one.
+# To change the key without signing anybody out, two updates, never both in one:
+#   1. signInSeed: b. Then seven days, as long as a session can be renewed, from the moment that the last pod
+#      of auth that signed with a is gone.
+#   2. One more at sign-seed-a.epoch. The next change goes the other way round, and not before every pod of auth
+#      is new and five minutes more have passed: only then do all others know the new half.
+# When somebody may have seen one seed, he may have seen both: one more at both epochs, in one update. That
+# signs everybody out.
+signInSeed: a
 
 # What lies outside the cluster: the providers of an installation, their credentials and every host
 # a service may call. Empty here, so no service reaches any address outside, also no public one: the
@@ -281,8 +296,9 @@ vendorStore:
 # Ping keeps claims, payout records with their double-payment guards, sessions and run-time settings
 # here and nowhere else, so this is a store: an append-only file on a volume, and never an eviction.
 cache:
-  # One Valkey server of this release, until the catalog has a cache item. false: the address and
-  # the password file below, and without them a bound release does not render.
+  # Valkey servers of this release, until the catalog has a cache item: one for auth alone and one for all
+  # others. false: the address and the password file below, for all of them, and without them a bound release
+  # does not render.
   install: false
   external:
     # redis://host:port in the namespace of the release, without a user or a password.
@@ -310,12 +326,16 @@ cache:
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: 250m, memory: 2Gi}
+  # Where the server of auth differs from the one above. It holds who is signed in and which devices are
+  # paired: when these data are lost, everybody is signed out.
+  ofAuth:
+    maxMemory: 256mb
+    storage: {size: 1Gi}
+    resources:
+      requests: {cpu: 20m, memory: 32Mi}
+      limits: {cpu: 250m, memory: 512Mi}
 
 # ── Workloads ───────────────────────────────────────────────────────────────────────────────
-# Generated credentials of every service with sharedSettings: variable to name of generatedSecrets.
-sharedSecrets:
-  JWT_SECRET: jwt
-
 # What a service has unless it says otherwise.
 serviceDefaults:
   enabled: true
@@ -325,14 +345,16 @@ serviceDefaults:
   # two copies at once would harm, and none is known.
   strategy: RollingUpdate
   rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
-  # Reads the ConfigMap, sharedSecrets and API_PORT.
+  # Reads the ConfigMap and API_PORT.
   sharedSettings: true
   # No public route may name it.
   internalOnly: false
   # Settings it must not run without: each is a value of settings or arrives as a credential.
   requiredSettings: []
   # The services it calls. One line gives both the address (<NAME>_SERVICE_URL) and the network
-  # rule at the other side, so the two cannot differ.
+  # rule at the other side, so the two cannot differ. Whoever checks a sign-in names auth, and gets the
+  # address of its public keys. It is ready once it has them, so its readiness is asked every ten seconds
+  # or more often.
   calls: []
   # The path a caller's address of this service ends in.
   urlPath: ""
@@ -341,7 +363,7 @@ serviceDefaults:
   # The alias of its database: POSTGRES_BINDING_DIR and the mount /bindings/<alias>.
   database: ""
   env: {}
-  # Its own generated credentials, in the form of sharedSecrets.
+  # Its generated credentials: variable to name of generatedSecrets.
   secrets: {}
   liveness:
     path: /healthz
@@ -374,8 +396,6 @@ services:
     port: 3001
     cache: true
     calls: [user, wallet]
-    secrets:
-      INTERNAL_SERVICE_SECRET: internal
     resources:
       requests: {cpu: 50m, memory: 64Mi}
       limits: {cpu: 500m, memory: 256Mi}
@@ -385,7 +405,7 @@ services:
     image: {repository: ghcr.io/openova-io/openova/ping-user-service, tag: "", digest: ""}
     port: 3002
     database: usersvc
-    calls: [ledger]
+    calls: [auth, ledger]
     env: &migrations
       HOME: /tmp
       NPM_CONFIG_CACHE: /tmp/.npm
@@ -403,7 +423,7 @@ services:
     port: 3003
     requiredSettings: [SOLANA_RPC_URL, DEVNET_SOLANA_RPC_URL, MAINNET_SOLANA_RPC_URL]
     cache: true
-    calls: [compliance, notify, offramp, user]
+    calls: [auth, compliance, notify, offramp, user]
     secrets:
       INTERNAL_SERVICE_SECRET: internal
       COMPLIANCE_SERVICE_TOKEN: internal
@@ -456,7 +476,7 @@ services:
     port: 3007
     requiredSettings: [SOLANA_RPC_URL, OFFRAMP_TREASURY_USDC_ADDRESS]
     cache: true
-    calls: [compliance, fx, notify]
+    calls: [auth, compliance, fx, notify]
     secrets:
       INTERNAL_SERVICE_SECRET: internal
       COMPLIANCE_SERVICE_TOKEN: internal
@@ -469,7 +489,7 @@ services:
     image: {repository: ghcr.io/openova-io/openova/ping-notify-service, tag: "", digest: ""}
     port: 3008
     cache: true
-    calls: [wallet]
+    calls: [auth, wallet]
     secrets:
       INTERNAL_SERVICE_SECRET: internal
     resources:
@@ -481,7 +501,7 @@ services:
     port: 3009
     requiredSettings: [SOLANA_RPC_URL]
     cache: true
-    calls: [user]
+    calls: [auth, user]
     secrets:
       INTERNAL_SERVICE_SECRET: internal
 
@@ -520,6 +540,7 @@ services:
     port: 3015
     requiredSettings: [DEVNET_SOLANA_RPC_URL]
     internalOnly: true
+    calls: [auth]
     resources:
       requests: {cpu: 20m, memory: 48Mi}
       limits: {cpu: 300m, memory: 256Mi}
@@ -530,7 +551,7 @@ services:
     port: 3000
     cache: true
     database: transfer
-    calls: [claim, user]
+    calls: [auth, claim, user]
     env: *migrations
     secrets:
       INTERNAL_SERVICE_SECRET: internal
@@ -678,8 +699,9 @@ merchant:
   replicas: 2
   # Whether the app pays the shops below. false: wallet and this program have no way to each other, as with no
   # merchant named, and `helm test` asks for none. The two lists are compared all the same. It is false as long
-  # as one of the two images does not hold these payments, and where the tokens of the cluster live longer
-  # than ten minutes: `helm test` says so.
+  # as one of the two images does not hold these payments, and for no other reason. Where the tokens of the
+  # cluster live longer than ten minutes, as in a vCluster, it helps nobody: new customers get no record there
+  # either. `helm test` says so.
   payInApp: true
   # Its own public name, for shops and buyers. The same rule as for hosts holds.
   host: ""
@@ -700,9 +722,6 @@ merchant:
   # The id of a shop above. `helm test` then makes its first calls by the public name: it creates a
   # payment, plays it paid, reads, refunds and lists it. Each run leaves that one payment. Empty: no test.
   testShop: ""
-  # Who makes the service-account tokens of this cluster, as it stands in them. wallet and the gateway
-  # refuse every token that says another one. Empty: https://kubernetes.default.svc.cluster.local.
-  clusterIssuer: ""
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: 300m, memory: 128Mi}
@@ -727,17 +746,24 @@ merchant:
 # {wallet: <address>, lostSince: "2027-01-31T09:30:00Z"} there; an older one does not start with it.
 #
 # Empty, and while the payment gateway or its payInApp is off, wallet and the gateway have no way to each
-# other: no token, no rule, no Service for port 8081. With a merchant named the cluster has to serve cilium.io/v2.
+# other: no token, no rule, no Service for port 8081.
 wallet:
   merchants: {}
+
+# ── Who calls ───────────────────────────────────────────────────────────────────────────────
+# Who makes the service-account tokens of this cluster, as it stands in them. auth shows one to user and to
+# wallet, and wallet and the payment gateway show each other one; all of them refuse a token that says another
+# issuer. Empty: https://kubernetes.default.svc.cluster.local.
+clusterIssuer: ""
 
 # ── Network rules ───────────────────────────────────────────────────────────────────────────
 networkPolicy:
   # Closes every pod of the release in both directions, then opens the namespace, DNS and OpenBao
-  # for outgoing traffic, and what calls, the jobs, the gate, the routes and vendors need.
+  # for outgoing traffic, and what calls, the jobs, the gate, the routes and vendors need. The cluster has
+  # to serve cilium.io/v2.
   enabled: true
   # The gateway reaches a pod under a reserved identity of Cilium that no NetworkPolicy can
-  # name: a CiliumNetworkPolicy admits it, where the cluster serves that kind.
+  # name: a CiliumNetworkPolicy admits it.
   gatewayEntities: [ingress]
   # Stores outside the namespace of the release, as NetworkPolicy peers.
   stores: []
