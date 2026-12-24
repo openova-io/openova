@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T11:00:02Z` |
+| Last refreshed | `2026-12-24T11:15:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-24T11:10 | [#11359](https://github.com/openova-io/openova/pull/11359) | #7087 | fix(cilium): flow records hold no header value and no query, |
 | 2026-12-24T10:36 | [#11357](https://github.com/openova-io/openova/pull/11357) | #7087 | fix(harbor,keycloak): carry Harbor 2.14.6 and keep the passw |
 | 2026-12-24T10:34 | [#11356](https://github.com/openova-io/openova/pull/11356) | #7087 | fix(catalyst-api): the list of curatable Blueprints asks the |
 | 2026-12-24T10:14 | [#11354](https://github.com/openova-io/openova/pull/11354) | #7087 | fix(bp-postgres): the database binding Jobs name their CPU l |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-23T20:47 | [#11327](https://github.com/openova-io/openova/pull/11327) | #7087 | fix(openbao): the raw manifests take the OpenBao address fro |
 | 2026-12-23T15:20 | [#11325](https://github.com/openova-io/openova/pull/11325) | fix(release-train): the verification of a given candidate lo |  |
 | 2026-12-23T14:03 | [#11323](https://github.com/openova-io/openova/pull/11323) | fix(release-cut): a version tag in a chart's package that is |  |
-| 2026-12-23T12:52 | [#11322](https://github.com/openova-io/openova/pull/11322) | #11303 | fix(certificates): a region with copies of the zones gets it |
 
 ---
 
