@@ -22,7 +22,7 @@
 //
 // THE FIX (Approach A — respects the #4110/#4112 model, no surface widening):
 // a NEW Org-scoped route `POST /api/v1/org/applications` that is ALREADY on
-// the OrgScopeGuard allowlist (orgSafePathPrefixes in org_scope.go). It:
+// the OrgScopeGuard allowlist (orgSafePathPrefixes in internal/orgaccess). It:
 //
 //   - resolves the caller's OWN Organization via resolveOrganization() — the
 //     same host → console index seam HandleCreateOrgUser uses, which returns
@@ -469,7 +469,7 @@ func (h *Handler) HandleOrgApplications(w http.ResponseWriter, r *http.Request) 
 	// Funnel-purchase pass (#5123) — every per-org-app HTTPRoute in the Org
 	// namespace is one purchased Application (see perOrgAppRouteComponents: a
 	// funnel purchase deploys NO Application CR and NO HelmRelease, so neither
-	// pass above can see it — hw256 acme256 rendered "0 apps" while the
+	// pass above can see it — one Organization rendered "0 apps" while the
 	// purchased WordPress served 200 at its route host). Status is read from
 	// the org-controller's `catalyst-tenant-<slug>-apps` Flux Kustomization
 	// (flux-system) — the delivery unit that reconciles the purchase's

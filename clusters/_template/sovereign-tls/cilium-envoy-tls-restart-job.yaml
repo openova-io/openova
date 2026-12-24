@@ -58,6 +58,11 @@
 #     :443 outage window on a HEALTHY env (hw220: DS generation 17 in
 #     15h, 7/20 console probes refused — #4739 W-1). The Complete Job
 #     must persist for the deterministic-name no-op contract to hold.
+#   - A Failed Job persists in the same way, and nothing runs it again: the
+#     bounds below therefore have to outlast the slowest first boot.
+#   - A Job's pod template cannot be changed in place. The annotation
+#     kustomize.toolkit.fluxcd.io/force lets Flux delete and re-create the
+#     Job when this file changes it; an unchanged Job is left alone.
 #
 # Idempotency at the envoy side:
 #   - The restart is a `kubectl patch --field-manager=catalyst-sovereign-tls`
@@ -152,21 +157,24 @@ metadata:
   labels:
     catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
     catalyst.openova.io/component: cilium-envoy-tls-restart
+  annotations:
+    kustomize.toolkit.fluxcd.io/force: enabled
 spec:
-  # backoffLimit 6 with a default backoff of 10s..6m == ≈10 min of total
-  # retry headroom. The cert provisioning DNS-01 round-trip is the only
-  # thing this Job waits on, and that completes ≤90s in steady-state. A
-  # higher limit absorbs the rare PowerDNS propagation flake.
+  # The wait for the certificate happens inside one run of the pod, so the
+  # retries are for a failed API call, a failed rollout or a lost node.
   backoffLimit: 6
   # DELIBERATELY no ttlSecondsAfterFinished (#4739 W-1): the persistent
   # Complete Job is what makes Flux's same-revision re-apply a no-op.
   # A TTL turned this into an hourly delete→recreate→restart loop that
   # rolled cilium-envoy (and dropped external :443) every hour, forever.
-  # 15 min hard cap. If the cert hasn't arrived in 15 min, something is
-  # broken upstream (cert-manager, PowerDNS webhook, ACME) and a Job
-  # restart loop won't fix it; surface the failure to Flux so the
-  # operator sees Kustomization NotReady.
-  activeDeadlineSeconds: 900
+  # 6 h hard cap. This Kustomization waits only for the ConfigMap of slot
+  # 12a and for the cert-manager and Gateway API CRDs, so the Job starts
+  # early in a first boot, while the certificate is issued only after the
+  # DNS service and its webhook are up: about 50 min, more when an order is
+  # retried. The former cap of 15 min left a Failed Job that nothing runs
+  # again (the Kustomization has wait: false, so Flux reports nothing).
+  # The cap covers the whole poll below plus the rollout wait.
+  activeDeadlineSeconds: 21600
   template:
     metadata:
       labels:
@@ -240,10 +248,10 @@ spec:
               DS_NAME=cilium-envoy
 
               echo "[tls-restart] waiting for $${SECRET_NS}/$${SECRET_NAME} with non-empty tls.crt"
-              # Poll up to ~14 min (84 * 10s); activeDeadlineSeconds=900
-              # is the outer hard limit. We treat "not yet" and "empty
+              # Poll for at least 4 h (1500 * 10s and the calls themselves);
+              # activeDeadlineSeconds is the outer hard limit. We treat "not yet" and "empty
               # tls.crt" the same — both mean the cert hasn't been issued.
-              for i in $(seq 1 84); do
+              for i in $(seq 1 1500); do
                 # `--ignore-not-found` so the early polls (Secret not
                 # created yet) don't error — kubectl returns empty
                 # output and the for-loop continues.
@@ -254,8 +262,8 @@ spec:
                   echo "[tls-restart] $${SECRET_NAME} present with non-empty tls.crt (attempt $${i})"
                   break
                 fi
-                if [ "$${i}" = "84" ]; then
-                  echo "[tls-restart] FATAL: $${SECRET_NAME} did not become non-empty after 14m" >&2
+                if [ "$${i}" = "1500" ]; then
+                  echo "[tls-restart] FATAL: $${SECRET_NAME} did not become non-empty after 1500 polls" >&2
                   exit 1
                 fi
                 sleep 10
@@ -285,10 +293,9 @@ spec:
 
               # Block until the new pods are Ready. `kubectl rollout
               # status` exits 0 on full rollout, non-zero on timeout.
-              # Bound to 5 min — a single-node k3s rolls 1 pod, a 3-node
-              # HA cluster rolls 3 in parallel; both finish ≤90s in
-              # practice.
+              # The DaemonSet rolls its nodes one after another, and on a
+              # first boot nodes still join, so the bound is 30 min.
               echo "[tls-restart] waiting for ds/$${DS_NAME} rollout"
-              kubectl rollout status -n "$${DS_NS}" "ds/$${DS_NAME}" --timeout=5m
+              kubectl rollout status -n "$${DS_NS}" "ds/$${DS_NAME}" --timeout=30m
 
               echo "[tls-restart] complete — cilium-envoy re-subscribed to SDS Secret $${SECRET_NAME} on the :443 LoadBalancer gateway"

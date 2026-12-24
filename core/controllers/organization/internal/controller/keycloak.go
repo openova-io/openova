@@ -54,6 +54,10 @@ type KeycloakClient interface {
 	// attributes. Returns (uuid, path, error).
 	EnsureGroup(ctx context.Context, path string, attrs map[string][]string) (uuid string, kcPath string, realm string, err error)
 
+	// EnsureGroupMembers makes the members of the group exactly the people
+	// with these e-mail addresses, creating an account where there is none.
+	EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error
+
 	// EnsureRealm find-or-creates a per-Org realm named after the Org
 	// slug (#3084 Part 2). Returns the realm name (== slug on success).
 	// Idempotent: a pre-existing realm short-circuits the create. The

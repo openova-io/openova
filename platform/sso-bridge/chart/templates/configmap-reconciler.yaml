@@ -923,7 +923,8 @@ data:
     #
     #   - label sso.openova.io/app-registration = <client-id>   (the natural key)
     #   - data.realm        = per-Org KC realm name (== Org slug under G117.6)
-    #   - data.client.json  = full KC Client representation (POSTable as-is)
+    #   - data.client.json  = full KC Client representation (the bridge sets the
+    #                         owner attribute and fullScopeAllowed itself)
     #
     # Unlike the legacy Tier-1/2 path (which discovers apps via HR-watcher
     # `.spec.values.sso.enabled=true` and mints into the SOVEREIGN realm),
@@ -983,6 +984,11 @@ data:
     # The master realm and Keycloak's built-in clients are never a target. A
     # client belongs to the namespace that registered it (APP_REG_OWNER_ATTR on
     # the client, the same namespace name in every region of a Sovereign).
+    #
+    # The client of a registration, in any realm, has a narrow scope
+    # (fullScopeAllowed false): its tokens carry the claims of its client scopes
+    # and mappers (groups, email, profile, audience) and no role of the user
+    # that is not mapped to the client's scope. An application decides by groups.
     APP_REG_OWNER_ATTR="bp-sso-bridge.owner-namespace"
     APP_REG_RESERVED=""
 
@@ -1042,7 +1048,7 @@ data:
       only(["clientId", "name", "description", "enabled", "protocol", "publicClient",
             "standardFlowEnabled", "directAccessGrantsEnabled", "implicitFlowEnabled",
             "serviceAccountsEnabled", "redirectUris", "webOrigins", "defaultClientScopes",
-            "optionalClientScopes", "protocolMappers", "attributes"])
+            "optionalClientScopes", "protocolMappers", "attributes", "fullScopeAllowed"])
       and (.protocol // "openid-connect") == "openid-connect"
       and (.directAccessGrantsEnabled // false) == false
       and (.implicitFlowEnabled // false) == false
@@ -1087,6 +1093,10 @@ data:
       printf '%s' "${client}" | jq -se --arg cid "${cid}" \
         'length == 1 and (.[0] | type == "object" and .clientId == $cid and ((.attributes // {}) | type == "object"))' >/dev/null 2>&1 || {
         APP_REG_DENY="data.client.json is not one client object whose clientId is the label's value"; return 1; }
+      if [ "${request}" = "registration" ] && ! printf '%s' "${client}" \
+        | jq -e '(has("fullScopeAllowed") | not) or .fullScopeAllowed == false' >/dev/null 2>&1; then
+        APP_REG_DENY="data.client.json asks for the full scope of roles (allowed: fullScopeAllowed false, or no such field)"; return 1
+      fi
 
       nsobj="$(kubectl --request-timeout=15s get namespace "${ns}" -o json 2>/dev/null)" \
         && printf '%s' "${nsobj}" | jq -e --arg ns "${ns}" '.metadata.name == $ns' >/dev/null 2>&1 || {
@@ -1353,10 +1363,12 @@ data:
       fi
 
       # The template never carries Keycloak's id or an attribute of the bridge;
-      # the bridge sets the owner itself.
+      # the bridge sets the owner itself. It also states fullScopeAllowed on every
+      # POST and PUT: Keycloak's default is true, and the PUT below merges the
+      # template into the client as it is, so an omitted field keeps the old value.
       local template_path="/tmp/app-reg-${realm}-${cid}.json"
       printf '%s' "${client_json}" | jq -c --arg a "${APP_REG_OWNER_ATTR}" --arg ns "${cm_ns}" \
-        'del(.id) | .attributes = ((.attributes // {})
+        'del(.id) | .fullScopeAllowed = false | .attributes = ((.attributes // {})
           | with_entries(select(.key | startswith("bp-sso-bridge.") | not)) | .[$a] = $ns)' \
         > "${template_path}" || {
         warn "app-registration[${cid}]: the client template could not be built"

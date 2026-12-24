@@ -88,11 +88,13 @@ var n162Edges = []n162Edge{
 	{from: "vpa", to: "entity:kube-apiserver", port: 6443},
 	{from: "trivy-system", to: "entity:kube-apiserver", port: 6443},
 	// DNS names: the sign-on host of the slot's SOVEREIGN_FQDN, falcoctl's
-	// index and registry, the scan Jobs' registries and the slot's registryHost.
+	// index, registry and Sigstore mirror (it verifies the signature of the rules
+	// at every pod start), the scan Jobs' registries and the slot's registryHost.
 	{from: "grafana", to: "dns:auth.t99.omani.works", port: 443},
 	{from: "falco", to: "dns:falcosecurity.github.io", port: 443},
 	{from: "falco", to: "dns:ghcr.io", port: 443},
 	{from: "falco", to: "dns:pkg-containers.githubusercontent.com", port: 443},
+	{from: "falco", to: "dns:tuf-repo-cdn.sigstore.dev", port: 443},
 	{from: "trivy-system", to: "dns:harbor.openova.io", port: 443},
 	{from: "trivy-system", to: "dns:ghcr.io", port: 443},
 	{from: "trivy-system", to: "dns:mirror.gcr.io", port: 443},

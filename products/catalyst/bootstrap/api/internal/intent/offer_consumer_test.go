@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
 
 // engineOffer is a document the billing engine publishes, written by its own
@@ -119,18 +119,11 @@ func TestHandleOfferEvent(t *testing.T) {
 	step("version 4", ce, true, "1,3,4", 4)
 }
 
-// startJetStream runs the server of the chart (nats-server v2.10.16, built
-// once with go install) with the stream CATALYST_ORG, and returns its URL.
+// startJetStream runs the server of the chart
+// (natstest.Binary) with the stream CATALYST_ORG, and returns its URL.
 func startJetStream(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(os.TempDir(), "offer-consumer-nats-server-2.10.16", "nats-server")
-	if _, err := os.Stat(bin); err != nil {
-		cmd := exec.Command("go", "install", "github.com/nats-io/nats-server/v2@v2.10.16")
-		cmd.Dir, cmd.Env = os.TempDir(), append(os.Environ(), "GOBIN="+filepath.Dir(bin), "GOFLAGS=", "GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("go install nats-server: %v\n%s", err, out)
-		}
-	}
+	bin := natstest.Binary(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
