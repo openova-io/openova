@@ -298,6 +298,7 @@ $roles"
 grep -q -x -F '  chargeback.chargeback.chargeback.rw: "{\"database\":\"chargeback\",\"mode\":\"rw\",\"serviceAccount\":\"chargeback\",\"ttl\":\"1h\"}"' <<<"$sov" \
   || fail "CNPG: ConfigMap chargeback-pg-openbao-db-roles does not hold the role chargeback.chargeback.chargeback.rw of the billing pod (rw, 1h)"
 [ "$(grep -c -x -E '  name: openbao-db-bind-[0-9a-f]{10}' <<<"$sov")" = 2 ] || fail "CNPG: the binder's Job and script ConfigMap openbao-db-bind-<hash> did not render"
+has "$sov" '^  name: chargeback-pg-openbao-db-engine$' "CNPG: the rule that lets OpenBao reach the database on 5432 did not render: this namespace has a default deny"
 grep -q -x -F '  chargeback.chargeback.chargeback.rw: "{\"database\":\"chargeback\",\"mode\":\"rw\",\"serviceAccount\":\"chargeback\",\"ttl\":\"20m\"}"' <<<"$(render --set cnpg.userTtl=20m)" \
   || fail "CNPG: cnpg.userTtl does not set the lease of the role"
 lacks "$sov" 'db-dsn' "CNPG: the DSN Secret or its sync Job still renders"

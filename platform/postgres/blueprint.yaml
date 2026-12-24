@@ -242,6 +242,12 @@ spec:
     default: singleton
   manifests:
     chart: bp-postgres
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      value: instance.name
+      default: postgres
+      suffixes: ["", "-replica"]
+      truncate: 63
   upgrades:
     from: ["0.x"]
   # ── Topology — multi-region BCP ─────────────────────────────────────

@@ -30,10 +30,11 @@ its placeholder Cluster is thrown away at the flip (tests/owner-roles-retired.sh
 R3 renders both sides and one region). The function test reads its static role
 (bp-postgres.functionTestRole) through SecretProviderClass
 <release>-function-test (openova.dbCredentials), with the binder's regions.
-The OpenBao server pods reach the instances on 5432 through the flow
-shared-data <- openbao of platform/network-policies (allow/shared-data.yaml,
-allow/openbao.yaml); the instance's NetworkPolicy of several regions admits
-5432 from every namespace (networkpolicy.yaml).
+The OpenBao server pods reach the instances on 5432, in any namespace, through
+the rule the binder renders beside its Job (CiliumNetworkPolicy
+<cluster>-openbao-db-engine); in shared-data also through the flow
+shared-data <- openbao of platform/network-policies (allow/shared-data.yaml;
+allow/openbao.yaml is its egress side).
 */ -}}
 {{- $dc := .Values.databaseCredentials | default dict -}}
 {{- $static := (include "bp-postgres.staticRoles" . | fromJson).static -}}
