@@ -52,8 +52,8 @@ spec:
     # web/public/favicon.svg of the agenity source, as it is. Twice, because the
     # console's tiles read iconLight (which serves both themes when iconDark is
     # absent) and the catalog service passes on icon only.
-    icon: &logo data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==
-    iconLight: *logo
+    icon: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==
+    iconLight: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==
     license: MIT
     tags: [agenity, agent, multi-agent, claude, opus, mcp, self-service]
     docs: https://agenity.org
