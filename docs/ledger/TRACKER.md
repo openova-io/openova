@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T04:00:03Z` |
+| Last refreshed | `2026-12-24T04:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-24T04:09 | [#11342](https://github.com/openova-io/openova/pull/11342) | #11328 | feat(axon): a function test for the chart, and a card for th |
 | 2026-12-24T03:46 | [#11340](https://github.com/openova-io/openova/pull/11340) | #7087 | fix: the certificate bootstrap names the listener issuer on  |
 | 2026-12-24T03:17 | [#11338](https://github.com/openova-io/openova/pull/11338) | #11327 | fix(powerdns): the DNS front takes its place on a node that  |
 | 2026-12-24T03:10 | [#11337](https://github.com/openova-io/openova/pull/11337) | #7087 | fix(provisioner): stage the whole provider module into the w |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-23T08:38 | [#11305](https://github.com/openova-io/openova/pull/11305) | #11295 | test(acceptance): judge a workload region of a managed clust |
 | 2026-12-23T08:36 | [#11304](https://github.com/openova-io/openova/pull/11304) | fix(aws): a worker gets the registry map and login of its co |  |
 | 2026-12-23T08:19 | [#11302](https://github.com/openova-io/openova/pull/11302) | #11301 | fix(agenity): the daemon keeps its data on the persistent vo |
-| 2026-12-23T08:35 | [#11299](https://github.com/openova-io/openova/pull/11299) | fix(catalyst-api): the release check signs in to read a priv |  |
 
 ---
 
