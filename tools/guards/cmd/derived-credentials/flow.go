@@ -689,6 +689,10 @@ func judgePath(path string) verdict {
 		if strings.HasSuffix(k, "annotations") && (last == text || credentialEnd.MatchString(last)) {
 			return secret
 		}
+		// A printed key may end in a credential word.
+		if strings.HasSuffix(k, "annotations") && strings.HasSuffix(path, anyKey) {
+			return undecided
+		}
 		if strings.HasSuffix(k, "annotations") || strings.HasSuffix(k, "labels") || k == "selector" {
 			return harmless
 		}

@@ -14,10 +14,10 @@
 //     block scalar (a file or a script), the values of a HelmRelease, a key
 //     that names a credential, an annotation whose key ends in a credential
 //     word or whose value is a block text;
-//   - every other place (an environment value, a key this list does not know, a
-//     template no file of the tree includes) is a finding too: the text does
-//     not say what reads it. The allow-list with the reason in the commit is
-//     the way out.
+//   - every other place (an environment value, a key this list does not know, an
+//     annotation whose key the template prints, a template no file of the tree
+//     includes) is a finding too: the text does not say what reads it. The
+//     allow-list with the reason in the commit is the way out.
 //
 // What the text cannot decide keeps the older rule of nearness, a finding when
 // the line or one of the four above it holds secret, password, token, seed or

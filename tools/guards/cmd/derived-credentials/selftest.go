@@ -138,6 +138,7 @@ var fails = []aCase{
 	{"a derived annotation whose key ends in a credential word", one(annotated + "    example.org/password: {{ .Release.Name | sha256sum }}\n")},
 	{"a derived annotation with such a key, through a variable", one("{{- $v := .Release.Name | sha256sum }}\n" + annotated + "    example.org/password: {{ $v }}\n")},
 	{"a derived annotation with such a key in quotes", one(annotated + "    \"example.org/api-token\": {{ .Release.Name | sha256sum | quote }}\n")},
+	{"a derived annotation whose key the template prints", one(annotated + "    {{ \"example.org/password\" }}: {{ .Release.Name | sha256sum }}\n")},
 	{"a derived value in the block text of an annotation", one(annotated + "    example.org/snippet: |\n      proxy_set_header X-Token {{ .Release.Name | sha256sum }};\n")},
 	{"a derived value called name under a printed parent key", one("kind: Secret\n{{ \"stringData\" }}:\n  name: {{ .Release.Name | sha256sum }}\n")},
 	{"a sum in a template that does not parse", one("kind: X\nname: {{ sha256sum .Release.Name }\n")},
