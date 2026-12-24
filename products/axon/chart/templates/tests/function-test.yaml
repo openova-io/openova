@@ -4,13 +4,13 @@ renders where Axon runs: in the primary region.
 
 It asks the model port what a caller would: the list of the models, which must
 hold every name of axon.modelMap, and then it keeps a small text file, reads it
-back byte for byte and deletes it. It asks no model, because a fresh install
-has no login yet, sends no credential and leaves nothing behind. It runs in
-Axon's own image, which has Node.
+back byte for byte and deletes it. An Axon that restarts or is full in between
+gets two more tries. It asks no model, because a fresh install has no login yet,
+and sends no credential. It runs in Axon's own image, which has Node.
 
 Two CiliumNetworkPolicies go with it, hooks of the test like the Pod: one lets
 the test Pod reach cluster DNS and Axon's model port, one lets Axon admit it
-there. They are gone when the test has passed.
+there. They go when the test has passed, and after a failed test at the next run.
 
 The script never writes two dollar signs in a row: Kubernetes turns them into
 one in a container's args.
@@ -123,11 +123,11 @@ spec:
         - name: BASE_URL
           value: {{ printf "http://axon.%s.svc.cluster.local:3000/v1" .Release.Namespace | quote }}
         - name: MODELS
-          value: {{ keys (.Values.axon.modelMap | default dict) | sortAlpha | join " " | quote }}
+          value: {{ keys (.Values.axon.modelMap | default dict) | sortAlpha | toJson | quote }}
       command: ["node", "--input-type=module", "-e"]
       args:
         - |
-          const { BASE_URL: base, MODELS: models } = process.env;
+          const base = process.env.BASE_URL, models = JSON.parse(process.env.MODELS);
           const end = (code, line) => { console.log(line); process.exit(code); };
           const fail = (why) => end(1, "FUNCTION-TEST fail {{ .Chart.Name }} " + why);
           let step = "the wait for GET " + base + "/models";
@@ -144,28 +144,40 @@ spec:
           };
           const must = async (what, path, init) => {
             const r = await ask(path, init);
-            if (r.status !== 200) fail(what + " answered " + r.status + ": " + r.body.slice(0, 200));
+            if (r.status !== 200) throw new Error(what + " answered " + r.status + ": " + r.body.slice(0, 200));
             return r.body;
           };
+          const pause = (ms) => new Promise((next) => setTimeout(next, ms));
 
           const until = Date.now() + 240000;
           let list = await ask("/models");
           while (list.status !== 200) {
             if (Date.now() >= until) fail("GET " + base + "/models did not answer 200 within 240 seconds (last: " + list.status + " " + list.body.slice(0, 200) + ")");
-            await new Promise((next) => setTimeout(next, 5000));
+            await pause(5000);
             list = await ask("/models");
           }
           const listed = JSON.parse(list.body).data.map((m) => m.id);
-          for (const m of models.split(" ")) if (!listed.includes(m)) fail("GET " + base + "/models does not name the model " + m);
+          for (const m of models) if (!listed.includes(m)) fail("GET " + base + "/models does not name the model " + m);
 
           step = "the file";
           const sent = "function test of bp-axon " + (process.env.HOSTNAME ?? "");
-          const form = new FormData();
-          form.set("purpose", "user_data");
-          form.set("file", new Blob([sent]), "function-test.txt");
-          const { id } = JSON.parse(await must("POST of a file", "/files", { method: "POST", body: form }));
-          const back = await must("GET of the file's content", "/files/" + id + "/content");
-          if (back !== sent) fail("the file did not come back as it was kept");
-          await must("DELETE of the file", "/files/" + id, { method: "DELETE" });
-          end(0, "FUNCTION-TEST pass {{ .Chart.Name }} the models " + models + " are listed, and a file came back as it was kept");
+          const keep = async () => {
+            const form = new FormData();
+            form.set("purpose", "user_data");
+            form.set("file", new Blob([sent]), "function-test.txt");
+            const { id } = JSON.parse(await must("POST of a file", "/files", { method: "POST", body: form }));
+            const back = await must("GET of the file's content", "/files/" + id + "/content");
+            if (back !== sent) fail("the file did not come back as it was kept");
+            await must("DELETE of the file", "/files/" + id, { method: "DELETE" });
+          };
+          for (const wait of [10000, 20000, 0]) {
+            try {
+              await keep();
+              break;
+            } catch (err) {
+              if (!wait) fail(err.message);
+              await pause(wait);
+            }
+          }
+          end(0, "FUNCTION-TEST pass {{ .Chart.Name }} the models " + models.join(", ") + " are listed, and a file came back as it was kept");
 {{- end }}

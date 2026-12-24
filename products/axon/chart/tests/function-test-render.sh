@@ -26,7 +26,7 @@ python3 "$CHECK" --chart bp-axon --release axon < "$TMP/primary.yaml"
 render --show-only "$TEST" > "$TMP/test.yaml"
 pod() { yq "select(.kind == \"Pod\") | $1" "$TMP/test.yaml"; }
 [ "$(pod '.spec.containers[0].env[] | select(.name == "BASE_URL") | .value')" = "http://axon.axon.svc.cluster.local:3000/v1" ] || fail "the test does not ask Axon's Service"
-[ "$(pod '.spec.containers[0].env[] | select(.name == "MODELS") | .value')" = "sim-default sim-fast" ] || fail "the test does not ask for the models of axon.modelMap"
+[ "$(pod '.spec.containers[0].env[] | select(.name == "MODELS") | .value')" = '["sim-default","sim-fast"]' ] || fail "the test does not ask for the models of axon.modelMap"
 [ "$(pod '.spec.containers[0].image')" = "$(yq '.image.repository + "@" + .image.digest' values.yaml)" ] || fail "the test does not run in Axon's own image"
 [ "$(pod '.metadata.labels["app.kubernetes.io/name"]')" = "axon-function-test" ] || fail "the Service or the policy of Axon would take the test Pod for its own"
 
@@ -44,11 +44,12 @@ cnp() { N="$1" yq "select(.kind == \"CiliumNetworkPolicy\" and .metadata.name ==
 echo "[function-test] Against a stand-in for Axon: the rendered script judges the answers"
 pod '.spec.containers[0].args[0]' > "$TMP/script.mjs"
 if grep -q -F '$$' "$TMP/script.mjs"; then fail "the script writes two dollar signs in a row"; fi
-# Loaded before the script. Axon answers 503 for the first LATE requests, then lists LISTED; the file comes back with
-# ADDED after it, and DELETED is the status of its deletion. A pause ends at once and moves the clock.
+# Loaded before the script. Axon answers 503 for the first LATE requests, then lists LISTED; it refuses the first FULL
+# files with 429; the file comes back with ADDED after it, it is lost LOST times (404), and DELETED is the status of its
+# deletion. A pause ends at once and moves the clock.
 cat > "$TMP/standin.cjs" <<'STANDIN'
-const { LATE, LISTED, ADDED, DELETED } = process.env;
-let asked = 0, now = 0, kept;
+const { LATE, LISTED, FULL, LOST, ADDED, DELETED } = process.env;
+let asked = 0, now = 0, files = 0, reads = 0, kept;
 Date.now = () => now;
 globalThis.setTimeout = (next, ms) => { now += ms; return setImmediate(next); };
 globalThis.fetch = async (url, { method = "GET", body } = {}) => {
@@ -56,8 +57,10 @@ globalThis.fetch = async (url, { method = "GET", body } = {}) => {
   if (++asked <= Number(LATE)) return answer("starting", 503);
   const path = new URL(url).pathname;
   if (path === "/v1/models") return answer(LISTED);
+  if (method === "POST" && path === "/v1/files" && ++files <= Number(FULL)) return answer("full", 429);
   if (method === "POST" && path === "/v1/files") { kept = await body.get("file").text(); return answer('{"id":"file-1"}'); }
   if (method === "DELETE" && path === "/v1/files/file-1") return answer("{}", Number(DELETED));
+  if (path === "/v1/files/file-1/content" && ++reads <= Number(LOST)) return answer("no such file", 404);
   if (path === "/v1/files/file-1/content") return answer(kept + ADDED);
   return answer("no such route", 404);
 };
@@ -67,7 +70,7 @@ both='{"data":[{"id":"sim-default"},{"id":"sim-fast"}]}'
 runs() {
   local want=$1 what=$2 words=$3 rc=0 last
   shift 3
-  env LATE=0 LISTED="$both" ADDED= DELETED=200 BASE_URL=http://axon:3000/v1 MODELS="sim-default sim-fast" \
+  env LATE=0 LISTED="$both" FULL=0 LOST=0 ADDED= DELETED=200 BASE_URL=http://axon:3000/v1 MODELS='["sim-default","sim-fast"]' \
     "$@" node -r "$TMP/standin.cjs" --input-type=module -e "$(cat "$TMP/script.mjs")" > "$TMP/run.out" 2>&1 || rc=$?
   last="$(tail -n 1 "$TMP/run.out")"
   case "$want:$rc:$last" in
@@ -76,6 +79,10 @@ runs() {
   esac
 }
 runs pass "Axon that is ready late" "a file came back as it was kept" LATE=20
+runs pass "Axon that is full for two files" "a file came back as it was kept" FULL=2
+runs pass "Axon that restarts and loses a file" "a file came back as it was kept" LOST=1
+runs pass "a model name with a space" "the models my model are listed" LISTED='{"data":[{"id":"my model"}]}' MODELS='["my model"]'
+runs fail "Axon that stays full" "POST of a file answered 429: full" FULL=100
 runs fail "Axon that is never ready" "did not answer 200 within 240 seconds (last: 503" LATE=100000
 runs fail "a model that is not listed" "does not name the model sim-fast" LISTED='{"data":[{"id":"sim-default"}]}'
 runs fail "an answer that is no JSON" "the wait for GET http://axon:3000/v1/models: " LISTED=starting
