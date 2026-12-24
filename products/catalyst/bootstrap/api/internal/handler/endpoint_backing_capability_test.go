@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +17,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
 // The capability of these tests: object-storage, contract v1, with two context fields that have defaults.
@@ -198,10 +200,10 @@ func clusterWrites(t *testing.T, h *Handler) []string {
 	return out
 }
 
-// TestCreateInstance_BackingJudgedBeforeAnyWrite — the whole backing list is judged before its first write. Two
-// reuse bindings of one capability on one instance answer 409 context-exists, and an element refused after a
-// valid create or reuse answers its own refusal; each time the cluster receives no write, so no provider
-// Application, no consumer and no Context is left behind. Two reuse bindings on two instances are accepted.
+// TestCreateInstance_BackingJudgedBeforeAnyWrite — the whole backing list is judged before its first write. An
+// element refused after a valid create or reuse answers its own refusal and the cluster receives no write, so no
+// provider Application, no consumer and no Context is left behind. Two reuse bindings are accepted on two
+// instances and on one, which then takes both Contexts in one write.
 func TestCreateInstance_BackingJudgedBeforeAnyWrite(t *testing.T) {
 	reuse := func(alias, instance string) string {
 		return `{"capability":"object-storage","alias":"` + alias + `","mode":"reuse","instance":"` + instance + `"}`
@@ -210,7 +212,6 @@ func TestCreateInstance_BackingJudgedBeforeAnyWrite(t *testing.T) {
 		name, backing, code string
 		status              int
 	}{
-		{"two reuse bindings on one instance", `[` + reuse("objects", "shared-objects") + `,` + reuse("archive", "shared-objects") + `]`, "context-exists", http.StatusConflict},
 		{"a reuse, then an instance that does not exist", `[` + reuse("objects", "shared-objects") + `,` + reuse("archive", "missing") + `]`, "backing-instance-not-found", http.StatusNotFound},
 		{"a create, then an instance that does not exist", `[{"capability":"object-storage","alias":"objects"},` + reuse("archive", "missing") + `]`, "backing-instance-not-found", http.StatusNotFound},
 	}
@@ -261,6 +262,76 @@ func TestCreateInstance_BackingJudgedBeforeAnyWrite(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestCreateInstance_TwoRequirementsOnOneInstance — one instance serves two requirements of one order: it takes
+// one Context for each alias, each with its own binding path, in one write, and the consumer depends on it once.
+// A later order of that name, with one of the aliases, is refused.
+func TestCreateInstance_TwoRequirementsOnOneInstance(t *testing.T) {
+	h, post, _ := newCapabilityTestHandler(t, seedApp("uid-ob", "shared-objects", "acme", "object-bucket"))
+	rec := post(`[{"capability":"object-storage","alias":"objects","mode":"reuse","instance":"shared-objects"},{"capability":"object-storage","alias":"archive","mode":"reuse","instance":"shared-objects"}]`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	if w, want := clusterWrites(t, h), []string{"create applications acme", "update applications acme"}; !reflect.DeepEqual(w, want) {
+		t.Fatalf("cluster writes = %v, want %v", w, want)
+	}
+	consumer := getApp(t, h, "wiki")
+	wantDeps := []interface{}{map[string]interface{}{"name": "shared-objects", "namespace": "acme", "context": "bucket/wiki"}}
+	if deps, _, _ := unstructured.NestedSlice(consumer.Object, "spec", "dependsOn"); !reflect.DeepEqual(deps, wantDeps) {
+		t.Fatalf("consumer dependsOn = %#v, want %#v", deps, wantDeps)
+	}
+	buckets, _, _ := unstructured.NestedSlice(getApp(t, h, "shared-objects").Object, "spec", "parameters", "buckets")
+	if len(buckets) != 2 {
+		t.Fatalf("shared-objects buckets = %#v, want two Contexts", buckets)
+	}
+	paths := map[string]bool{}
+	for i, alias := range []string{"objects", "archive"} {
+		e := buckets[i].(map[string]interface{})
+		path, _, _ := unstructured.NestedString(e, "binding", "path")
+		bound, _, _ := unstructured.NestedString(consumer.Object, "spec", "parameters", "bindings", alias, "path")
+		if e["name"] != "wiki" || e["alias"] != alias || path == "" || path != bound || strings.Contains(path, "pending") {
+			t.Fatalf("Context %d = %#v, want wiki/%s on the consumer's path %q", i, e, alias, bound)
+		}
+		paths[path] = true
+	}
+	if len(paths) != 2 {
+		t.Fatalf("the two Contexts share a binding path: %v", paths)
+	}
+}
+
+// TestNewApplication_PostgresServerName — an ordered bp-postgres carries its Application's name as the server's,
+// through both writers of a new Application, so two orders in one namespace are two servers.
+func TestNewApplication_PostgresServerName(t *testing.T) {
+	for _, name := range []string{"orders-db", "billing-db"} {
+		for writer, obj := range map[string]*unstructured.Unstructured{
+			"instance order":    newApplicationCRFromSeed(instances.ApplicationSeed{Blueprint: "bp-postgres", Name: name, Namespace: "acme"}),
+			"application order": newApplicationUnstructured(applicationInstallRequest{Name: name, OrganizationRef: "acme", BlueprintRef: applicationBlueprintRef{Name: "bp-postgres"}}, "", ""),
+		} {
+			if got, _, _ := unstructured.NestedString(obj.Object, "spec", "parameters", "instance", "name"); got != name {
+				t.Errorf("%s of %s: instance.name = %q, want %q", writer, name, got, name)
+			}
+		}
+	}
+}
+
+// TestApplicationUpdatePatch_KeepsServerName — an edit of the parameters without instance.name keeps the name the
+// Application carries, and adds none to an Application that carries none: either would replace a running server.
+func TestApplicationUpdatePatch_KeepsServerName(t *testing.T) {
+	for stored, want := range map[string]string{"orders-db": "orders-db", "": ""} {
+		live := seedApp("uid-pg", "orders-db", "acme", "postgres")
+		_ = unstructured.SetNestedField(live.Object, "bp-postgres", "spec", "blueprintRef", "name")
+		params := map[string]interface{}{}
+		if stored != "" {
+			params["instance"] = map[string]interface{}{"name": stored}
+		}
+		_ = unstructured.SetNestedMap(live.Object, params, "spec", "parameters")
+		patched := live.DeepCopy()
+		applicationUpdatePatch(patched, applicationUpdateRequest{Parameters: map[string]interface{}{"instance": map[string]interface{}{"storageSize": "9Gi"}}})
+		if got, _, _ := unstructured.NestedString(patched.Object, "spec", "parameters", "instance", "name"); got != want {
+			t.Errorf("stored %q: instance.name = %q after the edit, want %q", stored, got, want)
+		}
+	}
 }
 
 // TestCreateInstance_CapabilityBackingRefusals — one case per error code the capability path adds; a refused

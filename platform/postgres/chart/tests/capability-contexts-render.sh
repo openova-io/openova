@@ -190,6 +190,14 @@ yq ea "[$JOB | .spec.template.spec.containers[0].args[] | select(test(\"^--bindi
 printf '%s\n' --binding-path=mounted/data/shared-data/shared/binding-cache/e1 --binding-path=mounted/data/shared-data/shared/binding-database/e1 \
   | cmp -s - "$TMP/twopaths.txt" || fail "two aliases: want one binding Job on each path, got $(tr '\n' ' ' < "$TMP/twopaths.txt")"
 
+echo "[capability-contexts] Case 12: two aliases of ONE Application each get their own path, role and Job on one server"
+yq e '.databases += [.databases[0] | .alias = "cache" | .binding.path = "mounted/data/shared-data/shared/binding-cache/e1"]' "$TMP/ctx.values.yaml" > "$TMP/onebuyer.values.yaml"
+helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/onebuyer.values.yaml" > "$TMP/onebuyer.yaml"
+for f in binding-path role database; do
+  got="$(yq ea "[$JOB | .spec.template.spec.containers[0].args[] | select(test(\"^--$f=\"))] | .[]" "$TMP/onebuyer.yaml" | sort -u | grep -c .)"
+  [ "$got" = 2 ] || fail "two aliases of one Application: want 2 different --$f, got $got"
+done
+
 echo "[capability-contexts] Case 9: a name that starts with a digit gets the prefix c_"
 helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" \
   --set 'databases[0].name=7shop' > "$TMP/digit.yaml"

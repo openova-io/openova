@@ -37,7 +37,7 @@ by `dependency-graph-audit`).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `instance.name` | `postgres` | Cluster name = data-instance identity + `dependsOn` target. |
+| `instance.name` | `postgres` | Cluster name = data-instance identity + `dependsOn` target. An order through the platform that gives none gets the name of its Application; the default holds only for a release installed without the platform and for a server ordered before this rule. Never change it on a server that runs: the new name is a new, empty server. |
 | `instance.storageSize` | `5Gi` | Per-instance PVC size. |
 | `instance.pgVersion` | `16` | PostgreSQL major (CNPG image tag). |
 | `topology.mode` | `singleton` | `singleton` or `active-hot-standby`. |
