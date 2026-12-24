@@ -270,7 +270,7 @@ func TestScanSkipsAMachineUnderMigration(t *testing.T) {
 	if cp1.Outcome != string(runresult.Refused) || cp1.Message != MessageMigrationInProgress || cp1.FinishedAt == nil || cp1.JobName != "" {
 		t.Fatalf("the machine under migration: %+v", cp1)
 	}
-	if jobs := w.jobs(); len(jobs) != 1 || jobs[0].Spec.Template.Spec.NodeName != "cp-2" || target(run, "cp-2").Outcome != "" {
+	if jobs := w.jobs(); len(jobs) != 1 || pinnedNode(jobs[0].Spec.Template.Spec) != "cp-2" || target(run, "cp-2").Outcome != "" {
 		t.Fatalf("%d Jobs; the other machine %+v", len(jobs), target(run, "cp-2"))
 	}
 
