@@ -660,6 +660,7 @@ var (
 	dataKeys = set("data stringdata binarydata")
 
 	credentialWord = regexp.MustCompile(`(?i)secret|password|token|seed|salt`)
+	credentialEnd  = regexp.MustCompile(`(?i)(secret|password|token|seed|salt)$`)
 	objectText     = regexp.MustCompile(`(?m)^\s*(-\s+)?(kind|apiVersion):|\{\{-?\s*(include|template)\b`)
 )
 
@@ -680,13 +681,17 @@ func judgePath(path string) verdict {
 			return secret
 		}
 	}
+	if last == remark || strings.HasPrefix(last, "checksum/") {
+		return harmless
+	}
 	for _, k := range keys {
+		// A controller reads such an annotation as a credential or as configuration.
+		if strings.HasSuffix(k, "annotations") && (last == text || credentialEnd.MatchString(last)) {
+			return secret
+		}
 		if strings.HasSuffix(k, "annotations") || strings.HasSuffix(k, "labels") || k == "selector" {
 			return harmless
 		}
-	}
-	if last == remark || strings.HasPrefix(last, "checksum/") {
-		return harmless
 	}
 	for i, k := range keys {
 		if runKeys[k] || i > 0 && k == "values" && keys[i-1] == "spec" {
@@ -694,6 +699,10 @@ func judgePath(path string) verdict {
 		}
 	}
 	if nameKeys[last] {
+		// A printed key above the name may be stringData.
+		if strings.Contains(path, anyKey) {
+			return undecided
+		}
 		return harmless
 	}
 	if credentialWord.MatchString(last) {

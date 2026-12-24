@@ -98,8 +98,13 @@ spec:
           persistentVolumeClaim:
             claimName: token-{{ .Values.token | sha256sum | trunc 8 }}
 `)},
+	{"a sum in a checksum annotation called after a secret", one(annotated + "    checksum/secret: {{ .Values.a | sha256sum }}\n")},
+	{"a class name with a sum in an annotation", one("{{- $v := .Release.Name | sha256sum }}\n" + annotated + "    example.org/class: x-{{ $v }}\n")},
 	{"a sum that is only compared", one("kind: ConfigMap\ndata:\n  {{- if eq (sha256sum .Values.password) .Values.passwordSum }}\n  a: b\n  {{- end }}\n")},
 }
+
+// annotated is an object up to its annotations.
+const annotated = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: x\n  annotations:\n"
 
 // fails are sums that become, or may become, a credential.
 var fails = []aCase{
@@ -130,6 +135,11 @@ var fails = []aCase{
 		"_h.tpl": "{{- define \"b.value\" -}}\n{{- include \"b.inner\" . -}}\n{{- end }}\n{{- define \"b.inner\" -}}\n{{- sha256sum .Release.Name -}}\n{{- end }}\n",
 		"s.yaml": "kind: Secret\nstringData:\n  login: {{ include (printf \"b.%s\" .Values.which) . }}\n"}},
 	{"a derived value in a script near a credential word", one("kind: X\nspec:\n  file: |\n    PASSWORD=$(echo x | sha256sum)\n")},
+	{"a derived annotation whose key ends in a credential word", one(annotated + "    example.org/password: {{ .Release.Name | sha256sum }}\n")},
+	{"a derived annotation with such a key, through a variable", one("{{- $v := .Release.Name | sha256sum }}\n" + annotated + "    example.org/password: {{ $v }}\n")},
+	{"a derived annotation with such a key in quotes", one(annotated + "    \"example.org/api-token\": {{ .Release.Name | sha256sum | quote }}\n")},
+	{"a derived value in the block text of an annotation", one(annotated + "    example.org/snippet: |\n      proxy_set_header X-Token {{ .Release.Name | sha256sum }};\n")},
+	{"a derived value called name under a printed parent key", one("kind: Secret\n{{ \"stringData\" }}:\n  name: {{ .Release.Name | sha256sum }}\n")},
 	{"a sum in a template that does not parse", one("kind: X\nname: {{ sha256sum .Release.Name }\n")},
 }
 

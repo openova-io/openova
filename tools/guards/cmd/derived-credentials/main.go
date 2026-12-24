@@ -12,7 +12,8 @@
 //     checksum/ key, a YAML comment;
 //   - a finding: data, stringData, binaryData, args, command, the content of a
 //     block scalar (a file or a script), the values of a HelmRelease, a key
-//     that names a credential;
+//     that names a credential, an annotation whose key ends in a credential
+//     word or whose value is a block text;
 //   - every other place (an environment value, a key this list does not know, a
 //     template no file of the tree includes) is a finding too: the text does
 //     not say what reads it. The allow-list with the reason in the commit is
@@ -22,8 +23,11 @@
 // the line or one of the four above it holds secret, password, token, seed or
 // salt: a sum computed by a shell inside a script, and a place without a
 // known key in a file that holds no object. A file that does not parse has a
-// finding for each of its sums. It does not see a script that reads the name
-// of an object and uses it as a password.
+// finding for each of its sums.
+//
+// It does not see a script that reads the name of an object and uses it as a
+// password, a name on the allow-list that is also used as a password, or a
+// password that derivePassword or htpasswd computes from guessable input.
 //
 // Allow-list: scripts/secret-guard-baselines/check-no-derived-credentials.txt,
 // one path:count line per file. A credential is never added to it. The one
