@@ -30357,7 +30357,7 @@ packages:
   - id: A1
     run: "set -o pipefail; c=platform/valkey-instance/chart; helm lint \"$c\" -f \"$c/ci/render-values.yaml\" > /dev/null && out=\"$(helm template vk \"$c\" --namespace org -f \"$c/ci/render-values.yaml\")\" && test \"$(printf '%s\\n' \"$out\" | grep -c -x 'kind: StatefulSet')\" != 0 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^kind: Secret$|type: NodePort|type: LoadBalancer')\" = 0 && for t in no-secret-object no-nodeport own-namespace-only two-instances; do bash \"$c/tests/$t.sh\" || exit 1; done"
   - id: A2
-    run: "b=platform/valkey-instance/blueprint.yaml; grep -q -x '  visibility: listed' \"$b\" && grep -q -x '    sold: false' \"$b\" && grep -q -x '  multiInstance:' \"$b\" && grep -q -F '\"id\": \"bp-valkey-instance\"' products/catalyst/bootstrap/api/internal/catalog/blueprints.json"
+    run: "b=platform/valkey-instance/blueprint.yaml; grep -q -x '  visibility: unlisted' \"$b\" && grep -q -x '    sold: false' \"$b\" && grep -q -x '  multiInstance:' \"$b\" && grep -q -F '\"id\": \"bp-valkey-instance\"' products/catalyst/bootstrap/api/internal/catalog/blueprints.json"
   - id: A3
     run: "test -f platform/valkey-instance/chart/Chart.yaml && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
   rollback: revert
@@ -30568,6 +30568,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
   - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
   - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - scripts/network-guards-exceptions.tsv
   - scripts/upstream-literals-baseline.txt
   resources: []
   flips: []
@@ -55636,7 +55637,7 @@ packages:
   - id: A2
     run: "set -o pipefail; c=products/ping/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart ping --release p"
   - id: A3
-    run: "b=products/ping/blueprint.yaml; grep -q -E '^  visibility: listed( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+    run: "b=products/ping/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
   rollback: revert
   adr: null
   due: null
@@ -55680,7 +55681,7 @@ packages:
   - id: A2
     run: "set -o pipefail; c=products/talentmesh/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart talentmesh --release p"
   - id: A3
-    run: "b=products/talentmesh/blueprint.yaml; grep -q -E '^  visibility: listed( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+    run: "b=products/talentmesh/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
   rollback: revert
   adr: null
   due: null
@@ -55724,7 +55725,7 @@ packages:
   - id: A2
     run: "set -o pipefail; c=products/cinova/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart cinova --release p"
   - id: A3
-    run: "b=products/cinova/blueprint.yaml; grep -q -E '^  visibility: listed( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+    run: "b=products/cinova/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
   - id: A4
     run: "set -o pipefail; c=products/cinova/chart; for k in graph-export:CronJob graph-restore:Job; do o=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" --show-only \"templates/${k%%:*}.yaml\")\" && test \"$(printf '%s\\n' \"$o\" | grep -c -E \"^kind: ${k##*:}$\")\" != 0 && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^ +(- )?image: ')\" != 0 && test \"$(printf '%s\\n' \"$o\" | grep -E '^ +(- )?image: ' | grep -c -v -E '@sha256:[0-9a-f]{64}\"?$')\" = 0 || { echo \"not as asked: $k\"; exit 1; }; done; n=\"$(helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" --show-only \"templates/graph-networkpolicy.yaml\")\" && printf '%s\\n' \"$n\" | grep -q -E '^kind: NetworkPolicy$' && printf '%s\\n' \"$n\" | grep -q -E '^ +- \"?Egress\"?$' && printf '%s\\n' \"$n\" | grep -q -E '^  egress: \\[\\]$' && printf '%s\\n' \"$n\" | grep -q -E '^ +- podSelector:$' && test \"$(printf '%s\\n' \"$n\" | grep -c -E 'ipBlock|namespaceSelector|podSelector: \\{\\}')\" = 0"
   rollback: revert
@@ -55770,7 +55771,7 @@ packages:
   - id: A2
     run: "set -o pipefail; c=products/iogrid/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart iogrid --release p"
   - id: A3
-    run: "b=products/iogrid/blueprint.yaml; grep -q -E '^  visibility: listed( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+    run: "b=products/iogrid/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
   rollback: revert
   adr: null
   due: null
@@ -55814,7 +55815,7 @@ packages:
   - id: A2
     run: "set -o pipefail; c=products/vcard/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart vcard --release p"
   - id: A3
-    run: "b=products/vcard/blueprint.yaml; grep -q -E '^  visibility: listed( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+    run: "b=products/vcard/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
   rollback: revert
   adr: null
   due: null
@@ -55858,7 +55859,7 @@ packages:
   - id: A2
     run: "set -o pipefail; c=products/arsvp/chart; bash \"$c/tests/render.sh\" && helm template p \"$c\" --namespace org -f \"$c/ci/render-values.yaml\" | python3 scripts/check-function-test.py --chart arsvp --release p"
   - id: A3
-    run: "b=products/arsvp/blueprint.yaml; grep -q -E '^  visibility: listed( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
+    run: "b=products/arsvp/blueprint.yaml; grep -q -E '^  visibility: unlisted( |$)' \"$b\" && grep -q -E '^ +lifecycle: experimental( |$)' \"$b\" && grep -q -E '^ +sold: false( |$)' \"$b\" && python3 scripts/generate-catalog.py --check && for g in scripts/generators/*.py; do python3 \"$g\" --check || exit 1; done && bash scripts/check-upstream-literals.sh > /dev/null"
   rollback: revert
   adr: null
   due: null
