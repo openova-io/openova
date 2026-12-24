@@ -27,7 +27,7 @@ undefined routing — the gate owns the host).
 {{- if include "agenity.gateEnabled" . }}
 {{- $hostname := include "agenity.gateHostname" . }}
 {{- $cid := include "agenity.gateClientId" . }}
-{{- $gateName := printf "oidc-gate-%s" $cid }}
+{{- $gateName := include "agenity.gateName" . }}
 {{- $g := .Values.oidcGate }}
 {{- /*
 #6314 — the BROWSER-facing issuer host is `oidcGate.issuerHost` when set, and
@@ -348,6 +348,9 @@ spec:
   parentRefs:
     - name: {{ .Values.httpRoute.parentRef.name | quote }}
       namespace: {{ .Values.httpRoute.parentRef.namespace | quote }}
+      {{- with .Values.httpRoute.parentRef.sectionName }}
+      sectionName: {{ . | quote }}
+      {{- end }}
   hostnames:
     - {{ $hostname | quote }}
   rules:

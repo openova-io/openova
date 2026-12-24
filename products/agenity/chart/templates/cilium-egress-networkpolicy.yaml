@@ -29,12 +29,23 @@ gateway inside the cluster, where it is no address outside and no name fits:
 the entities ingress, host and remote-node, as in
 platform/network-policies/chart/templates/allow/grafana.yaml.
 
+networkPolicy.egress.denyCluster, off by default, closes what the Organization
+opens inside the cluster: every Pod but the cluster DNS, and the Kubernetes API.
+Without the tool server, which needs the console, also the machines and the
+platform's gateway. A deny wins over every allow rule, so no other policy opens
+them again. For a namespace that the workspace shares with products of others.
+It stands in this object, so it stops the render where this object is missing.
+
 Rendered only where the kind exists (cilium.io/v2), so the chart installs on a
 cluster without Cilium.
 */ -}}
 {{- $egress := .Values.networkPolicy.egress }}
 {{- $named := kindIs "invalid" $egress.allowExternalHttps }}
-{{- if and .Values.networkPolicy.enabled (or $named $egress.allowExternalHttps) (.Capabilities.APIVersions.Has "cilium.io/v2") }}
+{{- $rendered := and .Values.networkPolicy.enabled (or $named $egress.allowExternalHttps) (.Capabilities.APIVersions.Has "cilium.io/v2") }}
+{{- if and $egress.denyCluster (not $rendered) }}
+{{- fail "networkPolicy.egress.denyCluster needs the egress policy of this chart: a cluster that knows cilium.io/v2, networkPolicy.enabled true, and networkPolicy.egress.allowExternalHttps not false. Without the policy the workspace would reach the cluster." }}
+{{- end }}
+{{- if $rendered }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -46,6 +57,46 @@ spec:
   endpointSelector:
     matchLabels:
       {{- include "agenity.selectorLabels" . | nindent 6 }}
+  {{- if $egress.denyCluster }}
+  egressDeny:
+    # Every Pod but the cluster DNS: those outside kube-system, and those in it
+    # without the label that the DNS rule below names. The key of the cluster is
+    # there because Cilium means only its own when none is named.
+    - toEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: NotIn
+              values:
+                - kube-system
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - kube-system
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s-app
+              operator: NotIn
+              values:
+                - kube-dns
+    # What is in the cluster and has no labels of a Pod.
+    - toEntities:
+        - kube-apiserver
+        - health
+        - init
+        - unmanaged
+        {{- if not .Values.openovaMCP.enabled }}
+        # The tool server calls the console through these three. Nothing else
+        # does. The probes come from the machine: they are answers, not calls.
+        - host
+        - remote-node
+        - ingress
+        {{- end }}
+  {{- end }}
   egress:
     {{- if $named }}
     {{- with include "agenity.egressNames" . }}

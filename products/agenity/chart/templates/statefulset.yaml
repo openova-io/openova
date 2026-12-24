@@ -124,6 +124,10 @@ spec:
               mountPath: /workspace-state
             - name: daemon-lookup
               mountPath: /daemon-lookup
+          {{- with .Values.initResources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
         {{- if .Values.openovaMCP.enabled }}
         # ── The tool identity's first pass ──────────────────────────────────
         # One pass of the sidecar below before the workspace starts, so the
@@ -151,6 +155,10 @@ spec:
             - name: tool-identity-account
               mountPath: /var/run/secrets/agenity
               readOnly: true
+          {{- with .Values.initResources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
         {{- end }}
       containers:
         - name: chepherd
@@ -316,6 +324,12 @@ spec:
               port: http
             initialDelaySeconds: 15
             periodSeconds: 15
+            {{- with .Values.livenessProbe.timeoutSeconds }}
+            timeoutSeconds: {{ . }}
+            {{- end }}
+            {{- with .Values.livenessProbe.failureThreshold }}
+            failureThreshold: {{ . }}
+            {{- end }}
         {{- if .Values.openovaMCP.enabled }}
         # ── The tool identity: a short-lived bearer, renewed in place ───────
         # Every third of the bearer's life this container asks catalyst-api

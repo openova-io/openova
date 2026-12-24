@@ -153,6 +153,15 @@ agenity-gate
 {{- end -}}
 
 {{- /*
+agenity.gateName — the name of the gate's objects and the value of its label
+catalyst.openova.io/component, by which the workspace's policy lets the gate
+through: oidcGate.name when set, else oidc-gate-<client id>.
+*/ -}}
+{{- define "agenity.gateName" -}}
+{{- .Values.oidcGate.name | default (printf "oidc-gate-%s" (include "agenity.gateClientId" .)) -}}
+{{- end -}}
+
+{{- /*
 agenity.catalystApiUrl — the catalyst-api base URL the tool server forwards to
 and the tool-identity sidecar asks for its bearer at: openovaMCP.catalystApiUrl
 when set, else https://console.<sovereignFqdn>. The console host routes /api/

@@ -17,6 +17,9 @@ spec:
   parentRefs:
     - name: {{ .Values.httpRoute.parentRef.name }}
       namespace: {{ .Values.httpRoute.parentRef.namespace }}
+      {{- with .Values.httpRoute.parentRef.sectionName }}
+      sectionName: {{ . | quote }}
+      {{- end }}
   {{- if .Values.httpRoute.hostnames }}
   hostnames:
     {{- toYaml .Values.httpRoute.hostnames | nindent 4 }}

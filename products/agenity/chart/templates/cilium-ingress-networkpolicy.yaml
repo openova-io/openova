@@ -94,7 +94,7 @@ spec:
             - key: catalyst.openova.io/component
               operator: NotIn
               values:
-                - {{ printf "oidc-gate-%s" (include "agenity.gateClientId" .) | quote }}
+                - {{ include "agenity.gateName" . | quote }}
     # The agents' tools are for the agents in this Pod, not for the gate.
     - fromEndpoints:
         - matchExpressions:

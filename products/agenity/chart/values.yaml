@@ -234,6 +234,11 @@ oidcGate:
   # back to `agenity-gate`. The org-gitops emitter pins it explicitly to
   # `agenity-<slug>` so each Org gets a distinct client.
   clientId: ""
+  # The name of the gate's objects. Empty → `oidc-gate-<client id>`. For a
+  # namespace whose rule is that the objects of a release begin with its name.
+  # The gate's label carries it too, and an existing Deployment cannot change
+  # that label: set it at the first install or not at all.
+  name: ""
   # REQUIRED while the gate renders: the Keycloak groups whose members the gate
   # admits. The Organization's own group is named by its slug, and the realm's
   # `groups` claim carries that bare name (no leading slash). The realm is
@@ -351,6 +356,8 @@ httpRoute:
   parentRef:
     name: cilium-gateway-console
     namespace: kube-system
+    # One listener of that Gateway. Empty → every listener that the host fits.
+    sectionName: ""
   # Stamp Cache-Control: no-cache on the SPA HTML entry points (/app/, /,
   # index.html) so a browser ALWAYS revalidates the document and picks up
   # newly-rolled content-hashed assets. Image 0.9.17 and newer set the
@@ -449,6 +456,14 @@ networkPolicy:
     # all, for an installation that brings its own.
     allowExternalHttps: null
     httpsPort: 443
+    # true: the workspace reaches no Pod of the cluster but the DNS, and not the
+    # Kubernetes API, whatever another policy opens; with openovaMCP.enabled false
+    # also no machine and not the platform's gateway. Needed where the namespace
+    # is shared with products that the agents must not reach. The Organization's
+    # own Applications, the model gateway and OpenBao are then closed as well. It
+    # is part of the policy above: where that is not rendered (allowExternalHttps
+    # false, networkPolicy.enabled false, a cluster without Cilium) it is refused.
+    denyCluster: false
 
 # ── Persistence — chepherd runtime state + per-agent repo/cache ───────────
 # The state claim also holds the workspace home (folder claude-home: the
@@ -487,6 +502,18 @@ resources:
   limits:
     cpu: "1"
     memory: 2Gi
+
+# Requests and limits of the init containers. Empty = none stated, and the
+# namespace's LimitRange sizes them. A Pod asks for the largest of its init
+# containers when that is more than its containers together, so set this where
+# the LimitRange's default is larger than the workspace.
+initResources: {}
+
+# timeoutSeconds and failureThreshold of the workspace's liveness probe, which
+# asks every 15 seconds. Empty = the cluster's own: 1 second, 3 misses. A restart
+# ends every agent, so give it more where the workspace has less than one CPU:
+#   {timeoutSeconds: 5, failureThreshold: 8}
+livenessProbe: {}
 
 # ── Pod security / scheduling ─────────────────────────────────────────────
 podAnnotations: {}
