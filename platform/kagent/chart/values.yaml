@@ -194,7 +194,7 @@ podcertCAPools:
     # In the registry of the signer it serves, substrate-podcert.image.registry.
     repository: proxy-ghcr/openova-io/openova/sovereign-ops
     # Moved by the image build (.github/workflows/build-sovereign-ops.yaml).
-    tag: "4e71291"  # sovereign-ops pin
+    tag: "d258b2d"  # sovereign-ops pin
   # The reflected registry login every kit namespace holds.
   imagePullSecrets:
     - name: ghcr-pull
