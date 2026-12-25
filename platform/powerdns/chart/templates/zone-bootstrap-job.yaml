@@ -820,9 +820,12 @@ with it, then waits for the parent's delegation and writes the glue. In every
 other region (powerdns-zone-replica) it waits for the writer's address, which
 the render may not know, and for the key, which the writer's region puts into
 this region's store once it can log in there; then it holds each zone and ends
-when each has arrived. Neither wait has an end: the parent delegates the zone
-only when the name server of every region answers, and without the delegation
-no region gets a public certificate. No hook, for the reason given above for
+when each has arrived. The waits for the address, for the key and for the
+delegation have no end: the parent delegates the zone only when the name server
+of every region answers, and without the delegation no region gets a public
+certificate. A copy's wait for the zones themselves ends a try with a failure
+that says why, zoneBootstrap.arrivalSeconds after the writer was known, and the
+Job tries again as often as its backoff allows. No hook, for the reason given above for
 the region names, whether or not the render knows the network registry; its
 name carries its spec's hash for the same reason as there.
 
