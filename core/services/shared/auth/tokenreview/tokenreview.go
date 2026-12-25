@@ -1,15 +1,13 @@
-package handlers
-
-// The caller check of the debit port (POST /billing/metering/record).
+// Package tokenreview names the workload behind a projected service-account
+// token of this cluster.
 //
-// The engine presents a projected ServiceAccount token with audience
-// billing-wallet as `Authorization: Bearer`. Order capture never reads the
-// token itself: one TokenReview call to the Kubernetes API, made with the
-// pod's own token and the cluster's certificate authority, judges its
-// signature, expiry, audience and that the ServiceAccount still exists, and
-// names the account. The route then admits only the account named by the
-// setting WALLET_CALLER. Standard library only: this module imports no
-// Kubernetes client library.
+// A caller presents the token as `Authorization: Bearer`, for the audience of
+// the service it calls. The service never reads the token itself: one
+// TokenReview call to the Kubernetes API, made with the pod's own token and
+// the cluster's certificate authority, judges its signature, expiry, audience
+// and that the service account still exists, and names the account. Standard
+// library only: no Kubernetes client library.
+package tokenreview
 
 import (
 	"bytes"
@@ -20,20 +18,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 )
-
-// WalletAudience is the audience the engine's projected token carries and the
-// TokenReview asks for.
-const WalletAudience = "billing-wallet"
-
-// DefaultWalletCaller is the account the debit port admits when WALLET_CALLER
-// is unset: the engine, bp-chargeback in namespace chargeback.
-const DefaultWalletCaller = "system:serviceaccount:chargeback:chargeback"
 
 // In-cluster defaults: the API server's Service name and the files the pod's
 // projected kube-api-access volume holds.
@@ -139,7 +128,7 @@ func (k *KubeTokenReviewer) Review(ctx context.Context, token string) (string, e
 		return "", fmt.Errorf("token review: read answer: %w", err)
 	}
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("token review: API server answered %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return "", fmt.Errorf("token review: API server answered %d %s", resp.StatusCode, refusal(raw))
 	}
 	var got tokenReview
 	if err := json.Unmarshal(raw, &got); err != nil {
@@ -163,30 +152,17 @@ func (k *KubeTokenReviewer) Review(ctx context.Context, token string) (string, e
 	return got.Status.User.Username, nil
 }
 
-// walletCallerRefusal judges the caller of the debit port. It returns 0 when
-// the request comes from the account allowed, otherwise the status and the
-// error text to answer with: 401 unauthenticated (no bearer, no reviewer, or
-// a token the review rejects), 403 forbidden (a valid token of another
-// account), 502 token-review-failed (the review could not be made; the
-// failure is on the cluster side, as catalyst-api answers it on its internal
-// routes).
-func (h *Handler) walletCallerRefusal(r *http.Request) (int, string) {
-	auth := r.Header.Get("Authorization")
-	token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-	if !strings.HasPrefix(auth, "Bearer ") || token == "" || h.WalletReviewer == nil {
-		return http.StatusUnauthorized, "unauthenticated"
+// refusal names the reason and the message of the API server's Status object.
+// Any other body is left out of the error text, because an answer that echoes
+// the review holds the presented token.
+func refusal(raw []byte) string {
+	var st struct {
+		Kind    string `json:"kind"`
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
 	}
-	user, err := h.WalletReviewer.Review(r.Context(), token)
-	if errors.Is(err, ErrTokenRejected) {
-		return http.StatusUnauthorized, "unauthenticated"
+	if json.Unmarshal(raw, &st) != nil || st.Kind != "Status" {
+		return "without a Status object"
 	}
-	if err != nil {
-		slog.Error("debit port: token review failed", "error", err)
-		return http.StatusBadGateway, "token-review-failed"
-	}
-	if user != h.WalletCaller {
-		slog.Warn("debit port: caller refused", "user", user, "allowed", h.WalletCaller)
-		return http.StatusForbidden, "forbidden"
-	}
-	return 0, ""
+	return st.Reason + ": " + st.Message
 }
