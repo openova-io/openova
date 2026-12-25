@@ -101,7 +101,6 @@ var owed = map[string]bool{
 	"bp-postgres-shared-c":      true,
 	"bp-powerdns":               true,
 	"bp-reflector":              true,
-	"bp-seaweedfs":              true,
 	"bp-self-sovereign-cutover": true,
 	"bp-sovereign-tls-vars":     true,
 }
@@ -307,12 +306,15 @@ func TestFunctionTestBound_KitHoldsTheBound(t *testing.T) {
 	}
 }
 
-// ftbSovereign holds the two variables every Sovereign has and that a chart may
-// refuse to render without, inside a longer value: bp-model-gateway checks
-// meter.eventSource, model-gateway/<sovereign-fqdn>/<region-id>.
+// ftbSovereign holds the variables every Sovereign has and that a chart may
+// refuse to render without, where ftbWithoutBareVariables does not reach:
+// inside a longer value (bp-model-gateway checks meter.eventSource,
+// model-gateway/<sovereign-fqdn>/<region-id>) or inside a list (bp-seaweedfs
+// refuses a StorageClass without a provisioner).
 var ftbSovereign = map[string]string{
 	"SOVEREIGN_FQDN":       "t1.example.org",
 	"SOVEREIGN_REGION_KEY": "region-a",
+	"CLOUD_STORAGE_DRIVER": "csi.example.org",
 }
 
 // ftbSubstitute applies Flux's post-build substitution with the variables of

@@ -603,6 +603,11 @@ spec:
 # The Organization controller's record of every space name it ever created
 # (never reused) and the two derived configurations it writes. Flux creates
 # each once and never overwrites the controller's content.
+#
+# atenet-router and k8s-credential-provider read their configuration at start
+# and end without it, also before the first Organization. So both start with
+# what the controller writes for no Organization: the router configuration of
+# the chart with an empty list of allowed callers, and no namespace policy.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -623,7 +628,184 @@ metadata:
     catalyst.openova.io/slot: "86"
   annotations:
     kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
-data: {}
+data:
+  config.yaml: |
+    backends:
+    - dynamic: {}
+      name: dynamic
+      policies:
+        backendTunnel:
+          mode: connect
+          policies:
+            backendTLS:
+              cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              insecureHost: true
+              key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              root: /run/podidentity.podcert.ate.dev/trust-bundle.pem
+          proxy:
+            backend: /dynamic
+        http:
+          version: HTTP/1.1
+    binds:
+    - listeners:
+      - protocol: HTTPS
+        routes: []
+        tls:
+          cert: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+          key: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+          root: /run/podidentity.podcert.ate.dev/trust-bundle.pem
+      port: 8444
+      tunnelProtocol: connect
+    - listeners:
+      - protocol: HTTP
+        routes:
+        - backends:
+          - backend: /dynamic
+          matches:
+          - path:
+              pathPrefix: /
+          name: substrate-actors-tunneled
+          policies:
+            directResponse:
+              conditional:
+              - body: Invalid ate-target-actor header
+                condition: |-
+                  ('ate-target-actor' in source.connectHeaders &&
+                   size(source.connectHeaders.raw()['ate-target-actor']) != 1) ||
+                  ('ate-target-actor' in request.headers &&
+                   size(request.headers.raw()['ate-target-actor']) != 1)
+                status: 404
+            substrateIngress:
+              connectTargetPort: 8443
+              host: api.ate-system.svc:443
+              policies:
+                backendTLS:
+                  cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                  key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                  root: /run/servicedns-ca/trust-bundle.pem
+                http:
+                  requestTimeout: 60s
+              requestParking:
+                budget: 60s
+        - backends:
+          - backend: /dynamic
+            policies:
+              http:
+                version: HTTP/2.0
+          matches:
+          - headers:
+            - name: content-type
+              value:
+                regex: (?i)^application/grpc([+;].*)?$
+            method: POST
+          name: substrate-actors-tunneled-grpc
+          policies:
+            directResponse:
+              conditional:
+              - body: Invalid ate-target-actor header
+                condition: |-
+                  ('ate-target-actor' in source.connectHeaders &&
+                   size(source.connectHeaders.raw()['ate-target-actor']) != 1) ||
+                  ('ate-target-actor' in request.headers &&
+                   size(request.headers.raw()['ate-target-actor']) != 1)
+                status: 404
+            substrateIngress:
+              connectTargetPort: 8443
+              host: api.ate-system.svc:443
+              policies:
+                backendTLS:
+                  cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                  key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                  root: /run/servicedns-ca/trust-bundle.pem
+                http:
+                  requestTimeout: 60s
+              requestParking:
+                budget: 60s
+      mode: internal
+    config:
+      backend:
+        allowDynamicLoopback: true
+        poolMaxSize: 0
+      statsAddr: 0.0.0.0:15020
+    frontendPolicies:
+      networkAuthorization:
+        rules:
+        - allow: source.spiffeId in []
+    gateways:
+      https:
+        port: 8443
+        protocol: HTTPS
+        tls:
+          cert: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+          key: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+          root: /run/podidentity.podcert.ate.dev/trust-bundle.pem
+    routes:
+    - backends:
+      - backend: /dynamic
+      gateways:
+      - https
+      matches:
+      - path:
+          pathPrefix: /
+      name: substrate-actors
+      policies:
+        directResponse:
+          conditional:
+          - body: Invalid ate-target-actor header
+            condition: |-
+              ('ate-target-actor' in source.connectHeaders &&
+               size(source.connectHeaders.raw()['ate-target-actor']) != 1) ||
+              ('ate-target-actor' in request.headers &&
+               size(request.headers.raw()['ate-target-actor']) != 1)
+            status: 404
+        substrateIngress:
+          connectTargetPort: 8443
+          host: api.ate-system.svc:443
+          policies:
+            backendTLS:
+              cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              root: /run/servicedns-ca/trust-bundle.pem
+            http:
+              requestTimeout: 60s
+          requestParking:
+            budget: 60s
+    - backends:
+      - backend: /dynamic
+        policies:
+          http:
+            version: HTTP/2.0
+      gateways:
+      - https
+      matches:
+      - headers:
+        - name: content-type
+          value:
+            regex: (?i)^application/grpc([+;].*)?$
+        method: POST
+      name: substrate-actors-grpc
+      policies:
+        directResponse:
+          conditional:
+          - body: Invalid ate-target-actor header
+            condition: |-
+              ('ate-target-actor' in source.connectHeaders &&
+               size(source.connectHeaders.raw()['ate-target-actor']) != 1) ||
+              ('ate-target-actor' in request.headers &&
+               size(request.headers.raw()['ate-target-actor']) != 1)
+            status: 404
+        substrateIngress:
+          connectTargetPort: 8443
+          host: api.ate-system.svc:443
+          policies:
+            backendTLS:
+              cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              root: /run/servicedns-ca/trust-bundle.pem
+            http:
+              requestTimeout: 60s
+          requestParking:
+            budget: 60s
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -634,7 +816,9 @@ metadata:
     catalyst.openova.io/slot: "86"
   annotations:
     kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
-data: {}
+data:
+  namespace-policy.yaml: |
+    policies: []
 ---
 # The Substrate controller's writes, bound by the Organization controller in an
 # Organization's namespace only (RoleBinding ate-controller-agent-space).
