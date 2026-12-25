@@ -9,14 +9,26 @@ import (
 
 const (
 	helper = `{{/* a comment that names barmanObjectStore: */}}
+{{- define "x.cnpgArchiveName" -}}
+{{- $live := lookup "postgresql.cnpg.io/v1" "Cluster" .namespace .name | default dict -}}
+{{- end -}}
 {{- define "x.cnpgBackupSpec" -}}
 backup:
   barmanObjectStore:
     destinationPath: s3://b/database/r/n
+    serverName: {{ include "x.cnpgArchiveName" . | quote }}
 {{- end -}}
 {{- define "x.cnpgBackupSchedule" -}}
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    catalyst.openova.io/role: backup-archives
+  annotations:
+    helm.sh/resource-policy: keep
 {{- end -}}
 `
 	cluster = `{{- if .Values.on }}
@@ -86,7 +98,7 @@ func second(name, enabled string) string {
 }
 
 func TestRules(t *testing.T) {
-	const c, k = "platform/x/chart/templates/cluster.yaml", "clusters/_template/bootstrap-kit/10-x.yaml"
+	const c, h, k = "platform/x/chart/templates/cluster.yaml", "platform/x/chart/templates/_backup.tpl", "clusters/_template/bootstrap-kit/10-x.yaml"
 	cut := func(text, part string) string {
 		if !strings.Contains(text, part) {
 			t.Fatalf("the fixture has no %q", part)
@@ -106,6 +118,16 @@ func TestRules(t *testing.T) {
 			want: []string{"without a backup section"}},
 		{name: "the schedule is gone", change: map[string]string{c: cut(cluster, "{{- with include \"x.cnpgBackupSchedule\" . }}\n---\n{{ . }}\n{{- end }}\n")},
 			want: []string{"without a ScheduledBackup"}},
+		{name: "a fixed archive name", change: map[string]string{h: strings.Replace(helper, `{{ include "x.cnpgArchiveName" . | quote }}`, "{{ .name }}", 1)},
+			want: []string{"the archive has a fixed name"}},
+		{name: "no archive name, which is the Cluster's", change: map[string]string{h: cut(helper, "    serverName: {{ include \"x.cnpgArchiveName\" . | quote }}\n")},
+			want: []string{"the archive has a fixed name"}},
+		{name: "an archive name that does not read the live Cluster", change: map[string]string{h: strings.Replace(helper, `lookup "postgresql.cnpg.io/v1" "Cluster" .namespace .name`, "now", 1)},
+			want: []string{"the archive has a fixed name"}},
+		{name: "the record of the archives is gone", change: map[string]string{h: cut(helper, "    catalyst.openova.io/role: backup-archives\n")},
+			want: []string{"no record of the archives' names"}},
+		{name: "the record goes with the release", change: map[string]string{h: cut(helper, "    helm.sh/resource-policy: keep\n")},
+			want: []string{"no record of the archives' names"}},
 		{name: "a second Cluster in one file without a section", change: map[string]string{c: cluster + "---\napiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nspec:\n  instances: 1\n"},
 			want: []string{"without a backup section"}},
 		{name: "an exempt template", change: map[string]string{c: "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\n"}, exempt: map[string]string{c: "why"}},

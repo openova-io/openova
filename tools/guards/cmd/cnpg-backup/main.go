@@ -12,9 +12,17 @@
 //     backup.region. A chart leaves the section out without a bucket, so a
 //     release that lacks these installs a database without a backup, silently;
 //  4. a chart with a Cluster that no kit release installs stands in noKit, with
-//     the reason: nothing in the kit turns its backup on.
+//     the reason: nothing in the kit turns its backup on;
+//  5. the archive belongs to one life of the database, not to its name: the
+//     section's serverName comes from a define that reads the live Cluster
+//     (lookup). The operator refuses a non-empty archive for a new data
+//     directory, so a Cluster made again under a fixed serverName, or under none
+//     (then it is the Cluster's name), never archives and fills its volume;
+//  6. the names of all lives are recorded in a ConfigMap that outlives the
+//     release (label backup-archives, resource policy keep), found like the
+//     ScheduledBackup. Without it nobody knows which archive to restore.
 //
-// An entry of either list that nothing needs is a finding too.
+// An entry of exempt or noKit that nothing needs is a finding too.
 //
 // It reads the text of platform/, products/ and core/ */templates/ and
 // clusters/_template/bootstrap-kit/. Not seen: a Cluster inside a packed
@@ -53,6 +61,12 @@ var noKit = map[string]string{
 	"bp-wordpress-tenant": "installed per Organization: an Organization's namespace holds no key of the object store, as the one key opens the whole bucket (decision record 0036, B5)",
 }
 
+// fixedName names a template whose Cluster may keep a fixed archive name, with
+// the reason (rules 5 and 6).
+var fixedName = map[string]string{
+	"products/catalyst/chart/templates/qa-fixtures/cnpg-clusters-qa.yaml": "test data of a test pair, rendered only with qaFixtures.enabled: nobody restores an earlier life of it",
+}
+
 const kitDir = "clusters/_template/bootstrap-kit"
 
 var (
@@ -64,6 +78,10 @@ var (
 	apiLine   = regexp.MustCompile(`(?m)^( *)apiVersion:\s*["']?postgresql\.cnpg\.io/`)
 	section   = regexp.MustCompile(`(?m)^\s*barmanObjectStore:\s*$`)
 	target    = regexp.MustCompile(`(?m)^\s*destinationPath:\s*\S`)
+	archive   = regexp.MustCompile(`(?m)^\s*serverName:\s*\{\{-?\s*include\s+"([^"]+)"`)
+	readsLive = regexp.MustCompile(`\blookup\s+"postgresql\.cnpg\.io/v1"\s+"Cluster"`)
+	records   = regexp.MustCompile(`(?m)^\s*catalyst\.openova\.io/role:\s*backup-archives\s*$`)
+	keeps     = regexp.MustCompile(`(?m)^\s*helm\.sh/resource-policy:\s*keep\s*$`)
 	chartName = regexp.MustCompile(`(?m)^name:\s*["']?([A-Za-z0-9-]+)`)
 	kitChart  = regexp.MustCompile(`(?m)^      chart:\s*["']?([A-Za-z0-9-]+)["']?\s*$`)
 	// The name of the release and its literal switch at the top level of values.
@@ -113,6 +131,28 @@ func hasKind(text, kind string) bool {
 		}
 	}
 	return false
+}
+
+// hasRecord says that the text holds the kept record of the archives' names.
+func hasRecord(text string) bool {
+	for _, doc := range separator.Split(text, -1) {
+		if records.MatchString(doc) && keeps.MatchString(doc) {
+			return true
+		}
+	}
+	return false
+}
+
+// ownsArchive says that every backup section of the text names its archive by a
+// define that reads the live Cluster.
+func (c chart) ownsArchive(text string) bool {
+	names := archive.FindAllStringSubmatch(text, -1)
+	for _, m := range names {
+		if !readsLive.MatchString(c.defines[m[1]]) {
+			return false
+		}
+	}
+	return len(names) >= len(section.FindAllString(text, -1))
 }
 
 // splitDefines takes the defines out of a file. A define ends where the next one
@@ -206,7 +246,7 @@ func readChart(root, dir string) (chart, error) {
 	return c, err
 }
 
-// judgeCharts returns the findings of rules 1 and 2, the charts with a Cluster,
+// judgeCharts returns the findings of rules 1, 2, 5 and 6, the charts with a Cluster,
 // the number of Clusters and the exempt entries that were used.
 func judgeCharts(charts []chart, exempt map[string]string) (findings []string, with map[string]bool, clusters int, used map[string]bool) {
 	with, used = map[string]bool{}, map[string]bool{}
@@ -218,21 +258,30 @@ func judgeCharts(charts []chart, exempt map[string]string) (findings []string, w
 				}
 				clusters++
 				with[c.name] = true
-				if text := c.reach(doc); !section.MatchString(text) || !target.MatchString(text) {
+				text := c.reach(doc)
+				if !section.MatchString(text) || !target.MatchString(text) {
 					if exempt[f.path] != "" && !used[f.path] {
 						used[f.path] = true
 						continue
 					}
 					findings = append(findings, f.path+": a CloudNativePG Cluster without a backup section: include the chart's cnpgBackupSpec in its spec (barmanObjectStore with a destinationPath of its own), or name the template in exempt with the reason")
 				}
-				scheduled := hasKind(c.reach(f.body), "ScheduledBackup")
+				if fixedName[f.path] == "" && section.MatchString(text) && !c.ownsArchive(text) {
+					findings = append(findings, f.path+": the archive has a fixed name: take serverName from the chart's cnpgArchiveName, which keeps the name of the live Cluster and forms a new one when there is none; a Cluster made again never archives into its old archive")
+				}
+				reached := c.reach(f.body)
+				scheduled, recorded := hasKind(reached, "ScheduledBackup"), hasRecord(reached)
 				for _, other := range c.files {
 					if other.path != f.path && filepath.Dir(other.path) == filepath.Dir(f.path) && !strings.Contains(other.body, "cnpgBackupSchedule") {
 						scheduled = scheduled || hasKind(other.body, "ScheduledBackup")
+						recorded = recorded || hasRecord(other.body)
 					}
 				}
 				if !scheduled {
 					findings = append(findings, f.path+": a CloudNativePG Cluster without a ScheduledBackup: the log archive alone restores nothing")
+				}
+				if scheduled && !recorded && fixedName[f.path] == "" {
+					findings = append(findings, f.path+": no record of the archives' names: render the ConfigMap <cluster>-archives (label backup-archives, helm.sh/resource-policy: keep) beside the ScheduledBackup")
 				}
 			}
 		}
@@ -341,5 +390,5 @@ func main() {
 		fmt.Printf("cnpg-backup: %d findings (%s)\n", len(findings), summary)
 		os.Exit(1)
 	}
-	fmt.Printf("cnpg-backup: every Cluster has a backup section and a schedule (%s)\n", summary)
+	fmt.Printf("cnpg-backup: every Cluster has a backup section, an archive of its own life, a schedule and a record (%s)\n", summary)
 }
