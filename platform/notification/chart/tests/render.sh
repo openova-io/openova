@@ -39,7 +39,7 @@ if ! ls "$CHART_DIR"/charts/*.tgz >/dev/null 2>&1; then
 fi
 
 APIS=(--api-versions apps/v1/Deployment --api-versions postgresql.cnpg.io/v1 --api-versions cilium.io/v2 --api-versions gateway.networking.k8s.io/v1)
-BASE=(--set global.sovereignFQDN=t01.example.org)
+BASE=(--set global.sovereignFQDN=t01.example.org --set global.registryMirror=registry.example.org)
 OFFER=("${BASE[@]}" --set offer.domain=notify.example.org)
 PARENT=("${BASE[@]}" --set mailMode=parent --set parent.url=https://notification.parent.example.org --set parent.callerId=d-0123)
 
@@ -91,6 +91,11 @@ is "mail leaves only to the mail server on 587" \
 is "no way outside the cluster" "$(get offer CiliumNetworkPolicy notification '.spec.egress[] | select(.toFQDNs or .toCIDR or .toCIDRSet) | .toPorts[0].ports[0].port')" ""
 is "the ports out, all of them" \
   "$(get offer CiliumNetworkPolicy notification '.spec.egress[].toPorts[].ports[].port' | sort -un | flat)" "53 443 587 4222 5432 6379 6443"
+
+is "the database image comes from the installation's registry" \
+  "$(get offer Cluster notification-pg .spec.imageName)" registry.example.org/proxy-ghcr/cloudnative-pg/postgresql:16.4
+is "the default names no registry" \
+  "$(helm show values "$CHART_DIR" | yq .global.registryMirror)" registry.invalid
 
 echo "R2  mode own without an offer"
 is "no mail login" "$(grep -c 'notification-mail\|NOTIFICATION_MAIL_' "$TMP/closed.yaml" || true)" 0

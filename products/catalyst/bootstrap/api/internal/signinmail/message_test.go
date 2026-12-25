@@ -8,7 +8,7 @@ import (
 )
 
 // TestPinEmailMessage_HasRFC5322DateHeader guards #5104 facet C: the
-// live hw255 funnel walk proved sign-in-code mails arrive with NO Date
+// live funnel walk proved sign-in-code mails arrive with NO Date
 // header (msg.get('Date') == None on IMAP fetch) — Stalwart relays the
 // message as-composed, so the composer must stamp the mandatory RFC
 // 5322 Date originator field itself.

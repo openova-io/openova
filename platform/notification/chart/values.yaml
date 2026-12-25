@@ -7,8 +7,9 @@ global:
   # cutover). Empty: the repositories as written below.
   imageRegistry: ""
   # The registry the proxied images (database, function test) come from while
-  # imageRegistry is empty. The cutover sets imageRegistry, which wins.
-  registryMirror: harbor.openova.io
+  # imageRegistry is empty. The installation names it; the default names no
+  # registry. The cutover sets imageRegistry, which wins.
+  registryMirror: registry.invalid
   # The Sovereign's own name: the event source, the public host.
   sovereignFQDN: sovereign.invalid
 
