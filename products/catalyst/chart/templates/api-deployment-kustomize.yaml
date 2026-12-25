@@ -187,7 +187,7 @@ spec:
           # values.yaml `images.catalystApi.tag` is also bumped (but
           # unused for catalyst-api; kept for Organization services that DO read
           # from values).
-          image: "ghcr.io/openova-io/openova/catalyst-api:4e71291"
+          image: "ghcr.io/openova-io/openova/catalyst-api:d258b2d"
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
@@ -1420,6 +1420,9 @@ spec:
             # in the manifest itself rather than only in Go source.
             - name: CATALYST_CATALOG_URL
               value: "http://catalyst-catalog.catalyst-system.svc.cluster.local:8080"
+            # The public catalog Organization (services.catalog.publicOrg in values.yaml).
+            - name: CATALOG_PUBLIC_ORG
+              value: "catalog"
             # CATALYST_MIMIR_URL — bp-mimir (bootstrap-kit slot 23)
             # query-frontend HTTP API base. Consumed by
             # internal/handler/k8s_resource_metrics_mimir.go to drive a

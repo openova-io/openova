@@ -909,6 +909,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			// (same lookup as the per-region path below).
 			fanoutSourceKind, _, _ := unstructured.NestedString(bp.Object, "spec", "manifests", "source", "kind")
 			fanoutSourceRef, _, _ := unstructured.NestedString(bp.Object, "spec", "manifests", "source", "ref")
+			// The Blueprint's word for its source is not Flux's word: the
+			// one translation both render paths share (pkg/render).
+			fanoutFluxKind, serr := render.FluxSourceKind(fanoutSourceKind, fanoutSourceRef)
+			if serr != nil {
+				return r.markDegraded(ctx, app, ReasonRenderError, fmt.Sprintf("topology fan-out: %v", serr))
+			}
 
 			// #3373 — Application.spec.placement.clusters narrows the
 			// topology variant's PlacementSpec.Clusters for THIS
@@ -1002,11 +1008,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				Chart:         firstNonEmpty(blueprintChart(bp), spec.BlueprintName),
 				ChartVersion:  spec.BlueprintVersion,
 				SourceRefName: ifEmpty(fanoutSourceRef, r.Cfg.CatalogSourceRef),
-				// #4079 — default the source kind when the Blueprint omits
-				// spec.manifests.source.kind. The catalog source
-				// (`openova-catalog`) is a Flux v1 HelmRepository; an empty
-				// sourceRef.kind renders an invalid HelmRelease.
-				SourceRefKind:      ifEmpty(fanoutSourceKind, "HelmRepository"),
+				// #4079 — a Blueprint that omits spec.manifests.source.kind
+				// gets HelmRepository, the kind of the catalog source.
+				SourceRefKind:      fanoutFluxKind,
 				SourceRefNamespace: r.Cfg.SourceNamespace,
 				RegionFor:          legRegionFor,
 				DependsOnFor:       fanoutDependsOnFor,

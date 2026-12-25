@@ -17,7 +17,7 @@ type: application
 # catalyst-api pods only. Lockstep: blueprint.yaml 0.1.0 + bootstrap-kit
 # slot 83 pin 0.1.0. Image = ghcr.io/openova-io/ops-records:<appVersion>
 # (build-ops-records.yaml).
-version: 0.1.5
+version: 0.1.6
 # appVersion is the default image tag (ops-records.image in _helpers.tpl).
 appVersion: 0.1.2
 # A LIBRARY (SEC-290): platform/secrets-lib, the binder of the database
