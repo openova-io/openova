@@ -4,12 +4,10 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"time"
 
 	"github.com/openova-io/openova/core/services/notification/internal/caller"
-	"github.com/openova-io/openova/core/services/notification/internal/clock"
 	"github.com/openova-io/openova/core/services/notification/internal/credential"
 	"github.com/openova-io/openova/core/services/notification/internal/notice"
 )
@@ -110,44 +108,3 @@ type Signals interface {
 	// and a function that stops listening.
 	Changed(noticeID string) (<-chan struct{}, func())
 }
-
-// Postgres is the Store.
-type Postgres struct {
-	db    *sql.DB
-	clock clock.Clock
-}
-
-var _ Store = (*Postgres)(nil)
-
-// NewPostgres returns the store.
-func NewPostgres(db *sql.DB, c clock.Clock) *Postgres { return &Postgres{db: db, clock: c} }
-
-// Accept is not built.
-func (*Postgres) Accept(context.Context, New) (Accepted, error) {
-	return Accepted{}, notice.ErrNotBuilt
-}
-
-// Get is not built.
-func (*Postgres) Get(context.Context, string, string) (notice.Status, error) {
-	return notice.Status{}, notice.ErrNotBuilt
-}
-
-// Claim is not built.
-func (*Postgres) Claim(context.Context, Kind, int, time.Duration) ([]Work, error) {
-	return nil, notice.ErrNotBuilt
-}
-
-// Settle is not built.
-func (*Postgres) Settle(context.Context, Lease, Outcome) error { return notice.ErrNotBuilt }
-
-// Retry is not built.
-func (*Postgres) Retry(context.Context, Lease, time.Time) error { return notice.ErrNotBuilt }
-
-// Published is not built.
-func (*Postgres) Published(context.Context, Lease) error { return notice.ErrNotBuilt }
-
-// Expire is not built.
-func (*Postgres) Expire(context.Context) (int, error) { return 0, notice.ErrNotBuilt }
-
-// Purge is not built.
-func (*Postgres) Purge(context.Context) (int, error) { return 0, notice.ErrNotBuilt }
