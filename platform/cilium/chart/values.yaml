@@ -720,7 +720,7 @@ catalystOverlay:
     # with its other pins.
     placer:
       repository: "ghcr.io/openova-io/openova/sovereign-ops"
-      tag: "3f384bf"  # sovereign-ops pin
+      tag: "d258b2d"  # sovereign-ops pin
     # The placer image is in the private project openova-io of the Sovereign's
     # registry after the cutover: the pod pulls it with ghcr-pull, which the
     # reflector mirrors into kube-system.
