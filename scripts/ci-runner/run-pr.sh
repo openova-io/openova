@@ -20,6 +20,12 @@
 # A whole run of a head claims it across the machines before it posts anything (ownci claim): never two
 # whole runs of one head at once. A run of named workflows (the install of host-jobs.txt held
 # back, relight.sh) may overlap the whole run: each has its own run folder.
+#
+# Exit code: 0 when no job is red (or nothing was to be played: another run holds the head), 1 when a
+# job is red (results.tsv says which) or the round could not be played, 2 for a call this machine does
+# not take, 143 when it was stopped, and on another repository's machine (instance.sh) 4 when the head
+# does not merge with its base: no job ran and there is no results.tsv, so the host that started the
+# round writes the status error from it.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/versions.env"
@@ -159,6 +165,18 @@ elif git -C "$src" -c user.name=ownci -c user.email=ownci@users.noreply.github.c
   else
     tested="$tested (GitHub has no merge commit of this head)"
   fi
+elif [ "$REPO" != "$PLATFORM_REPO" ]; then
+  # The host that started this round writes the statuses and sees only what the round says: a
+  # conflict has an exit code of its own, a merge that failed for another reason is no conflict.
+  conflicts="$(git -C "$src" diff --name-only --diff-filter=U)"
+  rm -rf "$src"
+  if [ -z "$conflicts" ]; then
+    log "the merge of the head into $base_ref at $base_sha failed: nothing ran: $(tail -n 1 "$run/merge.log")"
+    exit 1
+  fi
+  log "conflicts: $(printf '%s' "$conflicts" | tr '\n' ' ')"
+  log "the head does not merge with $base_ref at $base_sha: no job ran"
+  exit 4
 else
   # GitHub runs no pull_request workflow on a head that conflicts with its base either: no
   # status is written; the next head (a rebase) gets its run.
@@ -223,8 +241,25 @@ jq -n --slurpfile pr "$run/pr.json" --slurpfile repo "$run/repo.json" --arg base
 # Docker keeps a named volume from one run to the next, and act mounts one (act-toolcache, the tools
 # a job's steps start) into every job: what a job of one pull request leaves there, a job of the next
 # would run. On another repository's machine, which plays one pull request at a time, none outlives
-# the round before.
+# the round before. Nor does a container of act (act-*: a job, or a service of one): a round that
+# was cut leaves them, and one in use holds its volume and its port. They are listed before the
+# machine's processes are, so none of a round that starts now is among them; while a workflow of
+# another round runs here (this one has started none yet), none is touched.
 if [ "$REPO" != "$PLATFORM_REPO" ]; then
+  left="$(docker ps -a --format '{{.ID}} {{.Names}}')" || { log "docker does not list its containers: nothing runs"; exit 1; }
+  procs="$(ps -eo args=)" || { log "the machine does not list its processes: nothing runs"; exit 1; }
+  if printf '%s\n' "$procs" | awk '{for (i = 1; i <= 3; i++) if ($i ~ /(^|\/)run-workflow\.sh$/) f = 1}
+    $1 ~ /(^|\/)ownci$/ && $2 == "watch" {f = 1} END {exit !f}'; then
+    log "a workflow of another round runs on this machine: its containers are not touched"
+  else
+    for c in $(printf '%s\n' "$left" | awk '$2 ~ /^act-/ {print $1}'); do
+      docker rm -f -v "$c" > /dev/null 2>&1 || true
+      # One that is gone by itself is as good as removed; one that stays is not.
+      still="$(docker ps -a -q --no-trunc)" || { log "docker does not list its containers: nothing runs"; exit 1; }
+      case "$still" in *"$c"*) log "the container $c of an earlier round could not be removed: nothing runs"; exit 1 ;; esac
+      log "removed the container $c of an earlier round"
+    done
+  fi
   volumes="$(docker volume ls -q)" || { log "docker does not list its volumes: nothing runs"; exit 1; }
   for v in $volumes; do
     docker volume rm "$v" > /dev/null 2>&1 || { log "the volume $v of an earlier round is still in use: nothing runs"; exit 1; }

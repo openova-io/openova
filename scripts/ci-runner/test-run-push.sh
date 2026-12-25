@@ -27,6 +27,10 @@
 #       socket; this repository's own runs get no new argument.
 #   (j) a pull request of another repository is read from the source the machine has now, and no
 #       volume of an earlier round is left when its jobs start.
+#   (k) nor is a container of act that a cut round left; none is touched while a workflow of another
+#       round runs, and one that cannot be removed ends the round.
+#   (l) a head of another repository that conflicts with main ends its round with exit code 4 and says
+#       so, a merge that fails for another reason with 1; for this repository it stays exit code 0.
 # Needs git, jq, yq, flock and a POSIX shell; reaches no network and runs no workflow.
 # Usage: OWNCI_BIN=<ownci> sh scripts/ci-runner/test-run-push.sh
 set -u
@@ -403,12 +407,17 @@ cat > "$t/pr/bin/docker" <<EOF
 #!/bin/sh
 case "\$1 \$2" in
   "volume ls") cat "$t/pr/volumes" ;;
+  "ps -a") if [ "\$3" = -q ]; then awk '{print \$1}' "$t/pr/containers"; else cat "$t/pr/containers"; fi ;;
+  "rm -f") [ "\$3" = -v ] && [ ! -e "$t/pr/stuck" ] || exit 1; grep -v "^\$4 " "$t/pr/containers" > "$t/pr/containers.new"; mv "$t/pr/containers.new" "$t/pr/containers" ;;
   "volume rm") [ ! -e "$t/pr/busy" ] || exit 1; grep -v -x -F "\$3" "$t/pr/volumes" > "$t/pr/volumes.new"; mv "$t/pr/volumes.new" "$t/pr/volumes" ;;
 esac
 EOF
+printf '#!/bin/sh\ncat "%s/pr/procs"\n' "$t" > "$t/pr/bin/ps"
+: > "$t/pr/containers"
+echo "/sbin/init" > "$t/pr/procs"
 # The claim of a head is a file of the machine itself (ownci/claim_test.go covers it).
 printf '#!/bin/sh\n[ "$1" != claim ] || exit 0\nexec "%s" "$@"\n' "$OWNCI_BIN" > "$t/pr/bin/ownci"
-chmod +x "$t/pr/bin/docker" "$t/pr/bin/ownci"
+chmod +x "$t/pr/bin/docker" "$t/pr/bin/ps" "$t/pr/bin/ownci"
 git init -q --bare "$t/pr/source.git"
 g init -q -b main "$t/pr/tree"
 mkdir -p "$t/pr/tree/.github/workflows"
@@ -427,10 +436,10 @@ jq -n --arg h "$h" --arg b "$b" '{number: 7, state: "open", head: {sha: $h, ref:
 echo '{"owner":{"login":"other"},"default_branch":"main"}' > "$t/pr/repo.json"
 git init -q --bare "$t/pr/ci/repo.git"
 git -C "$t/pr/ci/repo.git" remote add origin ssh://nobody@example.invalid/old.git
-round() {
+round() { # [instance file]
   : > "$t/pr/jobs.txt"
   got=0
-  PATH="$t/pr/bin:$PATH" OWNCI_INSTANCE_FILE="$t/pr/product.env" OWNCI_DRY=true timeout 120 sh "$t/pr/run-pr.sh" 7 > "$t/log" 2>&1 || got=$?
+  PATH="$t/pr/bin:$PATH" OWNCI_INSTANCE_FILE="$t/pr/${1:-product.env}" OWNCI_DRY=true timeout 120 sh "$t/pr/run-pr.sh" 7 > "$t/log" 2>&1 || got=$?
 }
 printf 'act-toolcache\nleft-by-a-job\n' > "$t/pr/volumes"
 round
@@ -445,6 +454,69 @@ round
 want "(j) a volume in use exit" 1 "$got"
 has "(j) a volume in use" "is still in use: nothing runs"
 want "(j) a volume in use ran" "" "$(cat "$t/pr/jobs.txt")"
+shown
+
+# (k) What a cut round left of act's containers: a job's, and a service of one.
+rm -f "$t/pr/busy"
+: > "$t/pr/volumes"
+left='a1 act-check-one-database
+b2 act-check-one
+c3 ownci-regcache-one
+d4 by-hand'
+printf '%s\n' "$left" > "$t/pr/containers"
+round
+want "(k) containers left" "c3 ownci-regcache-one d4 by-hand" "$(tr '\n' ' ' < "$t/pr/containers" | sed 's/ $//')"
+want "(k) ran" check.yaml "$(cat "$t/pr/jobs.txt")"
+shown
+for p in "sh $here/run-workflow.sh other.yaml" "/usr/local/bin/ownci watch -logdir x"; do
+  printf '%s\n' "$left" > "$t/pr/containers"
+  printf '/sbin/init\n%s\n' "$p" > "$t/pr/procs"
+  round
+  want "(k) another round's containers ($p)" "$left" "$(cat "$t/pr/containers")"
+  has "(k) another round ($p)" "a workflow of another round runs on this machine"
+  shown
+done
+echo "/sbin/init" > "$t/pr/procs"
+: > "$t/pr/stuck"
+round
+want "(k) a container that stays exit" 1 "$got"
+has "(k) a container that stays" "the container a1 of an earlier round could not be removed: nothing runs"
+want "(k) a container that stays ran" "" "$(cat "$t/pr/jobs.txt")"
+rm -f "$t/pr/stuck"
+shown
+
+# (l) main and the head both change a.txt.
+: > "$t/pr/containers"
+g -C "$t/pr/tree" checkout -q --detach "$b"
+echo other > "$t/pr/tree/a.txt"
+g -C "$t/pr/tree" add a.txt
+g -C "$t/pr/tree" commit -q -m conflict
+g -C "$t/pr/tree" push -q "$t/pr/source.git" HEAD:main
+rm -rf "$t/pr/ci/7"
+round
+want "(l) exit" 4 "$got"
+has "(l) a conflict" "the head does not merge with main"
+has "(l) the file" "conflicts: a.txt"
+want "(l) ran" "" "$(cat "$t/pr/jobs.txt")"
+want "(l) results" "" "$(find "$t/pr/ci/7" -name results.tsv)"
+shown
+sed 's#^OWNCI_REPO=.*#OWNCI_REPO=openova-io/openova#' "$t/pr/product.env" > "$t/pr/own.env"
+cp "$t/pr/pull-7.json" "$t/pr/pull-7.kept"
+sed 's#other/product#openova-io/openova#g' "$t/pr/pull-7.kept" > "$t/pr/pull-7.json"
+round own.env
+want "(l) this repository exit" 0 "$got"
+has "(l) this repository" "no workflow runs, no status is written"
+want "(l) this repository ran" "" "$(cat "$t/pr/jobs.txt")"
+shown
+# A head without a commit in common with main: git refuses the merge, no file conflicts.
+g -C "$t/pr/tree" checkout -q --orphan alone
+g -C "$t/pr/tree" commit -q -m alone
+o="$(git -C "$t/pr/tree" rev-parse HEAD)"
+g -C "$t/pr/tree" push -q "$t/pr/source.git" +HEAD:refs/pull/7/head
+jq --arg h "$o" '.head.sha = $h' "$t/pr/pull-7.kept" > "$t/pr/pull-7.json"
+round
+want "(l) no common commit exit" 1 "$got"
+has "(l) no common commit" "nothing ran: fatal: refusing to merge unrelated histories"
 shown
 
 rm -rf "$t"

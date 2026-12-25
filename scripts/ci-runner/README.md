@@ -113,7 +113,8 @@ seconds; the image events of the pack's clusters every minute) into the run fold
 1. Fetches every branch and the pull request's head into `/var/lib/ci/repo.git`, clones it and
    checks out the merge of the head into the base (`HEAD^1` = base, `HEAD^2` = head), as
    GitHub's checkout of a pull request does; every branch is there as `origin/<branch>`. A
-   head that does not merge into its base gets no run and no status.
+   head that does not merge into its base gets no run and no status (on another repository's
+   machine `run-pr.sh` then ends with exit code 4, see below).
 2. Selects the workflows (`ownci select`): a `pull_request` trigger, its `branches` and `types`
    filters, its `paths` / `paths-ignore` filters (GitHub's pattern rules: `*`, `**`, `?`, `+`,
    `[]`, `!`), merge base to head. A workflow that asks to write runs as GitHub ran it on a
@@ -130,7 +131,9 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    when it starts, `success` or `failure` when it ends. The context is the check name GitHub
    gives the job (its `name:` with the matrix values in it, or its id); the description names
    the result, the duration, the first failed step and the log on the runner. A job whose `if:`
-   is false gets `success` "skipped"; a job whose needed job failed gets `failure` "not run".
+   is false gets `success` "skipped", also when a job it needs failed; a job that only a failed
+   needed job kept from running gets `error` "not run". act prints one line for both, so the
+   watcher reads the `if:` itself (`ownci/condition.go`): what it cannot tell is "not run".
    Two workflows with a job of the same name share the context; it shows the worse.
 6. `leak-check.sh` looks for every secret the workflow got in its job logs, act's log, its
    output and its artifacts (a token by its first 8 characters); a hit posts the failure
@@ -416,8 +419,8 @@ that no list of this repository is used for another one). Without the file nothi
   for a pull request `refs/pull/<n>/head`. `run-pr.sh` reads them from there.
 - **A pull request's job reaches its own container only.** It works on a copy of its round's tree,
   gets no Docker socket and no folder of the machine (`run-workflow.sh`: `--container-daemon-socket -`
-  and `--container-options-policy restrict`), a cache of its own pull request, and no volume of an
-  earlier round (`run-pr.sh`). So a step that calls `docker` fails there, and a workflow that
+  and `--container-options-policy restrict`), a cache of its own pull request, and no volume and no
+  container of an earlier round (`run-pr.sh`). So a step that calls `docker` fails there, and a workflow that
   `host-jobs.txt` puts on the machine is refused. A push run keeps the socket, for its image builds:
   it plays merged commits of `main` only.
 - **Checks and publishing are two machines.** The one that may write images runs `run-push.sh` for
@@ -425,7 +428,9 @@ that no list of this repository is used for another one). Without the file nothi
   `run-pr.sh` refuses there.
 - **No GitHub token on it** (`OWNCI_OFFLINE`): the host that holds the login puts `repo.json` and
   `pull-<n>.json` there, starts `run-pr.sh <n>` or `run-push.sh <commit>`, reads `results.tsv` and
-  writes the statuses. It treats what it reads as data from a machine that runs unreviewed code.
+  writes the statuses. Exit code 4 of `run-pr.sh` means that the head does not merge with its base:
+  no job ran and there is no `results.tsv`, so the host writes the status `error` "the head does not
+  merge with main". It treats what it reads as data from a machine that runs unreviewed code.
   `poll.sh` starts nothing there.
 - The release key and the signing action of this repository go into no other checkout.
 
