@@ -39,6 +39,9 @@ Left denied: SSH on 2222 (Service gitea-ssh), which no route serves and no
 caller of the tree dials; github.com and every other host outside the
 Sovereign: no pod of this namespace clones from the internet (a release
 fetches the upstream from namespace catalyst and pushes it here).
+In as well: the collector of namespace opentelemetry reads the metrics of each
+database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
+of a database that does not archive stand.
 */ -}}
 {{- define "allow.gitea.rules" }}
 ingress:
@@ -50,6 +53,8 @@ ingress:
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "3000", protocol: TCP}, {port: "8000", protocol: TCP}]}]
 egress:
@@ -71,5 +76,11 @@ egress:
     toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+pods:
+  - matchLabels: {cnpg.io/podRole: instance}
+    egress:
+      {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

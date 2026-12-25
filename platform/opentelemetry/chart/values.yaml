@@ -110,8 +110,8 @@ opentelemetry-collector:
   # ADR-0035 O3: the three pipelines. Each has the processors memory_limiter
   # and then batch; the exporter `debug` leaves every pipeline; the receivers
   # are OTLP, the node's container logs, the node's kubelet, the API's pods on
-  # the node, and the collector's scrape of its own metrics (upstream
-  # `prometheus`). Every writer sends `X-Scope-OrgID: anonymous`: the metric
+  # the node, the platform's database instances on the node, and the
+  # collector's scrape of its own metrics (upstream `prometheus`). Every writer sends `X-Scope-OrgID: anonymous`: the metric
   # store files the data under the tenant Grafana reads; the log and trace
   # stores run without tenants and ignore it.
   config:
@@ -181,10 +181,51 @@ opentelemetry-collector:
                   target_label: namespace
                 - source_labels: [__meta_kubernetes_pod_name]
                   target_label: pod
+      # The metrics port of the platform's database instances on this node
+      # (CNPG, 9187): the archiver's state, from which the rules of
+      # clusters/_template/sovereign-region/observability/database-archive.yaml
+      # say that a database does not archive. The namespaces are the ones a kit
+      # slot installs a database in; the allow file of this namespace
+      # (platform/network-policies) opens the port to the same list. The label
+      # cluster is the name of the database Cluster.
+      prometheus/cnpg:
+        config:
+          scrape_configs:
+            - job_name: cnpg
+              scrape_interval: 30s
+              metrics_path: /metrics
+              kubernetes_sd_configs:
+                - role: pod
+                  namespaces:
+                    names:
+                      - chargeback
+                      - cnpg
+                      - gitea
+                      - harbor
+                      - newapi
+                      - ops-records
+                      - org-services
+                      - powerdns
+                      - powerdns-admin
+                      - shared-data
+                  selectors:
+                    - role: pod
+                      field: "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
+                      label: "cnpg.io/podRole=instance"
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_pod_container_port_number]
+                  regex: "9187"
+                  action: keep
+                - source_labels: [__meta_kubernetes_namespace]
+                  target_label: namespace
+                - source_labels: [__meta_kubernetes_pod_name]
+                  target_label: pod
+                - source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster]
+                  target_label: cluster
     service:
       pipelines:
         metrics:
-          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api]
+          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api, prometheus/cnpg]
           processors: [memory_limiter, batch]
           exporters: [otlp_http/mimir]
         # The preset logsCollection appends the receiver filelog.
@@ -245,8 +286,8 @@ opentelemetry-collector:
     enabled: false
 
   # ServiceAccount + RBAC — chart manages its own. The ClusterRole holds what
-  # the two scrapes need and nothing more: the kubelet's metrics endpoint,
-  # and the pods the API's scrape discovers.
+  # the scrapes need and nothing more: the kubelet's metrics endpoint, and
+  # the pods the scrapes of the API and of the databases discover.
   serviceAccount:
     create: true
   clusterRole:

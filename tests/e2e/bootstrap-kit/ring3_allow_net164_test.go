@@ -166,6 +166,7 @@ var n164Edges = []n164Edge{
 	// cnpg: the pair streams and probes across the regions.
 	{from: "cnpg", to: "cnpg", port: 5432, peer: true},
 	{from: "cnpg-system", to: "cnpg", port: 8000},
+	{from: "opentelemetry", to: "cnpg/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "cnpg", port: 8000},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 443},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 6443},
@@ -178,7 +179,16 @@ var n164Edges = []n164Edge{
 	// instances and rotates the static roles of the consumers (SEC-292).
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "shared-data/cnpg.io/podRole=instance", port: 5432},
 	{from: "cnpg-system", to: "shared-data", port: 8000},
+	{from: "opentelemetry", to: "shared-data/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "shared-data", port: 8000},
+	// The archive and the scheduled backups, where the object store is the
+	// S3 gateway of SeaweedFS: the instance pods alone.
+	{from: "shared-data/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "powerdns/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "powerdns-admin/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "cnpg/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "org-services/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "chargeback/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "shared-data", to: "openbao", port: 8200},
 	{from: "shared-data", to: "openbao", port: 8202},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 443},
@@ -193,6 +203,7 @@ var n164Edges = []n164Edge{
 	{from: "cert-manager", to: "powerdns", port: 8081},
 	{from: "qa-omantel", to: "powerdns", port: 8081},
 	{from: "cnpg-system", to: "powerdns", port: 8000},
+	{from: "opentelemetry", to: "powerdns/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "powerdns", port: 53},
 	{from: "entity:host", to: "powerdns", port: 8000},
 	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "UDP"},
@@ -282,6 +293,7 @@ var n164Edges = []n164Edge{
 	{from: "entity:remote-node", to: "org-services", port: 8080},
 	{from: "chargeback", to: "org-services", port: 8085},
 	{from: "cnpg-system", to: "org-services", port: 8000},
+	{from: "opentelemetry", to: "org-services/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "org-services", port: 8081},
 	{from: "entity:host", to: "org-services", port: 8082},
 	{from: "entity:host", to: "org-services", port: 8083},

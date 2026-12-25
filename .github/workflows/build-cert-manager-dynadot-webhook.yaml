@@ -32,6 +32,7 @@ on:
       - '.github/workflows/build-cert-manager-dynadot-webhook.yaml'
       - 'clusters/_template/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
+      - 'platform/cnpg/chart/**'
       - 'platform/external-secrets-stores/chart/**'
       - 'platform/guacamole/chart/**'
       - 'platform/openbao/chart/**'

@@ -57,7 +57,8 @@ sovereignFQDN: ""
 # the Secret object-storage, the key slots 19 and 34 read; kit slot 26 reads
 # it with an optional valuesFrom). The allow files of harbor (the
 # registry's blobs), velero (the backups), crossplane-system (the state
-# backend of the provider) and openbao (the snapshots) name its host, and the names
+# backend of the provider), openbao (the snapshots) and shared-data (the
+# databases' backups) name its host, and the names
 # directly under it, on the URL's port (templates/allow/_helpers.tpl,
 # network-policies.urlEgress). Empty (the default): no allow file names it.
 objectStorageEndpoint: ""

@@ -200,7 +200,9 @@ func checkObjective(w obsObjective, data []byte) error {
 }
 
 // TestObservabilityObjectives: the folder holds exactly the files of the
-// declared objectives and the folder crds, and each file passes checkObjective.
+// declared objectives, the alerts on the databases' archives
+// (check_database_archive_rules_test.go) and the folder crds, and each
+// objective passes checkObjective.
 func TestObservabilityObjectives(t *testing.T) {
 	entries, err := os.ReadDir(obsRepo + obsObjectives)
 	if err != nil {
@@ -210,7 +212,7 @@ func TestObservabilityObjectives(t *testing.T) {
 	for _, e := range entries {
 		files = append(files, e.Name())
 	}
-	names := []string{"crds"}
+	names := []string{"crds", databaseArchiveRules}
 	for _, w := range obsWant {
 		names = append(names, w.name+".yaml")
 	}

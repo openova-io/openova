@@ -270,6 +270,9 @@ rules:
   - {apiGroups: [""], resources: ["secrets", "pods"], verbs: ["list"]}
   - {apiGroups: [""], resources: ["nodes"], verbs: ["list"]}
   - {apiGroups: ["apps"], resources: ["deployments", "daemonsets"], verbs: ["list"]}
+  # The object store's old key goes only when no copy of it is left; these three
+  # namespaces exist in the primary region alone, and their absence is read by name.
+  - {apiGroups: [""], resources: ["namespaces"], resourceNames: ["org-services", "chargeback", "ops-records"], verbs: ["get"]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

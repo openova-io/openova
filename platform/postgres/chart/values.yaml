@@ -215,6 +215,9 @@ topology:
     operatorNamespace: cnpg-system
     operatorStatusPort: 8000
     operatorMetricsPort: 9187
+    # The namespace of the metrics collector, admitted to operatorMetricsPort
+    # only: the alerts on the WAL archive are computed from what it reads.
+    metricsNamespace: opentelemetry
     # sharedConsumers (#4442) — when true, the SINGLETON operator-probe
     # NetworkPolicy ALSO opens 5432 to every in-cluster namespace
     # (namespaceSelector:{}), restoring cross-namespace consumer reach.

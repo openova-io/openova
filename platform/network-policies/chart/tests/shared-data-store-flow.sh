@@ -22,6 +22,11 @@
 #       admits the server pods on 5432 as in F1: the flow does not depend on
 #       the store's namespace being enforced.
 #
+#   F6  The instance pods, and no other pod of the namespace, may dial the
+#       object store of their backups: the host of objectStorageEndpoint on
+#       its port and the S3 gateway of SeaweedFS, which admits them. Without
+#       an endpoint only the gateway is named.
+#
 # Usage: bash tests/shared-data-store-flow.sh [CHART_DIR]
 # Needs: bash, helm, yq v4. No cluster.
 export KUBECONFIG=/dev/null
@@ -112,6 +117,32 @@ if [ "$(printf '%s' "$got" | yq -o=json -I=0 'sort_keys(..)')" = "$(printf '%s' 
 else
   fail "F5 with only shared-data enforced allow-shared-data admits '$got' from namespace openbao (want $want), or allow-openbao renders"
 fi
+
+# F6 — the object store of the backups, for the instance pods alone.
+ep='https://s3.example.test:9443'
+if ! helm template np "$CHART_DIR" --skip-tests --set enabled=true --set 'enforcedNamespaces={shared-data,seaweedfs}' \
+    --set-string objectStorageEndpoint="$ep" > "$TMP/s3.yaml" 2> "$TMP/s3.err"; then
+  printf 'FAIL: the chart does not render with an object storage endpoint: %s\n' "$(tail -3 "$TMP/s3.err")"
+  exit 1
+fi
+gw='{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"seaweedfs"}}],"toPorts":[{"ports":[{"port":"8333","protocol":"TCP"}]}]}'
+s3='{"toFQDNs":[{"matchName":"s3.example.test"},{"matchPattern":"*.s3.example.test"}],"toPorts":[{"ports":[{"port":"9443","protocol":"TCP"}]}]}'
+egress='[select(.metadata.name == "allow-shared-data") | .specs[] | select(.endpointSelector.matchLabels."cnpg.io/podRole" == "instance") | .egress[]]'
+got="$(yq ea -o=json -I=0 "$egress | sort_keys(..)" "$TMP/s3.yaml")"
+want="$(printf '%s' "[$s3,$gw]" | yq -o=json -I=0 'sort_keys(..)')"
+[ "$got" = "$want" ] && pass "F6 the instance pods may dial the endpoint's host on its port and the S3 gateway" \
+  || fail "F6 the instance pods may dial $got, want $want"
+got="$(yq ea -o=json -I=0 "$egress | sort_keys(..)" "$TMP/sd.yaml")"
+want="$(printf '%s' "[$gw]" | yq -o=json -I=0 'sort_keys(..)')"
+[ "$got" = "$want" ] && pass "F6 without an endpoint the instance pods may dial the S3 gateway only" \
+  || fail "F6 without an endpoint the instance pods may dial $got, want $want"
+n="$(yq ea '[select(.metadata.name == "allow-shared-data") | .specs[] | select(.endpointSelector.matchLabels."cnpg.io/podRole" != "instance") | .egress[] | select(has("toFQDNs") or (.toEndpoints[].matchLabels."io.kubernetes.pod.namespace" == "seaweedfs"))] | length' "$TMP/s3.yaml")"
+[ "$n" = "0" ] && pass "F6 no other pod of shared-data may dial an object store" \
+  || fail "F6 $n rules let other pods of shared-data dial an object store"
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-seaweedfs") | (.specs // [.spec])[] | .ingress[] | select(.fromEndpoints[].matchLabels."io.kubernetes.pod.namespace" == "shared-data")] | sort_keys(..)' "$TMP/s3.yaml")"
+want="$(printf '%s' "[{\"fromEndpoints\":[{\"matchLabels\":$instance}],\"toPorts\":[{\"ports\":[{\"port\":\"8333\",\"protocol\":\"TCP\"}]}]}]" | yq -o=json -I=0 'sort_keys(..)')"
+[ "$got" = "$want" ] && pass "F6 the S3 gateway admits exactly the instance pods of shared-data" \
+  || fail "F6 the S3 gateway admits $got from shared-data, want $want"
 
 if [ "$fails" -ne 0 ]; then
   printf '%d check(s) failed: the store does not reach the shared databases by exactly one flow\n' "$fails"
