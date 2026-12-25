@@ -221,16 +221,16 @@ before() {
 
 today="$vars/today.env"
 kit_render primary "$today"
-kit_render primary2 "$today" "$vars/two-region-primary.env"
-kit_render secondary "$today" "$vars/two-region-secondary.env"
+# SEC-252: the two-region sets name their regions by id (cloudRegion), as the provisioner writes them.
+# This overlay takes the ids away: primary2 and secondary are the regions without cross-region signing.
+printf '%s\n' 'SOVEREIGN_REGIONS_JSON=[{"primary":true,"region":"region-a"},{"primary":false,"region":"region-b"}]' > "$tmp/unnamed.env"
+kit_render primary2 "$today" "$vars/two-region-primary.env" "$tmp/unnamed.env"
+kit_render secondary "$today" "$vars/two-region-secondary.env" "$tmp/unnamed.env"
 domain="$(fixture SOVEREIGN_FQDN "$today")"
 region="$(fixture SOVEREIGN_REGION_CANONICAL_LABEL "$today")"
 [ -n "$domain" ] && [ -n "$region" ] || die "today.env names no SOVEREIGN_FQDN or SOVEREIGN_REGION_CANONICAL_LABEL"
-# SEC-252: the two-region fixtures name their regions by key only; this overlay names them by id, in
-# the shape the provisioner writes (infra/providers/huawei/main.tf: cloudRegion = the canonical label).
-printf '%s\n' 'SOVEREIGN_REGIONS_JSON=[{"cloudRegion":"primary"},{"cloudRegion":"secondary"}]' > "$tmp/peers.env"
-kit_render primary2p "$today" "$vars/two-region-primary.env" "$tmp/peers.env"
-kit_render secondary2p "$today" "$vars/two-region-secondary.env" "$tmp/peers.env"
+kit_render primary2p "$today" "$vars/two-region-primary.env"
+kit_render secondary2p "$today" "$vars/two-region-secondary.env"
 
 INTERNAL='{"allowed_domains":["svc.cluster.local","cluster.local"],"allow_subdomains":true,"server_flag":true,"client_flag":true,"max_ttl":"720h","key_type":"any","require_cn":false}'
 MESH='{"allow_any_name":true,"server_flag":true,"client_flag":true,"max_ttl":"2160h","key_type":"any","require_cn":false}'
