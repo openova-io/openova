@@ -2003,11 +2003,11 @@ run "seal_volume_bytes_paid_without_a_change_of_behaviour" {
   }
 
   assert {
-    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ -n \"\\$\\{NODE_EXTERNAL_IP\\}\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.control_plane_cloud_init))
+    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ \"\\$NODE_EXTERNAL_IP\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.control_plane_cloud_init))
     error_message = "CLD-183: the primary's PUT-back must rewrite 127.0.0.1 to NODE_EXTERNAL_IP, which the k3s step reads from metadata and checks earlier in the script."
   }
   assert {
-    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ -n \"\\$\\{NODE_EXTERNAL_IP\\}\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig /var/lib/catalyst/handover-peer\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.secondary_region_cloud_init["hel1-1"]))
+    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ \"\\$NODE_EXTERNAL_IP\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig /var/lib/catalyst/handover-peer\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.secondary_region_cloud_init["hel1-1"]))
     error_message = "CLD-183: the secondary's PUT-back must rewrite 127.0.0.1 to NODE_EXTERNAL_IP in both kubeconfig files."
   }
   assert {

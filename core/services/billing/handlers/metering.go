@@ -9,7 +9,7 @@ package handlers
 // request_id another customer's row holds is refused (409 request-id-conflict).
 //
 // Auth: only the engine. The bearer is its projected ServiceAccount token
-// (audience billing-wallet), judged by one TokenReview (tokenreview.go) and
+// (audience billing-wallet), judged by one TokenReview (shared/auth/tokenreview) and
 // admitted only when it names the account WALLET_CALLER. No session token is
 // accepted on this route, so main.go serves it outside the session JWT check.
 

@@ -130,7 +130,7 @@ func main() {
 		// carried no Authorization header → silent 401 → voucher email
 		// never delivered despite voucher row persisting.
 		JWTSecret: jwtSecret,
-		// The debit port's caller check (handlers/tokenreview.go).
+		// The debit port's caller check (shared/auth/tokenreview).
 		WalletReviewer: walletReviewer,
 		WalletCaller:   walletCaller,
 	}
@@ -227,7 +227,7 @@ var publicBillingPaths = map[string]bool{
 // debitPortPath is the engine's debit port. Its bearer is a projected
 // ServiceAccount token, not a session JWT, so it is served outside the
 // session check; the handler admits only the account WALLET_CALLER after a
-// TokenReview (handlers/tokenreview.go).
+// TokenReview (shared/auth/tokenreview).
 const debitPortPath = "/billing/metering/record"
 
 // newOutboxRelay wires the event outbox relay to the store and the bus. A

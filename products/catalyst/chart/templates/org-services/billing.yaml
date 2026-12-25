@@ -17,7 +17,7 @@ spec:
     spec:
       serviceAccountName: billing
       # No automounted token. The one API call billing makes — the debit
-      # port's TokenReview (core/services/billing/handlers/tokenreview.go,
+      # port's TokenReview (core/services/shared/auth/tokenreview/tokenreview.go,
       # allowed by billing-tokenreview-rbac.yaml) — uses the projected
       # volume kube-api-access below: the pod's own token and the cluster CA.
       automountServiceAccountToken: false

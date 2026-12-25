@@ -64,7 +64,7 @@ func (h *Handler) Routes() http.Handler {
 	// The debit port (BSS-124): the engine debits the wallet of the order
 	// that created the Organization; no overdraft; idempotent on
 	// metadata.request_id. Auth: the engine's projected ServiceAccount
-	// token, judged by a TokenReview (tokenreview.go); main.go serves this
+	// token, judged by a TokenReview (shared/auth/tokenreview); main.go serves this
 	// path outside the session JWT check.
 	mux.HandleFunc("POST /billing/metering/record", h.RecordMetering)
 
