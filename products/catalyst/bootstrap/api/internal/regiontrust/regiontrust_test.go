@@ -67,6 +67,7 @@ type region struct {
 	issuer    map[string]*x509.Certificate
 	sealed    bool
 	noRole    bool
+	listener  bool // pki/ holds the listener's certificate, which has no key there
 	calls     []string
 }
 
@@ -80,7 +81,9 @@ func newRegion(t *testing.T, id string, peers ...string) *region {
 func (r *region) cluster(key string) Region {
 	srv := httptest.NewServer(r)
 	r.t.Cleanup(srv.Close)
-	cfg := &rest.Config{Host: srv.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+	// The parent's clients carry a request timeout; client-go then adds the
+	// parameter "timeout" to every URL, also to one the API server proxies.
+	cfg := &rest.Config{Host: srv.URL, Timeout: 30 * time.Second, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
 	c, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		r.t.Fatal(err)
@@ -131,7 +134,7 @@ func (r *region) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	r.calls = append(r.calls, q.Method+" "+q.URL.Path)
 	raw, _ := io.ReadAll(q.Body)
 	const core, proxy = "/api/v1/namespaces/openbao/", "/api/v1/namespaces/openbao/services/https:openbao:8202/proxy/v1/"
-	absent := obj{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404}
+	absent := obj{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "message": q.URL.Path + " not found", "code": 404}
 	switch p := q.URL.Path; {
 	case strings.HasPrefix(p, proxy):
 		r.openbao(w, q, strings.TrimPrefix(p, proxy), raw)
@@ -199,11 +202,27 @@ func (r *region) openbao(w http.ResponseWriter, q *http.Request, path string, ra
 		if q.URL.Query().Get("list") != "true" {
 			r.t.Error("the issuers are read without the list parameter")
 		}
-		if r.issuer[mount] == nil {
-			reply(w, 404, obj{"errors": []string{}})
-			return
+		// As OpenBao 2.7.2 answers: an empty list is a 404, but a 200 without
+		// keys as soon as the answer carries a warning.
+		info := obj{}
+		if r.issuer[mount] != nil {
+			info["one"] = obj{"key_id": "key-one", "is_default": true}
 		}
-		reply(w, 200, obj{"data": obj{"keys": []string{"one"}}})
+		if r.listener && mount == "pki" {
+			info["two"] = obj{"key_id": "", "is_default": false}
+		}
+		var warnings []string
+		if q.URL.Query().Has("timeout") {
+			warnings = []string{"Endpoint ignored these unrecognized parameters: [timeout]"}
+		}
+		switch {
+		case len(info) > 0:
+			reply(w, 200, obj{"data": obj{"keys": slices.Sorted(maps.Keys(info)), "key_info": info}, "warnings": warnings})
+		case warnings != nil:
+			reply(w, 200, obj{"data": obj{}, "warnings": warnings})
+		default:
+			reply(w, 404, obj{"errors": []string{}})
+		}
 	case "pki-root/ca/pem":
 		if r.rootPEM == "" {
 			w.WriteHeader(204)
@@ -272,9 +291,16 @@ func pair(t *testing.T) (*region, *region) {
 
 // pass runs one exchange and returns the warnings it emitted.
 func pass(primary *region, followers ...*region) []string {
+	warned, _ := logged(primary, followers...)
+	return warned
+}
+
+// logged is pass with the lines the exchange logged.
+func logged(primary *region, followers ...*region) ([]string, string) {
 	var warned []string
+	var lines strings.Builder
 	x := Exchange{DeploymentID: "dep", Primary: primary.cluster("primary"), CallTimeout: 5 * time.Second,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Emit: func(level, message string) {
+		Log: slog.New(slog.NewTextHandler(&lines, nil)), Emit: func(level, message string) {
 			if level != "info" {
 				warned = append(warned, message)
 			}
@@ -283,7 +309,61 @@ func pass(primary *region, followers ...*region) []string {
 		x.Followers = append(x.Followers, f.cluster("f-"+f.id))
 	}
 	x.Run(context.Background())
-	return warned
+	return warned, lines.String()
+}
+
+// The first pass of a new installation: both mounts of the follower are empty,
+// its Job waits and no registry is delivered yet.
+func TestEmptyMountsAreSignedBeforeTheRegistryExists(t *testing.T) {
+	for name, listener := range map[string]bool{"empty": false, "only a certificate without its key": true} {
+		t.Run(name, func(t *testing.T) {
+			one, two := pair(t)
+			one.registry, two.registry, two.listener = nil, nil, listener
+			warned, lines := logged(one, two)
+			if len(warned) != 0 {
+				t.Errorf("warnings %v", warned)
+			}
+			if two.issuer["pki"] == nil || two.issuer["pki-partner"] == nil {
+				t.Errorf("not signed; the log says:\n%s", lines)
+			}
+			if strings.Contains(lines, "vouch for") || !strings.Contains(lines, "sovereign-network-registry not found") {
+				t.Errorf("want the missing registry alone, the log says:\n%s", lines)
+			}
+		})
+	}
+}
+
+// A region that is left as it is says why, and a settled one says nothing.
+func TestThePassSaysWhatItWaitsFor(t *testing.T) {
+	for name, c := range map[string]struct {
+		set  func(one, two *region)
+		want []string
+	}{
+		"no Job asks": {func(_, two *region) { two.jobDomain = "" },
+			[]string{"no Job of the region asks for an authority", "no vouched listener authority of region [two]"}},
+		"no listener authority yet": {func(one, _ *region) { one.ca = "" },
+			[]string{"no vouched listener authority of region [one]"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			one, two := pair(t)
+			c.set(one, two)
+			warned, lines := logged(one, two)
+			if len(warned) != 0 {
+				t.Errorf("warnings %v", warned)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(lines, w) {
+					t.Errorf("%q is not said, the log says:\n%s", w, lines)
+				}
+			}
+		})
+	}
+	one, two := pair(t)
+	pass(one, two)
+	two.jobDomain = ""
+	if _, lines := logged(one, two); lines != "" {
+		t.Errorf("a settled pair still logs:\n%s", lines)
+	}
 }
 
 func TestAFollowerWithoutAnyNameGetsItsAuthoritySigned(t *testing.T) {
