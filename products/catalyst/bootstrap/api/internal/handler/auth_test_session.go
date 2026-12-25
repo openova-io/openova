@@ -225,7 +225,8 @@ func (h *Handler) HandleAuthTestSession(w http.ResponseWriter, r *http.Request) 
 
 	cookieMaxAge := int(pinSessionTTL.Seconds())
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-	cookieDomain := os.Getenv("CATALYST_SESSION_COOKIE_DOMAIN")
+	cookieDomain := sessionCookieDomain()
+	expireWideSessionCookies(w, r, secure)
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.SessionCookieName,
@@ -255,7 +256,7 @@ func (h *Handler) HandleAuthTestSession(w http.ResponseWriter, r *http.Request) 
 	// included. A QA-executor session that carried no hint would make an
 	// acceptance walk of UAT rows 3 / 91 measure a browser state no real
 	// customer is ever in, and report a false failure.
-	setSessionHintCookie(w, "", cookieDomain, cookieMaxAge, secure)
+	setSessionHintCookie(w, "", sessionHintDomain(r), cookieMaxAge, secure)
 
 	h.log.Info("auth/test-session: minted",
 		"tier", tier,

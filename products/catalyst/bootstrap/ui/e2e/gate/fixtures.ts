@@ -15,8 +15,9 @@
  * - signIn(identity): a further browser context signed in as that identity,
  *   closed after the test.
  * - openHost(page, sub, path): another host of the same Sovereign (for
- *   example the access gateway) in a new page of the same context, so under
- *   the same sign-on.
+ *   example the access gateway) in a new page of the same context. That host
+ *   never receives the console session: it signs in through the sign-in
+ *   server, whose bridge reads the session on the console host.
  * - typeIntoCanvas(locator, text) / pressInCanvas(locator, key): keyboard
  *   input to a canvas element (a remote terminal or desktop).
  * - regionKubectl(region, args): kubectl with the kubeconfig the gate
@@ -31,13 +32,13 @@ import { consoleURL, fqdn, hostURL, kubeconfigOf, scheme, sessionOf, type Identi
 export { expect, consoleURL, hostURL }
 export type { Identity, Region }
 
-/** The browser state of a signed-in identity: the console session cookie on the Sovereign's domain. */
+/** The browser state of a signed-in identity: the console session cookie, on the console host alone. */
 export function stateOf(who: Identity) {
   return {
     cookies: [{
       name: 'catalyst_session',
       value: sessionOf(who),
-      domain: `.${fqdn()}`,
+      domain: `console.${fqdn()}`,
       path: '/',
       expires: -1,
       httpOnly: true,

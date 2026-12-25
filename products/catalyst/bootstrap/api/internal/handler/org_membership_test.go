@@ -308,9 +308,9 @@ func TestPinVerify_OnAnOrganizationsHost(t *testing.T) {
 			if w.Code != c.status {
 				t.Fatalf("got %d %s, want %d", w.Code, w.Body.String(), c.status)
 			}
-			cookie := findCookie(w.Result().Cookies(), "catalyst_session")
+			cookie := findLiveCookie(w.Result().Cookies(), "catalyst_session")
 			if c.status != http.StatusOK {
-				if kc.made != 0 || (cookie != nil && cookie.Value != "") {
+				if kc.made != 0 || cookie != nil {
 					t.Fatalf("a stranger got an account (%d) or a session (%v)", kc.made, cookie)
 				}
 				return

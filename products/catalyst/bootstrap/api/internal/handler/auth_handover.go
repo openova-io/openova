@@ -561,29 +561,18 @@ func (h *Handler) AuthHandover(w http.ResponseWriter, r *http.Request) {
 	// ── 7. Set cookies + redirect ───────────────────────────────────────
 	cookieMaxAge := int(sessionTTL.Seconds())
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-	// #3374 (2026-06-13): domain-widen the session cookie EXACTLY like the
-	// PIN-verify path (auth.go G113-followup hw86). Without a Domain the
-	// cookie is host-only on console.<fqdn>, so KC's catalyst-pin broker
-	// redirect to api.<fqdn>/oidc/auth never carries it -> EVERY silent
-	// zero-click chain from a handover-established session bounced to the
-	// console PIN form (measured live on hw130 2026-06-13: fresh handover
-	// -> grafana.<fqdn> landed on console./login?next=...oidc/auth...).
-	//
-	// #4101 (2026-06-22): use the shared request-host-derived helper so a
-	// support handover landing on a POOL-domain Org console
-	// (console.demo.omani.homes) scopes the cookie to .demo.omani.homes —
-	// NOT .<SOVEREIGN_FQDN> (.omantel.biz), which the browser would reject
-	// for that host (the same cross-domain drop that broke PIN login,
-	// BUG 1). sessionCookieDomain honours CATALYST_SESSION_COOKIE_DOMAIN,
-	// then the Sovereign zone, then the per-Org suffix.
-	cookieDomain := sessionCookieDomain(r)
-	if cookieDomain == "" {
-		// Last-resort: the validated handover claim's sovereign_fqdn (this
-		// handler always has it) so the cookie is never host-only.
+	// The session stays on this console host: see sessionCookieDomain. The
+	// sign-in bridge sends the browser here to read it (#3374).
+	cookieDomain := sessionCookieDomain()
+	// The hint is for the marketplace on a sibling host. The validated claim
+	// names the Sovereign when the host and the environment do not.
+	hintDomain := sessionHintDomain(r)
+	if hintDomain == "" {
 		if fq := strings.TrimSpace(claims.SovereignFQDN); fq != "" {
-			cookieDomain = "." + fq
+			hintDomain = "." + fq
 		}
 	}
+	expireWideSessionCookies(w, r, secure)
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     "catalyst_session",
@@ -610,7 +599,7 @@ func (h *Handler) AuthHandover(w http.ResponseWriter, r *http.Request) {
 	// and the hint carries no slug — the marketplace then derives the
 	// Sovereign's own console. This is the exact persona measured on hw292
 	// 2026-08-10 (owner session live, redeem page showed the stranger form).
-	setSessionHintCookie(w, "", cookieDomain, cookieMaxAge, secure)
+	setSessionHintCookie(w, "", hintDomain, cookieMaxAge, secure)
 
 	h.log.Info("auth_handover: operator session established",
 		"email", claims.Email,

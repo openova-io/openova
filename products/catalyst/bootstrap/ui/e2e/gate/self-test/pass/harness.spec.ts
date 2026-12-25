@@ -24,11 +24,12 @@ test('S3 signIn opens a further context signed in as the second identity', async
   await expect(page.locator('#session')).toHaveText('session-of-run')
 })
 
-test('S4 openHost opens another host of the Sovereign under the same sign-on', async ({ page }) => {
+test('S4 openHost opens another host of the Sovereign, which does not receive the console session', async ({ page }) => {
   await page.goto('/')
+  await expect(page.locator('#session')).toHaveText('session-of-run')
   const other = await openHost(page, 'access', '/terminal')
   await expect(other.locator('#host')).toHaveText('access.self-test.invalid')
-  await expect(other.locator('#session')).toHaveText('session-of-run')
+  await expect(other.locator('#session')).toHaveText('')
 })
 
 test('S5 keyboard input reaches a canvas element', async ({ page }) => {
