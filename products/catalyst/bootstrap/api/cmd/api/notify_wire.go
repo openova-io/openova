@@ -13,12 +13,9 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifydomain"
 )
 
-// The ConfigMap in which the chart of the Sovereign's mail server leaves the
-// records of the sender domain: release bp-stalwart-sovereign, slot 95.
-const (
-	mailRecordsNamespace = "platform"
-	mailRecordsConfigMap = "bp-stalwart-sovereign-dns-records-required"
-)
+// The namespace of the Sovereign's mail server (slot 95). Its chart leaves the
+// records of the sender domain there in the ConfigMap NOTIFY_RECORDS_CONFIGMAP.
+const mailRecordsNamespace = "platform"
 
 // mailRecordsClient is the in-cluster client that reads the document; a test
 // replaces it.
@@ -30,12 +27,12 @@ var mailRecordsClient = func() (kubernetes.Interface, error) {
 	return kubernetes.NewForConfig(cfg)
 }
 
-func readMailRecords(ctx context.Context) (map[string]string, error) {
+func readMailRecords(ctx context.Context, name string) (map[string]string, error) {
 	cs, err := mailRecordsClient()
 	if err != nil {
 		return nil, err
 	}
-	cm, err := cs.CoreV1().ConfigMaps(mailRecordsNamespace).Get(ctx, mailRecordsConfigMap, metav1.GetOptions{})
+	cm, err := cs.CoreV1().ConfigMaps(mailRecordsNamespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -43,8 +40,9 @@ func readMailRecords(ctx context.Context) (map[string]string, error) {
 }
 
 // publishNotifyDomain publishes the sender domain this Sovereign offers to its
-// children (NOTIFY_OFFER_DOMAIN, ADR-0044 N12). Without a DNS client it says so
-// and offers nothing: a repeat cannot change that.
+// children (NOTIFY_OFFER_DOMAIN, ADR-0044 N12). Without a DNS client
+// or the name of the records document it says so and offers nothing: a repeat
+// cannot change that.
 func publishNotifyDomain(ctx context.Context, dns notifydomain.Zones) {
 	domain := strings.TrimSpace(os.Getenv("NOTIFY_OFFER_DOMAIN"))
 	if domain == "" {
@@ -54,5 +52,11 @@ func publishNotifyDomain(ctx context.Context, dns notifydomain.Zones) {
 		slog.Error("notification domain not offered: this API has no DNS client", "domain", domain)
 		return
 	}
-	go notifydomain.Publisher{Log: slog.Default(), DNS: dns, Read: readMailRecords}.Run(ctx, domain)
+	records := strings.TrimSpace(os.Getenv("NOTIFY_RECORDS_CONFIGMAP"))
+	if records == "" {
+		slog.Error("notification domain not offered: NOTIFY_RECORDS_CONFIGMAP names no document", "domain", domain)
+		return
+	}
+	read := func(ctx context.Context) (map[string]string, error) { return readMailRecords(ctx, records) }
+	go notifydomain.Publisher{Log: slog.Default(), DNS: dns, Read: read}.Run(ctx, domain)
 }

@@ -203,6 +203,8 @@ spec:
               value: ""
             - name: NOTIFY_OFFER_DOMAIN
               value: ""
+            - name: NOTIFY_RECORDS_CONFIGMAP
+              value: ""
             # CATALYST_BUILD_SHA / CATALYST_CHART_VERSION — qa-loop iter-3
             # Fix #18 (TC-261). The /api/v1/version handler resolves these
             # env vars first (envOrTrim) before falling back to the ldflag

@@ -1233,11 +1233,14 @@ catalystApi:
   # Sovereign takes MAIL_MODE parent unless its request says otherwise. ""
   # offers nothing. publicURL: the https://<host> they reach it under,
   # without port, path or closing slash (anything else fails the render);
-  # "" is https://notification.<global.sovereignFQDN>.
+  # "" is https://notification.<global.sovereignFQDN>. recordsConfigMap: the
+  # ConfigMap in namespace platform in which the mail server's release (slot
+  # 95) leaves the DNS records of offerDomain, <release>-dns-records-required.
   notification:
     url: "http://notification.notification.svc.cluster.local:8080"
     offerDomain: ""
     publicURL: ""
+    recordsConfigMap: bp-stalwart-sovereign-dns-records-required
   # ── Operator cloud credentials (CLD-106) ─────────────────────────────
   # The name of a SecretProviderClass (provider openbao, role workload) in
   # the release namespace whose objects are the operator's own cloud

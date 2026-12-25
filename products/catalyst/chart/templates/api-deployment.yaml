@@ -570,6 +570,8 @@ spec:
               value: '{{ if .Values.catalystApi.notification.offerDomain }}{{ if .Values.catalystApi.notification.publicURL }}{{ .Values.catalystApi.notification.publicURL }}{{ else }}{{ printf "https://notification.%s" (required "catalystApi.notification.offerDomain needs global.sovereignFQDN or catalystApi.notification.publicURL" .Values.global.sovereignFQDN) }}{{ end }}{{ end }}'
             - name: NOTIFY_OFFER_DOMAIN
               value: {{ .Values.catalystApi.notification.offerDomain | quote }}
+            - name: NOTIFY_RECORDS_CONFIGMAP
+              value: {{ .Values.catalystApi.notification.recordsConfigMap | quote }}
             # CATALYST_API_PUBLIC_URL — the public origin the new
             # Sovereign's cloud-init PUTs its kubeconfig back to. The
             # OpenTofu module templates this into the Sovereign's

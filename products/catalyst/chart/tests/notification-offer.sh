@@ -4,7 +4,9 @@
 #   1. no offer: both variables are there and empty;
 #   2. an offer without publicURL: https://notification.<global.sovereignFQDN>;
 #   3. an offer with publicURL: that address;
-#   4. an address that no child could call fails the render, by name.
+#   4. an address that no child could call fails the render, by name;
+#   5. the records document has the name that the mail server's chart gives it
+#      under the release name of its kit slot.
 # Usage: bash tests/notification-offer.sh [CHART_DIR]
 set -euo pipefail
 
@@ -33,6 +35,13 @@ expect "the Sovereign's own name" "$(value "$TMP/own.yaml" CATALYST_NOTIFICATION
 expect "the offered domain" "$(value "$TMP/own.yaml" NOTIFY_OFFER_DOMAIN)" "NOTIFY_OFFER_DOMAIN=notify.example.org"
 render "${offer[@]}" --set "$url=https://notices.example.org" > "$TMP/set.yaml"
 expect "the given address" "$(value "$TMP/set.yaml" CATALYST_NOTIFICATION_PUBLIC_URL)" "CATALYST_NOTIFICATION_PUBLIC_URL=https://notices.example.org"
+
+root="$(cd "$CHART_DIR/../../.." && pwd)"
+slot="$root/clusters/_template/bootstrap-kit/95-bp-stalwart-sovereign.yaml"
+release="$(yq 'select(.kind == "HelmRelease") | .spec.releaseName' "$slot")"
+grep -q -F 'printf "%s-dns-records-required" (include "bp-stalwart-sovereign.fullname" .)' "$root/platform/stalwart-sovereign/chart/templates/_helpers.tpl" ||
+  { echo "FAIL: the mail server's chart names its records document otherwise" >&2; fail=1; }
+expect "the records document" "$(value "$TMP/own.yaml" NOTIFY_RECORDS_CONFIGMAP)" "NOTIFY_RECORDS_CONFIGMAP=$release-dns-records-required"
 
 for bad in http://notices.example.org https://notices.example.org/ https://notices.example.org:8443 https://notices.example.org/v1 notices.example.org; do
   if render "${offer[@]}" --set "$url=$bad" > /dev/null 2> "$TMP/err"; then echo "FAIL: $bad renders" >&2; fail=1
