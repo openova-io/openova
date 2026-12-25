@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your sign-in code</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f5f7;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1f2933;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:32px 16px;">
+<tr><td align="center">
+<table role="presentation" width="480" cellpadding="0" cellspacing="0" style="max-width:480px;width:100%;background:#ffffff;border:1px solid #d9dee4;border-radius:8px;">
+<tr><td style="padding:32px;">
+<h1 style="margin:0 0 8px;font-size:20px;line-height:28px;">Your sign-in code</h1>
+{{if .Caller}}<p style="margin:0 0 24px;font-size:15px;line-height:22px;">Use it to sign in to {{.Caller}}.</p>
+{{end}}<p style="margin:0 0 24px;padding:16px;background:#f4f5f7;border-radius:6px;text-align:center;font-family:Menlo,Consolas,monospace;font-size:32px;line-height:40px;letter-spacing:8px;font-weight:700;">{{.Values.code}}</p>
+<p style="margin:0 0 16px;font-size:15px;line-height:22px;">The code expires in {{.Values.validMinutes}} minute{{if ne .Values.validMinutes 1}}s{{end}} and works once.</p>
+<p style="margin:0;font-size:13px;line-height:20px;color:#52606d;">If you did not try to sign in, ignore this message. Never pass the code on.</p>
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

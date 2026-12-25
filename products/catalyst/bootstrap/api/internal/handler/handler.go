@@ -942,6 +942,9 @@ func (h *Handler) GetHandoverSigner() *handoverjwt.Signer { return h.handoverSig
 // Called by main.go at startup when CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is set.
 func (h *Handler) SetOpenovaKC(kc keycloakClient) { h.openovaKC = kc }
 
+// PowerDNSZones gives the client SetPowerDNSZoneClient wired, or nil.
+func PowerDNSZones(h *Handler) powerdnsZoneClient { return h.powerdnsZoneClient }
+
 // SetPowerDNSZoneClient wires the multi-zone PowerDNS client used by the
 // runtime add-parent-zone endpoint (issue #827). Called by main.go at
 // startup when CATALYST_POWERDNS_API_URL + CATALYST_POWERDNS_API_KEY are

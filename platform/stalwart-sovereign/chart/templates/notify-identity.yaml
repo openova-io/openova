@@ -1,0 +1,286 @@
+{{- /*
+The sending identity of the notification service (ADR-0044 N12): the domain
+notifyDomain.domain, its two DKIM keys and one user that may only send.
+
+This file renders no object of its own. It holds what the other templates need
+for the identity, and every piece of it is empty while notifyDomain.domain is
+empty, so that a Sovereign without the identity renders as before:
+
+  notifyEnabled    "true" when the identity is on; refuses values that cannot work
+  notifyMailLogin  the path of the login in OpenBao, below the mount
+  notifyEnv        the environment of step 8 of the setup Job
+  notifyMounts     the token for OpenBao and the CA of its listener
+  notifyVolumes    their volumes
+  notifyStep       step 8 of the setup Job's script
+
+Step 8 makes the identity in this order; a failure ends the run with exit 1 and
+the Job retries, there is no way around a refusal:
+
+  a. the domain principal;
+  b. the DKIM signatures rsa-<domain> (selectors[0]) and ed25519-<domain>
+     (selectors[1]). The server makes the key pairs itself and its own rule
+     signs mail of a local domain with exactly these two ids; no private key is
+     asked for, read or printed;
+  c. the public halves, read from the server's own record list, go into the
+     records ConfigMap as the data key notify-dkim.json, which the chart does
+     not render, so that an upgrade never empties it;
+  d. the user: no role, the permissions to authenticate and to send, none to
+     receive, to read a mailbox or to open an IMAP, POP3 or ManageSieve
+     session. Its addresses are <user>@<domain> and the whole domain, because
+     each notice carries its own envelope sender <notice id>@<domain>;
+  e. the login goes into OpenBao by the role notifyDomain.openbao.role, which
+     may write that one path and read nothing. The password exists in the memory
+     of this container and in request files that are removed at once.
+
+The Job cannot read the login back, so the annotation
+catalyst.openova.io/notify-login on the records ConfigMap says for which address
+the login is stored. While it names <user>@<domain> and the user exists, the
+login stays; removing the annotation and running the Job again rotates it.
+*/ -}}
+
+{{- define "bp-stalwart-sovereign.notifyEnabled" -}}
+{{- $n := .Values.notifyDomain | default dict -}}
+{{- $domain := $n.domain | default "" | toString -}}
+{{- if and (dig "enabled" true $n) $domain (include "bp-stalwart-sovereign.active" .) (include "bp-stalwart-sovereign.sovereignFQDN" .) -}}
+{{- if not (regexMatch "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $domain) -}}
+{{- fail (printf "notifyDomain.domain %q: must be a domain name in lower case" $domain) -}}
+{{- end -}}
+{{- if eq $domain (include "bp-stalwart-sovereign.sovereignFQDN" .) -}}
+{{- fail "notifyDomain.domain: must be a domain of its own, not the Sovereign's (ADR-0044 N12)" -}}
+{{- end -}}
+{{- $sel := $n.selectors | default list -}}
+{{- if or (ne (len $sel) 2) (ne (len ($sel | uniq)) 2) -}}
+{{- fail "notifyDomain.selectors: must be two different names" -}}
+{{- end -}}
+{{- range $sel -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" (toString .)) -}}
+{{- fail (printf "notifyDomain.selectors: %q is not a DNS label" .) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" ($n.user | default "" | toString)) -}}
+{{- fail "notifyDomain.user: must be the local part of an address in lower case" -}}
+{{- end -}}
+{{- if not .Values.dnsRecords.enabled -}}
+{{- fail "notifyDomain needs dnsRecords.enabled: the public DKIM keys are written into that ConfigMap" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{- define "bp-stalwart-sovereign.notifyDmarcRua" -}}
+{{- .Values.notifyDomain.dmarcRua | default (include "bp-stalwart-sovereign.dmarcRua" .) -}}
+{{- end -}}
+
+{{- /* The address of OpenBao at the listener stage (SEC-330). The body of
+listenerAddress is the one of platform/secrets-lib; the guard
+openbao-plain-address holds them alike. */ -}}
+{{- define "bp-stalwart-sovereign.openbao.listenerAddress" -}}
+{{- $s := .stage | default "" | toString | trim -}}
+{{- if eq $s "both-clients-plain" -}}{{ printf "http://%s:8200" .host }}
+{{- else if has $s (list "" "tls" "both-clients-tls") -}}{{ printf "https://%s:8202" .host }}
+{{- else -}}{{- fail (printf "global.openbaoListenerStage %q: must be unset, tls, both-clients-plain or both-clients-tls (SEC-330)" $s) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "bp-stalwart-sovereign.openbao.address" -}}
+{{- $g := .Values.global | default dict -}}
+{{- .Values.notifyDomain.openbao.address | default (include "bp-stalwart-sovereign.openbao.listenerAddress" (dict "stage" $g.openbaoListenerStage "host" "openbao.openbao.svc.cluster.local")) | trimSuffix "/" -}}
+{{- end -}}
+
+{{- define "bp-stalwart-sovereign.notifyEnv" -}}
+{{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
+- name: NOTIFY_DOMAIN
+  value: {{ .Values.notifyDomain.domain | quote }}
+- name: NOTIFY_USER
+  value: {{ .Values.notifyDomain.user | quote }}
+- name: NOTIFY_SELECTOR_RSA
+  value: {{ index .Values.notifyDomain.selectors 0 | quote }}
+- name: NOTIFY_SELECTOR_ED25519
+  value: {{ index .Values.notifyDomain.selectors 1 | quote }}
+- name: NOTIFY_STORE_ADDRESS
+  value: {{ include "bp-stalwart-sovereign.openbao.address" . | quote }}
+- name: NOTIFY_STORE_ROLE
+  value: {{ required "notifyDomain.openbao.role" .Values.notifyDomain.openbao.role | quote }}
+- name: NOTIFY_STORE_PATH
+  value: {{ printf "%s/data/%s" (required "notifyDomain.openbao.mount" .Values.notifyDomain.openbao.mount) (required "notifyDomain.openbao.path" .Values.notifyDomain.openbao.path) | quote }}
+{{- end }}
+{{- end -}}
+
+{{- define "bp-stalwart-sovereign.notifyMounts" -}}
+{{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
+volumeMounts:
+  - name: openbao-token
+    mountPath: /var/run/secrets/openbao
+    readOnly: true
+  - name: openbao-listener-ca
+    mountPath: /etc/openbao-listener-ca
+    readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "bp-stalwart-sovereign.notifyVolumes" -}}
+{{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
+volumes:
+  - name: openbao-token
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: openbao
+            expirationSeconds: 3600
+            path: token
+  # Optional, so that the Job runs its other steps, and names this one, while
+  # the CA is not reflected into the namespace yet.
+  - name: openbao-listener-ca
+    configMap:
+      name: openbao-listener-ca
+      optional: true
+{{- end }}
+{{- end -}}
+
+{{- define "bp-stalwart-sovereign.notifyStep" -}}
+{{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
+
+# 8. The sending identity of the notification service.
+trap 'rm -f /tmp/principal.json /tmp/answer.json /tmp/service.json /tmp/pin.json /tmp/mirror.json /tmp/mailbox.json /tmp/dkim.json /tmp/notify-body.json /tmp/notify-answer.json /tmp/notify-header' EXIT
+NOTIFY_SENDER="${NOTIFY_USER}@${NOTIFY_DOMAIN}"
+RECORDS="${K8S_API}/api/v1/namespaces/${RELEASE_NAMESPACE}/configmaps/${DNS_RECORDS_CONFIGMAP}"
+
+# admin <method> <path> [body file]: one call of the admin API; sets code and a.
+admin() {
+  if [ -n "${3:-}" ]; then
+    code="$(curl -sS -m 30 -o /tmp/answer.json -w '%{http_code}' -u "admin:${ADMIN_PASSWORD}" -H "Content-Type: application/json" \
+      -X "$1" "${STALWART_URL}$2" -d "@$3")" || code=000
+  else
+    code="$(curl -sS -m 30 -o /tmp/answer.json -w '%{http_code}' -u "admin:${ADMIN_PASSWORD}" -X "$1" "${STALWART_URL}$2")" || code=000
+  fi
+  a="$(answer)"
+}
+# patch_records: merges /tmp/dkim.json into the records ConfigMap; sets code.
+patch_records() {
+  code="$(curl -sS -m 10 --cacert "${CACERT}" -H "Authorization: Bearer ${K8S_TOKEN}" \
+    -H "Content-Type: application/merge-patch+json" -o /dev/null -w '%{http_code}' \
+    -X PATCH "${RECORDS}" -d @/tmp/dkim.json)" || code=000
+  rm -f /tmp/dkim.json
+}
+
+# 8a. The domain.
+printf '{"type":"domain","name":"%s","description":"Sender of the notification service"}' "${NOTIFY_DOMAIN}" > /tmp/principal.json
+admin POST /api/principal /tmp/principal.json
+if [ "${code}" != "200" ] || { [ "${a}" != "data" ] && [ "${a}" != "fieldAlreadyExists" ]; }; then
+  log "notify domain ${NOTIFY_DOMAIN} not created (HTTP ${code}, ${a}); the Job retries"
+  exit 1
+fi
+
+# 8b. Two DKIM signatures; the server makes the key pairs and keeps them.
+sign() { # <algorithm> <signature id> <selector>
+  printf '{"id":"%s","algorithm":"%s","domain":"%s","selector":"%s"}' "$2" "$1" "${NOTIFY_DOMAIN}" "$3" > /tmp/principal.json
+  admin POST /api/dkim /tmp/principal.json
+  if [ "${code}" != "200" ] || { [ "${a}" != "data" ] && [ "${a}" != "fieldAlreadyExists" ]; }; then
+    log "the mail server refused the DKIM signature $2 (HTTP ${code}, ${a}); no notice may leave unsigned; the Job retries"
+    exit 1
+  fi
+}
+sign Rsa "rsa-${NOTIFY_DOMAIN}" "${NOTIFY_SELECTOR_RSA}"
+sign Ed25519 "ed25519-${NOTIFY_DOMAIN}" "${NOTIFY_SELECTOR_ED25519}"
+admin GET /api/reload
+if [ "${code}" != "200" ] || [ "${a}" != "data" ]; then
+  log "the mail server did not load the DKIM signatures (HTTP ${code}, ${a}); the Job retries"
+  exit 1
+fi
+
+# 8c. The public halves into the records ConfigMap.
+admin GET "/api/dns/records/${NOTIFY_DOMAIN}"
+if [ "${code}" != "200" ] || [ "${a}" != "data" ]; then
+  log "the mail server gave no record list of ${NOTIFY_DOMAIN} (HTTP ${code}, ${a}); the Job retries"
+  exit 1
+fi
+public() { # <selector>: the TXT value of its record
+  tr '{' '\n' < /tmp/answer.json | grep -F "\"name\":\"$1._domainkey.${NOTIFY_DOMAIN}.\"" \
+    | sed -n 's/.*"content":"\(v=DKIM1;[A-Za-z0-9+/=; ]*\)".*/\1/p' | head -1
+}
+DKIM_RSA="$(public "${NOTIFY_SELECTOR_RSA}")"
+DKIM_ED25519="$(public "${NOTIFY_SELECTOR_ED25519}")"
+if [ -z "${DKIM_RSA}" ] || [ -z "${DKIM_ED25519}" ]; then
+  log "the mail server lists no DKIM record for selector ${NOTIFY_SELECTOR_RSA} or ${NOTIFY_SELECTOR_ED25519} of ${NOTIFY_DOMAIN}; the Job retries"
+  exit 1
+fi
+printf '{"data":{"notify-dkim.json":"{\\"domain\\":\\"%s\\",\\"records\\":[{\\"selector\\":\\"%s\\",\\"value\\":\\"%s\\"},{\\"selector\\":\\"%s\\",\\"value\\":\\"%s\\"}]}"}}' \
+  "${NOTIFY_DOMAIN}" "${NOTIFY_SELECTOR_RSA}" "${DKIM_RSA}" "${NOTIFY_SELECTOR_ED25519}" "${DKIM_ED25519}" > /tmp/dkim.json
+patch_records
+if [ "${code}" != "200" ]; then log "DKIM records of ${NOTIFY_DOMAIN} not stored (HTTP ${code}); the Job retries"; exit 1; fi
+log "DKIM records of ${NOTIFY_DOMAIN} stored"
+
+# 8d. The user that may only send. It keeps its login while the user exists and
+# the ConfigMap says that OpenBao holds the login of this address.
+code="$(curl -sS -m 10 --cacert "${CACERT}" -H "Authorization: Bearer ${K8S_TOKEN}" \
+  -o /tmp/notify-answer.json -w '%{http_code}' "${RECORDS}")" || code=000
+if [ "${code}" != "200" ]; then log "the records ConfigMap cannot be read (HTTP ${code}); the Job retries"; exit 1; fi
+stored=0
+if grep -q "\"catalyst.openova.io/notify-login\": *\"${NOTIFY_SENDER}\"" /tmp/notify-answer.json; then stored=1; fi
+rm -f /tmp/notify-answer.json
+admin GET "/api/principal/${NOTIFY_USER}"
+if [ "${code}" != "200" ] || { [ "${a}" != "data" ] && [ "${a}" != "notFound" ]; }; then
+  log "principal ${NOTIFY_USER} read answered HTTP ${code} (${a}); the Job retries"
+  exit 1
+fi
+if [ "${a}" = "data" ] && [ "${stored}" = "1" ]; then
+  log "principal ${NOTIFY_USER} and its stored login stay"
+else
+  NOTIFY_LOGIN="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)"
+  if [ "${#NOTIFY_LOGIN}" != "32" ]; then log "no random login made; the Job retries"; exit 1; fi
+  # The user is lost and its note is not: the note goes first. A run that ends
+  # between the new user and OpenBao would leave a note of a login that OpenBao
+  # does not hold, and the next run would believe it.
+  if [ "${stored}" = "1" ]; then
+    printf '{"metadata":{"annotations":{"catalyst.openova.io/notify-login":null}}}' > /tmp/dkim.json
+    patch_records
+    if [ "${code}" != "200" ]; then log "the note of the lost login stays (HTTP ${code}); the Job retries"; exit 1; fi
+  fi
+  emails="[\"${NOTIFY_SENDER}\",\"@${NOTIFY_DOMAIN}\"]"
+  may='["authenticate","email-send"]'
+  maynot='["authenticate-oauth","email-receive","imap-authenticate","pop3-authenticate","sieve-authenticate","jmap-email-get"]'
+  if [ "${a}" = "notFound" ]; then
+    printf '{"type":"individual","name":"%s","description":"Notification service, send only","secrets":["%s"],"emails":%s,"roles":[],"enabledPermissions":%s,"disabledPermissions":%s}' \
+      "${NOTIFY_USER}" "${NOTIFY_LOGIN}" "${emails}" "${may}" "${maynot}" > /tmp/principal.json
+    admin POST /api/principal /tmp/principal.json
+  else
+    printf '[{"action":"set","field":"secrets","value":["%s"]},{"action":"set","field":"emails","value":%s},{"action":"set","field":"roles","value":[]},{"action":"set","field":"enabledPermissions","value":%s},{"action":"set","field":"disabledPermissions","value":%s}]' \
+      "${NOTIFY_LOGIN}" "${emails}" "${may}" "${maynot}" > /tmp/principal.json
+    admin PATCH "/api/principal/${NOTIFY_USER}" /tmp/principal.json
+  fi
+  rm -f /tmp/principal.json
+  if [ "${code}" != "200" ] || [ "${a}" != "data" ]; then
+    log "principal ${NOTIFY_USER} not written (HTTP ${code}, ${a}); the Job retries"
+    exit 1
+  fi
+  admin GET "/api/principal/${NOTIFY_USER}"
+  if [ "${code}" != "200" ] || [ "${a}" != "data" ]; then
+    log "principal ${NOTIFY_USER} not confirmed (HTTP ${code}, ${a}); the Job retries"
+    exit 1
+  fi
+
+  # 8e. The login into OpenBao, then the note that it is there.
+  printf '{"role":"%s","jwt":"%s"}' "${NOTIFY_STORE_ROLE}" "$(cat /var/run/secrets/openbao/token)" > /tmp/notify-body.json
+  code="$(curl -sS -m 10 --cacert /etc/openbao-listener-ca/ca.crt -H "Content-Type: application/json" \
+    -o /tmp/notify-answer.json -w '%{http_code}' -X POST "${NOTIFY_STORE_ADDRESS}/v1/auth/kubernetes/login" -d @/tmp/notify-body.json)" || code=000
+  sed -n 's/.*"client_token": *"\([^"]*\)".*/X-Vault-Token: \1/p' /tmp/notify-answer.json > /tmp/notify-header 2>/dev/null || true
+  rm -f /tmp/notify-body.json /tmp/notify-answer.json
+  if [ "${code}" != "200" ] || [ ! -s /tmp/notify-header ]; then
+    log "OpenBao refused the login of role ${NOTIFY_STORE_ROLE} (HTTP ${code}); the Job retries"
+    exit 1
+  fi
+  printf '{"data":{"username":"%s","password":"%s"}}' "${NOTIFY_USER}" "${NOTIFY_LOGIN}" > /tmp/notify-body.json
+  code="$(curl -sS -m 10 --cacert /etc/openbao-listener-ca/ca.crt -H @/tmp/notify-header -H "Content-Type: application/json" \
+    -o /dev/null -w '%{http_code}' -X POST "${NOTIFY_STORE_ADDRESS}/v1/${NOTIFY_STORE_PATH}" -d @/tmp/notify-body.json)" || code=000
+  rm -f /tmp/notify-body.json /tmp/notify-header
+  if [ "${code}" != "200" ] && [ "${code}" != "204" ]; then
+    log "OpenBao did not take the login at ${NOTIFY_STORE_PATH} (HTTP ${code}); the Job retries"
+    exit 1
+  fi
+  printf '{"metadata":{"annotations":{"catalyst.openova.io/notify-login":"%s"}}}' "${NOTIFY_SENDER}" > /tmp/dkim.json
+  patch_records
+  if [ "${code}" != "200" ]; then log "the stored login is not noted (HTTP ${code}); the Job retries"; exit 1; fi
+  log "login of ${NOTIFY_USER} stored in OpenBao"
+fi
+{{- end }}
+{{- end -}}

@@ -1,4 +1,4 @@
-package handlers
+package tokenreview
 
 import (
 	"context"
@@ -8,16 +8,20 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
+const walletAudience = "billing-wallet"
+
 // apiServer is a TLS stand-in for the Kubernetes API: it records each
-// TokenReview it receives and answers with status (or with code alone).
+// TokenReview it receives and answers with status (or with body alone).
 type apiServer struct {
 	got    []tokenReview
 	auth   []string
 	code   int
 	status string
+	body   string
 }
 
 func (a *apiServer) start(t *testing.T) (*KubeTokenReviewer, string) {
@@ -32,6 +36,10 @@ func (a *apiServer) start(t *testing.T) (*KubeTokenReviewer, string) {
 		a.got = append(a.got, tr)
 		a.auth = append(a.auth, r.Header.Get("Authorization"))
 		w.WriteHeader(a.code)
+		if a.body != "" {
+			_, _ = w.Write([]byte(a.body))
+			return
+		}
 		_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":` + a.status + `}`))
 	}))
 	t.Cleanup(srv.Close)
@@ -42,12 +50,12 @@ func (a *apiServer) start(t *testing.T) (*KubeTokenReviewer, string) {
 	return &KubeTokenReviewer{
 		URL:       srv.URL + "/apis/authentication.k8s.io/v1/tokenreviews",
 		TokenFile: tokenFile,
-		Audience:  WalletAudience,
+		Audience:  walletAudience,
 		Client:    srv.Client(),
 	}, tokenFile
 }
 
-// The review sends the presented token with audience billing-wallet, signs
+// The review sends the presented token with the reviewer's audience, signs
 // the call with the pod's own token re-read on every call, and returns the
 // account the API server names.
 func TestKubeTokenReviewer_NamesTheAccount(t *testing.T) {
@@ -84,7 +92,7 @@ func TestKubeTokenReviewer_Refusals(t *testing.T) {
 		{"API server not audience-aware", http.StatusCreated, `{"authenticated":true,"user":{"username":"system:serviceaccount:chargeback:chargeback"}}`, true},
 		{"another audience", http.StatusCreated, `{"authenticated":true,"user":{"username":"system:serviceaccount:chargeback:chargeback"},"audiences":["https://kubernetes.default.svc"]}`, true},
 		{"no user name", http.StatusCreated, `{"authenticated":true,"user":{},"audiences":["billing-wallet"]}`, true},
-		{"billing may not create TokenReviews", http.StatusForbidden, `{}`, false},
+		{"the service may not create TokenReviews", http.StatusForbidden, `{}`, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -97,6 +105,21 @@ func TestKubeTokenReviewer_Refusals(t *testing.T) {
 				t.Fatalf("errors.Is(%v, ErrTokenRejected) = %v, want %v", err, !c.rejected, c.rejected)
 			}
 		})
+	}
+}
+
+// The error text names why the API server refused, and never the presented
+// token when the answer echoes the review.
+func TestKubeTokenReviewer_ErrorText(t *testing.T) {
+	k, _ := (&apiServer{code: http.StatusForbidden,
+		body: `{"kind":"Status","reason":"Forbidden","message":"tokenreviews is forbidden"}`}).start(t)
+	if _, err := k.Review(context.Background(), "engine-token"); err == nil || !strings.Contains(err.Error(), "403 Forbidden: tokenreviews is forbidden") {
+		t.Fatalf("Review = %v, want the reason of the API server", err)
+	}
+	k, _ = (&apiServer{code: http.StatusInternalServerError,
+		body: `{"kind":"TokenReview","spec":{"token":"engine-token"}}`}).start(t)
+	if _, err := k.Review(context.Background(), "engine-token"); err == nil || strings.Contains(err.Error(), "engine-token") {
+		t.Fatal("the error text of a failed review is missing or holds the presented token")
 	}
 }
 

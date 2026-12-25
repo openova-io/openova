@@ -726,6 +726,12 @@ type Request struct {
 	// relay of the variables document, SOV-323). Nil keeps MAIL_MODE local.
 	MailRelay *MailRelay `json:"mailRelay,omitempty"`
 
+	// MailMode — how the Sovereign sends its sign-in codes (MAIL_MODE of the
+	// variables document, ADR-0044): local, relay or parent. Empty takes relay
+	// with a MailRelay, else parent where this Sovereign offers its
+	// notification service (EnvNotificationPublicURL), else local.
+	MailMode string `json:"mailMode,omitempty"`
+
 	// QAFixturesNamespace — explicit override for the qa-fixtures
 	// namespace name. Empty (default) → derived from SovereignFQDN's
 	// first label as "qa-<label>" at writeTfvars() time. Operator may
@@ -963,6 +969,10 @@ type Request struct {
 	// those reads it, and in a unit test of writeTfvars, where childVariables
 	// reads through the hook.
 	OwnDoc *OwnDocResult `json:"-"`
+
+	// destroying is set by Destroy: the variables it brings up to date must
+	// not need the parent's offer of a notification service (childMail).
+	destroying bool
 }
 
 // OwnDocResult holds the three-way result of one read of ReadParentDocument:
@@ -1098,6 +1108,9 @@ func (r *Request) Validate() error {
 		return errors.New("sovereign FQDN is required")
 	}
 	if err := r.MailRelay.validate(); err != nil {
+		return err
+	}
+	if _, err := mailMode(r.MailMode, r.MailRelay, parentNotifyURL()); err != nil {
 		return err
 	}
 
@@ -2926,6 +2939,7 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		return ownErr
 	}
 	req.OwnDoc = &OwnDocResult{Own: p.ownDoc, Found: p.ownDocFound}
+	req.destroying = true
 
 	// The child's virtual key of this Sovereign's model gateway ends with it
 	// (AIP-321): revoked first, so a failed revoke destroys nothing and the
@@ -4189,7 +4203,16 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 		v.TimeZone = tz
 	}
 	v.RingsDisabled = slices.Clone(req.RingsDisabled) // SOV-765: RINGS_DISABLED_JSON
-	req.MailRelay.apply(&v)
+	// ADR-0044: the notification service this parent offers. A parent that
+	// itself sends through its own parent offers none: there is one hop only.
+	mode, notifyURL, err := childMail(req, &OwnDocResult{Own: mine, Found: found})
+	if err != nil {
+		return nil, fmt.Errorf("variables document: %w", err)
+	}
+	v.ParentNotifyURL = notifyURL
+	if req.MailRelay.apply(&v); mode == MailModeParent {
+		v.MailMode = mode
+	}
 	v.CloudCredentialMode = "supplied"
 	if req.CloudCredentialMode == CredentialModeMinted {
 		v.CloudCredentialMode = CredentialModeMinted // SOV-405: the child holds a minted key

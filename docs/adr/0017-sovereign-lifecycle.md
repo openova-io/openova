@@ -3,6 +3,7 @@
 Status: Accepted
 Supersedes: ADR-0002
 Supersedes: ADR-0011 in part: the custody of a Sovereign's base resources, which move whole into the Workspace `sovereign-base` (decision 6)
+Amended by: [ADR-0044](0044-notification-service-of-a-parent-sovereign.md) in part: a child without an outgoing mail path may choose its parent's notification service, the one named and revocable exception to "never a running dependency" (decision 1) and to the parent's silence after the hand-over (its points N9 and N10)
 Date: 2026-12-18
 
 Written by work package SOV-620. It records the lifecycle of a Sovereign from its first boot to its upgrades after the hand-over, and asks the stability register (`docs/ledger/stability.yaml`) to freeze the paths that carry it once the lifecycle checks have passed twice. It supersedes [ADR-0002](0002-post-handover-sovereignty-cutover.md) and amends [ADR-0011](0011-opentofu-crossplane-adoption-seam.md).

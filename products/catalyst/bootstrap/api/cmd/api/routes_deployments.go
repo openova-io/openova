@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 )
 
@@ -116,6 +117,11 @@ func registerSessionDeployments(rg chi.Router, d routeDeps) {
 	// the registry step of the hand-over, without the rest of the hand-over.
 	// Owner-checked (404 otherwise). See internal/lifecycle/network_registry_route.go.
 	rg.With(d.self.MothershipOnly).Post("/api/v1/deployments/{id}/network-registry", newNetworkRegistry(d.log, h).Serve)
+	// Registers an existing Sovereign as a caller of this parent's notification
+	// service (ADR-0044): reads the signing keys of every region through the
+	// stored kubeconfig and puts the whole set. Safe to repeat; it writes
+	// nothing on the child. See internal/notifycallers/registrar.go.
+	rg.With(d.self.MothershipOnly).Post("/api/v1/deployments/{id}/notification-caller", handler.RegisterNotificationCaller(h))
 	// Handover JWT — issue #605 (minting) + issue #606 (consumption).
 	// MintHandoverToken: Catalyst-Zero operator finalises a deployment;
 	// wizard StepSuccess POSTs here to get a one-time RS256 JWT, then
