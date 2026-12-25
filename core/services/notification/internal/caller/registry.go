@@ -74,7 +74,8 @@ func (p *Postgres) Get(ctx context.Context, id string) (Registration, error) {
 	return r, nil
 }
 
-// Put replaces the registration. A key it does not name is gone at once.
+// Put replaces the registration. A key it does not name is gone at once; a
+// suspension it does not name stays as it is.
 func (p *Postgres) Put(ctx context.Context, id string, r Registration) error {
 	if !validID(id) {
 		return fmt.Errorf("%w: id", ErrInvalid)
@@ -89,17 +90,20 @@ func (p *Postgres) Put(ctx context.Context, id string, r Registration) error {
 	if err != nil {
 		return err
 	}
-	state := "active"
-	if r.Suspended {
-		state = "suspended"
+	var state sql.NullString // not valid: a new caller is active, a known one keeps its state
+	if r.Suspended != nil {
+		state = sql.NullString{String: "active", Valid: true}
+		if *r.Suspended {
+			state.String = "suspended"
+		}
 	}
 	now := p.clock.Now()
 	return p.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO callers (id, display_name, subject, state, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $5)
+			VALUES ($1, $2, $3, coalesce($4, 'active'), $5, $5)
 			ON CONFLICT (id) DO UPDATE SET display_name = excluded.display_name,
-				subject = excluded.subject, state = excluded.state, updated_at = excluded.updated_at`,
+				subject = excluded.subject, state = coalesce($4, callers.state), updated_at = excluded.updated_at`,
 			id, strings.TrimSpace(r.DisplayName), r.Subject, state, now); err != nil {
 			return fmt.Errorf("write caller: %w", err)
 		}
@@ -112,7 +116,9 @@ func (p *Postgres) Put(ctx context.Context, id string, r Registration) error {
 }
 
 // RotateKeys replaces the keys of the clusters it names. The replaced keys
-// stay valid for the overlap; the keys of another cluster are not touched.
+// stay valid for the overlap; the keys of another cluster are not touched. A
+// replaced key is not taken back: whoever still holds it could otherwise make it
+// valid for ever and push its successor out.
 func (p *Postgres) RotateKeys(ctx context.Context, id string, set []Key) error {
 	keys, prints, err := parseKeys(set)
 	if err != nil {
@@ -135,6 +141,14 @@ func (p *Postgres) RotateKeys(ctx context.Context, id string, set []Key) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM caller_keys WHERE caller_id = $1 AND valid_until <= $2`,
 			id, now); err != nil {
 			return fmt.Errorf("drop expired keys: %w", err)
+		}
+		var retired bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM caller_keys
+			WHERE caller_id = $1 AND thumbprint = ANY ($2) AND valid_until IS NOT NULL)`, id, prints).Scan(&retired); err != nil {
+			return fmt.Errorf("read retired keys: %w", err)
+		}
+		if retired {
+			return fmt.Errorf("%w: keys: a replaced key", ErrInvalid)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE caller_keys SET valid_until = $2

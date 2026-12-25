@@ -60,8 +60,11 @@ type Key struct {
 type Registration struct {
 	DisplayName string `json:"displayName"`
 	Subject     string `json:"subject"` // the one service account that may call
-	Suspended   bool   `json:"suspended,omitempty"`
-	Keys        []Key  `json:"keys"`
+	// Suspended is nil in a registration that does not speak of it: the state
+	// stays as it is. The console registers each Sovereign again and again, and
+	// that must not end a suspension. Get always sets it.
+	Suspended *bool `json:"suspended,omitempty"`
+	Keys      []Key `json:"keys"`
 }
 
 // Registry keeps the registered children. Every read goes to the database, so

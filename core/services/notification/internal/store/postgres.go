@@ -188,33 +188,41 @@ func (p *Postgres) Get(ctx context.Context, callerID, noticeID string) (notice.S
 
 // Claim leases up to limit due rows. A row waits until every earlier row of the
 // same notice and kind is done, so the events of one notice keep their order.
+// The notices of a suspended caller are held: they leave when the suspension
+// ends, or expire. A lease is written and compared by the clock of the database,
+// so a replica whose own clock runs ahead takes no row another one works on.
 func (p *Postgres) Claim(ctx context.Context, k Kind, limit int, lease time.Duration) ([]Work, error) {
 	token, err := newToken()
 	if err != nil {
 		return nil, err
 	}
 	now := p.now()
-	until := now.Add(lease)
 	var work []Work
 	err = p.inTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `WITH due AS (
 			  SELECT o.id FROM outbox o
 			  WHERE o.kind = $1 AND o.done_at IS NULL AND o.next_attempt_at <= $2
-			    AND (o.leased_until IS NULL OR o.leased_until < $2)
+			    AND (o.leased_until IS NULL OR o.leased_until < now())
+			    AND (o.kind <> 'delivery' OR NOT EXISTS (
+			      SELECT 1 FROM notices n JOIN callers c ON c.id = n.caller_id
+			      WHERE n.id = o.notice_id AND n.caller_kind = 'sovereign' AND c.state = 'suspended'))
 			    AND NOT EXISTS (SELECT 1 FROM outbox e WHERE e.notice_id = o.notice_id AND e.kind = o.kind
 			                    AND e.done_at IS NULL AND e.id < o.id)
 			  ORDER BY o.next_attempt_at, o.id FOR UPDATE SKIP LOCKED LIMIT $3)
-			UPDATE outbox SET lease_token = $4, leased_until = $5, attempts = attempts + 1
+			UPDATE outbox SET lease_token = $4, attempts = attempts + 1,
+			  leased_until = clock_timestamp() + $5::bigint * interval '1 millisecond'
 			FROM due WHERE outbox.id = due.id
-			RETURNING outbox.id, outbox.notice_id, outbox.attempts, outbox.subject, outbox.event_id, outbox.payload`,
-			string(k), now, limit, token, until)
+			RETURNING outbox.id, outbox.notice_id, outbox.attempts, outbox.subject, outbox.event_id, outbox.payload,
+			  outbox.leased_until`,
+			string(k), now, limit, token, lease.Milliseconds())
 		if err != nil {
 			return err
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			w := Work{Kind: k, Lease: Lease{Token: token, Until: until}}
-			if err := rows.Scan(&w.Lease.RowID, &w.NoticeID, &w.Attempt, &w.Subject, &w.EventID, &w.Payload); err != nil {
+			w := Work{Kind: k, Lease: Lease{Token: token}}
+			if err := rows.Scan(&w.Lease.RowID, &w.NoticeID, &w.Attempt, &w.Subject, &w.EventID, &w.Payload,
+				&w.Lease.Until); err != nil {
 				return err
 			}
 			work = append(work, w)
@@ -379,7 +387,7 @@ func (p *Postgres) Expire(ctx context.Context) (int, error) {
 			ids, err := column(ctx, tx, `WITH late AS (
 				  SELECT o.id FROM outbox o JOIN notices n ON n.id = o.notice_id
 				  WHERE n.state = 'queued' AND n.expires_at <= $1 AND o.kind = 'delivery' AND o.done_at IS NULL
-				    AND (o.leased_until IS NULL OR o.leased_until < $1)
+				    AND (o.leased_until IS NULL OR o.leased_until < now())
 				  ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT $2)
 				UPDATE outbox SET done_at = $1, lease_token = NULL, leased_until = NULL
 				FROM late WHERE outbox.id = late.id RETURNING outbox.notice_id`, now, batch)

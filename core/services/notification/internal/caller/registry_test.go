@@ -118,19 +118,32 @@ func TestDeleteTakesEffectAtTheNextCall(t *testing.T) {
 func TestSuspended(t *testing.T) {
 	c := start()
 	p := registry(t, c)
-	tokens := NewTokens(config(), &cluster{}, p, c)
+	tokens := NewTokens(config(), &cluster{users: map[string]string{inside("admin"): admin}}, p, c)
 	s := ecSigner(t, "one", "k")
 	put(t, p, "child", registered(s))
 	if !accepted(t, tokens, c, s, "child") {
 		t.Fatal("a registered child was refused")
 	}
 	r := registered(s)
-	r.Suspended = true
+	yes, no := true, false
+	r.Suspended = &yes
 	put(t, p, "child", r)
 	wantErr(t, tokens, s.sign(t, claims(c, "child")), ErrSuspended)
 	// Who cannot prove to be the child does not learn its state.
 	wantErr(t, tokens, ecSigner(t, "one", "k").sign(t, claims(c, "child")), ErrUnauthenticated)
-	put(t, p, "child", registered(s))
+	// The console registers every Sovereign again without a word on its state.
+	mux := http.NewServeMux()
+	Routes(mux, tokens, p)
+	again, err := json.Marshal(map[string]any{"displayName": "Example", "subject": subject, "keys": []Key{s.key}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := send(mux, "PUT", "/v1/callers/child", inside("admin"), string(again)); w.Code != http.StatusNoContent {
+		t.Fatalf("PUT: %d %s", w.Code, w.Body)
+	}
+	wantErr(t, tokens, s.sign(t, claims(c, "child")), ErrSuspended)
+	r.Suspended = &no
+	put(t, p, "child", r)
 	if !accepted(t, tokens, c, s, "child") {
 		t.Error("still refused after the suspension ended")
 	}
@@ -172,6 +185,35 @@ func TestRotationOverlaps(t *testing.T) {
 	}
 	if err := p.RotateKeys(context.Background(), "nobody", []Key{ecSigner(t, "one", "k").key}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown caller: %v, want ErrNotFound", err)
+	}
+}
+
+// Who holds a replaced key cannot make it permanent within the overlap.
+func TestReplacedKeyIsNotTakenBack(t *testing.T) {
+	c := start()
+	p := registry(t, c)
+	tokens := NewTokens(config(), &cluster{}, p, c)
+	mux := http.NewServeMux()
+	Routes(mux, tokens, p)
+	old, next := ecSigner(t, "one", "old"), ecSigner(t, "one", "next")
+	put(t, p, "child", registered(old))
+	if err := p.RotateKeys(context.Background(), "child", []Key{next.key}); err != nil {
+		t.Fatal(err)
+	}
+	c.now = c.now.Add(30 * time.Minute)
+	body, err := json.Marshal(map[string][]Key{"keys": {old.key}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := send(mux, "PUT", "/v1/caller/keys", old.sign(t, claims(c, "child")), string(body)); w.Code != http.StatusUnprocessableEntity {
+		t.Errorf("PUT of a replaced key: %d %s", w.Code, w.Body)
+	}
+	c.now = c.now.Add(2 * time.Hour)
+	if accepted(t, tokens, c, old, "child") {
+		t.Error("the replaced key is valid after its overlap")
+	}
+	if !accepted(t, tokens, c, next, "child") {
+		t.Error("the replaced key pushed the new one out")
 	}
 }
 

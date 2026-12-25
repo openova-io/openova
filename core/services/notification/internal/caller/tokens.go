@@ -114,7 +114,7 @@ func (t *Tokens) child(ctx context.Context, bearer, audience, id string) (Caller
 		return Caller{}, ErrUnauthenticated
 	}
 	// Only a caller that proved who it is learns that it is suspended.
-	if reg.Suspended {
+	if reg.Suspended != nil && *reg.Suspended {
 		return Caller{}, ErrSuspended
 	}
 	return Caller{ID: id, Kind: Sovereign, DisplayName: reg.DisplayName}, nil

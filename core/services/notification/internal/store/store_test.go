@@ -125,6 +125,14 @@ func (f *fixture) claimOne(t *testing.T, k Kind) Work {
 	return work[0]
 }
 
+// endLeases lets every lease run out. Leases follow the clock of the database.
+func (f *fixture) endLeases(t *testing.T) {
+	t.Helper()
+	if _, err := f.db.Exec(`UPDATE outbox SET leased_until = now() - interval '1 second' WHERE leased_until IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *fixture) count(t *testing.T, query string, args ...any) int {
 	t.Helper()
 	var n int
@@ -315,7 +323,7 @@ func TestLostLeaseCannotSettle(t *testing.T) {
 	if work, err := f.Claim(ctx, Delivery, 10, time.Minute); err != nil || len(work) != 0 {
 		t.Fatalf("a leased row was claimed again: %d, %v", len(work), err)
 	}
-	f.clock.add(31 * time.Second)
+	f.endLeases(t)
 	current := f.claimOne(t, Delivery)
 	if current.Attempt != 2 || current.Lease.Token == old.Lease.Token {
 		t.Fatalf("second claim = %+v", current.Lease)
@@ -335,6 +343,55 @@ func TestLostLeaseCannotSettle(t *testing.T) {
 	s, err := f.Get(ctx, "caller-a", n.ID)
 	if err != nil || s.State != notice.Sent || s.Channel != "mail" {
 		t.Errorf("status = %+v, %v", s, err)
+	}
+}
+
+// A replica whose clock runs ahead takes no row that another one works on.
+func TestLeaseDoesNotFollowTheReplicaClock(t *testing.T) {
+	f := newFixture(t)
+	n := f.codeNotice(t, "caller-a")
+	n.Request.ExpiresAt = nil
+	n.Credential, n.Sealed = false, nil
+	f.accept(t, n)
+	f.claimOne(t, Delivery)
+	ahead := NewPostgres(f.db, &testClock{at: f.clock.Now().Add(time.Hour)})
+	if work, err := ahead.Claim(context.Background(), Delivery, 10, time.Minute); err != nil || len(work) != 0 {
+		t.Errorf("claimed %d leased rows, %v", len(work), err)
+	}
+}
+
+// What a suspended Sovereign has queued stays here, and goes out or expires.
+func TestSuspendedCallerIsHeld(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	state := func(s string) {
+		t.Helper()
+		if _, err := f.db.Exec(`INSERT INTO callers (id, display_name, subject, state, created_at, updated_at)
+			VALUES ('child', 'Example', 'system:serviceaccount:a:b', $1, now(), now())
+			ON CONFLICT (id) DO UPDATE SET state = excluded.state`, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func() {
+		t.Helper()
+		if work, err := f.Claim(ctx, Delivery, 10, time.Minute); err != nil || len(work) != 0 {
+			t.Fatalf("claimed %d notices of a suspended caller, %v", len(work), err)
+		}
+	}
+	state("suspended")
+	f.accept(t, f.codeNotice(t, "child"))
+	held()
+	state("active")
+	w := f.claimOne(t, Delivery)
+	if err := f.Settle(ctx, w.Lease, Outcome{State: notice.Sent, Channel: "mail"}); err != nil {
+		t.Fatal(err)
+	}
+	state("suspended")
+	f.accept(t, f.codeNotice(t, "child"))
+	held()
+	f.clock.add(11 * time.Minute)
+	if got, err := f.Expire(ctx); err != nil || got != 1 {
+		t.Errorf("expire = %d, %v, want 1", got, err)
 	}
 }
 
@@ -384,12 +441,12 @@ func TestSealedValuesAreGone(t *testing.T) {
 			t.Fatalf("expired too early: %d, %v", got, err)
 		}
 		f.clock.add(9*time.Minute + 50*time.Second)
-		running := f.claimOne(t, Delivery) // lease of 30 s, across the expiry
+		running := f.claimOne(t, Delivery) // its lease goes on across the expiry
 		f.clock.add(20 * time.Second)
 		if got, err := f.Expire(ctx); err != nil || got != 0 {
 			t.Fatalf("expired under a running attempt: %d, %v", got, err)
 		}
-		f.clock.add(20 * time.Second)
+		f.endLeases(t)
 		if got, err := f.Expire(ctx); err != nil || got != 1 {
 			t.Fatalf("expire = %d, %v, want 1", got, err)
 		}

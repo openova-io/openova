@@ -537,7 +537,10 @@ components:
           pattern: '^system:serviceaccount:[^:]+:[^:]+$'
         suspended:
           type: boolean
-          default: false
+          description: |
+            true refuses the caller's requests and holds its queued notices back
+            until they expire; false ends that. Absent: a known caller keeps its
+            state, a new one is active.
         keys:
           $ref: '#/components/schemas/Keys'
 
