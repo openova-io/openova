@@ -326,8 +326,10 @@ func refreshCredentials(vars map[string]any, req Request) error {
 // one, those of the record. The order counts: a module's provider works in the
 // region of the first entry. A region of the record matches by its own name or
 // by the name the adapter gives it (a cloud that names its region once for the
-// whole Sovereign). A record without regions leaves the create's file as the
-// only truth, which must then name them itself.
+// whole Sovereign), or, in a file the adapter keeps from the create, by the
+// entry's own code: such a file holds the region name the operator had set at
+// the create, which may be another one today. A record without regions leaves
+// the create's file as the only truth, which must then name them itself.
 func checkRegions(vars map[string]any, req Request, recorded []RegionSpec, keepsVariables bool, dir string) error {
 	entries, _ := vars["regions"].([]any)
 	if keepsVariables && len(entries) == 0 {
@@ -335,10 +337,10 @@ func checkRegions(vars map[string]any, req Request, recorded []RegionSpec, keeps
 		// of before module contract version 1 may hold no list.
 		return nil
 	}
-	have := make([]string, len(entries))
+	have, codes := make([]string, len(entries)), make([]string, len(entries))
 	for i, entry := range entries {
 		region, _ := entry.(map[string]any)
-		have[i] = text(region["cloud_region"])
+		have[i], codes[i] = text(region["cloud_region"]), text(region["code"])
 	}
 	want := make([]string, len(recorded))
 	for i, r := range recorded {
@@ -374,6 +376,9 @@ func checkRegions(vars map[string]any, req Request, recorded []RegionSpec, keeps
 		}
 		if want[i] == "" && !keepsVariables {
 			continue // the record does not say; the file does
+		}
+		if keepsVariables && codes[i] != "" && (strings.EqualFold(codes[i], want[i]) || strings.EqualFold(codes[i], strings.TrimSpace(recorded[i].Code))) {
+			continue // the same region; its cloud region is the create's own setting
 		}
 		if i < len(placed) && strings.EqualFold(have[i], strings.TrimSpace(placed[i].CloudRegion)) {
 			continue
