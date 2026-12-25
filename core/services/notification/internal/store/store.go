@@ -81,6 +81,8 @@ type Store interface {
 	// Accept writes the notice, its key, its delivery row and its event row in
 	// one transaction.
 	Accept(ctx context.Context, n New) (Accepted, error)
+	// Find answers with the notice a caller's key was used for, or ErrNotFound.
+	Find(ctx context.Context, callerID, key string) (Accepted, error)
 	// Get answers ErrNotFound for another caller's notice as for none.
 	Get(ctx context.Context, callerID, noticeID string) (notice.Status, error)
 

@@ -14,10 +14,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/valkey-io/valkey-go"
 
 	"github.com/openova-io/openova/core/services/notification/internal/caller"
 	"github.com/openova-io/openova/core/services/notification/internal/catalogue"
@@ -29,9 +33,9 @@ import (
 	"github.com/openova-io/openova/core/services/notification/internal/dispatch"
 	"github.com/openova-io/openova/core/services/notification/internal/intake"
 	"github.com/openova-io/openova/core/services/notification/internal/migrations"
-	"github.com/openova-io/openova/core/services/notification/internal/notice"
 	"github.com/openova-io/openova/core/services/notification/internal/quota"
 	"github.com/openova-io/openova/core/services/notification/internal/store"
+	"github.com/openova-io/openova/core/services/shared/auth/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
@@ -57,38 +61,45 @@ func main() {
 	}
 }
 
-// insideReviewer returns the check of a token of this Sovereign. The adapter is
-// core/services/shared/auth/tokenreview; until it is wired here the command
-// refuses to start.
-func insideReviewer(string) (caller.TokenReviewer, error) { return nil, notice.ErrNotBuilt }
-
-// valkeyScript returns the limiter's store. Its adapter belongs to the package
-// quota; until it is wired here the command refuses to start.
-func valkeyScript(valkeyConfig) (quota.Script, error) { return nil, notice.ErrNotBuilt }
+// openValkey returns the limiter's store. It connects at the first question, so
+// that a Valkey that is away never keeps the service from starting.
+func openValkey(c valkeyConfig) *quota.Valkey {
+	return quota.NewValkey(func() (valkey.Client, error) {
+		if c.PasswordFile == "" {
+			return db.ConnectValkey(c.Addr)
+		}
+		password, err := os.ReadFile(filepath.Clean(c.PasswordFile))
+		if err != nil {
+			return nil, errors.New("the login of Valkey cannot be read")
+		}
+		return db.ConnectValkeyWithAuth(c.Addr, c.Username, strings.TrimSpace(string(password)))
+	})
+}
 
 func run(ctx context.Context, getenv func(string) string) error {
 	cfg, err := loadConfig(getenv)
 	if err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
-	reviewer, err := insideReviewer(cfg.Audience)
+	reviewer, err := tokenreview.NewInClusterTokenReviewer(cfg.Audience)
 	if err != nil {
 		return fmt.Errorf("token review: %w", err)
 	}
-	script, err := valkeyScript(cfg.Valkey)
-	if err != nil {
-		return fmt.Errorf("quota store: %w", err)
+	keys := credential.NewFiles(cfg.KeyDir)
+	if err := keys.Check(); err != nil {
+		return fmt.Errorf("keys: %w", err)
 	}
-	database, err := db.ConnectPostgres(cfg.DatabaseURL)
+	limiter := openValkey(cfg.Valkey)
+	defer limiter.Close()
+	database, err := openDatabase(ctx, cfg.Database)
 	if err != nil {
-		// The driver's text can repeat a part of the address.
-		return errors.New("the database does not answer")
+		return err
 	}
 	defer func() { _ = database.Close() }()
 	if err := migrations.Up(ctx, database); err != nil {
 		return fmt.Errorf("migrations: %w", err)
 	}
-	signals, err := store.Listen(cfg.DatabaseURL)
+	signals, err := store.Listen(cfg.Database.address)
 	if err != nil {
 		return errors.New("the database does not take a listener")
 	}
@@ -105,25 +116,26 @@ func run(ctx context.Context, getenv func(string) string) error {
 	s := newService(database, parts{
 		Callers:   caller.NewTokens(cfg.Caller, reviewer, registry, system),
 		Registry:  registry,
-		Quota:     quota.New(script, cfg.Limits, system),
+		Quota:     quota.New(limiter, cfg.Limits, system),
 		Catalogue: texts,
-		Vault:     credential.NewFiles(cfg.KeyDir),
-		Channel:   newChannel(cfg, texts, system),
+		Vault:     keys,
+		Channels:  newChannels(cfg, texts, system),
 		Events:    outgoing,
 		Signals:   signals,
 		Clock:     system,
 		Source:    cfg.EventSource,
 	})
-	listener, err := net.Listen("tcp", net.JoinHostPort("", cfg.Port))
+	listener, err := net.Listen("tcp", cfg.ListenAddr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	slog.Info("notices started", "mode", cfg.Mode, "port", cfg.Port, "offerOutside", cfg.Caller.OfferOutside)
+	slog.Info("notices started", "mode", cfg.Mode, "address", cfg.ListenAddr, "offerOutside", cfg.Caller.OfferOutside)
 	return s.serve(ctx, listener)
 }
 
-// newChannel returns the one way out of this Sovereign's mode.
-func newChannel(cfg config, texts channel.Renderer, c clock.Clock) channel.Channel {
+// newChannels returns the one way out of this Sovereign's mode, or none where
+// the Sovereign has no mail server to send through.
+func newChannels(cfg config, texts channel.Renderer, c clock.Clock) []channel.Channel {
 	if cfg.Mode == modeParent {
 		client := &http.Client{
 			Timeout: attemptTimeout,
@@ -131,9 +143,12 @@ func newChannel(cfg config, texts channel.Renderer, c clock.Clock) channel.Chann
 			// configured address or nowhere.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
-		return parent.New(cfg.Parent, client, c)
+		return []channel.Channel{parent.New(cfg.Parent, client, c)}
 	}
-	return mail.New(cfg.Mail, texts, c)
+	if cfg.Mail.Host == "" {
+		return nil
+	}
+	return []channel.Channel{mail.New(cfg.Mail, texts, c)}
 }
 
 // parts are the ports the service is put together from.
@@ -143,7 +158,7 @@ type parts struct {
 	Quota     quota.Limiter
 	Catalogue catalogue.Catalogue
 	Vault     credential.Vault
-	Channel   channel.Channel
+	Channels  []channel.Channel
 	Events    dispatch.Publisher
 	Signals   store.Signals
 	Clock     clock.Clock
@@ -158,11 +173,10 @@ type service struct {
 
 func newService(database *sql.DB, p parts) *service {
 	notices := store.NewPostgres(database, p.Clock).WithSource(p.Source)
-	channels := []channel.Channel{p.Channel}
 	s := &service{
-		path: newPath(p.Channel),
+		path: newPath(p.Channels),
 		dispatcher: dispatch.New(dispatch.Deps{
-			Store: notices, Signals: p.Signals, Channels: channels, Catalogue: p.Catalogue,
+			Store: notices, Signals: p.Signals, Channels: p.Channels, Catalogue: p.Catalogue,
 			Vault: p.Vault, Events: p.Events, Clock: p.Clock,
 		}, dispatch.Settings{Attempt: attemptTimeout}),
 	}
@@ -170,7 +184,7 @@ func newService(database *sql.DB, p parts) *service {
 	mux.HandleFunc("GET /healthz", health.Handler())
 	mux.Handle("GET /readyz", ready(database, s.path))
 	intake.Routes(mux, intake.Deps{
-		Callers: p.Callers, Quota: p.Quota, Catalogue: p.Catalogue, Channels: channels,
+		Callers: p.Callers, Quota: p.Quota, Catalogue: p.Catalogue, Channels: p.Channels,
 		Vault: p.Vault, Store: notices, Signals: p.Signals, Clock: p.Clock,
 	})
 	caller.Routes(mux, p.Callers, p.Registry)
@@ -257,10 +271,13 @@ type path struct {
 	first time.Duration
 }
 
-func newPath(c channel.Channel) *path {
-	p := &path{shown: c.Name() == catalogue.Parent, first: probeFirst}
-	if p.shown {
-		p.probe, _ = c.(prober)
+func newPath(channels []channel.Channel) *path {
+	p := &path{first: probeFirst}
+	for _, c := range channels {
+		if c.Name() == catalogue.Parent {
+			p.shown = true
+			p.probe, _ = c.(prober)
+		}
 	}
 	return p
 }

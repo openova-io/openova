@@ -523,7 +523,7 @@ func TestPurgeAppliesTheRetention(t *testing.T) {
 // waiter at the listener of the other.
 func TestSignalsReachTheOtherReplica(t *testing.T) {
 	f := newFixture(t)
-	other, err := Listen(f.dsn)
+	other, err := Listen(func() (string, error) { return f.dsn, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

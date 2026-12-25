@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +24,7 @@ import (
 	"github.com/openova-io/openova/core/services/notification/internal/caller"
 	"github.com/openova-io/openova/core/services/notification/internal/catalogue"
 	"github.com/openova-io/openova/core/services/notification/internal/channel"
+	"github.com/openova-io/openova/core/services/notification/internal/channel/mail"
 	"github.com/openova-io/openova/core/services/notification/internal/clock"
 	"github.com/openova-io/openova/core/services/notification/internal/credential"
 	"github.com/openova-io/openova/core/services/notification/internal/migrations"
@@ -40,10 +40,10 @@ const (
 
 func env(change map[string]string) func(string) string {
 	all := map[string]string{
-		"NOTIFY_MODE": "own", "DATABASE_URL": "postgres://u:" + secret + "@db.example.org/n",
-		"KEY_DIR": "/keys", "NATS_URL": "nats://nats.example.org:4222", "VALKEY_ADDR": "valkey.example.org:6379",
-		"SMTP_HOST": "mail.example.org", "SMTP_FROM": "no-reply@example.org", "SMTP_BOUNCE_DOMAIN": "example.org",
-		"SMTP_USER_FILE": "/smtp/user", "SMTP_PASSWORD_FILE": "/smtp/password",
+		"NOTIFICATION_MODE": "own", "NOTIFICATION_DATABASE_URL": "postgres://u:" + secret + "@db.example.org/n",
+		"NOTIFICATION_KEYS_DIR": "/keys", "NOTIFICATION_NATS_URL": "nats://nats.example.org:4222", "NOTIFICATION_VALKEY_ADDR": "valkey.example.org:6379",
+		"NOTIFICATION_MAIL_HOST": "mail.example.org", "NOTIFICATION_MAIL_FROM": "no-reply@example.org", "NOTIFICATION_MAIL_BOUNCE_DOMAIN": "example.org",
+		"NOTIFICATION_MAIL_USER_FILE": "/smtp/user", "NOTIFICATION_MAIL_PASSWORD_FILE": "/smtp/password",
 	}
 	for k, v := range change {
 		all[k] = v
@@ -53,14 +53,14 @@ func env(change map[string]string) func(string) string {
 
 func TestConfigOwn(t *testing.T) {
 	c, err := loadConfig(env(map[string]string{
-		"OFFER_OUTSIDE": "true", "PUBLIC_URL": "https://notification.example.org/",
-		"ADMIN_SUBJECTS": "system:serviceaccount:a:b, system:serviceaccount:c:d", "QUOTA_CREDENTIALS": "7, 3s",
+		"NOTIFICATION_OFFER_OUTSIDE": "true", "NOTIFICATION_PUBLIC_URL": "https://notification.example.org/",
+		"NOTIFICATION_ADMIN_SUBJECTS": "system:serviceaccount:a:b, system:serviceaccount:c:d", "NOTIFICATION_QUOTA_CREDENTIALS": "7, 3s",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Port != "8080" || c.Audience != "notification" || c.Mail.Port != "587" || c.Mail.Host != "mail.example.org" {
-		t.Errorf("defaults or mail settings are wrong: port %s audience %s mail %s:%s", c.Port, c.Audience, c.Mail.Host, c.Mail.Port)
+	if c.ListenAddr != ":8080" || c.Audience != "notification" || c.Mail.Port != "587" || c.Mail.Host != "mail.example.org" {
+		t.Errorf("defaults or mail settings are wrong: address %s audience %s mail %s:%s", c.ListenAddr, c.Audience, c.Mail.Host, c.Mail.Port)
 	}
 	if !c.Caller.OfferOutside || c.Caller.PublicURL != "https://notification.example.org" || len(c.Caller.AdminSubjects) != 2 {
 		t.Errorf("caller settings: %+v", c.Caller)
@@ -72,8 +72,8 @@ func TestConfigOwn(t *testing.T) {
 
 func TestConfigParentServesNoChild(t *testing.T) {
 	c, err := loadConfig(env(map[string]string{
-		"NOTIFY_MODE": "parent", "ORIGIN_PARENT_NOTIFY_URL": "https://notification.example.org",
-		"PARENT_TOKEN_FILE": "/token", "OFFER_OUTSIDE": "true", "SMTP_HOST": "",
+		"NOTIFICATION_MODE": "parent", "NOTIFICATION_PARENT_URL": "https://notification.example.org",
+		"NOTIFICATION_PARENT_TOKEN_FILE": "/token", "NOTIFICATION_OFFER_OUTSIDE": "true", "NOTIFICATION_MAIL_HOST": "",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -91,15 +91,15 @@ func TestConfigRefuses(t *testing.T) {
 		change map[string]string
 		says   string
 	}{
-		"no mode":              {map[string]string{"NOTIFY_MODE": ""}, "NOTIFY_MODE"},
-		"unknown mode":         {map[string]string{"NOTIFY_MODE": "relay"}, "NOTIFY_MODE"},
-		"no database":          {map[string]string{"DATABASE_URL": ""}, "DATABASE_URL_FILE"},
-		"missing file":         {map[string]string{"DATABASE_URL_FILE": "/not/there"}, "DATABASE_URL_FILE"},
-		"parent without https": {map[string]string{"NOTIFY_MODE": "parent", "PARENT_TOKEN_FILE": "/t", "ORIGIN_PARENT_NOTIFY_URL": "http://u:" + secret + "@example.org"}, "ORIGIN_PARENT_NOTIFY_URL"},
-		"offer without url":    {map[string]string{"OFFER_OUTSIDE": "true"}, "PUBLIC_URL"},
-		"offer unreadable":     {map[string]string{"OFFER_OUTSIDE": "maybe"}, "OFFER_OUTSIDE"},
-		"rate without time":    {map[string]string{"QUOTA_RECIPIENT": "5"}, "QUOTA_RECIPIENT"},
-		"rate of nothing":      {map[string]string{"QUOTA_LOCAL": "0,1s"}, "QUOTA_LOCAL"},
+		"no mode":               {map[string]string{"NOTIFICATION_MODE": ""}, "NOTIFICATION_MODE"},
+		"unknown mode":          {map[string]string{"NOTIFICATION_MODE": "relay"}, "NOTIFICATION_MODE"},
+		"no database":           {map[string]string{"NOTIFICATION_DATABASE_URL": ""}, "NOTIFICATION_DATABASE_URL"},
+		"mail without a sender": {map[string]string{"NOTIFICATION_MAIL_FROM": ""}, "NOTIFICATION_MAIL_FROM"},
+		"parent without https":  {map[string]string{"NOTIFICATION_MODE": "parent", "NOTIFICATION_PARENT_TOKEN_FILE": "/t", "NOTIFICATION_PARENT_URL": "http://u:" + secret + "@example.org"}, "NOTIFICATION_PARENT_URL"},
+		"offer without url":     {map[string]string{"NOTIFICATION_OFFER_OUTSIDE": "true"}, "NOTIFICATION_PUBLIC_URL"},
+		"offer unreadable":      {map[string]string{"NOTIFICATION_OFFER_OUTSIDE": "maybe"}, "NOTIFICATION_OFFER_OUTSIDE"},
+		"rate without time":     {map[string]string{"NOTIFICATION_QUOTA_RECIPIENT": "5"}, "NOTIFICATION_QUOTA_RECIPIENT"},
+		"rate of nothing":       {map[string]string{"NOTIFICATION_QUOTA_LOCAL": "0,1s"}, "NOTIFICATION_QUOTA_LOCAL"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadConfig(env(tc.change))
@@ -116,21 +116,20 @@ func TestConfigRefuses(t *testing.T) {
 	}
 }
 
-func TestDatabaseFromFile(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "url")
-	if err := os.WriteFile(file, []byte("postgres://db.example.org/n\n"), 0o600); err != nil {
+func TestConfigWithoutMail(t *testing.T) {
+	c, err := loadConfig(env(map[string]string{"NOTIFICATION_MAIL_HOST": "", "NOTIFICATION_MAIL_FROM": ""}))
+	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := loadConfig(env(map[string]string{"DATABASE_URL_FILE": file}))
-	if err != nil || c.DatabaseURL != "postgres://db.example.org/n" {
-		t.Errorf("url %q, error %v", c.DatabaseURL, err)
+	if got := newChannels(c, nil, clock.System{}); len(got) != 0 {
+		t.Errorf("without a mail server there are %d channels", len(got))
 	}
 }
 
 func TestOneChannelPerMode(t *testing.T) {
 	for mode, want := range map[string]string{modeOwn: "mail", modeParent: catalogue.Parent} {
-		if got := newChannel(config{Mode: mode}, nil, clock.System{}).Name(); got != want {
-			t.Errorf("mode %s sends by %s, want %s", mode, got, want)
+		if got := newChannels(config{Mode: mode, Mail: mail.Config{Host: "mail.example.org"}}, nil, clock.System{}); len(got) != 1 || got[0].Name() != want {
+			t.Errorf("mode %s sends by %v, want %s", mode, got, want)
 		}
 	}
 }
@@ -176,7 +175,7 @@ func (o *outlet) count() (probes, sent int) {
 
 func TestPathIsProbedOnlyWhileClosed(t *testing.T) {
 	o := &outlet{name: catalogue.Parent, closed: 2}
-	p := newPath(o)
+	p := newPath([]channel.Channel{o})
 	p.first = time.Millisecond
 	if p.state() != "closed" {
 		t.Errorf("before the first probe the path is %q", p.state())
@@ -185,7 +184,7 @@ func TestPathIsProbedOnlyWhileClosed(t *testing.T) {
 	if probes, _ := o.count(); probes != 3 || p.state() != "open" {
 		t.Errorf("%d probes, path %q", probes, p.state())
 	}
-	if own := newPath(&outlet{name: "mail"}); own.state() != "" {
+	if own := newPath([]channel.Channel{&outlet{name: "mail"}}); own.state() != "" {
 		t.Errorf("the mode own shows a path %q", own.state())
 	}
 }
@@ -320,7 +319,7 @@ func TestNoticeGoesThroughTheService(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(log, nil)))
 	t.Cleanup(func() { slog.SetDefault(before) })
 
-	signals, err := store.Listen(dsn)
+	signals, err := store.Listen(func() (string, error) { return dsn, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +331,7 @@ func TestNoticeGoesThroughTheService(t *testing.T) {
 	out := &outlet{name: catalogue.Parent}
 	s := newService(database, parts{
 		Callers: testCallers{}, Registry: caller.NewPostgres(database, clock.System{}), Quota: openQuota{},
-		Catalogue: texts, Vault: testVault{}, Channel: out, Events: testEvents{}, Signals: signals, Clock: clock.System{},
+		Catalogue: texts, Vault: testVault{}, Channels: []channel.Channel{out}, Events: testEvents{}, Signals: signals, Clock: clock.System{},
 	})
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -394,7 +393,7 @@ func TestNoticeGoesThroughTheService(t *testing.T) {
 
 func TestReadyDependsOnTheDatabaseOnly(t *testing.T) {
 	database, _ := testDatabase(t)
-	handler := ready(database, newPath(&outlet{name: catalogue.Parent, closed: 1 << 30}))
+	handler := ready(database, newPath([]channel.Channel{&outlet{name: catalogue.Parent, closed: 1 << 30}}))
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: time.Second}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

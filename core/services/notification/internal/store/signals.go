@@ -20,35 +20,38 @@ const (
 // away no signal comes; when it is back every waiter is woken once, because a
 // signal may have been missed.
 type Listener struct {
-	conn *pq.Listener
-	due  chan struct{}
+	address func() (string, error)
+	refused chan struct{}
+	due     chan struct{}
+	stopped chan struct{}
+	stop    sync.Once
 
 	mu      sync.Mutex
+	conn    *pq.Listener
+	dsn     string
 	waiting map[string]map[chan struct{}]struct{}
 }
 
 var _ Signals = (*Listener)(nil)
 
-// Listen starts to listen on the database of dsn. It does not wait for the
-// connection: a database that is away at the start is found later.
-func Listen(dsn string) (*Listener, error) {
+// Listen starts to listen on the database of address. It does not wait for the
+// connection: a database that is away at the start is found later. The address
+// is asked again whenever a connection is refused, because the password in it is
+// replaced while the service runs.
+func Listen(address func() (string, error)) (*Listener, error) {
+	dsn, err := address()
+	if err != nil {
+		return nil, err
+	}
 	l := &Listener{
-		conn:    pq.NewListener(dsn, reconnectMin, reconnectMax, nil),
+		address: address,
+		refused: make(chan struct{}, 1),
 		due:     make(chan struct{}, 1),
+		stopped: make(chan struct{}),
 		waiting: map[string]map[chan struct{}]struct{}{},
 	}
+	started := l.connect(dsn)
 	go l.run()
-	// Listen blocks until the first connection stands, so it runs beside us.
-	started := make(chan error, 1)
-	go func() {
-		for _, name := range []string{workDue, noticeChanged} {
-			if err := l.conn.Listen(name); err != nil && !errors.Is(err, pq.ErrChannelAlreadyOpen) {
-				started <- err
-				return
-			}
-		}
-		started <- nil
-	}()
 	select {
 	case err := <-started:
 		if err != nil {
@@ -60,13 +63,74 @@ func Listen(dsn string) (*Listener, error) {
 	return l, nil
 }
 
+// connect replaces the connection by one to dsn. The answer comes when both
+// channels are listened to.
+func (l *Listener) connect(dsn string) <-chan error {
+	conn := pq.NewListener(dsn, reconnectMin, reconnectMax, func(e pq.ListenerEventType, _ error) {
+		if e != pq.ListenerEventConnectionAttemptFailed {
+			return
+		}
+		select {
+		case l.refused <- struct{}{}:
+		default:
+		}
+	})
+	l.mu.Lock()
+	old := l.conn
+	l.conn, l.dsn = conn, dsn
+	l.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	// Listen blocks until the first connection stands, so it runs beside us.
+	started := make(chan error, 1)
+	go func() {
+		for _, name := range []string{workDue, noticeChanged} {
+			if err := conn.Listen(name); err != nil && !errors.Is(err, pq.ErrChannelAlreadyOpen) {
+				started <- err
+				return
+			}
+		}
+		started <- nil
+	}()
+	return started
+}
+
+// renew connects with the address of now when it is another one.
+func (l *Listener) renew() {
+	dsn, err := l.address()
+	if err != nil {
+		return // the next refused try asks again
+	}
+	l.mu.Lock()
+	same := dsn == l.dsn
+	l.mu.Unlock()
+	if !same {
+		l.connect(dsn)
+		// What was signalled between the two connections is lost.
+		l.wakeWork()
+		l.wakeAll()
+	}
+}
+
+func (l *Listener) current() *pq.Listener {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.conn
+}
+
 func (l *Listener) run() {
 	defer l.wakeAll()
 	check := time.NewTicker(pingEvery)
 	defer check.Stop()
 	for {
+		conn := l.current()
 		select {
-		case n, open := <-l.conn.Notify:
+		case <-l.stopped:
+			return
+		case <-l.refused:
+			l.renew()
+		case n, open := <-conn.Notify:
 			switch {
 			case !open:
 				return
@@ -81,7 +145,7 @@ func (l *Listener) run() {
 		case <-check.C:
 			// A connection that died without a word is found only by using it.
 			// The listener then connects again by itself.
-			go func() { _ = l.conn.Ping() }()
+			go func() { _ = conn.Ping() }()
 		}
 	}
 }
@@ -110,7 +174,10 @@ func (l *Listener) Changed(noticeID string) (<-chan struct{}, func()) {
 }
 
 // Close stops listening.
-func (l *Listener) Close() error { return l.conn.Close() }
+func (l *Listener) Close() error {
+	l.stop.Do(func() { close(l.stopped) })
+	return l.current().Close()
+}
 
 func (l *Listener) wakeWork() {
 	select {

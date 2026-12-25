@@ -32,9 +32,6 @@ import (
 
 const code = "918273"
 
-// The intake finds a repeat through this method of the store.
-var _ finder = (*store.Postgres)(nil)
-
 type testClock struct {
 	mu sync.Mutex
 	at time.Time
@@ -354,7 +351,7 @@ func TestSameKeyAtTheSameMoment(t *testing.T) {
 // The other replica is a second connection with its own store and listener.
 func TestWaitSeesTheOtherReplica(t *testing.T) {
 	f := newFixture(t)
-	listener, err := store.Listen(f.dsn)
+	listener, err := store.Listen(func() (string, error) { return f.dsn, nil })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -25,9 +23,9 @@ const (
 // config is everything the command reads from its environment. A credential is
 // named by the path of its mounted file, never by its value.
 type config struct {
-	Port        string
+	ListenAddr  string
 	Mode        string
-	DatabaseURL string
+	Database    databaseConfig
 	EventSource string
 	KeyDir      string
 	NATSURL     string
@@ -37,6 +35,13 @@ type config struct {
 	Limits      quota.Limits
 	Mail        mail.Config
 	Parent      parent.Config
+}
+
+// databaseConfig is the address of the database and, apart from it, the folder
+// of the login's files.
+type databaseConfig struct {
+	URL            string
+	CredentialsDir string // empty: the address carries the login
 }
 
 type valkeyConfig struct {
@@ -51,52 +56,59 @@ type valkeyConfig struct {
 func loadConfig(getenv func(string) string) (config, error) {
 	r := reader{getenv: getenv}
 	c := config{
-		Port:        r.or("PORT", "8080"),
-		Mode:        r.need("NOTIFY_MODE"),
-		DatabaseURL: r.database(),
-		EventSource: r.or("EVENT_SOURCE", ""),
-		KeyDir:      r.need("KEY_DIR"),
-		NATSURL:     r.need("NATS_URL"),
-		Valkey: valkeyConfig{
-			Addr:         r.need("VALKEY_ADDR"),
-			Username:     r.or("VALKEY_USERNAME", ""),
-			PasswordFile: r.or("VALKEY_PASSWORD_FILE", ""),
+		ListenAddr: r.or("NOTIFICATION_LISTEN_ADDR", ":8080"),
+		Mode:       r.need("NOTIFICATION_MODE"),
+		Database: databaseConfig{
+			URL:            r.need("NOTIFICATION_DATABASE_URL"),
+			CredentialsDir: r.or("NOTIFICATION_DATABASE_CREDENTIALS_DIR", ""),
 		},
-		Audience: r.or("TOKEN_AUDIENCE", "notification"),
+		EventSource: r.or("NOTIFICATION_EVENT_SOURCE", ""),
+		KeyDir:      r.need("NOTIFICATION_KEYS_DIR"),
+		NATSURL:     r.need("NOTIFICATION_NATS_URL"),
+		Valkey: valkeyConfig{
+			Addr:         r.need("NOTIFICATION_VALKEY_ADDR"),
+			Username:     r.or("NOTIFICATION_VALKEY_USERNAME", ""),
+			PasswordFile: r.or("NOTIFICATION_VALKEY_PASSWORD_FILE", ""),
+		},
+		Audience: r.or("NOTIFICATION_TOKEN_AUDIENCE", "notification"),
 		Caller: caller.Config{
-			AdminSubjects: r.list("ADMIN_SUBJECTS"),
-			OfferOutside:  r.flag("OFFER_OUTSIDE"),
+			AdminSubjects: r.list("NOTIFICATION_ADMIN_SUBJECTS"),
+			OfferOutside:  r.flag("NOTIFICATION_OFFER_OUTSIDE"),
 		},
 		Limits: quota.Limits{
-			Notices:     r.rate("QUOTA_NOTICES", quota.Rate{Burst: 120, Every: time.Second}),
-			Credentials: r.rate("QUOTA_CREDENTIALS", quota.Rate{Burst: 60, Every: 2 * time.Second}),
-			Recipient:   r.rate("QUOTA_RECIPIENT", quota.Rate{Burst: 5, Every: time.Minute}),
-			Local:       r.rate("QUOTA_LOCAL", quota.Rate{Burst: 20, Every: 5 * time.Second}),
+			Notices:     r.rate("NOTIFICATION_QUOTA_NOTICES", quota.Rate{Burst: 120, Every: time.Second}),
+			Credentials: r.rate("NOTIFICATION_QUOTA_CREDENTIALS", quota.Rate{Burst: 60, Every: 2 * time.Second}),
+			Recipient:   r.rate("NOTIFICATION_QUOTA_RECIPIENT", quota.Rate{Burst: 5, Every: time.Minute}),
+			Local:       r.rate("NOTIFICATION_QUOTA_LOCAL", quota.Rate{Burst: 20, Every: 5 * time.Second}),
 		},
 	}
 	switch c.Mode {
 	case modeOwn:
-		c.Mail = mail.Config{
-			Host:         r.need("SMTP_HOST"),
-			Port:         r.or("SMTP_PORT", "587"),
-			From:         r.need("SMTP_FROM"),
-			BounceDomain: r.need("SMTP_BOUNCE_DOMAIN"),
-			UserFile:     r.need("SMTP_USER_FILE"),
-			PasswordFile: r.need("SMTP_PASSWORD_FILE"),
+		// Without a mail server the service starts all the same: it has no
+		// channel then, and says so to the caller of each notice.
+		if host := r.or("NOTIFICATION_MAIL_HOST", ""); host != "" {
+			c.Mail = mail.Config{
+				Host:         host,
+				Port:         r.or("NOTIFICATION_MAIL_PORT", "587"),
+				From:         r.need("NOTIFICATION_MAIL_FROM"),
+				BounceDomain: r.need("NOTIFICATION_MAIL_BOUNCE_DOMAIN"),
+				UserFile:     r.need("NOTIFICATION_MAIL_USER_FILE"),
+				PasswordFile: r.need("NOTIFICATION_MAIL_PASSWORD_FILE"),
+			}
 		}
 	case modeParent:
 		c.Parent = parent.Config{
-			BaseURL:   r.https("ORIGIN_PARENT_NOTIFY_URL"),
-			TokenFile: r.need("PARENT_TOKEN_FILE"),
+			BaseURL:   r.https("NOTIFICATION_PARENT_URL"),
+			TokenFile: r.need("NOTIFICATION_PARENT_TOKEN_FILE"),
 		}
 		// A Sovereign that itself sends through a parent serves no child.
 		c.Caller.OfferOutside = false
 	case "":
 	default:
-		r.wrong("NOTIFY_MODE must be %s or %s", modeOwn, modeParent)
+		r.wrong("NOTIFICATION_MODE must be %s or %s", modeOwn, modeParent)
 	}
 	if c.Caller.OfferOutside {
-		c.Caller.PublicURL = r.https("PUBLIC_URL")
+		c.Caller.PublicURL = r.https("NOTIFICATION_PUBLIC_URL")
 	}
 	return c, errors.Join(r.errs...)
 }
@@ -166,27 +178,4 @@ func (r *reader) rate(name string, otherwise quota.Rate) quota.Rate {
 		return otherwise
 	}
 	return quota.Rate{Burst: burst, Every: every}
-}
-
-// database reads the address from its mounted file, or from the environment
-// where no file is named.
-func (r *reader) database() string {
-	path := r.or("DATABASE_URL_FILE", "")
-	if path == "" {
-		v := r.or("DATABASE_URL", "")
-		if v == "" {
-			r.wrong("DATABASE_URL_FILE is not set")
-		}
-		return v
-	}
-	raw, err := os.ReadFile(filepath.Clean(path))
-	if err != nil {
-		r.wrong("DATABASE_URL_FILE cannot be read: %w", err)
-		return ""
-	}
-	v := strings.TrimSpace(string(raw))
-	if v == "" {
-		r.wrong("DATABASE_URL_FILE is empty")
-	}
-	return v
 }

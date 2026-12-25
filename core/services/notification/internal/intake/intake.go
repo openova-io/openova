@@ -64,11 +64,6 @@ type Deps struct {
 	Clock     clock.Clock
 }
 
-// finder is the part of the store that knows a key before anything is written.
-type finder interface {
-	Find(ctx context.Context, callerID, key string) (store.Accepted, error)
-}
-
 // failure is an answer that is not 2xx.
 type failure struct {
 	status int
@@ -205,14 +200,12 @@ func read(w http.ResponseWriter, r *http.Request) (notice.Request, error) {
 // else a new one. The repeat comes first: a child Sovereign repeats its request
 // until the expiry, which must neither cost quota nor fail on the clock.
 func (h handler) take(ctx context.Context, who caller.Caller, key string, req notice.Request, canonical []byte) (notice.Status, error) {
-	if f, ok := h.Store.(finder); ok {
-		first, err := f.Find(ctx, who.ID, key)
-		if err == nil {
-			return h.repeat(who, first, canonical)
-		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return notice.Status{}, err
-		}
+	first, err := h.Store.Find(ctx, who.ID, key)
+	if err == nil {
+		return h.repeat(who, first, canonical)
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return notice.Status{}, err
 	}
 
 	now := h.Clock.Now()
