@@ -100,7 +100,7 @@ is "the one way out is the parent's address" \
   "$(get parent CiliumNetworkPolicy notification '.spec.egress[] | select(.toFQDNs) | .toFQDNs[].matchName + ":" + .toPorts[0].ports[].port')" \
   notification.parent.example.org:443
 is "no submission port" "$(get parent CiliumNetworkPolicy notification '.spec.egress[].toPorts[].ports[].port' | sort -un | flat)" "53 443 4222 5432 6379 6443"
-is "no mail login" "$(grep -c 'notification-mail\|NOTIFICATION_MAIL_\|mail-login' "$TMP/parent.yaml" || true)" 0
+is "no mail login" "$(grep -c 'notification-mail\|NOTIFICATION_MAIL_' "$TMP/parent.yaml" || true)" 0
 TOKEN='.spec.template.spec.volumes[] | select(.name == "parent-token") | .projected.sources[0].serviceAccountToken'
 is "the token's audience" "$(get parent Deployment notification "$TOKEN | .audience")" https://notification.parent.example.org/callers/d-0123
 is "the token lives 600 seconds" "$(get parent Deployment notification "$TOKEN | .expirationSeconds")" 600

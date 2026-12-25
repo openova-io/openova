@@ -58,7 +58,8 @@ mail:
   # password of the send-only user, key "password"; the login name is
   # fromUser, the name of the user in the mail server (value notifyDomain.user
   # of bp-stalwart-sovereign). The mail server's setup writes it; this chart
-  # only creates it empty, so that the mount succeeds before that.
+  # only creates it empty (the entry of this name in generatedSecrets), so
+  # that the mount succeeds before that.
   loginSecret: mail-login
 
 # The parent Sovereign's service, read only in the mode "parent".
@@ -106,6 +107,15 @@ generatedSecrets:
     epoch: 1
     length: 32
     symbols: 0
+    scope: sa
+    serviceAccount: notification
+    sharedAcrossRegions: false
+  # The mail login (mail.loginSecret): empty until the mail server's setup
+  # writes it, mounted only while the service sends mail.
+  mail-login:
+    delivery: mounted
+    epoch: 1
+    placeholder: true
     scope: sa
     serviceAccount: notification
     sharedAcrossRegions: false
