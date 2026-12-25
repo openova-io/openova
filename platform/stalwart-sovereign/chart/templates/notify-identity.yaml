@@ -145,19 +145,24 @@ trap 'rm -f /tmp/principal.json /tmp/answer.json /tmp/service.json /tmp/pin.json
 NOTIFY_SENDER="${NOTIFY_USER}@${NOTIFY_DOMAIN}"
 RECORDS="${K8S_API}/api/v1/namespaces/${RELEASE_NAMESPACE}/configmaps/${DNS_RECORDS_CONFIGMAP}"
 
+# The two logins reach curl on its standard input (-K -), so no process list
+# shows them. The admin password is letters and digits (admin-secret.yaml).
+admin_login() { printf 'user = "admin:%s"\n' "${ADMIN_PASSWORD}"; }
+api_login() { printf 'header = "Authorization: Bearer %s"\n' "${K8S_TOKEN}"; }
+
 # admin <method> <path> [body file]: one call of the admin API; sets code and a.
 admin() {
   if [ -n "${3:-}" ]; then
-    code="$(curl -sS -m 30 -o /tmp/answer.json -w '%{http_code}' -u "admin:${ADMIN_PASSWORD}" -H "Content-Type: application/json" \
+    code="$(admin_login | curl -sS -m 30 -K - -o /tmp/answer.json -w '%{http_code}' -H "Content-Type: application/json" \
       -X "$1" "${STALWART_URL}$2" -d "@$3")" || code=000
   else
-    code="$(curl -sS -m 30 -o /tmp/answer.json -w '%{http_code}' -u "admin:${ADMIN_PASSWORD}" -X "$1" "${STALWART_URL}$2")" || code=000
+    code="$(admin_login | curl -sS -m 30 -K - -o /tmp/answer.json -w '%{http_code}' -X "$1" "${STALWART_URL}$2")" || code=000
   fi
   a="$(answer)"
 }
 # patch_records: merges /tmp/dkim.json into the records ConfigMap; sets code.
 patch_records() {
-  code="$(curl -sS -m 10 --cacert "${CACERT}" -H "Authorization: Bearer ${K8S_TOKEN}" \
+  code="$(api_login | curl -sS -m 10 -K - --cacert "${CACERT}" \
     -H "Content-Type: application/merge-patch+json" -o /dev/null -w '%{http_code}' \
     -X PATCH "${RECORDS}" -d @/tmp/dkim.json)" || code=000
   rm -f /tmp/dkim.json
@@ -212,7 +217,7 @@ log "DKIM records of ${NOTIFY_DOMAIN} stored"
 
 # 8d. The user that may only send. It keeps its login while the user exists and
 # the ConfigMap says that OpenBao holds the login of this address.
-code="$(curl -sS -m 10 --cacert "${CACERT}" -H "Authorization: Bearer ${K8S_TOKEN}" \
+code="$(api_login | curl -sS -m 10 -K - --cacert "${CACERT}" \
   -o /tmp/notify-answer.json -w '%{http_code}' "${RECORDS}")" || code=000
 if [ "${code}" != "200" ]; then log "the records ConfigMap cannot be read (HTTP ${code}); the Job retries"; exit 1; fi
 stored=0

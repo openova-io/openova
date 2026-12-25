@@ -221,7 +221,8 @@ grep -qE '^\s+- port: 9187' "$TMP/primary.yaml" || {
   echo "FAIL: primary-side NetworkPolicy missing the operator metrics port (9187)." >&2
   exit 1
 }
-grep -A3 'kubernetes.io/metadata.name: opentelemetry' "$TMP/primary.yaml" | grep -qE '^\s+- port: 9187' || {
+out="$(grep -A3 'kubernetes.io/metadata.name: opentelemetry' "$TMP/primary.yaml" || true)"
+grep -qE '^\s+- port: 9187' <<<"$out" || {
   echo "FAIL: primary-side NetworkPolicy does not admit the metrics collector to the metrics port (9187): no alert would see a database that stopped archiving." >&2
   exit 1
 }
@@ -333,7 +334,8 @@ grep -qE '^\s+- port: 9187' "$TMP/replica.yaml" || {
   echo "FAIL: replica-side NetworkPolicy missing the operator metrics port (9187)." >&2
   exit 1
 }
-grep -A3 'kubernetes.io/metadata.name: opentelemetry' "$TMP/replica.yaml" | grep -qE '^\s+- port: 9187' || {
+out="$(grep -A3 'kubernetes.io/metadata.name: opentelemetry' "$TMP/replica.yaml" || true)"
+grep -qE '^\s+- port: 9187' <<<"$out" || {
   echo "FAIL: replica-side NetworkPolicy does not admit the metrics collector to the metrics port (9187): no alert would see a database that stopped archiving." >&2
   exit 1
 }

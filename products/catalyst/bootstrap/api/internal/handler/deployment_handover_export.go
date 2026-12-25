@@ -191,13 +191,10 @@ func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID
 		wg.Add(1)
 		go func(keys []string) {
 			defer wg.Done()
-			deadline := time.Now().Add(fileWait)
-			regionKey := kubeconfigroute.LandedKey(dir, depID, keys, deadline, pollInt)
-			path := filepath.Join(dir, depID+"-"+regionKey+".yaml")
-			raw, ok := h.waitForSecondaryKubeconfig(path, time.Until(deadline), pollInt, depID, regionKey)
+			raw, regionKey, ok := h.waitForSecondaryKubeconfig(dir, depID, keys, fileWait, pollInt)
 			if !ok {
 				h.log.Error("d16-export: kubeconfig never landed on mothership; chroot will see 1 fewer cluster than expected",
-					"id", depID, "region", regionKey, "path", path, "budget", fileWait.String(),
+					"id", depID, "region", regionKey, "dir", dir, "budget", fileWait.String(),
 				)
 				return
 			}
@@ -209,9 +206,9 @@ func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID
 	wg.Wait()
 }
 
-// waitForSecondaryKubeconfig polls for the kubeconfig file at path to appear
-// AND to describe a cluster a client can be built from, within budget. Returns
-// (bytes, true) on success, (nil, false) on timeout. Emits a single
+// waitForSecondaryKubeconfig polls for the kubeconfig file of one region, under
+// any of its keys, to appear AND to describe a cluster a client can be built
+// from, within budget. Returns (bytes, key, true) on success. Emits a single
 // `d16-export: waiting on secondary kubeconfig` log every 30s so the
 // catalyst-api journal shows progress instead of going silent.
 //
@@ -259,18 +256,20 @@ func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID
 // Per-region by construction: exportSecondaryKubeconfigsToChild fans out one
 // goroutine per region key, each with its own path, so one region's unusable
 // document can neither delay nor displace another's.
-func (h *Handler) waitForSecondaryKubeconfig(path string, budget, poll time.Duration, depID, regionKey string) ([]byte, bool) {
+func (h *Handler) waitForSecondaryKubeconfig(dir, depID string, keys []string, budget, poll time.Duration) ([]byte, string, bool) {
 	deadline := time.Now().Add(budget)
 	logEvery := 30 * time.Second
 	nextLog := time.Now().Add(logEvery)
 	var lastDefects []string
 	lastBytes := 0
 	for {
+		regionKey := kubeconfigroute.LandedKey(dir, depID, keys)
+		path := filepath.Join(dir, depID+"-"+regionKey+".yaml")
 		raw, err := os.ReadFile(path)
 		if err == nil && len(raw) > 0 {
 			defects := secondaryKubeconfigDefects(string(raw))
 			if len(defects) == 0 {
-				return raw, true
+				return raw, regionKey, true
 			}
 			lastDefects, lastBytes = defects, len(raw)
 		}
@@ -281,7 +280,7 @@ func (h *Handler) waitForSecondaryKubeconfig(path string, budget, poll time.Dura
 					"bytes", lastBytes, "missing", strings.Join(lastDefects, ","),
 				)
 			}
-			return nil, false
+			return nil, regionKey, false
 		}
 		if time.Now().After(nextLog) {
 			h.log.Info("d16-export: waiting on secondary kubeconfig PUT-back",

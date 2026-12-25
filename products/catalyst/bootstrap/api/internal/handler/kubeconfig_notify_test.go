@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -88,6 +89,7 @@ func putKubeconfigOK(t *testing.T, h *Handler, id, bearer, region string) {
 
 func TestKubeconfigPutRegistersEachRegion(t *testing.T) {
 	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
 	stub := startNoticeStub(t, func(n int, w http.ResponseWriter, _ *http.Request) {
 		if n == 1 {
 			<-hold
@@ -96,7 +98,11 @@ func TestKubeconfigPutRegistersEachRegion(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// After the stub's own cleanup, so before it: a test that fails early must
+	// not leave the stub waiting for the call it holds.
+	t.Cleanup(release)
 	h, _, id, bearer := makePutFixture(t, "phase1-watching")
+	setRegions(t, h, id, "region-a", "region-b")
 	withNotifySeams(t, nil)
 
 	// The service holds the first call; both PUTs are answered all the same,
@@ -104,7 +110,7 @@ func TestKubeconfigPutRegistersEachRegion(t *testing.T) {
 	putKubeconfigOK(t, h, id, bearer, "")
 	waitForNotify(t, "the first registration", func() bool { return len(stub.requests()) == 1 })
 	putKubeconfigOK(t, h, id, bearer, "region-b-1")
-	close(hold)
+	release()
 	waitForRegistrations(t)
 
 	seen := stub.requests()
@@ -129,6 +135,7 @@ func TestKubeconfigPutRegistersEachRegion(t *testing.T) {
 func TestRegistrationNeedsEveryRegion(t *testing.T) {
 	stub := startNoticeStub(t, noticeAnswer(http.StatusNoContent, ""))
 	h, _, id, bearer := makePutFixture(t, "phase1-watching")
+	setRegions(t, h, id, "region-a", "region-b")
 	tries := make(chan struct{}, 1000)
 	withNotifySeams(t, func(path string) ([]byte, error) {
 		if strings.HasSuffix(path, "-region-b-1.yaml") {

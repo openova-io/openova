@@ -144,6 +144,21 @@ cnpg:
   database: notification
   sslMode: require
   credentialsDir: /var/run/openova/db
+  # Decision record 0036, B1: the write-ahead log archive and one base backup a
+  # day. On as soon as the installer passes the bucket; off without one.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # A Secret in the Cluster's namespace with the keys s3-access-key,
+      # s3-secret-key and s3-region.
+      secretName: object-storage
   cluster:
     instances: 1
     imageName: proxy-ghcr/cloudnative-pg/postgresql:16.4

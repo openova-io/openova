@@ -115,6 +115,9 @@ func makePutFixture(t *testing.T, status string) (*Handler, string, string, stri
 	// WaitGroup still awaits their goroutine.
 	h.dynamicFactory = fakeDynamicFactoryFromObjects(makeReadyHR("bp-cilium"))
 	h.phase1WatchTimeout = 500 * time.Millisecond
+	// A record of two regions waits after its own watch for the other region
+	// (everyRegionInstalled): the same bound, not the hours of a real install.
+	h.phase1RegionGateBudget = 500 * time.Millisecond
 	var phase1WG sync.WaitGroup
 	h.phase1WatchWG = &phase1WG
 	t.Cleanup(phase1WG.Wait)

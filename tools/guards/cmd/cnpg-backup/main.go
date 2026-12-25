@@ -57,6 +57,7 @@ var noInstance = map[string]string{
 
 // noKit names a chart with a Cluster that no kit release installs.
 var noKit = map[string]string{
+	"bp-notification":     "installed by choice, not by the kit: its backup is on when the installer gives it the bucket",
 	"bp-temporal":         "installed by choice, not by the kit: its backup is on when the installer gives it the bucket",
 	"bp-wordpress-tenant": "installed per Organization: an Organization's namespace holds no key of the object store, as the one key opens the whole bucket (decision record 0036, B5)",
 }

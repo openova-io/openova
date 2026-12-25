@@ -64,3 +64,12 @@ spec:
   resources:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+{{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
+{{- $backup := (dict "backup" .Values.cnpg.backup "name" (include "notification.cnpgClusterName" .) "namespace" .Release.Namespace) }}
+{{- with include "notification.cnpgBackupSpec" $backup }}
+{{- . | nindent 2 }}
+{{- end }}
+{{- with include "notification.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}

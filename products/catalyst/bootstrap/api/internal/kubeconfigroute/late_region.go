@@ -79,20 +79,15 @@ func ExportKeys(regions []provisioner.RegionSpec, onDisk []string) [][]string {
 	return out
 }
 
-// LandedKey waits until a kubeconfig is stored in dir under one of the keys
-// and returns that key, or the first key when the deadline passes.
-func LandedKey(dir, depID string, keys []string, deadline time.Time, poll time.Duration) string {
-	for {
-		for _, key := range keys {
-			if _, err := os.Stat(filepath.Join(dir, depID+"-"+key+".yaml")); err == nil {
-				return key
-			}
+// LandedKey returns the key under which a kubeconfig is stored in dir, or the
+// first key while there is none. The export asks it at each round of its wait.
+func LandedKey(dir, depID string, keys []string) string {
+	for _, key := range keys {
+		if _, err := os.Stat(filepath.Join(dir, depID+"-"+key+".yaml")); err == nil {
+			return key
 		}
-		if len(keys) == 1 || time.Now().After(deadline) {
-			return keys[0]
-		}
-		time.Sleep(poll)
 	}
+	return keys[0]
 }
 
 // reportedBefore reports whether a kubeconfig of one of the keys was stored in

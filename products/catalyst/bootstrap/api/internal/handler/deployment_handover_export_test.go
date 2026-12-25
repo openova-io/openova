@@ -189,8 +189,7 @@ func runExportWithFakeChroot(t *testing.T, h *Handler, dep *Deployment, fqdn, de
 		wg.Add(1)
 		go func(regionKey string) {
 			defer wg.Done()
-			path := filepath.Join(dir, depID+"-"+regionKey+".yaml")
-			raw, ok := h.waitForSecondaryKubeconfig(path, fileWait, pollInt, depID, regionKey)
+			raw, _, ok := h.waitForSecondaryKubeconfig(dir, depID, []string{regionKey}, fileWait, pollInt)
 			if !ok {
 				return
 			}

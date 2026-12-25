@@ -6,7 +6,9 @@
 #       static target is the node's or the pod's own address, a discovery is of
 #       role pod and selects spec.nodeName = the collector's node, and no other
 #       discovery is used;
-#   N2  no two jobs read the same path of the same target;
+#   N2  no two jobs read the same path of the same target: the same static
+#       address, or by discovery the same pods (label, namespace) on the port
+#       the job keeps;
 #   N3  the kubelet jobs forward the families the platform reads and no other:
 #       the metric store's limits are sized for them
 #       (platform/mimir/chart/values.yaml);
@@ -68,7 +70,10 @@ n1() {
 
 n2() {
   local got
-  got="$(yq -N "$jobs | (.metrics_path // \"/metrics\") + \" \" + (.static_configs[] | .targets[])" "$1" | sort | uniq -d)"
+  got="$({
+    yq -N "$jobs | select(has(\"static_configs\")) | (.metrics_path // \"/metrics\") + \" \" + (.static_configs[] | .targets[])" "$1"
+    yq -N "$jobs | select(has(\"kubernetes_sd_configs\")) | (.metrics_path // \"/metrics\") + \" \" + ((.relabel_configs // []) | map(select(.action == \"keep\") | .regex) | join(\",\")) + \" \" + (.kubernetes_sd_configs[] | ((.selectors // []) | map(.label // \"any\") | join(\",\")) + \" \" + ((.namespaces.names // [\"any\"]) | .[]))" "$1"
+  } | sort | uniq -d)"
   [ -z "$got" ] || { echo "    read by two jobs: '$got'"; return 1; }
 }
 
@@ -146,6 +151,22 @@ static_configs:
   - targets: ["${env:OTEL_K8S_NODE_IP}:10250"]
 EOF
 mutate e n2 "a second job on the kubelet's container metrics"
+job g <<'EOF'
+metrics_path: /metrics
+kubernetes_sd_configs:
+  - role: pod
+    namespaces:
+      names: [org-services, gitea]
+    selectors:
+      - role: pod
+        field: "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
+        label: "cnpg.io/podRole=instance"
+relabel_configs:
+  - source_labels: [__meta_kubernetes_pod_container_port_number]
+    regex: "9187"
+    action: keep
+EOF
+mutate g n2 "a second job on the pods of a discovery"
 cat > "$tmp/f-v.yaml" <<'EOF'
 opentelemetry-collector:
   config:
