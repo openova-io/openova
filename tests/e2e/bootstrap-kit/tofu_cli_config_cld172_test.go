@@ -51,8 +51,22 @@ var (
 	cldMethods  = []string{"provider_installation", "oci_mirror", "direct", "network_mirror", "filesystem_mirror", "dev_overrides"}
 )
 
+// cldObject is one object of a Flux path: as kustomize built it, and as Flux
+// applies it after the post-build substitution.
+type cldObject struct{ built, applied map[string]any }
+
 // cldRender builds the Flux paths and substitutes each object as Flux does.
 func cldRender(t *testing.T, root string) []map[string]any {
+	t.Helper()
+	var docs []map[string]any
+	for _, o := range cldObjects(t, root, cldPaths, cldToday(t, root)) {
+		docs = append(docs, o.applied)
+	}
+	return docs
+}
+
+// cldToday reads the variables of tests/fixtures/variables/today.env.
+func cldToday(t *testing.T, root string) map[string]string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Clean(filepath.Join(root, "tests", "fixtures", "variables", "today.env")))
 	if err != nil {
@@ -64,11 +78,17 @@ func cldRender(t *testing.T, root string) []map[string]any {
 			vars[k] = v
 		}
 	}
+	return vars
+}
+
+// cldObjects builds paths and substitutes vars in each object as Flux does.
+func cldObjects(t *testing.T, root string, paths []string, vars map[string]string) []cldObject {
+	t.Helper()
 	opts := krusty.MakeDefaultOptions()
 	opts.LoadRestrictions = types.LoadRestrictionsNone
 	opts.PluginConfig = types.DisabledPluginConfig()
-	var docs []map[string]any
-	for _, p := range cldPaths {
+	var objects []cldObject
+	for _, p := range paths {
 		m, err := krusty.MakeKustomizer(opts).Run(filesys.MakeFsOnDisk(), filepath.Join(root, p))
 		if err != nil {
 			t.Fatalf("kustomize build %s: %v", p, err)
@@ -78,6 +98,10 @@ func cldRender(t *testing.T, root string) []map[string]any {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var o cldObject
+			if err := yaml.Unmarshal(text, &o.built); err != nil {
+				t.Fatalf("%s: %v", r.CurId(), err)
+			}
 			if r.GetAnnotations()["kustomize.toolkit.fluxcd.io/substitute"] != "disabled" {
 				s, err := cldSubstitute(string(text), vars)
 				if err != nil {
@@ -85,14 +109,13 @@ func cldRender(t *testing.T, root string) []map[string]any {
 				}
 				text = []byte(s)
 			}
-			var d map[string]any
-			if err := yaml.Unmarshal(text, &d); err != nil {
+			if err := yaml.Unmarshal(text, &o.applied); err != nil {
 				t.Fatalf("%s: %v", r.CurId(), err)
 			}
-			docs = append(docs, d)
+			objects = append(objects, o)
 		}
 	}
-	return docs
+	return objects
 }
 
 // cldSubstitute is Flux's post-build substitution: $$ is one $, ${NAME} its

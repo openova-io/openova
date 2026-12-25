@@ -1880,7 +1880,7 @@ run "catalog_is_the_verified_kit_artifact" {
   }
 
   assert {
-    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "GitRepository") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "FIRE_CUTOVER_ON_HANDOVER")
+    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "GitRepository") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "FIRE_CUTOVER_ON_HANDOVER")
     error_message = "SOV-510: the control plane's flux bootstrap must read the catalogue from the verified OCIRepository catalog at the tag of RELEASE_VERSION, with no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 }

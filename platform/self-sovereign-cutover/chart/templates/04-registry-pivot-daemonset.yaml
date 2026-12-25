@@ -732,7 +732,7 @@ spec:
               mountPath: /host/etc/rancher/k3s
           command: ["/bin/sh", "/usr/local/bin/pivot.sh"]
           resources:
-            requests: { cpu: 25m, memory: 32Mi }
+            requests: { cpu: 20m, memory: 32Mi }
             limits:   { memory: 128Mi }
       volumes:
         # #3647: containerd host-mirror dir (k3s default data-dir; no

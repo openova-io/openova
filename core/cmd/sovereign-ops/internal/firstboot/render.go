@@ -148,61 +148,45 @@ func pick(cond bool, yes, no string) string {
 	return no
 }
 
+// renderCilium writes the first boot's Helm values of the network agent. They
+// are the kit's own (chart bp-cilium and slot 01), so that Flux's first
+// reconcile leaves the running agent as it is;
+// products/catalyst/bootstrap/api/internal/provisioner/cilium_values_parity_test.go
+// holds the template to that, and the goldens hold this text to the template.
 func renderCilium(v Values) (string, error) {
-	host := ""
-	if v.Bool("gateway_host_network") {
-		host = "  hostNetwork:\n    enabled: true\n"
+	host := pick(v.Bool("gateway_host_network"), "true", "false")
+	var subs struct {
+		MTU json.Number `json:"CILIUM_MTU"`
 	}
-	return `cluster:
-  name: "` + v.Str("cluster_mesh_name") + `"
-  id: ` + v.Str("cluster_mesh_id") + `
+	if err := yaml.Unmarshal([]byte(v.Str("provider_substitutes_yaml")), &subs); err != nil {
+		return "", fmt.Errorf("provider_substitutes_yaml: %w", err)
+	}
+	mtu := coalesce(subs.MTU.String(), "1500")
+	return `cluster: {name: "` + v.Str("cluster_mesh_name") + `",id: ` + v.Str("cluster_mesh_id") + `}
 kubeProxyReplacement: true
 k8sServiceHost: NODE_IP_PLACEHOLDER
 k8sServicePort: 6443
+k8s: {apiServerURLs: null}
+debug: {verbose: null}
+nodePort: {addresses: null}
+policyCIDRMatchMode: null
 routingMode: native
 ipv4NativeRoutingCIDR: "` + v.Str("pod_supernet") + `"
 autoDirectNodeRoutes: true
-bpf:
-  masquerade: true
-ipam:
-  mode: kubernetes
-encryption:
-  enabled: true
-  type: wireguard
-gatewayAPI:
-  enabled: true
-  gatewayClass:
-    create: "true"
-` + host + `envoy:
-  enabled: true
-
-envoyConfig:
-  enabled: true
-l7Proxy: true
-hubble:
-  enabled: true
-  relay:
-    enabled: false
-  ui:
-    enabled: false
-  metrics:
-    enabled: null
-    serviceMonitor:
-      enabled: false
-l2announcements:
-  enabled: false
-operator:
-  replicas: 1
-resources:
-  requests:
-    cpu: 100m
-    memory: 256Mi
-  limits:
-    memory: 1Gi
-prometheus:
-  enabled: false
-  serviceMonitor:
-    enabled: false
+MTU: ` + mtu + `
+bpf: {masquerade: true,preallocateMaps: true}
+socketLB: {hostNamespaceOnly: true}
+ipam: {mode: kubernetes}
+encryption: {enabled: true,type: wireguard,nodeEncryption: true}
+gatewayAPI: {enabled: true,enableAlpn: true,enableAppProtocol: true,gatewayClass: {create: "true"},hostNetwork: {enabled: ` + host + `,nodes: {matchLabels: {catalyst.openova.io/node-role: edge}}}}
+nodeIPAM: {enabled: ` + host + `}
+envoyConfig: {enabled: true}
+envoy: {streamIdleTimeoutDurationSeconds: 3600,log: {accessLogEnabled: false},securityContext: {capabilities: {envoy: [NET_ADMIN,SYS_ADMIN,NET_BIND_SERVICE],keepCapNetBindService: true}},extraHostPathMounts: [{name: coraza-filter,mountPath: &c /var/lib/openova/coraza-filter,hostPath: *c,hostPathType: DirectoryOrCreate,readOnly: true}],tolerations: &t [{key: catalyst.openova.io/edge,operator: Exists,effect: NoSchedule},{operator: Exists}]}
+tolerations: *t
+podAnnotations: {A_/cilium-agent: &u unconfined,A_/config: *u,A_/mount-cgroup: *u,A_/apply-sysctl-overwrites: *u,A_/mount-bpf-fs: *u,A_/clean-cilium-state: *u,A_/install-cni-binaries: *u}
+hubble: {metrics: {enabled: [dns,drop,flow,policy]},redact: {enabled: true,http: {urlQuery: true,userInfo: true}}}
+operator: {replicas: 1,rollOutPods: true}
+resources: {requests: {cpu: 100m,memory: 384Mi},limits: {memory: 1Gi}}
 `, nil
 }
 
@@ -266,9 +250,9 @@ func renderFlux(v Values) (string, error) {
 		w("  insecure: true")
 	}
 	w("  ref:", `    tag: "`+coalesce(vars["RELEASE_VERSION"], "RELEASE_VERSION-is-empty")+`"`,
-		"  verify:", "    provider: cosign", "    secretRef:", "      name: release-signing-key",
-		"---", "apiVersion: kustomize.toolkit.fluxcd.io/v1", "kind: Kustomization", "metadata:",
-		"  name: sovereign-root", "  namespace: flux-system", "spec:", "  interval: 5m", "  retryInterval: 1m")
+		"  verify: {provider: cosign,secretRef: {name: release-signing-key}}",
+		"---", "apiVersion: kustomize.toolkit.fluxcd.io/v1", "kind: Kustomization",
+		"metadata: {name: sovereign-root,namespace: flux-system}", "spec:", "  interval: 5m", "  retryInterval: 1m")
 	role := v.Str("sovereign_region_role")
 	path := v.Str("provider_overlay_path") + "/root/" + role
 	if v.Bool("render_region_kustomization") {
@@ -278,7 +262,7 @@ func renderFlux(v Values) (string, error) {
 		}
 		path = "./clusters/_template/root/" + form + "-" + role
 	}
-	w("  path: "+path, "  prune: true", "  sourceRef:", "    kind: OCIRepository", "    name: catalog",
+	w("  path: "+path, "  prune: true", "  sourceRef: {kind: OCIRepository,name: catalog}",
 		"  postBuild:", "    substituteFrom:", "      - kind: ConfigMap", "        name: sovereign-variables")
 	var rings []string
 	if err := json.Unmarshal([]byte(coalesce(vars["RINGS_DISABLED_JSON"], "[]")), &rings); err != nil {
@@ -294,8 +278,8 @@ func renderFlux(v Values) (string, error) {
 			"                apiVersion: helm.toolkit.fluxcd.io/v2", "                kind: HelmRelease",
 			"                metadata:", "                  name: any")
 	}
-	w("---", "apiVersion: v1", "kind: ConfigMap", "metadata:", "  name: sovereign-variables",
-		"  namespace: flux-system", "data:")
+	w("---", "apiVersion: v1", "kind: ConfigMap",
+		"metadata: {name: sovereign-variables,namespace: flux-system}", "data:")
 	data, err := fluxData(v)
 	if err != nil {
 		return "", err
