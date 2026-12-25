@@ -45,7 +45,7 @@ type obsObjective struct {
 // obsWant are the platform's first objectives.
 var obsWant = []obsObjective{
 	{"catalyst-api-availability", "0.995", "up{job='catalyst-api'}", "catalyst-system", "Deployment", "catalyst-api", ""},
-	{"telemetry-node-scrape", "0.99", "up{job='kubelet-cadvisor'}", "opentelemetry", "DaemonSet", "opentelemetry-opentelemetry-collector", "node"},
+	{"telemetry-node-scrape", "0.99", "up{job='kubelet-cadvisor'}", "opentelemetry", "DaemonSet", "opentelemetry-opentelemetry-collector-agent", "node"},
 }
 
 // obsWindows are the windows of the error ratio; obsBurns the two alerts:
