@@ -143,11 +143,19 @@ func TestBootKeyReadFromRecordAfterOverwrite(t *testing.T) {
 			t.Fatalf("%s: credentialHolds %v %v", mode, ok, err)
 		}
 	}
-	f := newFixture(t, "supplied")
-	f.own.data[bootPath] = map[string]string{"huawei-ak": "own-ak", "huawei-sk": "own-sk", "huawei-project-id": "p-1"}
-	_, err := run(ctx, f.cfg, f.d)
-	if err == nil || !strings.Contains(err.Error(), "the Sovereign's own cloud key is the bootstrap key") || len(f.identity.calls) != 0 {
-		t.Fatalf("no record: %v, %v", err, f.identity.calls)
+	// One equal part is enough: revoking the bootstrap key would end that part
+	// of the own key too. The own key of the fixture names no project.
+	for name, boot := range map[string]map[string]string{
+		"no record":           {"huawei-ak": "own-ak", "huawei-sk": "own-sk", "huawei-project-id": "p-1"},
+		"the access key only": {"huawei-ak": "own-ak", "huawei-sk": "boot-sk", "huawei-project-id": "p-1"},
+		"the secret key only": {"huawei-ak": "boot-ak", "huawei-sk": "own-sk", "huawei-project-id": "p-1"},
+	} {
+		f := newFixture(t, "supplied")
+		f.own.data[bootPath] = boot
+		_, err := run(ctx, f.cfg, f.d)
+		if err == nil || !strings.Contains(err.Error(), "the Sovereign's own cloud key is the bootstrap key") || len(f.identity.calls) != 0 {
+			t.Fatalf("%s: %v, %v", name, err, f.identity.calls)
+		}
 	}
 }
 

@@ -51,7 +51,7 @@ func (p *pivot) ownKey(ctx context.Context) (creds map[string]string, why string
 	if len(missing) > 0 {
 		return nil, fmt.Sprintf("the key at %s lacks the credential %s of the bootstrap key", path, strings.Join(missing, ", ")), true, nil
 	}
-	if sameKey(creds, p.boot) {
+	if SharesKey(creds, p.boot) {
 		return nil, "the key at " + path + " is the bootstrap key, which the parent holds", true, nil
 	}
 	return creds, "", true, nil
@@ -134,7 +134,7 @@ func (p *pivot) installCredential(ctx context.Context) (string, map[string]strin
 			return "", nil, fmt.Errorf("provider-identity rotate answered a key without the credential %s", k)
 		}
 	}
-	if sameKey(minted.Credentials, p.boot) {
+	if SharesKey(minted.Credentials, p.boot) {
 		return "", nil, errors.New("provider-identity rotate answered the bootstrap key")
 	}
 	if err := p.kv.put(ctx, p.ownKeyPath(), map[string]interface{}{"credentials": minted.Credentials, "identity": minted.Identity,
@@ -185,8 +185,35 @@ func (p *pivot) probeSupplied(ctx context.Context, creds map[string]string) (str
 	return "the cloud accepts it", nil
 }
 
-// sameKey tells whether a holds the key b; an empty b, the bootstrap key of a
-// pack without a cloud key, is no key at all.
+// placeField tells whether a field of a key says only where the key works.
+// Two keys of one project share it. Every other field identifies the key, also
+// one this code does not know. The console's route for the key (catalyst-api,
+// package ownerkey) has the same rule.
+func placeField(name string) bool {
+	return strings.HasSuffix(name, "project") || strings.HasSuffix(name, "project_id") || strings.HasSuffix(name, "region")
+}
+
+// SharesKey tells whether own is, in whole or in part, the bootstrap key boot:
+// one equal identifying field is enough, for the end of the bootstrap key would
+// end that part of own too. A boot without an identifying field cannot be told
+// apart, so the answer is yes; an empty boot, the one of a pack without a cloud
+// key, is no key at all.
+func SharesKey(own, boot map[string]string) bool {
+	compared := false
+	for k, v := range boot {
+		if v == "" || placeField(k) {
+			continue
+		}
+		if own[k] == v {
+			return true
+		}
+		compared = true
+	}
+	return !compared && len(boot) > 0
+}
+
+// sameKey tells whether a holds every field of the key b, for the records of a
+// rotation; an empty b is no key at all.
 func sameKey(a, b map[string]string) bool {
 	if len(b) == 0 {
 		return false

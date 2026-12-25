@@ -601,11 +601,11 @@ func (p *pivot) env() []string {
 	return env
 }
 
-// step is one sub-step: holds tells whether a sub-step marked done still
-// stands, do runs it and returns its evidence and status facts.
 // chainStep is the cutover step that runs this command.
 const chainStep = "ownership-pivot"
 
+// step is one sub-step: holds tells whether a sub-step marked done still
+// stands, do runs it and returns its evidence and status facts.
 type step struct {
 	name  string
 	holds func(ctx context.Context) (bool, string, error)
@@ -629,9 +629,10 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	// It runs before the values are cut out of the error, which drops the
 	// error's kind.
 	defer func() {
-		if patch := ownerwait.Patch(err, chainStep, d.now(), red.clean, status); patch != nil {
-			_ = d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
-		}
+		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(err, chainStep, d.now(), red.clean, status), red.clean,
+			func(patch map[string]string) error {
+				return d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
+			})
 	}()
 	// From a Secret, the keys of the bootstrap cloud key are the ones the
 	// pack's own module writes there: the run reads them from the pack of the

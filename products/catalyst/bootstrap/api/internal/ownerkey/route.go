@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -81,7 +82,7 @@ var (
 	refuseClosed   = refusal{http.StatusConflict, "not-requested", "The cutover does not ask for a cloud key now. Nothing was stored."}
 	refuseRunning  = refusal{http.StatusConflict, "key-in-use", "The cutover is working with the stored key right now. Try again when this step has ended."}
 	refuseBody     = refusal{http.StatusBadRequest, "invalid-body", "Send every requested field once, each filled in, and nothing else."}
-	refuseSame     = refusal{http.StatusUnprocessableEntity, "bootstrap-key", "This is the key the Sovereign was built with. Create a new key at the cloud and supply that one."}
+	refuseSame     = refusal{http.StatusUnprocessableEntity, "bootstrap-key", "This is, in whole or in part, the key the Sovereign was built with. Create a new key at the cloud and supply every part of that one."}
 	refuseNoRecord = refusal{http.StatusServiceUnavailable, "cannot-compare", "The key could not be compared with the key the Sovereign was built with. Nothing was stored."}
 	refuseStore    = refusal{http.StatusBadGateway, "store-failed", "The secret store did not take the key. Try again."}
 )
@@ -93,7 +94,8 @@ func (rt *Route) Put(w http.ResponseWriter, r *http.Request) {
 		rt.refuse(w, r, claims, "", refuseSession)
 		return
 	}
-	if !clusterwrite.OwnerTier(claims) {
+	// The tier of a session bound to one Organization is its tier there.
+	if !clusterwrite.OwnerTier(claims) || strings.TrimSpace(claims.Org) != "" {
 		rt.refuse(w, r, claims, "", refuseTier)
 		return
 	}
@@ -124,6 +126,7 @@ func (rt *Route) store(r *http.Request) (string, *refusal) {
 	}
 	status, err := rt.deps.Status(ctx)
 	if err != nil {
+		rt.log.Error("own cloud key refused: the cutover status is unreadable", "err", err)
 		return "", &refuseStatus
 	}
 	view := ViewOf(status)
@@ -149,6 +152,8 @@ func (rt *Route) store(r *http.Request) (string, *refusal) {
 	if err := store.PutKVv2(ctx, storeMount, "catalyst/cloud/"+req.Provider+"/sovereign", map[string]any{
 		"credentials": creds, "mode": "supplied", "storedAt": rt.now().UTC().Format(time.RFC3339),
 	}); err != nil {
+		// Not the error: the store may have quoted the body in it.
+		rt.log.Error("own cloud key refused: the secret store did not take it", "provider", req.Provider, "kind", storeKind(ctx, err))
 		return req.Provider, &refuseStore
 	}
 	return req.Provider, nil
@@ -198,9 +203,32 @@ func readKey(r *http.Request, fields []string) (map[string]string, bool) {
 	return out, len(out) == len(body.Credentials)
 }
 
+// storeKind says of a refused write only what kind of failure it was.
+func storeKind(ctx context.Context, err error) string {
+	var net net.Error
+	switch {
+	case ctx.Err() != nil:
+		return "the request ended"
+	case errors.As(err, &net) && net.Timeout():
+		return "timeout"
+	case errors.As(err, &net):
+		return "not reached"
+	default:
+		return "refused"
+	}
+}
+
+// placeField tells whether a field of a key says only where the key works.
+// Two keys of one project share it. Every other field identifies the key, also
+// one this code does not know. The ownership pivot has the same rule.
+func placeField(name string) bool {
+	return strings.HasSuffix(name, "project") || strings.HasSuffix(name, "project_id") || strings.HasSuffix(name, "region")
+}
+
 // isBootstrapKey compares the key with the one of the bring-up, as the pivot
-// does: the same key is the one whose every field is equal. What cannot be
-// compared is an error, never "different".
+// does: one equal identifying field makes it that key, for the end of the
+// bootstrap key would end that part too. What cannot be compared is an error,
+// never "different". No error holds a value.
 func (rt *Route) isBootstrapKey(ctx context.Context, status, creds map[string]string) (bool, error) {
 	var names map[string]string
 	if !parse(status[bootstrapSecretKeysKey], &names) || len(names) == 0 {
@@ -210,13 +238,20 @@ func (rt *Route) isBootstrapKey(ctx context.Context, status, creds map[string]st
 	if err != nil {
 		return false, err
 	}
-	same := true
+	same, compared := false, false
 	for field, key := range names {
+		if placeField(field) {
+			continue
+		}
 		held := strings.TrimSpace(string(data[key]))
 		if held == "" {
 			return false, errors.New("the bootstrap Secret does not hold every recorded field")
 		}
-		same = same && creds[field] == held
+		compared = true
+		same = same || creds[field] == held
+	}
+	if !compared {
+		return false, errors.New("the status records no field that identifies the bootstrap key")
 	}
 	return same, nil
 }

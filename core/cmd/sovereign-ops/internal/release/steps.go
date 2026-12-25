@@ -210,18 +210,6 @@ func (r *releaser) bootKey(ctx context.Context) (map[string]string, error) {
 	return boot, nil
 }
 
-func sameKey(a, b map[string]string) bool {
-	if len(b) == 0 {
-		return false
-	}
-	for k, v := range b {
-		if a[k] != v {
-			return false
-		}
-	}
-	return true
-}
-
 // oldKeyDead probes the cloud with key: true when the cloud rejects it.
 func (r *releaser) oldKeyDead(ctx context.Context, key map[string]string) (bool, error) {
 	in, err := json.Marshal(map[string]interface{}{"credentials": key})
@@ -267,10 +255,10 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 	if len(boot) == 0 {
 		return "the pack declares no bootstrap key: nothing to revoke", nil, nil
 	}
-	if r.kit.mode == "minted" && sameKey(own, boot) {
+	if r.kit.mode == "minted" && pivot.SharesKey(own, boot) {
 		return "", nil, errors.New("the Sovereign's own cloud key is the bootstrap key: ownership-pivot has not replaced it")
 	}
-	if sameKey(own, boot) {
+	if pivot.SharesKey(own, boot) {
 		return "", nil, errors.New("the Sovereign's own cloud key is the bootstrap key: the bring-up drivers would keep the key this step proves dead")
 	}
 	keys, err := pivot.BootstrapSecretKeys(r.status)

@@ -157,6 +157,25 @@ func TestAStartThatFailsDoesNotLoseTheKey(t *testing.T) {
 	}
 }
 
+// withPlace lets the bootstrap key and the request name a project as well.
+func withPlace(r *rig) {
+	r.status[RequestKey] = `{"provider":"aws","fields":["access_key","project_id","secret_key"]}`
+	r.status[bootstrapSecretKeysKey] = `{"access_key":"id","project_id":"project","secret_key":"sec"}`
+	r.boot["project"] = []byte("p-1")
+}
+
+// TestAnotherKeyOfTheSameProject: the project says where a key works, not
+// which key it is.
+func TestAnotherKeyOfTheSameProject(t *testing.T) {
+	r := newRig()
+	withPlace(r)
+	w := r.put(owner, "application/json", `{"credentials":{"access_key":"`+markID+`","project_id":"p-1","secret_key":"`+markSecret+`"}}`)
+	if w.Code != http.StatusOK || len(r.store.writes) != 1 {
+		t.Fatalf("answer %d %s, writes %d", w.Code, w.Body, len(r.store.writes))
+	}
+	r.noKey(t, w)
+}
+
 func TestRefusals(t *testing.T) {
 	js := "application/json"
 	for _, tc := range []struct {
@@ -192,6 +211,15 @@ func TestRefusals(t *testing.T) {
 		{"text after the body", nil, owner, js, goodBody + goodBody, 400, "invalid-body"},
 		{"a body over the limit", nil, owner, js, goodBody + strings.Repeat(" ", maxBody), 400, "invalid-body"},
 		{"the key of the bring-up", nil, owner, js, `{"credentials":{"access_key":"` + bootID + `","secret_key":"` + bootSecret + `\n"}}`, 422, "bootstrap-key"},
+		{"the key of the bring-up under another project", withPlace, owner, js, `{"credentials":{"access_key":"` + bootID + `","project_id":"p-2","secret_key":"` + bootSecret + `"}}`, 422, "bootstrap-key"},
+		{"the id of the bring-up with another secret", nil, owner, js, `{"credentials":{"access_key":"` + bootID + `","secret_key":"` + markSecret + `"}}`, 422, "bootstrap-key"},
+		{"another id with the secret of the bring-up", nil, owner, js, `{"credentials":{"access_key":"` + markID + `","secret_key":"` + bootSecret + `"}}`, 422, "bootstrap-key"},
+		{"a record that names only the project", func(r *rig) {
+			withPlace(r)
+			r.status[RequestKey] = `{"provider":"aws","fields":["access_key","secret_key"]}`
+			r.status[bootstrapSecretKeysKey] = `{"project_id":"project"}`
+		}, owner, js, goodBody, 503, "cannot-compare"},
+		{"an owner of one Organization", nil, &auth.Claims{Email: "a@example.test", Tier: "owner", Org: "acme"}, js, goodBody, 403, "owner-only"},
 		{"no record to compare with", func(r *rig) { delete(r.status, bootstrapSecretKeysKey) }, owner, js, goodBody, 503, "cannot-compare"},
 		{"the bootstrap Secret unreadable", func(r *rig) { r.bootErr = errors.New("x") }, owner, js, goodBody, 503, "cannot-compare"},
 		{"the bootstrap Secret without a field", func(r *rig) { delete(r.boot, "sec") }, owner, js, goodBody, 503, "cannot-compare"},

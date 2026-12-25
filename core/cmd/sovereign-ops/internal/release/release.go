@@ -283,9 +283,10 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 			}
 			_ = d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, map[string]string{"rotation.lastError": msg})
 		}
-		if patch := ownerwait.Patch(err, chainStep, d.now(), red.clean, status); patch != nil {
-			_ = d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
-		}
+		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(err, chainStep, d.now(), red.clean, status), red.clean,
+			func(patch map[string]string) error {
+				return d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
+			})
 	}()
 	k, err := readKit(ctx, d.cluster)
 	if err != nil {

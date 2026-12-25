@@ -7,8 +7,10 @@
 package ownerwait
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -109,6 +111,40 @@ func Patch(err error, step string, now time.Time, clean func(string) string, sta
 		return nil
 	}
 	return map[string]string{KeyWait: "", KeyStep: ""}
+}
+
+// The tries of one write of a patch, and the pause between two.
+const (
+	recordTries = 3
+	recordPause = 300 * time.Millisecond
+)
+
+// Record writes the patch and returns what the run ends with. A patch that
+// cannot be written is said: with the run's error, whose kind stays, or as a
+// line of the evidence of a run that passed. An engine that reads no wait
+// counts the run as a failed attempt, so the write is tried more than once.
+func Record(ctx context.Context, evidence []string, err error, patch map[string]string, clean func(string) string,
+	write func(map[string]string) error,
+) ([]string, error) {
+	if patch == nil {
+		return evidence, err
+	}
+	failed := write(patch)
+	for i := 1; i < recordTries && failed != nil && ctx.Err() == nil; i++ {
+		select {
+		case <-ctx.Done():
+		case <-time.After(recordPause):
+			failed = write(patch)
+		}
+	}
+	switch {
+	case failed == nil:
+		return evidence, err
+	case err != nil:
+		return evidence, fmt.Errorf("%w; the cutover status does not say what this run waits for: %s", err, clean(failed.Error()))
+	default:
+		return append(evidence, "the cutover status still shows an ended wait for the owner: "+clean(failed.Error())), nil
+	}
 }
 
 // encode writes a value of this package as JSON; its types always encode.

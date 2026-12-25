@@ -30,9 +30,9 @@ const REFUSALS: Record<string, string> = {
   'store-failed': 'The secret store did not take the key. Try again in a few minutes.',
   'status-unavailable': 'The state of the cutover cannot be read now. Nothing was stored. Try again in a few minutes.',
   'not-requested': 'The cutover does not ask for a key now. Nothing was stored.',
-  'key-in-use': 'The Sovereign already works with its own key. Nothing was stored.',
+  'key-in-use': 'The cutover is working with the stored key right now. Nothing was stored. Try again when this step has ended.',
   'invalid-body': 'The key is not complete or holds a character that no key has. Check every field.',
-  'bootstrap-key': 'This is the key the Sovereign was created with. Create a new key at the cloud and enter that one.',
+  'bootstrap-key': 'This is, in whole or in part, the key the Sovereign was created with. Create a new key at the cloud and enter every part of that one.',
   'cannot-compare': 'The key cannot be compared with the bootstrap key now. Nothing was stored. Try again in a few minutes.',
 }
 
