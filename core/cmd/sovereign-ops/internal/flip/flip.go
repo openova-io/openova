@@ -14,6 +14,15 @@
 // as. A region already flipped is not written; when every region is, nothing
 // is committed, so a second run changes nothing.
 //
+// The same commit rewrites platform/root/source-catalog.yaml of every region,
+// the OCIRepository flux-system/catalog that delivers the kit: the first boot
+// wrote its address as a literal, so no variable moves it. Its url becomes
+// the kit of the region's own registry, where the step harbor-prewarm copied
+// the running release, with the login of that registry; its signature check
+// stays. A Sovereign installed from a candidate names the candidate's id as
+// the tag, a name its own registry does not hold: the tag becomes the version
+// that candidate runs as (RELEASE_RUNNING_VERSION).
+//
 // Before it commits, in the cluster it runs in and in every peer region of
 // --kubeconfig-dir, it gives the source controller the registry's own chain:
 // the Secret flux-system/cutover-harbor-ca holds the certificates of ca.crt
@@ -39,6 +48,7 @@
 package flip
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
@@ -53,6 +63,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -75,13 +86,19 @@ const (
 	schemeLocal  = "https"
 	changeIDKey  = "catalyst.openova.io/change-id"
 	variables    = "sovereign-variables.yaml"
+	catalog      = "source-catalog.yaml"
+
+	keyReleasePath = "REGISTRY_PATH_RELEASE"
+	// defaultPullSecret is what the kit's sources name when a document has no
+	// REGISTRY_PULL_SECRET (${REGISTRY_PULL_SECRET:=ghcr-pull}).
+	defaultPullSecret = "ghcr-pull"
+	keyRunning        = "RELEASE_RUNNING_VERSION"
+	releasePath       = "/api/v1/namespaces/flux-system/configmaps/sovereign-release"
 )
 
-// originExempt are the objects whose address the flip does not move, so the
-// wait does not hold them to the origin test. flux-system/catalog is the kit
-// artifact: the first boot writes its URL as a literal, not from the
-// variables, and a release moves it.
-var originExempt = map[string]bool{"OCIRepository/flux-system/catalog": true}
+// candidateID is the tag of a release candidate, IsCandidateID of
+// core/controllers/pkg/upstream, which this module does not import.
+var candidateID = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}$`)
 
 // Main parses the flags of upstream-flip, commits the flip and waits for
 // every region's sources and packages.
@@ -137,7 +154,11 @@ func run(ctx context.Context, w gitwrite.Writer, repo gitwrite.Repo, fqdn string
 		}
 		evidence = append(evidence, e)
 	}
-	flipped, p, err := Flip(ctx, w, repo, fqdn)
+	running, err := runningRelease(ctx, targets[0].Cluster)
+	if err != nil {
+		return evidence, err
+	}
+	flipped, p, err := Flip(ctx, w, repo, fqdn, running)
 	evidence = append(evidence, flipped...)
 	if err != nil {
 		return evidence, err
@@ -151,6 +172,18 @@ func run(ctx context.Context, w gitwrite.Writer, repo gitwrite.Repo, fqdn string
 	return append(evidence, pulled...), err
 }
 
+// runningRelease is the release the Sovereign runs, as its kit records it;
+// empty when the cluster holds no such record.
+func runningRelease(ctx context.Context, c Cluster) (string, error) {
+	cm, err := c.Get(ctx, releasePath)
+	if err != nil {
+		return "", fmt.Errorf("read the running release: %w", err)
+	}
+	data, _ := cm["data"].(map[string]interface{})
+	v, _ := data[keyRunning].(string)
+	return strings.TrimSpace(v), nil
+}
+
 // Plan is what Flip found in the documents: the change ID of this run (used
 // for the commit, and for the reconcile request even when nothing was
 // committed), the origin registry hosts the documents named before the flip
@@ -161,8 +194,11 @@ type Plan struct {
 }
 
 // Flip commits the flip of every region of the Sovereign fqdn in repo, in
-// one commit, and returns the evidence and the Plan.
-func Flip(ctx context.Context, w gitwrite.Writer, repo gitwrite.Repo, fqdn string) ([]string, Plan, error) {
+// one commit, and returns the evidence and the Plan. running is the release
+// the Sovereign runs; only a catalog that names a candidate needs it. A
+// region whose root holds no catalog file is named in the evidence: nothing
+// here can move that source, and Await judges the live object.
+func Flip(ctx context.Context, w gitwrite.Writer, repo gitwrite.Repo, fqdn, running string) ([]string, Plan, error) {
 	p := Plan{ChangeID: gitwrite.NewChangeID()}
 	regions, err := gitwrite.Regions(ctx, w, repo, fqdn)
 	if err != nil {
@@ -177,7 +213,8 @@ func Flip(ctx context.Context, w gitwrite.Writer, repo gitwrite.Repo, fqdn strin
 	var evidence []string
 	originSet, localSet := map[string]bool{}, map[string]bool{}
 	for _, region := range regions {
-		path := "clusters/" + fqdn + "/regions/" + region + "/platform/root/" + variables
+		root := "clusters/" + fqdn + "/regions/" + region + "/platform/root/"
+		path := root + variables
 		b, sha, err := w.Read(ctx, scope, repo, path)
 		if errors.Is(err, gitwrite.ErrNotFound) {
 			return nil, p, fmt.Errorf("%s does not exist; seed-repo has not run for region %s", path, region)
@@ -193,11 +230,29 @@ func Flip(ctx context.Context, w gitwrite.Writer, repo gitwrite.Repo, fqdn strin
 		if hosts[0] != "" {
 			originSet[hosts[0]] = true
 		}
-		if !changed {
+		if changed {
+			ch.Files = append(ch.Files, gitwrite.FileChange{Path: path, Op: gitwrite.OpUpsert, Content: out, IfMatch: sha})
+		} else {
 			evidence = append(evidence, "flipped already: "+path)
+		}
+		catPath := root + catalog
+		cat, catSHA, err := w.Read(ctx, scope, repo, catPath)
+		if errors.Is(err, gitwrite.ErrNotFound) {
+			evidence = append(evidence, "not in Git, so not moved: "+catPath)
 			continue
 		}
-		ch.Files = append(ch.Files, gitwrite.FileChange{Path: path, Op: gitwrite.OpUpsert, Content: out, IfMatch: sha})
+		if err != nil {
+			return nil, p, gitError("read "+catPath, err)
+		}
+		out, changed, err = flipCatalog(cat, b, running, p.ChangeID)
+		if err != nil {
+			return nil, p, fmt.Errorf("%s: %w", catPath, err)
+		}
+		if changed {
+			ch.Files = append(ch.Files, gitwrite.FileChange{Path: catPath, Op: gitwrite.OpUpsert, Content: out, IfMatch: catSHA})
+		} else {
+			evidence = append(evidence, "flipped already: "+catPath)
+		}
 	}
 	p.Origins, p.Locals = sorted(originSet), sorted(localSet)
 	if len(ch.Files) == 0 {
@@ -253,17 +308,79 @@ func flipDocument(b []byte, changeID string) ([]byte, [2]string, bool, error) {
 	if !changed {
 		return nil, hosts, false, nil
 	}
+	annotate(meta, changeID)
+	out, err := yaml.Marshal(cm)
+	if err != nil {
+		return nil, [2]string{}, false, err
+	}
+	return out, hosts, true, nil
+}
+
+func annotate(meta map[string]interface{}, changeID string) {
 	annotations, _ := meta["annotations"].(map[string]interface{})
 	if annotations == nil {
 		annotations = map[string]interface{}{}
 		meta["annotations"] = annotations
 	}
 	annotations[changeIDKey] = changeID
-	out, err := yaml.Marshal(cm)
-	if err != nil {
-		return nil, [2]string{}, false, err
+}
+
+// flipCatalog returns the OCIRepository b that delivers the kit, moved to the
+// registry of its own region, and whether anything had to change. document is
+// the region's variables document, before or after its own flip: the keys read
+// here are none that the flip sets. The url, the login and a candidate's tag
+// change; insecure goes, as the region's registry serves https; every other
+// field, the signature check among them, stays.
+func flipCatalog(b, document []byte, running, changeID string) ([]byte, bool, error) {
+	var vars struct {
+		Data map[string]string `json:"data"`
 	}
-	return out, hosts, true, nil
+	if err := yaml.Unmarshal(document, &vars); err != nil {
+		return nil, false, fmt.Errorf("the region's variables document: %w", err)
+	}
+	var o map[string]interface{}
+	if err := yaml.Unmarshal(b, &o); err != nil {
+		return nil, false, fmt.Errorf("not YAML: %w", err)
+	}
+	meta, _ := o["metadata"].(map[string]interface{})
+	spec, _ := o["spec"].(map[string]interface{})
+	if o["kind"] != "OCIRepository" || meta == nil || meta["name"] != "catalog" || spec == nil {
+		return nil, false, errors.New("not the OCIRepository catalog with a spec")
+	}
+	path := strings.Trim(vars.Data[keyReleasePath], "/")
+	if path == "" {
+		return nil, false, fmt.Errorf("the region's variables document has no value %s, so the kit's place in its own registry is unknown", keyReleasePath)
+	}
+	changed := false
+	set := func(m map[string]interface{}, k, v string) {
+		if m[k] != v {
+			m[k], changed = v, true
+		}
+	}
+	set(spec, "url", "oci://"+vars.Data[keyLocal]+"/"+path+"/catalyst-kit")
+	secret, _ := spec["secretRef"].(map[string]interface{})
+	if secret == nil {
+		secret = map[string]interface{}{}
+		spec["secretRef"] = secret
+	}
+	set(secret, "name", cmp.Or(vars.Data["REGISTRY_PULL_SECRET"], defaultPullSecret))
+	if _, ok := spec["insecure"]; ok {
+		delete(spec, "insecure")
+		changed = true
+	}
+	ref, _ := spec["ref"].(map[string]interface{})
+	if tag, _ := ref["tag"].(string); candidateID.MatchString(tag) {
+		if running == "" {
+			return nil, false, fmt.Errorf("names the candidate %s, which the region's own registry does not hold by that name, and ConfigMap flux-system/sovereign-release has no %s to name instead", tag, keyRunning)
+		}
+		set(ref, "tag", running)
+	}
+	if !changed {
+		return nil, false, nil
+	}
+	annotate(meta, changeID)
+	out, err := yaml.Marshal(o)
+	return out, err == nil, err
 }
 
 // gitError describes a failed call to the commit library. A Git server that
@@ -372,12 +489,10 @@ func check(ctx context.Context, targets []Target, origins []string) ([]string, m
 func lags(obj map[string]interface{}, kind, field string, pkg bool, origins []string) string {
 	spec, _ := obj["spec"].(map[string]interface{})
 	addr, _ := spec[field].(string)
-	if !originExempt[kind+"/"+objectName(obj)] {
-		h := host(addr)
-		for _, o := range origins {
-			if h == o {
-				return fmt.Sprintf("%s %s names the origin registry %s", field, addr, o)
-			}
+	h := host(addr)
+	for _, o := range origins {
+		if h == o {
+			return fmt.Sprintf("%s %s names the origin registry %s", field, addr, o)
 		}
 	}
 	if pkg {
