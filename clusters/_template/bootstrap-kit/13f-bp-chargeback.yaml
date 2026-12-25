@@ -78,6 +78,10 @@ spec:
   # catalyst-system would widen those Roles onto the umbrella's Secrets.
   targetNamespace: chargeback
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
     - name: bp-cnpg
       namespace: flux-system
     - name: bp-catalyst-platform
@@ -118,6 +122,18 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: cnpg.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: cnpg.backup.objectStore.endpoint
   # Per-Sovereign overlay surface. ${SOVEREIGN_FQDN} is interpolated at
   # Flux apply time via the bootstrap-kit Kustomization's
   # postBuild.substitute hook.
@@ -161,6 +177,8 @@ spec:
     # platform/postgres/chart/templates/cluster.yaml), so both instances could
     # share the node a drain empties. They are spread by node instead.
     cnpg:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}
         affinity:

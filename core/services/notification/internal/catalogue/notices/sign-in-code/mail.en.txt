@@ -1,0 +1,7 @@
+Your sign-in code{{if .Caller}} for {{.Caller}}{{end}}
+
+{{.Values.code}}
+
+The code expires in {{.Values.validMinutes}} minute{{if ne .Values.validMinutes 1}}s{{end}} and works once.
+
+If you did not try to sign in, ignore this message. Never pass the code on.

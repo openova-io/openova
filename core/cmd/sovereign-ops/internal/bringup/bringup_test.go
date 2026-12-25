@@ -28,6 +28,7 @@ type fakeAPI struct {
 	puts     []string
 	conflict bool
 	cms      map[string]string // the data of the report ConfigMap ns/status; nil: absent
+	gone     map[string]int    // namespaces that do not answer 200, with the code they give
 }
 
 func newAPI() *fakeAPI {
@@ -51,6 +52,11 @@ func (f *fakeAPI) Get(_ context.Context, path string) (int, []byte, error) {
 	p, q, _ := strings.Cut(path, "?")
 	parts := strings.Split(strings.Trim(p, "/"), "/")
 	switch {
+	case len(parts) == 4 && parts[2] == "namespaces":
+		if code := f.gone[parts[3]]; code != 0 {
+			return code, []byte(`{"message":"no namespace"}`), nil
+		}
+		return http.StatusOK, []byte(`{}`), nil
 	case len(parts) == 6 && parts[4] == "secrets":
 		o, ok := f.secrets[parts[3]+"/"+parts[5]]
 		if !ok {
@@ -141,12 +147,14 @@ func TestThePacksListsParse(t *testing.T) {
 	for pack, want := range map[string][]string{
 		"huawei":  {"huawei-evs-csi/cloud-config", "kube-system/vpc-podcidr-route-reconciler-credentials"},
 		"hetzner": {"kube-system/hcloud-token", "hcloud-csi/hcloud-csi-token"},
+		// Its drivers read the cloud with the role of their machine.
+		"aws": {},
 	} {
 		rs, found, err := Load(filepath.Join(root, pack))
 		if err != nil || !found {
 			t.Fatalf("%s: %v %v", pack, found, err)
 		}
-		var got []string
+		got := []string{}
 		for _, r := range rs {
 			got = append(got, r.Namespace+"/"+r.Secret)
 		}
@@ -165,7 +173,8 @@ func TestThePacksListsParse(t *testing.T) {
 		t.Fatalf("the local pack lists readers: %v %v %v", rs, found, err)
 	}
 	for name, raw := range map[string]string{
-		"none":        "readers: []\n",
+		"no list":     "{}\n",
+		"null list":   "readers:\n",
 		"twice":       "readers:\n- {namespace: a, secret: s, fields: {f: k}}\n- {namespace: a, secret: s, fields: {f: k}}\n",
 		"no field":    "readers:\n- {namespace: a, secret: s, fields: {}}\n",
 		"bad name":    "readers:\n- {namespace: A_, secret: s, fields: {f: k}}\n",

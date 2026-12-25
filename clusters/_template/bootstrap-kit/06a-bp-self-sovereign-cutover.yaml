@@ -1109,7 +1109,7 @@ spec:
       #   artifact no longer race one local path (the second push into a proxy-<x>
       #   project answered `unauthorized ... action: push` and FATALed the step for
       #   an image that was already mirrored; on a test Sovereign, ~55 min + a retry burned).
-      version: 0.1.276
+      version: 0.1.277
       sourceRef:
         kind: HelmRepository
         name: bp-self-sovereign-cutover
@@ -1135,6 +1135,13 @@ spec:
   values:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
+    # Step 3 copies the release this Sovereign runs and step 11 verifies that
+    # copy. A Sovereign made from a release candidate reads it beside the
+    # candidate's kit; without a running version step 3 stops.
+    closureCopy:
+      version: "${RELEASE_RUNNING_VERSION:=}"
+      candidate: "${RELEASE_VERSION:=}"
+      candidateKit: "${CATALOG_URL:=}"
     sovereign:
       fqdn: ${SOVEREIGN_FQDN}
       harborInternalURL: http://harbor-core.harbor.svc.cluster.local

@@ -728,7 +728,8 @@ s3-region, the keys of the Sovereign's object-storage Secret), or the render
 fails. The chart renders no Secret: the operator takes a static object-store
 key only as a Secret reference, and that Secret is the register entry
 database-backup-bucket. The write-ahead log is archived continuously to
-s3://<bucket>/database/<region>/<namespace>/<cluster>/, and a ScheduledBackup
+s3://<bucket>/database/<region>/<namespace>/<archive>/ (bp-postgres.cnpgArchiveName:
+one archive per life of the database), and a ScheduledBackup
 (templates/backup.yaml) takes a base backup on backup.schedule, kept for
 backup.retentionPolicy.
 */ -}}
@@ -757,14 +758,47 @@ backup.retentionPolicy.
 {{- required (printf "bp-postgres: backup.%s is required when backup.objectStore.bucket is set (decision record 0036, B1 database row)" .key) $v -}}
 {{- end -}}
 
+{{- /* The path every archive of this namespace lies under. */ -}}
+{{- define "bp-postgres.backupPath" -}}
+{{- printf "s3://%s/database/%s/%s" (include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.bucket")) (include "bp-postgres.backupValue" (dict "ctx" . "key" "region")) (include "bp-postgres.namespace" .) -}}
+{{- end -}}
+
+{{- /*
+The name of the archive, one per life of the database (one data directory). The
+operator refuses a non-empty archive for a new data directory, so a Cluster made
+again under its old name must not come back to its old archive: it would never
+archive, and PostgreSQL keeps every segment until the volume is full.
+  - The Cluster stands with an archive: that archive, whatever its name is. A
+    running database never changes it. (No serverName means the Cluster's name.)
+  - It does not stand, or stands without one: <cluster>-<UTC time of the render>.
+lookup is empty only when the object is not found; a refused or failed read
+fails the render, and the running objects stay as they are. The name is taken
+once per render and kept in the values block, so that every object carries it.
+*/ -}}
+{{- define "bp-postgres.cnpgArchiveName" -}}
+{{- $names := .Values.backup.archiveNames | default dict -}}
+{{- $namespace := include "bp-postgres.namespace" . -}}
+{{- $name := include "bp-postgres.backupCluster" . -}}
+{{- $key := printf "%s/%s" $namespace $name -}}
+{{- if not (hasKey $names $key) -}}
+{{- $live := lookup "postgresql.cnpg.io/v1" "Cluster" $namespace $name | default dict -}}
+{{- $store := dig "spec" "backup" "barmanObjectStore" (dict) $live -}}
+{{- $archive := printf "%s-%s" $name (dateInZone "20060102t150405z" now "UTC") -}}
+{{- if $store -}}{{- $archive = $store.serverName | default $name -}}{{- end -}}
+{{- $_ := set $names $key $archive -}}
+{{- $_ := set .Values.backup "archiveNames" $names -}}
+{{- end -}}
+{{- get $names $key -}}
+{{- end -}}
+
 {{- /* The spec.backup block of the Cluster. */ -}}
 {{- define "bp-postgres.backupSpec" -}}
 {{- $secret := include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.secretName") -}}
 backup:
   retentionPolicy: {{ .Values.backup.retentionPolicy | default "30d" | quote }}
   barmanObjectStore:
-    destinationPath: {{ printf "s3://%s/database/%s/%s" (include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.bucket")) (include "bp-postgres.backupValue" (dict "ctx" . "key" "region")) (include "bp-postgres.namespace" .) | quote }}
-    serverName: {{ include "bp-postgres.backupCluster" . | quote }}
+    destinationPath: {{ include "bp-postgres.backupPath" . | quote }}
+    serverName: {{ include "bp-postgres.cnpgArchiveName" . | quote }}
     endpointURL: {{ include "bp-postgres.backupValue" (dict "ctx" . "key" "objectStore.endpoint") | quote }}
     s3Credentials:
       accessKeyId:

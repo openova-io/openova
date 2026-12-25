@@ -1189,7 +1189,7 @@ run "catalog_is_the_verified_kit_artifact" {
   command = plan
 
   assert {
-    condition     = alltrue([for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) : strcontains(doc, "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(doc, "\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n") && !strcontains(doc, "insecure") && !strcontains(doc, "GitRepository") && !strcontains(doc, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(doc, "\n  sourceRef:\n    kind: OCIRepository\n    name: catalog\n")])
+    condition     = alltrue([for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) : strcontains(doc, "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(doc, "\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n") && !strcontains(doc, "insecure") && !strcontains(doc, "GitRepository") && !strcontains(doc, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(doc, "\n  sourceRef: {kind: OCIRepository,name: catalog}\n")])
     error_message = "SOV-510: every control plane's flux bootstrap must read the catalogue from the verified OCIRepository catalog at the tag of RELEASE_VERSION, with no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 }
@@ -1407,6 +1407,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "ORIGIN_PARENT_FQDN"                 = "vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_PARENT_MODEL_UPSTREAM"       = "true"
       "ORIGIN_PARENT_MODEL_URL"            = "https://models.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
+      "ORIGIN_PARENT_NOTIFY_URL"           = "https://notification.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_PROXY_ENDPOINTS_JSON"        = "{}"
       "ORIGIN_REGISTRY_CA_B64"             = ""
       "ORIGIN_REGISTRY_HOST"               = "registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
@@ -2002,11 +2003,11 @@ run "seal_volume_bytes_paid_without_a_change_of_behaviour" {
   }
 
   assert {
-    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ -n \"\\$\\{NODE_EXTERNAL_IP\\}\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.control_plane_cloud_init))
+    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ \"\\$NODE_EXTERNAL_IP\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.control_plane_cloud_init))
     error_message = "CLD-183: the primary's PUT-back must rewrite 127.0.0.1 to NODE_EXTERNAL_IP, which the k3s step reads from metadata and checks earlier in the script."
   }
   assert {
-    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ -n \"\\$\\{NODE_EXTERNAL_IP\\}\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig /var/lib/catalyst/handover-peer\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.secondary_region_cloud_init["hel1-1"]))
+    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ \"\\$NODE_EXTERNAL_IP\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig /var/lib/catalyst/handover-peer\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.secondary_region_cloud_init["hel1-1"]))
     error_message = "CLD-183: the secondary's PUT-back must rewrite 127.0.0.1 to NODE_EXTERNAL_IP in both kubeconfig files."
   }
   assert {

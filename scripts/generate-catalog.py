@@ -8,8 +8,8 @@ Outputs (all three committed; the pull request that changes an input commits the
      Sovereign, a template of the chart products/catalyst/chart)
 
 The seed holds one object for every Blueprint file that no seed-exclusions.yaml names. Its spec is the file's spec
-without the keys no reader reads from the object (NOT_SEEDED), with spec.source derived (kind HelmRepository, type
-oci, url oci://ghcr.io/openova-io, chart the Blueprint's name, version its version). The version is the file's
+without the keys no reader reads from the object (NOT_SEEDED), with spec.source derived (HelmRepository, oci,
+oci://ghcr.io/openova-io; chart: spec.manifests.chart, or the Blueprint's name where that is a path). The version is the file's
 spec.version, except: a Blueprint whose chart folder (beside its file, or the one
 platform/_catalog/chart-locations.yaml maps it to) is the chart that holds the seed takes the template
 {{ .Chart.Version }} (Helm renders it there); one mapped to another chart folder takes that chart's version; one without a
@@ -459,7 +459,8 @@ def seed_text(root, docs, excluded, errors):
                               "add its chart or exclude it in %s" % (rel, name, CHART_LOCATIONS, UNPUBLISHED, EXCLUSIONS))
                 continue
             version = registered[name]
-        source = dict(SOURCE + (("chart", name), ("version", version)))
+        chart = str((mapping(spec.get("manifests")) or {}).get("chart") or name)
+        source = dict(SOURCE + (("chart", name if "/" in chart else chart), ("version", version)))
         out = {}
         for k, v in spec.items():
             if k in NOT_SEEDED:
@@ -594,12 +595,10 @@ def self_test():
                 shutil.rmtree(os.path.join(d, KIT))
             got = _quiet(["--root", d] + (["--gate-record", os.path.join(d, "rec.json")] if "gate" in how else []))
             if how and how != ["gate"] and got == 0:
-                if "edit" in how:
-                    with open(os.path.join(d, OUT_TS), "a") as f:
-                        f.write("// hand edit\n")
-                if "seed" in how:
-                    with open(os.path.join(d, OUT_SEED), "a") as f:
-                        f.write("# hand edit\n")
+                for word, rel in (("edit", OUT_TS), ("seed", OUT_SEED)):
+                    if word in how:
+                        with open(os.path.join(d, rel), "a") as f:
+                            f.write("# hand edit\n")
                 if "twice" in how:
                     first = _read(d)
                     _quiet(["--root", d])

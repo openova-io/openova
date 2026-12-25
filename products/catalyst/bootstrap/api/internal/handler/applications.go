@@ -1120,7 +1120,7 @@ func newApplicationUnstructured(req applicationInstallRequest, sovereignFQDN, or
 	// tree valid; the controller's admission webhook + this handler's
 	// validate.Parameters call have already gated explicit params against
 	// configSchema.
-	spec["parameters"] = defaultedParameters(req.BlueprintRef.Name, canonMode, sovereignFQDN, req.OrganizationRef, orgConsoleHost, req.Parameters)
+	spec["parameters"] = instances.NameServer(req.BlueprintRef.Name, req.Name, defaultedParameters(req.BlueprintRef.Name, canonMode, sovereignFQDN, req.OrganizationRef, orgConsoleHost, req.Parameters))
 	_ = unstructured.SetNestedMap(obj.Object, spec, "spec")
 	return obj
 }

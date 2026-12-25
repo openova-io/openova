@@ -89,6 +89,15 @@ spec:
           protocol: TCP
         - port: {{ .Values.cnpgPair.networkPolicy.operatorMetricsPort }}
           protocol: TCP
+    # The metrics collector reads the same metrics port: the state of the WAL
+    # archive is alerted from there.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.cnpgPair.networkPolicy.metricsNamespace }}
+      ports:
+        - port: {{ .Values.cnpgPair.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
 {{- include "cnpg-pair.openbaoIngress" . }}
 {{- if .Values.cnpgPair.networkPolicy.continuumControllerNamespace }}
     # #5311 continuum-controller standby probe — the continuum-controller
@@ -216,6 +225,15 @@ spec:
       ports:
         - port: {{ .Values.cnpgPair.networkPolicy.operatorStatusPort }}
           protocol: TCP
+        - port: {{ .Values.cnpgPair.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
+    # The metrics collector reads the same metrics port: the state of the WAL
+    # archive is alerted from there.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.cnpgPair.networkPolicy.metricsNamespace }}
+      ports:
         - port: {{ .Values.cnpgPair.networkPolicy.operatorMetricsPort }}
           protocol: TCP
 {{- include "cnpg-pair.openbaoIngress" . }}

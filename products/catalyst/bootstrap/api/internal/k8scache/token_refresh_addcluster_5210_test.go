@@ -17,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules/kubeconfigrulestest"
 )
 
 // writeTokenFileKubeconfig writes a projected-token file plus a kubeconfig that
@@ -29,6 +31,7 @@ func writeTokenFileKubeconfig(t *testing.T) (string, string) {
 	if err := os.WriteFile(tokenFile, []byte("bound-sa-token-A"), 0o600); err != nil {
 		t.Fatalf("seed token file: %v", err)
 	}
+	kubeconfigrulestest.OwnCluster(t, "https://10.255.0.1:6443", tokenFile)
 	kc := "apiVersion: v1\n" +
 		"kind: Config\n" +
 		"clusters:\n" +

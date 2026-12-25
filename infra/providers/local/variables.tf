@@ -300,8 +300,9 @@ variable "wildcard_cert_use_staging" {
 }
 
 # variables — the variables document of this region (contract C5). The keys
-# ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_MODEL_UPSTREAM are optional here:
-# an absent key keeps the back end upstream of the model gateway off.
+# ORIGIN_PARENT_MODEL_URL, ORIGIN_PARENT_MODEL_UPSTREAM and
+# ORIGIN_PARENT_NOTIFY_URL are optional here: an absent key keeps the back end
+# upstream of the model gateway off and names no notification service.
 variable "variables" {
   type        = map(string)
   description = "The variables document of this region (contract C5): every key of docs/contracts/c5-upstream-variables.schema.json, and the kit keys that the create request sets (kitKeys, SOV-761). HANDOVER_AUTO ('true' or 'false') decides whether the Sovereign starts the hand-over flip by itself."

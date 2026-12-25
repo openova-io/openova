@@ -4,7 +4,9 @@ go 1.22
 
 require (
 	github.com/golang-jwt/jwt/v5 v5.2.1
+	github.com/lib/pq v1.10.9
 	github.com/openova-io/openova/core/services/shared v0.0.0
+	github.com/valkey-io/valkey-go v1.0.47
 )
 
 require (

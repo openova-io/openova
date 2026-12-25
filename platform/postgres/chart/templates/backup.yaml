@@ -5,15 +5,22 @@ with the Cluster (the same enabled and CNPG API gates as cluster.yaml and
 replica-cluster.yaml) when backup.objectStore.bucket is set: a base backup of
 the Cluster this release renders, on backup.schedule (six fields, seconds
 first), owned by the ScheduledBackup, and one at once when it is created, so
-that the archived write-ahead log has a base from the start.
+that the archived write-ahead log has a base from the start. It is named after
+the archive: a new life of the database gets a new one, and with it its first
+base backup at once.
 */ -}}
 {{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (include "bp-postgres.backupOn" .) }}
 {{- $cluster := include "bp-postgres.backupCluster" . }}
+{{- $namespace := include "bp-postgres.namespace" . }}
+{{- $name := include "bp-postgres.cnpgArchiveName" . }}
+{{- $record := printf "%s-archives" $cluster }}
+{{- $archives := (lookup "v1" "ConfigMap" $namespace $record | default dict).data | default dict }}
+{{- $_ := set $archives $name (include "bp-postgres.backupPath" .) }}
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
 metadata:
-  name: {{ printf "%s-daily" $cluster }}
-  namespace: {{ include "bp-postgres.namespace" . }}
+  name: {{ printf "%s-daily" $name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $namespace }}
   labels:
     {{- include "bp-postgres.labels" . | nindent 4 }}
     catalyst.openova.io/role: backup-schedule
@@ -24,4 +31,22 @@ spec:
   method: barmanObjectStore
   cluster:
     name: {{ $cluster }}
+---
+# The archives of every life of this database: name, and the path it lies under.
+# A restore of an earlier life reads its serverName here. The record outlives the
+# Cluster and the release; the same release name takes it back.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $record }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "bp-postgres.labels" . | nindent 4 }}
+    catalyst.openova.io/role: backup-archives
+  annotations:
+    helm.sh/resource-policy: keep
+data:
+  {{- range $archive, $path := $archives }}
+  {{ $archive }}: {{ $path | quote }}
+  {{- end }}
 {{- end }}

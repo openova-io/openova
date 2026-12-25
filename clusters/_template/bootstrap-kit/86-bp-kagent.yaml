@@ -66,7 +66,7 @@ spec:
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.4
+      version: 0.1.5
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -103,7 +103,7 @@ spec:
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.4
+      version: 0.1.5
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -169,7 +169,7 @@ spec:
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.4
+      version: 0.1.5
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -581,6 +581,24 @@ spec:
                           tcpSocket:
                             port: api
                           periodSeconds: 10
+          # A Pod of either budget that is not Ready never holds the drain of
+          # its machine; upstream's chart offers no value for the field.
+          - patch: |
+              apiVersion: policy/v1
+              kind: PodDisruptionBudget
+              metadata:
+                name: ate-api-server
+                namespace: ate-system
+              spec:
+                unhealthyPodEvictionPolicy: AlwaysAllow
+          - patch: |
+              apiVersion: policy/v1
+              kind: PodDisruptionBudget
+              metadata:
+                name: ate-idp-server
+                namespace: ate-system
+              spec:
+                unhealthyPodEvictionPolicy: AlwaysAllow
 ---
 # The Organization controller's record of every space name it ever created
 # (never reused) and the two derived configurations it writes. Flux creates

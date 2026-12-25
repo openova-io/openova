@@ -323,7 +323,7 @@ spec:
             # field so dashboards can correlate api-version <-> chart-
             # version on a single probe.
             - name: CATALYST_BUILD_SHA
-              value: "e5f5d9e"
+              value: "d258b2d"
             - name: CATALYST_CHART_VERSION
               value: "1.4.95"
             # #2940 (2026-06-03): was hardcoded to the parent's console URL.
@@ -553,6 +553,28 @@ spec:
             # into the JSON.
             - name: CATALYST_KUBECONFIGS_DIR
               value: /var/lib/catalyst/kubeconfigs
+            # CATALYST_NOTIFICATION_URL (ADR-0044) — this Sovereign's own
+            # notification service. With MAIL_MODE parent the console hands
+            # its sign-in notices to it, and a parent registers there each
+            # Sovereign it creates. The two values below are the offer to
+            # those Sovereigns: the public address of the service and the
+            # mail domain it sends from. Both are empty without an offer.
+            # An API that also has CATALYST_NOTIFICATION_TOKEN_FILE, which this
+            # chart never sets, sends its sign-in codes there in every mail mode.
+            # A code for a mailbox on the Sovereign's own mail server stays there.
+            - name: CATALYST_NOTIFICATION_URL
+              value: {{ .Values.catalystApi.notification.url | quote }}
+            {{- with .Values.catalystApi.notification.publicURL }}
+            {{- if not (regexMatch `^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$` .) }}
+            {{- fail (printf "catalystApi.notification.publicURL %q is not https://<host>, without port, path or closing slash" .) }}
+            {{- end }}
+            {{- end }}
+            - name: CATALYST_NOTIFICATION_PUBLIC_URL
+              value: '{{ if .Values.catalystApi.notification.offerDomain }}{{ if .Values.catalystApi.notification.publicURL }}{{ .Values.catalystApi.notification.publicURL }}{{ else }}{{ printf "https://notification.%s" (required "catalystApi.notification.offerDomain needs global.sovereignFQDN or catalystApi.notification.publicURL" .Values.global.sovereignFQDN) }}{{ end }}{{ end }}'
+            - name: NOTIFY_OFFER_DOMAIN
+              value: {{ .Values.catalystApi.notification.offerDomain | quote }}
+            - name: NOTIFY_RECORDS_CONFIGMAP
+              value: {{ .Values.catalystApi.notification.recordsConfigMap | quote }}
             # CATALYST_API_PUBLIC_URL — the public origin the new
             # Sovereign's cloud-init PUTs its kubeconfig back to. The
             # OpenTofu module templates this into the Sovereign's
@@ -1930,6 +1952,13 @@ spec:
             - name: access-disposition
               mountPath: /var/run/secrets/access-disposition
               readOnly: true
+            # notification-token (ADR-0044) — this Pod's own service-account
+            # token of audience notification: the Bearer catalyst-api calls
+            # this Sovereign's notification service with
+            # (DefaultTokenFile in internal/notifycallers).
+            - name: notification-token
+              mountPath: /var/run/secrets/openova.io/notification
+              readOnly: true
             # cloud-credentials (CLD-106) — the operator's own cloud
             # credentials as files cloud-credential.<provider>.<key>, mounted
             # by the Secrets Store CSI driver from OpenBao at the default of
@@ -2024,6 +2053,14 @@ spec:
             sources:
               - serviceAccountToken:
                   audience: access-disposition
+                  expirationSeconds: 3600
+                  path: token
+        # notification-token (ADR-0044) — see its volumeMount above.
+        - name: notification-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: notification
                   expirationSeconds: 3600
                   path: token
         {{- if $cloudCredentials }}

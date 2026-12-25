@@ -10,17 +10,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 )
 
 // Converged-late handover rescue (#3319, founder decision 2026-06-12).
 //
 // A Phase-1 watch TIMEOUT is the recoverable classification — Flux keeps
 // reconciling long after the budget, and many such clusters reach full
-// convergence MINUTES later (hw130: timed out at 120m because the #3285
+// convergence MINUTES later (measured: timed out at 120m because the #3285
 // secret-starve ate the budget, then converged to 57/57). But every
 // lifecycle step is OutcomeReady-gated, so a converged-late env was
 // permanently half-armed: mothership shows "failed", handover never
@@ -36,7 +36,7 @@ import (
 // is idempotent and self-guarding.
 //
 // #5253 extends the same rescue to failed+OutcomeReady — the pre-#5253
-// console-downgrade signature (hw276): the primary fully converged
+// console-downgrade signature (measured): the primary fully converged
 // (every primary HR installed) but the #4706 console-reachability gate
 // latched the record "failed", skipping the whole producer chain with
 // no heal path (`failed && OutcomeReady` matched neither this gate nor
@@ -49,7 +49,7 @@ import (
 // rescued record is not ready-with-FailureCard.
 //
 // #6082 extends it a third time, to failed+OutcomeFailed — the LATCH shape,
-// measured on hw293 (dep a0077ba47e3720e5). Phase-1 terminated with exactly
+// measured on one installation. Phase-1 terminated with exactly
 // ONE failed component out of 67, and that component was
 // `self-sovereign-cutover` itself, at chart 0.1.177, on the 1 MiB Helm
 // release-Secret limit (#6004). Flux's infinite install retry landed 0.1.179
@@ -69,7 +69,7 @@ import (
 //
 // The floor + 90% ratio backstop is NOT sufficient on its own for this arm: it
 // tolerates ~10% non-Ready, so a genuinely-still-failed component fits inside
-// it (hw293's live 71/77 clears both while one bad component hides in the 6).
+// it (one installation's live 71/77 clears both while one bad component hides in the 6).
 // So the failed arm additionally demands POSITIVE, per-component proof — every
 // component the record recorded as `failed` must be observed Ready=True on the
 // live cluster now. A component that is absent, non-Ready, or simply
@@ -96,7 +96,7 @@ func (h *Handler) shouldConvergedLateRescue(dep *Deployment) bool {
 	}
 	// TIMEOUT (#3319, the original converged-late shape), OutcomeReady
 	// (#5253, the pre-fix console-downgrade shape) and FAILED (#6082, the
-	// hw293 latch — a component that failed and has since self-healed on
+	// measured latch — a component that failed and has since self-healed on
 	// Flux's infinite retry) are CANDIDATES; the live census in
 	// runConvergedLateRescue decides, not this frozen classification.
 	//
@@ -293,7 +293,7 @@ func notRecoveredFailedComponents(dep *Deployment, readyIDs map[string]bool) []s
 //
 // 1. The ratio gate in runConvergedLateRescue is `ready*10 < total*9`, so every
 // per-Org TENANT application HelmRelease landed in the denominator. Measured
-// read-only on hw293 (dep a0077ba47e3720e5, region A), minutes apart, with no
+// read-only on one installation (region A), minutes apart, with no
 // platform change in between: cluster-wide read 76/84 = 0.9048, then 72/78 =
 // 0.9231 — the ratio moved 0.018 on tenant churn alone (an Org namespace being
 // torn down). At 0.9048 the rescue was ONE non-Ready tenant release from
@@ -307,7 +307,7 @@ func notRecoveredFailedComponents(dep *Deployment, readyIDs map[string]bool) []s
 //
 // 2. readyIDs is keyed by NAME alone, so a tenant release could forge the
 // per-component recovery proof for a platform component that happens to share
-// its id. On hw293 `newapi` is both a platform ComponentStates key and a
+// its id. On one installation `newapi` is both a platform ComponentStates key and a
 // tenant-installable Blueprint, and a `bp-newapi` HelmRelease existed in an Org
 // namespace while `flux-system/bp-newapi` existed too. The comment below is
 // exactly right that absence never reads as recovery — but that contract was
@@ -330,7 +330,7 @@ var censusHelmReleases = func(kubeconfigPath string) (ready, total int, readyIDs
 	if err != nil {
 		return 0, 0, map[string]bool{}, err
 	}
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(raw)
+	cfg, err := kubeconfigrules.RESTConfig(raw)
 	if err != nil {
 		return 0, 0, map[string]bool{}, err
 	}

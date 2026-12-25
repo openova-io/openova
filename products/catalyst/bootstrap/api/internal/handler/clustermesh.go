@@ -452,28 +452,18 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 		return nil, false, fmt.Errorf("autoEstablishClusterMesh: dep is nil")
 	}
 
-	// Resolve the primary kubeconfig path via the CONVENTIONAL fallback
-	// (#3241): dep.Result.KubeconfigPath carries json `omitempty` and is
-	// lost when a mothership roll / catalyst-api restart persists a
-	// rehydrated record before PutKubeconfig stamped it — the exact live
-	// failure where the primary mesh slot got an empty path → "kubeconfig
-	// path empty" → the secondary never peered → fullyMeshed=0 →
-	// SOVEREIGN_ENABLE_CNPG_PAIR stayed OFF. resolvePrimaryKubeconfigPath
-	// recovers the path from the PVC at `<kubeconfigsDir>/<id>.yaml` (guarded
-	// by os.Stat) WITHOUT mutating dep.Result — a stamp from this goroutine
-	// would race the other readers of the Result (it once raced the JSON of
-	// State()); the resolved value is threaded into buildRegionSlots
-	// explicitly instead. Called OUTSIDE the lock below — it takes dep.mu
-	// itself (sync.Mutex is not reentrant). The returned bool is intentionally
-	// ignored here: a genuinely-lost file leaves primaryKubeconfigPath ""
-	// and buildRegionSlots' own primary fallback + the existing
-	// kubeconfig-path-empty error slot handle it (the startup-reconcile gate
-	// shouldStartupClusterMeshReconcile already warn-and-skips that case).
+	// Resolve the primary kubeconfig path via the conventional fallback
+	// `<kubeconfigsDir>/<id>.yaml` (#3241): dep.Result.KubeconfigPath is lost
+	// when a restart persists a rehydrated record before PutKubeconfig stamped
+	// it. The value goes to buildRegionSlots and never into dep.Result, whose
+	// other readers a stamp would race. Called outside the lock below, it takes
+	// dep.mu itself. The bool is ignored: a lost file leaves the path empty and
+	// buildRegionSlots reports it.
 	primaryKubeconfigPath, _ := h.resolvePrimaryKubeconfigPath(dep)
 
 	dep.mu.Lock()
 	regions, published := append([]provisioner.RegionSpec(nil), dep.Request.Regions...), dep.Result.RegistryEntries(dep.Request) // the record is read under dep.mu
-	tunnelEntries := sitetunnel.EntriesOf(published)
+	tunnelEntries, tunnelGap := sitetunnel.EntriesOf(published), dep.Result.SiteTunnelGap(dep.Request)
 	secondaryPaths := make(map[string]string, len(dep.secondaryKubeconfigPaths))
 	for k, v := range dep.secondaryKubeconfigPaths {
 		secondaryPaths[k] = v
@@ -502,6 +492,10 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 
 	h.emitClusterMeshProgress(dep, "info",
 		fmt.Sprintf("ClusterMesh auto-establish: starting fan-out across %d regions", len(slots)))
+	if tunnelGap != "" {
+		h.log.Warn("clustermesh: no site tunnel between the provider groups", "id", dep.ID, "reason", tunnelGap)
+		h.emitClusterMeshProgress(dep, "warn", "Site tunnel: not wired between the provider groups: "+tunnelGap)
+	}
 
 	// Slots that failed in buildRegionSlots are surfaced BEFORE the fan-out as a warn event with region key and
 	// error (#3241: on a test Sovereign region-A failed here with ZERO events; G91: a failure never stays in a server log only).

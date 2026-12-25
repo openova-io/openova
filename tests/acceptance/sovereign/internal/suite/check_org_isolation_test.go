@@ -697,8 +697,8 @@ func TestOrgIsolationCheck_Sources(t *testing.T) {
 		text, line string
 		n          int
 	}{
-		{manifests, "      server: https://" + isoVClusterName + ".{{ .Slug }}:443", 1},
-		{manifests, "        - name: tenant-{{ .Slug }}-kubeconfig", 1},
+		{manifests, "        server: https://" + isoVClusterName + ".{{ .Slug }}:443", 1},
+		{manifests, "          - name: tenant-{{ .Slug }}-kubeconfig", 1},
 		{manifests, "      - key: " + isoManagedBy, 3},
 		{mirrors, "  name: tenant-{{ .Slug }}-kubeconfig", 2},
 		{mirrors, "  namespace: flux-system", 1},

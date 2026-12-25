@@ -309,4 +309,13 @@ spec:
     {{- end }}
 
   enableSuperuserAccess: false
+  {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
+  {{- $backup := (dict "backup" .Values.cnpgPair.backup "name" (include "cnpg-pair.replicaName" .) "namespace" .Release.Namespace) }}
+  {{- with include "cnpg-pair.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "cnpg-pair.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
 {{- end }}

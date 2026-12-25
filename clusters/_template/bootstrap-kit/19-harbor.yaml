@@ -99,6 +99,10 @@ spec:
   releaseName: harbor
   targetNamespace: harbor
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
     - name: bp-cnpg
       namespace: flux-system
     - name: bp-cert-manager
@@ -239,7 +243,7 @@ spec:
       # single-zone Sovereigns; Org-pool Sovereigns name it https-<zone-dashed>).
       # It parents the wildcard listener by hostname like every other route.
       # hw305 live: harbor.<fqdn> 404 (Accepted=False NoMatchingParent) → fixed.
-      version: 1.2.74
+      version: 1.2.75
       sourceRef:
         kind: HelmRepository
         name: bp-harbor
@@ -403,6 +407,17 @@ spec:
   # NOTE: targetPath uses dot notation; keys are required by default
   # (`optional: false` is the implicit default).
   valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: postgres.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: postgres.backup.objectStore.endpoint
     - kind: Secret
       name: object-storage
       valuesKey: s3-bucket
@@ -526,6 +541,8 @@ spec:
       sovereignFqdn: ${SOVEREIGN_FQDN}
     # G87 #2634: multi-region CNPG instances default (1 single-region, 2 multi).
     postgres:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}
         # #3971 (Refs #3992 #4012) — name the per-provider durable CSI class

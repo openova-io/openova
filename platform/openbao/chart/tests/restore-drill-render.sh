@@ -71,8 +71,12 @@ KEYS="$C/bucket/bk-test"; st=200 body=""
 stamp() { date -u -d "@$(( $(date +%s) + $1 ))" +%Y%m%dT%H%M%SZ; }
 case "$m $url" in
   "POST $BAO_ADDR/v1/auth/kubernetes/login")
-    echo "login role=$(printf '%s' "$data" | sed -n 's/.*"role":"\([^"]*\)".*/\1/p') jwt=$(printf '%s' "$data" | grep -c -F "$(cat "$SA_DIR/token")")" >> "$C/log"
-    body='{"lease_duration":0,"renewable":false,"auth":{"client_token":"s.admin","lease_duration":900,"renewable":true}}' ;;
+    jwt=other
+    for f in openbao-token token; do case "$data" in *"\"$(cat "$SA_DIR/$f")\""*) jwt="$f" ;; esac; done
+    echo "login role=$(printf '%s' "$data" | sed -n 's/.*"role":"\([^"]*\)".*/\1/p') jwt=$jwt" >> "$C/log"
+    [ "$jwt" = openbao-token ] || st=403
+    body='{"lease_duration":0,"renewable":false,"auth":{"client_token":"s.admin","lease_duration":900,"renewable":true}}'
+    [ "$st" = 200 ] || body='{"errors":["permission denied"]}' ;;
   "POST $BAO_ADDR/v1/auth/token/create/sec-g10-drill")
     echo "mint token=$who" >> "$C/log"; [ "$who" = admin ] || st=403
     body='{"lease_duration":0,"renewable":false,"auth":{"client_token":"s.drill","policies":["sec-g10-drill"],"lease_duration":900,"renewable":false}}' ;;
@@ -117,7 +121,7 @@ run() {
   echo x > "$c/bucket/bk-test/openbao/hw-a/notes-$FUTURE.txt"
   printf '%s' "${S3_AT:-http://s3.test}" > "$c/creds/s3-endpoint"; printf 'r1' > "$c/creds/s3-region"
   printf 'AKIDDRILL' > "$c/creds/s3-access-key"; printf 'drill/Secret+key' > "$c/creds/s3-secret-key"
-  printf 'eyJ.config-sa.sig' > "$c/sa/token"; printf 'ca' > "$c/sa/ca.crt"; : > "$c/log"; : > "$c/sleeps"
+  printf 'eyJ.config-sa.sig' > "$c/sa/token"; printf 'eyJ.config-sa-store.sig' > "$c/sa/openbao-token"; printf 'ca' > "$c/sa/ca.crt"; : > "$c/log"; : > "$c/sleeps"
   ( set -a; . "$TMP/env"; CASE="$c"; OLD="$OLD"; BUCKET_DIR="$c/creds"; SA_DIR="$c/sa"; WORK_DIR="$c/work"
     for kv in "$@"; do export "${kv?}"; done
     PATH="$TMP/bin:$PATH" sh "$TMP/drill.sh" ) > "$c/out" 2>&1
@@ -142,7 +146,7 @@ if [ -z "$c1" ]; then pass "the drill writes its canary under secret/sec-g10-dri
 c2=""
 [ "$(on "$POD | .serviceAccountName")" = openbao-config ] && [ "$(grep -c -x 'BAO_ROLE=openbao-config-admin' "$TMP/env")" = 1 ] || c2="$c2 identity"
 on 'select(.kind == "RoleBinding" and .metadata.name == "openbao-restore-drill") | .subjects[0].name' | grep -x openbao-config >/dev/null || c2="$c2 rolebinding"
-[ "$(line ok 'login role=openbao-config-admin jwt=1')" = 1 ] && [ "$(line ok 'mint token=admin')" = 2 ] || c2="$c2 login-then-mint"
+[ "$(line ok 'login role=openbao-config-admin jwt=openbao-token')" = 1 ] && [ "$(line ok 'mint token=admin')" = 2 ] || c2="$c2 login-then-mint"
 grep -q -x 'revoke token=admin' "$TMP/ok/log" || c2="$c2 revoke"
 admin_on="$(on "$DES | .[\"sys.policies.acl.openbao-config-admin.json\"]" | yq -p json -oy '.policy')"
 admin_off="$(off "$DES | .[\"sys.policies.acl.openbao-config-admin.json\"]" | yq -p json -oy '.policy')"

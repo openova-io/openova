@@ -38,7 +38,7 @@ Once per cluster, in `ate-system`: the kagent and Substrate CRDs (kept when the 
 | `cluster` | `true` for a cluster release in `ate-system`, `false` (default) for an Organization release in its namespace |
 | `clusterCRDs`, `clusterSubstrate`, `clusterAtelet` | the part of a cluster release (table above); booleans, each refused while `cluster` is `false` |
 | `controller.image`, `harnessImages.{kagent,claude,codex}`, `workerPool.image` | every image as `{repository, digest}` |
-| `database.service`, `database.namespace`, `database.port`, `database.name` | the read-write Service of the Organization's PostgreSQL (`postgres-rw`), its namespace (empty: the Organization's), port and database name |
+| `database.service`, `database.namespace`, `database.port`, `database.name` | the read-write Service of the Organization's PostgreSQL (`<server name>-rw`; a server ordered through the platform carries the name of its Application; default `postgres-rw`), its namespace (empty: the Organization's), port and database name |
 | `modelGateway.url` | the model gateway's base URL, `http://model-gateway.model-gateway.svc.cluster.local:8080/v1` |
 | `aliases[]` | the model aliases an agent may name, 1 to 16; one ModelConfig each |
 | `toolServer.url`, `toolServer.podLabels` | the tool server's URL and the labels of its Pods, which the controller's egress admits |

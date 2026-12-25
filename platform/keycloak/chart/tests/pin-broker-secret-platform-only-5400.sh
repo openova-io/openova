@@ -67,7 +67,7 @@ render() { # OUT [helm flags...]
 }
 # plan RENDER JOB: the lines of the plan of the Job secrets-<JOB>-<hash>
 plan() {
-  J="$2" yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-" + strenv(J) + "-[0-9a-f]{10}$"))) | .data.plan' "$1" | grep -v '^#' | grep . || true
+  J="$2" yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-" + strenv(J) + "-[0-9a-f]{10}$"))) | .data.plan' "$1" | grep -v '^#' | grep . || true
 }
 has() { # FILE LINE
   grep -q -x -F "$2" "$1"
@@ -112,7 +112,7 @@ EOF
 grep -F 'catalyst-pin-broker' "$TMP/seed-b" >"$TMP/seed-b.pin" || true
 cmp -s "$TMP/seed-b.pin" "$TMP/seed-b.want" || fail "2: the secondary's seed plan of the pin broker is not 'received, then the reader copy': $(tr '\n' ' ' <"$TMP/seed-b.pin")"
 if grep -q 'seed:' "$TMP/seed-b"; then fail "2: the secondary seeds a value: $(tr '\n' ' ' <"$TMP/seed-b")"; fi
-yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-seed-"))) | .spec.template.spec | ([.containers[0].env[] | select(.name == "BAO_ROLE") | .value] | join(",")) + " " + ([.volumes[] | select(.name == "copy-1") | .secret.secretName] | join(","))' "$TMP/b.yaml" | { grep '[^ ]' || true; } >"$TMP/job-b"
+yq -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .spec.template.spec | ([.containers[0].env[] | select(.name == "BAO_ROLE") | .value] | join(",")) + " " + ([.volumes[] | select(.name == "copy-1") | .secret.secretName] | join(","))' "$TMP/b.yaml" | { grep '[^ ]' || true; } >"$TMP/job-b"
 [ "$(cat "$TMP/job-b")" = "secrets-birth-readers-keycloak catalyst-pin-broker" ] \
   || fail "2: the secondary's seed Job is not role secrets-birth-readers-keycloak reading Secret catalyst-pin-broker as volume copy-1: '$(cat "$TMP/job-b")'"
 if render "$TMP/b0.yaml" -f "$TMP/sec.yaml" --set-json 'openova.secrets.birthReaders=[{"namespace":"keycloak","readers":["catalyst-system/catalyst-api-server","sso-bridge/catalyst-api-server","sso-bridge/keycloak-admin"]}]'; then fail "2: a secondary without the pin broker's birthReaders entry rendered"; fi

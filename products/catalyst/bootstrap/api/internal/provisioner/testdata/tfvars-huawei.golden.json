@@ -122,6 +122,7 @@
     "ORIGIN_PARENT_FQDN": "parent.example.org",
     "ORIGIN_PARENT_MODEL_UPSTREAM": "false",
     "ORIGIN_PARENT_MODEL_URL": "",
+    "ORIGIN_PARENT_NOTIFY_URL": "",
     "ORIGIN_PROXY_ENDPOINTS_JSON": "{\"docker.io\":\"http://212.72.24.20:5000\",\"gcr.io\":\"http://212.72.24.20:5000\",\"ghcr.io\":\"http://212.72.24.20:5000\",\"harbor.openova.io\":\"http://212.72.24.20:5000\",\"quay.io\":\"http://212.72.24.20:5000\",\"registry-1.docker.io\":\"http://212.72.24.20:5000\",\"registry.k8s.io\":\"http://212.72.24.20:5000\",\"xpkg.upbound.io\":\"https://xpkg.upbound.io\"}",
     "ORIGIN_REGISTRY_CA_B64": "",
     "ORIGIN_REGISTRY_HOST": "ghcr.io",

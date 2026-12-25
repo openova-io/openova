@@ -19,6 +19,7 @@ import (
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
 )
@@ -209,18 +210,6 @@ func (r *releaser) bootKey(ctx context.Context) (map[string]string, error) {
 	return boot, nil
 }
 
-func sameKey(a, b map[string]string) bool {
-	if len(b) == 0 {
-		return false
-	}
-	for k, v := range b {
-		if a[k] != v {
-			return false
-		}
-	}
-	return true
-}
-
 // oldKeyDead probes the cloud with key: true when the cloud rejects it.
 func (r *releaser) oldKeyDead(ctx context.Context, key map[string]string) (bool, error) {
 	in, err := json.Marshal(map[string]interface{}{"credentials": key})
@@ -266,10 +255,10 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 	if len(boot) == 0 {
 		return "the pack declares no bootstrap key: nothing to revoke", nil, nil
 	}
-	if r.kit.mode == "minted" && sameKey(own, boot) {
+	if r.kit.mode == "minted" && pivot.SharesKey(own, boot) {
 		return "", nil, errors.New("the Sovereign's own cloud key is the bootstrap key: ownership-pivot has not replaced it")
 	}
-	if sameKey(own, boot) {
+	if pivot.SharesKey(own, boot) {
 		return "", nil, errors.New("the Sovereign's own cloud key is the bootstrap key: the bring-up drivers would keep the key this step proves dead")
 	}
 	keys, err := pivot.BootstrapSecretKeys(r.status)
@@ -358,9 +347,9 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 					return "", err
 				}
 				if warn != "" {
-					return "", fmt.Errorf("%w; the bring-up drivers of every region run on the own key, but one thing still uses the bootstrap key and stops when it is deleted in the cloud's console: %s", rotation.ErrOldCredentialStillValid, warn)
+					return "", r.waitForOwner(ownerwait.BootstrapKeyInUse, fmt.Errorf("%w; the bring-up drivers of every region run on the own key, but one thing still uses the bootstrap key and stops when it is deleted in the cloud's console: %s", rotation.ErrOldCredentialStillValid, warn))
 				}
-				return "", fmt.Errorf("%w; the bring-up drivers of every region run on the own key, so the bootstrap key may now be deleted in the cloud's console", rotation.ErrOldCredentialStillValid)
+				return "", r.waitForOwner(ownerwait.BootstrapKeyStillValid, fmt.Errorf("%w; the bring-up drivers of every region run on the own key, so the bootstrap key may now be deleted in the cloud's console", rotation.ErrOldCredentialStillValid))
 			}
 			return "a probe with the bootstrap key is rejected", nil
 		},
@@ -387,7 +376,17 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 	if err != nil {
 		return "", nil, err
 	}
-	return strings.Join(ev, "; "), nil, nil
+	return strings.Join(ev, "; "), map[string]string{ownerwait.KeyBootstrapDeadAt: r.d.now().UTC().Format(ownerwait.TimeLayout)}, nil
+}
+
+// waitForOwner is a run that ends because the bootstrap key still works at
+// the cloud and only the owner can delete it there. In mode minted the hand-over
+// revokes the key itself, so there a key that still works is a failure.
+func (r *releaser) waitForOwner(reason string, err error) error {
+	if r.kit.mode != "supplied" {
+		return err
+	}
+	return &ownerwait.Error{Reason: reason, Provider: r.kit.provider, Err: err}
 }
 
 // etcdSnapshots is bringup.SnapshotWarning of the regions whose object storage

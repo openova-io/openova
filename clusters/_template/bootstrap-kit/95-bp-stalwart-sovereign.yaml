@@ -80,8 +80,14 @@ spec:
       # Both images through the registry proxy: after the hand-over the
       # admission policy refuses a pod whose image is not pulled through it.
       imageRegistry: ${REGISTRY_MIRROR:=harbor.openova.io}/proxy-dockerhub
+      # Where the setup Job finds OpenBao, when notifyDomain below is set.
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # Sovereigns made before MAIL_MODE was a variable carry no such key.
     mailMode: ${MAIL_MODE:=local}
+    # The sending domain of a Sovereign that offers notices to others
+    # (ADR-0044 N12). Empty, the default: the chart makes no such identity.
+    notifyDomain:
+      domain: "${NOTIFY_OFFER_DOMAIN:=}"
     certificate:
       issuerName: ${WILDCARD_CERT_ISSUER}
     service:

@@ -64,7 +64,6 @@ write_files:
   # Kernel inotify limits — Flux + bao init churn watches; bump so future
   # blueprints never hit "too many open files".
   - path: /etc/sysctl.d/99-catalyst-inotify.conf
-    permissions: '0644'
     content: |
       fs.inotify.max_user_instances = 8192
       fs.inotify.max_user_watches = 1048576
@@ -104,7 +103,6 @@ write_files:
   # address pinned in /etc/hosts (SOV-152 removed the GitHub host pins).
   # Huawei-gated → the byte-tight Hetzner render stays byte-identical.
   - path: /etc/sysctl.d/99-catalyst-disable-ipv6.conf
-    permissions: '0644'
     content: |
       net.ipv6.conf.all.disable_ipv6 = 1
       net.ipv6.conf.default.disable_ipv6 = 1
@@ -115,7 +113,6 @@ write_files:
   # The operator's only valid path in is the cloud-project SSH key injected
   # via cloud-init authorized_keys. Password auth + root password login off.
   - path: /etc/ssh/sshd_config.d/99-catalyst-hardening.conf
-    permissions: '0644'
     content: |
       # Managed by Catalyst Sovereign cloud-init — do not edit by hand.
       PasswordAuthentication no
@@ -138,7 +135,6 @@ write_files:
 %{ if enable_fail2ban ~}
   # ── fail2ban: sshd jail (defence-in-depth) ────────────────────────────
   - path: /etc/fail2ban/jail.d/catalyst-sshd.local
-    permissions: '0644'
     content: |
       [sshd]
       enabled = true
@@ -372,18 +368,26 @@ write_files:
   # private IP via non-deterministic DHCP, so a tofu-baked guess is wrong.
   # node_ip_cmd discovers it identically on every cloud (hard-dependency-free).
   - path: /var/lib/catalyst/cilium-values.yaml
-    permissions: '0644'
     content: |
-      cluster:
-        name: "${cluster_mesh_name}"
-        id: ${cluster_mesh_id}
+      # The values the kit's release of slot 01 (bp-cilium) holds, so that its
+      # first reconcile changes nothing in the agent's Pod template and in
+      # cilium-config: an agent replaced after the first Pods started can leave
+      # one of them without the API server. A value the two hold differently
+      # fails cilium_values_parity_test.go. A value that is the upstream
+      # chart's own default is not written here (user data has a size cap).
+      cluster: {name: "${cluster_mesh_name}",id: ${cluster_mesh_id}}
       kubeProxyReplacement: true
       k8sServiceHost: NODE_IP_PLACEHOLDER
       k8sServicePort: 6443
+      k8s: {apiServerURLs: null}
+      debug: {verbose: null}
+      nodePort: {addresses: null}
+      policyCIDRMatchMode: null
       # #4656: NATIVE routing (not vxlan) so WireGuard node-encryption does not
       # double-encapsulate. VXLAN-inside-WireGuard is unfixable by any MTU —
-      # pinning MTU makes cilium derive wg0 = MTU-80, so pod(MTU)+50(VXLAN)
-      # always exceeds wg0 (proven live on hw224: host 1370 + 50 > wg0 1290).
+      # pinning MTU makes cilium derive wg0 = MTU-95 (MTU-80 until 1.19), so
+      # pod(MTU)+50(VXLAN) always exceeds wg0 (proven live on hw224: host 1370
+      # + 50 > wg0 1290).
       # Nodes are L2-adjacent within a region so autoDirectNodeRoutes installs
       # cross-node pod routes with no tunnel. The native CIDR is the pod
       # supernet of the Sovereign (NET-110), the range the Flux release of
@@ -391,56 +395,26 @@ write_files:
       routingMode: native
       ipv4NativeRoutingCIDR: "${pod_supernet}"
       autoDirectNodeRoutes: true
-      bpf:
-        masquerade: true
-      ipam:
-        mode: kubernetes
-      encryption:
-        enabled: true
-        type: wireguard
-      gatewayAPI:
-        enabled: true
-        gatewayClass:
-          # Force GatewayClass creation regardless of CRD presence at Helm
-          # render time (cilium-gateway-race #503). "auto" skips creation
-          # when the gateway.networking.k8s.io CRDs are not yet present.
-          create: "true"
-%{ if gateway_host_network ~}
-        # #4706 no-CCM Huawei: envoy binds node:443/:80; ELB targets them.
-        # Lockstep w/ CILIUM_GATEWAY_HOSTNETWORK_ENABLED (parity test).
-        hostNetwork:
-          enabled: true
-%{ endif ~}
-      envoy:
-        enabled: true
-
-      envoyConfig:
-        enabled: true
-      l7Proxy: true
-      hubble:
-        enabled: true
-        relay:
-          enabled: false
-        ui:
-          enabled: false
-        metrics:
-          enabled: null
-          serviceMonitor:
-            enabled: false
-      l2announcements:
-        enabled: false
-      operator:
-        replicas: 1
-      resources:
-        requests:
-          cpu: 100m
-          memory: 384Mi
-        limits:
-          memory: 1Gi
-      prometheus:
-        enabled: false
-        serviceMonitor:
-          enabled: false
+      # The substitute CILIUM_MTU of the pack, else the default of slot 01.
+      MTU: ${try(yamldecode(provider_substitutes_yaml).CILIUM_MTU, 1500)}
+      bpf: {masquerade: true,preallocateMaps: true}
+      socketLB: {hostNamespaceOnly: true}
+      ipam: {mode: kubernetes}
+      encryption: {enabled: true,type: wireguard,nodeEncryption: true}
+      # gatewayClass.create "true" forces the GatewayClass regardless of the
+      # CRDs at Helm render time (cilium-gateway-race #503). "auto" skips it
+      # when the gateway.networking.k8s.io CRDs are not yet present.
+      gatewayAPI: {enabled: true,enableAlpn: true,enableAppProtocol: true,gatewayClass: {create: "true"},hostNetwork: {enabled: ${gateway_host_network},nodes: {matchLabels: {catalyst.openova.io/node-role: edge}}}}
+      nodeIPAM: {enabled: ${gateway_host_network}}
+      envoyConfig: {enabled: true}
+      envoy: {streamIdleTimeoutDurationSeconds: 3600,log: {accessLogEnabled: false},securityContext: {capabilities: {envoy: [NET_ADMIN,SYS_ADMIN,NET_BIND_SERVICE],keepCapNetBindService: true}},extraHostPathMounts: [{name: coraza-filter,mountPath: &c /var/lib/openova/coraza-filter,hostPath: *c,hostPathType: DirectoryOrCreate,readOnly: true}],tolerations: &t [{key: catalyst.openova.io/edge,operator: Exists,effect: NoSchedule},{operator: Exists}]}
+      tolerations: *t
+      # A_/ stands for container.apparmor.security.beta.kubernetes.io/; the
+      # install step writes it out together with the node's address.
+      podAnnotations: {A_/cilium-agent: &u unconfined,A_/config: *u,A_/mount-cgroup: *u,A_/apply-sysctl-overwrites: *u,A_/mount-bpf-fs: *u,A_/clean-cilium-state: *u,A_/install-cni-binaries: *u}
+      hubble: {metrics: {enabled: [dns,drop,flow,policy]},redact: {enabled: true,http: {urlQuery: true,userInfo: true}}}
+      operator: {replicas: 1,rollOutPods: true}
+      resources: {requests: {cpu: 100m,memory: 384Mi},limits: {memory: 1Gi}}
 
   # ── Variables document (contract C5) ──────────────────────────────────
   # SOV-134: the template input `variables`, the variables document of
@@ -563,10 +537,7 @@ write_files:
 %{ endfor ~}
         ref:
           tag: "${variables["RELEASE_VERSION"] != "" ? variables["RELEASE_VERSION"] : "RELEASE_VERSION-is-empty"}"
-        verify:
-          provider: cosign
-          secretRef:
-            name: release-signing-key
+        verify: {provider: cosign,secretRef: {name: release-signing-key}}
       ---
       # SOV-154: the one root Kustomization. Its children (bootstrap-secrets,
       # bootstrap-kit, sovereign-tls, bootstrap-kit-crs, sovereign-region-bootstrap,
@@ -576,17 +547,13 @@ write_files:
       # overlay. No wait (false) and no timeout: it never holds a child behind health.
       apiVersion: kustomize.toolkit.fluxcd.io/v1
       kind: Kustomization
-      metadata:
-        name: sovereign-root
-        namespace: flux-system
+      metadata: {name: sovereign-root,namespace: flux-system}
       spec:
         interval: 5m
         retryInterval: 1m
         path: %{ if render_region_kustomization }./clusters/_template/root/%{ if replica_region_canonical_label == "" }base%{ else }%{ if region_canonical_label == primary_region_canonical_label }multi-region%{ else }multi-region-follower%{ endif }%{ endif }-%{ else }${provider_overlay_path}/root/%{ endif }${sovereign_region_role}
         prune: true
-        sourceRef:
-          kind: OCIRepository
-          name: catalog
+        sourceRef: {kind: OCIRepository,name: catalog}
         postBuild:
           substituteFrom:
             - kind: ConfigMap
@@ -620,9 +587,7 @@ write_files:
       # It holds no secret value (SOV-311).
       apiVersion: v1
       kind: ConfigMap
-      metadata:
-        name: sovereign-variables
-        namespace: flux-system
+      metadata: {name: sovereign-variables,namespace: flux-system}
       data:
             SOVEREIGN_FQDN: ${sovereign_fqdn}
             SOVEREIGN_FQDN_DASHED: ${sovereign_fqdn_slug}
@@ -1028,18 +993,23 @@ runcmd:
   # operands schedule on workers too. Refs #4849 (same disk-fill class).
   # BYTE BUDGET: the 3-region Hetzner render sat 34 B under the 32512
   # guardrail, so the ~123 B of kubelet args are paid for by shortening
-  # log-only strings (the two k3s FATAL echoes below + two log lines of the
+  # log-only strings (the two k3s echoes below + two log lines of the
   # image pre-pull, which SOV-149 removed) — exit codes 86/87 and every
   # sentinel file are unchanged.
   - |
     NODE_EXTERNAL_IP=$(${node_external_ip_cmd})
-    [ -n "$${NODE_EXTERNAL_IP}" ] || { echo "[k3s] FATAL: no external IP" >&2; exit 87; }
+    [ "$NODE_EXTERNAL_IP" ] || { echo "[k3s] no external IP" >&2; exit 87; }
     NODE_IP=$(${node_ip_cmd})
-    [ -n "$${NODE_IP}" ] || { echo "[k3s] FATAL: no private IP" >&2; exit 86; }
+    [ "$NODE_IP" ] || { echo "[k3s] no private IP" >&2; exit 86; }
     # Substitute the runtime-detected private IP into the cilium values +
     # bootstrap-kit substitute map (the NODE_IP_PLACEHOLDER sentinel) so Cilium
-    # reaches its OWN apiserver on a real address on every cloud.
-    sed -i "s|NODE_IP_PLACEHOLDER|$${NODE_IP}|g" /var/lib/catalyst/cilium-values.yaml /var/lib/catalyst/flux-bootstrap.yaml
+    # reaches its OWN apiserver on a real address on every cloud. A_/ is the
+    # short form of the AppArmor annotation's prefix in the cilium values.
+    # cloud-init writes all runcmd items into ONE shell script, so this `cd` and
+    # the KUBECONFIG export below hold for every later item; each byte counts
+    # against the user-data cap.
+    cd /var/lib/catalyst
+    sed -i "s|NODE_IP_PLACEHOLDER|$NODE_IP|g;s|A_/|container.apparmor.security.beta.kubernetes.io/|g" cilium-values.yaml flux-bootstrap.yaml
     # #5042: k3s is the bootstrap foundation. Old `curl get.k3s.io | ... sh -`
     # silently no-ops on a transient DNS/CDN miss (pipe masks curl's exit; empty
     # stdin → `sh -` exit 0 → k3s never installs → healthz spins forever, hw247
@@ -1060,12 +1030,12 @@ runcmd:
     G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
 %{ endif ~}
     for i in 1 2 3 4 5; do
-      sh /var/lib/catalyst/oci_fetch k3s-install ${replace(k3s_version, "+", "-")} /var/lib/catalyst/k3s-install.sh https://get.k3s.io \
+      sh oci_fetch k3s-install ${replace(k3s_version, "+", "-")} k3s-install.sh https://get.k3s.io \
         && INSTALL_K3S_VERSION=${k3s_version} K3S_TOKEN=${k3s_server_token} \
-           INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$${NODE_IP} --node-external-ip=$${NODE_EXTERNAL_IP} --advertise-address=$${NODE_IP} --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$${NODE_IP} --tls-san=$${NODE_EXTERNAL_IP} --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G %{ endif }--write-kubeconfig-mode=0600" \
-           sh /var/lib/catalyst/k3s-install.sh \
+           INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$NODE_IP --node-external-ip=$NODE_EXTERNAL_IP --advertise-address=$NODE_IP --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$NODE_IP --tls-san=$NODE_EXTERNAL_IP --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G %{ endif }--write-kubeconfig-mode=0600" \
+           sh k3s-install.sh \
         && break
-      [ "$i" = 5 ] && { echo "[k3s] FATAL: install failed after 5 attempts" >&2; ${fail_mark_cmd}k3s-install-FAILED||true; exit 88; }
+      [ $i = 5 ] && { echo "[k3s] install failed" >&2; ${fail_mark_cmd}k3s-install-FAILED||true; exit 88; }
       sleep $((i*10))
     done
 
@@ -1077,7 +1047,7 @@ runcmd:
   - |
     n=0
     until kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml get --raw /healthz >/dev/null 2>&1; do
-      n=$((n+1)); [ "$n" -ge 120 ] && { echo "[healthz] FATAL: apiserver never healthy after 120 tries (10m)" >&2; ${fail_mark_cmd}apiserver-healthz-FAILED||true; exit 89; }
+      n=$((n+1)); [ $n = 120 ] && { echo "[healthz] apiserver never healthy" >&2; ${fail_mark_cmd}apiserver-healthz-FAILED||true; exit 89; }
       sleep 5
     done
 
@@ -1152,10 +1122,9 @@ runcmd:
   # ── gateway-api CRDs: ONE official bundle apply (Flux's bp-gateway-api
   # re-applies post-bootstrap; this just unblocks the Cilium gateway-controller).
   # #5042: retried (a single-shot CDN miss killed the whole remaining runcmd).
-  # ONE shell so KUBECONFIG is exported once — keeps the byte-tight Hetzner render.
   - |
     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-    for i in 1 2 3 4 5; do sh /var/lib/catalyst/oci_fetch gateway-api-experimental-install v1.1.0 /var/lib/catalyst/gwapi.yaml https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/experimental-install.yaml && kubectl apply -f /var/lib/catalyst/gwapi.yaml && break; [ "$i" = 5 ] && { ${fail_mark_cmd}gwapi-apply-FAILED||true; exit 95; }; sleep 15; done
+    for i in 1 2 3 4 5; do sh oci_fetch gateway-api-experimental-install v1.6.1 gwapi.yaml https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.1/experimental-install.yaml && kubectl apply --server-side -f gwapi.yaml && break; [ "$i" = 5 ] && { ${fail_mark_cmd}gwapi-apply-FAILED||true; exit 95; }; sleep 15; done
     kubectl wait --for=condition=Established crd/tlsroutes.gateway.networking.k8s.io --timeout=60s
 
   # ── Cilium CNI: helm upgrade --install + retry/fail-fast (#4503) ───────
@@ -1175,12 +1144,10 @@ runcmd:
   # the instant it's Ready) while still failing loud on a genuinely dead CNI.
   - |
     set -e
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     rt(){ for i in 1 2 3 4 5;do "$@"&&return;sleep 10;done;return 1;}
     rt sh -c 'curl -sSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3|bash'
     rt helm repo add cilium https://helm.cilium.io/
-    rt helm repo update
-    rt helm upgrade --install cilium cilium/cilium --version 1.19.3 -n kube-system -f /var/lib/catalyst/cilium-values.yaml
+    rt helm upgrade --install cilium cilium/cilium --version 1.20.4 -n kube-system -f /var/lib/catalyst/cilium-values.yaml
     rt kubectl -n kube-system rollout status ds/cilium --timeout=240s || { ${fail_mark_cmd}cilium-bootstrap-FAILED||true;exit 91;}
   # #4503 root cause: on
   # the IPv4-only kom4dc path a single transient failure of get-helm-3 /
@@ -1225,15 +1192,13 @@ runcmd:
   # CTL-620: the Flux 2.8.8 install.yaml also runs source-watcher, which nothing
   # uses and bp-flux leaves off (platform/flux/chart/values.yaml); delete it too.
   - |
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     n=0
     until kubectl get crd helmreleases.helm.toolkit.fluxcd.io >/dev/null 2>&1; do
      n=$((n+1)); [ "$n" -gt 10 ] && { ${fail_mark_cmd}flux-install-FAILED||true; exit 93; }
-     sh /var/lib/catalyst/oci_fetch flux-install v2.8.8 /var/lib/catalyst/flux.yaml https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml && kubectl apply -f /var/lib/catalyst/flux.yaml || true
+     sh oci_fetch flux-install v2.8.8 flux.yaml https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml && kubectl apply -f flux.yaml || true
      sleep $((n*10))
     done
-    kubectl -n flux-system delete networkpolicy allow-egress allow-scraping allow-webhooks --ignore-not-found || true
-    kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found || true
+    kubectl -n flux-system delete netpol/allow-egress netpol/allow-scraping netpol/allow-webhooks deploy/source-watcher svc/source-watcher sa/source-watcher --ignore-not-found || true
     for j in 1 2; do kubectl -n flux-system wait --for=condition=Available --timeout=300s deployment --all && break; [ "$j" = 2 ] && { ${fail_mark_cmd}flux-wait-FAILED||true; exit 94; }; done
 
   # Apply the bootstrap secrets BEFORE Flux reconciles bootstrap-kit (each
@@ -1274,7 +1239,6 @@ runcmd:
   # no recovery seed for OpenBao: the bp-openbao chart creates that Secret
   # when it is absent (platform/openbao/chart/templates/recovery-seed-bootstrap.yaml).
   - |
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -
     cd /var/lib/catalyst
     kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml
@@ -1299,12 +1263,11 @@ runcmd:
   # catalog verifies the kit artifact with: RELEASE_PUBLIC_KEY_B64 of
   # variables.env, decoded. The key travels once, in that file.
   - |
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 %{ if crossplane_provider_yaml != "" ~}
     kubectl apply -f /var/lib/catalyst/crossplane-provider.yaml || true
 %{ endif ~}
-    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign.pub="$(sed -n s/^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables.env|base64 -d)" && kubectl apply -f /var/lib/catalyst/flux-bootstrap.yaml || { ${fail_mark_cmd}flux-bootstrap-FAILED||true; exit 92; }
-    shred -u /var/lib/catalyst/flux-bootstrap.yaml
+    kubectl -n flux-system create cm sovereign-variables --from-env-file=variables.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign.pub="$(sed -n s/^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables.env|base64 -d)" && kubectl apply -f flux-bootstrap.yaml || { ${fail_mark_cmd}flux-bootstrap-FAILED||true; exit 92; }
+    shred -u flux-bootstrap.yaml
 %{ if crossplane_provider_yaml != "" ~}
     nohup bash -c "deadline=\$((SECONDS+1800)); while [ \$SECONDS -lt \$deadline ]; do kubectl apply -f /var/lib/catalyst/crossplane-provider.yaml >/dev/null 2>&1 && break; sleep 30; done" >/dev/null 2>&1 &
 %{ endif ~}
@@ -1323,7 +1286,6 @@ runcmd:
     touch /etc/cloud/cloud-init.disabled
 
   # Marker for the catalyst-api provisioner to detect cloud-init is done.
-  - mkdir -p /var/lib/catalyst
   - touch /var/lib/catalyst/cloud-init-complete
   # #5042(b): the final mark on the success path. Where fail_mark_cmd is a
   # helper that pushes the log (the huawei provider_prelude writes it), this is

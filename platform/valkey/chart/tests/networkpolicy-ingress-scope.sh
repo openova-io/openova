@@ -18,7 +18,7 @@
 #           worthless unless this one holds first.
 #   Case 2: EVERY ingress rule in that policy carries a non-empty `from:`,
 #           and no `from:` peer is an empty/match-everything selector.
-#   Case 3: the declared consumers (org-services + newapi) are admitted on
+#   Case 3: the declared consumers (org-services, newapi, notification) are admitted on
 #           6379 — the fix must not close the hole by breaking the product.
 #   Case 4 (NEGATIVE CONTROL): re-render with `allowExternal=true` and assert
 #           the Case-2 detector FIRES. Without this the detector could be
@@ -128,14 +128,14 @@ for pol in pols:
                 rc = 1
 
     elif mode == "consumers":
-        want = {"org-services", "newapi"}
+        want = {"org-services", "newapi", "notification"}
         got = ns_values(pol)
         missing = want - got
         if missing:
             print(f"NetworkPolicy/{name} does not admit the declared Valkey "
                   f"consumer namespace(s) {sorted(missing)} on 6379 "
                   f"(admitted: {sorted(got) or 'none'}) — the fix must not close "
-                  "the hole by breaking org-services/newapi.", file=sys.stderr)
+                  "the hole by breaking org-services/newapi/notification.", file=sys.stderr)
             rc = 1
 
     else:

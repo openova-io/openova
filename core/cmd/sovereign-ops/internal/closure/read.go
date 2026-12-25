@@ -12,7 +12,8 @@ import (
 
 // ReadRelease reads the release a run of closure-copy with these flags would
 // copy, and writes nothing: the bill of materials at --version, else
-// --channel, on --from (on --to with --verify-only), verified with the release
+// --channel, on --from (a candidate's beside its kit, every release's on --to
+// with --verify-only), verified with the release
 // key of RELEASE_PUBLIC_KEY_B64, refused when it is not of that version or
 // channel, and the kit it names verified too. --set-channel, --pack-repo and
 // --list-charts write, so they are refused here. release-sync reads a
@@ -41,8 +42,13 @@ func ReadRelease(ctx context.Context, args []string, stderr io.Writer) (*release
 	if err != nil {
 		return nil, err
 	}
-	o := Options{Version: c.version, Channel: c.channel, ReleasePath: c.releasePath, Key: key, Log: stderr}
-	rel, _, err := o.readRelease(ctx, src)
+	o := Options{Version: c.version, Channel: c.channel, ReleasePath: c.releasePath, From: src, To: src, Key: key, VerifyOnly: c.verifyOnly, Log: stderr}
+	if !c.verifyOnly {
+		if o.Candidate, err = c.staged(src, logins); err != nil {
+			return nil, err
+		}
+	}
+	rel, _, err := o.readRelease(ctx, o.billSource())
 	return rel, err
 }
 

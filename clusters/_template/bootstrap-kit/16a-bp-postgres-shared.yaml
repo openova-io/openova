@@ -190,9 +190,8 @@ spec:
       # pod template is IMMUTABLE and CNPG never recreates a stale bootstrap Job, so
       # the generation-1 initdb Pod sat in CreateContainerConfigError for 12h against
       # a correct generation-2 spec (a test Sovereign: keycloak-0 Init:0/1, harbor-jobservice
-      # 150 restarts, 8 HRs not Ready). The sentinel reaps that Job on POSITIVE
-      # evidence only (incomplete + names an absent Secret + older than the age
-      # guard; a COMPLETED initdb Job is never touched) and reports the cross-mesh
+      # 150 restarts, 8 HRs not Ready). The sentinel names such a Job and the absent
+      # Secret it waits for (it deletes nothing) and reports the cross-mesh
       # hub-sync's absence as a Warning Event + status ConfigMap rather than leaving
       # 14 Secrets silently missing. Readiness reports loop-liveness ONLY — it must
       # never gate on the synced state, because this HR keeps Helm wait with
@@ -370,9 +369,28 @@ spec:
       name: bp-postgres-shared-retired
       valuesKey: values.yaml
       optional: true
+    # The bucket of the scheduled backup and the archive (decision record 0036,
+    # B1 database row), from the Secret that slots 19 and 34 read. Not
+    # optional: without it the release waits, it does not install a database
+    # nobody backs up. The key pair is no value: the instances read it from the
+    # copy shared-data/object-storage (bootstrap-secrets/object-storage.yaml;
+    # register entry database-backup-bucket). Lockstep 16a/16c/16d.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: backup.objectStore.endpoint
   values:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
+    # The path of this region's backups: s3://<bucket>/database/<region>/
+    # shared-data, one server name per Cluster. The chart refuses a bucket
+    # without a region. Schedule and retention are the chart's defaults.
+    backup:
+      region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
     # ── SAFE-BY-DEFAULT master gate ─────────────────────────────────────
     # OFF → the chart renders ZERO resources → this HR installs an EMPTY
     # (but Ready) release. bp-gitea (slot 10) + bp-harbor (slot 19)

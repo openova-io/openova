@@ -222,7 +222,8 @@ check_store() {
   for k in "s3-bucket bucket" "s3-endpoint regionendpoint" "s3-region region"; do
     set -- ${k}
     t=$(yq "select(.kind == \"HelmRelease\") | .spec.valuesFrom[] | select(.kind == \"Secret\" and .name == \"object-storage\" and .valuesKey == \"$1\") | .targetPath" "${root}/${SLOT}")
-    [ "${t}" = "harbor.persistence.imageChartStorage.s3.$2" ] || { echo "  FAIL — STORE: slot 19 does not read object-storage $1 into harbor.persistence.imageChartStorage.s3.$2 (reads '${t}')"; bad=1; }
+    # The registry's database backup reads the bucket and the endpoint too: one key, two targets.
+    grep -qxF -- "harbor.persistence.imageChartStorage.s3.$2" <<<"${t}" || { echo "  FAIL — STORE: slot 19 does not read object-storage $1 into harbor.persistence.imageChartStorage.s3.$2 (reads '${t}')"; bad=1; }
   done
   [ "${bad}" = 0 ] && echo "  ok   — STORE: slot 19 stores blobs in the s3 bucket of flux-system/object-storage, which carries the seeded bucket, endpoint and region"
   return "${bad}"
