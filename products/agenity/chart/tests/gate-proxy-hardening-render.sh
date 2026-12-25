@@ -112,7 +112,7 @@ want="X-Auth-Request-Access-Token X-Auth-Request-Email X-Auth-Request-Groups X-A
 
 echo "[gate-proxy-hardening] Case 7: the proxy has no argument that is not known here"
 got="$(sed -n 's/^--\([a-z0-9-]*\).*/\1/p' <<<"$args" | sort -u | xargs)"
-want="allowed-group api-route client-id client-secret-file cookie-csrf-per-request cookie-csrf-per-request-limit cookie-name cookie-refresh cookie-secret-file cookie-secure email-domain http-address login-url oidc-issuer-url oidc-jwks-url profile-url provider redeem-url redirect-url reverse-proxy scope set-xauthrequest skip-oidc-discovery skip-provider-button upstream whitelist-domain"
+want="allowed-group api-route client-id client-secret-file cookie-csrf-per-request cookie-csrf-per-request-limit cookie-name cookie-refresh cookie-secret-file cookie-secure email-domain http-address login-url oidc-issuer-url oidc-jwks-url profile-url provider redeem-url redirect-url request-logging-format reverse-proxy scope set-xauthrequest skip-oidc-discovery skip-provider-button standard-logging-format upstream whitelist-domain"
 [ "$got" = "$want" ] || fail "the proxy has the arguments '$got', expected '$want'"
 [ "$(arg cookie-secure)" = true ] || fail "the session cookie also goes over plain http"
 
