@@ -22,7 +22,7 @@ var (
 // A source with another chart name points at an artifact nobody publishes.
 func TestCatalogSeed_SourceChartIsTheChartTheReleasePublishes(t *testing.T) {
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "products", "catalyst", "chart", "templates", "catalog-seed", "blueprints.yaml"))
+	raw, err := os.ReadFile(filepath.Join(root, "products", "catalyst", "chart", "templates", "catalog-seed", "blueprints.yaml")) //nolint:gosec // G304: a fixed file of this repository
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestCatalogSeed_SourceChartIsTheChartTheReleasePublishes(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, file := range files {
-			raw, err := os.ReadFile(file)
+			raw, err := os.ReadFile(file) //nolint:gosec // G304: a file of this repository, found by the glob above
 			if err != nil {
 				t.Fatal(err)
 			}
