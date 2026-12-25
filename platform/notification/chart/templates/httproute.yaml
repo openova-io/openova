@@ -16,6 +16,10 @@ spec:
   parentRefs:
     - name: {{ .Values.gateway.name }}
       namespace: {{ .Values.gateway.namespace }}
+      # Only the TLS listeners: a caller's token and a sign-in code never
+      # cross the plain listener on port 80. By port, because the names of
+      # the listeners differ from one Sovereign to the next.
+      port: 443
   hostnames:
     - {{ include "notification.publicHost" . | quote }}
   rules:

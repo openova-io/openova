@@ -14,7 +14,7 @@
 #   D5  a first run makes the domain, both DKIM signatures and a user that may
 #       only send, stores the login in OpenBao and the public keys in the ConfigMap.
 #   D6  a second run changes no login; without the note, or without the user, it
-#       makes a new one.
+#       makes a new one, also when a run in between was refused by OpenBao.
 #   D7  each refusal of the server, of OpenBao or of the API ends the run with
 #       exit 1, and nothing is noted as stored.
 #   D8  the Job prints no password and no token and leaves no file behind.
@@ -148,7 +148,8 @@ else
       n=""; if [ -e "$FAKE/note" ]; then n=',"catalyst.openova.io/notify-login":"no-reply@notify.example.org"'; fi
       answer '{"kind":"ConfigMap","metadata":{"annotations":{"helm.sh/resource-policy":"keep"'"$n"'}}}' ;;
     "PATCH /api/v1/namespaces/platform/configmaps/"*)
-      if body | grep -q notify-dkim; then body > "$FAKE/dkim"; elif body | grep -q 'notify-login":"no-reply@notify.example.org"'; then : > "$FAKE/note"; fi ;;
+      if body | grep -q notify-dkim; then body > "$FAKE/dkim"; elif body | grep -q 'notify-login":"no-reply@notify.example.org"'; then : > "$FAKE/note"
+      elif body | grep -q -F '"catalyst.openova.io/notify-login":null'; then rm -f "$FAKE/note"; fi ;;
     "POST /v1/auth/kubernetes/login")
       if body | grep -q -F '{"role":"producer-notification-mail-login","jwt":"standin-jwt"}'; then answer '{"auth":{"client_token":"standin-client-token","policies":[]}}'
       else code=403; answer '{"errors":["denied"]}'; fi ;;
@@ -201,6 +202,11 @@ rm -f "$w/fake/note"
 if [ "$(run)" != 0 ] || [ "$(cksum < "$w/fake/stored")" = "$first" ] || ! stored_is_login; then bad D6 "without the note no new login is stored"; show; fi
 first="$(cksum < "$w/fake/stored")"; rm -f "$w/fake/user"
 if [ "$(run)" != 0 ] || [ "$(cksum < "$w/fake/stored")" = "$first" ] || ! stored_is_login; then bad D6 "a lost user is not made again with a stored login"; show; fi
+# The user is lost with its note present, and OpenBao refuses the new login.
+rm -f "$w/fake/user"; printf 'POST /v1/mounted/data/notification/sa/notification/mail-login/e1' > "$w/fake/refuse"
+if [ "$(run)" != 1 ] || [ -e "$w/fake/note" ]; then bad D6 "the note of a lost user outlives a refused login"; show; fi
+rm -f "$w/fake/refuse"
+if [ "$(run)" != 0 ] || [ ! -e "$w/fake/note" ] || ! stored_is_login; then bad D6 "after that refusal the next run stores no login"; show; fi
 
 # D7
 cm="/api/v1/namespaces/platform/configmaps/$(sed -n 's/^DNS_RECORDS_CONFIGMAP=//p' "$w/env")"

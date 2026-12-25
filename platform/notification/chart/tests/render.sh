@@ -110,6 +110,7 @@ is "a child admits no gateway" "$(get parent CiliumNetworkPolicy notification '.
 
 echo "R4  the public route"
 is "the host name" "$(yq -N 'select(.kind == "HTTPRoute") | .spec.hostnames[]' "$TMP/offer.yaml")" notification.t01.example.org
+is "the TLS listeners only" "$(yq -N 'select(.kind == "HTTPRoute") | .spec.parentRefs[] | .port' "$TMP/offer.yaml" | flat)" 443
 is "exactly the three published requests" \
   "$(yq -N 'select(.kind == "HTTPRoute") | .spec.rules[].matches[] | .method + " " + .path.type + " " + .path.value' "$TMP/offer.yaml" | flat)" \
   "POST Exact /v1/notices GET PathPrefix /v1/notices/ PUT Exact /v1/caller/keys"

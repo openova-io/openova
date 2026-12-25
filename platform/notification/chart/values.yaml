@@ -83,9 +83,11 @@ nats:
   url: nats://nats-jetstream.nats-system.svc.cluster.local:4222
 
 # The keys that seal an address and a body at rest. "current" seals, every id
-# of the list opens. A rotation adds generatedSecrets.notification-vault-<id>,
-# adds the id here and names it as current; the old id leaves when no notice
-# sealed with it is kept any more.
+# of the list opens. A rotation takes two rollouts: the first adds
+# generatedSecrets.notification-vault-<id> and the id here, the second, when
+# every replica has the new key, names it as current. In one rollout an old
+# replica would take a notice it cannot open. The old id leaves when no
+# notice sealed with it is kept any more.
 vaultKeys:
   current: k1
   ids:

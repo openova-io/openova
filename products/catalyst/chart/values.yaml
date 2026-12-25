@@ -1231,7 +1231,8 @@ catalystApi:
   # projected token of audience notification. offerDomain: the mail domain
   # the service sends from for the Sovereigns this one creates; set, a new
   # Sovereign takes MAIL_MODE parent unless its request says otherwise. ""
-  # offers nothing. publicURL: the https://<host> they reach it under;
+  # offers nothing. publicURL: the https://<host> they reach it under,
+  # without port, path or closing slash (anything else fails the render);
   # "" is https://notification.<global.sovereignFQDN>.
   notification:
     url: "http://notification.notification.svc.cluster.local:8080"

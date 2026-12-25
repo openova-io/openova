@@ -228,6 +228,14 @@ if [ "${a}" = "data" ] && [ "${stored}" = "1" ]; then
 else
   NOTIFY_LOGIN="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32)"
   if [ "${#NOTIFY_LOGIN}" != "32" ]; then log "no random login made; the Job retries"; exit 1; fi
+  # The user is lost and its note is not: the note goes first. A run that ends
+  # between the new user and OpenBao would leave a note of a login that OpenBao
+  # does not hold, and the next run would believe it.
+  if [ "${stored}" = "1" ]; then
+    printf '{"metadata":{"annotations":{"catalyst.openova.io/notify-login":null}}}' > /tmp/dkim.json
+    patch_records
+    if [ "${code}" != "200" ]; then log "the note of the lost login stays (HTTP ${code}); the Job retries"; exit 1; fi
+  fi
   emails="[\"${NOTIFY_SENDER}\",\"@${NOTIFY_DOMAIN}\"]"
   may='["authenticate","email-send"]'
   maynot='["authenticate-oauth","email-receive","imap-authenticate","pop3-authenticate","sieve-authenticate","jmap-email-get"]'

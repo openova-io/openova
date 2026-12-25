@@ -561,6 +561,11 @@ spec:
             # mail domain it sends from. Both are empty without an offer.
             - name: CATALYST_NOTIFICATION_URL
               value: {{ .Values.catalystApi.notification.url | quote }}
+            {{- with .Values.catalystApi.notification.publicURL }}
+            {{- if not (regexMatch `^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$` .) }}
+            {{- fail (printf "catalystApi.notification.publicURL %q is not https://<host>, without port, path or closing slash" .) }}
+            {{- end }}
+            {{- end }}
             - name: CATALYST_NOTIFICATION_PUBLIC_URL
               value: '{{ if .Values.catalystApi.notification.offerDomain }}{{ if .Values.catalystApi.notification.publicURL }}{{ .Values.catalystApi.notification.publicURL }}{{ else }}{{ printf "https://notification.%s" (required "catalystApi.notification.offerDomain needs global.sovereignFQDN or catalystApi.notification.publicURL" .Values.global.sovereignFQDN) }}{{ end }}{{ end }}'
             - name: NOTIFY_OFFER_DOMAIN
