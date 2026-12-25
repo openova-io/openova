@@ -206,8 +206,10 @@ type Deployment struct {
 	secondaryWatchers        map[string]*helmwatch.Watcher
 
 	// #7902 every-region gate (crossregion.Gate), in memory; mu guards the first two:
-	// the gate is waiting; its last verdict; the cross-region loop converged once.
+	// the gate is waiting (regionLinks: what is still to start, startRegionLinks);
+	// its last verdict; the cross-region loop converged once.
 	regionGateActive  bool
+	regionLinks       func()
 	regionGate        *crossregion.Verdict
 	crossRegionLanded crossregion.Signal
 

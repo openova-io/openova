@@ -275,39 +275,25 @@ const sovereignWildcardCertNamespace = "kube-system"
 // "deployment finished" semantics consistent: a deployment is done
 // only when both Phase 0 AND Phase 1 watch have terminated.
 func (h *Handler) runPhase1Watch(dep *Deployment) {
-	// At-most-once guard. Two callers can race to launch the watch:
-	// runProvisioning (after `tofu apply`) and PutKubeconfig (after
-	// the cloud-init postback). The first one through claims the
-	// goroutine; the second is a no-op. Without this, a duplicate
-	// run would spin up a second informer + emit a duplicate set of
-	// per-component events into the SSE buffer.
-	//
-	// Issue #538 nuance: PutKubeconfig clears phase1Started AND
-	// resets the terminal kubeconfig-missing markers BEFORE
-	// re-launching, so the belt-and-braces kick-the-watch path
-	// can run a fresh watch even after a previous attempt
-	// terminated kubeconfig-missing. See PutKubeconfig in
-	// kubeconfig.go for the reset logic.
+	// At-most-once guard: runProvisioning (after `tofu apply`) and
+	// PutKubeconfig (after the cloud-init postback) both launch the watch. The
+	// first claims it; the second only starts the links between the regions
+	// when the first came before the end of the apply. After a
+	// kubeconfig-missing end PutKubeconfig clears phase1Started (#538).
 	dep.mu.Lock()
 	if dep.phase1Started {
 		dep.mu.Unlock()
-		h.log.Info("phase 1 watch already running for this deployment; skipping duplicate launch",
-			"id", dep.ID,
-		)
+		h.log.Info("phase 1 watch already running for this deployment; skipping duplicate launch", "id", dep.ID)
+		dep.startRegionLinks()
 		return
 	}
 	dep.phase1Started = true
 	dep.mu.Unlock()
 
-	// Wait for the kubeconfig file to appear on disk. The path
-	// pointer (dep.Result.KubeconfigPath) is set by PutKubeconfig
-	// when cloud-init's postback succeeds. While waiting, dep.Status
-	// stays "phase1-watching" — markPhase1Done is only called on
-	// timeout. Issue #538: previously the watch terminated on the
-	// first miss, so when runProvisioning launched it moments before
-	// cloud-init's PUT landed, the deployment latched terminal-failed
-	// and the wizard showed Install X jobs PENDING forever even when
-	// the new Sovereign was actually healthy.
+	// Wait for the kubeconfig file, whose path PutKubeconfig records when
+	// cloud-init's postback succeeds; the status changes only on a timeout.
+	// #538: a watch that ended on the first miss latched a healthy Sovereign
+	// as failed when it was launched moments before the PUT landed.
 	kubeconfig, ok := h.waitForKubeconfig(dep)
 	if !ok {
 		// Timeout elapsed — surface kubeconfig-missing as before.
@@ -395,14 +381,15 @@ func (h *Handler) runPhase1Watch(dep *Deployment) {
 	defer stopSecondaries()
 	// What the regions need of each other starts with the watch of the
 	// primary region: that region's own releases wait for it.
-	if dep.markRegionGate(true); dep.meshLoopStatus() == statusEveryRegionGate {
+	dep.markRegionGate(true, func() {
 		h.spawnPostHandoverHook(func() { h.runAutoEstablishClusterMesh(dep) })
 		h.spawnPostHandoverHook(lifecycle.DeliverRegistryWhile(
 			h.log, provisioner.New().WorkDir,
 			lifecycle.DeploymentRecord{ID: dep.ID, Request: dep.Request}, h.k8sCache,
 			func() bool { return dep.meshLoopStatus() == statusEveryRegionGate }))
-	}
-	defer dep.markRegionGate(false)
+	})
+	dep.startRegionLinks()
+	defer dep.markRegionGate(false, nil)
 
 	// The background context: a finished HTTP request must not cancel the
 	// watch, which has its own timeout (cfg.WatchTimeout).
@@ -427,11 +414,28 @@ func (h *Handler) runPhase1Watch(dep *Deployment) {
 // a deployment of several regions that is still `phase1-watching`.
 const statusEveryRegionGate = "phase1-every-region"
 
-// markRegionGate notes whether a deployment of several regions waits for them.
-func (d *Deployment) markRegionGate(on bool) {
+// markRegionGate notes whether a deployment of several regions waits for them,
+// and what starts the links between them.
+func (d *Deployment) markRegionGate(on bool, links func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.regionGateActive = on && len(d.Request.Regions) > 1
+	d.regionGateActive, d.regionLinks = on && len(d.Request.Regions) > 1, links
+}
+
+// startRegionLinks starts the links once per watch, when the watch runs and the
+// apply is complete, whichever comes last: on two clouds the first region
+// reports in while the other one is still being created.
+func (d *Deployment) startRegionLinks() {
+	if d.meshLoopStatus() != statusEveryRegionGate {
+		return
+	}
+	d.mu.Lock()
+	links := d.regionLinks
+	d.regionLinks = nil
+	d.mu.Unlock()
+	if links != nil {
+		links()
+	}
 }
 
 // meshLoopStatus is the status the cross-region loop judges by.
