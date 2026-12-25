@@ -18,11 +18,13 @@
  *      an unknown step renders with its name as the title.
  */
 
-import { AlertCircle, Check, CircleDashed, Loader2 } from 'lucide-react'
+import { AlertCircle, Check, CircleDashed, Hourglass, Loader2 } from 'lucide-react'
 import { Button } from '@/shared/ui/button'
+import { OwnerPanel } from './OwnerPanel'
 import {
   cutoverStepDef,
   cutoverStepRows,
+  waitingStep,
   type CutoverStatus,
   type CutoverStepDef,
   type CutoverStepStatus,
@@ -37,6 +39,8 @@ export interface CutoverProgressCardProps {
   onResume?: () => void
   resuming?: boolean
   resumeError?: string | null
+  /** The API accepted the own cloud key: let the chain go on. */
+  onKeyStored?: () => void
 }
 
 const STEP_DOT_CLASSES: Record<CutoverStepStatus, string> = {
@@ -93,29 +97,32 @@ function formatRel(iso: string): string {
 function CutoverStepRow({
   def,
   rec,
+  waiting,
 }: {
   def: CutoverStepDef
   rec: CutoverStepStatusRecord
+  waiting: boolean // the step waits for the owner: a state, not a failure
 }) {
   const ts = timestampLabel(rec)
   return (
     <li
       data-testid={`cutover-step-${def.id}`}
-      data-step-status={rec.status}
+      data-step-status={waiting ? 'waiting' : rec.status}
       className="flex items-start gap-3 rounded-lg border border-[var(--color-border)]/50 bg-[var(--color-bg-2)] p-3"
     >
       <span
         aria-hidden
-        className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${STEP_DOT_CLASSES[rec.status]}`}
+        className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${STEP_DOT_CLASSES[waiting ? 'running' : rec.status]}`}
       >
-        <StepIcon status={rec.status} />
+        {waiting ? <Hourglass className="h-3.5 w-3.5" /> : <StepIcon status={rec.status} />}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-3">
           <p
-            className={`text-sm font-medium ${STEP_TEXT_CLASSES[rec.status]}`}
+            className={`text-sm font-medium ${STEP_TEXT_CLASSES[waiting ? 'running' : rec.status]}`}
           >
             {def.label}
+            {waiting ? ' (waiting for you)' : ''}
           </p>
           {ts ? (
             <span
@@ -129,7 +136,7 @@ function CutoverStepRow({
         <p className="mt-0.5 text-xs leading-snug text-[var(--color-text-dim)]">
           {def.description}
         </p>
-        {rec.status === 'failed' && rec.message ? (
+        {rec.status === 'failed' && rec.message && !waiting ? (
           <p
             data-testid={`cutover-step-${def.id}-error`}
             className="mt-2 rounded border-l-2 border-red-500/60 bg-red-500/5 px-2 py-1 font-mono text-[11px] text-red-300"
@@ -204,10 +211,12 @@ export function CutoverProgressCard({
   onResume,
   resuming,
   resumeError,
+  onKeyStored,
 }: CutoverProgressCardProps) {
   // Compute progress: count `done` steps for the % bar.
   const doneCount = status.steps.filter((s) => s.status === 'done').length
-  const failed = status.steps.find((s) => s.status === 'failed') ?? null
+  const waiting = waitingStep(status)
+  const failed = status.steps.find((s) => s.status === 'failed' && s.step !== waiting) ?? null
   // SOV-242 — the reconciler judges `failedStep` and its record, never a row: a step can fail without a failed row.
   const failedStep = status.failedStep
   const auto = status.autoRetry
@@ -229,7 +238,9 @@ export function CutoverProgressCard({
             Cutover in progress
           </h3>
           <p className="mt-0.5 text-xs text-[var(--color-text-dim)]">
-            {failedStep
+            {waiting
+              ? 'Waiting for you. The cutover goes on by itself once this is done.'
+              : failedStep
               ? spent ? 'Cutover stopped on a failed step. Review the error and resume it after the underlying issue is fixed.' : 'A step failed. Review the error below.'
               : status.state === 'sovereign'
                 ? `All ${total} steps completed.`
@@ -266,10 +277,12 @@ export function CutoverProgressCard({
         </p>
       ) : null}
 
+      <OwnerPanel status={status} onCheckNow={onResume} checking={resuming} checkError={resumeError} onKeyStored={onKeyStored} />
+
       {/* SOV-242 — a failed step: a repetition is pending (no Resume), or the reconciler has
           not opened its record yet (where it is dormant it never does, so Resume stays), or the
           budget is spent and the cutover is stopped until the sovereign-admin resumes it. */}
-      {failedStep ? (
+      {failedStep && !waiting ? (
         <div
           data-testid={spent ? 'cutover-stopped' : 'cutover-auto-retry'}
           role={spent ? 'alert' : 'status'}
@@ -323,7 +336,7 @@ export function CutoverProgressCard({
 
       <ol className="flex flex-col gap-2">
         {rows.map((rec) => (
-          <CutoverStepRow key={rec.step} def={cutoverStepDef(rec.step)} rec={rec} />
+          <CutoverStepRow key={rec.step} def={cutoverStepDef(rec.step)} rec={rec} waiting={rec.step === waiting} />
         ))}
       </ol>
 

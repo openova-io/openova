@@ -81,40 +81,19 @@ describe('isCutoverState — type-guard variant', () => {
   })
 })
 
-/* ────────────────────────── CUTOVER_STEPS — canonical 8 ─────────────── */
+/* ────────────────────────── CUTOVER_STEPS ───────────────────────────── */
 
-describe('CUTOVER_STEPS — canonical 11-step list', () => {
-  it('has exactly 11 entries', () => {
-    expect(CUTOVER_STEPS).toHaveLength(11)
-    expect(CUTOVER_STEP_COUNT).toBe(11)
-  })
-
-  it('matches the chart cutover-order labels + the catalyst-api Job sequence', () => {
-    // Ground truth: platform/self-sovereign-cutover/chart/templates/NN-*.yaml
-    // `bp.openova.io/cutover-order` labels 01..11. The catalyst-api engine
-    // discovers + runs them in this order. The slug is `helmrepository-patches`
-    // (the prior `helmrepo-patches` never matched the chart).
-    //
-    // #6214 (2026-08-13): egress-block-test moved from label 8 to label 11 and
-    // gitea-token-mint / vcluster-registry-pivot / crossplane-provider-pivot
-    // each moved down one, so the deny-egress hold runs strictly LAST. The
-    // chart FILENAMES did not change — 08-egress-block-test-job.yaml carries
-    // order 11 — so this expectation must be read off the LABEL, never the
-    // file prefix. It is pinned chart-side by cutover-contract.sh Case 91
-    // (egress strictly last) and Case 92 (contiguous 1..11 permutation).
+describe('CUTOVER_STEPS — the steps of the chain', () => {
+  it('has the steps of the chart in the order of the label bp.openova.io/cutover-order', () => {
     expect(CUTOVER_STEPS.map((s) => s.id)).toEqual([
-      'gitea-mirror',
-      'harbor-projects',
       'harbor-prewarm',
       'registry-pivot',
-      'flux-gitrepository-patch',
-      'helmrepository-patches',
-      'catalyst-api-env-patch',
-      'gitea-token-mint',
-      'vcluster-registry-pivot',
-      'crossplane-provider-pivot',
+      'upstream-flip',
+      'ownership-pivot',
+      'parent-release',
       'egress-block-test',
     ])
+    expect(CUTOVER_STEP_COUNT).toBe(6)
   })
 
   it('runs the deny-egress hold LAST — it proves the end state (#6214)', () => {
@@ -195,7 +174,7 @@ describe('parseCutoverStatus — happy paths', () => {
     })
     expect(out.state).toBe('sovereign')
     expect(out.cutoverComplete).toBe(true)
-    expect(out.steps).toHaveLength(11)
+    expect(out.steps).toHaveLength(6)
     expect(out.mirroredCommitSHA).toBe('abc123def4567890')
     expect(out.harborProjectCount).toBe(7)
     expect(out.egressTestPassed).toBe(true)
@@ -379,11 +358,11 @@ describe('parseCutoverStatus — defensive boundaries', () => {
 /* ────────────────────────── buildInitialCutoverStatus ───────────────── */
 
 describe('buildInitialCutoverStatus — first-paint placeholder', () => {
-  it('seeds 11 pending steps in canonical order', () => {
+  it('seeds every step as pending in canonical order', () => {
     const init = buildInitialCutoverStatus()
     expect(init.state).toBe('tethered')
     expect(init.cutoverComplete).toBe(false)
-    expect(init.steps).toHaveLength(11)
+    expect(init.steps).toHaveLength(6)
     expect(init.steps.map((s) => s.step)).toEqual(
       CUTOVER_STEPS.map((s) => s.id),
     )
@@ -442,16 +421,16 @@ describe('applyCutoverStepUpdate — reducer for SSE step frames', () => {
 
   it('updates the targeted step only, leaves others untouched', () => {
     const next = applyCutoverStepUpdate(seed, {
-      step: 'gitea-mirror',
+      step: 'harbor-prewarm',
       status: 'running',
       startedAt: '2026-05-04T10:00:00Z',
     })
-    const updated = next.steps.find((s) => s.step === 'gitea-mirror')
+    const updated = next.steps.find((s) => s.step === 'harbor-prewarm')
     expect(updated?.status).toBe('running')
     expect(updated?.startedAt).toBe('2026-05-04T10:00:00Z')
     // Every other step still pending.
     for (const s of next.steps) {
-      if (s.step === 'gitea-mirror') continue
+      if (s.step === 'harbor-prewarm') continue
       expect(s.status).toBe('pending')
     }
   })
@@ -459,12 +438,12 @@ describe('applyCutoverStepUpdate — reducer for SSE step frames', () => {
   it('returns the same object when the update is a no-op (referential equality)', () => {
     // Apply once …
     const a = applyCutoverStepUpdate(seed, {
-      step: 'gitea-mirror',
+      step: 'harbor-prewarm',
       status: 'pending',
     })
     // … and again with the identical payload.
     const b = applyCutoverStepUpdate(a, {
-      step: 'gitea-mirror',
+      step: 'harbor-prewarm',
       status: 'pending',
     })
     expect(b).toBe(a)
@@ -483,27 +462,27 @@ describe('applyCutoverStepUpdate — reducer for SSE step frames', () => {
     const sparse: CutoverStatus = {
       state: 'tethered' as const as CutoverStatus['state'],
       cutoverComplete: false,
-      steps: [{ step: 'gitea-mirror', status: 'running' }],
+      steps: [{ step: 'harbor-prewarm', status: 'running' }],
     }
     const next = applyCutoverStepUpdate(sparse, {
-      step: 'harbor-projects',
+      step: 'registry-pivot',
       status: 'running',
       startedAt: '2026-05-04T10:01:00Z',
     })
     expect(next.steps).toHaveLength(2)
-    expect(next.steps[1]?.step).toBe('harbor-projects')
+    expect(next.steps[1]?.step).toBe('registry-pivot')
     expect(next.steps[1]?.status).toBe('running')
   })
 
   it('progresses a step from pending → running → done sequentially', () => {
     let s = seed
-    s = applyCutoverStepUpdate(s, { step: 'gitea-mirror', status: 'running' })
+    s = applyCutoverStepUpdate(s, { step: 'harbor-prewarm', status: 'running' })
     s = applyCutoverStepUpdate(s, {
-      step: 'gitea-mirror',
+      step: 'harbor-prewarm',
       status: 'done',
       finishedAt: '2026-05-04T10:01:00Z',
     })
-    const found = s.steps.find((x) => x.step === 'gitea-mirror')
+    const found = s.steps.find((x) => x.step === 'harbor-prewarm')
     expect(found?.status).toBe('done')
     expect(found?.finishedAt).toBe('2026-05-04T10:01:00Z')
   })
@@ -575,5 +554,78 @@ describe('CutoverState — branded compile-time guarantee', () => {
     // value that the type system accepts.
     const valid: CutoverState = parseCutoverState('tethered')
     expect(valid).toBe('tethered')
+  })
+})
+
+/* ─────────────────── the acts of the owner ──────────────────────────── */
+
+describe('parseCutoverStatus — what the chain waits for the owner to do', () => {
+  const wait = {
+    reason: 'own-key-required',
+    step: 'ownership-pivot',
+    provider: 'cloud-a',
+    detail: 'no own key yet',
+    checkedAt: '2026-01-02T03:04:05Z',
+  }
+  const request = { provider: 'cloud-a', fields: ['access_key', 'secret_key'] }
+
+  it('reads the objects of the status body', () => {
+    const out = parseCutoverStatus({ failedStep: 'ownership-pivot', ownerWait: wait, ownerKeyRequest: request })
+    expect(out.ownerWait).toEqual(wait)
+    expect(out.ownerKeyRequest).toEqual(request)
+  })
+
+  it('reads the JSON texts of the flat map of the event stream', () => {
+    const out = parseCutoverStatusConfigMap({
+      failedStep: 'ownership-pivot',
+      ownerWait: JSON.stringify(wait),
+      ownerWaitStep: 'ownership-pivot',
+      ownerKeyRequest: JSON.stringify(request),
+      ownerBootstrapKeyDeadAt: '2026-01-02T05:00:00Z',
+    })!
+    expect(out.ownerWait).toEqual(wait)
+    expect(out.ownerKeyRequest).toEqual(request)
+    expect(out.bootstrapKeyDeadAt).toBe('2026-01-02T05:00:00Z')
+  })
+
+  it('drops a wait that belongs to another step than the failed one', () => {
+    expect(parseCutoverStatus({ failedStep: 'egress-block-test', ownerWait: wait }).ownerWait).toBeUndefined()
+    // the engine empties the step when it starts a fresh Job
+    expect(
+      parseCutoverStatusConfigMap({
+        failedStep: 'ownership-pivot',
+        ownerWait: JSON.stringify(wait),
+        ownerWaitStep: '',
+      })!.ownerWait,
+    ).toBeUndefined()
+  })
+
+  it('keeps only the dead bootstrap key once the cutover is complete', () => {
+    const out = parseCutoverStatus({
+      cutoverComplete: true,
+      ownerWait: wait,
+      ownerKeyRequest: request,
+      bootstrapKeyDeadAt: '2026-01-02T05:00:00Z',
+    })
+    expect(out.ownerWait).toBeUndefined()
+    expect(out.ownerKeyRequest).toBeUndefined()
+    expect(out.bootstrapKeyDeadAt).toBe('2026-01-02T05:00:00Z')
+  })
+
+  it('ignores broken values instead of failing', () => {
+    const out = parseCutoverStatusConfigMap({ ownerWait: '{', ownerWaitStep: 'ownership-pivot', ownerKeyRequest: '[1]' })!
+    expect(out.ownerWait).toBeUndefined()
+    expect(out.ownerKeyRequest).toBeUndefined()
+  })
+
+  it('clears the wait when the step runs again', () => {
+    const prior = parseCutoverStatus({
+      failedStep: 'ownership-pivot',
+      steps: [{ name: 'ownership-pivot', result: 'failed' }],
+      ownerWait: wait,
+    })
+    const next = applyCutoverStepUpdate(prior, { step: 'ownership-pivot', status: 'running' })
+    expect(next.ownerWait).toBeUndefined()
+    expect(next.failedStep).toBeUndefined()
   })
 })
