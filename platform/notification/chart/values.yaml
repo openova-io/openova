@@ -13,12 +13,11 @@ global:
   # The Sovereign's own name: the event source, the public host.
   sovereignFQDN: sovereign.invalid
 
-# The image is built by .github/workflows/build-bp-notification.yaml, which
-# writes the digest of a signed build here. Until that job has run once the
-# digest is the zero digest, which names no image.
+# The digest names a signed build of core/services/notification from main;
+# .github/workflows/build-bp-notification.yaml writes a later one here.
 image:
   repository: ghcr.io/openova-io/openova/services-notification
-  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  digest: sha256:463b3f52ec0d57effb2ab5538771942bec5476708e16628a5fb14d46a559619c
   pullPolicy: IfNotPresent
 
 imagePullSecrets:
