@@ -8,24 +8,17 @@ spec:
   url: oci://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz/openova-io/release/catalyst-kit
   ref:
     tag: "RELEASE_VERSION-is-empty"
-  verify:
-    provider: cosign
-    secretRef:
-      name: release-signing-key
+  verify: {provider: cosign,secretRef: {name: release-signing-key}}
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
-metadata:
-  name: sovereign-root
-  namespace: flux-system
+metadata: {name: sovereign-root,namespace: flux-system}
 spec:
   interval: 5m
   retryInterval: 1m
   path: ./clusters/_template/root/multi-region-follower-secondary
   prune: true
-  sourceRef:
-    kind: OCIRepository
-    name: catalog
+  sourceRef: {kind: OCIRepository,name: catalog}
   postBuild:
     substituteFrom:
       - kind: ConfigMap
@@ -48,9 +41,7 @@ spec:
 ---
 apiVersion: v1
 kind: ConfigMap
-metadata:
-  name: sovereign-variables
-  namespace: flux-system
+metadata: {name: sovereign-variables,namespace: flux-system}
 data:
       SOVEREIGN_FQDN: ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works
       SOVEREIGN_FQDN_DASHED: ae1r3b3eqk10j5wbg8ulhppktid7yj0g9-omani-works

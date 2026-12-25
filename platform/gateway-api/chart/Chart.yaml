@@ -64,9 +64,9 @@ maintainers:
 # listenersets (v1) and adds xbackends and xmeshes. Its httproutes
 # definition is larger than the 256 KiB last-applied annotation, so a
 # kubectl apply of the bundle must be --server-side; Helm writes no such
-# annotation. Node start-up data is unchanged: the first boot still applies
-# v1.1.0, and this chart moves the definitions to v1.6.1 by Flux before
-# bp-cilium moves (bp-cilium dependsOn bp-gateway-api). From then on the
+# annotation. The first boot applies the same v1.6.1 bundle, before it installs
+# the agent of bp-cilium's version, and Flux takes the objects over with this
+# chart (bp-cilium dependsOn bp-gateway-api). From then on the
 # safe-upgrades policy denies a re-apply of v1.1.0 or v1.3.0.
 #
 # Version v1.3.0 (#4706, 2026-07-03) — LOCKSTEP with cilium 1.19.3
