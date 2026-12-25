@@ -231,9 +231,10 @@ stub '  -candidate-kit string'
 # The head of step 03: from its first line to the status re-seed, its first change on the cluster.
 awk '/cutover-status|re-seed|STATUS/{exit} {print}' "${TMP}/run.sh" | sed "s#/ops/sovereign-ops#${TMP}/ops/sovereign-ops#g" >"${TMP}/head.sh"
 echo 'echo REACHED-CHANGE' >>"${TMP}/head.sh"
+# Without its stop a script runs on into code that waits: the time limit turns that into a failure.
 head03() { # head03 <running version, empty = unreadable> <env assignment ...>
   local r="$1"; shift; : >"${TMP}/calls"
-  env -i PATH="${TMP}/bin:${PATH}" CALLS="${TMP}/calls" RUNS="${r}" "$@" sh "${TMP}/head.sh" >"${TMP}/head.out" 2>&1
+  env -i PATH="${TMP}/bin:${PATH}" CALLS="${TMP}/calls" RUNS="${r}" "$@" timeout 20 sh "${TMP}/head.sh" >"${TMP}/head.out" 2>&1
 }
 stops() { # stops <case> <running version> <env assignment ...>
   local c="$1"; shift
@@ -259,7 +260,7 @@ stops "neither is known" "" RELEASE_VERSION=
 mkdir -p "${TMP}/work"
 for v in "" 1.2.3; do
   printf '%s' "${v}" >"${TMP}/work/release-version"
-  env -i PATH="${PATH}" HARBOR_HOST=h RELEASE_PUBLIC_KEY_B64=k sh "${TMP}/sechead.sh" >"${TMP}/sec.out" 2>&1; rc=$?
+  env -i PATH="${PATH}" HARBOR_HOST=h RELEASE_PUBLIC_KEY_B64=k timeout 20 sh "${TMP}/sechead.sh" >"${TMP}/sec.out" 2>&1; rc=$?
   if [ -z "${v}" ]; then
     [ "${rc}" = 1 ] && grep -q 'FATAL: no release version' "${TMP}/sec.out" && pass "sec.sh: no version: stops before it copies" \
       || fail "sec.sh: no version: exit ${rc}, $(paste -sd'|' - <"${TMP}/sec.out")"
