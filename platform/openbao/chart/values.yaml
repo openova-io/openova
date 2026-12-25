@@ -352,6 +352,8 @@ kubernetesAuth:
   role: external-secrets
   # ESO ServiceAccount + namespace that the role binds to. Must match
   # platform/external-secrets/chart/values.yaml clusterSecretStore.kubernetesAuth.
+  # templates/store-account-scope.yaml lets this account ask for a token of the
+  # account eso-reader, which a namespace's own SecretStore signs in with.
   serviceAccountName: external-secrets
   serviceAccountNamespace: external-secrets-system
   # KV mount that the role grants read access to (matches
@@ -822,7 +824,9 @@ peerTrust:
 # and the ConfigMaps the store's own Pods run.
 # namespaces: the core namespaces whose accounts reach the store's
 #   configuration or the cluster's.
-# administrator: the ONE named exception, the exact user name of the cluster
+# The secret operator of kubernetesAuth above asks for a token of the account
+# eso-reader there, and for nothing else.
+# administrator: the ONE sign-in let in by name, the exact user name of the cluster
 #   administrator's sign-in. The default is the sign-in that the provisioning
 #   hands out until the hand-over deletes it; afterwards the name has no
 #   account, and this rule keeps anyone from obtaining a token for a new one.

@@ -25,15 +25,19 @@ Who is let in:
     of its own two plan accounts in kube-system, and for nothing else;
   - the hand-over's account handover-peer in kube-system for a new token
     Secret of itself (the hand-over renews it), and for nothing else;
+  - the secret operator (kubernetesAuth.serviceAccountName in
+    kubernetesAuth.serviceAccountNamespace) for a token of the account
+    eso-reader, the reading account of a namespace's SecretStore, and for
+    nothing else;
   - an account that starts a Pod or asks for a token as ITSELF (Velero's
     maintenance Jobs): it obtains nothing it does not hold;
   - one named exception, `storeAccountScope.administrator`: the exact user
     name of the cluster administrator's sign-in. The group of all service
     accounts of a namespace is never named. Empty: no exception.
 
-An External Secrets store, an issuer or a program that needs a token of an
-account in these namespaces is refused; its account belongs into its own
-namespace. failurePolicy Fail: a rule that cannot be evaluated refuses the
+A SecretStore that names another account than eso-reader, an issuer or a
+program that needs a token of an account in these namespaces is refused; its
+account belongs into its own namespace. failurePolicy Fail: a rule that cannot be evaluated refuses the
 request, in these namespaces only (namespaceSelector). The policy is part of
 the API server and calls no webhook. Rollback: delete the binding first,
 then revert. Evaluated by
@@ -53,6 +57,8 @@ core/cmd/cert-manager-dynadot-webhook/remotekeyscope/store_account_scope_test.go
 {{- $cluster = append $cluster (printf "system:serviceaccount:kube-system:%s" .) }}
 {{- end }}
 {{- $flux := list "system:serviceaccount:flux-system:kustomize-controller" "system:serviceaccount:flux-system:helm-controller" }}
+{{- $kAuth := .Values.kubernetesAuth | default dict }}
+{{- $secretOperator := printf "system:serviceaccount:%s:%s" ($kAuth.serviceAccountNamespace | default "external-secrets-system") ($kAuth.serviceAccountName | default "external-secrets") }}
 {{- $configMaps := list "openbao-config" "openbao-config-desired" "openbao-config-reconciler" "openbao-sso-configure" "openbao-pki-bootstrap-script" "openbao-backup-script" "openbao-restore-drill-script" "openbao-seal-config" }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -139,6 +145,11 @@ spec:
         request.userInfo.username == 'system:serviceaccount:kube-system:handover-peer' &&
         request.namespace == 'kube-system' && variables.resource == 'secrets' &&
         object.metadata.?annotations[?'kubernetes.io/service-account.name'].orValue('') == 'handover-peer'
+    - name: readsForSecretOperator
+      expression: >-
+        variables.isToken && request.operation == 'CREATE' &&
+        request.userInfo.username == '{{ $secretOperator }}' &&
+        request.name == 'eso-reader'
   validations:
     - expression: >-
         variables.resource != 'secrets' ||
@@ -149,7 +160,7 @@ spec:
         'a service-account token Secret in namespace ' + request.namespace +
         ' is written by the cluster and Flux only; ' + request.userInfo.username + ' is refused'
     - expression: >-
-        !variables.isToken || variables.letIn || variables.asItself ||
+        !variables.isToken || variables.letIn || variables.asItself || variables.readsForSecretOperator ||
         (variables.byNode && object.?spec.?boundObjectRef.?kind.orValue('') == 'Pod')
       reason: Forbidden
       messageExpression: >-

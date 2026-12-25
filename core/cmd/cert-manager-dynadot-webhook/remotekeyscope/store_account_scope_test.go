@@ -209,6 +209,9 @@ func wrong(t *testing.T, c compiled, table []accountRequest) []string {
 	return out
 }
 
+// The account the chart's kubernetesAuth names by default.
+const secretOperator = saPrefix + "external-secrets-system:external-secrets"
+
 var podMakers = []string{"Pod", "ReplicationController", "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob"}
 
 func accountTable() []accountRequest {
@@ -260,6 +263,20 @@ func accountTable() []accountRequest {
 		add(true, ns+": static Pod, a node", "system:node:n1", node, workload("Pod", ns, "", "a:1"), nil)
 		add(false, ns+": Pod of an account, a node", "system:node:n1", node, workload("Pod", ns, "victim", "a:1"), nil)
 		add(false, ns+": another kube-system account", kubeController+"clusterrole-aggregation-controller", accounts, workload("Pod", ns, "victim", "a:1"), nil)
+
+		// The secret operator signs in to the store as a namespace's eso-reader.
+		add(true, ns+": token request for the reading account, secret operator", secretOperator, accounts, tokenRequest(ns, "eso-reader", ""), nil)
+		for _, other := range []string{"victim", "default", "eso-reader-2", "openbao-config"} {
+			add(false, ns+": token request for "+other+", secret operator", secretOperator, accounts, tokenRequest(ns, other, ""), nil)
+		}
+		for _, other := range []string{ordinary, saPrefix + "external-secrets-system:external-secrets-webhook", saPrefix + "catalyst:external-secrets", saPrefix + ns + ":victim", "external-secrets"} {
+			add(false, ns+": token request for the reading account, "+other, other, accounts, tokenRequest(ns, "eso-reader", ""), nil)
+		}
+		add(false, ns+": token Secret of the reading account, secret operator", secretOperator, accounts, tokenSecretFor(ns, "eso-reader"), nil)
+		for _, kind := range podMakers {
+			add(false, ns+": "+kind+" under the reading account, secret operator", secretOperator, accounts, workload(kind, ns, "eso-reader", "a:1"), nil)
+		}
+		add(false, ns+": token request for another account, the reading account", saPrefix+ns+":eso-reader", accounts, tokenRequest(ns, "victim", ""), nil)
 	}
 	debug := accountRequest{name: "ephemeral container, ordinary", user: ordinary, sub: "ephemeralcontainers",
 		old: workload("Pod", "openbao", "victim", "a:1"), obj: workload("Pod", "openbao", "victim", "a:1")}
@@ -384,6 +401,18 @@ func TestStoreAccountScopeValues(t *testing.T) {
 	if out, err := accountScopeTemplate(t, "openbao", "--set", "storeAccountScope.administrator={a,b}"); err == nil || !strings.Contains(string(out), "one user name, not a list") {
 		t.Errorf("a list of administrators renders (%v): %s", err, out)
 	}
+	moved, _ := renderAccountScope(t, "openbao", "--set", "kubernetesAuth.serviceAccountName=reader,kubernetesAuth.serviceAccountNamespace=secrets")
+	c = compile(moved, true)
+	if len(c.errs) > 0 {
+		t.Fatal(strings.Join(c.errs, "\n"))
+	}
+	table := []accountRequest{
+		{name: "the named secret operator", user: saPrefix + "secrets:reader", obj: tokenRequest("openbao", "eso-reader", ""), admit: true},
+		{name: "the default secret operator, another one is named", user: secretOperator, obj: tokenRequest("openbao", "eso-reader", "")},
+	}
+	if w := wrong(t, c, table); len(w) > 0 {
+		t.Error(w)
+	}
 }
 
 // Each validation is needed: without it the table no longer holds.
@@ -397,7 +426,7 @@ func TestStoreAccountScopeHarnessCanFail(t *testing.T) {
 		}
 	}
 	for i, v := range pol.Spec.Variables {
-		if !slices.Contains([]string{"byCluster", "byFlux", "byAdministrator", "byNode", "asItself", "nodeUpgrade", "renewsHandoverPeer"}, v.Name) {
+		if !slices.Contains([]string{"byCluster", "byFlux", "byAdministrator", "byNode", "asItself", "nodeUpgrade", "renewsHandoverPeer", "readsForSecretOperator"}, v.Name) {
 			continue
 		}
 		for _, value := range []string{"true", "false"} {

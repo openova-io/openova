@@ -14,6 +14,8 @@
 #       to a store restored from an older snapshot too, has both tokens.
 #   S4  every ConfigMap the store's Pods take a script or their desired state
 #       from is on the rule's list.
+#   S5  the rule's secret operator is the account the store's own role for it
+#       binds, and the account it may read as is the one of the role eso-ns.
 #
 # Usage: bash tests/store-account-scope-render.sh [CHART_DIR]
 set -euo pipefail
@@ -81,6 +83,19 @@ check "S4 every mounted ConfigMap is on the list" \
       | .volumes[]? | (.configMap.name, .projected.sources[]?.configMap.name) | select(. != null)]
    | unique - ["kube-root-ca.crt", "openbao-sso-landing"]
    | length > 0 and all(.[]; . as $n | $rule | contains("\"" + $n + "\""))'
+
+check "S5 the secret operator and the reading account are those of the store's roles" \
+  'def flat: [.] | flatten | join(",");
+   [one("ConfigMap"; "openbao-config-desired").data[] | (try fromjson catch null) | objects
+    | select(.bound_service_account_names != null)
+    | {n: (.bound_service_account_names | flat), ns: (.bound_service_account_namespaces | flat),
+       p: ((.token_policies // .policies) | flat)}] as $roles
+   | ($roles | map(select(.p | contains("external-secrets-read")))) as $operator
+   | ($roles | map(select(.p == "eso-ns"))) as $reader
+   | (one("ValidatingAdmissionPolicy"; rule).spec.variables[] | select(.name == "readsForSecretOperator") | .expression) as $e
+   | ($operator | length) == 1 and ($reader | length) == 1
+     and ($e | contains("== \u0027system:serviceaccount:" + $operator[0].ns + ":" + $operator[0].n + "\u0027"))
+     and ($e | contains("request.name == \u0027" + $reader[0].n + "\u0027"))'
 
 [ "$failed" -eq 0 ] || exit 1
 echo "PASS store-account-scope-render"
