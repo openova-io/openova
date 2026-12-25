@@ -20,6 +20,7 @@ type vclusterRelease struct {
 		Chart            struct {
 			Spec struct {
 				Chart     string            `json:"chart"`
+				Version   string            `json:"version"`
 				SourceRef map[string]string `json:"sourceRef"`
 			} `json:"spec"`
 		} `json:"chart"`
@@ -70,12 +71,17 @@ func TestVClusterRelease_KeepsTheIdentityOfExistingOrganizations(t *testing.T) {
 
 // TestVClusterRelease_TakesTheReleasesSource: a new Organization installs from
 // the source that follows the registry variables, and its values lie below the
-// wrapper chart's one key: a key beside it is refused by the chart.
+// wrapper chart's one key: a key beside it is refused by the chart. The version
+// it names is the one the controller was given, unchanged: a new version is what
+// makes the source controller fetch the wrapper for an existing Organization.
 func TestVClusterRelease_TakesTheReleasesSource(t *testing.T) {
 	hr := renderedVClusterRelease(t, "s")
 	src := hr.Spec.Chart.Spec.SourceRef
 	if src["kind"] != "HelmRepository" || src["name"] != "loft" || src["namespace"] != "vcluster-system" {
 		t.Errorf("the release takes its chart from %v, want the HelmRepository vcluster-system/loft", src)
+	}
+	if got := hr.Spec.Chart.Spec.Version; got != "0.33.*" { // renderPlan's input
+		t.Errorf("the release names chart version %q, want the given one", got)
 	}
 	if len(hr.Spec.Values) != 1 || hr.Spec.Values["vcluster"]["controlPlane"] == nil {
 		t.Errorf("the values must lie below the one key vcluster, got %v", hr.Spec.Values)

@@ -3,8 +3,8 @@ kind: Blueprint
 metadata:
   name: bp-vcluster
 spec:
-  # Equals the upstream chart version (chart/Chart.yaml says why).
-  version: 0.33.4
+  # This chart's own version, never the upstream's (chart/Chart.yaml says why).
+  version: 0.33.401
   visibility: unlisted              # rendered by the Organization controller only
   class: platform-component
   lifecycle: experimental

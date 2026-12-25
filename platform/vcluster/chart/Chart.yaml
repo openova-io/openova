@@ -5,11 +5,17 @@ apiVersion: v2
 # would take the virtual cluster of every existing Organization and its volumes
 # with it. So the name must never change.
 name: vcluster
-# The version of this chart starts at the version of the upstream chart it
-# wraps and stays in its minor line: the Organization controller names one version (CATALYST_VCLUSTER_CHART_VERSION,
-# products/catalyst/chart/values.yaml `vclusterChartVersion`), and
-# tests/version-lockstep.sh holds the places together.
-version: 0.33.4
+# The version is this chart's own and never one the upstream chart has or will
+# have. The source controller knows a stored chart by name and version alone:
+# under the upstream's version it would keep the upstream archive after
+# vcluster-system/loft moves, and that archive refuses this chart's values.
+# The rule: the upstream's minor line, and as patch the upstream's patch times
+# 100 plus this chart's own revision, from 1 (upstream 0.33.4: 0.33.401, then
+# 0.33.402). The Organization controller names this version
+# (CATALYST_VCLUSTER_CHART_VERSION, products/catalyst/chart/values.yaml
+# `vclusterChartVersion`), and tests/version-lockstep.sh holds the rule and the
+# places together.
+version: 0.33.401
 appVersion: "0.33.4"
 description: |
   Catalyst umbrella chart for the upstream loft-sh/vcluster chart: the virtual

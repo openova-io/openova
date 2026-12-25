@@ -39,7 +39,15 @@ grep -q -F "/proxy-dockerhub/${dns#docker.io/}" "${REPO_ROOT}/core/controllers/o
   || fail "the Organization controller does not run ${dns}"
 echo "ok: the bill lists ${dns}"
 
-# The upstream chart stays in the same minor line, so the version tells it.
+# This chart has the upstream chart's name, so its version is never one of the
+# upstream's: the source controller reuses a stored chart of the same name and
+# version (Chart.yaml says why and gives the rule this holds).
 dep="$(yq '.dependencies[] | select(.name == "vcluster") | .version' "${CHART_DIR}/Chart.yaml")"
+[[ "${dep}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the wrapped upstream chart is [${dep}], not one exact version"
+[[ "${want}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the version ${want} is not MAJOR.MINOR.PATCH"
 [ "${dep%.*}" = "${want%.*}" ] || fail "the wrapped upstream chart is ${dep}, not in the minor line of ${want}"
+revision=$(( ${want##*.} - ${dep##*.} * 100 ))
+[ "${revision}" -ge 1 ] && [ "${revision}" -le 99 ] \
+  || fail "the version ${want} is not the upstream patch ${dep##*.} times 100 plus an own revision of 1 to 99: a stored upstream chart could be taken for this one"
+echo "ok: ${want} is revision ${revision} over the upstream chart ${dep}"
 echo "version-lockstep: all cases passed"

@@ -56,7 +56,9 @@ type Inputs struct {
 
 	// VClusterChartVersion is the exact version of the chart of the Blueprint
 	// bp-vcluster, the umbrella over the upstream vcluster chart and named
-	// vcluster like it. Per Inviolable Principle #4 this is configurable
+	// vcluster like it. It is never the upstream chart's version: the source
+	// controller would then keep a stored upstream archive, which refuses the
+	// values rendered here. Per Inviolable Principle #4 this is configurable
 	// (env var) — never hardcoded in the renderer.
 	VClusterChartVersion string
 
