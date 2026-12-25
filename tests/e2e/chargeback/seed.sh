@@ -15,10 +15,11 @@
 #   list subtotal                                 = 100.800 OMR
 set -euo pipefail
 
-CB_BASE="${CB_BASE:-http://127.0.0.1:18080}"
-CB_OPERATOR="${CB_OPERATOR:-e2e-operator@example.invalid}"
+# No default address: a guessed port may belong to another program.
+: "${CB_BASE:?the base URL of the server to seed}"
+: "${CB_OPERATOR:?the operator address that server was started with}"
 CB_HEADER="${CB_HEADER:-X-Forwarded-Email}"
-CB_PG="${CB_PG:-postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable}"
+: "${CB_PG:?the database URL of that server}"
 OUT="${1:-seed.env}"
 
 api() { # method path [json]
@@ -29,14 +30,16 @@ api() { # method path [json]
     curl -fsS -X "$m" -H "$CB_HEADER: $CB_OPERATOR" "$CB_BASE/api/v1$p"
   fi
 }
-jqv() { python3 -c "import sys,json; print(json.load(sys.stdin)$1)"; }
+jqv() { python3 -c "import sys,json; d=json.load(sys.stdin); print(d$1)"; }
 
 # First day of the previous month, UTC.
 SEED_FROM=$(date -u -d "$(date -u +%Y-%m-01) -1 month" +%Y-%m-%d)
 SEED_TO=$(date -u -d "$SEED_FROM +7 days" +%Y-%m-%d)
 SEED_PERIOD=${SEED_FROM%-*}
 
-echo "operator identity: $(api GET /auth/me | jqv "['role']")"
+ME=$(api GET /auth/me | jqv "['email']+' '+d['role']") || { echo "FAIL: $CB_BASE does not know the operator $CB_OPERATOR: not the server this seed is for"; exit 1; }
+[ "${ME% *}" = "$CB_OPERATOR" ] || { echo "FAIL: $CB_BASE answers as ${ME% *}, want $CB_OPERATOR"; exit 1; }
+echo "operator identity: ${ME##* }"
 
 BOOK=$(api POST /pricebooks '{"name":"E2E list","scope":"cloud","currency":"OMR","annual_divisor":8760,"bill_stopped":"none"}' | jqv "['id']")
 api PUT "/pricebooks/$BOOK/items" '{"items":[{"sku":"ecs.m7n.xlarge.8","unit":"instance-hour","unit_price":"0.5","description":"4 vCPU 32 GB"},{"sku":"evs.ssd.gb","unit":"gb-hour","unit_price":"0.001","description":"SSD per GB"}]}' >/dev/null
