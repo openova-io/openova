@@ -190,9 +190,8 @@ spec:
       # pod template is IMMUTABLE and CNPG never recreates a stale bootstrap Job, so
       # the generation-1 initdb Pod sat in CreateContainerConfigError for 12h against
       # a correct generation-2 spec (a test Sovereign: keycloak-0 Init:0/1, harbor-jobservice
-      # 150 restarts, 8 HRs not Ready). The sentinel reaps that Job on POSITIVE
-      # evidence only (incomplete + names an absent Secret + older than the age
-      # guard; a COMPLETED initdb Job is never touched) and reports the cross-mesh
+      # 150 restarts, 8 HRs not Ready). The sentinel names such a Job and the absent
+      # Secret it waits for (it deletes nothing) and reports the cross-mesh
       # hub-sync's absence as a Warning Event + status ConfigMap rather than leaving
       # 14 Secrets silently missing. Readiness reports loop-liveness ONLY — it must
       # never gate on the synced state, because this HR keeps Helm wait with
