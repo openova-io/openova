@@ -61,12 +61,14 @@ opentelemetry-collector:
   # contributing to cluster CPU saturation that BLOCKED cutover Step 01
   # (gitea-mirror Pod 100m couldn't schedule on any node — hw74
   # 78f585b1b79ef965 2026-05-31). Actual usage observed: 210m / 1000m
-  # request = 21% — heavy over-provision. 200m request is true
-  # right-size; limits stay generous at 1 CPU for burst capacity.
-  # One pod per node since ADR-0035 O2, so the cost grows with the nodes.
+  # request = 21% — heavy over-provision; limits stay generous at 1 CPU
+  # for burst capacity.
+  # Those 210m were ONE Pod serving the whole cluster. Since ADR-0035 O2
+  # there is one Pod per node, and each uses 27m at the most: 85m
+  # (rule and ceiling: tools/guards/cmd/kit-policies/agents.go).
   resources:
     requests:
-      cpu: 200m
+      cpu: 85m
       memory: 256Mi
     limits:
       cpu: 1

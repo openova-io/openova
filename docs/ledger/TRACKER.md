@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T14:15:03Z` |
+| Last refreshed | `2026-12-25T11:00:02Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,9 +307,15 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-25T09:03 | [#11368](https://github.com/openova-io/openova/pull/11368) | #7087 | fix(cloud-init): the first boot installs the network agent's |
+| 2026-12-25T00:15 | [#11365](https://github.com/openova-io/openova/pull/11365) | #7087 | fix(infrastructure): no setting of the infrastructure provid |
+| 2026-12-25T00:06 | [#11364](https://github.com/openova-io/openova/pull/11364) | #7087 | fix(powerdns): the zone job's Pod is no longer an address of |
+| 2026-12-24T20:28 | [#11363](https://github.com/openova-io/openova/pull/11363) | #7087 | fix(aws): every machine raises the file-watch limits before  |
+| 2026-12-24T14:49 | [#11362](https://github.com/openova-io/openova/pull/11362) | #7087 | fix(infra): give AWS worker nodes their region label |
 | 2026-12-24T12:07 | [#11361](https://github.com/openova-io/openova/pull/11361) | #7087 | fix(catalyst-api): a parent uses its own credentials for a s |
 | 2026-12-24T11:20 | [#11360](https://github.com/openova-io/openova/pull/11360) | #11335 | test(mesh): wait for the restart of KVStoreMesh before judgi |
 | 2026-12-24T11:10 | [#11359](https://github.com/openova-io/openova/pull/11359) | #7087 | fix(cilium): flow records hold no header value and no query, |
+| 2026-12-24T15:47 | [#11358](https://github.com/openova-io/openova/pull/11358) | #7087 | fix(kit): the agents on every machine ask for the CPU they u |
 | 2026-12-24T10:36 | [#11357](https://github.com/openova-io/openova/pull/11357) | #7087 | fix(harbor,keycloak): carry Harbor 2.14.6 and keep the passw |
 | 2026-12-24T10:34 | [#11356](https://github.com/openova-io/openova/pull/11356) | #7087 | fix(catalyst-api): the list of curatable Blueprints asks the |
 | 2026-12-24T11:18 | [#11355](https://github.com/openova-io/openova/pull/11355) | #7087 | fix(kagent): the agent platform's release makes the four oth |
@@ -331,12 +337,6 @@ flowchart LR
 | 2026-12-24T03:17 | [#11338](https://github.com/openova-io/openova/pull/11338) | #11327 | fix(powerdns): the DNS front takes its place on a node that  |
 | 2026-12-24T03:10 | [#11337](https://github.com/openova-io/openova/pull/11337) | #7087 | fix(provisioner): stage the whole provider module into the w |
 | 2026-12-24T02:16 | [#11336](https://github.com/openova-io/openova/pull/11336) | fix(sso-bridge): bind every app registration to the namespac |  |
-| 2026-12-24T09:47 | [#11335](https://github.com/openova-io/openova/pull/11335) | #9990 | fix(cilium): a gateway Service in host-network mode holds no |
-| 2026-12-24T02:09 | [#11334](https://github.com/openova-io/openova/pull/11334) | #7087 | fix(aws): every node registers with the cloud and gets its r |
-| 2026-12-24T05:54 | [#11333](https://github.com/openova-io/openova/pull/11333) | #7087 | fix: eight read repairs of the release checks, the cut, node |
-| 2026-12-24T01:29 | [#11332](https://github.com/openova-io/openova/pull/11332) | fix(chargeback): a committed offer of version 0 means that n |  |
-| 2026-12-24T01:21 | [#11331](https://github.com/openova-io/openova/pull/11331) | fix(application-controller): every rendered release carries  |  |
-| 2026-12-24T00:52 | [#11330](https://github.com/openova-io/openova/pull/11330) | #9990 | fix(network-policy): admit the gateway by its entity, not by |
 
 ---
 
