@@ -64,6 +64,9 @@ With no entry nothing renders. Else, in the namespace:
              this namespace, to run psql as the database superuser inside the
              primary instance (local peer login), so no Secret holds a
              superuser password; bp-openbao's role db-binder binds the name.
+  CiliumNetworkPolicy <cluster>-openbao-db-engine   the OpenBao server pods
+             reach this Cluster's instances on 5432, and nothing else; in
+             every region, beside the Job that needs it.
   ConfigMap and Job openbao-db-bind-<hash>   the binder: its script, and the
              Job named with a hash of every input (the roles, the cluster, the
              script, the image, the address, the identity), so a change runs
@@ -84,8 +87,11 @@ With no entry nothing renders. Else, in the namespace:
 
 What the Job does (openova.dbBinderScript), in order. It never polls: a
 prerequisite that is not there yet ends the run with exit 1 before anything
-is changed, and the Job runs it again after Kubernetes' growing pause
-(backoffLimit 10, about 35 minutes in all); every other failure exits 1 too:
+is changed, and kubelet runs it again in the same pod after its growing pause
+(10 seconds up to 5 minutes), without an end: nothing else would run this Job
+again, and a first boot must heal by itself. Every other failure exits 1 too,
+so a lasting fault stays visible as a Job that is not complete, its message in
+the log of the last run:
   1. needs the Cluster's primary instance (label
      cnpg.io/instanceRole=primary, Running, not in recovery, PostgreSQL 16
      or later), every static role (the operator creates it from
@@ -115,11 +121,14 @@ is changed, and the Job runs it again after Kubernetes' growing pause
      revocation ends the user's sessions, then DROP ROLE IF EXISTS only, no
      REASSIGN OWNED and no DROP OWNED); then revokes its own token.
 It never deletes a role it no longer lists, never reads a credential and
-never calls rotate-root. The Cluster's namespace must admit the OpenBao
-server pods on port 5432 (the calling chart renders that policy).
+never calls rotate-root. The CiliumNetworkPolicy above admits the OpenBao
+server pods on port 5432, so no calling chart has to; on a cluster without
+Cilium (no cilium.io/v2 API) it does not render, and a default deny there must
+admit them itself.
 
 Settings, under .Values.openova.secrets (all optional):
   openbaoAddress   default the listener of the stage, openova.openbao.address (SEC-330)
+  openbaoNamespace default openbao, the namespace of the server pods admitted
   dbBinderImage    default harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
                    (kubectl, curl and jq)
 */ -}}
@@ -218,6 +227,39 @@ metadata:
 data:
 {{- range $names }}
   {{ . }}: {{ index $roles . | quote }}
+{{- end }}
+{{- if $ctx.Capabilities.APIVersions.Has "cilium.io/v2" }}
+---
+# OpenBao opens the connection itself while db/config is written, and at every
+# rotation after it. Without this rule a namespace with a default deny drops
+# that flow. enableDefaultDeny false: the rule only adds, it never starts a
+# default deny for the instances of a namespace that has none.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ printf "%s-openbao-db-engine" $cluster }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: openbao-db-binder
+    secrets.openova.io/library: secrets-lib
+    secrets.openova.io/db-cluster: {{ $cluster | quote }}
+spec:
+  description: "OpenBao's server pods reach the instances of the bound database cluster on 5432."
+  endpointSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ $cluster | quote }}
+  enableDefaultDeny:
+    ingress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $s.openbaoNamespace | default "openbao" | quote }}
+            app.kubernetes.io/name: openbao
+            component: server
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
 {{- end }}
 ---
 apiVersion: v1
@@ -331,14 +373,17 @@ metadata:
     secrets.openova.io/db-cluster: {{ $cluster | quote }}
 spec:
   # The retries are the wait for the Cluster, its roles and OpenBao (bind.sh).
-  backoffLimit: 10
+  # Nothing else runs this Job again, so it never gives up (the largest
+  # backoffLimit there is): one pod, its container restarted in place with
+  # kubelet's growing pause of at most 5 minutes.
+  backoffLimit: 2147483647
   template:
     metadata:
       labels:
         app.kubernetes.io/name: openbao-db-binder
         secrets.openova.io/library: secrets-lib
     spec:
-      restartPolicy: Never
+      restartPolicy: OnFailure
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: false
       securityContext:
@@ -475,8 +520,8 @@ cleanup() {
 }
 trap cleanup EXIT
 # later <what>: a prerequisite is not there yet. Nothing is changed before
-# every prerequisite is there: exit 1, and the Job runs the script again after
-# Kubernetes' growing pause (backoffLimit 10, about 35 minutes in all).
+# every prerequisite is there: exit 1, and Kubernetes runs the script again in
+# the same pod after its growing pause (at most 5 minutes), until it succeeds.
 later() { echo "openbao-db-bind: FATAL: $1; the Job tries again" >&2; exit 1; }
 ident() { printf '%s\n' "$1" | grep -q -x -E '[a-z_][a-z0-9_]{0,62}' || die "$2 '$1' is not a role or database name"; }
 # quoted <word>...: the words as a list of SQL string literals.

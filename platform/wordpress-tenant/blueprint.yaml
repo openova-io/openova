@@ -21,7 +21,7 @@ spec:
   # default; regionLocalVolumes declare a replication for every entry.
   # Lockstep with platform/wordpress-tenant/chart/Chart.yaml.
   # 0.6.1 (Refs #7067): seed fans out to vault-<peer> for every topology peer.
-  version: 0.6.17
+  version: 0.6.18
   card:
     title: WordPress (per-Organization)
     summary: Turnkey, SSO-pre-wired WordPress per Organization. Postgres + cert-manager TLS pre-wired.
@@ -109,6 +109,12 @@ spec:
     defaultOnMultiRegion: active-passive
   manifests:
     chart: bp-wordpress-tenant
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      value: database.cnpgClusterName
+      applicationSuffix: -db
+      default: wordpress-db
+      regionNames: database.topology.clusterNames
   # ── ADR-0015 D6 — region-local volumes ───────────────────────────────
   # Every piece of FILE state this Blueprint keeps per region, and how it
   # survives a primary move. The D6 admission gate (catalyst-api

@@ -466,8 +466,8 @@ realmConfig:
     # Display name shown in the Keycloak login UI — typically the Organization's
     # company name. Falls back to realmName if blank.
     displayName: ""
-    # Tenant admin's email — receives the welcome / password-reset mail
-    # when keycloak-config-cli imports the realm with bootstrap users.
+    # Tenant admin's email. The realm creates this admin without a password; the
+    # password-reset flow is off, so an administrator of this Keycloak sets one.
     adminEmail: ""
     # Tenant zone fields used to template default redirect / origin URIs.
     # parentDomain example: omantel.omani.works ; subdomain example: acme.

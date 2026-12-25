@@ -41,7 +41,7 @@ func TestCreateDeployment_FieldErrorIsInvalidField(t *testing.T) {
 			"objectStorageSecretKey": "TESTSKABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
 		})
 		w := httptest.NewRecorder()
-		h.CreateDeployment(w, httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
+		h.CreateDeployment(w, adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("provider %q: status=%d body=%s; want 400", tc.provider, w.Code, w.Body.String())
 		}
@@ -100,7 +100,7 @@ func TestCreateDeployment_ProviderFromWizardRegions(t *testing.T) {
 			"objectStorageSecretKey": "TESTSKABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
 		})
 		w := httptest.NewRecorder()
-		h.CreateDeployment(w, httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
+		h.CreateDeployment(w, adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
 		var got map[string]any
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatalf("%s: status=%d body is not a JSON object: %s", tc.name, w.Code, w.Body.String())
@@ -168,7 +168,7 @@ func wizardHuaweiBody(cp, worker string) []byte {
 func createAccepted(t *testing.T, h *Handler, body []byte) *Deployment {
 	t.Helper()
 	w := httptest.NewRecorder()
-	h.CreateDeployment(w, httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
+	h.CreateDeployment(w, adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s; want 201", w.Code, w.Body.String())
 	}

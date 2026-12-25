@@ -19,7 +19,7 @@ func registerPublicSovereign(r chi.Router, d routeDeps) {
 	// component to map clean `/console/<page>` URLs on a Sovereign to the
 	// canonical deployment-scoped `/provision/<self-id>/<page>` pages
 	// that render the same byte-byte data the mothership serves at
-	// console.openova.io/sovereign/provision/<id>/<page>.
+	// /sovereign/provision/<id>/<page>.
 	//
 	// Outside RequireSession: the response carries only public
 	// identifiers (deployment id + FQDN — both visible in URLs anyway).
@@ -32,9 +32,10 @@ func registerPublicSovereign(r chi.Router, d routeDeps) {
 	r.Get("/api/v1/sovereign/self", d.self.Serve)
 
 	// D16 PR F (2026-05-17 t138 bug fix): mothership POSTs each
-	// secondary-region kubeconfig here at handover. Same auth model as
-	// /api/v1/internal/deployments/import — no operator session exists
-	// on the child yet, validation is by depID+regionKey safe-id regex.
+	// secondary-region kubeconfig here at handover. No operator session
+	// exists on the child yet, so there the depID+regionKey safe-id regex is
+	// the whole check. On a parent the caller is a region's first-boot script,
+	// and the handler demands the bearer token of its deployment.
 	// Earlier registration inside the auth group (rg) caused mothership
 	// POSTs to 401, suppressing the D16 fan-out silently. Bytes never
 	// leave the chroot disk or enter logged structs (INVIOLABLE-PRINCIPLES #10).

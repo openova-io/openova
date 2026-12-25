@@ -172,7 +172,7 @@ spec:
       # region-local watchdog running the UNBOUNDED CRD retry the operator lacks,
       # which restarts the local operator when the controller is provably not
       # reconciling. Refs #6255 #5511.
-      version: 1.4.35
+      version: 1.4.38
       sourceRef:
         kind: HelmRepository
         name: bp-cilium
@@ -379,6 +379,12 @@ spec:
           nodes:
             matchLabels:
               catalyst.openova.io/node-role: edge
+
+      # Node IPAM gives those Gateways their address, so it is on exactly
+      # where the host network is (bp-cilium,
+      # templates/gateway-service-without-node-ports.yaml).
+      nodeIPAM:
+        enabled: ${CILIUM_GATEWAY_HOSTNETWORK_ENABLED:=false}
 
       # The edge nodes carry the taint catalyst.openova.io/edge=true:
       # NoSchedule, so the agent and cilium-envoy (the process that binds

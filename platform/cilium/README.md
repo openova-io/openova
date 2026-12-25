@@ -167,7 +167,6 @@ hubble:
       - tcp
       - flow
       - icmp
-      - http
 
 # Gateway API
 gatewayAPI:
@@ -561,11 +560,20 @@ metadata:
 
 ---
 
+## What a flow record holds
+
+Hubble keeps who spoke to whom, on which port, the policy verdict, drops and DNS
+queries. The proxy writes no record of an HTTP request
+(`envoy.log.accessLogEnabled: false`), and if a request ever becomes a record,
+every header value, the query and a password in the address are taken out
+(`hubble.redact`). The relay asks its caller for a certificate, and the policy
+`baseline-hubble-relay` of bp-network-policies lets only the Hubble page reach it.
+
 ## Observability Stack
 
 | Source | Provides |
 |--------|----------|
-| **Hubble (Cilium)** | Network flows, DNS queries, HTTP metrics (L7), dropped packets |
+| **Hubble (Cilium)** | Network flows, DNS queries, policy verdicts, dropped packets. No HTTP requests: see "What a flow record holds" |
 | **OpenTelemetry** | Application traces, SQL queries, HTTP client calls, custom spans |
 | **Grafana Stack** | Loki (logs), Mimir (metrics), Tempo (traces), dashboards |
 

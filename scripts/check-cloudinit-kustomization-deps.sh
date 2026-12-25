@@ -15,7 +15,7 @@
 #
 # WHY (the hazard this guards)
 #   `sovereign-tls` dependsOn the whole `bootstrap-kit` Kustomization, so a
-#   stall ANYWHERE in the kit (hw130: shared-PG) serializes the wildcard-TLS
+#   stall ANYWHERE in the kit (seen once: shared-PG) serializes the wildcard-TLS
 #   cert path behind it and delays ALL TLS (~75 min, proven). The
 #   bootstrap-kit dependency-graph audit (check-bootstrap-deps.sh) only
 #   covers HelmReleases INSIDE the kit — these three top-level Kustomizations
@@ -130,6 +130,13 @@ ACTUAL="$(awk '
     if (!meta_seen && t ~ /^name:[ ]*/) {
       v=t; sub(/^name:[ ]*/,"",v); gsub(/["'\'']/,"",v); v=trim(v)
       name=v; meta_seen=1
+      next
+    }
+
+    # The same in flow style: metadata: {name: X,namespace: Y}
+    if (!meta_seen && t ~ /^metadata:[ ]*[{]name:/) {
+      v=t; sub(/^metadata:[ ]*[{]name:[ ]*/,"",v); sub(/[,}].*$/,"",v)
+      name=trim(v); meta_seen=1
       next
     }
 

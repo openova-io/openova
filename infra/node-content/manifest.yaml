@@ -15,7 +15,7 @@
 # One k3s version per artifact: the one a Sovereign installs today (the providers' k3s_version
 # default). A new k3s version is a new content version and a new artifact. So is a first-boot
 # program that a pack calls in a new way: the last number rises.
-contentVersion: v1.35.10-k3s1-2
+contentVersion: v1.35.10-k3s1-3
 k3sVersion: v1.35.10+k3s1
 
 # The image the build downloads and verifies the inputs in. A build tool only: nothing of it
@@ -40,13 +40,13 @@ inputs:
     sha256: f8180838c23d7c7d797b208861fecb591d9ce1690d8704ed1e4cb8e2add966c1
     path: /usr/local/bin/helm
   - name: cilium-chart
-    url: https://helm.cilium.io/cilium-1.19.3.tgz
-    sha256: c8e05df9eabf9019e62f5103e1f35814b4f1b43916f88519e5ae4e36c69aa42b
-    path: /usr/local/share/node-content/cilium-1.19.3.tgz
+    url: https://helm.cilium.io/cilium-1.20.4.tgz
+    sha256: 505abff8385811df1a949776fc42e9f10697989a332acc86d6e8933efcb855ed
+    path: /usr/local/share/node-content/cilium-1.20.4.tgz
   - name: gateway-api-crds
-    url: https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/experimental-install.yaml
-    sha256: 10f322744a005d4e73e2b067e95fecd4cfec619dc7564930b488c296bfa3bec1
-    path: /usr/local/share/node-content/gateway-api-v1.1.0-experimental-install.yaml
+    url: https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.1/experimental-install.yaml
+    sha256: d7fa77650e4ef28fca0411536fcb5e237deb4d50301cfded3be49d9a1b7bbd02
+    path: /usr/local/share/node-content/gateway-api-v1.6.1-experimental-install.yaml
   - name: flux-install
     url: https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml
     sha256: cc23846dc86bec37c060d860c1188447e896a93fa1d9e1e3aca4e25726c1ae61

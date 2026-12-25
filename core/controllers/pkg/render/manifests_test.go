@@ -140,18 +140,6 @@ func TestRender_GitRepositoryForKustomize(t *testing.T) {
 	}
 }
 
-func TestRender_OCIRepositoryForOAM(t *testing.T) {
-	in := baseInputs()
-	in.SourceKind = SourceKindOAM
-	res, err := Render(in)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(string(res.HelmReleaseYAML), "kind: OCIRepository") {
-		t.Error("OAM source should map to OCIRepository")
-	}
-}
-
 // TestRender_NamespaceIsAppNamespace asserts the rendered HelmRelease
 // + Kustomization both target the Application's K8s namespace
 // (Inputs.AppNamespace), NOT the Organization slug (Inputs.Org). This

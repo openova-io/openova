@@ -11,14 +11,12 @@
 // the surface looks identical from the outside regardless of which branch
 // fired.
 //
-// Backwards compatibility: a Deployment loaded from an on-disk record
-// persisted before this issue landed has OwnerEmail == "".  The check
-// MUST treat empty as "legacy — skip" so a catalyst-api upgrade does not
-// lock operators out of their own pre-existing deployments.  We log a
-// warning the first time we observe a legacy record on a request so an
-// operator can spot the migration window.  Newly created deployments
-// always populate OwnerEmail (CreateDeployment reads X-User-Email at
-// stamp time).
+// A record without an owner: a Deployment loaded from an on-disk record
+// persisted before this issue landed has OwnerEmail == "".  Nobody can prove
+// it is his, so on a parent only a sovereign-admin reaches it; everybody else
+// gets the same 404 (admitUnowned).  Newly created
+// deployments always populate OwnerEmail (CreateDeployment reads the session
+// at stamp time).
 //
 // SSE-stream caveat (GET /events): the helper writes the 404 body BEFORE
 // any SSE bytes are written.  Callers MUST invoke checkOwnership before
@@ -33,13 +31,15 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // checkOwnership returns true when the request's authenticated session
 // owns dep.  Returns false AND writes a 404 response when the session
-// email differs from dep.OwnerEmail.  Empty dep.OwnerEmail is treated as
-// a legacy pre-#689 record — the check is skipped (with a debug log) so
-// in-place upgrades don't break existing deployments.
+// email differs from dep.OwnerEmail.  With an empty dep.OwnerEmail (a
+// record from before #689) it admits, on a parent, only a sovereign-admin.
 //
 // The helper writes a JSON 404 body identical to the "deployment not
 // found" body emitted by callers when the id is genuinely unknown, so
@@ -48,8 +48,8 @@ import (
 // When auth.RequireSession is wired (production Catalyst-Zero), the
 // session-email header is always populated for an authenticated request;
 // requests that bypass the middleware (CI, tests) carry no header and
-// the helper treats those as "no session — skip" so test handlers that
-// build a Handler{} directly continue to work unchanged.
+// for an owned record the helper treats those as "no session — skip" so test
+// handlers that build a Handler{} directly continue to work unchanged.
 //
 // Caller must NOT have hijacked the ResponseWriter into SSE mode before
 // calling this helper.  The 404 path writes JSON via writeJSON.
@@ -58,16 +58,9 @@ func (h *Handler) checkOwnership(w http.ResponseWriter, r *http.Request, dep *De
 	owner := dep.OwnerEmail
 	dep.mu.Unlock()
 
-	// Legacy records persisted before #689 — log once per request and
-	// allow through.  The warning gives an operator visible evidence of
-	// the migration window without spamming on every read.
+	// A record persisted before #689 names no owner to compare with.
 	if strings.TrimSpace(owner) == "" {
-		if h.log != nil {
-			h.log.Warn("deployment has no OwnerEmail — legacy pre-#689 record, ownership check skipped",
-				"id", dep.ID,
-			)
-		}
-		return true
+		return admitUnowned(h, w, r, dep.ID)
 	}
 
 	// Read the session email injected by auth.RequireSession.  Empty
@@ -84,19 +77,11 @@ func (h *Handler) checkOwnership(w http.ResponseWriter, r *http.Request, dep *De
 	// Chroot Sovereign co-admin bypass (#4193).
 	//
 	// `OwnerEmail` is the operator who CREATED the deployment record on the
-	// MOTHERSHIP — multi-tenant there, so the email match is the right
-	// cross-tenant guard. But on a chrooted Sovereign (SOVEREIGN_FQDN set)
-	// there is exactly ONE deployment, and EVERY authenticated
-	// sovereign-admin legitimately co-administers it. Gating the
-	// per-deployment endpoints (the #3996 reconciler logs/reconcile/
-	// suspend/resume drill-in, deployment GET, etc.) on an exact
-	// OwnerEmail match wrongly 404s a sovereign-admin who is not the
-	// original creator — caught live on omantel.biz 2026-06-24: the
-	// `uat215@omani.works` sovereign-admin session got
-	// `ownership-check: rejected cross-tenant access` on
-	// /deployments/4635277cae4ffed9/reconcilers (owner = the founder who
-	// created it), so the recon drill-in logged 404 on every call while
-	// the recon graph (which skips this gate) rendered fine.
+	// parent, which serves many owners, so the email match is the right
+	// guard there. On a Sovereign (SOVEREIGN_FQDN set) there is exactly ONE
+	// deployment, and EVERY authenticated sovereign-admin legitimately
+	// co-administers it; an exact OwnerEmail match would answer 404 to each
+	// of them but the creator.
 	//
 	// So on a chroot, let a privileged-tier / privileged-realm-role
 	// session through. The same tier set the reconciler-mutation RBAC
@@ -143,5 +128,66 @@ func isPrivilegedSovereignTier(tier string) bool {
 	case "owner", "admin", "operator", "sovereign-admin":
 		return true
 	}
+	return false
+}
+
+// callerIsSovereignAdmin reports whether the session of r has the
+// sovereign-admin tier. No session is no administrator.
+func callerIsSovereignAdmin(r *http.Request) bool {
+	return auth.IsSovereignAdmin(auth.ClaimsFromContext(r.Context()))
+}
+
+// admitUnowned admits a request for a deployment without a known owner: a
+// record that names none, or a log whose record is gone. On a parent only a
+// sovereign-admin passes; anybody else gets the 404 of an unknown deployment.
+// A Sovereign holds its own deployment alone, and its routes check the tier.
+func admitUnowned(h *Handler, w http.ResponseWriter, r *http.Request, id string) bool {
+	if isChroot() || callerIsSovereignAdmin(r) {
+		return true
+	}
+	if h.log != nil {
+		h.log.Info("ownership-check: rejected, the deployment has no owner and the caller is not a sovereign-admin",
+			"id", id, "path", r.URL.Path, "method", r.Method)
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
+	return false
+}
+
+// readableHere asks the owner check for a read on a parent, which holds the
+// records of many owners. A Sovereign holds its own alone.
+func readableHere(h *Handler, w http.ResponseWriter, r *http.Request, dep *Deployment) bool {
+	return isChroot() || h.checkOwnership(w, r, dep)
+}
+
+// admitParentCredentials asks the admission policy whether req may be filled
+// from the parent for this caller; the caller has filled and started nothing.
+func admitParentCredentials(h *Handler, w http.ResponseWriter, r *http.Request, req *provisioner.Request) bool {
+	return noRefusal(h, w, r, parentadmission.Create(callerIsSovereignAdmin(r), parentadmission.Parent{
+		RegistrarKey: h.dynadotAPIKey, RegistrarSecret: h.dynadotAPISecret, DelegatesPools: poolRegistrarHere(req.SovereignFQDN),
+	}, req))
+}
+
+// noRefusal reports whether the policy refused nothing, and answers the refusal.
+func noRefusal(h *Handler, w http.ResponseWriter, r *http.Request, ref *parentadmission.Refusal) bool {
+	if ref == nil {
+		return true
+	}
+	if h.log != nil {
+		h.log.Info("parent credentials refused: the caller is not a sovereign-admin", "path", r.URL.Path, "missing", ref.Missing)
+	}
+	writeJSON(w, ref.Status, ref.Body)
+	return false
+}
+
+// admitBearer admits a machine that presents the bearer of deployment id.
+func admitBearer(h *Handler, w http.ResponseWriter, r *http.Request, id, storedHash, refusing string) bool {
+	ref := deploymentbearer.Check(r.Header.Get("Authorization"), storedHash, refusing)
+	if ref == nil {
+		return true
+	}
+	if h.log != nil {
+		h.log.Warn("deployment bearer refused", "id", id, "path", r.URL.Path, "error", ref.Body["error"])
+	}
+	writeJSON(w, ref.Status, ref.Body)
 	return false
 }

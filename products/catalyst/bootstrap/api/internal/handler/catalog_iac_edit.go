@@ -20,8 +20,8 @@
 //     clusters/<fqdn>/catalog-sovereign/<bp>.yaml — the Flux-reconciled
 //     aggregator leg (writeCatalogSovereignAggregatorBytes). This is what
 //     actually reaches the LIVE in-cluster Blueprint CR; without it the
-//     commit is silently inert (the exact hw242 #5018 finding — UAT rows
-//     148/154). A failure of this leg is SURFACED (502 committed:false), never
+//     commit is silently inert (#5018, UAT rows 148/154).
+//     A failure of this leg is SURFACED (502 committed:false), never
 //     swallowed — "Committed ✓" on an unreconciled edit is the false-green
 //     #5018 called out.
 //
@@ -125,7 +125,7 @@ func (h *Handler) HandleCatalogBlueprintIaCEdit(w http.ResponseWriter, r *http.R
 	// Source write under the dedicated git budget (NOT the commerce probe).
 	ctx, cancel := context.WithTimeout(r.Context(), catalogEditGitBudgetDuration())
 	defer cancel()
-	if blueprintedit.Answer(w, checkCatalogWrite(ctx, h, h.resolveCatalogEditRepo(ctx, bpName), bpName, yamlBytes)) {
+	if blueprintedit.Answer(w, checkCatalogWrite(ctx, applicationSessionToken(r), h, h.resolveCatalogEditRepo(ctx, bpName), bpName, yamlBytes)) {
 		return
 	}
 
@@ -215,7 +215,7 @@ type catalogIaCSeedResponse struct {
 // card-form save write, resolved via the same resolveCatalogEditRepo seam),
 // always in the #5115 canonical Blueprint CR shape.
 //
-// #5124 (hw256 V6 walk, UAT row 130): the Edit-IaC editor originally seeded
+// #5124 (UAT row 130): the Edit-IaC editor originally seeded
 // from the store's stale CatalogItem.raw — the pre-#5115 shape (bare `alloy`
 // metadata.name, no spec.version, no Helm ownership labels, no card fields) —
 // so an IaC Commit from that seed silently reverted card-form edits already in
@@ -271,7 +271,7 @@ func (h *Handler) HandleGetCatalogBlueprintIaC(w http.ResponseWriter, r *http.Re
 		}
 		// Stale pre-#5115 committed shape — re-canonicalize on read so the
 		// editor opens the current canonical CR, never the stale document.
-		if canonical := h.recanonicalizeCommittedIaCSeed(ctx, raw, bpName); len(canonical) > 0 {
+		if canonical := h.recanonicalizeCommittedIaCSeed(ctx, applicationSessionToken(r), raw, bpName); len(canonical) > 0 {
 			writeJSON(w, http.StatusOK, catalogIaCSeedResponse{
 				BlueprintYaml: string(canonical),
 				Path:          path,
@@ -292,7 +292,7 @@ func (h *Handler) HandleGetCatalogBlueprintIaC(w http.ResponseWriter, r *http.Re
 	// Nothing committed yet (or the read failed) — #5124: NEVER hand the FE
 	// back to its stale store raw when the blueprint resolves. Serve the
 	// catalog-resolved CR through the same canonical serializer.
-	if seed := h.canonicalIaCSeedFromCatalog(ctx, bpName); len(seed) > 0 {
+	if seed := h.canonicalIaCSeedFromCatalog(ctx, applicationSessionToken(r), bpName); len(seed) > 0 {
 		writeJSON(w, http.StatusOK, catalogIaCSeedResponse{
 			BlueprintYaml: string(seed),
 			Path:          path,
@@ -346,60 +346,36 @@ func catalogIaCSeedIsCanonical(raw []byte, bpName string) bool {
 // validateCatalogBlueprintYAML gate instead of 400ing the admin's commit.
 // Returns nil on an un-parsable document (the caller then serves the raw
 // bytes verbatim).
-func (h *Handler) recanonicalizeCommittedIaCSeed(ctx context.Context, raw []byte, bpName string) []byte {
+func (h *Handler) recanonicalizeCommittedIaCSeed(ctx context.Context, session string, raw []byte, bpName string) []byte {
 	var doc map[string]interface{}
 	if err := yamlv3.Unmarshal(raw, &doc); err != nil || doc == nil {
 		return nil
 	}
-	if blueprintSpecVersionMissing(doc) && h.catalogClient != nil {
-		if bp, err := h.catalogClient.Get(ctx, bpName, ""); err == nil && bp != nil {
-			fillBlueprintSpecVersion(doc, bp.Version)
+	if blueprintedit.VersionMissing(doc) && h.catalogClient != nil {
+		if bp, err := sharedCatalogBlueprint(ctx, session, h, bpName); err == nil && bp != nil {
+			blueprintedit.FillVersion(doc, bp.Version)
 		}
 	}
 	return stampBlueprintCRMapForFluxAggregator(doc, bpName)
 }
 
-// canonicalIaCSeedFromCatalog resolves the blueprint via the catalog client
-// (chainedCatalogClient: Gitea seed → in-cluster live CR — the same full-spec
-// source the card path's first-edit seed uses, #3668 §5A) and renders it
+// canonicalIaCSeedFromCatalog renders the shared blueprint (sharedCatalogBlueprint,
+// the source of the card path's first-edit seed too, #3668 §5A)
 // through the canonical CR serializer, refilling spec.version from the
 // resolved catalog version when the Raw document lacks it. Returns nil when
 // the client is unwired or the blueprint cannot be resolved — the caller then
 // 404s and the FE falls back to its store raw as a true last resort.
-func (h *Handler) canonicalIaCSeedFromCatalog(ctx context.Context, bpName string) []byte {
+func (h *Handler) canonicalIaCSeedFromCatalog(ctx context.Context, session, bpName string) []byte {
 	if h.catalogClient == nil {
 		return nil
 	}
-	bp, err := h.catalogClient.Get(ctx, bpName, "")
+	bp, err := sharedCatalogBlueprint(ctx, session, h, bpName)
 	if err != nil || bp == nil || len(bp.Raw) == 0 {
 		return nil
 	}
 	doc := deepCopyYAMLMap(bp.Raw)
-	fillBlueprintSpecVersion(doc, bp.Version)
+	blueprintedit.FillVersion(doc, bp.Version)
 	return stampBlueprintCRMapForFluxAggregator(doc, bpName)
-}
-
-// blueprintSpecVersionMissing reports whether a decoded Blueprint CR map lacks
-// a non-empty spec.version (the CRD-required field the pre-#5115 #4415 strip
-// removed from committed files).
-func blueprintSpecVersionMissing(doc map[string]interface{}) bool {
-	spec, _ := doc["spec"].(map[string]interface{})
-	return spec == nil || strings.TrimSpace(asString(spec["version"])) == ""
-}
-
-// fillBlueprintSpecVersion sets spec.version to the supplied version when the
-// document lacks one. Never overwrites an authored version.
-func fillBlueprintSpecVersion(doc map[string]interface{}, version string) {
-	v := strings.TrimSpace(version)
-	if v == "" || !blueprintSpecVersionMissing(doc) {
-		return
-	}
-	spec, _ := doc["spec"].(map[string]interface{})
-	if spec == nil {
-		spec = map[string]interface{}{}
-		doc["spec"] = spec
-	}
-	spec["version"] = v
 }
 
 // writeCatalogFullBlueprintToGit commits the FULL supplied blueprint.yaml to
@@ -485,7 +461,7 @@ func (h *Handler) resolveCatalogEditRepo(ctx context.Context, bpName string) str
 // metadata.name is FORCED to the canonical live-CR identity (bp-<slug>) so
 // the catalog-sovereign Kustomization's force:true SSA patches the existing
 // Blueprint CR instead of creating a bare-named duplicate whose inventory
-// swap PRUNES the live CR (#5113 Facet B — the hw255 bp-wordpress deletion);
+// swap PRUNES the live CR (#5113 Facet B);
 // the same identity bridge the dry-run/apply path applies via
 // reconcileBlueprintBareName (#4898). Server-side metadata and status are
 // dropped while Helm ownership labels/annotations are preserved
@@ -528,9 +504,9 @@ func stampBlueprintCRMapForFluxAggregator(doc map[string]interface{}, bpName str
 // file); spec present with a non-empty spec.version. Returns ("", true) when
 // valid, else (reason, false).
 func validateCatalogBlueprintYAML(raw []byte, bpName string) (string, bool) {
-	var doc map[string]interface{}
-	if err := yamlv3.Unmarshal(raw, &doc); err != nil {
-		return fmt.Sprintf("blueprintYaml parse: %v", err), false
+	doc, err := blueprintedit.DecodeCard(raw)
+	if err != nil {
+		return err.Error(), false
 	}
 	if apiVersion, _ := doc["apiVersion"].(string); strings.TrimSpace(apiVersion) == "" {
 		return "blueprint.yaml missing apiVersion", false
@@ -551,11 +527,7 @@ func validateCatalogBlueprintYAML(raw []byte, bpName string) (string, bool) {
 	if catalogEditBlueprintName(metaName) != bpName {
 		return fmt.Sprintf("blueprint.yaml metadata.name=%q does not address %q", metaName, bpName), false
 	}
-	spec, _ := doc["spec"].(map[string]interface{})
-	if spec == nil {
-		return "blueprint.yaml missing spec", false
-	}
-	if v, _ := spec["version"].(string); strings.TrimSpace(v) == "" {
+	if blueprintedit.VersionMissing(doc) {
 		return "blueprint.yaml missing spec.version", false
 	}
 	return "", true
