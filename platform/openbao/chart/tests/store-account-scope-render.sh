@@ -95,7 +95,7 @@ check "S5 the secret operator and the reading account are those of the store's r
    | (one("ValidatingAdmissionPolicy"; rule).spec.variables[] | select(.name == "readsForSecretOperator") | .expression) as $e
    | ($operator | length) == 1 and ($reader | length) == 1
      and ($e | contains("== \u0027system:serviceaccount:" + $operator[0].ns + ":" + $operator[0].n + "\u0027"))
-     and ($e | contains("request.name == \u0027" + $reader[0].n + "\u0027"))'
+     and ($e | contains("request.namespace == \u0027flux-system\u0027 && request.name == \u0027" + $reader[0].n + "\u0027"))'
 
 [ "$failed" -eq 0 ] || exit 1
 echo "PASS store-account-scope-render"

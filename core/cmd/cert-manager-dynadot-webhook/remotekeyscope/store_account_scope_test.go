@@ -264,8 +264,8 @@ func accountTable() []accountRequest {
 		add(false, ns+": Pod of an account, a node", "system:node:n1", node, workload("Pod", ns, "victim", "a:1"), nil)
 		add(false, ns+": another kube-system account", kubeController+"clusterrole-aggregation-controller", accounts, workload("Pod", ns, "victim", "a:1"), nil)
 
-		// The secret operator signs in to the store as a namespace's eso-reader.
-		add(true, ns+": token request for the reading account, secret operator", secretOperator, accounts, tokenRequest(ns, "eso-reader", ""), nil)
+		// The secret operator signs in to the store as flux-system/eso-reader only.
+		add(ns == "flux-system", ns+": token request for the reading account, secret operator", secretOperator, accounts, tokenRequest(ns, "eso-reader", ""), nil)
 		for _, other := range []string{"victim", "default", "eso-reader-2", "openbao-config"} {
 			add(false, ns+": token request for "+other+", secret operator", secretOperator, accounts, tokenRequest(ns, other, ""), nil)
 		}
@@ -407,8 +407,8 @@ func TestStoreAccountScopeValues(t *testing.T) {
 		t.Fatal(strings.Join(c.errs, "\n"))
 	}
 	table := []accountRequest{
-		{name: "the named secret operator", user: saPrefix + "secrets:reader", obj: tokenRequest("openbao", "eso-reader", ""), admit: true},
-		{name: "the default secret operator, another one is named", user: secretOperator, obj: tokenRequest("openbao", "eso-reader", "")},
+		{name: "the named secret operator", user: saPrefix + "secrets:reader", obj: tokenRequest("flux-system", "eso-reader", ""), admit: true},
+		{name: "the default secret operator, another one is named", user: secretOperator, obj: tokenRequest("flux-system", "eso-reader", "")},
 	}
 	if w := wrong(t, c, table); len(w) > 0 {
 		t.Error(w)

@@ -27,15 +27,15 @@ Who is let in:
     Secret of itself (the hand-over renews it), and for nothing else;
   - the secret operator (kubernetesAuth.serviceAccountName in
     kubernetesAuth.serviceAccountNamespace) for a token of the account
-    eso-reader, the reading account of a namespace's SecretStore, and for
-    nothing else;
+    flux-system/eso-reader, with which the one SecretStore of these
+    namespaces signs in, and for nothing else;
   - an account that starts a Pod or asks for a token as ITSELF (Velero's
     maintenance Jobs): it obtains nothing it does not hold;
   - one named exception, `storeAccountScope.administrator`: the exact user
     name of the cluster administrator's sign-in. The group of all service
     accounts of a namespace is never named. Empty: no exception.
 
-A SecretStore that names another account than eso-reader, an issuer or a
+A SecretStore that signs in as any other account, an issuer or a
 program that needs a token of an account in these namespaces is refused; its
 account belongs into its own namespace. failurePolicy Fail: a rule that cannot be evaluated refuses the
 request, in these namespaces only (namespaceSelector). The policy is part of
@@ -149,7 +149,7 @@ spec:
       expression: >-
         variables.isToken && request.operation == 'CREATE' &&
         request.userInfo.username == '{{ $secretOperator }}' &&
-        request.name == 'eso-reader'
+        request.namespace == 'flux-system' && request.name == 'eso-reader'
   validations:
     - expression: >-
         variables.resource != 'secrets' ||
