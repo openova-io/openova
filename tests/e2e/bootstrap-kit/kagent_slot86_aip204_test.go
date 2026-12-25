@@ -56,7 +56,8 @@ var k86Asserted = map[string][]string{
 	"substrate": {"dsn", "router-config", "credential-policy", "secret-reader", "controller-rules",
 		"api-server-ingress", "ca-pools", "api-pools", "idp-pools", "egress-pools", "store-key", "bucket-key",
 		"enforced-label", "idp-requests", "egress-liveness",
-		"router-liveness", "credential-liveness", "rustfs-probes"},
+		"router-liveness", "credential-liveness", "rustfs-probes",
+		"api-budget", "idp-budget"},
 }
 
 // k86ControllerRules are the narrowed rules of the ClusterRole ate-controller:
@@ -498,6 +499,13 @@ func k86Findings(sub, up, atelet, docs []map[string]any) []string {
 			add(c.name, "%s container %s %s is %v, want %s", c.deploy, c.container, c.field, got, c.want)
 		}
 	}
+	// api-budget and idp-budget: a Pod that is not Ready never holds a drain.
+	for _, b := range []struct{ name, budget string }{{"api-budget", "ate-api-server"}, {"idp-budget", "ate-idp-server"}} {
+		if got := k86Get(k86Find(sub, "PodDisruptionBudget", b.budget), "spec", "unhealthyPodEvictionPolicy"); got != "AlwaysAllow" {
+			add(b.name, "the PodDisruptionBudget %s holds unhealthyPodEvictionPolicy %v, want AlwaysAllow", b.budget, got)
+		}
+	}
+
 	return out
 }
 

@@ -61,6 +61,9 @@ mimir-distributed:
   # overlays scale these up and flip zoneAwareReplication on for HA.
   alertmanager:
     replicas: 1
+    # A Pod that is not Ready never holds the drain of its machine.
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     zoneAwareReplication:
       enabled: false
     # ADR-0035 O6 (FND-204): every alert leaves through one receiver, the webhook
@@ -129,6 +132,8 @@ mimir-distributed:
             memory: 32Mi
   distributor:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -137,6 +142,8 @@ mimir-distributed:
       initialDelaySeconds: 45
   ingester:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     zoneAwareReplication:
       enabled: false
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
@@ -165,6 +172,8 @@ mimir-distributed:
       size: 10Gi
   querier:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -174,6 +183,8 @@ mimir-distributed:
     initContainers: *waitForObjectStorage
   query_frontend:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -182,6 +193,8 @@ mimir-distributed:
       initialDelaySeconds: 45
   query_scheduler:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -190,6 +203,8 @@ mimir-distributed:
       initialDelaySeconds: 45
   store_gateway:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     zoneAwareReplication:
       enabled: false
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
@@ -208,6 +223,8 @@ mimir-distributed:
     initContainers: *waitForObjectStorage
   compactor:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -224,6 +241,8 @@ mimir-distributed:
     initContainers: *waitForObjectStorage
   ruler:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -233,6 +252,8 @@ mimir-distributed:
     initContainers: *waitForObjectStorage
   overrides_exporter:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # overrides_exporter already ships a default livenessProbe upstream (#4347
     # leaves it untouched); its image inherits the proxied global image above.
 
