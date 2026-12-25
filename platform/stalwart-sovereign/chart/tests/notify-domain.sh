@@ -22,7 +22,7 @@
 # The servers are stand-ins: that the real mail server answers in this form is
 # proven on a Sovereign, not here.
 #
-# Usage: notify-domain.sh [chart dir]
+# Needs helm and jq. Usage: notify-domain.sh [chart dir]
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -62,7 +62,7 @@ awk '/^  notify.json: \|$/{f=1;next} f&&/^    /{print;next} f{exit}' "$work/on" 
 cat > "$work/want.json" <<'EOF'
 {"dmarc":"v=DMARC1; p=reject; adkim=s; aspf=s; rua=mailto:reports@example.org","domain":"notify.example.org","mailHost":"mail.sov.example.org","mxPriority":10,"selectors":["a","b"],"spf":"v=spf1 a:mail.sov.example.org -all"}
 EOF
-norm() { python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])),sort_keys=True,separators=(",",":")))' "$1"; }
+norm() { jq -S -c . "$1"; }
 render "$work/rua" "${on[@]}" --set notifyDomain.dmarcRua=reports@example.org
 awk '/^  notify.json: \|$/{f=1;next} f&&/^    /{print;next} f{exit}' "$work/rua" > "$work/rua.json"
 if ! diff <(norm "$work/want.json") <(norm "$work/rua.json"); then bad D2 "notify.json is not the one the record set is made from"; fi
@@ -191,14 +191,8 @@ if ! grep -q -F '"emails":["no-reply@notify.example.org","@notify.example.org"],
   || ! grep -q -F '"imap-authenticate"' "$w/fake/user"; then bad D5 "the user is not a send-only one of this domain"; fi
 if [ "$(login_of | tr -d '\n' | wc -c)" != 32 ] || ! stored_is_login; then bad D5 "OpenBao does not hold the user's login"; fi
 if [ ! -e "$w/fake/note" ]; then bad D5 "the stored login is not noted"; fi
-python3 - "$w/fake/dkim" <<'PY' || bad D5 "notify-dkim.json is not the one the record set is made from"
-import json, sys
-got = json.loads(json.load(open(sys.argv[1]))["data"]["notify-dkim.json"])
-want = {"domain": "notify.example.org", "records": [
-    {"selector": "a", "value": "v=DKIM1; k=rsa; h=sha256; p=QUJD+/D="},
-    {"selector": "b", "value": "v=DKIM1; k=ed25519; h=sha256; p=c3RhbmRpbg=="}]}
-sys.exit(got != want)
-PY
+want='{"domain":"notify.example.org","records":[{"selector":"a","value":"v=DKIM1; k=rsa; h=sha256; p=QUJD+/D="},{"selector":"b","value":"v=DKIM1; k=ed25519; h=sha256; p=c3RhbmRpbg=="}]}'
+if ! jq -e --argjson want "$want" '(.data["notify-dkim.json"] | fromjson) == $want' "$w/fake/dkim" > /dev/null; then bad D5 "notify-dkim.json is not the one the record set is made from"; fi
 
 # D6
 first="$(cksum < "$w/fake/stored" 2>/dev/null || true)"
