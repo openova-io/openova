@@ -10,6 +10,8 @@ import (
 	machineroutes "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/routes"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelsim"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 )
 
 func registerPublicSovereign(r chi.Router, d routeDeps) {
@@ -33,13 +35,17 @@ func registerPublicSovereign(r chi.Router, d routeDeps) {
 
 	// D16 PR F (2026-05-17 t138 bug fix): mothership POSTs each
 	// secondary-region kubeconfig here at handover. No operator session
-	// exists on the child yet, so there the depID+regionKey safe-id regex is
-	// the whole check. On a parent the caller is a region's first-boot script,
-	// and the handler demands the bearer token of its deployment.
+	// exists on the child yet, so there the parent proves itself with a token
+	// it signed for this Sovereign and this route (internal/parentcall). On a
+	// parent the caller is a region's first-boot script, and the handler
+	// demands the bearer token of its deployment.
 	// Earlier registration inside the auth group (rg) caused mothership
 	// POSTs to 401, suppressing the D16 fan-out silently. Bytes never
 	// leave the chroot disk or enter logged structs (INVIOLABLE-PRINCIPLES #10).
-	r.Post("/api/v1/sovereign/secondary-kubeconfig", h.HandleSovereignSecondaryKubeconfig)
+	r.Group(func(r chi.Router) {
+		r.Use(onSovereign(newParentCalls(d.log).Only(parentcall.SecondaryKubeconfig)))
+		r.Post("/api/v1/sovereign/secondary-kubeconfig", h.HandleSovereignSecondaryKubeconfig)
+	})
 }
 
 func registerSessionSovereign(rg chi.Router, d routeDeps) {
@@ -84,7 +90,7 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// and response shape as the per-deployment endpoint, so the
 	// AccessMatrixPage in the chroot can call this path without
 	// first round-tripping to /sovereign/self.
-	rg.Get("/api/v1/sovereign/rbac/matrix", h.HandleSovereignRBACMatrix)
+	rg.With(orgaccess.RequireGrantAdmin).Get("/api/v1/sovereign/rbac/matrix", h.HandleSovereignRBACMatrix)
 
 	// C6-006 / #1739 — Sovereign-prefix RBAC assign surface. Same
 	// wire contract as /api/v1/sovereigns/{id}/rbac/assign but the
@@ -106,7 +112,7 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// single stable URL without first round-tripping
 	// /sovereign/self. Same response shape as the per-deployment
 	// endpoint (userAccessListResponse).
-	rg.Get("/api/v1/sovereign/users", h.HandleSovereignUsers)
+	rg.With(orgaccess.RequireGrantAdmin).Get("/api/v1/sovereign/users", h.HandleSovereignUsers)
 
 	// Self-Sovereignty Cutover (issue #792 — parent epic #790). The
 	// post-handover step that severs a Sovereign's remaining

@@ -9,13 +9,11 @@
 // local store so the chroot's /jobs surface renders BOTH regions and
 // the Region column/filter (#3278 #3352) auto-appears.
 //
-// Auth: NOT session-gated — cross-cluster ingress at handover happens
-// before any operator session exists on the child, exactly like
-// /api/v1/internal/deployments/import. Validation mirrors
-// HandleDeploymentImport: the payload's sovereignFqdn must match the
-// receiving cluster's CATALYST_OTECH_FQDN env (cross-cluster data
-// poisoning guard), and the deploymentId must pass the safe-id regex
-// the secondary-kubeconfig receiver uses.
+// Auth: no session; the route takes only a token the parent signed for this
+// Sovereign and this route (internal/parentcall). Then, as in
+// HandleDeploymentImport, the payload's sovereignFqdn must match the
+// cluster's CATALYST_OTECH_FQDN env, and the deploymentId must pass the
+// safe-id regex the secondary-kubeconfig receiver uses.
 //
 // Idempotent: jobs.Store.ImportSnapshot merges under mergeJob
 // semantics — a re-POST of the same snapshot is a no-op, a terminal

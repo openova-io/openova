@@ -312,6 +312,7 @@ func TestAuthHandover_MissingTokenAuthedRedirectsToDashboard(t *testing.T) {
 	// self-signed with no kid header).
 	h.authConfig = &auth.Config{
 		LocalPublicKey: &privKey.PublicKey,
+		LocalIssuer:    pinIssuer(),
 		// JWKSCache stays nil — ValidateToken short-circuits on
 		// LocalPublicKey when the JWT has no kid header.
 	}
@@ -356,7 +357,7 @@ func TestAuthHandover_MissingTokenAuthedRedirectsToDashboard(t *testing.T) {
 // /dashboard). Confirms hasValidCatalystSession enforces expiry.
 func TestAuthHandover_MissingTokenExpiredSessionFallsThrough(t *testing.T) {
 	h, privKey, _ := testHandoverSetup(t)
-	h.authConfig = &auth.Config{LocalPublicKey: &privKey.PublicKey}
+	h.authConfig = &auth.Config{LocalPublicKey: &privKey.PublicKey, LocalIssuer: pinIssuer()}
 	expired := mintSessionJWTExpired(t, privKey)
 
 	req := httptest.NewRequest(http.MethodGet, "/auth/handover", nil)

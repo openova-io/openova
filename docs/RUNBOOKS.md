@@ -599,7 +599,16 @@ bootstrap-kit slot `06c-release-sync`) fills the local repository
 module: every ten minutes, in the writer region, before and after the cutover,
 it pushes the provider packs of the running release as the tag `v<release>` when
 that tag is absent. Each pack lies under `infra/providers/<pack>` in the tag, the
-path the module addresses of the Workspaces name. When a Workspace reports that it cannot find the tag, read
+path the module addresses of the Workspaces name. On an environment made from a
+candidate of the release train it reads that release, until the cutover, beside
+the candidate's kit (`CATALOG_URL`, at the tag `RELEASE_VERSION`), because the
+release repository holds no tag of the version before the promotion.
+The cutover's step 3 copies the release the environment runs
+(`RELEASE_RUNNING_VERSION`) from the same place, and writes it into the local
+registry at the release's own paths and version tag; after the cutover every
+reader finds it there. A candidate that is gone from the origin stops the step
+before it copies anything: move the environment to a promoted release first.
+When a Workspace reports that it cannot find the tag, read
 the log of the last Job of that CronJob.
 
 ### 2.11 Per-instance verification ledger

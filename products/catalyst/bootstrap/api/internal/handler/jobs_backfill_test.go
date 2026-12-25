@@ -125,11 +125,12 @@ func makeDeploymentForBackfill(t *testing.T, h *Handler, id, kubeconfig string) 
 		}
 	}
 	dep := &Deployment{
-		ID:        id,
-		Status:    "ready",
-		StartedAt: time.Now(),
-		eventsCh:  make(chan provisioner.Event, 256),
-		done:      make(chan struct{}),
+		ID:         id,
+		Status:     "ready",
+		OwnerEmail: "owner@example.org",
+		StartedAt:  time.Now(),
+		eventsCh:   make(chan provisioner.Event, 256),
+		done:       make(chan struct{}),
 		Request: provisioner.Request{
 			SovereignFQDN: "test." + id + ".example",
 			Region:        "fsn1",
@@ -258,12 +259,13 @@ func TestRefreshWatch_409WhenNoKubeconfig(t *testing.T) {
 	r, _, h := newBackfillRouter(t)
 
 	dep := &Deployment{
-		ID:        "dep-no-kc",
-		Status:    "ready",
-		StartedAt: time.Now(),
-		eventsCh:  make(chan provisioner.Event, 4),
-		done:      make(chan struct{}),
-		Result:    &provisioner.Result{ /* no KubeconfigPath */ },
+		ID:         "dep-no-kc",
+		Status:     "ready",
+		OwnerEmail: "owner@example.org",
+		StartedAt:  time.Now(),
+		eventsCh:   make(chan provisioner.Event, 4),
+		done:       make(chan struct{}),
+		Result:     &provisioner.Result{ /* no KubeconfigPath */ },
 	}
 	close(dep.done)
 	dep.done = make(chan struct{})
