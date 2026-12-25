@@ -124,11 +124,14 @@ data:
 
     log() { printf '%s | %s\n' "$(date -u +%FT%TZ)" "$*"; }
 
+    # A secret value reaches curl on a file descriptor, never as an argument:
+    # the arguments of a process are readable outside the container.
     bao_login() {
       sa_token="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"
-      BAO_TOKEN="$(curl -sf --cacert "${BAO_CACERT}" \
+      BAO_TOKEN="$(printf '{"role":"%s","jwt":"%s"}' "${BAO_K8S_AUTH_ROLE}" "${sa_token}" \
+        | curl -sf --cacert "${BAO_CACERT}" \
         -H 'Content-Type: application/json' \
-        --data "{\"role\":\"${BAO_K8S_AUTH_ROLE}\",\"jwt\":\"${sa_token}\"}" \
+        --data @- \
         "${BAO_ADDR%/}/v1/auth/${BAO_K8S_AUTH_PATH}/login" \
         | sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p')"
       if [ -z "${BAO_TOKEN}" ]; then
@@ -138,18 +141,21 @@ data:
     }
 
     bao_write() {
-      # $1 = path, $2 = JSON payload
-      curl -sf --cacert "${BAO_CACERT}" \
-        -H "X-Vault-Token: ${BAO_TOKEN}" \
+      # $1 = path, $2 = JSON payload (auth/oidc/config carries the client
+      # secret): the payload on standard input, the token on descriptor 3.
+      printf '%s' "$2" | curl -sf --cacert "${BAO_CACERT}" \
+        -K /dev/fd/3 \
         -H 'Content-Type: application/json' \
-        --data "$2" \
-        "${BAO_ADDR%/}/v1/$1" >/dev/null 2>&1
+        --data-binary @- \
+        "${BAO_ADDR%/}/v1/$1" 3<<EOF >/dev/null 2>&1
+    header = "X-Vault-Token: ${BAO_TOKEN}"
+    EOF
       return $?
     }
 
     bao_get() {
-      curl -sf --cacert "${BAO_CACERT}" \
-        -H "X-Vault-Token: ${BAO_TOKEN}" \
+      printf 'header = "X-Vault-Token: %s"\n' "${BAO_TOKEN}" \
+        | curl -sf --cacert "${BAO_CACERT}" -K - \
         "${BAO_ADDR%/}/v1/$1" 2>/dev/null
     }
 

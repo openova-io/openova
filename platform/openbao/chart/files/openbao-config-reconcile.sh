@@ -36,9 +36,12 @@ MAX_TICKS="${MAX_TICKS:-0}"
 BAO_TOKEN=""
 
 log() { printf '%s | %s\n' "$(date -u +%FT%TZ)" "$*"; }
-get() { curl -sf --cacert "${BAO_CACERT}" -H "X-Vault-Token: ${BAO_TOKEN}" "${BAO_ADDR%/}/v1/$1" 2>/dev/null; }
+# The token and the login body reach curl on its standard input, never as an
+# argument: the arguments of a process are readable outside the container.
+token_header() { printf 'header = "X-Vault-Token: %s"\n' "${BAO_TOKEN}"; }
+get() { token_header | curl -sf --cacert "${BAO_CACERT}" -K - "${BAO_ADDR%/}/v1/$1" 2>/dev/null; }
 post() {
-  curl -sf --cacert "${BAO_CACERT}" -H "X-Vault-Token: ${BAO_TOKEN}" -H 'Content-Type: application/json' \
+  token_header | curl -sf --cacert "${BAO_CACERT}" -K - -H 'Content-Type: application/json' \
     --data-binary @"$2" "${BAO_ADDR%/}/v1/$1" >/dev/null 2>&1
 }
 # probe_rc: 60 only for a public name whose certificate the system roots refuse
@@ -54,8 +57,8 @@ probe_answers() {
 login() {
   if [ -n "${BAO_TOKEN}" ] && get auth/token/lookup-self >/dev/null; then return 0; fi
   sa="$(cat "${SA_TOKEN_FILE}" 2>/dev/null)"
-  BAO_TOKEN="$(curl -sf --cacert "${BAO_CACERT}" -H 'Content-Type: application/json' \
-    --data "{\"role\":\"${BAO_ROLE}\",\"jwt\":\"${sa}\"}" \
+  BAO_TOKEN="$(printf '{"role":"%s","jwt":"%s"}' "${BAO_ROLE}" "${sa}" \
+    | curl -sf --cacert "${BAO_CACERT}" -H 'Content-Type: application/json' --data @- \
     "${BAO_ADDR%/}/v1/auth/${BAO_K8S_AUTH_PATH}/login" 2>/dev/null \
     | sed -n 's/.*"client_token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
   [ -n "${BAO_TOKEN}" ]
