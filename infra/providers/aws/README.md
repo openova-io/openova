@@ -19,11 +19,11 @@ has been installed with it yet.
 | VPC peering | 1 per pair of regions | every Sovereign region runs in the cloud region of `regions[0]` |
 | Security group | 1 | 443/80 from anywhere, 6443 from `admin_cidrs` + `provisioner_cidrs`, 22 from `ssh_allowed_cidrs`, the clustermesh proxy port, WireGuard |
 | EC2 control plane | 1 | Elastic IP; the user data names its first-boot document in the bucket below, and nothing of the installation; boots the machine image of the pinned node content (`node_content_digest`, `node_content_version`); refused at plan while the parent passes none |
-| EC2 workers | `worker_count` | private, whole cloud-init in user data, refused above 16384 bytes; it names the node registry file in the bucket of the first-boot documents |
+| EC2 workers | `worker_count` | private, whole cloud-init in user data, refused above 16384 bytes; it names the node registry file and the region label file in the bucket of the first-boot documents |
 | NLB | 2 | gateway (443, 80) and console (8443, 8080); the control-plane machine is the target, on its host ports |
 | S3 bucket | 1 per Sovereign | the object storage of the Sovereign, reached through the VPC gateway endpoint |
-| S3 bucket of the first-boot documents | 1 per Sovereign | private, encrypted, TLS only; one object per control plane, which only that machine's role reads, and the workers' node registry file, which only the workers' role reads (`first-boot.tf`) |
-| IAM role | 1 per control plane, 1 for the workers | the same two policies; a control plane's also reads its own first-boot document, the workers' also reads their node registry file |
+| S3 bucket of the first-boot documents | 1 per Sovereign | private, encrypted, TLS only; one object per control plane, which only that machine's role reads, and the workers' node registry file and one region label file per region, which only the workers' role reads (`first-boot.tf`) |
+| IAM role | 1 per control plane, 1 for the workers | the same two policies; a control plane's also reads its own first-boot document, the workers' also reads their node registry file and the region label files |
 
 A worker's user data is the rendered file itself, and it fits (the first-boot
 size guard holds its AWS rows). The control-plane render of the shell first
@@ -38,6 +38,17 @@ TLS, checks its sha256 and tries ten times; without the file the boot stops,
 because k3s has no other place to pull an image from. A pod that reaches the
 metadata service of a worker can read this file too, and the module's state
 holds it in clear.
+
+Every node of a region carries `openova.io/region` with the one value
+`local.region_label`. The control plane takes it from its first-boot document.
+A worker, whose user data may not hold a name of the product, takes it from the
+region label file (`worker/config.yaml.d/region-<n>.yaml` in the same bucket), read in the
+same step into `/etc/rancher/k3s/config.yaml.d`. A day-2 pool reads the same
+file: its address, sha256 and instance profile are the fact
+`node_label_files_json`. Its machines start with the workers' profile, so the
+identity that makes the pool needs `iam:PassRole` for the workers' role, as
+the one that runs this module does. A pool that has only older facts joins without the
+label, and its plan warns.
 
 A control plane's user data is one call of the first-boot program of its
 machine image, about 300 bytes. It names an object (its address, the region of

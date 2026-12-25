@@ -4,7 +4,7 @@
 # The bootstrap-kit slot 01 sets gatewayAPI.hostNetwork.nodes.matchLabels to
 # catalyst.openova.io/node-role=edge, and the tolerations of the agent and of
 # cilium-envoy for the edge taint catalyst.openova.io/edge=true:NoSchedule.
-# This test takes those three keys of the slot's cilium values from the tree,
+# This test takes those three keys and nodeIPAM of the slot's cilium values from the tree,
 # substitutes them the way Flux does for ${KEY:=default}, with
 # CILIUM_GATEWAY_HOSTNETWORK_ENABLED=true as the packs that bind the host
 # ports set it, and renders the chart with them.
@@ -15,7 +15,8 @@
 #      envoy.tolerations are values of the chart.
 #   2. ConfigMap cilium-config turns the host network listeners on and
 #      selects the edge nodes: gateway-api-hostnetwork-nodelabelselector is
-#      catalyst.openova.io/node-role=edge.
+#      catalyst.openova.io/node-role=edge. Node IPAM, which gives those
+#      Gateways their address, is on with them.
 #   3. The DaemonSets cilium and cilium-envoy tolerate the edge taint by name,
 #      and keep the entry that tolerates every taint (an explicit list
 #      replaces the chart default, which is that entry).
@@ -56,7 +57,7 @@ cases() (
   [ "$(yq '.envoy | has("tolerations")' "$out/upstream.yaml")" = true ] || fail "the upstream chart has no envoy.tolerations"
   echo "  PASS"
 
-  yq 'select(.kind == "HelmRelease") | .spec.values.cilium | with_entries(select(.key == "gatewayAPI" or .key == "tolerations" or .key == "envoy")) | {"cilium": .}' \
+  yq 'select(.kind == "HelmRelease") | .spec.values.cilium | with_entries(select(.key == "gatewayAPI" or .key == "nodeIPAM" or .key == "tolerations" or .key == "envoy")) | {"cilium": .}' \
     "$2" > "$out/raw.yaml"
   sed -i 's|\${CILIUM_GATEWAY_HOSTNETWORK_ENABLED:=[^}]*}|true|g' "$out/raw.yaml"
   sed -E 's/\$\{[A-Z_0-9]+:=([^}]*)\}/\1/g' "$out/raw.yaml" > "$out/values.yaml"
@@ -68,6 +69,7 @@ cases() (
   [ "$(config gateway-api-hostnetwork-enabled)" = true ] || fail "gateway-api-hostnetwork-enabled is not true"
   [ "$(config gateway-api-hostnetwork-nodelabelselector)" = "$SELECTOR" ] \
     || fail "gateway-api-hostnetwork-nodelabelselector is \"$(config gateway-api-hostnetwork-nodelabelselector)\", not $SELECTOR"
+  [ "$(config enable-node-ipam)" = true ] || fail "enable-node-ipam is not true: the Gateways get no address"
   echo "  PASS"
 
   echo "[gateway-edge] Case 3: the agent and cilium-envoy tolerate the edge taint"
@@ -109,6 +111,7 @@ if [ "${1:-}" = "--self-test" ]; then
   broken no-selector 'del(.gatewayAPI.hostNetwork.nodes)' "gateway-api-hostnetwork-nodelabelselector is"
   broken other-label '.gatewayAPI.hostNetwork.nodes.matchLabels = {"catalyst.openova.io/node-role": "worker"}' \
     "gateway-api-hostnetwork-nodelabelselector is"
+  broken no-node-ipam 'del(.nodeIPAM)' "enable-node-ipam is not true"
   broken agent-no-edge 'del(.tolerations[0])' "DaemonSet cilium does not tolerate"
   broken agent-no-default 'del(.tolerations[1])' "DaemonSet cilium no longer tolerates every taint"
   broken envoy-no-edge 'del(.envoy.tolerations[0])' "DaemonSet cilium-envoy does not tolerate"

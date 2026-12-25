@@ -16,9 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -29,50 +27,10 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
-
-// natsServerModule is the server the tests run: the appVersion of the nats
-// chart 1.2.0 that platform/nats-jetstream/chart/Chart.yaml depends on.
-const natsServerModule = "github.com/nats-io/nats-server/v2@v2.10.16"
 
 const testSource = "catalyst-api/sov.example/region-a"
-
-var (
-	natsBuild    sync.Once
-	natsBuildDir string
-	natsBuildErr error
-)
-
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if natsBuildDir != "" {
-		_ = os.RemoveAll(natsBuildDir)
-	}
-	os.Exit(code)
-}
-
-// natsServerBinary builds the server once per test binary and returns its path.
-func natsServerBinary(t *testing.T) string {
-	t.Helper()
-	natsBuild.Do(func() {
-		dir, err := os.MkdirTemp("", "natspub-nats-server-")
-		if err != nil {
-			natsBuildErr = err
-			return
-		}
-		natsBuildDir = dir
-		cmd := exec.Command("go", "install", natsServerModule)
-		cmd.Dir = dir // outside every module
-		cmd.Env = append(os.Environ(), "GOBIN="+dir, "GOFLAGS=", "GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			natsBuildErr = fmt.Errorf("go install %s: %v\n%s", natsServerModule, err, out)
-		}
-	})
-	if natsBuildErr != nil {
-		t.Fatalf("the NATS server could not be built: %v", natsBuildErr)
-	}
-	return filepath.Join(natsBuildDir, "nats-server")
-}
 
 // natsServer is one running server with JetStream.
 type natsServer struct {
@@ -84,7 +42,7 @@ type natsServer struct {
 // With stream set it creates CATALYST_ORG as the chart declares it.
 func startNATS(t *testing.T, stream bool) *natsServer {
 	t.Helper()
-	bin := natsServerBinary(t)
+	bin := natstest.Binary(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

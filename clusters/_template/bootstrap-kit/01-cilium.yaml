@@ -100,10 +100,10 @@ spec:
       # default `catalystOverlay.hubbleUI.auth` from `oidc` → `none`
       # (no enforcement filter shipped yet). Refs #2744.
       # 1.4.3 (#3374 admin-tier): oidc-audience-mapper on the hubble-ui
-      # AppRegistration client — oauth2-proxy callback was 500ing on hw133
+      # AppRegistration client — oauth2-proxy callback was 500ing on a Sovereign
       # (aud=[realm-management account], never hubble-ui). Same fix class as
       # the bp-oidc-gate openova-flow audience-mapper (#3447).
-      # 1.4.4 (#4467, Huawei kom4dc fresh prov): pin cilium.MTU=1370 so the
+      # 1.4.4 (#4467, fresh install on Huawei): pin cilium.MTU=1370 so the
       # VXLAN-tunnel + WireGuard-node-encryption combined overhead is
       # subtracted from the pod-facing devices (cilium_vxlan/cilium_host/
       # lxc*). Auto-MTU left them at 1500 → oversized frames DF-dropped at
@@ -127,7 +127,7 @@ spec:
       # 1.4.9 (#4765, 2026-07-05): ZERO NODEPORTS. The 1.4.7 two-pool shape put
       # `clustermesh-apiserver` + `sovereign-gateway` on the SAME CP-node /32 →
       # Conflicting=True → clustermesh Service never got its VIP → forbidden
-      # NodePort fallback (hw224 `…mesh.cilium.io:30868`). Merged into ONE
+      # NodePort fallback (`…mesh.cilium.io:30868`). Merged into ONE
       # `sovereign-vip` pool (no serviceSelector); the clustermesh + powerdns
       # Services co-locate via `lbipam.cilium.io/sharing-key: sovereign-vip`.
       # The gateway rides gatewayAPI.hostNetwork (node:443/:80 direct), so it
@@ -136,7 +136,7 @@ spec:
       # postRenderer that suppresses the clustermesh Service NodePort.
       # 1.4.10 (#4765 follow-up): clustermesh apiserver tls.authMode=legacy —
       # the 1.19.3 default (migration) mounts a helm-managed users CM that the
-      # externally-established Catalyst mesh never renders (both hw224 regions
+      # externally-established Catalyst mesh never renders (both regions
       # wedged Init:0/1 FailedMount on the 1.4.9 roll).
       # 1.4.11 (#4656, 2026-07-05): NATIVE routing (drop VXLAN). VXLAN-over-
       # WireGuard stacked two headers per cross-node pod packet → DF-drops
@@ -162,17 +162,17 @@ spec:
       # widens it), returning a NIL error so the operator stays alive and healthy
       # with the controller permanently off. Ordering cannot help an operator Pod
       # that RESTARTS into a cold local apiserver — node reboot, eviction, OOM,
-      # or region-kill recovery. hw296 (dep e689e3b34a75fdec): region
-      # me-east-215-b-1 `Invoked duration=30.024306733s` after
+      # or region-kill recovery. On a two-region Sovereign: region
+      # b `Invoked duration=30.024306733s` after
       # `dial tcp 10.179.1.83:6443: connect: connection refused` and published 6
-      # of the console Gateway's 10 listeners, while region me-east-215-a on the
+      # of the console Gateway's 10 listeners, while region a on the
       # SAME chart and version returned in 16.84s and published 10/10. The shared
       # console EIP pool spans both regions, so every per-Org customer door
       # answered on exactly 50% of fresh TCP connections. The chart now ships a
       # region-local watchdog running the UNBOUNDED CRD retry the operator lacks,
       # which restarts the local operator when the controller is provably not
       # reconciling. Refs #6255 #5511.
-      version: 1.4.35
+      version: 1.4.37
       sourceRef:
         kind: HelmRepository
         name: bp-cilium
@@ -237,7 +237,7 @@ spec:
       l7Proxy: true
       # Wave 5.127 (#TBD-hw30-apparmor): explicit per-container apparmor
       # annotations on the agent DaemonSet pods. Why this is mandatory on
-      # HCS Kom4DC (and likely any host with cri-containerd.apparmor.d in
+      # Huawei Cloud Stack (and likely any host with cri-containerd.apparmor.d in
       # enforce mode + kernel.yama.ptrace_scope=1):
       #
       # The agent's `mount-cgroup` initContainer runs:
@@ -314,7 +314,7 @@ spec:
       # non-2379 host port. REQUIRED on no-CCM Huawei: the shared Sovereign
       # EIP is the CP-node IP (1:1 NAT) AND the CP node runs k3s' own etcd on
       # host :2379 → <EIP>:2379 lands on k3s etcd, never Cilium's
-      # clustermesh-apiserver (proven live hw225, #4784). hostPort MUST equal
+      # clustermesh-apiserver (proven live, #4784). hostPort MUST equal
       # the port of the region's meshEndpoint in the provider module's
       # network registry (infra clustermesh_proxy_port, SG rule), which is
       # the port every peer item of the mesh layer names (NET-131,
@@ -379,6 +379,12 @@ spec:
           nodes:
             matchLabels:
               catalyst.openova.io/node-role: edge
+
+      # Node IPAM gives those Gateways their address, so it is on exactly
+      # where the host network is (bp-cilium,
+      # templates/gateway-service-without-node-ports.yaml).
+      nodeIPAM:
+        enabled: ${CILIUM_GATEWAY_HOSTNETWORK_ENABLED:=false}
 
       # The edge nodes carry the taint catalyst.openova.io/edge=true:
       # NoSchedule, so the agent and cilium-envoy (the process that binds
@@ -445,7 +451,7 @@ spec:
           # public-issuer discovery hairpins pod->gateway EIP->keycloak, which
           # exceeds the 30s discovery timeout on a freshly-rolled pod under the
           # cutover step-08 deny-egress hold -> CrashLoop -> step-08 sweep
-          # restart (hw250 #5059). --oidc-issuer-url + --login-url stay PUBLIC.
+          # restart (#5059). --oidc-issuer-url + --login-url stay PUBLIC.
           # Verified live: this URL answers the discovery doc 200 in-cluster.
           keycloakInternalURL: http://keycloak.keycloak.svc.cluster.local
         # ── #5602 — ONE Hubble UI per Sovereign over ClusterMesh ─────────
@@ -459,7 +465,7 @@ spec:
         # crossed regions hit an unknown channel and hubble-ui answered
         # HTTP 400 "Requested events are empty, terminating...". The SPA
         # renders that as a permanent "Idle / Data streams are reconnecting…".
-        # Measured on hw292 (dep 1c56518035a83e03): region-b nginx logged
+        # Measured on a two-region Sovereign: region-b nginx logged
         # `POST /api/service-map-stream" 400 62` and the backend logged
         # `GetEventsRequest parsed ... req=` (empty) at the SAME second, while
         # sibling polls carried the full req= and returned 200.
@@ -523,7 +529,7 @@ spec:
 # Per ADR-0001 §9.4 and docs/INVIOLABLE-PRINCIPLES.md #4: this resource
 # only renders when ${SOVEREIGN_FQDN} is set by Flux envsubst at the
 # Sovereign apply time — contabo's bootstrap path does NOT include this
-# template, so Traefik continues to serve console.openova.io/nova
+# template, so Traefik continues to serve the console there
 # unchanged.
 ---
 # Wave 5.32 (Refs #2204): The actual Gateway resource — was a comment-only
@@ -570,6 +576,10 @@ metadata:
     # Cilium gateway-controller will provision an Envoy LB exposing
     # this Gateway on the node IPs. The CP EIP is the public address.
     io.cilium/lb-ipam-ips: "${SOVEREIGN_LB_IP}"
+    # The address external-dns publishes for every name routed here. Equal to
+    # the line in sovereign-tls/cilium-gateway.yaml, which applies this Gateway
+    # too: a difference would make the two applies undo each other.
+    external-dns.alpha.kubernetes.io/target: "${SOVEREIGN_LB_IP:=}"
 spec:
   gatewayClassName: cilium
   listeners:

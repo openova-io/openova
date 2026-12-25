@@ -4,12 +4,12 @@
 // WHY THIS EXISTS: a Phase-1 cloud-init failure ("the new Sovereign
 // cluster did not PUT its kubeconfig") leaves the control-plane VM
 // running but the cluster never converges. To fix it we need the
-// cloud-init log — but on kom4dc HCS that log CANNOT be PULLED:
+// cloud-init log — but on a cloud without a console-output API that log CANNOT be PULLED:
 //   - the ECS SDK exposes no os-getConsoleOutput (only interactive
 //     VNC/serial consoles), and
 //   - the control-plane has no reachable sshd (Connection refused even
 //     after opening :22 in the security group — verified live on
-//     hw106, 2026-06-08).
+//     a failed environment, 2026-06-08).
 //
 // So the log must be PUSHED. The control-plane cloud-init uploads
 // /var/log/cloud-init-output.log to this endpoint on a 30s loop
@@ -37,7 +37,7 @@
 // docs/sessions/**/prov-diagnostics/ that carry a kubeconfig PUT-back
 // line: each holds exactly ONE hostname — 7 from region a, 6 from
 // region b, never both. That is the whole reason "the primary never
-// PUT its kubeconfig" was undiagnosable on hw297/hw298: the primary
+// PUT its kubeconfig" was undiagnosable on two environments: the primary
 // echoes its PUT-back outcome only into ITS log, and the surviving
 // capture was the secondary's.
 //
@@ -54,7 +54,6 @@
 package handler
 
 import (
-	"crypto/subtle"
 	"io"
 	"net/http"
 	"os"
@@ -73,7 +72,7 @@ const maxCloudInitLogBytes = 4 << 20
 
 // unsafeNodeKeyChars — anything outside [a-z0-9-] in a `?node=` value.
 // The node key is a hostname (`catalyst-<slug>-<dep8>-<region>-cp1-<6hex>`,
-// 60 chars on kom4dc) that is composed into a filename on a shared PVC,
+// 60 chars on one cloud) that is composed into a filename on a shared PVC,
 // so it is folded to lowercase and every other byte — `/`, `.`, `..`,
 // NUL, unicode — is replaced rather than rejected: a node whose hostname
 // carries an odd byte must still get its log captured, it just gets a
@@ -137,29 +136,10 @@ func (h *Handler) PutCloudInitLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bearer := extractBearer(r.Header.Get("Authorization"))
-	if bearer == "" {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{
-			"error":  "missing-bearer",
-			"detail": "Authorization: Bearer <token> header is required",
-		})
-		return
-	}
 	dep.mu.Lock()
 	persistedHash := dep.kubeconfigBearerHash
 	dep.mu.Unlock()
-	if persistedHash == "" {
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error":  "no-bearer-hash",
-			"detail": "this deployment has no bearer hash on record; refusing the upload",
-		})
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(hashBearerToken(bearer)), []byte(persistedHash)) != 1 {
-		writeJSON(w, http.StatusForbidden, map[string]string{
-			"error":  "invalid-bearer",
-			"detail": "bearer token does not match the deployment's expected hash",
-		})
+	if !admitBearer(h, w, r, id, persistedHash, "the upload") {
 		return
 	}
 
@@ -230,7 +210,7 @@ func (h *Handler) PutCloudInitLog(w http.ResponseWriter, r *http.Request) {
 // returned 404 "deployment not found" the moment the in-memory record
 // was gone (wiped, GC'd, or simply not restored after a mothership
 // roll) — EVEN WHEN `<id>-cloudinit.log` was sitting right there on the
-// PVC. That defeated the only Phase-1 forensic path on kom4dc (no
+// PVC. That defeated the only Phase-1 forensic path on such a cloud (no
 // console-output API, no reachable sshd). The contract the founder
 // asked for is: if the log file exists, serve it.
 //
@@ -241,14 +221,13 @@ func (h *Handler) PutCloudInitLog(w http.ResponseWriter, r *http.Request) {
 //     even for an authenticated caller).
 //   - If the record IS still in the map, we run the ownership check so
 //     a live deployment's log stays scoped to its creator (unchanged).
-//   - If the record is GONE, we fall through to the file directly —
-//     this is the post-mortem case the endpoint exists for. The route
-//     already sits behind RequireSession, so only authenticated
-//     operators reach here; a wiped deployment has no OwnerEmail left to
-//     scope against, and the log is pure diagnostics (no secrets — the
-//     PUT-side strips nothing but also logs only byte-length).
+//   - If the record is GONE, the file is still served (the post-mortem
+//     case the endpoint exists for), to a sovereign-admin only: a wiped
+//     deployment has no OwnerEmail left to scope against, and the log is
+//     what the machine printed, unfiltered.
 //
-// 404 fires ONLY when the file genuinely does not exist on disk.
+// 404 fires when the file does not exist on disk, or when the caller may not
+// read it: the two look the same from outside.
 func (h *Handler) GetCloudInitLog(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
@@ -265,16 +244,16 @@ func (h *Handler) GetCloudInitLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Ownership scoping applies ONLY while the record is live. A wiped
-	// deployment whose log survived has no record to scope against — the
-	// post-mortem read is the whole point. (RequireSession still gates
-	// the route, so this is an authenticated-operator surface either
-	// way.)
+	// While the record is live its owner reads the log. A wiped deployment
+	// whose log survived has no record to scope against: its post-mortem read
+	// is a sovereign-admin's.
 	if val, ok := h.deployments.Load(id); ok {
 		dep := val.(*Deployment)
 		if !h.checkOwnership(w, r, dep) {
 			return
 		}
+	} else if !admitUnowned(h, w, r, id) {
+		return
 	}
 
 	if h.kubeconfigsDir == "" {

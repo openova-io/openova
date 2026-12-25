@@ -53,6 +53,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -100,6 +101,16 @@ func (h *Handler) SetOrgDeps(deps OrgDeps) { h.orgDeps = deps }
 // unknown; 422 if the resolved tenant is not Organization-tier (otech-tier
 // admins use the existing UserAccess CRD surface).
 func (h *Handler) ResolveOrganization(w http.ResponseWriter, r *http.Request) (store.TenantRegistration, bool) {
+	// A session of no Organization names one here in a header. Only a
+	// sovereign-admin may name any; on an Organization's host, where
+	// OrgScopeGuard has checked the person, it may name that one (below).
+	claims := auth.ClaimsFromContext(r.Context())
+	hostScope, onOrgHost := h.resolveOrgScope(r)
+	mustMatchHost := claims != nil && !claimsAreOrgScoped(claims) && !orgaccess.IsSovereignAdmin(claims)
+	if mustMatchHost && !onOrgHost {
+		writeSovereignAdminRequired(w)
+		return store.TenantRegistration{}, false
+	}
 	if h.tenants == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "tenant-registry-unavailable",
@@ -138,8 +149,8 @@ func (h *Handler) ResolveOrganization(w http.ResponseWriter, r *http.Request) (s
 	// header; a malicious customer could forge a sibling org's host to read
 	// another Organization's users/roles. Bind the resolved tenant to the
 	// session's `org` claim (stamped from the request host at PIN-verify,
-	// which the customer cannot forge). A Sovereign-admin session has no
-	// org claim and is unaffected (it may legitimately operate any Org).
+	// which the customer cannot forge). A sovereign-admin's session has no
+	// org claim and may operate any Organization.
 	//
 	// FAIL CLOSED (#5516). This check used to read
 	// `sessionOrg != "" && resolvedSlug != "" && sessionOrg != resolvedSlug`,
@@ -158,7 +169,11 @@ func (h *Handler) ResolveOrganization(w http.ResponseWriter, r *http.Request) (s
 	// the claim it is compared against (slug-from-host, falling back to the
 	// tenant id), so the producer of the claim and this consumer of it can
 	// never disagree about what the Org is called.
-	if claims := auth.ClaimsFromContext(r.Context()); claimsAreOrgScoped(claims) {
+	if mustMatchHost && hostScope.TenantID != t.TenantID {
+		writeSovereignAdminRequired(w)
+		return store.TenantRegistration{}, false
+	}
+	if claimsAreOrgScoped(claims) {
 		sessionOrg := strings.ToLower(strings.TrimSpace(claims.Org))
 		boundOrg := strings.ToLower(strings.TrimSpace(orgSlugFromHost(host)))
 		if boundOrg == "" {

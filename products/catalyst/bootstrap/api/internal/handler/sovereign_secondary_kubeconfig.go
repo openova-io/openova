@@ -24,7 +24,11 @@
 //   POSTs each secondary kubeconfig to the chroot's catalyst-api at
 //   handover, the chroot writes them to disk and registers each one.
 //
-// Auth: requires sovereign-admin role (matches /admin/* surface).
+// Auth: two machines call it, neither with a session. On a parent the caller is
+// a region's first-boot script, which proves itself with the bearer token of its
+// deployment (admitBearer). On a Sovereign the caller is the
+// parent's hand-over, which sends no token yet: the Sovereign holds no hash to
+// compare one with, so that delivery is judged by the shape of its fields only.
 //
 // Idempotent: re-POSTing the same {depID, region} overwrites the file
 // + AddCluster on a duplicate ID is a no-op per k8sCache contract.
@@ -229,8 +233,22 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		})
 		return
 	}
-	if val, ok := h.deployments.Load(body.DeploymentID); ok && refuseReleased(w, val.(*Deployment)) {
+	val, known := h.deployments.Load(body.DeploymentID)
+	if known && refuseReleased(w, val.(*Deployment)) {
 		return
+	}
+	if !isChroot() {
+		if !known {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
+			return
+		}
+		dep := val.(*Deployment)
+		dep.mu.Lock()
+		hash := dep.kubeconfigBearerHash
+		dep.mu.Unlock()
+		if !admitBearer(h, w, r, body.DeploymentID, hash, "to accept a kubeconfig") {
+			return
+		}
 	}
 	raw := strings.TrimSpace(body.KubeconfigYAML)
 	if raw == "" {

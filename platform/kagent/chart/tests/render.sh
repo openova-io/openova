@@ -5,7 +5,8 @@
 #
 #   R1  What each release renders. The Organization release renders exactly its
 #       objects, in its namespace; each cluster release renders its part, in
-#       ate-system, and nothing of an Organization. No release renders a Secret,
+#       ate-system, and nothing of an Organization. No release renders a Secret
+#       in plain (the Substrate writes two from the store, R6),
 #       an Ingress or route, a Namespace, a node port or a LoadBalancer; every
 #       image comes through the Harbor proxy, the Organization's by digest; the
 #       Organization release names no Secret anywhere and holds no ClusterRole.
@@ -34,7 +35,9 @@
 #       own ServiceAccount; workerPool.replicas reaches the WorkerPool.
 #   R6  The cluster release: one bootstrap owner, the one of the values; no
 #       router entry of any Organization; the node agent reads the object
-#       store's key from the Secret the values name.
+#       store's key from the Secret the values name. The Job that makes the
+#       signer's CA pools has another name whenever its pod template differs,
+#       so no upgrade changes an immutable field, and the same name otherwise.
 #   R7  Every CRD is kept when its release is uninstalled
 #       (helm.sh/resource-policy: keep). The controller's API mode is
 #       trusted-proxy unless auth.mode says insecure, and only insecure admits
@@ -143,13 +146,13 @@ for r in $CLUSTER; do
 done
 for r in $ALL; do
   f="$TMP/$r.yaml"
-  if grep -q -x -E 'kind: (Secret|ExternalSecret|Ingress|HTTPRoute|GRPCRoute|TCPRoute|TLSRoute|Gateway|Namespace)' "$f"; then fail "the release ($r) renders a Secret, an Ingress, a route, a Gateway or a Namespace"; else pass "the release ($r) renders no Secret, Ingress, route, Gateway or Namespace"; fi
+  if grep -q -x -E 'kind: (Secret|Ingress|HTTPRoute|GRPCRoute|TCPRoute|TLSRoute|Gateway|Namespace)' "$f"; then fail "the release ($r) renders a Secret, an Ingress, a route, a Gateway or a Namespace"; else pass "the release ($r) renders no Secret, Ingress, route, Gateway or Namespace"; fi
   if grep -q -E '^ *nodePort:' "$f"; then fail "the release ($r) sets a node port"; else pass "the release ($r) sets no node port"; fi
   is "every Service of the release ($r) is ClusterIP" "$(yq -N 'select(.kind == "Service") | .spec.type' "$f" | grep -v -x -E 'ClusterIP|null' | sort -u | tr '\n' ' ')" ""
   is "every image of the release ($r) comes through the Harbor proxy" \
     "$(images "$f" | grep -v -E '^harbor\.openova\.io/proxy-(ghcr|dockerhub)/' | sort -u | tr '\n' ' ')" ""
 done
-is "the cluster releases carry images" "$(images "$TMP/sub.yaml" "$TMP/atelet.yaml" | grep -c . || true)" "12"
+is "the cluster releases carry images" "$(images "$TMP/sub.yaml" "$TMP/atelet.yaml" | grep -c . || true)" "14"
 get "$TMP/org.yaml" ConfigMap kagent-controller '.data["controller.yaml"]' > "$TMP/harness.yaml"
 images "$TMP/org.yaml" > "$TMP/org-images.txt"
 get "$TMP/org.yaml" WorkerPool kagent-default '.spec.workerImage' >> "$TMP/org-images.txt"
@@ -448,6 +451,78 @@ accepts "the node agent with another Secret" substrate-atelet ate-system "${CL[@
 is "the object store's Secret follows the value" "$(grep -c -E 'name: store-key$' "$TMP/accepted.yaml" || true)/$(grep -c -F kagent-rustfs-credentials "$TMP/accepted.yaml" || true)" "2/0"
 accepts "another bootstrap owner" substrate ate-system "${CL[@]}" --set clusterCRDs=false --set 'substrate.ateApi.authorization.bootstrapOwners[0]=spiffe://cluster.local/ns/catalyst-system/sa/other-admin'
 is "the bootstrap owner follows the value" "$(grep -h -o -- '--authz-bootstrap-owners=[^"]*' "$TMP/accepted.yaml")" "--authz-bootstrap-owners=spiffe://cluster.local/ns/catalyst-system/sa/other-admin"
+
+# The entry the signer's SecretProviderClass reads has its writer in the same
+# release: without it the signer, and every Pod behind it, never starts.
+for f in sub both; do
+  F="$TMP/$f.yaml"
+  get "$F" SecretProviderClass podcertificate-controller-ca-pools '.spec.parameters.objects' > "$TMP/objects.yaml"
+  job="$(names "$F" Job | tr ' ' '\n' | grep -E '^podcert-ca-pools-[0-9a-f]{10}$' || true)"
+  is "R6 $f: one Job makes the signer's CA pools" "$(printf '%s' "$job" | grep -c . || true)" "1"
+  get "$F" Job "${job:-none}" '.spec' > "$TMP/job.yaml"
+  is "R6 $f: the Job writes the path the signer's class reads" \
+    "mounted/data/$(yq -N '.template.spec.containers[0].env[] | select(.name == "CA_POOLS_PATH") | .value' "$TMP/job.yaml")" \
+    "$(yq -N '.[].secretPath' "$TMP/objects.yaml" | sort -u)"
+  is "R6 $f: the Job makes the pools the class reads" \
+    "$(yq -N '.template.spec.containers[0].args[]' "$TMP/job.yaml" | sort | tr '\n' ' ')" \
+    "$( (echo ca-pools; yq -N '.[].secretKey' "$TMP/objects.yaml") | sort | tr '\n' ' ')"
+  is "R6 $f: the Job logs in as a birth Job and waits without a deadline" \
+    "$(yq -N '.template.spec.serviceAccountName' "$TMP/job.yaml") $(yq -N '.template.spec.containers[0].env[] | select(.name == "BAO_ROLE") | .value' "$TMP/job.yaml") $(yq -N '.activeDeadlineSeconds' "$TMP/job.yaml")" \
+    "substrate-secrets-birth secrets-birth null"
+done
+# What the Pods of the Substrate read beside them is made by the same release:
+# the actors' pools by one Job, two Secrets from the store, one ConfigMap.
+for f in sub both; do
+  F="$TMP/$f.yaml"
+  job="$(names "$F" Job | tr ' ' '\n' | grep -E '^actor-pools-[0-9a-f]{8}$' || true)"
+  is "R6 $f: one Job makes the actors' pools" "$(printf '%s' "$job" | grep -c . || true)" "1"
+  get "$F" Job "${job:-none}" '.spec' > "$TMP/job.yaml"
+  is "R6 $f: that Job logs in as a birth Job and waits without a deadline" \
+    "$(yq -N '.template.spec.serviceAccountName' "$TMP/job.yaml") $(yq -N '.template.spec.containers[0].env[] | select(.name == "BAO_ROLE") | .value' "$TMP/job.yaml") $(yq -N '.activeDeadlineSeconds' "$TMP/job.yaml")" \
+    "substrate-secrets-birth secrets-birth null"
+  for c in ate-api-server/ate-api-server-actor-id-jwt-pool ate-api-server/ate-api-server-actor-id-ca-pool ate-idp-server/ate-idp-server-actor-id-jwt-pool atenet-egress/atenet-egress-mitm atenet-egress/atenet-egress-actor-id-ca-certs; do
+    get "$F" SecretProviderClass "${c#*/}" '.spec.parameters.objects' > "$TMP/objects.yaml"
+    is "R6 $f: ${c#*/} reads the subtree of ${c%%/*}" "$(yq -N '.[].secretPath' "$TMP/objects.yaml" | sort -u)" "mounted/data/ate-system/sa/${c%%/*}/actor-pools"
+  done
+  is "R6 $f: the Secrets from the store" "$(names "$F" ExternalSecret)" "egress-mitm-ca-pool kagent-rustfs-credentials "
+  is "R6 $f: the issuer of the callers' tokens" "$(get "$F" ConfigMap ate-api-authentication '.data["authentication.yaml"]' | yq -N '.jwtProviders[].issuer')" "https://kubernetes.default.svc.cluster.local"
+done
+refuses "an issuer that is not https" 'apiAuthentication.issuer must be the https URL' substrate ate-system "${CL[@]}" --set clusterCRDs=false --set apiAuthentication.issuer=http://kubernetes.default.svc
+for r in org crds atelet; do
+  is "R6 $r: nothing of the actors' pools and no Secret from the store" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/$r.yaml" | grep -c -E '^(Job/actor-pools|SecretProviderClass/|ExternalSecret/|PushSecret/|SecretStore/|ConfigMap/ate-api-authentication)' || true)" "0"
+  is "R6 $r: no Job of the CA pools" "$(names "$TMP/$r.yaml" Job | grep -c podcert-ca-pools || true)" "0"
+done
+
+# A Job's pod template may not change. So an upgrade that changes the Pod needs
+# a Job of another name: under the old name the API server refuses it. An
+# upgrade that changes nothing keeps the name, and the finished Job stays.
+# pools_job <chart dir> [helm args]: "<name> <checksum of its pod template>".
+pools_job() {
+  local dir="$1" n; shift
+  helm template substrate "$dir" --namespace ate-system "${CL[@]}" --set clusterCRDs=false "$@" > "$TMP/run.yaml" 2> "$TMP/err" || { echo "does not render: $(head -n 1 "$TMP/err")"; return; }
+  n="$(names "$TMP/run.yaml" Job | tr ' ' '\n' | grep '^podcert-ca-pools-' || true)"
+  echo "$n $(get "$TMP/run.yaml" Job "${n:-none}" '.spec.template' | sha256sum | cut -c1-64)"
+}
+# runs_again <case> <chart dir> [helm args]: another pod template, another name.
+runs_again() {
+  local name="$1" now; shift
+  now="$(pools_job "$@")"
+  if ! [[ "$now" =~ ^podcert-ca-pools-[0-9a-f]+\ [0-9a-f]{64}$ ]]; then fail "R6 $name: no one Job of the CA pools: $now"
+  elif [ "${now#* }" = "${base#* }" ]; then fail "R6 $name: the pod template did not change, the case proves nothing"
+  elif [ "${now%% *}" = "${base%% *}" ]; then fail "R6 $name: the pod template changed under the name ${now%% *}: an upgrade fails, the field is immutable"
+  else pass "R6 $name: the Job runs again under a new name"; fi
+}
+base="$(pools_job "$CHART_DIR")"
+is "R6 the same values: the same Job" "$(pools_job "$CHART_DIR")" "$base"
+is "R6 a value of another object: the same Job" "$(pools_job "$CHART_DIR" --set 'substrate.ateApi.authorization.bootstrapOwners[0]=spiffe://cluster.local/ns/catalyst-system/sa/other-admin')" "$base"
+runs_again "another image" "$CHART_DIR" --set podcertCAPools.image.tag=0000000
+runs_again "another registry" "$CHART_DIR" --set substrate-podcert.image.registry=registry.example
+runs_again "another address of the store" "$CHART_DIR" --set global.openbaoListenerStage=both-clients-plain
+runs_again "another registry login" "$CHART_DIR" --set 'podcertCAPools.imagePullSecrets[0].name=other-pull'
+cp -R "$CHART_DIR" "$TMP/next"
+yq -i '.version = "99.0.0"' "$TMP/next/Chart.yaml"
+runs_again "another version of the chart" "$TMP/next"
+is "R6 the Job is no hook: the release does not wait for it" "$(get "$TMP/sub.yaml" Job "$(names "$TMP/sub.yaml" Job | tr ' ' '\n' | grep '^podcert-ca-pools-' || true)" '.metadata.annotations["helm.sh/hook"]')" "null"
 
 echo "R7 the CRDs are kept; the controller's API mode"
 for f in crds both; do

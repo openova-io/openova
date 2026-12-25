@@ -1,8 +1,10 @@
 # Capability contract: postgres (docs/adr/0020, S6 and S7; format
 # platform/_schemas/capability.schema.json). One Context is one database and one login role on a
 # PostgreSQL server. A consumer reads the keys as files under /bindings/<alias>/ (ADR-0020, S7);
-# there is no composed uri key. The probe postgres-v1 of core/cmd/capability-probe checks a
-# binding against this contract.
+# there is no composed uri key. The implementation writes EVERY key of the list, a key without a value
+# as an empty string: the store's CSI provider fails the whole mount when a listed key is absent, so
+# only a key that always exists may be listed without knowing the implementation.
+# The probe postgres-v1 of core/cmd/capability-probe checks a binding against this contract.
 apiVersion: catalyst.openova.io/v1
 kind: Capability
 metadata:
@@ -50,13 +52,13 @@ spec:
           secret: false
           description: >-
             require, verify-ca or verify-full. The server always speaks TLS; verify-ca and
-            verify-full need ca.crt.
+            verify-full need a ca.crt that is not empty.
         - name: ca.crt
-          required: false
+          required: true
           secret: false
           description: >-
-            PEM bundle of the server certificate's issuer; present and not empty when sslmode is
-            verify-ca or verify-full.
+            PEM bundle of the server certificate's issuer. Always written; empty when there is none,
+            never empty when sslmode is verify-ca or verify-full.
       contextFields: []
       probe: postgres-v1
   # bp-postgres places its instance in the release's namespace (instance.namespace empty): one instance in

@@ -41,6 +41,7 @@ import (
 
 	auth "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 // enterOrgMaxTTL caps the support session at 60 minutes (§6 B2: "TTL ≤
@@ -81,7 +82,7 @@ func (h *Handler) HandleEnterOrg(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
 		return
 	}
-	if !enterOrgCallerIsAdmin(claims) {
+	if !orgaccess.HasAdminRole(claims) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error":  "insufficient-role",
 			"detail": "Enter-org requires a sovereign-admin session",
@@ -165,7 +166,7 @@ func (h *Handler) HandleEnterOrg(w http.ResponseWriter, r *http.Request) {
 	// support_session marker drives the in-console banner; impersonated_org
 	// records which org was entered.
 	//
-	// #5614: `iss` was the bare literal "https://console.openova.io" — a
+	// #5614: `iss` was the bare literal of the mothership's console — a
 	// Pillar-5 mothership tether stamped by a Sovereign into its OWN token,
 	// and the last unconditional duplicate of the #2940 seam in the auth
 	// path. It now resolves through handoverjwt.DefaultIssuer(), the same
@@ -222,25 +223,6 @@ func (h *Handler) HandleEnterOrg(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:        expiresAt,
 		AuditEventID:     auditID,
 	})
-}
-
-// enterOrgCallerIsAdmin reports whether the authed caller is a
-// sovereign-admin (or owner). Mirrors the role vocabulary the rest of the
-// Sovereign console authz uses.
-func enterOrgCallerIsAdmin(claims *auth.Claims) bool {
-	if claims == nil {
-		return false
-	}
-	if strings.EqualFold(claims.Tier, "owner") {
-		return true
-	}
-	for _, role := range claims.RealmAccess.Roles {
-		switch strings.ToLower(role) {
-		case "sovereign-admin", "sovereign-admins", "catalyst-admin", "catalyst-owner":
-			return true
-		}
-	}
-	return false
 }
 
 // sanitizeEmailLocal extracts a DNS/identity-safe local part from an

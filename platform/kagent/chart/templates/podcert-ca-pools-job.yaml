@@ -1,0 +1,122 @@
+{{- include "kagent.validate" . }}
+{{- /*
+The writer of the entry the SecretProviderClass of podcert-ca-pools.yaml reads:
+a Job that makes the signer's three CA pools (upstream's own installer makes
+them, and the kit installs the charts without it) and creates them in OpenBao
+as one document. Without them the signer cannot start, and every Pod of the
+Substrate waits for its certificates.
+
+The secrets library writes random strings, not a CA, so the Job runs
+`sovereign-ops ca-pools`. It logs in with the role secrets-birth, which may
+create an entry of this namespace, never update or read one: the Job is
+repeatable and never replaces a CA. No key reaches a Kubernetes object or a log.
+
+Nothing is ordered for it. It waits, without a deadline, until OpenBao answers
+and binds its ServiceAccount; the signer's Pod waits for the entry in the
+kubelet's mount retries.
+
+The Job's name ends in a hash of its pod template, the part of a Job that may
+not change (as bp-conformance, templates/job.yaml). A changed value of the Pod
+renders a new Job, which Helm creates while it deletes the old one; the same
+values render the same Job, which an upgrade leaves as it is. The Pod carries
+the chart's version as a label, so each version runs the Job once more. The Job
+is no hook: Helm would wait for it, and slot 86 of the kit must not wait.
+Rendered on the condition of the SecretProviderClass, with the same path.
+*/ -}}
+{{- define "kagent.podcertCAPoolsPod" -}}
+metadata:
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    catalyst.openova.io/component: podcert-ca-pools
+    helm.sh/chart: {{ printf "%s-%s" .ctx.Chart.Name .ctx.Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ .serviceAccount }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  {{- with .ctx.Values.podcertCAPools.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    fsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: ca-pools
+      image: {{ printf "%s/%s:%s" (index .ctx.Values "substrate-podcert").image.registry .ctx.Values.podcertCAPools.image.repository .ctx.Values.podcertCAPools.image.tag | quote }}
+      imagePullPolicy: IfNotPresent
+      args: ["ca-pools", "service-dns", "pod-identity", "postgres"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      env:
+        - name: BAO_ADDR
+          value: {{ include "openova.openbao.address" .ctx | quote }}
+        - name: BAO_CACERT
+          value: /etc/openbao-listener-ca/ca.crt
+        - name: BAO_ROLE
+          value: secrets-birth
+        - name: JWT_FILE
+          value: /var/run/secrets/openbao/token
+        - name: CA_POOLS_PATH
+          value: {{ printf "%s/sa/%s/ca-pools" .ctx.Release.Namespace (include "podcert.fullname" (list "podcertificate-controller" .ctx)) | quote }}
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 200m
+          memory: 64Mi
+      volumeMounts:
+        - name: openbao-token
+          mountPath: /var/run/secrets/openbao
+          readOnly: true
+        - name: openbao-listener-ca
+          mountPath: /etc/openbao-listener-ca
+          readOnly: true
+  volumes:
+    - name: openbao-listener-ca
+      configMap:
+        name: {{ .listenerCA }}
+    - name: openbao-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: openbao
+              expirationSeconds: 3600
+              path: token
+{{- end -}}
+{{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
+{{- $sa := printf "%s-secrets-birth" .Release.Name }}
+{{- $ca := printf "%s-openbao-ca" $sa }}
+{{- $pod := include "kagent.podcertCAPoolsPod" (dict "ctx" . "serviceAccount" $sa "listenerCA" $ca) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    catalyst.openova.io/component: podcert-ca-pools
+automountServiceAccountToken: false
+{{ include "openova.openbao.listenerTrust" (dict "name" $ca "namespace" .Release.Namespace) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: podcert-ca-pools-{{ $pod | sha256sum | trunc 10 }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    catalyst.openova.io/component: podcert-ca-pools
+spec:
+  backoffLimit: 6
+  template:
+    {{- $pod | nindent 4 }}
+{{- end }}

@@ -35,7 +35,8 @@ func readFile(t *testing.T, path string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// copyBinding copies the binding directory and applies the edits; an empty value removes the key.
+// copyBinding copies the binding directory and applies the edits; an empty value is an empty file,
+// which is how a producer writes a key of the contract that has no value.
 func copyBinding(t *testing.T, from string, edits map[string]string) string {
 	t.Helper()
 	keys := map[string]string{}
@@ -43,10 +44,6 @@ func copyBinding(t *testing.T, from string, edits map[string]string) string {
 		keys[k.name] = readFile(t, filepath.Join(from, k.name))
 	}
 	for k, v := range edits {
-		if v == "" {
-			delete(keys, k)
-			continue
-		}
 		keys[k] = v
 	}
 	return writeBinding(t, keys)
@@ -158,7 +155,7 @@ func TestObjectStorageV1FailsOnARefusal(t *testing.T) {
 	}{
 		{"a wrong secret key", map[string]string{"secret-access-key": "0000000000wrong0000000000"}, " into bucket probe-bucket at https://localhost:"},
 		{"a bucket the key is not scoped to", map[string]string{"bucket": "probe-other"}, " into bucket probe-other at https://localhost:"},
-		{"no ca.crt for a private CA", map[string]string{"ca.crt": ""}, "certificate"},
+		{"an empty ca.crt for a private CA", map[string]string{"ca.crt": ""}, "certificate"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

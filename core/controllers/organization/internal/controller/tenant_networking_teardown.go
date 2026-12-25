@@ -19,7 +19,9 @@
 //
 //   1. the `console-https-<slug>` / `console-http-<slug>` listener pair the
 //      up-path appended to the SHARED console Gateway (cilium-gateway-console /
-//      kube-system) — dead listeners ACCUMULATE on a shared resource;
+//      kube-system) — dead listeners ACCUMULATE on a shared resource; with
+//      it the redirect to https `console-http-<slug>-redirect` beside the
+//      Gateway (tenant_http_redirect.go);
 //   2. the per-Org wildcard Certificate `org-wildcard-tls-<slug>-<parent>`
 //      (+ its backing TLS Secret, which cert-manager does NOT delete with it:
 //      the teardown deletes it, deleteOrgWildcardTLSSecret) in kube-system;
@@ -129,7 +131,8 @@ func (r *Reconciler) teardownTenantNetworking(ctx context.Context, org *orgapi.O
 		}
 	}
 
-	// 1+2. Shared-Gateway listener pair + per-Org wildcard Certificate.
+	// 1+2. Shared-Gateway listener pair with its redirect + per-Org wildcard
+	// Certificate.
 	if _, err := r.teardownTenantConsoleTLS(ctx, org); err != nil {
 		r.Log.Error(err, "tenant-networking teardown: console TLS", "organization", org.Name)
 		note(err)

@@ -16,6 +16,7 @@ here: the organization controller renders their namespaced policies.
 | Object | Template | When |
 |---|---|---|
 | `baseline-deny-metadata` | `templates/baseline-deny-metadata.yaml` | `enabled` is true. No pod reaches the instance metadata address `169.254.169.254`, except a pod labelled `network.openova.io/metadata-access: "true"`. It puts no pod under default deny. |
+| `baseline-hubble-relay` | `templates/baseline-hubble-relay.yaml` | `enabled` is true. Of all pods only the Hubble page (`k8s-app: hubble-ui`) reaches the Hubble relay, on its port 4245; the machine of the relay reaches its health port 4222. A deny rule keeps the other pods of `kube-system` out also once that namespace is enforced. It selects no pod where the relay is off. |
 | `baseline-default-deny` | `templates/baseline-default-deny.yaml` | `enabled` is true and `enforcedNamespaces` is not empty. The pods of those namespaces are under default deny: nothing enters them, and only DNS to the cluster resolver leaves them. |
 | `allow-<namespace>` | `templates/allow/<namespace>.yaml` | `enabled` is true and the namespace is in `enforcedNamespaces`. What the pods of that namespace may send and receive. |
 
@@ -44,7 +45,8 @@ each allow object and stops the render on a rule that breaks the template.
 | `meshPeers` | `[]` | The peer regions of the ClusterMesh (`CILIUM_MESH_PEERS_JSON`). The allow file of `kube-system` names each address on its port for the mesh API server, and the entity `remote-node` on that port (a peer's node addresses carry that identity once the mesh imports its nodes, and no file of the tree sets `policy-cidr-match-mode` to `nodes`). |
 | `networkRegistry` | `""` | The network registry as JSON text. Empty: the ConfigMap `flux-system/sovereign-network-registry` is read where the release renders. The allow file of `powerdns` names each region's `edgeAddress` on 53 over UDP and TCP for the PowerDNS server, for the zone transfers between regions and the signed updates of certificate challenges that a secondary forwards to the writer, and the entity `remote-node` on that port. Without a registry there is no such rule. |
 
-With the default values the chart renders `baseline-deny-metadata` only.
+With the default values the chart renders `baseline-deny-metadata` and
+`baseline-hubble-relay` only.
 
 Kit slot 26 enforces `machine-ops` and ring 1, observability and scanners:
 `loki`, `mimir`, `tempo`, `opentelemetry`, `grafana`, `reloader`, `vpa`,

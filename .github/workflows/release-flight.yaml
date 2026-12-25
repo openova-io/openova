@@ -186,7 +186,7 @@ jobs:
           # The commit the flight installs: the candidate given, with stage_exit the standing one, else the head of main.
           id="$GIVEN"; next="$(git rev-parse origin/main)"
           if [ "$STAGE_EXIT" = true ]; then id="${GIVEN:-$BIRTH_ID}"; next=-; fi
-          case "$id" in ''|-) ;; *) git fetch --quiet origin "+refs/heads/rc/$id:refs/remotes/origin/rc/$id"; next="$(git rev-parse "origin/rc/$id")" ;; esac
+          case "$id" in ''|-) ;; *) git -c maintenance.auto=false fetch --quiet origin "+refs/heads/rc/$id:refs/remotes/origin/rc/$id"; next="$(git rev-parse "origin/rc/$id")" ;; esac
           bash scripts/sovereign-lifecycle.sh rules week "$started" "$STAGE_EXIT" "$next" "$BIRTH_COMMIT" "$INSTALLS"
           { echo "given=$id"; echo "started=$started"; } >> "$GITHUB_OUTPUT"
       # The one comparison every step and job that can change the deployment or the cloud reads (its
@@ -238,6 +238,10 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          # Check 5 of verify reads first-party images at ghcr.io: on the own runner GH_TOKEN is the API
+          # token, which cannot read a package, so the read has the registry's own login.
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           ORIGIN_USER: 'robot$openova-warmup'
           ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
           GIVEN: ${{ steps.target.outputs.given }}
@@ -249,7 +253,7 @@ jobs:
         run: |
           set -euo pipefail
           id="$GIVEN"
-          git fetch --quiet origin "+refs/heads/rc/$id:refs/remotes/origin/rc/$id"
+          git -c maintenance.auto=false fetch --quiet origin "+refs/heads/rc/$id:refs/remotes/origin/rc/$id"
           commit="$(bash scripts/release-candidate.sh verify "$id")"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::verify printed no commit"; exit 1; }
           # The week rule again, on the commit verify printed.

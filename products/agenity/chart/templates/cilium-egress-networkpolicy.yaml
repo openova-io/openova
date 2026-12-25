@@ -1,44 +1,40 @@
 {{- /*
-#4604 (Pillar-4 North Star), AIP-250: the agenity workspace reaches three
-off-cluster :443 hosts, none of which a Pod/namespace/ipBlock K8s selector can
-name:
-  - api.anthropic.com: the model calls, and the profile read at every start of
-    Claude Code on the Organization's own sign-in;
-  - platform.claude.com: where Claude Code refreshes that sign-in;
-  - the public console https://console.<fqdn>: the openova-mcp child forwards
-    its tool calls there, and the tool-identity sidecar asks the token route
-    there for its bearer and reads the signer key set.
-The person's browser alone reaches claude.com, to sign in; the Pod does
-not need it.
-On a Cilium Sovereign the canonical expression is a CiliumNetworkPolicy
-`toEntities: [world]` egress carve-out (mirrors openclaw #4401 + the
-cilium-ingress-networkpolicy.yaml `fromEntities` idiom in this same chart).
+Where the workspace may call out.
 
-WHY THIS IS DURABLE (not a live-patch): the North-Star walk on nstar2 (dep
-91dc05917e44d1c1) only made the chat reachable after a HAND-APPLIED CNP
-`agenity-allow-external-https-egress` (toEntities:[world]:443). That live patch
-is gone on the next reconcile / a fresh Org / a re-prov, so the agent silently
-loses Anthropic + catalyst-api reachability. Templating it here makes EVERY
-per-Org agenity install get external-HTTPS egress by construction.
+Outgoing calls are closed by default in an Organization's namespace: the
+policy allow-gateway-and-apiserver of the Organization controller
+(core/controllers/organization/internal/gitops/manifests.go) opens the cluster
+DNS, the Kubernetes API, the Pods of the same namespace, OpenBao, the model
+gateway and the tool server, and no host outside the cluster. Cilium adds up
+every policy that selects a Pod: this object can only open more, and what it
+does not name stays closed.
 
-🛑 DNS IS LOAD-BEARING: a CiliumNetworkPolicy that specifies ANY egress rule
-flips the selected endpoint to default-deny egress for everything else — so
-without an explicit DNS allow the agent can no longer resolve
-api.anthropic.com / console.<fqdn> and every outbound call NXDOMAINs. We allow
-:53 UDP+TCP to the cluster's kube-dns (the `kube-system` namespace + the
-`kube-dns` k8s service entity) so name resolution keeps working under the new
-default-deny posture. We additionally allow egress to the in-cluster entities
-(cluster/host/remote-node) so the dashboard's own in-cluster legs (apiserver
-when the local spawner is NOT forced, metrics, the chepherd MCP HTTP listener)
-are not collaterally denied.
+networkPolicy.egress.allowExternalHttps decides, for the port httpsPort:
+  not set (default)  the named hosts only: networkPolicy.egress.hosts, .extraHosts
+                     and the console of agenity.catalystApiUrl (the tool calls
+                     and the tool identity). values.yaml says what each host
+                     is for.
+  true               every address, inside the cluster and outside, as this
+                     chart did before it had names.
+  false              no object at all.
 
-Gated on the cilium.io/v2 Capabilities check (the #2988/#3102 idiom) so the
-chart still installs on CRD-less clusters (kind CI), and on
-networkPolicy.egress.allowExternalHttps so a non-Cilium overlay (or an
-air-gapped Sovereign that mirrors Anthropic + console behind an in-cluster
-proxy) can opt out.
+A rule by name (toFQDNs) works on addresses: Cilium's DNS proxy sees the
+answers of the cluster DNS and opens the addresses a named host resolved to.
+So the DNS rule must stay with its rules.dns part, and another site behind the
+same address stays reachable. The names of the rule are the platform's: a
+name, or one leading *. or **. (platform/network-policies/chart/templates/allow).
+
+The console is a host of the platform's own gateway. A Pod may meet that
+gateway inside the cluster, where it is no address outside and no name fits:
+the entities ingress, host and remote-node, as in
+platform/network-policies/chart/templates/allow/grafana.yaml.
+
+Rendered only where the kind exists (cilium.io/v2), so the chart installs on a
+cluster without Cilium.
 */ -}}
-{{- if and .Values.networkPolicy.enabled .Values.networkPolicy.egress.allowExternalHttps (.Capabilities.APIVersions.Has "cilium.io/v2") }}
+{{- $egress := .Values.networkPolicy.egress }}
+{{- $named := kindIs "invalid" $egress.allowExternalHttps }}
+{{- if and .Values.networkPolicy.enabled (or $named $egress.allowExternalHttps) (.Capabilities.APIVersions.Has "cilium.io/v2") }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -51,12 +47,29 @@ spec:
     matchLabels:
       {{- include "agenity.selectorLabels" . | nindent 6 }}
   egress:
-    # ── External HTTPS — api.anthropic.com (model calls, profile),
-    # platform.claude.com (the sign-in's refresh) and the public console
-    # https://console.<fqdn> (tool calls, the tool identity). No Pod/ipBlock selector
-    # can name an external EIP, so `toEntities: [world]` :443 is the canonical
-    # carve-out. `cluster`/`host`/`remote-node` keep in-cluster legs alive
-    # under the new default-deny egress posture this rule introduces.
+    {{- if $named }}
+    {{- with include "agenity.egressNames" . }}
+    # The hosts outside, by name.
+    - toFQDNs:
+        {{- . | trim | nindent 8 }}
+      toPorts:
+        - ports:
+            - port: {{ $egress.httpsPort | quote }}
+              protocol: TCP
+    {{- end }}
+    {{- if .Values.openovaMCP.enabled }}
+    # The console, where the Pod meets the platform's gateway in the cluster.
+    - toEntities:
+        - ingress
+        - host
+        - remote-node
+      toPorts:
+        - ports:
+            - port: {{ $egress.httpsPort | quote }}
+              protocol: TCP
+    {{- end }}
+    {{- else }}
+    # allowExternalHttps: true: every address, outside and in the cluster.
     - toEntities:
         - world
         - cluster
@@ -64,12 +77,11 @@ spec:
         - remote-node
       toPorts:
         - ports:
-            - port: "{{ .Values.networkPolicy.egress.httpsPort }}"
+            - port: {{ $egress.httpsPort | quote }}
               protocol: TCP
-    # ── DNS — LOAD-BEARING (see header). Resolving api.anthropic.com /
-    # console.<fqdn> requires kube-dns reachability; the egress rule above
-    # would otherwise default-deny :53. Allow UDP+TCP :53 to the cluster
-    # kube-dns (kube-system) so name resolution survives the default-deny flip.
+    {{- end }}
+    # The cluster DNS, through Cilium's DNS proxy (rules.dns): without it no
+    # name resolves and no rule by name opens anything.
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: kube-system

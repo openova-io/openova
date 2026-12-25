@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-24T04:15:05Z` |
+| Last refreshed | `2026-12-25T02:30:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,36 +307,36 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-25T00:15 | [#11365](https://github.com/openova-io/openova/pull/11365) | #7087 | fix(infrastructure): no setting of the infrastructure provid |
+| 2026-12-25T00:06 | [#11364](https://github.com/openova-io/openova/pull/11364) | #7087 | fix(powerdns): the zone job's Pod is no longer an address of |
+| 2026-12-24T20:28 | [#11363](https://github.com/openova-io/openova/pull/11363) | #7087 | fix(aws): every machine raises the file-watch limits before  |
+| 2026-12-24T14:49 | [#11362](https://github.com/openova-io/openova/pull/11362) | #7087 | fix(infra): give AWS worker nodes their region label |
+| 2026-12-24T12:07 | [#11361](https://github.com/openova-io/openova/pull/11361) | #7087 | fix(catalyst-api): a parent uses its own credentials for a s |
+| 2026-12-24T11:20 | [#11360](https://github.com/openova-io/openova/pull/11360) | #11335 | test(mesh): wait for the restart of KVStoreMesh before judgi |
+| 2026-12-24T11:10 | [#11359](https://github.com/openova-io/openova/pull/11359) | #7087 | fix(cilium): flow records hold no header value and no query, |
+| 2026-12-24T15:47 | [#11358](https://github.com/openova-io/openova/pull/11358) | #7087 | fix(kit): the agents on every machine ask for the CPU they u |
+| 2026-12-24T10:36 | [#11357](https://github.com/openova-io/openova/pull/11357) | #7087 | fix(harbor,keycloak): carry Harbor 2.14.6 and keep the passw |
+| 2026-12-24T10:34 | [#11356](https://github.com/openova-io/openova/pull/11356) | #7087 | fix(catalyst-api): the list of curatable Blueprints asks the |
+| 2026-12-24T11:18 | [#11355](https://github.com/openova-io/openova/pull/11355) | #7087 | fix(kagent): the agent platform's release makes the four oth |
+| 2026-12-24T10:14 | [#11354](https://github.com/openova-io/openova/pull/11354) | #7087 | fix(bp-postgres): the database binding Jobs name their CPU l |
+| 2026-12-24T09:58 | [#11352](https://github.com/openova-io/openova/pull/11352) | #7087 | fix(sovereign-ops): fill the Sovereign's provider-pack repos |
+| 2026-12-24T08:35 | [#11351](https://github.com/openova-io/openova/pull/11351) | #4010 | fix(agenity): only the sign-in gate reaches the workspace, a |
+| 2026-12-24T08:16 | [#11350](https://github.com/openova-io/openova/pull/11350) | #7087 | fix(release-cut): a cut starts no background git maintenance |
+| 2026-12-24T08:34 | [#11349](https://github.com/openova-io/openova/pull/11349) | #7087 | docs(ledger): plan update for products as catalog items |
+| 2026-12-24T12:13 | [#11348](https://github.com/openova-io/openova/pull/11348) | #8442 | fix: a bound database is reachable for the secret store, the |
+| 2026-12-24T07:13 | [#11347](https://github.com/openova-io/openova/pull/11347) | #7087 | fix(sso-bridge): serve a client without a secret, and only w |
+| 2026-12-24T06:45 | [#11346](https://github.com/openova-io/openova/pull/11346) | #7087 | fix(network-policies): let the falco detector read the Sigst |
+| 2026-12-24T14:08 | [#11345](https://github.com/openova-io/openova/pull/11345) | #7087 | fix(catalog): a new card reaches the catalog, and its chart  |
+| 2026-12-24T06:59 | [#11344](https://github.com/openova-io/openova/pull/11344) | #7087 | fix(release): the machine scan Jobs run on an installed envi |
+| 2026-12-24T04:58 | [#11343](https://github.com/openova-io/openova/pull/11343) | #7087 | fix(sso-bridge): the client of an app registration no longer |
 | 2026-12-24T04:09 | [#11342](https://github.com/openova-io/openova/pull/11342) | #11328 | feat(axon): a function test for the chart, and a card for th |
+| 2026-12-24T06:32 | [#11341](https://github.com/openova-io/openova/pull/11341) | #7087 | fix(first-boot): five repairs from the last fresh install: p |
 | 2026-12-24T03:46 | [#11340](https://github.com/openova-io/openova/pull/11340) | #7087 | fix: the certificate bootstrap names the listener issuer on  |
+| 2026-12-24T06:49 | [#11339](https://github.com/openova-io/openova/pull/11339) | #7087 | fix: the message server delivers after a restored stream, an |
 | 2026-12-24T03:17 | [#11338](https://github.com/openova-io/openova/pull/11338) | #11327 | fix(powerdns): the DNS front takes its place on a node that  |
 | 2026-12-24T03:10 | [#11337](https://github.com/openova-io/openova/pull/11337) | #7087 | fix(provisioner): stage the whole provider module into the w |
 | 2026-12-24T02:16 | [#11336](https://github.com/openova-io/openova/pull/11336) | fix(sso-bridge): bind every app registration to the namespac |  |
-| 2026-12-24T02:09 | [#11334](https://github.com/openova-io/openova/pull/11334) | #7087 | fix(aws): every node registers with the cloud and gets its r |
-| 2026-12-24T01:29 | [#11332](https://github.com/openova-io/openova/pull/11332) | fix(chargeback): a committed offer of version 0 means that n |  |
-| 2026-12-24T01:21 | [#11331](https://github.com/openova-io/openova/pull/11331) | fix(application-controller): every rendered release carries  |  |
-| 2026-12-24T00:52 | [#11330](https://github.com/openova-io/openova/pull/11330) | #9990 | fix(network-policy): admit the gateway by its entity, not by |
-| 2026-12-24T00:19 | [#11329](https://github.com/openova-io/openova/pull/11329) | #11233 | feat(axon): a login may be a key of the provider's API, and  |
-| 2026-12-23T22:40 | [#11328](https://github.com/openova-io/openova/pull/11328) | #11234 | feat(axon): the OpenAI API over a pool of logins, with the p |
-| 2026-12-23T20:47 | [#11327](https://github.com/openova-io/openova/pull/11327) | #7087 | fix(openbao): the raw manifests take the OpenBao address fro |
-| 2026-12-23T15:20 | [#11325](https://github.com/openova-io/openova/pull/11325) | fix(release-train): the verification of a given candidate lo |  |
-| 2026-12-23T14:03 | [#11323](https://github.com/openova-io/openova/pull/11323) | fix(release-cut): a version tag in a chart's package that is |  |
-| 2026-12-23T12:52 | [#11322](https://github.com/openova-io/openova/pull/11322) | #11303 | fix(certificates): a region with copies of the zones gets it |
-| 2026-12-23T12:52 | [#11321](https://github.com/openova-io/openova/pull/11321) | #11303 | docs(ledger): plan update |
-| 2026-12-23T11:10 | [#11320](https://github.com/openova-io/openova/pull/11320) | #7087 | docs(principles): the standards of a backend service are wri |
-| 2026-12-23T11:32 | [#11319](https://github.com/openova-io/openova/pull/11319) | #7087 | fix(release): five causes of image references the release bu |
-| 2026-12-23T11:34 | [#11318](https://github.com/openova-io/openova/pull/11318) | #11310 | fix(agenity): the workspace image is built from agenity 0.9. |
-| 2026-12-23T11:40 | [#11317](https://github.com/openova-io/openova/pull/11317) | #7087 | fix(knative): the chart renders at its defaults and can be r |
-| 2026-12-23T10:50 | [#11316](https://github.com/openova-io/openova/pull/11316) | #7087 | fix(release): sign only the charts and images that do not ve |
-| 2026-12-23T10:26 | [#11315](https://github.com/openova-io/openova/pull/11315) | #7087 | fix(release-cut): the cut asks again when the registry does  |
-| 2026-12-23T10:39 | [#11314](https://github.com/openova-io/openova/pull/11314) | fix(organizations): the Create Organization form offers only |  |
-| 2026-12-23T09:37 | [#11313](https://github.com/openova-io/openova/pull/11313) | #7087 | fix(first-boot): the size check's worker fixture names no pr |
-| 2026-12-23T08:36 | [#11308](https://github.com/openova-io/openova/pull/11308) | fix(infra/aws): the control-plane machine can reach the publ |  |
-| 2026-12-23T08:39 | [#11307](https://github.com/openova-io/openova/pull/11307) | fix(ci): publish the listed OpenTofu provider packages from  |  |
-| 2026-12-23T08:38 | [#11306](https://github.com/openova-io/openova/pull/11306) | fix(gate): the foundation gate measures every region, API se |  |
-| 2026-12-23T08:38 | [#11305](https://github.com/openova-io/openova/pull/11305) | #11295 | test(acceptance): judge a workload region of a managed clust |
-| 2026-12-23T08:36 | [#11304](https://github.com/openova-io/openova/pull/11304) | fix(aws): a worker gets the registry map and login of its co |  |
-| 2026-12-23T08:19 | [#11302](https://github.com/openova-io/openova/pull/11302) | #11301 | fix(agenity): the daemon keeps its data on the persistent vo |
+| 2026-12-24T09:47 | [#11335](https://github.com/openova-io/openova/pull/11335) | #9990 | fix(cilium): a gateway Service in host-network mode holds no |
 
 ---
 

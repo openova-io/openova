@@ -194,6 +194,8 @@ on:
         required: false
       BASTION_HARBOR_ROBOT_TOKEN: # the job candidate's verify reads the origin's hosted project as the warmup's robot (read only)
         required: false
+      OWNCI_REGISTRY_TOKEN: # the same verify reads the first-party images at ghcr.io with it on the own runner; empty on GitHub
+        required: false
   pull_request:
     paths:
       - 'tests/acceptance/sovereign/**'
@@ -380,8 +382,16 @@ jobs:
         run: |
           set -e
           pip install --quiet pyyaml
-          sudo wget -q https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64 -O /usr/local/bin/yq
-          sudo chmod +x /usr/local/bin/yq
+          # Called by a workflow that runs on the machine itself, beside workflows that start yq:
+          # the program is never written in place ("Text file busy"), only renamed into place,
+          # and only when the machine does not have this version.
+          if ! yq --version 2> /dev/null | grep -E ' v4\.45\.1$' > /dev/null; then
+            d="$RUNNER_TEMP/yq-tool"
+            mkdir -p "$d"
+            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64
+            sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
+            sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
+          fi
           yq --version
           helm version --short
       # verify runs the coherence check, whose check 5 reads the origin's hosted project as the
@@ -391,6 +401,10 @@ jobs:
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
+          # Check 5 also reads first-party images at ghcr.io: on the own runner GH_TOKEN is the API
+          # token, which cannot read a package, so the read has the registry's own login.
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           ORIGIN_USER: 'robot$openova-warmup'
           ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
           CANDIDATE_ID: ${{ inputs.candidate_id }}

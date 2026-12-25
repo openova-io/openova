@@ -4,4 +4,4 @@ charts=140
 api=9
 controllers=6
 console=15
-blueprints=6
+blueprints=5

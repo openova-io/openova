@@ -18,7 +18,7 @@ global:
 catalystBlueprint:
   upstream:
     chart: harbor
-    version: "1.18.3"
+    version: "1.18.6"
     repo: "https://helm.goharbor.io"
 
 # ─── Upstream chart values (subchart key: harbor) ────────────────────────
@@ -190,7 +190,7 @@ harbor:
     internal:
       image:
         repository: harbor.openova.io/proxy-dockerhub/goharbor/redis-photon
-        tag: "v2.14.3"
+        tag: "v2.14.6"
       resources:
         requests:
           memory: 64Mi
@@ -207,7 +207,7 @@ harbor:
 
   # ─── Image pin (per docs/INVIOLABLE-PRINCIPLES.md #4) + Harbor
   # proxy-cache pull (#3296, #3267 class) ────────────────────────────────
-  # Every component image is pinned to appVersion 2.14.3 AND pulled
+  # Every component image is pinned to appVersion 2.14.6 AND pulled
   # THROUGH the Harbor proxy-cache. Bare `goharbor/*` refs match NEITHER
   # kyverno `harbor-proxy-pull` (Enforce) glob (`*/proxy-*/*`,
   # `*/openova-io/*`); original pods are admitted pre-enforcement during
@@ -243,7 +243,7 @@ harbor:
   nginx:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/nginx-photon
-      tag: "v2.14.3"
+      tag: "v2.14.6"
     replicas: 2
     topologySpreadConstraints:
       - maxSkew: 1
@@ -271,7 +271,7 @@ harbor:
   portal:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-portal
-      tag: "v2.14.3"
+      tag: "v2.14.6"
     replicas: 1
     resources:
       requests:
@@ -284,7 +284,7 @@ harbor:
   core:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-core
-      tag: "v2.14.3"
+      tag: "v2.14.6"
     # SOV-138: two copies on two nodes, see nginx above.
     replicas: 2
     topologySpreadConstraints:
@@ -322,7 +322,7 @@ harbor:
   jobservice:
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-jobservice
-      tag: "v2.14.3"
+      tag: "v2.14.6"
     replicas: 1
     resources:
       requests:
@@ -340,7 +340,7 @@ harbor:
     registry:
       image:
         repository: harbor.openova.io/proxy-dockerhub/goharbor/registry-photon
-        tag: "v2.14.3"
+        tag: "v2.14.6"
       resources:
         requests:
           memory: 256Mi
@@ -351,7 +351,7 @@ harbor:
     controller:
       image:
         repository: harbor.openova.io/proxy-dockerhub/goharbor/harbor-registryctl
-        tag: "v2.14.3"
+        tag: "v2.14.6"
       resources:
         requests:
           memory: 64Mi
@@ -379,7 +379,7 @@ harbor:
     enabled: false
     image:
       repository: harbor.openova.io/proxy-dockerhub/goharbor/trivy-adapter-photon
-      tag: "v2.14.3"
+      tag: "v2.14.6"
     replicas: 1
     resources:
       requests:
@@ -576,7 +576,7 @@ releaseSyncLogin:
   openbaoPath: "flux-system/sa/release-sync/registry-login/e1"
   image:
     repository: "ghcr.io/openova-io/openova/sovereign-ops"
-    tag: "4e71291"  # sovereign-ops pin
+    tag: "e5f5d9e"  # sovereign-ops pin
 
 # ─── Proxy-cache integrity check (SOV-162) ────────────────────────────────
 # templates/proxy-cache-integrity.yaml: on schedule a CronJob reads, for each

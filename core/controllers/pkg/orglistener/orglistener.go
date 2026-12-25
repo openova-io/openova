@@ -1,14 +1,12 @@
 // Package orglistener holds the route admission of an Organization's listener
 // pair on the console Gateway, `console-https-<label>` and
-// `console-http-<label>` for `*.<label>.<parent>` (NET-191). The pair has two
-// writers: the organization-controller
-// (core/controllers/organization/internal/controller/tenant_console_tls.go)
-// and the catalyst-api
-// (products/catalyst/bootstrap/api/internal/handler/org_console_tls.go). Both
-// take the admission from here, so they write one value and never rewrite each
-// other's listener. NET-195 adds the Organization's TLS passthrough listeners
-// (PassthroughListeners, MergePassthrough); the organization-controller writes
-// them.
+// `console-http-<label>` for `*.<label>.<parent>` (NET-191). Its writer is the
+// organization-controller
+// (core/controllers/organization/internal/controller/tenant_console_tls.go).
+// The HTTPS listener admits the Organization's routes (AllowedRoutes); the plain
+// one admits the platform's redirect only (RedirectOnlyRoutes). NET-195 adds the
+// Organization's TLS passthrough listeners (PassthroughListeners,
+// MergePassthrough).
 package orglistener
 
 import (
@@ -119,8 +117,22 @@ func satisfies(live, want any) bool {
 	return fmt.Sprintf("%v", live) == fmt.Sprintf("%v", want)
 }
 
-// AllowedRoutes is the allowedRoutes of both listeners of the pair. HTTPRoutes
-// are admitted only from two namespaces, selected by NameLabel:
+// RedirectOnlyRoutes is the allowedRoutes of the plain listener of the pair:
+// only routes of the Gateway's own namespace, where the organization-controller
+// writes the redirect to https and no Organization can write. A route without a
+// sectionName attaches to every listener that admits it, so a plain listener
+// that admitted the Organization's namespace would serve each Application
+// unencrypted.
+//
+// The rule is the namespace, not allowedRoutes.kinds: the redirect and an
+// Application's route are of one kind.
+func RedirectOnlyRoutes() map[string]any {
+	return map[string]any{"namespaces": map[string]any{"from": "Same"}}
+}
+
+// AllowedRoutes is the allowedRoutes of the HTTPS listener of the pair, and of
+// the passthrough listeners. Routes are admitted only from two namespaces,
+// selected by NameLabel:
 //
 //   - orgNamespace, the Organization's host namespace (spec.slug). Its
 //     Applications' routes are synced there out of its vCluster, and its
@@ -129,7 +141,7 @@ func satisfies(live, want any) bool {
 //     written. That host is served by the Sovereign's own console.
 //
 // A route in any other namespace, another Organization's included, attaches
-// to no listener of the pair. The order of the values is fixed: the
+// to none of these listeners. The order of the values is fixed: the
 // organization-controller compares a live listener with this value position
 // by position.
 func AllowedRoutes(orgNamespace, consoleRouteNamespace string) map[string]any {

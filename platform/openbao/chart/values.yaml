@@ -309,7 +309,7 @@ listenerCA:
   # (tests/kyverno-harbor-proxy-images.sh).
   image:
     repository: harbor.openova.io/proxy-ghcr/openova-io/openova/sovereign-ops
-    tag: "4e71291"  # sovereign-ops pin
+    tag: "e5f5d9e"  # sovereign-ops pin
   # The image is first-party: after the cutover the Sovereign's registry
   # serves it only to a pull with a login, the Secret ghcr-pull every kit
   # namespace holds (tools/guards/cmd/pull-credentials).

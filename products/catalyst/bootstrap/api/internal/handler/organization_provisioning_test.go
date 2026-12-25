@@ -512,6 +512,7 @@ func TestRenderOrganizationOverlay_AgenityOIDCGateWiring(t *testing.T) {
 	}
 	for _, want := range []string{
 		"oidcGate:",
+		"allowedGroups:\n        - acme",
 		"clientId: agenity-acme",
 	} {
 		if !strings.Contains(body, want) {

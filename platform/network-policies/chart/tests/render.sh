@@ -5,10 +5,11 @@
 # without the helm test Pod (helm template --skip-tests), except R2, which
 # judges the whole render; the test Pod is judged by
 # tests/function-test-render.sh.
-#   R1  Default values render exactly ONE object, and it is exactly the
-#       object `baseline-deny-metadata` written out below: a cluster-wide
-#       egress deny to 169.254.169.254/32 that puts no pod under default
-#       deny. No pod is under default deny.
+#   R1  Default values render exactly the two objects written out below:
+#       `baseline-deny-metadata`, a cluster-wide egress deny to
+#       169.254.169.254/32 that puts no pod under default deny, and
+#       `baseline-hubble-relay`, which closes the Hubble relay to every pod
+#       but the Hubble page. No other pod is under default deny.
 #   R2  enabled=false renders nothing at all, also with enforced namespaces.
 #   R3  enforcedNamespaces={alpha,beta} adds exactly the object
 #       `baseline-default-deny` written out below: those two namespaces,
@@ -51,7 +52,10 @@
 #       the bus of nats-system on 4222; each rule is judged with its own port. The
 #       file openbao.yaml admits machine-ops on 8200 and 8202 alone, in one rule, and
 #       the file nats-system.yaml the operations controller of machine-ops
-#       alone, by its labels, on 4222 alone.
+#       alone, by its labels, on 4222 alone. The file falco.yaml lets falcoctl
+#       out by name to exactly four hosts, on 443 alone: its index, its
+#       registry, the registry's blob host and the Sigstore mirror its
+#       signature check reads.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
@@ -90,8 +94,8 @@ CHART_DIR="$(cd "$CHART_DIR" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# The one object of the default render, without the `---` line and the
-# `# Source:` comment that helm adds.
+# The two objects of the default render, without the `---` lines and the
+# `# Source:` comments that helm adds.
 cat > "$TMP/expected.yaml" <<'EOF'
 apiVersion: cilium.io/v2
 kind: CiliumClusterwideNetworkPolicy
@@ -110,6 +114,42 @@ spec:
   egressDeny:
     - toCIDR:
         - 169.254.169.254/32
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: baseline-hubble-relay
+spec:
+  endpointSelector:
+    matchLabels:
+      io.kubernetes.pod.namespace: kube-system
+      k8s-app: hubble-relay
+  enableDefaultDeny:
+    ingress: true
+    egress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: hubble-ui
+      toPorts:
+        - ports:
+            - port: "4245"
+              protocol: TCP
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "4222"
+              protocol: TCP
+  ingressDeny:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+          matchExpressions:
+            - key: k8s-app
+              operator: NotIn
+              values:
+                - hubble-ui
 EOF
 
 # The object baseline-default-deny for enforcedNamespaces={alpha,beta}.
@@ -614,7 +654,7 @@ check_chart() {
     return 1
   fi
   if ! cmp -s "$w/default.yaml" "$TMP/expected.yaml"; then
-    echo "R1: the default render is not exactly the object baseline-deny-metadata"
+    echo "R1: the default render is not exactly the objects baseline-deny-metadata and baseline-hubble-relay"
     bad=1
   fi
 
@@ -641,7 +681,7 @@ check_chart() {
     echo "R3: the render with enforcedNamespaces={alpha,beta} failed: $(cat "$w/enforced.yaml.err")"
     return 1
   fi
-  if [ "$(names "$w/enforced.yaml")" != "baseline-default-deny baseline-deny-metadata" ]; then
+  if [ "$(names "$w/enforced.yaml")" != "baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
     echo "R3: enforcedNamespaces={alpha,beta} renders: $(names "$w/enforced.yaml")"
     bad=1
   fi
@@ -667,7 +707,7 @@ check_chart() {
       echo "R4: the render with enforcedNamespaces={net-other} failed: $(cat "$w/other-$ns.yaml.err")"
       return 1
     fi
-    if [ "$(names "$w/other-$ns.yaml")" != "baseline-default-deny baseline-deny-metadata" ]; then
+    if [ "$(names "$w/other-$ns.yaml")" != "baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
       echo "R4: templates/allow/$ns.yaml renders while $ns is not enforced: $(names "$w/other-$ns.yaml")"
       bad=1
     fi
@@ -675,7 +715,7 @@ check_chart() {
       echo "R4: the render with enforcedNamespaces={$ns} failed: $(cat "$w/own-$ns.yaml.err")"
       return 1
     fi
-    if [ "$(names "$w/own-$ns.yaml")" != "allow-$ns baseline-default-deny baseline-deny-metadata" ]; then
+    if [ "$(names "$w/own-$ns.yaml")" != "allow-$ns baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
       echo "R4: templates/allow/$ns.yaml does not render exactly allow-$ns while $ns is enforced: $(names "$w/own-$ns.yaml")"
       bad=1
     fi
@@ -691,12 +731,12 @@ check_chart() {
     echo "R4: the render with an entry of cloudDrivers failed: $(tr '\n' ' ' < "$w/drv-own.yaml.err" | cut -c1-200)"
     bad=1
   else
-    if [ "$(names "$w/drv-other.yaml")" != "baseline-default-deny baseline-deny-metadata" ]; then
+    if [ "$(names "$w/drv-other.yaml")" != "baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
       echo "R4: cloud-drivers.yaml renders for net-drv while net-drv is not enforced: $(names "$w/drv-other.yaml")"
       bad=1
     fi
     object "$w/drv-own.yaml" allow-net-drv "$w/drv.yaml"
-    if [ "$(names "$w/drv-own.yaml")" != "allow-net-drv baseline-default-deny baseline-deny-metadata" ] || ! cmp -s "$w/drv.yaml" "$TMP/expected-drv.yaml"; then
+    if [ "$(names "$w/drv-own.yaml")" != "allow-net-drv baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ] || ! cmp -s "$w/drv.yaml" "$TMP/expected-drv.yaml"; then
       echo "R4: the object allow-net-drv of cloud-drivers.yaml is not exactly the one written out in this test: $(names "$w/drv-own.yaml")"
       bad=1
     fi
@@ -963,19 +1003,47 @@ check_chart() {
       fi
     fi
   fi
+  # The init step falcoctl-artifact-install of every falco pod fetches the
+  # rules and the plugin and verifies their signatures before it ends. One host
+  # short, and the pod waits in that step for ever: without the Sigstore mirror
+  # it stops at "error updating to TUF remote mirror".
+  if [ -e "$chart/templates/allow/falco.yaml" ]; then
+    if ! render "$chart" "$w/falco.yaml" --skip-tests --set 'enforcedNamespaces={falco}'; then
+      echo "R4: the render of falco failed: $(tr '\n' ' ' < "$w/falco.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/falco.yaml" allow-falco "$w/falco-obj.yaml"
+      # One line per name of a rule by name, with the ports of that rule.
+      awk '
+        function flush() {
+          for (i = 1; i <= n; i++) print name[i] port
+          n = 0; port = ""; byname = 0
+        }
+        /^ *- to(FQDNs|Endpoints|Entities|CIDR|CIDRSet):/ { flush(); byname = /toFQDNs/; next }
+        byname && /match(Name|Pattern): / { v = $NF; gsub(/"/, "", v); name[++n] = v; next }
+        byname && /^ *- port: / { port = port " " $3 }
+        END { flush() }
+      ' "$w/falco-obj.yaml" | LC_ALL=C sort > "$w/falco-names.txt"
+      printf '%s "443"\n' falcosecurity.github.io ghcr.io pkg-containers.githubusercontent.com tuf-repo-cdn.sigstore.dev > "$w/falco-want.txt"
+      if ! cmp -s "$w/falco-names.txt" "$w/falco-want.txt"; then
+        echo "R4: falco is not let out by name to exactly the index, the registry, its blob host and the Sigstore mirror on 443: $(tr '\n' '|' < "$w/falco-names.txt" | cut -c1-300)"
+        bad=1
+      fi
+    fi
+  fi
   rm -rf "$w/dummy"
   cp -R "$chart" "$w/dummy"
   mkdir -p "$w/dummy/templates/allow"
   cp "$TMP/net-dummy.yaml" "$w/dummy/templates/allow/net-dummy.yaml"
   if ! render "$w/dummy" "$w/dummy-default.yaml" --skip-tests || ! cmp -s "$w/dummy-default.yaml" "$TMP/expected.yaml"; then
-    echo "R4: with an allow file, the default render is not exactly the object baseline-deny-metadata"
+    echo "R4: with an allow file, the default render is not exactly the objects baseline-deny-metadata and baseline-hubble-relay"
     bad=1
   fi
   if ! render "$w/dummy" "$w/dummy-other.yaml" --skip-tests --set 'enforcedNamespaces={net-other}'; then
     echo "R4: the render of the dummy with enforcedNamespaces={net-other} failed: $(cat "$w/dummy-other.yaml.err")"
     return 1
   fi
-  if [ "$(names "$w/dummy-other.yaml")" != "baseline-default-deny baseline-deny-metadata" ]; then
+  if [ "$(names "$w/dummy-other.yaml")" != "baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
     echo "R4: the dummy allow file renders while net-dummy is not enforced: $(names "$w/dummy-other.yaml")"
     bad=1
   fi
@@ -983,7 +1051,7 @@ check_chart() {
     echo "R4: the render of the dummy with net-dummy enforced failed: $(cat "$w/dummy-own.yaml.err")"
     return 1
   fi
-  if [ "$(names "$w/dummy-own.yaml")" != "allow-net-dummy baseline-default-deny baseline-deny-metadata" ]; then
+  if [ "$(names "$w/dummy-own.yaml")" != "allow-net-dummy baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
     echo "R4: the dummy allow file does not render exactly allow-net-dummy while net-dummy is enforced: $(names "$w/dummy-own.yaml")"
     bad=1
   fi
@@ -1022,7 +1090,7 @@ check_chart() {
     if ! render "$w/dummy" "$w/accepted-$name.yaml" --skip-tests --set 'enforcedNamespaces={net-dummy}'; then
       echo "R5: the accepted rule of the case $name does not render: $(tr '\n' ' ' < "$w/accepted-$name.yaml.err" | cut -c1-200)"
       bad=1
-    elif [ "$(names "$w/accepted-$name.yaml")" != "allow-net-dummy baseline-default-deny baseline-deny-metadata" ]; then
+    elif [ "$(names "$w/accepted-$name.yaml")" != "allow-net-dummy baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
       echo "R5: the accepted rule of the case $name renders: $(names "$w/accepted-$name.yaml")"
       bad=1
     fi
@@ -1109,12 +1177,17 @@ mutant() {
 }
 
 D=templates/baseline-deny-metadata.yaml
+P=templates/baseline-hubble-relay.yaml
 B=templates/baseline-default-deny.yaml
 H=templates/allow/_helpers.tpl
 mutant address        R1 "$D" 's|169\.254\.169\.254/32|169.254.0.0/16|'
 mutant default-deny   R1 "$D" 's|^    egress: false$|    egress: true|'
 mutant selector       R1 "$D" 's|operator: NotIn|operator: In|'
 mutant enforced-value R1 values.yaml 's|^enforcedNamespaces: \[\]$|enforcedNamespaces: [default]|'
+mutant relay-peer     R1 "$P" 's|k8s-app: hubble-ui$|k8s-app: hubble-other|'
+mutant relay-open     R1 "$P" 's|^    ingress: true$|    ingress: false|'
+mutant relay-no-deny  R1 "$P" 's|operator: NotIn|operator: Exists|'
+mutant relay-ungated  R2 "$P" 's|^{{- if \.Values\.enabled }}$|{{- if true }}|'
 mutant deny-ungated   R2 "$D" 's|^{{- if \.Values\.enabled }}$|{{- if true }}|'
 mutant test-ungated   R2 templates/tests/function-test.yaml 's|^{{- if \.Values\.enabled }}$|{{- if true }}|'
 mutant base-ungated   R2 "$B" 's|^{{- if \.Values\.enabled }}$|{{- if true }}|'
@@ -1154,9 +1227,9 @@ mutant drv-ungated    R4 "$C" 's|{{- if and \$root\.Values\.enabled (has \$d\.na
 mutant drv-no-kubelet R4 "$C" 's|^  - fromEntities: \[host\]$|  - fromEntities: [ingress]|'
 mutant drv-twice-ok   R6 "$C" 's|{{- if hasKey \$seen \$d\.namespace }}|{{- if false }}|'
 
-if [ "$mutants" != "41" ]; then
-  echo "FAIL: self-test ran $mutants changed copies, expected 41." >&2
+if [ "$mutants" != "45" ]; then
+  echo "FAIL: self-test ran $mutants changed copies, expected 45." >&2
   exit 1
 fi
-echo "  PASS: self-test, 41 changed copies of the chart each fail their rule"
+echo "  PASS: self-test, 45 changed copies of the chart each fail their rule"
 echo "[render] all green."

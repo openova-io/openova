@@ -6,7 +6,7 @@ spec:
   # 0.5.16 (#4553): the oidc-gate companion's default resources are now
   # requests == limits (Guaranteed QoS) so the gate pod is admissible under the
   # per-Org plan-limits LimitRange (cpu:1/mem:1 ratio) — the prior Burstable
-  # spec was rejected, no gate pod, no SSO (live on agnstar). Lockstep with
+  # spec was rejected, no gate pod, no SSO (seen live). Lockstep with
   # products/agenity/chart/Chart.yaml + the catalog-seed pin.
   # 0.5.17 (#4604): chart adds a default-on external-HTTPS egress CNP +
   # seeds the openova MCP into ~/.claude.json for a standalone claude (durable
@@ -17,8 +17,8 @@ spec:
   # timeout. Lockstep with products/agenity/chart + the catalog-seed pin.
   # 0.5.32 (#6513): the creds-resync sidecar gains a liveness + readiness probe
   # so the StatefulSet passes the kyverno probes-present policy — 0.5.31 shipped
-  # it probe-less and every per-Org install was DENIED at admission (proven live
-  # hw302). Lockstep with products/agenity/chart/Chart.yaml + the catalog-seed pin.
+  # it probe-less and every per-Org install was DENIED at admission (proven
+  # live). Lockstep with products/agenity/chart/Chart.yaml + the catalog-seed pin.
   # 0.5.33 (#6723 lane C): registers Agenity's Sovereign-console sidebar entry via
   # spec.consoleUI (below) — no chart-template change; the bump exists because the
   # published artifact packages this file. Lockstep with products/agenity/chart/
@@ -27,7 +27,7 @@ spec:
   # key presence — an explicit 0 no longer renders as the default (300/5/120).
   # Lockstep with products/agenity/chart/Chart.yaml + the catalog-seed pins +
   # the funnel pin.
-  version: 0.5.45
+  version: 0.5.46
   # EPIC #6723 lane C (founder 2026-08-31: "the left menu or sub-menus of the
   # sovereign console can be connected to the respective applications, like
   # Agenity"). Agenity is the first Blueprint that registers its own
@@ -47,12 +47,16 @@ spec:
     sidebarIcon: 'M3 4a1 1 0 011-1h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V4zm5 5l3 3-3 3m5 0h4M8 21h8'
   card:
     title: Agenity
-    summary: Your AI engineering team — chat with a built-in solo agent (Claude Opus 4.7) that creates Applications in your Organization for you.
-    description: Install Agenity into your Organization and chat with its solo agent (Claude Opus 4.7, token pre-configured). The agent reaches the OpenOva MCP — scoped to exactly what you can do in the console — to create and manage Applications in YOUR Organization on your behalf.
-    icon: agenity.svg
+    summary: Your AI engineering team — sign in to Claude with your Organization's own plan, start an agent on one of your git repositories, and chat with it. It also creates Applications in your Organization for you.
+    description: Install Agenity into your Organization and open its dashboard. It is empty until you start an agent. The button Spawn opens a wizard that asks for a repository at GitHub, GitLab or Bitbucket, with an access token of yours, and for a sign-in to Claude with the Organization's own plan. No plan is included. Then chat with your agent (Claude Opus 4.7 unless you pick another model). Through the OpenOva MCP it creates Applications in YOUR Organization, and in no other, on behalf of the Organization's owner.
+    # web/public/favicon.svg of the agenity source, as it is. Twice, because the
+    # console's tiles read iconLight (which serves both themes when iconDark is
+    # absent) and the catalog service passes on icon only.
+    icon: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==
+    iconLight: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==
     license: MIT
     tags: [agenity, agent, multi-agent, claude, opus, mcp, self-service]
-    docs: https://github.com/openova-io/openova
+    docs: https://agenity.org
   visibility: listed
   class: ai-service
   lifecycle: experimental
@@ -62,6 +66,30 @@ spec:
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
+  # The order form: what a person of the Organization decides. No level is
+  # closed with additionalProperties, because the platform writes keys of its
+  # own beside a person's (the address, the sign-in gate, the console host) and
+  # a closed form would refuse them. Each default equals chart/values.yaml;
+  # chart/tests/order-form-defaults.sh compares them.
+  configSchema:
+    type: object
+    properties:
+      networkPolicy:
+        type: object
+        title: Network
+        properties:
+          egress:
+            type: object
+            title: Where the agents may call out
+            properties:
+              extraHosts:
+                type: array
+                title: More hosts
+                description: Names the agents may reach over https, on port 443 only, beside Claude, GitHub, GitLab, Bitbucket, npm (registry.npmjs.org) and PyPI (pypi.org, files.pythonhosted.org). A call to any other host ends in a timeout. Add for example the Organization's own git server. Write git.example.com, or *.example.com for the names one level under it.
+                items:
+                  type: string
+                  pattern: '^([*]{1,2}[.])?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$'
+                default: []
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -69,11 +97,6 @@ spec:
     chart: bp-agenity
     helmRelease:
       disableWait: true
-  upgrades:
-    from: ["0.x"]
-  observability:
-    metrics: prometheus
-    logs: stdout
   topology:
     supported:
       - singleton

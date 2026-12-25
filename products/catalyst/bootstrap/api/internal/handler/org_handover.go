@@ -53,6 +53,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 // orgHandoverClaims is the subset of the marketplace member-session token
@@ -157,6 +159,11 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 	}
 	if email == "" {
 		writeAuthError(w, "missing email claim")
+		return
+	}
+	// The token proves who the person is, the host which Organization is
+	// meant. Whether the person belongs to it is the Organization's record.
+	if !admitToOrg(h, w, r, orgaccess.Scope(scope), email) {
 		return
 	}
 

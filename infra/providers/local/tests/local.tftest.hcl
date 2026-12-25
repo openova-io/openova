@@ -173,7 +173,7 @@ run "pod_certificate_gates_on_every_machine_from_k3s_1_35" {
   }
 
   assert {
-    condition     = [for k in ["region-a-cp1", "region-b-cp1"] : alltrue([for s in ["\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n", " --kube-apiserver-arg=feature-gates=$G --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600"] : strcontains(nonsensitive(one([for u in docker_container.control_plane[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), s)])] == [true, true]
+    condition     = [for k in ["region-a-cp1", "region-b-cp1"] : alltrue([for s in ["\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n", " --kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600"] : strcontains(nonsensitive(one([for u in docker_container.control_plane[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), s)])] == [true, true]
     error_message = "SOV-724: on k3s 1.35 every control-plane machine must start k3s with the five gate flags (SOV-153: the gate string written once, as G)."
   }
 

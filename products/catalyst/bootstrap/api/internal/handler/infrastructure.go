@@ -149,6 +149,9 @@ func (h *Handler) GetInfrastructureTopology(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
+	if !readableHere(h, w, r, dep) {
+		return
+	}
 	in := h.loaderInputFor(dep)
 	resp := infrastructure.Load(r.Context(), in)
 	writeJSON(w, http.StatusOK, resp)
@@ -168,6 +171,9 @@ func (h *Handler) GetInfrastructureCompute(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
+	if !readableHere(h, w, r, dep) {
+		return
+	}
 	writeJSON(w, http.StatusOK, buildInfraCompute(dep))
 }
 
@@ -176,12 +182,15 @@ func (h *Handler) GetInfrastructureCompute(w http.ResponseWriter, r *http.Reques
 // PVCs from the live cluster informer when reachable.
 func (h *Handler) GetInfrastructureStorage(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "depId")
-	_, ok := h.lookupDeploymentForInfra(depID)
+	dep, ok := h.lookupDeploymentForInfra(depID)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"error":  "deployment-not-found",
 			"detail": "no deployment with id " + depID,
 		})
+		return
+	}
+	if !readableHere(h, w, r, dep) {
 		return
 	}
 	writeJSON(w, http.StatusOK, infraStorageResponse{
@@ -201,6 +210,9 @@ func (h *Handler) GetInfrastructureNetwork(w http.ResponseWriter, r *http.Reques
 			"error":  "deployment-not-found",
 			"detail": "no deployment with id " + depID,
 		})
+		return
+	}
+	if !readableHere(h, w, r, dep) {
 		return
 	}
 	writeJSON(w, http.StatusOK, buildInfraNetwork(dep))

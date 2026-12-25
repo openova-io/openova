@@ -40,6 +40,7 @@ spec:
       # persist runtime state. Verified live on agenity-demo: as root the agent
       # exits at 113 B; as uid 1000 it reaches 1000+ B and stays live=true.
       securityContext:
+        runAsNonRoot: true
         runAsUser: {{ .Values.podSecurityContext.runAsUser }}
         runAsGroup: {{ .Values.podSecurityContext.runAsGroup }}
         fsGroup: {{ .Values.podSecurityContext.fsGroup }}
@@ -117,9 +118,7 @@ spec:
               printf '%s' '{"claudeAiOauth":{"accessToken":"daemon-lookup-placeholder","expiresAt":4102444800000}}' > /daemon-lookup/credentials.json
               echo "wrote the daemon's lookup file: a placeholder with no refresh token"
           securityContext:
-            runAsUser: 1000
-            runAsGroup: 1000
-            allowPrivilegeEscalation: false
+            {{- include "agenity.helperSecurityContext" . | nindent 12 }}
           volumeMounts:
             - name: state
               mountPath: /workspace-state
@@ -145,9 +144,7 @@ spec:
           # The workspace's uid: the files it writes (mode 600) are read by
           # the workspace container, which runs as 1000.
           securityContext:
-            runAsUser: 1000
-            runAsGroup: 1000
-            allowPrivilegeEscalation: false
+            {{- include "agenity.helperSecurityContext" . | nindent 12 }}
           volumeMounts:
             - name: agenity-tools
               mountPath: {{ include "agenity.toolsDir" . }}
@@ -170,6 +167,10 @@ spec:
             # --state-dir wins.
             - --state-dir
             - /var/chepherd/state
+            # The code folder, on a volume of its own: agents may start others
+            # here. One that is started without a folder works in the home.
+            - --cwd
+            - /var/chepherd/repo
             {{- if .Values.agent.solo }}
             - --no-shepherd       # solo: a single worker agent, no supervisor
             {{- end }}
@@ -178,8 +179,8 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
-            - name: metrics
-              containerPort: {{ .Values.service.metricsPort }}
+            - name: mcp
+              containerPort: {{ include "agenity.mcpPort" . }}
           env:
             {{- if .Values.agent.forceLocalSpawner }}
             # ── Force the in-pod (BareExec/podman-sidecar) spawner ──────────
@@ -200,9 +201,9 @@ spec:
             - name: KUBERNETES_PORT
               value: ""
             {{- end }}
-            # ── Solo-agent model — NORTH STAR: Claude Opus 4.7 ──────────────
-            # chepherd passes this as `--model` to the spawned claude-code so
-            # the User's solo agent runs on Opus 4.7.
+            # ── Model of an agent started without one ───────────────────────
+            # chepherd passes this as `--model` to an agent that another agent
+            # starts; the wizard sends the model a person picks.
             - name: CHEPHERD_DEFAULT_MODEL
               value: {{ .Values.agent.model | quote }}
             {{- if .Values.daemon.authMode }}
@@ -348,9 +349,7 @@ spec:
           resources:
             {{- toYaml .Values.toolIdentity.resources | nindent 12 }}
           securityContext:
-            runAsUser: 1000
-            runAsGroup: 1000
-            allowPrivilegeEscalation: false
+            {{- include "agenity.helperSecurityContext" . | nindent 12 }}
           # The kyverno probes-present policy (#6513) admits a StatefulSet only
           # when every container has both probes. Neither may hide the
           # dashboard while catalyst-api cannot be reached, so readiness asks
