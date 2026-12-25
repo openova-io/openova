@@ -172,10 +172,11 @@ die()  { echo "FATAL: $1"; for f in "$TMP"/*.log; do echo "--- $f (head)"; head 
 # taken by any connection of the host between this choice and the server's start
 # (etcd: "bind: address already in use", then the API server never came up).
 freeports() {  # $1 count -> space-separated ports
-  python3 - "$1" <<'PYP'
+  local first_outgoing _
+  read -r first_outgoing _ < /proc/sys/net/ipv4/ip_local_port_range
+  python3 - "$1" "$first_outgoing" <<'PYP'
 import random, socket, sys
-n, picked = int(sys.argv[1]), []
-first_outgoing = int(open("/proc/sys/net/ipv4/ip_local_port_range").read().split()[0])
+n, first_outgoing, picked = int(sys.argv[1]), int(sys.argv[2]), []
 def free(p):
     s = socket.socket()
     try:
