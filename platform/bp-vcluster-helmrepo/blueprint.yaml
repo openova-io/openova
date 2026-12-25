@@ -29,7 +29,6 @@ spec:
   outputs:
     helmRepoName: loft
     helmRepoNamespace: vcluster-system
-    upstreamURL: https://charts.loft.sh
   topology:
     supported: [singleton]
     defaults:

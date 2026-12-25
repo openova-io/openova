@@ -780,12 +780,13 @@ controllers:
     # per-Sovereign overlay to `harbor.<sovereign-fqdn>` post-handover. Per
     # Inviolable Principle #4 it stays operator-overridable.
     vclusterImageRegistry: "harbor.openova.io"
-    # The exact vcluster chart version of every per-Org vCluster HelmRelease
+    # The exact version of the bp-vcluster chart of every per-Org vCluster HelmRelease
     # (env CATALYST_VCLUSTER_CHART_VERSION). Never a range: a range lets each
-    # Sovereign resolve a different patch. It equals the cutover chart's
-    # helmRepositories.vclusterLoftPivot.chartVersion and the controller's
-    # built-in default.
-    vclusterChartVersion: "0.33.4"
+    # Sovereign resolve a different patch. It equals the version of
+    # platform/vcluster (the one a release carries, never the version of the
+    # upstream chart it wraps) and the controller's built-in default:
+    # platform/vcluster/chart/tests/version-lockstep.sh.
+    vclusterChartVersion: "0.33.401"
     # An OVERRIDE of the bp-keycloak version of every Organization's own
     # Keycloak HelmRelease the controller renders (env
     # CATALYST_ORG_BP_KEYCLOAK_VER; CTL-208). Empty (the default) is the normal

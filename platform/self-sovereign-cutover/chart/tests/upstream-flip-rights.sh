@@ -2,8 +2,8 @@
 # Step 05 (upstream-flip) runs under its own ServiceAccount with exactly the
 # rights the step uses (SOV-240): it lists the Flux sources, HelmCharts and
 # Crossplane packages and asks the HelmCharts to reconcile; it reads the
-# registry's wildcard Secret in kube-system, writes the chain Secret and
-# restarts source-controller in flux-system; its init container reads the Gitea
+# registry's wildcard Secret in kube-system, writes the chain Secret, reads the
+# release the Sovereign runs and restarts source-controller in flux-system; its init container reads the Gitea
 # token. This test renders the chart and expands every rule bound to the
 # ServiceAccount of the step's podSpec into one line per
 # scope|group|resource|name|verb ("*" for a cluster scope or no resourceNames),
@@ -40,8 +40,9 @@ FLIP="${REPO_ROOT}/core/cmd/sovereign-ops/internal/flip/flip.go"
 chain="$(sed -n -E 's/^[[:space:]]*chainSecret[[:space:]]*= "([^"]+)"$/\1/p' "${FLIP}")"
 controller="$(sed -n -E 's#^[[:space:]]*controller[[:space:]]*= "/apis/apps/v1/namespaces/flux-system/deployments/([^"]+)"$#\1#p' "${FLIP}")"
 prefix="$(sed -n -E 's/^[[:space:]]*src := "([^"]+)" \+ strings\.ReplaceAll\(fqdn, "\.", "-"\)$/\1/p' "${FLIP}")"
-if [ -z "${chain}" ] || [ -z "${controller}" ] || [ -z "${prefix}" ]; then
-  echo "cannot read chainSecret [${chain}], controller [${controller}] or the wildcard prefix [${prefix}] from ${FLIP}"; exit 1
+running="$(sed -n -E 's#^[[:space:]]*releasePath[[:space:]]*= "/api/v1/namespaces/flux-system/configmaps/([^"]+)"$#\1#p' "${FLIP}")"
+if [ -z "${chain}" ] || [ -z "${controller}" ] || [ -z "${prefix}" ] || [ -z "${running}" ]; then
+  echo "cannot read chainSecret [${chain}], controller [${controller}], releasePath [${running}] or the wildcard prefix [${prefix}] from ${FLIP}"; exit 1
 fi
 
 yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-05-upstream-flip") | .data.podSpec' "${TMP}/render.yaml" >"${TMP}/podspec.yaml"
@@ -57,6 +58,7 @@ cat >"${TMP}/want.txt" <<EOF
 *|source.toolkit.fluxcd.io|helmcharts|*|patch
 *|source.toolkit.fluxcd.io|helmrepositories|*|list
 *|source.toolkit.fluxcd.io|ocirepositories|*|list
+flux-system||configmaps|${running}|get
 flux-system||secrets|*|create
 flux-system||secrets|${chain}|get
 flux-system||secrets|${chain}|update

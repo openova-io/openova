@@ -4821,6 +4821,51 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-vcluster
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.33.401
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  card:
+    title: vCluster
+    summary: The virtual cluster of one Organization, installed by the Organization controller.
+    icon: vcluster.svg
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A, B]
+          roles:
+            A: singleton
+            B: singleton
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: vcluster
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: vcluster
+    version: 0.33.401
+  endpoints: []
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-vcluster-helmrepo
   labels:
     catalyst.openova.io/managed-by: catalog-seed

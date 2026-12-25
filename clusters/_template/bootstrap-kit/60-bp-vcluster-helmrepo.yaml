@@ -1,7 +1,8 @@
 # bp-vcluster-helmrepo — Catalyst bootstrap-kit Blueprint slot 60.
 #
-# Pre-stages the upstream loft-sh vcluster Helm chart source on the
-# Sovereign cluster so the Organization controller
+# Registers the chart source of every Organization's virtual cluster (the
+# Blueprint chart bp-vcluster, platform/vcluster, an umbrella over the
+# upstream loft-sh chart) on the Sovereign cluster so the Organization controller
 # (core/controllers/organization) can render per-tenant
 # `helm.toolkit.fluxcd.io/v2 HelmRelease` CRs whose `sourceRef` points
 # at `name=loft, namespace=vcluster-system` (the controller's defaults
@@ -20,9 +21,15 @@
 # Wrapper chart: platform/bp-vcluster-helmrepo/chart/
 #   Pure source-registration chart — registers a HelmRepository CR +
 #   the vcluster-system namespace it lives in. Ships NO upstream
-#   subchart (same shape as bp-gateway-api). The upstream chart is
-#   pulled per-tenant by Flux at HelmRelease reconcile time, NOT
-#   bundled into this slot's OCI artifact.
+#   subchart (same shape as bp-gateway-api). bp-vcluster is pulled
+#   per-tenant by Flux at HelmRelease reconcile time, NOT bundled
+#   into this slot's OCI artifact.
+#
+# The source is written from the registry variables, as every other chart
+# source of the kit: the upstream-flip step of the sovereignty cutover moves
+# it with them onto the Sovereign's own registry, which holds bp-vcluster
+# because the release's bill lists every Blueprint chart. A literal address
+# here is a tether the egress-block-test step reports.
 #
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
 #
@@ -85,6 +92,7 @@ spec:
       # fresh Sovereign (issue #1945, TBD-A53). Pre-0.2.0 charts only
       # registered the HelmRepository CR; the CRD itself was absent
       # on every fresh prov.
+      # 0.2.5 — the source may be an OCI registry with a pull Secret.
       version: 0.2.4
       sourceRef:
         kind: HelmRepository
@@ -100,9 +108,8 @@ spec:
     disableWait: false
     remediation:
       retries: 3
-  # Per-Sovereign overlay surface — operators MAY swap the upstream URL
-  # for a Harbor proxy cache (MIRROR-EVERYTHING per
-  # docs/INVIOLABLE-PRINCIPLES.md #4a) or rename the CR / namespace
+  # The registry comes from the variables, never from an overlay. The pull
+  # Secret is reflected into every namespace. Operators MAY rename the CR / namespace
   # to align with a custom Organization-controller config.
   #
   # Defaults match the controller's hardcoded defaults at
@@ -113,6 +120,9 @@ spec:
     vclusterHelmRepo:
       name: loft
       namespace: vcluster-system
-      url: https://charts.loft.sh
+      type: oci
+      url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}
+      secretRef:
+        name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
       interval: 15m
       createNamespace: true
